@@ -2466,6 +2466,50 @@ fn once_the_answer_comes_the_run_no_longer_says_it_waits_for_you() {
     assert_eq!(running.wait().status, RunStatus::Done);
 }
 
+#[test]
+fn st3_a_run_that_only_waits_for_the_owner_keeps_no_agent_open() {
+    // ST3 (24 h run): each run held on its secret step kept the last step's agent (and the browser it opened) for
+    // as long as nobody answered: six runs, six agents and four browsers, 1.7 GB, by the end of the day.
+    let env = world("# Plan\n\n- [ ] **1. Needs a key**\n- [ ] **2. Other**\n");
+    env.set_agent(move |c| {
+        if planner(c) {
+            return ok_review(c);
+        }
+        let n = step_of(c.prompt, &["1", "2"]);
+        c.env.mark(FILE, n, if n == "1" { '!' } else { 'x' });
+        AgentReply::default()
+    });
+    let running = Run::start(
+        env.clone(),
+        FILE,
+        RunOptions {
+            replan: false,
+            // As real runs do: a done step's session is kept for the next step.
+            carry_on: Some(true),
+            ..options()
+        },
+        stop_button(),
+    );
+    wait_until("the run never waited", &|| {
+        running.waiting_answers() > 0 && step(&running.now(), "2").status == RunStepStatus::Done
+    });
+    let now = running.now();
+    let stopped = env.stopped();
+    let open: Vec<String> = now
+        .steps
+        .iter()
+        .flat_map(|s| s.attempts.iter().map(|a| a.session_id.clone()))
+        .filter(|id| !id.is_empty() && !stopped.contains(id))
+        .collect();
+    let key = open_question(&env).expect("a question").key.unwrap();
+    env.answer(&key, json!({"choice": "skip", "text": ""}));
+    let _ = running.wait();
+    assert!(
+        open.is_empty(),
+        "sessions left open while the run waited: {open:?}"
+    );
+}
+
 fn qanuvi_recipe() -> crate::test_build::TestBuild {
     crate::test_build::TestBuild {
         build: "cargo build --release --target-dir {out}".into(),

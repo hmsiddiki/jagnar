@@ -1627,6 +1627,9 @@ impl<'a> Loop<'a> {
                 break;
             }
             // Only set-aside steps are left: wait for the owner, spending nothing, and go on by itself once answered.
+            // ST3: holding nothing either: the last step's agent (and the browser it opened) closes now, not when
+            // somebody answers hours later; the step that goes on after the answer starts a session of its own.
+            self.drop_carry();
             self.sh.live().waiting_answers = asks;
             self.run.message = setaside::waiting_line(asks);
             self.save();

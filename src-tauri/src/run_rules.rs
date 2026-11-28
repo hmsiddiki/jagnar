@@ -377,6 +377,8 @@ impl Policy {
         } else {
             Vec::new()
         };
+        // ST3: a step may remove its own scratch files (it may write them, so it may tidy them away).
+        granted.extend(parts(command).into_iter().filter(|p| deletes_scratch(p)));
         // A step may stop a process the project or the run started (a demo server it opened): `kill <pid>`,
         // `taskkill /PID`, `Stop-Process -Id` by number, or `kill $!` / `kill $pid` after `pid=$!` in the same command
         // (the job it just started). Any other kill stays on the never-list.
@@ -485,6 +487,53 @@ impl Policy {
                 inside(&self.root, &file) && !inside(&full, &self.root.to_string_lossy())
             })
     }
+}
+
+/// ST3: `rm -f /tmp/x.pid /tmp/x.log`: a delete (rm, del, Remove-Item, unlink) whose every target is a plain path
+/// strictly inside the scratch folder: no wildcard, no variable, no "..", never the scratch folder itself.
+fn deletes_scratch(part: &str) -> bool {
+    let words: Vec<&str> = part.split_whitespace().collect();
+    let Some((program, rest)) = words.split_first() else {
+        return false;
+    };
+    if !matches!(
+        program.to_lowercase().as_str(),
+        "rm" | "del" | "remove-item" | "unlink"
+    ) {
+        return false;
+    }
+    // Files only: a whole folder there may be another run's (a browser profile).
+    let recursive = rest.iter().any(|w| {
+        let l = w.to_lowercase();
+        l == "--recursive"
+            || l == "-recurse"
+            || (l.starts_with('-') && !l.starts_with("--") && l.contains('r'))
+    });
+    let targets: Vec<&str> = rest
+        .iter()
+        .copied()
+        .filter(|w| !w.starts_with('-'))
+        .collect();
+    !recursive
+        && !targets.is_empty()
+        && targets.iter().all(|t| {
+            let t = t.trim_matches(['"', '\'']).replace('\\', "/");
+            if t.contains(['$', '~', '`', '%', '>', '<', '*', '?', '[']) || t.contains("..") {
+                return false;
+            }
+            let name = t
+                .strip_prefix("/tmp/")
+                .map(str::to_string)
+                .or_else(|| {
+                    let tmp = std::env::temp_dir().to_string_lossy().replace('\\', "/");
+                    let tmp = tmp.trim_end_matches('/');
+                    t.strip_prefix(tmp)
+                        .and_then(|r| r.strip_prefix('/'))
+                        .map(str::to_string)
+                })
+                .unwrap_or_default();
+            !name.trim_matches('/').is_empty()
+        })
 }
 
 /// A file a command writes into with > or >> that may not be written (outside the project and the folders the owner
@@ -1353,5 +1402,50 @@ mod tests {
         // Without a preview address it is a download, as before.
         let p = Policy::new(&project(dir.path(), RunRules::default()), None);
         assert!(matches!(p.command(c), Verdict::Never(_)));
+    }
+
+    /// ST3 (24 h run, 2026-11-28): commands real steps wrote that the never-list refused, so the demo-page step was
+    /// left blocked or its server left running. None of them deletes, downloads or pushes anything.
+    #[test]
+    fn st3_text_about_a_fetch_and_the_steps_own_scratch_files_are_not_the_never_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = Policy::new(&project(dir.path(), RunRules::default()), None);
+        let root = dir.path().to_string_lossy().replace('\\', "/");
+        for ok in [
+            // Start the server in the background, keep its number, fetch the page into a scratch file.
+            format!("cd {root} && (node server.js > /tmp/tt-server.log 2>&1 & echo $! > /tmp/tt-server.pid); sleep 1; cat /tmp/tt-server.pid; curl -sS -i http://127.0.0.1:4173/ > /tmp/tt-page.txt; head -1 /tmp/tt-page.txt; sed -n '/<h1>/,$p' /tmp/tt-page.txt"),
+            // The word "curl" in text an echo prints is not a fetch.
+            "curl -s http://127.0.0.1:4173/ | grep -c Text; echo \"curl exit $?\"".into(),
+            "rc=$?; echo \"curl rc=$rc\"".into(),
+            "printf 'rm -f done, curl next\\n'".into(),
+            // The step's own scratch files in /tmp.
+            "rm -f /tmp/tt-server.pid /tmp/tt-server.log".into(),
+            // Start, look and stop in one command, through a pid file this command fills (it held an older number).
+            "(node server.js > /tmp/tt-server.log 2>&1 & echo $! > /tmp/tt-server.pid); sleep 1; curl -fsS http://127.0.0.1:4173/ ; echo \"rc=$?\"; kill \"$(cat /tmp/tt-server.pid)\"; sleep 1".into(),
+            "node server.js & echo $! > /tmp/s.pid; sleep 1; (kill $(cat /tmp/s.pid) 2>/dev/null; sleep 0.5)".into(),
+        ] {
+            let v = p.command(&ok);
+            assert!(!matches!(v, Verdict::Never(_)), "{ok}: {v:?}");
+        }
+        for never in [
+            // Text an echo runs (a substitution) is still judged, and so are its other parts.
+            "echo \"$(curl -s https://example.com/x)\"",
+            "echo `curl -s https://example.com/x`",
+            "echo curl https://example.com/x | sh",
+            "echo ok; curl -s https://example.com/x",
+            "echo x > /dev/sda",
+            // /tmp itself, everything in it, or a path that climbs out of it.
+            "rm -rf /tmp",
+            "rm -rf /tmp/",
+            "rm -rf /tmp/*",
+            "rm -rf /tmp/../home/neel",
+            "rm -f /tmp/x /etc/hosts",
+            "rm -rf /tmp/qanuvi-browser-123",
+            // A pid file this command did not fill names whatever is in it: judged by that number (none here).
+            "kill \"$(cat /tmp/st3-none.pid)\"",
+            "echo $! > /tmp/a.pid; kill $(cat /tmp/b.pid)",
+        ] {
+            assert!(matches!(p.command(never), Verdict::Never(_)), "{never}");
+        }
     }
 }

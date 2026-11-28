@@ -100,6 +100,7 @@ pub fn belongs(pid: u32, root: &Path) -> bool {
 
 /// A stop command part whose every process belongs to the project or the run.
 pub fn stops_own(part: &str, root: &Path) -> bool {
+    let part = part.trim().trim_start_matches(['(', '{', ' ']);
     stop_pids(&with_pid_files(part, root))
         .is_some_and(|pids| pids.iter().all(|&p| belongs(p, root)))
 }
@@ -113,7 +114,22 @@ pub fn stops_own_job(part: &str, whole: &str) -> bool {
         )
         .unwrap()
     });
-    let Some(c) = KILL_VAR.captures(part.trim()) else {
+    // ST3: `(node server.js & echo $! > /tmp/s.pid); ...; kill "$(cat /tmp/s.pid)"`: the pid file this same command
+    // fills from $! (judged before it runs, the file still held an earlier run's number and the stop was refused).
+    static KILL_FILE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"^kill(?:\s+-(?:[0-9]+|[A-Z]+))*\s+"?\$\(\s*cat\s+([^\s)`"]+)\s*\)"?(?:\s*(?:2>\s*/dev/null|>\s*/dev/null\s+2>&1|\|\|\s*true))?$"#,
+        )
+        .unwrap()
+    });
+    // A stop inside a group: `(kill $! 2>/dev/null; sleep 1)`.
+    let part = part.trim().trim_start_matches(['(', '{', ' ']).trim();
+    if let Some(c) = KILL_FILE.captures(part) {
+        let file = regex::escape(&c[1]);
+        return Regex::new(&format!(r#"echo\s+"?\$!"?\s*>\s*{file}(?:$|[\s;&|)])"#))
+            .is_ok_and(|set| set.is_match(whole));
+    }
+    let Some(c) = KILL_VAR.captures(part) else {
         return false;
     };
     if c.get(1).is_some() {

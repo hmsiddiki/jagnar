@@ -28,6 +28,37 @@ pub fn find_browser() -> Option<PathBuf> {
     candidates().into_iter().find(|p| p.is_file())
 }
 
+/// ST3: the browser program itself when the one found is a start script next to it (Brave's
+/// /opt/brave.com/brave/brave-browser runs `"$HERE/brave" "$@" || true`, no exec). Started through the script, the
+/// browser was the script's child: the tie to the tools' process reached only the script, and every browser a killed
+/// agent opened lived on for the rest of a 24 h run. Anything else is returned as it is.
+fn real_program(found: &Path) -> PathBuf {
+    let path = std::fs::canonicalize(found).unwrap_or_else(|_| found.to_path_buf());
+    let mut head = [0u8; 2];
+    let script = std::fs::File::open(&path)
+        .and_then(|mut f| f.read_exact(&mut head))
+        .is_ok()
+        && &head == b"#!";
+    if !script {
+        return path;
+    }
+    let Some(dir) = path.parent() else {
+        return path;
+    };
+    for name in ["brave", "chrome", "chromium", "msedge"] {
+        let p = dir.join(name);
+        let mut magic = [0u8; 4];
+        if std::fs::File::open(&p)
+            .and_then(|mut f| f.read_exact(&mut magic))
+            .is_ok()
+            && &magic == b"\x7fELF"
+        {
+            return p;
+        }
+    }
+    path
+}
+
 fn candidates() -> Vec<PathBuf> {
     let mut out = Vec::new();
     if cfg!(windows) {
@@ -371,6 +402,11 @@ impl Browser {
             uuid::Uuid::new_v4().simple()
         ));
         std::fs::create_dir_all(&profile).map_err(|e| e.to_string())?;
+        let exe = if cfg!(target_os = "linux") {
+            real_program(&exe)
+        } else {
+            exe
+        };
         let mut cmd = Command::new(&exe);
         cmd.args([
             "--headless=new",
@@ -943,6 +979,24 @@ pub fn save_jpeg(base64_data: &str, file: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ST3: a start script with the browser program next to it is passed over for the program; anything else stays.
+    #[test]
+    fn a_start_script_next_to_the_browser_is_passed_over_for_the_browser_itself() {
+        let d = tempfile::tempdir().unwrap();
+        let script = d.path().join("brave-browser");
+        std::fs::write(&script, "#!/bin/bash\n\"$HERE/brave\" \"$@\" || true\n").unwrap();
+        let real = d.path().join("brave");
+        std::fs::write(&real, b"\x7fELF\x02\x01\x01").unwrap();
+        let canon = |p: &Path| std::fs::canonicalize(p).unwrap();
+        assert_eq!(real_program(&script), canon(&real));
+        // The program itself, and a script with no browser next to it, stay as they are.
+        assert_eq!(real_program(&real), canon(&real));
+        let lone = tempfile::tempdir().unwrap();
+        let other = lone.path().join("google-chrome");
+        std::fs::write(&other, "#!/bin/sh\nexec chrome \"$@\"\n").unwrap();
+        assert_eq!(real_program(&other), canon(&other));
+    }
 
     /// The processes in a process group (Linux), waiting a moment for ended ones to be reaped.
     #[cfg(target_os = "linux")]

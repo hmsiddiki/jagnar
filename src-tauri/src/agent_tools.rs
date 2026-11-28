@@ -794,8 +794,62 @@ pub fn without_heredocs(command: &str) -> String {
     out.join("\n")
 }
 
+/// ST3: a command with the quoted text of its echo and printf parts left out (`echo "curl rc=$rc"` prints the word,
+/// it fetches nothing). A part with a substitution ($( ) or backticks) is kept whole: what that runs is judged.
+pub fn without_printed_text(command: &str) -> String {
+    fn tidy(seg: &str) -> String {
+        let head = seg.trim_start_matches([' ', '\t', '(', '{']).to_lowercase();
+        let prints = ["echo", "printf"].iter().any(|w| {
+            head.strip_prefix(w)
+                .is_some_and(|r| r.is_empty() || r.starts_with([' ', '\t']))
+        });
+        if !prints || seg.contains("$(") || seg.contains('`') {
+            return seg.to_string();
+        }
+        let mut out = String::with_capacity(seg.len());
+        let mut quote: Option<char> = None;
+        for c in seg.chars() {
+            match quote {
+                Some(q) if c == q => {
+                    quote = None;
+                    out.push(c);
+                }
+                Some(_) => {}
+                None => {
+                    if c == '"' || c == '\'' {
+                        quote = Some(c);
+                    }
+                    out.push(c);
+                }
+            }
+        }
+        out
+    }
+    let mut out = String::with_capacity(command.len());
+    let mut seg = String::new();
+    let mut quote: Option<char> = None;
+    for c in command.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if matches!(c, ';' | '\n' | '|' | '&') => {
+                out.push_str(&tidy(&seg));
+                out.push(c);
+                seg.clear();
+                continue;
+            }
+            None => {}
+        }
+        seg.push(c);
+    }
+    out.push_str(&tidy(&seg));
+    out
+}
+
 /// risky(), with more hosts that count as this computer (bg5: the project's own preview site).
 pub fn risky_with(command: &str, local_hosts: &[&str]) -> bool {
+    let command = without_printed_text(command);
     // bg3: the null device is not a disk ("> /dev/" is on the list for writing over one).
     let c = command.to_lowercase().replace("> /dev/null", "");
     // PM d: a fetch from this computer is reading; a part that fetches from anywhere else is still a download.
