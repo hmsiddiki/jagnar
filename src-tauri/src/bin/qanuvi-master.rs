@@ -113,7 +113,8 @@ fn main() {
                 &qanuvi_lib::master::accounts_at(&data),
                 site,
                 args.iter().any(|a| a == "--password-stdin"),
-            ),
+            )
+            .inspect(|_| qanuvi_lib::master::report_device_at(&data)),
             Some("logout") => {
                 qanuvi_lib::account::cli_logout(&qanuvi_lib::master::accounts_at(&data), site)
             }

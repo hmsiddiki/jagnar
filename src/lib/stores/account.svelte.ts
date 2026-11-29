@@ -19,6 +19,22 @@ export interface Account {
   via: string;
 }
 
+/** O1-D: one device signed in to the account, as the site lists it. */
+export interface Device {
+  id: string;
+  name: string;
+  system: string;
+  /** "desktop" or "server". */
+  kind: string;
+  version: string;
+  signed_in: number;
+  seen: number;
+  /** "browser" or "password" (an application password). */
+  via: string;
+  /** The machine that asked. */
+  this: boolean;
+}
+
 interface Begun {
   url: string;
   state: string;
@@ -95,9 +111,60 @@ class AccountStore {
     try {
       await callOn(machine, "account_sign_out", {});
       this.#set(machine, null);
+      this.#devices = { ...this.#devices, [key(machine)]: [] };
     } catch (e) {
       this.#errors = { ...this.#errors, [key(machine)]: errorText(e) };
     }
+  }
+
+  // ---------------------------------------------------------------- O1-D: your devices
+
+  #devices = $state<Record<string, Device[]>>({});
+  #deviceErrors = $state<Record<string, string>>({});
+
+  /** The account's devices, as the shown machine's sign-in sees them (this machine first). */
+  get devices(): Device[] {
+    return this.#devices[key(switcher.shown)] ?? [];
+  }
+
+  get devicesError(): string {
+    return this.#deviceErrors[key(switcher.shown)] ?? "";
+  }
+
+  /** One devices call: the new list, or why not. Signed out by the site: the account goes too, and says why. */
+  async #devicesCall(machine: string | null, cmd: string, args: Record<string, unknown>): Promise<boolean> {
+    const k = key(machine);
+    try {
+      const list = await callOn<Device[]>(machine, cmd, args);
+      this.#devices = { ...this.#devices, [k]: Array.isArray(list) ? list : [] };
+      this.#deviceErrors = { ...this.#deviceErrors, [k]: "" };
+      return true;
+    } catch (e) {
+      const why = errorText(e);
+      if (signedOut(why)) {
+        this.#set(machine, null, why.startsWith("Signed out by the site") ? why : "");
+        this.#devices = { ...this.#devices, [k]: [] };
+      } else {
+        this.#deviceErrors = { ...this.#deviceErrors, [k]: why };
+      }
+      return false;
+    }
+  }
+
+  async loadDevices(machine: string | null = switcher.shown): Promise<void> {
+    await this.#devicesCall(machine, "account_devices", {});
+  }
+
+  /** Renames a device of the account; answers "" or why not. */
+  async renameDevice(id: string, name: string, machine: string | null = switcher.shown): Promise<string> {
+    if (!name.trim()) return "Give the device a name.";
+    const ok = await this.#devicesCall(machine, "account_device_rename", { id, name: name.trim() });
+    return ok ? "" : this.#deviceErrors[key(machine)] || "Not renamed.";
+  }
+
+  /** Signs another device out (this one signs out with signOut). */
+  async signOutDevice(id: string, machine: string | null = switcher.shown): Promise<void> {
+    await this.#devicesCall(machine, "account_device_sign_out", { id });
   }
 }
 

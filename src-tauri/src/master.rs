@@ -513,7 +513,31 @@ impl Master {
                 let (site, client) = crate::account::home();
                 to(self.accounts.begin(&site, &client))
             }
-            "account_finish" => to(self.accounts.finish(&s(args, "state"), &s(args, "code"))),
+            "account_finish" => {
+                let who = self.accounts.finish(&s(args, "state"), &s(args, "code"));
+                if who.is_ok() {
+                    // O1-D: on the account's devices list at once, not only at the next hourly report.
+                    let _ = self.report_device();
+                }
+                to(who)
+            }
+            // O1-D: the account's devices; rename one; sign another out.
+            "account_devices" => {
+                let (site, client) = crate::account::home();
+                to(self.accounts.devices(&site, &client))
+            }
+            "account_device_rename" => {
+                let (site, client) = crate::account::home();
+                to(self
+                    .accounts
+                    .device_rename(&site, &client, &s(args, "id"), &s(args, "name")))
+            }
+            "account_device_sign_out" => {
+                let (site, client) = crate::account::home();
+                to(self
+                    .accounts
+                    .device_sign_out(&site, &client, &s(args, "id")))
+            }
             "account_me" => {
                 let (site, client) = crate::account::home();
                 to(self.accounts.me_at(&site, &client))
@@ -1646,6 +1670,53 @@ impl Master {
         })
     }
 
+    /// O1-D: tells the account site who this machine is (name, system, version). Signed in elsewhere or not at all:
+    /// nothing is sent. Signed out on the website (or from another device): the sign-in is forgotten and the Inbox
+    /// says so once.
+    pub fn report_device(&self) -> Result<(), String> {
+        let (site, client) = crate::account::home();
+        if self.accounts.kept_via(&site).is_empty() {
+            return Ok(());
+        }
+        let info = crate::account::DeviceInfo::this_device(&self.machine_id);
+        match self.accounts.device_report(&site, &client, &info) {
+            Ok(_) => {
+                // Signed in again: an old "signed out" line has had its say.
+                if crate::inbox::resolve(&self.db, "account-signed-out").unwrap_or(false) {
+                    (self.inbox_teller())(&json!({"change": "remove", "item": null}));
+                }
+                Ok(())
+            }
+            Err(e) if crate::account::is_signed_out_by_site(&e) => {
+                self.tell_signed_out(&site);
+                Err(e)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// O1-D: one Inbox line that this machine was signed out of its Qanuvi account by the site.
+    fn tell_signed_out(&self, site: &str) {
+        let host = site
+            .trim_start_matches("https://")
+            .trim_start_matches("http://");
+        let item = crate::inbox::NewItem {
+            kind_of: "info".into(),
+            kind: "account".into(),
+            title: format!("Signed out from {host}"),
+            text: format!(
+                "This machine was signed out of its Qanuvi account, on {host} or from another device. Sign in again under Settings, Account to use it here."
+            ),
+            key: Some("account-signed-out".into()),
+            open: None,
+            form: None,
+            source: None,
+        };
+        if let Ok((added, new)) = crate::inbox::add_new(&self.db, &item) {
+            (self.inbox_teller())(&json!({"change": "add", "item": added, "new": new}));
+        }
+    }
+
     /// What works on this master now: agent sessions working, and plan runs going (M5a: said before it all stops).
     pub fn work(&self) -> (i64, usize) {
         (agent::working_count(&self.db), self.runs.active().len())
@@ -2440,6 +2511,14 @@ pub fn accounts_at(dir: &Path) -> crate::account::Accounts {
     accounts_for(dir, &crate::machine::lasting_id(dir), on_app_data(dir))
 }
 
+/// O1-D, after `qanuvi-master login`: the server shows on the account's devices list at once. Quiet on failure (the
+/// running master reports again within the hour).
+pub fn report_device_at(dir: &Path) {
+    let (site, client) = crate::account::home();
+    let info = crate::account::DeviceInfo::this_device(&crate::machine::lasting_id(dir));
+    let _ = accounts_at(dir).device_report(&site, &client, &info);
+}
+
 /// Called by the desktop app at start-up on its data folder. A master on it keeps This PC's names and account, and
 /// leaves to the app what the app still holds until M5 (its running sessions and runs, a booked restore, This PC's
 /// server connections); since M4b it runs This PC's background jobs.
@@ -2550,6 +2629,19 @@ pub fn serve_core(dir: &Path) -> Result<(), String> {
         }
     });
     master.resume_cut_off();
+    // O1-D: a minute after start, then every hour, this machine tells the account site who it is; that same call is
+    // how it learns it was signed out on the website.
+    let me = Arc::downgrade(&master);
+    std::thread::spawn(move || {
+        let every = crate::account::device_check_every();
+        std::thread::sleep(every.min(Duration::from_secs(60)));
+        loop {
+            let Some(m) = me.upgrade() else { return };
+            let _ = m.report_device();
+            drop(m);
+            std::thread::sleep(every);
+        }
+    });
     // The daily backup (24z3 D3), as in the desktop app: checked 2 minutes after start, then every hour. On the app's
     // own data (M4b) these are This PC's backups: the app's folder, with its window storage, as the app made them.
     let backup_dir = dir.to_path_buf();

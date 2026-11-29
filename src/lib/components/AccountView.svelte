@@ -9,9 +9,51 @@
   import { account } from "$lib/stores/account.svelte";
   import { shownPlace, shownPlaceTitle } from "$lib/remote";
   import { switcher } from "$lib/stores/switcher.svelte";
+  import { ask } from "$lib/stores/confirm.svelte";
+  import type { Device } from "$lib/stores/account.svelte";
 
   let place = $derived((void switcher.shown, shownPlace()));
   let master = $derived(switcher.shown !== null);
+
+  // O1-D: the account's devices, loaded when a signed-in account shows (and again for another shown machine).
+  let signedIn = $derived(account.account ? `${switcher.shown ?? ""}|${account.account.user_id}` : "");
+  $effect(() => {
+    if (signedIn) void account.loadDevices();
+  });
+
+  let renaming = $state<string | null>(null);
+  let newName = $state("");
+  let renameError = $state("");
+
+  function startRename(d: Device) {
+    renaming = d.id;
+    newName = d.name;
+    renameError = "";
+  }
+
+  async function saveRename(id: string) {
+    renameError = await account.renameDevice(id, newName);
+    if (!renameError) renaming = null;
+  }
+
+  async function signOutDevice(d: Device) {
+    const ok = await ask(
+      `Sign ${d.name || "this device"} out of your Qanuvi account? It stops using the account until it signs in again.`,
+      {
+        title: "Sign out a device",
+        okLabel: "Sign out",
+        cancelLabel: "Keep",
+      },
+    );
+    if (ok) await account.signOutDevice(d.id);
+  }
+
+  const when = (t: number) =>
+    t ? new Date(t * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "not yet";
+  const about = (d: Device) =>
+    [d.system, d.kind === "server" ? "server" : "", d.version ? `Qanuvi ${d.version}` : "", `last seen ${when(d.seen)}`]
+      .filter(Boolean)
+      .join(" · ");
 </script>
 
 <div class="account">
@@ -28,13 +70,50 @@
       <button type="button" class="btn" onclick={() => account.signOut()}>Sign out</button>
       {#if account.account.via === "password"}
         <p class="muted small">
-          Signed in on {place} with an application password (qanuvi-master login). Signing out forgets it there; the password
-          itself stays on qanuvi.com until you remove it under Machine passwords.
+          Signed in on {place} with an application password (qanuvi-master login). Signing out takes {place} off your devices
+          and removes that password on qanuvi.com.
         </p>
       {:else}
-        <p class="muted small">Signing out also ends the sign-in of {place} at qanuvi.com.</p>
+        <p class="muted small">Signing out ends the sign-in of {place} at qanuvi.com and takes it off your devices.</p>
       {/if}
     </div>
+
+    <h3 class="devices-title">Your devices</h3>
+    <p class="muted small">
+      Every computer and server signed in to this account. Also on qanuvi.com under Account, Devices.
+    </p>
+    {#if account.devices.length}
+      <ul class="devices">
+        {#each account.devices as d (d.id)}
+          <li>
+            <div class="device-main">
+              {#if renaming === d.id}
+                <form class="rename" onsubmit={(e) => (e.preventDefault(), saveRename(d.id))}>
+                  <!-- svelte-ignore a11y_autofocus -->
+                  <input bind:value={newName} maxlength="60" aria-label="New name" autofocus />
+                  <button type="submit" class="btn small-btn">Save</button>
+                  <button type="button" class="btn small-btn" onclick={() => (renaming = null)}>Cancel</button>
+                </form>
+                {#if renameError}<p class="error">{renameError}</p>{/if}
+              {:else}
+                <strong>{d.name || "Unknown device"}</strong>
+                {#if d.this}<span class="this">This device</span>{/if}
+              {/if}
+              <span class="muted small">{about(d)}</span>
+            </div>
+            {#if renaming !== d.id}
+              <button type="button" class="btn small-btn" onclick={() => startRename(d)}>Rename</button>
+              {#if !d.this}
+                <button type="button" class="btn small-btn" onclick={() => signOutDevice(d)}>Sign out</button>
+              {/if}
+            {/if}
+          </li>
+        {/each}
+      </ul>
+    {:else if !account.devicesError}
+      <p class="muted small">Loading…</p>
+    {/if}
+    {#if shownError(account.devicesError)}<p class="error">{shownError(account.devicesError)}</p>{/if}
   {:else}
     <p class="lead">
       Sign in with your Qanuvi account to reach your computers from anywhere, use the phone app and keep your settings
@@ -177,5 +256,63 @@
     to {
       transform: rotate(360deg);
     }
+  }
+
+  .devices-title {
+    margin: var(--qx-space-4, 20px) 0 2px;
+    font-size: 13px;
+  }
+
+  .devices {
+    max-width: 620px;
+    margin: var(--qx-space-2) 0 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .devices li {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    padding: 8px 0;
+    border-top: 1px solid var(--qx-border);
+  }
+
+  .device-main {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .this {
+    width: fit-content;
+    margin-top: 2px;
+    padding: 0 6px;
+    border-radius: 8px;
+    background: var(--qx-accent);
+    color: #fff;
+    font-size: 10px;
+  }
+
+  .small-btn {
+    height: 26px;
+    margin: 0;
+    padding: 0 10px;
+  }
+
+  .rename {
+    display: flex;
+    gap: 6px;
+  }
+
+  .rename input {
+    width: 14em;
+    padding: 2px 6px;
+    border: 1px solid var(--qx-border);
+    border-radius: var(--qx-radius-button);
+    background: transparent;
+    color: var(--qx-text);
+    font: inherit;
   }
 </style>

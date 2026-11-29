@@ -63,3 +63,63 @@ describe("account per machine", () => {
     expect(account.accountOn("vps")).toBeNull();
   });
 });
+
+describe("your devices (O1-D)", () => {
+  const pc = {
+    id: "s-1",
+    name: "Office PC",
+    system: "Windows",
+    kind: "desktop",
+    version: "0.1.60",
+    signed_in: 1,
+    seen: 2,
+    via: "browser",
+    this: true,
+  };
+  const laptop = { ...pc, id: "s-2", name: "Laptop", system: "Linux", this: false };
+
+  it("lists, renames and signs out devices through the shown machine's sign-in", async () => {
+    answers["vps account_devices"] = [pc, laptop];
+    await account.loadDevices();
+    expect(account.devices.map((d) => d.name)).toEqual(["Office PC", "Laptop"]);
+    switcher.shown = null;
+    expect(account.devices, "This PC's own list").toEqual([]);
+    switcher.shown = "vps";
+
+    answers["vps account_device_rename"] = [pc, { ...laptop, name: "Zorin" }];
+    expect(await account.renameDevice("s-2", " Zorin ")).toBe("");
+    expect(account.devices[1].name).toBe("Zorin");
+    expect(await account.renameDevice("s-2", "  "), "an empty name is not sent").toMatch(/name/);
+
+    answers["vps account_device_rename"] = new Error("That device is not signed in any more.");
+    expect(await account.renameDevice("s-9", "Gone")).toBe("That device is not signed in any more.");
+
+    answers["vps account_device_sign_out"] = [pc];
+    await account.signOutDevice("s-2");
+    expect(account.devices.map((d) => d.id)).toEqual(["s-1"]);
+    expect(account.devicesError).toBe("");
+    expect(calls.filter((c) => c.startsWith("vps account_device_"))).toEqual([
+      "vps account_device_rename",
+      "vps account_device_rename",
+      "vps account_device_sign_out",
+    ]);
+  });
+
+  it("signed out on the website: the account and its list go, and it says why", async () => {
+    answers["vps account_finish"] = owner;
+    answers["vps account_begin"] = { url: "u", state: "st" };
+    await account.signIn("vps");
+    answers["vps account_devices"] = new Error("Signed out by the site: Authentication failed.");
+    await account.loadDevices("vps");
+    expect(account.accountOn("vps")).toBeNull();
+    expect(account.devices).toEqual([]);
+    expect(account.error).toMatch(/Signed out by the site/);
+  });
+
+  it("signing this machine out empties its list", async () => {
+    answers["vps account_devices"] = [pc];
+    await account.loadDevices("vps");
+    await account.signOut("vps");
+    expect(account.devices).toEqual([]);
+  });
+});

@@ -694,10 +694,12 @@ impl Accounts {
         }
     }
 
-    /// Signs out: a browser sign-in is revoked at the site; an application password stays on the site until it is
-    /// removed there. Either way this machine forgets it.
+    /// Signs out: the device leaves the account's list at the site (O1-D; a server's application password is removed
+    /// there with it), a browser sign-in is also revoked, and this machine forgets it. Offline, it is forgotten here
+    /// all the same.
     pub fn sign_out(&self, site: &str, client_id: &str) -> Result<(), String> {
         let site = site_url(site)?;
+        let _ = self.call_site(&site, client_id, "DELETE", "devices/me", None);
         if let Some(Kept::Browser { refresh }) = self.keep.read(&site) {
             let _ = post_form(
                 &format!("{site}/api/qlopy/v1/oauth/revoke"),
@@ -715,6 +717,164 @@ impl Accounts {
             .and_then(|s| self.keep.read(&s))
             .map(|k| k.via())
             .unwrap_or("")
+    }
+
+    /// O1-D: one call to the site's devices API (`/api/qanuvi/v1/<path>`) as this machine's sign-in. A refused sign-in
+    /// (signed out on the website or from another device) is forgotten here and answered as "Signed out by the site".
+    fn call_site(
+        &self,
+        site: &str,
+        client_id: &str,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Value, String> {
+        let site = site_url(site)?;
+        let auth = match self.keep.read(&site) {
+            None => return Err("Not signed in.".into()),
+            Some(Kept::Browser { refresh }) => {
+                format!("Bearer {}", self.access(&site, client_id.trim(), &refresh)?)
+            }
+            Some(Kept::Password { login, password }) => basic(&login, &password),
+        };
+        let url = format!("{site}/api/qanuvi/v1/{path}");
+        let a = agent();
+        let sent = match (method, body) {
+            ("GET", _) => a.get(&url).header("Authorization", &auth).call(),
+            ("DELETE", _) => a.delete(&url).header("Authorization", &auth).call(),
+            (m, b) => {
+                let text = b.map(Value::to_string).unwrap_or_else(|| "{}".into());
+                let req = if m == "PUT" {
+                    a.put(&url)
+                } else {
+                    a.patch(&url)
+                };
+                req.header("Authorization", &auth)
+                    .header("Content-Type", "application/json")
+                    .send(text)
+            }
+        };
+        let mut res = sent.map_err(|e| format!("The site could not be reached: {e}"))?;
+        let status = res.status().as_u16();
+        let text = res.body_mut().read_to_string().unwrap_or_default();
+        let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        let why = v["error"]["message"]
+            .as_str()
+            .map(String::from)
+            .unwrap_or_else(|| token_error(&v));
+        match status {
+            200..=299 => Ok(v),
+            401 => {
+                *self.session.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                let _ = self.keep.forget(&site);
+                Err(format!("Signed out by the site: {why}"))
+            }
+            _ => Err(why),
+        }
+    }
+
+    /// O1-D: this machine tells the site who it is (after a sign-in, at start and every hour); answers its row.
+    pub fn device_report(
+        &self,
+        site: &str,
+        client_id: &str,
+        info: &DeviceInfo,
+    ) -> Result<Value, String> {
+        let body = serde_json::to_value(info).map_err(|e| e.to_string())?;
+        self.call_site(site, client_id, "PUT", "devices/me", Some(&body))
+    }
+
+    /// O1-D: the account's signed-in devices (this one has "this": true).
+    pub fn devices(&self, site: &str, client_id: &str) -> Result<Value, String> {
+        self.call_site(site, client_id, "GET", "devices", None)
+    }
+
+    /// O1-D: renames a device of the account; answers the list.
+    pub fn device_rename(
+        &self,
+        site: &str,
+        client_id: &str,
+        id: &str,
+        name: &str,
+    ) -> Result<Value, String> {
+        let id = device_id(id)?;
+        let body = serde_json::json!({ "name": name.trim() });
+        self.call_site(
+            site,
+            client_id,
+            "PATCH",
+            &format!("devices/{id}"),
+            Some(&body),
+        )
+    }
+
+    /// O1-D: signs another device of the account out; answers the list.
+    pub fn device_sign_out(&self, site: &str, client_id: &str, id: &str) -> Result<Value, String> {
+        let id = device_id(id)?;
+        self.call_site(site, client_id, "DELETE", &format!("devices/{id}"), None)
+    }
+}
+
+/// A device id as the site makes them ("s-" or "p-" and hex), so nothing else goes into an address.
+fn device_id(id: &str) -> Result<&str, String> {
+    let ok = id.len() <= 20
+        && (id.starts_with("s-") || id.starts_with("p-"))
+        && id.len() > 2
+        && id[2..].bytes().all(|b| b.is_ascii_hexdigit());
+    if ok {
+        Ok(id)
+    } else {
+        Err("That is not a device of this account.".into())
+    }
+}
+
+/// O1-D: how often a master tells the site who it is (and so finds out it was signed out): every hour, or every
+/// QANUVI_DEVICE_CHECK_SECS seconds (at least 5) for a test.
+pub fn device_check_every() -> Duration {
+    std::env::var("QANUVI_DEVICE_CHECK_SECS")
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .map(|s| Duration::from_secs(s.max(5)))
+        .unwrap_or(Duration::from_secs(3600))
+}
+
+/// Whether an error says the site ended this machine's sign-in (signed out on the website or elsewhere).
+pub fn is_signed_out_by_site(e: &str) -> bool {
+    e.starts_with("Signed out by the site")
+}
+
+/// O1-D: what a machine tells the site about itself.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DeviceInfo {
+    pub name: String,
+    pub system: String,
+    /// "desktop" (the app) or "server" (a master without a window).
+    pub kind: String,
+    pub version: String,
+    /// The master's lasting machine id: one machine keeps one row on the site.
+    pub machine: String,
+}
+
+impl DeviceInfo {
+    pub fn this_device(machine_id: &str) -> Self {
+        let system = match std::env::consts::OS {
+            "windows" => "Windows",
+            "macos" => "macOS",
+            "linux" => "Linux",
+            other => other,
+        };
+        Self {
+            name: crate::master::hostname(),
+            system: system.into(),
+            kind: if cfg!(feature = "desktop") {
+                "desktop"
+            } else {
+                "server"
+            }
+            .into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            machine: machine_id.into(),
+        }
     }
 }
 
@@ -878,9 +1038,9 @@ pub fn cli_logout(accounts: &Accounts, site: Option<&str>) -> Result<(), String>
         match via {
             "" => format!("Not signed in to {site}."),
             "password" => format!(
-                "Signed out of {site}. The application password stays on the site until you remove it there."
+                "Signed out of {site}. This machine is off your devices there, and its application password is removed."
             ),
-            _ => format!("Signed out of {site}."),
+            _ => format!("Signed out of {site}. This machine is off your devices there."),
         }
     );
     Ok(())
@@ -997,6 +1157,7 @@ mod tests {
         std::thread::spawn(move || {
             let mut challenge = String::new();
             let mut refresh = "r1".to_string();
+            let mut signed_out = false;
             for stream in l.incoming().flatten() {
                 let mut s = stream;
                 // The whole request: the headers, then as much body as Content-Length says.
@@ -1067,6 +1228,40 @@ mod tests {
                 } else if line.starts_with("POST /api/qlopy/v1/oauth/revoke") {
                     log2.lock().unwrap().push(format!("revoke {}", f("token")));
                     (200, "{}".to_string())
+                } else if line.starts_with("SIGNEDOUT") {
+                    // O1-D: the owner signs this device out on the website.
+                    signed_out = true;
+                    (200, "{}".to_string())
+                } else if line.contains(" /api/qanuvi/v1/devices") {
+                    let authed = !signed_out
+                        && (req.contains("Bearer a1")
+                            || req.contains("Bearer a2")
+                            || req.contains(&basic("owner", "good-pw")));
+                    let what = line.split(' ').take(2).collect::<Vec<_>>().join(" ");
+                    if !authed {
+                        (
+                            401,
+                            r#"{"error":{"code":"invalid_credentials","message":"Authentication failed.","status":401}}"#
+                                .to_string(),
+                        )
+                    } else {
+                        log2.lock()
+                            .unwrap()
+                            .push(format!("{what} {body}").trim().to_string());
+                        let list = r#"[{"id":"s-1","name":"Test PC","this":true},{"id":"s-2","name":"Laptop","this":false}]"#;
+                        match what.as_str() {
+                            "PUT /api/qanuvi/v1/devices/me" => {
+                                (200, r#"{"id":"s-1","name":"Test PC","this":true}"#.to_string())
+                            }
+                            "DELETE /api/qanuvi/v1/devices/me" => (200, "{}".to_string()),
+                            "PATCH /api/qanuvi/v1/devices/s-9" => (
+                                400,
+                                r#"{"error":{"code":"invalid","message":"That device is not signed in any more.","status":400}}"#
+                                    .to_string(),
+                            ),
+                            _ => (200, list.to_string()),
+                        }
+                    }
                 } else {
                     (404, "{}".to_string())
                 };
@@ -1150,12 +1345,19 @@ mod tests {
             "Test Owner",
             "after a restart, from the kept sign-in"
         );
-        // Signing out revokes the newest refresh token, read from the file.
+        // Signing out leaves the devices list (O1-D; its access token had run out, so one more refresh), then revokes
+        // the newest refresh token, read from the file.
         master.sign_out(&site, "qanuvi-test").unwrap();
         let calls = log.lock().unwrap().clone();
         assert_eq!(
             calls,
-            vec!["authorization_code", "refresh_token", "revoke r2"]
+            vec![
+                "authorization_code",
+                "refresh_token",
+                "refresh_token",
+                "DELETE /api/qanuvi/v1/devices/me",
+                "revoke r2"
+            ]
         );
         assert!(!file.exists(), "nothing kept after signing out");
         assert_eq!(
@@ -1165,7 +1367,8 @@ mod tests {
     }
 
     /// `qanuvi-master login`: an application password is checked at the site before it is kept, sent as HTTP Basic,
-    /// and signing out forgets it here without a revoke (it stays on the site until removed there).
+    /// and signing out forgets it here without an OAuth revoke (the site removes the password when the device leaves
+    /// its list: DELETE devices/me, O1-D).
     #[test]
     fn an_application_password_signs_a_master_in() {
         let (site, log) = fake_site();
@@ -1196,6 +1399,99 @@ mod tests {
             !log.lock().unwrap().iter().any(|c| c.starts_with("revoke")),
             "an application password is not revoked from here"
         );
+    }
+
+    fn device() -> DeviceInfo {
+        DeviceInfo {
+            name: "Test PC".into(),
+            system: "Windows".into(),
+            kind: "desktop".into(),
+            version: "0.1.60".into(),
+            machine: "m-1".into(),
+        }
+    }
+
+    /// O1-D: a signed-in machine says who it is, lists the account's devices, renames and signs out another one, and
+    /// signing out here takes it off the list at the site (DELETE devices/me) before it forgets the sign-in.
+    #[test]
+    fn o1d_devices_are_reported_listed_renamed_and_signed_out() {
+        let (site, log) = fake_site();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(KEPT_FILE);
+        let a = Accounts::in_file(file.clone());
+        assert_eq!(
+            a.device_report(&site, "x", &device()).unwrap_err(),
+            "Not signed in.",
+            "nothing is sent without a sign-in"
+        );
+        a.login(&site, "owner", "good-pw").unwrap();
+        let me = a.device_report(&site, "x", &device()).unwrap();
+        assert_eq!(me["id"], "s-1");
+        let list = a.devices(&site, "x").unwrap();
+        assert_eq!(list.as_array().unwrap().len(), 2);
+        a.device_rename(&site, "x", "s-2", "Zorin laptop").unwrap();
+        assert_eq!(
+            a.device_rename(&site, "x", "s-9", "Gone").unwrap_err(),
+            "That device is not signed in any more.",
+            "the site's own words come through"
+        );
+        a.device_sign_out(&site, "x", "s-2").unwrap();
+        assert!(
+            a.device_rename(&site, "x", "../users", "x").is_err(),
+            "only device ids go into the address"
+        );
+        a.sign_out(&site, "x").unwrap();
+        assert!(!file.exists());
+        let calls = log.lock().unwrap().clone();
+        let put = calls
+            .iter()
+            .find(|c| c.starts_with("PUT /api/qanuvi/v1/devices/me"))
+            .unwrap();
+        for part in [
+            r#""name":"Test PC""#,
+            r#""machine":"m-1""#,
+            r#""kind":"desktop""#,
+            r#""version":"0.1.60""#,
+        ] {
+            assert!(put.contains(part), "{put}");
+        }
+        assert!(calls.iter().any(
+            |c| c.starts_with("PATCH /api/qanuvi/v1/devices/s-2") && c.contains("Zorin laptop")
+        ));
+        assert!(calls.contains(&"DELETE /api/qanuvi/v1/devices/s-2".to_string()));
+        assert_eq!(
+            calls.last().map(String::as_str),
+            Some("DELETE /api/qanuvi/v1/devices/me"),
+            "signing out here takes this device off the list"
+        );
+    }
+
+    /// O1-D: signed out on the website, the machine finds out on its next call, forgets the sign-in and says so.
+    #[test]
+    fn o1d_a_device_signed_out_on_the_website_finds_out_and_forgets_it() {
+        let (site, _log) = fake_site();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(KEPT_FILE);
+        let a = Accounts::in_file(file.clone());
+        a.login(&site, "owner", "good-pw").unwrap();
+        a.device_report(&site, "x", &device()).unwrap();
+        let mut s = std::net::TcpStream::connect(site.trim_start_matches("http://")).unwrap();
+        write!(s, "SIGNEDOUT\r\n\r\n").unwrap();
+        drop(s);
+        std::thread::sleep(Duration::from_millis(100));
+        let e = a.device_report(&site, "x", &device()).unwrap_err();
+        assert!(is_signed_out_by_site(&e), "{e}");
+        assert!(!file.exists(), "the sign-in is forgotten");
+        assert_eq!(a.me_at(&site, "x").unwrap_err(), "Not signed in.");
+    }
+
+    #[test]
+    fn this_device_names_the_system_and_kind() {
+        let d = DeviceInfo::this_device("m-7");
+        assert_eq!(d.machine, "m-7");
+        assert!(["Windows", "macOS", "Linux"].contains(&d.system.as_str()) || !d.system.is_empty());
+        assert!(d.kind == "desktop" || d.kind == "server");
+        assert_eq!(d.version, env!("CARGO_PKG_VERSION"));
     }
 
     #[test]
