@@ -87,8 +87,8 @@ export function connectedText(st: Pick<RelayStatus, "road"> & { relay?: string }
   return "Connected to the relay";
 }
 
-/** Relay kit K5/K6: the kit for running your own relay, on the update channel (moves to qanuvi.com with it). */
-export const RELAY_KIT_URL = "https://qlopy.top/qanuvi-updates/dev/qanuvi-relay-kit-linux-x86_64.tar.gz";
+/** Relay kit K5/K6: the kit for running your own relay, on the update channel at qanuvi.com's download site (O1 d). */
+export const RELAY_KIT_URL = "https://download.qanuvi.com/releases/qanuvi-relay-kit-linux-x86_64.tar.gz";
 
 /** 24rl A1: Qanuvi's relay, used when no relay is given (the master has the same default). */
 export const DEFAULT_RELAY = "wss://relay.qanuvi.com";

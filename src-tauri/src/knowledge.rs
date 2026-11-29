@@ -9,8 +9,15 @@ use std::time::Duration;
 /// The public key that signs Qanuvi's knowledge files (base64). The private key stays with the publisher.
 pub const PUBLIC_KEY: &str = "ZVkoC8pbZs5CvTyph593L5rYW4NUKdR/c0rTsXUOfaY=";
 
-/// Where the knowledge file is published (the test host until qanuvi.com is up).
-pub const DEFAULT_URL: &str = "https://qlopy.top/qanuvi-updates/knowledge.json";
+/// Where the knowledge file is published: qanuvi.com's download site (O1 d).
+pub const DEFAULT_URL: &str = "https://download.qanuvi.com/releases/knowledge.json";
+/// Where it was before the move, tried when the first does not answer.
+pub const OLD_URL: &str = "https://qlopy.top/qanuvi-updates/knowledge.json";
+
+/// The built-in knowledge file: from qanuvi.com's download site, else from where it was before the move.
+pub fn fetch_default() -> Result<String, String> {
+    fetch(DEFAULT_URL, PUBLIC_KEY).or_else(|first| fetch(OLD_URL, PUBLIC_KEY).map_err(|_| first))
+}
 
 /// Knowledge files stay small; anything bigger is refused.
 const MAX_BYTES: u64 = 1024 * 1024;

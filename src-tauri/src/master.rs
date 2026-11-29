@@ -1223,12 +1223,11 @@ impl Master {
             }
             "knowledge_fetch" => {
                 let url = s(args, "url");
-                let url = if url.trim().is_empty() {
-                    crate::knowledge::DEFAULT_URL.to_string()
+                to(if url.trim().is_empty() {
+                    crate::knowledge::fetch_default()
                 } else {
-                    url
-                };
-                to(crate::knowledge::fetch(&url, crate::knowledge::PUBLIC_KEY))
+                    crate::knowledge::fetch(&url, crate::knowledge::PUBLIC_KEY)
+                })
             }
             "browser_agent_view" => to(Ok(crate::preview::agent_view(&agent::browser_state_file(
                 &s(args, "sessionId"),

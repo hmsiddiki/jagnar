@@ -26,9 +26,10 @@ use std::time::{Duration, Instant};
 /// is the address to register for the Qanuvi app on the site (Settings > API > Apps).
 pub const REDIRECT_PORT: u16 = 47213;
 pub const REDIRECT: &str = "http://127.0.0.1:47213/callback";
-/// The central account site and Qanuvi's app id registered there.
+/// The central account site and Qanuvi's app id registered there (qanuvi.com, Settings > API > Apps, "Qanuvi",
+/// 2026-11-29; public: apps prove themselves with PKCE, there is no client secret).
 pub const HOME_SITE: &str = "https://qanuvi.com";
-pub const CLIENT_ID: &str = "qanuvi-desktop";
+pub const CLIENT_ID: &str = "qpc_ca8ec4dbb69092df";
 /// A server build's kept sign-ins, in its data folder.
 pub const KEPT_FILE: &str = "account-sign-in.json";
 
