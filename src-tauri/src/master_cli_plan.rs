@@ -558,7 +558,16 @@ fn project_of(dir: &Path, which: Option<String>) -> Result<Value, String> {
 pub fn list_lines(rows: &[(Value, Option<Value>, bool)], now: i64) -> Vec<String> {
     let mut out = Vec::new();
     for (p, last, on) in rows {
-        let Some(view) = last else { continue };
+        let Some(view) = last else {
+            // b1: a run in its check before the first step has no run yet, but it is going on.
+            if *on {
+                out.push(format!(
+                    "{}  checking before the run",
+                    p["name"].as_str().unwrap_or("")
+                ));
+            }
+            continue;
+        };
         let run = &view["run"];
         let steps = run["steps"].as_array().cloned().unwrap_or_default();
         let done = steps.iter().filter(|s| s["status"] == "done").count();
@@ -942,6 +951,11 @@ mod tests {
             ]
         );
         assert!(list_lines(&[], 0)[0].contains("No plan runs yet"));
+        // b1 (split runs, 2026-11-29): a run in its check before the first step has no run yet; it was left out.
+        assert_eq!(
+            list_lines(&[(json!({"name": "New"}), None, true)], 0),
+            ["New  checking before the run"]
+        );
     }
 
     #[test]
