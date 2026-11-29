@@ -252,6 +252,11 @@ function macApp(host, version, name) {
     'if [ ! -d node_modules ] || [ "$(cat .lock-hash 2>/dev/null)" != "$lock" ]; then npm ci; echo "$lock" > .lock-hash; fi',
     "CI=true CARGO_BUILD_JOBS=6 npx tauri build --bundles app",
     "b=src-tauri/target/release/bundle/macos",
+    // ST5 Mac: the build leaves only the linker's signature on the programs, so the bundle is not sealed and a
+    // downloaded copy is refused as damaged (no "Open Anyway"). Ad-hoc sign the whole bundle, helper app included,
+    // and refuse to pack it unless the seal checks.
+    'codesign --force --deep -s - "$b/Qanuvi.app"',
+    'codesign --verify --deep --strict "$b/Qanuvi.app"',
     `tar -czf "$HOME/${name}" -C "$b" Qanuvi.app`,
     `"$b/Qanuvi.app/${master}" version | grep -q "${version}"`,
   ].join("\n");
