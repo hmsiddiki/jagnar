@@ -34,6 +34,17 @@ export interface DiskStatus {
   error: string;
 }
 
+/** How the machine's synced memory through the account is (memory_account_status, O1-M). */
+export interface AccountMemory {
+  /** off, starting, ready, asking, no-answer, deleted, signed-out, problem */
+  state: string;
+  /** While asking: the code the other devices show. */
+  code: string;
+  devices: string[];
+  error: string;
+  at: number;
+}
+
 /** The disk the settings describe, or null when there is none (memory kept on this machine only). */
 export function diskFrom(
   s: MemoryDiskSettings,
@@ -69,6 +80,8 @@ class MemoryDiskStore {
   error = $state("");
   last = $state<SyncReport | null>(null);
   passphraseSaved = $state(false);
+  /** O1-M: the shown machine's synced memory through the account (null: not chosen there). */
+  account = $state<AccountMemory | null>(null);
   #timer: ReturnType<typeof setInterval> | undefined;
   #soon: ReturnType<typeof setTimeout> | undefined;
   #seenChange = 0;
@@ -106,7 +119,10 @@ class MemoryDiskStore {
     const shown = this.#shown;
     try {
       const st = await invoke<DiskStatus>("memory_disk_status");
+      const acct =
+        settings.value.memoryDisk.mode === "account" ? await invoke<AccountMemory>("memory_account_status") : null;
       if (shown !== this.#shown) return;
+      this.account = acct;
       this.passphraseSaved = st.passphraseSaved;
       this.last = st.last;
       if (!this.busy) this.error = st.error;
@@ -117,6 +133,7 @@ class MemoryDiskStore {
       // A machine that does not answer yet: its page says so, nothing of This PC's is shown instead.
       this.passphraseSaved = false;
       this.last = null;
+      this.account = null;
       this.error = settings.value.memoryDisk.mode === "off" ? "" : errorText(e);
     }
   }
@@ -136,6 +153,7 @@ class MemoryDiskStore {
     this.error = "";
     this.last = null;
     this.passphraseSaved = false;
+    this.account = null;
     this.#seenChange = memory.changed;
     this.#fillServer();
     await this.look();
@@ -143,13 +161,57 @@ class MemoryDiskStore {
 
   /** Syncs now when a disk and a passphrase are set and syncing is automatic (the machine also does every 10 min). */
   auto(): void {
-    if (
-      settings.value.memoryDisk.auto &&
-      settings.value.memoryDisk.mode !== "off" &&
-      this.passphraseSaved &&
-      !this.busy
-    )
-      void this.sync();
+    const mode = settings.value.memoryDisk.mode;
+    const unlocked = mode === "account" ? this.account?.state === "ready" : this.passphraseSaved;
+    if (settings.value.memoryDisk.auto && mode !== "off" && unlocked && !this.busy) void this.sync();
+  }
+
+  /**
+   * O1-M: one of the account's commands on the shown machine (turn on, look, ask again, recovery code, start over);
+   * answers an error text, or "". The status it answers is shown at once.
+   */
+  async #accountDo(cmd: string, args: Record<string, unknown> = {}): Promise<string> {
+    const shown = this.#shown;
+    this.busy = true;
+    try {
+      await settings.flushed();
+      const st = await invoke<AccountMemory>(cmd, args);
+      if (shown === this.#shown) this.account = st;
+      memory.touch();
+      await this.look();
+      return "";
+    } catch (e) {
+      return errorText(e);
+    } finally {
+      if (shown === this.#shown) this.busy = false;
+    }
+  }
+
+  /** O1-M: chooses the account as the memory disk and turns syncing on there. */
+  async useAccount(): Promise<string> {
+    settings.set("memoryDisk", { ...settings.value.memoryDisk, mode: "account", auto: true });
+    return this.#accountDo("memory_account_on");
+  }
+
+  checkAccount(): Promise<string> {
+    return this.#accountDo("memory_account_check");
+  }
+
+  askAgain(): Promise<string> {
+    return this.#accountDo("memory_account_ask_again");
+  }
+
+  useRecoveryCode(code: string): Promise<string> {
+    return this.#accountDo("memory_account_use_code", { code });
+  }
+
+  startOver(): Promise<string> {
+    return this.#accountDo("memory_account_start_over");
+  }
+
+  /** The recovery code of the shown machine's memory key. */
+  async recoveryCode(): Promise<string> {
+    return invoke<string>("memory_account_recovery_code");
   }
 
   /** Called when the memory changed: syncs a little later (several edits make one sync). */

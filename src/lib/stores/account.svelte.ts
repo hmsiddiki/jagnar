@@ -31,6 +31,8 @@ export interface Device {
   seen: number;
   /** "browser" or "password" (an application password). */
   via: string;
+  /** O1-M: when it last wrote its synced memory (0 or missing: never). */
+  memory?: number;
   /** The machine that asked. */
   this: boolean;
 }

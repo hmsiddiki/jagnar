@@ -19,7 +19,9 @@
   let place = $derived((settings.machine, shownPlace()));
   /** A disk the machine can sync with. */
   let hasDisk = $derived(
-    (s.mode === "folder" && !!s.folder.trim()) || (s.mode === "server" && !!s.target.trim() && !!s.serverDir.trim()),
+    (s.mode === "account" && memoryDisk.account?.state === "ready") ||
+      (s.mode === "folder" && !!s.folder.trim()) ||
+      (s.mode === "server" && !!s.target.trim() && !!s.serverDir.trim()),
   );
   let pass = $state("");
   let pass2 = $state("");
@@ -27,6 +29,11 @@
   let changingPass = $state(false);
   let versions = $state<DiskVersion[] | null>(null);
   let versionError = $state("");
+  /** O1-M: the account's part. */
+  let acctError = $state("");
+  let recovery = $state("");
+  let typedCode = $state("");
+  let acct = $derived(memoryDisk.account);
 
   // Another machine shown: nothing typed or listed for the one before stays.
   $effect(() => {
@@ -37,7 +44,38 @@
     changingPass = false;
     versions = null;
     versionError = "";
+    acctError = "";
+    recovery = "";
+    typedCode = "";
   });
+
+  async function useAccount() {
+    acctError = await memoryDisk.useAccount();
+    versions = null;
+  }
+
+  async function showRecovery() {
+    acctError = "";
+    try {
+      recovery = await memoryDisk.recoveryCode();
+    } catch (e) {
+      acctError = String(e);
+    }
+  }
+
+  async function useCode(e: SubmitEvent) {
+    e.preventDefault();
+    acctError = await memoryDisk.useRecoveryCode(typedCode);
+    if (!acctError) typedCode = "";
+  }
+
+  async function startOver() {
+    const ok = await ask(
+      "Start over with a new memory key? The synced memory on your Qanuvi account is deleted and this device writes its own again. Your other devices keep their memory and ask for the new key (say Yes in the Inbox here).",
+      { title: "Start over", kind: "warning", okLabel: "Start over", cancelLabel: "Cancel" },
+    );
+    if (ok) acctError = await memoryDisk.startOver();
+  }
 
   function set(patch: Partial<MemoryDiskSettings>) {
     settings.set("memoryDisk", withServer({ ...settings.value.memoryDisk, ...patch }, settings.value.masters));
@@ -107,6 +145,7 @@
       ><input type="radio" checked={s.mode === "off"} onchange={() => set({ mode: "off" })} />
       {onMaster ? "Only on this machine" : "This computer only"}</label
     >
+    <label><input type="radio" checked={s.mode === "account"} onchange={useAccount} /> Your Qanuvi account</label>
     <label><input type="radio" checked={s.mode === "folder"} onchange={() => set({ mode: "folder" })} /> A folder</label
     >
     {#if !onMaster || s.mode === "server"}
@@ -159,8 +198,72 @@
     {#if settings.value.masters.length === 0}<p class="muted">Add your server on the Servers page first.</p>{/if}
   {/if}
 
-  {#if s.mode !== "off"}
-    {#if memoryDisk.passphraseSaved && !changingPass}
+  {#if s.mode === "account"}
+    {#if !acct || acct.state === "starting"}
+      <p class="muted">Turning it on…</p>
+    {:else if acct.state === "ready"}
+      <p class="muted">
+        Synced with your Qanuvi account{acct.devices.length
+          ? `, with ${acct.devices.join(", ")}`
+          : ", no other device yet"}. It is sealed here with your account's memory key: the site keeps it but cannot
+        read it. When another device signs in and turns this on, its question comes to the Inbox here; say Yes there.
+      </p>
+    {:else if acct.state === "asking"}
+      <p class="note">
+        Waiting for a Yes on one of your other devices: their Inbox asks for it now. They show the code
+        <b>{acct.code}</b>; say Yes only if it is the same as here.
+      </p>
+    {:else if acct.state === "no-answer"}
+      <p class="note">
+        The other device said no, or the question ran out.
+        <button type="button" class="link" onclick={async () => (acctError = await memoryDisk.askAgain())}
+          >Ask again</button
+        >
+      </p>
+    {:else if acct.state === "deleted"}
+      <p class="note">
+        Your synced memory was deleted on the website. This device kept its own memory.
+        <button type="button" class="link" onclick={useAccount}>Start syncing anew</button>
+      </p>
+    {:else if acct.state === "signed-out"}
+      <p class="note">Sign in to your Qanuvi account first (Settings, Account).</p>
+    {:else if acct.state === "problem"}
+      <p class="error">
+        {shownError(acct.error)}
+        <button type="button" class="link" onclick={async () => (acctError = await memoryDisk.checkAccount())}
+          >Try again</button
+        >
+      </p>
+    {/if}
+    {#if acct && (acct.state === "asking" || acct.state === "no-answer")}
+      <form class="row" onsubmit={useCode}>
+        <input bind:value={typedCode} placeholder="Or type the recovery code" spellcheck="false" autocomplete="off" />
+        <button type="submit" class="btn" disabled={!typedCode.trim()}>Use</button>
+      </form>
+      <p class="muted">
+        No device has the key any more and no recovery code?
+        <button type="button" class="link" onclick={startOver}>Start over…</button>
+      </p>
+    {/if}
+    {#if acct?.state === "ready"}
+      <p class="muted">
+        {#if recovery}
+          Recovery code: <code class="code">{recovery}</code> Keep it somewhere safe; it lets a device in when no other
+          device can say Yes.
+          <button type="button" class="link" onclick={() => (recovery = "")}>Hide</button>
+        {:else}
+          <button type="button" class="link" onclick={showRecovery}>Show the recovery code…</button> ·
+          <button type="button" class="link" onclick={startOver}>Start over…</button>
+        {/if}
+      </p>
+    {/if}
+    {#if shownError(acctError)}<p class="error">{shownError(acctError)}</p>{/if}
+  {/if}
+
+  {#if s.mode !== "off" && (s.mode !== "account" || acct?.state === "ready")}
+    {#if s.mode === "account"}
+      <!-- The account's key needs nothing typed. -->
+    {:else if memoryDisk.passphraseSaved && !changingPass}
       <p class="muted">
         {onMaster ? `Passphrase kept on ${place}.` : "Passphrase saved in this computer's credential store."}
         <button type="button" class="link" onclick={() => (changingPass = true)}>Change</button> ·
@@ -186,7 +289,7 @@
       <button
         type="button"
         class="btn primary"
-        disabled={memoryDisk.busy || !memoryDisk.passphraseSaved || !hasDisk}
+        disabled={memoryDisk.busy || (s.mode !== "account" && !memoryDisk.passphraseSaved) || !hasDisk}
         onclick={() => memoryDisk.sync()}
       >
         <RefreshCw size={13} />
@@ -194,7 +297,9 @@
       </button>
       <label class="check">
         <input type="checkbox" checked={s.auto} onchange={(e) => set({ auto: e.currentTarget.checked })} />
-        Sync by itself (at start-up, after changes, every 10 minutes)
+        {s.mode === "account"
+          ? "Sync by itself (soon after a change here or on your other devices)"
+          : "Sync by itself (at start-up, after changes, every 10 minutes)"}
       </label>
     </div>
     {#if shownError(memoryDisk.error)}<p class="error">{shownError(memoryDisk.error)}</p>{/if}
@@ -248,6 +353,18 @@
   .muted {
     margin: 4px 0;
     color: var(--qx-text-secondary);
+  }
+
+  .note {
+    margin: 4px 0;
+    padding: 6px 8px;
+    border-radius: var(--qx-radius-card);
+    background: var(--qx-bg-raised);
+  }
+
+  .code {
+    font-family: var(--qx-font-mono);
+    user-select: all;
   }
 
   .error {

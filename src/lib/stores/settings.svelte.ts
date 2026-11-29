@@ -210,8 +210,11 @@ export const DEFAULT_MODEL_PROVIDERS: ModelProvider[] = [
 ];
 
 export interface MemoryDiskSettings {
-  /** "off": this machine only; "folder": a folder (a cloud drive's folder works); "server": a folder on a server. */
-  mode: "off" | "folder" | "server";
+  /**
+   * "off": this machine only; "account": the Qanuvi account (O1-M, sealed with the account's memory key, nothing to
+   * type); "folder": a folder (a cloud drive's folder works); "server": a folder on a server.
+   */
+  mode: "off" | "account" | "folder" | "server";
   folder: string;
   /** A server from Servers (its SSH address and key are used). */
   server: string;
@@ -312,7 +315,7 @@ export function parseSettings(json: string | null): Settings {
   const disk = raw.memoryDisk && typeof raw.memoryDisk === "object" ? (raw.memoryDisk as Record<string, unknown>) : {};
   const text = (v: unknown, max: number) => (typeof v === "string" ? v.trim().slice(0, max) : "");
   s.memoryDisk = {
-    mode: disk.mode === "folder" || disk.mode === "server" ? disk.mode : "off",
+    mode: disk.mode === "folder" || disk.mode === "server" || disk.mode === "account" ? disk.mode : "off",
     folder: text(disk.folder, 500),
     server: text(disk.server, 60),
     serverDir: text(disk.serverDir, 300) || "~/.qanuvi-memory",

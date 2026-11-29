@@ -444,6 +444,51 @@ impl Disk {
     }
 }
 
+/// Where sealed memory files are kept: a memory disk, or the Qanuvi account (O1-M, memory_account.rs).
+pub trait Place {
+    fn list(&self) -> Result<Vec<String>, String>;
+    fn read(&self, name: &str) -> Result<Vec<u8>, String>;
+    fn write(&self, name: &str, bytes: &[u8]) -> Result<(), String>;
+    fn remove(&self, name: &str) -> Result<(), String>;
+}
+
+impl Place for Disk {
+    fn list(&self) -> Result<Vec<String>, String> {
+        Disk::list(self)
+    }
+    fn read(&self, name: &str) -> Result<Vec<u8>, String> {
+        Disk::read(self, name)
+    }
+    fn write(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
+        Disk::write(self, name, bytes)
+    }
+    fn remove(&self, name: &str) -> Result<(), String> {
+        Disk::remove(self, name)
+    }
+}
+
+/// What seals the files: the passphrase of a memory disk, or the account's memory key (O1-M).
+pub enum Lock<'a> {
+    Passphrase(&'a str),
+    Key(&'a crate::memory_key::MemKey),
+}
+
+impl Lock<'_> {
+    fn seal(&self, plain: &[u8]) -> Result<Vec<u8>, String> {
+        match self {
+            Lock::Passphrase(p) => seal(p, plain),
+            Lock::Key(k) => k.seal(plain),
+        }
+    }
+
+    fn open(&self, data: &[u8]) -> Result<Vec<u8>, String> {
+        match self {
+            Lock::Passphrase(p) => open(p, data),
+            Lock::Key(k) => k.open(data),
+        }
+    }
+}
+
 pub fn check_ssh_target(target: &str) -> Result<(), String> {
     let ok = !target.is_empty()
         && target.len() <= 200
@@ -489,21 +534,37 @@ fn own_name(d: &Device) -> String {
 /// Reads every machine's file, takes in what is newer, then writes this machine's file (keeping the previous one as
 /// a version). Nothing is written when a file cannot be opened with the passphrase.
 pub fn sync(db: &Db, disk: &Disk, passphrase: &str, me: &Device) -> Result<Report, String> {
+    sync_with(db, disk, &Lock::Passphrase(passphrase), me, false)
+}
+
+/// Syncs with any place. `only_changed`: this machine's file is written only when its entries changed (the account,
+/// where every write is seen by the other devices; a disk keeps a version at each sync).
+pub fn sync_with(
+    db: &Db,
+    disk: &dyn Place,
+    lock: &Lock,
+    me: &Device,
+    only_changed: bool,
+) -> Result<Report, String> {
     let names = disk.list()?;
     let mut report = Report {
         at: now(),
         ..Report::default()
     };
     let mut unreadable = Vec::new();
+    let mut own_before: Option<Vec<Stored>> = None;
     for name in names.iter().filter(|n| n.ends_with(".qxm")) {
         let snapshot = disk
             .read(name)
-            .and_then(|bytes| open(passphrase, &bytes))
+            .and_then(|bytes| lock.open(&bytes))
             .and_then(|plain| {
                 serde_json::from_slice::<Snapshot>(&plain).map_err(|e| e.to_string())
             });
         match snapshot {
             Ok(s) => {
+                if *name == own_name(me) {
+                    own_before = Some(s.entries.clone());
+                }
                 let m = merge(db, &s.entries)?;
                 report.merged.added += m.added;
                 report.merged.changed += m.changed;
@@ -516,14 +577,24 @@ pub fn sync(db: &Db, disk: &Disk, passphrase: &str, me: &Device) -> Result<Repor
         }
     }
     if !unreadable.is_empty() {
-        return Err(format!(
-            "{} file(s) on the memory disk could not be opened with this passphrase ({}). Nothing was written; use the same passphrase on every machine.",
-            unreadable.len(),
-            unreadable.join(", ")
-        ));
+        return Err(match lock {
+            Lock::Passphrase(_) => format!(
+                "{} file(s) on the memory disk could not be opened with this passphrase ({}). Nothing was written; use the same passphrase on every machine.",
+                unreadable.len(),
+                unreadable.join(", ")
+            ),
+            Lock::Key(_) => format!(
+                "{} file(s) of your account's synced memory could not be opened with this device's memory key ({}). Nothing was written.",
+                unreadable.len(),
+                unreadable.join(", ")
+            ),
+        });
     }
     let entries = all(db)?;
     report.written = entries.iter().filter(|e| !e.deleted).count();
+    if only_changed && own_before.as_ref() == Some(&entries) {
+        return Ok(report);
+    }
     let snapshot = Snapshot {
         format: 2,
         device_id: me.id.clone(),
@@ -532,7 +603,7 @@ pub fn sync(db: &Db, disk: &Disk, passphrase: &str, me: &Device) -> Result<Repor
         entries,
     };
     let plain = serde_json::to_vec(&snapshot).map_err(|e| e.to_string())?;
-    let sealed = seal(passphrase, &plain)?;
+    let sealed = lock.seal(&plain)?;
     let own = own_name(me);
     // The previous file becomes a version.
     if names.contains(&own)
@@ -545,7 +616,7 @@ pub fn sync(db: &Db, disk: &Disk, passphrase: &str, me: &Device) -> Result<Repor
     Ok(report)
 }
 
-fn prune_versions(disk: &Disk, me: &Device) -> Result<(), String> {
+fn prune_versions(disk: &dyn Place, me: &Device) -> Result<(), String> {
     let mut mine: Vec<String> = disk
         .list()?
         .into_iter()
@@ -565,7 +636,7 @@ pub struct Version {
 }
 
 /// This machine's kept versions, newest first.
-pub fn versions(disk: &Disk, me: &Device) -> Result<Vec<Version>, String> {
+pub fn versions(disk: &dyn Place, me: &Device) -> Result<Vec<Version>, String> {
     let prefix = format!("{}-", me.id);
     let mut out: Vec<Version> = disk
         .list()?
@@ -586,10 +657,14 @@ pub fn versions(disk: &Disk, me: &Device) -> Result<Vec<Version>, String> {
 /// Makes the memory what it was in a version: its entries come back as they were, entries made since are deleted
 /// (with deleted marks, so the other machines follow at the next sync).
 pub fn restore(db: &Db, disk: &Disk, passphrase: &str, name: &str) -> Result<usize, String> {
+    restore_with(db, disk, &Lock::Passphrase(passphrase), name)
+}
+
+pub fn restore_with(db: &Db, disk: &dyn Place, lock: &Lock, name: &str) -> Result<usize, String> {
     if !name.ends_with(".qxv") {
         return Err("Choose a version.".into());
     }
-    let plain = open(passphrase, &disk.read(name)?)?;
+    let plain = lock.open(&disk.read(name)?)?;
     let snapshot: Snapshot = serde_json::from_slice(&plain).map_err(|e| e.to_string())?;
     let current_entries = all(db)?;
     // A merge takes only strictly newer stamps (whole seconds): the restore must stamp past every change already
@@ -702,14 +777,14 @@ pub fn disk_from_settings(settings: &serde_json::Map<String, serde_json::Value>)
 }
 
 /// Whether the machine's settings ask for syncing on its own (on unless turned off).
-fn auto_on(settings: &serde_json::Map<String, serde_json::Value>) -> bool {
+pub(crate) fn auto_on(settings: &serde_json::Map<String, serde_json::Value>) -> bool {
     settings
         .get("memoryDisk")
         .is_none_or(|d| d["auto"].as_bool() != Some(false))
 }
 
 /// One sync at a time on a machine (its own timer and a window's Sync now).
-static BUSY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(crate) static BUSY: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// How the machine's memory disk is: its last sync (or problem), whether one runs now, whether a passphrase is kept.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -740,7 +815,7 @@ pub fn status(db: &Db) -> Status {
     }
 }
 
-fn keep_last(db: &Db, report: Option<&Report>, error: &str) {
+pub(crate) fn keep_last(db: &Db, report: Option<&Report>, error: &str) {
     let before = crate::settings::get_all(db)
         .unwrap_or_default()
         .get(LAST_KEY)
@@ -759,7 +834,7 @@ fn keep_last(db: &Db, report: Option<&Report>, error: &str) {
 
 /// This machine as its disk file names it (24z3 D7): This PC is "This PC" (the hostname looked like a master on the
 /// same computer); a master keeps its own name. The file itself goes by the lasting id, so the name may change.
-fn writer(data_dir: &Path) -> Device {
+pub(crate) fn writer(data_dir: &Path) -> Device {
     let me = device(data_dir);
     named_for(me, crate::model_keys::is_master())
 }

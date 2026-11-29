@@ -744,10 +744,10 @@ impl Accounts {
             ("DELETE", _) => a.delete(&url).header("Authorization", &auth).call(),
             (m, b) => {
                 let text = b.map(Value::to_string).unwrap_or_else(|| "{}".into());
-                let req = if m == "PUT" {
-                    a.put(&url)
-                } else {
-                    a.patch(&url)
+                let req = match m {
+                    "PUT" => a.put(&url),
+                    "POST" => a.post(&url),
+                    _ => a.patch(&url),
                 };
                 req.header("Authorization", &auth)
                     .header("Content-Type", "application/json")
@@ -769,6 +769,8 @@ impl Accounts {
                 let _ = self.keep.forget(&site);
                 Err(format!("Signed out by the site: {why}"))
             }
+            // O1-M: the account's memory key was started over on another device.
+            409 => Err(format!("{KEY_CHANGED}{why}")),
             _ => Err(why),
         }
     }
@@ -813,10 +815,38 @@ impl Accounts {
         let id = device_id(id)?;
         self.call_site(site, client_id, "DELETE", &format!("devices/{id}"), None)
     }
+
+    /// O1-M: one call to the account's synced memory (`memory...` under the Qanuvi API) as this machine's sign-in.
+    pub fn memory_call(
+        &self,
+        site: &str,
+        client_id: &str,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Value, String> {
+        let ok = path == "memory"
+            || path.strip_prefix("memory/").is_some_and(|p| {
+                p.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"/.-".contains(&b))
+                    && !p.contains("..")
+            });
+        if !ok {
+            return Err("That is not a memory address.".into());
+        }
+        self.call_site(site, client_id, method, path, body)
+    }
+}
+
+/// The start of an error that says the account's memory key changed (started over on another device).
+pub const KEY_CHANGED: &str = "Memory key changed: ";
+
+pub fn is_key_changed(e: &str) -> bool {
+    e.starts_with(KEY_CHANGED)
 }
 
 /// A device id as the site makes them ("s-" or "p-" and hex), so nothing else goes into an address.
-fn device_id(id: &str) -> Result<&str, String> {
+pub(crate) fn device_id(id: &str) -> Result<&str, String> {
     let ok = id.len() <= 20
         && (id.starts_with("s-") || id.starts_with("p-"))
         && id.len() > 2
@@ -1232,6 +1262,24 @@ mod tests {
                     // O1-D: the owner signs this device out on the website.
                     signed_out = true;
                     (200, "{}".to_string())
+                } else if line.contains(" /api/qanuvi/v1/memory") {
+                    // O1-M: a write with an old key id is refused with 409; the rest answers what it got.
+                    let what = line.split(' ').take(2).collect::<Vec<_>>().join(" ");
+                    log2.lock()
+                        .unwrap()
+                        .push(format!("{what} {body}").trim().to_string());
+                    if body.contains("\"old\"") {
+                        (
+                            409,
+                            r#"{"error":{"code":"started_over","message":"The memory key has changed.","status":409}}"#
+                                .to_string(),
+                        )
+                    } else {
+                        (
+                            200,
+                            r#"{"key_id":"a1b2c3d4e5f60718","files":[]}"#.to_string(),
+                        )
+                    }
                 } else if line.contains(" /api/qanuvi/v1/devices") {
                     let authed = !signed_out
                         && (req.contains("Bearer a1")
@@ -1483,6 +1531,54 @@ mod tests {
         assert!(is_signed_out_by_site(&e), "{e}");
         assert!(!file.exists(), "the sign-in is forgotten");
         assert_eq!(a.me_at(&site, "x").unwrap_err(), "Not signed in.");
+    }
+
+    /// O1-M: the memory calls go to the Qanuvi API as this sign-in (POST included); a 409 reads as "key changed";
+    /// only memory addresses are sent.
+    #[test]
+    fn o1m_memory_calls_reach_the_site_and_a_changed_key_is_told() {
+        let (site, log) = fake_site();
+        let dir = tempfile::tempdir().unwrap();
+        let a = Accounts::in_file(dir.path().join(KEPT_FILE));
+        a.login(&site, "owner", "good-pw").unwrap();
+        let st = a.memory_call(&site, "x", "GET", "memory", None).unwrap();
+        assert_eq!(st["key_id"], "a1b2c3d4e5f60718");
+        a.memory_call(
+            &site,
+            "x",
+            "POST",
+            "memory/key/request",
+            Some(&serde_json::json!({"public": "p"})),
+        )
+        .unwrap();
+        let e = a
+            .memory_call(
+                &site,
+                "x",
+                "PUT",
+                "memory/files/abc.qxm",
+                Some(&serde_json::json!({"key_id": "old"})),
+            )
+            .unwrap_err();
+        assert!(is_key_changed(&e), "{e}");
+        assert!(
+            a.memory_call(&site, "x", "GET", "devices", None).is_err(),
+            "not a memory address"
+        );
+        assert!(
+            a.memory_call(&site, "x", "GET", "memory/../users/me", None)
+                .is_err()
+        );
+        let calls = log.lock().unwrap().clone();
+        assert!(
+            calls.contains(&"GET /api/qanuvi/v1/memory".to_string()),
+            "{calls:?}"
+        );
+        assert!(
+            calls
+                .iter()
+                .any(|c| c.starts_with("POST /api/qanuvi/v1/memory/key/request"))
+        );
     }
 
     #[test]

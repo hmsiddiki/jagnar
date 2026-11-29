@@ -11,6 +11,8 @@
   import { switcher } from "$lib/stores/switcher.svelte";
   import { ask } from "$lib/stores/confirm.svelte";
   import type { Device } from "$lib/stores/account.svelte";
+  import { settings } from "$lib/stores/settings.svelte";
+  import { memoryDisk } from "$lib/stores/memoryDisk.svelte";
 
   let place = $derived((void switcher.shown, shownPlace()));
   let master = $derived(switcher.shown !== null);
@@ -48,10 +50,23 @@
     if (ok) await account.signOutDevice(d.id);
   }
 
+  // O1-M: after a sign-in, the offer to keep About me and Tools and models the same on every device.
+  let memoryMode = $derived(settings.value.memoryDisk.mode);
+  let memoryError = $state("");
+  async function syncMemory() {
+    memoryError = await memoryDisk.useAccount();
+  }
+
   const when = (t: number) =>
     t ? new Date(t * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "not yet";
   const about = (d: Device) =>
-    [d.system, d.kind === "server" ? "server" : "", d.version ? `Qanuvi ${d.version}` : "", `last seen ${when(d.seen)}`]
+    [
+      d.system,
+      d.kind === "server" ? "server" : "",
+      d.version ? `Qanuvi ${d.version}` : "",
+      `last seen ${when(d.seen)}`,
+      d.memory ? `memory synced ${when(d.memory)}` : "",
+    ]
       .filter(Boolean)
       .join(" · ");
 </script>
@@ -114,6 +129,28 @@
       <p class="muted small">Loading…</p>
     {/if}
     {#if shownError(account.devicesError)}<p class="error">{shownError(account.devicesError)}</p>{/if}
+
+    <h3 class="devices-title">Synced memory</h3>
+    {#if memoryMode === "account"}
+      <p class="muted small">
+        About me and Tools and models are synced through this account, sealed on your devices so qanuvi.com cannot read
+        them. Memory, Memory disk shows how it goes.
+      </p>
+    {:else if memoryMode === "off"}
+      <p class="muted small">
+        Keep About me and Tools and models the same on all your devices? They are sealed here first: qanuvi.com keeps
+        them but cannot read them. Nothing to type; your other devices ask, and you say Yes once.
+      </p>
+      <button type="button" class="btn primary" disabled={memoryDisk.busy} onclick={syncMemory}
+        >Yes, sync my memory</button
+      >
+    {:else}
+      <p class="muted small">
+        {master ? place : "This computer"} syncs its memory through a {memoryMode === "folder" ? "folder" : "server"}.
+        To use this account instead, choose it under Memory, Memory disk.
+      </p>
+    {/if}
+    {#if shownError(memoryError)}<p class="error">{shownError(memoryError)}</p>{/if}
   {:else}
     <p class="lead">
       Sign in with your Qanuvi account to reach your computers from anywhere, use the phone app and keep your settings

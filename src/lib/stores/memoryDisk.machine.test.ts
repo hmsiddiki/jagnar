@@ -93,6 +93,54 @@ describe("the memory disk on the shown machine", () => {
   });
 });
 
+describe("synced memory through the account (O1-M)", () => {
+  const acct = (state: string, code = "") => ({ state, code, devices: [], error: "", at: 1 });
+
+  it("keeps the account as the mode, turns it on on the shown machine and shows its state", async () => {
+    expect(parseSettings(JSON.stringify({ memoryDisk: { mode: "account" } })).memoryDisk.mode).toBe("account");
+    invoke.mockImplementation((cmd, args) => {
+      const n = nameOf(cmd, args);
+      if (n === "memory_account_on") return Promise.resolve(acct("asking", "482 193"));
+      if (n === "memory_account_status") return Promise.resolve(acct("asking", "482 193"));
+      return Promise.resolve(status(1));
+    });
+    showMachine("vps");
+    await memoryDisk.switched();
+    expect(await memoryDisk.useAccount()).toBe("");
+    expect(settings.value.memoryDisk.mode).toBe("account");
+    const on = invoke.mock.calls.find(([c, a]) => nameOf(c, a) === "memory_account_on");
+    expect(masterOf(on?.[0], on?.[1])).toBe("vps");
+    expect(memoryDisk.account?.state).toBe("asking");
+    expect(memoryDisk.account?.code).toBe("482 193");
+  });
+
+  it("syncs by itself after a change only once the device has the key", async () => {
+    let state = "asking";
+    invoke.mockImplementation((cmd, args) => {
+      const n = nameOf(cmd, args);
+      if (n === "memory_account_status") return Promise.resolve(acct(state));
+      if (n === "memory_disk_sync") return Promise.resolve(report(7));
+      return Promise.resolve(status(1));
+    });
+    settings.value = parseSettings(JSON.stringify({ memoryDisk: { mode: "account", auto: true } }));
+    await memoryDisk.look();
+    memoryDisk.auto();
+    expect(invoke.mock.calls.some(([c, a]) => nameOf(c, a) === "memory_disk_sync")).toBe(false);
+    state = "ready";
+    await memoryDisk.look();
+    memoryDisk.auto();
+    await vi.waitFor(() => expect(invoke.mock.calls.some(([c, a]) => nameOf(c, a) === "memory_disk_sync")).toBe(true));
+  });
+
+  it("another mode asks nothing of the account", async () => {
+    invoke.mockImplementation(() => Promise.resolve(status(1)));
+    settings.value = parseSettings(JSON.stringify({ memoryDisk: { mode: "folder", folder: "/m" } }));
+    await memoryDisk.look();
+    expect(memoryDisk.account).toBeNull();
+    expect(invoke.mock.calls.some(([c, a]) => String(nameOf(c, a)).startsWith("memory_account_"))).toBe(false);
+  });
+});
+
 describe("remote access on the shown machine", () => {
   it("asks the shown master's own relay link, and This PC's own service when This PC is shown", async () => {
     invoke.mockResolvedValue({

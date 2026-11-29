@@ -114,7 +114,13 @@ fn main() {
                 site,
                 args.iter().any(|a| a == "--password-stdin"),
             )
-            .inspect(|_| qanuvi_lib::master::report_device_at(&data)),
+            .inspect(|_| {
+                qanuvi_lib::master::report_device_at(&data);
+                // O1-M: synced memory is turned on from a window (Memory, Memory disk), on this machine's page.
+                println!(
+                    "To keep About me and Tools and models the same on all your devices, open this machine in a Qanuvi window: Memory, Memory disk, Your Qanuvi account."
+                );
+            }),
             Some("logout") => {
                 qanuvi_lib::account::cli_logout(&qanuvi_lib::master::accounts_at(&data), site)
             }

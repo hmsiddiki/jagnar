@@ -134,6 +134,22 @@ impl Master {
         if self.home_install_answered(item) {
             return;
         }
+        // O1-M: a Yes or No to a device asking for the memory key (a call to the site: not on the answering thread).
+        if item
+            .source
+            .as_ref()
+            .is_some_and(|s| s["kind"] == "memory-key-request")
+        {
+            if let Some(me) = self.me.get().and_then(|w| w.upgrade()) {
+                let item = item.clone();
+                std::thread::spawn(move || {
+                    me.with_memory_account(|c| crate::memory_account::answered(c, &item));
+                    let _ = crate::inbox::resolve(&me.db, item.key.as_deref().unwrap_or(""));
+                    me.inbox_changed("remove", None);
+                });
+            }
+            return;
+        }
         let Some(pid) = item
             .source
             .as_ref()

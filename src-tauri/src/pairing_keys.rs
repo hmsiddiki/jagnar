@@ -28,7 +28,7 @@ pub fn file_in(dir: &Path) -> PathBuf {
     dir.join("pairing-keys.json")
 }
 
-fn read_file(file: &Path) -> BTreeMap<String, String> {
+pub(crate) fn read_file(file: &Path) -> BTreeMap<String, String> {
     std::fs::read_to_string(file)
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
@@ -47,7 +47,7 @@ fn private(_file: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn write_file(file: &Path, all: &BTreeMap<String, String>) -> Result<(), String> {
+pub(crate) fn write_file(file: &Path, all: &BTreeMap<String, String>) -> Result<(), String> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }

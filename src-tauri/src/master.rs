@@ -1010,6 +1010,17 @@ impl Master {
                 crate::memory_disk::passphrase_forget()?;
                 Ok(Value::Null)
             }
+            // O1-M: with the account chosen, Sync now, versions and restore go to the account.
+            "memory_disk_sync" if self.memory_on_account() => {
+                to(self.with_memory_account(crate::memory_account::sync))
+            }
+            "memory_disk_versions" if self.memory_on_account() => {
+                to(self.with_memory_account(crate::memory_account::versions))
+            }
+            "memory_disk_restore" if self.memory_on_account() => {
+                let name = s(args, "name");
+                to(self.with_memory_account(|c| crate::memory_account::restore(c, &name)))
+            }
             "memory_disk_sync" => to(crate::memory_disk::sync_here(db, &self.dir)),
             "memory_disk_versions" => to(crate::memory_disk::versions_here(db, &self.dir)),
             "memory_disk_restore" => to(crate::memory_disk::restore_here(
@@ -1017,6 +1028,34 @@ impl Master {
                 &self.dir,
                 &s(args, "name"),
             )),
+            // O1-M: synced memory through the Qanuvi account.
+            "memory_account_status" => to(Ok(crate::memory_account::status(db))),
+            "memory_account_on" => {
+                crate::memory_account::mark_on(db);
+                to(self.with_memory_account(|c| {
+                    crate::memory_account::turn_on(c).inspect_err(|_| {
+                        let _ = crate::memory_account::look(c);
+                    })
+                }))
+            }
+            "memory_account_check" => to(Ok(self.with_memory_account(crate::memory_account::look))),
+            "memory_account_ask_again" => {
+                to(self.with_memory_account(crate::memory_account::ask_again))
+            }
+            "memory_account_recovery_code" => {
+                to(self.with_memory_account(crate::memory_account::recovery_code))
+            }
+            "memory_account_use_code" => {
+                let code = s(args, "code");
+                to(
+                    self.with_memory_account(|c| {
+                        crate::memory_account::use_recovery_code(c, &code)
+                    }),
+                )
+            }
+            "memory_account_start_over" => {
+                to(self.with_memory_account(crate::memory_account::start_over))
+            }
             // Agent setup (24z3 D6): the agents' own config files in this machine's home folder and its projects, a
             // running session's model or mode, and the chat clean-up of this machine's chats.
             "agent_config_list" => to(crate::agent_config::list(
@@ -1555,6 +1594,17 @@ impl Master {
                 std::thread::sleep(crate::memory_disk::SYNC_EVERY);
             }
         });
+        // O1-M: synced memory through the account, 20 seconds after start, then every 30 seconds (one call each).
+        let me = Arc::downgrade(self);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(20));
+            loop {
+                let Some(m) = me.upgrade() else { return };
+                m.memory_account_look();
+                drop(m);
+                std::thread::sleep(crate::memory_account::LOOK_EVERY);
+            }
+        });
         // Its own servers (migration M3b): the ones marked to connect at start-up, now and again while away. On the
         // app's own data too (M5c part 2): This PC's master holds This PC's server connections, window or not.
         let me = Arc::downgrade(self);
@@ -1714,6 +1764,45 @@ impl Master {
         };
         if let Ok((added, new)) = crate::inbox::add_new(&self.db, &item) {
             (self.inbox_teller())(&json!({"change": "add", "item": added, "new": new}));
+        }
+    }
+
+    /// O1-M: whether this machine's memory disk is its Qanuvi account.
+    pub(crate) fn memory_on_account(&self) -> bool {
+        crate::memory_account::is_on(&crate::settings::get_all(&self.db).unwrap_or_default())
+    }
+
+    /// O1-M: runs `f` with this machine's account, memory key store and Inbox.
+    pub(crate) fn with_memory_account<R>(
+        &self,
+        f: impl FnOnce(&crate::memory_account::Ctx) -> R,
+    ) -> R {
+        let (site, client) = crate::account::home();
+        let live = crate::memory_account::Live {
+            accounts: &self.accounts,
+            site,
+            client,
+        };
+        let keys = crate::memory_key::KeyStore::here(&self.dir, &self.machine_id, self.app_data);
+        let teller = self.inbox_teller();
+        let tell = move |v: &Value| teller(v);
+        f(&crate::memory_account::Ctx {
+            db: &self.db,
+            dir: &self.dir,
+            site: &live,
+            keys: &keys,
+            tell: &tell,
+        })
+    }
+
+    /// O1-M: one look at the account's synced memory, when it is chosen and this machine is signed in.
+    fn memory_account_look(&self) {
+        let (site, _) = crate::account::home();
+        if self.memory_on_account() && !self.accounts.kept_via(&site).is_empty() {
+            let st = self.with_memory_account(crate::memory_account::look);
+            if st.state == "signed-out" {
+                self.tell_signed_out(&site);
+            }
         }
     }
 
