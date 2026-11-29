@@ -1234,6 +1234,20 @@ mod tests {
     fn many_idle_links_need_no_thread_each_and_messages_still_pass() {
         // The old relay ran a thread per link (the service's task limit was its ceiling): 1,000 links here would
         // be 1,000 threads. Now they all sit on the runtime's two threads, and a pair opened last still talks.
+        // Both ends live in this process (about 2,000 open sockets): a shell's soft limit of 1,024 open files (an ssh
+        // session on Linux) failed it every time (ST3, 2026-11-29). The soft limit goes up to the hard one first.
+        #[cfg(unix)]
+        // SAFETY: plain calls on this process's own limit.
+        unsafe {
+            let mut l = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            if libc::getrlimit(libc::RLIMIT_NOFILE, &mut l) == 0 && l.rlim_cur < 4096 {
+                l.rlim_cur = l.rlim_max.min(8192);
+                libc::setrlimit(libc::RLIMIT_NOFILE, &l);
+            }
+        }
         let (relay, _) = start_local_relay(PING_EVERY, SILENT).unwrap();
         let idle: Vec<Client> = (0..1000).map(|_| link(&relay)).collect();
         let (mut master, mut handler, session) = pair_up(&relay);
