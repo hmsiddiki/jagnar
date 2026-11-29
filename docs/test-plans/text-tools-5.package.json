@@ -1,1 +1,7 @@
-{ "name": "st53-text-tools", "version": "0.1.0", "private": true, "type": "module", "scripts": { "test": "node --test" } }
+{
+  "name": "st53-text-tools",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node --test" }
+}
