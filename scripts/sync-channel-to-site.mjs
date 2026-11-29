@@ -12,7 +12,8 @@
 // this copies what that folder holds now. Each build is stored once: a version folder that is already there (the
 // website's release step may have put it up) is only checked, a file in it that differs stops everything (files of a
 // version never change). latest.json goes in last, so no copy is told about a file that is not there yet. Version
-// folders other than the new one and the one the previous latest.json named are removed (old versions are not kept;
+// folders other than the new one, the one the previous latest.json named and any qanuvi.com/download offers (the release
+// post is optional, so the page may offer an older version) are removed (old versions are not kept;
 // a download under way finishes). Every file is checked by SHA-256 on the server, and from outside at the end.
 //
 // QANUVI_UPDATES_DIR: the channel folder (as publish-update.mjs); QANUVI_SITE_HOST (root@relay.qanuvi.com, the same
@@ -123,6 +124,21 @@ console.log(
 for (const [f, from] of missing) send(from, `${stage}/${f}`);
 for (const [, from] of shared) send(from, `${stage}/${path.basename(from)}`);
 for (const f of ["latest.json", "SHA256SUMS", "top.sha256"]) send(path.join(work, f), `${stage}/${f}`);
+// The release post is optional (owner, 2026-11-29): the version qanuvi.com's Download page offers may be older than
+// the update. Its folder is kept, whatever its age; when the page cannot be read, no folder is removed at all.
+let linked = null;
+try {
+  const page = await fetch("https://qanuvi.com/download", { cache: "no-store" });
+  if (page.ok) {
+    linked = [...(await page.text()).matchAll(/download\.qanuvi\.com\/releases\/(\d+\.\d+\.\d+)\//g)].map((m) => m[1]);
+  }
+} catch {}
+console.log(
+  linked === null
+    ? "qanuvi.com/download did not answer: no old version folder is removed this time."
+    : `The Download page offers ${[...new Set(linked)].join(", ") || "no version"}: kept.`,
+);
+const keepVersions = [version, ...(linked ?? [])];
 const prevVersionScript = `grep -o '"url": *"[^"]*"' '${siteDir}/latest.json' 2>/dev/null | sed -n 's#.*/releases/\\([0-9.]*\\)/.*#\\1#p' | head -1`;
 const out = remote(`set -e
 prev=$(${prevVersionScript} || true)
@@ -133,9 +149,9 @@ for f in ${missing.map(([f]) => `'${f}'`).join(" ")}; do cp -f "$f" '${vdir}/'"$
 for f in ${shared.map(([f]) => `'${f}'`).join(" ")}; do cp -f "$f" '${siteDir}/'"$f.new" && mv -f '${siteDir}/'"$f.new" '${siteDir}/'"$f"; done
 cp -f latest.json '${siteDir}/latest.json.new' && mv -f '${siteDir}/latest.json.new' '${siteDir}/latest.json'
 (cd '${siteDir}' && sha256sum -c --quiet '${stage}/top.sha256')
-for d in '${siteDir}'/*/; do
+for d in ${linked === null ? "" : `'${siteDir}'/*/`}; do
   v=$(basename "$d")
-  case "$v" in ${version}) continue;; esac
+  case " ${[...new Set(keepVersions)].join(" ")} " in *" $v "*) continue;; esac
   [ -n "$prev" ] && [ "$v" = "$prev" ] && continue
   echo "$v" | grep -qE '^[0-9]+\\.[0-9]+\\.[0-9]+$' || continue
   rm -rf -- "$d" && echo "removed old version $v"

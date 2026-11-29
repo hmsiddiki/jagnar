@@ -152,9 +152,10 @@ const latest = {
 };
 fs.writeFileSync(path.join(outDir, "latest.json"), JSON.stringify(latest, null, 2) + "\n");
 console.log(`Published ${name} and latest.json to ${outDir} (${baseUrl}/latest.json)`);
-// The same yes covers the download site and the release on qanuvi.com (docs/PUBLISH-TO-SITE.md, steps 2-5).
+// The update goes live with the next step; the release post on qanuvi.com only when the owner wanted it too
+// (docs/PUBLISH-TO-SITE.md).
 console.log(
-  "Next (same yes): node scripts/sync-channel-to-site.mjs, then the release on qanuvi.com (docs/PUBLISH-TO-SITE.md).",
+  "Next: node scripts/sync-channel-to-site.mjs (puts the update online); the release post on qanuvi.com only if asked for (docs/PUBLISH-TO-SITE.md).",
 );
 
 /**
