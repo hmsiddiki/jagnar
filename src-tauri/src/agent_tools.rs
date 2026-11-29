@@ -330,17 +330,31 @@ fn edit(root: &Path, input: &Value, dry: bool) -> Result<Outcome, String> {
     )))
 }
 
+/// Git for Windows' own folder (the one with usr\bin), from git on PATH: <Git>\cmd\git.exe, <Git>\bin\git.exe or
+/// <Git>\mingw64\bin\git.exe (b10: the last one made "one folder up" land in mingw64 and Git's bash was missed).
+pub fn git_root() -> Option<PathBuf> {
+    let git = crate::terminal::find_on_path("git")?;
+    git.ancestors()
+        .skip(1)
+        .take(3)
+        .find(|d| d.join("usr").join("bin").is_dir() && d.join("bin").join("bash.exe").is_file())
+        .map(Path::to_path_buf)
+}
+
+/// Git for Windows' bash, when Git for Windows is installed.
+pub fn git_bash() -> Option<PathBuf> {
+    if !cfg!(windows) {
+        return None;
+    }
+    git_root().map(|g| g.join("bin").join("bash.exe"))
+}
+
 /// The shell commands run in: bash where there is one (Git's bash on Windows), otherwise PowerShell on Windows.
 pub fn shell() -> (PathBuf, Vec<&'static str>, &'static str) {
     if cfg!(windows) {
-        // Git for Windows: <Git>\cmd\git.exe next to <Git>\bin\bash.exe. (Not System32's bash, which is WSL.)
-        if let Some(git) = crate::terminal::find_on_path("git")
-            && let Some(base) = git.parent().and_then(Path::parent)
-        {
-            let bash = base.join("bin").join("bash.exe");
-            if bash.is_file() {
-                return (bash, vec!["-c"], "bash (Git for Windows)");
-            }
+        // Git for Windows' bash (not System32's bash, which is WSL).
+        if let Some(bash) = git_bash() {
+            return (bash, vec!["-c"], "bash (Git for Windows)");
         }
         (
             PathBuf::from("powershell.exe"),

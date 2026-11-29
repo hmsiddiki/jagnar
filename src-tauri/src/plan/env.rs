@@ -702,7 +702,7 @@ impl RunEnv for CoreEnv<'_> {
     }
 
     fn run_check(&self, command: &str, timeout: Duration) -> Result<CheckResult, String> {
-        crate::checks::run(&self.root(), command, timeout)
+        crate::checks::run_like_agent(&self.root(), command, timeout)
     }
 
     fn free_memory_mb(&self) -> Option<u64> {

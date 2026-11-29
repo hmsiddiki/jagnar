@@ -19,7 +19,21 @@ pub struct CheckResult {
     pub output: String,
 }
 
-fn shell(command: &str) -> Command {
+/// The shell a command runs in. `like_agent`: a plan run's checks run where the agent's own commands run (Git Bash on
+/// Windows, when there is one); everything else (test-build recipes with Windows paths) keeps cmd on Windows.
+fn shell(command: &str, like_agent: bool) -> Command {
+    // b11 (Windows split run, 2026-11-29): a step's check ran in cmd, where a check written as a shell command
+    // (`cd x && ...`, `$VAR`, `/tmp`) could never pass.
+    if let Some(bash) = crate::agent_tools::git_bash().filter(|_| like_agent) {
+        let mut c = Command::new(bash);
+        c.args(["-c", command]);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            c.creation_flags(0x0800_0000);
+        }
+        return c;
+    }
     if cfg!(windows) {
         let mut c = Command::new("cmd");
         c.args(["/D", "/S", "/C"]);
@@ -120,7 +134,7 @@ pub fn start(dir: &Path, command: &str, log: &Path) -> Result<std::process::Chil
     }
     let out = std::fs::File::create(log).map_err(|e| e.to_string())?;
     let err = out.try_clone().map_err(|e| e.to_string())?;
-    shell(command)
+    shell(command, false)
         .current_dir(dir)
         .stdin(Stdio::null())
         .stdout(out)
@@ -131,7 +145,12 @@ pub fn start(dir: &Path, command: &str, log: &Path) -> Result<std::process::Chil
 }
 
 pub fn run(dir: &Path, command: &str, timeout: Duration) -> Result<CheckResult, String> {
-    run_with_env(dir, command, timeout, &[])
+    run_in(dir, command, timeout, &[], false)
+}
+
+/// A plan run's check (a step's Check: line, the project's test command during a run): in the agent's own shell.
+pub fn run_like_agent(dir: &Path, command: &str, timeout: Duration) -> Result<CheckResult, String> {
+    run_in(dir, command, timeout, &[], true)
 }
 
 /// Runs the command with extra environment variables (the project's secrets).
@@ -141,12 +160,22 @@ pub fn run_with_env(
     timeout: Duration,
     env: &[(String, String)],
 ) -> Result<CheckResult, String> {
+    run_in(dir, command, timeout, env, false)
+}
+
+fn run_in(
+    dir: &Path,
+    command: &str,
+    timeout: Duration,
+    env: &[(String, String)],
+    like_agent: bool,
+) -> Result<CheckResult, String> {
     let command = command.trim();
     if command.is_empty() {
         return Err("This project has no test command. Set one in the project's settings.".into());
     }
     let started = Instant::now();
-    let mut child = shell(command)
+    let mut child = shell(command, like_agent)
         .current_dir(dir)
         .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .stdin(Stdio::null())
@@ -319,6 +348,24 @@ mod tests {
         }
         assert!(!alive(parent_pid), "the parent is still running");
         assert!(!alive(child), "the child is still running");
+    }
+
+    /// b11 (Windows split run, 2026-11-29): a check written as a shell command (variables, test, &&) ran in cmd on
+    /// Windows and could never pass; with Git for Windows it runs in Git Bash, as the agent's own commands do.
+    #[test]
+    fn a_shell_written_check_runs_in_git_bash_on_windows() {
+        if cfg!(windows) && crate::agent_tools::git_bash().is_none() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let r = run_like_agent(
+            dir.path(),
+            r#"x=1; [ "$x" = 1 ] && echo "ok-$x" && test -d /tmp"#,
+            Duration::from_secs(30),
+        )
+        .unwrap();
+        assert!(r.ok, "{}", r.output);
+        assert!(r.output.contains("ok-1"), "{}", r.output);
     }
 
     #[test]

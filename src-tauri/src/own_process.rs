@@ -322,17 +322,8 @@ fn msys_winpid(_pid: u32) -> Option<u32> {
     None
 }
 
-/// Git for Windows' own folder (the one with usr\bin), from git on PATH: <Git>\cmd\git.exe, <Git>\bin\git.exe or
-/// <Git>\mingw64\bin\git.exe.
 #[cfg(windows)]
-fn git_root() -> Option<std::path::PathBuf> {
-    let git = crate::terminal::find_on_path("git")?;
-    git.ancestors()
-        .skip(1)
-        .take(3)
-        .find(|d| d.join("usr").join("bin").join("cat.exe").is_file())
-        .map(std::path::Path::to_path_buf)
-}
+use crate::agent_tools::git_root;
 
 #[cfg(test)]
 mod tests {
