@@ -168,6 +168,30 @@ impl Master {
         }
     }
 
+    /// b8: an Inbox item for a plan run that ended in an error before it ran (its check, its plan file, its agent).
+    fn tell_not_started(&self, project_id: &str, file: &str, why: &str) {
+        let name = projects::get(&self.db, project_id)
+            .map(|p| p.name)
+            .unwrap_or_else(|_| "a project".into());
+        let file = if file.is_empty() { "its plan" } else { file };
+        let item = crate::inbox::NewItem {
+            kind_of: "problem".into(),
+            kind: "run-not-started".into(),
+            title: format!("Plan run did not start: {name}"),
+            text: format!(
+                "The run of {file} ended before its first step: {}. Fix that, then start the run again.",
+                why.trim_end_matches('.')
+            ),
+            key: None,
+            open: None,
+            form: None,
+            source: None,
+        };
+        if let Ok((added, new)) = crate::inbox::add_new(&self.db, &item) {
+            (self.inbox_teller())(&json!({"change": "add", "item": added, "new": new}));
+        }
+    }
+
     fn me(&self) -> Result<Arc<Master>, String> {
         self.me
             .get()
@@ -235,18 +259,27 @@ impl Master {
                 // y9-1: a start without a window (a terminal) asks for the check before the run; the window makes
                 // its own in the Run panel and sends what it settled.
                 let check_first = args["start"]["checkFirst"].as_bool() == Some(true);
+                let file = args["start"]["file"].as_str().unwrap_or("").to_string();
                 to(self.runs.start_run(&pid, self.watchers.clone(), move |sh| {
-                    let env = me.run_env(&p)?;
-                    let mut setup = setup;
-                    if check_first {
-                        let c = crate::plan::headless_check::check_before_run(&env, &setup).map_err(|e| {
-                            format!("The check before the run did not answer ({e}). Start it again, or with --no-check.")
-                        })?;
-                        let o = &mut setup.options;
-                        o.wait_before.get_or_insert_with(Vec::new).extend(c.wait_before);
-                        o.extra_checks.get_or_insert_with(Vec::new).extend(c.extra_checks);
+                    let out = (|| {
+                        let env = me.run_env(&p)?;
+                        let mut setup = setup;
+                        if check_first {
+                            let c = crate::plan::headless_check::check_before_run(&env, &setup).map_err(|e| {
+                                format!("The check before the run did not answer ({e}). Start it again, or with --no-check.")
+                            })?;
+                            let o = &mut setup.options;
+                            o.wait_before.get_or_insert_with(Vec::new).extend(c.wait_before);
+                            o.extra_checks.get_or_insert_with(Vec::new).extend(c.extra_checks);
+                        }
+                        run_plan(&env, sh, setup)
+                    })();
+                    // b8: a run that ended in an error before it ran is said in the Inbox; a terminal started with
+                    // --no-follow (or a window that was closed) would otherwise never hear why.
+                    if let Err(e) = &out {
+                        me.tell_not_started(&p, &file, e);
                     }
-                    run_plan(&env, sh, setup)
+                    out
                 }))
             }
             "plan_run_finish" => {

@@ -4715,6 +4715,43 @@ mod tests {
         assert!(bad.contains("start is not valid"));
     }
 
+    /// b8 (Windows split run, 2026-11-29): a terminal run started with --no-follow whose check failed said "Started"
+    /// and left no trace (no run in the list, nothing in the Inbox). A run that ends in an error before it runs is
+    /// told in the Inbox with its reason.
+    #[test]
+    fn b8_a_run_that_could_not_start_says_why_in_the_inbox() {
+        let data = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let m = Master::open(data.path()).unwrap().shared();
+        let p = call(
+            &m,
+            "projects_add",
+            json!({"path": project.path().to_string_lossy()}),
+        )
+        .unwrap();
+        let id = p["id"].as_str().unwrap().to_string();
+        let start = json!({"projectId": id, "start": {"file": "MISSING.md", "projectName": "Shop", "provider": "qanuvi"}});
+        call(&m, "plan_run_start", start).unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        while !call(&m, "plan_run_active", json!({}))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .is_empty()
+        {
+            assert!(Instant::now() < until, "the run did not end");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let items = crate::inbox::list(&m.db).unwrap();
+        let said = items
+            .iter()
+            .find(|i| i.title.contains("did not start"))
+            .unwrap_or_else(|| panic!("no Inbox item: {items:?}"));
+        let name = p["name"].as_str().unwrap();
+        assert!(said.title.contains(name), "{}", said.title);
+        assert!(said.text.contains("MISSING.md"), "{}", said.text);
+    }
+
     #[test]
     fn its_inbox_is_read_and_answered_from_the_desktop() {
         use crate::plan::env::RunEnv;

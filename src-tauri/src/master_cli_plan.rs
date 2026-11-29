@@ -180,6 +180,25 @@ pub fn start_from(
     kept
 }
 
+/// b9: the run's agent goes where the machine's settings send it now (Settings, Agents, its address), never to the
+/// address a run long ago was started with.
+pub fn with_current_agent(mut start: Value, settings: &Value) -> Value {
+    let provider = start["provider"]
+        .as_str()
+        .or_else(|| start["options"]["providerId"].as_str())
+        .unwrap_or("claude-code")
+        .to_string();
+    let address = settings["agents"][provider.as_str()]["baseUrl"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+    if !start["turns"].is_object() {
+        start["turns"] = json!({});
+    }
+    start["turns"]["baseUrl"] = json!(address);
+    start
+}
+
 fn mode_name(mode: &str) -> &str {
     match mode {
         "default" => "Manual",
@@ -616,8 +635,10 @@ pub fn plan_cli(dir: &Path, args: &[String]) -> Result<(), String> {
                 flag(args, "--steps"),
                 budget,
             );
+            // b9: the agent's address as the settings say now.
+            let settings = call(dir, "settings_get", json!({}))?;
             // y9-1: the check before the run, as the window's Run panel makes it (--no-check leaves it out).
-            let mut start = start;
+            let mut start = with_current_agent(start, &settings);
             let check = !args.iter().any(|a| a == "--no-check");
             start["checkFirst"] = json!(check);
             let args_out = json!({"projectId": id, "start": start});
@@ -746,6 +767,26 @@ mod tests {
         assert_eq!(shown_name(&list, "b"), "proj (e2e1)");
         assert_eq!(shown_name(&list, "c"), "site");
         assert_eq!(shown_name(&list, "d"), "app (one/src)");
+    }
+
+    /// b9 (Windows split run, 2026-11-29): a terminal run copied the last window run's agent address
+    /// (127.0.0.1:8797, a proxy of a benchmark days before) that no setting showed any more; every run's check failed
+    /// on it. The address is the machine's setting now, for the run's agent.
+    #[test]
+    fn b9_a_terminal_run_takes_the_agents_address_from_the_settings_of_now() {
+        let kept = json!({"provider": "claude-code",
+            "turns": {"baseUrl": "http://127.0.0.1:8797", "effort": "medium"}});
+        let direct = json!({"agents": {"claude-code": {"baseUrl": ""}, "qanuvi": {"baseUrl": ""}}});
+        let s = with_current_agent(kept.clone(), &direct);
+        assert_eq!(s["turns"]["baseUrl"], "");
+        assert_eq!(s["turns"]["effort"], "medium");
+        let proxied = json!({"agents": {"claude-code": {"baseUrl": "http://127.0.0.1:8787"}}});
+        assert_eq!(
+            with_current_agent(kept.clone(), &proxied)["turns"]["baseUrl"],
+            "http://127.0.0.1:8787"
+        );
+        // No setting for the agent: direct, never the old address.
+        assert_eq!(with_current_agent(kept, &json!({}))["turns"]["baseUrl"], "");
     }
 
     #[test]
