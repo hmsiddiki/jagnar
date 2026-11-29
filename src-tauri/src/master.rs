@@ -1053,6 +1053,22 @@ impl Master {
                     }),
                 )
             }
+            // O1-S: set up like my other device: the account's other set-up copies, what one would bring, copy it once.
+            "setup_copies" => to(self.with_memory_account(crate::setup_copy::list)),
+            "setup_preview" => {
+                let file = s(args, "file");
+                to(self.with_memory_account(|c| crate::setup_copy::preview(c, &file)))
+            }
+            "setup_apply" => {
+                let file = s(args, "file");
+                let (with_settings, with_keys) = (
+                    args["settings"].as_bool().unwrap_or(false),
+                    args["keys"].as_bool().unwrap_or(false),
+                );
+                to(self.with_memory_account(|c| {
+                    crate::setup_copy::apply(c, &file, with_settings, with_keys)
+                }))
+            }
             "memory_account_start_over" => {
                 to(self.with_memory_account(crate::memory_account::start_over))
             }

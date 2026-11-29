@@ -373,6 +373,14 @@ fn look_once(ctx: &Ctx) -> Result<Status, String> {
         return waiting(ctx, &st, &key_id);
     };
     ask_inbox(ctx, &st, &key);
+    // O1-S: this machine's set-up copy, written when its settings, tools or keys changed.
+    #[cfg(not(test))]
+    let written = crate::setup_copy::keep_written(ctx, &key);
+    #[cfg(test)]
+    let written = crate::setup_copy::keep_written_with(ctx, &key, tests::keys_for_tests());
+    if let Err(e) = written {
+        eprintln!("Set-up copy not written: {e}");
+    }
     let _ = crate::inbox::resolve(ctx.db, "memory-key-changed");
     let auto = memory_disk::auto_on(&crate::settings::get_all(ctx.db).unwrap_or_default());
     if auto && due(ctx, &st) {
@@ -630,4 +638,4 @@ pub fn mark_on(db: &Db) {
 
 #[cfg(test)]
 #[path = "memory_account_tests.rs"]
-mod tests;
+pub(crate) mod tests;

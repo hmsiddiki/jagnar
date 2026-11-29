@@ -5,10 +5,15 @@ use crate::memory::{self, Entry};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+/// The model keys a test machine "has" (never the real credential store).
+pub(crate) fn keys_for_tests() -> BTreeMap<String, String> {
+    BTreeMap::from([("openrouter".to_string(), "sk-test-key".to_string())])
+}
+
 #[derive(Default)]
-struct Account {
+pub(crate) struct Account {
     key_id: String,
-    files: BTreeMap<String, (Vec<u8>, i64, String)>,
+    pub(crate) files: BTreeMap<String, (Vec<u8>, i64, String)>,
     requests: BTreeMap<String, (String, Option<Value>)>,
     names: BTreeMap<String, String>,
     signed_out: std::collections::HashSet<String>,
@@ -16,8 +21,18 @@ struct Account {
     calls: Vec<String>,
 }
 
+impl Account {
+    /// How many file writes went to a name containing `part`.
+    pub(crate) fn calls_matching(&self, part: &str) -> usize {
+        self.calls
+            .iter()
+            .filter(|c| c.contains("PUT memory/files") && c.contains(part))
+            .count()
+    }
+}
+
 /// One device's sign-in to that account.
-struct Fake {
+pub(crate) struct Fake {
     acct: Arc<Mutex<Account>>,
     me: String,
 }
@@ -44,7 +59,10 @@ impl Site for Fake {
                 let files: Vec<Value> = a
                     .files
                     .iter()
-                    .map(|(n, (d, at, dev))| json!({"name": n, "size": d.len(), "at": at, "device": dev}))
+                    .map(|(n, (d, at, dev))| {
+                        json!({"name": n, "size": d.len(), "at": at, "device": dev,
+                            "device_name": a.names.get(dev).cloned().unwrap_or_default(), "device_system": "Windows"})
+                    })
                     .collect();
                 let requests: Vec<Value> = a
                     .requests
@@ -132,16 +150,16 @@ impl Site for Fake {
     }
 }
 
-struct Machine {
-    db: Db,
-    dir: tempfile::TempDir,
-    keys: KeyStore,
+pub(crate) struct Machine {
+    pub(crate) db: Db,
+    pub(crate) dir: tempfile::TempDir,
+    pub(crate) keys: KeyStore,
     site: Fake,
     told: Mutex<Vec<Value>>,
 }
 
 impl Machine {
-    fn new(acct: &Arc<Mutex<Account>>, device: &str, name: &str) -> Self {
+    pub(crate) fn new(acct: &Arc<Mutex<Account>>, device: &str, name: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let keys = KeyStore::File(dir.path().join("memory-key.json"));
         acct.lock()
@@ -167,7 +185,7 @@ impl Machine {
         }
     }
 
-    fn with<R>(&self, f: impl FnOnce(&Ctx) -> R) -> R {
+    pub(crate) fn with<R>(&self, f: impl FnOnce(&Ctx) -> R) -> R {
         let tell = |v: &Value| self.told.lock().unwrap().push(v.clone());
         f(&Ctx {
             db: &self.db,
@@ -178,12 +196,12 @@ impl Machine {
         })
     }
 
-    fn on(&self) -> Status {
+    pub(crate) fn on(&self) -> Status {
         mark_on(&self.db);
         self.with(turn_on).unwrap()
     }
 
-    fn look(&self) -> Status {
+    pub(crate) fn look(&self) -> Status {
         self.with(look)
     }
 
@@ -227,7 +245,7 @@ impl Machine {
     }
 
     /// Answers this machine's Inbox question about `device`.
-    fn say(&self, device: &str, choice: &str) {
+    pub(crate) fn say(&self, device: &str, choice: &str) {
         let item = self.asked(device).expect("an Inbox question");
         let done = crate::inbox::answer(&self.db, &item.id, &json!({"choice": choice}), "desktop")
             .unwrap()
@@ -236,7 +254,7 @@ impl Machine {
     }
 }
 
-fn account() -> Arc<Mutex<Account>> {
+pub(crate) fn account() -> Arc<Mutex<Account>> {
     Arc::new(Mutex::new(Account::default()))
 }
 

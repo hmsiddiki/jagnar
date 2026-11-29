@@ -75,6 +75,8 @@ export interface Settings {
   monthlyBudgetUsd: number;
   /** M5b: "Don't ask again" on the offer to start Qanuvi with the computer after a shutdown cut a run off. */
   startOfferOff: boolean;
+  /** O1-S: this machine's answer to "Set up like another device?": "" not asked yet, "no", or "done". */
+  setupOffer: "" | "no" | "done";
   /** Per project: job type -> model to start steps of that kind on. */
   rules: Record<string, Record<string, string>>;
   /** Give agents the relevant part of the user's memory with their work (Milestone 17). */
@@ -257,6 +259,7 @@ const DEFAULTS: Settings = {
   agents: {},
   monthlyBudgetUsd: 0,
   startOfferOff: false,
+  setupOffer: "",
   rules: {},
   masters: [],
   memoryContext: true,
@@ -416,6 +419,7 @@ export function parseSettings(json: string | null): Settings {
       });
     }
   if (typeof raw.startOfferOff === "boolean") s.startOfferOff = raw.startOfferOff;
+  if (raw.setupOffer === "no" || raw.setupOffer === "done") s.setupOffer = raw.setupOffer;
   if (typeof raw.monthlyBudgetUsd === "number" && Number.isFinite(raw.monthlyBudgetUsd))
     s.monthlyBudgetUsd = Math.min(100000, Math.max(0, raw.monthlyBudgetUsd));
   if (raw.rules && typeof raw.rules === "object")

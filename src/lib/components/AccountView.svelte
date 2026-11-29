@@ -13,6 +13,8 @@
   import type { Device } from "$lib/stores/account.svelte";
   import { settings } from "$lib/stores/settings.svelte";
   import { memoryDisk } from "$lib/stores/memoryDisk.svelte";
+  import { setupLike } from "$lib/stores/setupLike.svelte";
+  import SetupLike from "./SetupLike.svelte";
 
   let place = $derived((void switcher.shown, shownPlace()));
   let master = $derived(switcher.shown !== null);
@@ -20,8 +22,13 @@
   // O1-D: the account's devices, loaded when a signed-in account shows (and again for another shown machine).
   let signedIn = $derived(account.account ? `${switcher.shown ?? ""}|${account.account.user_id}` : "");
   $effect(() => {
-    if (signedIn) void account.loadDevices();
+    if (signedIn) {
+      void account.loadDevices();
+      // O1-S: the account's other devices' set-ups, for the offer and "Set up like another device…".
+      void setupLike.load();
+    }
   });
+  let settingUp = $state(false);
 
   let renaming = $state<string | null>(null);
   let newName = $state("");
@@ -93,6 +100,15 @@
       {/if}
     </div>
 
+    {#if settingUp || setupLike.offered}
+      <SetupLike
+        onclose={() => {
+          settingUp = false;
+          void setupLike.load();
+        }}
+      />
+    {/if}
+
     <h3 class="devices-title">Your devices</h3>
     <p class="muted small">
       Every computer and server signed in to this account. Also on qanuvi.com under Account, Devices.
@@ -129,6 +145,12 @@
       <p class="muted small">Loading…</p>
     {/if}
     {#if shownError(account.devicesError)}<p class="error">{shownError(account.devicesError)}</p>{/if}
+
+    {#if setupLike.copies.length && !settingUp && !setupLike.offered}
+      <p class="muted small">
+        <button type="button" class="link" onclick={() => (settingUp = true)}>Set up like another device…</button>
+      </p>
+    {/if}
 
     <h3 class="devices-title">Synced memory</h3>
     {#if memoryMode === "account"}
@@ -206,6 +228,15 @@
   .lead,
   .muted {
     color: var(--qx-text-secondary);
+  }
+
+  .link {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--qx-accent);
+    cursor: pointer;
+    font: inherit;
   }
 
   .lead {
