@@ -188,6 +188,32 @@ class ProjectsStore {
     }
   }
 
+  /** g2: asks where a project's folder went and points the project there. Answers an error text, or "". */
+  async moveWithPicker(id: string): Promise<string> {
+    const machine = this.machine;
+    let path: string | null = null;
+    if (machine) {
+      path = await folderPicker.pick(machine);
+      // Shown machine changed meanwhile: the folder belongs to the one it was picked on.
+      if (this.machine !== machine) return "";
+    } else {
+      const picked = await open({ directory: true, multiple: false, title: "Where is this project's folder now?" });
+      path = typeof picked === "string" ? picked : null;
+    }
+    if (!path) return "";
+    return this.move(id, path);
+  }
+
+  async move(id: string, path: string): Promise<string> {
+    try {
+      const moved = await api.projects.move(id, path);
+      this.list = this.list.map((p) => (p.id === id ? { ...moved, master: p.master } : p));
+      return "";
+    } catch (e) {
+      return errorText(e);
+    }
+  }
+
   async redetect(id: string): Promise<void> {
     try {
       const updated = await api.projects.redetect(id);

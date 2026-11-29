@@ -965,6 +965,12 @@
           </p>
         {/if}
       </div>
+    {:else if project.missing && agent.items.length === 0}
+      <div class="empty">
+        <div class="badge" aria-hidden="true"><Bot size={18} /></div>
+        <h2>{project.name}'s folder is gone</h2>
+        <p>Qanuvi cannot work on it until it knows where the folder is now. Past chats can still be read.</p>
+      </div>
     {:else if agent.items.length === 0}
       <div class="empty">
         <div class="badge" aria-hidden="true"><Bot size={18} /></div>
@@ -1208,11 +1214,13 @@ With the agent now: a message it has cannot be taken back.`}
       rows="3"
       placeholder={!project
         ? "Add a project first"
-        : running
-          ? "Add to the task while it works…  (Enter to send; the agent reads it before its next step)"
-          : "Ask Qanuvi…  (Enter to send, Shift+Enter for a new line)"}
+        : project.missing
+          ? "This project's folder is gone"
+          : running
+            ? "Add to the task while it works…  (Enter to send; the agent reads it before its next step)"
+            : "Ask Qanuvi…  (Enter to send, Shift+Enter for a new line)"}
       aria-label="Message to the agent"
-      disabled={!project}
+      disabled={!project || project.missing}
       onkeydown={keydown}
       oninput={input}
       onpaste={paste}
@@ -1248,7 +1256,7 @@ With the agent now: a message it has cannot be taken back.`}
         class="send"
         title={running ? "Send: joins the task, the agent reads it before its next step" : "Send"}
         aria-label="Send"
-        disabled={!agent.draft.trim() || !project}
+        disabled={!agent.draft.trim() || !project || project.missing}
       >
         <ArrowUp size={15} />
       </button>

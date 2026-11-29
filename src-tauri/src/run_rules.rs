@@ -918,6 +918,7 @@ mod tests {
             },
             added_at: 0,
             last_opened_at: 0,
+            missing: false,
         }
     }
 

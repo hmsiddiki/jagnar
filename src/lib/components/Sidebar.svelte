@@ -23,7 +23,6 @@
   import { memory } from "$lib/stores/memory.svelte";
   import AppWindow from "@lucide/svelte/icons/app-window";
   import { windows } from "$lib/stores/windows.svelte";
-  import { workspace } from "$lib/stores/workspace.svelte";
   import { masters } from "$lib/stores/masters.svelte";
   import { switcher } from "$lib/stores/switcher.svelte";
   import Plus from "@lucide/svelte/icons/plus";
@@ -33,13 +32,12 @@
   import Star from "@lucide/svelte/icons/star";
   import { chatGroups } from "$lib/agent/handover";
   import type { Session } from "$lib/api";
-  import { ask } from "$lib/stores/confirm.svelte";
+  import { removeProjectAsking } from "$lib/projectRemove";
+  import FolderX from "@lucide/svelte/icons/folder-x";
   import { layout } from "$lib/layout/layout.svelte";
   import { projects, kindStyle } from "$lib/stores/projects.svelte";
   import { agent } from "$lib/stores/agent.svelte";
   import { ui } from "$lib/stores/ui.svelte";
-  import { editor } from "$lib/stores/editor.svelte";
-  import { terminals } from "$lib/stores/terminals.svelte";
   import { settings } from "$lib/stores/settings.svelte";
 
   /** The sidebar's modes (15h): the workspace, or the current project's files, search, git and debugging. */
@@ -111,17 +109,12 @@
     if (id === "projects") projects.addWithPicker();
   }
 
-  async function removeProject(id: string, name: string) {
-    const ok = await ask(`Remove ${name} from Qanuvi? Its files stay where they are.`, {
-      title: "Remove project",
-      okLabel: "Remove",
-      cancelLabel: "Keep",
-    });
-    if (!ok) return;
-    editor.forgetProject(id);
-    terminals.forgetProject(id);
-    workspace.forget(id);
-    await projects.remove(id);
+  const removeProject = removeProjectAsking;
+
+  /** g2: a project whose folder is gone points at its new place; a refusal shows above the list. */
+  async function moveProject(id: string) {
+    const why = await projects.moveWithPicker(id);
+    if (why) projects.error = why;
   }
 
   const dot = (status: string) =>
@@ -245,9 +238,10 @@
                     { label: "Copy path", action: () => copyText(p.path) },
                     { label: "Reveal in File Explorer", action: () => files.reveal(p, "") },
                   ],
+                  p.missing && [{ label: "Find its new place…", action: () => moveProject(p.id) }],
                   [{ label: "Remove from Qanuvi…", danger: true, action: () => removeProject(p.id, p.name) }],
                 ])}
-              title="{p.master
+              title="{p.missing ? 'Folder gone: ' : ''}{p.master
                 ? `On ${(p.master && masters.find(p.master)?.name) ?? 'a server'}: `
                 : ''}{p.path}  ·  {style.label}"
               onclick={() => {
@@ -261,6 +255,7 @@
               <span class="project-name"
                 >{p.name}{#if projects.hint(p)}<span class="project-hint">{` · ${projects.hint(p)}`}</span>{/if}</span
               >
+              {#if p.missing}<span class="gone" title="Its folder is gone"><FolderX size={11} /></span>{/if}
               {#if p.master}<span class="remote" title="On a server"><Server size={11} /></span>{/if}
               {#if windows.windowOf(p.id)}<span class="elsewhere" title="Open in another window (click to go there)"
                   ><AppWindow size={11} /></span
@@ -773,6 +768,12 @@
   .collapsed .bottom {
     display: flex;
     justify-content: center;
+  }
+
+  .gone {
+    display: inline-flex;
+    margin-left: 4px;
+    color: var(--qx-warning);
   }
 
   .remote {

@@ -21,6 +21,7 @@
   import { tabDrag } from "$lib/stores/tabDrag.svelte";
   import PreviewTab from "./PreviewTab.svelte";
   import PlanView from "./PlanView.svelte";
+  import FolderGone from "./FolderGone.svelte";
   import SourceControl from "./SourceControl.svelte";
   import TerminalView from "./TerminalView.svelte";
   import ProblemsPanel from "./ProblemsPanel.svelte";
@@ -182,6 +183,8 @@
               <h3>No project</h3>
               <p>Add a project folder with the + next to Projects in the sidebar.</p>
             </div>
+          {:else if project.missing}
+            <FolderGone {project} />
           {:else if ui.view === "editor"}
             <div class="groups" class:down bind:clientWidth={groupsWidth} bind:clientHeight={groupsHeight}>
               {#each shown as g, i (g)}
@@ -318,7 +321,9 @@
           <ProblemsPanel projectId={project?.id ?? null} view={bottom} />
         {:else if termTabs.length === 0}
           <div class="terminal-empty">
-            {#if project}
+            {#if project?.missing}
+              <span>No terminal: {project.name}'s folder is gone.</span>
+            {:else if project}
               <button type="button" onclick={() => terminals.open(project!.id)}
                 >Open a terminal in {project.name}</button
               >

@@ -114,3 +114,31 @@ describe("the sidebar lists one machine (24z3 A2)", () => {
     expect(projects.list.map((p) => p.id)).toEqual(["vps-1"]);
   });
 });
+
+describe("a project whose folder is gone (g2)", () => {
+  it("points it at the folder picked as its new place, keeping its id, and says why when refused", async () => {
+    on[""] = [{ ...project("here-1"), missing: true } as ReturnType<typeof project>, project("here-2")];
+    await showOnly(null);
+    expect(projects.list[0].missing).toBe(true);
+
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    vi.mocked(open).mockResolvedValueOnce("/new/here-1");
+    vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "projects_move") {
+        const a = args as { id: string; path: string };
+        return { ...project(a.id), path: a.path, missing: false };
+      }
+      return null;
+    });
+    expect(await projects.moveWithPicker("here-1")).toBe("");
+    expect(projects.list[0]).toMatchObject({ id: "here-1", path: "/new/here-1", missing: false });
+
+    vi.mocked(invoke).mockRejectedValueOnce("That folder is already in the list as here-2.");
+    expect(await projects.move("here-1", "/p/here-2")).toContain("already in the list");
+    expect(projects.list[0].path).toBe("/new/here-1");
+
+    // Nothing picked: nothing changes, nothing to say.
+    vi.mocked(open).mockResolvedValueOnce(null);
+    expect(await projects.moveWithPicker("here-1")).toBe("");
+  });
+});

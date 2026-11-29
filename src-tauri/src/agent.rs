@@ -2048,6 +2048,7 @@ mod tests {
             settings: Default::default(),
             added_at: 0,
             last_opened_at: 0,
+            missing: false,
         };
         let policies: Policies = Default::default();
         let refused: Refused = Default::default();
@@ -2616,6 +2617,7 @@ mod file_history_tests {
             settings: Default::default(),
             added_at: 0,
             last_opened_at: 0,
+            missing: false,
         };
         let policies: Policies = Default::default();
         let refused: Refused = Default::default();

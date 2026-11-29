@@ -406,6 +406,14 @@ impl Master {
                 }
                 to(found)
             }
+            // g2: a project whose folder was moved or renamed points at its new place.
+            "projects_move" => {
+                let moved = projects::move_to(db, &s(args, "id"), &s(args, "path"));
+                if moved.is_ok() {
+                    self.projects_watchers.send(&json!({"change": "update"}));
+                }
+                to(moved)
+            }
             // Files.
             "files_list_dir" => to(files::list_dir(&self.root(args)?, &s(args, "path"))),
             "files_list_all" => {
@@ -5300,7 +5308,17 @@ mod tests {
         )
         .unwrap();
         let id = p["id"].as_str().unwrap().to_string();
+        assert_eq!(p["missing"], json!(false));
         call(&m, "projects_redetect", json!({"id": id})).unwrap();
+        // g2: moved to a new place, the window hears it like any other change.
+        let elsewhere = tempfile::tempdir().unwrap();
+        let moved = call(
+            &m,
+            "projects_move",
+            json!({"id": id, "path": elsewhere.path().to_string_lossy()}),
+        )
+        .unwrap();
+        assert_eq!(moved["id"], json!(id));
         call(&m, "projects_remove", json!({"id": id})).unwrap();
         let changes: Vec<Value> = heard
             .lock()
@@ -5308,7 +5326,15 @@ mod tests {
             .iter()
             .map(|v| v["change"].clone())
             .collect();
-        assert_eq!(changes, [json!("add"), json!("update"), json!("remove")]);
+        assert_eq!(
+            changes,
+            [
+                json!("add"),
+                json!("update"),
+                json!("update"),
+                json!("remove")
+            ]
+        );
         // A failed add tells nobody.
         assert!(
             call(
@@ -5318,7 +5344,7 @@ mod tests {
             )
             .is_err()
         );
-        assert_eq!(heard.lock().unwrap().len(), 3);
+        assert_eq!(heard.lock().unwrap().len(), 4);
     }
 
     /// M5a: what the app's core did for This PC's windows, its master does: plan data told to every follower (a

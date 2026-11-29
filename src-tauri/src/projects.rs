@@ -34,6 +34,8 @@ pub struct Project {
     pub settings: ProjectSettings,
     pub added_at: i64,
     pub last_opened_at: i64,
+    /// g2: the folder is not there any more (deleted, moved or renamed outside Qanuvi). Read fresh with the list.
+    pub missing: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -235,10 +237,12 @@ pub fn list_folders(path: &str) -> Result<Folders, String> {
 fn from_row(row: &Row) -> rusqlite::Result<Project> {
     let tags: String = row.get("tags")?;
     let settings: String = row.get("settings")?;
+    let path: String = row.get("path")?;
     Ok(Project {
         id: row.get("id")?,
         name: row.get("name")?,
-        path: row.get("path")?,
+        missing: !Path::new(&path).is_dir(),
+        path,
         kind: row.get("kind")?,
         tags: serde_json::from_str(&tags).unwrap_or_default(),
         settings: serde_json::from_str(&settings).unwrap_or_default(),
@@ -297,6 +301,7 @@ pub fn add(db: &Db, path: &str) -> Result<Project, String> {
         settings: found.settings,
         added_at: now(),
         last_opened_at: now(),
+        missing: false,
     };
     db.conn()
         .execute(
@@ -323,6 +328,39 @@ pub fn remove(db: &Db, id: &str) -> Result<(), String> {
         .execute("DELETE FROM projects WHERE id = ?1", [id])
         .map_err(|e| e.to_string())?;
     crate::plan_data::forget_project(db, id)
+}
+
+/// g2: a project whose folder was moved or renamed outside Qanuvi points at its new place. The project keeps its id,
+/// name, settings, chats and plans; what the new folder holds is looked at again (kind and tags).
+pub fn move_to(db: &Db, id: &str, path: &str) -> Result<Project, String> {
+    let project = get(db, id)?;
+    let dir = canonical_dir(path)?;
+    let path_str = display_path(&dir);
+    let other: Option<String> = db
+        .conn()
+        .query_row(
+            "SELECT name FROM projects WHERE path = ?1 COLLATE NOCASE AND id <> ?2",
+            params![path_str, id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    if let Some(name) = other {
+        return Err(format!("That folder is already in the list as {name}."));
+    }
+    let found = detect(&dir);
+    db.conn()
+        .execute(
+            "UPDATE projects SET path = ?2, kind = ?3, tags = ?4 WHERE id = ?1",
+            params![
+                project.id,
+                path_str,
+                found.kind,
+                serde_json::to_string(&found.tags).unwrap_or_default()
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+    get(db, id)
 }
 
 pub fn update(
@@ -540,6 +578,44 @@ mod tests {
         remove(&db, &added.id).unwrap();
         assert!(list(&db).unwrap().is_empty());
         assert!(dir.path().join("package.json").exists(), "files stay");
+    }
+
+    #[test]
+    fn g2_a_project_whose_folder_is_gone_says_so_and_can_be_moved_to_its_new_place() {
+        let db = Db::open_in_memory().unwrap();
+        let old = folder(&["Cargo.toml"]);
+        let added = add(&db, &old.path().to_string_lossy()).unwrap();
+        assert!(!added.missing);
+        let old_path = old.path().to_path_buf();
+        drop(old);
+        assert!(!old_path.exists());
+        assert!(
+            list(&db).unwrap()[0].missing,
+            "the list says the folder is gone"
+        );
+        assert!(get(&db, &added.id).unwrap().missing);
+
+        // Its new place: same project (id, name, settings), new folder, no longer missing.
+        let new = folder(&["package.json"]);
+        let moved = move_to(&db, &added.id, &new.path().to_string_lossy()).unwrap();
+        assert_eq!(moved.id, added.id);
+        assert_eq!(moved.name, added.name);
+        assert!(!moved.missing);
+        assert_eq!(
+            Path::new(&moved.path),
+            Path::new(&display_path(
+                &canonical_dir(&new.path().to_string_lossy()).unwrap()
+            ))
+        );
+        assert_eq!(moved.kind, "node", "the new folder is looked at again");
+
+        // Never onto a folder that is gone, or one another project already has.
+        assert!(move_to(&db, &added.id, "Z:/no/such/folder/anywhere").is_err());
+        let other = folder(&[]);
+        add(&db, &other.path().to_string_lossy()).unwrap();
+        let taken = move_to(&db, &added.id, &other.path().to_string_lossy()).unwrap_err();
+        assert!(taken.contains("already"), "{taken}");
+        assert!(move_to(&db, "nope", &new.path().to_string_lossy()).is_err());
     }
 
     #[test]

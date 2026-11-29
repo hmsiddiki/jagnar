@@ -56,6 +56,8 @@ export interface Project {
   settings: ProjectSettings;
   added_at: number;
   last_opened_at: number;
+  /** g2: its folder is not there any more (deleted, moved or renamed outside Qanuvi). */
+  missing?: boolean;
   /** The server (master without a window) the project is on; absent for this PC. Set by the window only. */
   master?: string;
 }
@@ -414,6 +416,8 @@ export const api = {
       invoke<Project>("projects_update", { id, name, settings }),
     touch: (id: string) => invoke<void>("projects_touch", { id }),
     redetect: (id: string) => invoke<Project>("projects_redetect", { id }),
+    /** g2: points a project whose folder was moved or renamed at its new place. */
+    move: (id: string, path: string) => invoke<Project>("projects_move", { id, path }),
     /** A master's folders, for picking a project folder there (an empty path is its home folder). */
     folders: (path: string) => invoke<Folders>("dirs_list", { path }),
   },
