@@ -1456,6 +1456,9 @@ impl Agents {
                 format!("Claude Code could not start: {e}")
             }
         })?;
+        // b10: on Windows everything the agent starts stays known as the run's own, also after the shell that started
+        // it ended (a demo server started in the background), so the step may stop it.
+        crate::own_process::adopt(&child);
         let mut stdin = child.stdin.take().ok_or("No input to the agent.")?;
         let stdout = child.stdout.take().ok_or("No output from the agent.")?;
         let stderr = child

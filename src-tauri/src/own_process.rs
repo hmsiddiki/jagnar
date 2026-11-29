@@ -88,7 +88,7 @@ pub fn belongs(pid: u32, root: &Path) -> bool {
         return false;
     }
     if cfg!(windows) {
-        return descends_from_me(pid);
+        return in_agent_job(pid) || descends_from_me(pid);
     }
     let Some(cwd) = cwd_of(pid) else {
         return false;
@@ -101,8 +101,19 @@ pub fn belongs(pid: u32, root: &Path) -> bool {
 /// A stop command part whose every process belongs to the project or the run.
 pub fn stops_own(part: &str, root: &Path) -> bool {
     let part = part.trim().trim_start_matches(['(', '{', ' ']);
-    stop_pids(&with_pid_files(part, root))
-        .is_some_and(|pids| pids.iter().all(|&p| belongs(p, root)))
+    // b10 (Windows): `kill N` runs in Git Bash, where N is Git Bash's own number for the process; Windows knows it by
+    // another. taskkill and Stop-Process name Windows numbers already.
+    let in_bash = part.starts_with("kill");
+    stop_pids(&with_pid_files(part, root)).is_some_and(|pids| {
+        pids.iter().all(|&p| {
+            let p = if in_bash {
+                msys_winpid(p).unwrap_or(p)
+            } else {
+                p
+            };
+            belongs(p, root)
+        })
+    })
 }
 
 /// `kill $!`, or `kill $pid` where the same command set `pid=$!`: it stops the background job this very command
@@ -230,6 +241,99 @@ fn descends_from_me(_pid: u32) -> bool {
     false
 }
 
+/// b10 (Windows): one job object for every agent session this Qanuvi starts. Windows keeps a process in its job when
+/// the process that started it ends, so a demo server started in the background by a shell that has since ended is
+/// still known as the run's own. No limits are set: no breakaway (Git Bash's runtime leaves any job that allows it,
+/// which made its background processes strangers again; Node's libuv never asks to leave), and nothing is ended when
+/// the job closes.
+#[cfg(windows)]
+fn agent_job() -> Option<isize> {
+    use std::sync::OnceLock;
+    use windows_sys::Win32::System::JobObjects::CreateJobObjectW;
+    static JOB: OnceLock<Option<isize>> = OnceLock::new();
+    // SAFETY: a new, unnamed job object; the handle is kept for the life of the process.
+    *JOB.get_or_init(|| unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        (!job.is_null()).then_some(job as isize)
+    })
+}
+
+/// Puts an agent session's process into the agent job (Windows); elsewhere its process group does this already.
+pub fn adopt(child: &std::process::Child) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        if let Some(job) = agent_job() {
+            // SAFETY: the job handle lives as long as the process; the child's handle is valid while `child` is.
+            unsafe {
+                windows_sys::Win32::System::JobObjects::AssignProcessToJobObject(
+                    job as _,
+                    child.as_raw_handle() as _,
+                );
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = child;
+}
+
+#[cfg(windows)]
+fn in_agent_job(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::JobObjects::IsProcessInJob;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    let Some(job) = agent_job() else {
+        return false;
+    };
+    // SAFETY: the process handle is checked and closed; IsProcessInJob only reads.
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return false;
+        }
+        let mut inside = 0;
+        let ok = IsProcessInJob(h, job as _, &mut inside) != 0;
+        CloseHandle(h);
+        ok && inside != 0
+    }
+}
+
+#[cfg(not(windows))]
+fn in_agent_job(_pid: u32) -> bool {
+    false
+}
+
+/// b10 (Windows): the Windows number of a Git Bash process number (Git Bash keeps it in /proc/<n>/winpid), read with
+/// Git's own `cat`. None when there is no Git Bash or no such process.
+#[cfg(windows)]
+fn msys_winpid(pid: u32) -> Option<u32> {
+    use std::os::windows::process::CommandExt;
+    let cat = git_root()?.join("usr").join("bin").join("cat.exe");
+    let out = std::process::Command::new(cat)
+        .arg(format!("/proc/{pid}/winpid"))
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+}
+
+#[cfg(not(windows))]
+fn msys_winpid(_pid: u32) -> Option<u32> {
+    None
+}
+
+/// Git for Windows' own folder (the one with usr\bin), from git on PATH: <Git>\cmd\git.exe, <Git>\bin\git.exe or
+/// <Git>\mingw64\bin\git.exe.
+#[cfg(windows)]
+fn git_root() -> Option<std::path::PathBuf> {
+    let git = crate::terminal::find_on_path("git")?;
+    git.ancestors()
+        .skip(1)
+        .take(3)
+        .find(|d| d.join("usr").join("bin").join("cat.exe").is_file())
+        .map(std::path::Path::to_path_buf)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -256,6 +360,52 @@ mod tests {
         assert!(!belongs(std::process::id(), &root));
         assert!(!belongs(1, &root));
         assert!(!belongs(0, &root));
+    }
+
+    /// b10 (Windows split run, 2026-11-29): a step's shell started its demo server in the background and ended; the
+    /// agent's `kill <n>` named Git Bash's number for it and was refused twice, so the server stayed. A process an
+    /// agent session started stays its own after its shell ended; one started outside the agent job does not.
+    #[cfg(windows)]
+    #[test]
+    fn b10_a_background_process_from_an_ended_git_bash_is_the_runs_own_by_its_bash_number() {
+        // Without Git for Windows there is no Git Bash to test with (and no Git Bash numbers to read).
+        let Some(bash) = git_root().map(|g| g.join("bin").join("bash.exe")) else {
+            eprintln!("no Git for Windows here: skipped");
+            return;
+        };
+        assert!(bash.is_file(), "{}", bash.display());
+        let root = std::env::temp_dir();
+        let start = |adopted: bool| -> u32 {
+            let child = std::process::Command::new(&bash)
+                .args(["-c", "sleep 0.5; sleep 60 >/dev/null 2>&1 & echo $!"])
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            if adopted {
+                adopt(&child);
+            }
+            let out = child.wait_with_output().unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().parse().unwrap()
+        };
+        let own = start(true);
+        let other = start(false);
+        let own_ok = stops_own(&format!("kill {own}"), &root);
+        let other_ok = stops_own(&format!("kill {other}"), &root);
+        for n in [own, other] {
+            if let Some(w) = msys_winpid(n) {
+                let _ = std::process::Command::new("taskkill")
+                    .args(["/PID", &w.to_string(), "/F"])
+                    .output();
+            }
+        }
+        assert!(
+            own_ok,
+            "the run's own background process was not recognised"
+        );
+        assert!(
+            !other_ok,
+            "a process outside the agent job counted as the run's own"
+        );
     }
 
     /// A process started in the project folder (Unix) or by this process (Windows) belongs; it can be stopped.
