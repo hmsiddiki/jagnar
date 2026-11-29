@@ -43,41 +43,12 @@ pub fn channel_url() -> String {
         Ok(base) if !base.trim().is_empty() => {
             format!("{}/latest.json", base.trim().trim_end_matches('/'))
         }
-        _ => channel_urls().into_iter().next().unwrap_or_default(),
+        // O1 d: https://download.qanuvi.com/releases/latest.json.
+        _ => conf()["plugins"]["updater"]["endpoints"][0]
+            .as_str()
+            .unwrap_or("")
+            .to_string(),
     }
-}
-
-/// O1 d: every address `latest.json` is published at, in the order they are tried: download.qanuvi.com first, the
-/// old channel at qlopy.top after it (a look that cannot reach the first goes on to the next, as the app's own
-/// updater does).
-pub fn channel_urls() -> Vec<String> {
-    match std::env::var("QANUVI_UPDATES_URL") {
-        Ok(base) if !base.trim().is_empty() => {
-            vec![format!("{}/latest.json", base.trim().trim_end_matches('/'))]
-        }
-        _ => conf()["plugins"]["updater"]["endpoints"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(|v| v.as_str().map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_default(),
-    }
-}
-
-/// `latest.json` from the first address that answers; the first one's problem when none does.
-fn fetch_channel() -> Result<String, String> {
-    let mut first_error = None;
-    for url in channel_urls() {
-        match fetch(&url) {
-            Ok(text) => return Ok(text),
-            Err(e) => {
-                first_error.get_or_insert(e);
-            }
-        }
-    }
-    Err(first_error.unwrap_or_else(|| "This build has no update address.".into()))
 }
 
 /// The channel's name for the Updates card: "dev", or the test channel's address when `QANUVI_UPDATES_URL` is set.
@@ -279,8 +250,8 @@ impl Updates {
             s.checking = true;
             s.current.clone()
         };
-        let result =
-            fetch_channel().and_then(|text| read_latest(&text, &current, &build_key(this_pc)));
+        let result = fetch(&channel_url())
+            .and_then(|text| read_latest(&text, &current, &build_key(this_pc)));
         let mut s = self.0.lock().unwrap();
         s.checking = false;
         s.checked_at = Some(crate::inbox::now_ms());
@@ -881,13 +852,10 @@ mod tests {
         assert!(public_key().len() > 40);
         if std::env::var_os("QANUVI_UPDATES_URL").is_none() {
             assert!(channel_url().ends_with("/latest.json"));
-            // O1 d: qanuvi.com's download site first, the old channel kept after it.
+            // O1 d: qanuvi.com's download site.
             assert_eq!(
-                channel_urls(),
-                vec![
-                    "https://download.qanuvi.com/releases/latest.json".to_string(),
-                    "https://qlopy.top/qanuvi-updates/dev/latest.json".to_string(),
-                ]
+                channel_url(),
+                "https://download.qanuvi.com/releases/latest.json"
             );
         }
         let key = build_key(false);
