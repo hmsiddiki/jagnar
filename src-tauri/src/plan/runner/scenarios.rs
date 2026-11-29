@@ -3744,6 +3744,59 @@ fn baseline_a_held_step_that_needs_a_later_step_still_asks_its_own_question() {
     assert_eq!(step(&r, "1").status, RunStepStatus::Done, "{}", r.message);
 }
 
+/// ST3b (split run, 2026-11-29): a free try that ended in an error, its session not idle, was never stopped: 21 of
+/// Qanuvi's own agents (one per failed free try) stayed alive under the core after seven runs.
+#[test]
+fn baseline_a_try_that_ended_in_an_error_has_its_session_stopped() {
+    let env = world("# Plan\n\n- [ ] **1. Slugs**\n- [ ] **2. Titles**\n");
+    env.set_agent(move |c| {
+        if planner(c) {
+            return ok_review(c);
+        }
+        if c.agent == "qanuvi" {
+            return AgentReply {
+                status: Some("error"),
+                is_error: true,
+                result: Some("No model could answer.".into()),
+                ..Default::default()
+            };
+        }
+        let n = step_of(c.prompt, &["1", "2"]);
+        c.env.mark(FILE, n, 'x');
+        AgentReply::default()
+    });
+    let mut setup = test_setup(
+        FILE,
+        RunOptions {
+            team: Some(RunTeam::Free),
+            replan: false,
+            ..options()
+        },
+    );
+    setup.has_free = true;
+    let r = Run::start_setup(env.clone(), setup, stop_button()).wait();
+    for s in ["1", "2"] {
+        assert_eq!(
+            step(&r, s).status,
+            RunStepStatus::Done,
+            "step {s}: {}",
+            r.message
+        );
+    }
+    let stopped = env.stopped();
+    let failed: Vec<String> = r
+        .steps
+        .iter()
+        .flat_map(|s| s.attempts.iter())
+        .filter(|a| a.model.starts_with("qanuvi"))
+        .map(|a| a.session_id.clone())
+        .filter(|id| !id.is_empty())
+        .collect();
+    assert!(!failed.is_empty(), "no free try was made");
+    let left: Vec<&String> = failed.iter().filter(|id| !stopped.contains(id)).collect();
+    assert!(left.is_empty(), "free tries left running: {left:?}");
+}
+
 /// Free models out for today (OpenRouter's daily limit): one free try finds it out, the run says so once, and every
 /// later try goes to the paid model. A real run lost two free tries on every step (2026-11-28).
 #[test]

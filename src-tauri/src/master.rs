@@ -3508,7 +3508,16 @@ mod tests {
         start_this_pc(data.path()).unwrap();
         assert!(service_file(data.path()).exists());
         drop(first);
-        assert!(!held(data.path()));
+        // ST4: on Unix the lock belongs to the open file, which a child another test is starting at that moment
+        // shares until its exec closes it; the lock is free a few milliseconds later (failed 2 of 10 runs on the Mac).
+        let freed = (0..200).any(|_| {
+            let free = !held(data.path());
+            if !free {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            free
+        });
+        assert!(freed);
     }
 
     // M5c part 2: a terminal, pipe or port opened on a server through this master is noted with the connection that

@@ -3181,7 +3181,9 @@ impl<'a> Loop<'a> {
             || self.s.options.carry_on == Some(false)
             || attempt.outcome != Outcome::Open
         {
-            if !id.is_empty() && self.last_idle {
+            // ST3b: also a session that did not end idle (a free try that ended in an error): left alone it stayed
+            // alive under the core for good, one agent per failed try.
+            if !id.is_empty() {
                 self.env.agent_stop(&id);
             }
             self.carry = None;

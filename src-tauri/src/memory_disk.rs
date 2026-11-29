@@ -591,7 +591,13 @@ pub fn restore(db: &Db, disk: &Disk, passphrase: &str, name: &str) -> Result<usi
     }
     let plain = open(passphrase, &disk.read(name)?)?;
     let snapshot: Snapshot = serde_json::from_slice(&plain).map_err(|e| e.to_string())?;
-    let t = now();
+    let current_entries = all(db)?;
+    // A merge takes only strictly newer stamps (whole seconds): the restore must stamp past every change already
+    // here, or a change made in the same second (or stamped by a clock ahead of this one) silently keeps its place.
+    let t = current_entries
+        .iter()
+        .map(|s| s.entry.updated_at + 1)
+        .fold(now(), i64::max);
     let kept: std::collections::HashSet<&str> = snapshot
         .entries
         .iter()
@@ -602,7 +608,7 @@ pub fn restore(db: &Db, disk: &Disk, passphrase: &str, name: &str) -> Result<usi
     for s in &mut restored {
         s.entry.updated_at = t;
     }
-    for current in all(db)? {
+    for current in current_entries {
         if !current.deleted && !kept.contains(current.entry.id.as_str()) {
             let mut gone = current.clone();
             gone.deleted = true;
@@ -1063,6 +1069,36 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(1100));
         memory::delete(&db, &a.id).unwrap();
         memory::save(&db, &entry("Added later")).unwrap();
+        sync(&db, &disk, pass, &me).unwrap();
+        let v = versions(&disk, &me).unwrap();
+        assert_eq!(v.len(), 1);
+        assert_eq!(restore(&db, &disk, pass, &v[0].name).unwrap(), 1);
+        assert_eq!(titles(&db), vec!["Kept"]);
+    }
+
+    #[test]
+    fn a_restore_wins_over_changes_made_in_the_same_second_or_stamped_ahead() {
+        let disk_dir = tempfile::tempdir().unwrap();
+        let disk = Disk::Folder {
+            path: disk_dir.path().to_string_lossy().to_string(),
+        };
+        let db = Db::open_in_memory().unwrap();
+        let me = Device {
+            id: "pc1".into(),
+            name: "PC".into(),
+        };
+        let pass = "a long passphrase";
+        let a = memory::save(&db, &entry("Kept")).unwrap();
+        sync(&db, &disk, pass, &me).unwrap();
+        memory::delete(&db, &a.id).unwrap();
+        memory::save(&db, &entry("Added later")).unwrap();
+        // The newer changes carry a stamp ahead of this clock (same second, or another machine's clock ahead).
+        db.conn()
+            .execute(
+                "UPDATE memory SET updated_at = ?1",
+                [crate::store::now() + 30],
+            )
+            .unwrap();
         sync(&db, &disk, pass, &me).unwrap();
         let v = versions(&disk, &me).unwrap();
         assert_eq!(v.len(), 1);

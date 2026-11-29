@@ -647,7 +647,23 @@ pub fn local_fetch_with(part: &str, local_hosts: &[&str]) -> bool {
             || host_of_url(u)
                 .is_some_and(|h| local_hosts.iter().any(|l| l.eq_ignore_ascii_case(&h)))
     };
-    let words = shell_words(part.trim());
+    // ST3b: a group's brackets are not part of the command: `(curl ... || true)` runs curl.
+    let mut part = part.trim();
+    // `page=$(curl ...)` or `$(curl ...)`: the fetch inside the substitution is the command.
+    if let Some(at) = part.find("$(") {
+        let before = part[..at].trim().trim_end_matches('=');
+        if before.is_empty()
+            || before
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            part = &part[at + 2..];
+        }
+    }
+    let part = part
+        .trim_start_matches(['(', '{', ' ', '\t'])
+        .trim_end_matches([')', '}', ' ', '\t']);
+    let words = shell_words(part);
     let Some(prog) = words.first() else {
         return false;
     };

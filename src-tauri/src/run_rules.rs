@@ -354,6 +354,22 @@ impl Policy {
         Verdict::Unlisted
     }
 
+    /// ST3b: a shell command that only stops processes Qanuvi found belong to the project or the run (`kill 12345`
+    /// after the stop hint). The run answers it with an explicit yes: left to the agent's own judgement, Claude Code
+    /// refused exactly that stop and the step's demo server stayed running.
+    pub fn stops_only_own(&self, tool: &str, input: &Value) -> bool {
+        if tool != "Bash" {
+            return false;
+        }
+        let command = input["command"].as_str().unwrap_or("").trim();
+        let parts = parts(command);
+        !parts.is_empty()
+            && parts.iter().all(|p| {
+                crate::own_process::stops_own(p, &self.root)
+                    || crate::own_process::stops_own_job(p, command)
+            })
+    }
+
     /// A shell command: every part of it (split at &&, ||, ;, | and new lines) must be allowed; one forbidden part
     /// forbids it all.
     pub fn command(&self, command: &str) -> Verdict {
@@ -700,6 +716,11 @@ fn parts(command: &str) -> Vec<String> {
 /// One command part, tidied: spaces collapsed, a redirect of its output (2>&1, > file) left out, an environment
 /// prefix (FOO=1 cmd) left out.
 fn clean(part: &str) -> String {
+    // ST3b: a group's brackets are not part of the command: `(curl ... || true)` runs curl.
+    let part = part
+        .trim()
+        .trim_start_matches(['(', '{', ' '])
+        .trim_end_matches([')', '}', ' ']);
     let mut words: Vec<&str> = part.split_whitespace().collect();
     while words.first().is_some_and(|w| {
         w.contains('=')
@@ -1444,6 +1465,32 @@ mod tests {
             // A pid file this command did not fill names whatever is in it: judged by that number (none here).
             "kill \"$(cat /tmp/st3-none.pid)\"",
             "echo $! > /tmp/a.pid; kill $(cat /tmp/b.pid)",
+        ] {
+            assert!(matches!(p.command(never), Verdict::Never(_)), "{never}");
+        }
+    }
+
+    /// ST3b (split run, 2026-11-29): commands real demo-page steps wrote, refused as a download or a system change
+    /// although each only starts the project's own server, reads its page on this computer and stops it again.
+    #[test]
+    fn st3b_a_local_fetch_in_brackets_or_with_its_status_code_is_not_the_never_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = Policy::new(&project(dir.path(), RunRules::default()), None);
+        for ok in [
+            // r1: the status code of the local page, inside brackets.
+            "(curl -s -o /dev/null -w \"%{http_code}\\n\" http://127.0.0.1:4174/ || true)",
+            "kill $! && sleep 1; (curl -s -o /dev/null -w \"%{http_code}\\n\" http://127.0.0.1:4174/ || true); node --check server.js",
+            // r3: start, read the page into a variable, stop, then check the port answers no more.
+            "node --check server.js && echo SYNTAX_OK; node server.js > /tmp/tt-server.log 2>&1 & pid=$!; sleep 1; page=$(curl -fsS http://127.0.0.1:4176/); rc=$?; echo \"curl rc=$rc\"; echo \"$page\" | grep -n -e \"Text tools\" -e \"hello-world\" -e \"The Lord of the Rings\"; kill $pid; wait $pid 2>/dev/null; cat /tmp/tt-server.log; echo \"---\"; curl -s -o /dev/null -w \"%{http_code}\\n\" http://127.0.0.1:4176/ || echo \"server stopped\"",
+            // r6: the same, the page read through $(...).
+            "node --check server.js && echo SYNTAX_OK; node server.js > /tmp/tt-server.log 2>&1 & pid=$!; sleep 1; page=$(curl -fsS http://127.0.0.1:4179/); rc=$?; kill $pid; wait $pid 2>/dev/null; echo \"curl rc=$rc\"; echo \"$page\" | grep -E 'Text tools|slug-example|title-example|Output'; echo \"$page\" | grep -c 'Text tools'",
+        ] {
+            let v = p.command(ok);
+            assert!(!matches!(v, Verdict::Never(_)), "{ok}: {v:?}");
+        }
+        for never in [
+            "(curl -s -o /dev/null https://example.com/x || true)",
+            "page=$(curl -fsS https://example.com/x)",
         ] {
             assert!(matches!(p.command(never), Verdict::Never(_)), "{never}");
         }

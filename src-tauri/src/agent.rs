@@ -337,6 +337,15 @@ fn rule_verdict(
     Some(verdict)
 }
 
+/// The session's run stops only processes that belong to its project (see Policy::stops_only_own).
+fn stops_only_own(policies: &Policies, session_id: &str, tool: &str, input: &Value) -> bool {
+    policies
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(session_id)
+        .is_some_and(|p| p.stops_only_own(tool, input))
+}
+
 /// A run's answer to a permission request by its rules: the line to send the agent and the note to keep in the
 /// session (shown in the step's chat as answered by the run rules). A refusal is remembered for the runner.
 fn by_policy(
@@ -401,6 +410,13 @@ fn by_hook(
                     "by": "run rules", "tool": tool, "input": tool_input})
                 .to_string(),
             ),
+        ),
+        // ST3b: a stop of the project's own process, checked by Qanuvi, is not left to the agent's own judgement
+        // (Claude Code refused `kill <pid>` of the step's demo server, and it stayed running).
+        Some(_) if stops_only_own(policies, session_id, tool, tool_input) => (
+            json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
+                "permissionDecisionReason": "Qanuvi checked it: it stops a process this project started."}}),
+            None,
         ),
         _ => (json!({}), None),
     };
@@ -2579,5 +2595,80 @@ mod file_history_tests {
             0
         );
         assert_eq!(edits_in("not json", "src/cart.ts"), 0);
+    }
+
+    /// ST3b (split run, 2026-11-29): told by the stop hint to give its server's number, the agent wrote `kill <pid>`;
+    /// left to Claude Code's own judgement in Auto it was refused and the demo server stayed running. A stop of a
+    /// process Qanuvi found in the project is answered with an explicit yes; any other kill is not.
+    #[cfg(unix)]
+    #[test]
+    fn st3b_a_stop_of_the_projects_own_process_is_a_clear_yes_in_auto() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = crate::projects::Project {
+            id: "p".into(),
+            name: "p".into(),
+            path: dir.path().to_string_lossy().into(),
+            kind: "node".into(),
+            tags: vec![],
+            settings: Default::default(),
+            added_at: 0,
+            last_opened_at: 0,
+        };
+        let policies: Policies = Default::default();
+        let refused: Refused = Default::default();
+        policies.lock().unwrap().insert(
+            "auto".into(),
+            Arc::new(crate::run_rules::Policy::new(&project, None).in_mode("auto", false)),
+        );
+        let hook = |c: &str| {
+            json!({"subtype": "hook_callback", "callback_id": RULES_HOOK,
+                "input": {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": c}}})
+        };
+        let mut own = std::process::Command::new("sleep")
+            .arg("30")
+            .current_dir(dir.path())
+            .spawn()
+            .unwrap();
+        let mut other = std::process::Command::new("sleep")
+            .arg("30")
+            .current_dir(std::env::temp_dir())
+            .spawn()
+            .unwrap();
+        let (yes, _) = by_hook(
+            &policies,
+            &refused,
+            "auto",
+            "h1",
+            &hook(&format!("kill {}", own.id())),
+        );
+        let (not_own, _) = by_hook(
+            &policies,
+            &refused,
+            "auto",
+            "h2",
+            &hook(&format!("kill {}", other.id())),
+        );
+        let (plain, _) = by_hook(&policies, &refused, "auto", "h3", &hook("node stamp.js"));
+        let (mixed, _) = by_hook(
+            &policies,
+            &refused,
+            "auto",
+            "h4",
+            &hook(&format!("kill {}; node stamp.js", own.id())),
+        );
+        for c in [&mut own, &mut other] {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        assert!(yes.contains("\"permissionDecision\":\"allow\""), "{yes}");
+        assert!(
+            not_own.contains("\"permissionDecision\":\"deny\""),
+            "{not_own}"
+        );
+        assert!(plain.contains("\"response\":{}"), "{plain}");
+        assert!(
+            !mixed.contains("\"permissionDecision\":\"allow\""),
+            "{mixed}"
+        );
     }
 }
