@@ -1,0 +1,34 @@
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("@tauri-apps/api/core", () => ({ Channel: class {}, invoke: vi.fn() }));
+vi.mock("$lib/remote", () => ({ callThisPc: vi.fn(), onThisPcLinkEnd: vi.fn() }));
+vi.mock("./brain.svelte", () => ({ freeDecide: vi.fn() }));
+
+const { parseReply } = await import("./voice.svelte");
+
+describe("what the voice assistant does with the model's reply", () => {
+  it("says an answer", () => {
+    expect(parseReply('{"do":"answer","say":"Two plus two is four."}')).toEqual({
+      do: "answer",
+      say: "Two plus two is four.",
+    });
+  });
+
+  it("finds the JSON inside other words", () => {
+    expect(parseReply('Sure:\n```json\n{"do":"read_on"}\n```')).toEqual({ do: "read_on" });
+    expect(parseReply('{"do":"read_off"}')).toEqual({ do: "read_off" });
+  });
+
+  it("sends to the chat only with a message", () => {
+    expect(parseReply('{"do":"chat","message":"Add a test for the cart"}')).toEqual({
+      do: "chat",
+      message: "Add a test for the cart",
+    });
+    expect(parseReply('{"do":"chat","message":""}').do).toBe("answer");
+  });
+
+  it("says plain text as it is, without markdown marks", () => {
+    expect(parseReply("**It is** four.")).toEqual({ do: "answer", say: "It is four." });
+    expect(parseReply("")).toEqual({ do: "answer", say: "Sorry, I have no answer for that." });
+  });
+});

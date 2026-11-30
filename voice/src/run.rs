@@ -41,6 +41,8 @@ pub struct Settings {
     pub quiet_ms: u64,
     /// The silence that ends what the user is saying.
     pub end_silence: f32,
+    /// Tests: say what was heard while waiting for the wake word, and the microphone's level (never on for users).
+    pub debug: bool,
 }
 
 impl Default for Settings {
@@ -56,6 +58,7 @@ impl Default for Settings {
             barge_in: "wake".into(),
             quiet_ms: 8000,
             end_silence: 0.9,
+            debug: false,
         }
     }
 }
@@ -350,8 +353,23 @@ pub fn run(opts: Options) -> Result<(), String> {
                         if !s.wake {
                             continue;
                         }
+                        if s.debug {
+                            level_acc.0 += a.iter().map(|x| x * x).sum::<f32>();
+                            level_acc.1 += a.len();
+                            if last_level.elapsed() >= Duration::from_secs(1) && level_acc.1 > 0 {
+                                let rms = (level_acc.0 / level_acc.1 as f32).sqrt();
+                                emit(json!({"ev": "debug_level", "v": rms, "speech": vad.speaking()}));
+                                level_acc = (0.0, 0);
+                                last_level = Instant::now();
+                            }
+                        }
                         for piece in vad.feed(&a) {
-                            if let Some(h) = wake_in(&ears, &piece) {
+                            let found = wake_in(&ears, &piece);
+                            if s.debug && found.is_none() {
+                                let head = ears.hear(&piece[..piece.len().min((3 * RATE) as usize)]);
+                                emit(json!({"ev": "overheard", "text": head.text, "secs": piece.len() as f32 / RATE as f32}));
+                            }
+                            if let Some(h) = found {
                                 emit(json!({"ev": "wake"}));
                                 vad.reset();
                                 mode = if h.text.is_empty() || engine::is_noise(&h.text) {

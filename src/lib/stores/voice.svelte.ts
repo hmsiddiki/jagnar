@@ -141,8 +141,12 @@ class Voice {
       case "speaking":
         this.state = "speaking";
         break;
-      case "idle":
       case "nothing":
+        this.history = [];
+        this.state = "idle";
+        this.level = 0;
+        break;
+      case "idle":
         this.state = "idle";
         this.level = 0;
         break;
@@ -208,26 +212,32 @@ class Voice {
     return callThisPc<void>("voice_mute", { on });
   }
 
+  /** The talk so far ("Hey Qanuvi" and its follow-ups), so a follow-up question is understood; cleared when quiet. */
+  history: { user: string; said: string }[] = [];
+
   /**
-   * Whether words said to the voice switch reading the replies aloud on (true) or off (false), or are something else
-   * (null). The model reads the meaning, in any language; with no model to ask, the words go to the chat as they are.
+   * What words said after "Hey Qanuvi" ask for, by their meaning (any language), in one model call: an answer said
+   * out loud (the usual), reading the chat's replies aloud switched on or off, or a message the user wants in the
+   * chat (written there, or work for the agent). Nothing goes to the chat unless the user asks for it.
    */
-  async readSwitch(text: string): Promise<boolean | null> {
+  async respond(text: string, place: string): Promise<VoiceReply> {
+    const past = this.history
+      .slice(-6)
+      .map((h) => `User: ${h.user}\nQanuvi: ${h.said}`)
+      .join("\n");
+    const prompt = `${past ? `The talk so far:\n${past}\n\n` : ""}The user is working in: ${place || "no project"}.\nThe user says now: ${text}`;
+    let raw: string;
     try {
-      const { text: a } = await freeDecide(
-        "You sort what a user said to their voice assistant. Answer with exactly one word: ON if they ask to have the chat's replies read aloud to them from now on, OFF if they ask to stop reading the replies aloud, NONE for anything else (a question, a task, anything about the project).",
-        text,
-      );
-      const w = a
-        .trim()
-        .toUpperCase()
-        .replace(/[^A-Z]/g, " ")
-        .trim()
-        .split(/\s+/)[0];
-      return w === "ON" ? true : w === "OFF" ? false : null;
-    } catch {
-      return null;
+      raw = (await freeDecide(VOICE_SYSTEM, prompt)).text;
+    } catch (e) {
+      return {
+        do: "fail",
+        say: `I could not think about that: ${e instanceof Error ? e.message : String(e)}. Set up free models in Settings, Models.`,
+      };
     }
+    const r = parseReply(raw);
+    if (r.do === "answer") this.history.push({ user: text, said: r.say });
+    return r;
   }
 
   tryVoice(): Promise<void> {
@@ -236,6 +246,40 @@ class Voice {
 }
 
 export const voice = new Voice();
+
+export type VoiceReply =
+  | { do: "answer"; say: string }
+  | { do: "read_on" }
+  | { do: "read_off" }
+  | { do: "chat"; message: string }
+  | { do: "fail"; say: string };
+
+export const VOICE_SYSTEM = `You are Qanuvi, a voice assistant on the user's computer. The user just spoke to you. Reply with one JSON object only:
+{"do":"answer","say":"..."} to answer them out loud: short, plain spoken words, no markdown, no lists, no code, in the language they spoke. This is the usual reply.
+{"do":"read_on"} only if they ask to have the chat's replies read aloud from now on.
+{"do":"read_off"} only if they ask to stop reading the chat's replies aloud.
+{"do":"chat","message":"..."} only if they ask to write or send something into the chat, or ask the coding agent to do work in the project; message is what goes to the chat, in their words.`;
+
+/** The model's reply, read leniently: anything that is not one of the JSON forms is an answer to say. */
+export function parseReply(raw: string): VoiceReply {
+  const from = raw.indexOf("{");
+  const to = raw.lastIndexOf("}");
+  if (from >= 0 && to > from) {
+    try {
+      const v = JSON.parse(raw.slice(from, to + 1)) as Record<string, unknown>;
+      const say = typeof v.say === "string" ? v.say.trim() : "";
+      const message = typeof v.message === "string" ? v.message.trim() : "";
+      if (v.do === "read_on") return { do: "read_on" };
+      if (v.do === "read_off") return { do: "read_off" };
+      if (v.do === "chat" && message) return { do: "chat", message };
+      if (say) return { do: "answer", say };
+    } catch {
+      /* not JSON: said as it is */
+    }
+  }
+  const plain = raw.replace(/[*_#`>]/g, "").trim();
+  return { do: "answer", say: plain || "Sorry, I have no answer for that." };
+}
 
 /** The listening sign the user picked, shown by the main window: the bubble, or a silent notice when Qanuvi is not
  * in front. Gives back the function that stops it. */

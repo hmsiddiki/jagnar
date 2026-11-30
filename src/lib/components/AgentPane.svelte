@@ -306,9 +306,10 @@
   let running = $derived(agent.busy || session?.status === "running" || session?.status === "waiting");
 
   // O4 (owner, 2026-12-01): the microphone button only types: what is said goes into the box, the user sends it.
-  // "Hey Qanuvi" talks in the main window's chat: what is heard is sent as a message, or, when it means "read the
-  // replies aloud" or "stop reading them", that switch is set (the model reads the meaning, any language). With the
-  // switch on, every finished reply in the main window's chat is read aloud, typed or said.
+  // "Hey Qanuvi" is a voice assistant: it answers out loud and writes nothing in the chat unless the user asks it to
+  // (a message, or work for the agent); "read the replies" / "stop reading them" switch reading the chat's replies
+  // aloud (the model reads the meaning, any language). With that on, every finished reply in the main window's chat is
+  // read aloud, typed or said.
   const myWindow = getCurrentWebview().label;
   /** What the voice's current listening is for, and the window it belongs to. */
   let listenFor: { kind: "dictate" | "talk"; window: string } | null = null;
@@ -348,24 +349,32 @@
     });
   });
 
-  /** Words said after "Hey Qanuvi": the read-aloud switch, or a message to the agent. */
+  /** Words said after "Hey Qanuvi": answered out loud; the chat gets them only when the user asks for it. */
   async function spoken(text: string) {
-    const flip = await voice.readSwitch(text);
-    if (flip !== null) {
-      await voice.set({ read_replies: flip });
-      void voice.speak(flip ? "OK, I will read the replies aloud." : "OK, I will stop reading the replies.", false);
+    const r = await voice.respond(text, project && !project.missing ? project.name : "");
+    if (r.do === "answer" || r.do === "fail") {
+      void voice.speak(r.say, r.do === "answer").catch(() => {});
+      return;
+    }
+    if (r.do === "read_on" || r.do === "read_off") {
+      await voice.set({ read_replies: r.do === "read_on" });
+      void voice.speak(
+        r.do === "read_on"
+          ? "OK, I will read the chat's replies aloud."
+          : "OK, I will stop reading the chat's replies.",
+        false,
+      );
       return;
     }
     if (!project || project.missing) {
       void voice.speak("Open a project first, then ask me again.", false);
       return;
     }
-    agent.draft = text;
+    agent.draft = r.message;
     await tick();
     talkTurn = true;
     composer?.requestSubmit();
-    // Nothing more to listen for now: the reply is read (when reading is on), then it listens again.
-    void voice.stop().catch(() => {});
+    void voice.speak("Sent to the chat.", false).catch(() => {});
   }
 
   // A finished turn's reply is read aloud when reading is on (the main window's chat only, so it is read once).
