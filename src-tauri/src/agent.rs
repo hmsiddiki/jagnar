@@ -395,6 +395,21 @@ fn by_hook(
     let input = &request["input"];
     let tool = input["tool_name"].as_str().unwrap_or("");
     let tool_input = &input["tool_input"];
+    // mk1: Qanuvi's secrets file is on the never-list in every session and mode, with or without run rules.
+    if request["callback_id"] == RULES_HOOK
+        && input["hook_event_name"] == "PreToolUse"
+        && crate::secrets::file_store::named_in(tool_input)
+    {
+        let output = json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+            "permissionDecisionReason": crate::agent_tools::SECRETS_FILE_REFUSED}});
+        let line = json!({"type": "control_response",
+            "response": {"subtype": "success", "request_id": request_id, "response": output}})
+        .to_string();
+        let note = json!({"type": "qanuvi_permission", "request_id": request_id, "allow": false, "auto": true,
+            "by": "never-list", "tool": tool, "input": tool_input})
+        .to_string();
+        return (line, Some(note));
+    }
     let verdict =
         if request["callback_id"] == RULES_HOOK && input["hook_event_name"] == "PreToolUse" {
             rule_verdict(policies, refused, session_id, tool, tool_input, true)
@@ -2096,6 +2111,17 @@ mod tests {
             "node stamp.js"
         );
         assert!(initialize_line().contains(RULES_HOOK) && initialize_line().contains("PreToolUse"));
+        // mk1: a call naming Qanuvi's secrets file is refused in any session, run rules or not ("s2" has none).
+        let (line, note) = by_hook(
+            &policies,
+            &refused,
+            "s2",
+            "h4",
+            &hook("cat ~/Library/'Application Support'/dev.qanuvi.desktop/qanuvi-secrets.json"),
+        );
+        assert!(line.contains("\"permissionDecision\":\"deny\"") && line.contains("secrets file"));
+        assert!(note.unwrap().contains("never-list"));
+        assert!(!refused.lock().unwrap().contains_key("s2"));
 
         // Auto: the user gave Claude Code room. The hook lets an unlisted command be (its judgement decides) and still
         // refuses the never-lists; a permission request for an unlisted one (it was unsure, nobody is there) is

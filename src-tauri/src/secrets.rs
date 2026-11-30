@@ -7,28 +7,351 @@
 
 use std::collections::BTreeMap;
 
-/// The credential store under the three calls this file needs. The desktop build uses the system's store (keyring);
-/// a server build without the desktop feature has none: nothing is read, saving says so, deleting is a no-op.
+/// The credential store under the three calls every secret of Qanuvi goes through. The desktop build uses the system's
+/// store (keyring) on Windows and Linux; on a Mac (mk1) a file only the user can read (see `file_store`), since the
+/// Keychain asks for the password after every update of an app without an Apple team id. A server build without the
+/// desktop feature has none: nothing is read, saving says so, deleting is a no-op.
 #[cfg(feature = "desktop")]
 pub(crate) mod store {
-    fn entry(key: &str) -> Result<keyring::Entry, String> {
-        keyring::Entry::new("Qanuvi", key).map_err(|e| e.to_string())
+    /// The system's credential store under Qanuvi's name (a Mac reads its old items in `mac::Keychain`).
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) mod system {
+        fn entry(key: &str) -> Result<keyring::Entry, String> {
+            keyring::Entry::new("Qanuvi", key).map_err(|e| e.to_string())
+        }
+
+        /// The item, None when there is none, Err when the store would not give it.
+        pub fn read(key: &str) -> Result<Option<String>, String> {
+            match entry(key)?.get_password() {
+                Ok(v) => Ok(Some(v)),
+                Err(keyring::Error::NoEntry) => Ok(None),
+                Err(e) => Err(e.to_string()),
+            }
+        }
+
+        pub fn write(key: &str, text: &str) -> Result<(), String> {
+            entry(key)?.set_password(text).map_err(|e| e.to_string())
+        }
+
+        pub fn delete(key: &str) -> Result<(), String> {
+            match entry(key)?.delete_credential() {
+                Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+                Err(e) => Err(e.to_string()),
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn read(key: &str) -> Option<String> {
+        system::read(key).ok().flatten()
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn write(key: &str, text: &str) -> Result<(), String> {
+        system::write(key, text)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn delete(key: &str) -> Result<(), String> {
+        system::delete(key)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub use super::mac::{delete, read, write};
+}
+
+/// mk1: the Mac's secrets in one file of the user's, `~/Library/Application Support/dev.qanuvi.desktop/` (the app's
+/// own data folder), whichever data folder a process uses: the window, This PC's master and other masters on the Mac
+/// share it, as they shared the Keychain. The Keychain items kept before are moved in once, then deleted there.
+#[cfg(all(feature = "desktop", target_os = "macos"))]
+mod mac {
+    use super::file_store::{self, Old};
+    use std::path::PathBuf;
+
+    pub fn dir() -> PathBuf {
+        PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+            .join("Library/Application Support/dev.qanuvi.desktop")
+    }
+
+    /// The Keychain's items of one service: "Qanuvi" (a test uses its own name).
+    pub(super) struct Keychain(pub &'static str);
+
+    impl Keychain {
+        fn entry(&self, key: &str) -> Result<keyring::Entry, String> {
+            keyring::Entry::new(self.0, key).map_err(|e| e.to_string())
+        }
+    }
+
+    impl Old for Keychain {
+        fn names(&self) -> Result<Vec<String>, String> {
+            use security_framework::item::{ItemClass, ItemSearchOptions, Limit};
+            let mut o = ItemSearchOptions::new();
+            o.class(ItemClass::generic_password())
+                .service(self.0)
+                .load_attributes(true)
+                .limit(Limit::All);
+            match o.search() {
+                Ok(found) => Ok(found
+                    .iter()
+                    .filter_map(|r| r.simplify_dict()?.get("acct").cloned())
+                    .collect()),
+                // errSecItemNotFound: nothing kept there.
+                Err(e) if e.code() == -25300 => Ok(vec![]),
+                Err(e) => Err(e.to_string()),
+            }
+        }
+
+        fn read(&self, key: &str) -> Result<Option<String>, String> {
+            match self.entry(key)?.get_password() {
+                Ok(v) => Ok(Some(v)),
+                Err(keyring::Error::NoEntry) => Ok(None),
+                Err(e) => Err(e.to_string()),
+            }
+        }
+
+        fn delete(&self, key: &str) -> Result<(), String> {
+            match self.entry(key)?.delete_credential() {
+                Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+                Err(e) => Err(e.to_string()),
+            }
+        }
+    }
+
+    /// The Keychain items move once a process first needs a secret (one last password box per item, never again).
+    fn moved() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            if let Err(e) = file_store::move_old(&dir(), &Keychain("Qanuvi")) {
+                eprintln!("qanuvi: the Keychain items could not all be moved: {e}");
+            }
+        });
     }
 
     pub fn read(key: &str) -> Option<String> {
-        entry(key).ok()?.get_password().ok()
+        moved();
+        file_store::read(&dir(), key, Some(&Keychain("Qanuvi")))
     }
 
     pub fn write(key: &str, text: &str) -> Result<(), String> {
-        entry(key)?.set_password(text).map_err(|e| e.to_string())
+        moved();
+        file_store::write(&dir(), key, text)
     }
 
     pub fn delete(key: &str) -> Result<(), String> {
-        match entry(key)?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        moved();
+        file_store::delete(&dir(), key, Some(&Keychain("Qanuvi")))
+    }
+
+    /// FileVault: the file is only as safe as the disk when the Mac is off. Asked once per process.
+    pub fn file_vault_off() -> bool {
+        static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *OFF.get_or_init(|| {
+            std::process::Command::new("fdesetup")
+                .arg("status")
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).contains("FileVault is Off"))
+                .unwrap_or(false)
+        })
+    }
+}
+
+/// A file of secrets readable by its user only (mk1, the Mac's store): `{"moved": .., "items": {name: text}}`. Every
+/// change is made under a lock (the window and the masters share it), written to a new private file first and moved
+/// into place; on a Mac that new file is also left out of Time Machine before it takes the place. An unreadable file is
+/// never written over. Qanuvi's backups leave it out by name, and the agents are refused any call that names it.
+#[cfg_attr(not(all(feature = "desktop", target_os = "macos")), allow(dead_code))]
+pub(crate) mod file_store {
+    use serde::{Deserialize, Serialize};
+    use std::collections::BTreeMap;
+    use std::io::Write;
+    use std::path::Path;
+
+    pub const FILE: &str = "qanuvi-secrets.json";
+    const LOCK: &str = "qanuvi-secrets.lock";
+
+    #[derive(Debug, Default, Serialize, Deserialize)]
+    pub struct Kept {
+        /// The old store's items were all moved in (and deleted there): it is not asked again.
+        #[serde(default)]
+        pub moved: bool,
+        #[serde(default)]
+        pub items: BTreeMap<String, String>,
+    }
+
+    /// The store the items move from (the Mac's Keychain; a stand-in in tests).
+    pub trait Old {
+        fn names(&self) -> Result<Vec<String>, String>;
+        fn read(&self, key: &str) -> Result<Option<String>, String>;
+        fn delete(&self, key: &str) -> Result<(), String>;
+    }
+
+    /// The lock: one at a time in this process, and (Unix) across processes with flock on a file beside it.
+    struct Held {
+        _this: std::sync::MutexGuard<'static, ()>,
+        #[cfg(unix)]
+        _file: std::fs::File,
+    }
+
+    fn lock(dir: &Path) -> Result<Held, String> {
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let this = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            use std::os::unix::io::AsRawFd;
+            let file = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .mode(0o600)
+                .open(dir.join(LOCK))
+                .map_err(|e| e.to_string())?;
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
+                return Err(std::io::Error::last_os_error().to_string());
+            }
+            Ok(Held {
+                _this: this,
+                _file: file,
+            })
+        }
+        #[cfg(not(unix))]
+        Ok(Held { _this: this })
+    }
+
+    fn load(dir: &Path) -> Result<Kept, String> {
+        match std::fs::read_to_string(dir.join(FILE)) {
+            Ok(t) => serde_json::from_str(&t)
+                .map_err(|_| format!("{} could not be read, so it is left as it is.", FILE)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Kept::default()),
             Err(e) => Err(e.to_string()),
         }
     }
+
+    fn save(dir: &Path, kept: &Kept) -> Result<(), String> {
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = dir.join(format!("{FILE}.{}-{n}.new", std::process::id()));
+        let text = serde_json::to_string_pretty(kept).map_err(|e| e.to_string())?;
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            o.mode(0o600);
+        }
+        let written = o.open(&tmp).and_then(|mut f| {
+            f.write_all(text.as_bytes())?;
+            f.sync_all()
+        });
+        if let Err(e) = written {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.to_string());
+        }
+        #[cfg(target_os = "macos")]
+        {
+            // A sticky exclusion is kept on the file itself, so it moves into place with it.
+            let _ = std::process::Command::new("tmutil")
+                .arg("addexclusion")
+                .arg(&tmp)
+                .output();
+        }
+        std::fs::rename(&tmp, dir.join(FILE)).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            e.to_string()
+        })
+    }
+
+    /// Moves the old store's items in once: each is kept in the file first, then deleted there; one the old store
+    /// would not give stays there (read when asked for), and the move is tried again at the next start.
+    pub fn move_old(dir: &Path, old: &dyn Old) -> Result<(), String> {
+        let _held = lock(dir)?;
+        let mut kept = load(dir)?;
+        if kept.moved {
+            return Ok(());
+        }
+        let mut taken = vec![];
+        let mut whole = true;
+        for name in old.names()? {
+            match old.read(&name) {
+                Ok(Some(text)) => {
+                    // A newer value written here already wins.
+                    kept.items.entry(name.clone()).or_insert(text);
+                    taken.push(name);
+                }
+                Ok(None) => {}
+                Err(_) => whole = false,
+            }
+        }
+        save(dir, &kept)?;
+        for name in &taken {
+            if old.delete(name).is_err() {
+                whole = false;
+            }
+        }
+        if whole {
+            kept.moved = true;
+            save(dir, &kept)?;
+        }
+        Ok(())
+    }
+
+    pub fn read(dir: &Path, key: &str, old: Option<&dyn Old>) -> Option<String> {
+        let _held = lock(dir).ok()?;
+        let mut kept = load(dir).ok()?;
+        if let Some(v) = kept.items.get(key) {
+            return Some(v.clone());
+        }
+        let old = old.filter(|_| !kept.moved)?;
+        let text = old.read(key).ok()??;
+        kept.items.insert(key.to_string(), text.clone());
+        if save(dir, &kept).is_ok() {
+            let _ = old.delete(key);
+        }
+        Some(text)
+    }
+
+    pub fn write(dir: &Path, key: &str, text: &str) -> Result<(), String> {
+        let _held = lock(dir)?;
+        let mut kept = load(dir)?;
+        kept.items.insert(key.to_string(), text.to_string());
+        save(dir, &kept)
+    }
+
+    pub fn delete(dir: &Path, key: &str, old: Option<&dyn Old>) -> Result<(), String> {
+        let _held = lock(dir)?;
+        let mut kept = load(dir)?;
+        if kept.items.remove(key).is_some() {
+            save(dir, &kept)?;
+        }
+        // Not all moved yet: the old store's copy goes too, or a later read would bring it back.
+        match old.filter(|_| !kept.moved) {
+            Some(old) => old.delete(key),
+            None => Ok(()),
+        }
+    }
+
+    /// The agents' guard: a tool call whose input names the file (or its lock or new copies) is refused.
+    pub fn named_in(input: &serde_json::Value) -> bool {
+        input.to_string().contains("qanuvi-secrets.")
+    }
+}
+
+/// What the window adds under a project's secrets about where this machine keeps them (a Mac: the file, and FileVault
+/// when it is off); empty elsewhere.
+pub fn where_kept_note() -> String {
+    #[cfg(all(feature = "desktop", target_os = "macos"))]
+    {
+        let mut s = String::from(
+            "On this Mac they are kept in a file only your user can read, in Qanuvi's data folder (not in the Keychain, which asked for your password after every update). Qanuvi's backups, synced memory and Time Machine leave it out, and agents are refused any command that names it.",
+        );
+        if mac::file_vault_off() {
+            s.push_str(" FileVault is off, so the disk itself is not encrypted: turn it on in System Settings > Privacy & Security > FileVault.");
+        }
+        s
+    }
+    #[cfg(not(all(feature = "desktop", target_os = "macos")))]
+    String::new()
 }
 
 #[cfg(not(feature = "desktop"))]
@@ -225,6 +548,185 @@ mod tests {
                 "environment"
             }
         );
+    }
+
+    /// A stand-in for the Mac's Keychain: items, names it will not give (a refused password box), deletes it refuses.
+    #[derive(Default)]
+    struct FakeOld {
+        items: std::sync::Mutex<BTreeMap<String, String>>,
+        refuse_read: std::sync::Mutex<Vec<String>>,
+        asked: std::sync::Mutex<usize>,
+    }
+
+    impl file_store::Old for FakeOld {
+        fn names(&self) -> Result<Vec<String>, String> {
+            Ok(self.items.lock().unwrap().keys().cloned().collect())
+        }
+        fn read(&self, key: &str) -> Result<Option<String>, String> {
+            *self.asked.lock().unwrap() += 1;
+            if self.refuse_read.lock().unwrap().iter().any(|k| k == key) {
+                return Err("User canceled".into());
+            }
+            Ok(self.items.lock().unwrap().get(key).cloned())
+        }
+        fn delete(&self, key: &str) -> Result<(), String> {
+            self.items.lock().unwrap().remove(key);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn the_mac_file_takes_the_keychain_items_once_and_deletes_them_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let old = FakeOld::default();
+        for (k, v) in [
+            ("secrets:p1", "{\"A\":\"1\"}"),
+            ("relay:x", "k"),
+            ("plan:p1:P.md", "[]"),
+        ] {
+            old.items.lock().unwrap().insert(k.into(), v.into());
+        }
+        // Written here before the move: the newer value wins over the Keychain's.
+        file_store::write(d, "relay:x", "newer").unwrap();
+        old.refuse_read.lock().unwrap().push("plan:p1:P.md".into());
+
+        file_store::move_old(d, &old).unwrap();
+        assert_eq!(
+            file_store::read(d, "secrets:p1", None).as_deref(),
+            Some("{\"A\":\"1\"}")
+        );
+        assert_eq!(
+            file_store::read(d, "relay:x", None).as_deref(),
+            Some("newer")
+        );
+        // The refused one stays in the Keychain, and the move is not marked done.
+        assert_eq!(
+            old.items.lock().unwrap().keys().collect::<Vec<_>>(),
+            ["plan:p1:P.md"]
+        );
+        let text = std::fs::read_to_string(d.join(file_store::FILE)).unwrap();
+        assert!(text.contains("\"moved\": false"));
+
+        // Asked for later, it moves then (the box answered this time); the next start finishes the move.
+        old.refuse_read.lock().unwrap().clear();
+        assert_eq!(
+            file_store::read(d, "plan:p1:P.md", Some(&old)).as_deref(),
+            Some("[]")
+        );
+        assert!(old.items.lock().unwrap().is_empty());
+        file_store::move_old(d, &old).unwrap();
+        let text = std::fs::read_to_string(d.join(file_store::FILE)).unwrap();
+        assert!(text.contains("\"moved\": true"));
+
+        // Once moved, a missing name never asks the Keychain again.
+        let before = *old.asked.lock().unwrap();
+        assert_eq!(file_store::read(d, "secrets:none", Some(&old)), None);
+        file_store::move_old(d, &old).unwrap();
+        assert_eq!(*old.asked.lock().unwrap(), before);
+
+        file_store::delete(d, "secrets:p1", Some(&old)).unwrap();
+        assert_eq!(file_store::read(d, "secrets:p1", None), None);
+        // No new copies left beside it.
+        let left: Vec<_> = std::fs::read_dir(d)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+            .filter(|n| n.ends_with(".new"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(d.join(file_store::FILE))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+    }
+
+    #[test]
+    fn a_delete_before_the_move_ends_deletes_the_keychain_copy_too_and_a_bad_file_is_never_written_over()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let old = FakeOld::default();
+        old.items
+            .lock()
+            .unwrap()
+            .insert("models:x".into(), "key".into());
+        file_store::delete(d, "models:x", Some(&old)).unwrap();
+        assert!(old.items.lock().unwrap().is_empty());
+        assert_eq!(file_store::read(d, "models:x", Some(&old)), None);
+
+        std::fs::write(d.join(file_store::FILE), "not json").unwrap();
+        assert!(file_store::write(d, "a", "b").is_err());
+        assert_eq!(file_store::read(d, "a", None), None);
+        assert_eq!(
+            std::fs::read_to_string(d.join(file_store::FILE)).unwrap(),
+            "not json"
+        );
+    }
+
+    /// mk1 on a real Mac: items kept in the Keychain (under a test service, never Qanuvi's own) are found by name,
+    /// moved into the file and deleted there; the file is private and left out of Time Machine.
+    #[cfg(all(feature = "desktop", target_os = "macos"))]
+    #[test]
+    fn a_mac_moves_its_real_keychain_items_into_the_file() {
+        use file_store::Old;
+        let service = "Qanuvi-mk1-test";
+        let kc = mac::Keychain(service);
+        for k in kc.names().unwrap() {
+            kc.delete(&k).unwrap();
+        }
+        for (k, v) in [("secrets:t1", "{\"A\":\"1\"}"), ("relay:t2", "key2")] {
+            keyring::Entry::new(service, k)
+                .unwrap()
+                .set_password(v)
+                .unwrap();
+        }
+        let mut names = kc.names().unwrap();
+        names.sort();
+        assert_eq!(names, ["relay:t2", "secrets:t1"]);
+
+        let dir = tempfile::tempdir().unwrap();
+        file_store::move_old(dir.path(), &kc).unwrap();
+        assert!(kc.names().unwrap().is_empty());
+        assert_eq!(
+            file_store::read(dir.path(), "relay:t2", Some(&kc)).as_deref(),
+            Some("key2")
+        );
+        let file = dir.path().join(file_store::FILE);
+        let out = std::process::Command::new("tmutil")
+            .arg("isexcluded")
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains("[Excluded]"),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
+
+    #[test]
+    fn the_agents_guard_sees_the_file_named_anywhere_in_a_call() {
+        use serde_json::json;
+        assert!(file_store::named_in(
+            &json!({"command": "cp \"$HOME/Library/Application Support/dev.qanuvi.desktop/qanuvi-secrets.json\" /tmp/x"})
+        ));
+        assert!(file_store::named_in(
+            &json!({"file_path": "/Users/a/Library/Application Support/dev.qanuvi.desktop/qanuvi-secrets.json"})
+        ));
+        assert!(file_store::named_in(
+            &json!({"pattern": "x", "path": "qanuvi-secrets.lock"})
+        ));
+        assert!(!file_store::named_in(
+            &json!({"command": "cargo test secrets"})
+        ));
+        assert!(!file_store::named_in(
+            &json!({"file_path": "src/secrets.rs"})
+        ));
     }
 
     #[test]

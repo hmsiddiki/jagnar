@@ -32,6 +32,7 @@
   let secretError = $state("");
   /** A server keeps them in its environment (QANUVI_SECRET_<NAME>): shown, not added or removed here. */
   let secretStore = $state<"store" | "environment">("store");
+  let secretNote = $state("");
   $effect(() => {
     if (!projectId) return;
     secretError = "";
@@ -39,6 +40,10 @@
       .secretStore(projectId)
       .then((k) => (secretStore = k))
       .catch(() => (secretStore = "store"));
+    api.agent
+      .secretNote(projectId)
+      .then((n) => (secretNote = n))
+      .catch(() => (secretNote = ""));
     api.agent
       .secretNames(projectId)
       .then((n) => (secretNames = n))
@@ -185,6 +190,7 @@
           credential store and given to every agent and the test command as environment variables; no model sees them.
         </p>
       {/if}
+      {#if secretNote}<p class="note">{secretNote}</p>{/if}
       {#each secretNames as n (n)}
         <div class="secret">
           <code>{n}</code><span class="dots">••••••</span>

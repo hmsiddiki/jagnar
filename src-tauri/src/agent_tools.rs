@@ -103,6 +103,9 @@ fn ok(text: impl Into<String>) -> Outcome {
     }
 }
 
+/// mk1: what an agent hears when a call names Qanuvi's secrets file (on the never-list, whatever the mode).
+pub const SECRETS_FILE_REFUSED: &str = "Refused: that names Qanuvi's secrets file, which agents never read, change or copy. The project's secrets are already in the environment as variables; use those.";
+
 fn err(text: impl Into<String>) -> Outcome {
     Outcome {
         text: text.into(),
@@ -590,6 +593,9 @@ fn grep(root: &Path, input: &Value) -> Result<Outcome, String> {
 /// Refuses a change that cannot work before the user is asked to approve it: an edit whose text is not in the file
 /// (or not unique, or changes nothing), or a path outside the project.
 pub fn precheck(root: &Path, name: &str, input: &Value) -> Option<Outcome> {
+    if crate::secrets::file_store::named_in(input) {
+        return Some(err(SECRETS_FILE_REFUSED));
+    }
     let result = match name {
         "Edit" => edit(root, input, true).map(|_| ()),
         "Write" => inside(root, s(input, "file_path")).map(|_| ()),

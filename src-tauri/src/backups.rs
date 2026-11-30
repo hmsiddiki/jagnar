@@ -20,9 +20,9 @@ const DAY: u64 = 24 * 60 * 60;
 /// locks, the window's storage (copied apart), folders that are rebuilt or only temporary, and a master's service
 /// file, restart mark and lock (its port and token are made new at each start; the lock is held while it runs), and
 /// the machine's lasting id (a backup restored on another computer must not make it the same machine), nor a
-/// server's kept account sign-in (a secret; a restored copy must not sign another machine in). bk1: nor test builds'
+/// server's kept account sign-in (a secret; a restored copy must not sign another machine in), nor a Mac's secrets file (mk1). bk1: nor test builds'
 /// output (gigabytes of build files, made again by the next build), downloaded updates, or the window's web caches.
-const SKIP: [&str; 18] = [
+const SKIP: [&str; 19] = [
     "test-builds",
     "updates",
     "WebKitCache",
@@ -41,6 +41,7 @@ const SKIP: [&str; 18] = [
     "master.lock",
     crate::machine::ID_FILE,
     crate::account::KEPT_FILE,
+    crate::secrets::file_store::FILE,
 ];
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]

@@ -219,9 +219,10 @@ enum Keep {
 }
 
 impl Keep {
+    /// The store item's name (mk1: through secrets::store, so a Mac keeps it in its secrets file).
     #[cfg(feature = "desktop")]
-    fn entry(prefix: &str, site: &str) -> Result<keyring::Entry, String> {
-        keyring::Entry::new("Qanuvi", &format!("{prefix}{site}")).map_err(|e| e.to_string())
+    fn entry(prefix: &str, site: &str) -> String {
+        format!("{prefix}{site}")
     }
 
     fn all(file: &Path) -> BTreeMap<String, Kept> {
@@ -260,7 +261,7 @@ impl Keep {
         match self {
             #[cfg(feature = "desktop")]
             Keep::Store(prefix) => {
-                Kept::read(&Self::entry(prefix, site).ok()?.get_password().ok()?)
+                Kept::read(&crate::secrets::store::read(&Self::entry(prefix, site))?)
             }
             Keep::File(file) => Self::all(file).remove(site),
         }
@@ -269,9 +270,10 @@ impl Keep {
     fn write(&self, site: &str, kept: &Kept) -> Result<(), String> {
         match self {
             #[cfg(feature = "desktop")]
-            Keep::Store(prefix) => Self::entry(prefix, site)?
-                .set_password(&serde_json::to_string(kept).map_err(|e| e.to_string())?)
-                .map_err(|e| e.to_string()),
+            Keep::Store(prefix) => crate::secrets::store::write(
+                &Self::entry(prefix, site),
+                &serde_json::to_string(kept).map_err(|e| e.to_string())?,
+            ),
             Keep::File(file) => {
                 let mut all = Self::all(file);
                 all.insert(site.to_string(), kept.clone());
@@ -283,10 +285,7 @@ impl Keep {
     fn forget(&self, site: &str) -> Result<(), String> {
         match self {
             #[cfg(feature = "desktop")]
-            Keep::Store(prefix) => match Self::entry(prefix, site)?.delete_credential() {
-                Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-                Err(e) => Err(e.to_string()),
-            },
+            Keep::Store(prefix) => crate::secrets::store::delete(&Self::entry(prefix, site)),
             Keep::File(file) => {
                 let mut all = Self::all(file);
                 if all.remove(site).is_none() {

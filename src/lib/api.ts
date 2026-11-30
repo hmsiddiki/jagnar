@@ -644,6 +644,8 @@ export const api = {
     secretNames: (projectId: string) => invoke<string[]>("secrets_names", { projectId }),
     /** Where the project's machine keeps them: its credential store, or (a server) its environment. */
     secretStore: (projectId: string) => invoke<"store" | "environment">("secrets_store", { projectId }),
+    /** mk1: what to add about where they are kept (a Mac: its secrets file, FileVault off); empty elsewhere. */
+    secretNote: (projectId: string) => invoke<string>("secrets_note", { projectId }),
     setSecret: (projectId: string, name: string, value: string) =>
       invoke<void>("secrets_set", { projectId, name, value }),
     removeSecret: (projectId: string, name: string) => invoke<void>("secrets_remove", { projectId, name }),

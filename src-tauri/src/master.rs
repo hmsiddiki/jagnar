@@ -583,6 +583,8 @@ impl Master {
                 to(out)
             }
             "secrets_store" => Ok(json!(crate::secrets::kind())),
+            // mk1: where this machine keeps them, when that needs saying (a Mac: its secrets file; FileVault off).
+            "secrets_note" => Ok(json!(crate::secrets::where_kept_note())),
             "secrets_names" => {
                 let id = s(args, "projectId");
                 projects::get(db, &id)?;
