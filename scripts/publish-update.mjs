@@ -288,8 +288,9 @@ function macApp(host, version, name) {
     // publisher's identity (ms1), and refuse to pack it unless the seal checks and names that certificate.
     `codesign --force --deep --timestamp=none --keychain "$kc" -s ${identity} "$b/Qanuvi.app"`,
     'codesign --verify --deep --strict "$b/Qanuvi.app"',
-    'codesign -d -r- "$b/Qanuvi.app" 2>&1 | grep -q "certificate leaf"',
-    'codesign -d -r- "$b/Qanuvi.app/Contents/Helpers/Qanuvi Master.app" 2>&1 | grep -q "certificate leaf"',
+    // A self-signed certificate is its own root: the requirement reads certificate root = H"<its sha1>".
+    `codesign -d -r- "$b/Qanuvi.app" 2>&1 | grep -qi 'certificate root = H"${identity}"'`,
+    `codesign -d -r- "$b/Qanuvi.app/Contents/Helpers/Qanuvi Master.app" 2>&1 | grep -qi 'certificate root = H"${identity}"'`,
     `tar -czf "$HOME/${name}" -C "$b" Qanuvi.app`,
     `"$b/Qanuvi.app/${master}" version | grep -q "${version}"`,
   ].join("\n");
