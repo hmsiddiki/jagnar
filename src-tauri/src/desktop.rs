@@ -290,7 +290,13 @@ async fn inspector_page_text(state: State<'_, AppState>, url: String) -> Res<Str
 /// The window's part of any machine's browser sign-in: qanuvi.com's sign-in page opens in this computer's browser
 /// (Google, Microsoft or GitHub there); this waits up to 5 minutes for its answer and gives back the one-time code.
 #[tauri::command]
-async fn account_wait(app: tauri::AppHandle, url: String, state: String) -> Res<String> {
+async fn account_wait(
+    app: tauri::AppHandle,
+    url: String,
+    state: String,
+    // O2-B: the same catch for OpenRouter's sign-in ("openrouter"); the page it leaves says which.
+    of: Option<String>,
+) -> Res<String> {
     let app2 = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         use tauri_plugin_opener::OpenerExt;
@@ -301,11 +307,20 @@ async fn account_wait(app: tauri::AppHandle, url: String, state: String) -> Res<
             return Err("That is not a sign-in address.".to_string());
         }
         let st = app2.state::<AppState>();
-        st.accounts.catch_code(&url, &state, |u| {
-            app2.opener()
-                .open_url(u, None::<&str>)
-                .map_err(|e| format!("The browser could not be opened: {e}"))
-        })
+        let done = match of.as_deref() {
+            Some("openrouter") => "Connected to OpenRouter",
+            _ => "Signed in to Qanuvi",
+        };
+        st.accounts.catch_code(
+            &url,
+            &state,
+            |u| {
+                app2.opener()
+                    .open_url(u, None::<&str>)
+                    .map_err(|e| format!("The browser could not be opened: {e}"))
+            },
+            done,
+        )
     })
     .await
     .map_err(|e| e.to_string())?

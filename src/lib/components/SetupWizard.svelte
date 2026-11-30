@@ -53,6 +53,8 @@
     admin: boolean;
   }
   let orKey = $state("");
+  /** O2-B: the paste box is only for those who choose it; OpenRouter's own sign-in is offered first. */
+  let pasteKey = $state(false);
 
   const provider = (id: string) => settings.value.brain.providers.find((p) => p.id === id) as ModelProvider;
   let place = $state(shownPlace());
@@ -196,6 +198,20 @@
     if (!error) next();
   }
 
+  /**
+   * O2-B: OpenRouter's own sign-in hands the shown machine a key (nothing to make or paste): begun and finished on that
+   * machine, the browser on this computer in between. Then the same check and tests as a pasted key.
+   */
+  async function signInOpenRouter() {
+    await run("Waiting for OpenRouter in your browser…", async () => {
+      const b = await invoke<{ url: string; state: string }>("openrouter_begin");
+      const code = await invoke<string>("account_wait", { url: b.url, state: b.state, of: "openrouter" });
+      await invoke("openrouter_finish", { state: b.state, code });
+      brain.keys = { ...brain.keys, openrouter: true };
+    });
+    if (!error) await setUpOpenRouter();
+  }
+
   // OmniRoute: installed, started and connected; OpenRouter's key reused; models tested; combo made.
   async function setUpOmniRoute() {
     const p = provider("omniroute");
@@ -297,6 +313,16 @@
     <h4>3. OpenRouter</h4>
     {#if brain.keys.openrouter}
       <p>A key is already kept. Qanuvi checks it and picks the best free models.</p>
+    {:else if !pasteKey}
+      <p>
+        Sign in or sign up at OpenRouter (Google, GitHub or e-mail) in your browser; OpenRouter gives Qanuvi a key by
+        itself, kept in your system's credential store. Qanuvi uses its free models only.
+      </p>
+      <button type="button" class="btn primary" disabled={!!busy} onclick={signInOpenRouter}
+        >Sign in to OpenRouter</button
+      >
+      <button type="button" class="link" disabled={!!busy} onclick={() => (pasteKey = true)}>Paste a key instead</button
+      >
     {:else}
       <ol class="small">
         <li>
@@ -314,12 +340,14 @@
       </ol>
       <input type="password" bind:value={orKey} placeholder="OpenRouter key" aria-label="OpenRouter key" />
     {/if}
-    <button
-      type="button"
-      class="btn primary"
-      disabled={!!busy || (!brain.keys.openrouter && !orKey.trim())}
-      onclick={setUpOpenRouter}>Set it up</button
-    >
+    {#if brain.keys.openrouter || pasteKey}
+      <button
+        type="button"
+        class="btn primary"
+        disabled={!!busy || (!brain.keys.openrouter && !orKey.trim())}
+        onclick={setUpOpenRouter}>Set it up</button
+      >
+    {/if}
     <button type="button" class="link" onclick={next}>Skip</button>
   {:else if step === "omniroute"}
     <h4>4. OmniRoute</h4>

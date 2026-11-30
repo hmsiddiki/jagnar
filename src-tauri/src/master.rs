@@ -611,6 +611,12 @@ impl Master {
             // Models (24z3 D1): this master's own providers, keys and local servers; a key never goes to the window.
             "model_key_store" => Ok(json!(crate::model_keys::kind())),
             "model_key_has" => Ok(json!(crate::model_keys::has(&s(args, "endpoint")))),
+            // O2-B: OpenRouter's sign-in gives this machine a key (begun and finished here, the browser in between).
+            "openrouter_begin" => crate::openrouter_auth::begin(),
+            "openrouter_finish" => {
+                crate::openrouter_auth::finish(&s(args, "state"), &s(args, "code"))?;
+                Ok(Value::Null)
+            }
             "model_key_set" => {
                 crate::model_keys::set(&s(args, "endpoint"), &s(args, "key"))?;
                 Ok(Value::Null)

@@ -47,6 +47,7 @@ pub mod memory_key;
 pub mod model_keys;
 pub mod notify;
 pub mod omniroute;
+pub mod openrouter_auth;
 pub mod own_process;
 pub mod pairing_keys;
 pub mod paths;

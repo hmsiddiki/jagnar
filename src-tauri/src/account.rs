@@ -50,7 +50,7 @@ const SCOPES: &str = "users:read";
 const WAIT: Duration = Duration::from_secs(300);
 
 /// A random string from an alphabet (for the PKCE verifier and the state).
-fn random(len: usize) -> Result<String, String> {
+pub(crate) fn random(len: usize) -> Result<String, String> {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
     let mut bytes = vec![0u8; len];
     getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
@@ -91,7 +91,7 @@ pub fn site_url(raw: &str) -> Result<String, String> {
     }
 }
 
-fn enc(s: &str) -> String {
+pub(crate) fn enc(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
@@ -329,7 +329,7 @@ pub struct Accounts {
 
 /// The account site's HTTP client. It trusts what the system trusts (its certificate store), so a site behind a
 /// company's or a developer's own certificate authority works as it does in the browser.
-fn agent() -> ureq::Agent {
+pub(crate) fn agent() -> ureq::Agent {
     ureq::Agent::new_with_config(
         ureq::Agent::config_builder()
             .tls_config(
@@ -375,6 +375,7 @@ fn wait_for_code(
     listener: &TcpListener,
     state: &str,
     cancel: &std::sync::atomic::AtomicBool,
+    done: &str,
 ) -> Result<String, String> {
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let deadline = Instant::now() + WAIT;
@@ -416,7 +417,7 @@ fn wait_for_code(
                 Err(get("error_description").unwrap_or(err)),
             )
         } else if let Some(code) = get("code") {
-            ("Signed in to Qanuvi", Ok(code))
+            (done, Ok(code))
         } else {
             (
                 "Sign-in not accepted",
@@ -505,6 +506,7 @@ impl Accounts {
         url: &str,
         state: &str,
         open: impl FnOnce(&str) -> Result<(), String>,
+        done: &str,
     ) -> Result<String, String> {
         let listener = TcpListener::bind(("127.0.0.1", REDIRECT_PORT)).map_err(|_| {
             format!(
@@ -514,7 +516,7 @@ impl Accounts {
         self.cancel
             .store(false, std::sync::atomic::Ordering::SeqCst);
         open(url)?;
-        wait_for_code(&listener, state, &self.cancel)
+        wait_for_code(&listener, state, &self.cancel, done)
     }
 
     /// Ends a browser sign-in begun here: trades the code for tokens and keeps the sign-in.
@@ -1162,7 +1164,7 @@ mod tests {
             page
         });
         assert_eq!(
-            wait_for_code(&l, "good", &Default::default()).unwrap(),
+            wait_for_code(&l, "good", &Default::default(), "Signed in to Qanuvi").unwrap(),
             "c0de"
         );
         assert!(browser.join().unwrap().contains("Signed in to Qanuvi"));
@@ -1174,7 +1176,7 @@ mod tests {
             s.write_all(b"GET /callback?code=c0de&state=forged HTTP/1.1\r\n\r\n")
                 .unwrap();
         });
-        assert!(wait_for_code(&l, "good", &Default::default()).is_err());
+        assert!(wait_for_code(&l, "good", &Default::default(), "Signed in to Qanuvi").is_err());
     }
 
     #[test]
@@ -1183,7 +1185,7 @@ mod tests {
         let cancel = std::sync::atomic::AtomicBool::new(true);
         let started = Instant::now();
         assert_eq!(
-            wait_for_code(&l, "s", &cancel).unwrap_err(),
+            wait_for_code(&l, "s", &cancel, "Signed in to Qanuvi").unwrap_err(),
             "Sign-in cancelled."
         );
         assert!(started.elapsed() < Duration::from_secs(1));
