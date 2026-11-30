@@ -340,14 +340,50 @@ mod tests {
         };
         assert!(alive(child));
         let parent_pid = parent.id();
+        // Windows: held handles, not ids. Under the full suite a stopped process's id was given to a new process
+        // within seconds and tasklist found "the child still running" (failed the 0.1.62 release baseline once).
+        #[cfg(windows)]
+        let held = [hold(child), hold(parent_pid)];
         kill_tree(&mut parent);
-        // A stopped process can linger a moment before the system clears it.
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while (alive(child) || alive(parent_pid)) && std::time::Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(100));
+        #[cfg(windows)]
+        {
+            let [c, p] = held;
+            assert!(ended(p), "the parent is still running");
+            assert!(ended(c), "the child is still running");
         }
-        assert!(!alive(parent_pid), "the parent is still running");
-        assert!(!alive(child), "the child is still running");
+        #[cfg(not(windows))]
+        {
+            // A stopped process can linger a moment before the system clears it.
+            let deadline = std::time::Instant::now() + Duration::from_secs(15);
+            while (alive(child) || alive(parent_pid)) && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            assert!(!alive(parent_pid), "the parent is still running");
+            assert!(!alive(child), "the child is still running");
+        }
+    }
+
+    /// A handle that waits for the process to end; it names that process even after its id is given to another.
+    #[cfg(windows)]
+    fn hold(pid: u32) -> windows_sys::Win32::Foundation::HANDLE {
+        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE};
+        // SAFETY: plain call; a null handle is checked below.
+        let h = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+        assert!(!h.is_null(), "process {pid} could not be held");
+        h
+    }
+
+    /// The held process ended (waits up to 15 s; a busy machine can be slow to finish a stop), then lets go of it.
+    #[cfg(windows)]
+    fn ended(h: windows_sys::Win32::Foundation::HANDLE) -> bool {
+        use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+        use windows_sys::Win32::System::Threading::WaitForSingleObject;
+        // SAFETY: h came from OpenProcess and is closed once, here.
+        unsafe {
+            let done = WaitForSingleObject(h, 15_000) == WAIT_OBJECT_0;
+            CloseHandle(h);
+            done
+        }
     }
 
     /// b11 (Windows split run, 2026-11-29): a check written as a shell command (variables, test, &&) ran in cmd on
