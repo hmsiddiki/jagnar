@@ -953,13 +953,8 @@
     </div>
   {/if}
   <div class="conversation" bind:this={scroller} onscroll={onScroll}>
-    {#if !project}
-      <div class="empty">
-        <div class="badge" aria-hidden="true"><Bot size={18} /></div>
-        <h2>Add a project first</h2>
-        <p>Use the + next to Projects in the sidebar to add a folder. Then ask Qanuvi to work on it.</p>
-      </div>
-    {:else if gate.signedIn === false && agent.items.length === 0}
+    <!-- o2a-1: a new user is offered the sign-in and free AI before any project; adding one comes after. -->
+    {#if gate.signedIn === false && agent.items.length === 0}
       <!-- O1 (f): the agent chat needs a (free) account; the first thing a new user is offered. -->
       <div class="empty">
         <div class="badge" aria-hidden="true"><Bot size={18} /></div>
@@ -989,6 +984,12 @@
             Have Claude Code? Install it and make sure the <code>claude</code> command works in a terminal.
           </p>
         {/if}
+      </div>
+    {:else if !project}
+      <div class="empty">
+        <div class="badge" aria-hidden="true"><Bot size={18} /></div>
+        <h2>Add a project first</h2>
+        <p>Use the + next to Projects in the sidebar to add a folder. Then ask Qanuvi to work on it.</p>
       </div>
     {:else if project.missing && agent.items.length === 0}
       <div class="empty">

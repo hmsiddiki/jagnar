@@ -112,6 +112,13 @@
         const text = errorText(e);
         return text.startsWith("link:") ? `there is no install command here; get it from ${text.slice(5)}` : text;
       });
+    // o2a-5: OmniRoute's command needs npm, which comes with the Node.js this same run installs first: it is shown as
+    // npm's own line now and asked for again once Node.js is in (asked before, "npm was not found" stayed).
+    const afterNode = new Set<string>();
+    if (needs.includes("node") && typeof plans.node !== "string" && typeof plans.omniroute === "string") {
+      plans.omniroute = { tool: "omniroute", line: "npm install -g omniroute", admin: false };
+      afterNode.add("omniroute");
+    }
     const gb = [guides.local?.coder?.model.sizeGb, guides.local?.chat?.model.sizeGb]
       .filter(Boolean)
       .reduce((a, b) => (a ?? 0) + (b ?? 0), 0);
@@ -139,7 +146,7 @@
       error = "";
     };
     const tool = async (t: string): Promise<boolean> => {
-      const p = plans[t];
+      const p = afterNode.has(t) ? await invoke<InstallPlan>("setup_install_plan", { tool: t }) : plans[t];
       if (p === undefined) return true;
       if (typeof p === "string") throw new Error(`${NAMES[t] ?? t}: ${p}`);
       if (await installNow(p)) return true;
@@ -399,8 +406,8 @@
         (Ollama: free, works offline)</label
       >
       <label class="check"
-        ><input type="checkbox" bind:checked={want.openrouter} /> OpenRouter (free online models; you sign in and copy one
-        key)</label
+        ><input type="checkbox" bind:checked={want.openrouter} /> OpenRouter (free online models; you sign in once in your
+        browser, nothing to copy)</label
       >
       <label class="check"
         ><input type="checkbox" bind:checked={want.omniroute} /> OmniRoute (free Claude and Gemini through your Google account;

@@ -311,7 +311,7 @@ async fn account_wait(
             Some("openrouter") => "Connected to OpenRouter",
             _ => "Signed in to Qanuvi",
         };
-        st.accounts.catch_code(
+        let caught = st.accounts.catch_code(
             &url,
             &state,
             |u| {
@@ -320,10 +320,28 @@ async fn account_wait(
                     .map_err(|e| format!("The browser could not be opened: {e}"))
             },
             done,
-        )
+        );
+        // o2a-2: the browser stayed in front after the sign-in; Qanuvi comes back to where the user goes on.
+        bring_forward(&app2);
+        caught
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// The main window to the front, also past a desktop's focus-stealing guard (Linux X11 kept the browser in front of a
+/// plain focus call): on top for a moment, focused, then back to normal.
+fn bring_forward(app: &tauri::AppHandle) {
+    let windows = app.webview_windows();
+    let Some(w) = windows.get("main").or_else(|| windows.values().next()) else {
+        return;
+    };
+    let _ = w.unminimize();
+    let _ = w.show();
+    let _ = w.set_always_on_top(true);
+    let _ = w.set_focus();
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    let _ = w.set_always_on_top(false);
 }
 
 #[tauri::command]
