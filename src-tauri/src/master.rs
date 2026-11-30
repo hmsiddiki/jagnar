@@ -1842,6 +1842,8 @@ impl Master {
                 .send(&json!({"cmd": "speak", "id": "try", "text": "Hello! This is how I sound. Say Hey Qanuvi when you need me.", "then_listen": false}))
                 .map(|()| Value::Null),
             "voice_stop" => self.voice.send(&json!({"cmd": "stop"})).map(|()| Value::Null),
+            // The voice's answer from the paid agent when no free models are set up (the window asks).
+            "voice_think" => to(crate::voice::think_with_agent(&self.dir, &s(args, "system"), &s(args, "prompt"))),
             "voice_mute" => self.voice.set_muted(b(args, "on")).map(|()| Value::Null),
             _ => Err(format!("This master does not know the command {cmd}.")),
         }

@@ -398,6 +398,48 @@ fn download_helper(data: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The voice's thinking with the user's own paid agent when no free models are set up (owner, 2026-12-01: suggested,
+/// never forced): one question to Claude Code's quick model, no tools, no MCP servers, in a folder of its own, the
+/// prompt on stdin. About 5 seconds.
+pub fn think_with_agent(data: &Path, system: &str, prompt: &str) -> Result<String, String> {
+    let program = crate::agent::find_claude()
+        .ok_or("No model to think with: set up free models in Settings, Models, or install Claude Code.")?;
+    let dir = home(data).join("think");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let mut c = Command::new(program);
+    c.current_dir(&dir)
+        .args(["-p", "--model", "haiku", "--output-format", "text", "--tools", "", "--strict-mcp-config"])
+        .arg("--system-prompt")
+        .arg(system)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    no_window(&mut c);
+    let mut child = c.spawn().map_err(|e| format!("Claude Code did not start: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(prompt.as_bytes());
+    }
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        if let Ok(Some(_)) = child.try_wait() {
+            break;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Claude Code took too long to answer.".into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if !out.status.success() || text.is_empty() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().chars().take(300).collect::<String>();
+        return Err(if err.is_empty() { "Claude Code gave no answer.".into() } else { err });
+    }
+    Ok(text)
+}
+
 /// The voice settings with their defaults filled in.
 pub fn settings_of(all: &serde_json::Map<String, Value>) -> Value {
     let mut v = json!({
@@ -409,11 +451,12 @@ pub fn settings_of(all: &serde_json::Map<String, Value>) -> Value {
         "mic": "",
         "speaker": "",
         "barge_in": "wake",
-        "listen_lang": "",
         "speak_lang": "en",
         "quiet_ms": 8000,
         "end_silence": 0.9,
         "read_replies": false,
+        "user_name": "",
+        "listen_lang": "en",
     });
     if let Some(Value::Object(saved)) = all.get(SETTINGS_KEY) {
         for (k, val) in saved {

@@ -14,13 +14,42 @@ fn threads() -> i32 {
     std::thread::available_parallelism().map(|n| (n.get() / 2).clamp(1, 4) as i32).unwrap_or(2)
 }
 
+/// Close to one of the ways the name is written (one or two letters off for a longer word): "kanovim", "kanovy".
+/// It must still start with a K-like sound and have an N and a V-like sound in it.
+fn near_name(w: &str) -> bool {
+    const SPELLINGS: &[&str] = &["kanuvi", "kanovi", "qanuvi", "kenuvi", "kaanuvi", "kanuvy", "canuvi"];
+    let starts = w.starts_with(['k', 'c', 'q', 'g']);
+    let has_n = w.contains('n');
+    let has_v = w.chars().any(|c| matches!(c, 'v' | 'b' | 'w' | 'f'));
+    if !starts || !has_n || !has_v || w.len() < 4 || w.len() > 10 {
+        return false;
+    }
+    let most = if w.len() >= 6 { 2 } else { 1 };
+    SPELLINGS.iter().any(|s| distance(w, s) <= most)
+}
+
+fn distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for i in 1..=a.len() {
+        let mut cur = vec![i; b.len() + 1];
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            cur[j] = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost);
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
 /// The wake word, found in what Whisper heard. The name is said "KAA-nu-vi"; Whisper writes it many ways (Kanuvi,
 /// Kenuvi, Kai Newvi, "can you be"), so it is matched by its shape: a K sound, a vowel, N, a vowel, a V-like sound,
 /// a vowel, over one to three words, after an optional greeting. Returns what was said after it (may be empty).
 pub fn wake_split(text: &str) -> Option<String> {
     use std::sync::OnceLock;
     static NAME: OnceLock<regex::Regex> = OnceLock::new();
-    let name = NAME.get_or_init(|| regex::Regex::new(r"^[kcqg]h?[aeiouy]+h?n+[aeiouyw]+[vbwf]+[aeiouyh]+$").unwrap());
+    let name = NAME.get_or_init(|| regex::Regex::new(r"^[kcqg]h?[aeiouy]+h?n+[aeiouyw]+[vbwf]+[aeiouyh]*$").unwrap());
     let words: Vec<(String, usize)> = {
         let mut v = Vec::new();
         let mut pos = 0;
@@ -34,7 +63,7 @@ pub fn wake_split(text: &str) -> Option<String> {
         }
         v
     };
-    let greet = |w: &str| matches!(w, "hey" | "hi" | "hay" | "heh" | "ok" | "okay" | "hello" | "a" | "eh");
+    let greet = |w: &str| matches!(w, "hey" | "hi" | "hay" | "heh" | "hai" | "hei" | "ok" | "okay" | "hello" | "a" | "eh");
     let start = match words.first() {
         Some((w, _)) if greet(w) => 1,
         Some(_) => 0,
@@ -42,12 +71,13 @@ pub fn wake_split(text: &str) -> Option<String> {
     };
     // Without a greeting only the name as one word counts, so ordinary speech ("can you believe") is not taken.
     let spans = if start == 1 { 3 } else { 1 };
-    for n in 1..=spans {
+    // The longest match first, so a name Whisper split in pieces ("Kha new v") is taken whole.
+    for n in (1..=spans).rev() {
         if start + n > words.len() {
-            break;
+            continue;
         }
         let joined: String = words[start..start + n].iter().map(|(w, _)| w.as_str()).collect();
-        if name.is_match(&joined) {
+        if name.is_match(&joined) || near_name(&joined) {
             let end = words[start + n - 1].1;
             let rest = text[end..].trim_start_matches(|c: char| c.is_whitespace() || ",.!?;:-".contains(c));
             return Some(rest.trim().to_string());
@@ -245,6 +275,13 @@ mod tests {
         assert_eq!(wake_split("Hey Qanuvi.").as_deref(), Some(""));
         assert_eq!(wake_split("Kaanuvi what is running").as_deref(), Some("what is running"));
         assert_eq!(wake_split("Hey Kanuvi").as_deref(), Some(""));
+        // Heard from the owner (2026-12-01, quiet laptop microphone).
+        assert_eq!(wake_split("Hey Kanovim, what is two plus two").as_deref(), Some("what is two plus two"));
+        assert_eq!(wake_split("Hey Kanovi.").as_deref(), Some(""));
+        assert_eq!(wake_split("Hey, Taro"), None);
+        assert_eq!(wake_split("Hey Carlos Z"), None);
+        assert_eq!(wake_split("Hey Canvas"), None);
+        assert_eq!(wake_split("Hey, Kha new v").as_deref(), Some(""));
         assert_eq!(wake_split("Can you believe it"), None);
         assert_eq!(wake_split("Hey can you believe it"), None);
         assert_eq!(wake_split("Please open the project"), None);

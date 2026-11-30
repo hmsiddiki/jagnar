@@ -39,6 +39,8 @@ pub struct Settings {
     pub barge_in: String,
     /// How long it waits for the user to start talking before the conversation ends.
     pub quiet_ms: u64,
+    /// What it calls the user when it answers the wake word ("Yes, boss?"); empty: no name.
+    pub user_name: String,
     /// The silence that ends what the user is saying.
     pub end_silence: f32,
     /// Tests: say what was heard while waiting for the wake word, and the microphone's level (never on for users).
@@ -57,6 +59,7 @@ impl Default for Settings {
             listen_lang: String::new(),
             barge_in: "wake".into(),
             quiet_ms: 8000,
+            user_name: String::new(),
             end_silence: 0.9,
             debug: false,
         }
@@ -227,6 +230,10 @@ pub fn run(opts: Options) -> Result<(), String> {
     let mut mode = Mode::Idle;
     let mut last_level = Instant::now();
     let mut level_acc: (f32, usize) = (0.0, 0);
+    // The chime when it starts listening for the user, and until when the microphone hears it (not the user).
+    let mut chime: Option<Out> = None;
+    let mut chime_until = Instant::now();
+    let mut was_listening = false;
 
     emit(json!({
         "ev": "ready",
@@ -256,6 +263,20 @@ pub fn run(opts: Options) -> Result<(), String> {
                 mic = None;
                 emit(json!({"ev": "mic", "on": false}));
             }
+        }
+
+        // A soft chime each time it starts listening for the user, so they hear that it does.
+        let now_listening = matches!(mode, Mode::Listening { .. });
+        if now_listening && !was_listening {
+            let mut c = new_out(&s, opts.no_speaker, CHIME_RATE);
+            let tone = chime_tone();
+            chime_until = Instant::now() + Duration::from_secs_f32(tone.len() as f32 / CHIME_RATE as f32 + 0.15);
+            c.push(&tone, CHIME_RATE);
+            chime = Some(c);
+        }
+        was_listening = now_listening;
+        if chime.as_ref().is_some_and(|c| c.done()) && Instant::now() >= chime_until {
+            chime = None;
         }
 
         // Speaking: make the next sentence before the last one runs out; notice the end.
@@ -373,7 +394,15 @@ pub fn run(opts: Options) -> Result<(), String> {
                                 emit(json!({"ev": "wake"}));
                                 vad.reset();
                                 mode = if h.text.is_empty() || engine::is_noise(&h.text) {
-                                    listening("wake")
+                                    // Woken with the name alone: it answers at once, then listens.
+                                    let text = greeting(&s.user_name);
+                                    emit(json!({"ev": "speaking", "id": "greet", "text": text}));
+                                    Mode::Speaking {
+                                        id: "greet".into(),
+                                        left: VecDeque::from([text]),
+                                        then_listen: true,
+                                        talk_since: None,
+                                    }
                                 } else {
                                     emit(json!({"ev": "heard", "text": h.text, "lang": h.lang}));
                                     Mode::Waiting { since: Instant::now() }
@@ -407,6 +436,7 @@ pub fn run(opts: Options) -> Result<(), String> {
                             mode = listening("interrupt");
                         }
                     }
+                    Mode::Listening { .. } if Instant::now() < chime_until => {}
                     Mode::Listening { spoke, .. } => {
                         level_acc.0 += a.iter().map(|x| x * x).sum::<f32>();
                         level_acc.1 += a.len();
@@ -444,6 +474,29 @@ fn new_out(s: &Settings, no_speaker: bool, rate: i32) -> Out {
             Out::Fake { until: Instant::now() }
         }
     }
+}
+
+const CHIME_RATE: i32 = 24000;
+
+/// Two short soft notes, rising: "I am listening".
+fn chime_tone() -> Vec<f32> {
+    let mut out = Vec::new();
+    for (freq, secs) in [(880.0f32, 0.09f32), (1318.5, 0.12)] {
+        let n = (secs * CHIME_RATE as f32) as usize;
+        for i in 0..n {
+            let t = i as f32 / CHIME_RATE as f32;
+            // Soft start and end, so it does not click.
+            let env = (i.min(n - i) as f32 / (0.012 * CHIME_RATE as f32)).min(1.0);
+            out.push((2.0 * std::f32::consts::PI * freq * t).sin() * 0.18 * env);
+        }
+    }
+    out
+}
+
+/// What it says when woken with the name alone.
+pub fn greeting(name: &str) -> String {
+    let name = name.trim();
+    if name.is_empty() { "Yes? How can I help?".into() } else { format!("Yes, {name}? How can I help?") }
 }
 
 fn listening(why: &str) -> Mode {

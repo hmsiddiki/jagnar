@@ -106,6 +106,18 @@
         </select>
       </div>
       <div class="row">
+        <span>
+          <strong>Call me</strong>
+          <span class="muted">What it calls you when you say "Hey Qanuvi" ("Yes, boss? How can I help?").</span>
+        </span>
+        <input
+          type="text"
+          value={s.user_name}
+          placeholder="Your name, or boss"
+          onchange={(e) => set({ user_name: e.currentTarget.value.trim() })}
+        />
+      </div>
+      <div class="row">
         <span><strong>Voice</strong></span>
         <span class="pair">
           <select value={String(s.voice)} onchange={(e) => set({ voice: Number(e.currentTarget.value) })}>

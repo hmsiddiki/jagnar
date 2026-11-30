@@ -53,12 +53,14 @@ pub fn start_mic(wanted: &str, out: Sender<Vec<f32>>) -> Result<Mic, String> {
     let rate = config.sample_rate as i32;
     let resampler = if rate != RATE { LinearResampler::create(rate, RATE) } else { None };
     let resampler = Arc::new(Mutex::new(resampler));
+    let gain = Arc::new(Mutex::new(Gain::default()));
     let push = move |mono: Vec<f32>| {
         let r = resampler.lock().unwrap();
-        let piece = match r.as_ref() {
+        let mut piece = match r.as_ref() {
             Some(r) => r.resample(&mono, false),
             None => mono,
         };
+        gain.lock().unwrap().apply(&mut piece);
         let _ = out.send(piece);
     };
     let err = |e: cpal::Error| eprintln!("microphone error: {e}");
@@ -92,6 +94,34 @@ pub fn start_mic(wanted: &str, out: Sender<Vec<f32>>) -> Result<Mic, String> {
     .map_err(|e| format!("microphone: {e}"))?;
     stream.play().map_err(|e| format!("microphone: {e}"))?;
     Ok(Mic { _stream: stream, name })
+}
+
+/// Raises a quiet microphone (some laptop microphone arrays give speech at a hundredth of the usual level) so the
+/// loudest recent sound reaches about a third of full scale; never more than 60 times, never lowers a loud one.
+/// It follows the loudest sound of the last few seconds, so a pause does not raise the room's hiss.
+#[derive(Default)]
+pub struct Gain {
+    peak: f32,
+    now: f32,
+}
+
+impl Gain {
+    pub fn apply(&mut self, piece: &mut [f32]) {
+        let loudest = piece.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        // The recent peak falls slowly (about 3 seconds to halve at 16 kHz in 100 ms pieces) and rises at once.
+        self.peak = (self.peak * 0.977).max(loudest);
+        let want = if self.peak > 1e-6 { (0.33 / self.peak).clamp(1.0, 60.0) } else { 1.0 };
+        if self.now == 0.0 {
+            self.now = want;
+        }
+        // Changes gently, so speech is not pumped.
+        self.now += (want - self.now) * 0.2;
+        if self.now > 1.0 {
+            for s in piece.iter_mut() {
+                *s = (*s * self.now).clamp(-1.0, 1.0);
+            }
+        }
+    }
 }
 
 fn to_mono<T: Copy>(data: &[T], channels: usize, f: impl Fn(T) -> f32) -> Vec<f32> {

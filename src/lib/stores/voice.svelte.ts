@@ -25,6 +25,8 @@ export type VoiceSettings = {
   end_silence: number;
   /** Read every finished chat reply aloud (switched by saying so, or here). */
   read_replies: boolean;
+  /** What it calls the user when woken ("Yes, boss?"). */
+  user_name: string;
 };
 
 export type VoiceStatus = {
@@ -228,12 +230,14 @@ class Voice {
     const prompt = `${past ? `The talk so far:\n${past}\n\n` : ""}The user is working in: ${place || "no project"}.\nThe user says now: ${text}`;
     let raw: string;
     try {
-      raw = (await freeDecide(VOICE_SYSTEM, prompt)).text;
+      // Free models when there are any; else the user's own agent (Claude Code), asked once with no tools.
+      try {
+        raw = (await freeDecide(VOICE_SYSTEM, prompt)).text;
+      } catch {
+        raw = await callThisPc<string>("voice_think", { system: VOICE_SYSTEM, prompt });
+      }
     } catch (e) {
-      return {
-        do: "fail",
-        say: `I could not think about that: ${e instanceof Error ? e.message : String(e)}. Set up free models in Settings, Models.`,
-      };
+      return { do: "fail", say: `I could not think about that: ${e instanceof Error ? e.message : String(e)}` };
     }
     const r = parseReply(raw);
     if (r.do === "answer") this.history.push({ user: text, said: r.say });
