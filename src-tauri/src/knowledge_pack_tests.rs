@@ -226,3 +226,35 @@ fn a_response_matches_by_its_pattern_without_case() {
     assert!(!r[0].matches("all fine"));
     assert!(r[1].matches("fatal: Unable to create '.git/index.lock': File exists."));
 }
+
+#[test]
+fn a_kept_release_clears_older_knowledge_lines_and_keeps_its_own() {
+    let db = Db::open_in_memory().unwrap();
+    let old = crate::inbox::NewItem {
+        kind_of: "info".into(),
+        kind: "knowledge".into(),
+        title: "Newer knowledge from Qanuvi (version 1, 2026-11-11)".into(),
+        text: String::new(),
+        key: Some("knowledge:1".into()),
+        open: None,
+        form: None,
+        source: None,
+    };
+    crate::inbox::add_new(&db, &old).unwrap();
+    let (secret, public) = keygen().unwrap();
+    let body = release(2, parts());
+    let sig = sign(body.as_bytes(), &secret).unwrap();
+    let url = serve(body, sig);
+    check_with(&db, &url, &public, "0.1.60", &|_| {});
+    let open: Vec<String> = crate::inbox::list(&db)
+        .unwrap()
+        .into_iter()
+        .filter(|i| i.status == "open")
+        .filter_map(|i| i.key)
+        .collect();
+    assert_eq!(
+        open,
+        vec!["knowledge:2"],
+        "the old line went, the new one stays"
+    );
+}

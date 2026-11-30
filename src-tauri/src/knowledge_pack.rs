@@ -476,6 +476,22 @@ pub fn check_with(db: &Db, url: &str, key: &str, app: &str, tell: &dyn Fn(&Value
         Ok(None) => String::new(),
         Err(e) => e.clone(),
     };
+    // Older knowledge lines go once a newer release is kept: the line of an earlier release, and a window's
+    // "Newer knowledge from Qanuvi (version 1)" from before 0.1.60, whose Yes no longer exists.
+    if let Some(kept) = kept_with(db, key, app) {
+        let now_key = format!("{INBOX_KEY}{}", kept.version);
+        let old: Vec<String> = crate::inbox::list(db)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|i| i.key)
+            .filter(|k| k.starts_with(INBOX_KEY) && *k != now_key)
+            .collect();
+        for k in old {
+            if crate::inbox::resolve(db, &k).unwrap_or(false) {
+                tell(&json!({"change": "remove", "item": null}));
+            }
+        }
+    }
     let _ = set_flag(db, CHECKED, &json!({"at": now(), "error": error}));
     state_with(db, key, app)
 }
