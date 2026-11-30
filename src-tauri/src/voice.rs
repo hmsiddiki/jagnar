@@ -409,6 +409,7 @@ pub fn settings_of(all: &serde_json::Map<String, Value>) -> Value {
         "speak_lang": "en",
         "quiet_ms": 8000,
         "end_silence": 0.9,
+        "read_replies": false,
     });
     if let Some(Value::Object(saved)) = all.get(SETTINGS_KEY) {
         for (k, val) in saved {

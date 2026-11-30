@@ -6,6 +6,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { callThisPc, onThisPcLinkEnd } from "$lib/remote";
 import { plainGate } from "$lib/gate";
+import { freeDecide } from "./brain.svelte";
 
 export type VoiceSettings = {
   on: boolean;
@@ -22,6 +23,8 @@ export type VoiceSettings = {
   speak_lang: string;
   quiet_ms: number;
   end_silence: number;
+  /** Read every finished chat reply aloud (switched by saying so, or here). */
+  read_replies: boolean;
 };
 
 export type VoiceStatus = {
@@ -203,6 +206,28 @@ class Voice {
 
   mute(on: boolean): Promise<void> {
     return callThisPc<void>("voice_mute", { on });
+  }
+
+  /**
+   * Whether words said to the voice switch reading the replies aloud on (true) or off (false), or are something else
+   * (null). The model reads the meaning, in any language; with no model to ask, the words go to the chat as they are.
+   */
+  async readSwitch(text: string): Promise<boolean | null> {
+    try {
+      const { text: a } = await freeDecide(
+        "You sort what a user said to their voice assistant. Answer with exactly one word: ON if they ask to have the chat's replies read aloud to them from now on, OFF if they ask to stop reading the replies aloud, NONE for anything else (a question, a task, anything about the project).",
+        text,
+      );
+      const w = a
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-Z]/g, " ")
+        .trim()
+        .split(/\s+/)[0];
+      return w === "ON" ? true : w === "OFF" ? false : null;
+    } catch {
+      return null;
+    }
   }
 
   tryVoice(): Promise<void> {

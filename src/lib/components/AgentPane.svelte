@@ -8,7 +8,6 @@
   import ArrowUp from "@lucide/svelte/icons/arrow-up";
   import Square from "@lucide/svelte/icons/square";
   import Mic from "@lucide/svelte/icons/mic";
-  import AudioLines from "@lucide/svelte/icons/audio-lines";
   import { voice } from "$lib/stores/voice.svelte";
   import Star from "@lucide/svelte/icons/star";
   import Bot from "@lucide/svelte/icons/bot";
@@ -306,94 +305,90 @@
   let session = $derived(agent.selected);
   let running = $derived(agent.busy || session?.status === "running" || session?.status === "waiting");
 
-  // O4: talking in this chat. The microphone button starts it here; "Hey Qanuvi" talks in the main window's chat.
-  // What is heard is sent as a message; the agent's answer is spoken, then it listens for a follow-up until quiet.
+  // O4 (owner, 2026-12-01): the microphone button only types: what is said goes into the box, the user sends it.
+  // "Hey Qanuvi" talks in the main window's chat: what is heard is sent as a message, or, when it means "read the
+  // replies aloud" or "stop reading them", that switch is set (the model reads the meaning, any language). With the
+  // switch on, every finished reply in the main window's chat is read aloud, typed or said.
   const myWindow = getCurrentWebview().label;
-  /** The window the voice's current talk belongs to. */
-  let talkOwner = "";
-  let talking = $state(false);
-  let waitingReply = $state(false);
-  let sawRunning = false;
-  let askedOk = false;
-  let itemsAtSend = 0;
-  let replyTimer: ReturnType<typeof setTimeout> | undefined;
+  /** What the voice's current listening is for, and the window it belongs to. */
+  let listenFor: { kind: "dictate" | "talk"; window: string } | null = null;
+  let dictating = $state(false);
+  /** The last message went in by "Hey Qanuvi": after its reply is read, it listens for a follow-up. */
+  let talkTurn = false;
+  let turnStart = 0;
+  let wasRunning = false;
+  let lastRead = "";
   $effect(() => {
     void voice.follow();
     return voice.onEvent((e) => {
       if (e.ev === "listening") {
         const why = String(e.why ?? "");
-        if (why === "wake") talkOwner = "main";
-        else if (why.startsWith("chat:")) talkOwner = why.slice(5);
-        else if (!talkOwner) talkOwner = "main";
-        talking = talkOwner === myWindow;
+        if (why.startsWith("dictate:")) listenFor = { kind: "dictate", window: why.slice(8) };
+        else if (why === "wake" || !listenFor) listenFor = { kind: "talk", window: "main" };
+        dictating = listenFor.kind === "dictate" && listenFor.window === myWindow;
       } else if (e.ev === "wake") {
-        talkOwner = "main";
-        talking = myWindow === "main";
+        listenFor = { kind: "talk", window: "main" };
+        dictating = false;
       } else if (e.ev === "heard") {
         // Heard with the window closed: Qanuvi opened, and the main window takes it.
-        if (!talkOwner) talkOwner = "main";
-        if (talkOwner !== myWindow) return;
-        talking = true;
-        void sendSpoken(String(e.text ?? "").trim());
-      } else if ((e.ev === "nothing" || e.ev === "off") && !waitingReply) {
-        talking = false;
-        talkOwner = "";
-      } else if (e.ev === "off") {
-        talking = waitingReply = false;
-        talkOwner = "";
+        const to = listenFor ?? { kind: "talk", window: "main" };
+        const text = String(e.text ?? "").trim();
+        if (to.window !== myWindow || !text) return;
+        if (to.kind === "dictate") {
+          dictating = false;
+          listenFor = null;
+          agent.draft = agent.draft.trim() ? `${agent.draft.trimEnd()} ${text}` : text;
+          void voice.stop().catch(() => {});
+          void tick().then(() => agent.input?.focus());
+        } else void spoken(text);
+      } else if (e.ev === "nothing" || e.ev === "off" || e.ev === "idle") {
+        dictating = false;
+        if (e.ev !== "idle") listenFor = null;
       }
     });
   });
 
-  async function sendSpoken(text: string) {
-    if (!text) return;
+  /** Words said after "Hey Qanuvi": the read-aloud switch, or a message to the agent. */
+  async function spoken(text: string) {
+    const flip = await voice.readSwitch(text);
+    if (flip !== null) {
+      await voice.set({ read_replies: flip });
+      void voice.speak(flip ? "OK, I will read the replies aloud." : "OK, I will stop reading the replies.", false);
+      return;
+    }
     if (!project || project.missing) {
       void voice.speak("Open a project first, then ask me again.", false);
       return;
     }
     agent.draft = text;
     await tick();
-    itemsAtSend = agent.items.length;
-    sawRunning = askedOk = false;
-    waitingReply = true;
+    talkTurn = true;
     composer?.requestSubmit();
-    // Nothing started (the message could not be sent): say so instead of waiting for ever.
-    clearTimeout(replyTimer);
-    replyTimer = setTimeout(() => {
-      if (waitingReply && !sawRunning) {
-        waitingReply = false;
-        void voice.speak(
-          agent.error ? `That did not go through: ${agent.error}` : "That did not go through; see the chat.",
-          true,
-        );
-      }
-    }, 8000);
+    // Nothing more to listen for now: the reply is read (when reading is on), then it listens again.
+    void voice.stop().catch(() => {});
   }
 
-  // The agent's answer, spoken once its turn ends; a question for the user's OK is said at once.
+  // A finished turn's reply is read aloud when reading is on (the main window's chat only, so it is read once).
   $effect(() => {
-    if (!waitingReply) return;
     const items = agent.items;
-    if (session?.status === "waiting" && !askedOk) {
-      askedOk = true;
-      void voice.speak("The agent needs your OK in the chat.", false);
-    }
     if (running) {
-      sawRunning = true;
+      if (!wasRunning) turnStart = items.length;
+      wasRunning = true;
       return;
     }
-    if (!sawRunning) return;
+    if (!wasRunning) return;
+    wasRunning = false;
     untrack(() => {
-      waitingReply = false;
-      clearTimeout(replyTimer);
+      const followUp = talkTurn;
+      talkTurn = false;
+      if (myWindow !== "main" || !voice.status?.settings.read_replies || !voice.ready) return;
       const reply = items
-        .slice(itemsAtSend)
+        .slice(turnStart)
         .reverse()
         .find((i): i is Extract<Item, { kind: "text" }> => i.kind === "text" && !i.live);
-      const text =
-        reply?.text.trim() ||
-        (agent.error ? `That did not work: ${agent.error}` : "Done. The details are in the chat.");
-      void voice.speak(text, true).catch(() => (talking = false));
+      if (!reply || reply.id === lastRead) return;
+      lastRead = reply.id;
+      void voice.speak(reply.text, followUp).catch(() => {});
     });
   });
 
@@ -402,16 +397,16 @@
       ui.openSettings("voice");
       return;
     }
-    if (talking) {
-      talking = waitingReply = false;
-      talkOwner = "";
+    if (dictating) {
+      dictating = false;
+      listenFor = null;
       await voice.stop().catch(() => {});
       return;
     }
-    talkOwner = myWindow;
-    talking = true;
-    await voice.listen(`chat:${myWindow}`).catch((e) => {
-      talking = false;
+    listenFor = { kind: "dictate", window: myWindow };
+    dictating = true;
+    await voice.listen(`dictate:${myWindow}`).catch((e) => {
+      dictating = false;
       agent.error = String(e);
     });
   }
@@ -1388,24 +1383,20 @@ With the agent now: a message it has cannot be taken back.`}
       <button
         type="button"
         class="mic"
-        class:on={talking}
-        class:hearing={talking && voice.state === "listening"}
-        style:--level={talking ? voice.level : 0}
+        class:on={dictating}
+        class:hearing={dictating && voice.state === "listening"}
+        style:--level={dictating ? voice.level : 0}
         title={!voice.on
-          ? "Talk to Qanuvi: set up the voice (Settings, Voice)"
-          : talking
-            ? voice.state === "speaking"
-              ? "Talking. Click to stop"
-              : voice.state === "waiting"
-                ? "Thinking. Click to stop"
-                : "Listening. Click to stop"
-            : "Talk: say your message, the answer is spoken"}
-        aria-label={talking ? "Stop talking" : "Talk to Qanuvi"}
-        aria-pressed={talking}
+          ? "Dictate: set up the voice first (Settings, Voice)"
+          : dictating
+            ? "Listening: what you say goes into the box. Click to stop"
+            : "Dictate: say your message, it goes into the box"}
+        aria-label={dictating ? "Stop dictating" : "Dictate"}
+        aria-pressed={dictating}
         disabled={!project || project.missing}
         onclick={micClick}
       >
-        {#if talking && voice.state === "speaking"}<AudioLines size={14} />{:else}<Mic size={14} />{/if}
+        <Mic size={14} />
       </button>
       {#if running}
         <button type="button" class="stop" title="Stop" aria-label="Stop" onclick={() => agent.stop()}>

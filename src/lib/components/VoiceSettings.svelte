@@ -40,9 +40,9 @@
 
 <h2>Voice</h2>
 <p class="intro">
-  Talk to Qanuvi: say <strong>"Hey Qanuvi"</strong> (said "KAA-nu-vi"), or click the microphone in a chat, then just talk.
-  It answers out loud and keeps listening for a follow-up until you go quiet. It all runs on this computer: what you say is
-  not sent anywhere to be heard, only the words go to the model your chat uses.
+  Say <strong>"Hey Qanuvi"</strong> (said "KAA-nu-vi") and talk: it goes to the chat. Replies are read aloud when you ask
+  for it. The microphone in the chat box types what you say into the box. It all runs on this computer: what you say is not
+  sent anywhere to be heard, only the words go to the model your chat uses.
 </p>
 
 {#if st?.available}
@@ -83,6 +83,17 @@
           <span class="muted">Off: it only listens when you click the microphone in a chat.</span>
         </span>
         <input type="checkbox" checked={s.wake} onchange={(e) => set({ wake: e.currentTarget.checked })} />
+      </label>
+      <label class="row check">
+        <span>
+          <strong>Read chat replies aloud</strong>
+          <span class="muted">Or just say "Hey Qanuvi, read the replies" or "stop reading the replies".</span>
+        </span>
+        <input
+          type="checkbox"
+          checked={s.read_replies}
+          onchange={(e) => set({ read_replies: e.currentTarget.checked })}
+        />
       </label>
       <div class="row">
         <span>
