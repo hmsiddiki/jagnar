@@ -335,6 +335,11 @@ async fn remote_connect(
     identity: Option<String>,
     relay: Option<RelayTarget>,
 ) -> Res<serde_json::Value> {
+    // O1 (f): the window's own link to another machine needs this machine signed in (This PC's own link does not).
+    if target.trim() != "self" {
+        let app = app.clone();
+        blocking(move || gate_elsewhere(&app, "remote_connect", &serde_json::Value::Null)).await?;
+    }
     let data = crate::paths::data_dir();
     let transport = match target.trim() {
         // A paired computer through the relay; the pairing key comes from the credential store.
@@ -506,8 +511,14 @@ async fn export_save(path: String, text: String) -> Res<()> {
 
 /// Pairs this device with a computer showing a pairing code; the key goes to the credential store.
 #[tauri::command]
-async fn remote_pair(relay: String, code: String, name: String) -> Res<serde_json::Value> {
+async fn remote_pair(
+    app: tauri::AppHandle,
+    relay: String,
+    code: String,
+    name: String,
+) -> Res<serde_json::Value> {
     blocking(move || {
+        gate_elsewhere(&app, "remote_pair", &serde_json::Value::Null)?;
         let p = crate::relay_client::pair(&relay, &code, &name)?;
         crate::pairing_keys::set(&p.pairing, &p.key)?;
         Ok(serde_json::json!({"relay": p.relay, "masterId": p.master_id, "masterName": p.master_name, "pairing": p.pairing}))
@@ -534,10 +545,52 @@ async fn remote_call(
     on_event: Channel<serde_json::Value>,
 ) -> Res<serde_json::Value> {
     blocking(move || {
+        if master != THIS_PC {
+            gate_elsewhere(&app, &cmd, &args)?;
+        }
         let link = link_for(&app, &master)?;
         link.call(&cmd, args, streams.then(|| on_event.into()))
     })
     .await
+}
+
+/// O1 (f): whether This PC is signed in, as its master says, looked at again after ten seconds.
+static SIGNED: std::sync::Mutex<Option<(std::time::Instant, bool)>> = std::sync::Mutex::new(None);
+
+/// O1 (f): a window call to another machine (not stopping something) needs This PC signed in. This PC's master is
+/// asked (it keeps the sign-in); when it cannot answer, the call goes on and that machine's own path decides.
+fn gate_elsewhere(app: &tauri::AppHandle, cmd: &str, args: &serde_json::Value) -> Res<()> {
+    let Some(f) = crate::gate::feature_elsewhere(cmd, args) else {
+        return Ok(());
+    };
+    let known = SIGNED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .filter(|(at, _)| at.elapsed() < std::time::Duration::from_secs(10))
+        .map(|(_, yes)| yes);
+    let yes = match known {
+        Some(yes) => yes,
+        None => {
+            let Ok(v) = link_for(app, THIS_PC).and_then(|l| l.call("gate_state", serde_json::Value::Null, None))
+            else {
+                return Ok(());
+            };
+            let yes = v["signedIn"].as_bool().unwrap_or(true);
+            *SIGNED.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), yes));
+            yes
+        }
+    };
+    if yes {
+        Ok(())
+    } else {
+        Err(crate::gate::refusal(f))
+    }
+}
+
+/// O1 (f): a sign-in or sign-out in the window: the next call to another machine looks again.
+#[tauri::command]
+fn gate_forget() {
+    *SIGNED.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// The masters this app is connected to (a new window joins them).
@@ -988,6 +1041,7 @@ pub fn run() {
             quit_question_answer,
             notify_item,
             withdraw_items,
+            gate_forget,
             app_info,
             screen_usage,
             inspector_show,

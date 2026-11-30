@@ -473,7 +473,7 @@ fn follow(dir: &Path, cmd: &str, mut args: Value, start: bool, root: &str) -> Re
     let mut w = stream.try_clone().map_err(|e| e.to_string())?;
     let pid = args["projectId"].clone();
     args["onEvent"] = json!("run");
-    writeln!(w, "{}", json!({"token": token})).map_err(|e| e.to_string())?;
+    writeln!(w, "{}", json!({"token": token, "from": "cli"})).map_err(|e| e.to_string())?;
     writeln!(w, "{}", json!({"id": 1, "cmd": cmd, "args": args})).map_err(|e| e.to_string())?;
     let mut shown: Option<Value> = None;
     let mut out = std::io::stdout();

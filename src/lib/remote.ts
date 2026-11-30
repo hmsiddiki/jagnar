@@ -108,6 +108,7 @@ const WINDOW_ONLY = new Set([
   "account_cancel",
   "notify_item",
   "withdraw_items",
+  "gate_forget",
   "notify_settings",
   "notify_take_start",
   "notify_test",

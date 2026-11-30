@@ -84,7 +84,7 @@ fn main() {
         qanuvi_lib::master::update_notice(&data);
     }
     let result = if args.iter().any(|a| a == "--stdio") {
-        qanuvi_lib::master::stdio_bridge(&data)
+        qanuvi_lib::master::stdio_bridge(&data, args.iter().any(|a| a == "--window"))
     } else {
         match command {
             Some("serve") => {

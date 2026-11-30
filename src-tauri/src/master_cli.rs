@@ -91,7 +91,7 @@ fn shown(server: &Value) -> String {
 pub fn call(dir: &Path, cmd: &str, args: Value) -> Result<Value, String> {
     let (stream, token) = ensure_service(dir)?;
     let mut w = stream.try_clone().map_err(|e| e.to_string())?;
-    writeln!(w, "{}", json!({"token": token})).map_err(|e| e.to_string())?;
+    writeln!(w, "{}", json!({"token": token, "from": "cli"})).map_err(|e| e.to_string())?;
     writeln!(w, "{}", json!({"id": 1, "cmd": cmd, "args": args})).map_err(|e| e.to_string())?;
     for line in BufReader::new(stream).lines().map_while(Result::ok) {
         let Ok(msg) = serde_json::from_str::<Value>(&line) else {

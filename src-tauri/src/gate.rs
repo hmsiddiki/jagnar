@@ -1,0 +1,164 @@
+//! O1 (f) login gates: a plain code editor works without an account; what goes beyond it needs this machine signed
+//! in to a Qanuvi account (free). Checked in the core for calls from the window and the command line, and in the app
+//! for the window's own links to other machines. Agent-neutral: the agent chat is gated whichever agent answers.
+//!
+//! Never a lock-out by accident: a sign-in kept on the machine counts while the site cannot be reached (only a real
+//! sign-out ends it), and what is already running is never cut off: only new starts are refused, and stopping
+//! something always works.
+
+use serde_json::Value;
+
+/// The start of a refusal; the window shows a "Sign in to use ..." card for it instead of an error.
+pub const NEEDS_SIGN_IN: &str = "Needs sign-in (";
+
+/// What a gated call is for (named in the refusal, so the window says what signing in gives).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Feature {
+    /// The agent chat: a new message or turn to any agent, and the free model that picks for it.
+    Agent,
+    /// Starting a plan run.
+    Plans,
+    /// Connecting to other machines and servers, pairing them, and working on them.
+    Machines,
+}
+
+impl Feature {
+    pub fn key(self) -> &'static str {
+        match self {
+            Feature::Agent => "agent",
+            Feature::Plans => "plans",
+            Feature::Machines => "machines",
+        }
+    }
+
+    fn what(self) -> &'static str {
+        match self {
+            Feature::Agent => "the agent chat",
+            Feature::Plans => "plan runs",
+            Feature::Machines => "other machines and servers",
+        }
+    }
+}
+
+/// The refusal for a gated call: `Needs sign-in (agent): ...`.
+pub fn refusal(f: Feature) -> String {
+    format!(
+        "{NEEDS_SIGN_IN}{}): Sign in to your Qanuvi account to use {}. The account is free; the code editor works without it. From a terminal: qanuvi-master login.",
+        f.key(),
+        f.what()
+    )
+}
+
+/// Calls that stop or settle something already running: never refused, wherever they go.
+fn stops(cmd: &str) -> bool {
+    matches!(
+        cmd,
+        "agent_stop"
+            | "agent_interrupt"
+            | "agent_respond"
+            | "plan_run_stop"
+            | "plan_run_pause"
+            | "plan_run_interrupt"
+            | "term_kill"
+            | "term_detach"
+            | "pipe_stop"
+            | "port_close"
+            | "browser_live_stop"
+            | "remote_disconnect"
+            | "remote_unpair"
+    )
+}
+
+/// The innermost call of a `remote_call` (it can carry another along a path of masters).
+fn innermost<'a>(mut cmd: &'a str, mut args: &'a Value) -> &'a str {
+    while cmd == "remote_call" {
+        match args["cmd"].as_str() {
+            Some(c) => {
+                cmd = c;
+                args = &args["args"];
+            }
+            None => break,
+        }
+    }
+    cmd
+}
+
+/// What a call to this machine needs sign-in for, if anything.
+pub fn feature_of(cmd: &str, args: &Value) -> Option<Feature> {
+    match cmd {
+        "agent_start" | "core_decide" => Some(Feature::Agent),
+        "plan_run_start" => Some(Feature::Plans),
+        "remote_connect" | "remote_pair" | "relay_pair_start" => Some(Feature::Machines),
+        "remote_call" if !stops(innermost(cmd, args)) => Some(Feature::Machines),
+        _ => None,
+    }
+}
+
+/// What a call the window sends straight to another machine needs: any work there needs sign-in, stopping excepted.
+pub fn feature_elsewhere(cmd: &str, args: &Value) -> Option<Feature> {
+    if stops(innermost(cmd, args)) || cmd == "hello" {
+        None
+    } else {
+        Some(Feature::Machines)
+    }
+}
+
+/// Whether a refusal (as the window gets it) is a sign-in gate.
+pub fn is_refusal(e: &str) -> bool {
+    e.starts_with(NEEDS_SIGN_IN)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_editor_is_free_and_what_goes_beyond_it_is_gated() {
+        for free in [
+            "files_read",
+            "files_write",
+            "term_spawn",
+            "git_commit",
+            "projects_add",
+            "index_find",
+            "agent_sessions",
+            "agent_session_events",
+            "plan_run_state",
+            "inbox_list",
+            "settings_set",
+            "account_begin",
+        ] {
+            assert_eq!(feature_of(free, &json!({})), None, "{free}");
+        }
+        assert_eq!(feature_of("agent_start", &json!({})), Some(Feature::Agent));
+        assert_eq!(feature_of("core_decide", &json!({})), Some(Feature::Agent));
+        assert_eq!(feature_of("plan_run_start", &json!({})), Some(Feature::Plans));
+        assert_eq!(feature_of("remote_connect", &json!({})), Some(Feature::Machines));
+        assert_eq!(feature_of("relay_pair_start", &json!({})), Some(Feature::Machines));
+        assert_eq!(
+            feature_of("remote_call", &json!({"cmd": "files_read", "args": {}})),
+            Some(Feature::Machines)
+        );
+    }
+
+    #[test]
+    fn stopping_what_runs_is_never_refused_even_on_another_machine() {
+        for c in ["agent_stop", "plan_run_stop", "term_kill", "agent_respond"] {
+            assert_eq!(feature_of(c, &json!({})), None);
+            assert_eq!(feature_elsewhere(c, &json!({})), None);
+        }
+        // Through a path of two masters.
+        let nested = json!({"cmd": "remote_call", "args": {"cmd": "agent_stop", "args": {}}});
+        assert_eq!(feature_of("remote_call", &nested), None);
+        assert_eq!(feature_elsewhere("files_read", &json!({})), Some(Feature::Machines));
+    }
+
+    #[test]
+    fn a_refusal_names_the_feature_and_is_known_as_one() {
+        let r = refusal(Feature::Agent);
+        assert!(is_refusal(&r));
+        assert!(r.starts_with("Needs sign-in (agent):"));
+        assert!(!is_refusal("Not signed in."));
+    }
+}

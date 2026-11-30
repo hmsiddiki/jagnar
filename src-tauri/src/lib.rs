@@ -22,6 +22,7 @@ pub mod drafts;
 pub mod file_watch;
 pub mod files;
 pub mod free_relays;
+pub mod gate;
 pub mod git;
 pub mod inbox;
 pub mod index;

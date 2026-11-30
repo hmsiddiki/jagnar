@@ -104,6 +104,9 @@ pub struct Master {
     updates: Arc<crate::master_update::Updates>,
     /// LM1: the Preview's live pictures of agents' test browsers being watched.
     lives: Arc<crate::live::Lives>,
+    /// O1 (f): whether this machine was signed in when last looked at, and when (the credential store is read again
+    /// after a few seconds, and at once after a sign-in or sign-out here).
+    signed: Mutex<Option<(Instant, bool)>>,
 }
 
 type Out = Arc<Mutex<Box<dyn Write + Send>>>;
@@ -262,6 +265,7 @@ impl Master {
             cut_off: Mutex::new((why.unwrap_or_default(), cut_off)),
             updates: Arc::default(),
             lives: Arc::default(),
+            signed: Mutex::default(),
         })
     }
 
@@ -271,6 +275,33 @@ impl Master {
         let _ = me.me.set(Arc::downgrade(&me));
         me.relay.start(me.clone());
         me
+    }
+
+    /// O1 (f): this machine has a kept sign-in to its Qanuvi account (the site is not asked: a site that cannot be
+    /// reached never locks anyone out; a sign-out the site tells is forgotten here, and that ends it).
+    pub fn signed_in(&self) -> bool {
+        let mut seen = self.signed.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, yes)) = *seen
+            && at.elapsed() < Duration::from_secs(10)
+        {
+            return yes;
+        }
+        let yes = !self.accounts.kept_via(&crate::account::home().0).is_empty();
+        *seen = Some((Instant::now(), yes));
+        yes
+    }
+
+    fn signed_changed(&self) {
+        *self.signed.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// O1 (f): a call from the window or the command line, refused when it goes beyond the editor and this machine is
+    /// not signed in.
+    pub fn gate(&self, cmd: &str, args: &Value) -> Result<(), String> {
+        match crate::gate::feature_of(cmd, args) {
+            Some(f) if !self.signed_in() => Err(crate::gate::refusal(f)),
+            _ => Ok(()),
+        }
     }
 
     fn root(&self, args: &Value) -> Result<PathBuf, String> {
@@ -513,8 +544,11 @@ impl Master {
                 let (site, client) = crate::account::home();
                 to(self.accounts.begin(&site, &client))
             }
+            // O1 (f): whether this machine is signed in, for the window's gates (no call to the site).
+            "gate_state" => Ok(json!({"signedIn": self.signed_in()})),
             "account_finish" => {
                 let who = self.accounts.finish(&s(args, "state"), &s(args, "code"));
+                self.signed_changed();
                 if who.is_ok() {
                     // O1-D: on the account's devices list at once, not only at the next hourly report.
                     let _ = self.report_device();
@@ -544,7 +578,9 @@ impl Master {
             }
             "account_sign_out" => {
                 let (site, client) = crate::account::home();
-                to(self.accounts.sign_out(&site, &client))
+                let out = self.accounts.sign_out(&site, &client);
+                self.signed_changed();
+                to(out)
             }
             "secrets_store" => Ok(json!(crate::secrets::kind())),
             "secrets_names" => {
@@ -1414,6 +1450,13 @@ pub(crate) fn hostname() -> String {
 /// Answers one connection's messages until it ends, then closes the terminals it opened. Each command runs on its
 /// own thread, so a long one (a test run, a push) does not hold up the others.
 pub fn handle_connection(master: Arc<Master>, input: impl BufRead, out: Out) {
+    handle_connection_from(master, input, out, false)
+}
+
+/// O1 (f): as handle_connection; `gated` for the window's and the command line's own connections (their hello says
+/// "from"), whose calls beyond the editor need this machine signed in. Links from other masters are not gated here:
+/// the master that sent the call checked its own window.
+pub fn handle_connection_from(master: Arc<Master>, input: impl BufRead, out: Out, gated: bool) {
     let terminals: Arc<Mutex<HashSet<String>>> = Arc::default();
     let mut running = Vec::new();
     for line in input.lines().map_while(Result::ok) {
@@ -1431,7 +1474,12 @@ pub fn handle_connection(master: Arc<Master>, input: impl BufRead, out: Out) {
                     send_line(&o, &json!({"stream": name, "event": event}))
                 })
             };
-            let reply = match master.dispatch(cmd, &msg["args"], &stream, &terminals) {
+            let done = if gated {
+                master.gate(cmd, &msg["args"])
+            } else {
+                Ok(())
+            };
+            let reply = match done.and_then(|_| master.dispatch(cmd, &msg["args"], &stream, &terminals)) {
                 Ok(v) => json!({"id": id, "ok": v}),
                 Err(e) => json!({"id": id, "err": e}),
             };
@@ -2859,7 +2907,8 @@ fn accept(listener: TcpListener, master: Arc<Master>, token: String) {
                 std::process::abort();
             }
             let out: Out = Arc::new(Mutex::new(Box::new(write_half)));
-            handle_connection(master, reader, out);
+            let gated = matches!(hello["from"].as_str(), Some("window" | "cli"));
+            handle_connection_from(master, reader, out, gated);
         });
     }
 }
@@ -3118,10 +3167,16 @@ pub fn ensure_service(dir: &Path) -> Result<(TcpStream, String), String> {
 }
 
 /// `qanuvi-master --stdio`: passes messages between standard input/output (the SSH connection) and the service.
-pub fn stdio_bridge(dir: &Path) -> Result<(), String> {
+/// `window`: the desktop app's own link to This PC (O1 f: its calls are gated); else another master over SSH.
+pub fn stdio_bridge(dir: &Path, window: bool) -> Result<(), String> {
     let (stream, token) = ensure_service(dir)?;
     let mut to_service = stream.try_clone().map_err(|e| e.to_string())?;
-    writeln!(to_service, "{}", json!({"token": token})).map_err(|e| e.to_string())?;
+    let hello = if window {
+        json!({"token": token, "from": "window"})
+    } else {
+        json!({"token": token})
+    };
+    writeln!(to_service, "{hello}").map_err(|e| e.to_string())?;
     let from_service = stream;
     let down = std::thread::spawn(move || {
         let mut out = std::io::stdout();
@@ -4753,6 +4808,68 @@ mod tests {
         }
     }
 
+    /// O1 (f): the window's connection is refused what goes beyond the editor until this machine is signed in; the
+    /// editor, stopping things, and links from other masters are never refused.
+    #[test]
+    fn the_windows_calls_beyond_the_editor_need_a_sign_in() {
+        let data = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let m = Arc::new(Master::open(data.path()).unwrap());
+        let p = projects::add(&m.db, &project.path().to_string_lossy()).unwrap();
+        *m.signed.lock().unwrap() = Some((Instant::now(), false));
+        let send = |gated: bool| {
+            let lines = [
+                json!({"id": 1, "cmd": "agent_start", "args": {"projectId": "none"}}),
+                json!({"id": 2, "cmd": "files_list_dir", "args": {"projectId": p.id, "path": ""}}),
+                json!({"id": 3, "cmd": "plan_run_start", "args": {}}),
+                json!({"id": 4, "cmd": "remote_call", "args": {"master": "x", "cmd": "agent_stop", "args": {}}}),
+                json!({"id": 5, "cmd": "remote_call", "args": {"master": "x", "cmd": "files_read", "args": {}}}),
+                json!({"id": 6, "cmd": "gate_state", "args": {}}),
+            ]
+            .iter()
+            .map(|v| v.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+            let captured: Arc<Mutex<Vec<u8>>> = Arc::default();
+            let out: Out = Arc::new(Mutex::new(Box::new(Captured(captured.clone()))));
+            handle_connection_from(
+                m.clone(),
+                std::io::Cursor::new(lines.into_bytes()),
+                out,
+                gated,
+            );
+            let text = String::from_utf8_lossy(&captured.lock().unwrap()).to_string();
+            let replies: Vec<Value> = text
+                .lines()
+                .filter_map(|l| serde_json::from_str(l).ok())
+                .collect();
+            move |id: i64| -> (bool, Value) {
+                let r = replies.iter().find(|r| r["id"] == id).expect("an answer").clone();
+                let refused = r["err"].as_str().is_some_and(crate::gate::is_refusal);
+                (refused, r)
+            }
+        };
+        let window = send(true);
+        assert!(window(1).0, "agent chat refused: {}", window(1).1);
+        assert!(window(1).1["err"].as_str().unwrap().starts_with("Needs sign-in (agent)"));
+        assert!(!window(2).0 && window(2).1["ok"].is_array(), "the editor works: {}", window(2).1);
+        assert!(window(3).0, "plan runs refused");
+        assert!(!window(4).0, "stopping on another machine is never refused");
+        assert!(window(5).0, "work on another machine refused");
+        assert_eq!(window(6).1["ok"]["signedIn"], false);
+        // Another master's link is not gated (its own window was checked).
+        let link = send(false);
+        for id in [1, 3, 5] {
+            assert!(!link(id).0, "{id} on a master's link: {}", link(id).1);
+        }
+        // Signed in: nothing is refused.
+        *m.signed.lock().unwrap() = Some((Instant::now(), true));
+        let window = send(true);
+        for id in 1..=5 {
+            assert!(!window(id).0, "{id} signed in: {}", window(id).1);
+        }
+    }
+
     #[test]
     fn a_connection_answers_each_message_and_streams_events() {
         let data = tempfile::tempdir().unwrap();
@@ -5717,6 +5834,7 @@ mod tests {
         "app_quitting",
         "notify_item",
         "withdraw_items",
+        "gate_forget",
         // The window's part of a browser sign-in: this computer's browser and its loopback answer (M2).
         "account_wait",
         "account_cancel",

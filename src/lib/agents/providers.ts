@@ -139,6 +139,7 @@ export const PROVIDERS: AgentProvider[] = [CLAUDE_CODE, QANUVI_AGENT];
 export const COMING: { name: string; note: string }[] = [
   { name: "Codex CLI", note: "OpenAI's command-line agent" },
   { name: "Gemini CLI", note: "Google's command-line agent" },
+  { name: "GitHub Copilot CLI", note: "GitHub's command-line agent" },
   { name: "Agents from extensions", note: "Added by Qanuvi extensions" },
 ];
 
