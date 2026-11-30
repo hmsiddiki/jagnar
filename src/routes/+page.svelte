@@ -34,6 +34,7 @@
   import { memory } from "$lib/stores/memory.svelte";
   import { memoryDisk } from "$lib/stores/memoryDisk.svelte";
   import { account } from "$lib/stores/account.svelte";
+  import { gate } from "$lib/stores/gate.svelte";
   import { remoteAccess } from "$lib/stores/remoteAccess.svelte";
   import { settings } from "$lib/stores/settings.svelte";
   import { editor } from "$lib/stores/editor.svelte";
@@ -158,6 +159,12 @@
   $effect(() => {
     const shown = switcher.shown;
     untrack(() => void account.load(shown));
+  });
+
+  // O1 (f): This PC's sign-in for the gates, looked at again whenever its account changes here.
+  $effect(() => {
+    void account.accountOn(null);
+    untrack(() => void gate.refresh());
   });
 
   // The other windows know which machine this one shows (picking it there brings this window forward).

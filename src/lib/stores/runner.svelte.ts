@@ -24,6 +24,7 @@ import { defaultPlannerModel, planner } from "./planner.svelte";
 import type { FinishLevel } from "$lib/plan/finishing";
 import { agent } from "./agent.svelte";
 import { projects } from "./projects.svelte";
+import { gate } from "./gate.svelte";
 import { settings } from "./settings.svelte";
 import { runSessionInfo, type PlanSessionInfo } from "$lib/agent/handover";
 
@@ -379,6 +380,8 @@ class RunnerStore {
       await api.planRun.start(project.id, this.#startOf(project, file, options, provider, resume));
     } catch (e) {
       this.error = errorText(e);
+      // O1 (f): not signed in: the sign-in is offered (the Run panel closed when the run was started).
+      gate.ask(e);
       throw new Error(this.error);
     }
     this.#take(await api.planRun.state(project.id));
@@ -396,6 +399,7 @@ class RunnerStore {
       await api.planRun.finish(project.id, this.#startOf(project, run.file, run.options, provider, null), level);
     } catch (e) {
       this.error = errorText(e);
+      gate.ask(e);
       agent.notice(`The finishing pass could not start: ${this.error}`);
       return;
     }

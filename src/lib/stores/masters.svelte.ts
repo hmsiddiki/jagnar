@@ -32,6 +32,7 @@ import { switcher } from "./switcher.svelte";
 import { projects } from "./projects.svelte";
 import { runner } from "./runner.svelte";
 import { terminals } from "./terminals.svelte";
+import { gate } from "./gate.svelte";
 import { settings, type MasterSettings } from "./settings.svelte";
 import { nameProblem, pickColor, uniqueName } from "$lib/machineNames";
 
@@ -993,6 +994,7 @@ class MastersStore {
       this.save(m);
       return await this.connect(m, true);
     } catch (e) {
+      gate.ask(e);
       return errorText(e);
     }
   }

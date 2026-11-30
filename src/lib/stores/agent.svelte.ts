@@ -5,6 +5,7 @@ import { reduce, reduceAll, type Item } from "$lib/agent/events";
 import { HOLD_MS, withdrawnNote } from "$lib/agent/waiting";
 
 const nowSeconds = () => Math.floor(Date.now() / 1000);
+import { gate } from "./gate.svelte";
 import { settings } from "./settings.svelte";
 import { workspace } from "./workspace.svelte";
 import { memoryContext } from "./memory.svelte";
@@ -742,6 +743,8 @@ ${text}`
       if (this.selectedId === target) this.selectedId = session.id;
       return true;
     } catch (e) {
+      // O1 (f): not signed in: the sign-in is offered; the line under the chat says why too.
+      gate.ask(e);
       this.error = errorText(e);
       this.busy = false;
       return false;

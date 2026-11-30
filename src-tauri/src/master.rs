@@ -1479,10 +1479,11 @@ pub fn handle_connection_from(master: Arc<Master>, input: impl BufRead, out: Out
             } else {
                 Ok(())
             };
-            let reply = match done.and_then(|_| master.dispatch(cmd, &msg["args"], &stream, &terminals)) {
-                Ok(v) => json!({"id": id, "ok": v}),
-                Err(e) => json!({"id": id, "err": e}),
-            };
+            let reply =
+                match done.and_then(|_| master.dispatch(cmd, &msg["args"], &stream, &terminals)) {
+                    Ok(v) => json!({"id": id, "ok": v}),
+                    Err(e) => json!({"id": id, "err": e}),
+                };
             send_line(&out, &reply);
         }));
         running.retain(|t| !t.is_finished());
@@ -4844,15 +4845,28 @@ mod tests {
                 .filter_map(|l| serde_json::from_str(l).ok())
                 .collect();
             move |id: i64| -> (bool, Value) {
-                let r = replies.iter().find(|r| r["id"] == id).expect("an answer").clone();
+                let r = replies
+                    .iter()
+                    .find(|r| r["id"] == id)
+                    .expect("an answer")
+                    .clone();
                 let refused = r["err"].as_str().is_some_and(crate::gate::is_refusal);
                 (refused, r)
             }
         };
         let window = send(true);
         assert!(window(1).0, "agent chat refused: {}", window(1).1);
-        assert!(window(1).1["err"].as_str().unwrap().starts_with("Needs sign-in (agent)"));
-        assert!(!window(2).0 && window(2).1["ok"].is_array(), "the editor works: {}", window(2).1);
+        assert!(
+            window(1).1["err"]
+                .as_str()
+                .unwrap()
+                .starts_with("Needs sign-in (agent)")
+        );
+        assert!(
+            !window(2).0 && window(2).1["ok"].is_array(),
+            "the editor works: {}",
+            window(2).1
+        );
         assert!(window(3).0, "plan runs refused");
         assert!(!window(4).0, "stopping on another machine is never refused");
         assert!(window(5).0, "work on another machine refused");

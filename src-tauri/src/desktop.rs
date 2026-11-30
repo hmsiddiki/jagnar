@@ -571,12 +571,14 @@ fn gate_elsewhere(app: &tauri::AppHandle, cmd: &str, args: &serde_json::Value) -
     let yes = match known {
         Some(yes) => yes,
         None => {
-            let Ok(v) = link_for(app, THIS_PC).and_then(|l| l.call("gate_state", serde_json::Value::Null, None))
+            let Ok(v) = link_for(app, THIS_PC)
+                .and_then(|l| l.call("gate_state", serde_json::Value::Null, None))
             else {
                 return Ok(());
             };
             let yes = v["signedIn"].as_bool().unwrap_or(true);
-            *SIGNED.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), yes));
+            *SIGNED.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some((std::time::Instant::now(), yes));
             yes
         }
     };

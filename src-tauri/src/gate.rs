@@ -87,7 +87,7 @@ fn innermost<'a>(mut cmd: &'a str, mut args: &'a Value) -> &'a str {
 pub fn feature_of(cmd: &str, args: &Value) -> Option<Feature> {
     match cmd {
         "agent_start" | "core_decide" => Some(Feature::Agent),
-        "plan_run_start" => Some(Feature::Plans),
+        "plan_run_start" | "plan_run_finish" => Some(Feature::Plans),
         "remote_connect" | "remote_pair" | "relay_pair_start" => Some(Feature::Machines),
         "remote_call" if !stops(innermost(cmd, args)) => Some(Feature::Machines),
         _ => None,
@@ -133,9 +133,18 @@ mod tests {
         }
         assert_eq!(feature_of("agent_start", &json!({})), Some(Feature::Agent));
         assert_eq!(feature_of("core_decide", &json!({})), Some(Feature::Agent));
-        assert_eq!(feature_of("plan_run_start", &json!({})), Some(Feature::Plans));
-        assert_eq!(feature_of("remote_connect", &json!({})), Some(Feature::Machines));
-        assert_eq!(feature_of("relay_pair_start", &json!({})), Some(Feature::Machines));
+        assert_eq!(
+            feature_of("plan_run_start", &json!({})),
+            Some(Feature::Plans)
+        );
+        assert_eq!(
+            feature_of("remote_connect", &json!({})),
+            Some(Feature::Machines)
+        );
+        assert_eq!(
+            feature_of("relay_pair_start", &json!({})),
+            Some(Feature::Machines)
+        );
         assert_eq!(
             feature_of("remote_call", &json!({"cmd": "files_read", "args": {}})),
             Some(Feature::Machines)
@@ -151,7 +160,10 @@ mod tests {
         // Through a path of two masters.
         let nested = json!({"cmd": "remote_call", "args": {"cmd": "agent_stop", "args": {}}});
         assert_eq!(feature_of("remote_call", &nested), None);
-        assert_eq!(feature_elsewhere("files_read", &json!({})), Some(Feature::Machines));
+        assert_eq!(
+            feature_elsewhere("files_read", &json!({})),
+            Some(Feature::Machines)
+        );
     }
 
     #[test]

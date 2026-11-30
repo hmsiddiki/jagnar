@@ -48,6 +48,11 @@ const key = (machine: string | null) => machine ?? "";
 /** Answers that mean "no sign-in kept here", never an error to show. */
 const signedOut = (why: string) => why === "Not signed in." || why.startsWith("Signed out");
 
+/** O1 (f): This PC signed in or out: the app's gate looks again at its next call to another machine. */
+function gateForget(): void {
+  invoke("gate_forget").catch(() => {});
+}
+
 class AccountStore {
   #accounts = $state<Record<string, Account | null>>({});
   #errors = $state<Record<string, string>>({});
@@ -97,6 +102,7 @@ class AccountStore {
       const b = await callOn<Begun>(machine, "account_begin", {});
       const code = await invoke<string>("account_wait", { url: b.url, state: b.state });
       this.#set(machine, await callOn<Account>(machine, "account_finish", { state: b.state, code }));
+      if (!machine) gateForget();
     } catch (e) {
       const why = errorText(e);
       if (why !== "Sign-in cancelled.") this.#errors = { ...this.#errors, [key(machine)]: why };
@@ -112,6 +118,7 @@ class AccountStore {
   async signOut(machine: string | null = switcher.shown): Promise<void> {
     try {
       await callOn(machine, "account_sign_out", {});
+      if (!machine) gateForget();
       this.#set(machine, null);
       this.#devices = { ...this.#devices, [key(machine)]: [] };
     } catch (e) {

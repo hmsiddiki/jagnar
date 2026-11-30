@@ -2,6 +2,7 @@
 import { Channel } from "@tauri-apps/api/core";
 // Calls for a server's projects go to that server (Milestone 16); the rest to this PC.
 import { routed as invoke } from "./remote";
+import { plainGate } from "./gate";
 import type { PhpInfo } from "./dap/protocol";
 import { termWriteQueue } from "./termWriteQueue";
 
@@ -308,8 +309,9 @@ export type AgentEvent =
 
 /** Errors from the core arrive as plain strings; make sure callers always get readable text. */
 export function errorText(e: unknown): string {
-  if (typeof e === "string") return e;
-  if (e instanceof Error) return e.message;
+  // O1 (f): a sign-in refusal from the core, in plain words.
+  if (typeof e === "string") return plainGate(e);
+  if (e instanceof Error) return plainGate(e.message);
   return String(e);
 }
 

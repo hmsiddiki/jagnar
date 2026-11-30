@@ -74,9 +74,16 @@
   import { layout } from "$lib/layout/layout.svelte";
   import { ui } from "$lib/stores/ui.svelte";
   import { settings } from "$lib/stores/settings.svelte";
+  import { gate } from "$lib/stores/gate.svelte";
+  import { account } from "$lib/stores/account.svelte";
   import { wizard } from "$lib/stores/wizard.svelte";
 
   /** No paid agent and no free models yet: Qanuvi's own agent can be set up for free. */
+  async function signInHere() {
+    await account.signIn(null);
+    await gate.refresh();
+  }
+
   function setUpFreeAi() {
     settings.set("agent", "qanuvi");
     agent.newSession();
@@ -949,6 +956,22 @@
         <div class="badge" aria-hidden="true"><Bot size={18} /></div>
         <h2>Add a project first</h2>
         <p>Use the + next to Projects in the sidebar to add a folder. Then ask Qanuvi to work on it.</p>
+      </div>
+    {:else if gate.signedIn === false && agent.items.length === 0}
+      <!-- O1 (f): the agent chat needs a (free) account; the first thing a new user is offered. -->
+      <div class="empty">
+        <div class="badge" aria-hidden="true"><Bot size={18} /></div>
+        <h2>Sign in to use the agent chat</h2>
+        <p>
+          A free Qanuvi account turns on the agent chat, plan runs and your other machines. The code editor works
+          without it.
+        </p>
+        <button type="button" class="setup" disabled={account.waiting} onclick={signInHere}
+          >{account.waiting ? "Waiting for the browser…" : "Sign in"}</button
+        >
+        {#if account.waiting}
+          <button type="button" class="link" onclick={() => account.cancel()}>Cancel</button>
+        {/if}
       </div>
     {:else if (agent.provider.id === "claude-code" && agent.info && !agent.info.available) || (agent.provider.id === "qanuvi" && !settings.value.brain.models.length)}
       <div class="empty">
