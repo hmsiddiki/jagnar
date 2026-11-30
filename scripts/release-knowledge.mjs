@@ -9,7 +9,7 @@
 //    (QANUVI_TEST_KNOWLEDGE); a release that makes them fail is refused.
 // 4. Signs it on this computer (the key never leaves it: QANUVI_KNOWLEDGE_KEY, else
 //    %APPDATA%\Qanuvi-publisher\knowledge.key) and checks the signature against the key built into Qanuvi.
-// 5. Keeps the signed copy in the workspace (released/knowledge-<version>.json + .sig).
+// 5. Keeps the signed copy in the workspace (released/knowledge-<version>.json + .sig); a dry run keeps nothing.
 // 6. Puts knowledge2.json + .sig on download.qanuvi.com (each checked by SHA-256 from outside) and the short
 //    "what's new" post on qanuvi.com (category Knowledge). --dry-run stops before this step.
 //
@@ -96,18 +96,21 @@ if (!fs.existsSync(keyFile)) {
 tool("sign", file, keyFile);
 tool("verify", file);
 
-// 5. The signed copy in the workspace.
+const items = summary(release);
+if (dry) {
+  fs.rmSync(work, { recursive: true, force: true });
+  console.log(
+    `Dry run: release ${release.version} (${items.join(", ")}) passed every check; nothing was kept or sent.`,
+  );
+  process.exit(0);
+}
+
+// 5. The signed copy in the workspace (a real release only).
 const kept = path.join(brain, "released");
 fs.mkdirSync(kept, { recursive: true });
 fs.copyFileSync(file, path.join(kept, `knowledge-${release.version}.json`));
 fs.copyFileSync(`${file}.sig`, path.join(kept, `knowledge-${release.version}.json.sig`));
 console.log(`Kept in ${kept}.`);
-
-const items = summary(release);
-if (dry) {
-  console.log(`Dry run: release ${release.version} (${items.join(", ")}) is ready in ${work}; nothing went online.`);
-  process.exit(0);
-}
 
 // 6. Online: the download site, then the post.
 const ssh = (cmd) => {

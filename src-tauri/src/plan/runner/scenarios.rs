@@ -2449,13 +2449,15 @@ fn once_the_answer_comes_the_run_no_longer_says_it_waits_for_you() {
         },
         stop_button(),
     );
-    wait_until("the question never came", &|| running.waiting_answers() > 0);
-    assert!(
-        running
-            .now()
-            .message
-            .starts_with("Waiting for you (1 answer)")
-    );
+    // The question is counted a moment before the run's message says so (under load the two were read in
+    // between): wait for the message itself.
+    wait_until("the run never said it waits for you", &|| {
+        running.waiting_answers() > 0
+            && running
+                .now()
+                .message
+                .starts_with("Waiting for you (1 answer)")
+    });
     let key = open_question(&env).expect("a question").key.unwrap();
     env.answer(&key, json!({"choice": "go", "text": "the key is set now"}));
     wait_until("step 2 never started", &|| {
