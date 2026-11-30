@@ -1,50 +1,39 @@
 # Publishing Qanuvi's knowledge
 
-Qanuvi checks once a day for a newer knowledge file: setup guides and the list of free providers. It takes a file
-only when its signature matches the public key built into Qanuvi (`src-tauri/src/knowledge.rs`), shows the user what
-changes, and uses it after the user's yes.
+Since O1-K (0.1.60) Qanuvi's knowledge is made in its own private workspace, `qanuvi-brain`
+(E:\Projects\qanuvi-brain; its README explains each folder), and released on its own, separate from app updates.
 
-`knowledge.json` here is the source of the published file.
+- Every machine (This PC, laptop, Mac, servers) looks for a newer release at the same time as its app update check
+  (two minutes after start, then hourly, and when "Check for updates" is pressed). A newer release with a good
+  signature is taken by itself, kept in the machine's own database (the signature is checked again on every read)
+  and one Inbox line says what it learned. No machine ever takes an older release.
+- Published at `https://download.qanuvi.com/releases/knowledge2.json` + `.sig` (format 2, `src-tauri/src/knowledge_pack.rs`).
+  Each part says the oldest Qanuvi it needs; an older Qanuvi skips that part and takes the rest.
+- A release never changes the user's memory, settings, model order, run rules or never-lists. Smart responses only
+  use what a run already does: wait (like an outage), or tell the step's next try in its log.
 
-## Publish a new version
+## Release
 
-1. Edit `knowledge.json`:
-   - raise `version` by one (Qanuvi offers only a version newer than the one it uses);
-   - set `published` to today;
-   - say what changed in `note`.
-2. Copy it to the published folder and sign it there:
+```
+node scripts/release-knowledge.mjs E:\Projects\qanuvi-brain --dry-run
+node scripts/release-knowledge.mjs E:\Projects\qanuvi-brain
+```
 
-   ```
-   copy docs\knowledge\knowledge.json <web folder>\qanuvi-updates\knowledge.json
-   src-tauri\target\release\qanuvi-knowledge.exe sign <web folder>\qanuvi-updates\knowledge.json <private key file>
-   ```
+It puts the release together and checks every part (`qanuvi-knowledge build`), refuses a version that is not newer
+than the published one, runs the baseline with the new smart responses (`QANUVI_TEST_KNOWLEDGE`), signs on This PC
+with `%APPDATA%\Qanuvi-publisher\knowledge.key` and checks the signature against the key built into Qanuvi, keeps the
+signed copy in the workspace (`released/`), uploads both files (checked by SHA-256 from outside) and adds the short
+post on qanuvi.com (category Knowledge, `scripts/site/add-knowledge-post.php`). Every release asks the owner before it
+goes online.
 
-   Signing writes `knowledge.json.sig` next to the file. Both files must be published together; a file changed after
-   signing is refused by every Qanuvi.
-3. In Qanuvi: Agents → Qanuvi agent → "Check for newer".
+## Format 1 (before 0.1.60)
 
-The published address is `knowledge::DEFAULT_URL` (the test host for now; qanuvi.com later).
+`knowledge.json` here is the format 1 file older windows read at `https://download.qanuvi.com/releases/knowledge.json`
+(guides and free providers, used after the user's Yes). It stays as it is; new knowledge goes into format 2 only.
 
 ## The key
 
-- The private key file stays with the publisher: never in this repository and never in the published folder. Keep a
+- The private key file stays with the publisher: never in a repository and never in the published folder. Keep a
   backup; without it no new knowledge can be published for the Qanuvi versions already out.
 - `qanuvi-knowledge keygen <file>` makes a new pair (it never replaces an existing file). A new pair means a new
   public key in `knowledge.rs` and a new Qanuvi release; older Qanuvi versions keep trusting only the old key.
-
-## Format
-
-```json
-{
-  "format": 1,
-  "version": 2,
-  "published": "2026-11-12",
-  "note": "What changed",
-  "guides": [],
-  "freeProviders": [{ "id": "groq", "name": "Groq", "how": "key", "url": "https://console.groq.com/keys", "note": "" }],
-  "freeProvidersCheckedOn": "2026-11-12"
-}
-```
-
-`guides` use the same shape as the guides built into Qanuvi (`src/lib/agents/guides.ts`); either list may be left out.
-Addresses must be https.

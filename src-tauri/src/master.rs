@@ -896,7 +896,20 @@ impl Master {
             })),
             // M8a: what this master's own look on the update channel found, and a look now.
             "update_status" => to(Ok(self.updates.state())),
-            "update_check" => to(Ok(self.updates.check(self.app_data))),
+            "update_check" => {
+                // O1-K: "Check for updates" also looks for newer knowledge (in the background).
+                let (db, tell) = (self.db.clone(), self.inbox_teller());
+                std::thread::spawn(move || {
+                    crate::knowledge_pack::check(&db, &*tell);
+                });
+                to(Ok(self.updates.check(self.app_data)))
+            }
+            // O1-K: this machine's knowledge release, and a look for a newer one now.
+            "knowledge_state" => Ok(crate::knowledge_pack::state(&self.db)),
+            "knowledge_check" => Ok(crate::knowledge_pack::check(
+                &self.db,
+                &*self.inbox_teller(),
+            )),
             // M8b: put the update in (download, signature, start test, wait for work, swap, restart from it). M8c: the
             // window's "Update to x" holds once it is checked ("Restart to update" asks again without hold).
             "update_install" => to(self.update_install(args["hold"].as_bool().unwrap_or(false))),
@@ -1569,6 +1582,8 @@ impl Master {
                 loop {
                     let Some(m) = me.upgrade() else { return };
                     let state = m.updates.check(m.app_data);
+                    // O1-K: a newer knowledge release is looked for at the same time and taken by itself.
+                    crate::knowledge_pack::check(&m.db, &*m.inbox_teller());
                     // M8c: "Download updates by themselves" on this master: it puts the update in itself, still
                     // waiting for running work. M8d: This PC's whole install closes Qanuvi's windows, so while one is
                     // open its update is only downloaded and held ("Restart to update"); it goes in at a look with

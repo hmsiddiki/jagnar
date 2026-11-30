@@ -7,12 +7,14 @@ import { routed as invoke, shownPlace } from "$lib/remote";
 import { errorText } from "$lib/api";
 import {
   BUILT_IN_GUIDES,
+  LOCAL_MODELS,
   changes,
   jsonIn,
   parseGuides,
   suggestLocal,
   updatePrompt,
   type Guide,
+  type LocalModel,
   type MachineInfo,
 } from "$lib/agents/guides";
 import type { Project } from "$lib/api";
@@ -30,6 +32,9 @@ export interface Proposal {
 
 class GuidesStore {
   kept = $state<Guide[] | null>(null);
+  /** O1-K: the shown machine's knowledge release's guides (under the user's own kept ones) and local models. */
+  release = $state<Guide[]>([]);
+  catalogue = $state<LocalModel[]>(LOCAL_MODELS);
   machine = $state<MachineInfo | null>(null);
   /** Whose `machine` is, at the start of a sentence: "This computer" or the master's name. */
   place = $state("this computer");
@@ -52,7 +57,10 @@ class GuidesStore {
   }
 
   get all(): Guide[] {
-    return BUILT_IN_GUIDES.map((b) => this.kept?.find((k) => k.provider === b.provider) ?? b);
+    return BUILT_IN_GUIDES.map(
+      (b) =>
+        this.kept?.find((k) => k.provider === b.provider) ?? this.release.find((k) => k.provider === b.provider) ?? b,
+    );
   }
 
   of(provider: string): Guide | undefined {
@@ -79,7 +87,7 @@ class GuidesStore {
   }
 
   get local() {
-    return this.machine ? suggestLocal(this.machine) : null;
+    return this.machine ? suggestLocal(this.machine, this.catalogue) : null;
   }
 
   async checkKey(p: ModelProvider): Promise<void> {

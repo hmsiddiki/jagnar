@@ -2562,7 +2562,7 @@ impl<'a> Loop<'a> {
                 if now - since >= health::GIVE_UP_AFTER.as_millis() as i64 {
                     let words = match &down {
                         Down::Provider(notice) => notice.clone(),
-                        Down::Proxy(_) => down.says(),
+                        Down::Proxy(_) | Down::Known { .. } => down.says(),
                     };
                     attempt.outcome = Outcome::Blocked;
                     attempt.note = format!(
@@ -2582,6 +2582,23 @@ impl<'a> Loop<'a> {
                 // Back: the next outage is a new one, said again.
                 self.outage = None;
                 self.outage_said = false;
+            }
+            // O1-K: a smart response of the knowledge release that knows this error tells the step's next try what
+            // to do: a line in the step's log (written after the attempt's entry), which the next try reads first.
+            if matches!(attempt.outcome, Outcome::Error | Outcome::Open)
+                && let Some(r) = self.known_response(&attempt, "tell")
+            {
+                self.decide(
+                    "knowledge",
+                    "Qanuvi",
+                    &format!("Step {}", key(&st)),
+                    &format!("the next try is told what to do ({})", r.id),
+                    &r.say,
+                );
+                let path = g::log_path(&self.s.file, st.number.as_deref(), &st.title);
+                let _ = self
+                    .env
+                    .log_append(&path, &format!("Known problem: {}\n", r.say.trim()));
             }
             // p1: its own line broken by its agent: put back before it is judged (it was called skipped).
             if let Some(was) = plan_before.as_deref()
@@ -3268,14 +3285,48 @@ impl<'a> Loop<'a> {
             return None;
         }
         let lines = self.env.session_lines(&a.session_id);
-        let notice = lines
+        let Some(notice) = lines
             .iter()
             .rev()
             .take(8)
-            .find_map(|l| health::outage_notice(l))?;
+            .find_map(|l| health::outage_notice(l))
+        else {
+            // O1-K: an error the knowledge release says to wait out.
+            return self.known_response(a, "wait").map(|r| Down::Known {
+                id: r.id,
+                say: r.say,
+                minutes: r.minutes,
+            });
+        };
         Some(match self.proxy_url() {
             Some(url) if !self.env.reachable(&url) => Down::Proxy(url),
             _ => Down::Provider(notice),
+        })
+    }
+
+    /// O1-K: the knowledge release's smart response doing `act` for this attempt's agent's own error end (never what
+    /// its work says), or None.
+    fn known_response(&self, a: &Attempt, act: &str) -> Option<crate::knowledge_pack::Response> {
+        if a.session_id.is_empty() {
+            return None;
+        }
+        let known: Vec<_> = self
+            .env
+            .known_responses()
+            .into_iter()
+            .filter(|r| r.act == act)
+            .collect();
+        if known.is_empty() {
+            return None;
+        }
+        let lines = self.env.session_lines(&a.session_id);
+        lines.iter().rev().take(8).find_map(|l| {
+            let text = super::limits::own_error_text(l)?;
+            let text = text.trim();
+            if text.len() > super::limits::NOTICE_MAX * 4 {
+                return None;
+            }
+            known.iter().find(|r| r.matches(text)).cloned()
         })
     }
 
@@ -3298,11 +3349,14 @@ impl<'a> Loop<'a> {
             self.sh.touch();
         }
         let started = self.env.now_ms();
-        let wait_ms = health::provider_wait(in_a_row).as_millis() as i64;
+        let wait_ms = match down {
+            Down::Known { minutes, .. } => (*minutes as i64) * 60_000,
+            _ => health::provider_wait(in_a_row).as_millis() as i64,
+        };
         let poll_ms = health::PROXY_POLL.as_millis() as i64;
         let proxy = match down {
             Down::Proxy(url) => Some(url.clone()),
-            Down::Provider(_) => self.proxy_url(),
+            Down::Provider(_) | Down::Known { .. } => self.proxy_url(),
         };
         let mut looked = started;
         let back = loop {
@@ -3322,6 +3376,7 @@ impl<'a> Loop<'a> {
         let minutes = ((self.env.now_ms() - started) as f64 / 60_000.0).round();
         let detail = match down {
             Down::Provider(notice) => format!("{says} ({notice})"),
+            Down::Known { id, .. } => format!("{says} (knowledge: {id})"),
             Down::Proxy(_) => says.clone(),
         };
         self.decide(

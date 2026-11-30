@@ -3854,3 +3854,138 @@ fn baseline_free_models_out_for_today_are_tried_once_then_paid_models_do_every_s
         .collect();
     assert_eq!(said.len(), 1, "{:?}", shared.notices());
 }
+
+fn known(
+    id: &str,
+    when: &str,
+    act: &str,
+    minutes: u64,
+    say: &str,
+) -> crate::knowledge_pack::Response {
+    crate::knowledge_pack::Response {
+        id: id.into(),
+        when: when.into(),
+        act: act.into(),
+        minutes,
+        say: say.into(),
+    }
+}
+
+fn agent_error(text: &str) -> AgentReply {
+    AgentReply {
+        result: Some(text.into()),
+        is_error: true,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn o1k_an_error_the_knowledge_says_to_wait_out_is_waited_out_then_the_step_goes_on() {
+    let env = world("# Plan\n\n- [ ] **1. One**\n");
+    *env.responses.lock().unwrap() = vec![known(
+        "busy-queue",
+        r"queue is full, retry later",
+        "wait",
+        7,
+        "The provider's queue is full.",
+    )];
+    let started = env.now_ms();
+    let tries = std::sync::atomic::AtomicUsize::new(0);
+    env.set_agent(move |c| {
+        if planner(c) {
+            return ok_review(c);
+        }
+        if tries.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            return agent_error("Error: queue is full, retry later");
+        }
+        c.env.mark(FILE, "1", 'x');
+        AgentReply::default()
+    });
+    let stop = stop_button();
+    let r = Run::start(env.clone(), FILE, options(), stop.clone()).wait();
+    assert_eq!(
+        r.status,
+        RunStatus::Done,
+        "{:?} {}",
+        statuses(&r),
+        r.message
+    );
+    let one = step(&r, "1");
+    assert_eq!(
+        one.attempts.len(),
+        1,
+        "the wait is no try: {:?}",
+        one.attempts
+    );
+    assert!(
+        stop.0
+            .notices()
+            .iter()
+            .any(|n| n == "The provider's queue is full: the run waits and goes on by itself when it is back."),
+        "{:?}",
+        stop.0.notices()
+    );
+    let waits = health_waits(&r);
+    assert!(waits[0].contains("(knowledge: busy-queue)"), "{waits:?}");
+    assert!(env.now_ms() - started >= 7 * 60_000, "its own wait");
+}
+
+#[test]
+fn o1k_a_known_error_tells_the_next_try_what_to_do_and_work_text_never_counts() {
+    let env = world("# Plan\n\n- [ ] **1. One**\n- [ ] **2. Two**\n");
+    *env.responses.lock().unwrap() = vec![known(
+        "git-lock",
+        r"index\.lock",
+        "tell",
+        0,
+        "Another git left .git/index.lock: remove it only when no git command runs.",
+    )];
+    let ones = std::sync::atomic::AtomicUsize::new(0);
+    env.set_agent(move |c| {
+        if planner(c) {
+            return ok_review(c);
+        }
+        let n = step_of(c.prompt, &["1", "2"]);
+        if n == "1" && ones.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            return agent_error("fatal: Unable to create '.git/index.lock': File exists.");
+        }
+        if n == "2" {
+            // Its work talks about the same file: that is no error end, nothing is told.
+            c.env.mark(FILE, n, 'x');
+            return AgentReply {
+                result: Some("Done; I checked that .git/index.lock is not left behind.".into()),
+                ..Default::default()
+            };
+        }
+        c.env.mark(FILE, n, 'x');
+        AgentReply::default()
+    });
+    // The failed step waits for its next round (or the owner); the run is stopped once step 2 is done.
+    let stop = stop_button();
+    let running = Run::start(env.clone(), FILE, options(), stop.clone());
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while step(&running.now(), "2").status != RunStepStatus::Done {
+        assert!(
+            std::time::Instant::now() < until,
+            "the run never got to step 2: {:?}",
+            statuses(&running.now())
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    stop.press();
+    stop.press();
+    let r = running.wait();
+    let told: Vec<_> = r
+        .decisions
+        .iter()
+        .flatten()
+        .filter(|d| d.kind == "knowledge")
+        .collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].decision.contains("git-lock") && told[0].subject == "Step 1");
+    let log = log_of(&env, "1", "One");
+    assert!(
+        log.contains("Known problem: Another git left .git/index.lock"),
+        "{log}"
+    );
+}

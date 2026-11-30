@@ -1,0 +1,164 @@
+#!/usr/bin/env node
+// O1-K: one knowledge release from the qanuvi-brain workspace, separate from app releases.
+//
+//   node scripts/release-knowledge.mjs <qanuvi-brain folder> [--dry-run]
+//
+// 1. Puts the release together and checks every part with the app's own checks (qanuvi-knowledge build).
+// 2. Its version must be newer than the one on download.qanuvi.com (no machine ever goes back to an older one).
+// 3. The baseline with the new knowledge: the run scenarios and knowledge tests run with its smart responses
+//    (QANUVI_TEST_KNOWLEDGE); a release that makes them fail is refused.
+// 4. Signs it on this computer (the key never leaves it: QANUVI_KNOWLEDGE_KEY, else
+//    %APPDATA%\Qanuvi-publisher\knowledge.key) and checks the signature against the key built into Qanuvi.
+// 5. Keeps the signed copy in the workspace (released/knowledge-<version>.json + .sig).
+// 6. Puts knowledge2.json + .sig on download.qanuvi.com (each checked by SHA-256 from outside) and the short
+//    "what's new" post on qanuvi.com (category Knowledge). --dry-run stops before this step.
+//
+// Every release asks the owner before it goes online, like app publishing. QANUVI_SITE_HOST / QANUVI_SITE_KEY: the
+// server (as sync-channel-to-site.mjs).
+import { spawnSync } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const args = process.argv.slice(2);
+const dry = args.includes("--dry-run");
+const brain = args.find((a) => !a.startsWith("--"));
+if (!brain || !fs.existsSync(path.join(brain, "release.json"))) {
+  console.error("Usage: node scripts/release-knowledge.mjs <qanuvi-brain folder> [--dry-run]");
+  process.exit(1);
+}
+const root = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Z]:)/i, "$1")), "..");
+const keyFile =
+  process.env.QANUVI_KNOWLEDGE_KEY || path.join(process.env.APPDATA ?? "", "Qanuvi-publisher", "knowledge.key");
+const host = process.env.QANUVI_SITE_HOST || "root@relay.qanuvi.com";
+const sshKey = process.env.QANUVI_SITE_KEY || path.join(os.homedir(), ".ssh", "vps_key");
+const downloadDir = "/var/www/download.qanuvi.com/web/releases";
+const privateDir = "/var/www/qanuvi.com/private";
+const liveUrl = "https://download.qanuvi.com/releases/knowledge2.json";
+const env = { ...process.env, CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS || "4" };
+
+function run(what, cmd, cmdArgs, extra = {}) {
+  console.log(`${what} ...`);
+  const r = spawnSync(cmd, cmdArgs, { cwd: root, stdio: "inherit", shell: false, env: { ...env, ...extra } });
+  if (r.status !== 0) {
+    console.error(`Not released: ${what} failed. Nothing went online.`);
+    process.exit(2);
+  }
+}
+const tool = (...a) =>
+  run(`qanuvi-knowledge ${a[0]}`, "cargo", [
+    "run",
+    "-q",
+    "--manifest-path",
+    "src-tauri/Cargo.toml",
+    "--bin",
+    "qanuvi-knowledge",
+    "--",
+    ...a,
+  ]);
+const sha = (buf) => crypto.createHash("sha256").update(buf).digest("hex");
+
+// 1. Put together and checked.
+const work = fs.mkdtempSync(path.join(os.tmpdir(), "qanuvi-knowledge-"));
+const file = path.join(work, "knowledge2.json");
+tool("build", path.resolve(brain), file);
+const release = JSON.parse(fs.readFileSync(file, "utf8"));
+
+// 2. Newer than the published one.
+const live = await fetch(liveUrl).then((r) =>
+  r.status === 404 ? null : r.ok ? r.json() : Promise.reject(new Error(`${liveUrl} answered ${r.status}`)),
+);
+if (live && !(release.version > live.version)) {
+  console.error(
+    `Not released: version ${release.version} is not newer than the published ${live.version}. Raise it in release.json.`,
+  );
+  process.exit(2);
+}
+
+// 3. The baseline with the new knowledge.
+for (const filter of ["plan::runner", "knowledge"]) {
+  run(
+    `Baseline with the new knowledge (${filter})`,
+    "cargo",
+    ["test", "--lib", "--manifest-path", "src-tauri/Cargo.toml", filter],
+    {
+      QANUVI_TEST_KNOWLEDGE: file,
+    },
+  );
+}
+
+// 4. Signed here, and checked against the key Qanuvi has built in.
+if (!fs.existsSync(keyFile)) {
+  console.error(`Not released: the knowledge key is missing: ${keyFile}`);
+  process.exit(2);
+}
+tool("sign", file, keyFile);
+tool("verify", file);
+
+// 5. The signed copy in the workspace.
+const kept = path.join(brain, "released");
+fs.mkdirSync(kept, { recursive: true });
+fs.copyFileSync(file, path.join(kept, `knowledge-${release.version}.json`));
+fs.copyFileSync(`${file}.sig`, path.join(kept, `knowledge-${release.version}.json.sig`));
+console.log(`Kept in ${kept}.`);
+
+const items = summary(release);
+if (dry) {
+  console.log(`Dry run: release ${release.version} (${items.join(", ")}) is ready in ${work}; nothing went online.`);
+  process.exit(0);
+}
+
+// 6. Online: the download site, then the post.
+const ssh = (cmd) => {
+  const r = spawnSync("ssh", ["-i", sshKey, host, cmd], { stdio: ["ignore", "pipe", "inherit"], encoding: "utf8" });
+  if (r.status !== 0) throw new Error(`ssh failed: ${cmd}`);
+  return r.stdout;
+};
+const scp = (from, to) => {
+  const r = spawnSync("scp", ["-q", "-i", sshKey, from, `${host}:${to}`], { stdio: "inherit" });
+  if (r.status !== 0) throw new Error(`scp failed: ${from}`);
+};
+scp(file, `${downloadDir}/knowledge2.json.new`);
+scp(`${file}.sig`, `${downloadDir}/knowledge2.json.sig.new`);
+ssh(
+  `cd ${downloadDir} && chown web21:client0 knowledge2.json.new knowledge2.json.sig.new && chmod 644 knowledge2.json.new knowledge2.json.sig.new && mv -f knowledge2.json.sig.new knowledge2.json.sig && mv -f knowledge2.json.new knowledge2.json`,
+);
+for (const [name, local] of [
+  ["knowledge2.json", file],
+  ["knowledge2.json.sig", `${file}.sig`],
+]) {
+  const got = Buffer.from(
+    await (await fetch(`https://download.qanuvi.com/releases/${name}`, { cache: "no-store" })).arrayBuffer(),
+  );
+  if (sha(got) !== sha(fs.readFileSync(local)))
+    throw new Error(`${name} on the download site differs from the one signed here.`);
+}
+console.log(`Online: ${liveUrl} (version ${release.version}), checked from outside.`);
+
+const post = path.join(work, `knowledge-${release.version}.json`);
+fs.writeFileSync(
+  post,
+  JSON.stringify({ version: release.version, date: release.published, note: release.note, items }),
+);
+scp(path.join(root, "scripts", "site", "add-knowledge-post.php"), `${privateDir}/add-knowledge-post.php`);
+scp(post, `${privateDir}/knowledge-${release.version}.json`);
+console.log(
+  ssh(
+    `cd ${privateDir} && chown web19:client0 add-knowledge-post.php knowledge-${release.version}.json && chmod 600 add-knowledge-post.php knowledge-${release.version}.json && sudo -u web19 php8.3 add-knowledge-post.php ${privateDir}/knowledge-${release.version}.json`,
+  ).trim(),
+);
+fs.rmSync(work, { recursive: true, force: true });
+console.log(`Knowledge ${release.version} released. Every Qanuvi takes it with its next update check.`);
+
+function summary(r) {
+  const n = (k) => r.parts[k]?.items?.length ?? 0;
+  const say = (c, one, many) => (c === 0 ? "" : c === 1 ? `1 ${one}` : `${c} ${many}`);
+  return [
+    say(n("guides"), "setup guide", "setup guides"),
+    say(n("freeProviders"), "free provider", "free providers"),
+    say(n("localModels"), "local model", "local models"),
+    say(n("modelNotes"), "model note", "model notes"),
+    say(n("responses"), "smart response", "smart responses"),
+  ].filter(Boolean);
+}

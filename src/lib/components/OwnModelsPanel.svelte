@@ -2,6 +2,7 @@
   import { shownError } from "$lib/stores/linkState.svelte";
   /** Qanuvi's own agent (Milestone 24): the models its brain may use, and where they come from. */
   import { knowledge } from "$lib/stores/knowledge.svelte";
+  import { noteLine, releaseSummary } from "$lib/agents/knowledge";
   import ArrowUp from "@lucide/svelte/icons/arrow-up";
   import ArrowDown from "@lucide/svelte/icons/arrow-down";
   import X from "@lucide/svelte/icons/x";
@@ -62,7 +63,12 @@
   onMount(() => {
     brain.loadKeys();
     brain.loadRecords();
+    void knowledge.load();
   });
+
+  /** O1-K: the knowledge release's note on a model, as a label (shown only, the order stays the user's). */
+  const note = (id: string) => knowledge.noteFor(id);
+  const when = (t: number) => new Date(t * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 
   function size(bytes: number): string {
     return bytes ? `${(bytes / 1e9).toFixed(1)} GB` : "";
@@ -157,7 +163,10 @@
     <div class="model">
       <span class="name">{m.label}</span>
       {#if m.local}<span class="tag local">{here}</span>{:else if m.free}<span class="tag free">free</span>{/if}
-      <span class="muted small">{m.id.split("/")[0]} · {record(m.id)}</span>
+      {#if note(m.id)?.tools === "unreliable"}<span class="tag warn" title={noteLine(note(m.id))}
+          >tool calls often break</span
+        >{/if}
+      <span class="muted small" title={noteLine(note(m.id))}>{m.id.split("/")[0]} · {record(m.id)}</span>
       <span class="spacer"></span>
       <button type="button" class="icon" title="Move up" disabled={i === 0} onclick={() => brain.move(m.id, -1)}
         ><ArrowUp size={13} /></button
@@ -188,28 +197,18 @@
       >{/if}
   </p>
   {#if shownError(guides.updateError)}<p class="error">{shownError(guides.updateError)}</p>{/if}
-  {#if knowledge.offer}
-    <div class="proposal">
-      <strong
-        >Newer knowledge from Qanuvi (version {knowledge.offer.pack.version}, {knowledge.offer.pack.published})</strong
-      >
-      {#if knowledge.offer.pack.note}<div class="muted small">{knowledge.offer.pack.note}</div>{/if}
-      {#each knowledge.offer.summary as line (line)}<div class="muted small">{line}</div>{/each}
-      <div class="row">
-        <button type="button" class="btn" onclick={() => knowledge.keep()}>Use it</button>
-        <button type="button" class="btn" onclick={() => knowledge.later()}>Not now</button>
-      </div>
-    </div>
-  {/if}
   <p class="muted small">
-    Qanuvi's own knowledge (guides, free providers):
-    {knowledge.kept ? `version ${knowledge.kept.version} from ${knowledge.kept.published}` : "as shipped"}.
-    <button type="button" class="link" disabled={knowledge.checking} onclick={() => knowledge.check(true)}
-      >{knowledge.checking ? "Checking…" : "Check for newer"}</button
+    Qanuvi's knowledge on {here}:
+    {#if knowledge.release}
+      version {knowledge.release.version} from {knowledge.release.published} ({releaseSummary(knowledge.release)}).
+    {:else}
+      as shipped.
+    {/if}
+    Newer knowledge comes by itself with the update check{#if knowledge.checkedAt}
+      (last look {when(knowledge.checkedAt)}){/if}.
+    <button type="button" class="link" disabled={knowledge.checking} onclick={() => knowledge.check()}
+      >{knowledge.checking ? "Looking…" : "Look now"}</button
     >
-    {#if knowledge.kept}<button type="button" class="link" onclick={() => knowledge.reset()}
-        >Use the built-in ones</button
-      >{/if}
     {#if shownError(knowledge.error)}<span class="error">{shownError(knowledge.error)}</span>{/if}
   </p>
   {#if guides.proposal}
@@ -331,6 +330,7 @@
                   f.local ? here : f.free ? "free" : "paid",
                   f.context ? `${Math.round(f.context / 1024)}k context` : "",
                   size(f.size),
+                  noteLine(note(f.id)),
                 ]
                   .filter(Boolean)
                   .join(" · ")}
@@ -458,6 +458,11 @@
   .tag.free {
     background: rgba(46, 160, 67, 0.2);
     color: #3fb950;
+  }
+
+  .tag.warn {
+    background: rgba(210, 153, 34, 0.2);
+    color: var(--qx-warning);
   }
 
   .spacer {

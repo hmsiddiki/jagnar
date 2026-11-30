@@ -13,7 +13,6 @@
   import { shownError } from "$lib/stores/linkState.svelte";
   import TerminalView from "./TerminalView.svelte";
   import ClaudeCodeSetup from "./ClaudeCodeSetup.svelte";
-  import { LOCAL_MODELS } from "$lib/agents/guides";
   import { brain } from "$lib/stores/brain.svelte";
   import { guides } from "$lib/stores/guides.svelte";
   import { memoryDisk } from "$lib/stores/memoryDisk.svelte";
@@ -52,7 +51,7 @@
   onMount(() => () => clearInterval(waitTimer));
 
   const chosen = $derived(setupLike.copies.find((c) => c.file === file));
-  const sizeOf = (name: string) => LOCAL_MODELS.find((m) => m.name === name)?.sizeGb;
+  const sizeOf = (name: string) => guides.catalogue.find((m) => m.name === name)?.sizeGb;
   const fits = (name: string) => {
     const size = sizeOf(name);
     return size === undefined || freeRam === null || size <= freeRam - 2;

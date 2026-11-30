@@ -119,7 +119,7 @@
             });
         })
         .catch(() => {});
-    knowledge.check().catch(() => {});
+    void knowledge.load();
     startWatch();
     inbox.start().catch(() => {});
     startNotifications().catch(() => {});

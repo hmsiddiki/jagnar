@@ -226,6 +226,10 @@ pub trait RunEnv: Send + Sync {
     fn reachable(&self, url: &str) -> bool {
         super::health::reachable(url)
     }
+    /// O1-K: the smart responses of this machine's knowledge release (none without one).
+    fn known_responses(&self) -> Vec<crate::knowledge_pack::Response> {
+        Vec::new()
+    }
     /// Y7: the proxy Claude Code's own settings on this machine send it to, if any (headroom wrap sets one).
     fn agent_proxy(&self) -> Option<String> {
         crate::claude_update::settings_base_url()
@@ -832,6 +836,10 @@ impl RunEnv for CoreEnv<'_> {
 
     fn session_lines(&self, session_id: &str) -> Vec<String> {
         crate::agent::session_events(&self.db, session_id).unwrap_or_default()
+    }
+
+    fn known_responses(&self) -> Vec<crate::knowledge_pack::Response> {
+        crate::knowledge_pack::responses(&self.db)
     }
 
     fn keep_line(&self, session_id: &str, line: &str) {

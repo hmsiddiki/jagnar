@@ -38,6 +38,12 @@ pub enum Down {
     Proxy(String),
     /// The model provider failed: its own words.
     Provider(String),
+    /// O1-K: a smart response of the knowledge release said to wait: its id, what it says and how long.
+    Known {
+        id: String,
+        say: String,
+        minutes: u64,
+    },
 }
 
 impl Down {
@@ -46,6 +52,7 @@ impl Down {
         match self {
             Down::Proxy(url) => format!("the proxy at {} is not answering", short(url)),
             Down::Provider(_) => "the model provider is not answering".into(),
+            Down::Known { say, .. } => say.trim().trim_end_matches('.').to_string(),
         }
     }
 }

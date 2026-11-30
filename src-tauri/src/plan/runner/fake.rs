@@ -124,6 +124,8 @@ pub struct FakeEnv {
     pub free_mb: Mutex<Vec<u64>>,
     /// Y8: the test build recipes run, in order.
     pub test_builds: Mutex<Vec<crate::test_build::TestBuild>>,
+    /// O1-K: the knowledge release's smart responses here (empty: the release in QANUVI_TEST_KNOWLEDGE, if any).
+    pub responses: Mutex<Vec<crate::knowledge_pack::Response>>,
 }
 
 impl Default for FakeEnv {
@@ -162,6 +164,7 @@ impl FakeEnv {
             proxy: Mutex::new(None),
             free_mb: Mutex::new(Vec::new()),
             test_builds: Mutex::new(Vec::new()),
+            responses: Mutex::new(Vec::new()),
         }
     }
 
@@ -906,6 +909,20 @@ impl RunEnv for FakeEnv {
 
     fn session_lines(&self, session_id: &str) -> Vec<String> {
         self.w().lines.get(session_id).cloned().unwrap_or_default()
+    }
+
+    fn known_responses(&self) -> Vec<crate::knowledge_pack::Response> {
+        let own = self.responses.lock().unwrap().clone();
+        if !own.is_empty() {
+            return own;
+        }
+        // A knowledge release being checked runs the baseline with all its responses, whatever Qanuvi they need.
+        std::env::var("QANUVI_TEST_KNOWLEDGE")
+            .ok()
+            .and_then(|f| std::fs::read_to_string(f).ok())
+            .and_then(|t| crate::knowledge_pack::parse(&t, "999.0.0").ok())
+            .map(|p| p.responses())
+            .unwrap_or_default()
     }
 
     fn keep_line(&self, session_id: &str, line: &str) {

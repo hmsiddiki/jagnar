@@ -11,6 +11,7 @@ import { brain } from "./brain.svelte";
 import { projects } from "./projects.svelte";
 import { settings } from "./settings.svelte";
 import { guides } from "./guides.svelte";
+import { knowledge } from "./knowledge.svelte";
 import { usage } from "./usage.svelte";
 import { startup } from "./startup.svelte";
 import { claudeUpdate } from "./claudeUpdate.svelte";
@@ -76,6 +77,7 @@ export async function show(machine: string | null): Promise<void> {
   // The status bar, the setup guide's machine facts, Start-up and Claude Code's version are the new machine's.
   usage.switched();
   guides.switched();
+  knowledge.switched();
   startup.switched();
   claudeUpdate.switched();
   // M8c: the status bar's update button and Settings, Updates are the new machine's (a master's own update).

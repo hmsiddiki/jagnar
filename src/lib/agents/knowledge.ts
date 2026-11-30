@@ -1,71 +1,82 @@
 /**
- * Qanuvi's remote knowledge (24c): one signed JSON file the Qanuvi team publishes with newer setup guides and lists of
- * free providers. The signature is checked in Rust; this checks the content, so a bad file changes nothing.
- *
- *   { "format": 1, "version": 3, "published": "2026-11-12", "note": "what changed",
- *     "guides": [ ...Guide ], "freeProviders": [ ...FreeProvider ], "freeProvidersCheckedOn": "2026-11-12" }
+ * Qanuvi's knowledge releases (O1-K): made in their own workspace, signed, and taken by every machine by itself with
+ * the app update check. The machine checks the signature and every part; the window shows the shown machine's
+ * release. Each part is `{checkedOn?, items}`; parts that need a newer Qanuvi are left out by the machine.
  */
-import { parseGuides, type FreeProvider, type Guide } from "./guides";
+import { parseGuides, type FreeProvider, type Guide, type LocalModel } from "./guides";
 
-export interface KnowledgePack {
-  format: 1;
-  /** Goes up with every published file; Qanuvi offers only a version newer than the one it uses. */
+/** A note on one model (or every model whose id starts with `model` without its last `*`). */
+export interface ModelNote {
+  model: string;
+  /** What it is good at. */
+  good?: string;
+  /** Whether its tool calls are reliable ("" when not known). */
+  tools?: "reliable" | "unreliable" | "";
+  /** Known problems. */
+  problems?: string;
+}
+
+interface Part<T> {
+  checkedOn?: string;
+  items: T[];
+}
+
+export interface KnowledgeRelease {
   version: number;
   published: string;
   note: string;
-  guides: Guide[];
-  freeProviders: FreeProvider[];
-  freeProvidersCheckedOn: string;
+  parts: {
+    guides?: Part<unknown>;
+    freeProviders?: Part<FreeProvider>;
+    localModels?: Part<LocalModel>;
+    modelNotes?: Part<ModelNote>;
+    responses?: Part<{ id: string; say: string }>;
+  };
+  /** Parts that need a newer Qanuvi. */
+  skipped: string[];
 }
 
-const DATE = /^\d{4}-\d{2}-\d{2}$/;
+export interface KnowledgeState {
+  release: KnowledgeRelease | null;
+  /** Seconds since 1970; 0 when it never looked. */
+  checkedAt: number;
+  error: string;
+}
 
-/** Checks a knowledge file. Returns the pack, or what is wrong with it. */
-export function parseKnowledge(text: string): KnowledgePack | string {
-  let raw: Record<string, unknown>;
-  try {
-    raw = JSON.parse(text);
-  } catch {
-    return "The knowledge file is not JSON.";
-  }
-  if (!raw || typeof raw !== "object") return "The knowledge file is not an object.";
-  if (raw.format !== 1) return "This knowledge file needs a newer Qanuvi.";
-  const version = Number(raw.version);
-  if (!Number.isInteger(version) || version < 1) return "The knowledge file has no version.";
-  const published = typeof raw.published === "string" ? raw.published : "";
-  if (!DATE.test(published)) return "The knowledge file has no publishing date.";
-  const note = typeof raw.note === "string" ? raw.note.slice(0, 500) : "";
-  let guides: Guide[] = [];
-  if (raw.guides !== undefined) {
-    const g = parseGuides({ guides: raw.guides });
-    if (typeof g === "string") return `Guides: ${g}`;
-    guides = g;
-  }
-  const freeProviders: FreeProvider[] = [];
-  if (raw.freeProviders !== undefined) {
-    if (!Array.isArray(raw.freeProviders)) return "freeProviders is not a list.";
-    for (const p of raw.freeProviders as Record<string, unknown>[]) {
-      const s = (v: unknown, max: number) => (typeof v === "string" ? v.trim().slice(0, max) : "");
-      const id = s(p?.id, 64);
-      const url = s(p?.url, 300);
-      const how = p?.how === "sign-in" ? "sign-in" : p?.how === "key" ? "key" : null;
-      if (!/^[a-z0-9][a-z0-9._-]*$/i.test(id)) return `A free provider has a bad id: ${id || "(none)"}.`;
-      if (!how) return `${id}: "how" must be "key" or "sign-in".`;
-      if (!url.startsWith("https://")) return `${id}: the address must start with https://.`;
-      if (freeProviders.some((f) => f.id === id)) return `${id} appears twice.`;
-      const reuse = s(p?.reuse, 32);
-      freeProviders.push({
-        id,
-        name: s(p?.name, 80) || id,
-        how,
-        url,
-        note: s(p?.note, 400),
-        ...(reuse ? { reuse } : {}),
-      });
-    }
-  }
-  const freeProvidersCheckedOn = typeof raw.freeProvidersCheckedOn === "string" ? raw.freeProvidersCheckedOn : "";
-  if (freeProviders.length && !DATE.test(freeProvidersCheckedOn)) return "freeProvidersCheckedOn must be a date.";
-  if (!guides.length && !freeProviders.length) return "The knowledge file brings nothing.";
-  return { format: 1, version, published, note, guides, freeProviders, freeProvidersCheckedOn };
+/** The release's guides that pass the window's guide check (a broken one leaves the built-in guides). */
+export function releaseGuides(r: KnowledgeRelease | null): Guide[] {
+  const items = r?.parts.guides?.items;
+  if (!items?.length) return [];
+  const g = parseGuides({ guides: items });
+  return typeof g === "string" ? [] : g;
+}
+
+/** The note for a model id ("ollama/qwen3-coder:30b"), by its whole id or the part after its provider. */
+export function noteFor(notes: ModelNote[], id: string): ModelNote | undefined {
+  const bare = id.includes("/") ? id.slice(id.indexOf("/") + 1) : id;
+  const hits = (m: string, x: string) => (m.endsWith("*") ? x.startsWith(m.slice(0, -1)) : x === m);
+  return notes.find((n) => hits(n.model, id) || hits(n.model, bare));
+}
+
+/** What a model note says in a few words, for a label ("" when nothing). */
+export function noteLine(n: ModelNote | undefined): string {
+  if (!n) return "";
+  const tools =
+    n.tools === "unreliable" ? "tool calls often break" : n.tools === "reliable" ? "reliable tool calls" : "";
+  return [n.good, tools, n.problems].filter(Boolean).join(" · ");
+}
+
+/** What the release brings, in a line ("3 free providers, 2 model notes"). */
+export function releaseSummary(r: KnowledgeRelease): string {
+  const n = (k: keyof KnowledgeRelease["parts"]) => r.parts[k]?.items.length ?? 0;
+  const say = (c: number, one: string, many: string) => (c === 0 ? "" : c === 1 ? `1 ${one}` : `${c} ${many}`);
+  return [
+    say(n("guides"), "setup guide", "setup guides"),
+    say(n("freeProviders"), "free provider", "free providers"),
+    say(n("localModels"), "local model", "local models"),
+    say(n("modelNotes"), "model note", "model notes"),
+    say(n("responses"), "smart response", "smart responses"),
+  ]
+    .filter(Boolean)
+    .join(", ");
 }

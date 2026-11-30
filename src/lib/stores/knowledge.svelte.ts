@@ -1,122 +1,99 @@
 /**
- * Qanuvi's remote knowledge (24c): checked once a day; a newer, correctly signed file is shown to the user with what
- * it changes, and used only after the user keeps it. What is kept survives restarts; "Use the built-in ones" goes back.
+ * Qanuvi's knowledge (O1-K): the shown machine's knowledge release. Each machine takes a newer release by itself with
+ * the app update check (no Yes per file) and says in its Inbox what it learned; the window only shows it. Without a
+ * release the lists shipped with Qanuvi are used.
  */
-import { api, errorText } from "$lib/api";
-import { FREE_PROVIDERS, FREE_PROVIDERS_CHECKED_ON, changes, type FreeProvider } from "$lib/agents/guides";
-import { parseKnowledge, type KnowledgePack } from "$lib/agents/knowledge";
+import { routed as invoke } from "$lib/remote";
+import { errorText } from "$lib/api";
+import {
+  FREE_PROVIDERS,
+  FREE_PROVIDERS_CHECKED_ON,
+  LOCAL_MODELS,
+  type FreeProvider,
+  type LocalModel,
+} from "$lib/agents/guides";
+import {
+  noteFor,
+  releaseGuides,
+  type KnowledgeRelease,
+  type KnowledgeState,
+  type ModelNote,
+} from "$lib/agents/knowledge";
 import { guides } from "./guides.svelte";
-import { inbox } from "./inbox.svelte";
 
-const KEPT = "qanuvi.knowledge.v1";
-const CHECKED = "qanuvi.knowledge.checked";
-const SKIPPED = "qanuvi.knowledge.skipped";
-const DAY = 24 * 60 * 60 * 1000;
-
-interface Kept {
-  version: number;
-  published: string;
-  freeProviders: FreeProvider[];
-  freeProvidersCheckedOn: string;
-}
+/** What windows before O1-K kept themselves (a file kept after a Yes); the machine keeps it now. */
+const OLD_KEYS = ["qanuvi.knowledge.v1", "qanuvi.knowledge.checked", "qanuvi.knowledge.skipped"];
 
 class KnowledgeStore {
-  kept = $state<Kept | null>(null);
-  /** A newer file waiting for the user's yes, with what it changes. */
-  offer = $state<{ pack: KnowledgePack; summary: string[] } | null>(null);
+  release = $state<KnowledgeRelease | null>(null);
+  checkedAt = $state(0);
   checking = $state(false);
   error = $state("");
+  #asks = 0;
 
   constructor() {
     try {
-      const raw = typeof localStorage !== "undefined" ? localStorage.getItem(KEPT) : null;
-      this.kept = raw ? (JSON.parse(raw) as Kept) : null;
+      if (typeof localStorage !== "undefined") for (const k of OLD_KEYS) localStorage.removeItem(k);
     } catch {
-      this.kept = null;
+      // No storage: nothing to clear.
     }
   }
 
-  /** The free providers to offer: the kept remote list, else the one shipped with Qanuvi. */
-  get freeProviders(): FreeProvider[] {
-    return this.kept?.freeProviders.length ? this.kept.freeProviders : FREE_PROVIDERS;
+  #apply(st: KnowledgeState | null) {
+    this.release = st?.release ?? null;
+    this.checkedAt = st?.checkedAt ?? 0;
+    this.error = st?.error ?? "";
+    guides.release = releaseGuides(this.release);
+    guides.catalogue = this.localModels;
   }
 
-  get freeProvidersCheckedOn(): string {
-    return this.kept?.freeProviders.length ? this.kept.freeProvidersCheckedOn : FREE_PROVIDERS_CHECKED_ON;
+  /** Reads the shown machine's release (a machine from before O1-K has none: the shipped lists are used). */
+  async load(): Promise<void> {
+    const ask = ++this.#asks;
+    const st = await invoke<KnowledgeState>("knowledge_state").catch(() => null);
+    if (ask === this.#asks) this.#apply(st);
   }
 
-  /** Checks for a newer file: `force` also when checked today, and offers a version the user put off. */
-  async check(force = false): Promise<void> {
-    const last = Number(localStorage.getItem(CHECKED) || 0);
-    if (!force && Date.now() - last < DAY) return;
+  /** Looks for a newer release on the shown machine now (it also looks by itself with the update check). */
+  async check(): Promise<void> {
+    const ask = ++this.#asks;
     this.checking = true;
-    this.error = "";
     try {
-      const pack = parseKnowledge(await api.knowledge.fetch());
-      localStorage.setItem(CHECKED, String(Date.now()));
-      if (typeof pack === "string") throw new Error(pack);
-      const skipped = Number(localStorage.getItem(SKIPPED) || 0);
-      if (pack.version <= (this.kept?.version ?? 0) || (!force && pack.version <= skipped)) {
-        this.offer = null;
-        return;
-      }
-      const summary: string[] = [];
-      for (const g of pack.guides)
-        summary.push(`Guide for ${g.provider}: ${changes(guides.of(g.provider), g) || "same steps"}`);
-      if (pack.freeProviders.length) {
-        const now = this.freeProviders.map((f) => f.id);
-        const added = pack.freeProviders.filter((f) => !now.includes(f.id)).map((f) => f.name);
-        const gone = this.freeProviders
-          .filter((f) => !pack.freeProviders.some((p) => p.id === f.id))
-          .map((f) => f.name);
-        summary.push(
-          `Free providers (checked ${pack.freeProvidersCheckedOn}): ${pack.freeProviders.length}${added.length ? `; new: ${added.join(", ")}` : ""}${gone.length ? `; left out: ${gone.join(", ")}` : ""}`,
-        );
-      }
-      this.offer = { pack, summary };
-      inbox.add({
-        kind: "knowledge",
-        key: `knowledge:${pack.version}`,
-        title: `Newer knowledge from Qanuvi (version ${pack.version}, ${pack.published})`,
-        text: [pack.note, ...summary].filter(Boolean).join("\n"),
-        open: { label: "Look at it", view: "agents" },
-      });
+      const st = await invoke<KnowledgeState>("knowledge_check");
+      if (ask === this.#asks) this.#apply(st);
     } catch (e) {
-      this.error = errorText(e);
+      if (ask === this.#asks) this.error = errorText(e);
     } finally {
       this.checking = false;
     }
   }
 
-  /** Uses the offered file: its guides and its list of free providers. */
-  keep(): void {
-    const o = this.offer;
-    if (!o) return;
-    if (o.pack.guides.length) guides.keepGuides(o.pack.guides);
-    this.kept = {
-      version: o.pack.version,
-      published: o.pack.published,
-      freeProviders: o.pack.freeProviders.length ? o.pack.freeProviders : (this.kept?.freeProviders ?? []),
-      freeProvidersCheckedOn: o.pack.freeProviders.length
-        ? o.pack.freeProvidersCheckedOn
-        : (this.kept?.freeProvidersCheckedOn ?? ""),
-    };
-    localStorage.setItem(KEPT, JSON.stringify(this.kept));
-    inbox.resolve(`knowledge:${o.pack.version}`);
-    this.offer = null;
+  /** Another machine is shown: its release is read. */
+  switched(): void {
+    this.#apply(null);
+    void this.load();
   }
 
-  /** Not now: this version is not offered again by the daily check (a manual check still shows it). */
-  later(): void {
-    if (this.offer) localStorage.setItem(SKIPPED, String(this.offer.pack.version));
-    this.offer = null;
+  get freeProviders(): FreeProvider[] {
+    return this.release?.parts.freeProviders?.items.length ? this.release.parts.freeProviders.items : FREE_PROVIDERS;
   }
 
-  /** Back to what Qanuvi shipped with. */
-  reset(): void {
-    this.kept = null;
-    localStorage.removeItem(KEPT);
-    guides.reset();
+  get freeProvidersCheckedOn(): string {
+    const p = this.release?.parts.freeProviders;
+    return p?.items.length ? (p.checkedOn ?? this.release!.published) : FREE_PROVIDERS_CHECKED_ON;
+  }
+
+  get localModels(): LocalModel[] {
+    return this.release?.parts.localModels?.items.length ? this.release.parts.localModels.items : LOCAL_MODELS;
+  }
+
+  get modelNotes(): ModelNote[] {
+    return this.release?.parts.modelNotes?.items ?? [];
+  }
+
+  /** The release's note on a model, or none (notes are shown, never change the user's order). */
+  noteFor(id: string): ModelNote | undefined {
+    return noteFor(this.modelNotes, id);
   }
 }
 
