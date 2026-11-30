@@ -1376,11 +1376,28 @@ impl Master {
 }
 
 pub(crate) fn hostname() -> String {
-    std::env::var("HOSTNAME")
-        .or_else(|_| std::env::var("COMPUTERNAME"))
-        .ok()
-        .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
-        .map(|h| h.trim().to_string())
+    // dn1: macOS has no HOSTNAME in a program's environment and no /etc/hostname, so a Mac was listed without a name:
+    // there the computer's own name ("Neel's Mac mini") is used, and `hostname` is the last way anywhere.
+    let out = |program: &str, args: &[&str]| {
+        std::process::Command::new(program)
+            .args(args)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+    };
+    let given = |v: Option<String>| v.map(|h| h.trim().to_string()).filter(|h| !h.is_empty());
+    given(std::env::var("HOSTNAME").ok())
+        .or_else(|| given(std::env::var("COMPUTERNAME").ok()))
+        .or_else(|| {
+            if cfg!(target_os = "macos") {
+                given(out("scutil", &["--get", "ComputerName"]))
+            } else {
+                None
+            }
+        })
+        .or_else(|| given(std::fs::read_to_string("/etc/hostname").ok()))
+        .or_else(|| given(out("hostname", &[])))
         .unwrap_or_default()
 }
 
@@ -3212,6 +3229,12 @@ pub fn stop_service_because(dir: &Path, why: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// dn1: every machine has a name to show in the account's devices (a Mac once had none).
+    #[test]
+    fn this_machine_has_a_name() {
+        assert!(!hostname().is_empty());
+    }
 
     /// m1: only a program inside Something.app/Contents/MacOS counts as a Mac app bundle.
     #[test]
