@@ -18,7 +18,11 @@ use std::time::{Duration, Instant};
 
 /// The helper's version this Qanuvi uses, and its builds: (platform, sha256, size).
 pub const HELPER_VERSION: &str = "0.1.0";
-const HELPER_BUILDS: &[(&str, &str, u64)] = &[];
+const HELPER_BUILDS: &[(&str, &str, u64)] = &[(
+    "windows-x86_64",
+    "54047b10fb4a8e51f588a1e97b47c6503dfa87675193f9221ac4da29ebd9d909",
+    23_599_616,
+)];
 const HELPER_BASE: &str = "https://download.qanuvi.com/voice/";
 
 /// The settings key the voice keeps its settings under (Settings, Voice).
