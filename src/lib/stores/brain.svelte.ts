@@ -88,8 +88,11 @@ class BrainStore {
   notes = $state<Record<string, string>>({});
   /** Providers whose steps should be shown: the program is not installed here, or it needs its key. */
   missing = $state<Record<string, boolean>>({});
-  /** Models tried with one tiny message (by model id): whether they answered. Kept while Qanuvi runs. */
-  probes = $state<Record<string, { state: "testing" | "ok" | "failed"; text: string }>>({});
+  /**
+   * Models tried with a real call (O2-C: one small agent turn, a file read through a tool and answered), by model id:
+   * whether they passed and how long it took. Kept while Qanuvi runs.
+   */
+  probes = $state<Record<string, { state: "testing" | "ok" | "failed"; text: string; secs?: number }>>({});
   /** Where the shown machine keeps model keys. */
   keyStore = $state<KeyStore>("store");
   /** Why the shown machine could not say which keys it has (an older master), or "". */
@@ -99,7 +102,7 @@ class BrainStore {
   /** Goes up each time another machine is shown (the Models page drops what was typed for the one before). */
   shownCount = $state(0);
 
-  /** Tries a model with one tiny message: routers list models whose providers are not connected. */
+  /** Tries a model with a real call (routers list models whose providers are not connected, or that fail real work). */
   async probe(p: ModelProvider, m: ModelInfo): Promise<boolean> {
     this.probes = { ...this.probes, [m.id]: { state: "testing", text: "testing…" } };
     const gen = this.#gen;
@@ -109,13 +112,13 @@ class BrainStore {
         model: m.name,
       });
       if (gen !== this.#gen) return false;
-      this.probes = { ...this.probes, [m.id]: { state: "ok", text: `answered in ${secs.toFixed(1)} s` } };
+      this.probes = { ...this.probes, [m.id]: { state: "ok", text: `passed the test in ${secs.toFixed(1)} s`, secs } };
       return true;
     } catch (e) {
       if (gen !== this.#gen) return false;
       this.probes = {
         ...this.probes,
-        [m.id]: { state: "failed", text: `did not answer: ${errorText(e).slice(0, 140)}` },
+        [m.id]: { state: "failed", text: `failed the test: ${errorText(e).slice(0, 160)}` },
       };
       return false;
     }

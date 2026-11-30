@@ -16,7 +16,18 @@
   import ClaudeCodeSetup from "./ClaudeCodeSetup.svelte";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { errorText } from "$lib/api";
-  import { localTicked, localVerdict, noneAnswered, oneYesQuestion, recommend } from "$lib/agents/guides";
+  import {
+    localTicked,
+    localVerdict,
+    noneAnswered,
+    oneYesQuestion,
+    rankModels,
+    recommend,
+    score,
+    type FoundModel,
+  } from "$lib/agents/guides";
+  import { noteLine } from "$lib/agents/knowledge";
+  import { knowledge } from "$lib/stores/knowledge.svelte";
   import { brain } from "$lib/stores/brain.svelte";
   import { guides } from "$lib/stores/guides.svelte";
   import { omni } from "$lib/stores/omniroute.svelte";
@@ -159,13 +170,13 @@
         await part(
           "OpenRouter",
           async () => (brain.keys.openrouter || (await openRouterSignIn())) && (await openRouterModels()),
-          "Free models tested and in use.",
+          "Free models that passed the test are in use.",
         );
       if (want.omniroute)
         await part(
           "OmniRoute",
           async () => (await tool("node")) && (await tool("omniroute")) && (await omniStart()) && (await omniModels()),
-          "Running; its free models are tested and in Qanuvi's combo. Sign in with Google below for free Claude and Gemini.",
+          "Running; its free models that passed the test are in use. Sign in with Google below for free Claude and Gemini.",
         );
     } finally {
       auto = false;
@@ -277,11 +288,52 @@
         }
         await brain.find(p);
       }
-      const found = brain.found[p.id]?.find((x) => x.name === m.model.name);
-      if (found) brain.use(found);
+    }
+    // O2-C: each is tried with a real call before it is used (a model that loads but cannot use tools is no agent).
+    const failed: string[] = [];
+    let used = 0;
+    const names = [...new Set([s?.coder?.model.name, s?.chat?.model.name].filter(Boolean))];
+    for (const name of names) {
+      const found = brain.found[p.id]?.find((x) => x.name === name);
+      if (!found) continue;
+      busy = `Testing ${found.name} on ${place} (a short task; a model loading for the first time can take minutes)…`;
+      const ok = await brain.probe(p, found);
+      busy = "";
+      if (ok) {
+        brain.use(found);
+        used++;
+      } else {
+        if (brain.uses(found.id)) brain.drop(found.id);
+        failed.push(`${found.name}: ${brain.probes[found.id]?.text ?? "failed the test"}`);
+      }
+    }
+    if (!used) {
+      error = failed.length ? `The models on ${place} failed the test. ${failed.join(" · ")}` : "No model was set up.";
+      return false;
     }
     settings.set("brain", { ...settings.value.brain, local: true });
     return true;
+  }
+
+  /**
+   * O2-C: a provider's models tried with a real call, best first, until `keep` pass; at most `tries` are tried (free
+   * daily limits are small). The ones that pass are used; one the list had that fails now is taken out (a model must
+   * work in a real call to be kept). Answers their names; throws with the reasons when none passes.
+   */
+  async function testDown(p: ModelProvider, keep: number, tries: number): Promise<string[]> {
+    const picks = recommend(brain.found[p.id] ?? [], {}, tries);
+    if (!picks.length) throw new Error(`No free model that can use tools was found at ${p.id}.`);
+    const ok: string[] = [];
+    for (const c of picks) {
+      if (ok.length >= keep) break;
+      const m = c.model as Parameters<typeof brain.use>[0];
+      if (await brain.probe(p, m)) {
+        brain.use(m);
+        ok.push(m.name);
+      } else if (brain.uses(m.id)) brain.drop(m.id);
+    }
+    if (!ok.length) throw new Error(noneAnswered(picks.map((c) => brain.probes[c.model.id]?.text ?? "")));
+    return ok;
   }
 
   // OpenRouter: the user pastes the key; Qanuvi keeps it, checks it, finds and tests the free models, uses the best.
@@ -298,20 +350,13 @@
   /** OpenRouter's key checked, its free models found and tested, the ones that answer in use. */
   async function openRouterModels(): Promise<boolean> {
     const p = provider("openrouter");
-    await run("Checking the key and testing the free models…", async () => {
+    await run("Checking the key and testing the free models (a short task each)…", async () => {
       await guides.checkKey(p);
       await brain.find(p);
       if (brain.errors[p.id]) throw new Error(brain.errors[p.id]);
-      const picks = recommend(brain.found[p.id] ?? [], {}, 5);
-      let used = 0;
-      for (const c of picks)
-        if (await brain.probe(p, c.model as Parameters<typeof brain.probe>[1])) {
-          brain.use(c.model as Parameters<typeof brain.use>[0]);
-          used++;
-        }
-      // w2 (Windows drive): every test failed (OpenRouter's free daily limit was used up) and the wizard went on to
-      // "Done ... with 0 models". Said instead, with the reason, once.
-      if (picks.length && !used) throw new Error(noneAnswered(picks.map((c) => brain.probes[c.model.id]?.text ?? "")));
+      // w2 (Windows drive): when every test fails (OpenRouter's free daily limit used up) it is said, with the reason,
+      // once (the wizard went on to "Done ... with 0 models").
+      await testDown(p, 4, 8);
     });
     return !error;
   }
@@ -360,25 +405,44 @@
     const p = provider("omniroute");
     await run("Testing OmniRoute's models and making Qanuvi's combo…", async () => {
       await brain.find(p);
-      const picks = recommend(brain.found[p.id] ?? [], {}, 6);
-      const ok: string[] = [];
-      for (const c of picks)
-        if (await brain.probe(p, c.model as Parameters<typeof brain.probe>[1])) {
-          brain.use(c.model as Parameters<typeof brain.use>[0]);
-          if (c.model.name.includes("/") && !c.model.name.startsWith("auto")) ok.push(c.model.name);
-        }
+      // o2a-7: auto/best-chaos passed the old one-message test, then failed the first real question; now each model
+      // does a short real task (a router twice) and only those that pass are used.
+      const ok = (await testDown(p, 4, 10)).filter((n) => n.includes("/") && !n.startsWith("auto"));
       if (ok.length) await omni.makeCombo(p, "qanuvi-free", ok);
     });
     return !error;
   }
 
+  /**
+   * O2-C: the list ranked (online first for changes, the knowledge notes, quality, test speed; a question still goes
+   * to a model on the machine first: the core does that). The Qanuvi agent is chosen only when a model passed the test.
+   */
   function finish() {
-    settings.set("agent", "qanuvi");
-    // Online models first for changes; questions still go to a local model when there is one.
     const b = settings.value.brain;
-    const rank = (id: string) => (id.startsWith("omniroute/") ? 0 : id.startsWith("openrouter/") ? 1 : 2);
-    settings.set("brain", { ...b, models: [...b.models].sort((x, y) => rank(x.id) - rank(y.id)) });
+    const all = Object.values(brain.found).flat();
+    const facts = (id: string) => {
+      const found = all.find((x) => x.id === id) as FoundModel | undefined;
+      const t = brain.probes[id];
+      return {
+        secs: t?.state === "ok" ? t.secs : undefined,
+        tools: knowledge.noteFor(id)?.tools,
+        score: found ? score(found)?.score : undefined,
+      };
+    };
+    settings.set("brain", { ...b, models: rankModels(b.models, facts) });
+    if (settings.value.brain.models.some((m) => brain.probes[m.id]?.state === "ok")) settings.set("agent", "qanuvi");
   }
+
+  /** The list the agent tries, in order, with each model's test and note (the Done step). */
+  let ranked = $derived(
+    settings.value.brain.models.map((m) => ({
+      id: m.id,
+      local: !!m.local,
+      test: brain.probes[m.id],
+      note: noteLine(knowledge.noteFor(m.id)),
+    })),
+  );
+  let passed = $derived(ranked.filter((r) => r.test?.state === "ok").length);
 </script>
 
 <div class="wizard">
@@ -537,10 +601,36 @@
         <p class="muted small">What was not set up can be done step by step from the first page of this setup.</p>
       {/if}
     {/if}
-    <p>
-      Qanuvi agent is set for new sessions with {settings.value.brain.models.length} models: online ones first for changes,
-      a model on {place} for questions when there is one. The list is below; you can reorder it any time.
-    </p>
+    {#if passed}
+      <p>
+        The Qanuvi agent is set for new sessions. For a change it tries these in this order (online ones first; a
+        question goes to a model on {place} first when there is one). You can reorder them any time.
+      </p>
+    {:else if ranked.length}
+      <p class="error">
+        No model passed the test now, so the agent was not changed. The models below were set up before and not tested
+        here.
+      </p>
+    {:else}
+      <p class="error">
+        No free model works yet, so the Qanuvi agent is not ready. What failed is above; try again later, or set up
+        another part step by step.
+      </p>
+    {/if}
+    {#if ranked.length}
+      <ol class="ranked small">
+        {#each ranked as r (r.id)}
+          <li class:bad={r.test?.state === "failed"}>
+            <strong>{r.id}</strong>
+            <span class="muted"
+              >· {r.local ? `on ${place}` : "online"} · {r.test ? r.test.text : "not tested now"}{r.note
+                ? ` · ${r.note}`
+                : ""}</span
+            >
+          </li>
+        {/each}
+      </ol>
+    {/if}
     <button type="button" class="btn primary" onclick={onclose}>Close</button>
   {/if}
 
@@ -586,6 +676,16 @@
     padding-left: 0;
     list-style: none;
     line-height: 1.6;
+  }
+
+  .ranked {
+    margin: 4px 0 8px;
+    padding-left: 18px;
+    line-height: 1.6;
+  }
+
+  .ranked .bad {
+    color: var(--qx-status-failed);
   }
 
   .report .bad {

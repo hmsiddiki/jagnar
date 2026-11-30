@@ -627,7 +627,7 @@ impl Master {
                 &crate::model_keys::with_key(endpoint_arg(args)?),
                 b(args, "all"),
             )),
-            "model_probe" => to(crate::llm::probe(
+            "model_probe" => to(crate::model_test::real_call(
                 crate::model_keys::with_key(endpoint_arg(args)?),
                 s(args, "model"),
             )),

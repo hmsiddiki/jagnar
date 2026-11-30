@@ -45,6 +45,7 @@ pub mod memory_account;
 pub mod memory_disk;
 pub mod memory_key;
 pub mod model_keys;
+pub mod model_test;
 pub mod notify;
 pub mod omniroute;
 pub mod openrouter_auth;

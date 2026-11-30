@@ -555,14 +555,48 @@ export function localVerdict(
   };
 }
 
+/** What is known of a model for ranking it: its test, its knowledge note's word on tool calls, its score. */
+export interface RankFacts {
+  /** Seconds its real-call test took; undefined when it was not tested now. */
+  secs?: number;
+  tools?: "reliable" | "unreliable" | "";
+  score?: number;
+}
+
+/**
+ * O2-C: the models in the order the agent tries them for a change. Online ones first (a model on the computer still
+ * answers questions first: the core does that); then by the knowledge release's note (reliable tool calls first,
+ * unreliable last); then by how good the model is (scores within 5 count as even); then by how fast it passed the
+ * test. Anything not known keeps the order it had.
+ */
+export function rankModels<T extends { id: string; local?: boolean }>(
+  models: T[],
+  facts: (id: string) => RankFacts,
+): T[] {
+  const tools = (f: RankFacts) => (f.tools === "reliable" ? 0 : f.tools === "unreliable" ? 2 : 1);
+  const keyed = models.map((m, i) => ({ m, i, f: facts(m.id) }));
+  keyed.sort(
+    (a, b) =>
+      Number(!!a.m.local) - Number(!!b.m.local) ||
+      tools(a.f) - tools(b.f) ||
+      Math.round((b.f.score ?? 0) / 5) - Math.round((a.f.score ?? 0) / 5) ||
+      (a.f.secs ?? Infinity) - (b.f.secs ?? Infinity) ||
+      a.i - b.i,
+  );
+  return keyed.map((k) => k.m);
+}
+
 /**
  * w2 (Windows drive): what the setup says when none of the free models it tested answered. Their failures ("did not
- * answer: ...") are said once each, not once per model; the daily limit text from the core is kept as it is.
+ * answer: ...", O2-C "failed the test: ...") are said once each, not once per model; the daily limit text from the core
+ * is kept as it is.
  */
 export function noneAnswered(failures: string[]): string {
-  const reasons = [...new Set(failures.map((f) => f.replace(/^did not answer:\s*/, "").trim()).filter(Boolean))];
+  const reasons = [
+    ...new Set(failures.map((f) => f.replace(/^(did not answer|failed the test):\s*/, "").trim()).filter(Boolean)),
+  ];
   const why = reasons.length ? ` ${reasons.join(" · ")}` : "";
-  return `None of the free models answered the test, so none was added.${why} Try again later, or add another provider.`;
+  return `None of the free models passed the test (a short task: read a file, answer with its words), so none was added.${why} Try again later, or add another provider.`;
 }
 
 /**

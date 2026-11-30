@@ -167,10 +167,10 @@ describe("noneAnswered", () => {
   it("says why once, not once per model", () => {
     const limit = "OpenRouter's free daily limit is used up; it starts again tomorrow";
     const text = noneAnswered([`did not answer: ${limit}`, `did not answer: ${limit}`, ""]);
-    expect(text).toContain("None of the free models answered the test");
+    expect(text).toContain("None of the free models passed the test");
     expect(text.split(limit).length - 1).toBe(1);
     expect(noneAnswered([])).toBe(
-      "None of the free models answered the test, so none was added. Try again later, or add another provider.",
+      "None of the free models passed the test (a short task: read a file, answer with its words), so none was added. Try again later, or add another provider.",
     );
   });
 });
@@ -234,5 +234,37 @@ describe("O2-A one-yes free AI setup", () => {
     expect(q).not.toContain("installs");
     expect(q).not.toContain("Ollama");
     expect(q).not.toContain("click Yes");
+  });
+});
+
+describe("O2-C rankModels", () => {
+  it("puts online first, then the note's word on tool calls, then quality, then speed", async () => {
+    const { rankModels } = await import("./guides");
+    const models = [
+      { id: "ollama/qwen3-coder:30b", local: true },
+      { id: "openrouter/slow-big", local: false },
+      { id: "openrouter/fast-big", local: false },
+      { id: "omniroute/flaky", local: false },
+      { id: "openrouter/small", local: false },
+    ];
+    const facts: Record<string, { secs?: number; tools?: "reliable" | "unreliable" | ""; score?: number }> = {
+      "ollama/qwen3-coder:30b": { secs: 2, tools: "reliable", score: 30 },
+      "openrouter/slow-big": { secs: 20, score: 26 },
+      "openrouter/fast-big": { secs: 4, score: 24 },
+      "omniroute/flaky": { secs: 1, tools: "unreliable", score: 40 },
+      "openrouter/small": { secs: 1, score: 8 },
+    };
+    expect(rankModels(models, (id) => facts[id] ?? {}).map((m) => m.id)).toEqual([
+      "openrouter/fast-big",
+      "openrouter/slow-big",
+      "openrouter/small",
+      "omniroute/flaky",
+      "ollama/qwen3-coder:30b",
+    ]);
+    // Nothing known: the order stays.
+    expect(rankModels(models.slice(1, 3), () => ({})).map((m) => m.id)).toEqual([
+      "openrouter/slow-big",
+      "openrouter/fast-big",
+    ]);
   });
 });

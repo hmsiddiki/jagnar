@@ -81,7 +81,7 @@ fn history_file(data: &Path, session: &str) -> PathBuf {
 }
 
 /// Every tool the agent has: the file and command tools, then the code-index tools.
-const TOOL_NAMES: [&str; 11] = [
+pub(crate) const TOOL_NAMES: [&str; 11] = [
     "Read",
     "Write",
     "Edit",
@@ -107,7 +107,7 @@ fn read_only(name: &str) -> bool {
 }
 
 /// The tool definitions sent to the model (O3: with `qanuvi_retrieve` when tool output is compressed).
-fn tool_definitions(compress: bool) -> Value {
+pub(crate) fn tool_definitions(compress: bool) -> Value {
     let mut all = agent_tools::definitions()
         .as_array()
         .cloned()
@@ -122,6 +122,11 @@ fn tool_definitions(compress: bool) -> Value {
         all.push(crate::compress::retrieve_tool_definition());
     }
     Value::Array(all)
+}
+
+/// O2-C: the system prompt a model test sends (the agent's own, for a project folder that is not on disk).
+pub(crate) fn test_system_prompt(model: &str) -> String {
+    system_prompt(Path::new("project"), "default", model)
 }
 
 fn system_prompt(root: &Path, mode: &str, model: &str) -> String {
