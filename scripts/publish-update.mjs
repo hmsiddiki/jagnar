@@ -18,6 +18,7 @@
 //    else ~/qanuvi-release), packed as a tarball and signed here (the key never leaves this computer). The installed
 //    Linux app puts it into the user's home folder. Without QANUVI_LINUX_APP_HOST it is left out, with a warning.
 import { execSync, spawnSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -132,7 +133,7 @@ if (!linuxHost) {
 }
 
 // 6. MU2: the Mac app (darwin-aarch64), built on a Mac over ssh from this very tree like the Linux one: Qanuvi.app (its
-//    master in Contents/Helpers) packed as a tarball and signed here. Not signed by Apple (ad-hoc): a first install
+//    master in Contents/Helpers) packed as a tarball and signed here. Signed with our own certificate, not by Apple: a first install
 //    needs "Open Anyway" once; updates replace the bundle. Without QANUVI_MAC_APP_HOST it is left out.
 const macHost = process.env.QANUVI_MAC_APP_HOST;
 if (!macHost) {
@@ -239,12 +240,42 @@ function macApp(host, version, name) {
       process.exit(1);
     }
   };
+  // ms1: the publisher's own code-signing identity (QANUVI_MAC_SIGNING, else %APPDATA%\Qanuvi-publisher): the same
+  // certificate on every build, so macOS keeps "Always Allow" (Keychain) and privacy answers across updates; ad-hoc
+  // signatures change with every build and were asked again each time. Taken to the Mac for the build only.
+  const signing = process.env.QANUVI_MAC_SIGNING || path.join(process.env.APPDATA ?? "", "Qanuvi-publisher");
+  const p12 = path.join(signing, "mac-signing.p12");
+  const pass = path.join(signing, "mac-signing.pass");
+  const crt = path.join(signing, "mac-signing.crt");
+  if (![p12, pass, crt].every((f) => fs.existsSync(f))) {
+    console.error(`The Mac signing identity is missing (mac-signing.p12, .pass, .crt in ${signing}).`);
+    process.exit(1);
+  }
+  const identity = new crypto.X509Certificate(fs.readFileSync(crt)).fingerprint.replaceAll(":", "");
+  fs.copyFileSync(p12, path.join(work, "mac-signing.p12"));
+  fs.copyFileSync(pass, path.join(work, "mac-signing.pass"));
+  run("ssh", [...ssh, host, 'rm -rf "$HOME/qanuvi-signing" && mkdir -m 700 "$HOME/qanuvi-signing"']);
+  try {
+    run("scp", [...ssh, "mac-signing.p12", "mac-signing.pass", `${host}:qanuvi-signing/`]);
+  } finally {
+    fs.rmSync(path.join(work, "mac-signing.p12"), { force: true });
+    fs.rmSync(path.join(work, "mac-signing.pass"), { force: true });
+  }
   run("scp", [...ssh, "source.tar.gz", `${host}:qanuvi-release-source.tar.gz`]);
   // On the Mac: the tree unpacked over the last one (node_modules and target kept), packages again only when
   // package-lock.json changed, then Qanuvi.app (the master goes into its helper app by bundle.macOS.files).
   const master = "Contents/Helpers/Qanuvi Master.app/Contents/MacOS/qanuvi-master";
   const script = [
     "set -e",
+    // The identity lives in a keychain of its own made for this build, and is gone when the build ends (failed too).
+    's="$HOME/qanuvi-signing"; kc="$s/build.keychain-db"',
+    'trap \'security delete-keychain "$kc" 2>/dev/null; rm -rf "$s"\' EXIT',
+    'pw="$(cat "$s/mac-signing.pass")"',
+    'security create-keychain -p "$pw" "$kc"',
+    'security set-keychain-settings "$kc"',
+    'security unlock-keychain -p "$pw" "$kc"',
+    'security import "$s/mac-signing.p12" -k "$kc" -P "$pw" -T /usr/bin/codesign >/dev/null',
+    'security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pw" "$kc" >/dev/null',
     'export PATH="$HOME/.local/node/bin:$HOME/.cargo/bin:$PATH"',
     `d="$HOME/${dir}"`,
     'mkdir -p "$d" && tar -xzf "$HOME/qanuvi-release-source.tar.gz" -C "$d" && cd "$d"',
@@ -253,10 +284,12 @@ function macApp(host, version, name) {
     "CI=true CARGO_BUILD_JOBS=6 npx tauri build --bundles app",
     "b=src-tauri/target/release/bundle/macos",
     // ST5 Mac: the build leaves only the linker's signature on the programs, so the bundle is not sealed and a
-    // downloaded copy is refused as damaged (no "Open Anyway"). Ad-hoc sign the whole bundle, helper app included,
-    // and refuse to pack it unless the seal checks.
-    'codesign --force --deep -s - "$b/Qanuvi.app"',
+    // downloaded copy is refused as damaged (no "Open Anyway"). Sign the whole bundle, helper app included, with the
+    // publisher's identity (ms1), and refuse to pack it unless the seal checks and names that certificate.
+    `codesign --force --deep --timestamp=none --keychain "$kc" -s ${identity} "$b/Qanuvi.app"`,
     'codesign --verify --deep --strict "$b/Qanuvi.app"',
+    'codesign -d -r- "$b/Qanuvi.app" 2>&1 | grep -q "certificate leaf"',
+    'codesign -d -r- "$b/Qanuvi.app/Contents/Helpers/Qanuvi Master.app" 2>&1 | grep -q "certificate leaf"',
     `tar -czf "$HOME/${name}" -C "$b" Qanuvi.app`,
     `"$b/Qanuvi.app/${master}" version | grep -q "${version}"`,
   ].join("\n");
