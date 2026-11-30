@@ -205,7 +205,7 @@
       as shipped.
     {/if}
     Newer knowledge comes by itself with the update check{#if knowledge.checkedAt}
-      (last look {when(knowledge.checkedAt)}){/if}.
+      {" "}(last look {when(knowledge.checkedAt)}){/if}.
     <button type="button" class="link" disabled={knowledge.checking} onclick={() => knowledge.check()}
       >{knowledge.checking ? "Looking…" : "Look now"}</button
     >
