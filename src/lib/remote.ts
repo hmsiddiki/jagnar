@@ -113,6 +113,8 @@ const WINDOW_ONLY = new Set([
   "notify_take_start",
   "notify_test",
   "notify_notice",
+  "voice_notice",
+  "voice_bubble",
   "app_quitting",
   "inspector_close",
   "clipboard_image",

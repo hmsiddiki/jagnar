@@ -1,0 +1,270 @@
+<script lang="ts">
+  /**
+   * Settings → Voice (O4 V-A): This PC's voice assistant. Say "Hey Qanuvi" (or click the mic in a chat), talk, and it
+   * answers out loud. Everything runs on this computer: nothing is heard by anyone else. Turning it on fetches the
+   * voice once (the helper and its models, about 340 MB).
+   */
+  import { onMount } from "svelte";
+  import { voice, VOICE_NAMES, SPEAK_LANGS, LISTEN_LANGS, type VoiceSettings } from "$lib/stores/voice.svelte";
+
+  let st = $derived(voice.status);
+  let s = $derived(st?.settings);
+  let busy = $state(false);
+
+  onMount(() => {
+    void voice.follow();
+    void voice.refresh();
+  });
+
+  async function set(values: Partial<VoiceSettings>) {
+    busy = true;
+    await voice.set(values);
+    busy = false;
+  }
+
+  const mb = (n: number) => Math.round(n / 1e6);
+  let pct = $derived(
+    voice.progress && voice.progress.total ? Math.round((voice.progress.done / voice.progress.total) * 100) : 0,
+  );
+  const STATE_WORDS: Record<string, string> = {
+    off: "Off",
+    setup: "Fetching the voice…",
+    starting: "Starting…",
+    idle: 'Ready: say "Hey Qanuvi"',
+    listening: "Listening…",
+    waiting: "Thinking…",
+    speaking: "Talking…",
+    muted: "Muted",
+  };
+</script>
+
+<h2>Voice</h2>
+<p class="intro">
+  Talk to Qanuvi: say <strong>"Hey Qanuvi"</strong> (said "KAA-nu-vi"), or click the microphone in a chat, then just talk.
+  It answers out loud and keeps listening for a follow-up until you go quiet. It all runs on this computer: what you say is
+  not sent anywhere to be heard, only the words go to the model your chat uses.
+</p>
+
+{#if st?.available}
+  <p class="intro warn">{st.available}</p>
+{:else if st}
+  <label class="auto">
+    <input type="checkbox" checked={s?.on} disabled={busy} onchange={(e) => set({ on: e.currentTarget.checked })} />
+    <span>
+      <strong>Voice assistant</strong>
+      <span class="muted">
+        {#if !st.helper || !st.models}
+          Turning it on fetches the voice once (about {st.downloadMb} MB) from qanuvi.com.
+        {:else}
+          {STATE_WORDS[voice.state] ?? voice.state}
+        {/if}
+      </span>
+    </span>
+  </label>
+
+  {#if voice.state === "setup" || voice.progress}
+    <div class="card">
+      <div class="row">
+        <span>Fetching the voice{voice.progress?.file ? ` (${voice.progress.file})` : ""}…</span>
+        <span class="muted">{voice.progress ? `${mb(voice.progress.done)} of ${mb(voice.progress.total)} MB` : ""}</span
+        >
+      </div>
+      <div class="bar"><div class="fill" style:width="{pct}%"></div></div>
+    </div>
+  {/if}
+
+  {#if voice.error}<p class="intro warn" role="alert">{voice.error}</p>{/if}
+
+  {#if s}
+    <div class="card" class:off={!s.on}>
+      <label class="row check">
+        <span>
+          <strong>Wake word "Hey Qanuvi"</strong>
+          <span class="muted">Off: it only listens when you click the microphone in a chat.</span>
+        </span>
+        <input type="checkbox" checked={s.wake} onchange={(e) => set({ wake: e.currentTarget.checked })} />
+      </label>
+      <div class="row">
+        <span>
+          <strong>While it listens, show</strong>
+          <span class="muted">So you always know when it hears you.</span>
+        </span>
+        <select value={s.sign} onchange={(e) => set({ sign: e.currentTarget.value as VoiceSettings["sign"] })}>
+          <option value="notice">A silent desktop notice</option>
+          <option value="bubble">A small bubble on top of everything</option>
+        </select>
+      </div>
+      <div class="row">
+        <span><strong>Voice</strong></span>
+        <span class="pair">
+          <select value={String(s.voice)} onchange={(e) => set({ voice: Number(e.currentTarget.value) })}>
+            {#each VOICE_NAMES as name, i (name)}
+              <option value={String(i)}>{name.startsWith("F") ? "Female" : "Male"} {name.slice(1)}</option>
+            {/each}
+          </select>
+          <button type="button" class="btn" disabled={!voice.ready} onclick={() => void voice.tryVoice()}>Try it</button
+          >
+        </span>
+      </div>
+      <div class="row">
+        <span><strong>Speed</strong></span>
+        <input
+          type="range"
+          min="0.8"
+          max="1.4"
+          step="0.05"
+          value={s.speed}
+          onchange={(e) => set({ speed: Number(e.currentTarget.value) })}
+        />
+      </div>
+      <div class="row">
+        <span>
+          <strong>It speaks</strong>
+          <span class="muted">More languages come as voices are added.</span>
+        </span>
+        <select value={s.speak_lang} onchange={(e) => set({ speak_lang: e.currentTarget.value })}>
+          {#each SPEAK_LANGS as [code, name] (code)}<option value={code}>{name}</option>{/each}
+        </select>
+      </div>
+      <div class="row">
+        <span><strong>It listens for</strong></span>
+        <select value={s.listen_lang} onchange={(e) => set({ listen_lang: e.currentTarget.value })}>
+          {#each LISTEN_LANGS as [code, name] (code)}<option value={code}>{name}</option>{/each}
+        </select>
+      </div>
+      <div class="row">
+        <span>
+          <strong>Stop it while it talks by</strong>
+          <span class="muted">With speakers it would hear itself, so only "Hey Qanuvi" stops it.</span>
+        </span>
+        <select
+          value={s.barge_in}
+          onchange={(e) => set({ barge_in: e.currentTarget.value as VoiceSettings["barge_in"] })}
+        >
+          <option value="wake">Saying "Hey Qanuvi" (speakers)</option>
+          <option value="any">Just talking (headphones)</option>
+        </select>
+      </div>
+      <div class="row">
+        <span><strong>Microphone</strong></span>
+        <select value={s.mic} onchange={(e) => set({ mic: e.currentTarget.value })}>
+          <option value="">The system's default</option>
+          {#each st.devices?.inputs ?? [] as d (d)}<option value={d}>{d}</option>{/each}
+        </select>
+      </div>
+      <div class="row">
+        <span><strong>Speaker</strong></span>
+        <select value={s.speaker} onchange={(e) => set({ speaker: e.currentTarget.value })}>
+          <option value="">The system's default</option>
+          {#each st.devices?.outputs ?? [] as d (d)}<option value={d}>{d}</option>{/each}
+        </select>
+      </div>
+      <div class="row">
+        <span>
+          <strong>It stops listening after</strong>
+          <span class="muted">Quiet for this long, the talk ends; say "Hey Qanuvi" to start again.</span>
+        </span>
+        <select value={String(s.quiet_ms)} onchange={(e) => set({ quiet_ms: Number(e.currentTarget.value) })}>
+          <option value="5000">5 seconds</option>
+          <option value="8000">8 seconds</option>
+          <option value="15000">15 seconds</option>
+          <option value="30000">30 seconds</option>
+        </select>
+      </div>
+      {#if st.running}
+        <div class="actions">
+          <button type="button" class="btn" onclick={() => void voice.mute(!st.muted)}>
+            {st.muted ? "Unmute" : "Mute"} the microphone
+          </button>
+        </div>
+      {/if}
+    </div>
+  {/if}
+{:else}
+  <p class="intro">Looking at this computer's voice…</p>
+{/if}
+
+<style>
+  h2 {
+    margin: 18px 20px 4px;
+    font-size: 16px;
+  }
+
+  .intro {
+    margin: 0 20px 14px;
+    color: var(--qx-text-secondary);
+    font-size: 12.5px;
+  }
+
+  .warn {
+    color: var(--qx-status-failed);
+  }
+
+  .auto {
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+    margin: 12px 20px;
+    cursor: pointer;
+    font-size: 12.5px;
+  }
+
+  .auto > span,
+  .row > span:first-child {
+    display: grid;
+    gap: 2px;
+  }
+
+  .card {
+    display: grid;
+    gap: 12px;
+    margin: 0 20px 12px;
+    padding: 12px 14px;
+    border: 1px solid var(--qx-border);
+    border-radius: 8px;
+    background: var(--qx-bg-raised);
+    font-size: 12.5px;
+  }
+
+  .card.off .row {
+    opacity: 0.55;
+  }
+
+  .row {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .pair {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }
+
+  .check {
+    cursor: pointer;
+  }
+
+  .muted {
+    color: var(--qx-text-secondary);
+  }
+
+  .bar {
+    height: 6px;
+    border-radius: 3px;
+    background: var(--qx-border);
+    overflow: hidden;
+  }
+
+  .fill {
+    height: 100%;
+    background: var(--qx-accent, #3b82f6);
+    transition: width 0.3s;
+  }
+
+  select {
+    max-width: 260px;
+  }
+</style>

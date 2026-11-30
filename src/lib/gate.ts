@@ -4,15 +4,16 @@
  * in to a Qanuvi account (free). A refusal comes as "Needs sign-in (agent): ..."; the window says it in plain words.
  */
 
-export type GateFeature = "agent" | "plans" | "machines";
+export type GateFeature = "agent" | "plans" | "machines" | "voice";
 
 const WHAT: Record<GateFeature, string> = {
   agent: "the agent chat",
   plans: "plan runs",
   machines: "other machines and servers",
+  voice: "the voice assistant",
 };
 
-const RAW = /^Needs sign-in \((agent|plans|machines)\)/;
+const RAW = /^Needs sign-in \((agent|plans|machines|voice)\)/;
 
 /** The plain sentence for a refusal. */
 export function gateText(f: GateFeature): string {

@@ -7,6 +7,9 @@
   import { reviewFreeTurn } from "$lib/stores/chatReview";
   import ArrowUp from "@lucide/svelte/icons/arrow-up";
   import Square from "@lucide/svelte/icons/square";
+  import Mic from "@lucide/svelte/icons/mic";
+  import AudioLines from "@lucide/svelte/icons/audio-lines";
+  import { voice } from "$lib/stores/voice.svelte";
   import Star from "@lucide/svelte/icons/star";
   import Bot from "@lucide/svelte/icons/bot";
   import CircleCheck from "@lucide/svelte/icons/circle-check";
@@ -302,6 +305,116 @@
   let project = $derived(projects.current);
   let session = $derived(agent.selected);
   let running = $derived(agent.busy || session?.status === "running" || session?.status === "waiting");
+
+  // O4: talking in this chat. The microphone button starts it here; "Hey Qanuvi" talks in the main window's chat.
+  // What is heard is sent as a message; the agent's answer is spoken, then it listens for a follow-up until quiet.
+  const myWindow = getCurrentWebview().label;
+  /** The window the voice's current talk belongs to. */
+  let talkOwner = "";
+  let talking = $state(false);
+  let waitingReply = $state(false);
+  let sawRunning = false;
+  let askedOk = false;
+  let itemsAtSend = 0;
+  let replyTimer: ReturnType<typeof setTimeout> | undefined;
+  $effect(() => {
+    void voice.follow();
+    return voice.onEvent((e) => {
+      if (e.ev === "listening") {
+        const why = String(e.why ?? "");
+        if (why === "wake") talkOwner = "main";
+        else if (why.startsWith("chat:")) talkOwner = why.slice(5);
+        else if (!talkOwner) talkOwner = "main";
+        talking = talkOwner === myWindow;
+      } else if (e.ev === "wake") {
+        talkOwner = "main";
+        talking = myWindow === "main";
+      } else if (e.ev === "heard") {
+        // Heard with the window closed: Qanuvi opened, and the main window takes it.
+        if (!talkOwner) talkOwner = "main";
+        if (talkOwner !== myWindow) return;
+        talking = true;
+        void sendSpoken(String(e.text ?? "").trim());
+      } else if ((e.ev === "nothing" || e.ev === "off") && !waitingReply) {
+        talking = false;
+        talkOwner = "";
+      } else if (e.ev === "off") {
+        talking = waitingReply = false;
+        talkOwner = "";
+      }
+    });
+  });
+
+  async function sendSpoken(text: string) {
+    if (!text) return;
+    if (!project || project.missing) {
+      void voice.speak("Open a project first, then ask me again.", false);
+      return;
+    }
+    agent.draft = text;
+    await tick();
+    itemsAtSend = agent.items.length;
+    sawRunning = askedOk = false;
+    waitingReply = true;
+    composer?.requestSubmit();
+    // Nothing started (the message could not be sent): say so instead of waiting for ever.
+    clearTimeout(replyTimer);
+    replyTimer = setTimeout(() => {
+      if (waitingReply && !sawRunning) {
+        waitingReply = false;
+        void voice.speak(
+          agent.error ? `That did not go through: ${agent.error}` : "That did not go through; see the chat.",
+          true,
+        );
+      }
+    }, 8000);
+  }
+
+  // The agent's answer, spoken once its turn ends; a question for the user's OK is said at once.
+  $effect(() => {
+    if (!waitingReply) return;
+    const items = agent.items;
+    if (session?.status === "waiting" && !askedOk) {
+      askedOk = true;
+      void voice.speak("The agent needs your OK in the chat.", false);
+    }
+    if (running) {
+      sawRunning = true;
+      return;
+    }
+    if (!sawRunning) return;
+    untrack(() => {
+      waitingReply = false;
+      clearTimeout(replyTimer);
+      const reply = items
+        .slice(itemsAtSend)
+        .reverse()
+        .find((i): i is Extract<Item, { kind: "text" }> => i.kind === "text" && !i.live);
+      const text =
+        reply?.text.trim() ||
+        (agent.error ? `That did not work: ${agent.error}` : "Done. The details are in the chat.");
+      void voice.speak(text, true).catch(() => (talking = false));
+    });
+  });
+
+  async function micClick() {
+    if (!voice.on || !voice.status?.running) {
+      ui.openSettings("voice");
+      return;
+    }
+    if (talking) {
+      talking = waitingReply = false;
+      talkOwner = "";
+      await voice.stop().catch(() => {});
+      return;
+    }
+    talkOwner = myWindow;
+    talking = true;
+    await voice.listen(`chat:${myWindow}`).catch((e) => {
+      talking = false;
+      agent.error = String(e);
+    });
+  }
   /** The model at work, as the agent named it (Qanuvi's brain names each pick and handover). */
   let working = $derived(currentModel(agent.items));
   /** Messages sent while the agent works that it has not read yet (24r): shown above the box, not in the timeline. */
@@ -1272,6 +1385,28 @@ With the agent now: a message it has cannot be taken back.`}
         </button>
       {/if}
       <ModePicker disabled={running && !agent.onPlanStep} />
+      <button
+        type="button"
+        class="mic"
+        class:on={talking}
+        class:hearing={talking && voice.state === "listening"}
+        style:--level={talking ? voice.level : 0}
+        title={!voice.on
+          ? "Talk to Qanuvi: set up the voice (Settings, Voice)"
+          : talking
+            ? voice.state === "speaking"
+              ? "Talking. Click to stop"
+              : voice.state === "waiting"
+                ? "Thinking. Click to stop"
+                : "Listening. Click to stop"
+            : "Talk: say your message, the answer is spoken"}
+        aria-label={talking ? "Stop talking" : "Talk to Qanuvi"}
+        aria-pressed={talking}
+        disabled={!project || project.missing}
+        onclick={micClick}
+      >
+        {#if talking && voice.state === "speaking"}<AudioLines size={14} />{:else}<Mic size={14} />{/if}
+      </button>
       {#if running}
         <button type="button" class="stop" title="Stop" aria-label="Stop" onclick={() => agent.stop()}>
           <Square size={12} />
@@ -2343,6 +2478,34 @@ With the agent now: a message it has cannot be taken back.`}
     font-size: 10.5px;
     font-weight: 600;
     letter-spacing: 0.03em;
+  }
+
+  .mic {
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--qx-text-secondary);
+    cursor: pointer;
+  }
+
+  .mic:hover:not(:disabled) {
+    background: var(--qx-bg-hover, rgba(255, 255, 255, 0.06));
+    color: var(--qx-text);
+  }
+
+  .mic.on {
+    background: color-mix(in srgb, var(--qx-accent, #3b82f6) 25%, transparent);
+    color: var(--qx-text);
+  }
+
+  .mic.hearing {
+    box-shadow: 0 0 0 calc(2px + var(--level) * 6px)
+      color-mix(in srgb, var(--qx-status-failed, #ef4444) 45%, transparent);
+    transition: box-shadow 0.1s;
   }
 
   textarea::placeholder {

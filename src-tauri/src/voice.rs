@@ -1,0 +1,525 @@
+//! O4 V-A: the voice on This PC. The engine lives in a separate helper program, qanuvi-voice (voice/ in this
+//! repository), fetched with its models only when the user turns voice on, so the installer, the app and servers
+//! never carry it. This PC's master starts it, passes the window's commands to it (listen, speak, stop, mute, the
+//! settings) and passes what it says (wake, listening, heard, spoke, idle, the setup's progress) to every window that
+//! follows it. Desktop only (owner, 2026-11-24): a server's or VPS's master never has a voice.
+//!
+//! Where things are: <data>/voice/bin/qanuvi-voice(.exe) and <data>/voice/models. The helper comes from qanuvi.com
+//! and is checked against the sha256 written here; QANUVI_VOICE_HELPER points at a local build instead (development).
+
+use crate::sink::Sink;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// The helper's version this Qanuvi uses, and its builds: (platform, sha256, size).
+pub const HELPER_VERSION: &str = "0.1.0";
+const HELPER_BUILDS: &[(&str, &str, u64)] = &[];
+const HELPER_BASE: &str = "https://download.qanuvi.com/voice/";
+
+/// The settings key the voice keeps its settings under (Settings, Voice).
+pub const SETTINGS_KEY: &str = "voice";
+
+fn platform() -> String {
+    format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
+}
+
+fn exe_name() -> &'static str {
+    if cfg!(windows) { "qanuvi-voice.exe" } else { "qanuvi-voice" }
+}
+
+pub fn home(data: &Path) -> PathBuf {
+    data.join("voice")
+}
+
+fn models_dir(data: &Path) -> PathBuf {
+    home(data).join("models")
+}
+
+fn helper_path(data: &Path) -> PathBuf {
+    if let Some(p) = std::env::var_os("QANUVI_VOICE_HELPER").filter(|p| !p.is_empty()) {
+        return PathBuf::from(p);
+    }
+    home(data).join("bin").join(exe_name())
+}
+
+fn build_for_here() -> Option<(&'static str, &'static str, u64)> {
+    let here = platform();
+    HELPER_BUILDS.iter().copied().find(|(p, _, _)| *p == here)
+}
+
+/// The helper is there and is the one this Qanuvi expects (a local build named by QANUVI_VOICE_HELPER always is).
+fn helper_ready(data: &Path) -> bool {
+    let p = helper_path(data);
+    if std::env::var_os("QANUVI_VOICE_HELPER").is_some_and(|v| !v.is_empty()) {
+        return p.is_file();
+    }
+    let Some((_, sha, _)) = build_for_here() else { return false };
+    std::fs::read_to_string(home(data).join("bin").join(".sha256")).is_ok_and(|s| s.trim() == sha) && p.is_file()
+}
+
+fn models_ready(data: &Path) -> bool {
+    ["vad", "whisper", "tts"].iter().all(|d| models_dir(data).join(d).join(".done").is_file())
+}
+
+/// Whether this computer can have a voice at all: a desktop with a build of the helper for it.
+pub fn available(_data: &Path) -> Result<(), String> {
+    if std::env::var_os("QANUVI_VOICE_HELPER").is_some_and(|v| !v.is_empty()) || build_for_here().is_some() {
+        Ok(())
+    } else {
+        Err(format!("Voice is not ready for this kind of computer yet ({}).", platform()))
+    }
+}
+
+fn no_window(c: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000);
+    }
+    #[cfg(not(windows))]
+    let _ = c;
+}
+
+#[derive(Default)]
+struct Inner {
+    child: Option<Child>,
+    stdin: Option<ChildStdin>,
+    /// What the helper last said it is doing: "off", "setup", "starting", "idle", "listening", "waiting",
+    /// "speaking", "muted".
+    state: String,
+    setting_up: bool,
+    muted: bool,
+    /// Bumped at each start, so the reader of a helper that was replaced does not touch the new one.
+    generation: u64,
+    /// What was heard while no window followed (said with the window closed): given to the first window that comes.
+    pending: Option<Value>,
+    devices: Value,
+    last_error: String,
+    restarts: Vec<Instant>,
+}
+
+/// This PC's voice: the helper process and the windows that follow it.
+#[derive(Default)]
+pub struct Voice {
+    inner: Mutex<Inner>,
+    followers: Mutex<Vec<Sink<Value>>>,
+}
+
+impl Voice {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Sends to every following window; says how many still follow.
+    pub fn tell(&self, v: &Value) -> usize {
+        let mut all = self.followers.lock().unwrap_or_else(|e| e.into_inner());
+        all.retain(|s| s.send(v.clone()).is_ok());
+        all.len()
+    }
+
+    pub fn follow(&self, sink: Sink<Value>) -> Value {
+        let pending = self.lock().pending.take();
+        if let Some(p) = &pending {
+            let _ = sink.send(p.clone());
+        }
+        self.followers.lock().unwrap_or_else(|e| e.into_inner()).push(sink);
+        Value::Null
+    }
+
+    pub fn status(&self, data: &Path, settings: &Value) -> Value {
+        let i = self.lock();
+        let running = i.child.is_some();
+        json!({
+            "available": available(data).err(),
+            "helper": helper_ready(data),
+            "models": models_ready(data),
+            "settingUp": i.setting_up,
+            "running": running,
+            "state": if running || i.setting_up { i.state.as_str() } else { "off" },
+            "muted": i.muted,
+            "devices": i.devices,
+            "error": i.last_error,
+            "settings": settings,
+            "downloadMb": 340,
+        })
+    }
+
+    /// Writes one command line to the helper.
+    pub fn send(&self, cmd: &Value) -> Result<(), String> {
+        let mut i = self.lock();
+        let Some(stdin) = i.stdin.as_mut() else {
+            return Err("Voice is off. Turn it on in Settings, Voice.".into());
+        };
+        let line = format!("{cmd}\n");
+        if stdin.write_all(line.as_bytes()).and_then(|_| stdin.flush()).is_err() {
+            i.stdin = None;
+            return Err("The voice stopped. It starts again in a moment.".into());
+        }
+        Ok(())
+    }
+
+    pub fn set_muted(&self, on: bool) -> Result<(), String> {
+        self.lock().muted = on;
+        self.send(&json!({"cmd": "mute", "on": on}))
+    }
+
+    /// Stops the helper (voice turned off, or Qanuvi ending).
+    pub fn stop(&self) {
+        let mut i = self.lock();
+        i.generation += 1;
+        if let Some(mut stdin) = i.stdin.take() {
+            let _ = stdin.write_all(b"{\"cmd\":\"quit\"}\n");
+        }
+        if let Some(mut c) = i.child.take() {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < deadline {
+                if matches!(c.try_wait(), Ok(Some(_))) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        i.state = "off".into();
+        drop(i);
+        self.tell(&json!({"ev": "off"}));
+    }
+
+    /// Fetches what is missing (the helper, then its models), then starts it. Runs on its own thread; progress goes
+    /// to the following windows.
+    pub fn turn_on(self: &Arc<Self>, data: &Path, settings: Value, on_heard_alone: Arc<dyn Fn() + Send + Sync>) {
+        {
+            let mut i = self.lock();
+            if i.setting_up {
+                return;
+            }
+            i.setting_up = true;
+            i.state = "setup".into();
+            i.last_error.clear();
+        }
+        let me = self.clone();
+        let data = data.to_path_buf();
+        std::thread::spawn(move || {
+            let r = me.fetch(&data).and_then(|()| me.start(&data, &settings, on_heard_alone));
+            let mut i = me.lock();
+            i.setting_up = false;
+            if let Err(e) = r {
+                i.last_error = e.clone();
+                i.state = "off".into();
+                drop(i);
+                me.tell(&json!({"ev": "error", "msg": e, "fatal": true}));
+            }
+        });
+    }
+
+    fn fetch(&self, data: &Path) -> Result<(), String> {
+        available(data)?;
+        if !helper_ready(data) {
+            self.tell(&json!({"ev": "setup", "file": "helper", "done": 0, "total": 0}));
+            download_helper(data)?;
+        }
+        if !models_ready(data) {
+            let mut c = Command::new(helper_path(data));
+            c.arg("setup").arg("--models").arg(models_dir(data));
+            if let Ok(m) = std::env::var("QANUVI_VOICE_MIRROR") {
+                c.arg("--mirror").arg(m);
+            }
+            c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+            no_window(&mut c);
+            let mut child = c.spawn().map_err(|e| format!("The voice helper did not start: {e}"))?;
+            let out = child.stdout.take().ok_or("no output")?;
+            let mut fatal = None;
+            for line in BufReader::new(out).lines().map_while(Result::ok) {
+                let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+                if v["ev"] == "error" {
+                    fatal = v["msg"].as_str().map(String::from);
+                }
+                self.tell(&v);
+            }
+            let status = child.wait().map_err(|e| e.to_string())?;
+            if !status.success() || !models_ready(data) {
+                return Err(fatal.unwrap_or_else(|| "The voice models could not be fetched.".into()));
+            }
+        }
+        Ok(())
+    }
+
+    /// Starts the helper with the settings; its lines go to the windows.
+    fn start(self: &Arc<Self>, data: &Path, settings: &Value, on_heard_alone: Arc<dyn Fn() + Send + Sync>) -> Result<(), String> {
+        let mut c = Command::new(helper_path(data));
+        c.arg("run").arg("--models").arg(models_dir(data)).arg("--settings").arg(settings.to_string());
+        // Test runs: a sound file is the microphone and nothing is played (the whole path driven without a person).
+        if let Some(wav) = std::env::var_os("QANUVI_VOICE_TEST_WAV").filter(|w| !w.is_empty()) {
+            c.arg("--input-wav").arg(wav).arg("--no-speaker");
+        }
+        c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        no_window(&mut c);
+        let mut child = c.spawn().map_err(|e| format!("The voice helper did not start: {e}"))?;
+        let stdout = child.stdout.take().ok_or("no output")?;
+        let stdin = child.stdin.take();
+        let generation = {
+            let mut i = self.lock();
+            i.generation += 1;
+            i.child = Some(child);
+            i.stdin = stdin;
+            i.state = "starting".into();
+            i.generation
+        };
+        let muted = self.lock().muted;
+        if muted {
+            let _ = self.send(&json!({"cmd": "mute", "on": true}));
+        }
+        let me = self.clone();
+        let data = data.to_path_buf();
+        let settings = settings.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+                me.on_line(generation, v, &on_heard_alone);
+            }
+            // The helper ended. Not asked to: started again, three times in ten minutes at most.
+            let again = {
+                let mut i = me.lock();
+                if i.generation != generation {
+                    return;
+                }
+                i.child = None;
+                i.stdin = None;
+                i.state = "off".into();
+                i.restarts.retain(|t| t.elapsed() < Duration::from_secs(600));
+                i.restarts.push(Instant::now());
+                i.restarts.len() <= 3
+            };
+            me.tell(&json!({"ev": "off", "unexpected": true}));
+            if again {
+                std::thread::sleep(Duration::from_secs(3));
+                if let Err(e) = me.start(&data, &settings, on_heard_alone.clone()) {
+                    me.lock().last_error = e;
+                }
+            } else {
+                me.lock().last_error = "The voice stopped several times; turn it off and on again in Settings, Voice.".into();
+            }
+        });
+        Ok(())
+    }
+
+    fn on_line(&self, generation: u64, v: Value, on_heard_alone: &Arc<dyn Fn() + Send + Sync>) {
+        let ev = v["ev"].as_str().unwrap_or("").to_string();
+        {
+            let mut i = self.lock();
+            if i.generation != generation {
+                return;
+            }
+            match ev.as_str() {
+                "ready" => {
+                    i.state = "idle".into();
+                    i.devices = json!({"inputs": v["inputs"], "outputs": v["outputs"], "voices": v["voices"]});
+                }
+                "listening" => i.state = "listening".into(),
+                "heard" => i.state = "waiting".into(),
+                "speaking" => i.state = "speaking".into(),
+                "idle" | "nothing" => i.state = "idle".into(),
+                "muted" => {
+                    i.muted = v["on"].as_bool().unwrap_or(false);
+                    i.state = if i.muted { "muted".into() } else { "idle".into() };
+                }
+                "error" => i.last_error = v["msg"].as_str().unwrap_or("").to_string(),
+                _ => {}
+            }
+        }
+        let reached = self.tell(&v);
+        // Said with no window open: Qanuvi opens, and what was heard waits for it.
+        if reached == 0 && (ev == "wake" || ev == "heard") {
+            if ev == "heard" {
+                self.lock().pending = Some(v.clone());
+            }
+            if ev == "wake" {
+                on_heard_alone();
+            }
+        }
+    }
+
+    pub fn running(&self) -> bool {
+        self.lock().child.is_some()
+    }
+}
+
+fn download_helper(data: &Path) -> Result<(), String> {
+    let (plat, sha, size) = build_for_here().ok_or("Voice is not ready for this kind of computer yet.")?;
+    let ext = if cfg!(windows) { ".exe" } else { "" };
+    let url = format!("{HELPER_BASE}{HELPER_VERSION}/qanuvi-voice-{plat}{ext}");
+    let bin = home(data).join("bin");
+    std::fs::create_dir_all(&bin).map_err(|e| e.to_string())?;
+    let part = bin.join(format!("{}.part", exe_name()));
+    let resp = ureq::get(&url).call().map_err(|e| format!("The voice helper could not be fetched: {e}"))?;
+    let mut reader = resp.into_body().into_reader();
+    let mut out = std::fs::File::create(&part).map_err(|e| e.to_string())?;
+    let mut hash = Sha256::new();
+    let mut buf = vec![0u8; 256 * 1024];
+    let mut done = 0u64;
+    loop {
+        let n = reader.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        done += n as u64;
+        if done > size + 1024 {
+            let _ = std::fs::remove_file(&part);
+            return Err("The voice helper download is larger than expected.".into());
+        }
+        hash.update(&buf[..n]);
+        out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+    }
+    drop(out);
+    let got: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    if got != sha {
+        let _ = std::fs::remove_file(&part);
+        return Err("The voice helper download did not match its checksum.".into());
+    }
+    let dest = bin.join(exe_name());
+    let _ = std::fs::remove_file(&dest);
+    std::fs::rename(&part, &dest).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o755));
+    }
+    std::fs::write(bin.join(".sha256"), sha).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// The voice settings with their defaults filled in.
+pub fn settings_of(all: &serde_json::Map<String, Value>) -> Value {
+    let mut v = json!({
+        "on": false,
+        "wake": true,
+        "sign": "notice",
+        "voice": 0,
+        "speed": 1.05,
+        "mic": "",
+        "speaker": "",
+        "barge_in": "wake",
+        "listen_lang": "",
+        "speak_lang": "en",
+        "quiet_ms": 8000,
+        "end_silence": 0.9,
+    });
+    if let Some(Value::Object(saved)) = all.get(SETTINGS_KEY) {
+        for (k, val) in saved {
+            v[k] = val.clone();
+        }
+    }
+    v
+}
+
+/// Text made fit to be spoken: code, links and markdown marks are left out; long answers are cut short with a note.
+pub fn speakable(text: &str, max: usize) -> String {
+    let mut out = String::new();
+    let mut in_code = false;
+    let mut code_said = false;
+    for line in text.lines() {
+        let t = line.trim();
+        if t.starts_with("```") {
+            in_code = !in_code;
+            if in_code && !code_said {
+                out.push_str("I put the code in the chat.\n");
+                code_said = true;
+            }
+            continue;
+        }
+        if in_code || t.starts_with('|') {
+            continue;
+        }
+        let t = t.trim_start_matches(['#', '>', '-', '*', ' ']).trim();
+        if t.is_empty() {
+            continue;
+        }
+        let mut clean = String::new();
+        let mut chars = t.chars().peekable();
+        while let Some(c) = chars.next() {
+            match c {
+                '*' | '_' | '`' => {}
+                '[' => {
+                    // [text](link) -> text
+                    let mut label = String::new();
+                    for c2 in chars.by_ref() {
+                        if c2 == ']' {
+                            break;
+                        }
+                        label.push(c2);
+                    }
+                    if chars.peek() == Some(&'(') {
+                        for c2 in chars.by_ref() {
+                            if c2 == ')' {
+                                break;
+                            }
+                        }
+                    }
+                    clean.push_str(&label);
+                }
+                _ => clean.push(c),
+            }
+        }
+        let clean: String = clean
+            .split_whitespace()
+            .map(|w| if w.starts_with("http://") || w.starts_with("https://") { "the link" } else { w })
+            .collect::<Vec<_>>()
+            .join(" ");
+        out.push_str(&clean);
+        out.push('\n');
+        if out.len() > max {
+            break;
+        }
+    }
+    let mut out = out.trim().to_string();
+    if out.len() > max {
+        let mut cut = max;
+        while !out.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        let at = out[..cut].rfind(['.', '!', '?', '\n']).map(|i| i + 1).unwrap_or(cut);
+        out.truncate(at);
+        out.push_str("\nThe rest is in the chat.");
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spoken_text_leaves_out_code_links_and_marks() {
+        let s = speakable(
+            "## Result\nThere are **42** files in [the project](https://x.y/z).\n```rust\nfn main() {}\n```\nSee https://qanuvi.com for more.",
+            600,
+        );
+        assert_eq!(s, "Result\nThere are 42 files in the project.\nI put the code in the chat.\nSee the link for more.");
+    }
+
+    #[test]
+    fn long_answers_are_cut_at_a_sentence() {
+        let long = "One sentence here. ".repeat(100);
+        let s = speakable(&long, 100);
+        assert!(s.len() < 140, "{s}");
+        assert!(s.ends_with("The rest is in the chat."));
+        assert!(s.starts_with("One sentence here."));
+    }
+
+    #[test]
+    fn settings_fill_defaults_and_keep_saved_ones() {
+        let mut all = serde_json::Map::new();
+        all.insert(SETTINGS_KEY.into(), json!({"on": true, "voice": 3}));
+        let v = settings_of(&all);
+        assert_eq!(v["on"], true);
+        assert_eq!(v["voice"], 3);
+        assert_eq!(v["wake"], true);
+        assert_eq!(v["sign"], "notice");
+    }
+}

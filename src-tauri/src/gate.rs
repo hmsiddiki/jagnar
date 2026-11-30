@@ -20,6 +20,8 @@ pub enum Feature {
     Plans,
     /// Connecting to other machines and servers, pairing them, and working on them.
     Machines,
+    /// O4: the voice assistant (turning it on, listening, speaking).
+    Voice,
 }
 
 impl Feature {
@@ -28,6 +30,7 @@ impl Feature {
             Feature::Agent => "agent",
             Feature::Plans => "plans",
             Feature::Machines => "machines",
+            Feature::Voice => "voice",
         }
     }
 
@@ -36,6 +39,7 @@ impl Feature {
             Feature::Agent => "the agent chat",
             Feature::Plans => "plan runs",
             Feature::Machines => "other machines and servers",
+            Feature::Voice => "the voice assistant",
         }
     }
 }
@@ -90,6 +94,8 @@ pub fn feature_of(cmd: &str, args: &Value) -> Option<Feature> {
         "plan_run_start" | "plan_run_finish" => Some(Feature::Plans),
         "remote_connect" | "remote_pair" | "relay_pair_start" => Some(Feature::Machines),
         "remote_call" if !stops(innermost(cmd, args)) => Some(Feature::Machines),
+        "voice_listen" | "voice_speak" | "voice_try" => Some(Feature::Voice),
+        "voice_set" if args["values"]["on"] == true => Some(Feature::Voice),
         _ => None,
     }
 }
@@ -133,6 +139,15 @@ mod tests {
         }
         assert_eq!(feature_of("agent_start", &json!({})), Some(Feature::Agent));
         assert_eq!(feature_of("core_decide", &json!({})), Some(Feature::Agent));
+        // O4: talking to the voice and turning it on need sign-in; looking at it, turning it off and stopping it do not.
+        assert_eq!(feature_of("voice_listen", &json!({})), Some(Feature::Voice));
+        assert_eq!(feature_of("voice_speak", &json!({})), Some(Feature::Voice));
+        assert_eq!(feature_of("voice_set", &json!({"values": {"on": true}})), Some(Feature::Voice));
+        for free in ["voice_status", "voice_follow", "voice_stop", "voice_mute"] {
+            assert_eq!(feature_of(free, &json!({})), None, "{free}");
+        }
+        assert_eq!(feature_of("voice_set", &json!({"values": {"on": false}})), None);
+        assert_eq!(feature_of("voice_set", &json!({"values": {"voice": 3}})), None);
         assert_eq!(
             feature_of("plan_run_start", &json!({})),
             Some(Feature::Plans)

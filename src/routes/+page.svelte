@@ -10,6 +10,7 @@
   import { startWatch } from "$lib/stores/watch.svelte";
   import { knowledge } from "$lib/stores/knowledge.svelte";
   import { onMount } from "svelte";
+  import { voice, startListeningSign } from "$lib/stores/voice.svelte";
   import TitleBar from "$lib/components/TitleBar.svelte";
   import Sidebar from "$lib/components/Sidebar.svelte";
   import AgentPane from "$lib/components/AgentPane.svelte";
@@ -78,6 +79,11 @@
       () => switcher.shown,
     );
     projects.persist = !extra;
+    // O4: the main window follows This PC's voice and shows the listening sign the user picked (Settings, Voice).
+    if (!extra && getCurrentWebview().label === "main") {
+      void voice.follow();
+      startListeningSign(() => document.hasFocus());
+    }
     terminals.remote = (id) => !!projects.list.find((p) => p.id === id)?.master;
     // Servers marked to connect at start-up connect once This PC's projects are listed (a project window for a
     // server's project shows that server). The main window then shows the machine picked last, when it is connected.

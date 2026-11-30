@@ -707,6 +707,52 @@ async fn notify_notice(app: tauri::AppHandle, title: String, text: String) -> Re
         .map_err(|e| e.to_string())?
 }
 
+/// O4: the voice's silent "Listening…" notice (Settings, Voice: listening sign = notice); no text takes it away.
+#[tauri::command]
+async fn voice_notice(app: tauri::AppHandle, text: Option<String>) -> Res<()> {
+    tauri::async_runtime::spawn_blocking(move || crate::desktop_notify::voice_notice(&app, text.as_deref()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// O4: the voice's small always-on-top bubble (Settings, Voice: listening sign = bubble), shown while it listens,
+/// thinks or talks, at the bottom right of the screen; it follows the voice itself (route voice-bubble).
+#[tauri::command]
+fn voice_bubble(app: tauri::AppHandle, show: bool) -> Res<()> {
+    use tauri::Manager;
+    if let Some(w) = app.get_webview_window("voice-bubble") {
+        if show {
+            let _ = w.show();
+        } else {
+            let _ = w.hide();
+        }
+        return Ok(());
+    }
+    if !show {
+        return Ok(());
+    }
+    let (w, h) = (300.0, 64.0);
+    let mut b = tauri::WebviewWindowBuilder::new(&app, "voice-bubble", tauri::WebviewUrl::App("voice-bubble".into()))
+        .title("Qanuvi voice")
+        .inner_size(w, h)
+        .resizable(false)
+        .maximizable(false)
+        .minimizable(false)
+        .decorations(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .focused(false)
+        .background_color(tauri::webview::Color(24, 24, 27, 255))
+        .theme(Some(tauri::Theme::Dark));
+    if let Ok(Some(m)) = app.primary_monitor() {
+        let scale = m.scale_factor();
+        let size = m.size().to_logical::<f64>(scale);
+        let pos = m.position().to_logical::<f64>(scale);
+        b = b.position(pos.x + size.width - w - 24.0, pos.y + size.height - h - 72.0);
+    }
+    b.build().map(|_| ()).map_err(|e| e.to_string())
+}
+
 /// s4: the tray's Quit closes the windows; then This PC's work stops too, so the last window says nothing goes on.
 static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -1072,6 +1118,8 @@ pub fn run() {
             notify_take_start,
             notify_test,
             notify_notice,
+            voice_notice,
+            voice_bubble,
             app_quitting,
             quit_question_answer,
             notify_item,

@@ -21,6 +21,7 @@ export type SettingsTab =
   | "languages"
   | "startup"
   | "notifications"
+  | "voice"
   | "updates";
 
 /** Views that used to be pages in the work area: they open the settings page now. */

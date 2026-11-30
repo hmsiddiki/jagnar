@@ -75,6 +75,7 @@ pub mod store;
 pub mod terminal;
 pub mod test_build;
 pub mod usage;
+pub mod voice;
 
 #[cfg(feature = "desktop")]
 mod clipboard;

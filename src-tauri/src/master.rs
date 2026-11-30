@@ -107,6 +107,8 @@ pub struct Master {
     /// O1 (f): whether this machine was signed in when last looked at, and when (the credential store is read again
     /// after a few seconds, and at once after a sign-in or sign-out here).
     signed: Mutex<Option<(Instant, bool)>>,
+    /// O4: This PC's voice (the qanuvi-voice helper and the windows that follow it). Never on a server.
+    voice: Arc<crate::voice::Voice>,
 }
 
 type Out = Arc<Mutex<Box<dyn Write + Send>>>;
@@ -266,6 +268,7 @@ impl Master {
             updates: Arc::default(),
             lives: Arc::default(),
             signed: Mutex::default(),
+            voice: Arc::default(),
         })
     }
 
@@ -1417,6 +1420,7 @@ impl Master {
             "runs_list_all" => to(runs::list_all(db, n(args, "limit").max(1) as usize)),
             c if c.starts_with("plan_run_") => self.plan_run(c, args, stream),
             c if c.starts_with("inbox_") => self.inbox(c, args, stream),
+            c if c.starts_with("voice_") => self.voice_cmd(c, args, stream),
             c if c.starts_with("servers_") || c.starts_with("remote_") => {
                 let out = self.servers(c, args, stream)?;
                 if c == "remote_call" {
@@ -1762,6 +1766,85 @@ impl Master {
     /// M4c, the tray's "Open Qanuvi": a running app shows its window; with none, the app beside this master starts.
     pub fn open_app(&self) {
         self.open_app_at(None);
+    }
+
+    /// O4: the voice settings (defaults filled in).
+    fn voice_settings(&self) -> Value {
+        crate::voice::settings_of(&crate::settings::get_all(&self.db).unwrap_or_default())
+    }
+
+    /// O4: the voice starts with Qanuvi when it was left on (This PC only).
+    pub fn voice_start_if_on(&self) {
+        if self.app_data && self.voice_settings()["on"] == true {
+            self.voice_turn_on();
+        }
+    }
+
+    fn voice_turn_on(&self) {
+        let me = self.me.get().cloned();
+        let open: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            if let Some(m) = me.as_ref().and_then(|w| w.upgrade()) {
+                m.open_app_at(None);
+            }
+        });
+        self.voice.turn_on(&self.dir, self.voice_settings(), open);
+    }
+
+    /// O4: the voice_* commands (This PC's own Qanuvi only).
+    fn voice_cmd(&self, cmd: &str, args: &Value, stream: Streams) -> Result<Value, String> {
+        if !self.app_data {
+            return Err("The voice is only on a desktop computer's own Qanuvi, not on a server.".into());
+        }
+        match cmd {
+            "voice_status" => Ok(self.voice.status(&self.dir, &self.voice_settings())),
+            "voice_follow" => {
+                let name = s(args, "onEvent");
+                if !name.is_empty() {
+                    self.voice.follow(stream(&name));
+                }
+                Ok(self.voice.status(&self.dir, &self.voice_settings()))
+            }
+            "voice_set" => {
+                let mut now = self.voice_settings();
+                if let Some(Value::Object(vals)) = args.get("values") {
+                    for (k, v) in vals {
+                        now[k] = v.clone();
+                    }
+                }
+                let mut keep = serde_json::Map::new();
+                keep.insert(crate::voice::SETTINGS_KEY.into(), now.clone());
+                crate::settings::set_many(&self.db, &keep)?;
+                if now["on"] == true {
+                    if self.voice.running() {
+                        let mut c = now.clone();
+                        c["cmd"] = json!("config");
+                        self.voice.send(&c)?;
+                    } else {
+                        self.voice_turn_on();
+                    }
+                } else if self.voice.running() {
+                    self.voice.stop();
+                }
+                Ok(self.voice.status(&self.dir, &now))
+            }
+            "voice_listen" => self
+                .voice
+                .send(&json!({"cmd": "listen", "why": s(args, "why")}))
+                .map(|()| Value::Null),
+            "voice_speak" => {
+                let text = if b(args, "raw") { s(args, "text") } else { crate::voice::speakable(&s(args, "text"), 700) };
+                self.voice
+                    .send(&json!({"cmd": "speak", "id": s(args, "id"), "text": text, "then_listen": b(args, "thenListen")}))
+                    .map(|()| Value::Null)
+            }
+            "voice_try" => self
+                .voice
+                .send(&json!({"cmd": "speak", "id": "try", "text": "Hello! This is how I sound. Say Hey Qanuvi when you need me.", "then_listen": false}))
+                .map(|()| Value::Null),
+            "voice_stop" => self.voice.send(&json!({"cmd": "stop"})).map(|()| Value::Null),
+            "voice_mute" => self.voice.set_muted(b(args, "on")).map(|()| Value::Null),
+            _ => Err(format!("This master does not know the command {cmd}.")),
+        }
     }
 
     /// Opens Qanuvi; started for a notification's item (M5a), it opens its Inbox there.
@@ -2824,6 +2907,7 @@ pub fn serve_core(dir: &Path) -> Result<(), String> {
     let master = Master::open(dir)?.shared();
     note_state(&master);
     master.start_own();
+    master.voice_start_if_on();
     let me = Arc::downgrade(&master);
     std::thread::spawn(move || {
         loop {
@@ -5853,6 +5937,9 @@ mod tests {
         "notify_take_start",
         "notify_test",
         "notify_notice",
+        // O4: the voice's listening sign (a silent notice, the bubble window).
+        "voice_notice",
+        "voice_bubble",
         "app_quitting",
         "notify_item",
         "withdraw_items",

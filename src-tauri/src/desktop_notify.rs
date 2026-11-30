@@ -345,6 +345,49 @@ fn show_now(app: &AppHandle, one: &Shown, items: &[String]) -> Result<(), String
     Ok(())
 }
 
+/// O4: the voice's sign while it listens ("Listening…"), silent and short; no text takes it away. One at a time.
+#[cfg(windows)]
+pub fn voice_notice(app: &AppHandle, text: Option<&str>) -> Result<(), String> {
+    use windows::Data::Xml::Dom::XmlDocument;
+    use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+    use windows::core::HSTRING;
+
+    let own = installed();
+    let app_id = if own { app.config().identifier.as_str() } else { POWERSHELL_APP_ID };
+    let err = |e: windows::core::Error| e.message().to_string();
+    if let Ok(h) = ToastNotificationManager::History() {
+        let _ = h.RemoveGroupedTagWithId(&HSTRING::from("voice"), &HSTRING::from("qanuvi"), &HSTRING::from(app_id));
+    }
+    let Some(text) = text else { return Ok(()) };
+    let one = Shown { title: "Qanuvi".into(), text: text.into(), id: None };
+    let xml = notify::toast_xml(&one, own)
+        .replacen(r#"<toast duration="long""#, r#"<toast duration="short""#, 1)
+        .replacen("</toast>", r#"<audio silent="true"/></toast>"#, 1);
+    let doc = XmlDocument::new().map_err(err)?;
+    doc.LoadXml(&HSTRING::from(xml)).map_err(err)?;
+    let toast = ToastNotification::CreateToastNotification(&doc).map_err(err)?;
+    toast.SetTag(&HSTRING::from("voice")).map_err(err)?;
+    toast.SetGroup(&HSTRING::from("qanuvi")).map_err(err)?;
+    ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(app_id))
+        .and_then(|n| n.Show(&toast))
+        .map_err(err)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn voice_notice(_app: &AppHandle, text: Option<&str>) -> Result<(), String> {
+    let Some(text) = text else { return Ok(()) };
+    let mut n = notify_rust::Notification::new();
+    n.summary("Qanuvi").body(text).appname("Qanuvi").timeout(4000);
+    #[cfg(target_os = "linux")]
+    n.hint(notify_rust::Hint::SuppressSound(true));
+    n.show().map(|_| ()).map_err(|e| e.to_string())
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+pub fn voice_notice(_app: &AppHandle, _text: Option<&str>) -> Result<(), String> {
+    Ok(())
+}
+
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn show_now(_app: &AppHandle, _one: &Shown, _items: &[String]) -> Result<(), String> {
     Err("Desktop notifications are not available on this system.".into())

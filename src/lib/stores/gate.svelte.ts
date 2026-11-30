@@ -13,6 +13,7 @@ const TITLE: Record<GateFeature, string> = {
   agent: "Sign in to use the agent chat",
   plans: "Sign in to run plans",
   machines: "Sign in to use other machines",
+  voice: "Sign in to use the voice assistant",
 };
 
 class GateStore {

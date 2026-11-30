@@ -34,6 +34,8 @@
   import LanguagesSettings from "./LanguagesSettings.svelte";
   import NotificationsSettings from "./NotificationsSettings.svelte";
   import Bell from "@lucide/svelte/icons/bell";
+  import Mic from "@lucide/svelte/icons/mic";
+  import VoiceSettings from "./VoiceSettings.svelte";
   import { firstMatch } from "$lib/settingsFind";
 
   const TABS: { id: SettingsTab; label: string; icon: typeof Bot; words: string }[] = [
@@ -105,6 +107,12 @@
       label: "Notifications",
       icon: Bell,
       words: "notifications desktop toast banner inbox questions quiet hours do not disturb alert",
+    },
+    {
+      id: "voice",
+      label: "Voice",
+      icon: Mic,
+      words: "voice assistant hey qanuvi wake word microphone mic speaker talk speak listen language bubble",
     },
     {
       id: "updates",
@@ -247,6 +255,8 @@
         <StartupSettings />
       {:else if tab === "notifications"}
         <NotificationsSettings />
+      {:else if tab === "voice"}
+        <VoiceSettings />
       {:else if tab === "updates"}
         <UpdatesSettings />
       {/if}
