@@ -88,6 +88,8 @@
     settings.set("agent", "qanuvi");
     agent.newSession();
     wizard.open = true;
+    // O2-A: from the chat's card the setup runs by itself after one yes.
+    wizard.auto = true;
     // ST1 flow 31 n31a: the wizard is on Models and providers. Agents opened with "Install Claude Code" on top and no
     // wizard in sight, so a new user who pressed "Set up free AI" saw the paid agent's install instead.
     ui.openSettings("models");

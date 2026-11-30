@@ -564,3 +564,35 @@ export function noneAnswered(failures: string[]): string {
   const why = reasons.length ? ` ${reasons.join(" · ")}` : "";
   return `None of the free models answered the test, so none was added.${why} Try again later, or add another provider.`;
 }
+
+/** O2-A: what the one-yes free AI setup will do on a machine, for its one question. */
+export interface OneYes {
+  place: string;
+  local: boolean;
+  localGb: number;
+  openrouter: boolean;
+  openrouterKept: boolean;
+  omniroute: boolean;
+  installs: { name: string; line: string; admin: boolean }[];
+}
+
+/** O2-A: the one question before the free AI setup runs by itself: each part, each install's exact command. */
+export function oneYesQuestion(o: OneYes): string {
+  const lines = [`Qanuvi sets up free AI on ${o.place} by itself:`];
+  if (o.local) lines.push(`• models on ${o.place} through Ollama (${o.localGb} GB to download; they work offline)`);
+  if (o.openrouter)
+    lines.push(
+      o.openrouterKept
+        ? "• OpenRouter's free models (a key is already kept)"
+        : "• OpenRouter's free models: your browser opens once for you to sign in",
+    );
+  if (o.omniroute) lines.push("• OmniRoute, started and run by Qanuvi");
+  if (o.installs.length) {
+    lines.push(`\nFirst it installs ${o.installs.map((i) => i.name).join(", ")}:`);
+    for (const i of o.installs) lines.push(i.line);
+    if (o.installs.some((i) => i.admin))
+      lines.push(`Windows asks for permission on ${o.place}'s own screen: someone there has to click Yes.`);
+  }
+  lines.push("\nEvery model is tried before it is used. It stops only where you are needed.");
+  return lines.join("\n");
+}

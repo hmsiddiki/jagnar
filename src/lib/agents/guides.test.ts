@@ -174,3 +174,44 @@ describe("noneAnswered", () => {
     );
   });
 });
+
+describe("O2-A one-yes free AI setup", () => {
+  it("names every part and each install's exact command, and the admin prompt", async () => {
+    const { oneYesQuestion } = await import("./guides");
+    const q = oneYesQuestion({
+      place: "This PC",
+      local: true,
+      localGb: 7.4,
+      openrouter: true,
+      openrouterKept: false,
+      omniroute: true,
+      installs: [
+        { name: "Ollama", line: "winget install Ollama.Ollama", admin: true },
+        { name: "OmniRoute", line: "npm install -g omniroute", admin: false },
+      ],
+    });
+    expect(q).toContain("models on This PC through Ollama (7.4 GB");
+    expect(q).toContain("your browser opens once for you to sign in");
+    expect(q).toContain("First it installs Ollama, OmniRoute:");
+    expect(q).toContain("winget install Ollama.Ollama");
+    expect(q).toContain("npm install -g omniroute");
+    expect(q).toContain("someone there has to click Yes");
+  });
+
+  it("says nothing of installs or sign-ins that are not needed", async () => {
+    const { oneYesQuestion } = await import("./guides");
+    const q = oneYesQuestion({
+      place: "vps1",
+      local: false,
+      localGb: 0,
+      openrouter: true,
+      openrouterKept: true,
+      omniroute: false,
+      installs: [],
+    });
+    expect(q).toContain("a key is already kept");
+    expect(q).not.toContain("installs");
+    expect(q).not.toContain("Ollama");
+    expect(q).not.toContain("click Yes");
+  });
+});

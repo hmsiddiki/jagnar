@@ -16,11 +16,12 @@
   import ClaudeCodeSetup from "./ClaudeCodeSetup.svelte";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { errorText } from "$lib/api";
-  import { localVerdict, noneAnswered, recommend } from "$lib/agents/guides";
+  import { localVerdict, noneAnswered, oneYesQuestion, recommend } from "$lib/agents/guides";
   import { brain } from "$lib/stores/brain.svelte";
   import { guides } from "$lib/stores/guides.svelte";
   import { omni } from "$lib/stores/omniroute.svelte";
   import { settings, type ModelProvider } from "$lib/stores/settings.svelte";
+  import { wizard } from "$lib/stores/wizard.svelte";
 
   let { onclose }: { onclose: () => void } = $props();
 
@@ -65,9 +66,106 @@
     await guides.loadMachine();
     tools = await invoke<Tools>("setup_tools").catch(() => null);
     room = await invoke<[number, number] | null>("machine_room").catch(() => null);
-    // Local is ticked only when it is useful here.
-    want.local = verdict?.level !== "none" && settings.value.brain.local;
+    // Local is ticked only when it is useful here (O2-A: on a fresh setup whenever the machine is good enough).
+    want.local = verdict?.level !== "none" && (settings.value.brain.local || wizard.auto);
+    if (wizard.auto) {
+      wizard.auto = false;
+      await setUpEverything();
+    }
   });
+
+  // ---------------------------------------------------------------- O2-A: everything with one yes
+
+  /** What the one-yes run did, part by part (shown on the Done step). */
+  let report = $state<{ part: string; ok: boolean; text: string }[]>([]);
+  /** The one-yes run goes on (the step buttons wait). */
+  let auto = $state(false);
+  /** Resolves when the install shown in the terminal ends (the one-yes run waits for it). */
+  let installDone: ((code: number | null) => void) | null = null;
+
+  /** Installs a tool in the terminal below without asking again (the one yes covered it); true when it is there. */
+  async function installNow(plan: InstallPlan): Promise<boolean> {
+    outcome = "";
+    installing = { tool: plan.tool, line: plan.line, ended: false };
+    await new Promise<number | null>((resolve) => (installDone = resolve));
+    const there = !!tools?.[plan.tool as keyof Tools];
+    installing = null;
+    return there;
+  }
+
+  /**
+   * O2-A: one yes, then every ticked part by itself: installs (in the terminal below), models on this machine,
+   * OpenRouter (its sign-in is the one browser step), OmniRoute; every model tried before use. A part that fails is
+   * said on the Done step with its reason and the rest goes on.
+   */
+  async function setUpEverything() {
+    if (!tools || !guides.machine) return;
+    report = [];
+    error = "";
+    const needs: string[] = [];
+    if (want.local && !tools.ollama) needs.push("ollama");
+    if (want.omniroute && !tools.node) needs.push("node");
+    if (want.omniroute && !tools.omniroute) needs.push("omniroute");
+    const plans: Record<string, InstallPlan | string> = {};
+    for (const t of needs)
+      plans[t] = await invoke<InstallPlan>("setup_install_plan", { tool: t }).catch((e) => {
+        const text = errorText(e);
+        return text.startsWith("link:") ? `there is no install command here; get it from ${text.slice(5)}` : text;
+      });
+    const gb = [guides.local?.coder?.model.sizeGb, guides.local?.chat?.model.sizeGb]
+      .filter(Boolean)
+      .reduce((a, b) => (a ?? 0) + (b ?? 0), 0);
+    const installs = needs.filter((t) => typeof plans[t] !== "string");
+    const question = oneYesQuestion({
+      place,
+      local: want.local,
+      localGb: gb ?? 0,
+      openrouter: want.openrouter,
+      openrouterKept: !!brain.keys.openrouter,
+      omniroute: want.omniroute,
+      installs: installs.map((t) => ({ name: NAMES[t] ?? t, ...(plans[t] as InstallPlan) })),
+    });
+    if (!(await ask(question, { title: "Set up free AI", okLabel: "Set it up" }))) return;
+    auto = true;
+    const part = async (name: string, f: () => Promise<boolean>, done: string) => {
+      error = "";
+      let ok = false;
+      try {
+        ok = await f();
+      } catch (e) {
+        error = errorText(e);
+      }
+      report = [...report, { part: name, ok, text: ok ? done : error || "Not set up." }];
+      error = "";
+    };
+    const tool = async (t: string): Promise<boolean> => {
+      const p = plans[t];
+      if (p === undefined) return true;
+      if (typeof p === "string") throw new Error(`${NAMES[t] ?? t}: ${p}`);
+      if (await installNow(p)) return true;
+      throw new Error(outcome || `${NAMES[t] ?? t} was not installed.`);
+    };
+    try {
+      if (want.local)
+        await part(`Models on ${place}`, async () => (await tool("ollama")) && (await localModels()), "Ready.");
+      if (want.openrouter)
+        await part(
+          "OpenRouter",
+          async () => (brain.keys.openrouter || (await openRouterSignIn())) && (await openRouterModels()),
+          "Free models tested and in use.",
+        );
+      if (want.omniroute)
+        await part(
+          "OmniRoute",
+          async () => (await tool("node")) && (await tool("omniroute")) && (await omniStart()) && (await omniModels()),
+          "Running; its free models are tested and in Qanuvi's combo. Sign in with Google below for free Claude and Gemini.",
+        );
+    } finally {
+      auto = false;
+    }
+    step = "done";
+    finish();
+  }
 
   const order = ["pc", "local", "openrouter", "omniroute", "claude", "done"] as const;
   function next() {
@@ -131,6 +229,8 @@
         : `${name} was not installed${code !== null ? ` (exit code ${code})` : ""}. What it said is above.`;
     if (code === 0 && !there)
       outcome += ` Qanuvi does not find it yet: restart Qanuvi on ${place} so it sees the new program.`;
+    installDone?.(code);
+    installDone = null;
   }
 
   /** The terminal goes and what the install ended with goes with it. */
@@ -146,13 +246,18 @@
 
   // Local: get the suggested coder and chat models, then use them.
   async function getLocal() {
+    if (await localModels()) next();
+  }
+
+  /** The suggested coder and chat models downloaded and in use; false with `error` set when not. */
+  async function localModels(): Promise<boolean> {
     const p = provider("ollama");
     const s = guides.local;
     await run("Starting Ollama…", async () => {
       await brain.find(p);
       if (brain.errors[p.id]) throw new Error(brain.errors[p.id]);
     });
-    if (error) return;
+    if (error) return false;
     for (const m of [s?.coder, s?.chat]) {
       if (!m) continue;
       if (!brain.found[p.id]?.some((x) => x.name === m.model.name)) {
@@ -161,7 +266,7 @@
         busy = "";
         if (!ok) {
           error = guides.pullError[m.model.name] ?? `${m.model.name} could not be downloaded.`;
-          return;
+          return false;
         }
         await brain.find(p);
       }
@@ -169,7 +274,7 @@
       if (found) brain.use(found);
     }
     settings.set("brain", { ...settings.value.brain, local: true });
-    next();
+    return true;
   }
 
   // OpenRouter: the user pastes the key; Qanuvi keeps it, checks it, finds and tests the free models, uses the best.
@@ -180,6 +285,12 @@
       if (e) return (error = e);
       orKey = "";
     }
+    if (await openRouterModels()) next();
+  }
+
+  /** OpenRouter's key checked, its free models found and tested, the ones that answer in use. */
+  async function openRouterModels(): Promise<boolean> {
+    const p = provider("openrouter");
     await run("Checking the key and testing the free models…", async () => {
       await guides.checkKey(p);
       await brain.find(p);
@@ -195,7 +306,7 @@
       // "Done ... with 0 models". Said instead, with the reason, once.
       if (picks.length && !used) throw new Error(noneAnswered(picks.map((c) => brain.probes[c.model.id]?.text ?? "")));
     });
-    if (!error) next();
+    return !error;
   }
 
   /**
@@ -203,17 +314,25 @@
    * machine, the browser on this computer in between. Then the same check and tests as a pasted key.
    */
   async function signInOpenRouter() {
+    if (await openRouterSignIn()) await setUpOpenRouter();
+  }
+
+  async function openRouterSignIn(): Promise<boolean> {
     await run("Waiting for OpenRouter in your browser…", async () => {
       const b = await invoke<{ url: string; state: string }>("openrouter_begin");
       const code = await invoke<string>("account_wait", { url: b.url, state: b.state, of: "openrouter" });
       await invoke("openrouter_finish", { state: b.state, code });
       brain.keys = { ...brain.keys, openrouter: true };
     });
-    if (!error) await setUpOpenRouter();
+    return !error;
   }
 
   // OmniRoute: installed, started and connected; OpenRouter's key reused; models tested; combo made.
   async function setUpOmniRoute() {
+    await omniStart();
+  }
+
+  async function omniStart(): Promise<boolean> {
     const p = provider("omniroute");
     await run("Starting OmniRoute and connecting Qanuvi…", async () => {
       if (!brain.keys[p.id]) await brain.connect(p);
@@ -223,9 +342,14 @@
       if (brain.keys.openrouter && !(omni.connections ?? []).some((c) => c.provider === "openrouter"))
         await omni.addKey(p, "openrouter", "", "openrouter");
     });
+    return !error;
   }
 
   async function finishOmniRoute() {
+    if (await omniModels()) next();
+  }
+
+  async function omniModels(): Promise<boolean> {
     const p = provider("omniroute");
     await run("Testing OmniRoute's models and making Qanuvi's combo…", async () => {
       await brain.find(p);
@@ -238,7 +362,7 @@
         }
       if (ok.length) await omni.makeCombo(p, "qanuvi-free", ok);
     });
-    if (!error) next();
+    return !error;
   }
 
   function finish() {
@@ -253,7 +377,7 @@
 <div class="wizard">
   <div class="top">
     <strong>Set up free AI</strong>
-    <span class="muted small">Every install, page and sign-in waits for your click.</span>
+    <span class="muted small">All of it after one yes, or step by step.</span>
     <span class="spacer"></span>
     <button type="button" class="link" onclick={onclose}>Close</button>
   </div>
@@ -286,7 +410,8 @@
         ><input type="checkbox" bind:checked={want.claude} /> Claude Code (paid: a Claude subscription or an Anthropic
         Console account; Qanuvi installs it on {place} and you sign in from here)</label
       >
-      <button type="button" class="btn primary" onclick={next}>Next</button>
+      <button type="button" class="btn primary" disabled={auto} onclick={setUpEverything}>Set it all up for me</button>
+      <button type="button" class="btn" disabled={auto} onclick={next}>Step by step</button>
     {:else}
       <p class="muted">Looking at {place}…</p>
     {/if}
@@ -386,6 +511,25 @@
     <button type="button" class="btn primary" onclick={next}>Next</button>
   {:else}
     <h4>Done</h4>
+    {#if report.length}
+      <ul class="report small">
+        {#each report as r (r.part)}
+          <li class:bad={!r.ok}>{r.ok ? "✓" : "✗"} <strong>{r.part}</strong>: {r.text}</li>
+        {/each}
+      </ul>
+      {#if report.some((r) => r.part === "OmniRoute" && r.ok)}
+        <button
+          type="button"
+          class="btn"
+          disabled={!!omni.busy.antigravity}
+          onclick={() => omni.signIn(provider("omniroute"), "antigravity")}
+          >{omni.busy.antigravity ?? "Sign in with Google"}</button
+        >
+      {/if}
+      {#if report.some((r) => !r.ok)}
+        <p class="muted small">What was not set up can be done step by step from the first page of this setup.</p>
+      {/if}
+    {/if}
     <p>
       Qanuvi agent is set for new sessions with {settings.value.brain.models.length} models: online ones first for changes,
       a model on {place} for questions when there is one. The list is below; you can reorder it any time.
@@ -430,6 +574,17 @@
 </div>
 
 <style>
+  .report {
+    margin: 6px 0 10px;
+    padding-left: 0;
+    list-style: none;
+    line-height: 1.6;
+  }
+
+  .report .bad {
+    color: var(--qx-status-failed);
+  }
+
   .wizard {
     margin: 8px 0;
     padding: 10px 12px;
