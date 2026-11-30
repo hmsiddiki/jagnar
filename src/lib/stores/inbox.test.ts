@@ -179,3 +179,23 @@ describe("a master's Inbox", () => {
     expect(inbox.items.map((i) => i.id)).toEqual(["here-1"]);
   });
 });
+
+describe("wn1: notices of answered or gone items are taken away", () => {
+  it("withdraws the notice of a master's question answered on another device", async () => {
+    inbox.forgetMaster("vps");
+    await inbox.refresh();
+    await inbox.followMaster("vps");
+    const withdrawn = () =>
+      calls.filter((c) => c.where === "here" && c.cmd === "withdraw_items").flatMap((c) => c.args.ids as string[]);
+    expect(withdrawn()).toEqual([]);
+    // Answered on This PC: the master's list no longer has it open.
+    onServer = [item("vps-2", 50)];
+    stream?.onmessage?.({ change: "remove", item: null });
+    await vi.waitFor(() => expect(withdrawn()).toEqual(["vps-q"]));
+    // The same change again withdraws nothing more.
+    stream?.onmessage?.({ change: "read", item: null });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(withdrawn()).toEqual(["vps-q"]);
+    inbox.forgetMaster("vps");
+  });
+});

@@ -158,6 +158,21 @@ class InboxStore {
   #merge(): void {
     const remote = Object.values(this.#remote).flat();
     this.items = remote.length ? [...this.#local, ...remote].sort(newest) : this.#local;
+    this.#withdrawGone();
+  }
+
+  /** Items open before, here or on a followed master. */
+  #open = new Set<string>();
+
+  /**
+   * wn1: items that were open and are now answered or gone (answered on another device, say) have their desktop
+   * notices taken away, so a banner held while nobody used the computer does not ask for an answer already given.
+   */
+  #withdrawGone(): void {
+    const open = new Set(this.items.filter((i) => i.status === "open").map((i) => i.id));
+    const gone = [...this.#open].filter((id) => !open.has(id));
+    this.#open = open;
+    if (gone.length) void invoke("withdraw_items", { ids: gone }).catch(() => {});
   }
 
   #setRemote(master: string, list: InboxItem[]): void {

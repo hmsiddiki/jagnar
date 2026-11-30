@@ -704,6 +704,12 @@ fn run_quit_question(data: std::path::PathBuf, mut context: tauri::Context<tauri
         .expect("error while running Qanuvi's Quit question");
 }
 
+// wn1: Inbox items answered or gone (here or on a connected master): their desktop notices are taken away.
+#[tauri::command]
+fn withdraw_items(app: tauri::AppHandle, ids: Vec<String>) {
+    crate::desktop_notify::withdraw(&app, &ids);
+}
+
 // A new item in a connected master's Inbox (24z R2d part 3): every window that follows the master asks, it is shown once.
 // The window sends that master's Notifications settings with it (24z3 D2); an older window sends none: This PC's.
 #[tauri::command]
@@ -981,6 +987,7 @@ pub fn run() {
             app_quitting,
             quit_question_answer,
             notify_item,
+            withdraw_items,
             app_info,
             screen_usage,
             inspector_show,

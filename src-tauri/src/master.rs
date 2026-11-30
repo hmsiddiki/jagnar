@@ -1044,6 +1044,16 @@ impl Master {
             // O1-M: synced memory through the Qanuvi account.
             "memory_account_status" => to(Ok(crate::memory_account::status(db))),
             "memory_account_on" => {
+                // ma1: the memory disk is the account from now on (the window set it before asking; a call from
+                // elsewhere left it off, and the machine asked for a key it then never used).
+                let mut disk = crate::settings::get_all(db)?
+                    .get("memoryDisk")
+                    .cloned()
+                    .filter(Value::is_object)
+                    .unwrap_or_else(|| json!({}));
+                disk["mode"] = json!("account");
+                disk["auto"] = json!(true);
+                crate::settings::set_many(db, json!({ "memoryDisk": disk }).as_object().unwrap())?;
                 crate::memory_account::mark_on(db);
                 to(self.with_memory_account(|c| {
                     crate::memory_account::turn_on(c).inspect_err(|_| {
@@ -3480,6 +3490,27 @@ mod tests {
         m.dispatch(cmd, &args, &streams, &Mutex::new(HashSet::new()))
     }
 
+    /// ma1: turning synced memory on makes the account the memory disk, whoever asks (not only the window).
+    #[test]
+    fn turning_synced_memory_on_makes_the_account_the_memory_disk() {
+        let data = tempfile::tempdir().unwrap();
+        let m = Master::open(data.path()).unwrap();
+        call(
+            &m,
+            "settings_set",
+            json!({"values": {"memoryDisk": {"mode": "off", "folder": "F"}}}),
+        )
+        .unwrap();
+        let _ = call(&m, "memory_account_on", json!({}));
+        let s = call(&m, "settings_get", json!({})).unwrap();
+        assert_eq!(s["memoryDisk"]["mode"], "account");
+        assert_eq!(s["memoryDisk"]["auto"], true);
+        assert_eq!(
+            s["memoryDisk"]["folder"], "F",
+            "the rest of the choice stays"
+        );
+    }
+
     #[test]
     fn keeps_unsaved_text_of_its_files_while_another_machine_is_shown() {
         let data = tempfile::tempdir().unwrap();
@@ -5685,6 +5716,7 @@ mod tests {
         "notify_notice",
         "app_quitting",
         "notify_item",
+        "withdraw_items",
         // The window's part of a browser sign-in: this computer's browser and its loopback answer (M2).
         "account_wait",
         "account_cancel",

@@ -28,6 +28,90 @@ pub struct Notifier {
     /// Shown toasts, kept so their click handlers live as long as the banner (test builds).
     #[cfg(windows)]
     toasts: Mutex<std::collections::VecDeque<windows::UI::Notifications::ToastNotification>>,
+    /// wn1: shown notices and the Inbox items each tells, withdrawn once those are all answered or gone.
+    kept: Mutex<std::collections::VecDeque<Kept>>,
+}
+
+/// wn1: a shown notice: the Inbox items it tells, and how to take it away again.
+struct Kept {
+    items: Vec<String>,
+    handle: Handle,
+}
+
+enum Handle {
+    /// The toast and the app id it was sent under.
+    #[cfg(windows)]
+    Toast(windows::UI::Notifications::ToastNotification, String),
+    /// The notification's id at the desktop's notification server.
+    #[cfg(target_os = "linux")]
+    Xdg(u32),
+    /// Nothing to take away with (macOS: notify-rust cannot close a notice there; tests).
+    #[allow(dead_code)]
+    Gone,
+}
+
+/// The notices whose items are all in `gone` (each notice forgets the items in it); the rest stay kept.
+fn settle(kept: &mut std::collections::VecDeque<Kept>, gone: &[String]) -> Vec<Kept> {
+    for k in kept.iter_mut() {
+        k.items.retain(|i| !gone.contains(i));
+    }
+    let (done, keep): (Vec<Kept>, Vec<Kept>) = kept.drain(..).partition(|k| k.items.is_empty());
+    kept.extend(keep);
+    done
+}
+
+/// wn1: these Inbox items were answered or went away (answered on another device, say): their notices are taken
+/// off the desktop, so a banner GNOME held while nobody used the computer does not ask for an answer already given.
+pub fn withdraw(app: &AppHandle, gone: &[String]) {
+    let Some(n) = app.try_state::<Notifier>() else {
+        return;
+    };
+    let done = settle(&mut n.kept.lock().unwrap(), gone);
+    for k in done {
+        close(k.handle);
+    }
+}
+
+fn close(handle: Handle) {
+    match handle {
+        #[cfg(windows)]
+        Handle::Toast(toast, app_id) => {
+            use windows::UI::Notifications::ToastNotificationManager;
+            use windows::core::HSTRING;
+            let _ = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(app_id))
+                .and_then(|n| n.Hide(&toast));
+        }
+        // The handle that could close it waits for the click: a notice with the same id replaces it and is closed.
+        #[cfg(target_os = "linux")]
+        Handle::Xdg(id) => {
+            if let Ok(h) = notify_rust::Notification::new()
+                .id(id)
+                .appname("Qanuvi")
+                .summary("Answered")
+                .show()
+            {
+                h.close();
+            }
+        }
+        Handle::Gone => {}
+    }
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn keep(app: &AppHandle, items: &[String], handle: Handle) {
+    if items.is_empty() {
+        return;
+    }
+    if let Some(n) = app.try_state::<Notifier>() {
+        let mut kept = n.kept.lock().unwrap();
+        kept.push_back(Kept {
+            items: items.to_vec(),
+            handle,
+        });
+        while kept.len() > 50 {
+            kept.pop_front();
+        }
+    }
 }
 
 impl Notifier {
@@ -78,7 +162,7 @@ pub fn new_item_by(app: &AppHandle, item: &InboxItem, machine: Option<NotifySett
     }
     if !s.bundle {
         for one in notify::compose(std::slice::from_ref(item), false) {
-            show(app, &one);
+            show(app, &one, &[]);
         }
         return;
     }
@@ -99,8 +183,9 @@ pub fn new_item_by(app: &AppHandle, item: &InboxItem, machine: Option<NotifySett
             g.1 = false;
             std::mem::take(&mut g.0)
         };
+        let ids: Vec<String> = items.iter().map(|i| i.id.clone()).collect();
         for one in notify::compose(&items, true) {
-            show(&app, &one);
+            show(&app, &one, &ids);
         }
     });
 }
@@ -112,7 +197,7 @@ pub fn test(app: &AppHandle) -> Result<(), String> {
         text: "Questions from your plan runs show here. Click to open the Inbox.".into(),
         id: None,
     };
-    show_now(app, &one)
+    show_now(app, &one, &[])
 }
 
 /// A notice of the window's own (M5a: the last window closed while work goes on), shown even in quiet hours: the
@@ -123,11 +208,17 @@ pub fn notice(app: &AppHandle, title: &str, text: &str) -> Result<(), String> {
         text: text.into(),
         id: None,
     };
-    show_now(app, &one)
+    show_now(app, &one, &[])
 }
 
-fn show(app: &AppHandle, one: &Shown) {
-    if let Err(e) = show_now(app, one) {
+/// Shows a notice; `bundled` are the items a notice for several tells (one item's notice names its own).
+fn show(app: &AppHandle, one: &Shown, bundled: &[String]) {
+    let items: Vec<String> = one
+        .id
+        .clone()
+        .map(|i| vec![i])
+        .unwrap_or_else(|| bundled.to_vec());
+    if let Err(e) = show_now(app, one, &items) {
         eprintln!("Desktop notification failed: {e}");
     }
 }
@@ -185,7 +276,7 @@ pub(crate) const POWERSHELL_APP_ID: &str =
     "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe";
 
 #[cfg(windows)]
-fn show_now(app: &AppHandle, one: &Shown) -> Result<(), String> {
+fn show_now(app: &AppHandle, one: &Shown, items: &[String]) -> Result<(), String> {
     use windows::Data::Xml::Dom::XmlDocument;
     use windows::Foundation::TypedEventHandler;
     use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
@@ -215,6 +306,7 @@ fn show_now(app: &AppHandle, one: &Shown) -> Result<(), String> {
     ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(app_id))
         .and_then(|n| n.Show(&toast))
         .map_err(err)?;
+    keep(app, items, Handle::Toast(toast.clone(), app_id.to_string()));
     if let Some(n) = app.try_state::<Notifier>() {
         let mut kept = n.toasts.lock().unwrap();
         kept.push_back(toast);
@@ -226,7 +318,7 @@ fn show_now(app: &AppHandle, one: &Shown) -> Result<(), String> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn show_now(app: &AppHandle, one: &Shown) -> Result<(), String> {
+fn show_now(app: &AppHandle, one: &Shown, items: &[String]) -> Result<(), String> {
     // m4: shown as Qanuvi (its bundle id) whenever it runs from Qanuvi.app, a test build included.
     #[cfg(target_os = "macos")]
     crate::master_notify::mac_set_sender(&app.config().identifier);
@@ -236,6 +328,10 @@ fn show_now(app: &AppHandle, one: &Shown) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     n.action("default", "Open");
     let handle = n.show().map_err(|e| e.to_string())?;
+    #[cfg(target_os = "linux")]
+    keep(app, items, Handle::Xdg(handle.id()));
+    #[cfg(target_os = "macos")]
+    let _ = items;
     let app = app.clone();
     let id = one.id.clone();
     // Waits until the notification is clicked or closed (macOS sends it here); never on the caller's thread.
@@ -250,6 +346,34 @@ fn show_now(app: &AppHandle, one: &Shown) -> Result<(), String> {
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-fn show_now(_app: &AppHandle, _one: &Shown) -> Result<(), String> {
+fn show_now(_app: &AppHandle, _one: &Shown, _items: &[String]) -> Result<(), String> {
     Err("Desktop notifications are not available on this system.".into())
+}
+
+#[cfg(test)]
+mod wn1_tests {
+    use super::*;
+
+    fn kept(items: &[&str]) -> Kept {
+        Kept {
+            items: items.iter().map(|s| s.to_string()).collect(),
+            handle: Handle::Gone,
+        }
+    }
+
+    /// wn1: a notice goes once every item it tells is answered or gone; a notice for several waits for all of them.
+    #[test]
+    fn a_notice_is_withdrawn_when_all_its_items_are_gone() {
+        let mut k: std::collections::VecDeque<Kept> =
+            [kept(&["a"]), kept(&["b", "c"]), kept(&["d"])].into();
+        let done = settle(&mut k, &["a".into(), "b".into()]);
+        assert_eq!(done.len(), 1, "a's notice");
+        assert_eq!(k.len(), 2, "b+c waits for c, d stays");
+        let done = settle(&mut k, &["c".into()]);
+        assert_eq!(done.len(), 1);
+        assert_eq!(
+            k.iter().map(|x| x.items.clone()).collect::<Vec<_>>(),
+            vec![vec!["d".to_string()]]
+        );
+    }
 }
