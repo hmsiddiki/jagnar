@@ -14,3 +14,4 @@ src-tauri/target
 src-tauri/gen/schemas
 *.key
 *.key.pub
+voice/target

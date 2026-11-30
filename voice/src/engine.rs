@@ -1,0 +1,261 @@
+//! The engine parts: speech detection, listening (Whisper, which also finds the wake word) and speaking (Supertonic).
+
+use crate::audio::RATE;
+use crate::models::path;
+use sherpa_onnx::{
+    GenerationConfig, OfflineRecognizer, OfflineRecognizerConfig, OfflineTts,
+    OfflineTtsConfig, OfflineTtsModelConfig, OfflineTtsSupertonicModelConfig, SileroVadModelConfig,
+    VadModelConfig, VoiceActivityDetector,
+};
+use std::collections::HashMap;
+use std::path::Path;
+
+fn threads() -> i32 {
+    std::thread::available_parallelism().map(|n| (n.get() / 2).clamp(1, 4) as i32).unwrap_or(2)
+}
+
+/// The wake word, found in what Whisper heard. The name is said "KAA-nu-vi"; Whisper writes it many ways (Kanuvi,
+/// Kenuvi, Kai Newvi, "can you be"), so it is matched by its shape: a K sound, a vowel, N, a vowel, a V-like sound,
+/// a vowel, over one to three words, after an optional greeting. Returns what was said after it (may be empty).
+pub fn wake_split(text: &str) -> Option<String> {
+    use std::sync::OnceLock;
+    static NAME: OnceLock<regex::Regex> = OnceLock::new();
+    let name = NAME.get_or_init(|| regex::Regex::new(r"^[kcqg]h?[aeiouy]+h?n+[aeiouyw]+[vbwf]+[aeiouyh]+$").unwrap());
+    let words: Vec<(String, usize)> = {
+        let mut v = Vec::new();
+        let mut pos = 0;
+        for w in text.split_whitespace() {
+            let at = text[pos..].find(w).map(|i| pos + i).unwrap_or(pos);
+            pos = at + w.len();
+            let clean: String = w.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect();
+            if !clean.is_empty() {
+                v.push((clean, pos));
+            }
+        }
+        v
+    };
+    let greet = |w: &str| matches!(w, "hey" | "hi" | "hay" | "heh" | "ok" | "okay" | "hello" | "a" | "eh");
+    let start = match words.first() {
+        Some((w, _)) if greet(w) => 1,
+        Some(_) => 0,
+        None => return None,
+    };
+    // Without a greeting only the name as one word counts, so ordinary speech ("can you believe") is not taken.
+    let spans = if start == 1 { 3 } else { 1 };
+    for n in 1..=spans {
+        if start + n > words.len() {
+            break;
+        }
+        let joined: String = words[start..start + n].iter().map(|(w, _)| w.as_str()).collect();
+        if name.is_match(&joined) {
+            let end = words[start + n - 1].1;
+            let rest = text[end..].trim_start_matches(|c: char| c.is_whitespace() || ",.!?;:-".contains(c));
+            return Some(rest.trim().to_string());
+        }
+    }
+    None
+}
+
+pub struct Vad {
+    vad: VoiceActivityDetector,
+}
+
+impl Vad {
+    pub fn new(models: &Path, end_silence: f32) -> Result<Vad, String> {
+        let c = VadModelConfig {
+            silero_vad: SileroVadModelConfig {
+                model: Some(path(models, "vad", "silero_vad_v5.onnx")),
+                threshold: 0.5,
+                min_silence_duration: end_silence,
+                min_speech_duration: 0.25,
+                window_size: 512,
+                max_speech_duration: 30.0,
+            },
+            sample_rate: RATE,
+            num_threads: 1,
+            ..Default::default()
+        };
+        let vad = VoiceActivityDetector::create(&c, 60.0).ok_or("the speech detection model did not load")?;
+        Ok(Vad { vad })
+    }
+
+    /// Feed audio; returns finished pieces of speech.
+    pub fn feed(&mut self, samples: &[f32]) -> Vec<Vec<f32>> {
+        self.vad.accept_waveform(samples);
+        let mut out = Vec::new();
+        while !self.vad.is_empty() {
+            if let Some(seg) = self.vad.front() {
+                out.push(seg.samples().to_vec());
+            }
+            self.vad.pop();
+        }
+        out
+    }
+
+    /// Someone is speaking right now.
+    pub fn speaking(&self) -> bool {
+        self.vad.detected()
+    }
+
+    pub fn reset(&mut self) {
+        self.vad.reset();
+    }
+
+}
+
+pub struct Ears {
+    asr: OfflineRecognizer,
+}
+
+pub struct Heard {
+    pub text: String,
+    pub lang: String,
+}
+
+impl Ears {
+    /// `lang` is a Whisper language code ("en", "bn", ...) or empty to let it find the language.
+    pub fn new(models: &Path, lang: &str) -> Result<Ears, String> {
+        let mut c = OfflineRecognizerConfig::default();
+        c.model_config.whisper.encoder = Some(path(models, "whisper", "encoder.onnx"));
+        c.model_config.whisper.decoder = Some(path(models, "whisper", "decoder.onnx"));
+        c.model_config.whisper.language = Some(lang.to_string());
+        c.model_config.whisper.task = Some("transcribe".into());
+        c.model_config.whisper.tail_paddings = -1;
+        c.model_config.tokens = Some(path(models, "whisper", "tokens.txt"));
+        c.model_config.num_threads = threads();
+        c.decoding_method = Some("greedy_search".into());
+        let asr = OfflineRecognizer::create(&c).ok_or("the listening model did not load")?;
+        Ok(Ears { asr })
+    }
+
+    pub fn hear(&self, samples: &[f32]) -> Heard {
+        let s = self.asr.create_stream();
+        s.accept_waveform(RATE, samples);
+        self.asr.decode(&s);
+        let r = s.get_result();
+        Heard {
+            text: r.as_ref().map(|r| r.text.trim().to_string()).unwrap_or_default(),
+            lang: r.map(|r| r.lang.trim_matches(|c| c == '<' || c == '>' || c == '|').to_string()).unwrap_or_default(),
+        }
+    }
+}
+
+/// Whisper writes these for noise, breathing or silence; they are not something the user said.
+pub fn is_noise(text: &str) -> bool {
+    let t: String = text.to_lowercase().chars().filter(|c| c.is_alphanumeric() || c.is_whitespace()).collect();
+    let t = t.trim();
+    t.is_empty()
+        || matches!(
+            t,
+            "thank you" | "thanks for watching" | "thank you for watching" | "you" | "bye" | "the end" | "so" | "um"
+                | "uh" | "hmm" | "music" | "applause" | "silence"
+        )
+        || text.trim().starts_with('[') && text.trim().ends_with(']')
+        || text.trim().starts_with('(') && text.trim().ends_with(')')
+}
+
+pub struct Mouth {
+    tts: OfflineTts,
+}
+
+impl Mouth {
+    pub fn new(models: &Path) -> Result<Mouth, String> {
+        let c = OfflineTtsConfig {
+            model: OfflineTtsModelConfig {
+                supertonic: OfflineTtsSupertonicModelConfig {
+                    duration_predictor: Some(path(models, "tts", "duration_predictor.onnx")),
+                    text_encoder: Some(path(models, "tts", "text_encoder.onnx")),
+                    vector_estimator: Some(path(models, "tts", "vector_estimator.onnx")),
+                    vocoder: Some(path(models, "tts", "vocoder.onnx")),
+                    tts_json: Some(path(models, "tts", "tts.json")),
+                    unicode_indexer: Some(path(models, "tts", "unicode_indexer.bin")),
+                    voice_style: Some(path(models, "tts", "voice.bin")),
+                },
+                num_threads: threads(),
+                debug: false,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let tts = OfflineTts::create(&c).ok_or("the speaking model did not load")?;
+        Ok(Mouth { tts })
+    }
+
+    pub fn rate(&self) -> i32 {
+        self.tts.sample_rate()
+    }
+
+    pub fn voices(&self) -> i32 {
+        self.tts.num_speakers()
+    }
+
+    pub fn say(&self, text: &str, voice: i32, speed: f32, lang: &str) -> Vec<f32> {
+        let mut extra = HashMap::new();
+        extra.insert("lang".to_string(), serde_json::json!(if lang.is_empty() { "en" } else { lang }));
+        let g = GenerationConfig { sid: voice, num_steps: 6, speed, extra: Some(extra), ..Default::default() };
+        self.tts
+            .generate_with_config(text, &g, None::<fn(&[f32], f32) -> bool>)
+            .map(|a| a.samples().to_vec())
+            .unwrap_or_default()
+    }
+}
+
+/// Text cut into pieces of whole sentences, so the first one is heard while the next ones are made.
+pub fn sentences(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for ch in text.chars() {
+        if ch == '\n' {
+            if !cur.trim().is_empty() {
+                out.push(cur.trim().to_string());
+            }
+            cur.clear();
+            continue;
+        }
+        cur.push(ch);
+        if matches!(ch, '.' | '!' | '?' | ';' | '।' | '。') && cur.trim().len() > 8 {
+            out.push(cur.trim().to_string());
+            cur.clear();
+        } else if cur.len() > 260 && ch == ',' {
+            out.push(cur.trim().to_string());
+            cur.clear();
+        }
+    }
+    if !cur.trim().is_empty() {
+        out.push(cur.trim().to_string());
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sentences_are_cut_at_ends_and_lines() {
+        let s = sentences("Hello there. This is a test!\nNew line here and short. Ok");
+        assert_eq!(s, vec!["Hello there.", "This is a test!", "New line here and short.", "Ok"]);
+    }
+
+    #[test]
+    fn the_wake_word_is_found_in_the_ways_whisper_writes_it() {
+        assert_eq!(wake_split("Hey Kenuvi, how many files are in this project?").as_deref(), Some("how many files are in this project?"));
+        assert_eq!(wake_split("Hey, Kai Newvi, open my project.").as_deref(), Some("open my project."));
+        assert_eq!(wake_split("Hey can you be how many files").as_deref(), Some("how many files"));
+        assert_eq!(wake_split("Hey Qanuvi.").as_deref(), Some(""));
+        assert_eq!(wake_split("Kaanuvi what is running").as_deref(), Some("what is running"));
+        assert_eq!(wake_split("Hey Kanuvi").as_deref(), Some(""));
+        assert_eq!(wake_split("Can you believe it"), None);
+        assert_eq!(wake_split("Hey can you believe it"), None);
+        assert_eq!(wake_split("Please open the project"), None);
+        assert_eq!(wake_split(""), None);
+    }
+
+    #[test]
+    fn whisper_noise_is_not_speech() {
+        assert!(is_noise(" Thank you."));
+        assert!(is_noise("[BLANK_AUDIO]"));
+        assert!(is_noise("(music)"));
+        assert!(!is_noise("How many files are in this project?"));
+    }
+}

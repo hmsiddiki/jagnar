@@ -1,0 +1,529 @@
+//! The helper's loop: wait for the wake word (or a "listen" from Qanuvi), listen until the user stops talking, say
+//! what was heard, speak what Qanuvi answers, and listen again for a follow-up until the user goes quiet. Qanuvi talks
+//! to it with one JSON object per line on stdin; it answers the same way on stdout.
+//!
+//! Commands: {"cmd":"listen","why":"button"}, {"cmd":"speak","id":"1","text":"...","then_listen":true},
+//! {"cmd":"stop"}, {"cmd":"mute","on":true}, {"cmd":"config", ...Settings fields}, {"cmd":"quit"}.
+//! Events: ready, wake, listening, speech, level, heard, nothing, speaking, spoke, idle, muted, error.
+//!
+//! The microphone is open only while it is needed: while the wake word is on (and not muted), or while listening.
+
+use crate::audio::{self, Mic, Playing, RATE};
+use crate::engine::{self, Ears, Mouth, Vad};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::VecDeque;
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, Instant};
+
+#[derive(Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct Settings {
+    /// Listen for "Hey Qanuvi".
+    pub wake: bool,
+    /// The microphone's name; empty = the system's default.
+    pub mic: String,
+    /// The speaker's name; empty = the system's default.
+    pub speaker: String,
+    /// The voice (0..9 in the default model).
+    pub voice: i32,
+    pub speed: f32,
+    /// The language spoken back ("en", ...).
+    pub speak_lang: String,
+    /// The language listened for; empty = found by itself.
+    pub listen_lang: String,
+    /// What stops the voice while it talks: "wake" (the wake word; safe with speakers) or "any" (any speech; for
+    /// headphones, where the voice cannot hear itself).
+    pub barge_in: String,
+    /// How long it waits for the user to start talking before the conversation ends.
+    pub quiet_ms: u64,
+    /// The silence that ends what the user is saying.
+    pub end_silence: f32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            wake: true,
+            mic: String::new(),
+            speaker: String::new(),
+            voice: 0,
+            speed: 1.05,
+            speak_lang: "en".into(),
+            listen_lang: String::new(),
+            barge_in: "wake".into(),
+            quiet_ms: 8000,
+            end_silence: 0.9,
+        }
+    }
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(tag = "cmd", rename_all = "snake_case")]
+enum Cmd {
+    Listen {
+        #[serde(default)]
+        why: String,
+    },
+    Speak {
+        #[serde(default)]
+        id: String,
+        text: String,
+        #[serde(default)]
+        then_listen: bool,
+    },
+    Stop,
+    Mute {
+        on: bool,
+    },
+    Config(Settings),
+    Quit,
+}
+
+enum Msg {
+    Audio(Vec<f32>),
+    Cmd(Cmd),
+    Bad(String),
+    Eof,
+}
+
+pub fn emit(v: Value) {
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{v}");
+    let _ = out.flush();
+}
+
+enum Mode {
+    Idle,
+    /// Listening for what the user says.
+    Listening { since: Instant, spoke: bool, why: String },
+    /// What was heard went to Qanuvi; waiting for its answer.
+    Waiting { since: Instant },
+    Speaking { id: String, left: VecDeque<String>, then_listen: bool, talk_since: Option<Instant> },
+}
+
+enum Out {
+    Real(Playing),
+    /// Test runs: no speaker; the speech "plays" for as long as it lasts.
+    Fake { until: Instant },
+}
+
+impl Out {
+    fn push(&mut self, samples: &[f32], rate: i32) {
+        match self {
+            Out::Real(p) => p.push(samples),
+            Out::Fake { until } => {
+                let start = (*until).max(Instant::now());
+                *until = start + Duration::from_secs_f32(samples.len() as f32 / rate as f32);
+            }
+        }
+    }
+    fn stop(&mut self) {
+        match self {
+            Out::Real(p) => p.stop(),
+            Out::Fake { until } => *until = Instant::now(),
+        }
+    }
+    fn done(&self) -> bool {
+        match self {
+            Out::Real(p) => p.done(),
+            Out::Fake { until } => Instant::now() >= *until,
+        }
+    }
+    /// Roughly how much is still to play.
+    fn left_secs(&self) -> f32 {
+        match self {
+            Out::Real(p) => if p.done() { 0.0 } else { 0.5 },
+            Out::Fake { until } => until.saturating_duration_since(Instant::now()).as_secs_f32(),
+        }
+    }
+}
+
+pub struct Options {
+    pub models: PathBuf,
+    pub settings: Settings,
+    /// Test runs: this sound file is the microphone (then silence).
+    pub input_wav: Option<PathBuf>,
+    /// Test runs: nothing is played.
+    pub no_speaker: bool,
+}
+
+pub fn run(opts: Options) -> Result<(), String> {
+    let models = opts.models.clone();
+    let mut s = opts.settings.clone();
+    let started = Instant::now();
+    let mouth = Mouth::new(&models)?;
+    let mut ears = Ears::new(&models, &s.listen_lang)?;
+    let mut vad = Vad::new(&models, s.end_silence)?;
+
+    let (tx, rx): (Sender<Msg>, Receiver<Msg>) = mpsc::channel();
+    {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            for line in std::io::stdin().lock().lines() {
+                let Ok(line) = line else { break };
+                if line.trim().is_empty() {
+                    continue;
+                }
+                let msg = match serde_json::from_str::<Cmd>(&line) {
+                    Ok(c) => Msg::Cmd(c),
+                    Err(e) => Msg::Bad(format!("{e}: {line}")),
+                };
+                if tx.send(msg).is_err() {
+                    break;
+                }
+            }
+            let _ = tx.send(Msg::Eof);
+        });
+    }
+
+    let mut muted = false;
+    let mut mic: Option<Mic> = None;
+    let mut fake_mic = false;
+    let (atx, arx) = mpsc::channel::<Vec<f32>>();
+    {
+        // Audio pieces join the one queue the loop reads.
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            while let Ok(a) = arx.recv() {
+                if tx.send(Msg::Audio(a)).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    if let Some(wav) = &opts.input_wav {
+        fake_mic = true;
+        let wave = sherpa_onnx::Wave::read(&wav.to_string_lossy()).ok_or("cannot read the test sound file")?;
+        let samples = match sherpa_onnx::LinearResampler::create(wave.sample_rate(), RATE) {
+            Some(r) if wave.sample_rate() != RATE => r.resample(wave.samples(), true),
+            _ => wave.samples().to_vec(),
+        };
+        let atx = atx.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            let step = (RATE / 10) as usize;
+            for chunk in samples.chunks(step) {
+                if atx.send(chunk.to_vec()).is_err() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            loop {
+                if atx.send(vec![0.0; step]).is_err() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+    }
+
+    let mut out: Option<Out> = None;
+    let mut mode = Mode::Idle;
+    let mut last_level = Instant::now();
+    let mut level_acc: (f32, usize) = (0.0, 0);
+
+    emit(json!({
+        "ev": "ready",
+        "voices": mouth.voices(),
+        "inputs": audio::input_names(),
+        "outputs": audio::output_names(),
+        "load_ms": started.elapsed().as_millis() as u64,
+    }));
+
+    loop {
+        // The microphone is open only while it is needed.
+        let need_mic = !muted && (s.wake || !matches!(mode, Mode::Idle));
+        if !fake_mic {
+            if need_mic && mic.is_none() {
+                match audio::start_mic(&s.mic, atx.clone()) {
+                    Ok(m) => {
+                        emit(json!({"ev": "mic", "on": true, "name": m.name}));
+                        mic = Some(m);
+                    }
+                    Err(e) => {
+                        emit(json!({"ev": "error", "msg": e}));
+                        // Do not try again in a tight loop.
+                        std::thread::sleep(Duration::from_secs(2));
+                    }
+                }
+            } else if !need_mic && mic.is_some() {
+                mic = None;
+                emit(json!({"ev": "mic", "on": false}));
+            }
+        }
+
+        // Speaking: make the next sentence before the last one runs out; notice the end.
+        if let Mode::Speaking { id, left, then_listen, .. } = &mut mode {
+            let o = out.get_or_insert_with(|| new_out(&s, opts.no_speaker, mouth.rate()));
+            if !left.is_empty() && o.left_secs() < 1.0 {
+                let text = left.pop_front().unwrap();
+                let samples = mouth.say(&text, s.voice, s.speed, &s.speak_lang);
+                o.push(&samples, mouth.rate());
+            } else if left.is_empty() && o.done() {
+                emit(json!({"ev": "spoke", "id": id, "interrupted": false}));
+                let follow = *then_listen;
+                out = None;
+                vad.reset();
+                mode = if follow { listening("followup") } else { idle() };
+            }
+        }
+
+        let msg = match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(m) => m,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                check_quiet(&mut mode, &s);
+                continue;
+            }
+            Err(_) => return Ok(()),
+        };
+        match msg {
+            Msg::Eof => return Ok(()),
+            Msg::Bad(e) => emit(json!({"ev": "error", "msg": format!("bad command: {e}")})),
+            Msg::Cmd(Cmd::Quit) => return Ok(()),
+            Msg::Cmd(Cmd::Mute { on }) => {
+                muted = on;
+                if on {
+                    if let Some(o) = out.as_mut() {
+                        o.stop();
+                    }
+                    out = None;
+                    mode = idle();
+                }
+                emit(json!({"ev": "muted", "on": on}));
+            }
+            Msg::Cmd(Cmd::Config(n)) => {
+                if n.listen_lang != s.listen_lang {
+                    ears = Ears::new(&models, &n.listen_lang)?;
+                }
+                if (n.end_silence - s.end_silence).abs() > f32::EPSILON {
+                    vad = Vad::new(&models, n.end_silence)?;
+                }
+                s = n;
+                emit(json!({"ev": "config", "ok": true}));
+            }
+            Msg::Cmd(Cmd::Stop) => {
+                if let Mode::Speaking { id, .. } = &mode {
+                    emit(json!({"ev": "spoke", "id": id, "interrupted": true}));
+                }
+                if let Some(o) = out.as_mut() {
+                    o.stop();
+                }
+                out = None;
+                mode = idle();
+            }
+            Msg::Cmd(Cmd::Listen { why }) => {
+                if muted {
+                    emit(json!({"ev": "error", "msg": "the voice is muted"}));
+                    continue;
+                }
+                if let Some(o) = out.as_mut() {
+                    o.stop();
+                }
+                out = None;
+                vad.reset();
+                mode = listening(if why.is_empty() { "button" } else { &why });
+            }
+            Msg::Cmd(Cmd::Speak { id, text, then_listen }) => {
+                let left: VecDeque<String> = engine::sentences(&text).into();
+                emit(json!({"ev": "speaking", "id": id}));
+                if left.is_empty() {
+                    emit(json!({"ev": "spoke", "id": id, "interrupted": false}));
+                    mode = if then_listen { listening("followup") } else { idle() };
+                    continue;
+                }
+                if let Some(o) = out.as_mut() {
+                    o.stop();
+                }
+                out = None;
+                vad.reset();
+                mode = Mode::Speaking { id, left, then_listen, talk_since: None };
+            }
+            Msg::Audio(a) => {
+                if muted {
+                    continue;
+                }
+                match &mut mode {
+                    Mode::Idle | Mode::Waiting { .. } => {
+                        if !s.wake {
+                            continue;
+                        }
+                        for piece in vad.feed(&a) {
+                            if let Some(h) = wake_in(&ears, &piece) {
+                                emit(json!({"ev": "wake"}));
+                                vad.reset();
+                                mode = if h.text.is_empty() || engine::is_noise(&h.text) {
+                                    listening("wake")
+                                } else {
+                                    emit(json!({"ev": "heard", "text": h.text, "lang": h.lang}));
+                                    Mode::Waiting { since: Instant::now() }
+                                };
+                                break;
+                            }
+                        }
+                    }
+                    Mode::Speaking { id, talk_since, .. } => {
+                        let pieces = vad.feed(&a);
+                        let stop = if s.barge_in == "any" {
+                            if vad.speaking() {
+                                let since = *talk_since.get_or_insert_with(Instant::now);
+                                since.elapsed() >= Duration::from_millis(400)
+                            } else {
+                                *talk_since = None;
+                                false
+                            }
+                        } else {
+                            s.wake && pieces.iter().any(|p| wake_in(&ears, p).is_some())
+                        };
+                        if stop {
+                            emit(json!({"ev": "spoke", "id": id, "interrupted": true}));
+                            if let Some(o) = out.as_mut() {
+                                o.stop();
+                            }
+                            out = None;
+                            if s.barge_in != "any" {
+                                vad.reset();
+                            }
+                            mode = listening("interrupt");
+                        }
+                    }
+                    Mode::Listening { spoke, .. } => {
+                        level_acc.0 += a.iter().map(|x| x * x).sum::<f32>();
+                        level_acc.1 += a.len();
+                        if last_level.elapsed() >= Duration::from_millis(100) && level_acc.1 > 0 {
+                            let rms = (level_acc.0 / level_acc.1 as f32).sqrt();
+                            emit(json!({"ev": "level", "v": (rms * 10.0).min(1.0)}));
+                            level_acc = (0.0, 0);
+                            last_level = Instant::now();
+                        }
+                        let pieces = vad.feed(&a);
+                        if vad.speaking() && !*spoke {
+                            *spoke = true;
+                            emit(json!({"ev": "speech"}));
+                        }
+                        if let Some(text) = hear_pieces(&ears, pieces) {
+                            emit(json!({"ev": "heard", "text": text.text, "lang": text.lang}));
+                            mode = Mode::Waiting { since: Instant::now() };
+                        }
+                    }
+                }
+                check_quiet(&mut mode, &s);
+            }
+        }
+    }
+}
+
+fn new_out(s: &Settings, no_speaker: bool, rate: i32) -> Out {
+    if no_speaker {
+        return Out::Fake { until: Instant::now() };
+    }
+    match Playing::start(&s.speaker, rate) {
+        Ok(p) => Out::Real(p),
+        Err(e) => {
+            emit(json!({"ev": "error", "msg": e}));
+            Out::Fake { until: Instant::now() }
+        }
+    }
+}
+
+fn listening(why: &str) -> Mode {
+    emit(json!({"ev": "listening", "why": why}));
+    Mode::Listening { since: Instant::now(), spoke: false, why: why.to_string() }
+}
+
+fn idle() -> Mode {
+    emit(json!({"ev": "idle"}));
+    Mode::Idle
+}
+
+/// The wake word at the start of a piece of speech: Whisper reads the first 3 seconds (cheap); only when the name is
+/// there is the whole piece read, and what was said after the name is returned (empty when the user only woke it).
+fn wake_in(ears: &Ears, piece: &[f32]) -> Option<engine::Heard> {
+    let head_len = (3 * RATE) as usize;
+    let head = ears.hear(&piece[..piece.len().min(head_len)]);
+    let rest = engine::wake_split(&head.text)?;
+    if piece.len() <= head_len {
+        return Some(engine::Heard { text: rest, lang: head.lang });
+    }
+    let full = ears.hear(piece);
+    let text = engine::wake_split(&full.text).unwrap_or(full.text);
+    Some(engine::Heard { text, lang: full.lang })
+}
+
+/// Pieces of finished speech, heard; noise Whisper turns into "Thank you." is not something the user said.
+fn hear_pieces(ears: &Ears, pieces: Vec<Vec<f32>>) -> Option<engine::Heard> {
+    if pieces.is_empty() {
+        return None;
+    }
+    let all: Vec<f32> = pieces.concat();
+    let heard = ears.hear(&all);
+    if engine::is_noise(&heard.text) {
+        emit(json!({"ev": "noise", "text": heard.text}));
+        return None;
+    }
+    Some(heard)
+}
+
+/// Listening with no speech for a while ends the conversation; so does a long wait for Qanuvi's answer.
+fn check_quiet(mode: &mut Mode, s: &Settings) {
+    match mode {
+        Mode::Listening { since, spoke, why } => {
+            if !*spoke && since.elapsed() >= Duration::from_millis(s.quiet_ms) {
+                emit(json!({"ev": "nothing", "why": why}));
+                *mode = idle();
+            } else if *spoke && since.elapsed() >= Duration::from_secs(45) {
+                emit(json!({"ev": "nothing", "why": "too long"}));
+                *mode = idle();
+            }
+        }
+        Mode::Waiting { since } => {
+            if since.elapsed() >= Duration::from_secs(600) {
+                *mode = idle();
+            }
+        }
+        _ => {}
+    }
+}
+
+/// `say` test: speak a text and wait until it was played (or write it to a file).
+pub fn say(models: &Path, text: &str, s: &Settings, to_file: Option<&Path>) -> Result<(), String> {
+    let mouth = Mouth::new(models)?;
+    let t = Instant::now();
+    let mut all = Vec::new();
+    for piece in engine::sentences(text) {
+        all.extend(mouth.say(&piece, s.voice, s.speed, &s.speak_lang));
+    }
+    let made = t.elapsed().as_millis();
+    if let Some(f) = to_file {
+        if !sherpa_onnx::write(&f.to_string_lossy(), &all, mouth.rate()) {
+            return Err("cannot write the sound file".into());
+        }
+    } else {
+        let mut p = Playing::start(&s.speaker, mouth.rate())?;
+        p.push(&all);
+        while !p.done() {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    emit(json!({"ev": "said", "ms": made, "secs": all.len() as f32 / mouth.rate() as f32, "rate": mouth.rate()}));
+    Ok(())
+}
+
+/// `hear` test: what is said in a sound file, and whether the wake word is in it.
+pub fn hear(models: &Path, wav: &Path, s: &Settings) -> Result<(), String> {
+    let wave = sherpa_onnx::Wave::read(&wav.to_string_lossy()).ok_or("cannot read the sound file")?;
+    let samples = match sherpa_onnx::LinearResampler::create(wave.sample_rate(), RATE) {
+        Some(r) if wave.sample_rate() != RATE => r.resample(wave.samples(), true),
+        _ => wave.samples().to_vec(),
+    };
+    let ears = Ears::new(models, &s.listen_lang)?;
+    let t = Instant::now();
+    let h = ears.hear(&samples);
+    let ms = t.elapsed().as_millis() as u64;
+    let after = wake_in(&ears, &samples).map(|w| w.text);
+    emit(json!({"ev": "heard", "text": h.text, "lang": h.lang, "wake": after.is_some(), "after_wake": after, "ms": ms}));
+    Ok(())
+}

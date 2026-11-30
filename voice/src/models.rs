@@ -1,0 +1,190 @@
+//! The voice models: which ones, where they come from, and putting them in place. Each one is fetched from Qanuvi's
+//! mirror on qanuvi.com first and from its upstream release when the mirror does not have it; both are the very same
+//! file, so one sha256 checks either. Archives are unpacked keeping only the files the helper uses, then deleted.
+
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+pub const MIRROR: &str = "https://download.qanuvi.com/voice/models/";
+const UPSTREAM: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/";
+
+pub struct Item {
+    /// The folder it goes to under the models folder.
+    pub dir: &'static str,
+    /// The file name (the same on the mirror and upstream).
+    pub file: &'static str,
+    /// The upstream release tag.
+    pub tag: &'static str,
+    pub sha256: &'static str,
+    pub size: u64,
+    /// (name inside the archive, name it is kept as). Empty for a plain file kept as is.
+    pub keep: &'static [(&'static str, &'static str)],
+}
+
+pub const ITEMS: &[Item] = &[
+    Item {
+        dir: "vad",
+        file: "silero_vad_v5.onnx",
+        tag: "asr-models",
+        sha256: "6b99cbfd39246b6706f98ec13c7c50c6b299181f2474fa05cbc8046acc274396",
+        size: 2_313_101,
+        keep: &[],
+    },
+    Item {
+        dir: "whisper",
+        file: "sherpa-onnx-whisper-base.tar.bz2",
+        tag: "asr-models",
+        sha256: "911b2083efd7c0dca2ac3b358b75222660dc09fb716d64fbfc417ba6c99ff3de",
+        size: 207_557_382,
+        keep: &[
+            ("base-encoder.int8.onnx", "encoder.onnx"),
+            ("base-decoder.int8.onnx", "decoder.onnx"),
+            ("base-tokens.txt", "tokens.txt"),
+        ],
+    },
+    Item {
+        dir: "tts",
+        file: "sherpa-onnx-supertonic-3-tts-int8-2026-05-11.tar.bz2",
+        tag: "tts-models",
+        sha256: "82fa96f91c4ef8abaae3a14a3f4153facf88bed821d1f7331cec2700f432c427",
+        size: 128_774_318,
+        keep: &[
+            ("duration_predictor.int8.onnx", "duration_predictor.onnx"),
+            ("text_encoder.int8.onnx", "text_encoder.onnx"),
+            ("vector_estimator.int8.onnx", "vector_estimator.onnx"),
+            ("vocoder.int8.onnx", "vocoder.onnx"),
+            ("tts.json", "tts.json"),
+            ("unicode_indexer.bin", "unicode_indexer.bin"),
+            ("voice.bin", "voice.bin"),
+            ("LICENSE", "LICENSE"),
+        ],
+    },
+];
+
+pub fn total_size() -> u64 {
+    ITEMS.iter().map(|i| i.size).sum()
+}
+
+fn done_mark(models: &Path, item: &Item) -> PathBuf {
+    models.join(item.dir).join(".done")
+}
+
+pub fn is_ready(models: &Path, item: &Item) -> bool {
+    fs::read_to_string(done_mark(models, item)).is_ok_and(|s| s.trim() == item.sha256)
+}
+
+pub fn all_ready(models: &Path) -> bool {
+    ITEMS.iter().all(|i| is_ready(models, i))
+}
+
+pub fn path(models: &Path, dir: &str, name: &str) -> String {
+    models.join(dir).join(name).to_string_lossy().into_owned()
+}
+
+/// Fetch and put in place every model that is not there yet, saying progress as JSON lines.
+pub fn setup(models: &Path, mirror: &str, emit: &dyn Fn(serde_json::Value)) -> Result<(), String> {
+    fs::create_dir_all(models).map_err(|e| format!("cannot make {}: {e}", models.display()))?;
+    let total = total_size();
+    let mut before: u64 = ITEMS.iter().filter(|i| is_ready(models, i)).map(|i| i.size).sum();
+    for item in ITEMS {
+        if is_ready(models, item) {
+            continue;
+        }
+        let part = models.join(format!("{}.part", item.file));
+        let mirror_url = format!("{}{}", mirror.trim_end_matches('/').to_string() + "/", item.file);
+        let upstream_url = format!("{UPSTREAM}{}/{}", item.tag, item.file);
+        let mut last_err = String::new();
+        let mut got = false;
+        for (from, url) in [("qanuvi.com", mirror_url.as_str()), ("upstream", upstream_url.as_str())] {
+            match download(url, &part, item, |done| {
+                emit(json!({"ev": "setup", "file": item.dir, "from": from, "done": before + done, "total": total}))
+            }) {
+                Ok(()) => {
+                    got = true;
+                    break;
+                }
+                Err(e) => {
+                    let _ = fs::remove_file(&part);
+                    last_err = format!("{from}: {e}");
+                    emit(json!({"ev": "setup_note", "file": item.dir, "msg": last_err}));
+                }
+            }
+        }
+        if !got {
+            return Err(format!("could not fetch the {} model ({last_err})", item.dir));
+        }
+        let dest = models.join(item.dir);
+        let _ = fs::remove_dir_all(&dest);
+        fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
+        if item.keep.is_empty() {
+            fs::rename(&part, dest.join(item.file)).map_err(|e| e.to_string())?;
+        } else {
+            unpack(&part, &dest, item)?;
+            let _ = fs::remove_file(&part);
+        }
+        fs::write(done_mark(models, item), item.sha256).map_err(|e| e.to_string())?;
+        before += item.size;
+    }
+    emit(json!({"ev": "setup_done", "total": total}));
+    Ok(())
+}
+
+fn download(url: &str, part: &Path, item: &Item, progress: impl Fn(u64)) -> Result<(), String> {
+    let resp = ureq::get(url).call().map_err(|e| e.to_string())?;
+    let mut reader = resp.into_body().into_reader();
+    let mut out = fs::File::create(part).map_err(|e| e.to_string())?;
+    let mut hash = Sha256::new();
+    let mut buf = vec![0u8; 256 * 1024];
+    let mut done: u64 = 0;
+    let mut last = Instant::now();
+    loop {
+        let n = reader.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buf[..n]);
+        out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+        done += n as u64;
+        if done > item.size + 1024 * 1024 {
+            return Err("the file is larger than expected".into());
+        }
+        if last.elapsed().as_millis() >= 300 {
+            progress(done);
+            last = Instant::now();
+        }
+    }
+    out.flush().map_err(|e| e.to_string())?;
+    let got: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    if got != item.sha256 {
+        return Err(format!("checksum does not match ({got})"));
+    }
+    progress(done);
+    Ok(())
+}
+
+fn unpack(archive: &Path, dest: &Path, item: &Item) -> Result<(), String> {
+    let file = fs::File::open(archive).map_err(|e| e.to_string())?;
+    let mut tar = tar::Archive::new(bzip2::read::BzDecoder::new(std::io::BufReader::new(file)));
+    let mut kept = 0;
+    for entry in tar.entries().map_err(|e| e.to_string())? {
+        let mut entry = entry.map_err(|e| e.to_string())?;
+        let name = entry
+            .path()
+            .ok()
+            .and_then(|p| p.file_name().map(|f| f.to_string_lossy().into_owned()))
+            .unwrap_or_default();
+        if let Some((_, keep_as)) = item.keep.iter().find(|(inside, _)| *inside == name) {
+            let mut out = fs::File::create(dest.join(keep_as)).map_err(|e| e.to_string())?;
+            std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+            kept += 1;
+        }
+    }
+    if kept != item.keep.len() {
+        return Err(format!("the {} archive is missing files ({kept} of {})", item.dir, item.keep.len()));
+    }
+    Ok(())
+}

@@ -1,0 +1,7 @@
+# The engine's prebuilt Windows libraries use the static C runtime (/MT), so this helper does too. Its own crate and
+# target folder keep that away from the app and master builds.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
