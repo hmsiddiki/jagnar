@@ -224,12 +224,7 @@ pub fn start(ep: &Endpoint, custom: Option<&str>) -> Result<(), String> {
         .map_err(|e| format!("{program} could not start: {e}"))?;
     let until = Instant::now() + Duration::from_secs(60);
     while Instant::now() < until {
-        // Any answer counts, a refused key included (the window then asks for the key).
-        let answered = match crate::llm::list_models(ep, false) {
-            Ok(_) => true,
-            Err(e) => !e.contains("could not be reached"),
-        };
-        if answered {
+        if answers(ep) {
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(700));
@@ -238,6 +233,14 @@ pub fn start(ep: &Endpoint, custom: Option<&str>) -> Result<(), String> {
         "{program} was started but {} did not answer within a minute. Its own window or log may say why.",
         ep.url
     ))
+}
+
+/// The server at the endpoint answers: any answer counts, a refused key included (the window then asks for the key).
+pub fn answers(ep: &Endpoint) -> bool {
+    match crate::llm::list_models(ep, false) {
+        Ok(_) => true,
+        Err(e) => !e.contains("could not be reached"),
+    }
 }
 
 /// The key in OmniRoute's answer to "create an API key" (top level or under data), if there is one.

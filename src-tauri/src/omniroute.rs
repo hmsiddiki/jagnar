@@ -346,6 +346,11 @@ pub fn connect(ep: &Endpoint) -> Result<(), String> {
             crate::model_keys::env_only(&ep.id)
         ));
     }
+    // o2a-6: the free AI setup asked a freshly installed OmniRoute for a key before anything had started it; it is
+    // started first when it does not answer (as the setup promises: "started and run by Qanuvi").
+    if !crate::local_servers::answers(ep) {
+        crate::local_servers::start(ep, None)?;
+    }
     let key = crate::local_servers::omniroute_new_key(ep)?;
     crate::model_keys::set(&ep.id, &key)
 }
