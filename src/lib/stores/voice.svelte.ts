@@ -81,6 +81,10 @@ class Voice {
   /** idle, listening, waiting (thinking), speaking, muted, setup, starting, off */
   state = $state("off");
   level = $state(0);
+  /** How loud its own speech is now (the assistant orb moves with it). */
+  outLevel = $state(0);
+  /** What it is saying now. */
+  said = $state("");
   progress = $state<{ done: number; total: number; file: string } | null>(null);
   error = $state("");
   heard = $state("");
@@ -142,6 +146,13 @@ class Voice {
         break;
       case "speaking":
         this.state = "speaking";
+        if (typeof e.text === "string") this.said = e.text;
+        break;
+      case "out_level":
+        this.outLevel = Number(e.v ?? 0);
+        break;
+      case "spoke":
+        this.outLevel = 0;
         break;
       case "nothing":
         this.history = [];
@@ -203,6 +214,7 @@ class Voice {
   }
 
   speak(text: string, thenListen: boolean, id = String(Date.now())): Promise<void> {
+    this.said = text.replace(/[*_#`>]/g, "").trim();
     return callThisPc<void>("voice_speak", { text, thenListen, id });
   }
 

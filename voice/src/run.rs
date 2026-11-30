@@ -234,6 +234,10 @@ pub fn run(opts: Options) -> Result<(), String> {
     let mut chime: Option<Out> = None;
     let mut chime_until = Instant::now();
     let mut was_listening = false;
+    // How loud its own speech is as it plays (for the window's assistant orb): (when, level), and when the queued
+    // speech ends.
+    let mut out_env: VecDeque<(Instant, f32)> = VecDeque::new();
+    let mut play_clock = Instant::now();
 
     emit(json!({
         "ev": "ready",
@@ -275,6 +279,23 @@ pub fn run(opts: Options) -> Result<(), String> {
             chime = Some(c);
         }
         was_listening = now_listening;
+        // Its own speech level, said as it plays.
+        if matches!(mode, Mode::Speaking { .. }) {
+            let mut last = None;
+            while out_env.front().is_some_and(|(at, _)| *at <= Instant::now()) {
+                last = out_env.pop_front().map(|(_, v)| v);
+            }
+            if let Some(v) = last {
+                emit(json!({"ev": "out_level", "v": v}));
+            }
+        } else {
+            // Stopped or done: the next speech starts now, not after what was cut off.
+            play_clock = Instant::now();
+            if !out_env.is_empty() {
+                out_env.clear();
+                emit(json!({"ev": "out_level", "v": 0.0}));
+            }
+        }
         if chime.as_ref().is_some_and(|c| c.done()) && Instant::now() >= chime_until {
             chime = None;
         }
@@ -286,6 +307,13 @@ pub fn run(opts: Options) -> Result<(), String> {
                 let text = left.pop_front().unwrap();
                 let samples = mouth.say(&text, s.voice, s.speed, &s.speak_lang);
                 o.push(&samples, mouth.rate());
+                let start = play_clock.max(Instant::now());
+                let step = (mouth.rate() as usize * 80) / 1000;
+                for (i, c) in samples.chunks(step.max(1)).enumerate() {
+                    let rms = (c.iter().map(|x| x * x).sum::<f32>() / c.len() as f32).sqrt();
+                    out_env.push_back((start + Duration::from_millis(80 * i as u64), (rms * 5.0).min(1.0)));
+                }
+                play_clock = start + Duration::from_secs_f32(samples.len() as f32 / mouth.rate() as f32);
             } else if left.is_empty() && o.done() {
                 emit(json!({"ev": "spoke", "id": id, "interrupted": false}));
                 let follow = *then_listen;

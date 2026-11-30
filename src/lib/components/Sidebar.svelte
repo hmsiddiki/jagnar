@@ -5,6 +5,7 @@
   import Ellipsis from "@lucide/svelte/icons/ellipsis";
   import ProjectPanel from "./ProjectPanel.svelte";
   import MachineSwitcher from "./MachineSwitcher.svelte";
+  import AssistantOrb from "./AssistantOrb.svelte";
   import { panel, type PanelView } from "$lib/stores/panel.svelte";
   import LayoutGrid from "@lucide/svelte/icons/layout-grid";
   import Files from "@lucide/svelte/icons/files";
@@ -145,6 +146,7 @@
 {/if}
 
 <nav class="sidebar" class:collapsed aria-label="Main">
+  <AssistantOrb {collapsed} />
   <MachineSwitcher {collapsed} onmanage={() => navigate("servers")} />
 
   <div class="modes" class:vertical={collapsed} role="tablist" aria-label="Sidebar">
