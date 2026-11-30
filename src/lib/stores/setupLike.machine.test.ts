@@ -76,3 +76,23 @@ describe("set up like my other device", () => {
     expect(needsKey("The site could not be reached")).toBe(false);
   });
 });
+
+describe("su1: the card stays until it is closed", () => {
+  it("shows its summary after copying, though copying answered the offer", async () => {
+    invoke.mockImplementation((cmd, args) => {
+      const n = nameOf(cmd, args);
+      if (n === "setup_copies") return Promise.resolve([copy]);
+      if (n === "setup_apply") return Promise.resolve({ settings: 3, keys: [], keyProblems: [] });
+      if (n === "settings_get") return Promise.resolve({ setupOffer: "done" });
+      return Promise.resolve(null);
+    });
+    setupLike.close();
+    await setupLike.load();
+    expect(setupLike.card).toBe(true);
+    await setupLike.apply("abc.qxs", true, false);
+    expect(setupLike.offered, "copying answered the offer").toBe(false);
+    expect(setupLike.card, "the summary still shows").toBe(true);
+    setupLike.close();
+    expect(setupLike.card).toBe(false);
+  });
+});

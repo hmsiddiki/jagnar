@@ -22,6 +22,7 @@
   // O1-D: the account's devices, loaded when a signed-in account shows (and again for another shown machine).
   let signedIn = $derived(account.account ? `${switcher.shown ?? ""}|${account.account.user_id}` : "");
   $effect(() => {
+    setupLike.close();
     if (signedIn) {
       void account.loadDevices();
       // O1-S: the account's other devices' set-ups, for the offer and "Set up like another device…".
@@ -100,10 +101,11 @@
       {/if}
     </div>
 
-    {#if settingUp || setupLike.offered}
+    {#if settingUp || setupLike.card}
       <SetupLike
         onclose={() => {
           settingUp = false;
+          setupLike.close();
           void setupLike.load();
         }}
       />
@@ -146,7 +148,7 @@
     {/if}
     {#if shownError(account.devicesError)}<p class="error">{shownError(account.devicesError)}</p>{/if}
 
-    {#if setupLike.copies.length && !settingUp && !setupLike.offered}
+    {#if setupLike.copies.length && !settingUp && !setupLike.card}
       <p class="muted small">
         <button type="button" class="link" onclick={() => (settingUp = true)}>Set up like another device…</button>
       </p>

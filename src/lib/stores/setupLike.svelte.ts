@@ -80,6 +80,7 @@ class SetupLikeStore {
       if (shown === this.#shown) {
         this.copies = list;
         this.error = "";
+        if (this.offered) this.held = true;
       }
     } catch (e) {
       if (shown !== this.#shown) return;
@@ -94,12 +95,28 @@ class SetupLikeStore {
     return settings.value.setupOffer === "" && this.copies.length > 0;
   }
 
+  /**
+   * su1: the card is shown while offered and, once shown, until it is closed: copying answers the offer, which hid the
+   * card before its summary of what was done and what is left.
+   */
+  held = $state(false);
+
+  get card(): boolean {
+    return this.held || this.offered;
+  }
+
+  /** The card was closed (or another machine or account is shown). */
+  close(): void {
+    this.held = false;
+  }
+
   preview(file: string): Promise<SetupPreview> {
     return invoke<SetupPreview>("setup_preview", { file });
   }
 
   /** Copies the set-up once; the window then reads the machine's settings again. */
   async apply(file: string, withSettings: boolean, withKeys: boolean): Promise<SetupApplied> {
+    this.held = true;
     await settings.flushed();
     const done = await invoke<SetupApplied>("setup_apply", { file, settings: withSettings, keys: withKeys });
     await settings.loadMachine();
