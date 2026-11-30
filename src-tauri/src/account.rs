@@ -316,6 +316,9 @@ struct Pending {
     at: Instant,
 }
 
+/// rt1: renewals of a sign-in, one at a time in this program (every Accounts shares the kept token).
+static REFRESHING: Mutex<()> = Mutex::new(());
+
 pub struct Accounts {
     keep: Keep,
     session: Mutex<Option<Session>>,
@@ -594,19 +597,33 @@ impl Accounts {
         });
     }
 
+    /// The access token of the session when it belongs to this refresh token and has not run out.
+    fn current(&self, site: &str, refresh: &str) -> Option<String> {
+        let s = self.session.lock().unwrap_or_else(|e| e.into_inner());
+        s.as_ref()
+            .filter(|s| s.site == site && s.refresh == refresh && s.expires > Instant::now())
+            .map(|s| s.access.clone())
+    }
+
     /// A valid access token for a browser sign-in: the current one, or a new one from the refresh token (which is
     /// one-use, so the new refresh token replaces it).
     fn access(&self, site: &str, client_id: &str, refresh: &str) -> Result<String, String> {
-        {
-            let s = self.session.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(s) = s.as_ref()
-                && s.site == site
-                && s.refresh == refresh
-                && s.expires > Instant::now()
-            {
-                return Ok(s.access.clone());
-            }
+        if let Some(a) = self.current(site, refresh) {
+            return Ok(a);
         }
+        // rt1: one renewal at a time. Two calls at once (the devices list and the memory look when synced memory was
+        // turned on) each renewed with the same one-use token; the site took both, this machine kept the token that
+        // was not the site's, and its next renewal looked like a stolen copy: the site ended the sign-in. Under the
+        // lock the kept token is read again: a call that waited uses what the one before it got.
+        let _one = REFRESHING.lock().unwrap_or_else(|e| e.into_inner());
+        let refresh = match self.keep.read(site) {
+            Some(Kept::Browser { refresh }) => refresh,
+            _ => refresh.to_string(),
+        };
+        if let Some(a) = self.current(site, &refresh) {
+            return Ok(a);
+        }
+        let refresh = refresh.as_str();
         let (status, v) = post_form(
             &format!("{site}/api/qlopy/v1/oauth/token"),
             &[
@@ -1412,6 +1429,41 @@ mod tests {
             fresh.me_at(&site, "qanuvi-test").unwrap_err(),
             "Not signed in."
         );
+    }
+
+    /// rt1: calls at once with a run-out access token renew the sign-in once; the others use what it got. Before,
+    /// each renewed with the same one-use token and the site ended the sign-in (This PC signed out, 2026-11-30).
+    #[test]
+    fn calls_at_once_renew_the_sign_in_once() {
+        let (site, log) = fake_site();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(KEPT_FILE);
+        let a = std::sync::Arc::new(Accounts::in_file(file.clone()));
+        a.keep
+            .write(
+                &site,
+                &Kept::Browser {
+                    refresh: "r1".into(),
+                },
+            )
+            .unwrap();
+        let calls: Vec<_> = (0..4)
+            .map(|_| {
+                let (a, site) = (a.clone(), site.clone());
+                std::thread::spawn(move || a.me_at(&site, "qanuvi-test").map(|w| w.name))
+            })
+            .collect();
+        for c in calls {
+            assert_eq!(c.join().unwrap().unwrap(), "Test Owner");
+        }
+        let renewals = log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| *c == "refresh_token")
+            .count();
+        assert_eq!(renewals, 1, "renewed once");
+        assert!(file.exists(), "still signed in");
     }
 
     /// `qanuvi-master login`: an application password is checked at the site before it is kept, sent as HTTP Basic,
