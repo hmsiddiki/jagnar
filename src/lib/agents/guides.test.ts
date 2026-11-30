@@ -196,6 +196,27 @@ describe("O2-A one-yes free AI setup", () => {
     expect(q).toContain("winget install Ollama.Ollama");
     expect(q).toContain("npm install -g omniroute");
     expect(q).toContain("someone there has to click Yes");
+    expect(q).not.toContain("password");
+  });
+
+  it("o2a-3: ticks local models only where they are good enough for coding, and names Linux's password", async () => {
+    const { localTicked, oneYesQuestion } = await import("./guides");
+    expect(localTicked("coding", false, true)).toBe(true);
+    expect(localTicked("coding", true, false)).toBe(true);
+    expect(localTicked("coding", false, false)).toBe(false);
+    expect(localTicked("questions", true, true)).toBe(false);
+    expect(localTicked("none", true, true)).toBe(false);
+    expect(localTicked(undefined, true, true)).toBe(false);
+    const q = oneYesQuestion({
+      place: "neel-X390",
+      local: true,
+      localGb: 20,
+      openrouter: false,
+      openrouterKept: false,
+      omniroute: false,
+      installs: [{ name: "Ollama", line: "curl -fsSL https://ollama.com/install.sh | sh", admin: false }],
+    });
+    expect(q).toContain("asks for neel-X390's password once");
   });
 
   it("says nothing of installs or sign-ins that are not needed", async () => {

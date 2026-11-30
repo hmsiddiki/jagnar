@@ -16,7 +16,7 @@
   import ClaudeCodeSetup from "./ClaudeCodeSetup.svelte";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { errorText } from "$lib/api";
-  import { localVerdict, noneAnswered, oneYesQuestion, recommend } from "$lib/agents/guides";
+  import { localTicked, localVerdict, noneAnswered, oneYesQuestion, recommend } from "$lib/agents/guides";
   import { brain } from "$lib/stores/brain.svelte";
   import { guides } from "$lib/stores/guides.svelte";
   import { omni } from "$lib/stores/omniroute.svelte";
@@ -66,8 +66,8 @@
     await guides.loadMachine();
     tools = await invoke<Tools>("setup_tools").catch(() => null);
     room = await invoke<[number, number] | null>("machine_room").catch(() => null);
-    // Local is ticked only when it is useful here (O2-A: on a fresh setup whenever the machine is good enough).
-    want.local = verdict?.level !== "none" && (settings.value.brain.local || wizard.auto);
+    // o2a-3 (owner): local models start ticked only where they are good enough for coding; elsewhere the user ticks them.
+    want.local = localTicked(verdict?.level, settings.value.brain.local, wizard.auto);
     if (wizard.auto) {
       wizard.auto = false;
       await setUpEverything();

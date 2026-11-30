@@ -565,6 +565,19 @@ export function noneAnswered(failures: string[]): string {
   return `None of the free models answered the test, so none was added.${why} Try again later, or add another provider.`;
 }
 
+/**
+ * o2a-3 (owner, 2026-12-01): whether "a model on this computer" starts ticked in the free AI setup. Only where local
+ * models are good enough for coding work; elsewhere they stay off (the user can still tick them), so a one-yes run
+ * never downloads gigabytes of models that only answer questions.
+ */
+export function localTicked(
+  level: "none" | "questions" | "coding" | undefined,
+  chosen: boolean,
+  auto: boolean,
+): boolean {
+  return level === "coding" && (chosen || auto);
+}
+
 /** O2-A: what the one-yes free AI setup will do on a machine, for its one question. */
 export interface OneYes {
   place: string;
@@ -590,6 +603,11 @@ export function oneYesQuestion(o: OneYes): string {
   if (o.installs.length) {
     lines.push(`\nFirst it installs ${o.installs.map((i) => i.name).join(", ")}:`);
     for (const i of o.installs) lines.push(i.line);
+    // o2a-3: an installer piped to sh (Ollama on Linux) installs for every user and asks for the password.
+    if (o.installs.some((i) => /\|\s*(sudo\s+)?sh\b/.test(i.line)))
+      lines.push(
+        `It asks for ${o.place}'s password once (that installer installs for every user): type it in the terminal.`,
+      );
     if (o.installs.some((i) => i.admin))
       lines.push(`Windows asks for permission on ${o.place}'s own screen: someone there has to click Yes.`);
   }
