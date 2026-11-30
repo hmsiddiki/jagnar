@@ -50,6 +50,12 @@ fn usual_places(program: &str) -> Vec<PathBuf> {
         if let Some(local) = env("LOCALAPPDATA") {
             list.push(local.join("Programs").join("Ollama").join("ollama.exe"));
         }
+        // O2-E: Node.js unpacked for this user; npm puts global programs (omniroute) next to it.
+        if let Some(local) = env("LOCALAPPDATA") {
+            let node = local.join("Programs").join("nodejs");
+            list.push(node.join(format!("{program}.exe")));
+            list.push(node.join(format!("{program}.cmd")));
+        }
         if let Some(roaming) = env("APPDATA") {
             list.push(roaming.join("npm").join(format!("{program}.cmd")));
         }
@@ -66,11 +72,25 @@ fn usual_places(program: &str) -> Vec<PathBuf> {
         if let Some(home) = env("HOME") {
             list.push(home.join(".npm-global").join("bin").join(program));
             list.push(home.join(".local").join("bin").join(program));
+            // O2-E: Node.js unpacked for this user, with npm's global programs.
+            list.push(home.join(".local").join("node").join("bin").join(program));
         }
     }
     list.into_iter()
         .filter(|p| p.file_stem().is_some_and(|s| s == program))
         .collect()
+}
+
+/// O2-E: a program found in a Node.js unpacked for this user (npm, omniroute) starts with `env node`; that folder is
+/// not on the PATH Qanuvi started with, so the program's own folder goes first for it.
+pub(crate) fn own_dir_first(cmd: &mut Command, path: &std::path::Path) {
+    let Some(dir) = path.parent() else { return };
+    let now = std::env::var_os("PATH").unwrap_or_default();
+    let mut dirs = vec![dir.to_path_buf()];
+    dirs.extend(std::env::split_paths(&now));
+    if let Ok(p) = std::env::join_paths(dirs) {
+        cmd.env("PATH", p);
+    }
 }
 
 pub(crate) fn find(program: &str) -> Option<PathBuf> {
@@ -188,6 +208,7 @@ pub fn start(ep: &Endpoint, custom: Option<&str>) -> Result<(), String> {
     };
     crate::machine::check(&program, need)?;
     let mut cmd = Command::new(&path);
+    own_dir_first(&mut cmd, &path);
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -238,6 +259,7 @@ fn key_in(answer: &str) -> Option<String> {
 pub fn omniroute_available(ep: &Endpoint) -> Option<std::collections::HashSet<String>> {
     let path = find("omniroute")?;
     let mut cmd = Command::new(&path);
+    own_dir_first(&mut cmd, &path);
     cmd.args(["api", "models", "get-api-models", "--output", "json"])
         .stdin(Stdio::null());
     if let Some(port) = port_of(&ep.url) {
@@ -278,6 +300,7 @@ pub fn omniroute_new_key(ep: &Endpoint) -> Result<String, String> {
         std::env::temp_dir().join(format!("qanuvi-omniroute-{}.json", crate::llm::short_id()));
     std::fs::write(&body, r#"{"name":"Qanuvi"}"#).map_err(|e| e.to_string())?;
     let mut cmd = Command::new(&path);
+    own_dir_first(&mut cmd, &path);
     cmd.args([
         "api",
         "api-keys",
@@ -472,6 +495,68 @@ pub fn install_start(
     )
 }
 
+/// O2-E (Windows Sandbox): a script given to powershell.exe as one argument lost its double quotes on the way (the
+/// command line's own quoting), so it did not run; as -EncodedCommand (base64 of UTF-16LE) nothing is lost.
+pub(crate) fn encoded(script: &str) -> String {
+    use base64::Engine;
+    let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+/// O2-E: what the user reads before Node.js is installed on Windows (the script below does it).
+const NODE_WINDOWS_LINE: &str = "Node.js 24 LTS from nodejs.org into %LOCALAPPDATA%\\Programs\\nodejs, on your PATH (no admin rights needed)";
+/// The newest Node.js 24 LTS from nodejs.org's own list, its zip unpacked for this user, the user's PATH told. O2-E
+/// (Windows Sandbox): on Node.js 26 OmniRoute's native modules (better-sqlite3, keytar) had no ready builds and npm
+/// tried to compile them, which a clean machine cannot; 24 is in OmniRoute's supported range and has them.
+const NODE_WINDOWS: &str = r#"$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
+$a = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
+$all = Invoke-RestMethod https://nodejs.org/dist/index.json
+$v = ($all | Where-Object { $_.lts -and $_.version -like 'v24.*' } | Select-Object -First 1).version
+Write-Host "Node.js $v ($a) from nodejs.org"
+$base = Join-Path $env:LOCALAPPDATA 'Programs'; New-Item -ItemType Directory -Force $base | Out-Null
+$zip = Join-Path $env:TEMP "node-$v-win-$a.zip"
+Invoke-WebRequest "https://nodejs.org/dist/$v/node-$v-win-$a.zip" -OutFile $zip -UseBasicParsing
+$d = Join-Path $base 'nodejs'
+if (Test-Path $d) { Write-Host "$d is there already; it is left as it is."; exit 1 }
+Expand-Archive $zip $base -Force; Rename-Item (Join-Path $base "node-$v-win-$a") 'nodejs'; Remove-Item $zip
+$p = [Environment]::GetEnvironmentVariable('Path', 'User')
+if (-not ($p -split ';' | Where-Object { $_ -eq $d })) { [Environment]::SetEnvironmentVariable('Path', "$d;$p", 'User') }
+& (Join-Path $d 'node.exe') --version"#;
+
+/// O2-E: what the user reads before Node.js is installed on Linux or macOS.
+const NODE_UNIX_LINE: &str = "Node.js 24 LTS from nodejs.org into ~/.local/node, on your PATH from ~/.profile (no sudo needed)";
+/// The newest Node.js 24 LTS from nodejs.org's list (its tab file: column 10 is the LTS name or "-"), unpacked for
+/// this user (24 as on Windows: OmniRoute's native modules have ready builds for it).
+const NODE_UNIX: &str = r#"set -e
+case "$(uname -s)" in Linux) o=linux ;; Darwin) o=darwin ;; *) echo "No Node.js build for $(uname -s)"; exit 1 ;; esac
+case "$(uname -m)" in x86_64|amd64) a=x64 ;; aarch64|arm64) a=arm64 ;; *) echo "No Node.js build for $(uname -m)"; exit 1 ;; esac
+v=$(curl -fsSL https://nodejs.org/dist/index.tab | awk -F'\t' 'NR>1 && $10!="-" && $1 ~ /^v24\./ {print $1; exit}')
+echo "Node.js $v ($o-$a) from nodejs.org"
+d="$HOME/.local/node"
+if [ -e "$d" ]; then echo "$d is there already; it is left as it is."; exit 1; fi
+t=$(mktemp -d)
+curl -fsSL "https://nodejs.org/dist/$v/node-$v-$o-$a.tar.gz" | tar -xz -C "$t"
+mkdir -p "$HOME/.local"; mv "$t/node-$v-$o-$a" "$d"; rmdir "$t"
+for f in "$HOME/.profile" "$HOME/.zprofile"; do
+  if [ "$f" = "$HOME/.profile" ] || [ "$o" = darwin ]; then
+    grep -qs '.local/node/bin' "$f" || printf '\nexport PATH="$HOME/.local/node/bin:$PATH"\n' >> "$f"
+  fi
+done
+"$d/bin/node" --version"#;
+
+/// O2-E: what the user reads before Ollama is installed on a Windows without winget.
+const OLLAMA_WINDOWS_LINE: &str =
+    "Ollama's own installer from ollama.com, quietly, for you only (no admin rights needed)";
+const OLLAMA_WINDOWS: &str = r#"$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
+$f = Join-Path $env:TEMP 'OllamaSetup.exe'
+Write-Host 'Ollama from ollama.com'
+Invoke-WebRequest https://ollama.com/download/OllamaSetup.exe -OutFile $f -UseBasicParsing
+$p = Start-Process $f -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -PassThru
+$p.WaitForExit()
+Remove-Item $f
+if ($p.ExitCode -ne 0) { Write-Host "The installer ended with $($p.ExitCode)."; exit $p.ExitCode }
+& (Join-Path $env:LOCALAPPDATA 'Programs\Ollama\ollama.exe') --version"#;
+
 fn plan_for(
     tool: &str,
     os: &str,
@@ -522,36 +607,86 @@ fn plan_for(
         let npm = found("npm").ok_or("OmniRoute needs Node.js first (npm was not found).")?;
         let line = "npm install -g omniroute";
         return Ok(if os == "windows" {
-            // npm is a .cmd file there: run through cmd.
-            let mut args = words("/d /c");
-            args.push(npm);
-            args.extend(words("install -g omniroute"));
-            plan(line, "cmd.exe".into(), args, false)
+            // O2-E (Windows Sandbox): OmniRoute's native modules build with `node` by name, and a Node.js installed a
+            // moment ago is not on the PATH this master started with ("'node' is not recognized"): npm's folder
+            // first. Through PowerShell, encoded, so no quoting is lost (npm is a .cmd file; ' doubled for PowerShell).
+            let dir = std::path::Path::new(&npm)
+                .parent()
+                .map(|d| d.to_string_lossy().replace('\'', "''"))
+                .unwrap_or_default();
+            let script = format!(
+                "$env:Path = '{dir};' + $env:Path\n& '{}' install -g omniroute\nexit $LASTEXITCODE",
+                npm.replace('\'', "''")
+            );
+            plan(
+                line,
+                "powershell.exe".into(),
+                vec![
+                    "-NoProfile".into(),
+                    "-ExecutionPolicy".into(),
+                    "Bypass".into(),
+                    "-EncodedCommand".into(),
+                    encoded(&script),
+                ],
+                false,
+            )
         } else {
-            plan(line, npm, words("install -g omniroute"), false)
+            // O2-E: npm starts with `env node`; a Node.js in the user's folder is not on PATH yet: its folder first.
+            let dir = std::path::Path::new(&npm)
+                .parent()
+                .map(|d| d.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let script = format!("PATH=\"{dir}:$PATH\" \"{npm}\" install -g omniroute");
+            plan(line, "/bin/sh".into(), vec!["-c".into(), script], false)
         });
     }
+    // O2-E: Node.js for this user only, from nodejs.org (no admin prompt, no sudo; Windows Sandbox and servers have no
+    // winget or package manager Qanuvi may use): the newest LTS, unpacked into the user's folder and put on the user's
+    // PATH for new programs; Qanuvi finds it there at once (usual_places).
+    if tool == "node" {
+        if os == "windows" {
+            return Ok(plan(
+                NODE_WINDOWS_LINE,
+                "powershell.exe".into(),
+                vec![
+                    "-NoProfile".into(),
+                    "-ExecutionPolicy".into(),
+                    "Bypass".into(),
+                    "-EncodedCommand".into(),
+                    encoded(NODE_WINDOWS),
+                ],
+                false,
+            ));
+        }
+        found("curl").ok_or_else(|| link(tool))?;
+        found("tar").ok_or_else(|| link(tool))?;
+        return Ok(plan(
+            NODE_UNIX_LINE,
+            "/bin/sh".into(),
+            vec!["-c".into(), NODE_UNIX.into()],
+            false,
+        ));
+    }
     if os == "windows" {
-        let winget = found("winget").ok_or_else(|| link(tool))?;
-        let (id, scope) = if tool == "ollama" {
-            ("Ollama.Ollama", " --scope user")
-        } else {
-            ("OpenJS.NodeJS.LTS", "")
+        // Ollama for this user only: winget when there is one, else Ollama's own installer, quietly.
+        let Some(winget) = found("winget") else {
+            return Ok(plan(
+                OLLAMA_WINDOWS_LINE,
+                "powershell.exe".into(),
+                vec![
+                    "-NoProfile".into(),
+                    "-ExecutionPolicy".into(),
+                    "Bypass".into(),
+                    "-EncodedCommand".into(),
+                    encoded(OLLAMA_WINDOWS),
+                ],
+                false,
+            ));
         };
         // The user said yes after reading what it installs: winget's source and package terms are accepted;
         // --silent keeps the installer's own window from waiting on this machine's screen.
-        let rest = format!(
-            "install --id {id} -e{scope} --accept-source-agreements --accept-package-agreements --silent"
-        );
-        return Ok(plan(
-            &format!("winget {rest}"),
-            winget,
-            words(&rest),
-            tool == "node",
-        ));
-    }
-    if tool == "node" {
-        return Err(link(tool));
+        let rest = "install --id Ollama.Ollama -e --scope user --accept-source-agreements --accept-package-agreements --silent";
+        return Ok(plan(&format!("winget {rest}"), winget, words(rest), false));
     }
     if os == "macos" {
         let brew = found("brew").ok_or_else(|| link(tool))?;
@@ -712,13 +847,25 @@ mod tests {
         assert_eq!(key("{\"error\":\"no\"}"), None);
         assert_eq!(key("no json at all"), None);
     }
+    fn decoded(b64: &str) -> String {
+        use base64::Engine;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .unwrap();
+        let units: Vec<u16> = bytes
+            .chunks(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        String::from_utf16(&units).unwrap()
+    }
+
     fn with(names: &'static [&'static str]) -> impl Fn(&str) -> Option<String> {
         move |p: &str| names.contains(&p).then(|| format!("/found/{p}"))
     }
 
     #[test]
     fn plans_an_install_for_each_system() {
-        // Windows: Ollama for the user only (no permission prompt), Node.js needs Windows' permission.
+        // Windows: Ollama for the user only (no permission prompt); O2-E: Node.js for the user only too.
         let w = with(&["winget", "npm"]);
         let o = plan_for("ollama", "windows", &w).unwrap();
         assert!(
@@ -731,16 +878,35 @@ mod tests {
         assert_eq!(o.program, "/found/winget");
         assert_eq!(o.args[0], "install");
         let n = plan_for("node", "windows", &w).unwrap();
-        assert!(n.admin && !n.line.contains("--scope"), "{}", n.line);
+        assert!(!n.admin && n.program == "powershell.exe", "{}", n.line);
+        assert_eq!(n.args[n.args.len() - 2], "-EncodedCommand");
+        assert_eq!(decoded(n.args.last().unwrap()), NODE_WINDOWS);
+        // O2-E: no winget either (Windows Sandbox): Node.js the same way.
+        assert_eq!(plan_for("node", "windows", &with(&[])).unwrap(), n);
         let r = plan_for("omniroute", "windows", &w).unwrap();
         assert_eq!(r.line, "npm install -g omniroute");
-        assert_eq!(r.program, "cmd.exe");
-        assert_eq!(r.args[..3], ["/d", "/c", "/found/npm"]);
-        // No winget: where to get it.
+        assert_eq!(r.program, "powershell.exe");
         assert_eq!(
-            plan_for("ollama", "windows", &with(&[])).unwrap_err(),
-            "link:https://ollama.com/download"
+            decoded(r.args.last().unwrap()),
+            "$env:Path = '/found;' + $env:Path\n& '/found/npm' install -g omniroute\nexit $LASTEXITCODE"
         );
+        // A ' in a user name is doubled for PowerShell.
+        let q = |p: &str| (p == "npm").then(|| "C:\\Users\\O'Neil\\nodejs\\npm.cmd".to_string());
+        assert!(
+            decoded(
+                plan_for("omniroute", "windows", &q)
+                    .unwrap()
+                    .args
+                    .last()
+                    .unwrap()
+            )
+            .contains("O''Neil")
+        );
+        // No winget: Ollama's own installer, quietly, for the user only.
+        let ow = plan_for("ollama", "windows", &with(&[])).unwrap();
+        assert!(!ow.admin && ow.program == "powershell.exe");
+        // Double quotes and all, unchanged (O2-E: as one -Command argument they were lost).
+        assert_eq!(decoded(ow.args.last().unwrap()), OLLAMA_WINDOWS);
         // Mac: Homebrew; Linux: Ollama's script through sh (sudo asks in the terminal).
         let m = plan_for("ollama", "macos", &with(&["brew"])).unwrap();
         assert_eq!(
@@ -753,17 +919,28 @@ mod tests {
             l.args,
             ["-c", "curl -fsSL https://ollama.com/install.sh | sh"]
         );
-        // Node.js on Mac and Linux: by hand.
-        assert_eq!(
-            plan_for("node", "linux", &with(&["curl"])).unwrap_err(),
-            "link:https://nodejs.org"
+        // O2-E: Node.js on Linux and Mac into ~/.local/node from nodejs.org (no sudo); by hand without curl or tar.
+        let nl = plan_for("node", "linux", &with(&["curl", "tar"])).unwrap();
+        assert_eq!((nl.program.as_str(), nl.admin), ("/bin/sh", false));
+        assert!(
+            nl.args[1].contains("nodejs.org/dist/index.tab") && nl.args[1].contains(".local/node")
         );
         assert_eq!(
-            plan_for("node", "macos", &with(&["brew"])).unwrap_err(),
+            plan_for("node", "macos", &with(&["curl", "tar"])).unwrap(),
+            nl
+        );
+        assert_eq!(
+            plan_for("node", "linux", &with(&["tar"])).unwrap_err(),
             "link:https://nodejs.org"
         );
+        // npm from a Node.js in the user's folder: its folder on PATH first (npm starts with env node).
         let u = plan_for("omniroute", "linux", &with(&["npm"])).unwrap();
-        assert_eq!((u.program.as_str(), u.args.len()), ("/found/npm", 3));
+        assert_eq!(u.program, "/bin/sh");
+        assert_eq!(
+            u.args[1],
+            "PATH=\"/found:$PATH\" \"/found/npm\" install -g omniroute"
+        );
+        assert_eq!(u.line, "npm install -g omniroute");
         assert!(
             plan_for("omniroute", "linux", &with(&[]))
                 .unwrap_err()

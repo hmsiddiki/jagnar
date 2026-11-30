@@ -48,6 +48,7 @@ fn run(
     let path = crate::local_servers::find("omniroute")
         .ok_or("OmniRoute is not installed on this computer.")?;
     let mut cmd = Command::new(&path);
+    crate::local_servers::own_dir_first(&mut cmd, &path);
     cmd.args(args)
         .stdin(if input.is_some() {
             Stdio::piped()
