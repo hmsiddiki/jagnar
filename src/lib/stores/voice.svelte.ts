@@ -264,7 +264,12 @@ class Voice {
       .slice(-6)
       .map((h) => `User: ${h.user}\nQanuvi: ${h.said}`)
       .join("\n");
-    const prompt = `${past ? `The talk so far:\n${past}\n\n` : ""}The user is working in: ${place || "no project"}.\nThe user says now: ${text}`;
+    // Answers come in the language the user picked for speaking (Settings, Voice), not in whatever script the
+    // listener wrote: with the language found by itself it wrote English as Chinese or Arabic and the answers
+    // followed (owner, 2026-12-01).
+    const code = this.status?.settings.speak_lang || "en";
+    const language = SPEAK_LANGS.find(([c]) => c === code)?.[1] ?? "English";
+    const prompt = `${past ? `The talk so far:\n${past}\n\n` : ""}The user is working in: ${place || "no project"}.\nThe user's language: ${language}.\nThe user says now: ${text}`;
     let raw: string;
     try {
       // Free models when there are any; else the user's own agent (Claude Code), asked once with no tools.
@@ -310,7 +315,8 @@ export type VoiceReply =
   | { do: "fail"; say: string };
 
 export const VOICE_SYSTEM = `You are Qanuvi, a voice assistant on the user's computer. The user just spoke to you. Reply with one JSON object only:
-{"do":"answer","say":"..."} to answer them out loud: short, plain spoken words, no markdown, no lists, no code, in the language they spoke. This is the usual reply.
+{"do":"answer","say":"..."} to answer them out loud: short, plain spoken words, no markdown, no lists, no code. Always in the user's language given below, whatever language or script the words came in, unless they clearly ask you to use another language. This is the usual reply.
+The words come from a speech listener that can mishear: speech may arrive in a wrong script or as words that make no sense. Then say, in the user's language, that you did not catch it and ask them to say it again; never answer in that wrong language.
 {"do":"end","say":"..."} if they are done talking or ask you to stop listening (stop, that's all, bye, thanks that's it); say is a short goodbye.
 {"do":"read_on"} only if they ask to have the chat's replies read aloud from now on.
 {"do":"read_off"} only if they ask to stop reading the chat's replies aloud.
