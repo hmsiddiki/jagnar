@@ -8,6 +8,7 @@
 //!   --master               a master without a window (VPS): ~/.local/share/qanuvi -> ~/.local/share/jagnar
 //!   --force                go on although a Qanuvi program seems to be running
 //!   --no-secrets, --no-projects   leave the credential store / the projects' folders alone (tests on a copy)
+//!   --drop-old             after the copy, delete each Qanuvi secret whose Jagnar copy reads back the same
 //!
 //! What moves: the data folder (copied, then files named qanuvi... renamed and the addresses in its settings files
 //! and database rewritten to jagnar.com); on Windows the window's own storage; each project's .qanuvi folder (renamed
@@ -90,7 +91,7 @@ fn main() {
         }
     }
     if !has("--no-secrets") {
-        secrets(&mut run);
+        secrets(&mut run, has("--drop-old"));
     }
     println!(
         "{} step(s){}",
@@ -260,7 +261,7 @@ fn running_old() -> Vec<String> {
 }
 
 /// Secrets: every item of service "Qanuvi" in the system's store, copied to "Jagnar" (an item there already is kept).
-fn secrets(run: &mut Run) {
+fn secrets(run: &mut Run, drop_old: bool) {
     let keys = match old_secret_keys() {
         Ok(k) => k,
         Err(e) => {
@@ -272,15 +273,31 @@ fn secrets(run: &mut Run) {
         println!("secrets: none in the system's store under Qanuvi");
     }
     for key in keys {
-        run.step(format!("copy the secret {key:?} to Jagnar"), || {
+        // Names may carry the old site (`account:https://qanuvi.com`): Jagnar looks under the new one.
+        let mut new_key = key.clone();
+        for (o, n) in REWRITE {
+            new_key = new_key.replace(o, n);
+        }
+        run.step(format!("copy the secret {key:?} to Jagnar as {new_key:?}"), || {
             let old = keyring::Entry::new("Qanuvi", &key).map_err(|e| e.to_string())?;
-            let new = keyring::Entry::new("Jagnar", &key).map_err(|e| e.to_string())?;
+            let new = keyring::Entry::new("Jagnar", &new_key).map_err(|e| e.to_string())?;
             if new.get_password().is_ok() {
                 return Ok(());
             }
             let v = old.get_password().map_err(|e| e.to_string())?;
             new.set_password(&v).map_err(|e| e.to_string())
         });
+        if drop_old {
+            run.step(format!("delete the old secret {key:?} (Qanuvi)"), || {
+                let old = keyring::Entry::new("Qanuvi", &key).map_err(|e| e.to_string())?;
+                let new = keyring::Entry::new("Jagnar", &new_key).map_err(|e| e.to_string())?;
+                let (o, n) = (old.get_password().map_err(|e| e.to_string())?, new.get_password().map_err(|e| e.to_string())?);
+                if o != n {
+                    return Err("the Jagnar copy differs; kept".into());
+                }
+                old.delete_credential().map_err(|e| e.to_string())
+            });
+        }
     }
 }
 
