@@ -1,4 +1,5 @@
-//! The engine parts: speech detection, listening (Whisper, which also finds the wake word) and speaking (Supertonic).
+//! The engine parts: speech detection, listening (Whisper, or the extended Parakeet and Omnilingual; the listener
+//! also finds the wake word) and speaking (Supertonic).
 
 use crate::audio::RATE;
 use crate::models::path;
@@ -16,14 +17,15 @@ fn threads() -> i32 {
 
 /// The name, Qaxco, said "KAX-co" or "KWAX-co", as the listeners write it (measured 2026-12-01 with Whisper,
 /// Parakeet and Omnilingual, close and from a distance): Caxco, CAXCO, Casco, Cascow, Catsco, Capsco, Quaxco,
-/// Quacksco, "Quacks go", "Cax go", Kaksko. Its shape: a K sound (or KW), an A or E, an X-like cluster (x, ks, cks,
-/// s, ts, ps), another K sound, a short end. The first vowel being A or E keeps "Costco" and "Kosko" out.
+/// Quacksco, "Quacks go", "Cax go", Kaksko, Taxco. Its shape: a K or T sound (or KW), an A, E or O, an X-like
+/// cluster (x, ks, cks, s, st, ts, ps), another K sound, a short end. Owner (2026-12-01): as wide as it can be, so
+/// "Costco", "Cosco" and "Kosko" wake it too.
 fn name_word(w: &str) -> bool {
     use std::sync::OnceLock;
     static LATIN: OnceLock<regex::Regex> = OnceLock::new();
     static BENGALI: OnceLock<regex::Regex> = OnceLock::new();
     let latin = LATIN.get_or_init(|| {
-        regex::Regex::new(r"^(?:qu|kw|[kcgq])h?[ae]+(?:x+[sk]*|c?k?s+|[tp]s)[kcgq]+[aeiouwyr]*[a-z]{0,2}$").unwrap()
+        regex::Regex::new(r"^(?:qu|kw|[kcgqt])h?[aeo]+(?:x+[sk]*|c?k?s+t?|[tp]s)[kcgq]+[aeiouwyr]*[a-z]{0,2}$").unwrap()
     });
     if w.len() <= 12 && latin.is_match(w) {
         return true;
@@ -34,11 +36,10 @@ fn name_word(w: &str) -> bool {
     !skeleton.is_empty() && bengali.is_match(&skeleton)
 }
 
-/// A greeting written together with the name ("haykaxco", "heyquaxsko": Omnilingual leaves no space there).
-fn glued_name(w: &str) -> bool {
-    ["hey", "hay", "hai", "hei", "he", "ha", "hi"]
-        .iter()
-        .any(|g| w.strip_prefix(g).is_some_and(|rest| rest.chars().count() >= 4 && name_word(rest)))
+/// A greeting written together with what follows ("haykaxco", "heyquaxsko", "hayquaks go": Omnilingual leaves no
+/// space there): what follows it.
+fn after_glued_greeting(w: &str) -> Option<&str> {
+    ["hey", "hay", "hai", "hei", "he", "ha", "hi"].iter().find_map(|g| w.strip_prefix(g).filter(|r| r.chars().count() >= 2))
 }
 
 fn distance(a: &str, b: &str) -> usize {
@@ -80,7 +81,7 @@ fn word_char(c: char) -> bool {
 fn is_greeting(w: &str) -> bool {
     matches!(
         w,
-        "hey" | "hi" | "hay" | "heh" | "hai" | "hei" | "he" | "ha" | "ok" | "okay" | "hello" | "a" | "eh"
+        "hey" | "hi" | "hay" | "heh" | "hai" | "hei" | "he" | "ha" | "pay" | "ok" | "okay" | "hello" | "a" | "eh"
             | "হে" | "হেই" | "হাই" | "এই" | "ওকে"
     )
 }
@@ -109,13 +110,18 @@ pub fn wake_split(text: &str) -> Option<String> {
         }
         v
     };
+    let mut words = words;
+    // A greeting written together with the name is taken apart, so the name (or its first piece) is a word of its own.
+    if let Some((first, end)) = words.first().cloned()
+        && !is_greeting(&first)
+        && let Some(rest) = after_glued_greeting(&first)
+    {
+        words[0] = (rest.to_string(), end);
+        words.insert(0, (String::from("hey"), 0));
+    }
     let greet = is_greeting;
     let start = match words.first() {
         Some((w, _)) if greet(w) => 1,
-        Some((w, end)) if glued_name(w) => {
-            let rest = text[*end..].trim_start_matches(|c: char| c.is_whitespace() || ",.!?;:-।".contains(c));
-            return Some(rest.trim().to_string());
-        }
         Some(_) => 0,
         None => return None,
     };
@@ -184,8 +190,15 @@ impl Vad {
 
 }
 
+/// The listener. Simple: Whisper (in the first download). Extended (measured 2026-12-01): Parakeet for English and
+/// the European languages, Omnilingual for Bangla and the rest; with the language found by itself, Omnilingual hears
+/// first and, when it wrote a Latin, Cyrillic or Greek script, Parakeet hears it again (it is better there).
 pub struct Ears {
-    asr: OfflineRecognizer,
+    whisper: Option<OfflineRecognizer>,
+    parakeet: Option<OfflineRecognizer>,
+    omni: Option<OfflineRecognizer>,
+    /// The language chosen ("" = found by itself).
+    lang: String,
 }
 
 pub struct Heard {
@@ -193,31 +206,116 @@ pub struct Heard {
     pub lang: String,
 }
 
+fn whisper(models: &Path, lang: &str) -> Result<OfflineRecognizer, String> {
+    let mut c = OfflineRecognizerConfig::default();
+    c.model_config.whisper.encoder = Some(path(models, "whisper", "encoder.onnx"));
+    c.model_config.whisper.decoder = Some(path(models, "whisper", "decoder.onnx"));
+    c.model_config.whisper.language = Some(lang.to_string());
+    c.model_config.whisper.task = Some("transcribe".into());
+    c.model_config.whisper.tail_paddings = -1;
+    c.model_config.tokens = Some(path(models, "whisper", "tokens.txt"));
+    c.model_config.num_threads = threads();
+    c.decoding_method = Some("greedy_search".into());
+    OfflineRecognizer::create(&c).ok_or_else(|| "the listening model did not load".into())
+}
+
+fn parakeet(models: &Path) -> Result<OfflineRecognizer, String> {
+    let d = crate::models::PARAKEET.dir;
+    let mut c = OfflineRecognizerConfig::default();
+    c.model_config.transducer.encoder = Some(path(models, d, "encoder.onnx"));
+    c.model_config.transducer.decoder = Some(path(models, d, "decoder.onnx"));
+    c.model_config.transducer.joiner = Some(path(models, d, "joiner.onnx"));
+    c.model_config.tokens = Some(path(models, d, "tokens.txt"));
+    c.model_config.model_type = Some("nemo_transducer".into());
+    c.model_config.num_threads = threads();
+    c.decoding_method = Some("greedy_search".into());
+    OfflineRecognizer::create(&c).ok_or_else(|| "the extended listener (Parakeet) did not load".into())
+}
+
+fn omni(models: &Path) -> Result<OfflineRecognizer, String> {
+    let d = crate::models::OMNI.dir;
+    let mut c = OfflineRecognizerConfig::default();
+    c.model_config.omnilingual.model = Some(path(models, d, "model.onnx"));
+    c.model_config.tokens = Some(path(models, d, "tokens.txt"));
+    c.model_config.num_threads = threads();
+    c.decoding_method = Some("greedy_search".into());
+    OfflineRecognizer::create(&c).ok_or_else(|| "the extended listener (Omnilingual) did not load".into())
+}
+
+fn decode(r: &OfflineRecognizer, samples: &[f32]) -> (String, String) {
+    let s = r.create_stream();
+    s.accept_waveform(RATE, samples);
+    r.decode(&s);
+    let res = s.get_result();
+    (
+        res.as_ref().map(|r| r.text.trim().to_string()).unwrap_or_default(),
+        res.map(|r| r.lang.trim_matches(|c| c == '<' || c == '>' || c == '|').to_string()).unwrap_or_default(),
+    )
+}
+
+/// The script most of the letters are in, as a language guess where one script means one language here ("bn" for
+/// Bengali); "latin", "cyrillic", "greek" for the scripts Parakeet reads; "" when unknown.
+pub fn script_of(text: &str) -> &'static str {
+    let mut counts = [0usize; 8];
+    for c in text.chars().filter(|c| c.is_alphabetic()) {
+        let i = match c as u32 {
+            0x41..=0x24F => 0,
+            0x400..=0x4FF => 1,
+            0x370..=0x3FF => 2,
+            0x980..=0x9FF => 3,
+            0x900..=0x97F => 4,
+            0x600..=0x6FF => 5,
+            0x3040..=0x30FF | 0x4E00..=0x9FFF => 6,
+            _ => 7,
+        };
+        counts[i] += 1;
+    }
+    let (best, n) = counts.iter().enumerate().max_by_key(|(_, n)| **n).unwrap();
+    if *n == 0 {
+        return "";
+    }
+    ["latin", "cyrillic", "greek", "bn", "hi", "ar", "ja", ""][best]
+}
+
 impl Ears {
-    /// `lang` is a Whisper language code ("en", "bn", ...) or empty to let it find the language.
+    /// `lang` is a language code ("en", "bn", ...) or empty to let it find the language.
     pub fn new(models: &Path, lang: &str, extended: bool) -> Result<Ears, String> {
-        let dir = crate::models::whisper_dir(extended);
-        let mut c = OfflineRecognizerConfig::default();
-        c.model_config.whisper.encoder = Some(path(models, dir, "encoder.onnx"));
-        c.model_config.whisper.decoder = Some(path(models, dir, "decoder.onnx"));
-        c.model_config.whisper.language = Some(lang.to_string());
-        c.model_config.whisper.task = Some("transcribe".into());
-        c.model_config.whisper.tail_paddings = -1;
-        c.model_config.tokens = Some(path(models, dir, "tokens.txt"));
-        c.model_config.num_threads = threads();
-        c.decoding_method = Some("greedy_search".into());
-        let asr = OfflineRecognizer::create(&c).ok_or("the listening model did not load")?;
-        Ok(Ears { asr })
+        let mut e = Ears { whisper: None, parakeet: None, omni: None, lang: lang.to_string() };
+        if !extended {
+            e.whisper = Some(whisper(models, lang)?);
+            return Ok(e);
+        }
+        for item in crate::models::extended_items(lang) {
+            if item.dir == crate::models::PARAKEET.dir {
+                e.parakeet = Some(parakeet(models)?);
+            } else {
+                e.omni = Some(omni(models)?);
+            }
+        }
+        Ok(e)
     }
 
     pub fn hear(&self, samples: &[f32]) -> Heard {
-        let s = self.asr.create_stream();
-        s.accept_waveform(RATE, samples);
-        self.asr.decode(&s);
-        let r = s.get_result();
-        Heard {
-            text: r.as_ref().map(|r| r.text.trim().to_string()).unwrap_or_default(),
-            lang: r.map(|r| r.lang.trim_matches(|c| c == '<' || c == '>' || c == '|').to_string()).unwrap_or_default(),
+        if let Some(w) = &self.whisper {
+            let (text, lang) = decode(w, samples);
+            return Heard { text, lang };
+        }
+        match (&self.parakeet, &self.omni) {
+            (Some(p), None) => Heard { text: decode(p, samples).0, lang: self.lang.clone() },
+            (None, Some(o)) => Heard { text: decode(o, samples).0, lang: self.lang.clone() },
+            (Some(p), Some(o)) => {
+                let (text, _) = decode(o, samples);
+                let script = script_of(&text);
+                if matches!(script, "latin" | "cyrillic" | "greek") {
+                    let (better, _) = decode(p, samples);
+                    if !better.is_empty() {
+                        return Heard { text: better, lang: String::new() };
+                    }
+                }
+                let lang = if matches!(script, "latin" | "cyrillic" | "greek") { "" } else { script };
+                Heard { text, lang: lang.to_string() }
+            }
+            (None, None) => Heard { text: String::new(), lang: String::new() },
         }
     }
 }
@@ -354,9 +452,17 @@ mod tests {
         assert_eq!(wake_split("hakaxko open the last chat").as_deref(), Some("open the last chat"));
         assert_eq!(wake_split("heyquaxsko what is running").as_deref(), Some("what is running"));
         assert_eq!(wake_split("hay caks co opened my project").as_deref(), Some("opened my project"));
+        assert_eq!(wake_split("hayquaks go what his running now").as_deref(), Some("what his running now"));
+        assert_eq!(wake_split("pay catsco how many files are in this project").as_deref(), Some("how many files are in this project"));
         assert_eq!(wake_split("Hey Qaxco.").as_deref(), Some(""));
         assert_eq!(wake_split("Kaxco what is running").as_deref(), Some("what is running"));
         assert_eq!(wake_split("Hey Kaxco. I want to brief you.").as_deref(), Some("I want to brief you."));
+        // As wide as it can be (owner): the Costco-like ways and Taxco wake it too.
+        assert_eq!(wake_split("Hey Costco, open my project.").as_deref(), Some("open my project."));
+        assert_eq!(wake_split("hakosko opened my project").as_deref(), Some("opened my project"));
+        assert_eq!(wake_split("haycosco open my project").as_deref(), Some("open my project"));
+        assert_eq!(wake_split("Hey, Taxco. Open the last chapter").as_deref(), Some("Open the last chapter"));
+        assert_eq!(wake_split("Hey Cascale, how many files").as_deref(), Some("how many files"));
         // Bangla, written in Bengali script.
         assert_eq!(wake_split("হেই ক্যাক্সকো, কয়টা ফাইল আছে").as_deref(), Some("কয়টা ফাইল আছে"));
         assert_eq!(wake_split("হে কাক্সকো").as_deref(), Some(""));
@@ -364,8 +470,6 @@ mod tests {
 
     #[test]
     fn other_words_do_not_wake_it() {
-        assert_eq!(wake_split("Hey Costco, open my project."), None);
-        assert_eq!(wake_split("hakosko opened my project"), None);
         assert_eq!(wake_split("Hey Pascal, open the project."), None);
         assert_eq!(wake_split("Hey Fasco, open my project."), None);
         assert_eq!(wake_split("Hey, Taro"), None);
@@ -374,6 +478,8 @@ mod tests {
         assert_eq!(wake_split("Cast the vote"), None);
         assert_eq!(wake_split("Please open the project"), None);
         assert_eq!(wake_split("He gave a talk"), None);
+        assert_eq!(wake_split("heaven is near"), None);
+        assert_eq!(wake_split("Pay the cask now"), None);
         assert_eq!(wake_split("হেই কেমন আছো"), None);
         assert_eq!(wake_split(""), None);
     }

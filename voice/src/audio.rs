@@ -82,13 +82,23 @@ pub struct Mic {
 }
 
 /// Start the microphone (the named one, or the system's default) and send 16 kHz mono pieces to `out`.
-pub fn start_mic(wanted: &str, denoise: bool, out: Sender<Vec<f32>>) -> Result<Mic, String> {
+/// How room noise is taken out of the microphone (Settings, Voice, Clean room noise).
+#[derive(Clone, Debug)]
+pub enum Noise {
+    Off,
+    /// RNNoise (pure Rust, tiny).
+    Light,
+    /// DPDFNet (the model file given): stronger, costs more.
+    Strong(String),
+}
+
+pub fn start_mic(wanted: &str, noise: Noise, out: Sender<Vec<f32>>) -> Result<Mic, String> {
     let wanted = wanted.to_string();
-    let (held, name) = on_own_thread(move || open_mic(&wanted, denoise, out))?;
+    let (held, name) = on_own_thread(move || open_mic(&wanted, noise, out))?;
     Ok(Mic { _held: held, name })
 }
 
-fn open_mic(wanted: &str, denoise: bool, out: Sender<Vec<f32>>) -> Result<(Stream, String), String> {
+fn open_mic(wanted: &str, noise: Noise, out: Sender<Vec<f32>>) -> Result<(Stream, String), String> {
     let host = cpal::default_host();
     let device = if wanted.is_empty() {
         host.default_input_device()
@@ -102,7 +112,7 @@ fn open_mic(wanted: &str, denoise: bool, out: Sender<Vec<f32>>) -> Result<(Strea
     let config: StreamConfig = supported.into();
     let channels = config.channels as usize;
     let rate = config.sample_rate as i32;
-    let clean = Arc::new(Mutex::new(Clean::new(rate, denoise)));
+    let clean = Arc::new(Mutex::new(Clean::new(rate, &noise)?));
     let push = move |mono: Vec<f32>| {
         let piece = clean.lock().unwrap().take(mono);
         if !piece.is_empty() {
@@ -143,8 +153,9 @@ fn open_mic(wanted: &str, denoise: bool, out: Sender<Vec<f32>>) -> Result<(Strea
 }
 
 /// The microphone's sound made ready for listening: raised when quiet (Gain), room noise taken out (RNNoise, the
-/// pure-Rust nnnoiseless, at 48 kHz in 10 ms frames; Settings, Voice, "Clean room noise"), then 16 kHz mono.
-struct Clean {
+/// pure-Rust nnnoiseless, at 48 kHz in 10 ms frames; or DPDFNet at 16 kHz; Settings, Voice, "Clean room noise"),
+/// then 16 kHz mono.
+pub struct Clean {
     rate: i32,
     to48: Option<LinearResampler>,
     from48: Option<LinearResampler>,
@@ -152,12 +163,35 @@ struct Clean {
     denoise: Option<Box<nnnoiseless::DenoiseState<'static>>>,
     pending: Vec<f32>,
     gain: Gain,
+    strong: Option<sherpa_onnx::OnlineSpeechDenoiser>,
+    /// From the strong cleaner's rate to 16 kHz, when they differ.
+    strong_back: Option<LinearResampler>,
 }
 
 impl Clean {
-    fn new(rate: i32, denoise: bool) -> Clean {
-        let den = denoise.then(nnnoiseless::DenoiseState::new);
-        Clean {
+    pub fn new(rate: i32, noise: &Noise) -> Result<Clean, String> {
+        let den = matches!(noise, Noise::Light).then(nnnoiseless::DenoiseState::new);
+        let strong = match noise {
+            Noise::Strong(model) => Some(
+                sherpa_onnx::OnlineSpeechDenoiser::create(&sherpa_onnx::OnlineSpeechDenoiserConfig {
+                    model: sherpa_onnx::OfflineSpeechDenoiserModelConfig {
+                        dpdfnet: sherpa_onnx::OfflineSpeechDenoiserDpdfNetModelConfig {
+                            model: Some(model.clone()),
+                            attenuation_limit_db: 0.0,
+                        },
+                        num_threads: 1,
+                        ..Default::default()
+                    },
+                })
+                .ok_or("the strong noise cleaner (DPDFNet) did not load")?,
+            ),
+            _ => None,
+        };
+        let strong_back = strong
+            .as_ref()
+            .filter(|d| d.sample_rate() != RATE)
+            .and_then(|d| LinearResampler::create(d.sample_rate(), RATE));
+        Ok(Clean {
             rate,
             to48: (den.is_some() && rate != 48000).then(|| LinearResampler::create(rate, 48000)).flatten(),
             from48: den.is_some().then(|| LinearResampler::create(48000, RATE)).flatten(),
@@ -165,16 +199,26 @@ impl Clean {
             denoise: den,
             pending: Vec::new(),
             gain: Gain::default(),
-        }
+            strong,
+            strong_back,
+        })
     }
 
-    fn take(&mut self, mono: Vec<f32>) -> Vec<f32> {
+    /// Sound at the microphone's rate in, cleaned 16 kHz out.
+    pub fn take(&mut self, mono: Vec<f32>) -> Vec<f32> {
         let Some(den) = self.denoise.as_mut() else {
             let mut piece = match self.direct.as_ref() {
                 Some(r) => r.resample(&mono, false),
                 None => mono,
             };
             self.gain.apply(&mut piece, RATE);
+            if let Some(strong) = self.strong.as_ref() {
+                let out = strong.run(&piece, RATE).samples;
+                return match self.strong_back.as_ref() {
+                    Some(r) if !out.is_empty() => r.resample(&out, false),
+                    _ => out,
+                };
+            }
             return piece;
         };
         let mut x = match self.to48.as_ref() {

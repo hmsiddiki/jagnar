@@ -3,7 +3,8 @@
 //! down. Qanuvi's background part starts it and talks to it over stdin/stdout (see run.rs).
 //!
 //!   qanuvi-voice version
-//!   qanuvi-voice setup  --models DIR [--mirror URL] [--extended]   fetch the models (JSON progress lines)
+//!   qanuvi-voice setup  --models DIR [--mirror URL] [--extended] [--lang L] [--noise strong]   fetch the models
+//!                       (JSON progress lines); the extended listener's models depend on the language
 //!   qanuvi-voice run    --models DIR [--settings JSON] [--input-wav FILE] [--no-speaker]
 //!   qanuvi-voice say    --models DIR [--settings JSON] [--out FILE] TEXT
 //!   qanuvi-voice hear   --models DIR [--settings JSON] FILE
@@ -26,6 +27,8 @@ fn main() {
     let mut input_wav = None;
     let mut no_speaker = false;
     let mut extended = false;
+    let mut lang: Option<String> = None;
+    let mut noise = String::new();
     let mut out_file = None;
     let mut rest: Vec<String> = Vec::new();
     let mut i = 1;
@@ -58,10 +61,23 @@ fn main() {
             }
             "--no-speaker" => no_speaker = true,
             "--extended" => extended = true,
+            "--lang" => {
+                lang = Some(next.unwrap_or_default());
+                i += 1;
+            }
+            "--noise" => {
+                noise = next.unwrap_or_default();
+                i += 1;
+            }
             _ => rest.push(args[i].clone()),
         }
         i += 1;
     }
+    let want = models::Want {
+        extended,
+        lang: lang.clone().unwrap_or_else(|| settings.listen_lang.clone()),
+        strong_noise: noise == "strong",
+    };
     let need_models = || models.clone().unwrap_or_else(|| fail("--models DIR is needed"));
     let result = match cmd.as_str() {
         "version" => {
@@ -74,13 +90,13 @@ fn main() {
         }
         "status" => {
             let m = need_models();
-            run::emit(json!({"ev": "status", "ready": models::all_ready(&m, extended), "total": models::total_size()}));
+            run::emit(json!({"ev": "status", "ready": models::all_ready(&m, &want), "total": models::total_size()}));
             Ok(())
         }
-        "setup" => models::setup(&need_models(), &mirror, extended, &run::emit),
+        "setup" => models::setup(&need_models(), &mirror, &want, &run::emit),
         "run" => {
             let m = need_models();
-            if !models::all_ready(&m, settings.listener == "extended") {
+            if !models::all_ready(&m, &run::want_of(&settings)) {
                 Err("the voice models are not set up yet".into())
             } else {
                 run::run(run::Options { models: m, settings, input_wav, no_speaker })

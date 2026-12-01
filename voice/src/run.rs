@@ -43,8 +43,13 @@ pub struct Settings {
     pub user_name: String,
     /// "simple" (the small listener in the first download) or "extended" (the bigger one, fetched when chosen).
     pub listener: String,
-    /// Take room noise out of the microphone (RNNoise).
+    /// Take room noise out of the microphone (older setting; `noise` wins when set).
     pub denoise: bool,
+    /// Clean room noise: "off", "light" (RNNoise) or "strong" (DPDFNet, fetched when chosen); empty = from `denoise`.
+    pub noise: String,
+    /// Tests: keep each piece of speech it hears as a sound file (in "heard" next to the models), so listeners can be
+    /// measured on the real microphone later (never on for users).
+    pub keep_heard: bool,
     /// How long a pause ends what the user says (ms). Shorter pauses are part of the same talk, so a long brief of
     /// several minutes is heard whole.
     pub pause_ms: u64,
@@ -71,6 +76,8 @@ impl Default for Settings {
             user_name: String::new(),
             listener: "simple".into(),
             denoise: true,
+            noise: String::new(),
+            keep_heard: false,
             pause_ms: 1500,
             wake_words: Vec::new(),
             end_silence: 0.9,
@@ -178,6 +185,36 @@ pub struct Options {
     pub no_speaker: bool,
 }
 
+/// The noise cleaning the settings ask for.
+pub fn noise_of(s: &Settings, models: &Path) -> audio::Noise {
+    match s.noise.as_str() {
+        "off" => audio::Noise::Off,
+        "strong" => audio::Noise::Strong(crate::models::path(models, crate::models::DPDFNET.dir, crate::models::DPDFNET.file)),
+        "light" => audio::Noise::Light,
+        _ if s.denoise => audio::Noise::Light,
+        _ => audio::Noise::Off,
+    }
+}
+
+/// The models the settings need.
+pub fn want_of(s: &Settings) -> crate::models::Want {
+    crate::models::Want { extended: s.listener == "extended", lang: s.listen_lang.clone(), strong_noise: s.noise == "strong" }
+}
+
+/// Tests (`keep_heard`): a piece of speech kept as a sound file; its name is said, with what was heard when known.
+fn keep(models: &Path, piece: &[f32], s: &Settings) {
+    if !s.keep_heard {
+        return;
+    }
+    let dir = models.parent().unwrap_or(models).join("heard");
+    let _ = std::fs::create_dir_all(&dir);
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    let file = dir.join(format!("{ms}.wav"));
+    if sherpa_onnx::write(&file.to_string_lossy(), piece, RATE) {
+        emit(json!({"ev": "kept", "file": file.to_string_lossy(), "secs": piece.len() as f32 / RATE as f32}));
+    }
+}
+
 pub fn run(opts: Options) -> Result<(), String> {
     let models = opts.models.clone();
     let mut s = opts.settings.clone();
@@ -230,11 +267,13 @@ pub fn run(opts: Options) -> Result<(), String> {
             _ => wave.samples().to_vec(),
         };
         let atx = atx.clone();
+        // The same cleaning as the microphone (gain, room noise), so it can be tested with a sound file.
+        let mut clean = audio::Clean::new(RATE, &noise_of(&s, &models))?;
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(300));
             let step = (RATE / 10) as usize;
             for chunk in samples.chunks(step) {
-                if atx.send(chunk.to_vec()).is_err() {
+                if atx.send(clean.take(chunk.to_vec())).is_err() {
                     return;
                 }
                 std::thread::sleep(Duration::from_millis(100));
@@ -279,7 +318,7 @@ pub fn run(opts: Options) -> Result<(), String> {
         let need_mic = !muted && (s.wake || !matches!(mode, Mode::Idle));
         if !fake_mic {
             if need_mic && mic.is_none() {
-                match audio::start_mic(&s.mic, s.denoise, atx.clone()) {
+                match audio::start_mic(&s.mic, noise_of(&s, &models), atx.clone()) {
                     Ok(m) => {
                         emit(json!({"ev": "mic", "on": true, "name": m.name}));
                         mic_error.clear();
@@ -395,11 +434,15 @@ pub fn run(opts: Options) -> Result<(), String> {
             }
             Msg::Cmd(Cmd::Config(n)) => {
                 // A new microphone or noise setting: the microphone opens again with it.
-                if n.mic != s.mic || n.denoise != s.denoise {
+                if n.mic != s.mic || n.denoise != s.denoise || n.noise != s.noise {
                     mic = None;
                 }
                 if n.listen_lang != s.listen_lang || n.listener != s.listener {
-                    ears = Ears::new(&models, &n.listen_lang, n.listener == "extended")?;
+                    // A listener that cannot load (its models not fetched yet) leaves the one in use, said once.
+                    match Ears::new(&models, &n.listen_lang, n.listener == "extended") {
+                        Ok(e) => ears = e,
+                        Err(e) => emit(json!({"ev": "error", "msg": e})),
+                    }
                 }
                 if (n.end_silence - s.end_silence).abs() > f32::EPSILON {
                     vad = Vad::new(&models, n.end_silence)?;
@@ -464,6 +507,7 @@ pub fn run(opts: Options) -> Result<(), String> {
                             }
                         }
                         for piece in vad.feed(&a) {
+                            keep(&models, &piece, &s);
                             let found = wake_in(&ears, &piece, &s.wake_words);
                             if s.debug && found.is_none() {
                                 let head = ears.hear(&piece[..piece.len().min((3 * RATE) as usize)]);
@@ -536,6 +580,9 @@ pub fn run(opts: Options) -> Result<(), String> {
                             last_level = Instant::now();
                         }
                         let pieces = vad.feed(&a);
+                        for p in &pieces {
+                            keep(&models, p, &s);
+                        }
                         if vad.speaking() && !*spoke {
                             *spoke = true;
                             emit(json!({"ev": "speech"}));

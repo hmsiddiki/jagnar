@@ -65,33 +65,83 @@ pub const ITEMS: &[Item] = &[
     },
 ];
 
-/// The extended listener (Settings, Voice, Listening: Extended): a bigger Whisper, better from a distance and with
-/// accents; fetched only when chosen.
-pub const EXTENDED: Item = Item {
-    dir: "whisper-small",
-    file: "sherpa-onnx-whisper-small.tar.bz2",
+/// Languages the Parakeet listener knows (NVIDIA parakeet-tdt-0.6b-v3): English and 24 European languages.
+pub const PARAKEET_LANGS: &[&str] = &[
+    "en", "bg", "hr", "cs", "da", "nl", "et", "fi", "fr", "de", "el", "hu", "it", "lv", "lt", "mt", "pl", "pt",
+    "ro", "sk", "sl", "es", "sv", "ru", "uk",
+];
+
+/// The extended listener for English and the European languages: Parakeet TDT 0.6B v3 (measured 2026-12-01: the
+/// best of all on English, near and far, at 0.07 of real time).
+pub const PARAKEET: Item = Item {
+    dir: "parakeet",
+    file: "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2",
     tag: "asr-models",
-    sha256: "486a46afbb7ba798507190ffe02fea2dd726049af212e774537efac6afb210a6",
-    size: 639_387_718,
+    sha256: "1495e91b59d7fc53ddca91f3431758ec99f8fa253fdb0e1e851be0f72b14b0f9",
+    size: 487_211_443,
     keep: &[
-        ("small-encoder.int8.onnx", "encoder.onnx"),
-        ("small-decoder.int8.onnx", "decoder.onnx"),
-        ("small-tokens.txt", "tokens.txt"),
+        ("encoder.int8.onnx", "encoder.onnx"),
+        ("decoder.int8.onnx", "decoder.onnx"),
+        ("joiner.int8.onnx", "joiner.onnx"),
+        ("tokens.txt", "tokens.txt"),
     ],
 };
 
-/// The models a listener needs.
-pub fn items(extended: bool) -> Vec<&'static Item> {
-    let mut v: Vec<&Item> = ITEMS.iter().collect();
-    if extended {
-        v.push(&EXTENDED);
-    }
-    v
+/// The extended listener for Bangla and every other language: Meta's Omnilingual ASR 300M (1600 languages;
+/// measured 2026-12-01: good Bangla near and far at 0.10 of real time; the 1B was only a little better and 2.5
+/// times slower).
+pub const OMNI: Item = Item {
+    dir: "omni",
+    file: "sherpa-onnx-omnilingual-asr-1600-languages-300M-ctc-v2-int8-2026-02-05.tar.bz2",
+    tag: "asr-models",
+    sha256: "951b32409aade32bd525310bb39e9666773ba3fc611a39e817f620936d76c631",
+    size: 292_313_120,
+    keep: &[("model.int8.onnx", "model.onnx"), ("tokens.txt", "tokens.txt"), ("LICENSE", "LICENSE")],
+};
+
+/// Strong room-noise cleaning (Settings, Voice, Clean room noise: Strong): DPDFNet, 16 kHz.
+pub const DPDFNET: Item = Item {
+    dir: "dpdfnet",
+    file: "dpdfnet2.onnx",
+    tag: "speech-enhancement-models",
+    sha256: "ce35d6025fc71df0ef10d1540e1b7916837bbfe5f6896deb744508d2cad487a9",
+    size: 10_249_356,
+    keep: &[],
+};
+
+/// What the user chose that decides which models are needed.
+#[derive(Clone, Debug, Default)]
+pub struct Want {
+    pub extended: bool,
+    /// The language listened for; empty = found by itself.
+    pub lang: String,
+    pub strong_noise: bool,
 }
 
-/// The listening model's folder.
-pub fn whisper_dir(extended: bool) -> &'static str {
-    if extended { EXTENDED.dir } else { "whisper" }
+pub fn is_parakeet_lang(lang: &str) -> bool {
+    PARAKEET_LANGS.contains(&lang)
+}
+
+/// The extended listener's models for a language: Parakeet for its languages, Omnilingual for the others, both when
+/// the language is found by itself.
+pub fn extended_items(lang: &str) -> Vec<&'static Item> {
+    match lang {
+        "" => vec![&PARAKEET, &OMNI],
+        l if is_parakeet_lang(l) => vec![&PARAKEET],
+        _ => vec![&OMNI],
+    }
+}
+
+/// The models the user's choices need.
+pub fn items(w: &Want) -> Vec<&'static Item> {
+    let mut v: Vec<&Item> = ITEMS.iter().collect();
+    if w.extended {
+        v.extend(extended_items(&w.lang));
+    }
+    if w.strong_noise {
+        v.push(&DPDFNET);
+    }
+    v
 }
 
 pub fn total_size() -> u64 {
@@ -106,8 +156,8 @@ pub fn is_ready(models: &Path, item: &Item) -> bool {
     fs::read_to_string(done_mark(models, item)).is_ok_and(|s| s.trim() == item.sha256)
 }
 
-pub fn all_ready(models: &Path, extended: bool) -> bool {
-    items(extended).iter().all(|i| is_ready(models, i))
+pub fn all_ready(models: &Path, w: &Want) -> bool {
+    items(w).iter().all(|i| is_ready(models, i))
 }
 
 pub fn path(models: &Path, dir: &str, name: &str) -> String {
@@ -115,11 +165,13 @@ pub fn path(models: &Path, dir: &str, name: &str) -> String {
 }
 
 /// Fetch and put in place every model that is not there yet, saying progress as JSON lines.
-pub fn setup(models: &Path, mirror: &str, extended: bool, emit: &dyn Fn(serde_json::Value)) -> Result<(), String> {
+pub fn setup(models: &Path, mirror: &str, w: &Want, emit: &dyn Fn(serde_json::Value)) -> Result<(), String> {
     fs::create_dir_all(models).map_err(|e| format!("cannot make {}: {e}", models.display()))?;
-    let total: u64 = items(extended).iter().map(|i| i.size).sum();
-    let mut before: u64 = items(extended).iter().filter(|i| is_ready(models, i)).map(|i| i.size).sum();
-    for item in items(extended) {
+    // The extended listener before 2026-12-01 (Whisper small, 640 MB) is not used any more.
+    let _ = fs::remove_dir_all(models.join("whisper-small"));
+    let total: u64 = items(w).iter().map(|i| i.size).sum();
+    let mut before: u64 = items(w).iter().filter(|i| is_ready(models, i)).map(|i| i.size).sum();
+    for item in items(w) {
         if is_ready(models, item) {
             continue;
         }
