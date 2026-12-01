@@ -3,6 +3,9 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("@tauri-apps/api/core", () => ({ Channel: class {}, invoke: vi.fn() }));
 vi.mock("$lib/remote", () => ({ callThisPc: vi.fn(), onThisPcLinkEnd: vi.fn() }));
 vi.mock("./brain.svelte", () => ({ freeDecide: vi.fn() }));
+vi.mock("$lib/stores/masters.svelte", () => ({ masters: { tree: [] }, displayName: () => "", parentOf: () => null }));
+vi.mock("$lib/stores/switcher.svelte", () => ({ switcher: { shown: null } }));
+vi.mock("$lib/stores/runner.svelte", () => ({ runner: { running: false } }));
 
 const { parseReply, spellingOf } = await import("./voice.svelte");
 
@@ -66,6 +69,13 @@ describe("keep listening by voice", () => {
     vi.doMock("$lib/stores/voice.svelte", () => ({ voice: { set } }));
     vi.doMock("$lib/stores/ui.svelte", () => ({ ui: {} }));
     vi.doMock("$lib/stores/projects.svelte", () => ({ projects: { list: [] } }));
+    vi.doMock("$lib/stores/masters.svelte", () => ({
+      masters: { tree: [], find: () => undefined },
+      displayName: () => "",
+      parentOf: () => null,
+    }));
+    vi.doMock("$lib/stores/switcher.svelte", () => ({ switcher: { shown: null } }));
+    vi.doMock("$lib/stores/runner.svelte", () => ({ runner: { running: false } }));
     const { actionsForVoice, runVoiceAction } = await import("$lib/voiceActions");
     expect(actionsForVoice()).toContain("listening:stay:");
     expect(runVoiceAction("listening:stay")).toBe(true);
@@ -73,5 +83,75 @@ describe("keep listening by voice", () => {
     expect(runVoiceAction("listening:normal")).toBe(true);
     expect(set).toHaveBeenLastCalledWith({ stay: false });
     expect(runVoiceAction("listening:forever")).toBe(false);
+  });
+});
+
+describe("machines and plan runs by voice (A1 part 2)", () => {
+  async function load(running: boolean, current: { id: string; name: string; missing?: boolean } | null) {
+    vi.resetModules();
+    const ui = {
+      machineWanted: null as { id: string | null } | null,
+      runWanted: false,
+      shown: "",
+      closeSettings: vi.fn(),
+      show(v: string) {
+        this.shown = v;
+      },
+    };
+    const runner = { running, pause: vi.fn(), stop: vi.fn() };
+    vi.doMock("$lib/stores/voice.svelte", () => ({ voice: { set: vi.fn() } }));
+    vi.doMock("$lib/stores/ui.svelte", () => ({ ui }));
+    vi.doMock("$lib/stores/projects.svelte", () => ({ projects: { list: current ? [current] : [], current } }));
+    vi.doMock("$lib/stores/masters.svelte", () => ({
+      masters: {
+        tree: [{ m: { id: "vps", name: "VPS" }, depth: 1 }],
+        find: (id: string) => (id === "vps" ? { id: "vps", name: "VPS" } : undefined),
+        route: (id: string) => id,
+      },
+      displayName: (m: { name: string }) => m.name,
+      parentOf: () => null,
+    }));
+    vi.doMock("$lib/stores/switcher.svelte", () => ({ switcher: { shown: null } }));
+    vi.doMock("$lib/stores/runner.svelte", () => ({ runner }));
+    const mod = await import("$lib/voiceActions");
+    return { ...mod, ui, runner };
+  }
+
+  it("lists the machines and switches as the switcher does", async () => {
+    const { actionsForVoice, runVoiceAction, ui } = await load(false, null);
+    const list = actionsForVoice();
+    expect(list).toContain("machine:this: show This PC (this computer) (shown now)");
+    expect(list).toContain('machine:vps: show the machine "VPS"');
+    expect(runVoiceAction("machine:vps")).toBe(true);
+    expect(ui.machineWanted).toEqual({ id: "vps" });
+    expect(runVoiceAction("machine:this")).toBe(true);
+    expect(ui.machineWanted).toEqual({ id: null });
+    expect(runVoiceAction("machine:nowhere")).toBe(false);
+  });
+
+  it("opens the run's settings to start; Start stays a click", async () => {
+    const { actionsForVoice, runVoiceAction, ui, runner } = await load(false, { id: "p1", name: "Shop" });
+    expect(actionsForVoice()).toContain("run:open:");
+    expect(actionsForVoice()).not.toContain("run:stop");
+    expect(runVoiceAction("run:stop")).toBe(false);
+    expect(runVoiceAction("run:open")).toBe(true);
+    expect(ui.shown).toBe("plan");
+    expect(ui.runWanted).toBe(true);
+    expect(runner.stop).not.toHaveBeenCalled();
+  });
+
+  it("pauses or stops a run going on, and offers no start then", async () => {
+    const { actionsForVoice, runVoiceAction, runner } = await load(true, { id: "p1", name: "Shop" });
+    expect(actionsForVoice()).not.toContain("run:open");
+    expect(runVoiceAction("run:open")).toBe(false);
+    expect(runVoiceAction("run:pause")).toBe(true);
+    expect(runner.pause).toHaveBeenCalled();
+    expect(runVoiceAction("run:stop")).toBe(true);
+    expect(runner.stop).toHaveBeenCalled();
+  });
+
+  it("offers no run without an open project", async () => {
+    const { actionsForVoice } = await load(false, null);
+    expect(actionsForVoice()).not.toContain("run:");
   });
 });

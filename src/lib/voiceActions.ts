@@ -4,6 +4,9 @@
 import { ui, type SettingsTab, type WorkView } from "$lib/stores/ui.svelte";
 import { projects } from "$lib/stores/projects.svelte";
 import { voice } from "$lib/stores/voice.svelte";
+import { displayName, masters, parentOf } from "$lib/stores/masters.svelte";
+import { switcher } from "$lib/stores/switcher.svelte";
+import { runner } from "$lib/stores/runner.svelte";
 
 const SETTINGS: [SettingsTab, string][] = [
   ["agents", "Agents (the coding agents and how they run)"],
@@ -44,8 +47,28 @@ export function actionsForVoice(): string {
     "listening:normal: stop keeping listening; wait for Hey Jagnar again",
     ...VIEWS.map(([id, what]) => `view:${id}: show ${what}`),
     ...projects.list.filter((p) => !p.missing).map((p) => `project:${p.id}: open the project "${p.name}"`),
+    // A1 part 2: the machines in the switcher (connected first when needed, as a click there does).
+    `machine:this: show This PC (this computer)${switcher.shown === null ? " (shown now)" : ""}`,
+    ...masters.tree.map(
+      ({ m }) =>
+        `machine:${m.id}: show the machine "${parentOf(m.id) ? masters.route(m.id) : displayName(m)}"${switcher.shown === m.id ? " (shown now)" : ""}`,
+    ),
+    ...runLines(),
   ];
   return lines.join("\n");
+}
+
+/** A1 part 2: the open project's plan run. Starting only opens its settings; Start stays the user's own click. */
+function runLines(): string[] {
+  if (runner.running)
+    return [
+      "run:pause: pause the plan run going on now (the step in hand finishes, then it waits)",
+      "run:stop: stop the plan run going on now (the edit in hand is finished first; it can be resumed later)",
+    ];
+  const p = projects.current;
+  return p && !p.missing
+    ? ["run:open: start or resume the open project's plan run (opens its Run settings; the user presses Start)"]
+    : [];
 }
 
 /** Runs one action from the list; false when there is no such action. */
@@ -87,6 +110,28 @@ export function runVoiceAction(action: string): boolean {
     if (!p) return false;
     ui.closeSettings();
     projects.select(p.id);
+    return true;
+  }
+  if (kind === "machine") {
+    const id = arg === "this" ? null : arg;
+    if (id !== null && !masters.find(id)) return false;
+    ui.closeSettings();
+    ui.machineWanted = { id };
+    return true;
+  }
+  if (kind === "run") {
+    if (arg === "pause" || arg === "stop") {
+      if (!runner.running) return false;
+      if (arg === "pause") runner.pause();
+      else runner.stop();
+      return true;
+    }
+    if (arg !== "open" || runner.running) return false;
+    ui.closeSettings();
+    ui.show("plan");
+    ui.runWanted = true;
+    // A project without a plan file: nothing opens, and the wish is not kept for later.
+    setTimeout(() => (ui.runWanted = false), 5000);
     return true;
   }
   return false;

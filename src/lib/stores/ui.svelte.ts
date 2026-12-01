@@ -76,6 +76,10 @@ class UiStore {
   inboxFocus = $state<string | null>(null);
   /** Goes up when search was asked for: the work area shows the project panel. */
   searchWanted = $state(0);
+  /** A1 part 2: a machine the voice asked to show (id null: This PC); the switcher takes it as a click on it. */
+  machineWanted = $state<{ id: string | null } | null>(null);
+  /** A1 part 2: the voice asked to start or resume a run: the plan view opens its Run settings (Start stays a click). */
+  runWanted = $state(false);
 
   openSettings(tab: SettingsTab = "agents"): void {
     this.settings = tab;

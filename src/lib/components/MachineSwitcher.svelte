@@ -24,6 +24,7 @@
   import type { MasterSettings } from "$lib/stores/settings.svelte";
   import { working, workingText } from "$lib/stores/working.svelte";
   import { windows } from "$lib/stores/windows.svelte";
+  import { ui } from "$lib/stores/ui.svelte";
 
   let { collapsed = false, onmanage }: { collapsed?: boolean; onmanage: () => void } = $props();
 
@@ -137,6 +138,14 @@
     open = false;
     await pick(id, projects.persist);
   }
+
+  // A1 part 2: "Hey Jagnar, show the VPS": the same as picking it here (connected first, another window brought up).
+  $effect(() => {
+    const want = ui.machineWanted;
+    if (!want) return;
+    ui.machineWanted = null;
+    void choose(want.id);
+  });
 </script>
 
 <svelte:window

@@ -57,6 +57,7 @@
   import { keptModel, loadPlanState, savePlanState, setKeptModel } from "$lib/plan/planstate";
   import BrainCircuit from "@lucide/svelte/icons/brain-circuit";
   import { formatCost } from "$lib/agent/events";
+  import { ui } from "$lib/stores/ui.svelte";
 
   let showRun = $state(false);
   /** The start panel was opened by "Raise budget": its budget box gets the focus. */
@@ -65,6 +66,15 @@
   let peekSteps = $state(false);
   $effect(() => {
     if (showRun) peekSteps = false;
+  });
+  // A1 part 2: "Hey Jagnar, start the run": its settings open as with Run or Resume; Start stays the user's click.
+  $effect(() => {
+    if (!ui.runWanted || !file) return;
+    ui.runWanted = false;
+    if (!runner.running) {
+      raising = false;
+      showRun = true;
+    }
   });
   // The plan's last run (also after a restart): the button says Resume, and a run paused in a step goes on in it.
   $effect(() => {
