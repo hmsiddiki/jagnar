@@ -57,6 +57,31 @@ describe("what the voice assistant does with the model's reply", () => {
     expect(parseReply('{"do":"app","say":"Done."}')).toEqual({ do: "answer", say: "Done." });
   });
 
+  it("reads actions on the computer (A2) and refuses unknown ones", () => {
+    expect(parseReply('{"do":"pc","act":"open_app","target":"Spotify","say":"Opening Spotify."}')).toEqual({
+      do: "pc",
+      act: "open_app",
+      target: "Spotify",
+      say: "Opening Spotify.",
+    });
+    expect(parseReply('{"do":"pc","act":"find","target":"tax report"}').do).toBe("pc");
+    // Not on the list (nothing removes anything), or nothing to act on: said as an answer if there is one.
+    expect(parseReply('{"do":"pc","act":"delete_file","target":"a.txt","say":"Deleted."}')).toEqual({
+      do: "answer",
+      say: "Deleted.",
+    });
+    expect(parseReply('{"do":"pc","act":"open_app","target":"","say":"Which app?"}')).toEqual({
+      do: "answer",
+      say: "Which app?",
+    });
+  });
+
+  it("reads a yes or no to its question", () => {
+    expect(parseReply('{"do":"confirm","yes":true}')).toEqual({ do: "confirm", yes: true });
+    expect(parseReply('{"do":"confirm","yes":false}')).toEqual({ do: "confirm", yes: false });
+    expect(parseReply('{"do":"confirm","yes":"yes"}').do).toBe("answer");
+  });
+
   it("lets go of talk not meant for it while keeping listening", () => {
     expect(parseReply('{"do":"ignore"}')).toEqual({ do: "ignore" });
   });

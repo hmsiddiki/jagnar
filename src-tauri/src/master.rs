@@ -1876,6 +1876,29 @@ impl Master {
                 }
                 Ok(Value::Null)
             }
+            // A2: the voice's actions on this computer. Opening and finding are done at once; closing an app comes here
+            // only after the user said yes to the window's question. Nothing is removed.
+            "voice_pc" => {
+                let target = s(args, "target");
+                match s(args, "act").as_str() {
+                    "open_url" => crate::voice_pc::open_url(&target).map(|u| json!({"done": u})),
+                    "open_path" => crate::voice_pc::open_path(&target).map(|p| json!({"done": p})),
+                    "open_app" => crate::voice_pc::open_app(&target).map(|a| json!({"done": a})),
+                    "close_app" => crate::voice_pc::close_app(&target).map(|a| json!({"done": a})),
+                    "find" => {
+                        let mut roots = crate::voice_pc::user_folders();
+                        roots.extend(
+                            crate::projects::list(&self.db)
+                                .unwrap_or_default()
+                                .into_iter()
+                                .map(|p| std::path::PathBuf::from(p.path)),
+                        );
+                        let found = crate::voice_pc::find(&target, &roots, 8);
+                        Ok(json!({"found": found.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>()}))
+                    }
+                    other => Err(format!("The voice cannot do {other} on this computer.")),
+                }
+            }
             // Who can think for the voice here, and what Jagnar suggests (from the graphics card's memory).
             "voice_thinkers" => {
                 let claude = crate::voice_think::possible();

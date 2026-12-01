@@ -203,6 +203,9 @@ class Voice {
       case "nothing":
         this.history = [];
         this.unsaid = "";
+        this.found = [];
+        // A question not answered before the talk ended is a no.
+        this.pending = null;
         this.state = "idle";
         this.level = 0;
         break;
@@ -313,6 +316,15 @@ class Voice {
   history: { user: string; said: string }[] = [];
   /** What it was saying when the user cut in and has not said yet (B2); cleared when it goes on or the talk ends. */
   unsaid = "";
+  /** A2: files found by voice just now, so "open the second one" can be done. */
+  found: string[] = [];
+  /** A2: a change the voice asked the user about (yes/no in words); done only on their yes. */
+  pending: { act: PcAct; target: string; question: string } | null = null;
+
+  /** A2: runs one action on This PC (the window asked first for anything that changes something). */
+  pc(act: PcAct, target: string): Promise<{ done?: string; found?: string[] }> {
+    return callThisPc<{ done?: string; found?: string[] }>("voice_pc", { act, target });
+  }
 
   /**
    * What words said after "Hey Jagnar" ask for, by their meaning (any language), in one model call: an answer said
@@ -341,7 +353,7 @@ class Voice {
   /** How long the last answers took (S1): until the first words were spoken, and in all. */
   timing = $state<{ firstWordsMs: number; totalMs: number }[]>([]);
 
-  async respond(text: string, place: string, chat = ""): Promise<VoiceReply & { spoken?: boolean }> {
+  async respond(text: string, place: string, chat = "", now = ""): Promise<VoiceReply & { spoken?: boolean }> {
     const past = this.history
       .slice(-6)
       .map((h) => `User: ${h.user}\nJagnar: ${h.said}`)
@@ -356,7 +368,7 @@ class Voice {
       : "";
     const prompt = `${stay}${past ? `The talk so far:\n${past}\n\n` : ""}The user is working in: ${place || "no project"}.${chat ? `\nThe chat open on the screen, newest last (what the user and the coding agent said):\n${chat}\n` : ""}\nThe user's language: ${language}.${this.unsaid ? `\nYou were saying this out loud when the user cut in; not said yet: ${this.unsaid}` : ""}\n
 What you can open in the app (id: what it opens):
-${actionsForVoice()}
+${actionsForVoice()}${now ? `\nRunning now: ${now}` : ""}${this.found.length ? `\nFiles found just now (newest first):\n${this.found.map((f, i) => `${i + 1}. ${f}`).join("\n")}` : ""}${this.pending ? `\nYou asked the user (yes/no): ${this.pending.question}` : ""}
 The user says now: ${text}`;
     let raw: string;
     let spoken = false;
@@ -424,8 +436,14 @@ export type VoiceReply =
   | { do: "read_off" }
   | { do: "chat"; message: string }
   | { do: "app"; action: string; say: string }
+  | { do: "pc"; act: PcAct; target: string; say: string }
+  | { do: "confirm"; yes: boolean }
   | { do: "end"; say: string }
   | { do: "fail"; say: string };
+
+/** A2: what the voice can do on the computer. Only close_app changes something, and it is asked first. */
+export const PC_ACTS = ["open_url", "open_path", "open_app", "find", "close_app"] as const;
+export type PcAct = (typeof PC_ACTS)[number];
 
 export const VOICE_SYSTEM = `You are Jagnar, a voice assistant on the user's computer. The user just spoke to you. Reply with one JSON object only:
 {"do":"answer","say":"..."} to answer them out loud: short, plain spoken words, no markdown, no lists, no code. Always in the user's language given below, whatever language or script the words came in, unless they clearly ask you to use another language. This is the usual reply.
@@ -437,7 +455,10 @@ If they cut in with something new, answer that; when something is still not said
 {"do":"read_on"} only if they ask to have the chat's replies read aloud from now on.
 {"do":"read_off"} only if they ask to stop reading the chat's replies aloud.
 {"do":"chat","message":"..."} only if they ask to write or send something into the chat, or ask the coding agent to do work in the project; message is what goes to the chat, in their words.
-{"do":"app","action":"...","say":"..."} if they ask to open, show or go to something in this app (settings or a part of it, a view, a project, another machine), or to start, pause or stop the plan run (only when they clearly ask for it; starting opens the run's settings, say they press Start); action is exactly one id from "What you can open in the app" below; say is a very short confirmation in the user's language. If nothing on that list fits, answer instead and say what you can open.`;
+{"do":"app","action":"...","say":"..."} if they ask to open, show or go to something in this app (settings or a part of it, a view, a project, another machine), or to start, pause or stop the plan run (only when they clearly ask for it; starting opens the run's settings, say they press Start); action is exactly one id from "What you can open in the app" below; say is a very short confirmation in the user's language. If nothing on that list fits, answer instead and say what you can open.
+{"do":"pc","act":"...","target":"...","say":"..."} for things on the computer itself, outside this app: act "open_url" (target a web address; for a site named by the user use its usual address), "open_app" (target the app's name, e.g. Spotify), "open_path" (target a whole folder or file path, e.g. one of the files found below), "find" (target the words of a file's name), "close_app" (target the app's name; you only ask, the user says yes first). say is a very short line in the user's language.
+{"do":"confirm","yes":true} or {"do":"confirm","yes":false} only when you asked the user a yes/no question (below) and this is their answer, by its meaning in any language.
+For "what is running", answer from "Running now" below.`;
 
 /** The model's reply, read leniently: anything that is not one of the JSON forms is an answer to say. */
 export function parseReply(raw: string): VoiceReply {
@@ -456,6 +477,10 @@ export function parseReply(raw: string): VoiceReply {
       if (v.do === "chat" && message) return { do: "chat", message };
       if (v.do === "app" && typeof v.action === "string" && v.action.trim())
         return { do: "app", action: v.action.trim(), say };
+      const target = typeof v.target === "string" ? v.target.trim() : "";
+      if (v.do === "pc" && PC_ACTS.includes(v.act as PcAct) && target)
+        return { do: "pc", act: v.act as PcAct, target, say };
+      if (v.do === "confirm" && typeof v.yes === "boolean") return { do: "confirm", yes: v.yes };
       if (say) return { do: "answer", say };
     } catch {
       /* not JSON: said as it is */

@@ -9,7 +9,7 @@
   import ArrowUp from "@lucide/svelte/icons/arrow-up";
   import Square from "@lucide/svelte/icons/square";
   import Mic from "@lucide/svelte/icons/mic";
-  import { voice } from "$lib/stores/voice.svelte";
+  import { voice, type VoiceReply } from "$lib/stores/voice.svelte";
   import Star from "@lucide/svelte/icons/star";
   import Bot from "@lucide/svelte/icons/bot";
   import CircleCheck from "@lucide/svelte/icons/circle-check";
@@ -110,6 +110,7 @@
   } from "$lib/plan/guidance";
   import { isLimit } from "$lib/plan/limits";
   import { runner } from "$lib/stores/runner.svelte";
+  import { working as agentsWorking, workingText } from "$lib/stores/working.svelte";
   import CommandMenu from "./CommandMenu.svelte";
 
   let commandsOpen = $state(false);
@@ -375,8 +376,69 @@
   }
 
   /** Words said after "Hey Jagnar": answered out loud; the chat gets them only when the user asks for it. */
+  /** A2 "what is running": the plan run on screen and the agents working, here and on the other machines. */
+  function runningForVoice(): string {
+    const parts: string[] = [];
+    if (runner.running) parts.push(`a plan run${runner.run ? ` (${runner.run.file})` : ""} on the machine shown`);
+    const here = agentsWorking.counts[""] ?? 0;
+    if (here) parts.push(`${workingText(here)} on This PC`);
+    const elsewhere = Object.entries(agentsWorking.counts).reduce((a, [m, c]) => (m ? a + c : a), 0);
+    if (elsewhere) parts.push(`${workingText(elsewhere)} on other machines`);
+    return parts.join("; ") || "nothing (no plan run, no agent working)";
+  }
+
+  /** A2: something on This PC; a change (closing an app) is asked first and done on the user's yes. */
+  async function onPc(r: Extract<VoiceReply, { do: "pc" }>) {
+    if (r.act === "close_app") {
+      const question = r.say || `Shall I close ${r.target}?`;
+      voice.pending = { act: r.act, target: r.target, question };
+      void voice.speak(question, true).catch(() => {});
+      return;
+    }
+    try {
+      const res = await voice.pc(r.act, r.target);
+      if (r.act === "find") {
+        const found = res.found ?? [];
+        voice.found = found;
+        const names = found.slice(0, 3).map((f) => f.split(/[\\/]/).pop());
+        void voice
+          .speak(
+            found.length
+              ? `I found ${found.length === 1 ? "one file" : `${found.length} files`}: ${names.join(", ")}. Shall I open one?`
+              : `I found no file called ${r.target}.`,
+            found.length > 0,
+          )
+          .catch(() => {});
+        return;
+      }
+      void voice.speak(r.say || "Done.", false).catch(() => {});
+    } catch (e) {
+      void voice.speak(e instanceof Error ? e.message : String(e), false).catch(() => {});
+    }
+  }
+
   async function spoken(text: string) {
-    const r = await voice.respond(text, project && !project.missing ? project.name : "", chatForVoice());
+    const r = await voice.respond(
+      text,
+      project && !project.missing ? project.name : "",
+      chatForVoice(),
+      runningForVoice(),
+    );
+    // A yes/no question stands only for the next words (a reply that is something else drops it).
+    const asked = voice.pending;
+    if (r.do !== "ignore") voice.pending = null;
+    if (r.do === "confirm") {
+      if (!asked) return void voice.speak("There was nothing to say yes to.", true).catch(() => {});
+      if (!r.yes) return void voice.speak("OK, I left it.", true).catch(() => {});
+      try {
+        const res = await voice.pc(asked.act, asked.target);
+        void voice.speak(`Closed ${res.done ?? asked.target}.`, false).catch(() => {});
+      } catch (e) {
+        void voice.speak(e instanceof Error ? e.message : String(e), false).catch(() => {});
+      }
+      return;
+    }
+    if (r.do === "pc") return onPc(r);
     if (r.do === "end") {
       // The user is done: a short goodbye, then it waits for "Hey Jagnar" again (keep listening ends here too).
       voice.history = [];
