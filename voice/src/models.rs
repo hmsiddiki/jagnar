@@ -224,7 +224,7 @@ pub fn setup(models: &Path, mirror: &str, w: &Want, emit: &dyn Fn(serde_json::Va
             }
         }
         if !got {
-            return Err(format!("could not fetch the {} model ({last_err})", item.dir));
+            return Err(format!("could not fetch a part of the voice; check the internet connection and try again ({last_err})"));
         }
         let dest = models.join(item.dir);
         let _ = fs::remove_dir_all(&dest);
@@ -293,7 +293,7 @@ fn unpack(archive: &Path, dest: &Path, item: &Item) -> Result<(), String> {
         }
     }
     if kept != item.keep.len() {
-        return Err(format!("the {} archive is missing files ({kept} of {})", item.dir, item.keep.len()));
+        return Err(format!("a part of the voice arrived incomplete ({kept} of {} files); try again", item.keep.len()));
     }
     Ok(())
 }

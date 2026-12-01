@@ -122,7 +122,7 @@
   {#if voice.state === "setup" || voice.progress}
     <div class="card">
       <div class="row">
-        <span>Fetching the voice{voice.progress?.file ? ` (${voice.progress.file})` : ""}…</span>
+        <span>Fetching the voice…</span>
         <span class="muted">{voice.progress ? `${mb(voice.progress.done)} of ${mb(voice.progress.total)} MB` : ""}</span
         >
       </div>
