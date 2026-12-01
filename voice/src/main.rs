@@ -15,6 +15,7 @@ mod engine;
 mod models;
 mod run;
 mod spot;
+mod warm;
 
 use serde_json::json;
 use std::path::PathBuf;

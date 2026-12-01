@@ -272,6 +272,11 @@ impl Gain {
         }
         // Changes gently, so speech is not pumped.
         self.now += (want - self.now) * (1.0 - 0.8f32.powf(tenths));
+        // Down at once when this piece would clip: after a quiet while the gain is high, and the first loud words
+        // (most often the wake word) were cut flat (2026-12-01: 1095 clipped samples in a 1.4 s "Hey Jagnar").
+        if loudest * self.now > 0.9 {
+            self.now = (0.9 / loudest).max(1.0);
+        }
         if self.now > 1.0 {
             for s in piece.iter_mut() {
                 *s = (*s * self.now).clamp(-1.0, 1.0);

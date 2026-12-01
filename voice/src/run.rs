@@ -9,8 +9,9 @@
 //! The microphone is open only while it is needed: while the wake word is on (and not muted), or while listening.
 
 use crate::audio::{self, Mic, Playing, RATE};
-use crate::engine::{self, Ears, Mouth, Vad};
+use crate::engine::{self, Mouth, Vad};
 use crate::spot::Spotter;
+use crate::warm::{WarmEars, WarmMouth, warm_for};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -223,8 +224,10 @@ pub fn run(opts: Options) -> Result<(), String> {
     let models = opts.models.clone();
     let mut s = opts.settings.clone();
     let started = Instant::now();
-    let mouth = Mouth::new(&models)?;
-    let mut ears = Ears::new(&models, &s.listen_lang, s.listener == "extended")?;
+    // The big models load when first needed and go after a quiet while (warm.rs).
+    let mut mouth = WarmMouth::new(&models)?;
+    let mut ears = WarmEars::new(&models, &s.listen_lang, s.listener == "extended");
+    let warm = warm_for();
     let mut vad = Vad::new(&models, s.end_silence)?;
     let mut spot = spotter(&models, &s.wake_name);
 
@@ -312,7 +315,7 @@ pub fn run(opts: Options) -> Result<(), String> {
 
     emit(json!({
         "ev": "ready",
-        "voices": mouth.voices(),
+        "voices": mouth.voices,
         "inputs": audio::input_names(),
         "outputs": audio::output_names(),
         "load_ms": started.elapsed().as_millis() as u64,
@@ -393,18 +396,18 @@ pub fn run(opts: Options) -> Result<(), String> {
 
         // Speaking: make the next sentence before the last one runs out; notice the end.
         if let Mode::Speaking { id, left, then_listen, .. } = &mut mode {
-            let o = out.get_or_insert_with(|| new_out(&s, opts.no_speaker, mouth.rate()));
+            let o = out.get_or_insert_with(|| new_out(&s, opts.no_speaker, mouth.rate));
             if !left.is_empty() && o.left_secs() < 1.0 {
                 let text = left.pop_front().unwrap();
-                let samples = mouth.say(&text, s.voice, s.speed, &s.speak_lang);
-                o.push(&samples, mouth.rate());
+                let samples = mouth.get().map(|m| m.say(&text, s.voice, s.speed, &s.speak_lang)).unwrap_or_default();
+                o.push(&samples, mouth.rate);
                 let start = play_clock.max(Instant::now());
-                let step = (mouth.rate() as usize * 80) / 1000;
+                let step = (mouth.rate as usize * 80) / 1000;
                 for (i, c) in samples.chunks(step.max(1)).enumerate() {
                     let rms = (c.iter().map(|x| x * x).sum::<f32>() / c.len() as f32).sqrt();
                     out_env.push_back((start + Duration::from_millis(80 * i as u64), (rms * 5.0).min(1.0)));
                 }
-                play_clock = start + Duration::from_secs_f32(samples.len() as f32 / mouth.rate() as f32);
+                play_clock = start + Duration::from_secs_f32(samples.len() as f32 / mouth.rate as f32);
             } else if left.is_empty() && o.done() {
                 emit(json!({"ev": "spoke", "id": id, "interrupted": false}));
                 let follow = *then_listen;
@@ -418,6 +421,10 @@ pub fn run(opts: Options) -> Result<(), String> {
             Ok(m) => m,
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 check_quiet(&mut mode, &s);
+                if matches!(mode, Mode::Idle) {
+                    ears.rest(warm);
+                    mouth.rest(warm);
+                }
                 continue;
             }
             Err(_) => return Ok(()),
@@ -443,11 +450,8 @@ pub fn run(opts: Options) -> Result<(), String> {
                     mic = None;
                 }
                 if n.listen_lang != s.listen_lang || n.listener != s.listener {
-                    // A listener that cannot load (its models not fetched yet) leaves the one in use, said once.
-                    match Ears::new(&models, &n.listen_lang, n.listener == "extended") {
-                        Ok(e) => ears = e,
-                        Err(e) => emit(json!({"ev": "error", "msg": e})),
-                    }
+                    // The new listener loads when it is next needed (a load error is said then).
+                    ears.change(&n.listen_lang, n.listener == "extended");
                 }
                 if n.wake_name != s.wake_name {
                     spot = spotter(&models, &n.wake_name);
@@ -516,9 +520,12 @@ pub fn run(opts: Options) -> Result<(), String> {
                         }
                         for piece in vad.feed(&a) {
                             keep(&models, &piece, &s);
-                            let found = wake_in(&ears, spot.as_ref(), &piece, &s.wake_words);
+                            let found = wake_in(&mut ears, spot.as_ref(), &piece, &s.wake_words);
                             if s.debug && found.is_none() {
-                                let head = ears.hear(&piece[..piece.len().min((3 * RATE) as usize)]);
+                                let head = match ears.loaded() {
+                                    Some(e) => e.hear(&piece[..piece.len().min((3 * RATE) as usize)]),
+                                    None => engine::Heard { text: "(listener not loaded: spotter only)".into(), lang: String::new() },
+                                };
                                 emit(json!({"ev": "overheard", "text": head.text, "secs": piece.len() as f32 / RATE as f32}));
                             }
                             if let Some(h) = found {
@@ -563,7 +570,7 @@ pub fn run(opts: Options) -> Result<(), String> {
                                 false
                             }
                         } else {
-                            s.wake && pieces.iter().any(|p| wake_in(&ears, spot.as_ref(), p, &s.wake_words).is_some())
+                            s.wake && pieces.iter().any(|p| wake_in(&mut ears, spot.as_ref(), p, &s.wake_words).is_some())
                         };
                         if stop {
                             emit(json!({"ev": "spoke", "id": id, "interrupted": true}));
@@ -596,7 +603,7 @@ pub fn run(opts: Options) -> Result<(), String> {
                             emit(json!({"ev": "speech"}));
                         }
                         // Each finished piece is read at once; the talk ends only after a longer pause.
-                        if let Some(h) = hear_pieces(&ears, pieces) {
+                        if let Some(h) = hear_pieces(&mut ears, pieces) {
                             parts.push(h.text);
                             *lang = h.lang;
                             *last_end = Some(Instant::now());
@@ -687,10 +694,12 @@ fn spotter(models: &Path, own_name: &str) -> Option<Spotter> {
     }
 }
 
-fn wake_in(ears: &Ears, spot: Option<&Spotter>, piece: &[f32], taught: &[String]) -> Option<engine::Heard> {
+fn wake_in(ears: &mut WarmEars, spot: Option<&Spotter>, piece: &[f32], taught: &[String]) -> Option<engine::Heard> {
     let head_len = (3 * RATE) as usize;
     let mut found = None;
-    for mut head in ears.hear_each(&piece[..piece.len().min(head_len)]) {
+    // The written-name check runs only while the listener is in memory; waiting alone, the spotter wakes it.
+    let heads = ears.loaded().map(|e| e.hear_each(&piece[..piece.len().min(head_len)])).unwrap_or_default();
+    for mut head in heads {
         head.text = engine::without_tags(&head.text);
         // The user's taught spelling, said alone (a short piece): woken, nothing after it.
         if piece.len() <= head_len && engine::taught_wake(&head.text, taught) {
@@ -708,7 +717,14 @@ fn wake_in(ears: &Ears, spot: Option<&Spotter>, piece: &[f32], taught: &[String]
         if piece.len() - end < (RATE as usize * 2) / 5 {
             return Some(engine::Heard { text: String::new(), lang: String::new() });
         }
-        let mut after = ears.hear(&piece[end..]);
+        // The whole piece heard, the name taken off by its written shape; only when it is not written as the name is
+        // the sound after the spotted name heard on its own (that cut can take a word: "what is" was lost once).
+        let mut whole = ears.get()?.hear(piece);
+        whole.text = engine::without_tags(&whole.text);
+        if let Some(rest) = engine::wake_split(&whole.text) {
+            return Some(engine::Heard { text: rest, lang: whole.lang });
+        }
+        let mut after = ears.get()?.hear(&piece[end..]);
         after.text = engine::without_tags(&after.text);
         if engine::is_noise(&after.text) {
             after.text = String::new();
@@ -718,19 +734,19 @@ fn wake_in(ears: &Ears, spot: Option<&Spotter>, piece: &[f32], taught: &[String]
     if piece.len() <= head_len {
         return Some(engine::Heard { text: rest, lang: head.lang });
     }
-    let mut full = ears.hear(piece);
+    let mut full = ears.get()?.hear(piece);
     full.text = engine::without_tags(&full.text);
     let text = engine::wake_split(&full.text).unwrap_or(full.text);
     Some(engine::Heard { text, lang: full.lang })
 }
 
 /// Pieces of finished speech, heard; noise Whisper turns into "Thank you." is not something the user said.
-fn hear_pieces(ears: &Ears, pieces: Vec<Vec<f32>>) -> Option<engine::Heard> {
+fn hear_pieces(ears: &mut WarmEars, pieces: Vec<Vec<f32>>) -> Option<engine::Heard> {
     if pieces.is_empty() {
         return None;
     }
     let all: Vec<f32> = pieces.concat();
-    let mut heard = ears.hear(&all);
+    let mut heard = ears.get()?.hear(&all);
     heard.text = engine::without_tags(&heard.text);
     if engine::is_noise(&heard.text) {
         emit(json!({"ev": "noise", "text": heard.text}));
@@ -787,7 +803,8 @@ pub fn say(models: &Path, text: &str, s: &Settings, to_file: Option<&Path>) -> R
 
 /// `hear` test: what is said in each sound file, and whether the wake word is in it (the listeners load once).
 pub fn hear(models: &Path, wavs: &[std::path::PathBuf], s: &Settings) -> Result<(), String> {
-    let ears = Ears::new(models, &s.listen_lang, s.listener == "extended")?;
+    let mut ears = WarmEars::new(models, &s.listen_lang, s.listener == "extended");
+    ears.get().ok_or("the listener did not load")?;
     let spot = spotter(models, &s.wake_name);
     for wav in wavs {
         let wave = sherpa_onnx::Wave::read(&wav.to_string_lossy()).ok_or("cannot read the sound file")?;
@@ -796,9 +813,9 @@ pub fn hear(models: &Path, wavs: &[std::path::PathBuf], s: &Settings) -> Result<
             _ => wave.samples().to_vec(),
         };
         let t = Instant::now();
-        let h = ears.hear(&samples);
+        let h = ears.get().ok_or("the listener did not load")?.hear(&samples);
         let ms = t.elapsed().as_millis() as u64;
-        let after = wake_in(&ears, spot.as_ref(), &samples, &s.wake_words).map(|w| w.text);
+        let after = wake_in(&mut ears, spot.as_ref(), &samples, &s.wake_words).map(|w| w.text);
         let file = wav.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
         emit(json!({"ev": "heard", "file": file, "text": h.text, "lang": h.lang, "wake": after.is_some(), "after_wake": after, "ms": ms}));
     }
