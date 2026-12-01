@@ -3,6 +3,7 @@
 // make. A name that is not on the list does nothing (the model is told so and answers instead).
 import { ui, type SettingsTab, type WorkView } from "$lib/stores/ui.svelte";
 import { projects } from "$lib/stores/projects.svelte";
+import { voice } from "$lib/stores/voice.svelte";
 
 const SETTINGS: [SettingsTab, string][] = [
   ["agents", "Agents (the coding agents and how they run)"],
@@ -36,6 +37,9 @@ export function actionsForVoice(): string {
     ...SETTINGS.map(([id, what]) => `settings:${id}: open Settings at ${what}`),
     "settings: open Settings",
     "settings_close: close Settings",
+    "hearing:local: hear the user with this computer's own listener (no key, offline)",
+    "hearing:groq: hear the user online with Groq (the user's own key)",
+    "hearing:deepgram: hear the user online with Deepgram (the user's own key)",
     ...VIEWS.map(([id, what]) => `view:${id}: show ${what}`),
     ...projects.list.filter((p) => !p.missing).map((p) => `project:${p.id}: open the project "${p.name}"`),
   ];
@@ -53,6 +57,12 @@ export function runVoiceAction(action: string): boolean {
     const tab = SETTINGS.find(([id]) => id === arg)?.[0];
     if (!tab) return false;
     ui.openSettings(tab);
+    return true;
+  }
+  if (kind === "hearing") {
+    const online = arg === "local" ? "" : arg;
+    if (online !== "" && online !== "groq" && online !== "deepgram") return false;
+    void voice.set({ online });
     return true;
   }
   if (kind === "settings_close") {

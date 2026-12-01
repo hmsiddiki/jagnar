@@ -204,9 +204,26 @@ class Voice {
         this.state = "off";
         void this.refresh();
         break;
-      case "online_failed":
-        this.error = `Online listening did not work (${String(e.msg ?? "")}); this computer's listener took over.`;
+      case "online_failed": {
+        // One listener at a time: the online one failed, so nothing was heard. Say why and how to switch (at most
+        // once a minute), in words the user can answer with "Hey Jagnar, use this computer's listener".
+        const who = e.provider === "deepgram" ? "Deepgram" : "Groq";
+        const why = String(e.msg ?? "");
+        const reason = /\b40[13]\b/.test(why)
+          ? "the key was refused"
+          : /\b429\b/.test(why)
+            ? "its free limit is used up for now"
+            : "it could not be reached";
+        this.error = `Online hearing with ${who} did not work (${why}).`;
+        if (Date.now() - this.#lastOnlineNote > 60_000) {
+          this.#lastOnlineNote = Date.now();
+          void this.speak(
+            `I could not hear you through ${who}: ${reason}. Say Hey Jagnar, use this computer's listener, to switch, or check the key in Settings, Voice.`,
+            false,
+          ).catch(() => {});
+        }
         break;
+      }
       case "error":
         this.error = String(e.msg ?? "");
         if (e.fatal) {
@@ -244,6 +261,8 @@ class Voice {
       this.error = plainGate(String(e));
     }
   }
+
+  #lastOnlineNote = 0;
 
   /** The chat's microphone: works with the voice on or off (off, it starts just for this and stops after). */
   dictate(why: string): Promise<void> {

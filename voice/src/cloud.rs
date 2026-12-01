@@ -1,7 +1,7 @@
 //! Hearing online, with the user's own key (Settings, Voice, Listener): Groq (Whisper large-v3-turbo; free limits) or
 //! Deepgram (Nova-3; a free credit). Only what is said after the wake word (or into the chat's microphone) is sent;
 //! waiting for the name stays on this computer. The keys come from Jagnar over stdin ("keys" command), never on the
-//! command line or in a file. Any failure falls back to the local listener.
+//! command line or in a file. A failure is reported, not hidden: Jagnar says why and how to switch.
 
 use std::sync::Mutex;
 use std::time::Duration;
@@ -50,7 +50,7 @@ pub fn wav(samples: &[f32], rate: u32) -> Vec<u8> {
 
 fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(12)))
+        .timeout_global(Some(Duration::from_secs(6)))
         .http_status_as_error(false)
         .build()
         .into()

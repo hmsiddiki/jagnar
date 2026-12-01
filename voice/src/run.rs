@@ -897,15 +897,14 @@ fn wake_in(ears: &mut WarmEars, spot: Option<&Spotter>, piece: &[f32], taught: &
     Some(engine::Heard { text, lang: full.lang })
 }
 
-/// How a piece of speech becomes text: online with the user's key (Settings, Voice, Listener), or this computer's
-/// listener, which is also the fallback when the online one fails (said once, until it works again).
+/// How a piece of speech becomes text: online with the user's key (Settings, Voice, Hearing your words), or this
+/// computer's listener. One at a time (owner, 2026-12-02): when the online one fails nothing is heard and Jagnar says
+/// why and how to switch; a silent fallback made every piece wait for the failure first.
 struct Hearer {
     online: String,
     lang: String,
     names: Vec<String>,
 }
-
-static ONLINE_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 impl Hearer {
     fn from(s: &Settings) -> Hearer {
@@ -918,20 +917,16 @@ impl Hearer {
     }
 
     fn hear(&self, ears: &mut WarmEars, samples: &[f32]) -> Option<engine::Heard> {
-        use std::sync::atomic::Ordering;
         if let Some(key) = crate::cloud::key_for(&self.online) {
-            match crate::cloud::hear(&self.online, &key, samples, RATE as u32, &self.lang, &self.names) {
-                Ok(text) => {
-                    ONLINE_FAILED.store(false, Ordering::Relaxed);
-                    return Some(engine::Heard { text, lang: self.lang.clone() });
-                }
+            return match crate::cloud::hear(&self.online, &key, samples, RATE as u32, &self.lang, &self.names) {
+                Ok(text) => Some(engine::Heard { text, lang: self.lang.clone() }),
                 Err(e) => {
-                    if !ONLINE_FAILED.swap(true, Ordering::Relaxed) {
-                        emit(json!({"ev": "online_failed", "msg": e}));
-                    }
+                    emit(json!({"ev": "online_failed", "provider": self.online, "msg": e}));
+                    None
                 }
-            }
+            };
         }
+        // No key saved: this computer's listener is the only one that can hear.
         ears.get().map(|e| e.hear(samples))
     }
 }

@@ -280,7 +280,7 @@
           <span class="muted">
             This computer: no key, works offline, uses more memory while you talk. Online with your own free key: hears
             better and keeps this computer light; only what you say after the wake word or into the chat's microphone is
-            sent, waiting for "Hey Jagnar" stays here. When online hearing fails, this computer takes over.
+            sent, waiting for "Hey Jagnar" stays here. One listener at a time: if online hearing fails, Jagnar tells you why and you can switch by voice ("use this computer's listener").
           </span>
         </span>
         <select value={s.online ?? ""} onchange={(e) => set({ online: e.currentTarget.value as VoiceSettings["online"] })}>
