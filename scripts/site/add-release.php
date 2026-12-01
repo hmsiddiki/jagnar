@@ -5,7 +5,7 @@
  * Lives OUTSIDE the web root on the server: /var/www/jagnar.com/private/add-release.php (ISPConfig's private folder, which
  * nginx never serves). Run it as the site's own user so files it may touch stay the site's:
  *
- *   sudo -u web19 php /var/www/jagnar.com/private/add-release.php /var/www/jagnar.com/private/release-0.1.56.json
+ *   sudo -u web23 php /var/www/jagnar.com/private/add-release.php /var/www/jagnar.com/private/release-0.1.56.json
  *
  * The JSON file (written by the publishing step, see docs/PUBLISH-TO-SITE.md):
  *   {

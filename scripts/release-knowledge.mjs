@@ -125,7 +125,7 @@ const scp = (from, to) => {
 scp(file, `${downloadDir}/knowledge2.json.new`);
 scp(`${file}.sig`, `${downloadDir}/knowledge2.json.sig.new`);
 ssh(
-  `cd ${downloadDir} && chown web21:client0 knowledge2.json.new knowledge2.json.sig.new && chmod 644 knowledge2.json.new knowledge2.json.sig.new && mv -f knowledge2.json.sig.new knowledge2.json.sig && mv -f knowledge2.json.new knowledge2.json`,
+  `cd ${downloadDir} && chown web24:client0 knowledge2.json.new knowledge2.json.sig.new && chmod 644 knowledge2.json.new knowledge2.json.sig.new && mv -f knowledge2.json.sig.new knowledge2.json.sig && mv -f knowledge2.json.new knowledge2.json`,
 );
 for (const [name, local] of [
   ["knowledge2.json", file],
@@ -148,7 +148,7 @@ scp(path.join(root, "scripts", "site", "add-knowledge-post.php"), `${privateDir}
 scp(post, `${privateDir}/knowledge-${release.version}.json`);
 console.log(
   ssh(
-    `cd ${privateDir} && chown web19:client0 add-knowledge-post.php knowledge-${release.version}.json && chmod 600 add-knowledge-post.php knowledge-${release.version}.json && sudo -u web19 php8.3 add-knowledge-post.php ${privateDir}/knowledge-${release.version}.json`,
+    `cd ${privateDir} && chown web23:client0 add-knowledge-post.php knowledge-${release.version}.json && chmod 600 add-knowledge-post.php knowledge-${release.version}.json && sudo -u web23 php8.3 add-knowledge-post.php ${privateDir}/knowledge-${release.version}.json`,
   ).trim(),
 );
 fs.rmSync(work, { recursive: true, force: true });

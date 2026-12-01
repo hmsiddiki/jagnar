@@ -6,7 +6,7 @@
  *
  * Lives OUTSIDE the web root on the server, beside add-release.php: /var/www/jagnar.com/private/add-knowledge-post.php.
  *
- *   sudo -u web19 php /var/www/jagnar.com/private/add-knowledge-post.php /var/www/jagnar.com/private/knowledge-3.json
+ *   sudo -u web23 php /var/www/jagnar.com/private/add-knowledge-post.php /var/www/jagnar.com/private/knowledge-3.json
  *
  * The JSON file (written by scripts/release-knowledge.mjs):
  *   { "version": 3, "date": "2026-11-30", "note": "What is new", "items": ["3 free providers", "2 smart responses"] }
