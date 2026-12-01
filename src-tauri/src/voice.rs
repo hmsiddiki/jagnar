@@ -70,13 +70,58 @@ fn models_ready(data: &Path) -> bool {
     ["vad", "whisper", "tts"].iter().all(|d| models_dir(data).join(d).join(".done").is_file())
 }
 
-/// The extended listener's model is there (Settings, Voice, Listening: Extended).
-pub fn extended_ready(data: &Path) -> bool {
-    models_dir(data).join("whisper-small").join(".done").is_file()
+/// Languages the extended listener's Parakeet knows (the same list as the helper's models::PARAKEET_LANGS);
+/// other languages are heard by Omnilingual.
+const PARAKEET_LANGS: &[&str] = &[
+    "en", "bg", "hr", "cs", "da", "nl", "et", "fi", "fr", "de", "el", "hu", "it", "lv", "lt", "mt", "pl", "pt",
+    "ro", "sk", "sl", "es", "sv", "ru", "uk",
+];
+
+/// The extended listener's model folders for a language, with their download sizes in MB: Parakeet for its
+/// languages, Omnilingual for the others, both when the language is found by itself.
+fn extended_parts(lang: &str) -> Vec<(&'static str, u64)> {
+    match lang {
+        "" => vec![("parakeet", 487), ("omni", 292)],
+        l if PARAKEET_LANGS.contains(&l) => vec![("parakeet", 487)],
+        _ => vec![("omni", 292)],
+    }
 }
 
 fn wants_extended(settings: &Value) -> bool {
     settings["listener"] == "extended"
+}
+
+fn wants_strong_noise(settings: &Value) -> bool {
+    settings["noise"] == "strong"
+}
+
+fn listen_lang(settings: &Value) -> &str {
+    settings["listen_lang"].as_str().unwrap_or("")
+}
+
+/// The extended listener's models for the chosen language are there (Settings, Voice, Listening: Extended).
+pub fn extended_ready(data: &Path, settings: &Value) -> bool {
+    extended_parts(listen_lang(settings)).iter().all(|(d, _)| models_dir(data).join(d).join(".done").is_file())
+}
+
+/// How much the extended listener still fetches for the chosen language (MB).
+fn extended_mb(data: &Path, settings: &Value) -> u64 {
+    extended_parts(listen_lang(settings))
+        .iter()
+        .filter(|(d, _)| !models_dir(data).join(d).join(".done").is_file())
+        .map(|(_, mb)| mb)
+        .sum()
+}
+
+fn strong_noise_ready(data: &Path) -> bool {
+    models_dir(data).join("dpdfnet").join(".done").is_file()
+}
+
+/// Everything the settings need is fetched (the first download, the extended listener, the strong noise cleaner).
+pub fn all_fetched(data: &Path, settings: &Value) -> bool {
+    models_ready(data)
+        && (!wants_extended(settings) || extended_ready(data, settings))
+        && (!wants_strong_noise(settings) || strong_noise_ready(data))
 }
 
 /// Whether this computer can have a voice at all: a desktop with a build of the helper for it.
@@ -159,8 +204,11 @@ impl Voice {
             "error": i.last_error,
             "settings": settings,
             "downloadMb": 340,
-            "extendedReady": extended_ready(data),
-            "extendedMb": 640,
+            "extendedReady": extended_ready(data, settings),
+            "extendedMb": extended_parts(listen_lang(settings)).iter().map(|(_, mb)| mb).sum::<u64>(),
+            "extendedToFetchMb": extended_mb(data, settings),
+            "strongNoiseReady": strong_noise_ready(data),
+            "strongNoiseMb": 10,
         })
     }
 
@@ -221,7 +269,7 @@ impl Voice {
         let me = self.clone();
         let data = data.to_path_buf();
         std::thread::spawn(move || {
-            let r = me.fetch(&data, wants_extended(&settings)).and_then(|()| me.start(&data, &settings, on_heard_alone));
+            let r = me.fetch(&data, &settings).and_then(|()| me.start(&data, &settings, on_heard_alone));
             let mut i = me.lock();
             i.setting_up = false;
             if let Err(e) = r {
@@ -233,17 +281,20 @@ impl Voice {
         });
     }
 
-    fn fetch(&self, data: &Path, extended: bool) -> Result<(), String> {
+    fn fetch(&self, data: &Path, settings: &Value) -> Result<(), String> {
         available(data)?;
         if !helper_ready(data) {
             self.tell(&json!({"ev": "setup", "file": "helper", "done": 0, "total": 0}));
             download_helper(data)?;
         }
-        if !models_ready(data) || (extended && !extended_ready(data)) {
+        if !all_fetched(data, settings) {
             let mut c = Command::new(helper_path(data));
             c.arg("setup").arg("--models").arg(models_dir(data));
-            if extended {
-                c.arg("--extended");
+            if wants_extended(settings) {
+                c.arg("--extended").arg("--lang").arg(listen_lang(settings));
+            }
+            if wants_strong_noise(settings) {
+                c.arg("--noise").arg("strong");
             }
             if let Ok(m) = std::env::var("QANUVI_VOICE_MIRROR") {
                 c.arg("--mirror").arg(m);
@@ -261,7 +312,7 @@ impl Voice {
                 self.tell(&v);
             }
             let status = child.wait().map_err(|e| e.to_string())?;
-            if !status.success() || !models_ready(data) {
+            if !status.success() || !all_fetched(data, settings) {
                 return Err(fatal.unwrap_or_else(|| "The voice models could not be fetched.".into()));
             }
         }
@@ -478,6 +529,7 @@ pub fn settings_of(all: &serde_json::Map<String, Value>) -> Value {
         "wake_words": [],
         "listener": "simple",
         "denoise": true,
+        "noise": "light",
         "pause_ms": 1500,
         "listen_lang": "en",
     });

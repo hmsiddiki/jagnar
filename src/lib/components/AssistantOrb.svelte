@@ -2,7 +2,7 @@
   /**
    * O4 (owner, 2026-12-01): the assistant, always in sight at the top of the sidebar. An orb that breathes while it
    * waits, moves with the user's voice while it listens, turns while it thinks, and moves with its own voice while it
-   * speaks; under it, what was heard or said. A click starts a talk (like "Hey Qanuvi"); while it talks, a click stops.
+   * speaks; under it, what was heard or said. A click starts a talk (like "Hey Qaxco"); while it talks, a click stops.
    */
   import { voice } from "$lib/stores/voice.svelte";
   import { ui } from "$lib/stores/ui.svelte";
@@ -30,7 +30,7 @@
     muted: "Muted",
     setup: "Getting the voice ready…",
     starting: "Starting…",
-    idle: 'Say "Hey Qanuvi" or click',
+    idle: 'Say "Hey Qaxco" or click',
     listening: "Listening…",
     waiting: "Thinking…",
     speaking: "Speaking…",

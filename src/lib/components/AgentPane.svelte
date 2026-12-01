@@ -306,7 +306,7 @@
   let running = $derived(agent.busy || session?.status === "running" || session?.status === "waiting");
 
   // O4 (owner, 2026-12-01): the microphone button only types: what is said goes into the box, the user sends it.
-  // "Hey Qanuvi" is a voice assistant: it answers out loud and writes nothing in the chat unless the user asks it to
+  // "Hey Qaxco" is a voice assistant: it answers out loud and writes nothing in the chat unless the user asks it to
   // (a message, or work for the agent); "read the replies" / "stop reading them" switch reading the chat's replies
   // aloud (the model reads the meaning, any language). With that on, every finished reply in the main window's chat is
   // read aloud, typed or said.
@@ -314,7 +314,7 @@
   /** What the voice's current listening is for, and the window it belongs to. */
   let listenFor: { kind: "dictate" | "talk"; window: string } | null = null;
   let dictating = $state(false);
-  /** The last message went in by "Hey Qanuvi": after its reply is read, it listens for a follow-up. */
+  /** The last message went in by "Hey Qaxco": after its reply is read, it listens for a follow-up. */
   let talkTurn = false;
   let turnStart = 0;
   let wasRunning = false;
@@ -351,11 +351,11 @@
     });
   });
 
-  /** Words said after "Hey Qanuvi": answered out loud; the chat gets them only when the user asks for it. */
+  /** Words said after "Hey Qaxco": answered out loud; the chat gets them only when the user asks for it. */
   async function spoken(text: string) {
     const r = await voice.respond(text, project && !project.missing ? project.name : "");
     if (r.do === "end") {
-      // The user is done: a short goodbye, then it waits for "Hey Qanuvi" again.
+      // The user is done: a short goodbye, then it waits for "Hey Qaxco" again.
       voice.history = [];
       void voice.speak(r.say, false).catch(() => {});
       return;

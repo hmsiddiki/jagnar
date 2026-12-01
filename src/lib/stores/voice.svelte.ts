@@ -27,12 +27,14 @@ export type VoiceSettings = {
   read_replies: boolean;
   /** What it calls the user when woken ("Yes, boss?"). */
   user_name: string;
-  /** How the listener writes the user's own "Hey Qanuvi" (taught in Settings, Voice). */
+  /** How the listener writes the user's own "Hey Qaxco" (taught in Settings, Voice). */
   wake_words: string[];
   /** "simple" (in the first download) or "extended" (a bigger listener, fetched when chosen). */
   listener: "simple" | "extended";
-  /** Take room noise out of the microphone. */
+  /** Take room noise out of the microphone (older switch; `noise` wins when set). */
   denoise: boolean;
+  /** Clean room noise: off, light (RNNoise) or strong (DPDFNet, fetched when chosen). */
+  noise: "off" | "light" | "strong" | "";
   /** How long a pause ends what the user says (ms). */
   pause_ms: number;
 };
@@ -52,6 +54,10 @@ export type VoiceStatus = {
   downloadMb: number;
   extendedReady: boolean;
   extendedMb: number;
+  /** What the extended listener still fetches for the chosen language (MB). */
+  extendedToFetchMb?: number;
+  strongNoiseReady?: boolean;
+  strongNoiseMb?: number;
 };
 
 export type VoiceEvent = { ev: string; [k: string]: unknown };
@@ -245,11 +251,11 @@ class Voice {
     return callThisPc<void>("voice_mute", { on });
   }
 
-  /** The talk so far ("Hey Qanuvi" and its follow-ups), so a follow-up question is understood; cleared when quiet. */
+  /** The talk so far ("Hey Qaxco" and its follow-ups), so a follow-up question is understood; cleared when quiet. */
   history: { user: string; said: string }[] = [];
 
   /**
-   * What words said after "Hey Qanuvi" ask for, by their meaning (any language), in one model call: an answer said
+   * What words said after "Hey Qaxco" ask for, by their meaning (any language), in one model call: an answer said
    * out loud (the usual), reading the chat's replies aloud switched on or off, or a message the user wants in the
    * chat (written there, or work for the agent). Nothing goes to the chat unless the user asks for it.
    */

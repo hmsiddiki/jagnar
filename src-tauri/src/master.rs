@@ -1815,8 +1815,9 @@ impl Master {
                 keep.insert(crate::voice::SETTINGS_KEY.into(), now.clone());
                 crate::settings::set_many(&self.db, &keep)?;
                 if now["on"] == true {
-                    // The extended listener chosen but not fetched yet: the voice stops, fetches it, and starts again.
-                    if self.voice.running() && now["listener"] == "extended" && !crate::voice::extended_ready(&self.dir) {
+                    // A model the settings need is not fetched yet (the extended listener for this language, the strong
+                    // noise cleaner): the voice stops, fetches it, and starts again.
+                    if self.voice.running() && !crate::voice::all_fetched(&self.dir, &now) {
                         self.voice.stop();
                         self.voice_turn_on();
                     } else if self.voice.running() {
@@ -1843,7 +1844,7 @@ impl Master {
             }
             "voice_try" => self
                 .voice
-                .send(&json!({"cmd": "speak", "id": "try", "text": "Hello! This is how I sound. Say Hey Qanuvi when you need me.", "then_listen": false}))
+                .send(&json!({"cmd": "speak", "id": "try", "text": "Hello! This is how I sound. Say Hey Qaxco when you need me.", "then_listen": false}))
                 .map(|()| Value::Null),
             "voice_stop" => self.voice.send(&json!({"cmd": "stop"})).map(|()| Value::Null),
             // The voice's answer from the paid agent when no free models are set up (the window asks).
