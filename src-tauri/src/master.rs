@@ -1815,7 +1815,11 @@ impl Master {
                 keep.insert(crate::voice::SETTINGS_KEY.into(), now.clone());
                 crate::settings::set_many(&self.db, &keep)?;
                 if now["on"] == true {
-                    if self.voice.running() {
+                    // The extended listener chosen but not fetched yet: the voice stops, fetches it, and starts again.
+                    if self.voice.running() && now["listener"] == "extended" && !crate::voice::extended_ready(&self.dir) {
+                        self.voice.stop();
+                        self.voice_turn_on();
+                    } else if self.voice.running() {
                         let mut c = now.clone();
                         c["cmd"] = json!("config");
                         self.voice.send(&c)?;

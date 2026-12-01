@@ -70,6 +70,15 @@ fn models_ready(data: &Path) -> bool {
     ["vad", "whisper", "tts"].iter().all(|d| models_dir(data).join(d).join(".done").is_file())
 }
 
+/// The extended listener's model is there (Settings, Voice, Listening: Extended).
+pub fn extended_ready(data: &Path) -> bool {
+    models_dir(data).join("whisper-small").join(".done").is_file()
+}
+
+fn wants_extended(settings: &Value) -> bool {
+    settings["listener"] == "extended"
+}
+
 /// Whether this computer can have a voice at all: a desktop with a build of the helper for it.
 pub fn available(_data: &Path) -> Result<(), String> {
     if std::env::var_os("QANUVI_VOICE_HELPER").is_some_and(|v| !v.is_empty()) || build_for_here().is_some() {
@@ -150,6 +159,8 @@ impl Voice {
             "error": i.last_error,
             "settings": settings,
             "downloadMb": 340,
+            "extendedReady": extended_ready(data),
+            "extendedMb": 640,
         })
     }
 
@@ -210,7 +221,7 @@ impl Voice {
         let me = self.clone();
         let data = data.to_path_buf();
         std::thread::spawn(move || {
-            let r = me.fetch(&data).and_then(|()| me.start(&data, &settings, on_heard_alone));
+            let r = me.fetch(&data, wants_extended(&settings)).and_then(|()| me.start(&data, &settings, on_heard_alone));
             let mut i = me.lock();
             i.setting_up = false;
             if let Err(e) = r {
@@ -222,15 +233,18 @@ impl Voice {
         });
     }
 
-    fn fetch(&self, data: &Path) -> Result<(), String> {
+    fn fetch(&self, data: &Path, extended: bool) -> Result<(), String> {
         available(data)?;
         if !helper_ready(data) {
             self.tell(&json!({"ev": "setup", "file": "helper", "done": 0, "total": 0}));
             download_helper(data)?;
         }
-        if !models_ready(data) {
+        if !models_ready(data) || (extended && !extended_ready(data)) {
             let mut c = Command::new(helper_path(data));
             c.arg("setup").arg("--models").arg(models_dir(data));
+            if extended {
+                c.arg("--extended");
+            }
             if let Ok(m) = std::env::var("QANUVI_VOICE_MIRROR") {
                 c.arg("--mirror").arg(m);
             }
@@ -457,6 +471,7 @@ pub fn settings_of(all: &serde_json::Map<String, Value>) -> Value {
         "read_replies": false,
         "user_name": "",
         "wake_words": [],
+        "listener": "simple",
         "listen_lang": "en",
     });
     if let Some(Value::Object(saved)) = all.get(SETTINGS_KEY) {

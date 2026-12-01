@@ -234,6 +234,22 @@
         </select>
       </div>
       <div class="row">
+        <span>
+          <strong>Listening</strong>
+          <span class="muted">
+            Extended hears you better from a distance and with accents; it fetches about {st.extendedMb} MB once and uses
+            more memory.
+          </span>
+        </span>
+        <select
+          value={s.listener ?? "simple"}
+          onchange={(e) => set({ listener: e.currentTarget.value as VoiceSettings["listener"] })}
+        >
+          <option value="simple">Simple</option>
+          <option value="extended">Extended{st.extendedReady ? "" : ` (fetches ${st.extendedMb} MB)`}</option>
+        </select>
+      </div>
+      <div class="row">
         <span><strong>It listens for</strong></span>
         <select value={s.listen_lang} onchange={(e) => set({ listen_lang: e.currentTarget.value })}>
           {#each LISTEN_LANGS as [code, name] (code)}<option value={code}>{name}</option>{/each}

@@ -171,14 +171,15 @@ pub struct Heard {
 
 impl Ears {
     /// `lang` is a Whisper language code ("en", "bn", ...) or empty to let it find the language.
-    pub fn new(models: &Path, lang: &str) -> Result<Ears, String> {
+    pub fn new(models: &Path, lang: &str, extended: bool) -> Result<Ears, String> {
+        let dir = crate::models::whisper_dir(extended);
         let mut c = OfflineRecognizerConfig::default();
-        c.model_config.whisper.encoder = Some(path(models, "whisper", "encoder.onnx"));
-        c.model_config.whisper.decoder = Some(path(models, "whisper", "decoder.onnx"));
+        c.model_config.whisper.encoder = Some(path(models, dir, "encoder.onnx"));
+        c.model_config.whisper.decoder = Some(path(models, dir, "decoder.onnx"));
         c.model_config.whisper.language = Some(lang.to_string());
         c.model_config.whisper.task = Some("transcribe".into());
         c.model_config.whisper.tail_paddings = -1;
-        c.model_config.tokens = Some(path(models, "whisper", "tokens.txt"));
+        c.model_config.tokens = Some(path(models, dir, "tokens.txt"));
         c.model_config.num_threads = threads();
         c.decoding_method = Some("greedy_search".into());
         let asr = OfflineRecognizer::create(&c).ok_or("the listening model did not load")?;

@@ -3,7 +3,7 @@
 //! down. Qanuvi's background part starts it and talks to it over stdin/stdout (see run.rs).
 //!
 //!   qanuvi-voice version
-//!   qanuvi-voice setup  --models DIR [--mirror URL]       fetch the models (JSON progress lines)
+//!   qanuvi-voice setup  --models DIR [--mirror URL] [--extended]   fetch the models (JSON progress lines)
 //!   qanuvi-voice run    --models DIR [--settings JSON] [--input-wav FILE] [--no-speaker]
 //!   qanuvi-voice say    --models DIR [--settings JSON] [--out FILE] TEXT
 //!   qanuvi-voice hear   --models DIR [--settings JSON] FILE
@@ -25,6 +25,7 @@ fn main() {
     let mut settings = run::Settings::default();
     let mut input_wav = None;
     let mut no_speaker = false;
+    let mut extended = false;
     let mut out_file = None;
     let mut rest: Vec<String> = Vec::new();
     let mut i = 1;
@@ -56,6 +57,7 @@ fn main() {
                 i += 1;
             }
             "--no-speaker" => no_speaker = true,
+            "--extended" => extended = true,
             _ => rest.push(args[i].clone()),
         }
         i += 1;
@@ -72,13 +74,13 @@ fn main() {
         }
         "status" => {
             let m = need_models();
-            run::emit(json!({"ev": "status", "ready": models::all_ready(&m), "total": models::total_size()}));
+            run::emit(json!({"ev": "status", "ready": models::all_ready(&m, extended), "total": models::total_size()}));
             Ok(())
         }
-        "setup" => models::setup(&need_models(), &mirror, &run::emit),
+        "setup" => models::setup(&need_models(), &mirror, extended, &run::emit),
         "run" => {
             let m = need_models();
-            if !models::all_ready(&m) {
+            if !models::all_ready(&m, settings.listener == "extended") {
                 Err("the voice models are not set up yet".into())
             } else {
                 run::run(run::Options { models: m, settings, input_wav, no_speaker })

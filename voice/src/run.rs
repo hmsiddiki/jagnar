@@ -41,6 +41,8 @@ pub struct Settings {
     pub quiet_ms: u64,
     /// What it calls the user when it answers the wake word ("Yes, boss?"); empty: no name.
     pub user_name: String,
+    /// "simple" (the small listener in the first download) or "extended" (the bigger one, fetched when chosen).
+    pub listener: String,
     /// How the user's own "Hey Qanuvi" is written by the listener, taught in Settings (see engine::taught_wake).
     pub wake_words: Vec<String>,
     /// The silence that ends what the user is saying.
@@ -62,6 +64,7 @@ impl Default for Settings {
             barge_in: "wake".into(),
             quiet_ms: 8000,
             user_name: String::new(),
+            listener: "simple".into(),
             wake_words: Vec::new(),
             end_silence: 0.9,
             debug: false,
@@ -164,7 +167,7 @@ pub fn run(opts: Options) -> Result<(), String> {
     let mut s = opts.settings.clone();
     let started = Instant::now();
     let mouth = Mouth::new(&models)?;
-    let mut ears = Ears::new(&models, &s.listen_lang)?;
+    let mut ears = Ears::new(&models, &s.listen_lang, s.listener == "extended")?;
     let mut vad = Vad::new(&models, s.end_silence)?;
 
     let (tx, rx): (Sender<Msg>, Receiver<Msg>) = mpsc::channel();
@@ -350,8 +353,8 @@ pub fn run(opts: Options) -> Result<(), String> {
                 emit(json!({"ev": "muted", "on": on}));
             }
             Msg::Cmd(Cmd::Config(n)) => {
-                if n.listen_lang != s.listen_lang {
-                    ears = Ears::new(&models, &n.listen_lang)?;
+                if n.listen_lang != s.listen_lang || n.listener != s.listener {
+                    ears = Ears::new(&models, &n.listen_lang, n.listener == "extended")?;
                 }
                 if (n.end_silence - s.end_silence).abs() > f32::EPSILON {
                     vad = Vad::new(&models, n.end_silence)?;
@@ -625,7 +628,7 @@ pub fn hear(models: &Path, wav: &Path, s: &Settings) -> Result<(), String> {
         Some(r) if wave.sample_rate() != RATE => r.resample(wave.samples(), true),
         _ => wave.samples().to_vec(),
     };
-    let ears = Ears::new(models, &s.listen_lang)?;
+    let ears = Ears::new(models, &s.listen_lang, s.listener == "extended")?;
     let t = Instant::now();
     let h = ears.hear(&samples);
     let ms = t.elapsed().as_millis() as u64;

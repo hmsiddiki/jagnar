@@ -65,6 +65,35 @@ pub const ITEMS: &[Item] = &[
     },
 ];
 
+/// The extended listener (Settings, Voice, Listening: Extended): a bigger Whisper, better from a distance and with
+/// accents; fetched only when chosen.
+pub const EXTENDED: Item = Item {
+    dir: "whisper-small",
+    file: "sherpa-onnx-whisper-small.tar.bz2",
+    tag: "asr-models",
+    sha256: "486a46afbb7ba798507190ffe02fea2dd726049af212e774537efac6afb210a6",
+    size: 639_387_718,
+    keep: &[
+        ("small-encoder.int8.onnx", "encoder.onnx"),
+        ("small-decoder.int8.onnx", "decoder.onnx"),
+        ("small-tokens.txt", "tokens.txt"),
+    ],
+};
+
+/// The models a listener needs.
+pub fn items(extended: bool) -> Vec<&'static Item> {
+    let mut v: Vec<&Item> = ITEMS.iter().collect();
+    if extended {
+        v.push(&EXTENDED);
+    }
+    v
+}
+
+/// The listening model's folder.
+pub fn whisper_dir(extended: bool) -> &'static str {
+    if extended { EXTENDED.dir } else { "whisper" }
+}
+
 pub fn total_size() -> u64 {
     ITEMS.iter().map(|i| i.size).sum()
 }
@@ -77,8 +106,8 @@ pub fn is_ready(models: &Path, item: &Item) -> bool {
     fs::read_to_string(done_mark(models, item)).is_ok_and(|s| s.trim() == item.sha256)
 }
 
-pub fn all_ready(models: &Path) -> bool {
-    ITEMS.iter().all(|i| is_ready(models, i))
+pub fn all_ready(models: &Path, extended: bool) -> bool {
+    items(extended).iter().all(|i| is_ready(models, i))
 }
 
 pub fn path(models: &Path, dir: &str, name: &str) -> String {
@@ -86,11 +115,11 @@ pub fn path(models: &Path, dir: &str, name: &str) -> String {
 }
 
 /// Fetch and put in place every model that is not there yet, saying progress as JSON lines.
-pub fn setup(models: &Path, mirror: &str, emit: &dyn Fn(serde_json::Value)) -> Result<(), String> {
+pub fn setup(models: &Path, mirror: &str, extended: bool, emit: &dyn Fn(serde_json::Value)) -> Result<(), String> {
     fs::create_dir_all(models).map_err(|e| format!("cannot make {}: {e}", models.display()))?;
-    let total = total_size();
-    let mut before: u64 = ITEMS.iter().filter(|i| is_ready(models, i)).map(|i| i.size).sum();
-    for item in ITEMS {
+    let total: u64 = items(extended).iter().map(|i| i.size).sum();
+    let mut before: u64 = items(extended).iter().filter(|i| is_ready(models, i)).map(|i| i.size).sum();
+    for item in items(extended) {
         if is_ready(models, item) {
             continue;
         }

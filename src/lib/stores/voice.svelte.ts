@@ -29,6 +29,8 @@ export type VoiceSettings = {
   user_name: string;
   /** How the listener writes the user's own "Hey Qanuvi" (taught in Settings, Voice). */
   wake_words: string[];
+  /** "simple" (in the first download) or "extended" (a bigger listener, fetched when chosen). */
+  listener: "simple" | "extended";
 };
 
 export type VoiceStatus = {
@@ -44,6 +46,8 @@ export type VoiceStatus = {
   error: string;
   settings: VoiceSettings;
   downloadMb: number;
+  extendedReady: boolean;
+  extendedMb: number;
 };
 
 export type VoiceEvent = { ev: string; [k: string]: unknown };
