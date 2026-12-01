@@ -249,6 +249,29 @@
           <option value="extended">Extended{st.extendedReady ? "" : ` (fetches ${st.extendedMb} MB)`}</option>
         </select>
       </div>
+      <label class="row check">
+        <span>
+          <strong>Clean room noise</strong>
+          <span class="muted">Takes fans, keyboards and room hiss out of the microphone before it listens.</span>
+        </span>
+        <input
+          type="checkbox"
+          checked={s.denoise ?? true}
+          onchange={(e) => set({ denoise: e.currentTarget.checked })}
+        />
+      </label>
+      <div class="row">
+        <span>
+          <strong>Pause before it answers</strong>
+          <span class="muted">Shorter pauses are part of what you say, so you can brief it for minutes.</span>
+        </span>
+        <select value={String(s.pause_ms ?? 1500)} onchange={(e) => set({ pause_ms: Number(e.currentTarget.value) })}>
+          <option value="1000">1 second</option>
+          <option value="1500">1.5 seconds</option>
+          <option value="2500">2.5 seconds</option>
+          <option value="4000">4 seconds (long briefs)</option>
+        </select>
+      </div>
       <div class="row">
         <span><strong>It listens for</strong></span>
         <select value={s.listen_lang} onchange={(e) => set({ listen_lang: e.currentTarget.value })}>

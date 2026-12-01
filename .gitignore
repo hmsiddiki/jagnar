@@ -15,3 +15,4 @@ src-tauri/gen/schemas
 *.key
 *.key.pub
 voice/target
+voice/target-next

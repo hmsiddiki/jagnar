@@ -339,6 +339,11 @@ impl Voice {
                     i.state = "idle".into();
                     i.devices = json!({"inputs": v["inputs"], "outputs": v["outputs"], "voices": v["voices"]});
                 }
+                // A headset connected or left: the lists in Settings follow.
+                "devices" => {
+                    i.devices["inputs"] = v["inputs"].clone();
+                    i.devices["outputs"] = v["outputs"].clone();
+                }
                 "listening" => i.state = "listening".into(),
                 "heard" => i.state = "waiting".into(),
                 "speaking" => i.state = "speaking".into(),
@@ -472,6 +477,8 @@ pub fn settings_of(all: &serde_json::Map<String, Value>) -> Value {
         "user_name": "",
         "wake_words": [],
         "listener": "simple",
+        "denoise": true,
+        "pause_ms": 1500,
         "listen_lang": "en",
     });
     if let Some(Value::Object(saved)) = all.get(SETTINGS_KEY) {

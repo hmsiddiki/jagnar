@@ -16,6 +16,15 @@ fn name_of(d: &cpal::Device) -> String {
     d.description().map(|x| x.name().to_string()).unwrap_or_else(|_| "unknown".into())
 }
 
+/// The system's default microphone and speaker now (a Bluetooth headset connecting changes them).
+pub fn default_names() -> (String, String) {
+    let host = cpal::default_host();
+    (
+        host.default_input_device().map(|d| name_of(&d)).unwrap_or_default(),
+        host.default_output_device().map(|d| name_of(&d)).unwrap_or_default(),
+    )
+}
+
 pub fn input_names() -> Vec<String> {
     let host = cpal::default_host();
     host.input_devices().map(|ds| ds.map(|d| name_of(&d)).collect()).unwrap_or_default()
@@ -37,7 +46,7 @@ pub struct Mic {
 }
 
 /// Start the microphone (the named one, or the system's default) and send 16 kHz mono pieces to `out`.
-pub fn start_mic(wanted: &str, out: Sender<Vec<f32>>) -> Result<Mic, String> {
+pub fn start_mic(wanted: &str, denoise: bool, out: Sender<Vec<f32>>) -> Result<Mic, String> {
     let host = cpal::default_host();
     let device = if wanted.is_empty() {
         host.default_input_device()
@@ -51,17 +60,12 @@ pub fn start_mic(wanted: &str, out: Sender<Vec<f32>>) -> Result<Mic, String> {
     let config: StreamConfig = supported.into();
     let channels = config.channels as usize;
     let rate = config.sample_rate as i32;
-    let resampler = if rate != RATE { LinearResampler::create(rate, RATE) } else { None };
-    let resampler = Arc::new(Mutex::new(resampler));
-    let gain = Arc::new(Mutex::new(Gain::default()));
+    let clean = Arc::new(Mutex::new(Clean::new(rate, denoise)));
     let push = move |mono: Vec<f32>| {
-        let r = resampler.lock().unwrap();
-        let mut piece = match r.as_ref() {
-            Some(r) => r.resample(&mono, false),
-            None => mono,
-        };
-        gain.lock().unwrap().apply(&mut piece);
-        let _ = out.send(piece);
+        let piece = clean.lock().unwrap().take(mono);
+        if !piece.is_empty() {
+            let _ = out.send(piece);
+        }
     };
     let err = |e: cpal::Error| eprintln!("microphone error: {e}");
     let stream = match format {
@@ -96,6 +100,67 @@ pub fn start_mic(wanted: &str, out: Sender<Vec<f32>>) -> Result<Mic, String> {
     Ok(Mic { _stream: stream, name })
 }
 
+/// The microphone's sound made ready for listening: raised when quiet (Gain), room noise taken out (RNNoise, the
+/// pure-Rust nnnoiseless, at 48 kHz in 10 ms frames; Settings, Voice, "Clean room noise"), then 16 kHz mono.
+struct Clean {
+    rate: i32,
+    to48: Option<LinearResampler>,
+    from48: Option<LinearResampler>,
+    direct: Option<LinearResampler>,
+    denoise: Option<Box<nnnoiseless::DenoiseState<'static>>>,
+    pending: Vec<f32>,
+    gain: Gain,
+}
+
+impl Clean {
+    fn new(rate: i32, denoise: bool) -> Clean {
+        let den = denoise.then(nnnoiseless::DenoiseState::new);
+        Clean {
+            rate,
+            to48: (den.is_some() && rate != 48000).then(|| LinearResampler::create(rate, 48000)).flatten(),
+            from48: den.is_some().then(|| LinearResampler::create(48000, RATE)).flatten(),
+            direct: (den.is_none() && rate != RATE).then(|| LinearResampler::create(rate, RATE)).flatten(),
+            denoise: den,
+            pending: Vec::new(),
+            gain: Gain::default(),
+        }
+    }
+
+    fn take(&mut self, mono: Vec<f32>) -> Vec<f32> {
+        let Some(den) = self.denoise.as_mut() else {
+            let mut piece = match self.direct.as_ref() {
+                Some(r) => r.resample(&mono, false),
+                None => mono,
+            };
+            self.gain.apply(&mut piece, RATE);
+            return piece;
+        };
+        let mut x = match self.to48.as_ref() {
+            Some(r) => r.resample(&mono, false),
+            None => mono,
+        };
+        // Raised first: the noise remover works on speech at a normal level.
+        self.gain.apply(&mut x, 48000);
+        self.pending.extend(x);
+        let frame = nnnoiseless::DenoiseState::FRAME_SIZE;
+        let mut cleaned = Vec::with_capacity(self.pending.len());
+        let mut inp = vec![0.0f32; frame];
+        let mut out = vec![0.0f32; frame];
+        while self.pending.len() >= frame {
+            for (i, s) in self.pending.drain(..frame).enumerate() {
+                inp[i] = s * 32767.0;
+            }
+            den.process_frame(&mut out, &inp);
+            cleaned.extend(out.iter().map(|s| (s / 32767.0).clamp(-1.0, 1.0)));
+        }
+        let _ = self.rate;
+        match self.from48.as_ref() {
+            Some(r) if !cleaned.is_empty() => r.resample(&cleaned, false),
+            _ => Vec::new(),
+        }
+    }
+}
+
 /// Raises a quiet microphone (some laptop microphone arrays give speech at a hundredth of the usual level) so the
 /// loudest recent sound reaches about a third of full scale; never more than 60 times, never lowers a loud one.
 /// It follows the loudest sound of the last few seconds, so a pause does not raise the room's hiss.
@@ -106,16 +171,21 @@ pub struct Gain {
 }
 
 impl Gain {
-    pub fn apply(&mut self, piece: &mut [f32]) {
+    pub fn apply(&mut self, piece: &mut [f32], rate: i32) {
+        if piece.is_empty() {
+            return;
+        }
         let loudest = piece.iter().fold(0.0f32, |m, s| m.max(s.abs()));
-        // The recent peak falls slowly (about 3 seconds to halve at 16 kHz in 100 ms pieces) and rises at once.
-        self.peak = (self.peak * 0.977).max(loudest);
+        // Measured in tenths of a second, whatever size the pieces come in.
+        let tenths = piece.len() as f32 / (rate as f32 * 0.1);
+        // The recent peak falls slowly (about 3 seconds to halve) and rises at once.
+        self.peak = (self.peak * 0.977f32.powf(tenths)).max(loudest);
         let want = if self.peak > 1e-6 { (0.33 / self.peak).clamp(1.0, 60.0) } else { 1.0 };
         if self.now == 0.0 {
             self.now = want;
         }
         // Changes gently, so speech is not pumped.
-        self.now += (want - self.now) * 0.2;
+        self.now += (want - self.now) * (1.0 - 0.8f32.powf(tenths));
         if self.now > 1.0 {
             for s in piece.iter_mut() {
                 *s = (*s * self.now).clamp(-1.0, 1.0);

@@ -31,6 +31,10 @@ export type VoiceSettings = {
   wake_words: string[];
   /** "simple" (in the first download) or "extended" (a bigger listener, fetched when chosen). */
   listener: "simple" | "extended";
+  /** Take room noise out of the microphone. */
+  denoise: boolean;
+  /** How long a pause ends what the user says (ms). */
+  pause_ms: number;
 };
 
 export type VoiceStatus = {
@@ -144,6 +148,15 @@ class Voice {
         break;
       case "level":
         this.level = Number(e.v ?? 0);
+        break;
+      case "devices":
+        if (this.status?.devices) {
+          this.status.devices.inputs = e.inputs as string[];
+          this.status.devices.outputs = e.outputs as string[];
+        }
+        break;
+      case "partial":
+        this.heard = String(e.text ?? "");
         break;
       case "heard":
         this.state = "waiting";

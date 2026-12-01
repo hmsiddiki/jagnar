@@ -76,7 +76,7 @@ pub fn taught_wake(text: &str, taught: &[String]) -> bool {
 pub fn wake_split(text: &str) -> Option<String> {
     use std::sync::OnceLock;
     static NAME: OnceLock<regex::Regex> = OnceLock::new();
-    let name = NAME.get_or_init(|| regex::Regex::new(r"^[kcqg]h?[aeiouy]+h?n+[aeiouyw]+[vbwf]+[aeiouyh]*$").unwrap());
+    let name = NAME.get_or_init(|| regex::Regex::new(r"^[kcqg]h?[aeiouy]+h?n+[aeiouyw]+[vbf]+[aeiouyh]*$").unwrap());
     let words: Vec<(String, usize)> = {
         let mut v = Vec::new();
         let mut pos = 0;
@@ -98,8 +98,9 @@ pub fn wake_split(text: &str) -> Option<String> {
     };
     // Without a greeting only the name as one word counts, so ordinary speech ("can you believe") is not taken.
     let spans = if start == 1 { 3 } else { 1 };
-    // The longest match first, so a name Whisper split in pieces ("Kha new v") is taken whole.
-    for n in (1..=spans).rev() {
+    // The shortest match first, so the word after the name stays the user's ("Kaanuvi. I want..."); a name Whisper
+    // split in pieces ("Kha new v") still matches whole, as its first pieces alone do not.
+    for n in 1..=spans {
         if start + n > words.len() {
             continue;
         }
@@ -310,6 +311,7 @@ mod tests {
         assert_eq!(wake_split("Hey Carlos Z"), None);
         assert_eq!(wake_split("Hey Canvas"), None);
         assert_eq!(wake_split("Hey, Kha new v").as_deref(), Some(""));
+        assert_eq!(wake_split("Hey Kaanuvi. I want to brief you.").as_deref(), Some("I want to brief you."));
     }
 
     #[test]

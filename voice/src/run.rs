@@ -43,6 +43,11 @@ pub struct Settings {
     pub user_name: String,
     /// "simple" (the small listener in the first download) or "extended" (the bigger one, fetched when chosen).
     pub listener: String,
+    /// Take room noise out of the microphone (RNNoise).
+    pub denoise: bool,
+    /// How long a pause ends what the user says (ms). Shorter pauses are part of the same talk, so a long brief of
+    /// several minutes is heard whole.
+    pub pause_ms: u64,
     /// How the user's own "Hey Qanuvi" is written by the listener, taught in Settings (see engine::taught_wake).
     pub wake_words: Vec<String>,
     /// The silence that ends what the user is saying.
@@ -65,6 +70,8 @@ impl Default for Settings {
             quiet_ms: 8000,
             user_name: String::new(),
             listener: "simple".into(),
+            denoise: true,
+            pause_ms: 1500,
             wake_words: Vec::new(),
             end_silence: 0.9,
             debug: false,
@@ -110,7 +117,16 @@ pub fn emit(v: Value) {
 enum Mode {
     Idle,
     /// Listening for what the user says.
-    Listening { since: Instant, spoke: bool, why: String },
+    Listening {
+        since: Instant,
+        spoke: bool,
+        why: String,
+        /// What was heard so far, piece by piece (each piece is read as soon as it ends).
+        parts: Vec<String>,
+        lang: String,
+        /// When the last piece ended.
+        last_end: Option<Instant>,
+    },
     /// What was heard went to Qanuvi; waiting for its answer.
     Waiting { since: Instant },
     Speaking { id: String, left: VecDeque<String>, then_listen: bool, talk_since: Option<Instant> },
@@ -240,6 +256,10 @@ pub fn run(opts: Options) -> Result<(), String> {
     let mut chime: Option<Out> = None;
     let mut chime_until = Instant::now();
     let mut was_listening = false;
+    // Devices come and go (a headset connects): looked at every few seconds; the microphone on "system default"
+    // follows the system's default, and the lists in Settings follow.
+    let mut devices_at = Instant::now();
+    let mut devices_seen = (audio::input_names(), audio::output_names(), audio::default_names());
     // How loud its own speech is as it plays (for the window's assistant orb): (when, level), and when the queued
     // speech ends.
     let mut out_env: VecDeque<(Instant, f32)> = VecDeque::new();
@@ -258,7 +278,7 @@ pub fn run(opts: Options) -> Result<(), String> {
         let need_mic = !muted && (s.wake || !matches!(mode, Mode::Idle));
         if !fake_mic {
             if need_mic && mic.is_none() {
-                match audio::start_mic(&s.mic, atx.clone()) {
+                match audio::start_mic(&s.mic, s.denoise, atx.clone()) {
                     Ok(m) => {
                         emit(json!({"ev": "mic", "on": true, "name": m.name}));
                         mic = Some(m);
@@ -275,9 +295,24 @@ pub fn run(opts: Options) -> Result<(), String> {
             }
         }
 
+        if devices_at.elapsed() >= Duration::from_secs(3) && !fake_mic {
+            devices_at = Instant::now();
+            let now = (audio::input_names(), audio::output_names(), audio::default_names());
+            if now != devices_seen {
+                emit(json!({"ev": "devices", "inputs": now.0, "outputs": now.1, "default_input": now.2.0, "default_output": now.2.1}));
+                // The default microphone changed while it follows the default: it opens the new one (not mid-talk).
+                if s.mic.is_empty() && now.2.0 != devices_seen.2.0 && !matches!(mode, Mode::Listening { .. }) {
+                    mic = None;
+                }
+                devices_seen = now;
+            }
+        }
+
         // A soft chime each time it starts listening for the user, so they hear that it does.
         let now_listening = matches!(mode, Mode::Listening { .. });
-        if now_listening && !was_listening {
+        // No chime in the middle of what the user is already saying.
+        let mid_talk = matches!(&mode, Mode::Listening { parts, .. } if !parts.is_empty());
+        if now_listening && !was_listening && !mid_talk {
             let mut c = new_out(&s, opts.no_speaker, CHIME_RATE);
             let tone = chime_tone();
             chime_until = Instant::now() + Duration::from_secs_f32(tone.len() as f32 / CHIME_RATE as f32 + 0.15);
@@ -353,6 +388,10 @@ pub fn run(opts: Options) -> Result<(), String> {
                 emit(json!({"ev": "muted", "on": on}));
             }
             Msg::Cmd(Cmd::Config(n)) => {
+                // A new microphone or noise setting: the microphone opens again with it.
+                if n.mic != s.mic || n.denoise != s.denoise {
+                    mic = None;
+                }
                 if n.listen_lang != s.listen_lang || n.listener != s.listener {
                     ears = Ears::new(&models, &n.listen_lang, n.listener == "extended")?;
                 }
@@ -438,8 +477,18 @@ pub fn run(opts: Options) -> Result<(), String> {
                                         talk_since: None,
                                     }
                                 } else {
-                                    emit(json!({"ev": "heard", "text": h.text, "lang": h.lang}));
-                                    Mode::Waiting { since: Instant::now() }
+                                    // Said with the name: the rest of the talk is collected after it, the same
+                                    // way (a pause shorter than the user's setting does not end it).
+                                    emit(json!({"ev": "listening", "why": "wake"}));
+                                    emit(json!({"ev": "partial", "text": h.text}));
+                                    Mode::Listening {
+                                        since: Instant::now(),
+                                        spoke: true,
+                                        why: "wake".into(),
+                                        parts: vec![h.text],
+                                        lang: h.lang,
+                                        last_end: Some(Instant::now()),
+                                    }
                                 };
                                 break;
                             }
@@ -471,7 +520,7 @@ pub fn run(opts: Options) -> Result<(), String> {
                         }
                     }
                     Mode::Listening { .. } if Instant::now() < chime_until => {}
-                    Mode::Listening { spoke, .. } => {
+                    Mode::Listening { spoke, parts, lang, last_end, .. } => {
                         level_acc.0 += a.iter().map(|x| x * x).sum::<f32>();
                         level_acc.1 += a.len();
                         if last_level.elapsed() >= Duration::from_millis(100) && level_acc.1 > 0 {
@@ -485,8 +534,16 @@ pub fn run(opts: Options) -> Result<(), String> {
                             *spoke = true;
                             emit(json!({"ev": "speech"}));
                         }
-                        if let Some(text) = hear_pieces(&ears, pieces) {
-                            emit(json!({"ev": "heard", "text": text.text, "lang": text.lang}));
+                        // Each finished piece is read at once; the talk ends only after a longer pause.
+                        if let Some(h) = hear_pieces(&ears, pieces) {
+                            parts.push(h.text);
+                            *lang = h.lang;
+                            *last_end = Some(Instant::now());
+                            emit(json!({"ev": "partial", "text": parts.join(" ")}));
+                        }
+                        let wait = Duration::from_millis(s.pause_ms.saturating_sub((s.end_silence * 1000.0) as u64).max(150));
+                        if !parts.is_empty() && !vad.speaking() && last_end.is_some_and(|t| t.elapsed() >= wait) {
+                            emit(json!({"ev": "heard", "text": parts.join(" "), "lang": lang.clone()}));
                             mode = Mode::Waiting { since: Instant::now() };
                         }
                     }
@@ -535,7 +592,14 @@ pub fn greeting(name: &str) -> String {
 
 fn listening(why: &str) -> Mode {
     emit(json!({"ev": "listening", "why": why}));
-    Mode::Listening { since: Instant::now(), spoke: false, why: why.to_string() }
+    Mode::Listening {
+        since: Instant::now(),
+        spoke: false,
+        why: why.to_string(),
+        parts: Vec::new(),
+        lang: String::new(),
+        last_end: None,
+    }
 }
 
 fn idle() -> Mode {
@@ -578,11 +642,11 @@ fn hear_pieces(ears: &Ears, pieces: Vec<Vec<f32>>) -> Option<engine::Heard> {
 /// Listening with no speech for a while ends the conversation; so does a long wait for Qanuvi's answer.
 fn check_quiet(mode: &mut Mode, s: &Settings) {
     match mode {
-        Mode::Listening { since, spoke, why } => {
+        Mode::Listening { since, spoke, why, .. } => {
             if !*spoke && since.elapsed() >= Duration::from_millis(s.quiet_ms) {
                 emit(json!({"ev": "nothing", "why": why}));
                 *mode = idle();
-            } else if *spoke && since.elapsed() >= Duration::from_secs(45) {
+            } else if *spoke && since.elapsed() >= Duration::from_secs(600) {
                 emit(json!({"ev": "nothing", "why": "too long"}));
                 *mode = idle();
             }
