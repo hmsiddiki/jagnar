@@ -19,6 +19,9 @@ const JAGNAR: &[&str] = &[
 const SCORE: f32 = 4.0;
 const THRESHOLD: f32 = 0.1;
 
+/// Short words that stop it while it speaks.
+const STOP_WORDS: &[&str] = &["STOP", "WAIT", "HOLD ON", "HANG ON", "ENOUGH", "OKAY STOP", "JAGNAR STOP"];
+
 pub struct Spotter {
     kws: KeywordSpotter,
 }
@@ -27,6 +30,17 @@ impl Spotter {
     /// The spotter for "Hey Jagnar" and, when given, the user's own calling name (letters A-Z only; a name it cannot
     /// split into its sound pieces is left out and said so).
     pub fn new(models: &Path, own_name: &str) -> Result<(Spotter, Option<String>), String> {
+        Spotter::build(models, own_name, &[])
+    }
+
+    /// While it speaks: the names and the short words that stop it at once ("stop", "wait"), found in about 0.3 s,
+    /// where telling the user's voice from its own needs about a second of speech (owner, 2026-12-01: a short word
+    /// did not stop it).
+    pub fn stopper(models: &Path, own_name: &str) -> Result<Spotter, String> {
+        Spotter::build(models, own_name, STOP_WORDS).map(|(s, _)| s)
+    }
+
+    fn build(models: &Path, own_name: &str, extra: &[&str]) -> Result<(Spotter, Option<String>), String> {
         let dir = models.join("kws");
         let p = |f: &str| Some(dir.join(f).to_string_lossy().into_owned());
         let tokens = std::fs::read_to_string(dir.join("tokens.txt")).map_err(|e| format!("kws tokens: {e}"))?;
@@ -36,6 +50,7 @@ impl Spotter {
             .iter()
             .filter_map(|k| pieces(k, &vocab, &scores).map(|p| format!("{p} @jagnar")))
             .collect();
+        lines.extend(extra.iter().filter_map(|k| pieces(k, &vocab, &scores).map(|p| format!("{p} @stop"))));
         let mut problem = None;
         let name: String = own_name.trim().to_uppercase().chars().filter(|c| c.is_ascii_alphabetic() || *c == ' ').collect();
         if !name.trim().is_empty() {
@@ -222,5 +237,19 @@ mod tests {
         assert_eq!(pieces("FOREVER", &vocab, &sc).as_deref(), Some("▁FOR E VER"));
         assert_eq!(pieces("HEY SIRI", &vocab, &sc).as_deref(), Some("▁HE Y ▁S I RI"));
         assert_eq!(pieces("HEY JAGNAR", &vocab, &sc).as_deref(), Some("▁HE Y ▁JA G N AR"));
+    }
+}
+
+#[cfg(test)]
+mod stop_tests {
+    use super::*;
+
+    /// A short stop word said while it speaks (a kept piece, QANUVI_STOP_WAV) is found by the stop spotter.
+    #[test]
+    fn a_short_stop_word_is_found() {
+        let (Ok(models), Ok(wav)) = (std::env::var("QANUVI_MODELS"), std::env::var("QANUVI_STOP_WAV")) else { return };
+        let st = Spotter::stopper(Path::new(&models), "").unwrap();
+        let w = sherpa_onnx::Wave::read(&wav).unwrap();
+        assert!(st.find(w.samples()).is_some());
     }
 }

@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 /// How many of the user's pieces the print is made of (the newest kept).
 const KEEP: usize = 20;
 /// Speech needed before a print is taken (s).
-pub const PRINT_SECS: f32 = 1.0;
+pub const PRINT_SECS: f32 = 0.7;
 
 pub struct Prints {
     ex: SpeakerEmbeddingExtractor,

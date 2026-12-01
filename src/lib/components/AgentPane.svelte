@@ -351,9 +351,24 @@
     });
   });
 
+  /**
+   * The open chat for the voice (owner, 2026-12-01: "tell me about the last chat" was answered with "I have no record"):
+   * its last ten messages, each cut short, so questions about it can be answered out loud.
+   */
+  function chatForVoice(): string {
+    const lines = agent.items
+      .filter((i): i is Extract<Item, { kind: "user" | "text" }> => (i.kind === "user" || i.kind === "text") && !("live" in i && i.live))
+      .slice(-10)
+      .map((i) => {
+        const t = i.text.replace(/\s+/g, " ").trim();
+        return `${i.kind === "user" ? "User" : "Agent"}: ${t.length > 500 ? `${t.slice(0, 500)}…` : t}`;
+      });
+    return lines.join("\n");
+  }
+
   /** Words said after "Hey Jagnar": answered out loud; the chat gets them only when the user asks for it. */
   async function spoken(text: string) {
-    const r = await voice.respond(text, project && !project.missing ? project.name : "");
+    const r = await voice.respond(text, project && !project.missing ? project.name : "", chatForVoice());
     if (r.do === "end") {
       // The user is done: a short goodbye, then it waits for "Hey Jagnar" again.
       voice.history = [];

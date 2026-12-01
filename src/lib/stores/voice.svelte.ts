@@ -266,7 +266,7 @@ class Voice {
    * out loud (the usual), reading the chat's replies aloud switched on or off, or a message the user wants in the
    * chat (written there, or work for the agent). Nothing goes to the chat unless the user asks for it.
    */
-  async respond(text: string, place: string): Promise<VoiceReply> {
+  async respond(text: string, place: string, chat = ""): Promise<VoiceReply> {
     const past = this.history
       .slice(-6)
       .map((h) => `User: ${h.user}\nQanuvi: ${h.said}`)
@@ -276,7 +276,7 @@ class Voice {
     // followed (owner, 2026-12-01).
     const code = this.status?.settings.speak_lang || "en";
     const language = SPEAK_LANGS.find(([c]) => c === code)?.[1] ?? "English";
-    const prompt = `${past ? `The talk so far:\n${past}\n\n` : ""}The user is working in: ${place || "no project"}.\nThe user's language: ${language}.${this.unsaid ? `\nYou were saying this out loud when the user cut in; not said yet: ${this.unsaid}` : ""}\nThe user says now: ${text}`;
+    const prompt = `${past ? `The talk so far:\n${past}\n\n` : ""}The user is working in: ${place || "no project"}.${chat ? `\nThe chat open on the screen, newest last (what the user and the coding agent said):\n${chat}\n` : ""}\nThe user's language: ${language}.${this.unsaid ? `\nYou were saying this out loud when the user cut in; not said yet: ${this.unsaid}` : ""}\nThe user says now: ${text}`;
     let raw: string;
     try {
       // Free models when there are any; else the user's own agent (Claude Code), asked once with no tools.

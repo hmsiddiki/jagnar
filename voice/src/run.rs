@@ -320,6 +320,9 @@ pub fn run(opts: Options) -> Result<(), String> {
     let mut talk_buf: Vec<f32> = Vec::new();
     let mut talk_checked = 0usize;
     let mut talk_over = false;
+    let mut talk_pre: VecDeque<f32> = VecDeque::new();
+    // The stop words and names while it speaks (loaded on first need, let go with the listener).
+    let mut stopper: Option<Spotter> = None;
     // Checks in a row that found the user's voice: two are needed (one alone was the fading echo once).
     let mut talk_yes = 0u32;
     // The sentence last made for playing: when the user cuts in, it may be the one they cut off.
@@ -443,6 +446,7 @@ pub fn run(opts: Options) -> Result<(), String> {
                     mouth.rest(warm);
                     if !ears.is_loaded() {
                         prints = None;
+                        stopper = None;
                     }
                 }
                 continue;
@@ -596,17 +600,45 @@ pub fn run(opts: Options) -> Result<(), String> {
                         } else {
                             // Speakers: the microphone hears the assistant too. The user's voice (by its fingerprint,
                             // after a second of speech) stops it, and so does the name.
+                            // The half second before speech was noticed goes in front: speech detection reports it
+                            // late, and a short "Wait!" lost its start.
                             if vad.speaking() {
+                                if talk_buf.is_empty() {
+                                    talk_buf.extend(talk_pre.iter());
+                                }
                                 talk_buf.extend_from_slice(&a);
                             } else {
                                 talk_buf.clear();
                                 talk_checked = 0;
                                 talk_yes = 0;
                             }
+                            talk_pre.extend(a.iter());
+                            while talk_pre.len() > RATE as usize / 2 {
+                                talk_pre.pop_front();
+                            }
+                            // Looked at every quarter second: a stop word in what the user is saying (from 0.4 s),
+                            // and their voice by its fingerprint (the last 0.7 s, two checks in a row).
                             let need = (PRINT_SECS * RATE as f32) as usize;
+                            let step = RATE as usize / 4;
                             let mut by_voice = false;
-                            if talk_buf.len() >= need && talk_buf.len() >= talk_checked + need / 2 {
+                            let mut by_word = false;
+                            if talk_buf.len() >= (2 * RATE as usize) / 5 && talk_buf.len() >= talk_checked + step {
                                 talk_checked = talk_buf.len();
+                                if stopper.is_none() {
+                                    match Spotter::stopper(&models, &s.wake_name) {
+                                        Ok(st) => stopper = Some(st),
+                                        Err(e) => emit(json!({"ev": "error", "msg": e})),
+                                    }
+                                }
+                                by_word = stopper.as_ref().is_some_and(|st| st.find(&talk_buf).is_some());
+                                if s.debug && std::env::var("QANUVI_VOICE_DUMP").is_ok() {
+                                    sherpa_onnx::write(&std::env::var("QANUVI_VOICE_DUMP").unwrap(), &talk_buf, RATE);
+                                }
+                                if s.debug {
+                                    emit(json!({"ev": "word_check", "secs": talk_buf.len() as f32 / RATE as f32, "stop": by_word}));
+                                }
+                            }
+                            if !by_word && talk_buf.len() >= need && talk_checked == talk_buf.len() {
                                 if let Some(p) = prints.as_ref() {
                                     let c = p.closeness(s.voice, &talk_buf[talk_buf.len() - need..]);
                                     if s.debug {
@@ -624,6 +656,7 @@ pub fn run(opts: Options) -> Result<(), String> {
                                 talk_over = true;
                             }
                             by_voice
+                                || by_word
                                 || s.wake && pieces.iter().any(|p| wake_in(&mut ears, spot.as_ref(), p, &s.wake_words).is_some())
                         };
                         if stop {
