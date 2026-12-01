@@ -200,6 +200,23 @@ impl Ears {
 }
 
 /// Whisper writes these for noise, breathing or silence; they are not something the user said.
+/// What was heard without Whisper's sound tags ("[BLANK_AUDIO]", "[MUSIC]", "(speaking in foreign language)"), also a
+/// tag cut off at the end ("... to me. [BLANK_AUDIO"): they are not the user's words (owner, 2026-12-01: a tag went
+/// to the model, which then said it heard blank audio).
+pub fn without_tags(text: &str) -> String {
+    let mut out = String::new();
+    let mut depth = 0;
+    for c in text.chars() {
+        match c {
+            '[' | '(' => depth += 1,
+            ']' | ')' if depth > 0 => depth -= 1,
+            _ if depth == 0 => out.push(c),
+            _ => {}
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 pub fn is_noise(text: &str) -> bool {
     let t: String = text.to_lowercase().chars().filter(|c| c.is_alphanumeric() || c.is_whitespace()).collect();
     let t = t.trim();
@@ -331,6 +348,14 @@ mod tests {
         assert_eq!(wake_split("Hey can you believe it"), None);
         assert_eq!(wake_split("Please open the project"), None);
         assert_eq!(wake_split(""), None);
+    }
+
+    #[test]
+    fn sound_tags_are_taken_out() {
+        assert_eq!(without_tags("You are not listening to me. [BLANK_AUDIO"), "You are not listening to me.");
+        assert_eq!(without_tags("[MUSIC] Play it again (laughs) now"), "Play it again now");
+        assert_eq!(without_tags("(speaking in foreign language)"), "");
+        assert_eq!(without_tags("Plain words."), "Plain words.");
     }
 
     #[test]

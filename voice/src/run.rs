@@ -617,7 +617,8 @@ fn idle() -> Mode {
 /// there is the whole piece read, and what was said after the name is returned (empty when the user only woke it).
 fn wake_in(ears: &Ears, piece: &[f32], taught: &[String]) -> Option<engine::Heard> {
     let head_len = (3 * RATE) as usize;
-    let head = ears.hear(&piece[..piece.len().min(head_len)]);
+    let mut head = ears.hear(&piece[..piece.len().min(head_len)]);
+    head.text = engine::without_tags(&head.text);
     // The user's taught spelling, said alone (a short piece): woken, nothing after it.
     if piece.len() <= head_len && engine::taught_wake(&head.text, taught) {
         return Some(engine::Heard { text: String::new(), lang: head.lang });
@@ -626,7 +627,8 @@ fn wake_in(ears: &Ears, piece: &[f32], taught: &[String]) -> Option<engine::Hear
     if piece.len() <= head_len {
         return Some(engine::Heard { text: rest, lang: head.lang });
     }
-    let full = ears.hear(piece);
+    let mut full = ears.hear(piece);
+    full.text = engine::without_tags(&full.text);
     let text = engine::wake_split(&full.text).unwrap_or(full.text);
     Some(engine::Heard { text, lang: full.lang })
 }
@@ -637,7 +639,8 @@ fn hear_pieces(ears: &Ears, pieces: Vec<Vec<f32>>) -> Option<engine::Heard> {
         return None;
     }
     let all: Vec<f32> = pieces.concat();
-    let heard = ears.hear(&all);
+    let mut heard = ears.hear(&all);
+    heard.text = engine::without_tags(&heard.text);
     if engine::is_noise(&heard.text) {
         emit(json!({"ev": "noise", "text": heard.text}));
         return None;
