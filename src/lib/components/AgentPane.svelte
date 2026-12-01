@@ -324,7 +324,9 @@
     return voice.onEvent((e) => {
       if (e.ev === "listening") {
         const why = String(e.why ?? "");
-        if (why.startsWith("dictate:")) listenFor = { kind: "dictate", window: why.slice(8) };
+        // Teaching the wake word (Settings, Voice): what is heard is the user saying the name, not a question.
+        if (why === "teach") listenFor = { kind: "dictate", window: "teach" };
+        else if (why.startsWith("dictate:")) listenFor = { kind: "dictate", window: why.slice(8) };
         else if (why === "wake" || !listenFor) listenFor = { kind: "talk", window: "main" };
         dictating = listenFor.kind === "dictate" && listenFor.window === myWindow;
       } else if (e.ev === "wake") {

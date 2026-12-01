@@ -43,6 +43,33 @@ fn distance(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 
+/// The words after a greeting, joined and plain ("Hey, can you see" -> "canyousee"): how the user's own way of
+/// saying the name is kept when they teach it (Settings, Voice, Teach it my voice). None without a greeting or with
+/// more than three words after it.
+pub fn spelling_of(text: &str) -> Option<String> {
+    let words: Vec<String> = text
+        .split_whitespace()
+        .map(|w| w.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let (first, rest) = words.split_first()?;
+    if !is_greeting(first) || rest.is_empty() || rest.len() > 3 {
+        return None;
+    }
+    Some(rest.concat())
+}
+
+fn is_greeting(w: &str) -> bool {
+    matches!(w, "hey" | "hi" | "hay" | "heh" | "hai" | "hei" | "ok" | "okay" | "hello" | "a" | "eh")
+}
+
+/// The user's taught spellings: a greeting and then only one of them (or one letter off for a longer one). Said
+/// alone only, so "hey, can you see this?" in ordinary talk does not wake it.
+pub fn taught_wake(text: &str, taught: &[String]) -> bool {
+    let Some(said) = spelling_of(text) else { return false };
+    taught.iter().any(|t| *t == said || (t.len() >= 6 && distance(t, &said) <= 1))
+}
+
 /// The wake word, found in what Whisper heard. The name is said "KAA-nu-vi"; Whisper writes it many ways (Kanuvi,
 /// Kenuvi, Kai Newvi, "can you be"), so it is matched by its shape: a K sound, a vowel, N, a vowel, a V-like sound,
 /// a vowel, over one to three words, after an optional greeting. Returns what was said after it (may be empty).
@@ -63,7 +90,7 @@ pub fn wake_split(text: &str) -> Option<String> {
         }
         v
     };
-    let greet = |w: &str| matches!(w, "hey" | "hi" | "hay" | "heh" | "hai" | "hei" | "ok" | "okay" | "hello" | "a" | "eh");
+    let greet = is_greeting;
     let start = match words.first() {
         Some((w, _)) if greet(w) => 1,
         Some(_) => 0,
@@ -282,6 +309,21 @@ mod tests {
         assert_eq!(wake_split("Hey Carlos Z"), None);
         assert_eq!(wake_split("Hey Canvas"), None);
         assert_eq!(wake_split("Hey, Kha new v").as_deref(), Some(""));
+    }
+
+    #[test]
+    fn taught_spellings_wake_only_when_said_alone() {
+        assert_eq!(spelling_of("Hey, can you see?").as_deref(), Some("canyousee"));
+        assert_eq!(spelling_of("Hey, Caluv.").as_deref(), Some("caluv"));
+        assert_eq!(spelling_of("Caluv"), None);
+        assert_eq!(spelling_of("Hey"), None);
+        let taught = vec!["canyousee".to_string(), "caluv".to_string()];
+        assert!(taught_wake("Hey, can you see.", &taught));
+        assert!(taught_wake("Hey Caluv", &taught));
+        assert!(taught_wake("Hey, can you sea", &taught));
+        assert!(!taught_wake("Hey, can you see this file?", &taught));
+        assert!(!taught_wake("can you see", &taught));
+        assert!(!taught_wake("Hey Carlos", &taught));
         assert_eq!(wake_split("Can you believe it"), None);
         assert_eq!(wake_split("Hey can you believe it"), None);
         assert_eq!(wake_split("Please open the project"), None);

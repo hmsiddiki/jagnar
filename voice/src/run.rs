@@ -41,6 +41,8 @@ pub struct Settings {
     pub quiet_ms: u64,
     /// What it calls the user when it answers the wake word ("Yes, boss?"); empty: no name.
     pub user_name: String,
+    /// How the user's own "Hey Qanuvi" is written by the listener, taught in Settings (see engine::taught_wake).
+    pub wake_words: Vec<String>,
     /// The silence that ends what the user is saying.
     pub end_silence: f32,
     /// Tests: say what was heard while waiting for the wake word, and the microphone's level (never on for users).
@@ -60,6 +62,7 @@ impl Default for Settings {
             barge_in: "wake".into(),
             quiet_ms: 8000,
             user_name: String::new(),
+            wake_words: Vec::new(),
             end_silence: 0.9,
             debug: false,
         }
@@ -413,7 +416,7 @@ pub fn run(opts: Options) -> Result<(), String> {
                             }
                         }
                         for piece in vad.feed(&a) {
-                            let found = wake_in(&ears, &piece);
+                            let found = wake_in(&ears, &piece, &s.wake_words);
                             if s.debug && found.is_none() {
                                 let head = ears.hear(&piece[..piece.len().min((3 * RATE) as usize)]);
                                 emit(json!({"ev": "overheard", "text": head.text, "secs": piece.len() as f32 / RATE as f32}));
@@ -450,7 +453,7 @@ pub fn run(opts: Options) -> Result<(), String> {
                                 false
                             }
                         } else {
-                            s.wake && pieces.iter().any(|p| wake_in(&ears, p).is_some())
+                            s.wake && pieces.iter().any(|p| wake_in(&ears, p, &s.wake_words).is_some())
                         };
                         if stop {
                             emit(json!({"ev": "spoke", "id": id, "interrupted": true}));
@@ -539,9 +542,13 @@ fn idle() -> Mode {
 
 /// The wake word at the start of a piece of speech: Whisper reads the first 3 seconds (cheap); only when the name is
 /// there is the whole piece read, and what was said after the name is returned (empty when the user only woke it).
-fn wake_in(ears: &Ears, piece: &[f32]) -> Option<engine::Heard> {
+fn wake_in(ears: &Ears, piece: &[f32], taught: &[String]) -> Option<engine::Heard> {
     let head_len = (3 * RATE) as usize;
     let head = ears.hear(&piece[..piece.len().min(head_len)]);
+    // The user's taught spelling, said alone (a short piece): woken, nothing after it.
+    if piece.len() <= head_len && engine::taught_wake(&head.text, taught) {
+        return Some(engine::Heard { text: String::new(), lang: head.lang });
+    }
     let rest = engine::wake_split(&head.text)?;
     if piece.len() <= head_len {
         return Some(engine::Heard { text: rest, lang: head.lang });
@@ -622,7 +629,7 @@ pub fn hear(models: &Path, wav: &Path, s: &Settings) -> Result<(), String> {
     let t = Instant::now();
     let h = ears.hear(&samples);
     let ms = t.elapsed().as_millis() as u64;
-    let after = wake_in(&ears, &samples).map(|w| w.text);
+    let after = wake_in(&ears, &samples, &s.wake_words).map(|w| w.text);
     emit(json!({"ev": "heard", "text": h.text, "lang": h.lang, "wake": after.is_some(), "after_wake": after, "ms": ms}));
     Ok(())
 }

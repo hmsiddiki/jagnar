@@ -5,7 +5,64 @@
    * voice once (the helper and its models, about 340 MB).
    */
   import { onMount } from "svelte";
-  import { voice, VOICE_NAMES, SPEAK_LANGS, LISTEN_LANGS, type VoiceSettings } from "$lib/stores/voice.svelte";
+  import {
+    voice,
+    spellingOf,
+    VOICE_NAMES,
+    SPEAK_LANGS,
+    LISTEN_LANGS,
+    type VoiceSettings,
+  } from "$lib/stores/voice.svelte";
+
+  // Teach it my voice: the user says "Hey Qanuvi" five times (close, and from where they sit); how the listener writes
+  // each one is kept, so their own way of saying the name wakes it.
+  const TIMES = 5;
+  let teaching = $state(false);
+  let taught = $state<string[]>([]);
+  let teachNote = $state("");
+  let stopTeach: (() => void) | null = null;
+
+  function teach() {
+    teaching = true;
+    taught = [];
+    teachNote = `Say "Hey Qanuvi" now (1 of ${TIMES}). Try once close, then from where you usually sit.`;
+    stopTeach = voice.onEvent((e) => {
+      if (!teaching) return;
+      if (e.ev === "heard") {
+        const said = String(e.text ?? "");
+        taught = [...taught, said];
+        if (taught.length >= TIMES) return endTeach();
+        teachNote = `Heard "${said}". Say it again (${taught.length + 1} of ${TIMES}).`;
+        setTimeout(() => void voice.listen("teach").catch(() => {}), 700);
+      } else if (e.ev === "nothing") {
+        teachNote = `Nothing heard. Say "Hey Qanuvi" (${taught.length + 1} of ${TIMES}).`;
+        setTimeout(() => void voice.listen("teach").catch(() => {}), 300);
+      }
+    });
+    void voice.listen("teach").catch((e) => {
+      teachNote = String(e);
+      endTeach();
+    });
+  }
+
+  function endTeach() {
+    teaching = false;
+    stopTeach?.();
+    stopTeach = null;
+    void voice.stop().catch(() => {});
+    const kept = taught.map(spellingOf).filter((w): w is string => !!w);
+    teachNote = kept.length
+      ? `Ready to keep ${kept.length} way${kept.length === 1 ? "" : "s"} it heard you: ${[...new Set(kept)].join(", ")}.`
+      : 'It did not hear a greeting and the name; try again, starting with "Hey".';
+  }
+
+  async function keepTaught() {
+    const kept = taught.map(spellingOf).filter((w): w is string => !!w);
+    const all = [...new Set([...(s?.wake_words ?? []), ...kept])].slice(-12);
+    await set({ wake_words: all });
+    taught = [];
+    teachNote = 'Kept. Say "Hey Qanuvi" from your chair to try it.';
+  }
 
   let st = $derived(voice.status);
   let s = $derived(st?.settings);
@@ -84,6 +141,33 @@
         </span>
         <input type="checkbox" checked={s.wake} onchange={(e) => set({ wake: e.currentTarget.checked })} />
       </label>
+      <div class="row">
+        <span>
+          <strong>Teach it my voice</strong>
+          <span class="muted">
+            Say "Hey Qanuvi" {TIMES} times, so your way of saying it wakes it from where you sit.
+            {#if s.wake_words?.length}It knows {s.wake_words.length} of your ways now.{/if}
+          </span>
+        </span>
+        <span class="pair">
+          {#if teaching}
+            <button type="button" class="btn" onclick={endTeach}>Stop</button>
+          {:else}
+            <button type="button" class="btn" disabled={!voice.ready} onclick={teach}>Teach</button>
+            {#if s.wake_words?.length}
+              <button type="button" class="btn" onclick={() => set({ wake_words: [] })}>Forget them</button>
+            {/if}
+          {/if}
+        </span>
+      </div>
+      {#if teachNote}
+        <div class="row">
+          <span class="muted">{teachNote}</span>
+          {#if !teaching && taught.some((t) => spellingOf(t))}
+            <button type="button" class="btn" onclick={keepTaught}>Keep</button>
+          {/if}
+        </div>
+      {/if}
       <label class="row check">
         <span>
           <strong>Read chat replies aloud</strong>

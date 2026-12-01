@@ -27,6 +27,8 @@ export type VoiceSettings = {
   read_replies: boolean;
   /** What it calls the user when woken ("Yes, boss?"). */
   user_name: string;
+  /** How the listener writes the user's own "Hey Qanuvi" (taught in Settings, Voice). */
+  wake_words: string[];
 };
 
 export type VoiceStatus = {
@@ -262,6 +264,19 @@ class Voice {
 }
 
 export const voice = new Voice();
+
+const GREETINGS = new Set(["hey", "hi", "hay", "heh", "hai", "hei", "ok", "okay", "hello", "a", "eh"]);
+
+/** The words after a greeting, joined and plain ("Hey, can you see" -> "canyousee"), as the voice helper keeps a
+ * taught spelling (voice/src/engine.rs spelling_of); null without a greeting or with more than three words. */
+export function spellingOf(text: string): string | null {
+  const words = text
+    .split(/\s+/)
+    .map((w) => w.toLowerCase().replace(/[^\p{L}\p{N}]/gu, ""))
+    .filter(Boolean);
+  if (words.length < 2 || words.length > 4 || !GREETINGS.has(words[0])) return null;
+  return words.slice(1).join("");
+}
 
 export type VoiceReply =
   | { do: "answer"; say: string }

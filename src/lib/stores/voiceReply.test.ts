@@ -4,7 +4,7 @@ vi.mock("@tauri-apps/api/core", () => ({ Channel: class {}, invoke: vi.fn() }));
 vi.mock("$lib/remote", () => ({ callThisPc: vi.fn(), onThisPcLinkEnd: vi.fn() }));
 vi.mock("./brain.svelte", () => ({ freeDecide: vi.fn() }));
 
-const { parseReply } = await import("./voice.svelte");
+const { parseReply, spellingOf } = await import("./voice.svelte");
 
 describe("what the voice assistant does with the model's reply", () => {
   it("says an answer", () => {
@@ -22,6 +22,14 @@ describe("what the voice assistant does with the model's reply", () => {
   it("ends the talk when the user is done", () => {
     expect(parseReply('{"do":"end","say":"Bye, boss."}')).toEqual({ do: "end", say: "Bye, boss." });
     expect(parseReply('{"do":"end"}')).toEqual({ do: "end", say: "OK." });
+  });
+
+  it("keeps a taught wake word as the helper does", () => {
+    expect(spellingOf("Hey, can you see?")).toBe("canyousee");
+    expect(spellingOf("Hey, Caluv.")).toBe("caluv");
+    expect(spellingOf("Caluv")).toBeNull();
+    expect(spellingOf("Hey")).toBeNull();
+    expect(spellingOf("Hey can you see this file")).toBeNull();
   });
 
   it("sends to the chat only with a message", () => {
