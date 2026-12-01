@@ -32,6 +32,8 @@ export type VoiceSettings = {
    * (a model in this computer's Ollama, `thinker_model`) or "free" (the free models in Settings, Models). */
   thinker?: "" | "claude" | "local" | "free";
   thinker_model?: string;
+  /** S6: a web search for fresh facts with the user's own key ("brave" or "tavily"); empty: off. */
+  search?: "" | "brave" | "tavily";
   /** What it calls the user when woken ("Yes, boss?"). */
   user_name: string;
   /** How the listener writes the user's own "Hey Jagnar" (taught in Settings, Voice). */
@@ -72,6 +74,9 @@ export type VoiceStatus = {
 };
 
 export type VoiceEvent = { ev: string; [k: string]: unknown };
+
+/** The keys the voice uses, kept with the model keys: online listeners (groq, deepgram) and web search (brave, tavily). */
+export type VoiceKey = "groq" | "deepgram" | "brave" | "tavily";
 
 export type VoiceThinkers = {
   claude: boolean;
@@ -287,11 +292,11 @@ class Voice {
   }
 
   /** An online listener's key on This PC (kept with the model keys, in the system's credential store). */
-  async hasKey(provider: "groq" | "deepgram"): Promise<boolean> {
+  async hasKey(provider: VoiceKey): Promise<boolean> {
     return callThisPc<boolean>("model_key_has", { endpoint: provider }).catch(() => false);
   }
 
-  async setKey(provider: "groq" | "deepgram", key: string): Promise<void> {
+  async setKey(provider: VoiceKey, key: string): Promise<void> {
     await callThisPc<void>("model_key_set", { endpoint: provider, key });
   }
 
@@ -353,7 +358,18 @@ class Voice {
   /** How long the last answers took (S1): until the first words were spoken, and in all. */
   timing = $state<{ firstWordsMs: number; totalMs: number }[]>([]);
 
-  async respond(text: string, place: string, chat = "", now = ""): Promise<VoiceReply & { spoken?: boolean }> {
+  /** S6: a web search with the user's own key; the results as lines for the model. */
+  search(query: string): Promise<{ text: string; count: number }> {
+    return callThisPc<{ text: string; count: number }>("voice_search", { query });
+  }
+
+  async respond(
+    text: string,
+    place: string,
+    chat = "",
+    now = "",
+    facts = "",
+  ): Promise<VoiceReply & { spoken?: boolean }> {
     const past = this.history
       .slice(-6)
       .map((h) => `User: ${h.user}\nJagnar: ${h.said}`)
@@ -368,7 +384,7 @@ class Voice {
       : "";
     const prompt = `${stay}${past ? `The talk so far:\n${past}\n\n` : ""}The user is working in: ${place || "no project"}.${chat ? `\nThe chat open on the screen, newest last (what the user and the coding agent said):\n${chat}\n` : ""}\nThe user's language: ${language}.${this.unsaid ? `\nYou were saying this out loud when the user cut in; not said yet: ${this.unsaid}` : ""}\n
 What you can open in the app (id: what it opens):
-${actionsForVoice()}${now ? `\nRunning now: ${now}` : ""}${this.found.length ? `\nFiles found just now (newest first):\n${this.found.map((f, i) => `${i + 1}. ${f}`).join("\n")}` : ""}${this.pending ? `\nYou asked the user (yes/no): ${this.pending.question}` : ""}
+${actionsForVoice()}${now ? `\nRunning now: ${now}` : ""}${this.found.length ? `\nFiles found just now (newest first):\n${this.found.map((f, i) => `${i + 1}. ${f}`).join("\n")}` : ""}${this.pending ? `\nYou asked the user (yes/no): ${this.pending.question}` : ""}${this.status?.settings.search && !facts ? "\nWeb search: set up (ask for one when fresh facts are needed)." : ""}${facts ? `\nFresh facts from a web search for this question (answer from them; do not search again):\n${facts}` : ""}
 The user says now: ${text}`;
     let raw: string;
     let spoken = false;
@@ -438,6 +454,7 @@ export type VoiceReply =
   | { do: "app"; action: string; say: string }
   | { do: "pc"; act: PcAct; target: string; say: string }
   | { do: "confirm"; yes: boolean }
+  | { do: "search"; query: string }
   | { do: "end"; say: string }
   | { do: "fail"; say: string };
 
@@ -458,7 +475,8 @@ If they cut in with something new, answer that; when something is still not said
 {"do":"app","action":"...","say":"..."} if they ask to open, show or go to something in this app (settings or a part of it, a view, a project, another machine), or to start, pause or stop the plan run (only when they clearly ask for it; starting opens the run's settings, say they press Start); action is exactly one id from "What you can open in the app" below; say is a very short confirmation in the user's language. If nothing on that list fits, answer instead and say what you can open.
 {"do":"pc","act":"...","target":"...","say":"..."} for things on the computer itself, outside this app: act "open_url" (target a web address; for a site named by the user use its usual address), "open_app" (target the app's name, e.g. Spotify), "open_path" (target a whole folder or file path, e.g. one of the files found below), "find" (target the words of a file's name), "close_app" (target the app's name; you only ask, the user says yes first). say is a very short line in the user's language.
 {"do":"confirm","yes":true} or {"do":"confirm","yes":false} only when you asked the user a yes/no question (below) and this is their answer, by its meaning in any language.
-For "what is running", answer from "Running now" below.`;
+For "what is running", answer from "Running now" below.
+{"do":"search","query":"..."} only when "Web search" below says it is set up and the question needs fresh facts you cannot know (news, weather, prices, scores, today's events, anything recent); query is a short web search. Never when "Fresh facts" are given below: answer from those, naming the source in a few words.`;
 
 /** The model's reply, read leniently: anything that is not one of the JSON forms is an answer to say. */
 export function parseReply(raw: string): VoiceReply {
@@ -481,6 +499,8 @@ export function parseReply(raw: string): VoiceReply {
       if (v.do === "pc" && PC_ACTS.includes(v.act as PcAct) && target)
         return { do: "pc", act: v.act as PcAct, target, say };
       if (v.do === "confirm" && typeof v.yes === "boolean") return { do: "confirm", yes: v.yes };
+      const query = typeof v.query === "string" ? v.query.trim() : "";
+      if (v.do === "search" && query) return { do: "search", query };
       if (say) return { do: "answer", say };
     } catch {
       /* not JSON: said as it is */

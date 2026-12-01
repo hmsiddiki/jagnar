@@ -1899,6 +1899,16 @@ impl Master {
                     other => Err(format!("The voice cannot do {other} on this computer.")),
                 }
             }
+            // S6: a web search for the voice, with the service and key the user chose (Settings, Voice).
+            "voice_search" => {
+                let provider = self.voice_settings()["search"].as_str().unwrap_or("").to_string();
+                if !crate::voice_search::PROVIDERS.contains(&provider.as_str()) {
+                    return Err("No web search is set up for the voice (Settings, Voice).".into());
+                }
+                let key = crate::model_keys::get(&provider).unwrap_or_default();
+                let hits = crate::voice_search::search(&provider, &key, &s(args, "query"))?;
+                Ok(json!({"text": crate::voice_search::as_text(&hits), "count": hits.len()}))
+            }
             // Who can think for the voice here, and what Jagnar suggests (from the graphics card's memory).
             "voice_thinkers" => {
                 let claude = crate::voice_think::possible();

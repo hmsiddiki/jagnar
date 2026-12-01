@@ -76,6 +76,17 @@ describe("what the voice assistant does with the model's reply", () => {
     });
   });
 
+  it("asks for a web search only with words to search for (S6)", () => {
+    expect(parseReply('{"do":"search","query":"weather in Dhaka today"}')).toEqual({
+      do: "search",
+      query: "weather in Dhaka today",
+    });
+    expect(parseReply('{"do":"search","query":" ","say":"Let me check."}')).toEqual({
+      do: "answer",
+      say: "Let me check.",
+    });
+  });
+
   it("reads a yes or no to its question", () => {
     expect(parseReply('{"do":"confirm","yes":true}')).toEqual({ do: "confirm", yes: true });
     expect(parseReply('{"do":"confirm","yes":false}')).toEqual({ do: "confirm", yes: false });

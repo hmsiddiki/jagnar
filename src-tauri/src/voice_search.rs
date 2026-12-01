@@ -1,0 +1,226 @@
+//! S6: fresh facts for the voice. When a question needs them (news, weather, prices), the voice's model asks for a web
+//! search; it runs here with the user's own key (Settings, Voice: Brave or Tavily, kept with the model keys) and the
+//! results go back to the model, which answers from them. Nothing is searched without a key the user saved.
+
+use serde_json::{Value, json};
+use std::time::Duration;
+
+/// One result: its title, address and a short piece of its text.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Hit {
+    pub title: String,
+    pub url: String,
+    pub text: String,
+}
+
+/// The services a search can use (each with the user's own key).
+pub const PROVIDERS: [&str; 2] = ["brave", "tavily"];
+
+fn cut(s: &str, n: usize) -> String {
+    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if s.chars().count() <= n {
+        s
+    } else {
+        format!("{}…", s.chars().take(n).collect::<String>())
+    }
+}
+
+/// Brave's web results ("web.results": title, url, description, extra_snippets).
+pub fn brave_hits(v: &Value) -> Vec<Hit> {
+    v["web"]["results"]
+        .as_array()
+        .map(|l| {
+            l.iter()
+                .map(|r| {
+                    let mut text = r["description"].as_str().unwrap_or("").to_string();
+                    if let Some(more) = r["extra_snippets"].as_array() {
+                        for m in more.iter().filter_map(Value::as_str).take(2) {
+                            text.push(' ');
+                            text.push_str(m);
+                        }
+                    }
+                    Hit {
+                        title: cut(r["title"].as_str().unwrap_or(""), 120),
+                        url: r["url"].as_str().unwrap_or("").to_string(),
+                        text: cut(&strip_tags(&text), 400),
+                    }
+                })
+                .filter(|h| !h.url.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Tavily's results ("results": title, url, content), with its own short answer first when it gave one.
+pub fn tavily_hits(v: &Value) -> Vec<Hit> {
+    let mut out = Vec::new();
+    if let Some(a) = v["answer"].as_str().filter(|a| !a.trim().is_empty()) {
+        out.push(Hit {
+            title: "Short answer".into(),
+            url: String::new(),
+            text: cut(a, 400),
+        });
+    }
+    if let Some(l) = v["results"].as_array() {
+        out.extend(
+            l.iter()
+                .map(|r| Hit {
+                    title: cut(r["title"].as_str().unwrap_or(""), 120),
+                    url: r["url"].as_str().unwrap_or("").to_string(),
+                    text: cut(r["content"].as_str().unwrap_or(""), 400),
+                })
+                .filter(|h| !h.url.is_empty()),
+        );
+    }
+    out
+}
+
+/// Brave marks the words it matched with <strong>: plain text for the model.
+fn strip_tags(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut inside = false;
+    for c in s.chars() {
+        match c {
+            '<' => inside = true,
+            '>' if inside => inside = false,
+            _ if !inside => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The results as lines for the model.
+pub fn as_text(hits: &[Hit]) -> String {
+    hits.iter()
+        .enumerate()
+        .map(|(i, h)| {
+            let from = h.url.split('/').nth(2).unwrap_or("");
+            format!(
+                "{}. {}{}: {}",
+                i + 1,
+                h.title,
+                if from.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({from})")
+                },
+                h.text
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(8)))
+        .http_status_as_error(false)
+        .build()
+        .into()
+}
+
+/// Searches the web with the user's key; at most five results.
+pub fn search(provider: &str, key: &str, query: &str) -> Result<Vec<Hit>, String> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Err("Nothing to search for.".into());
+    }
+    if key.trim().is_empty() {
+        return Err("No search key is saved (Settings, Voice).".into());
+    }
+    let (status, text) = match provider {
+        "brave" => {
+            let mut r = agent()
+                .get("https://api.search.brave.com/res/v1/web/search")
+                .query("q", query)
+                .query("count", "5")
+                .header("Accept", "application/json")
+                .header("X-Subscription-Token", key.trim())
+                .call()
+                .map_err(|e| format!("Brave Search could not be reached: {e}"))?;
+            (
+                r.status().as_u16(),
+                r.body_mut().read_to_string().unwrap_or_default(),
+            )
+        }
+        "tavily" => {
+            let mut r = agent()
+                .post("https://api.tavily.com/search")
+                .header("Authorization", &format!("Bearer {}", key.trim()))
+                .header("Content-Type", "application/json")
+                .send(json!({"query": query, "max_results": 5, "include_answer": true}).to_string())
+                .map_err(|e| format!("Tavily could not be reached: {e}"))?;
+            (
+                r.status().as_u16(),
+                r.body_mut().read_to_string().unwrap_or_default(),
+            )
+        }
+        other => return Err(format!("{other} is not a search service Jagnar knows.")),
+    };
+    if !(200..300).contains(&status) {
+        let why = match status {
+            401 | 403 => "the key was refused".to_string(),
+            429 => "its limit is used up for now".to_string(),
+            s => format!("it answered {s}"),
+        };
+        return Err(format!("The search did not work: {why}."));
+    }
+    let v: Value = serde_json::from_str(&text)
+        .map_err(|e| format!("The search answer could not be read: {e}"))?;
+    let hits = if provider == "brave" {
+        brave_hits(&v)
+    } else {
+        tavily_hits(&v)
+    };
+    Ok(hits.into_iter().take(6).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn brave_results_become_plain_hits() {
+        let v = json!({"web": {"results": [
+            {"title": "Dhaka weather", "url": "https://weather.example/dhaka", "description": "Sunny, <strong>24°C</strong>.",
+             "extra_snippets": ["Light wind.", "Humidity 60%.", "ignored third"]},
+            {"title": "No address", "description": "dropped"}
+        ]}});
+        let hits = brave_hits(&v);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].text, "Sunny, 24°C. Light wind. Humidity 60%.");
+        assert_eq!(
+            as_text(&hits),
+            "1. Dhaka weather (weather.example): Sunny, 24°C. Light wind. Humidity 60%."
+        );
+        assert!(brave_hits(&json!({"error": "x"})).is_empty());
+    }
+
+    #[test]
+    fn tavily_results_keep_its_short_answer_first() {
+        let v = json!({"answer": "It is 24 degrees.", "results": [
+            {"title": "Weather", "url": "https://w.example/a", "content": "Sunny all day."}
+        ]});
+        let hits = tavily_hits(&v);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].title, "Short answer");
+        assert!(
+            as_text(&hits)
+                .starts_with("1. Short answer: It is 24 degrees.\n2. Weather (w.example)")
+        );
+    }
+
+    #[test]
+    fn nothing_is_searched_without_a_key_or_words() {
+        assert!(search("brave", "", "weather").is_err());
+        assert!(search("brave", "k", "  ").is_err());
+        assert!(search("other", "k", "weather").is_err());
+    }
+
+    #[test]
+    fn long_text_is_cut() {
+        assert_eq!(cut("a  b\n c", 10), "a b c");
+        assert_eq!(cut("abcdef", 3), "abc…");
+    }
+}

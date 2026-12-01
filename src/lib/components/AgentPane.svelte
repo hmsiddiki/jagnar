@@ -417,13 +417,25 @@
     }
   }
 
-  async function spoken(text: string) {
+  async function spoken(text: string, facts = "") {
     const r = await voice.respond(
       text,
       project && !project.missing ? project.name : "",
       chatForVoice(),
       runningForVoice(),
+      facts,
     );
+    if (r.do === "search") {
+      // S6: fresh facts with the user's own search key, then the same question again with them (one search only).
+      if (facts) return void voice.speak("I could not find that in the search results.", true).catch(() => {});
+      try {
+        const res = await voice.search(r.query);
+        if (!res.count) return void voice.speak(`The search found nothing for ${r.query}.`, true).catch(() => {});
+        return spoken(text, res.text);
+      } catch (e) {
+        return void voice.speak(e instanceof Error ? e.message : String(e), true).catch(() => {});
+      }
+    }
     // A yes/no question stands only for the next words (a reply that is something else drops it).
     const asked = voice.pending;
     if (r.do !== "ignore") voice.pending = null;
