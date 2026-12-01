@@ -17,11 +17,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// The helper's version this Jagnar uses, and its builds: (platform, sha256, size).
-pub const HELPER_VERSION: &str = "0.1.0";
+pub const HELPER_VERSION: &str = "0.1.1";
 const HELPER_BUILDS: &[(&str, &str, u64)] = &[(
     "windows-x86_64",
-    "54047b10fb4a8e51f588a1e97b47c6503dfa87675193f9221ac4da29ebd9d909",
-    23_599_616,
+    "9c580f71469ab361100cb16f69065c63e2ec377deab0bf34d64c740420a2ba2c",
+    25_216_512,
 )];
 const HELPER_BASE: &str = "https://download.jagnar.com/voice/";
 
