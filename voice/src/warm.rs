@@ -68,6 +68,10 @@ impl WarmEars {
         self.ears.as_ref()
     }
 
+    pub fn is_loaded(&self) -> bool {
+        self.ears.is_some()
+    }
+
     /// Another language or listener chosen: the one in memory goes, the new one loads when needed.
     pub fn change(&mut self, lang: &str, extended: bool) {
         if lang != self.lang || extended != self.extended {

@@ -79,6 +79,16 @@ pub const ITEMS: &[Item] = &[
             ("bpe.model", "bpe.model"),
         ],
     },
+    // Voice fingerprints (B1, VoxLock): the user's voice told from the assistant's own while it speaks. wespeaker
+    // CAM++ trained on VoxCeleb (many accents).
+    Item {
+        dir: "spk",
+        file: "wespeaker_en_voxceleb_CAM++_LM.onnx",
+        tag: "speaker-recongition-models",
+        sha256: "231fe146b6ee64ffc39042e9953a1640fa3bd28c043ff3fcf0ea619e3aacb7ae",
+        size: 29_281_639,
+        keep: &[],
+    },
 ];
 
 /// Languages the Parakeet listener knows (NVIDIA parakeet-tdt-0.6b-v3): English and 24 European languages.
@@ -192,8 +202,10 @@ pub fn setup(models: &Path, mirror: &str, w: &Want, emit: &dyn Fn(serde_json::Va
             continue;
         }
         let part = models.join(format!("{}.part", item.file));
-        let mirror_url = format!("{}{}", mirror.trim_end_matches('/').to_string() + "/", item.file);
-        let upstream_url = format!("{UPSTREAM}{}/{}", item.tag, item.file);
+        // "+" in a file name ("CAM++") is written %2B in the address, as the release pages write it.
+        let name = item.file.replace('+', "%2B");
+        let mirror_url = format!("{}{}", mirror.trim_end_matches('/').to_string() + "/", name);
+        let upstream_url = format!("{UPSTREAM}{}/{}", item.tag, name);
         let mut last_err = String::new();
         let mut got = false;
         for (from, url) in [("qanuvi.com", mirror_url.as_str()), ("upstream", upstream_url.as_str())] {

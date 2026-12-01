@@ -11,6 +11,7 @@
 use crate::audio::{self, Mic, Playing, RATE};
 use crate::engine::{self, Mouth, Vad};
 use crate::spot::Spotter;
+use crate::voxlock::{PRINT_SECS, Prints};
 use crate::warm::{WarmEars, WarmMouth, warm_for};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -312,6 +313,15 @@ pub fn run(opts: Options) -> Result<(), String> {
     // speech ends.
     let mut out_env: VecDeque<(Instant, f32)> = VecDeque::new();
     let mut play_clock = Instant::now();
+    // Voice fingerprints (voxlock.rs): loaded on the first wake or speech, let go with the listener. While it speaks,
+    // the user's speech so far and how much of it was already looked at.
+    let mut prints: Option<Prints> = None;
+    let mut prints_failed = false;
+    let mut talk_buf: Vec<f32> = Vec::new();
+    let mut talk_checked = 0usize;
+    let mut talk_over = false;
+    // Checks in a row that found the user's voice: two are needed (one alone was the fading echo once).
+    let mut talk_yes = 0u32;
 
     emit(json!({
         "ev": "ready",
@@ -364,7 +374,8 @@ pub fn run(opts: Options) -> Result<(), String> {
         // A soft chime each time it starts listening for the user, so they hear that it does.
         let now_listening = matches!(mode, Mode::Listening { .. });
         // No chime in the middle of what the user is already saying.
-        let mid_talk = matches!(&mode, Mode::Listening { parts, .. } if !parts.is_empty());
+        // No chime when the user cut in: they are talking already.
+        let mid_talk = matches!(&mode, Mode::Listening { parts, why, .. } if !parts.is_empty() || why == "interrupt");
         if now_listening && !was_listening && !mid_talk {
             let mut c = new_out(&s, opts.no_speaker, CHIME_RATE);
             let tone = chime_tone();
@@ -400,6 +411,9 @@ pub fn run(opts: Options) -> Result<(), String> {
             if !left.is_empty() && o.left_secs() < 1.0 {
                 let text = left.pop_front().unwrap();
                 let samples = mouth.get().map(|m| m.say(&text, s.voice, s.speed, &s.speak_lang)).unwrap_or_default();
+                if let Some(p) = load_prints(&mut prints, &mut prints_failed, &models) {
+                    p.learn_bot(s.voice, &samples, mouth.rate);
+                }
                 o.push(&samples, mouth.rate);
                 let start = play_clock.max(Instant::now());
                 let step = (mouth.rate as usize * 80) / 1000;
@@ -424,6 +438,9 @@ pub fn run(opts: Options) -> Result<(), String> {
                 if matches!(mode, Mode::Idle) {
                     ears.rest(warm);
                     mouth.rest(warm);
+                    if !ears.is_loaded() {
+                        prints = None;
+                    }
                 }
                 continue;
             }
@@ -530,6 +547,10 @@ pub fn run(opts: Options) -> Result<(), String> {
                             }
                             if let Some(h) = found {
                                 emit(json!({"ev": "wake"}));
+                                // The user said the name: their voice, for telling it from the assistant's own.
+                                if let Some(p) = load_prints(&mut prints, &mut prints_failed, &models) {
+                                    p.learn_me(&piece);
+                                }
                                 vad.reset();
                                 mode = if h.text.is_empty() || engine::is_noise(&h.text) {
                                     // Woken with the name alone: it answers at once, then listens.
@@ -570,7 +591,37 @@ pub fn run(opts: Options) -> Result<(), String> {
                                 false
                             }
                         } else {
-                            s.wake && pieces.iter().any(|p| wake_in(&mut ears, spot.as_ref(), p, &s.wake_words).is_some())
+                            // Speakers: the microphone hears the assistant too. The user's voice (by its fingerprint,
+                            // after a second of speech) stops it, and so does the name.
+                            if vad.speaking() {
+                                talk_buf.extend_from_slice(&a);
+                            } else {
+                                talk_buf.clear();
+                                talk_checked = 0;
+                                talk_yes = 0;
+                            }
+                            let need = (PRINT_SECS * RATE as f32) as usize;
+                            let mut by_voice = false;
+                            if talk_buf.len() >= need && talk_buf.len() >= talk_checked + need / 2 {
+                                talk_checked = talk_buf.len();
+                                if let Some(p) = prints.as_ref() {
+                                    let c = p.closeness(s.voice, &talk_buf[talk_buf.len() - need..]);
+                                    if s.debug {
+                                        emit(json!({"ev": "talk_check", "secs": talk_buf.len() as f32 / RATE as f32, "me_bot": c}));
+                                    }
+                                    if p.is_user(s.voice, &talk_buf[talk_buf.len() - need..]) == Some(true) {
+                                        talk_yes += 1;
+                                    } else {
+                                        talk_yes = 0;
+                                    }
+                                    by_voice = talk_yes >= 2;
+                                }
+                            }
+                            if by_voice {
+                                talk_over = true;
+                            }
+                            by_voice
+                                || s.wake && pieces.iter().any(|p| wake_in(&mut ears, spot.as_ref(), p, &s.wake_words).is_some())
                         };
                         if stop {
                             emit(json!({"ev": "spoke", "id": id, "interrupted": true}));
@@ -578,9 +629,15 @@ pub fn run(opts: Options) -> Result<(), String> {
                                 o.stop();
                             }
                             out = None;
-                            if s.barge_in != "any" {
+                            // Stopped by the name: what follows is new. Stopped by the user talking: what they are
+                            // saying goes on into what is heard.
+                            if s.barge_in != "any" && !talk_over {
                                 vad.reset();
                             }
+                            talk_over = false;
+                            talk_buf.clear();
+                            talk_checked = 0;
+                            talk_yes = 0;
                             mode = listening("interrupt");
                         }
                     }
@@ -677,6 +734,20 @@ fn idle() -> Mode {
 
 /// The wake word at the start of a piece of speech: Whisper reads the first 3 seconds (cheap); only when the name is
 /// there is the whole piece read, and what was said after the name is returned (empty when the user only woke it).
+/// The fingerprints, loaded when first needed; a load failure is said once and talking over it then needs the name.
+fn load_prints<'a>(p: &'a mut Option<Prints>, failed: &mut bool, models: &Path) -> Option<&'a mut Prints> {
+    if p.is_none() && !*failed {
+        match Prints::new(models) {
+            Ok(x) => *p = Some(x),
+            Err(e) => {
+                emit(json!({"ev": "error", "msg": e}));
+                *failed = true;
+            }
+        }
+    }
+    p.as_mut()
+}
+
 /// The wake word spotter for "Jagnar" and the user's own name; without it (its model missing) only the text match
 /// wakes, said once.
 fn spotter(models: &Path, own_name: &str) -> Option<Spotter> {

@@ -67,7 +67,7 @@ fn helper_ready(data: &Path) -> bool {
 }
 
 fn models_ready(data: &Path) -> bool {
-    ["vad", "whisper", "tts", "kws"].iter().all(|d| models_dir(data).join(d).join(".done").is_file())
+    ["vad", "whisper", "tts", "kws", "spk"].iter().all(|d| models_dir(data).join(d).join(".done").is_file())
 }
 
 /// Languages the extended listener's Parakeet knows (the same list as the helper's models::PARAKEET_LANGS);

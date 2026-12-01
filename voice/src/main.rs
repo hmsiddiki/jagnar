@@ -15,6 +15,7 @@ mod engine;
 mod models;
 mod run;
 mod spot;
+mod voxlock;
 mod warm;
 
 use serde_json::json;
