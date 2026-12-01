@@ -1,5 +1,5 @@
 /**
- * The setup guides for free and local models (Milestone 24): the ones shipped with Qanuvi, or a newer version a paid
+ * The setup guides for free and local models (Milestone 24): the ones shipped with Jagnar, or a newer version a paid
  * agent brought up to date with the user's permission (kept here after the user accepts it).
  */
 import { Channel } from "@tauri-apps/api/core";
@@ -21,7 +21,7 @@ import type { Project } from "$lib/api";
 import { planner } from "./planner.svelte";
 import { settings, type ModelProvider } from "./settings.svelte";
 
-const KEY = "qanuvi.guides.v1";
+const KEY = "jagnar.guides.v1";
 
 export interface Proposal {
   guides: Guide[];
@@ -152,7 +152,7 @@ class GuidesStore {
     this.proposal = null;
   }
 
-  /** Keeps the given guides in place of the current ones for the same providers (24c: Qanuvi's remote knowledge). */
+  /** Keeps the given guides in place of the current ones for the same providers (24c: Jagnar's remote knowledge). */
   keepGuides(list: Guide[]): void {
     const next = this.all.map((g) => list.find((p) => p.provider === g.provider) ?? g);
     this.kept = next;
@@ -163,7 +163,7 @@ class GuidesStore {
     this.proposal = null;
   }
 
-  /** Back to the guides shipped with Qanuvi. */
+  /** Back to the guides shipped with Jagnar. */
   reset(): void {
     this.kept = null;
     localStorage.removeItem(KEY);

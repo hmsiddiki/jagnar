@@ -7,7 +7,7 @@
 import { planData } from "./planData.svelte";
 
 /** Where the note starts in a sent message (the stored and shown message is the user's words only). */
-export const GUIDE_MARK = "\n\n(Qanuvi: the user wrote this while you work on step ";
+export const GUIDE_MARK = "\n\n(Jagnar: the user wrote this while you work on step ";
 
 /** The note sent with the user's words. */
 export function guidanceNote(step: string, file: string): string {
@@ -18,7 +18,7 @@ export function guidanceNote(step: string, file: string): string {
     `the plan; when it is big, do not do it now: add it to the plan as a new open step right after ${step}, numbered ` +
     `${step}-1 (then ${step}-2), in the plan's format, and say so; it runs after this step. If it asks you to ` +
     "stop, stop and say where you left off. If it asks to go back to an earlier step (one that is blocked, skipped " +
-    "or not finished), set that step back to [ ] in the plan and remove its Blocked or Skipped line; Qanuvi runs it " +
+    "or not finished), set that step back to [ ] in the plan and remove its Blocked or Skipped line; Jagnar runs it " +
     "right after this step. Answer it in one short line before going on.)"
   );
 }
@@ -29,7 +29,7 @@ export function withoutGuidance(text: string): string {
 }
 
 /** Where the note starts in a message written in the chat of a step the run stopped at (shown: the words only). */
-export const STOPPED_MARK = "\n\n(Qanuvi: the plan run is stopped at step ";
+export const STOPPED_MARK = "\n\n(Jagnar: the plan run is stopped at step ";
 
 /** The question the agent ends with when the run could go on; the owner's yes to it resumes the run. */
 export const RESUME_ASK = "Should I resume the plan run from step";
@@ -45,7 +45,7 @@ export function stoppedChatNote(step: string, file: string): string {
     "clearly. When they ask you to do something, do it here (with the usual approvals) and keep the plan file true: " +
     "the step's mark says what is really so. Do not go on with other steps. When the owner wants the run to go on, or " +
     "what blocked the step is settled, end your reply with this question on its own line: " +
-    `"${RESUME_ASK} ${step}? (yes/no)". Qanuvi resumes the run only when the owner answers yes or says to continue.)`
+    `"${RESUME_ASK} ${step}? (yes/no)". Jagnar resumes the run only when the owner answers yes or says to continue.)`
   );
 }
 
@@ -68,7 +68,7 @@ export function askedToResume(reply: string): boolean {
   return /resume the (plan )?run/i.test(reply) && reply.includes("?");
 }
 
-/** A plain order to stop the run ("stop", "stop the run", "halt now"): Qanuvi stops it at once. */
+/** A plain order to stop the run ("stop", "stop the run", "halt now"): Jagnar stops it at once. */
 export function isStopOrder(text: string): boolean {
   return /^\s*(stop|halt|cancel|abort)( (it|now|the run|the plan|everything|running|here))*[\s.!]*$/i.test(text);
 }
@@ -79,10 +79,10 @@ export function stepKey(s: { number: string | null; title: string }): string {
 
 /** Where a plan's run settings are kept (the Run dialog reads them). */
 export function runSettingsKey(projectId: string, file: string): string {
-  return `qanuvi.run.${projectId}.${file}`;
+  return `jagnar.run.${projectId}.${file}`;
 }
 
-/** A message that seems to hold a password or key (kept out of notes; Qanuvi offers project secrets instead). */
+/** A message that seems to hold a password or key (kept out of notes; Jagnar offers project secrets instead). */
 export function looksSecret(text: string): boolean {
   const key = /\b(sk|pk|ghp|gho|xox[abp])[-_][A-Za-z0-9_-]{16,}/;
   const hint = /\b(pass(word|wd)?|pwd|secret|token|api[ _-]?key|credentials?|login|db user)\b/i;
@@ -119,7 +119,7 @@ export function privateBlock(details: string[]): string {
 
 /** Where a plan's notes are kept: the owner's instructions belong to the plan, for every run of it. */
 function planNotesKey(projectId: string, file: string): string {
-  return `qanuvi.plannotes.${projectId}.${file}`;
+  return `jagnar.plannotes.${projectId}.${file}`;
 }
 
 export function loadPlanNotes(projectId: string, file: string): string[] {
@@ -145,7 +145,7 @@ export function logDir(planFile: string): string {
     .replace(/\\/g, "/")
     .replace(/\.md$/i, "")
     .replace(/[^A-Za-z0-9._-]+/g, "_");
-  return `.qanuvi/plan-logs/${stem}`;
+  return `.jagnar/plan-logs/${stem}`;
 }
 
 /** The plan map: what earlier steps built and where (kept by the steps themselves). */

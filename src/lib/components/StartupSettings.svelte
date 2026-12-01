@@ -1,5 +1,5 @@
 <script lang="ts">
-  /** Settings, Start-up: commands Qanuvi starts with itself (Headroom, for example), their state and output. */
+  /** Settings, Start-up: commands Jagnar starts with itself (Headroom, for example), their state and output. */
   import { callThisPc, routed as invoke, shownMachine, shownPlace } from "$lib/remote";
   import { errorText } from "$lib/api";
   import { settings, type StartupItem } from "$lib/stores/settings.svelte";
@@ -12,13 +12,13 @@
   let waitFor = $state("");
   let headroom = $state<string | null>(null);
   let note = $state("");
-  /** Claude Code's own settings already send it through a proxy (headroom wrap): Qanuvi keeps that address. */
+  /** Claude Code's own settings already send it through a proxy (headroom wrap): Jagnar keeps that address. */
   let claudeRoute = $state<string | null>(null);
   /** The machine this page shows (null: This PC), and its name for sentences. */
   let machine = $state<string | null>(null);
   let place = $state("this computer");
-  /** M4c: starting this computer starts Qanuvi in the background (This PC only; off until turned on). M5b: named
-   * "Start Qanuvi when Windows starts", never read as the Qanuvi account. */
+  /** M4c: starting this computer starts Jagnar in the background (This PC only; off until turned on). M5b: named
+   * "Start Jagnar when Windows starts", never read as the Jagnar account. */
   let atSignIn = $state<boolean | null>(null);
   let atSignInError = $state("");
 
@@ -54,8 +54,8 @@
     void startup.refresh();
   });
 
-  /** "Qanuvi" on This PC; on a master, the service that runs there. */
-  let starter = $derived(machine ? "the Qanuvi master" : "Qanuvi");
+  /** "Jagnar" on This PC; on a master, the service that runs there. */
+  let starter = $derived(machine ? "the Jagnar master" : "Jagnar");
 
   function save(next: StartupItem[]) {
     settings.set("startup", next);
@@ -86,7 +86,7 @@
     save(items.filter((i) => i.id !== id));
   }
 
-  /** Headroom in one click: started with Qanuvi, and Claude Code goes through it. */
+  /** Headroom in one click: started with Jagnar, and Claude Code goes through it. */
   function addHeadroom() {
     if (!items.some((i) => /headroom/i.test(i.command)))
       save([
@@ -114,17 +114,17 @@
 <h2>Start-up</h2>
 {#if machine}
   <p class="intro">
-    Commands the Qanuvi master on {place} starts with itself, hidden, on that machine, for example a Headroom proxy that makes
+    Commands the Jagnar master on {place} starts with itself, hidden, on that machine, for example a Headroom proxy that makes
     Claude Code there use fewer tokens. They start when the master starts and keep running with no window connected. When
     one has an address to wait for, agents wait until it answers; when it already answers (started there by hand), the master
     leaves it alone. The master stops only what it started, when it stops.
   </p>
 {:else}
   <p class="intro">
-    Commands Qanuvi starts with itself, hidden, for example a Headroom proxy that makes Claude Code use fewer tokens.
-    When one has an address to wait for, agents wait until it answers; when it already answers (you started it), Qanuvi
-    leaves it alone. They keep running after the last window closes, while Qanuvi's icon shows in the tray; Qanuvi stops
-    only what it started, when you choose Quit Qanuvi there.
+    Commands Jagnar starts with itself, hidden, for example a Headroom proxy that makes Claude Code use fewer tokens.
+    When one has an address to wait for, agents wait until it answers; when it already answers (you started it), Jagnar
+    leaves it alone. They keep running after the last window closes, while Jagnar's icon shows in the tray; Jagnar stops
+    only what it started, when you choose Quit Jagnar there.
   </p>
   <div class="card">
     <label class="check"
@@ -137,8 +137,8 @@
       {startSettingLabel()}</label
     >
     <p class="muted small">
-      Qanuvi starts in the background with no window, its icon in the tray: these commands, its daily backup and remote
-      access run from then on, and plan runs a shutdown cut off go on by themselves. Open Qanuvi there shows the window.
+      Jagnar starts in the background with no window, its icon in the tray: these commands, its daily backup and remote
+      access run from then on, and plan runs a shutdown cut off go on by themselves. Open Jagnar there shows the window.
     </p>
     {#if atSignInError}<p class="note bad">{atSignInError}</p>{/if}
   </div>
@@ -153,7 +153,7 @@
 {/if}
 {#if claudeRoute}
   <p class="note">
-    Claude Code's own settings on {place} send every Claude Code there (Qanuvi's too) to <code>{claudeRoute}</code>.
+    Claude Code's own settings on {place} send every Claude Code there (Jagnar's too) to <code>{claudeRoute}</code>.
     Start-up here only makes sure that proxy runs while {starter} runs.
   </p>
 {/if}

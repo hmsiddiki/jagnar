@@ -1,4 +1,4 @@
-//! An agent's own configuration files (for Claude Code: settings, instructions and MCP servers), opened in Qanuvi's
+//! An agent's own configuration files (for Claude Code: settings, instructions and MCP servers), opened in Jagnar's
 //! editor. Only the files listed here can be read or written, so this cannot be used to reach other files.
 
 use crate::files::{FileContent, fingerprint, write_path};
@@ -63,8 +63,8 @@ const CLAUDE_CODE: &[Spec] = &[
     },
 ];
 
-/// Qanuvi's own agent reads the project's AGENTS.md (an open convention many agents share).
-const QANUVI: &[Spec] = &[Spec {
+/// Jagnar's own agent reads the project's AGENTS.md (an open convention many agents share).
+const JAGNAR: &[Spec] = &[Spec {
     id: "project-instructions",
     label: "Project instructions (AGENTS.md)",
     scope: "project",
@@ -74,8 +74,8 @@ const QANUVI: &[Spec] = &[Spec {
 fn specs(provider: &str) -> Result<&'static [Spec], String> {
     match provider {
         "claude-code" => Ok(CLAUDE_CODE),
-        "qanuvi" => Ok(QANUVI),
-        _ => Err(format!("Qanuvi does not know the agent {provider}.")),
+        "jagnar" => Ok(JAGNAR),
+        _ => Err(format!("Jagnar does not know the agent {provider}.")),
     }
 }
 

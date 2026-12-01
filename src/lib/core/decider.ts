@@ -1,5 +1,5 @@
 /**
- * Qanuvi core's decision layer (24b). One model decides — what kind of job, which worker does it, whether a result is
+ * Jagnar core's decision layer (24b). One model decides — what kind of job, which worker does it, whether a result is
  * good enough — and the others work. Plain functions (prompts, parsing, fallbacks) so they can be tested; the stores
  * call the models.
  *
@@ -15,7 +15,7 @@ export type TeamMode =
   | "paid-decides"
   /** Like paid-decides, leaning by `priority`: save tokens / balanced / solve problems first. */
   | "priority"
-  /** Only the paid model works; Qanuvi core gives it context. */
+  /** Only the paid model works; Jagnar core gives it context. */
   | "direct"
   /** A free model decides what to send to the paid one (which paid model), so it gets fewer, better requests. */
   | "free-decides"
@@ -46,7 +46,7 @@ export type Seat =
   { kind: "paid"; agent: string; model: string } | { kind: "free"; models: string[] } | { kind: "none" };
 
 /**
- * Who decides: any paid agent must; with none, Qanuvi core's free models, best first, one after another (the next
+ * Who decides: any paid agent must; with none, Jagnar core's free models, best first, one after another (the next
  * takes over when one is unavailable). Local models decide last: they are the weakest judges.
  */
 export function deciderSeat(
@@ -109,7 +109,7 @@ export function parseAssignment(answer: string, steps: StepBrief[], priority: Pr
       given.get(s.number) ?? {
         number: s.number,
         worker: fallbackWorker(s, priority),
-        why: "Qanuvi core's rule (the decider gave no answer for it)",
+        why: "Jagnar core's rule (the decider gave no answer for it)",
       }
     );
   });
@@ -293,18 +293,18 @@ export const NEEDS_STRONGER = "NEEDS_STRONGER_MODEL";
  * Free decides, paid works, with the paid agent on top (24e): the note added to the message, so the paid agent sees
  * the free model's pick and can overrule it before doing the work.
  */
-export const OVERRULE_MARK = "\n\n(Qanuvi: a free model chose";
+export const OVERRULE_MARK = "\n\n(Jagnar: a free model chose";
 
 export function overruleNote(model: string, why: string): string {
   return [
     "",
     "",
-    `(Qanuvi: a free model chose ${model} for this message${why ? ` because: ${why}` : ""}. If this message needs a`,
+    `(Jagnar: a free model chose ${model} for this message${why ? ` because: ${why}` : ""}. If this message needs a`,
     `stronger model to be done well, answer only "${NEEDS_STRONGER}: <the reason>" and do nothing else.)`,
   ].join("\n");
 }
 
-/** What the user wrote, without the note Qanuvi added for the paid agent. */
+/** What the user wrote, without the note Jagnar added for the paid agent. */
 export function withoutOverruleNote(text: string): string {
   const i = text.indexOf(OVERRULE_MARK);
   return i >= 0 ? text.slice(0, i) : text;

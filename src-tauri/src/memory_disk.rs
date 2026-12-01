@@ -4,7 +4,7 @@
 //!
 //! Each machine writes only its own file there (`<device>.qxm`, its account memory with deleted marks), so two machines
 //! never write the same file. Only account memory (About me, Tools and models) goes on the disk; This project entries
-//! never leave their machine, and any found in a file (from an older Qanuvi) are left out (24z3 D8). Syncing reads every machine's file and keeps the newest version of each entry, deletions
+//! never leave their machine, and any found in a file (from an older Jagnar) are left out (24z3 D8). Syncing reads every machine's file and keeps the newest version of each entry, deletions
 //! included. The last versions of a machine's own file are kept (`<device>-<time>.qxv`) and can be restored.
 //!
 //! Files are encrypted with a key made from the user's passphrase (Argon2id) using XChaCha20-Poly1305; without the
@@ -61,7 +61,7 @@ pub fn seal(passphrase: &str, plain: &[u8]) -> Result<Vec<u8>, String> {
 /// Decrypts; a wrong passphrase or a changed file both fail.
 pub fn open(passphrase: &str, data: &[u8]) -> Result<Vec<u8>, String> {
     if data.len() < 4 + SALT + NONCE + 16 || &data[..4] != MAGIC {
-        return Err("Not a Qanuvi memory file.".into());
+        return Err("Not a Jagnar memory file.".into());
     }
     let salt = &data[4..4 + SALT];
     let mut nonce = [0u8; NONCE];
@@ -155,7 +155,7 @@ pub struct Merged {
 
 /// Takes in entries from another copy: an entry that is new here, or newer there, wins (deletions too). Use counts
 /// keep the larger number. Only account memory is taken in: a This project entry belongs to the machine that has the
-/// project, so one in a file (written by an older Qanuvi) is left out.
+/// project, so one in a file (written by an older Jagnar) is left out.
 pub fn merge(db: &Db, entries: &[Stored]) -> Result<Merged, String> {
     let conn = db.conn();
     let mut m = Merged::default();
@@ -444,7 +444,7 @@ impl Disk {
     }
 }
 
-/// Where sealed memory files are kept: a memory disk, or the Qanuvi account (O1-M, memory_account.rs).
+/// Where sealed memory files are kept: a memory disk, or the Jagnar account (O1-M, memory_account.rs).
 pub trait Place {
     fn list(&self) -> Result<Vec<String>, String>;
     fn read(&self, name: &str) -> Result<Vec<u8>, String>;
@@ -701,7 +701,7 @@ pub fn restore_with(db: &Db, disk: &dyn Place, lock: &Lock, name: &str) -> Resul
 // own, shown or not. The window only starts a sync now and reads how the last one went.
 
 /// Where a server build (no credential store) reads the passphrase.
-pub const PASS_ENV: &str = "QANUVI_MEMORY_DISK_PASSPHRASE";
+pub const PASS_ENV: &str = "JAGNAR_MEMORY_DISK_PASSPHRASE";
 
 /// The settings key a machine keeps its last sync's result under (written by the machine, read by the window).
 pub const LAST_KEY: &str = "memoryDiskLast";
@@ -720,7 +720,7 @@ fn pass_entry() -> &'static str {
 
 fn env_only() -> String {
     format!(
-        "This server reads the memory disk's passphrase from its environment. Set (or remove) {PASS_ENV} where qanuvi-master starts, for example in its systemd unit, then restart it."
+        "This server reads the memory disk's passphrase from its environment. Set (or remove) {PASS_ENV} where jagnar-master starts, for example in its systemd unit, then restart it."
     )
 }
 
@@ -1067,7 +1067,7 @@ mod tests {
             .unwrap();
         assert_eq!(tools.part, "tools", "the part travels with the entry");
 
-        // A file of an older Qanuvi (format 1, no parts, project entries in it): only the every-project ones come in.
+        // A file of an older Jagnar (format 1, no parts, project entries in it): only the every-project ones come in.
         let mut old_project = in_part("Old project fact", "", "p9");
         old_project.id = "old1".into();
         old_project.created_at = 1;
@@ -1208,18 +1208,18 @@ mod tests {
         assert!(bad.list().is_err());
     }
 
-    /// Syncs two machines through a folder on a real server over SSH. Runs only when QANUVI_TEST_SSH (user@host) is
-    /// set, with QANUVI_TEST_SSH_KEY for a key file and QANUVI_TEST_SSH_DIR for the folder.
+    /// Syncs two machines through a folder on a real server over SSH. Runs only when JAGNAR_TEST_SSH (user@host) is
+    /// set, with JAGNAR_TEST_SSH_KEY for a key file and JAGNAR_TEST_SSH_DIR for the folder.
     #[test]
     fn two_machines_merge_through_a_server_over_ssh() {
-        let Ok(target) = std::env::var("QANUVI_TEST_SSH") else {
+        let Ok(target) = std::env::var("JAGNAR_TEST_SSH") else {
             return;
         };
-        let dir = std::env::var("QANUVI_TEST_SSH_DIR")
-            .unwrap_or_else(|_| "qanuvi-test/memory-disk".into());
+        let dir = std::env::var("JAGNAR_TEST_SSH_DIR")
+            .unwrap_or_else(|_| "jagnar-test/memory-disk".into());
         let disk = Disk::Server {
             target,
-            identity: std::env::var("QANUVI_TEST_SSH_KEY").ok(),
+            identity: std::env::var("JAGNAR_TEST_SSH_KEY").ok(),
             dir: dir.clone(),
         };
         // A clean folder for the test.
@@ -1260,12 +1260,12 @@ mod tests {
     }
 
     /// Acts as a second computer on a real folder: writes its own file with one entry. Runs only when
-    /// QANUVI_TEST_FOLDER and QANUVI_TEST_PASS are set (for trying the app's sync by hand).
+    /// JAGNAR_TEST_FOLDER and JAGNAR_TEST_PASS are set (for trying the app's sync by hand).
     #[test]
     fn a_second_computer_writes_to_a_folder() {
         let (Ok(path), Ok(pass)) = (
-            std::env::var("QANUVI_TEST_FOLDER"),
-            std::env::var("QANUVI_TEST_PASS"),
+            std::env::var("JAGNAR_TEST_FOLDER"),
+            std::env::var("JAGNAR_TEST_PASS"),
         ) else {
             return;
         };
@@ -1312,13 +1312,13 @@ mod tests {
         // A server disk carries the address and key the window wrote with it.
         assert_eq!(
             disk_from_settings(&settings_with(serde_json::json!({
-                "mode": "server", "server": "vps", "serverDir": "~/.qanuvi-memory",
+                "mode": "server", "server": "vps", "serverDir": "~/.jagnar-memory",
                 "target": "me@vps", "identity": ""
             }))),
             Some(Disk::Server {
                 target: "me@vps".into(),
                 identity: None,
-                dir: "~/.qanuvi-memory".into()
+                dir: "~/.jagnar-memory".into()
             })
         );
         assert!(auto_on(&serde_json::Map::new()));

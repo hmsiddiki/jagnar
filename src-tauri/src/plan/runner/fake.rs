@@ -1,5 +1,5 @@
 //! A world from memory for driving the plan runner in tests (ported from `src/lib/stores/testing/fakeCore.ts`):
-//! project files, Qanuvi's snapshots, agent turns run by a script, checks, run records, the Inbox, plan data and
+//! project files, Jagnar's snapshots, agent turns run by a script, checks, run records, the Inbox, plan data and
 //! project settings. The clock only moves when asked to wait, so limit waits take no time.
 
 use crate::agent::{AgentEvent, Usage};
@@ -124,7 +124,7 @@ pub struct FakeEnv {
     pub free_mb: Mutex<Vec<u64>>,
     /// Y8: the test build recipes run, in order.
     pub test_builds: Mutex<Vec<crate::test_build::TestBuild>>,
-    /// O1-K: the knowledge release's smart responses here (empty: the release in QANUVI_TEST_KNOWLEDGE, if any).
+    /// O1-K: the knowledge release's smart responses here (empty: the release in JAGNAR_TEST_KNOWLEDGE, if any).
     pub responses: Mutex<Vec<crate::knowledge_pack::Response>>,
 }
 
@@ -307,7 +307,7 @@ impl FakeEnv {
     }
 
     fn own(path: &str) -> bool {
-        !path.starts_with(".qanuvi/")
+        !path.starts_with(".jagnar/")
     }
 
     fn call(&self, name: &str) {
@@ -892,7 +892,7 @@ impl RunEnv for FakeEnv {
         self.w()
             .files
             .keys()
-            .filter(|k| k.starts_with(".qanuvi/plan-logs/") && k.ends_with("/FACTS.md"))
+            .filter(|k| k.starts_with(".jagnar/plan-logs/") && k.ends_with("/FACTS.md"))
             .cloned()
             .collect()
     }
@@ -916,8 +916,8 @@ impl RunEnv for FakeEnv {
         if !own.is_empty() {
             return own;
         }
-        // A knowledge release being checked runs the baseline with all its responses, whatever Qanuvi they need.
-        std::env::var("QANUVI_TEST_KNOWLEDGE")
+        // A knowledge release being checked runs the baseline with all its responses, whatever Jagnar they need.
+        std::env::var("JAGNAR_TEST_KNOWLEDGE")
             .ok()
             .and_then(|f| std::fs::read_to_string(f).ok())
             .and_then(|t| crate::knowledge_pack::parse(&t, "999.0.0").ok())

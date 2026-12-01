@@ -134,7 +134,7 @@
     >
   </div>
   {#if !dap.fromFile && !dap.launchError}
-    <p class="note">No launch.json: these are Qanuvi's defaults. The gear makes one VS Code also reads.</p>
+    <p class="note">No launch.json: these are Jagnar's defaults. The gear makes one VS Code also reads.</p>
   {/if}
   {#if shownError(dap.launchError)}<p class="error">{shownError(dap.launchError)}</p>{/if}
 

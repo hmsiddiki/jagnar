@@ -13,7 +13,7 @@ interface Pending {
   timer: ReturnType<typeof setTimeout>;
 }
 
-/** What the server says it can do (only the parts Qanuvi uses). */
+/** What the server says it can do (only the parts Jagnar uses). */
 export interface Capabilities {
   hoverProvider?: unknown;
   completionProvider?: { triggerCharacters?: string[]; resolveProvider?: boolean };
@@ -64,7 +64,7 @@ export class LspClient {
       "initialize",
       {
         processId: null,
-        clientInfo: { name: "Qanuvi" },
+        clientInfo: { name: "Jagnar" },
         rootUri,
         rootPath: this.root,
         workspaceFolders: [{ uri: rootUri, name }],

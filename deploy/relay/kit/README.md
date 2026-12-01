@@ -1,7 +1,7 @@
-# Your own Qanuvi relay
+# Your own Jagnar relay
 
-A relay passes sealed messages between your Qanuvi computers and the devices that reach them. It cannot read them:
-pairing uses the code on your screen, and everything after that is sealed end to end. Qanuvi's own relay is used by
+A relay passes sealed messages between your Jagnar computers and the devices that reach them. It cannot read them:
+pairing uses the code on your screen, and everything after that is sealed end to end. Jagnar's own relay is used by
 default; run your own when you want your traffic on your own server.
 
 ## What you need
@@ -14,12 +14,12 @@ default; run your own when you want your traffic on your own server.
 ## Set it up
 
 ```sh
-tar xzf qanuvi-relay-kit-linux-x86_64.tar.gz
-cd qanuvi-relay-kit
+tar xzf jagnar-relay-kit-linux-x86_64.tar.gz
+cd jagnar-relay-kit
 sudo ./setup.sh
 ```
 
-It prints the relay's address, like `wss://203.0.113.5:47443#pin=...`. Paste the whole line in Qanuvi: Settings,
+It prints the relay's address, like `wss://203.0.113.5:47443#pin=...`. Paste the whole line in Jagnar: Settings,
 Reach this computer from anywhere, Relay · Change, Your own relay. The `#pin=` part is how your devices know it is
 your relay (it stands for the relay's own certificate), so keep it.
 
@@ -27,11 +27,11 @@ Options: `--host <IP or name>` (the address devices use, when the one found is w
 default), `--cert <file> --key <file>` (a public certificate you already have; then the address has no pin),
 `--cap-per-day <MB>` (a daily share per computer, slowed after it). `sudo ./setup.sh --help` lists them.
 
-If Qanuvi cannot reach it, open the port in your hosting panel's or cloud provider's firewall as well.
+If Jagnar cannot reach it, open the port in your hosting panel's or cloud provider's firewall as well.
 
 ## Update, remove
 
 - Update: unpack a newer kit and run `sudo ./setup.sh` again. The address stays the same.
 - Remove: `sudo ./setup.sh --remove` (the data and certificate are kept, so setting up again gives the same address),
   or `--remove --purge` to remove everything.
-- Log: `journalctl -u qanuvi-relay`.
+- Log: `journalctl -u jagnar-relay`.

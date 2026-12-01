@@ -1,5 +1,5 @@
 /**
- * f1: a plan written as a plain list ("1. Do this" or "- Do this") has no steps Qanuvi can run, since steps are
+ * f1: a plan written as a plain list ("1. Do this" or "- Do this") has no steps Jagnar can run, since steps are
  * checkbox lines. This turns the list's top-level items into "- [ ] ..." steps: numbered items keep their numbers,
  * a bulleted list is used only when there are no numbered items. A wrapped line of an item with no indent gets two
  * spaces so it stays part of that step. Code blocks and headings are left as they are.

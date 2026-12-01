@@ -1,6 +1,6 @@
 /** Tells views that the repository changed (a commit, staging, a branch switch), so they refresh. */
 class GitStore {
-  /** Goes up after every git action Qanuvi makes. */
+  /** Goes up after every git action Jagnar makes. */
   changed = $state(0);
 
   touch(): void {

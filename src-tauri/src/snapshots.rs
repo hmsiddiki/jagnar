@@ -1,4 +1,4 @@
-//! Qanuvi's own record of a project's files before a piece of work, so what the work changed can be shown with or
+//! Jagnar's own record of a project's files before a piece of work, so what the work changed can be shown with or
 //! without git. Git is the user's choice: projects without git, folders the project's git ignores and repositories
 //! nested inside the project all work the same. A snapshot keeps size, time and a fingerprint per file; the text of
 //! each text file is stored once by its fingerprint in the data folder, so later snapshots only read changed files.
@@ -51,7 +51,7 @@ pub struct Taken {
     pub truncated: bool,
     pub ms: u128,
     /// The `also` folders no git repository sees (none, or one that ignores them): with git chosen, their changes
-    /// come from Qanuvi's snapshots.
+    /// come from Jagnar's snapshots.
     pub git_blind: Vec<String>,
 }
 
@@ -67,7 +67,7 @@ pub struct Change {
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Changes {
     pub changes: Vec<Change>,
-    /// With git chosen: changed files git cannot see (no repository, or one that ignores them); Qanuvi's own
+    /// With git chosen: changed files git cannot see (no repository, or one that ignores them); Jagnar's own
     /// snapshot showed them.
     pub unseen: Vec<String>,
     /// The snapshot taken now (the "before" of the next piece of work).
@@ -130,7 +130,7 @@ fn latest(root: &Path) -> Option<Snapshot> {
 /// everything under `also` (plan folders) whatever the ignore rules say.
 fn paths(root: &Path, also: &[String]) -> (BTreeSet<String>, bool) {
     let mut out = BTreeSet::new();
-    let keep = |rel: &str| !rel.starts_with(".qanuvi/") && rel != ".qanuvi";
+    let keep = |rel: &str| !rel.starts_with(".jagnar/") && rel != ".jagnar";
     for e in files::walk_files(root) {
         let rel = files::rel_string(root, e.path());
         if keep(&rel) {
@@ -264,7 +264,7 @@ pub fn take(root: &Path, also: &[String]) -> Result<Taken, String> {
 
 /// The files that changed since snapshot `before` (files `skip` names left out), with their changes. With `git`, a
 /// file that a repository tracks or sees shows its change against that repository's last commit; files git cannot
-/// see are listed in `unseen` and shown from Qanuvi's own snapshot.
+/// see are listed in `unseen` and shown from Jagnar's own snapshot.
 pub fn changes(
     root: &Path,
     before: &str,
@@ -330,7 +330,7 @@ pub struct Undone {
 }
 
 /// Puts the project's files back as snapshot `before` had them, for the files changed since (files `skip` names left
-/// alone): changed and deleted files get their earlier text again, added files are moved into Qanuvi's data folder.
+/// alone): changed and deleted files get their earlier text again, added files are moved into Jagnar's data folder.
 /// The files as the work left them are recorded first, so nothing is lost. Undoes only what changed since `before`.
 pub fn undo(
     root: &Path,

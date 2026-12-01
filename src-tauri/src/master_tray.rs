@@ -1,11 +1,11 @@
 //! This PC's master's tray icon (migration M4c): shown whenever the master runs, so it is never a hidden process.
-//! "Open Qanuvi" (or a click on the icon) shows the app's window, starting the app when none runs; "Quit Qanuvi"
+//! "Open Jagnar" (or a click on the icon) shows the app's window, starting the app when none runs; "Quit Jagnar"
 //! closes the windows and stops the master. M5b: the icon is the watcher's, so it stays while a crashed core starts
-//! again; after the crash limit "Start Qanuvi's background part again" is the owner's yes. The icon needs the main thread (macOS asks so), so `serve` takes the
-//! connections on another thread while this runs. Part of the `qanuvi-master` program only, so the library and
+//! again; after the crash limit "Start Jagnar's background part again" is the owner's yes. The icon needs the main thread (macOS asks so), so `serve` takes the
+//! connections on another thread while this runs. Part of the `jagnar-master` program only, so the library and
 //! its tests never link the tray.
 
-use qanuvi_lib::master::Watch;
+use jagnar_lib::master::Watch;
 use std::sync::Arc;
 use tao::event::{Event, StartCause};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
@@ -27,10 +27,10 @@ pub fn can_show() -> bool {
 }
 
 fn tooltip(stopped: bool) -> String {
-    let name = if qanuvi_lib::data_location::from_source() {
-        "Qanuvi (test build)"
+    let name = if jagnar_lib::data_location::from_source() {
+        "Jagnar (test build)"
     } else {
-        "Qanuvi"
+        "Jagnar"
     };
     if stopped {
         format!("{name}: the background part stopped after crashing")
@@ -78,9 +78,9 @@ pub fn run(master: Arc<Watch>) -> ! {
     TrayIconEvent::set_event_handler(Some(move |e| {
         let _ = proxy.send_event(Ev::Tray(e));
     }));
-    let open = MenuItem::new("Open Qanuvi", true, None);
-    let again = MenuItem::new("Start Qanuvi's background part again", false, None);
-    let quit = MenuItem::new("Quit Qanuvi", true, None);
+    let open = MenuItem::new("Open Jagnar", true, None);
+    let again = MenuItem::new("Start Jagnar's background part again", false, None);
+    let quit = MenuItem::new("Quit Jagnar", true, None);
     let menu = Menu::new();
     let _ = menu.append_items(&[&open, &again, &quit]);
     let mut tray: Option<tray_icon::TrayIcon> = None;

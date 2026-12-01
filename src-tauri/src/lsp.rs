@@ -1,7 +1,7 @@
 //! Language servers (15i): the same servers VS Code uses, spoken to over the Language Server Protocol. Nothing is
-//! bundled. A server is installed on demand, after the user's yes, into Qanuvi's data folder (npm servers) or through
+//! bundled. A server is installed on demand, after the user's yes, into Jagnar's data folder (npm servers) or through
 //! the tool the language already has (rust-analyzer through rustup). One is found on PATH when the user installed it
-//! already. A server starts on the first file of its language, runs at below-normal priority, ends with Qanuvi (a job
+//! already. A server starts on the first file of its language, runs at below-normal priority, ends with Jagnar (a job
 //! object on Windows), and stops when its project closes or after a while unused (the window decides that).
 //!
 //! The window speaks the protocol itself (src/lib/lsp). This side only frames the messages: `Content-Length` headers
@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
-/// A language server Qanuvi knows how to install and start.
+/// A language server Jagnar knows how to install and start.
 pub struct Spec {
     pub id: &'static str,
     pub label: &'static str,
@@ -104,7 +104,7 @@ pub fn spec(id: &str) -> Result<&'static Spec, String> {
     SPECS
         .iter()
         .find(|s| s.id == id)
-        .ok_or_else(|| format!("Qanuvi has no language server called {id}."))
+        .ok_or_else(|| format!("Jagnar has no language server called {id}."))
 }
 
 /// The machine a language server is found, installed and run on: This PC, or a shown master (migration M1), which
@@ -232,7 +232,7 @@ impl On {
     pub fn new(link: Arc<dyn Link>) -> Result<Self, String> {
         let info = link.call("host_info", json!({}), None).map_err(|e| {
             if e.contains("does not know") {
-                "That machine runs an older Qanuvi; update it to use language servers there."
+                "That machine runs an older Jagnar; update it to use language servers there."
                     .to_string()
             } else {
                 e
@@ -341,7 +341,7 @@ impl Host for On {
             .map(|_| ())
             .map_err(|e| {
                 if e.contains("does not know") {
-                    "That machine runs an older Qanuvi; update it to install debuggers there.".to_string()
+                    "That machine runs an older Jagnar; update it to install debuggers there.".to_string()
                 } else {
                     e
                 }
@@ -349,7 +349,7 @@ impl Host for On {
     }
 }
 
-/// Where Qanuvi's own copy of an npm server lives on that machine.
+/// Where Jagnar's own copy of an npm server lives on that machine.
 fn own_dir(host: &dyn Host, spec: &Spec) -> String {
     host.join(&host.data_dir(), &["language-servers", spec.id])
 }
@@ -397,9 +397,9 @@ pub struct Status {
     pub id: &'static str,
     pub label: &'static str,
     pub serves: &'static str,
-    /// "qanuvi" (installed by Qanuvi), "path" (found on that machine), "" (not installed).
+    /// "jagnar" (installed by Jagnar), "path" (found on that machine), "" (not installed).
     pub found: &'static str,
-    /// What installing does, in words; empty when Qanuvi cannot install it there.
+    /// What installing does, in words; empty when Jagnar cannot install it there.
     pub install: String,
     /// Why it cannot be installed there (no Node.js, no rustup).
     pub missing: String,
@@ -407,7 +407,7 @@ pub struct Status {
 
 pub fn status(host: &dyn Host, spec: &'static Spec) -> Status {
     let found = if own_entry(host, spec).is_some() {
-        "qanuvi"
+        "jagnar"
     } else if command(host, spec).is_some() {
         "path"
     } else {
@@ -431,7 +431,7 @@ pub fn status(host: &dyn Host, spec: &'static Spec) -> Status {
     } else if host.find("npm").is_some() {
         (
             format!(
-                "Downloads {} from npm into Qanuvi's data folder on {place} (nothing is installed for the whole machine).",
+                "Downloads {} from npm into Jagnar's data folder on {place} (nothing is installed for the whole machine).",
                 spec.npm.join(" and ")
             ),
             String::new(),
@@ -561,7 +561,7 @@ impl Running {
     }
 }
 
-/// The running servers of this Qanuvi, by key.
+/// The running servers of this Jagnar, by key.
 #[derive(Default, Clone)]
 pub struct Servers {
     map: Arc<Mutex<HashMap<String, Running>>>,
@@ -906,7 +906,7 @@ mod tests {
         // TypeScript 5: counted.
         put("typescript/lib/tsserver.js");
         assert!(own_entry(&host, ts).is_some());
-        assert_eq!(status(&host, ts).found, "qanuvi");
+        assert_eq!(status(&host, ts).found, "jagnar");
     }
 
     #[test]
@@ -998,7 +998,7 @@ mod tests {
         let host = On::new(link.clone()).unwrap();
         let php = spec("php").unwrap();
         assert_eq!(status(&host, php).found, "");
-        // Qanuvi's own copy on that machine: a stand-in that echoes what comes in.
+        // Jagnar's own copy on that machine: a stand-in that echoes what comes in.
         let entry = data
             .path()
             .join("language-servers/php/node_modules/intelephense/lib");
@@ -1008,7 +1008,7 @@ mod tests {
             "process.stdin.pipe(process.stdout);",
         )
         .unwrap();
-        assert_eq!(status(&host, php).found, "qanuvi");
+        assert_eq!(status(&host, php).found, "jagnar");
         assert!(status(&host, php).install.contains("that machine"));
 
         let servers = Servers::default();
@@ -1087,7 +1087,7 @@ mod tests {
     }
     type Answer = mpsc::Sender<Result<Value, String>>;
 
-    /// A real master over its line protocol (`qanuvi-master --stdio`), as the app's connection speaks it.
+    /// A real master over its line protocol (`jagnar-master --stdio`), as the app's connection speaks it.
     struct StdioLink {
         child: Mutex<std::process::Child>,
         input: Mutex<ChildStdin>,
@@ -1178,17 +1178,17 @@ mod tests {
         }
     }
 
-    /// Live check (migration M1b) against a real master: QANUVI_LIVE_MASTER (its program), QANUVI_LIVE_DATA (a
-    /// scratch data folder) and QANUVI_LIVE_PROJECT (a scratch project folder). Run with --ignored.
+    /// Live check (migration M1b) against a real master: JAGNAR_LIVE_MASTER (its program), JAGNAR_LIVE_DATA (a
+    /// scratch data folder) and JAGNAR_LIVE_PROJECT (a scratch project folder). Run with --ignored.
     #[test]
     #[ignore]
     fn live_runs_a_server_on_a_real_master() {
         let (Ok(exe), Ok(data), Ok(project)) = (
-            std::env::var("QANUVI_LIVE_MASTER"),
-            std::env::var("QANUVI_LIVE_DATA"),
-            std::env::var("QANUVI_LIVE_PROJECT"),
+            std::env::var("JAGNAR_LIVE_MASTER"),
+            std::env::var("JAGNAR_LIVE_DATA"),
+            std::env::var("JAGNAR_LIVE_PROJECT"),
         ) else {
-            panic!("set QANUVI_LIVE_MASTER, QANUVI_LIVE_DATA and QANUVI_LIVE_PROJECT");
+            panic!("set JAGNAR_LIVE_MASTER, JAGNAR_LIVE_DATA and JAGNAR_LIVE_PROJECT");
         };
         let entry = Path::new(&data).join("language-servers/php/node_modules/intelephense/lib");
         std::fs::create_dir_all(&entry).unwrap();
@@ -1205,7 +1205,7 @@ mod tests {
         let host = On::new(link.clone()).unwrap();
         let php = status(&host, spec("php").unwrap());
         println!("status on the master: {php:?}");
-        assert_eq!(php.found, "qanuvi");
+        assert_eq!(php.found, "jagnar");
         let servers = Servers::default();
         let (tx, rx) = mpsc::channel();
         let key = servers

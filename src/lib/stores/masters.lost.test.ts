@@ -35,13 +35,13 @@ beforeEach(async () => {
   reachable = true;
   switcher.held = null;
   settings.set("masters", [
-    { id: "vps", name: "VPS", target: "root@vps", program: "qanuvi-master", identity: "", autoConnect: false },
+    { id: "vps", name: "VPS", target: "root@vps", program: "jagnar-master", identity: "", autoConnect: false },
   ]);
   vi.mocked(invoke).mockReset();
   vi.mocked(invoke).mockImplementation((async (cmd: string, args?: Record<string, unknown>) => {
     if (cmd === "remote_connect") {
       if (!reachable) throw "Connection refused.";
-      return { name: "Qanuvi master", version: "0", os: "linux", arch: "x86_64", host: "vps", dataDir: "/d" };
+      return { name: "Jagnar master", version: "0", os: "linux", arch: "x86_64", host: "vps", dataDir: "/d" };
     }
     // M5c part 2: This PC's master connects This PC's servers; shown here as the app's own connect was.
     const a = args as { master?: string; cmd?: string; args?: Record<string, unknown> } | undefined;

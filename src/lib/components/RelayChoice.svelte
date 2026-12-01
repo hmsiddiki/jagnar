@@ -4,8 +4,8 @@
 
 <script lang="ts">
   /**
-   * 24rl A2: which relay to use, folded away as one line ("Relay: Qanuvi (default) · Change"). The value is empty for
-   * Qanuvi's relay, else the relay's address. F2: "A free relay" lists the signed free relay list, tested from the
+   * 24rl A2: which relay to use, folded away as one line ("Relay: Jagnar (default) · Change"). The value is empty for
+   * Jagnar's relay, else the relay's address. F2: "A free relay" lists the signed free relay list, tested from the
    * shown machine, and switches only after the user says yes to what that relay can see.
    */
   import { untrack } from "svelte";
@@ -81,7 +81,7 @@
 
 <div class="relay">
   <span class="line">
-    Relay: {#if isDefaultRelay(value)}Qanuvi (default){:else if free}{free.name} (free){:else}<span class="addr"
+    Relay: {#if isDefaultRelay(value)}Jagnar (default){:else if free}{free.name} (free){:else}<span class="addr"
         >{value.trim()}</span
       >{/if}
     {#if !disabled}
@@ -91,7 +91,7 @@
   {#if open && !disabled}
     <div class="choices" role="radiogroup" aria-label="Relay">
       <label
-        ><input type="radio" name={group} checked={kind === "default"} onchange={pickDefault} /> Qanuvi relay (default)</label
+        ><input type="radio" name={group} checked={kind === "default"} onchange={pickDefault} /> Jagnar relay (default)</label
       >
       <label><input type="radio" name={group} checked={kind === "free"} onchange={pickFree} /> A free relay</label>
       <label><input type="radio" name={group} checked={kind === "own"} onchange={pickOwn} /> Your own relay</label>
@@ -128,7 +128,7 @@
               {#if r.note}<span class="note">{r.note}</span>{/if}
             </div>
           {:else}
-            <p>No free relays are listed yet. Qanuvi's relay, or your own, works meanwhile.</p>
+            <p>No free relays are listed yet. Jagnar's relay, or your own, works meanwhile.</p>
           {/each}
           {#if freeRelays.error}<p class="bad">{freeRelays.error}</p>{/if}
           {#if asking}

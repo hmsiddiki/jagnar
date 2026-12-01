@@ -23,9 +23,9 @@
       case "checking":
         return "Looking for a newer version…";
       case "none":
-        return up.noBuild || (pc ? "Qanuvi is up to date." : "Qanuvi is up to date there.");
+        return up.noBuild || (pc ? "Jagnar is up to date." : "Jagnar is up to date there.");
       case "available":
-        return `Qanuvi ${up.version} is available.${up.error ? ` ${up.error}` : ""}`;
+        return `Jagnar ${up.version} is available.${up.error ? ` ${up.error}` : ""}`;
       case "downloading":
         return `Downloading ${up.version}… ${up.percent}%`;
       case "verifying":
@@ -34,7 +34,7 @@
           : `Checking ${up.version}: its signature, and that it starts there.`;
       case "ready":
         return pc
-          ? `${up.version} is ready. Restart to update: once no agent or plan run works here, Qanuvi closes (unsaved text is kept), installs it and opens again.`
+          ? `${up.version} is ready. Restart to update: once no agent or plan run works here, Jagnar closes (unsaved text is kept), installs it and opens again.`
           : `${up.version} is ready. Restart to use it; the restart waits for work running there.`;
       case "waiting":
         return `Update to ${up.version} waits: ${up.waitingFor} working. It goes in as soon as that ends; nothing is cut off.`;
@@ -44,7 +44,7 @@
         return `The update check failed: ${up.error}`;
       default:
         return pc
-          ? "Qanuvi looks for a newer version two minutes after it starts, then every hour."
+          ? "Jagnar looks for a newer version two minutes after it starts, then every hour."
           : "It looks for a newer version two minutes after its start, then every hour.";
     }
   });
@@ -55,7 +55,7 @@
 
 <h2>Updates</h2>
 <p class="intro">
-  New versions come from the <strong>dev</strong> channel, signed by the Qanuvi team; a version with a wrong signature
+  New versions come from the <strong>dev</strong> channel, signed by the Jagnar team; a version with a wrong signature
   is refused.
   {#if pc}
     A newer version shows as a button in the status bar: click it to download, then restart to install. The restart
@@ -105,7 +105,7 @@
     <strong>Download updates by themselves</strong>
     {#if pc}
       <span class="muted"
-        >On: a new version downloads by itself and waits for Restart to update; with no Qanuvi window open, it goes in
+        >On: a new version downloads by itself and waits for Restart to update; with no Jagnar window open, it goes in
         by itself once no agent or plan run is working. Off: it waits for your click in the status bar.</span
       >
     {:else}
@@ -132,8 +132,8 @@
   </div>
   <div class="row">
     <span>
-      <strong>Restart Qanuvi</strong>
-      <span class="muted">Closes and opens Qanuvi again (asks first when an agent is still working).</span>
+      <strong>Restart Jagnar</strong>
+      <span class="muted">Closes and opens Jagnar again (asks first when an agent is still working).</span>
     </span>
     <button type="button" class="btn" onclick={() => updates.restart()}>Restart</button>
   </div>

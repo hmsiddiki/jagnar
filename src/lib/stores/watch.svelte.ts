@@ -1,5 +1,5 @@
 /**
- * Qanuvi's watch over what the user relies on (15f). Since 24z3 D5 each machine's core watches its own OmniRoute (a
+ * Jagnar's watch over what the user relies on (15f). Since 24z3 D5 each machine's core watches its own OmniRoute (a
  * minute after it starts, then every 30 minutes) and keeps the Inbox items itself, so a machine not shown is watched
  * too. The window only asks the shown machine to look, at start and every 30 minutes, for the status bar.
  */

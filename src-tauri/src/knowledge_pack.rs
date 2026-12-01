@@ -1,4 +1,4 @@
-//! O1-K: knowledge releases (format 2). The knowledge is made in its own workspace (`qanuvi-brain`), released on its
+//! O1-K: knowledge releases (format 2). The knowledge is made in its own workspace (`jagnar-brain`), released on its
 //! own and signed on This PC; every machine takes a newer release by itself with the app update check, keeps it in
 //! its own database (the signature is checked again on every read) and says in one Inbox line what it learned.
 //!
@@ -6,7 +6,7 @@
 //!     "parts": { "freeProviders": { "needs": "0.1.60", "checkedOn": "2026-11-30", "items": [...] },
 //!                "guides": {...}, "localModels": {...}, "modelNotes": {...}, "responses": {...} } }
 //!
-//! Each part says the oldest Qanuvi it needs; an older Qanuvi skips that part and takes the rest. A release never
+//! Each part says the oldest Jagnar it needs; an older Jagnar skips that part and takes the rest. A release never
 //! overrides the user's memory, settings, model order, run rules or never-lists; smart responses only use what the
 //! run already does (wait, or tell the step's next try).
 
@@ -18,8 +18,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 /// Where a release is published, beside the format 1 file older windows read.
-pub const DEFAULT_URL: &str = "https://download.qanuvi.com/releases/knowledge2.json";
-/// The newest format this Qanuvi reads.
+pub const DEFAULT_URL: &str = "https://download.jagnar.com/releases/knowledge2.json";
+/// The newest format this Jagnar reads.
 pub const FORMAT: u64 = 2;
 /// The kept release (its text and signature) and the last check, in the machine's database.
 const KEPT: &str = "knowledge-release";
@@ -35,9 +35,9 @@ const PARTS: [&str; 5] = [
     "responses",
 ];
 
-/// Where releases are looked for: the built-in address, or `QANUVI_KNOWLEDGE_URL` (a test address).
+/// Where releases are looked for: the built-in address, or `JAGNAR_KNOWLEDGE_URL` (a test address).
 pub fn url() -> String {
-    std::env::var("QANUVI_KNOWLEDGE_URL")
+    std::env::var("JAGNAR_KNOWLEDGE_URL")
         .ok()
         .filter(|u| !u.trim().is_empty())
         .map(|u| u.trim().to_string())
@@ -55,8 +55,8 @@ fn local(url: &str) -> bool {
     .any(|s| url.starts_with(s))
 }
 
-/// The key a release is checked with: Qanuvi's own, or for a test address on this machine only a throwaway test key
-/// in `QANUVI_KNOWLEDGE_TEST_KEY`.
+/// The key a release is checked with: Jagnar's own, or for a test address on this machine only a throwaway test key
+/// in `JAGNAR_KNOWLEDGE_TEST_KEY`.
 pub fn trusted_key_for(url: &str, test_key: Option<&str>) -> String {
     match test_key.map(str::trim).filter(|k| !k.is_empty()) {
         Some(k) if local(url) => k.to_string(),
@@ -67,7 +67,7 @@ pub fn trusted_key_for(url: &str, test_key: Option<&str>) -> String {
 pub fn trusted_key() -> String {
     trusted_key_for(
         &url(),
-        std::env::var("QANUVI_KNOWLEDGE_TEST_KEY").ok().as_deref(),
+        std::env::var("JAGNAR_KNOWLEDGE_TEST_KEY").ok().as_deref(),
     )
 }
 
@@ -99,16 +99,16 @@ impl Response {
     }
 }
 
-/// A release as this Qanuvi uses it: the parts it can use, and the ones that need a newer Qanuvi.
+/// A release as this Jagnar uses it: the parts it can use, and the ones that need a newer Jagnar.
 #[derive(Clone, Debug, Default, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Pack {
     pub version: u64,
     pub published: String,
     pub note: String,
-    /// Part name -> `{checkedOn?, items}`; only the parts this Qanuvi can use.
+    /// Part name -> `{checkedOn?, items}`; only the parts this Jagnar can use.
     pub parts: Map<String, Value>,
-    /// Parts left out because they need a newer Qanuvi.
+    /// Parts left out because they need a newer Jagnar.
     pub skipped: Vec<String>,
 }
 
@@ -298,14 +298,14 @@ fn check_items(part: &str, items: &[Value]) -> Result<(), String> {
     Ok(())
 }
 
-/// Reads a release for Qanuvi `app` (its version): every part is checked, also the ones it skips, so a release with
+/// Reads a release for Jagnar `app` (its version): every part is checked, also the ones it skips, so a release with
 /// a broken part is refused everywhere.
 pub fn parse(text_in: &str, app: &str) -> Result<Pack, String> {
     let v: Value = serde_json::from_str(text_in)
         .map_err(|_| "The knowledge release is not JSON.".to_string())?;
     let format = v["format"].as_u64().unwrap_or(0);
     if format > FORMAT {
-        return Err("This knowledge release needs a newer Qanuvi.".into());
+        return Err("This knowledge release needs a newer Jagnar.".into());
     }
     if format != FORMAT {
         return Err("The knowledge release has no format 2.".into());
@@ -331,13 +331,13 @@ pub fn parse(text_in: &str, app: &str) -> Result<Pack, String> {
     };
     for (name, part) in parts {
         if !PARTS.contains(&name.as_str()) {
-            // A kind this Qanuvi does not know yet: a newer one uses it.
+            // A kind this Jagnar does not know yet: a newer one uses it.
             pack.skipped.push(name.clone());
             continue;
         }
         let needs = text(part, "needs");
         if !is_version(needs) {
-            return Err(format!("{name}: \"needs\" must be a Qanuvi version."));
+            return Err(format!("{name}: \"needs\" must be a Jagnar version."));
         }
         let items = part["items"]
             .as_array()
@@ -446,12 +446,12 @@ pub fn inbox_item(pack: &Pack) -> crate::inbox::NewItem {
         lines.push(format!("It knows now: {s}."));
     }
     if !pack.skipped.is_empty() {
-        lines.push("Some of it needs a newer Qanuvi and comes with the next update.".into());
+        lines.push("Some of it needs a newer Jagnar and comes with the next update.".into());
     }
     crate::inbox::NewItem {
         kind_of: "info".into(),
         kind: "knowledge".into(),
-        title: format!("Qanuvi learned something new (knowledge {})", pack.version),
+        title: format!("Jagnar learned something new (knowledge {})", pack.version),
         text: lines.join("\n"),
         key: Some(format!("{INBOX_KEY}{}", pack.version)),
         open: Some(json!({"label": "Look at it", "view": "agents"})),
@@ -477,7 +477,7 @@ pub fn check_with(db: &Db, url: &str, key: &str, app: &str, tell: &dyn Fn(&Value
         Err(e) => e.clone(),
     };
     // Older knowledge lines go once a newer release is kept: the line of an earlier release, and a window's
-    // "Newer knowledge from Qanuvi (version 1)" from before 0.1.60, whose Yes no longer exists.
+    // "Newer knowledge from Jagnar (version 1)" from before 0.1.60, whose Yes no longer exists.
     if let Some(kept) = kept_with(db, key, app) {
         let now_key = format!("{INBOX_KEY}{}", kept.version);
         let old: Vec<String> = crate::inbox::list(db)
@@ -500,7 +500,7 @@ pub fn check(db: &Db, tell: &dyn Fn(&Value)) -> Value {
     check_with(db, &url(), &trusted_key(), APP, tell)
 }
 
-/// What the window shows: the kept release's parts for this Qanuvi, and the last look.
+/// What the window shows: the kept release's parts for this Jagnar, and the last look.
 pub fn state_with(db: &Db, key: &str, app: &str) -> Value {
     let c = flag(db, CHECKED).unwrap_or(Value::Null);
     json!({

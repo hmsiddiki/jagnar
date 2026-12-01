@@ -145,7 +145,7 @@ mod tests {
     }
 
     fn server(id: &str, target: &str) -> Value {
-        json!({"id": id, "name": "", "target": target, "program": "qanuvi-master", "identity": "", "autoConnect": false})
+        json!({"id": id, "name": "", "target": target, "program": "jagnar-master", "identity": "", "autoConnect": false})
     }
 
     #[test]

@@ -6,9 +6,9 @@
 import type { Item } from "./events";
 
 /** How the request for a note starts (the conversation shows it as a line, not as the user's words). */
-export const CHAT_HANDOVER_MARK = "(Qanuvi: chat handover.";
+export const CHAT_HANDOVER_MARK = "(Jagnar: chat handover.";
 /** How the new session's first message starts (shown as the "New session" line with the note). */
-export const CHAT_RESUME_MARK = "(Qanuvi: this chat goes on from an earlier session.";
+export const CHAT_RESUME_MARK = "(Jagnar: this chat goes on from an earlier session.";
 /** The first line of the agent's note. */
 export const NOTE_HEAD = "Handover note";
 /** "Not now" holds the bar back until the context has grown by this much again. */
@@ -109,7 +109,7 @@ export function noteAfter(items: Item[], requestIndex: number, fallback: () => s
   return note.length >= 40 ? note : fallback();
 }
 
-/** The user's last request before index `before` (their own words, not Qanuvi's lines). */
+/** The user's last request before index `before` (their own words, not Jagnar's lines). */
 export function lastRequest(items: Item[], before: number): string {
   for (let i = Math.min(before, items.length) - 1; i >= 0; i--) {
     const x = items[i];
@@ -179,7 +179,7 @@ export function reopenFresh(
  * A note written on reopening is kept on this computer with the session's line count then: it stands for the chat
  * only while the session has no newer lines (written once, never on every leave).
  */
-const noteKey = (id: string) => `qanuvi.reopenNote.${id}`;
+const noteKey = (id: string) => `jagnar.reopenNote.${id}`;
 
 export function keptNote(store: Pick<Storage, "getItem">, id: string, lines: number): string | null {
   try {

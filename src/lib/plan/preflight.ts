@@ -11,7 +11,7 @@ export interface PreflightStep {
 }
 
 /**
- * How an ask is sorted (24u part 3): "decide": Qanuvi takes the recommended answer (a sensible default kept easy to
+ * How an ask is sorted (24u part 3): "decide": Jagnar takes the recommended answer (a sensible default kept easy to
  * change) and says so; "checks": the step goes ahead, but the decider reviews its diff and the tests must pass before
  * it counts as done; "you": truly needs the owner (secrets, outside accounts, anything leaving this computer).
  */
@@ -85,7 +85,7 @@ const CHECK_MORE = [
   "Never-list forecast: for each step, think which commands its work will need. One the run rules refuse (deleting",
   "files, pushing, publishing, ssh, installs, outside sites) is a risky item that names the part in plain words (for",
   'example "removes the old test files"). Deleting files inside this project is the only thing a step can be given:',
-  'set "grant": "delete" and sort it "checks" (Qanuvi keeps a copy to undo it). Anything else the rules refuse is',
+  'set "grant": "delete" and sort it "checks" (Jagnar keeps a copy to undo it). Anything else the rules refuse is',
   'sorted "you", with no grant.',
   "eyes: every check a person must look at or that needs a live drive (a window, a tray icon, a dialog, another",
   'machine). "do": "run" when the run can do it itself with what exists here (a test build, a script, a command; say',
@@ -95,11 +95,11 @@ const CHECK_MORE = [
   "thing end to end as a user would after the last step (for a plan runner: run a small plan with the real agent and",
   "check that it finished), never only that it starts and never with stand-ins or fakes; else null. Use a command",
   "the run rules allow when one does it (a new folder under the system's temp folder instead of removing one). When",
-  "only a command they refuse uses it for real (ssh to another machine, a download), give that one: Qanuvi asks the",
+  "only a command they refuse uses it for real (ssh to another machine, a download), give that one: Jagnar asks the",
   "owner about it before the run. Never a weaker local check in its place.",
   'promises: a step that leaves part of its work for later or "until step N": from = that step, step = the open step',
   "that will do it (empty when no step does).",
-  "needs: the programs, addresses (http or host:port) and secrets the steps cannot run without; Qanuvi tries each on",
+  "needs: the programs, addresses (http or host:port) and secrets the steps cannot run without; Jagnar tries each on",
   "this machine before the run.",
   "A program a step needs that is neither in this project nor on the PATH (for example one found inside another",
   "project's folder) is not used quietly: add a setup item that names where it was found, that the run depends on",
@@ -218,7 +218,7 @@ export function parsePreflight(text: string): Preflight {
     questions: arr(raw.questions)
       .map((q) => {
         const recommended = str(q.recommended);
-        // Unsorted, a question with no recommended answer needs the owner; one with an answer Qanuvi can decide.
+        // Unsorted, a question with no recommended answer needs the owner; one with an answer Jagnar can decide.
         const sort = sortOf(q.sort, recommended ? "decide" : "you");
         return {
           step: str(q.step),
@@ -260,7 +260,7 @@ export function parsePreflight(text: string): Preflight {
   };
 }
 
-/** A choice Qanuvi made for the owner (24u part 3): shown and logged as "Decided for you", changeable. */
+/** A choice Jagnar made for the owner (24u part 3): shown and logged as "Decided for you", changeable. */
 export interface DecidedForYou {
   step: string;
   /** The question, or the risky step's risk. */
@@ -282,7 +282,7 @@ export interface SettledCheck {
   extraChecks: { step: string; why: string }[];
 }
 
-/** The plan note for a choice Qanuvi made, so every step and model follows it and keeps it easy to change. */
+/** The plan note for a choice Jagnar made, so every step and model follows it and keeps it easy to change. */
 export function decidedNote(d: DecidedForYou): string {
   return `Decided for you for step ${d.step}: ${d.what} → ${d.answer}${d.because ? `, because ${d.because}` : ""}. The owner may change it later, so keep it in one place (a setting or constant), not hard-coded.`;
 }
@@ -295,7 +295,7 @@ const PLACEHOLDER = /^<<[a-z]+:[^<>]*>>$/;
 
 /**
  * Sorts the check's items into holds, decided-for-you choices and extra checks. `answers` and `risk` are the form's
- * values; `touched` marks the ones the owner changed (an untouched recommended answer is Qanuvi's decision, not theirs).
+ * values; `touched` marks the ones the owner changed (an untouched recommended answer is Jagnar's decision, not theirs).
  */
 export function settleCheck(
   check: Preflight,
@@ -359,15 +359,15 @@ export type ReadingKind = "value" | "instruction" | "unclear";
 export interface AnswerReading {
   id: string;
   kind: ReadingKind;
-  /** A value: the value itself; an instruction: what Qanuvi found (empty when nothing). */
+  /** A value: the value itself; an instruction: what Jagnar found (empty when nothing). */
   value: string;
   /** Where an instruction's value was found. */
   where: string;
-  /** The value is another project's known secret (copied by Qanuvi, never shown). */
+  /** The value is another project's known secret (copied by Jagnar, never shown). */
   copyFrom: { project: string; name: string } | null;
   /** The owner said to leave it ("skip", "you decide"). */
   skip: boolean;
-  /** For the owner: the plain answer to their question back, or where Qanuvi looked. */
+  /** For the owner: the plain answer to their question back, or where Jagnar looked. */
   reply: string;
 }
 
@@ -425,16 +425,16 @@ export function answersPrompt(
   ]);
   const others = known.others.slice(0, 20).map((p) => `- ${p.name} (${p.path}): ${p.secrets.join(", ") || "none"}`);
   return [
-    `Before a run of ${file}, Qanuvi asked the owner a few things. Read each answer by what it means (any wording,`,
+    `Before a run of ${file}, Jagnar asked the owner a few things. Read each answer by what it means (any wording,`,
     "spelling or language, short or long), never word by word, and sort it:",
     '- "value": the answer itself (an address, a user name, a choice). Put it in value, without words around it',
     '  ("it is localhost:3306" gives "localhost:3306").',
-    '- "instruction": the owner tells Qanuvi what to do instead (find it, look somewhere, use the same as another',
+    '- "instruction": the owner tells Jagnar what to do instead (find it, look somewhere, use the same as another',
     "  project, leave it, you decide). Carry it out now, read-only and quick (a few looks at most: this project's",
     "  docs, config and example files, or the other projects below): put what you found in value and the file or",
     "  place in where. When it is a known secret of another project, give copyFrom with that project's name and the",
-    "  secret's name and leave value empty (Qanuvi copies it; you never see it). skip true only when the owner clearly",
-    "  says to go on without it or lets Qanuvi decide.",
+    "  secret's name and leave value empty (Jagnar copies it; you never see it). skip true only when the owner clearly",
+    "  says to go on without it or lets Jagnar decide.",
     "  Found nothing: value empty, and reply says in one sentence where you looked.",
     '- "unclear": the owner asks back, is unsure, or you cannot tell what they mean. In reply, answer what they asked',
     "  in one or two plain sentences with an example, for someone who does not know code; it is asked again later.",
@@ -495,7 +495,7 @@ export function parseAnswerReadings(text: string, ids: string[]): AnswerReading[
   return out;
 }
 
-/** What Qanuvi found for an instruction, offered for a one-click yes. */
+/** What Jagnar found for an instruction, offered for a one-click yes. */
 export interface FoundValue {
   id: string;
   /** What it is for (the ask). */
@@ -526,12 +526,12 @@ function midSentence(text: string): string {
 
 /**
  * The hold's question for an answer that did not give what was needed: it stands on its own in the Inbox. `choice`:
- * an open choice (answered in words), else a login or value (given, or where Qanuvi can find it).
+ * an open choice (answered in words), else a login or value (given, or where Jagnar can find it).
  */
 export function unsettledWhy(ask: string, typed: string, reply: string, choice = false): string {
   const said = clipReason(typed, 120);
   const more = reply.replace(/[.\s]+$/, "");
-  const end = choice ? "Answer it in your own words" : "Give the value, or say where Qanuvi can find it";
+  const end = choice ? "Answer it in your own words" : "Give the value, or say where Jagnar can find it";
   const need = midSentence(ask);
   return `it needs ${need}${/[.?!]$/.test(need) ? "" : "."} Before the run you wrote "${said}"${more ? `; ${more}` : ""}. ${end}`;
 }
@@ -610,7 +610,7 @@ export function readAnswers(
       return;
     }
     if (r.kind === "instruction" && r.skip) {
-      // "You decide": the recommended answer, as Qanuvi's own choice; with none, the step waits.
+      // "You decide": the recommended answer, as Jagnar's own choice; with none, the step waits.
       out.answers[i] = q.recommended;
       out.answersTouched[i] = false;
       return;
@@ -628,7 +628,7 @@ export function readAnswers(
 }
 
 /**
- * The settled check with the read answers' holds: each replaces Qanuvi's default hold of the same step (its wording
+ * The settled check with the read answers' holds: each replaces Jagnar's default hold of the same step (its wording
  * says what the owner wrote and what is needed); one the owner set stays theirs and gets that need added. A step held
  * this way is no longer cleared.
  */

@@ -12,7 +12,7 @@ export interface KeptHold {
   step: string;
   /** What the hold is about (the check's risk or question). */
   why: string;
-  /** "you": the owner chose Wait; "default": Qanuvi's default (a risky step left as it was, a question left open). */
+  /** "you": the owner chose Wait; "default": Jagnar's default (a risky step left as it was, a question left open). */
   by: "you" | "default";
   at: number;
 }
@@ -34,14 +34,14 @@ export interface KeptClosing {
   late: string[];
 }
 
-/** A choice Qanuvi made for the owner in the check (24u part 3); `changed`: the owner's later answer. */
+/** A choice Jagnar made for the owner in the check (24u part 3); `changed`: the owner's later answer. */
 export interface KeptDecided extends DecidedForYou {
   changed?: string;
   at: number;
 }
 
 /**
- * The model the owner chose for a step in Qanuvi (R2e i): kept in the plan's own data, not written into the plan
+ * The model the owner chose for a step in Jagnar (R2e i): kept in the plan's own data, not written into the plan
  * file (an agent reading the file took "- Model:" lines for model attribution in the project).
  */
 export interface KeptModel {
@@ -125,7 +125,7 @@ export function keepChecked(
 /** A step's key in the plan state: its number, else its title. */
 export const stepKey = (s: { number: string | null; title: string }): string => s.number ?? s.title;
 
-/** The model the owner chose for the step in Qanuvi, if any. */
+/** The model the owner chose for the step in Jagnar, if any. */
 export function keptModel(state: PlanState, s: { number: string | null; title: string }): string | null {
   return state.models.find((m) => m.step === stepKey(s))?.model ?? null;
 }
@@ -158,7 +158,7 @@ export function foldDecided(state: PlanState, open: boolean): PlanState {
 }
 
 function planStateKey(projectId: string, file: string): string {
-  return `qanuvi.planstate.${projectId}.${file}`;
+  return `jagnar.planstate.${projectId}.${file}`;
 }
 
 export function loadPlanState(projectId: string, file: string): PlanState {
@@ -208,7 +208,7 @@ export function savePlanState(projectId: string, file: string, state: PlanState)
 
 /** The hold's line, saying who set it. */
 export function holdWording(h: Pick<KeptHold, "why" | "by">): string {
-  // Qanuvi's own hold says just what is needed (f3: "Qanuvi's default: it needs ..." read oddly).
+  // Jagnar's own hold says just what is needed (f3: "Jagnar's default: it needs ..." read oddly).
   return h.by === "you" ? `you asked to see it first (${h.why})` : h.why;
 }
 

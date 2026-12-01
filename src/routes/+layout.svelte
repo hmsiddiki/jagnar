@@ -4,7 +4,7 @@
   let { children } = $props();
 
   /**
-   * m6 (Mac drive): macOS capitalised and corrected typed words in Qanuvi's boxes ("teal" became "Teal"), which
+   * m6 (Mac drive): macOS capitalised and corrected typed words in Jagnar's boxes ("teal" became "Teal"), which
    * breaks names, paths and code. Like VS Code, no box changes what is typed; a box that wants it says so itself.
    */
   function plainTyping(e: Event) {

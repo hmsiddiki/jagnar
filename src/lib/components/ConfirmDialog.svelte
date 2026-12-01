@@ -1,5 +1,5 @@
 <script lang="ts">
-  /** Qanuvi's own confirm dialog (stores/confirm.svelte.ts): Enter confirms, Escape or a click outside cancels. */
+  /** Jagnar's own confirm dialog (stores/confirm.svelte.ts): Enter confirms, Escape or a click outside cancels. */
   import TriangleAlert from "@lucide/svelte/icons/triangle-alert";
   import Info from "@lucide/svelte/icons/info";
   import CircleX from "@lucide/svelte/icons/circle-x";
@@ -39,7 +39,7 @@
               size={18}
             />{:else}<Info size={18} />{/if}
         </span>
-        <h2>{c.title ?? "Qanuvi"}</h2>
+        <h2>{c.title ?? "Jagnar"}</h2>
       </div>
       <p>{c.message}</p>
       <div class="actions">

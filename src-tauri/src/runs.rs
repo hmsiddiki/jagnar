@@ -104,18 +104,18 @@ pub fn mark_interrupted(db: &Db) {
 pub fn stop_note(why: &str) -> Option<&'static str> {
     match why {
         "update" => {
-            Some("Stopped by the update to a new version of Qanuvi. Resume goes on from here.")
+            Some("Stopped by the update to a new version of Jagnar. Resume goes on from here.")
         }
-        "quit" => Some("Stopped when Qanuvi was quit. Resume goes on from here."),
+        "quit" => Some("Stopped when Jagnar was quit. Resume goes on from here."),
         // s10: the Quit question's "Go on next time"; the next start resumes it by itself (resume_cut_off).
         "quit-later" => Some(
-            "Stopped when Qanuvi was quit, to go on when it starts again. Resume goes on from here.",
+            "Stopped when Jagnar was quit, to go on when it starts again. Resume goes on from here.",
         ),
-        "restart" => Some("Stopped when Qanuvi restarted. Resume goes on from here."),
-        "crash" => Some("Stopped when Qanuvi's background part crashed. Resume goes on from here."),
+        "restart" => Some("Stopped when Jagnar restarted. Resume goes on from here."),
+        "crash" => Some("Stopped when Jagnar's background part crashed. Resume goes on from here."),
         "shutdown" => Some("Stopped when the computer shut down. Resume goes on from here."),
         "ended" => Some(
-            "Stopped when Qanuvi's background part ended unexpectedly. Resume goes on from here.",
+            "Stopped when Jagnar's background part ended unexpectedly. Resume goes on from here.",
         ),
         _ => None,
     }

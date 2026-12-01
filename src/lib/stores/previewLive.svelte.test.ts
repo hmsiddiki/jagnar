@@ -92,8 +92,8 @@ describe("the agent asking to show its browser live", () => {
     JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id: "t", name, input: {} }] } });
 
   it("is its call of browser_show_live, nothing else", () => {
-    expect(asksToShowLive(call("mcp__qanuvi-browser__browser_show_live"))).toBe(true);
-    expect(asksToShowLive(call("mcp__qanuvi-browser__browser_open"))).toBe(false);
+    expect(asksToShowLive(call("mcp__jagnar-browser__browser_show_live"))).toBe(true);
+    expect(asksToShowLive(call("mcp__jagnar-browser__browser_open"))).toBe(false);
     const text = JSON.stringify({
       type: "assistant",
       message: { content: [{ type: "text", text: "I could use browser_show_live." }] },

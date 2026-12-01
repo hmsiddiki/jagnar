@@ -1,7 +1,7 @@
 //! Measuring the listeners side by side (development only, not shipped): each model hears the same clips clean,
 //! "from the chair" (quieter, room echo, fan noise) and from the chair cleaned by DPDFNet; the time each takes is
 //! printed too. Usage: cargo run --release --example measure -- MEASURE_DIR MODELS_DIR [extra.wav ...]
-//! MEASURE_DIR holds the unpacked upstream archives; MODELS_DIR is a Qanuvi voice models folder (Whisper, tts).
+//! MEASURE_DIR holds the unpacked upstream archives; MODELS_DIR is a Jagnar voice models folder (Whisper, tts).
 
 use sherpa_onnx::*;
 use std::time::Instant;

@@ -42,7 +42,7 @@ type Call = {
 };
 
 const hello = (machineId: string, host: string) => ({
-  name: "Qanuvi master",
+  name: "Jagnar master",
   version: "0",
   os: "linux",
   arch: "x86_64",
@@ -51,7 +51,7 @@ const hello = (machineId: string, host: string) => ({
   machineId,
   forwards: true,
 });
-const vps = { id: "vps", name: "VPS", target: "root@vps", program: "qanuvi-master", identity: "", autoConnect: false };
+const vps = { id: "vps", name: "VPS", target: "root@vps", program: "jagnar-master", identity: "", autoConnect: false };
 const local = { id: "loc", name: "Test", target: "local", program: "", identity: "", autoConnect: false };
 
 /** How This PC's master says its servers stand, and its watch stream. */

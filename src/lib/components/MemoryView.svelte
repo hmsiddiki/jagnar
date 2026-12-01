@@ -171,7 +171,7 @@
 <div class="memory">
   <h2><Brain size={16} /> Memory</h2>
   <p class="lead">
-    What Qanuvi knows about you, your tools and your projects. About me and Tools and models go with you to your other
+    What Jagnar knows about you, your tools and your projects. About me and Tools and models go with you to your other
     computers (through the memory disk); This project stays on this computer. Agents get only the rules and style plus
     the entries that match their request (at most {settings.value.memoryBudget} characters), and can ask for more or suggest
     new entries for you to approve.

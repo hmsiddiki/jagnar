@@ -1,5 +1,5 @@
 //! O1 (f) login gates: a plain code editor works without an account; what goes beyond it needs this machine signed
-//! in to a Qanuvi account (free). Checked in the core for calls from the window and the command line, and in the app
+//! in to a Jagnar account (free). Checked in the core for calls from the window and the command line, and in the app
 //! for the window's own links to other machines. Agent-neutral: the agent chat is gated whichever agent answers.
 //!
 //! Never a lock-out by accident: a sign-in kept on the machine counts while the site cannot be reached (only a real
@@ -47,7 +47,7 @@ impl Feature {
 /// The refusal for a gated call: `Needs sign-in (agent): ...`.
 pub fn refusal(f: Feature) -> String {
     format!(
-        "{NEEDS_SIGN_IN}{}): Sign in to your Qanuvi account to use {}. The account is free; the code editor works without it. From a terminal: qanuvi-master login.",
+        "{NEEDS_SIGN_IN}{}): Sign in to your Jagnar account to use {}. The account is free; the code editor works without it. From a terminal: jagnar-master login.",
         f.key(),
         f.what()
     )

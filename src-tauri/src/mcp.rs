@@ -1,4 +1,4 @@
-//! Qanuvi as a small MCP server (`qanuvi --mcp <project folder>`): read-only tools an agent calls to find code without
+//! Jagnar as a small MCP server (`jagnar --mcp <project folder>`): read-only tools an agent calls to find code without
 //! reading whole files. Every answer is short, plain text. Speaks JSON-RPC 2.0, one message per line, on stdin/stdout.
 
 use crate::files;
@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
-pub const SERVER_NAME: &str = "qanuvi";
+pub const SERVER_NAME: &str = "jagnar";
 const PROTOCOL: &str = "2025-06-18";
 const MAX_READ_LINES: usize = 300;
 
@@ -16,7 +16,7 @@ pub struct Server {
     index: ProjectIndex,
     /// The user's memory and the project it is searched for.
     memory: Option<(crate::store::Db, String)>,
-    /// O3: where shortened tool output is kept, for `qanuvi_retrieve` (a Claude Code session through the compression).
+    /// O3: where shortened tool output is kept, for `jagnar_retrieve` (a Claude Code session through the compression).
     retrieve: Option<PathBuf>,
 }
 
@@ -29,7 +29,7 @@ pub const INDEX_TOOLS: [&str; 5] = [
     "search",
 ];
 
-/// The code-index tools in the shape OpenAI-compatible models take (for Qanuvi's own agent, which calls them
+/// The code-index tools in the shape OpenAI-compatible models take (for Jagnar's own agent, which calls them
 /// directly instead of through MCP).
 pub fn index_tool_definitions() -> Value {
     Value::Array(
@@ -121,7 +121,7 @@ impl Server {
         }
     }
 
-    /// O3: serves `qanuvi_retrieve` from the data folder's kept originals.
+    /// O3: serves `jagnar_retrieve` from the data folder's kept originals.
     pub fn with_retrieve(mut self, data_dir: &Path) -> Self {
         self.retrieve = Some(data_dir.to_path_buf());
         self
@@ -138,7 +138,7 @@ impl Server {
         answer(self, msg)
     }
 
-    /// Runs one tool and answers its text (Qanuvi's own agent calls the tools this way).
+    /// Runs one tool and answers its text (Jagnar's own agent calls the tools this way).
     pub fn call(&mut self, name: &str, args: &Value) -> Result<String, String> {
         self.tool(name, args)
     }
@@ -283,7 +283,7 @@ impl Server {
                     _ => "project".into(),
                 };
                 crate::memory::suggest(db, &s("kind"), &part, scope, &s("title"), &s("body"))?;
-                Ok("Suggested. The user approves or dismisses it in Qanuvi's Memory view; until then it is not used.".into())
+                Ok("Suggested. The user approves or dismisses it in Jagnar's Memory view; until then it is not used.".into())
             }
             _ => Err(format!("Unknown tool {name}.")),
         }
@@ -471,7 +471,7 @@ mod tests {
         let init = server
             .handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}))
             .unwrap();
-        assert_eq!(init["result"]["serverInfo"]["name"], "qanuvi");
+        assert_eq!(init["result"]["serverInfo"]["name"], "jagnar");
         assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
         assert!(
             server

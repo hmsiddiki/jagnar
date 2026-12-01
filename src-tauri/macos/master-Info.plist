@@ -1,17 +1,17 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- m1: Qanuvi's master as its own helper app inside Qanuvi.app/Contents/Helpers, so macOS keeps it apart from the
-     app (Dock, open, the tray's "Open Qanuvi"). LSUIElement: no Dock icon, only the menu-bar icon. -->
+<!-- m1: Jagnar's master as its own helper app inside Jagnar.app/Contents/Helpers, so macOS keeps it apart from the
+     app (Dock, open, the tray's "Open Jagnar"). LSUIElement: no Dock icon, only the menu-bar icon. -->
 <plist version="1.0">
 <dict>
   <key>CFBundleIdentifier</key>
-  <string>dev.qanuvi.master</string>
+  <string>dev.jagnar.master</string>
   <key>CFBundleName</key>
-  <string>Qanuvi</string>
+  <string>Jagnar</string>
   <key>CFBundleDisplayName</key>
-  <string>Qanuvi</string>
+  <string>Jagnar</string>
   <key>CFBundleExecutable</key>
-  <string>qanuvi-master</string>
+  <string>jagnar-master</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleInfoDictionaryVersion</key>

@@ -9,10 +9,10 @@ vi.stubGlobal("localStorage", {
 
 const { parseBrain, parseSettings, settings, DEFAULT_MODEL_PROVIDERS } = await import("./settings.svelte");
 const { ownSetup, setupFor } = await import("./brain.svelte");
-const { PROVIDERS, QANUVI_AGENT } = await import("$lib/agents/providers");
+const { PROVIDERS, JAGNAR_AGENT } = await import("$lib/agents/providers");
 const { reduce } = await import("$lib/agent/events");
 
-describe("Qanuvi agent settings", () => {
+describe("Jagnar agent settings", () => {
   it("starts with Ollama, OpenRouter and OmniRoute and no models", () => {
     const s = parseSettings(null);
     expect(s.brain.providers.map((p) => p.id)).toEqual(["ollama", "openrouter", "omniroute"]);
@@ -62,20 +62,20 @@ describe("Qanuvi agent settings", () => {
     expect(s.models[0].id).toBe("openrouter/qwen/qwen3-coder:free");
     expect(setupFor("claude-code")).toBeNull();
     // The agent list offers "Auto" and the chosen models.
-    expect(QANUVI_AGENT.models.map((m) => m.id)).toEqual([
+    expect(JAGNAR_AGENT.models.map((m) => m.id)).toEqual([
       "auto",
       "openrouter/qwen/qwen3-coder:free",
       "ollama/qwen2.5-coder:3b",
     ]);
-    expect(PROVIDERS.map((p) => p.id)).toContain("qanuvi");
+    expect(PROVIDERS.map((p) => p.id)).toContain("jagnar");
   });
 });
 
-describe("a session of Qanuvi's agent", () => {
+describe("a session of Jagnar's agent", () => {
   it("shows when the brain hands a turn to another model", () => {
     const items = reduce(
       [],
-      JSON.stringify({ type: "system", subtype: "qanuvi_route", text: "a could not answer (429); b takes over." }),
+      JSON.stringify({ type: "system", subtype: "jagnar_route", text: "a could not answer (429); b takes over." }),
       1,
     );
     expect(items).toEqual([

@@ -76,7 +76,7 @@
       icon: DatabaseBackup,
       words: "backup back up restore daily copy lost data sessions settings folder drive",
     },
-    { id: "account", label: "Account", icon: UserRound, words: "sign in qanuvi account email" },
+    { id: "account", label: "Account", icon: UserRound, words: "sign in jagnar account email" },
     {
       id: "layout",
       label: "Layout",
@@ -112,7 +112,7 @@
       id: "voice",
       label: "Voice",
       icon: Mic,
-      words: "voice assistant hey qanuvi wake word microphone mic speaker talk speak listen language bubble",
+      words: "voice assistant hey jagnar wake word microphone mic speaker talk speak listen language bubble",
     },
     {
       id: "updates",
@@ -229,7 +229,7 @@
       {:else if tab === "models"}
         <h2>Models and providers</h2>
         <p class="intro">
-          The models Qanuvi core uses: free ones online and, if you want, on {(void settings.machine, shownPlace())}.
+          The models Jagnar core uses: free ones online and, if you want, on {(void settings.machine, shownPlace())}.
           Their order, keys, setup guides and OmniRoute.
         </p>
         {#if settings.value.ai}<OwnModelsPanel />{:else}<p class="intro">AI features are off (Agents).</p>{/if}

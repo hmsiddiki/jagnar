@@ -1,4 +1,4 @@
-//! What this computer can run (Milestone 24): its memory and graphics card, so Qanuvi can suggest local models that
+//! What this computer can run (Milestone 24): its memory and graphics card, so Jagnar can suggest local models that
 //! fit. Read once when asked; nothing is sent anywhere.
 
 use serde::Serialize;
@@ -213,7 +213,7 @@ pub struct Room {
     pub free_vram_gb: f64,
 }
 
-/// Memory kept for Windows/macOS/Linux and the user's other programs; nothing Qanuvi starts may go below it.
+/// Memory kept for Windows/macOS/Linux and the user's other programs; nothing Jagnar starts may go below it.
 pub const RESERVE_GB: f64 = 1.5;
 
 pub fn room() -> Option<Room> {
@@ -244,12 +244,12 @@ pub fn fits(what: &str, need_gb: f64, room: Room) -> Result<(), String> {
         return Ok(());
     }
     Err(format!(
-        "{what} needs about {need_gb:.1} GB, but only {:.1} GB of memory is free (and {:.1} GB on the graphics card); Qanuvi keeps {RESERVE_GB} GB for the computer itself. Close a program or use a smaller model.",
+        "{what} needs about {need_gb:.1} GB, but only {:.1} GB of memory is free (and {:.1} GB on the graphics card); Jagnar keeps {RESERVE_GB} GB for the computer itself. Close a program or use a smaller model.",
         room.free_ram_gb, room.free_vram_gb
     ))
 }
 
-/// Checks now, if the room can be read (a computer Qanuvi cannot read is not stopped).
+/// Checks now, if the room can be read (a computer Jagnar cannot read is not stopped).
 pub fn check(what: &str, need_gb: f64) -> Result<(), String> {
     match room() {
         Some(r) => fits(what, need_gb, r),

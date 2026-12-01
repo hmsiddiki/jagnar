@@ -54,7 +54,7 @@ impl Tell for Watchers {
 fn start_of(args: &Value) -> Result<RunStart, String> {
     let mut start: RunStart = serde_json::from_value(args["start"].clone())
         .map_err(|e| format!("The run's start is not valid: {e}"))?;
-    // The master's own keys (its credential store or QANUVI_KEY_…): the desktop's are never sent to it.
+    // The master's own keys (its credential store or JAGNAR_KEY_…): the desktop's are never sent to it.
     for setup in start.turns.setups.values_mut() {
         *setup = crate::brain::with_keys(setup, crate::model_keys::get)?;
     }
@@ -78,7 +78,7 @@ impl Master {
         }
     }
 
-    /// M5b: after a shutdown, with "Start Qanuvi when Windows starts" on, This PC's runs that were cut off go on by
+    /// M5b: after a shutdown, with "Start Jagnar when Windows starts" on, This PC's runs that were cut off go on by
     /// themselves (half a minute after start, so its start-up commands answer first), each said in the Inbox. With
     /// the setting off, the window shows the stop with Resume and offers the setting. s10: runs stopped by the Quit
     /// question's "Go on next time" go on at this start whatever the setting (10 seconds after it).
@@ -107,14 +107,14 @@ impl Master {
     /// shutdown, or Quit's "Go on next time" (`quit-later`).
     pub(super) fn resume_one_because(&self, project_id: &str, why: &str) {
         let cut = if why == "quit-later" {
-            "stopped when Qanuvi was quit, to go on at its next start"
+            "stopped when Jagnar was quit, to go on at its next start"
         } else {
             "cut off when the computer shut down"
         };
         let started = if why == "quit-later" {
-            "Qanuvi started again and"
+            "Jagnar started again and"
         } else {
-            "Qanuvi started with the computer and"
+            "Jagnar started with the computer and"
         };
         let name = projects::get(&self.db, project_id)
             .map(|p| p.name)
@@ -207,11 +207,11 @@ impl Master {
         // What the window hears as events on the desktop goes to the watching connections here; Inbox changes also go
         // to the connections that follow the Inbox (a desktop that does not watch this run still sees its questions).
         let notify: Notify = Arc::new(move |event: &str, value: Value| {
-            if event == "qanuvi-inbox" {
+            if event == "jagnar-inbox" {
                 tell_inbox(&value);
             }
             // The run's plan data reaches every window that follows it, not only those watching this run.
-            if event == "qanuvi-plan-data" {
+            if event == "jagnar-plan-data" {
                 plan_data_watchers.send(&value);
             }
             watchers.send(

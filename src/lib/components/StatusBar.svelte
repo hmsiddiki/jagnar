@@ -108,7 +108,7 @@
     <button
       type="button"
       class="item account"
-      title={account.account ? `${account.account.name} (Qanuvi account)` : "Qanuvi account: sign in"}
+      title={account.account ? `${account.account.name} (Jagnar account)` : "Jagnar account: sign in"}
       onclick={() => (menu = !menu)}
     >
       {#if account.account}<span class="avatar">{initial || "Q"}</span>{:else}<UserRound size={13} />{/if}
@@ -138,9 +138,9 @@
               menu = false;
               show("account");
               account.signIn();
-            }}>Sign in to Qanuvi…</button
+            }}>Sign in to Jagnar…</button
           >
-          <button type="button" role="menuitem" onclick={() => show("account")}>About the Qanuvi account</button>
+          <button type="button" role="menuitem" onclick={() => show("account")}>About the Jagnar account</button>
         {/if}
       </div>
     {/if}
@@ -234,14 +234,14 @@
 
   <span class="spacer"></span>
 
-  <!-- What Qanuvi uses in all (u2): This PC shown, its master and this screen; a server shown, its master. -->
+  <!-- What Jagnar uses in all (u2): This PC shown, its master and this screen; a server shown, its master. -->
   {#if usage.bar}
     <span class="item static" title={usage.bar.title}>
       <span>{usage.bar.text}</span>
     </span>
   {/if}
 
-  <!-- Start with Qanuvi: each command's state; a click opens Settings, Start-up. -->
+  <!-- Start with Jagnar: each command's state; a click opens Settings, Start-up. -->
   {#each startup.statuses.filter((s) => s.state !== "off") as s (s.id)}
     <button
       type="button"
@@ -260,7 +260,7 @@
 
   <!-- Updates (1b): a slim button, like other editors show; it stays until it is used. M8c: the shown master's own
        update (the master does the work; the window asks it and shows its progress). M8d: This PC's too, which is the
-       whole install: its restart closes Qanuvi's windows, and the installer opens Qanuvi again. -->
+       whole install: its restart closes Jagnar's windows, and the installer opens Jagnar again. -->
   {#if masterUpdate.machine}
     {@const where = shownPlace()}
     {@const pc = masterUpdate.thisPc}
@@ -268,14 +268,14 @@
       <button
         type="button"
         class="item update-btn"
-        title={`Qanuvi ${masterUpdate.version} is available${pc ? "" : ` for ${where}`}${masterUpdate.notes ? `: ${masterUpdate.notes}` : ""}. Click to download it${pc ? "" : " there"}.`}
+        title={`Jagnar ${masterUpdate.version} is available${pc ? "" : ` for ${where}`}${masterUpdate.notes ? `: ${masterUpdate.notes}` : ""}. Click to download it${pc ? "" : " there"}.`}
         onclick={() => masterUpdate.download()}
       >
         <ArrowDownToLine size={12} />
         <span>Update to {masterUpdate.version}</span>
       </button>
     {:else if masterUpdate.state === "downloading"}
-      <span class="item static update" title="Downloading Qanuvi {masterUpdate.version}{pc ? '' : ` on ${where}`}">
+      <span class="item static update" title="Downloading Jagnar {masterUpdate.version}{pc ? '' : ` on ${where}`}">
         <span>Downloading {masterUpdate.version}</span>
         <span class="progress"><span style:width="{masterUpdate.percent}%"></span></span>
       </span>
@@ -292,8 +292,8 @@
         type="button"
         class="item update-btn"
         title={pc
-          ? `Qanuvi ${masterUpdate.version} is downloaded. Restart to update: once no agent or plan run works on this computer, Qanuvi closes (unsaved text is kept), installs it and opens again.`
-          : `Qanuvi ${masterUpdate.version} is downloaded on ${where}. Restart to use it; the restart waits for work running there.`}
+          ? `Jagnar ${masterUpdate.version} is downloaded. Restart to update: once no agent or plan run works on this computer, Jagnar closes (unsaved text is kept), installs it and opens again.`
+          : `Jagnar ${masterUpdate.version} is downloaded on ${where}. Restart to use it; the restart waits for work running there.`}
         onclick={() => masterUpdate.restartToUpdate()}
       >
         <RotateCw size={12} />
@@ -311,8 +311,8 @@
       <span
         class="item static"
         title={pc
-          ? `Qanuvi closes to install ${masterUpdate.version}, then opens again`
-          : `${where} restarts with Qanuvi ${masterUpdate.version}`}
+          ? `Jagnar closes to install ${masterUpdate.version}, then opens again`
+          : `${where} restarts with Jagnar ${masterUpdate.version}`}
       >
         <LoaderCircle size={12} class="spin" />
         <span>Restarting to update</span>

@@ -1,12 +1,12 @@
 [package]
-name = "qanuvi-voice"
+name = "jagnar-voice"
 version = "0.1.0"
 edition = "2024"
-description = "Qanuvi's voice helper: wake word, listening and speaking on this computer (sherpa-onnx)"
+description = "Jagnar's voice helper: wake word, listening and speaking on this computer (sherpa-onnx)"
 publish = false
 
 [[bin]]
-name = "qanuvi-voice"
+name = "jagnar-voice"
 path = "src/main.rs"
 
 [dependencies]

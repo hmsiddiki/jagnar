@@ -29,7 +29,7 @@ describe("run rules", () => {
   it("says the answered card in one line, the git part only for git projects", () => {
     expect(rulesLine(DEFAULT_RULES, false)).toBe("tests and builds may run · never publishes or touches main");
     expect(rulesLine({ ...DEFAULT_RULES, allow: ["a"] }, true)).toBe(
-      "tests and builds may run · never publishes or touches main · Qanuvi's own copies · 1 rule of your own",
+      "tests and builds may run · never publishes or touches main · Jagnar's own copies · 1 rule of your own",
     );
     expect(rulesLine(DEFAULT_RULES, false, true)).toBe(
       "Auto: the agent judges the rest · never publishes or touches main",

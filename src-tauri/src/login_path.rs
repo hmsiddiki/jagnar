@@ -12,14 +12,14 @@ use std::time::Duration;
 const WAIT: Duration = Duration::from_secs(6);
 
 /// The marks around the PATH in the shell's output (a ~/.bashrc may print its own lines).
-const MARK: &str = "_QANUVI_PATH_";
+const MARK: &str = "_JAGNAR_PATH_";
 
 /// Adds the login shell's PATH entries that this process lacks (theirs first, then the ones only this process has).
-/// Unix only; `QANUVI_NO_SHELL_PATH` turns it off.
+/// Unix only; `JAGNAR_NO_SHELL_PATH` turns it off.
 pub fn adopt() {
     #[cfg(unix)]
     {
-        if std::env::var_os("QANUVI_NO_SHELL_PATH").is_some() {
+        if std::env::var_os("JAGNAR_NO_SHELL_PATH").is_some() {
             return;
         }
         let Some(shell_path) = ask_shell() else {

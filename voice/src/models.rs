@@ -1,5 +1,5 @@
-//! The voice models: which ones, where they come from, and putting them in place. Each one is fetched from Qanuvi's
-//! mirror on qanuvi.com first and from its upstream release when the mirror does not have it; both are the very same
+//! The voice models: which ones, where they come from, and putting them in place. Each one is fetched from Jagnar's
+//! mirror on jagnar.com first and from its upstream release when the mirror does not have it; both are the very same
 //! file, so one sha256 checks either. Archives are unpacked keeping only the files the helper uses, then deleted.
 
 use serde_json::json;
@@ -9,7 +9,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-pub const MIRROR: &str = "https://download.qanuvi.com/voice/models/";
+pub const MIRROR: &str = "https://download.jagnar.com/voice/models/";
 const UPSTREAM: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/";
 
 pub struct Item {
@@ -208,7 +208,7 @@ pub fn setup(models: &Path, mirror: &str, w: &Want, emit: &dyn Fn(serde_json::Va
         let upstream_url = format!("{UPSTREAM}{}/{}", item.tag, name);
         let mut last_err = String::new();
         let mut got = false;
-        for (from, url) in [("qanuvi.com", mirror_url.as_str()), ("upstream", upstream_url.as_str())] {
+        for (from, url) in [("jagnar.com", mirror_url.as_str()), ("upstream", upstream_url.as_str())] {
             match download(url, &part, item, |done| {
                 emit(json!({"ev": "setup", "file": item.dir, "from": from, "done": before + done, "total": total}))
             }) {

@@ -111,7 +111,7 @@
       <strong>Voice assistant</strong>
       <span class="muted">
         {#if !st.helper || !st.models}
-          Turning it on fetches the voice once (about {st.downloadMb} MB) from qanuvi.com.
+          Turning it on fetches the voice once (about {st.downloadMb} MB) from jagnar.com.
         {:else}
           {STATE_WORDS[voice.state] ?? voice.state}
         {/if}

@@ -188,7 +188,7 @@ fn free_models_go_first() {
             serde_json::from_value(json!({"tries": 4, "successes": 4, "costUsd": 0.4})).unwrap(),
         ),
         (
-            "docs|qanuvi:auto".into(),
+            "docs|jagnar:auto".into(),
             serde_json::from_value(json!({"tries": 3, "successes": 3, "costUsd": 0})).unwrap(),
         ),
     ]);

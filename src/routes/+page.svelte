@@ -161,7 +161,7 @@
     else await masters.showUnreachable(machine);
   }
 
-  // The shown machine's Qanuvi account (migration M2: each machine keeps its own).
+  // The shown machine's Jagnar account (migration M2: each machine keeps its own).
   $effect(() => {
     const shown = switcher.shown;
     untrack(() => void account.load(shown));
@@ -395,7 +395,7 @@
       .catch(() => {});
   });
 
-  let title = $derived(agent.selected?.title ?? (projects.current ? projects.current.name : "Qanuvi"));
+  let title = $derived(agent.selected?.title ?? (projects.current ? projects.current.name : "Jagnar"));
 
   let s = $derived(layout.state);
   // With AI features off the agent pane is not shown, and the work pane always is.

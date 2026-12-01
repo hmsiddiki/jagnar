@@ -1,9 +1,9 @@
 /**
- * The central Qanuvi account at qanuvi.com (Milestone 19), per machine (migration M2): each machine keeps its own
+ * The central Jagnar account at jagnar.com (Milestone 19), per machine (migration M2): each machine keeps its own
  * sign-in, and the window shows the shown machine's. A browser sign-in begins on that machine, which makes the sign-in
  * address; this window opens it in this computer's browser, catches the site's answer and hands the one-time code back
  * to the machine, which alone trades it for tokens. A server can also be signed in with an application password
- * (`qanuvi-master login`). Signing in is optional: everything else works without it.
+ * (`jagnar-master login`). Signing in is optional: everything else works without it.
  */
 import { invoke } from "@tauri-apps/api/core";
 import { errorText } from "$lib/api";
@@ -15,7 +15,7 @@ export interface Account {
   user_id: string;
   name: string;
   email: string;
-  /** "browser" (the site's sign-in page) or "password" (an application password, `qanuvi-master login`). */
+  /** "browser" (the site's sign-in page) or "password" (an application password, `jagnar-master login`). */
   via: string;
 }
 

@@ -129,7 +129,7 @@ mod tests {
             serde_json::json!({"type": "result", "subtype": "success", "is_error": false, "result": work})
                 .to_string(),
             // The owner's own message in the step's chat.
-            serde_json::json!({"type": "qanuvi_user", "text": "You've hit your session limit? rate limit reached?"})
+            serde_json::json!({"type": "jagnar_user", "text": "You've hit your session limit? rate limit reached?"})
                 .to_string(),
             // An error end that is not a limit, and a long error that only mentions one.
             serde_json::json!({"type": "result", "is_error": true, "result": "Tests failed."}).to_string(),

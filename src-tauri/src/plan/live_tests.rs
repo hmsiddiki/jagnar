@@ -271,8 +271,8 @@ fn a_start_from_the_window_reads_its_camel_case_shape() {
         "plannerModel": "claude-opus-5-5",
         "team": {"mode": "no-such-mode"},
         "hasFree": true,
-        "rules": {"docs": "qanuvi:qwen3:4b", "code": "", "nonsense": "x"},
-        "turns": {"effort": "high", "lean": true, "setups": {"qanuvi": "{}"}, "memory": {"on": true, "budget": 1200},
+        "rules": {"docs": "jagnar:qwen3:4b", "code": "", "nonsense": "x"},
+        "turns": {"effort": "high", "lean": true, "setups": {"jagnar": "{}"}, "memory": {"on": true, "budget": 1200},
                   "labels": {"claude-opus-5-5": "Opus 5.5"}},
         "resume": {"sessionId": "s1", "model": "claude-opus-5-5", "base": {"cost": 0.2}, "text": "go on", "isNote": true}
     }))
@@ -283,7 +283,7 @@ fn a_start_from_the_window_reads_its_camel_case_shape() {
     assert_eq!(s.rules.len(), 1, "empty and unknown rules are left out");
     assert_eq!(
         s.rules.get(&JobType::Docs).map(String::as_str),
-        Some("qanuvi:qwen3:4b")
+        Some("jagnar:qwen3:4b")
     );
     assert_eq!(s.turns.provider, "claude-code");
     assert_eq!(s.turns.effort.as_deref(), Some("high"));
@@ -296,7 +296,7 @@ fn a_start_from_the_window_reads_its_camel_case_shape() {
 }
 
 #[test]
-fn a_run_record_left_running_when_qanuvi_closed_reads_as_stopped_and_can_be_resumed() {
+fn a_run_record_left_running_when_jagnar_closed_reads_as_stopped_and_can_be_resumed() {
     // R2e: closing the last window ends the process mid-step; its record stayed "running", so the reopened window
     // showed a step at work that nothing ran and offered Run instead of Resume.
     let env = world("");
@@ -333,5 +333,5 @@ fn a_run_record_left_running_when_qanuvi_closed_reads_as_stopped_and_can_be_resu
     assert_eq!(last.steps[0].status, RunStepStatus::Waiting);
     let f = last.finish.expect("the pass");
     assert_eq!(f.status, FinishStatus::Stopped);
-    assert!(f.note.unwrap().contains("Qanuvi closed"));
+    assert!(f.note.unwrap().contains("Jagnar closed"));
 }

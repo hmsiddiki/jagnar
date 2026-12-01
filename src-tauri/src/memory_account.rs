@@ -1,4 +1,4 @@
-//! Synced memory through the Qanuvi account (O1-M): the memory disk's third place. About me and Tools and models are
+//! Synced memory through the Jagnar account (O1-M): the memory disk's third place. About me and Tools and models are
 //! sealed with the account's memory key (memory_key.rs) and kept by the account site, which cannot open them; each
 //! device writes its own file and takes in the others' (memory_disk.rs does the merging, newest wins).
 //!
@@ -33,7 +33,7 @@ pub trait Site {
     fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value, String>;
 }
 
-/// The real site: this machine's Qanuvi account.
+/// The real site: this machine's Jagnar account.
 pub struct Live<'a> {
     pub accounts: &'a crate::account::Accounts,
     pub site: String,
@@ -289,7 +289,7 @@ fn ready(ctx: &Ctx, report: Option<&Report>) -> Status {
     )
 }
 
-/// Turning it on (the window chose "Your Qanuvi account"): the first device makes the key; a later one asks for it;
+/// Turning it on (the window chose "Your Jagnar account"): the first device makes the key; a later one asks for it;
 /// one that has the account's key syncs at once.
 pub fn turn_on(ctx: &Ctx) -> Result<Status, String> {
     let st = ctx.site.call("GET", "memory", None)?;
@@ -364,7 +364,7 @@ fn look_once(ctx: &Ctx) -> Result<Status, String> {
             ctx,
             "memory-deleted",
             "Synced memory deleted on the website",
-            "Your synced memory was deleted from your Qanuvi account. This machine keeps its own memory; turn syncing on again in Memory, Memory disk to start anew.",
+            "Your synced memory was deleted from your Jagnar account. This machine keeps its own memory; turn syncing on again in Memory, Memory disk to start anew.",
         );
         return Ok(keep_status(ctx, &status_is("deleted")));
     }
@@ -469,7 +469,7 @@ fn ask_inbox(ctx: &Ctx, st: &Value, key: &MemKey) {
             kind: "memory".into(),
             title: format!("{name} wants your synced memory"),
             text: format!(
-                "{name}, signed in to your Qanuvi account, asks for the key to your synced memory (About me, Tools and models). It shows the code {code}: say Yes only if that is the code on its screen."
+                "{name}, signed in to your Jagnar account, asks for the key to your synced memory (About me, Tools and models). It shows the code {code}: say Yes only if that is the code on its screen."
             ),
             key: Some(ikey),
             open: None,

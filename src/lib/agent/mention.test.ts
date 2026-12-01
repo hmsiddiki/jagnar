@@ -38,7 +38,7 @@ describe("@ mentions in the message box", () => {
   });
 });
 
-// r1 (Mac drive): Qanuvi's own agent names edited files relative to the project; Revert said "outside the project".
+// r1 (Mac drive): Jagnar's own agent names edited files relative to the project; Revert said "outside the project".
 describe("files an agent's step names", () => {
   it("takes full paths inside the project and plain relative ones, never one that climbs out", () => {
     expect(agentFileInProject("/Users/u/mproj", "/Users/u/mproj/hello.js")).toBe("hello.js");

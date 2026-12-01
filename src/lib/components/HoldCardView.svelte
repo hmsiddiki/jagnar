@@ -2,7 +2,7 @@
   import PlainText from "./PlainText.svelte";
   /**
    * n1: a blocked or unfinished plan step's question, laid out so it can be answered without the chat: the headline,
-   * what happened, why it needs the owner, what is needed, the exact text to copy, and what Qanuvi can do itself.
+   * what happened, why it needs the owner, what is needed, the exact text to copy, and what Jagnar can do itself.
    * Used by the Inbox question and the run panel, so a question reads the same everywhere.
    */
   import type { HoldCard } from "$lib/plan/holdask";

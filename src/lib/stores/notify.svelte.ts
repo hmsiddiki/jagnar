@@ -1,7 +1,7 @@
 /**
- * Desktop notifications (24u part 4, session B): the window's side. It tells Qanuvi the owner's settings (the
+ * Desktop notifications (24u part 4, session B): the window's side. It tells Jagnar the owner's settings (the
  * desktop part decides and shows), and a clicked notification opens the Inbox at its item: in the window it was sent
- * to, or (when the click started Qanuvi) once this window is ready. Each machine has its own Notifications settings
+ * to, or (when the click started Jagnar) once this window is ready. Each machine has its own Notifications settings
  * (24z3 D2): This PC's go to the desktop part; a master's are kept here and sent with each of its new items.
  */
 import { invoke } from "@tauri-apps/api/core";
@@ -55,7 +55,7 @@ export async function startNotifications(): Promise<void> {
       else void invoke("notify_settings", { settings: s }).catch(() => {});
     });
   });
-  await getCurrentWebviewWindow().listen<Open>("qanuvi-inbox-open", (e) => openInbox(e.payload?.id ?? null));
+  await getCurrentWebviewWindow().listen<Open>("jagnar-inbox-open", (e) => openInbox(e.payload?.id ?? null));
   const first = await invoke<Open | null>("notify_take_start").catch(() => null);
   if (first) openInbox(first.id);
 }

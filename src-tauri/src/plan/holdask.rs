@@ -40,7 +40,7 @@ pub fn asks_secret(why: &str) -> bool {
     RE.is_match(why) || VAR.is_match(why)
 }
 
-/// "Let Qanuvi decide" as the held step is told it.
+/// "Let Jagnar decide" as the held step is told it.
 pub const DECIDE_TEXT: &str = "Decide this yourself: choose what fits the plan and the project best, take the safer way when unsure, and say in your summary what you chose and why.";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,7 +76,7 @@ pub fn sentence_start(why: &str) -> String {
 pub fn hold_form(kind: HeldKind, why: &str) -> HoldForm {
     // A question the check left open is never a login: the check asks for those apart (its secrets), so words like
     // "the login already on this computer" in a question do not lock it out of the Inbox and the terminal.
-    // The real end-to-end check is the owner's own call: never a login, never "Let Qanuvi decide".
+    // The real end-to-end check is the owner's own call: never a login, never "Let Jagnar decide".
     let end_to_end = why.starts_with(super::preflight::END_TO_END);
     let secret =
         !why.starts_with(super::preflight::OPEN_QUESTION) && !end_to_end && asks_secret(why);
@@ -94,7 +94,7 @@ pub fn hold_form(kind: HeldKind, why: &str) -> HoldForm {
     if hold && !secret && !end_to_end {
         choices.push(choice(
             AnswerChoice::Decide,
-            "Let Qanuvi decide",
+            "Let Jagnar decide",
             Some("It picks the safer way and says what it chose"),
         ));
     }

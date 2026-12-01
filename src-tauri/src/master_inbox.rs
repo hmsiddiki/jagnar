@@ -1,7 +1,7 @@
 // The master's Inbox (24z R2d part 3): a run on the master asks its questions in the master's own Inbox, so the
 // desktop reads and answers that list with the same inbox_* commands its own window uses. A connection that wants
 // the changes calls `inbox_watch` with a stream and gets `{"change": …, "item": …}` on it, the same payload as the
-// desktop's "qanuvi-inbox" event, until it goes away. The first answer anywhere still closes a question everywhere.
+// desktop's "jagnar-inbox" event, until it goes away. The first answer anywhere still closes a question everywhere.
 
 use super::{Master, Streams, opt, s, to};
 use crate::inbox;

@@ -1,5 +1,5 @@
 /**
- * What a piece of work changed in a project (24b/24e), from Qanuvi's own snapshots in the core: with or without git,
+ * What a piece of work changed in a project (24b/24e), from Jagnar's own snapshots in the core: with or without git,
  * in folders the project's git ignores and in repositories nested in the project. Git is the user's choice per
  * project (Project settings: "Plan step changes from"); files git cannot see still come from the snapshots.
  */

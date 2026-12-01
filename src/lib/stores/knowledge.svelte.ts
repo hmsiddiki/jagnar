@@ -1,7 +1,7 @@
 /**
- * Qanuvi's knowledge (O1-K): the shown machine's knowledge release. Each machine takes a newer release by itself with
+ * Jagnar's knowledge (O1-K): the shown machine's knowledge release. Each machine takes a newer release by itself with
  * the app update check (no Yes per file) and says in its Inbox what it learned; the window only shows it. Without a
- * release the lists shipped with Qanuvi are used.
+ * release the lists shipped with Jagnar are used.
  */
 import { routed as invoke } from "$lib/remote";
 import { errorText } from "$lib/api";
@@ -22,7 +22,7 @@ import {
 import { guides } from "./guides.svelte";
 
 /** What windows before O1-K kept themselves (a file kept after a Yes); the machine keeps it now. */
-const OLD_KEYS = ["qanuvi.knowledge.v1", "qanuvi.knowledge.checked", "qanuvi.knowledge.skipped"];
+const OLD_KEYS = ["jagnar.knowledge.v1", "jagnar.knowledge.checked", "jagnar.knowledge.skipped"];
 
 class KnowledgeStore {
   release = $state<KnowledgeRelease | null>(null);

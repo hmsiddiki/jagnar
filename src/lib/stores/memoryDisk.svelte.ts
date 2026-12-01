@@ -94,7 +94,7 @@ class MemoryDiskStore {
 
   async init(): Promise<void> {
     // The window's old copy of This PC's last sync (before D6): the machine keeps it now.
-    localStorage.removeItem("qanuvi.memoryDisk.last");
+    localStorage.removeItem("jagnar.memoryDisk.last");
     this.#seenChange = memory.changed;
     clearInterval(this.#timer);
     this.#timer = setInterval(() => void this.look(), LOOK_MS);

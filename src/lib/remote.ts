@@ -265,7 +265,7 @@ export function linkLostText(machine: string): string {
 export function linkEndedText(machine: string | null): string {
   const what =
     machine === null
-      ? "Qanuvi's background part on this computer stopped"
+      ? "Jagnar's background part on this computer stopped"
       : `The connection to ${machineName(machine)} ended`;
   return `${what}, and this shell ended with it. Close this tab or open a new terminal.`;
 }

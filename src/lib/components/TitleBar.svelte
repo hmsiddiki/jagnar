@@ -42,7 +42,7 @@
   // Left part lines up with the sidebar; on macOS it leaves room for the system window buttons.
   let leftWidth = $derived(Math.max(sidebarScreenWidth(layout.state), platform.isMac ? 150 : 120));
 
-  // A build from the source tree (it keeps its own data): marked, so it is never mistaken for the installed Qanuvi.
+  // A build from the source tree (it keeps its own data): marked, so it is never mistaken for the installed Jagnar.
   let testBuild = $state(false);
   invoke<boolean>("data_test_build")
     .then((v) => (testBuild = v))
@@ -66,7 +66,7 @@
     {title}
     {#if testBuild}<span
         class="test-build"
-        title="A build from the source tree: it keeps its own data, apart from the installed Qanuvi">test build</span
+        title="A build from the source tree: it keeps its own data, apart from the installed Jagnar">test build</span
       >{/if}
   </div>
 

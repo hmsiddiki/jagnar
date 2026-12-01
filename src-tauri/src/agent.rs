@@ -14,8 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Qanuvi's own agent (Milestone 24); sessions of the command-line agent are "claude-code".
-pub const OWN_AGENT: &str = "qanuvi";
+/// Jagnar's own agent (Milestone 24); sessions of the command-line agent are "claude-code".
+pub const OWN_AGENT: &str = "jagnar";
 
 /// Permission modes offered in the interface (a subset of what the agent supports; never "bypass all").
 pub const MODES: [&str; 4] = ["default", "acceptEdits", "auto", "plan"];
@@ -34,7 +34,7 @@ pub fn browser_state_file(session_id: &str) -> Result<std::path::PathBuf, String
         .join(format!("{safe}.json")))
 }
 
-/// Writes the MCP config for a session (Qanuvi's code-index tools, its test browser, or both) and returns its path.
+/// Writes the MCP config for a session (Jagnar's code-index tools, its test browser, or both) and returns its path.
 fn mcp_config(
     project: &Project,
     session_id: &str,
@@ -60,7 +60,7 @@ fn mcp_config(
     }
     let file = dir.join(format!("{session_id}.json"));
     let state = browser_state_file(session_id)?;
-    let db_file = crate::paths::data_dir().join("qanuvi.db");
+    let db_file = crate::paths::data_dir().join("jagnar.db");
     let memory_db = db_file
         .is_file()
         .then(|| db_file.to_string_lossy().to_string());
@@ -77,13 +77,13 @@ fn mcp_config(
     Ok(file)
 }
 
-/// O3: the session's MCP config file with Qanuvi's own server told where the kept originals are (`qanuvi_retrieve`).
+/// O3: the session's MCP config file with Jagnar's own server told where the kept originals are (`jagnar_retrieve`).
 fn with_retrieve_env(file: &std::path::Path) -> Result<std::path::PathBuf, String> {
     let text = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
     let mut v: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     let dir = crate::paths::data_dir().to_string_lossy().to_string();
-    if let Some(server) = v["mcpServers"].get_mut("qanuvi") {
-        server["env"] = json!({ "QANUVI_RETRIEVE_DIR": dir });
+    if let Some(server) = v["mcpServers"].get_mut("jagnar") {
+        server["env"] = json!({ "JAGNAR_RETRIEVE_DIR": dir });
     }
     std::fs::write(file, v.to_string()).map_err(|e| e.to_string())?;
     Ok(file.to_path_buf())
@@ -105,13 +105,13 @@ pub fn mcp_config_json(
             args.extend([json!("--memory"), json!(db), json!("--scope"), json!(scope)]);
         }
         servers.insert(
-            "qanuvi".into(),
+            "jagnar".into(),
             json!({"type": "stdio", "command": exe, "args": args}),
         );
     }
     if let Some(state) = browser_state {
         servers.insert(
-            "qanuvi-browser".into(),
+            "jagnar-browser".into(),
             json!({"type": "stdio", "command": exe, "args": ["--mcp-browser", project_path, state]}),
         );
     }
@@ -204,7 +204,7 @@ struct Running {
 }
 
 /// The note stored in front of the result of a turn the user interrupted: the steps still running show as stopped.
-pub const INTERRUPTED_LINE: &str = r#"{"type":"qanuvi_interrupted"}"#;
+pub const INTERRUPTED_LINE: &str = r#"{"type":"jagnar_interrupted"}"#;
 
 /// How long a "for a few minutes" approval lasts.
 pub const GRANT_MINUTES: u64 = 10;
@@ -229,12 +229,12 @@ pub fn grant_group(tool: &str) -> String {
     }
 }
 
-/// Qanuvi's own read-only tools (the code index and the memory search): they change nothing, so they never wait for an
-/// answer. In plan mode (the check before a run) the agent asks for them despite `--allowedTools mcp__qanuvi`, and the
+/// Jagnar's own read-only tools (the code index and the memory search): they change nothing, so they never wait for an
+/// answer. In plan mode (the check before a run) the agent asks for them despite `--allowedTools mcp__jagnar`, and the
 /// check sat waiting for an Approve nobody was there to give (e2e1 drive, 2026-11-24).
 pub fn own_read_only(tool: &str) -> bool {
     matches!(
-        tool.strip_prefix("mcp__qanuvi__"),
+        tool.strip_prefix("mcp__jagnar__"),
         Some("project_map" | "find_symbol" | "outline" | "read_lines" | "search" | "memory_search")
     )
 }
@@ -365,7 +365,7 @@ fn by_policy(
         deny_line(request_id, &crate::run_rules::refusal_message(&verdict))
     };
     let note =
-        json!({"type": "qanuvi_permission", "request_id": request_id, "allow": allow, "auto": true,
+        json!({"type": "jagnar_permission", "request_id": request_id, "allow": allow, "auto": true,
                       "by": "run rules"})
         .to_string();
     Some((line, note))
@@ -375,10 +375,10 @@ fn by_policy(
 /// whatever the permission mode (in Auto, Claude Code approves most commands itself and never asks), and over the
 /// user's own allow rules. Without rules, or when they allow the call, it says nothing and the usual permissions go
 /// on (a request that comes is answered by the rules too). In Auto it holds only the never-lists.
-const RULES_HOOK: &str = "qanuvi-run-rules";
+const RULES_HOOK: &str = "jagnar-run-rules";
 
 fn initialize_line() -> String {
-    json!({"type": "control_request", "request_id": "qanuvi-init", "request": {"subtype": "initialize",
+    json!({"type": "control_request", "request_id": "jagnar-init", "request": {"subtype": "initialize",
         "hooks": {"PreToolUse": [{"matcher": null, "hookCallbackIds": [RULES_HOOK]}]}}})
     .to_string()
 }
@@ -395,7 +395,7 @@ fn by_hook(
     let input = &request["input"];
     let tool = input["tool_name"].as_str().unwrap_or("");
     let tool_input = &input["tool_input"];
-    // mk1: Qanuvi's secrets file is on the never-list in every session and mode, with or without run rules.
+    // mk1: Jagnar's secrets file is on the never-list in every session and mode, with or without run rules.
     if request["callback_id"] == RULES_HOOK
         && input["hook_event_name"] == "PreToolUse"
         && crate::secrets::file_store::named_in(tool_input)
@@ -405,7 +405,7 @@ fn by_hook(
         let line = json!({"type": "control_response",
             "response": {"subtype": "success", "request_id": request_id, "response": output}})
         .to_string();
-        let note = json!({"type": "qanuvi_permission", "request_id": request_id, "allow": false, "auto": true,
+        let note = json!({"type": "jagnar_permission", "request_id": request_id, "allow": false, "auto": true,
             "by": "never-list", "tool": tool, "input": tool_input})
         .to_string();
         return (line, Some(note));
@@ -421,16 +421,16 @@ fn by_hook(
             json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                 "permissionDecisionReason": crate::run_rules::refusal_message(&v)}}),
             Some(
-                json!({"type": "qanuvi_permission", "request_id": request_id, "allow": false, "auto": true,
+                json!({"type": "jagnar_permission", "request_id": request_id, "allow": false, "auto": true,
                     "by": "run rules", "tool": tool, "input": tool_input})
                 .to_string(),
             ),
         ),
-        // ST3b: a stop of the project's own process, checked by Qanuvi, is not left to the agent's own judgement
+        // ST3b: a stop of the project's own process, checked by Jagnar, is not left to the agent's own judgement
         // (Claude Code refused `kill <pid>` of the step's demo server, and it stayed running).
         Some(_) if stops_only_own(policies, session_id, tool, tool_input) => (
             json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
-                "permissionDecisionReason": "Qanuvi checked it: it stops a process this project started."}}),
+                "permissionDecisionReason": "Jagnar checked it: it stops a process this project started."}}),
             None,
         ),
         _ => (json!({}), None),
@@ -464,14 +464,14 @@ fn claude_places(home: &std::path::Path, windows: bool) -> Vec<std::path::PathBu
     }
 }
 
-/// Why a run on `provider` cannot work on this machine: its program is not installed. Qanuvi's own agent is
-/// Qanuvi itself, so it is never missing. Checked before a run starts, so a run never tries the models of an agent
+/// Why a run on `provider` cannot work on this machine: its program is not installed. Jagnar's own agent is
+/// Jagnar itself, so it is never missing. Checked before a run starts, so a run never tries the models of an agent
 /// that is not there.
 pub fn missing(provider: &str) -> Option<String> {
     let paid = provider.is_empty() || provider == "claude-code";
     (paid && find_claude().is_none()).then(|| {
         "Claude Code (the `claude` command) is not on this machine, so the run did not start. Install Claude Code, \
-         or choose another agent for the run (for example Qanuvi agent with free models)."
+         or choose another agent for the run (for example Jagnar agent with free models)."
             .to_string()
     })
 }
@@ -1038,7 +1038,7 @@ pub fn totals_from_result(msg: &Value, cost_so_far_in_process: f64) -> Totals {
     }
 }
 
-/// Adds a line to a session's history (agent output, or Qanuvi's own notes of the user's messages and answers).
+/// Adds a line to a session's history (agent output, or Jagnar's own notes of the user's messages and answers).
 pub fn append_event(db: &Db, session_id: &str, line: &str) {
     let _ = db.conn().execute(
         "INSERT INTO session_events (session_id, seq, line, at)
@@ -1047,7 +1047,7 @@ pub fn append_event(db: &Db, session_id: &str, line: &str) {
     );
 }
 
-/// The message the agent gets: notes Qanuvi adds (a slice of the user's memory) before the user's own words. Only the
+/// The message the agent gets: notes Jagnar adds (a slice of the user's memory) before the user's own words. Only the
 /// user's words are stored and shown as their message.
 pub fn with_context(context: Option<&str>, prompt: &str) -> String {
     match context.map(str::trim).filter(|c| !c.is_empty()) {
@@ -1087,7 +1087,7 @@ pub fn attached_text(files: &[Attachment]) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("\n\n"))
 }
 
-/// The notes Qanuvi adds (memory) and the text of attachments, together.
+/// The notes Jagnar adds (memory) and the text of attachments, together.
 fn context_with(context: Option<&str>, files: &[Attachment]) -> Option<String> {
     let parts: Vec<String> = context
         .map(str::trim)
@@ -1126,7 +1126,7 @@ pub fn mask_private(text: &str) -> String {
 /// The user's line as stored and shown: their words (private details masked), the names of what they attached, and
 /// the images (kept in the data folder's `attachments`, so the conversation shows them again).
 fn user_line(prompt: &str, files: &[Attachment]) -> String {
-    let mut v = json!({"type": "qanuvi_user", "text": mask_private(prompt)});
+    let mut v = json!({"type": "jagnar_user", "text": mask_private(prompt)});
     if !files.is_empty() {
         v["attachments"] = json!(files.iter().map(|f| f.name.clone()).collect::<Vec<_>>());
         let dir = crate::paths::data_dir().join("attachments");
@@ -1207,7 +1207,7 @@ impl Agents {
             return Err("Write a message first.".into());
         }
         let base_url = check_base_url(base_url.unwrap_or(""))?;
-        // A proxy set for the agent (Headroom) must answer first; it may still be starting with Qanuvi.
+        // A proxy set for the agent (Headroom) must answer first; it may still be starting with Jagnar.
         if let Some(hp) = base_url.as_deref().and_then(crate::startup::host_port)
             && !crate::startup::wait_answers(&hp, 20)
         {
@@ -1224,7 +1224,7 @@ impl Agents {
         if !MODES.contains(&mode) {
             return Err(format!("Unknown permission mode {mode}."));
         }
-        // A plan run's turn (24y): its rules answer from the start, before the agent's first tool call. Qanuvi's own
+        // A plan run's turn (24y): its rules answer from the start, before the agent's first tool call. Jagnar's own
         // agent then asks for every change (in Auto it would approve most of them itself, never asking the rules);
         // Claude Code's are held by the run-rules hook, whatever its mode. The session keeps the run's mode for the
         // window (s9: the chip said "Manual" in an Auto run).
@@ -1269,7 +1269,7 @@ impl Agents {
                     if s.model != model {
                         send_line(
                             &mut running.stdin,
-                            &json!({"type": "control_request", "request_id": format!("qanuvi-model-{}", crate::llm::short_id()),
+                            &json!({"type": "control_request", "request_id": format!("jagnar-model-{}", crate::llm::short_id()),
                                 "request": {"subtype": "set_model", "model": model}})
                             .to_string(),
                         )?;
@@ -1277,7 +1277,7 @@ impl Agents {
                     if s.mode != shown_mode {
                         send_line(
                             &mut running.stdin,
-                            &json!({"type": "control_request", "request_id": format!("qanuvi-mode-{}", crate::llm::short_id()),
+                            &json!({"type": "control_request", "request_id": format!("jagnar-mode-{}", crate::llm::short_id()),
                                 "request": {"subtype": "set_permission_mode", "mode": mode}})
                             .to_string(),
                         )?;
@@ -1303,9 +1303,9 @@ impl Agents {
             }
         }
 
-        // Qanuvi's own agent: its models and providers (keys included) go in an environment variable.
+        // Jagnar's own agent: its models and providers (keys included) go in an environment variable.
         let own_setup = if own {
-            let raw = setup.ok_or("Add a model first (Agents → Qanuvi agent).")?;
+            let raw = setup.ok_or("Add a model first (Agents → Jagnar agent).")?;
             let parsed: crate::brain::Setup = serde_json::from_str(raw)
                 .map_err(|e| format!("The model setup is not valid: {e}"))?;
             parsed.check()?;
@@ -1366,7 +1366,7 @@ impl Agents {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-            // O3: Qanuvi's own agent compresses when the built-in compression is on (Free models or All models).
+            // O3: Jagnar's own agent compresses when the built-in compression is on (Free models or All models).
             let settings = crate::settings::get_all(db).unwrap_or_default();
             if !crate::compress::own_on(&settings) {
                 cmd.args(["--compress", "off"]);
@@ -1395,7 +1395,7 @@ impl Agents {
             if let Some(agent_id) = &session.agent_session_id {
                 cmd.args(["--resume", agent_id]);
             }
-            // A proxy chosen in Qanuvi (for example Headroom) wins over the agent's own setting for this session.
+            // A proxy chosen in Jagnar (for example Headroom) wins over the agent's own setting for this session.
             if let Some(e) = effort {
                 cmd.args(["--effort", e]);
             }
@@ -1404,12 +1404,12 @@ impl Agents {
             if lean {
                 cmd.args(["--strict-mcp-config", "--tools", LEAN_TOOLS]);
             }
-            // Qanuvi introduces itself (24g): what it is and its plan format, so "make a plan" needs no search.
+            // Jagnar introduces itself (24g): what it is and its plan format, so "make a plan" needs no search.
             if let Some(brief) = crate::brief::for_session(lean) {
                 cmd.arg("--append-system-prompt")
                     .arg(crate::brief::as_arg(brief, &program));
             }
-            // O3 part 2: with Settings, Agents, Built-in compression on "All models", the session goes through Qanuvi's
+            // O3 part 2: with Settings, Agents, Built-in compression on "All models", the session goes through Jagnar's
             // compression proxy to where it would have gone (the address set for it, else the one in Claude Code's own
             // settings, else Anthropic). A Headroom address is passed over: "All models" means instead of Headroom.
             let settings = crate::settings::get_all(db).unwrap_or_default();
@@ -1423,9 +1423,9 @@ impl Agents {
                     crate::compress_proxy::base_url(&crate::paths::data_dir(), &upstream)
                 })
                 .flatten();
-            // Its `qanuvi_retrieve` tool lives in Qanuvi's own MCP server, so that server comes along.
+            // Its `jagnar_retrieve` tool lives in Jagnar's own MCP server, so that server comes along.
             let index_tools = index_tools || proxied.is_some();
-            // Qanuvi's own tools: the code index (read-only) and the test browser (its own empty profile, nothing of the
+            // Jagnar's own tools: the code index (read-only) and the test browser (its own empty profile, nothing of the
             // user's), so they need no approval.
             if index_tools || browser_tools {
                 let mut config = mcp_config(project, &session.id, index_tools, browser_tools)?;
@@ -1435,10 +1435,10 @@ impl Agents {
                 cmd.arg("--mcp-config").arg(config);
                 let mut allowed = Vec::new();
                 if index_tools {
-                    allowed.push("mcp__qanuvi");
+                    allowed.push("mcp__jagnar");
                 }
                 if browser_tools {
-                    allowed.push("mcp__qanuvi-browser");
+                    allowed.push("mcp__jagnar-browser");
                 }
                 cmd.arg("--allowedTools").arg(allowed.join(","));
             }
@@ -1466,7 +1466,7 @@ impl Agents {
         }
         let mut child = cmd.spawn().map_err(|e| {
             if own {
-                format!("Qanuvi's agent could not start: {e}")
+                format!("Jagnar's agent could not start: {e}")
             } else {
                 format!("Claude Code could not start: {e}")
             }
@@ -1545,10 +1545,10 @@ impl Agents {
                 let noise = (kind == "system" && subtype == "thinking_tokens")
                     || kind == "rate_limit_event"
                     || (kind == "control_response"
-                        && (msg["response"]["request_id"] == "qanuvi-init"
+                        && (msg["response"]["request_id"] == "jagnar-init"
                             || msg["response"]["request_id"]
                                 .as_str()
-                                .is_some_and(|r| r.starts_with("qanuvi-interrupt"))));
+                                .is_some_and(|r| r.starts_with("jagnar-interrupt"))));
                 if noise {
                     continue;
                 }
@@ -1689,7 +1689,7 @@ impl Agents {
                         .get_mut(&session_id)
                         .map(|r| send_line(&mut r.stdin, &allow_line(&rid, &input)));
                     if matches!(sent, Some(Ok(()))) {
-                        let note = json!({"type": "qanuvi_permission", "request_id": rid, "allow": true, "auto": true})
+                        let note = json!({"type": "jagnar_permission", "request_id": rid, "allow": true, "auto": true})
                             .to_string();
                         append_event(db, &session_id, &note);
                         send(AgentEvent::Line { line: note });
@@ -1758,7 +1758,7 @@ impl Agents {
             json!({
                 "type": "control_response",
                 "response": {"subtype": "success", "request_id": request_id,
-                             "response": {"behavior": "deny", "message": "The user refused this action in Qanuvi."}}
+                             "response": {"behavior": "deny", "message": "The user refused this action in Jagnar."}}
             })
             .to_string()
         };
@@ -1781,7 +1781,7 @@ impl Agents {
         append_event(
             db,
             session_id,
-            &json!({"type": "qanuvi_permission", "request_id": request_id, "allow": allow})
+            &json!({"type": "jagnar_permission", "request_id": request_id, "allow": allow})
                 .to_string(),
         );
         Ok(())
@@ -1889,7 +1889,7 @@ impl Agents {
         if let Some(m) = model {
             send_line(
                 &mut running.stdin,
-                &json!({"type": "control_request", "request_id": format!("qanuvi-model-{}", crate::llm::short_id()),
+                &json!({"type": "control_request", "request_id": format!("jagnar-model-{}", crate::llm::short_id()),
                     "request": {"subtype": "set_model", "model": m}})
                 .to_string(),
             )?;
@@ -1899,7 +1899,7 @@ impl Agents {
             );
         }
         if let Some(m) = mode {
-            // Qanuvi's own agent under run rules stays on "default" so the rules answer every ask; told "auto" it
+            // Jagnar's own agent under run rules stays on "default" so the rules answer every ask; told "auto" it
             // would approve on its own and the never-lists would not be asked (the rules take the new mode at the
             // next turn). The session still shows the chosen mode.
             let ruled_own = self
@@ -1911,7 +1911,7 @@ impl Agents {
             if !ruled_own {
                 send_line(
                     &mut running.stdin,
-                    &json!({"type": "control_request", "request_id": format!("qanuvi-mode-{}", crate::llm::short_id()),
+                    &json!({"type": "control_request", "request_id": format!("jagnar-mode-{}", crate::llm::short_id()),
                         "request": {"subtype": "set_permission_mode", "mode": m}})
                     .to_string(),
                 )?;
@@ -1927,15 +1927,15 @@ impl Agents {
     /// "Stop this command, read my message now" (24r): what Esc does in Claude Code's own terminal. The turn and its
     /// command end, the session stays, and a message waiting in the agent's input is read next.
     pub fn interrupt(&self, db: &Db, id: &str) -> Result<(), String> {
-        if get(db, id)?.agent == "qanuvi" {
-            return Err("Qanuvi's own agent reads your message before its next step.".into());
+        if get(db, id)?.agent == "jagnar" {
+            return Err("Jagnar's own agent reads your message before its next step.".into());
         }
         let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
         let running = map.get_mut(id).ok_or("The session is not running.")?;
         running.interrupted.store(true, Ordering::SeqCst);
         send_line(
             &mut running.stdin,
-            &json!({"type": "control_request", "request_id": format!("qanuvi-interrupt-{}", crate::llm::short_id()),
+            &json!({"type": "control_request", "request_id": format!("jagnar-interrupt-{}", crate::llm::short_id()),
                 "request": {"subtype": "interrupt"}})
             .to_string(),
         )
@@ -2019,17 +2019,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn qanuvis_own_read_only_tools_never_wait_for_an_answer() {
+    fn jagnars_own_read_only_tools_never_wait_for_an_answer() {
         let grants: Grants = Default::default();
         let ask = |tool: &str| json!({"tool_name": tool, "input": {"query": "test-box ssh"}});
-        assert!(granted(&grants, "s1", &ask("mcp__qanuvi__memory_search")));
-        assert!(granted(&grants, "s1", &ask("mcp__qanuvi__find_symbol")));
+        assert!(granted(&grants, "s1", &ask("mcp__jagnar__memory_search")));
+        assert!(granted(&grants, "s1", &ask("mcp__jagnar__find_symbol")));
         // Suggesting a memory entry, the browser and everything else still ask.
-        assert!(!granted(&grants, "s1", &ask("mcp__qanuvi__memory_suggest")));
+        assert!(!granted(&grants, "s1", &ask("mcp__jagnar__memory_suggest")));
         assert!(!granted(
             &grants,
             "s1",
-            &ask("mcp__qanuvi-browser__browser_open")
+            &ask("mcp__jagnar-browser__browser_open")
         ));
         assert!(!granted(&grants, "s1", &ask("mcp__other__memory_search")));
         assert!(!granted(&grants, "s1", &ask("Bash")));
@@ -2111,13 +2111,13 @@ mod tests {
             "node stamp.js"
         );
         assert!(initialize_line().contains(RULES_HOOK) && initialize_line().contains("PreToolUse"));
-        // mk1: a call naming Qanuvi's secrets file is refused in any session, run rules or not ("s2" has none).
+        // mk1: a call naming Jagnar's secrets file is refused in any session, run rules or not ("s2" has none).
         let (line, note) = by_hook(
             &policies,
             &refused,
             "s2",
             "h4",
-            &hook("cat ~/Library/'Application Support'/dev.qanuvi.desktop/qanuvi-secrets.json"),
+            &hook("cat ~/Library/'Application Support'/dev.jagnar.desktop/jagnar-secrets.json"),
         );
         assert!(line.contains("\"permissionDecision\":\"deny\"") && line.contains("secrets file"));
         assert!(note.unwrap().contains("never-list"));
@@ -2125,7 +2125,7 @@ mod tests {
 
         // Auto: the user gave Claude Code room. The hook lets an unlisted command be (its judgement decides) and still
         // refuses the never-lists; a permission request for an unlisted one (it was unsure, nobody is there) is
-        // refused. Qanuvi's own agent in Auto: what is not forbidden goes ahead.
+        // refused. Jagnar's own agent in Auto: what is not forbidden goes ahead.
         policies.lock().unwrap().insert(
             "auto".into(),
             Arc::new(crate::run_rules::Policy::new(&project, None).in_mode("auto", false)),
@@ -2248,7 +2248,7 @@ mod tests {
                 [&project.id],
             )
             .unwrap();
-        let line = json!({"type": "qanuvi_user", "text": "see", "images": [{"name": "a.png", "file": "ab12.png"}]});
+        let line = json!({"type": "jagnar_user", "text": "see", "images": [{"name": "a.png", "file": "ab12.png"}]});
         db.conn()
             .execute(
                 "INSERT INTO session_events (session_id, seq, line) VALUES ('s1', 1, ?1)",
@@ -2460,19 +2460,19 @@ mod tests {
     }
 
     #[test]
-    fn mcp_config_starts_qanuvi_for_the_index_and_the_browser() {
+    fn mcp_config_starts_jagnar_for_the_index_and_the_browser() {
         let v: Value = serde_json::from_str(&mcp_config_json(
-            r"C:Appsqanuvi.exe",
+            r"C:Appsjagnar.exe",
             r"E:Sitesshop",
             true,
             None,
             None,
         ))
         .unwrap();
-        let s = &v["mcpServers"]["qanuvi"];
-        assert_eq!(s["command"], r"C:Appsqanuvi.exe");
+        let s = &v["mcpServers"]["jagnar"];
+        assert_eq!(s["command"], r"C:Appsjagnar.exe");
         assert_eq!(s["args"], json!(["--mcp", r"E:Sitesshop"]));
-        assert!(v["mcpServers"].get("qanuvi-browser").is_none());
+        assert!(v["mcpServers"].get("jagnar-browser").is_none());
         let both: Value = serde_json::from_str(&mcp_config_json(
             "q.exe",
             "/p",
@@ -2481,9 +2481,9 @@ mod tests {
             None,
         ))
         .unwrap();
-        assert!(both["mcpServers"].get("qanuvi").is_none());
+        assert!(both["mcpServers"].get("jagnar").is_none());
         assert_eq!(
-            both["mcpServers"]["qanuvi-browser"]["args"],
+            both["mcpServers"]["jagnar-browser"]["args"],
             json!(["--mcp-browser", "/p", "/data/browser/s1.json"])
         );
     }
@@ -2505,12 +2505,12 @@ Fix it"
             "/p",
             true,
             None,
-            Some(("/d/qanuvi.db", "p1")),
+            Some(("/d/jagnar.db", "p1")),
         ))
         .unwrap();
         assert_eq!(
-            v["mcpServers"]["qanuvi"]["args"],
-            json!(["--mcp", "/p", "--memory", "/d/qanuvi.db", "--scope", "p1"])
+            v["mcpServers"]["jagnar"]["args"],
+            json!(["--mcp", "/p", "--memory", "/d/jagnar.db", "--scope", "p1"])
         );
     }
 }
@@ -2619,7 +2619,7 @@ mod file_history_tests {
         assert_eq!(edits_in(&edit("Edit", "src/mycart.ts"), "src/cart.ts"), 0);
         assert_eq!(
             edits_in(
-                &edit("mcp__qanuvi__read_lines", "src/cart.ts"),
+                &edit("mcp__jagnar__read_lines", "src/cart.ts"),
                 "src/cart.ts"
             ),
             0
@@ -2629,7 +2629,7 @@ mod file_history_tests {
 
     /// ST3b (split run, 2026-11-29): told by the stop hint to give its server's number, the agent wrote `kill <pid>`;
     /// left to Claude Code's own judgement in Auto it was refused and the demo server stayed running. A stop of a
-    /// process Qanuvi found in the project is answered with an explicit yes; any other kill is not.
+    /// process Jagnar found in the project is answered with an explicit yes; any other kill is not.
     #[cfg(unix)]
     #[test]
     fn st3b_a_stop_of_the_projects_own_process_is_a_clear_yes_in_auto() {

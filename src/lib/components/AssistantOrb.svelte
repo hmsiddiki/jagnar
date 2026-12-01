@@ -56,8 +56,8 @@
   class="assistant"
   class:collapsed
   data-state={mode}
-  title={mode === "idle" ? "Talk to Qanuvi" : mode === "off" ? "Set up the voice" : "Click to stop"}
-  aria-label="Qanuvi assistant: {WORDS[mode] ?? mode}"
+  title={mode === "idle" ? "Talk to Jagnar" : mode === "off" ? "Set up the voice" : "Click to stop"}
+  aria-label="Jagnar assistant: {WORDS[mode] ?? mode}"
   onclick={click}
 >
   <span class="orb" aria-hidden="true">
@@ -74,7 +74,7 @@
   </span>
   {#if !collapsed}
     <span class="text">
-      <strong>Qanuvi</strong>
+      <strong>Jagnar</strong>
       <span class="line">{line}</span>
     </span>
   {/if}

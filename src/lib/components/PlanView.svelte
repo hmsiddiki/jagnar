@@ -132,7 +132,7 @@
       !!plan?.steps.some((s) => s.status === " "),
   );
 
-  const FILE_KEY = (id: string) => `qanuvi.plan.${id}`;
+  const FILE_KEY = (id: string) => `jagnar.plan.${id}`;
 
   // A step with no Model: line is routed when it runs (project rule, then what earlier runs taught, then the agent's
   // default); the list shows that likely pick, so "Auto" is not a blank.
@@ -154,7 +154,7 @@
     void planData.changed;
     return file ? loadPlanState(project.id, file) : null;
   });
-  /** The step's model: its own "- Model:" line (written by hand), else the one chosen in Qanuvi. */
+  /** The step's model: its own "- Model:" line (written by hand), else the one chosen in Jagnar. */
   const modelOf = (s: Step): string | null => s.model ?? (planState ? keptModel(planState, s) : null);
   /** Keeps the owner's choice in the plan's data; a "- Model:" line the step has goes, as it would win over it. */
   async function chooseStepModel(step: Step, model: string | null): Promise<boolean> {
@@ -535,7 +535,7 @@
       <div class="empty">
         <p>No task list was found in this project.</p>
         <p class="muted">
-          Qanuvi looks for Markdown files named like DEVELOPMENT-TASKLIST.md, TODO.md, PLAN.md or ROADMAP.md.
+          Jagnar looks for Markdown files named like DEVELOPMENT-TASKLIST.md, TODO.md, PLAN.md or ROADMAP.md.
         </p>
         {#if settings.value.ai}
           <button type="button" class="ask" onclick={askAgent}><Sparkles size={13} /> Ask the agent to write one</button
@@ -546,7 +546,7 @@
       <div class="empty">
         <p>No steps found in {file}.</p>
         <p class="muted">
-          Qanuvi reads steps written as checkbox lines, for example <code>- [ ] 1. Add the export</code>.
+          Jagnar reads steps written as checkbox lines, for example <code>- [ ] 1. Add the export</code>.
         </p>
         {#if listed}
           <button type="button" class="ask" onclick={makeSteps}>

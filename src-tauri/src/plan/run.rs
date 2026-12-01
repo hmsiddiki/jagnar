@@ -4,7 +4,7 @@
 //! planner's rewrite of a step that failed on every model, held and failed steps set aside with a question in the
 //! Inbox, sections' closing steps, steps added while the run goes, and what each step leaves for the next ones.
 //!
-//! The run works through `RunEnv` only, so the same loop runs on the desktop, in qanuvi-master and in the scenario
+//! The run works through `RunEnv` only, so the same loop runs on the desktop, in jagnar-master and in the scenario
 //! tests. The owner reaches a running loop through `Shared`: Stop, Pause, answers to held steps, the step's model and
 //! the run's mode (the last two through `Controls`, read by the agent turn).
 
@@ -35,7 +35,7 @@ use super::routing::{
 };
 use super::runner::*;
 
-/// What Qanuvi core says in a session when the free models are out for today (`crate::llm::DAILY_LIMIT`).
+/// What Jagnar core says in a session when the free models are out for today (`crate::llm::DAILY_LIMIT`).
 const LIMIT_MARK: &str = "free daily limit is used up";
 use super::setaside::{self, AsideItem, DepStep, HeldKind, HeldStep, is_closing_step};
 use super::tasklist::{
@@ -58,7 +58,7 @@ pub struct RunSetup {
     pub project_name: String,
     pub file: String,
     pub options: RunOptions,
-    /// The run's agent ("claude-code", "qanuvi", ...) and its name as the owner sees it.
+    /// The run's agent ("claude-code", "jagnar", ...) and its name as the owner sees it.
     pub provider: String,
     pub provider_name: String,
     /// The agent's models, strongest first.
@@ -87,9 +87,9 @@ pub struct ResumeAt {
     pub section: String,
     /// The session's totals so far (the step counts only its own share).
     pub base: Totals,
-    /// The owner's words (said in the chat), or Qanuvi's resume note.
+    /// The owner's words (said in the chat), or Jagnar's resume note.
     pub text: String,
-    /// `text` is Qanuvi's note (a pause's resume), not the owner's words.
+    /// `text` is Jagnar's note (a pause's resume), not the owner's words.
     pub is_note: bool,
 }
 
@@ -282,7 +282,7 @@ impl Shared {
     }
 }
 
-/// How long a waiting run gives a question left open in the check before Qanuvi decides it (0: no limit).
+/// How long a waiting run gives a question left open in the check before Jagnar decides it (0: no limit).
 pub const ANSWER_WAIT_DEFAULT_MINUTES: f64 = 60.0;
 
 fn answer_wait_ms(o: &RunOptions) -> i64 {
@@ -370,7 +370,7 @@ fn brief_of(s: &Step) -> StepBrief {
     }
 }
 
-/// Qanuvi's snapshot before some work, to see what it changed.
+/// Jagnar's snapshot before some work, to see what it changed.
 #[derive(Clone, Debug)]
 struct Snap {
     id: String,
@@ -645,7 +645,7 @@ impl<'a> Loop<'a> {
                     self.run.branch = Some(name);
                     self.decide(
                         "decided",
-                        "Qanuvi",
+                        "Jagnar",
                         "Git branch",
                         &done,
                         "you chose to keep the plan's work on its own branch: each finished step is committed there, your main branch is never changed, and merging stays yours",
@@ -653,10 +653,10 @@ impl<'a> Loop<'a> {
                 }
                 Err(e) => self.decide(
                     "decided",
-                    "Qanuvi",
+                    "Jagnar",
                     "Git branch",
                     &format!("no branch: {e}"),
-                    "Qanuvi's own copies undo a failed step instead; nothing goes into git",
+                    "Jagnar's own copies undo a failed step instead; nothing goes into git",
                 ),
             }
         }
@@ -770,7 +770,7 @@ impl<'a> Loop<'a> {
                 };
                 self.decide(
                     "decided",
-                    "Qanuvi",
+                    "Jagnar",
                     &format!("Step {}", dd.step),
                     &decision,
                     &why,
@@ -808,7 +808,7 @@ impl<'a> Loop<'a> {
         if let Some(m) = self.s.options.team_mode {
             team.mode = m;
         }
-        self.can_free = self.s.provider != "qanuvi" && self.s.has_free;
+        self.can_free = self.s.provider != "jagnar" && self.s.has_free;
         self.free_first = match self.s.options.team {
             Some(_) => free_first_for(
                 self.s.options.team,
@@ -825,12 +825,12 @@ impl<'a> Loop<'a> {
             self.s.options.team,
             team.mode,
             self.s.has_free,
-            self.s.provider == "qanuvi",
+            self.s.provider == "jagnar",
         ) {
             let name = self.s.provider_name.clone();
             self.decide(
                 "assign",
-                "Qanuvi",
+                "Jagnar",
                 "Team",
                 &format!("No free models set up: every step on {name}"),
                 "The Team mode works with free models, and Settings, Models and providers has none yet.",
@@ -1012,7 +1012,7 @@ impl<'a> Loop<'a> {
         if self.env.set_project_settings(&ps).is_ok() {
             self.decide(
                 "rules",
-                "Qanuvi",
+                "Jagnar",
                 "Run rules: may write in",
                 dir,
                 "your answer allowed this folder outside the project, so the step's next try may write there",
@@ -1032,7 +1032,7 @@ impl<'a> Loop<'a> {
             if self.env.set_project_settings(&ps).is_ok() {
                 self.decide(
                     "memory",
-                    "Qanuvi",
+                    "Jagnar",
                     "Preview address",
                     &url,
                     "your answer named the site to test on, and the project had no preview address",
@@ -1042,7 +1042,7 @@ impl<'a> Loop<'a> {
         if kept {
             self.decide(
                 "memory",
-                "Qanuvi",
+                "Jagnar",
                 "This project memory",
                 &format!("{title}: {text}"),
                 "your answer is about the project, not only this step, so every later plan and check gets it",
@@ -1151,7 +1151,7 @@ impl<'a> Loop<'a> {
         });
         self.decide(
             "memory",
-            "Qanuvi",
+            "Jagnar",
             "This project memory",
             &format!("{} suggested", ids.len()),
             if first {
@@ -1232,7 +1232,7 @@ impl<'a> Loop<'a> {
 
     // ---------- Snapshots and reviews ----------
 
-    /// Qanuvi's snapshot of the project's files now (git or not; the plan's folder is followed even where ignore
+    /// Jagnar's snapshot of the project's files now (git or not; the plan's folder is followed even where ignore
     /// rules leave it out), with the folders git cannot see.
     fn snapshot(&self) -> Option<(Snap, crate::snapshots::Taken)> {
         let also: Vec<String> = vec![folder_of(&self.s.file)]
@@ -1289,14 +1289,14 @@ impl<'a> Loop<'a> {
     }
 
     /// Before the first step: can the reviews see what the steps change? Said in the run's decisions, and with git a
-    /// question in the Inbox; the run goes on with Qanuvi's snapshots meanwhile.
+    /// question in the Inbox; the run goes on with Jagnar's snapshots meanwhile.
     fn check_changes_seen(&mut self, snap: Option<&(Snap, crate::snapshots::Taken)>) {
         let Some((_, t)) = snap else {
             self.decide(
                 "decided",
-                "Qanuvi",
+                "Jagnar",
                 "Changes for reviews",
-                "Qanuvi could not record the project's files before the run",
+                "Jagnar could not record the project's files before the run",
                 "Reviews cannot show what a step changed, so a step is never turned down for an empty diff alone; tests decide.",
             );
             return;
@@ -1305,7 +1305,7 @@ impl<'a> Loop<'a> {
             let files = t.files;
             self.decide(
                 "decided",
-                "Qanuvi",
+                "Jagnar",
                 "Changes for reviews",
                 &format!("only the first {files} files are followed"),
                 "The project has more files than a snapshot keeps; the plan's folder is followed first.",
@@ -1341,9 +1341,9 @@ impl<'a> Loop<'a> {
         };
         self.decide(
             "decided",
-            "Qanuvi",
+            "Jagnar",
             "Changes for reviews",
-            &format!("git cannot see {list}{more}: Qanuvi's own snapshots show their changes"),
+            &format!("git cannot see {list}{more}: Jagnar's own snapshots show their changes"),
             "This project uses git for reviews, but no repository sees these (none, or one that ignores them).",
         );
         let pid = self.env.project_id().to_string();
@@ -1352,13 +1352,13 @@ impl<'a> Loop<'a> {
             kind: "run".into(),
             title: format!("{}: git cannot see some of the plan's {what}", self.s.project_name),
             text: format!(
-                "{list}{more}. The run goes on and shows their changes from Qanuvi's own snapshots. Keep git for the \
-                 rest, or use Qanuvi's snapshots for this whole project?"
+                "{list}{more}. The run goes on and shows their changes from Jagnar's own snapshots. Keep git for the \
+                 rest, or use Jagnar's snapshots for this whole project?"
             ),
             key: Some(format!("changes-from:{pid}")),
             form: Some(json!({"choices": [
                 {"id": "keep", "label": "Keep git for the rest"},
-                {"id": "qanuvi", "label": "Use Qanuvi's snapshots", "hint": "For every file of this project, git or not"}
+                {"id": "jagnar", "label": "Use Jagnar's snapshots", "hint": "For every file of this project, git or not"}
             ]})),
             source: Some(json!({"kind": "changes-from", "projectId": pid})),
             open: Some(self.open_plan()),
@@ -1511,7 +1511,7 @@ impl<'a> Loop<'a> {
             .s
             .turns
             .setups
-            .get("qanuvi")
+            .get("jagnar")
             .ok_or("no free models are set up")?;
         self.env.free_decide(setup, system, prompt)
     }
@@ -1556,7 +1556,7 @@ impl<'a> Loop<'a> {
         (
             list,
             if answer.is_empty() {
-                "Qanuvi core".into()
+                "Jagnar core".into()
             } else {
                 by
             },
@@ -1643,7 +1643,7 @@ impl<'a> Loop<'a> {
                 if self.stop_asked() || self.pausing() || self.sh.live().finish_without {
                     break;
                 }
-                // Nobody answered a question the check left open: Qanuvi decides it the safer way and goes on.
+                // Nobody answered a question the check left open: Jagnar decides it the safer way and goes on.
                 if limit_ms > 0
                     && (self.env.now_ms() - since).max(napped) >= limit_ms
                     && self.decide_unanswered(limit_ms)
@@ -1776,8 +1776,8 @@ impl<'a> Loop<'a> {
                 )
             })
             .map(|st| st.model);
-        // No "- Model:" line in the file (Qanuvi no longer writes them, R2e i): the model the owner chose for the
-        // step in Qanuvi, kept in the plan's own data.
+        // No "- Model:" line in the file (Jagnar no longer writes them, R2e i): the model the owner chose for the
+        // step in Jagnar, kept in the plan's own data.
         let fresh_model = match fresh_model {
             Some(None) | None => {
                 let kept = self.load_state().kept_model(
@@ -2110,7 +2110,7 @@ impl<'a> Loop<'a> {
             } else {
                 String::new()
             };
-            // Y4: the checks the step names, run by Qanuvi after it; a check the run rules refuse sets the step aside
+            // Y4: the checks the step names, run by Jagnar after it; a check the run rules refuse sets the step aside
             // before any work (no try could pass it).
             let (checks, refused_checks) = self.step_checks(&fresh, &test_command);
             // Y8: the step asks for the app's test build; one that cannot run sets the step aside before any work.
@@ -2210,7 +2210,7 @@ impl<'a> Loop<'a> {
             if !checks.is_empty() {
                 let list: Vec<String> = checks.iter().map(|c| format!("`{c}`")).collect();
                 prompt.push_str(&format!(
-                    "\n\nAfter this step Qanuvi runs its checks ({}); it counts as done only when they pass.",
+                    "\n\nAfter this step Jagnar runs its checks ({}); it counts as done only when they pass.",
                     list.join(", ")
                 ));
             }
@@ -2218,7 +2218,7 @@ impl<'a> Loop<'a> {
             let eyes = self.eyes_checks(&fresh);
             if !eyes.is_empty() {
                 prompt.push_str(&format!(
-                    "\n\nThese checks need a person's eyes ({}): Qanuvi puts them on the owner's review list once this \
+                    "\n\nThese checks need a person's eyes ({}): Jagnar puts them on the owner's review list once this \
                      step is done. Do not wait for them and do not mark the step blocked for them.",
                     eyes.join("; ")
                 ));
@@ -2249,7 +2249,7 @@ impl<'a> Loop<'a> {
                 });
             if test_build.is_some() {
                 prompt.push_str(
-                    "\n\nAfter this step Qanuvi test-builds the app itself (builds it into its own folder, starts it on \
+                    "\n\nAfter this step Jagnar test-builds the app itself (builds it into its own folder, starts it on \
                      fresh data, checks it, closes it); it counts as done only when that passes. Do not build or start \
                      the app for this yourself, and never over the installed copy.",
                 );
@@ -2590,7 +2590,7 @@ impl<'a> Loop<'a> {
             {
                 self.decide(
                     "knowledge",
-                    "Qanuvi",
+                    "Jagnar",
                     &format!("Step {}", key(&st)),
                     &format!("the next try is told what to do ({})", r.id),
                     &r.say,
@@ -2609,7 +2609,7 @@ impl<'a> Loop<'a> {
             {
                 self.decide(
                     "repaired",
-                    "Qanuvi",
+                    "Jagnar",
                     &format!("Step {}", key(&st)),
                     "its line in the plan put back",
                     "the step's agent broke the step's own line in the plan file",
@@ -2623,7 +2623,7 @@ impl<'a> Loop<'a> {
                     StepOutcome::Blocked => Outcome::Blocked,
                     StepOutcome::Open | StepOutcome::Missing => Outcome::Open,
                 };
-                // With Qanuvi running the tests, "done" also needs them to pass.
+                // With Jagnar running the tests, "done" also needs them to pass.
                 if attempt.outcome == Outcome::Done
                     && (!test_command.is_empty() || !checks.is_empty() || test_build.is_some())
                     && attempt.tests_passed == Some(false)
@@ -2842,7 +2842,7 @@ impl<'a> Loop<'a> {
                             let to = s.number.clone().unwrap_or_else(|| s.title.clone());
                             self.decide(
                                 "promise",
-                                "Qanuvi",
+                                "Jagnar",
                                 &format!("Step {k}"),
                                 &format!("carried to step {to}"),
                                 &format!("left for later: {what}"),
@@ -2910,7 +2910,7 @@ impl<'a> Loop<'a> {
         let _ = self.env.inbox_add(&item);
         self.decide(
             "review",
-            "Qanuvi",
+            "Jagnar",
             &format!("Step {}", number.as_deref().unwrap_or(title)),
             "on the review list",
             &format!("needs a person's eyes: {}", whats.join("; ")),
@@ -2977,7 +2977,7 @@ impl<'a> Loop<'a> {
                 }
                 self.decide(
                     "undo",
-                    "Qanuvi",
+                    "Jagnar",
                     &format!("Step {k}"),
                     &said,
                     "a failed step is undone, so the steps after it start from clean files",
@@ -2987,7 +2987,7 @@ impl<'a> Loop<'a> {
             Err(e) => {
                 self.decide(
                     "undo",
-                    "Qanuvi",
+                    "Jagnar",
                     &format!("Step {k}"),
                     "its changes stay",
                     &format!("they could not be undone: {e}"),
@@ -3014,7 +3014,7 @@ impl<'a> Loop<'a> {
         };
         let st = &self.run.steps[i];
         let message = format!(
-            "{}{}\n\nPlan {}, step done in a Qanuvi run.",
+            "{}{}\n\nPlan {}, step done in a Jagnar run.",
             st.number
                 .as_ref()
                 .map(|n| format!("Step {n}: "))
@@ -3033,11 +3033,11 @@ impl<'a> Loop<'a> {
                 self.branch = None;
                 self.decide(
                     "decided",
-                    "Qanuvi",
+                    "Jagnar",
                     "Git branch",
                     "no more commits in this run",
                     &format!(
-                        "committing step {k} failed: {e}. The work stays in the files; Qanuvi's own copies still undo failed steps"
+                        "committing step {k} failed: {e}. The work stays in the files; Jagnar's own copies still undo failed steps"
                     ),
                 );
             }
@@ -3232,7 +3232,7 @@ impl<'a> Loop<'a> {
     }
 
     /// When the usage limit this attempt met resets (milliseconds), or None when it met none.
-    /// A free try that ended on the free models' daily limit (Qanuvi core says so in the session).
+    /// A free try that ended on the free models' daily limit (Jagnar core says so in the session).
     fn free_daily_limit(&self, a: &Attempt) -> bool {
         !a.session_id.is_empty()
             && self
@@ -3381,7 +3381,7 @@ impl<'a> Loop<'a> {
         };
         self.decide(
             "health",
-            "Qanuvi",
+            "Jagnar",
             &format!("Step {step}"),
             if back {
                 "waited, then went on"
@@ -3640,7 +3640,7 @@ impl<'a> Loop<'a> {
         let _ = self.env.log_append(&g::facts_path(&self.s.file), &lines);
     }
 
-    /// API.md: what the plan added, from Qanuvi's code index for the files the step changed (no model tokens).
+    /// API.md: what the plan added, from Jagnar's code index for the files the step changed (no model tokens).
     fn update_api(&self, i: usize) {
         let code: Vec<String> = self.run.steps[i]
             .changed
@@ -3821,7 +3821,7 @@ impl<'a> Loop<'a> {
         any
     }
 
-    /// Questions the check left open that nobody answered in `limit_ms`: each is decided as "Let Qanuvi decide"
+    /// Questions the check left open that nobody answered in `limit_ms`: each is decided as "Let Jagnar decide"
     /// (the safer way, said in the step's summary), and the Inbox says so. Risky steps the owner chose to see first
     /// and blocked steps keep waiting. Says whether any was decided.
     fn decide_unanswered(&mut self, limit_ms: i64) -> bool {
@@ -3860,7 +3860,7 @@ impl<'a> Loop<'a> {
                     self.plan_name()
                 ),
                 text: format!(
-                    "No answer came in {mins} minutes, and nothing else in the run could go on. Qanuvi decided it the \
+                    "No answer came in {mins} minutes, and nothing else in the run could go on. Jagnar decided it the \
                      safer way and went on; the step's summary says what it chose.\n\n{}",
                     sentence_start(&why)
                 ),
@@ -3870,7 +3870,7 @@ impl<'a> Loop<'a> {
                 source: None,
             });
             self.sh.notice(format!(
-                "Step {k}: no answer in {mins} minutes, so Qanuvi decided it the safer way."
+                "Step {k}: no answer in {mins} minutes, so Jagnar decided it the safer way."
             ));
         }
         any
@@ -3893,7 +3893,7 @@ impl<'a> Loop<'a> {
             return false;
         }
         // n1: a typed answer is read before anything runs again (n2: a held step's too, every reply by meaning).
-        // "Let Qanuvi decide" with no words of their own has nothing to read.
+        // "Let Jagnar decide" with no words of their own has nothing to read.
         let typed = reply.choice == holdask::AnswerChoice::Go
             && !reply.text.is_empty()
             && reply.text != holdask::DECIDE_TEXT;
@@ -4348,7 +4348,7 @@ impl<'a> Loop<'a> {
                             // Nobody could answer: the plan's own word stands, the other steps go on.
                             self.decide(
                                 "set-aside",
-                                "Qanuvi",
+                                "Jagnar",
                                 &format!("Step {k}"),
                                 "other steps go on",
                                 "the decider could not answer; only what the plan says waits",
@@ -4677,7 +4677,7 @@ impl<'a> Loop<'a> {
                 super::check_more::keep_lessons(self.env, &lessons);
                 self.decide(
                     "lessons",
-                    "Qanuvi",
+                    "Jagnar",
                     "The check before the run",
                     "learned",
                     &lessons.join("; "),
@@ -4819,7 +4819,7 @@ fn new_step_run(s: &Step, replaces: Option<&str>) -> StepRun {
 }
 
 /// The owner's answer to a question the run asked (an Inbox item answered in any window). Today: "git cannot see",
-/// answered with Qanuvi's snapshots, changes the project's setting. Called by the core when an item is answered.
+/// answered with Jagnar's snapshots, changes the project's setting. Called by the core when an item is answered.
 pub fn on_answer(env: &dyn RunEnv, item: &crate::inbox::InboxItem) {
     let kind = item
         .source
@@ -4847,10 +4847,10 @@ pub fn on_answer(env: &dyn RunEnv, item: &crate::inbox::InboxItem) {
         env.memory_approve(&ids);
     }
     if kind == Some("changes-from")
-        && choice == Some("qanuvi")
+        && choice == Some("jagnar")
         && let Ok(mut s) = env.project_settings()
     {
-        s.changes_from = "qanuvi".into();
+        s.changes_from = "jagnar".into();
         let _ = env.set_project_settings(&s);
     }
     if kind == Some("hold") {

@@ -1,8 +1,8 @@
-//! Qanuvi without a window (Milestone 16): a master on a Linux server or VPS that the desktop app controls over SSH.
+//! Jagnar without a window (Milestone 16): a master on a Linux server or VPS that the desktop app controls over SSH.
 //!
-//! `qanuvi-master serve` runs in the background and keeps the work going (agent sessions continue when the desktop
+//! `jagnar-master serve` runs in the background and keeps the work going (agent sessions continue when the desktop
 //! disconnects; their output is stored). It listens only on 127.0.0.1, behind a token kept in a file only its user can
-//! read. `qanuvi-master --stdio` is what the desktop app starts through SSH: it starts the service when needed and
+//! read. `jagnar-master --stdio` is what the desktop app starts through SSH: it starts the service when needed and
 //! passes messages between SSH and the service. So there is no open port, and SSH's own sign-in protects the way in.
 //!
 //! Messages are JSON, one per line. The desktop sends `{"id": 1, "cmd": "git_status", "args": {"projectId": …}}` with
@@ -72,7 +72,7 @@ pub struct Master {
     /// The connections that follow what plans keep between runs (migration M5a: every window of This PC sees a
     /// change made in another, or by a run).
     plan_data_watchers: Arc<inbox_cmds::InboxWatchers>,
-    /// Its Qanuvi account (migration M2), kept in its own store.
+    /// Its Jagnar account (migration M2), kept in its own store.
     accounts: crate::account::Accounts,
     /// The servers this master connects to itself (migration M3b), the followers of their comings and goings, and
     /// why each away one is away.
@@ -81,11 +81,11 @@ pub struct Master {
     /// Windows following this master's project list: told when a project is added, removed or changed by anyone
     /// (its own terminal, another window), so an open window's list follows.
     projects_watchers: inbox_cmds::InboxWatchers,
-    /// s3: the project folders windows follow for changes made outside Qanuvi.
+    /// s3: the project folders windows follow for changes made outside Jagnar.
     file_watches: crate::file_watch::FileWatches,
     /// The desktop app's links to This PC's master (migration M4c): the tray's Open and Quit reach the app on them.
     app_links: inbox_cmds::InboxWatchers,
-    /// The tray's Quit question while it is up (t1): asked in Qanuvi's own dialog, answered on `app_quit_answer`.
+    /// The tray's Quit question while it is up (t1): asked in Jagnar's own dialog, answered on `app_quit_answer`.
     quit_question: quit_question::QuitQuestion,
     remote_errors: Mutex<std::collections::HashMap<String, String>>,
     /// Servers disconnected on purpose (finding z2): not connected again every minute until a connect asks for them
@@ -98,7 +98,7 @@ pub struct Master {
     /// This master itself, for the relay link (set once it is shared).
     me: std::sync::OnceLock<std::sync::Weak<Master>>,
     /// M5b: the plan runs the last master left going (their projects), and why it ended; resumed on their own
-    /// after a computer restart when Qanuvi starts with Windows.
+    /// after a computer restart when Jagnar starts with Windows.
     cut_off: Mutex<(String, Vec<String>)>,
     /// M8a: what its own look on the update channel found.
     updates: Arc<crate::master_update::Updates>,
@@ -107,7 +107,7 @@ pub struct Master {
     /// O1 (f): whether this machine was signed in when last looked at, and when (the credential store is read again
     /// after a few seconds, and at once after a sign-in or sign-out here).
     signed: Mutex<Option<(Instant, bool)>>,
-    /// O4: This PC's voice (the qanuvi-voice helper and the windows that follow it). Never on a server.
+    /// O4: This PC's voice (the jagnar-voice helper and the windows that follow it). Never on a server.
     voice: Arc<crate::voice::Voice>,
 }
 
@@ -185,7 +185,7 @@ impl Master {
         {
             eprintln!("{note}");
         }
-        let db = Db::open(&dir.join("qanuvi.db")).map_err(|e| e.to_string())?;
+        let db = Db::open(&dir.join("jagnar.db")).map_err(|e| e.to_string())?;
         let machine_id = crate::machine::lasting_id(dir);
         // Sessions and plan runs left running by a master that ended (M5a: This PC's too, they are all here now). The
         // runs say why when the last master said (an update, Quit, a restart).
@@ -215,7 +215,7 @@ impl Master {
                         kind: "master-crash".into(),
                         title: r["title"]
                             .as_str()
-                            .unwrap_or("Qanuvi's background part crashed")
+                            .unwrap_or("Jagnar's background part crashed")
                             .into(),
                         text: r["text"]
                             .as_str()
@@ -280,7 +280,7 @@ impl Master {
         me
     }
 
-    /// O1 (f): this machine has a kept sign-in to its Qanuvi account (the site is not asked: a site that cannot be
+    /// O1 (f): this machine has a kept sign-in to its Jagnar account (the site is not asked: a site that cannot be
     /// reached never locks anyone out; a sign-out the site tells is forgotten here, and that ends it).
     pub fn signed_in(&self) -> bool {
         let mut seen = self.signed.lock().unwrap_or_else(|e| e.into_inner());
@@ -334,7 +334,7 @@ impl Master {
         let db = &self.db;
         match cmd {
             "hello" => Ok(json!({
-                "name": "Qanuvi master",
+                "name": "Jagnar master",
                 "version": env!("CARGO_PKG_VERSION"),
                 "os": std::env::consts::OS,
                 "arch": std::env::consts::ARCH,
@@ -354,7 +354,7 @@ impl Master {
             // t1: the tray's Quit question, read by the app's question window and answered by the app's dialog.
             "app_quit_question" => Ok(self.quit_question_now()),
             "app_quit_answer" => Ok(self.quit_question_answer(args)),
-            // "Start Qanuvi when Windows starts" (M4c, renamed in M5b): only This PC's master starts at sign-in.
+            // "Start Jagnar when Windows starts" (M4c, renamed in M5b): only This PC's master starts at sign-in.
             "sign_in_start" => to(if self.app_data {
                 crate::sign_in_start::is_on()
             } else {
@@ -362,7 +362,7 @@ impl Master {
             }),
             "sign_in_start_set" => {
                 if !self.app_data {
-                    return Err("Only This PC's Qanuvi starts when you sign in.".into());
+                    return Err("Only This PC's Jagnar starts when you sign in.".into());
                 }
                 to(crate::sign_in_start::set(b(args, "on")))
             }
@@ -455,7 +455,7 @@ impl Master {
                 Ok(json!({"files": list, "truncated": truncated}))
             }
             "files_read" => to(files::read_file(&self.root(args)?, &s(args, "path"))),
-            // s3: changes in the project folder made outside Qanuvi, on the stream as they happen.
+            // s3: changes in the project folder made outside Jagnar, on the stream as they happen.
             "files_watch" => {
                 let root = self.root(args)?;
                 self.file_watches
@@ -540,8 +540,8 @@ impl Master {
                 &s(args, "text"),
             )),
             // A project's secrets (24z3 A3): names only, never values. A server build reads them from its
-            // environment (QANUVI_SECRET_<NAME>) and says where to set them; a desktop master uses its credential store.
-            // The machine's own Qanuvi account (migration M2): a browser sign-in begins and finishes here; the window
+            // environment (JAGNAR_SECRET_<NAME>) and says where to set them; a desktop master uses its credential store.
+            // The machine's own Jagnar account (migration M2): a browser sign-in begins and finishes here; the window
             // in between only opens the page and passes the one-time code on.
             "account_begin" => {
                 let (site, client) = crate::account::home();
@@ -885,8 +885,8 @@ impl Master {
                 Ok(Value::Null)
             }
             // Backups and the data folder (24z3 D3): the master's own, on by default like the desktop app's (in
-            // backups::master_default_dir: Documents on Windows/macOS, ~/qanuvi-backups on Linux); its pointer file is in its own data folder; the data folder itself is
-            // set where it starts (--data or QANUVI_MASTER_DATA), so Settings only shows it.
+            // backups::master_default_dir: Documents on Windows/macOS, ~/jagnar-backups on Linux); its pointer file is in its own data folder; the data folder itself is
+            // set where it starts (--data or JAGNAR_MASTER_DATA), so Settings only shows it.
             // ba1: on the app's own data these are This PC's backups, in the app's folder with its window storage,
             // where the daily job puts them (backup_place); the master's own folder showed other backups.
             "backups_info" => {
@@ -994,7 +994,7 @@ impl Master {
                     .insert(id.clone());
                 Ok(json!(id))
             }
-            "qanuvi_usage" => to(Ok(crate::usage::usage(watch::watched()))),
+            "jagnar_usage" => to(Ok(crate::usage::usage(watch::watched()))),
             // Start-up and Claude Code updates (24z3 D4): this master's own list, started with the master.
             "startup_start" => {
                 let items: Vec<crate::startup::Item> =
@@ -1088,7 +1088,7 @@ impl Master {
                 &self.dir,
                 &s(args, "name"),
             )),
-            // O1-M: synced memory through the Qanuvi account.
+            // O1-M: synced memory through the Jagnar account.
             "memory_account_status" => to(Ok(crate::memory_account::status(db))),
             "memory_account_on" => {
                 // ma1: the memory disk is the account from now on (the window set it before asking; a call from
@@ -1631,7 +1631,7 @@ impl Master {
             self.startup
                 .start_all(&crate::startup::items_from_settings(&settings));
         }
-        // M5b: Qanuvi cleans up after itself: test browser profiles left by a process that ended without its own
+        // M5b: Jagnar cleans up after itself: test browser profiles left by a process that ended without its own
         // cleanup, and (This PC) the updater's folders of updates already installed.
         std::thread::spawn({
             let app_data = self.app_data;
@@ -1662,7 +1662,7 @@ impl Master {
                 std::thread::sleep(Duration::from_secs(24 * 3600));
             }
         });
-        // M8a: its own look for a newer Qanuvi, two minutes after start, then every hour, with no window needed.
+        // M8a: its own look for a newer Jagnar, two minutes after start, then every hour, with no window needed.
         if crate::master_update::checks_by_itself() {
             let me = Arc::downgrade(self);
             std::thread::spawn(move || {
@@ -1673,7 +1673,7 @@ impl Master {
                     // O1-K: a newer knowledge release is looked for at the same time and taken by itself.
                     crate::knowledge_pack::check(&m.db, &*m.inbox_teller());
                     // M8c: "Download updates by themselves" on this master: it puts the update in itself, still
-                    // waiting for running work. M8d: This PC's whole install closes Qanuvi's windows, so while one is
+                    // waiting for running work. M8d: This PC's whole install closes Jagnar's windows, so while one is
                     // open its update is only downloaded and held ("Restart to update"); it goes in at a look with
                     // no window open.
                     if crate::master_update::auto_wanted(
@@ -1763,7 +1763,7 @@ impl Master {
         std::process::exit(code);
     }
 
-    /// M4c, the tray's "Open Qanuvi": a running app shows its window; with none, the app beside this master starts.
+    /// M4c, the tray's "Open Jagnar": a running app shows its window; with none, the app beside this master starts.
     pub fn open_app(&self) {
         self.open_app_at(None);
     }
@@ -1773,7 +1773,7 @@ impl Master {
         crate::voice::settings_of(&crate::settings::get_all(&self.db).unwrap_or_default())
     }
 
-    /// O4: the voice starts with Qanuvi when it was left on (This PC only).
+    /// O4: the voice starts with Jagnar when it was left on (This PC only).
     pub fn voice_start_if_on(&self) {
         if self.app_data && self.voice_settings()["on"] == true {
             self.voice_turn_on();
@@ -1790,10 +1790,10 @@ impl Master {
         self.voice.turn_on(&self.dir, self.voice_settings(), open);
     }
 
-    /// O4: the voice_* commands (This PC's own Qanuvi only).
+    /// O4: the voice_* commands (This PC's own Jagnar only).
     fn voice_cmd(&self, cmd: &str, args: &Value, stream: Streams) -> Result<Value, String> {
         if !self.app_data {
-            return Err("The voice is only on a desktop computer's own Qanuvi, not on a server.".into());
+            return Err("The voice is only on a desktop computer's own Jagnar, not on a server.".into());
         }
         match cmd {
             "voice_status" => Ok(self.voice.status(&self.dir, &self.voice_settings())),
@@ -1854,7 +1854,7 @@ impl Master {
         }
     }
 
-    /// Opens Qanuvi; started for a notification's item (M5a), it opens its Inbox there.
+    /// Opens Jagnar; started for a notification's item (M5a), it opens its Inbox there.
     pub fn open_app_at(&self, item: Option<String>) {
         if self.app_links.reach(&json!({"do": "show"})) > 0 {
             bring_app_forward();
@@ -1863,7 +1863,7 @@ impl Master {
         start_app(item);
     }
 
-    /// M4c, the tray's "Quit Qanuvi": the app's windows close first, as when closed by hand, then this master ends.
+    /// M4c, the tray's "Quit Jagnar": the app's windows close first, as when closed by hand, then this master ends.
     /// A window still open after 20 seconds (its closing was cancelled) keeps everything running.
     pub fn quit_all(&self) {
         // M5a: work going on here stops with it; said first, and nothing stops without a yes.
@@ -1880,8 +1880,8 @@ impl Master {
         if let Some(what) = work_text((agents, runs)) {
             let text = if runs > 0 {
                 format!(
-                    "Quitting Qanuvi stops {what} on this computer.\n\nGo on next time: the plan {} by itself when \
-                     Qanuvi starts again. Quit: {} for you to choose Resume.",
+                    "Quitting Jagnar stops {what} on this computer.\n\nGo on next time: the plan {} by itself when \
+                     Jagnar starts again. Quit: {} for you to choose Resume.",
                     if runs == 1 {
                         "run goes on"
                     } else {
@@ -1891,7 +1891,7 @@ impl Master {
                 )
             } else {
                 format!(
-                    "Quitting Qanuvi stops {what} on this computer. {they} can be resumed afterwards.\n\nQuit anyway?"
+                    "Quitting Jagnar stops {what} on this computer. {they} can be resumed afterwards.\n\nQuit anyway?"
                 )
             };
             match self.ask_quit(&text, runs > 0) {
@@ -1919,7 +1919,7 @@ impl Master {
     fn omniroute_look(&self) -> Option<Vec<crate::omniroute::Connection>> {
         let tell = self.inbox_teller();
         crate::omniroute::look(&self.db, &move |event: &str, value: Value| {
-            if event == "qanuvi-inbox" {
+            if event == "jagnar-inbox" {
                 tell(&value);
             }
         })
@@ -1950,7 +1950,7 @@ impl Master {
         }
     }
 
-    /// O1-D: one Inbox line that this machine was signed out of its Qanuvi account by the site.
+    /// O1-D: one Inbox line that this machine was signed out of its Jagnar account by the site.
     fn tell_signed_out(&self, site: &str) {
         let host = site
             .trim_start_matches("https://")
@@ -1960,7 +1960,7 @@ impl Master {
             kind: "account".into(),
             title: format!("Signed out from {host}"),
             text: format!(
-                "This machine was signed out of its Qanuvi account, on {host} or from another device. Sign in again under Settings, Account to use it here."
+                "This machine was signed out of its Jagnar account, on {host} or from another device. Sign in again under Settings, Account to use it here."
             ),
             key: Some("account-signed-out".into()),
             open: None,
@@ -1972,7 +1972,7 @@ impl Master {
         }
     }
 
-    /// O1-M: whether this machine's memory disk is its Qanuvi account.
+    /// O1-M: whether this machine's memory disk is its Jagnar account.
     pub(crate) fn memory_on_account(&self) -> bool {
         crate::memory_account::is_on(&crate::settings::get_all(&self.db).unwrap_or_default())
     }
@@ -2033,7 +2033,7 @@ impl Master {
     }
 
     /// A new Inbox item while no window follows This PC's master: told on the desktop by This PC's Notifications
-    /// settings, once; a click opens Qanuvi at it. With a window following, the app tells it (desktop.rs).
+    /// settings, once; a click opens Jagnar at it. With a window following, the app tells it (desktop.rs).
     #[cfg(feature = "desktop")]
     fn tell_when_alone(self: &Arc<Self>, change: &Value) {
         if !self.app_data || change["change"] != "add" || change["new"] != true {
@@ -2133,7 +2133,7 @@ impl Master {
 
     /// M8d: puts This PC's whole install in from the checked `installer`. The app's windows close first, as for the
     /// tray's Quit (their unsaved text is kept as drafts); then a helper waits for the app and this master to end and
-    /// runs the installer quietly, which replaces both and starts Qanuvi again (in the background when no window was
+    /// runs the installer quietly, which replaces both and starts Jagnar again (in the background when no window was
     /// open). A window that does not close stops the update; nothing changes then.
     ///
     /// L2: on Linux the helper puts the app's tarball into the user's home folder instead ([`linux_install_script`]).
@@ -2142,9 +2142,9 @@ impl Master {
             if cfg!(windows) {
                 Ok(installer_script(&[master, app], installer, background))
             } else if cfg!(target_os = "macos") {
-                // MU2: Qanuvi.app swapped where it is (the app's own bundle; the master is inside it).
+                // MU2: Jagnar.app swapped where it is (the app's own bundle; the master is inside it).
                 let bundle = app_bundle(app).ok_or(
-                    "Qanuvi does not run from an app bundle (Qanuvi.app), so this update cannot go in here.",
+                    "Jagnar does not run from an app bundle (Jagnar.app), so this update cannot go in here.",
                 )?;
                 Ok(mac_install_script(&[master, app], installer, &bundle, background))
             } else {
@@ -2156,22 +2156,22 @@ impl Master {
         })
     }
 
-    /// s18: the answer to "Install for this user": Qanuvi started from an unpacked tarball puts itself into the home
+    /// s18: the answer to "Install for this user": Jagnar started from an unpacked tarball puts itself into the home
     /// folder, as an update would (windows closed first, then started again from there with its menu entry).
     fn install_unpacked(&self) -> Result<(), String> {
         let (home, own) = linux_install_home()?;
         let app = crate::sign_in_start::app_exe()?;
-        // MU3: on a Mac, Qanuvi.app moves into an Applications folder.
+        // MU3: on a Mac, Jagnar.app moves into an Applications folder.
         if cfg!(target_os = "macos") {
             let from = mac_outside_applications(&app, &home)
-                .ok_or("Qanuvi is in the Applications folder already.")?;
+                .ok_or("Jagnar is in the Applications folder already.")?;
             let to = mac_applications_dir(&home);
             return self.put_whole_app_in(|master, app, background| {
                 Ok(mac_move_script(&[master, app], &from, &to, background))
             });
         }
         let from = unpacked_copy(&app, &home)
-            .ok_or("This Qanuvi is not an unpacked copy, so there is nothing to install.")?;
+            .ok_or("This Jagnar is not an unpacked copy, so there is nothing to install.")?;
         self.put_whole_app_in(|master, app, background| {
             Ok(linux_copy_script(
                 master, app, &from, background, &home, own,
@@ -2179,7 +2179,7 @@ impl Master {
         })
     }
 
-    /// s18: Qanuvi started on Linux from an unpacked tarball has no menu entry and no `qanuvi://` link handler until
+    /// s18: Jagnar started on Linux from an unpacked tarball has no menu entry and no `jagnar://` link handler until
     /// its first update. This PC's master asks once, in the Inbox, whether to install it for this user.
     fn offer_home_install(&self) {
         let mac = cfg!(target_os = "macos");
@@ -2196,7 +2196,7 @@ impl Master {
         let Ok(app) = crate::sign_in_start::app_exe() else {
             return;
         };
-        // MU3: on a Mac, a Qanuvi.app outside the Applications folders (the disk image, Downloads, macOS's
+        // MU3: on a Mac, a Jagnar.app outside the Applications folders (the disk image, Downloads, macOS's
         // read-only copy of a downloaded app) cannot update in place.
         let from = if mac {
             mac_outside_applications(&app, &home)
@@ -2211,10 +2211,10 @@ impl Master {
         }
         let (title, text, label) = if mac {
             (
-                "Move Qanuvi to Applications?",
+                "Move Jagnar to Applications?",
                 format!(
-                    "Qanuvi runs from {}, outside the Applications folder, so updates cannot go in there and it \
-                     may not be found in Launchpad. Moved, it updates in place. No password is needed. Qanuvi closes \
+                    "Jagnar runs from {}, outside the Applications folder, so updates cannot go in there and it \
+                     may not be found in Launchpad. Moved, it updates in place. No password is needed. Jagnar closes \
                      and opens again from Applications; the copy here (or the disk image) can be removed afterwards.",
                     from.display()
                 ),
@@ -2222,10 +2222,10 @@ impl Master {
             )
         } else {
             (
-                "Install Qanuvi for this user?",
+                "Install Jagnar for this user?",
                 format!(
-                    "Qanuvi runs from the unpacked folder {}. Installed, it gets an entry in the app menu, opens Qanuvi \
-                     links, and updates in place. No password is needed. Qanuvi closes and starts again from its new \
+                    "Jagnar runs from the unpacked folder {}. Installed, it gets an entry in the app menu, opens Jagnar \
+                     links, and updates in place. No password is needed. Jagnar closes and starts again from its new \
                      place; the unpacked folder can be deleted afterwards.",
                     from.display()
                 ),
@@ -2275,9 +2275,9 @@ impl Master {
                         kind_of: "problem".into(),
                         kind: "update".into(),
                         title: if cfg!(target_os = "macos") {
-                            "Qanuvi was not moved to Applications"
+                            "Jagnar was not moved to Applications"
                         } else {
-                            "Qanuvi was not installed for this user"
+                            "Jagnar was not installed for this user"
                         }
                         .into(),
                         text: e,
@@ -2311,7 +2311,7 @@ impl Master {
             let deadline = Instant::now() + Duration::from_secs(20);
             while self.app_links.reach(&json!({"do": "wait"})) > 0 {
                 if Instant::now() >= deadline {
-                    return Err("A Qanuvi window did not close, so the update did not go in. Close it, then choose Restart to update again.".into());
+                    return Err("A Jagnar window did not close, so the update did not go in. Close it, then choose Restart to update again.".into());
                 }
                 std::thread::sleep(Duration::from_millis(300));
             }
@@ -2377,7 +2377,7 @@ impl Master {
     }
 }
 
-/// m1 (Mac): the .app bundle a program runs from (…/Qanuvi.app/Contents/MacOS/qanuvi), if it runs from one.
+/// m1 (Mac): the .app bundle a program runs from (…/Jagnar.app/Contents/MacOS/jagnar), if it runs from one.
 pub(crate) fn app_bundle(exe: &Path) -> Option<PathBuf> {
     let macos = exe.parent()?;
     let contents = macos.parent()?;
@@ -2388,17 +2388,17 @@ pub(crate) fn app_bundle(exe: &Path) -> Option<PathBuf> {
     is_bundle.then(|| bundle.to_path_buf())
 }
 
-/// m1 (Mac): the master's own helper app inside Qanuvi.app. A program run from inside an app bundle counts as that
+/// m1 (Mac): the master's own helper app inside Jagnar.app. A program run from inside an app bundle counts as that
 /// app for macOS; with the master beside the app, the Dock, `open` and the tray brought the master forward and the
-/// window never opened. Its own bundle (dev.qanuvi.master, no Dock icon) keeps the two apart.
-pub(crate) const MAC_HELPER_APP: &str = "Qanuvi Master.app";
+/// window never opened. Its own bundle (dev.jagnar.master, no Dock icon) keeps the two apart.
+pub(crate) const MAC_HELPER_APP: &str = "Jagnar Master.app";
 
-/// m1: where the master sits in an app bundle (`Qanuvi.app/Contents/Helpers/Qanuvi Master.app/...`).
+/// m1: where the master sits in an app bundle (`Jagnar.app/Contents/Helpers/Jagnar Master.app/...`).
 pub(crate) fn mac_helper_master(app_bundle: &Path) -> PathBuf {
     app_bundle
         .join("Contents/Helpers")
         .join(MAC_HELPER_APP)
-        .join("Contents/MacOS/qanuvi-master")
+        .join("Contents/MacOS/jagnar-master")
 }
 
 /// m1: the app's program for a master in its helper app (the way back from `mac_helper_master`), if it is one.
@@ -2407,7 +2407,7 @@ pub(crate) fn mac_app_of_helper(master: &Path) -> Option<PathBuf> {
     let helpers = helper.parent()?;
     let contents = helpers.parent()?;
     (helpers.file_name()? == "Helpers" && contents.file_name()? == "Contents")
-        .then(|| contents.join("MacOS/qanuvi"))
+        .then(|| contents.join("MacOS/jagnar"))
 }
 
 /// The command that starts the app. m1 (Mac): through `open` when it runs from a .app bundle, so it comes to the
@@ -2460,7 +2460,7 @@ fn start_app(item: Option<String>) {
                 .stderr(std::process::Stdio::null())
                 .spawn();
             if let Err(e) = started {
-                eprintln!("Qanuvi could not start: {e}");
+                eprintln!("Jagnar could not start: {e}");
             }
         }
         Err(e) => eprintln!("{e}"),
@@ -2468,7 +2468,7 @@ fn start_app(item: Option<String>) {
 }
 
 /// M8d: the PowerShell line that waits (a minute at most) for every process running one of `programs` to end, then
-/// starts `installer` quietly as an update that starts Qanuvi again (`background`: without a window).
+/// starts `installer` quietly as an update that starts Jagnar again (`background`: without a window).
 pub fn installer_script(programs: &[&Path], installer: &Path, background: bool) -> String {
     let q = |p: &Path| format!("'{}'", p.display().to_string().replace('\'', "''"));
     let list: Vec<String> = programs.iter().map(|p| q(p)).collect();
@@ -2485,9 +2485,9 @@ pub fn installer_script(programs: &[&Path], installer: &Path, background: bool) 
 }
 
 /// L2: where Linux puts the app: the user's home folder (`own`: the user's real one, where a system-wide copy from the
-/// .deb is moved out of the way), or `QANUVI_INSTALL_HOME` for a test.
+/// .deb is moved out of the way), or `JAGNAR_INSTALL_HOME` for a test.
 fn linux_install_home() -> Result<(PathBuf, bool), String> {
-    match std::env::var_os("QANUVI_INSTALL_HOME").filter(|h| !h.is_empty()) {
+    match std::env::var_os("JAGNAR_INSTALL_HOME").filter(|h| !h.is_empty()) {
         Some(h) => Ok((PathBuf::from(h), false)),
         None => std::env::var_os("HOME")
             .filter(|h| !h.is_empty())
@@ -2500,8 +2500,8 @@ fn linux_install_home() -> Result<(PathBuf, bool), String> {
 const HOME_INSTALL_ASKED: &str = "home-install-asked";
 const HOME_INSTALL_KEY: &str = "home-install";
 
-/// s18: the folder of an unpacked Qanuvi tarball this `app` runs from, or None for an installed copy (the home
-/// folder's ~/.local/lib/qanuvi, a system-wide one in /usr or /opt), a build in the source tree, or a folder that
+/// s18: the folder of an unpacked Jagnar tarball this `app` runs from, or None for an installed copy (the home
+/// folder's ~/.local/lib/jagnar, a system-wide one in /usr or /opt), a build in the source tree, or a folder that
 /// does not hold both programs.
 pub fn unpacked_copy(app: &Path, home: &Path) -> Option<PathBuf> {
     if crate::data_location::from_source_path(app) {
@@ -2509,15 +2509,15 @@ pub fn unpacked_copy(app: &Path, home: &Path) -> Option<PathBuf> {
     }
     let dir = app.parent()?;
     let installed =
-        dir == home.join(".local/lib/qanuvi") || dir.starts_with("/usr") || dir.starts_with("/opt");
-    let whole = dir.join("qanuvi").is_file() && dir.join("qanuvi-master").is_file();
+        dir == home.join(".local/lib/jagnar") || dir.starts_with("/usr") || dir.starts_with("/opt");
+    let whole = dir.join("jagnar").is_file() && dir.join("jagnar-master").is_file();
     (!installed && whole).then(|| dir.to_path_buf())
 }
 
 /// MU2: the Mac helper, as `sh -c` runs it; the @NAMES@ are filled in by [`mac_install_script`]. Waits for the app and
-/// its master to end (ps; macOS has no /proc), unpacks the new Qanuvi.app beside the bundle, swaps it in, keeps the
-/// one before beside it as "<name>.prev" (hidden from Launchpad by the name), and opens Qanuvi again. A tarball that
-/// does not unpack into a Qanuvi.app changes nothing and opens the old one again.
+/// its master to end (ps; macOS has no /proc), unpacks the new Jagnar.app beside the bundle, swaps it in, keeps the
+/// one before beside it as "<name>.prev" (hidden from Launchpad by the name), and opens Jagnar again. A tarball that
+/// does not unpack into a Jagnar.app changes nothing and opens the old one again.
 const MAC_INSTALL: &str = r#"n=0
 while [ $n -lt 120 ]; do
   busy=
@@ -2528,21 +2528,21 @@ done
 app=@BUNDLE@
 new="$app.new"
 rm -rf "$new"
-if ! { mkdir -p "$new" && @UNPACK@ && [ -x "$new/Qanuvi.app/Contents/MacOS/qanuvi" ]; }; then
+if ! { mkdir -p "$new" && @UNPACK@ && [ -x "$new/Jagnar.app/Contents/MacOS/jagnar" ]; }; then
   rm -rf "$new"
   open -a @OLD_APP@ @ARGS@ >/dev/null 2>&1
   exit 1
 fi
-xattr -dr com.apple.quarantine "$new/Qanuvi.app" >/dev/null 2>&1
+xattr -dr com.apple.quarantine "$new/Jagnar.app" >/dev/null 2>&1
 rm -rf "$app.prev"
 [ -d "$app" ] && mv "$app" "$app.prev"
-mv "$new/Qanuvi.app" "$app"
+mv "$new/Jagnar.app" "$app"
 rm -rf "$new"
 open -a "$app" @ARGS@ >/dev/null 2>&1
 "#;
 
 /// MU2: the shell lines that wait (a minute at most) for `programs` (the app and its master) to end, put the
-/// checked `tarball`'s Qanuvi.app in place of `bundle`, and open Qanuvi again (`background`: without a window).
+/// checked `tarball`'s Jagnar.app in place of `bundle`, and open Jagnar again (`background`: without a window).
 pub fn mac_install_script(
     programs: &[&Path],
     tarball: &Path,
@@ -2553,12 +2553,12 @@ pub fn mac_install_script(
     mac_put_in_script(programs, &unpack, bundle, bundle, background)
 }
 
-/// MU3: the same helper moving Qanuvi into an Applications folder: the running `from` bundle (the disk image,
-/// Downloads, macOS's read-only translocated copy) is copied to `<to_dir>/Qanuvi.app` (one there before kept as
-/// .prev), and Qanuvi opens again from there. A copy that fails opens the old one again.
+/// MU3: the same helper moving Jagnar into an Applications folder: the running `from` bundle (the disk image,
+/// Downloads, macOS's read-only translocated copy) is copied to `<to_dir>/Jagnar.app` (one there before kept as
+/// .prev), and Jagnar opens again from there. A copy that fails opens the old one again.
 pub fn mac_move_script(programs: &[&Path], from: &Path, to_dir: &Path, background: bool) -> String {
-    let unpack = format!("ditto {} \"$new/Qanuvi.app\"", shell_quote(from));
-    let bundle = to_dir.join("Qanuvi.app");
+    let unpack = format!("ditto {} \"$new/Jagnar.app\"", shell_quote(from));
+    let bundle = to_dir.join("Jagnar.app");
     mac_put_in_script(programs, &unpack, &bundle, from, background)
 }
 
@@ -2585,7 +2585,7 @@ fn mac_put_in_script(
         )
 }
 
-/// MU3: the Qanuvi.app this `app` runs from when it is not in an Applications folder (/Applications or the user's
+/// MU3: the Jagnar.app this `app` runs from when it is not in an Applications folder (/Applications or the user's
 /// ~/Applications), or None (there already, a test build in the source tree, or no app bundle).
 pub fn mac_outside_applications(app: &Path, home: &Path) -> Option<PathBuf> {
     if crate::data_location::from_source_path(app) {
@@ -2597,11 +2597,11 @@ pub fn mac_outside_applications(app: &Path, home: &Path) -> Option<PathBuf> {
     (!in_apps).then_some(bundle)
 }
 
-/// MU3: where Qanuvi.app goes: /Applications when this user may write there (administrators can, without a
+/// MU3: where Jagnar.app goes: /Applications when this user may write there (administrators can, without a
 /// password), else the user's own ~/Applications.
 fn mac_applications_dir(home: &Path) -> PathBuf {
     let system = Path::new("/Applications");
-    let probe = system.join(format!(".qanuvi-write-check-{}", std::process::id()));
+    let probe = system.join(format!(".jagnar-write-check-{}", std::process::id()));
     let writable = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -2625,9 +2625,9 @@ while [ $n -lt 120 ]; do
   [ -z "$busy" ] && break
   n=$((n + 1)); sleep 0.5
 done
-lib=@HOME@/.local/lib/qanuvi
+lib=@HOME@/.local/lib/jagnar
 rm -rf "$lib.new"
-if ! { mkdir -p "$lib.new" && @UNPACK@ && [ -x "$lib.new/qanuvi" ] && [ -x "$lib.new/qanuvi-master" ]; }; then
+if ! { mkdir -p "$lib.new" && @UNPACK@ && [ -x "$lib.new/jagnar" ] && [ -x "$lib.new/jagnar-master" ]; }; then
   rm -rf "$lib.new"
   @OLD_APP@ @FLAG@ </dev/null >/dev/null 2>&1 &
   exit 1
@@ -2638,23 +2638,23 @@ mv "$lib.new" "$lib"
 apps=@HOME@/.local/share/applications
 icons=@HOME@/.local/share/icons/hicolor/128x128/apps
 mkdir -p @HOME@/.local/bin "$apps" "$icons"
-ln -sfn "$lib/qanuvi" @HOME@/.local/bin/qanuvi
-[ -f "$lib/qanuvi.png" ] && cp -f "$lib/qanuvi.png" "$icons/qanuvi.png"
-printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Qanuvi' 'Comment=Qanuvi' "Exec=\"$lib/qanuvi\" %u" 'Icon=qanuvi' 'Terminal=false' 'Categories=Development;' 'MimeType=x-scheme-handler/qanuvi;' 'StartupWMClass=qanuvi' > "$apps/Qanuvi.desktop"
+ln -sfn "$lib/jagnar" @HOME@/.local/bin/jagnar
+[ -f "$lib/jagnar.png" ] && cp -f "$lib/jagnar.png" "$icons/jagnar.png"
+printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Jagnar' 'Comment=Jagnar' "Exec=\"$lib/jagnar\" %u" 'Icon=jagnar' 'Terminal=false' 'Categories=Development;' 'MimeType=x-scheme-handler/jagnar;' 'StartupWMClass=jagnar' > "$apps/Jagnar.desktop"
 update-desktop-database "$apps" >/dev/null 2>&1
-xdg-mime default Qanuvi.desktop x-scheme-handler/qanuvi >/dev/null 2>&1
-"$lib/qanuvi" @FLAG@ </dev/null >/dev/null 2>&1 &
-asked=@HOME@/.local/lib/qanuvi-system-copy-asked
-if @OWN@ && [ ! -e "$asked" ] && dpkg-query -W -f='${Status}' qanuvi 2>/dev/null | grep -q 'ok installed'; then
+xdg-mime default Jagnar.desktop x-scheme-handler/jagnar >/dev/null 2>&1
+"$lib/jagnar" @FLAG@ </dev/null >/dev/null 2>&1 &
+asked=@HOME@/.local/lib/jagnar-system-copy-asked
+if @OWN@ && [ ! -e "$asked" ] && dpkg-query -W -f='${Status}' jagnar 2>/dev/null | grep -q 'ok installed'; then
   touch "$asked"
   sleep 5
-  pkexec dpkg -r qanuvi >/dev/null 2>&1
+  pkexec dpkg -r jagnar >/dev/null 2>&1
 fi
 "#;
 
 /// L2: the shell lines that wait (a minute at most) for the app and its master (`master`, `app`: the programs they run
-/// from) to end, unpack the checked `tarball` into `home`/.local/lib/qanuvi (the one before kept as `.prev`), link
-/// ~/.local/bin/qanuvi, write the app's menu entry and `qanuvi://` link handler, and start Qanuvi again from there
+/// from) to end, unpack the checked `tarball` into `home`/.local/lib/jagnar (the one before kept as `.prev`), link
+/// ~/.local/bin/jagnar, write the app's menu entry and `jagnar://` link handler, and start Jagnar again from there
 /// (`background`: without a window). A tarball that does not unpack changes nothing and starts the old app again.
 /// `own` (the user's real home): the first time, a system-wide copy from the .deb is removed (the system asks for the
 /// password once; refused, it stays and the home-folder copy is the one the menu and the sign-in start use).
@@ -2670,8 +2670,8 @@ pub fn linux_install_script(
     linux_put_in_script(master, app, &unpack, background, home, own)
 }
 
-/// s18: the same helper for a Qanuvi started from an unpacked tarball: its folder `from` is copied into the home
-/// folder (the menu entry and link handler written as for an update), and Qanuvi starts again from there. The
+/// s18: the same helper for a Jagnar started from an unpacked tarball: its folder `from` is copied into the home
+/// folder (the menu entry and link handler written as for an update), and Jagnar starts again from there. The
 /// unpacked folder itself stays as it is.
 pub fn linux_copy_script(
     master: &Path,
@@ -2761,14 +2761,14 @@ pub fn work_text((agents, runs): (i64, usize)) -> Option<String> {
 }
 
 /// Asks before the tray's Quit stops work (M5a). Yes quits; anything else keeps it all running. Since t1 only when
-/// Qanuvi's own question window cannot start (the app's program is missing).
+/// Jagnar's own question window cannot start (the app's program is missing).
 #[cfg(all(windows, feature = "desktop"))]
 fn confirm_quit(text: &str) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         IDYES, MB_ICONWARNING, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MessageBoxW,
     };
     let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
-    let (text, title) = (wide(text), wide("Quit Qanuvi"));
+    let (text, title) = (wide(text), wide("Quit Jagnar"));
     // SAFETY: both strings are NUL-terminated UTF-16 that live for the call; no owner window.
     let answer = unsafe {
         MessageBoxW(
@@ -2781,14 +2781,14 @@ fn confirm_quit(text: &str) -> bool {
     answer == IDYES
 }
 
-/// No box to ask with here when Qanuvi's own question window cannot start: the tray's Quit goes on.
+/// No box to ask with here when Jagnar's own question window cannot start: the tray's Quit goes on.
 #[cfg(not(all(windows, feature = "desktop")))]
 fn confirm_quit(_text: &str) -> bool {
     true
 }
 
 /// The file the desktop app keeps in its own data folder (24z3 D6), so a master service opened on it knows it is This PC.
-const APP_MARK: &str = "qanuvi-app.mark";
+const APP_MARK: &str = "jagnar-app.mark";
 
 /// The account store of a master on a data folder: This PC's own names on the desktop app's data, else its own.
 fn accounts_for(dir: &Path, machine_id: &str, app_data: bool) -> crate::account::Accounts {
@@ -2799,13 +2799,13 @@ fn accounts_for(dir: &Path, machine_id: &str, app_data: bool) -> crate::account:
     }
 }
 
-/// The account of the master on a data folder, for `qanuvi-master login` and `logout`.
+/// The account of the master on a data folder, for `jagnar-master login` and `logout`.
 pub fn accounts_at(dir: &Path) -> crate::account::Accounts {
     let _ = std::fs::create_dir_all(dir);
     accounts_for(dir, &crate::machine::lasting_id(dir), on_app_data(dir))
 }
 
-/// O1-D, after `qanuvi-master login`: the server shows on the account's devices list at once. Quiet on failure (the
+/// O1-D, after `jagnar-master login`: the server shows on the account's devices list at once. Quiet on failure (the
 /// running master reports again within the hour).
 pub fn report_device_at(dir: &Path) {
     let (site, client) = crate::account::home();
@@ -2821,7 +2821,7 @@ pub fn mark_app_data(dir: &Path) {
     if !file.is_file() {
         let _ = std::fs::write(
             file,
-            "This folder is the Qanuvi desktop app's own data. A master service opened on it is This PC.\n",
+            "This folder is the Jagnar desktop app's own data. A master service opened on it is This PC.\n",
         );
     }
 }
@@ -2830,8 +2830,8 @@ fn on_app_data(dir: &Path) -> bool {
     dir.join(APP_MARK).is_file()
 }
 
-/// h3: the data folder of a `qanuvi-master` started without --data. On a computer with the desktop app it is the app's
-/// own folder (where the user moved it, if so), so "qanuvi-master status" there answers about This PC instead of
+/// h3: the data folder of a `jagnar-master` started without --data. On a computer with the desktop app it is the app's
+/// own folder (where the user moved it, if so), so "jagnar-master status" there answers about This PC instead of
 /// starting a second, empty master (which also held the next update back). A server without the app, or a computer
 /// whose own master folder is in use already, keeps the master default.
 pub fn default_data_dir() -> PathBuf {
@@ -2843,7 +2843,7 @@ fn pick_default_dir(app_base: &Path, master_default: &Path) -> PathBuf {
     let app = crate::data_location::read(app_base)
         .dir
         .unwrap_or_else(|| app_base.to_path_buf());
-    if on_app_data(&app) && !master_default.join("qanuvi.db").is_file() {
+    if on_app_data(&app) && !master_default.join("jagnar.db").is_file() {
         app
     } else {
         master_default.to_path_buf()
@@ -2851,11 +2851,11 @@ fn pick_default_dir(app_base: &Path, master_default: &Path) -> PathBuf {
 }
 
 /// What shows This PC's master's tray icon and answers it until the master ends (migration M4c). Only the desktop
-/// build's `qanuvi-master` program has one (it links the tray; the library and its tests do not). M5b: the tray
+/// build's `jagnar-master` program has one (it links the tray; the library and its tests do not). M5b: the tray
 /// belongs to the watcher, so it stays while a crashed core starts again.
 pub type Tray = fn(Arc<Watch>) -> !;
 
-/// `qanuvi-master serve` (M5b): the watcher of this data folder's core, until the core ends cleanly. `tray`: shown
+/// `jagnar-master serve` (M5b): the watcher of this data folder's core, until the core ends cleanly. `tray`: shown
 /// when this master is This PC's. One watcher per data folder; a second one leaves it to the first.
 pub fn serve(dir: &Path, tray: Option<Tray>) -> Result<(), String> {
     crate::login_path::adopt();
@@ -2898,7 +2898,7 @@ fn note_state(m: &Master) {
     let _ = std::fs::write(watch::state_file(&m.dir), v.to_string());
 }
 
-/// `qanuvi-master core`: the master that does the work, until it is stopped (started by its watcher, M5b).
+/// `jagnar-master core`: the master that does the work, until it is stopped (started by its watcher, M5b).
 pub fn serve_core(dir: &Path) -> Result<(), String> {
     // s5: the login shell's PATH (nvm, fnm...) before anything here looks for a program.
     crate::login_path::adopt();
@@ -3035,10 +3035,10 @@ fn start_service(dir: &Path, after: Option<u32>) -> Result<(), String> {
     spawn_service(&exe, dir, after)
 }
 
-/// The master program next to the running one (the desktop app ships `qanuvi-master` beside `qanuvi`).
+/// The master program next to the running one (the desktop app ships `jagnar-master` beside `jagnar`).
 pub fn master_exe_beside_me() -> Result<PathBuf, String> {
     let exe = crate::data_location::current_exe().map_err(|e| e.to_string())?;
-    // m1 (Mac): the master is its own helper app inside Qanuvi.app.
+    // m1 (Mac): the master is its own helper app inside Jagnar.app.
     if cfg!(target_os = "macos")
         && let Some(helper) = app_bundle(&exe).map(|b| mac_helper_master(&b))
         && helper.is_file()
@@ -3046,15 +3046,15 @@ pub fn master_exe_beside_me() -> Result<PathBuf, String> {
         return Ok(helper);
     }
     let master = exe.with_file_name(if cfg!(windows) {
-        "qanuvi-master.exe"
+        "jagnar-master.exe"
     } else {
-        "qanuvi-master"
+        "jagnar-master"
     });
     if master.is_file() {
         Ok(master)
     } else {
         Err(format!(
-            "The master program was not found next to Qanuvi ({}).",
+            "The master program was not found next to Jagnar ({}).",
             master.display()
         ))
     }
@@ -3266,7 +3266,7 @@ pub fn ensure_service(dir: &Path) -> Result<(TcpStream, String), String> {
     Err("The master service did not start in 10 seconds.".into())
 }
 
-/// `qanuvi-master --stdio`: passes messages between standard input/output (the SSH connection) and the service.
+/// `jagnar-master --stdio`: passes messages between standard input/output (the SSH connection) and the service.
 /// `window`: the desktop app's own link to This PC (O1 f: its calls are gated); else another master over SSH.
 pub fn stdio_bridge(dir: &Path, window: bool) -> Result<(), String> {
     let (stream, token) = ensure_service(dir)?;
@@ -3336,7 +3336,7 @@ pub fn this_pc_call(dir: &Path, cmd: &str, args: Value) -> Result<Value, String>
 }
 
 /// M4b: follows the Inbox of This PC's master (what its own jobs add, such as the OmniRoute watch's sign-ins to
-/// renew) and hands each change to `on`, in the payload of the app's "qanuvi-inbox" event. Kept up while `go` says
+/// renew) and hands each change to `on`, in the payload of the app's "jagnar-inbox" event. Kept up while `go` says
 /// so: when the master restarts or is not up yet it tries again every 3 seconds.
 pub fn follow_this_pc_inbox(dir: &Path, go: impl Fn() -> bool, on: impl Fn(Value)) {
     follow_this_pc(dir, "inbox_watch", go, on)
@@ -3404,34 +3404,34 @@ mod tests {
     /// m1: only a program inside Something.app/Contents/MacOS counts as a Mac app bundle.
     #[test]
     fn app_bundle_found_only_inside_a_dot_app() {
-        let p = Path::new("/Applications/Qanuvi.app/Contents/MacOS/qanuvi");
+        let p = Path::new("/Applications/Jagnar.app/Contents/MacOS/jagnar");
         assert_eq!(
             app_bundle(p),
-            Some(PathBuf::from("/Applications/Qanuvi.app"))
+            Some(PathBuf::from("/Applications/Jagnar.app"))
         );
         assert_eq!(
-            app_bundle(Path::new("/home/u/.local/lib/qanuvi/qanuvi")),
+            app_bundle(Path::new("/home/u/.local/lib/jagnar/jagnar")),
             None
         );
         assert_eq!(
-            app_bundle(Path::new("/x/Qanuvi/Contents/MacOS/qanuvi")),
+            app_bundle(Path::new("/x/Jagnar/Contents/MacOS/jagnar")),
             None
         );
-        assert_eq!(app_bundle(Path::new("qanuvi")), None);
+        assert_eq!(app_bundle(Path::new("jagnar")), None);
     }
 
     /// MU2: the Mac helper's lines name the programs to wait for, the bundle and the tarball, quoted.
     #[test]
     fn mac_install_script_names_its_parts() {
         let s = mac_install_script(
-            &[Path::new("/A p/Qanuvi.app/Contents/MacOS/qanuvi")],
-            Path::new("/u/up/Qanuvi_0.2.0_mac.tar.gz"),
-            Path::new("/A p/Qanuvi.app"),
+            &[Path::new("/A p/Jagnar.app/Contents/MacOS/jagnar")],
+            Path::new("/u/up/Jagnar_0.2.0_mac.tar.gz"),
+            Path::new("/A p/Jagnar.app"),
             true,
         );
-        assert!(s.contains("grep -qxF -e '/A p/Qanuvi.app/Contents/MacOS/qanuvi'"));
-        assert!(s.contains("app='/A p/Qanuvi.app'"));
-        assert!(s.contains("tar -xzf '/u/up/Qanuvi_0.2.0_mac.tar.gz'"));
+        assert!(s.contains("grep -qxF -e '/A p/Jagnar.app/Contents/MacOS/jagnar'"));
+        assert!(s.contains("app='/A p/Jagnar.app'"));
+        assert!(s.contains("tar -xzf '/u/up/Jagnar_0.2.0_mac.tar.gz'"));
         assert!(s.contains("--args --background"));
         assert!(
             !mac_install_script(&[], Path::new("/t"), Path::new("/b"), false)
@@ -3444,26 +3444,26 @@ mod tests {
     #[test]
     fn mac_install_script_swaps_the_bundle() {
         let d = tempfile::tempdir().unwrap();
-        let bundle = d.path().join("Qanuvi.app");
+        let bundle = d.path().join("Jagnar.app");
         let program = |root: &Path, says: &str| {
             let macos = root.join("Contents/MacOS");
             std::fs::create_dir_all(&macos).unwrap();
-            std::fs::write(macos.join("qanuvi"), format!("#!/bin/sh\necho {says}\n")).unwrap();
+            std::fs::write(macos.join("jagnar"), format!("#!/bin/sh\necho {says}\n")).unwrap();
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(macos.join("qanuvi"), std::fs::Permissions::from_mode(0o755))
+            std::fs::set_permissions(macos.join("jagnar"), std::fs::Permissions::from_mode(0o755))
                 .unwrap();
         };
         program(&bundle, "old");
         let build = d.path().join("build");
-        program(&build.join("Qanuvi.app"), "new");
-        let tar = d.path().join("Qanuvi_9.9.9_mac.tar.gz");
+        program(&build.join("Jagnar.app"), "new");
+        let tar = d.path().join("Jagnar_9.9.9_mac.tar.gz");
         assert!(
             std::process::Command::new("tar")
                 .arg("-czf")
                 .arg(&tar)
                 .arg("-C")
                 .arg(&build)
-                .arg("Qanuvi.app")
+                .arg("Jagnar.app")
                 .status()
                 .unwrap()
                 .success()
@@ -3479,11 +3479,11 @@ mod tests {
         };
         let nobody = d.path().join("nobody-runs-this");
         assert!(run(mac_install_script(&[&nobody], &tar, &bundle, false)).success());
-        let now = std::fs::read_to_string(bundle.join("Contents/MacOS/qanuvi")).unwrap();
+        let now = std::fs::read_to_string(bundle.join("Contents/MacOS/jagnar")).unwrap();
         assert!(now.contains("new"), "{now}");
-        let prev = d.path().join("Qanuvi.app.prev/Contents/MacOS/qanuvi");
+        let prev = d.path().join("Jagnar.app.prev/Contents/MacOS/jagnar");
         assert!(std::fs::read_to_string(prev).unwrap().contains("old"));
-        // A tarball that is not a Qanuvi.app: nothing changes.
+        // A tarball that is not a Jagnar.app: nothing changes.
         let bad = d.path().join("bad.tar.gz");
         std::fs::write(d.path().join("x.txt"), "x").unwrap();
         std::process::Command::new("tar")
@@ -3496,60 +3496,60 @@ mod tests {
             .unwrap();
         assert!(!run(mac_install_script(&[&nobody], &bad, &bundle, false)).success());
         assert!(
-            std::fs::read_to_string(bundle.join("Contents/MacOS/qanuvi"))
+            std::fs::read_to_string(bundle.join("Contents/MacOS/jagnar"))
                 .unwrap()
                 .contains("new")
         );
-        assert!(!d.path().join("Qanuvi.app.new").exists());
+        assert!(!d.path().join("Jagnar.app.new").exists());
     }
 
-    /// MU3: only a Qanuvi.app outside both Applications folders is offered the move; test builds never.
+    /// MU3: only a Jagnar.app outside both Applications folders is offered the move; test builds never.
     #[test]
     fn mac_outside_applications_finds_only_stray_copies() {
         let home = Path::new("/Users/u");
-        let exe = |b: &str| PathBuf::from(format!("{b}/Contents/MacOS/qanuvi"));
+        let exe = |b: &str| PathBuf::from(format!("{b}/Contents/MacOS/jagnar"));
         assert_eq!(
-            mac_outside_applications(&exe("/Volumes/Qanuvi/Qanuvi.app"), home),
-            Some(PathBuf::from("/Volumes/Qanuvi/Qanuvi.app"))
+            mac_outside_applications(&exe("/Volumes/Jagnar/Jagnar.app"), home),
+            Some(PathBuf::from("/Volumes/Jagnar/Jagnar.app"))
         );
-        assert!(mac_outside_applications(&exe("/Users/u/Downloads/Qanuvi.app"), home).is_some());
+        assert!(mac_outside_applications(&exe("/Users/u/Downloads/Jagnar.app"), home).is_some());
         assert!(
             mac_outside_applications(
-                &exe("/private/var/folders/x/AppTranslocation/A/d/Qanuvi.app"),
+                &exe("/private/var/folders/x/AppTranslocation/A/d/Jagnar.app"),
                 home
             )
             .is_some()
         );
         assert_eq!(
-            mac_outside_applications(&exe("/Applications/Qanuvi.app"), home),
+            mac_outside_applications(&exe("/Applications/Jagnar.app"), home),
             None
         );
         assert_eq!(
-            mac_outside_applications(&exe("/Users/u/Applications/Qanuvi.app"), home),
+            mac_outside_applications(&exe("/Users/u/Applications/Jagnar.app"), home),
             None
         );
         assert_eq!(
             mac_outside_applications(
-                &exe("/Users/u/src/q/target/release/bundle/macos/Qanuvi.app"),
+                &exe("/Users/u/src/q/target/release/bundle/macos/Jagnar.app"),
                 home
             ),
             None
         );
         assert_eq!(
-            mac_outside_applications(Path::new("/usr/local/bin/qanuvi"), home),
+            mac_outside_applications(Path::new("/usr/local/bin/jagnar"), home),
             None
         );
         let s = mac_move_script(
             &[],
-            Path::new("/Volumes/Q/Qanuvi.app"),
+            Path::new("/Volumes/Q/Jagnar.app"),
             Path::new("/Applications"),
             false,
         );
-        assert!(s.contains("ditto '/Volumes/Q/Qanuvi.app' \"$new/Qanuvi.app\""));
-        let to = shell_quote(&Path::new("/Applications").join("Qanuvi.app"));
+        assert!(s.contains("ditto '/Volumes/Q/Jagnar.app' \"$new/Jagnar.app\""));
+        let to = shell_quote(&Path::new("/Applications").join("Jagnar.app"));
         assert!(s.contains(&format!("app={to}")));
         assert!(
-            s.contains("open -a '/Volumes/Q/Qanuvi.app'"),
+            s.contains("open -a '/Volumes/Q/Jagnar.app'"),
             "a failed copy opens the old one"
         );
     }
@@ -3559,12 +3559,12 @@ mod tests {
     #[test]
     fn mac_move_script_copies_the_bundle() {
         let d = tempfile::tempdir().unwrap();
-        let from = d.path().join("Downloads/Qanuvi.app");
+        let from = d.path().join("Downloads/Jagnar.app");
         let macos = from.join("Contents/MacOS");
         std::fs::create_dir_all(&macos).unwrap();
-        std::fs::write(macos.join("qanuvi"), "#!/bin/sh\necho moved\n").unwrap();
+        std::fs::write(macos.join("jagnar"), "#!/bin/sh\necho moved\n").unwrap();
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(macos.join("qanuvi"), std::fs::Permissions::from_mode(0o755))
+        std::fs::set_permissions(macos.join("jagnar"), std::fs::Permissions::from_mode(0o755))
             .unwrap();
         let apps = d.path().join("Applications");
         let nobody = d.path().join("nobody-runs-this");
@@ -3580,7 +3580,7 @@ mod tests {
                 .unwrap()
                 .success()
         );
-        let now = std::fs::read_to_string(apps.join("Qanuvi.app/Contents/MacOS/qanuvi")).unwrap();
+        let now = std::fs::read_to_string(apps.join("Jagnar.app/Contents/MacOS/jagnar")).unwrap();
         assert!(now.contains("moved"));
         assert!(
             from.exists(),
@@ -3588,36 +3588,36 @@ mod tests {
         );
     }
 
-    /// m1: the master's helper app inside Qanuvi.app, and the way back to the app's program.
+    /// m1: the master's helper app inside Jagnar.app, and the way back to the app's program.
     #[test]
     fn mac_helper_master_and_back() {
-        let master = mac_helper_master(Path::new("/Applications/Qanuvi.app"));
+        let master = mac_helper_master(Path::new("/Applications/Jagnar.app"));
         assert_eq!(
             master,
             PathBuf::from(
-                "/Applications/Qanuvi.app/Contents/Helpers/Qanuvi Master.app/Contents/MacOS/qanuvi-master"
+                "/Applications/Jagnar.app/Contents/Helpers/Jagnar Master.app/Contents/MacOS/jagnar-master"
             )
         );
         assert_eq!(
             mac_app_of_helper(&master),
             Some(PathBuf::from(
-                "/Applications/Qanuvi.app/Contents/MacOS/qanuvi"
+                "/Applications/Jagnar.app/Contents/MacOS/jagnar"
             ))
         );
         // A master beside the app (Linux, Windows, an old Mac layout) is no helper.
         assert_eq!(
             mac_app_of_helper(Path::new(
-                "/Applications/Qanuvi.app/Contents/MacOS/qanuvi-master"
+                "/Applications/Jagnar.app/Contents/MacOS/jagnar-master"
             )),
             None
         );
     }
 
-    /// h3: a plain "qanuvi-master status" on a computer with the app talks to the app's master, not a new empty one.
+    /// h3: a plain "jagnar-master status" on a computer with the app talks to the app's master, not a new empty one.
     #[test]
     fn a_master_started_without_a_folder_uses_the_apps_data_when_the_app_is_here() {
         let t = tempfile::tempdir().unwrap();
-        let (app, own) = (t.path().join("dev.qanuvi.desktop"), t.path().join("qanuvi"));
+        let (app, own) = (t.path().join("dev.jagnar.desktop"), t.path().join("jagnar"));
         // A server without the app: its own default.
         assert_eq!(pick_default_dir(&app, &own), own);
         // The app has run here: its folder.
@@ -3625,7 +3625,7 @@ mod tests {
         mark_app_data(&app);
         assert_eq!(pick_default_dir(&app, &own), app);
         // The app's data moved elsewhere: there.
-        let moved = t.path().join("D-drive/qanuvi");
+        let moved = t.path().join("D-drive/jagnar");
         std::fs::create_dir_all(&moved).unwrap();
         mark_app_data(&moved);
         let loc = crate::data_location::Location {
@@ -3636,7 +3636,7 @@ mod tests {
         assert_eq!(pick_default_dir(&app, &own), moved);
         // A master of its own was set up on this computer before: it stays that one.
         std::fs::create_dir_all(&own).unwrap();
-        std::fs::write(own.join("qanuvi.db"), "").unwrap();
+        std::fs::write(own.join("jagnar.db"), "").unwrap();
         assert_eq!(pick_default_dir(&app, &own), own);
     }
 
@@ -3703,24 +3703,24 @@ mod tests {
     // M8d: the helper waits for the app and This PC's master to end, then runs the installer quietly as an update.
     #[test]
     fn the_installer_helper_waits_for_both_programs_then_runs_the_update_quietly() {
-        let master = Path::new(r"C:\Users\O'Neil\AppData\Local\Qanuvi\qanuvi-master.exe");
-        let app = Path::new(r"C:\Users\O'Neil\AppData\Local\Qanuvi\qanuvi.exe");
-        let setup = Path::new(r"C:\Data\updates\Qanuvi_0.9.0_setup.exe");
+        let master = Path::new(r"C:\Users\O'Neil\AppData\Local\Jagnar\jagnar-master.exe");
+        let app = Path::new(r"C:\Users\O'Neil\AppData\Local\Jagnar\jagnar.exe");
+        let setup = Path::new(r"C:\Data\updates\Jagnar_0.9.0_setup.exe");
         let s = installer_script(&[master, app], setup, false);
         assert!(
             s.starts_with(
-                r"$p = @('C:\Users\O''Neil\AppData\Local\Qanuvi\qanuvi-master.exe', 'C:\Users\O''Neil\AppData\Local\Qanuvi\qanuvi.exe');"
+                r"$p = @('C:\Users\O''Neil\AppData\Local\Jagnar\jagnar-master.exe', 'C:\Users\O''Neil\AppData\Local\Jagnar\jagnar.exe');"
             ),
             "{s}"
         );
         assert!(s.contains("Wait-Process -Timeout 60"), "{s}");
         assert!(
             s.ends_with(
-                r"Start-Process -FilePath 'C:\Data\updates\Qanuvi_0.9.0_setup.exe' -ArgumentList @('/S', '/UPDATE', '/R')"
+                r"Start-Process -FilePath 'C:\Data\updates\Jagnar_0.9.0_setup.exe' -ArgumentList @('/S', '/UPDATE', '/R')"
             ),
             "{s}"
         );
-        // No window was open: Qanuvi comes back in the background.
+        // No window was open: Jagnar comes back in the background.
         assert!(
             installer_script(&[master], setup, true)
                 .ends_with("@('/S', '/UPDATE', '/R', '/ARGS', '--background')")
@@ -3730,29 +3730,29 @@ mod tests {
     // L2: the Linux helper waits for both programs, quoted, and puts the app into the home folder.
     #[test]
     fn the_linux_helper_waits_for_both_programs_and_installs_into_the_home_folder() {
-        let master = Path::new("/usr/bin/qanuvi-master");
-        let app = Path::new("/usr/bin/qanuvi");
-        let tar = Path::new("/home/o'neil/.local/share/q/updates/Qanuvi_0.9.0_linux.tar.gz");
+        let master = Path::new("/usr/bin/jagnar-master");
+        let app = Path::new("/usr/bin/jagnar");
+        let tar = Path::new("/home/o'neil/.local/share/q/updates/Jagnar_0.9.0_linux.tar.gz");
         let home = Path::new("/home/o'neil");
         let s = linux_install_script(master, app, tar, false, home, true);
         assert!(
-            s.contains("in '/usr/bin/qanuvi-master'|'/usr/bin/qanuvi') busy=1"),
+            s.contains("in '/usr/bin/jagnar-master'|'/usr/bin/jagnar') busy=1"),
             "{s}"
         );
         assert!(
-            s.contains("lib='/home/o'\\''neil'/.local/lib/qanuvi\n"),
+            s.contains("lib='/home/o'\\''neil'/.local/lib/jagnar\n"),
             "{s}"
         );
         assert!(
             s.contains("tar -xzf '/home/o'\\''neil/.local/share/"),
             "{s}"
         );
-        assert!(s.contains("dpkg-query -W -f='${Status}' qanuvi"), "{s}");
+        assert!(s.contains("dpkg-query -W -f='${Status}' jagnar"), "{s}");
         assert!(!s.contains('@'), "every name is filled in: {s}");
         assert!(s.contains("if true && "), "{s}");
-        // No window was open: Qanuvi comes back in the background; a test home never removes the system copy.
+        // No window was open: Jagnar comes back in the background; a test home never removes the system copy.
         let b = linux_install_script(master, app, tar, true, home, false);
-        assert!(b.contains("\"$lib/qanuvi\" --background </dev/null"), "{b}");
+        assert!(b.contains("\"$lib/jagnar\" --background </dev/null"), "{b}");
         assert!(b.contains("if false && "), "{b}");
     }
 
@@ -3772,26 +3772,26 @@ mod tests {
         };
         let build = h.join("build");
         std::fs::create_dir_all(&build).unwrap();
-        program(&build.join("qanuvi"), "new app");
-        program(&build.join("qanuvi-master"), "new master");
-        std::fs::write(build.join("qanuvi.png"), "png").unwrap();
-        let tar = h.join("Qanuvi_0.9.0_linux.tar.gz");
+        program(&build.join("jagnar"), "new app");
+        program(&build.join("jagnar-master"), "new master");
+        std::fs::write(build.join("jagnar.png"), "png").unwrap();
+        let tar = h.join("Jagnar_0.9.0_linux.tar.gz");
         let packed = std::process::Command::new("tar")
             .arg("-czf")
             .arg(&tar)
             .arg("-C")
             .arg(&build)
-            .args(["qanuvi", "qanuvi-master", "qanuvi.png"])
+            .args(["jagnar", "jagnar-master", "jagnar.png"])
             .status()
             .unwrap();
         assert!(packed.success());
-        let lib = h.join(".local/lib/qanuvi");
+        let lib = h.join(".local/lib/jagnar");
         std::fs::create_dir_all(&lib).unwrap();
-        std::fs::write(lib.join("qanuvi"), "old").unwrap();
+        std::fs::write(lib.join("jagnar"), "old").unwrap();
         let old_app = h.join("old-app");
         program(&old_app, "old app");
         let run = || {
-            let master = Path::new("/nowhere/qanuvi-master");
+            let master = Path::new("/nowhere/jagnar-master");
             let script = linux_install_script(master, &old_app, &tar, true, h, false);
             std::process::Command::new("sh")
                 .arg("-c")
@@ -3802,21 +3802,21 @@ mod tests {
             std::thread::sleep(Duration::from_millis(500));
         };
         run();
-        let prev = h.join(".local/lib/qanuvi.prev/qanuvi");
+        let prev = h.join(".local/lib/jagnar.prev/jagnar");
         assert_eq!(std::fs::read_to_string(prev).unwrap(), "old");
-        assert!(lib.join("qanuvi-master").is_file());
+        assert!(lib.join("jagnar-master").is_file());
         let entry =
-            std::fs::read_to_string(h.join(".local/share/applications/Qanuvi.desktop")).unwrap();
-        let exec = format!("Exec=\"{}/qanuvi\" %u", lib.display());
+            std::fs::read_to_string(h.join(".local/share/applications/Jagnar.desktop")).unwrap();
+        let exec = format!("Exec=\"{}/jagnar\" %u", lib.display());
         assert!(entry.contains(&exec), "{entry}");
         assert!(
-            entry.contains("MimeType=x-scheme-handler/qanuvi;"),
+            entry.contains("MimeType=x-scheme-handler/jagnar;"),
             "{entry}"
         );
-        let link = std::fs::read_link(h.join(".local/bin/qanuvi")).unwrap();
-        assert_eq!(link, lib.join("qanuvi"));
+        let link = std::fs::read_link(h.join(".local/bin/jagnar")).unwrap();
+        assert_eq!(link, lib.join("jagnar"));
         assert!(
-            h.join(".local/share/icons/hicolor/128x128/apps/qanuvi.png")
+            h.join(".local/share/icons/hicolor/128x128/apps/jagnar.png")
                 .is_file()
         );
         assert_eq!(
@@ -3827,8 +3827,8 @@ mod tests {
         std::fs::write(&tar, "not a tarball").unwrap();
         std::fs::remove_file(&started).unwrap();
         run();
-        assert!(lib.join("qanuvi-master").is_file());
-        assert!(!h.join(".local/lib/qanuvi.new").exists());
+        assert!(lib.join("jagnar-master").is_file());
+        assert!(!h.join(".local/lib/jagnar.new").exists());
         assert_eq!(
             std::fs::read_to_string(&started).unwrap(),
             "old app --background\n"
@@ -3842,24 +3842,24 @@ mod tests {
         let home = t.path().join("home");
         let folder = |p: &Path| {
             std::fs::create_dir_all(p).unwrap();
-            std::fs::write(p.join("qanuvi"), "app").unwrap();
-            std::fs::write(p.join("qanuvi-master"), "master").unwrap();
-            p.join("qanuvi")
+            std::fs::write(p.join("jagnar"), "app").unwrap();
+            std::fs::write(p.join("jagnar-master"), "master").unwrap();
+            p.join("jagnar")
         };
-        let unpacked = folder(&home.join("Downloads/Qanuvi"));
+        let unpacked = folder(&home.join("Downloads/Jagnar"));
         assert_eq!(
             unpacked_copy(&unpacked, &home),
-            Some(home.join("Downloads/Qanuvi"))
+            Some(home.join("Downloads/Jagnar"))
         );
-        let installed = folder(&home.join(".local/lib/qanuvi"));
+        let installed = folder(&home.join(".local/lib/jagnar"));
         assert_eq!(unpacked_copy(&installed, &home), None);
         let built = folder(&t.path().join("src/target/release"));
         assert_eq!(unpacked_copy(&built, &home), None);
-        let lone = home.join("bin/qanuvi");
+        let lone = home.join("bin/jagnar");
         std::fs::create_dir_all(home.join("bin")).unwrap();
         std::fs::write(&lone, "app").unwrap();
         assert_eq!(unpacked_copy(&lone, &home), None, "no master beside it");
-        assert_eq!(unpacked_copy(Path::new("/usr/bin/qanuvi"), &home), None);
+        assert_eq!(unpacked_copy(Path::new("/usr/bin/jagnar"), &home), None);
     }
 
     // s18, run for real on Linux: the unpacked folder is copied in, with the menu entry, and started from there; the
@@ -3871,16 +3871,16 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let h = home.path();
         let started = h.join("started.txt");
-        let from = h.join("Downloads/Qanuvi it's here");
+        let from = h.join("Downloads/Jagnar it's here");
         std::fs::create_dir_all(&from).unwrap();
-        for (name, says) in [("qanuvi", "installed app"), ("qanuvi-master", "master")] {
+        for (name, says) in [("jagnar", "installed app"), ("jagnar-master", "master")] {
             let file = from.join(name);
             let text = format!("#!/bin/sh\necho \"{says} $*\" >> '{}'\n", started.display());
             std::fs::write(&file, text).unwrap();
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let app = from.join("qanuvi");
-        let script = linux_copy_script(&from.join("qanuvi-master"), &app, &from, false, h, false);
+        let app = from.join("jagnar");
+        let script = linux_copy_script(&from.join("jagnar-master"), &app, &from, false, h, false);
         let ran = std::process::Command::new("sh")
             .arg("-c")
             .arg(&script)
@@ -3888,13 +3888,13 @@ mod tests {
             .unwrap();
         assert!(ran.success());
         std::thread::sleep(Duration::from_millis(500));
-        let lib = h.join(".local/lib/qanuvi");
-        assert!(lib.join("qanuvi-master").is_file());
-        assert!(from.join("qanuvi").is_file(), "the unpacked folder stays");
+        let lib = h.join(".local/lib/jagnar");
+        assert!(lib.join("jagnar-master").is_file());
+        assert!(from.join("jagnar").is_file(), "the unpacked folder stays");
         let entry =
-            std::fs::read_to_string(h.join(".local/share/applications/Qanuvi.desktop")).unwrap();
+            std::fs::read_to_string(h.join(".local/share/applications/Jagnar.desktop")).unwrap();
         assert!(
-            entry.contains(&format!("Exec=\"{}/qanuvi\" %u", lib.display())),
+            entry.contains(&format!("Exec=\"{}/jagnar\" %u", lib.display())),
             "{entry}"
         );
         assert_eq!(
@@ -3910,8 +3910,8 @@ mod tests {
         let q = |s: &str| String::from_utf16(&quote_arg(std::ffi::OsStr::new(s))).unwrap();
         assert_eq!(q("serve"), "serve");
         assert_eq!(
-            q(r"C:\Program Files\Qanuvi\qanuvi-master.exe"),
-            r#""C:\Program Files\Qanuvi\qanuvi-master.exe""#
+            q(r"C:\Program Files\Jagnar\jagnar-master.exe"),
+            r#""C:\Program Files\Jagnar\jagnar-master.exe""#
         );
         assert_eq!(q(r"C:\My Data\"), r#""C:\My Data\\""#);
         assert_eq!(q(r#"a "b""#), r#""a \"b\"""#);
@@ -3932,7 +3932,7 @@ mod tests {
             std::fs::read_to_string(service_file(data.path())).unwrap(),
             "first"
         );
-        assert!(!data.path().join("qanuvi.db").exists());
+        assert!(!data.path().join("jagnar.db").exists());
         // start_this_pc leaves a starting master alone (no second spawn, its address kept).
         start_this_pc(data.path()).unwrap();
         assert!(service_file(data.path()).exists());
@@ -3989,7 +3989,7 @@ mod tests {
     fn keeps_its_own_server_list_and_answers_remote_calls() {
         let data = tempfile::tempdir().unwrap();
         let m = Master::open(data.path()).unwrap();
-        let vps = json!({"id": "v1", "name": "VPS", "target": "root@203.0.113.5", "program": "qanuvi-master",
+        let vps = json!({"id": "v1", "name": "VPS", "target": "root@203.0.113.5", "program": "jagnar-master",
             "identity": "", "autoConnect": false});
         call(&m, "servers_save", json!({"server": vps})).unwrap();
         let local = json!({"id": "l1", "name": "", "target": "local", "program": "", "identity": "",
@@ -4193,7 +4193,7 @@ mod tests {
         .unwrap();
         let m = Master::open(data.path()).unwrap();
         let hello = call(&m, "hello", json!({})).unwrap();
-        assert_eq!(hello["name"], "Qanuvi master");
+        assert_eq!(hello["name"], "Jagnar master");
         // Its lasting id: the same after it opens again on the same data folder.
         let id = hello["machineId"].as_str().unwrap().to_string();
         assert_eq!(id, crate::machine::lasting_id(data.path()));
@@ -4272,11 +4272,11 @@ mod tests {
         call(
             &m,
             "files_log_append",
-            json!({"projectId": id, "path": ".qanuvi/plan-logs/PLAN-M/1a.md", "text": "tried once\n"}),
+            json!({"projectId": id, "path": ".jagnar/plan-logs/PLAN-M/1a.md", "text": "tried once\n"}),
         )
         .unwrap();
         let log =
-            std::fs::read_to_string(project.path().join(".qanuvi/plan-logs/PLAN-M/1a.md")).unwrap();
+            std::fs::read_to_string(project.path().join(".jagnar/plan-logs/PLAN-M/1a.md")).unwrap();
         assert!(log.contains("tried once"));
 
         // Search with the window's options (whole words), then replace with them.
@@ -4356,9 +4356,9 @@ mod tests {
         assert!(info["ramGb"].as_f64().is_some(), "{info}");
         call(&m, "machine_room", json!({})).unwrap();
         assert!(call(&m, "setup_tools", json!({})).unwrap()["os"].is_string());
-        call(&m, "qanuvi_usage", json!({})).unwrap();
+        call(&m, "jagnar_usage", json!({})).unwrap();
         let e = call(&m, "setup_install_plan", json!({"tool": "rm"})).unwrap_err();
-        assert_eq!(e, "Qanuvi does not install that.");
+        assert_eq!(e, "Jagnar does not install that.");
         let e = call(
             &m,
             "setup_install_start",
@@ -4389,9 +4389,9 @@ mod tests {
             (Some(false), Some(false))
         );
         let expected = if cfg!(any(windows, target_os = "macos")) {
-            "Qanuvi master backups"
+            "Jagnar master backups"
         } else {
-            "qanuvi-backups"
+            "jagnar-backups"
         };
         assert!(def.contains(expected), "{def}");
         assert_ne!(backups_default(), crate::backups::default_dir(false));
@@ -4464,7 +4464,7 @@ mod tests {
                 json!({"endpoint": "openrouter", "key": "k"}),
             )
             .unwrap_err();
-            assert!(e.contains("QANUVI_KEY_OPENROUTER"), "{e}");
+            assert!(e.contains("JAGNAR_KEY_OPENROUTER"), "{e}");
         }
     }
 
@@ -4705,8 +4705,8 @@ mod tests {
             let _ = serve_core(&dir);
         });
         let hello = this_pc_call(data.path(), "hello", json!({})).unwrap();
-        assert_eq!(hello["name"], "Qanuvi master");
-        // The app's link hears the tray's "Open Qanuvi" (a running app shows its window, no second app starts).
+        assert_eq!(hello["name"], "Jagnar master");
+        // The app's link hears the tray's "Open Jagnar" (a running app shows its window, no second app starts).
         let m = Master::open(data.path()).unwrap().shared();
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -4781,7 +4781,7 @@ mod tests {
     #[test]
     fn m5a_a_master_starting_stops_what_its_last_life_left_running() {
         let status = |dir: &Path| -> String {
-            let db = Db::open(&dir.join("qanuvi.db")).unwrap();
+            let db = Db::open(&dir.join("jagnar.db")).unwrap();
             db.conn()
                 .query_row("SELECT status FROM plan_runs WHERE id = 'r1'", [], |r| {
                     r.get(0)
@@ -4792,7 +4792,7 @@ mod tests {
             let data = tempfile::tempdir().unwrap();
             let project = tempfile::tempdir().unwrap();
             {
-                let db = Db::open(&data.path().join("qanuvi.db")).unwrap();
+                let db = Db::open(&data.path().join("jagnar.db")).unwrap();
                 let p = crate::projects::add(&db, &project.path().to_string_lossy()).unwrap();
                 runs::save(&db, &p.id, "r1", "PLAN.md", "running", "{\"steps\":[]}").unwrap();
             }
@@ -4824,7 +4824,7 @@ mod tests {
             let e = call(&m, cmd, json!({"endpoint": {"id": "x"}})).unwrap_err();
             assert!(!e.contains("does not know"), "{cmd}: {e}");
         }
-        // Its own settings say Qanuvi does not run OmniRoute there: nothing to watch.
+        // Its own settings say Jagnar does not run OmniRoute there: nothing to watch.
         let mut off = serde_json::Map::new();
         off.insert("brain".into(), json!({"omniAssist": false}));
         crate::settings::set_many(&m.db, &off).unwrap();
@@ -4834,7 +4834,7 @@ mod tests {
             let ep =
                 json!({"id": "omniroute", "kind": "openai", "url": "http://localhost:20128/v1"});
             let e = call(&m, "omniroute_connect", json!({"endpoint": ep})).unwrap_err();
-            assert!(e.contains("QANUVI_KEY_OMNIROUTE"), "{e}");
+            assert!(e.contains("JAGNAR_KEY_OMNIROUTE"), "{e}");
             let e = call(
                 &m,
                 "omniroute_sign_in",
@@ -5150,7 +5150,7 @@ mod tests {
         BufReader::new(s).read_line(&mut line).unwrap();
         let v: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(v["id"], 7);
-        assert_eq!(v["ok"]["name"], "Qanuvi master");
+        assert_eq!(v["ok"]["name"], "Jagnar master");
     }
 
     #[test]
@@ -5180,7 +5180,7 @@ mod tests {
                 true
             })
         };
-        let start = json!({"projectId": id, "onEvent": "r1", "start": {"file": "PLAN.md", "projectName": "Shop", "provider": "qanuvi"}});
+        let start = json!({"projectId": id, "onEvent": "r1", "start": {"file": "PLAN.md", "projectName": "Shop", "provider": "jagnar"}});
         m.dispatch(
             "plan_run_start",
             &start,
@@ -5234,7 +5234,7 @@ mod tests {
         )
         .unwrap();
         let id = p["id"].as_str().unwrap().to_string();
-        let start = json!({"projectId": id, "start": {"file": "MISSING.md", "projectName": "Shop", "provider": "qanuvi"}});
+        let start = json!({"projectId": id, "start": {"file": "MISSING.md", "projectName": "Shop", "provider": "jagnar"}});
         call(&m, "plan_run_start", start).unwrap();
         let until = Instant::now() + Duration::from_secs(10);
         while !call(&m, "plan_run_active", json!({}))
@@ -5298,7 +5298,7 @@ mod tests {
                 text: String::new(),
                 key: Some(format!("changes-from:{id}")),
                 open: None,
-                form: Some(json!({"choices": [{"id": "qanuvi", "label": "Use snapshots"}]})),
+                form: Some(json!({"choices": [{"id": "jagnar", "label": "Use snapshots"}]})),
                 source: Some(json!({"kind": "changes-from", "projectId": id})),
             })
             .unwrap();
@@ -5319,7 +5319,7 @@ mod tests {
         let done = call(
             &m,
             "inbox_answer",
-            json!({"id": asked.id, "answer": {"choice": "qanuvi"}, "by": "main"}),
+            json!({"id": asked.id, "answer": {"choice": "jagnar"}, "by": "main"}),
         )
         .unwrap();
         assert_eq!(done["status"], "answered");
@@ -5329,14 +5329,14 @@ mod tests {
                 .unwrap()
                 .settings
                 .changes_from,
-            "qanuvi"
+            "jagnar"
         );
         assert_eq!(heard.lock().unwrap().last().unwrap()["change"], "answer");
         // A second answer (another window, the phone) is too late.
         let late = call(
             &m,
             "inbox_answer",
-            json!({"id": asked.id, "answer": {"choice": "qanuvi"}}),
+            json!({"id": asked.id, "answer": {"choice": "jagnar"}}),
         )
         .unwrap();
         assert!(late.is_null());
@@ -5686,7 +5686,7 @@ mod tests {
         std::fs::write(watch::state_file(data.path()), json!({"at": 1}).to_string()).unwrap();
         std::fs::write(
             watch::report_file(data.path()),
-            json!({"title": "Qanuvi's background part crashed 3 times", "text": "Report"})
+            json!({"title": "Jagnar's background part crashed 3 times", "text": "Report"})
                 .to_string(),
         )
         .unwrap();
@@ -5725,7 +5725,7 @@ mod tests {
     }
 
     /// s10: Quit's "Go on next time" leaves the stop note "quit-later"; the next start keeps the runs for a resume
-    /// of their own (whatever "Start Qanuvi when Windows starts" says), and a resume that cannot start says why.
+    /// of their own (whatever "Start Jagnar when Windows starts" says), and a resume that cannot start says why.
     #[test]
     fn go_on_next_time_keeps_the_runs_for_the_next_start() {
         let data = tempfile::tempdir().unwrap();
@@ -5770,13 +5770,13 @@ mod tests {
             .unwrap();
         assert!(
             note.text
-                .contains("The run of T.md was stopped when Qanuvi was quit"),
+                .contains("The run of T.md was stopped when Jagnar was quit"),
             "{}",
             note.text
         );
     }
 
-    /// A project added from the master's own terminal (`qanuvi-master projects add`), removed or changed reaches the
+    /// A project added from the master's own terminal (`jagnar-master projects add`), removed or changed reaches the
     /// windows following its list, so an open window shows it without switching machines.
     #[test]
     fn project_list_changes_reach_the_windows_following_it() {
@@ -5889,7 +5889,7 @@ mod tests {
         // A run's plan data reaches the followers too, not only the run's watchers.
         let env = m.run_env(&id).unwrap();
         (env.notify)(
-            "qanuvi-plan-data",
+            "jagnar-plan-data",
             json!({"project_id": id, "file": "PLAN.md", "kind": "state", "value": 2}),
         );
         assert_eq!(heard.lock().unwrap().last().unwrap()["kind"], "state");

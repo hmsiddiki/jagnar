@@ -45,7 +45,7 @@ describe("request and resume", () => {
     const req = chatHandoverRequest(152_400);
     expect(req.startsWith(CHAT_HANDOVER_MARK)).toBe(true);
     expect(req).toContain("152k");
-    const items = reduceAll([JSON.stringify({ type: "qanuvi_user", text: req })]);
+    const items = reduceAll([JSON.stringify({ type: "jagnar_user", text: req })]);
     expect(items).toHaveLength(1);
     expect(items[0].kind).toBe("notice");
   });
@@ -54,7 +54,7 @@ describe("request and resume", () => {
     const prompt = chatResumePrompt("Handover note\nGoal: totals.", "Fix the totals", 152_000);
     expect(parseResume(prompt)).toEqual({ note: "Handover note\nGoal: totals.", was: 152_000, next: "" });
     expect(parseResume("Fix the totals")).toBeNull();
-    const [item] = reduceAll([JSON.stringify({ type: "qanuvi_user", text: prompt })]);
+    const [item] = reduceAll([JSON.stringify({ type: "jagnar_user", text: prompt })]);
     expect(item).toMatchObject({ kind: "notice", note: "Handover note\nGoal: totals." });
     expect(item.kind === "notice" && item.text).toContain("was 152k");
   });
@@ -70,7 +70,7 @@ describe("request and resume", () => {
       was: 76_000,
       next: "What is the test word?",
     });
-    const items = reduceAll([JSON.stringify({ type: "qanuvi_user", text: prompt })]);
+    const items = reduceAll([JSON.stringify({ type: "jagnar_user", text: prompt })]);
     expect(items.map((i) => i.kind)).toEqual(["notice", "user"]);
     expect(items[1]).toMatchObject({ kind: "user", text: "What is the test word?" });
   });
@@ -181,7 +181,7 @@ describe("reopening a starred chat (24s part 3)", () => {
     expect(keptNote(store, "s1", 11)).toBeNull();
     keepNote(store, "s1", 10, "  ");
     expect(keptNote(store, "s1", 10)).toBeNull();
-    m.set("qanuvi.reopenNote.s1", "{broken");
+    m.set("jagnar.reopenNote.s1", "{broken");
     expect(keptNote(store, "s1", 10)).toBeNull();
     forgetNote(store, "s1");
     expect(m.size).toBe(0);

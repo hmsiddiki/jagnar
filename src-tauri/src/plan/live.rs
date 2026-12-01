@@ -1,7 +1,7 @@
 //! Runs as the commands reach them (24z R2d): one `Shared` per project, a run or a finishing pass on its own thread,
 //! the run's view for the window (or a master's stream), and the start as the window sends it.
 //!
-//! The desktop and qanuvi-master both keep a `Runs`; each gives `start` the work to do on the thread (it builds the
+//! The desktop and jagnar-master both keep a `Runs`; each gives `start` the work to do on the thread (it builds the
 //! project's `RunEnv` there), and a `Tell` that sends the view and the steps' agent events where they belong.
 
 use super::decider::{TeamSettings, parse_team};
@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
-/// What the window shows of a project's run ("qanuvi-run" event, `plan_run_state`).
+/// What the window shows of a project's run ("jagnar-run" event, `plan_run_state`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunView {
@@ -44,7 +44,7 @@ pub struct RunView {
     pub notices: Vec<String>,
     pub pausing: bool,
     pub stopping: bool,
-    /// Qanuvi runs the project's checks now.
+    /// Jagnar runs the project's checks now.
     pub checking: bool,
     /// Y8 (y9-7): the step's test build runs now.
     pub test_building: bool,
@@ -230,7 +230,7 @@ impl Runs {
         })));
         tell.view(&self.view(project_id));
         let spawned = std::thread::Builder::new()
-            .name(format!("qanuvi-run-{pid}"))
+            .name(format!("jagnar-run-{pid}"))
             .spawn(move || {
                 let out = work(&sh);
                 {
@@ -264,7 +264,7 @@ impl Runs {
 }
 
 /// The newest run in the records (of one plan file, when given) that still reads. Only asked when no run is shown,
-/// so a record still "running" was cut off when Qanuvi closed: it reads as stopped (the button says Resume), its
+/// so a record still "running" was cut off when Jagnar closed: it reads as stopped (the button says Resume), its
 /// step as not started, and a finishing pass as stopped (R2e; the TypeScript runner did the same).
 pub fn last_run(records: &[crate::runs::RunRecord], file: Option<&str>) -> Option<PlanRun> {
     let mut run: PlanRun = records
@@ -285,7 +285,7 @@ pub fn last_run(records: &[crate::runs::RunRecord], file: Option<&str>) -> Optio
     {
         f.status = FinishStatus::Stopped;
         f.note = Some(
-            "Qanuvi closed while it ran; the result, if any, is in the plan's FINISH.md log."
+            "Jagnar closed while it ran; the result, if any, is in the plan's FINISH.md log."
                 .into(),
         );
     }
@@ -311,7 +311,7 @@ pub struct TurnStart {
     pub browser_tools: bool,
     pub lean: bool,
     pub index_tools: bool,
-    /// Qanuvi's agent setup per agent, keys filled in.
+    /// Jagnar's agent setup per agent, keys filled in.
     pub setups: BTreeMap<String, String>,
     pub memory: MemoryStart,
     pub labels: BTreeMap<String, String>,
@@ -619,7 +619,7 @@ fn pass_work(
                 let free = setup
                     .turns
                     .setups
-                    .get("qanuvi")
+                    .get("jagnar")
                     .ok_or_else(|| "no free models are set up".to_string())
                     .and_then(|s| {
                         env.free_decide(

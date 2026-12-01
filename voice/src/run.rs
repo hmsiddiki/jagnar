@@ -1,5 +1,5 @@
-//! The helper's loop: wait for the wake word (or a "listen" from Qanuvi), listen until the user stops talking, say
-//! what was heard, speak what Qanuvi answers, and listen again for a follow-up until the user goes quiet. Qanuvi talks
+//! The helper's loop: wait for the wake word (or a "listen" from Jagnar), listen until the user stops talking, say
+//! what was heard, speak what Jagnar answers, and listen again for a follow-up until the user goes quiet. Jagnar talks
 //! to it with one JSON object per line on stdin; it answers the same way on stdout.
 //!
 //! Commands: {"cmd":"listen","why":"button"}, {"cmd":"speak","id":"1","text":"...","then_listen":true},
@@ -140,7 +140,7 @@ enum Mode {
         /// When the last piece ended.
         last_end: Option<Instant>,
     },
-    /// What was heard went to Qanuvi; waiting for its answer.
+    /// What was heard went to Jagnar; waiting for its answer.
     Waiting { since: Instant },
     Speaking { id: String, left: VecDeque<String>, then_listen: bool, talk_since: Option<Instant> },
 }
@@ -631,8 +631,8 @@ pub fn run(opts: Options) -> Result<(), String> {
                                     }
                                 }
                                 by_word = stopper.as_ref().is_some_and(|st| st.find(&talk_buf).is_some());
-                                if s.debug && std::env::var("QANUVI_VOICE_DUMP").is_ok() {
-                                    sherpa_onnx::write(&std::env::var("QANUVI_VOICE_DUMP").unwrap(), &talk_buf, RATE);
+                                if s.debug && std::env::var("JAGNAR_VOICE_DUMP").is_ok() {
+                                    sherpa_onnx::write(&std::env::var("JAGNAR_VOICE_DUMP").unwrap(), &talk_buf, RATE);
                                 }
                                 if s.debug {
                                     emit(json!({"ev": "word_check", "secs": talk_buf.len() as f32 / RATE as f32, "stop": by_word}));
@@ -864,7 +864,7 @@ fn hear_pieces(ears: &mut WarmEars, pieces: Vec<Vec<f32>>) -> Option<engine::Hea
     Some(heard)
 }
 
-/// Listening with no speech for a while ends the conversation; so does a long wait for Qanuvi's answer.
+/// Listening with no speech for a while ends the conversation; so does a long wait for Jagnar's answer.
 fn check_quiet(mode: &mut Mode, s: &Settings) {
     match mode {
         Mode::Listening { since, spoke, why, .. } => {

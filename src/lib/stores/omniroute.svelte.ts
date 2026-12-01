@@ -1,6 +1,6 @@
 /**
  * Running the OmniRoute on the shown machine for the user (24c; per machine since 24z3 D5): its connections and their
- * health, adding free providers, renewing sign-ins and Qanuvi's fallback combo. Keys never come back to the window.
+ * health, adding free providers, renewing sign-ins and Jagnar's fallback combo. Keys never come back to the window.
  * Each machine's core watches its own OmniRoute for the Inbox; the window only shows the shown machine's.
  */
 import { routed as invoke, shownMachine } from "$lib/remote";
@@ -32,7 +32,7 @@ export function connectionName(c: OmniConnection): string {
 const endpoint = (p: ModelProvider) => ({ id: p.id, kind: p.kind, url: p.url });
 
 /** Before 24z3 D5 the muted connections were the window's; now they are This PC's setting (moved once). */
-const OLD_MUTED_KEY = "qanuvi.omni.muted";
+const OLD_MUTED_KEY = "jagnar.omni.muted";
 export function moveOldMuted(): void {
   if (typeof localStorage === "undefined" || shownMachine() !== null) return;
   const raw = localStorage.getItem(OLD_MUTED_KEY);
@@ -143,7 +143,7 @@ class OmniStore {
       this.catalog = list.sort((a, b) => Number(b.hasFree) - Number(a.hasFree) || a.name.localeCompare(b.name));
   }
 
-  /** Connects a provider with a pasted key, or with the key Qanuvi keeps for `saved`. */
+  /** Connects a provider with a pasted key, or with the key Jagnar keeps for `saved`. */
   async addKey(p: ModelProvider, provider: string, key: string, saved?: string): Promise<boolean> {
     const ok = await this.#do(provider, "Connecting…", () =>
       invoke("omniroute_add_key", { endpoint: endpoint(p), provider, key: key || null, saved: saved ?? null }).then(

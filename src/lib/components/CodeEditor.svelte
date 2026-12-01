@@ -15,7 +15,7 @@
   import { indentWithTab } from "@codemirror/commands";
   import { editor, type EditorTab } from "$lib/stores/editor.svelte";
   import { loadLanguage } from "$lib/editor/languages";
-  import { qanuviHighlight, qanuviTheme } from "$lib/editor/theme";
+  import { jagnarHighlight, jagnarTheme } from "$lib/editor/theme";
   import { api, errorText } from "$lib/api";
   import { gitGutter, setGitBase } from "$lib/git/gutter";
   import { agent } from "$lib/stores/agent.svelte";
@@ -321,8 +321,8 @@
       gitGutter(),
       lintGutter(),
       lspExtensions(currentDoc),
-      qanuviTheme,
-      qanuviHighlight,
+      jagnarTheme,
+      jagnarHighlight,
       languageSlot.of(lang),
       EditorState.tabSize.of(4),
       EditorView.updateListener.of((update) => {

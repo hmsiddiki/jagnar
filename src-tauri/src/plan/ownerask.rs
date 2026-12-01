@@ -41,7 +41,7 @@ pub struct Card {
     pub wanted: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snippet: Option<Snippet>,
-    /// What Qanuvi can do itself when asked to, and what it would need for that.
+    /// What Jagnar can do itself when asked to, and what it would need for that.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub can_do: String,
 }
@@ -94,7 +94,7 @@ pub enum Reading {
 /// The words a text answer box gets: plain examples of what can be said.
 pub const ANSWER_HINT: &str = "Your answer, in your own words: \"do it yourself\", \"done, try again\", \"I don't understand\"…";
 
-/// The card as plain text: the Inbox item's text, a notification, `qanuvi-master inbox list`, and older windows.
+/// The card as plain text: the Inbox item's text, a notification, `jagnar-master inbox list`, and older windows.
 pub fn card_text(c: &Card) -> String {
     let mut out = vec![];
     if !c.reply.trim().is_empty() {
@@ -148,7 +148,7 @@ short sentences; no step numbers, no tool names, no talk about agents or prompts
 - whyYou: why it cannot be done without the owner (no access, a decision only they can make, a password, a server outside the project…).\n\
 - wanted: the exact change or information wanted, with file names, places and values when known.\n\
 - snippet: the exact text to copy (a config rule, a command, code) and where it goes; null when there is none. Never invent paths or values that are not in what you read; say what is unknown instead.\n\
-- canDo: what Qanuvi can do itself if the owner says so, and what it would need for that (for example the file's place); empty when nothing.\n\
+- canDo: what Jagnar can do itself if the owner says so, and what it would need for that (for example the file's place); empty when nothing.\n\
 Examples use made-up neutral names (for example \"Example Shop Ltd\"), never the owner's own name or a name taken from a folder path, user name or account.\n\
 Never put passwords, keys or tokens in any field.";
 

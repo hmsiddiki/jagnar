@@ -1,4 +1,4 @@
-//! What Qanuvi uses in all (1f), so the owner sees Qanuvi's total in one place, whatever Task Manager groups apart.
+//! What Jagnar uses in all (1f), so the owner sees Jagnar's total in one place, whatever Task Manager groups apart.
 //! Two halves since the migration (u2): a master's (its core, the watcher that started the core, and every process
 //! the core started: agents, shells, language servers, start-up commands), and the screen's (the window and its
 //! WebView2 processes), which the window measures itself, so any master version works with it.
@@ -28,7 +28,7 @@ pub struct Usage {
 }
 
 /// The master program's file name (without .exe), for telling its processes apart.
-const MASTER: &str = "qanuvi-master";
+const MASTER: &str = "jagnar-master";
 
 /// The processes that descend from `root` and are not under a `stop` one (`root` included, `stop` ones not).
 pub fn descendants_until(root: u32, pairs: &[(u32, u32)], stop: &[u32]) -> Vec<u32> {
@@ -57,7 +57,7 @@ pub enum Look<'a> {
     /// A master's core (this process); `watched`: its watcher too (the core's parent).
     Master { watched: bool },
     /// The window (this process) and what it started, every master's service left out: of the master program's
-    /// processes only `links` (the link helpers it started, `qanuvi-master --stdio`) are the screen's; any other
+    /// processes only `links` (the link helpers it started, `jagnar-master --stdio`) are the screen's; any other
     /// (This PC's watcher and core, or a service a link helper started) is a master's half, with all under it.
     Screen { links: &'a [u32] },
 }
@@ -273,8 +273,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn finds_every_process_started_from_qanuvi() {
-        // 10 is Qanuvi; 11 its WebView2, 12 a WebView2 child, 13 an agent, 14 its helper; 20 and 21 are not ours.
+    fn finds_every_process_started_from_jagnar() {
+        // 10 is Jagnar; 11 its WebView2, 12 a WebView2 child, 13 an agent, 14 its helper; 20 and 21 are not ours.
         let pairs = [(11, 10), (12, 11), (13, 10), (14, 13), (20, 1), (21, 20)];
         let mut d = descendants(10, &pairs);
         d.sort();
@@ -290,14 +290,14 @@ mod tests {
     // 5 the window; 6, 7 its WebView2; 8 the watcher the window started; 9 its core; 10 an agent; 11 a language
     // server; 12 a link helper the window started (`--stdio`), 13 its ssh; 30 another program's.
     const TREE: &[(u32, u32, &str)] = &[
-        (5, 1, "qanuvi.exe"),
+        (5, 1, "jagnar.exe"),
         (6, 5, "msedgewebview2.exe"),
         (7, 6, "msedgewebview2.exe"),
-        (8, 5, "qanuvi-master.exe"),
-        (9, 8, "qanuvi-master.exe"),
+        (8, 5, "jagnar-master.exe"),
+        (9, 8, "jagnar-master.exe"),
         (10, 9, "agent.exe"),
         (11, 9, "node.exe"),
-        (12, 5, "qanuvi-master.exe"),
+        (12, 5, "jagnar-master.exe"),
         (13, 12, "ssh.exe"),
         (30, 1, "other.exe"),
     ];
@@ -314,10 +314,10 @@ mod tests {
 
     #[test]
     fn a_master_never_counts_a_parent_that_is_not_its_watcher() {
-        // A core started by hand from a shell (a test master): the shell is not Qanuvi's.
+        // A core started by hand from a shell (a test master): the shell is not Jagnar's.
         let tree = named(&[
             (2, 1, "powershell.exe"),
-            (9, 2, "qanuvi-master.exe"),
+            (9, 2, "jagnar-master.exe"),
             (10, 9, "agent.exe"),
         ]);
         let mut d = chosen(9, &tree, Look::Master { watched: true });
@@ -336,10 +336,10 @@ mod tests {
     fn the_screen_leaves_out_a_service_its_link_helper_started() {
         // The helper (12) found no service and started one: 12 -> watcher 8 -> core 9 (a local test master's).
         let tree = named(&[
-            (5, 1, "qanuvi.exe"),
-            (12, 5, "qanuvi-master.exe"),
-            (8, 12, "qanuvi-master.exe"),
-            (9, 8, "qanuvi-master.exe"),
+            (5, 1, "jagnar.exe"),
+            (12, 5, "jagnar-master.exe"),
+            (8, 12, "jagnar-master.exe"),
+            (9, 8, "jagnar-master.exe"),
             (10, 9, "agent.exe"),
         ]);
         let mut d = chosen(5, &tree, Look::Screen { links: &[12] });

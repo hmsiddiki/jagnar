@@ -1,11 +1,11 @@
 import { CLAUDE_CODE, type AgentProvider } from "$lib/agents/providers";
 
-/** The request Qanuvi prepares when the user asks the agent to write a task list Qanuvi can read. */
+/** The request Jagnar prepares when the user asks the agent to write a task list Jagnar can read. */
 export function taskListPrompt(file = "DEVELOPMENT-TASKLIST.md", provider: AgentProvider = CLAUDE_CODE): string {
   const MODELS = provider.models;
   const models = MODELS.map((m) => m.id).join(", ");
   return [
-    `Write a task list for this project in ${file}, in this format so Qanuvi can show and run it:`,
+    `Write a task list for this project in ${file}, in this format so Jagnar can show and run it:`,
     "",
     "## Section name",
     "",

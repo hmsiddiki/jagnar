@@ -21,7 +21,7 @@ const switcher = { shown: "vps" as string | null };
 vi.mock("./switcher.svelte", () => ({ switcher }));
 
 const { account } = await import("./account.svelte");
-const owner = { site: "https://qanuvi.com", user_id: "7", name: "Test Owner", email: "", via: "browser" };
+const owner = { site: "https://jagnar.com", user_id: "7", name: "Test Owner", email: "", via: "browser" };
 
 beforeEach(() => {
   calls.length = 0;
@@ -30,12 +30,12 @@ beforeEach(() => {
 
 describe("account per machine", () => {
   it("signs the shown machine in: begin and finish there, the browser here", async () => {
-    answers["vps account_begin"] = { url: "https://qanuvi.com/auth?x", state: "st" };
+    answers["vps account_begin"] = { url: "https://jagnar.com/auth?x", state: "st" };
     answers["vps account_finish"] = owner;
     await account.signIn();
     expect(calls).toEqual([
       "vps account_begin",
-      "window account_wait https://qanuvi.com/auth?x",
+      "window account_wait https://jagnar.com/auth?x",
       "vps account_finish st/the-code",
     ]);
     expect(account.account?.name).toBe("Test Owner");

@@ -1,4 +1,4 @@
-//! Qanuvi's own brain for its agent (Milestone 24): which model answers a turn. The user lists the models they want
+//! Jagnar's own brain for its agent (Milestone 24): which model answers a turn. The user lists the models they want
 //! (local ones, free ones from OpenRouter or OmniRoute, any OpenAI-compatible API) in their preferred order; the brain
 //! then sends light jobs (questions, explanations) to a model on this machine first, skips models that are rate
 //! limited or down for a while, moves models that keep breaking tool calls down, and falls back to the next model when
@@ -41,7 +41,7 @@ impl Setup {
         }
         if self.models.is_empty() {
             return Err(
-                "Add a model first (Agents → Qanuvi agent): a local one through Ollama, or a free one through OpenRouter."
+                "Add a model first (Agents → Jagnar agent): a local one through Ollama, or a free one through OpenRouter."
                     .into(),
             );
         }
@@ -79,7 +79,7 @@ pub fn with_keys(setup: &str, key_of: impl Fn(&str) -> Option<String>) -> Result
     serde_json::to_string(&s).map_err(|e| e.to_string())
 }
 
-/// A key for a provider from the environment: `QANUVI_KEY_OPENROUTER` for the provider `openrouter`.
+/// A key for a provider from the environment: `JAGNAR_KEY_OPENROUTER` for the provider `openrouter`.
 pub fn env_key(endpoint: &str) -> Option<String> {
     std::env::var(crate::model_keys::env_name(endpoint)).ok()
 }
@@ -219,7 +219,7 @@ impl Records {
 
 pub const AUTO: &str = "auto";
 
-/// The models to try for a turn, best first. "auto": Qanuvi core decides, and the others follow as fallbacks (resting
+/// The models to try for a turn, best first. "auto": Jagnar core decides, and the others follow as fallbacks (resting
 /// ones last). A model the user chose is the only one: no rotation and no handover, whatever else is set (the owner,
 /// 2026-11-11) — if it cannot answer, the user is told why.
 pub fn order(setup: &Setup, chosen: &str, job: Job, records: &Records, now: i64) -> Vec<String> {
@@ -236,7 +236,7 @@ pub fn order(setup: &Setup, chosen: &str, job: Job, records: &Records, now: i64)
     list.into_iter().map(|c| c.id.clone()).collect()
 }
 
-/// One answer from Qanuvi core's own models for a decision or a review (no tools): the models in `setup` are asked in
+/// One answer from Jagnar core's own models for a decision or a review (no tools): the models in `setup` are asked in
 /// their order, one after another, until one answers. Answers the model that answered and its text.
 pub fn decide(setup: &Setup, system: &str, prompt: &str) -> Result<(String, String), String> {
     let messages = [

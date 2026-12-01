@@ -71,7 +71,7 @@ describe("settings belong to the shown machine (24z3 A3)", () => {
   it("This PC's first read moves the window's old copy into its database, once", async () => {
     dbs[""] = {};
     kept.set(
-      "qanuvi.settings.v1",
+      "jagnar.settings.v1",
       JSON.stringify({ approveMinutes: 42, masters: [{ id: "vps" }], account: { signedIn: true } }),
     );
     settings.load();
@@ -87,7 +87,7 @@ describe("settings belong to the shown machine (24z3 A3)", () => {
     settings.set("approveMinutes", 25);
     await settings.flushed();
     expect(sets).toEqual([{ machine: "", values: { approveMinutes: 25 } }]);
-    expect(JSON.parse(kept.get("qanuvi.settings.v1")!).approveMinutes).toBe(25);
+    expect(JSON.parse(kept.get("jagnar.settings.v1")!).approveMinutes).toBe(25);
   });
 
   it("showing a master shows its settings, with the window's own list of masters kept", async () => {
@@ -112,7 +112,7 @@ describe("settings belong to the shown machine (24z3 A3)", () => {
     await settings.flushed();
     expect(sets).toEqual([{ machine: "vps", values: { approveMinutes: 60 } }]);
     expect(dbs[""].approveMinutes).toBe(25);
-    expect(JSON.parse(kept.get("qanuvi.settings.v1")!).approveMinutes).toBe(25);
+    expect(JSON.parse(kept.get("jagnar.settings.v1")!).approveMinutes).toBe(25);
     await show(null);
     expect(settings.value.approveMinutes).toBe(25);
   });

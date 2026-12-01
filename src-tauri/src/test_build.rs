@@ -28,7 +28,7 @@ pub const NAME: &str = "test build";
 pub const NO_MEMORY: &str = "Test build: not enough free memory: ";
 
 /// A project's test build recipe. `{out}` (its own build folder, kept between builds) and `{data}` (fresh data,
-/// removed after) are filled in by Qanuvi.
+/// removed after) are filled in by Jagnar.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TestBuild {
@@ -145,25 +145,25 @@ pub fn plan_test_build(text: &str) -> Option<TestBuild> {
     found.then_some(t)
 }
 
-/// The recipe Qanuvi fills in for a project it knows: Qanuvi's own repository builds its master without a window,
+/// The recipe Jagnar fills in for a project it knows: Jagnar's own repository builds its master without a window,
 /// starts it on fresh data and asks it for its status.
 pub fn suggest(root: &Path) -> Option<TestBuild> {
     let tauri = root.join("src-tauri");
     if !tauri
         .join("src")
         .join("bin")
-        .join("qanuvi-master.rs")
+        .join("jagnar-master.rs")
         .is_file()
     {
         return None;
     }
     let exe = if cfg!(windows) {
-        "{out}/release/qanuvi-master.exe"
+        "{out}/release/jagnar-master.exe"
     } else {
-        "{out}/release/qanuvi-master"
+        "{out}/release/jagnar-master"
     };
     Some(TestBuild {
-        build: "cargo build --release --manifest-path src-tauri/Cargo.toml --bin qanuvi-master --target-dir {out}"
+        build: "cargo build --release --manifest-path src-tauri/Cargo.toml --bin jagnar-master --target-dir {out}"
             .into(),
         start: format!("{exe} core --data {{data}}"),
         check: format!("{exe} status --data {{data}}"),
@@ -171,8 +171,8 @@ pub fn suggest(root: &Path) -> Option<TestBuild> {
     })
 }
 
-/// Why a recipe would reach the installed app or Qanuvi's own data, or None. A test build gets `{data}`; it has no
-/// reason to name Qanuvi's data folders or the folder of the Qanuvi that runs it.
+/// Why a recipe would reach the installed app or Jagnar's own data, or None. A test build gets `{data}`; it has no
+/// reason to name Jagnar's data folders or the folder of the Jagnar that runs it.
 pub fn touches_installed(recipe: &TestBuild) -> Option<String> {
     let mut guarded: Vec<PathBuf> = Vec::new();
     let installed = crate::data_location::Defaults::installed();
@@ -198,14 +198,14 @@ fn touches(recipe: &TestBuild, guarded: &[PathBuf]) -> Option<String> {
         let n = norm(c);
         if n.contains(&id) {
             return Some(format!(
-                "its test build names Qanuvi's own data folder (`{c}`); a test build gets fresh data as {{data}}"
+                "its test build names Jagnar's own data folder (`{c}`); a test build gets fresh data as {{data}}"
             ));
         }
         for g in guarded {
             let g = norm(&g.to_string_lossy());
             if g.len() > 3 && n.contains(&g) {
                 return Some(format!(
-                    "its test build would reach the installed Qanuvi or its data (`{c}`)"
+                    "its test build would reach the installed Jagnar or its data (`{c}`)"
                 ));
             }
         }
@@ -563,14 +563,14 @@ mod tests {
     }
 
     #[test]
-    fn suggests_the_recipe_for_qanuvis_own_repo_only() {
+    fn suggests_the_recipe_for_jagnars_own_repo_only() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(suggest(dir.path()), None);
         let bin = dir.path().join("src-tauri/src/bin");
         std::fs::create_dir_all(&bin).unwrap();
-        std::fs::write(bin.join("qanuvi-master.rs"), "fn main() {}").unwrap();
+        std::fs::write(bin.join("jagnar-master.rs"), "fn main() {}").unwrap();
         let t = suggest(dir.path()).unwrap();
-        assert!(t.build.contains("--bin qanuvi-master --target-dir {out}"));
+        assert!(t.build.contains("--bin jagnar-master --target-dir {out}"));
         assert!(t.start.ends_with("--data {data}"));
         assert!(t.check.contains(" status --data {data}"));
         assert_eq!(t.problem(), None);
@@ -599,23 +599,23 @@ mod tests {
     #[test]
     fn never_reaches_the_installed_app() {
         let installed = PathBuf::from(if cfg!(windows) {
-            "D:\\qanuvi"
+            "D:\\jagnar"
         } else {
-            "/opt/qanuvi"
+            "/opt/jagnar"
         });
         let over = TestBuild {
             build: "cargo build".into(),
             start: if cfg!(windows) {
-                "d:/Qanuvi/qanuvi.exe".into()
+                "d:/Jagnar/jagnar.exe".into()
             } else {
-                "/opt/qanuvi/qanuvi".into()
+                "/opt/jagnar/jagnar".into()
             },
             check: "x status".into(),
             min_free_gb: 0,
         };
         assert!(touches(&over, std::slice::from_ref(&installed)).is_some());
         let data = TestBuild {
-            check: "app --data %APPDATA%/dev.qanuvi.desktop".into(),
+            check: "app --data %APPDATA%/dev.jagnar.desktop".into(),
             ..TestBuild::default()
         };
         assert!(touches(&data, &[]).is_some());

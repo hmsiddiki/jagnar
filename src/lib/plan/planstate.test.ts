@@ -70,7 +70,7 @@ describe("decided for you, kept per plan (24u part 3)", () => {
   });
 });
 
-describe("models chosen for steps in Qanuvi (R2e i)", () => {
+describe("models chosen for steps in Jagnar (R2e i)", () => {
   it("keeps a step's model in the plan's data, by number or title", () => {
     let s = setKeptModel(emptyPlanState(), { number: "1", title: "Export" }, "claude-sonnet-5-5");
     s = setKeptModel(s, { number: null, title: "Docs" }, "claude-haiku-5-5");

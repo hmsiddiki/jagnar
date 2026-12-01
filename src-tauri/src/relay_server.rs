@@ -1,4 +1,4 @@
-//! The relay server (Milestone 20): `qanuvi-relay`, a small program for a VPS or hosting. Masters and handlers both
+//! The relay server (Milestone 20): `jagnar-relay`, a small program for a VPS or hosting. Masters and handlers both
 //! connect out to it over WebSocket; it matches them up and passes their messages along. Everything between a master
 //! and a handler is sealed end to end (relay.rs), so the relay sees only ids and sealed text. It keeps nothing but the
 //! masters' ids and a hash of each master's secret (so nobody else can take a master's place); put it behind a TLS
@@ -876,7 +876,7 @@ pub fn self_made(data: &Path) -> Result<TlsFiles, String> {
         )
     };
     std::fs::create_dir_all(&dir).map_err(|e| fail(&e))?;
-    let made = rcgen::generate_simple_self_signed(vec!["qanuvi-relay".to_string()])
+    let made = rcgen::generate_simple_self_signed(vec!["jagnar-relay".to_string()])
         .map_err(|e| fail(&e))?;
     let key_tmp = dir.join("key.pem.new");
     {
@@ -983,7 +983,7 @@ impl Certs {
 /// How often the certificate files are looked at (a renewal is picked up within this time).
 pub const CERT_CHECK: Duration = Duration::from_secs(600);
 
-/// What the relay serves (qanuvi-relay's flags).
+/// What the relay serves (jagnar-relay's flags).
 #[derive(Clone, Debug, Default)]
 pub struct Options {
     /// Plain WebSocket, for a TLS proxy in front (nginx): for example 127.0.0.1:47300.
@@ -994,7 +994,7 @@ pub struct Options {
     /// Relay kit K1: no certificate given, so the relay uses one it made itself (`--tls-self`, kept in `data`).
     pub tls_self: bool,
     /// The address apps use for the TLS port (told to them in Welcome and Accept), for example
-    /// wss://relay.qanuvi.com:47443.
+    /// wss://relay.jagnar.com:47443.
     pub direct: Option<String>,
     pub data: Option<PathBuf>,
     /// How often each link is pinged (default 30 s); a link silent for three of these is gone.
@@ -1085,7 +1085,7 @@ fn bind(addr: &str) -> Result<std::net::TcpListener, String> {
 fn runtime() -> Result<tokio::runtime::Runtime, String> {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
-        .thread_name("qanuvi-relay")
+        .thread_name("jagnar-relay")
         .build()
         .map_err(|e| format!("Could not start the relay: {e}"))
 }

@@ -1,7 +1,7 @@
 <script lang="ts">
   /**
-   * t1: the tray's Quit question when no Qanuvi window is open. The app starts as this small window alone, in the
-   * look of Qanuvi's own dialog (ConfirmDialog): Enter quits, Escape keeps running. It answers This PC's master and
+   * t1: the tray's Quit question when no Jagnar window is open. The app starts as this small window alone, in the
+   * look of Jagnar's own dialog (ConfirmDialog): Enter quits, Escape keeps running. It answers This PC's master and
    * ends; closed without an answer, everything keeps running.
    */
   import TriangleAlert from "@lucide/svelte/icons/triangle-alert";

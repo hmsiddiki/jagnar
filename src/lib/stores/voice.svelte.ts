@@ -1,5 +1,5 @@
 /**
- * O4 V-A: This PC's voice as the window sees it. The voice itself runs in This PC's master (the qanuvi-voice helper);
+ * O4 V-A: This PC's voice as the window sees it. The voice itself runs in This PC's master (the jagnar-voice helper);
  * the window follows what it says (wake, listening, heard, speaking, idle, the setup's progress), sends it commands
  * (listen, speak, stop, mute) and keeps its settings (Settings, Voice). Every window follows the same voice.
  */
@@ -269,7 +269,7 @@ class Voice {
   async respond(text: string, place: string, chat = ""): Promise<VoiceReply> {
     const past = this.history
       .slice(-6)
-      .map((h) => `User: ${h.user}\nQanuvi: ${h.said}`)
+      .map((h) => `User: ${h.user}\nJagnar: ${h.said}`)
       .join("\n");
     // Answers come in the language the user picked for speaking (Settings, Voice), not in whatever script the
     // listener wrote: with the language found by itself it wrote English as Chinese or Arabic and the answers
@@ -323,7 +323,7 @@ export type VoiceReply =
   | { do: "end"; say: string }
   | { do: "fail"; say: string };
 
-export const VOICE_SYSTEM = `You are Qanuvi, a voice assistant on the user's computer. The user just spoke to you. Reply with one JSON object only:
+export const VOICE_SYSTEM = `You are Jagnar, a voice assistant on the user's computer. The user just spoke to you. Reply with one JSON object only:
 {"do":"answer","say":"..."} to answer them out loud: short, plain spoken words, no markdown, no lists, no code. Always in the user's language given below, whatever language or script the words came in, unless they clearly ask you to use another language. This is the usual reply.
 The words come from a speech listener that can mishear: speech may arrive in a wrong script or as words that make no sense. Then say, in the user's language, that you did not catch it and ask them to say it again; never answer in that wrong language.
 {"do":"go_on"} only if you were cut off ("not said yet" below) and they want you to carry on with it (go on, continue, sorry carry on, or yes when you offered to go on).
@@ -356,7 +356,7 @@ export function parseReply(raw: string): VoiceReply {
   return { do: "answer", say: plain || "Sorry, I have no answer for that." };
 }
 
-/** The listening sign the user picked, shown by the main window: the bubble, or a silent notice when Qanuvi is not
+/** The listening sign the user picked, shown by the main window: the bubble, or a silent notice when Jagnar is not
  * in front. Gives back the function that stops it. */
 export function startListeningSign(isFront: () => boolean): () => void {
   let shown = false;

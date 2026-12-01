@@ -1,5 +1,5 @@
-// Migration M5b: `qanuvi-master serve` is a small watcher plus the core that does the work. The watcher holds the
-// tray icon (This PC), starts the core (`qanuvi-master core`), keeps the core's log, and starts it again when it
+// Migration M5b: `jagnar-master serve` is a small watcher plus the core that does the work. The watcher holds the
+// tray icon (This PC), starts the core (`jagnar-master core`), keeps the core's log, and starts it again when it
 // crashes, with a short wait. On the 3rd crash in a row it stops restarting and looks into why: a local model reads
 // the crash notes (when one is set up) and the known causes are checked. A safe fix (one start without the start-up
 // list) is made on its own and told; anything else goes to the owner with the report, and nothing changes until the
@@ -32,9 +32,9 @@ pub const CRASH_LIMIT: u32 = 3;
 /// A core that ran this long before it crashed starts the count again.
 const CLEAN_RUN: Duration = Duration::from_secs(3600);
 /// Set for a core its watcher started.
-const WATCHED: &str = "QANUVI_WATCHED";
+const WATCHED: &str = "JAGNAR_WATCHED";
 /// Set for a core started once without its start-up list (the safe fix after crashes at start).
-const SKIP_STARTUP: &str = "QANUVI_SKIP_STARTUP";
+const SKIP_STARTUP: &str = "JAGNAR_SKIP_STARTUP";
 /// Lines of the core's log kept with a crash.
 const KEEP_LINES: usize = 40;
 /// The log starts again past this size (the one before is kept as master.log.old).
@@ -211,7 +211,7 @@ pub enum Cause {
 }
 
 impl Cause {
-    /// A fix Qanuvi makes on its own.
+    /// A fix Jagnar makes on its own.
     pub fn safe(self) -> bool {
         self == Cause::StartupItem
     }
@@ -296,7 +296,7 @@ fn exit_code_text(c: i32) -> String {
 /// The whole report, as text for the owner.
 pub fn report_text(list: &[Crash], why: &str, model: Option<&str>, done: &str) -> String {
     let mut out = format!(
-        "Qanuvi's background part crashed {} times in a row.\n\nWhat Qanuvi found: {why}\n",
+        "Jagnar's background part crashed {} times in a row.\n\nWhat Jagnar found: {why}\n",
         list.len()
     );
     if let Some(m) = model {
@@ -403,7 +403,7 @@ impl Watch {
         self.cv.notify_all();
     }
 
-    /// The tray's "Open Qanuvi": the core shows a running app's window or starts the app; with no core, the app
+    /// The tray's "Open Jagnar": the core shows a running app's window or starts the app; with no core, the app
     /// starts here (it then says why the background part does not run).
     pub fn open_app(&self) {
         if !self.tell_core("open") {
@@ -411,7 +411,7 @@ impl Watch {
         }
     }
 
-    /// The tray's "Quit Qanuvi": the core asks first when work would stop, then ends (and this watcher with it).
+    /// The tray's "Quit Jagnar": the core asks first when work would stop, then ends (and this watcher with it).
     /// With no core running, the watcher ends.
     pub fn quit(&self) {
         if self.tell_core("quit") {
@@ -437,7 +437,7 @@ impl Watch {
     pub fn run(&self) -> Result<(), String> {
         let dir = self.dir.clone();
         let mut without_startup = false;
-        // A new watcher after the crash limit is the owner starting Qanuvi again (Quit, then open): a new count.
+        // A new watcher after the crash limit is the owner starting Jagnar again (Quit, then open): a new count.
         if Crashes::load(&dir).stopped {
             Crashes::clear(&dir);
         }
@@ -451,7 +451,7 @@ impl Watch {
             let started = Instant::now();
             let mut child = (self.core)(&dir, without_startup)
                 .spawn()
-                .map_err(|e| format!("Qanuvi's background part could not start: {e}"))?;
+                .map_err(|e| format!("Jagnar's background part could not start: {e}"))?;
             // The core and everything it started end with this watcher (killed or not).
             let job = crate::browser::Job::for_child(&child);
             let tail: Arc<Mutex<VecDeque<String>>> = Arc::default();
@@ -519,7 +519,7 @@ impl Watch {
             let _ = std::fs::write(stop_note_file(&dir), "crash");
             let _ = std::fs::remove_file(state_file(&dir));
             eprintln!(
-                "Qanuvi's background part crashed ({status}, crash {} in a row).",
+                "Jagnar's background part crashed ({status}, crash {} in a row).",
                 crashes.count
             );
             if crashes.count < CRASH_LIMIT {
@@ -530,20 +530,20 @@ impl Watch {
             let list = crashes.in_a_row().to_vec();
             let (cause, why) = known_cause(&list);
             let model = (self.ask_model)(&dir, &list);
-            let title = format!("Qanuvi's background part crashed {} times", list.len());
+            let title = format!("Jagnar's background part crashed {} times", list.len());
             if cause.safe() && !crashes.tried_without_startup {
                 crashes.tried_without_startup = true;
                 crashes.save(&dir);
                 without_startup = true;
-                let done = "Qanuvi started it once without its start-up list. Turn the commands on again one at a time \
+                let done = "Jagnar started it once without its start-up list. Turn the commands on again one at a time \
                             in Settings, Start-up, to find the one that crashes it.";
                 self.report(&title, &list, &why, model.as_deref(), done);
                 continue;
             }
             crashes.stopped = true;
             crashes.save(&dir);
-            let done = "Qanuvi changed nothing and does not start it again by itself. Choose \"Start Qanuvi's \
-                        background part again\" on the tray icon once you have looked (or quit and open Qanuvi).";
+            let done = "Jagnar changed nothing and does not start it again by itself. Choose \"Start Jagnar's \
+                        background part again\" on the tray icon once you have looked (or quit and open Jagnar).";
             self.report(&title, &list, &why, model.as_deref(), done);
             let mut f = self.flags.lock().unwrap_or_else(|e| e.into_inner());
             f.stopped = true;
@@ -583,10 +583,10 @@ fn start_updated(exe: Option<PathBuf>) -> impl Fn(&Path) -> Result<(), String> +
     }
 }
 
-/// `qanuvi-master core` beside this program, for the watcher to start.
+/// `jagnar-master core` beside this program, for the watcher to start.
 fn core_command(dir: &Path, without_startup: bool) -> Command {
     let exe =
-        crate::data_location::current_exe().unwrap_or_else(|_| PathBuf::from("qanuvi-master"));
+        crate::data_location::current_exe().unwrap_or_else(|_| PathBuf::from("jagnar-master"));
     let mut c = Command::new(exe);
     c.arg("core").arg("--data").arg(dir).env(WATCHED, "1");
     if without_startup {
@@ -669,10 +669,10 @@ fn open_file(file: &Path) {
     let _ = Command::new(opener).arg(file).spawn();
 }
 
-/// A local model of the brain (Settings, Agents, Qanuvi agent; only when local models are on) reads the crash
+/// A local model of the brain (Settings, Agents, Jagnar agent; only when local models are on) reads the crash
 /// notes. None when there is none, or it did not answer.
 fn ask_local_model(dir: &Path, list: &[Crash]) -> Option<String> {
-    let db = crate::store::Db::open(&dir.join("qanuvi.db")).ok()?;
+    let db = crate::store::Db::open(&dir.join("jagnar.db")).ok()?;
     let all = crate::settings::get_all(&db).ok()?;
     let brain = all.get("brain")?;
     if brain["local"] != true {
@@ -742,8 +742,8 @@ pub(super) fn held(dir: &Path) -> bool {
 pub fn stopped_text(dir: &Path) -> Option<String> {
     Crashes::load(dir).stopped.then(|| {
         format!(
-            "Qanuvi's background part crashed {CRASH_LIMIT} times and was not started again. The report is in {}. \
-             Choose \"Start Qanuvi's background part again\" on the tray icon to start it.",
+            "Jagnar's background part crashed {CRASH_LIMIT} times and was not started again. The report is in {}. \
+             Choose \"Start Jagnar's background part again\" on the tray icon to start it.",
             report_text_file(dir).display()
         )
     })
@@ -834,7 +834,7 @@ mod tests {
         assert!(
             stopped_text(d.path())
                 .unwrap()
-                .contains("Start Qanuvi's background part again")
+                .contains("Start Jagnar's background part again")
         );
         // Quit while stopped ends the watcher.
         {

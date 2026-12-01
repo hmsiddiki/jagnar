@@ -1,4 +1,4 @@
-//! 24rl F1: the free relay list. Volunteers run the same relay program as Qanuvi's; the owner checks each one and
+//! 24rl F1: the free relay list. Volunteers run the same relay program as Jagnar's; the owner checks each one and
 //! puts it into relays.json on the update channel, signed with the update key (relays.json.sig), so nobody can slip
 //! a relay in. A list that does not match its signature is refused; the last good copy stays in use.
 //!
@@ -51,7 +51,7 @@ pub struct Answer {
 const CACHE: &str = "free-relays.json";
 
 /// Reads a list and checks it against its signature (base64 minisign text, as the channel's .sig files). Entries
-/// that are not a wss:// relay address are left out; Qanuvi's own relay is not a free relay.
+/// that are not a wss:// relay address are left out; Jagnar's own relay is not a free relay.
 pub fn read_list(bytes: &[u8], signature: &str, key: &str) -> Result<Vec<FreeRelay>, String> {
     crate::master_update::verify(bytes, signature, key)
         .map_err(|_| "The free relay list's signature is wrong, so it was refused.".to_string())?;

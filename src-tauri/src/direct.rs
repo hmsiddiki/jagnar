@@ -29,8 +29,8 @@ const TRY_LIMIT: Duration = Duration::from_millis(300);
 const HANDSHAKE_LIMIT: Duration = Duration::from_secs(3);
 const HELLO_MAX: usize = 4096;
 const FRAME_MAX: usize = (512 << 20) + 1024;
-const PROOF_APP: &[u8] = b"qanuvi direct link: app";
-const PROOF_MASTER: &[u8] = b"qanuvi direct link: master";
+const PROOF_APP: &[u8] = b"jagnar direct link: app";
+const PROOF_MASTER: &[u8] = b"jagnar direct link: master";
 /// Failed tries from one address before it is held off, and for how long.
 const FAILS: usize = 5;
 const HOLD_OFF: Duration = Duration::from_secs(60);
@@ -81,7 +81,7 @@ pub fn local_addresses() -> Vec<IpAddr> {
 /// For checks with two masters on one computer (scripts/sl1-measure.mjs): direct links stay on this computer's own
 /// address, so no firewall is asked about a scratch program.
 fn loopback_only() -> bool {
-    std::env::var_os("QANUVI_DIRECT_LOOPBACK").is_some()
+    std::env::var_os("JAGNAR_DIRECT_LOOPBACK").is_some()
 }
 
 fn write_frame(w: &mut impl Write, b: &[u8]) -> std::io::Result<()> {

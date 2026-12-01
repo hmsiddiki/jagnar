@@ -207,7 +207,7 @@ class AgentStore {
     }
   }
 
-  /** Writes Qanuvi's words into a session (a handover request): its own model and mode, nothing else added. */
+  /** Writes Jagnar's words into a session (a handover request): its own model and mode, nothing else added. */
   async #write(projectId: string, s: Session, text: string): Promise<void> {
     const a = settings.agent(s.agent);
     await api.agent.start(
@@ -357,8 +357,8 @@ ${text}`
    * use; without one, the agent chosen for new sessions.
    */
   get runProviderId(): string {
-    // Free decides, free works: runs go to Qanuvi's own agent with the free models.
-    if (settings.value.team.mode === "free-only" && settings.value.brain.models.length) return "qanuvi";
+    // Free decides, free works: runs go to Jagnar's own agent with the free models.
+    if (settings.value.team.mode === "free-only" && settings.value.brain.models.length) return "jagnar";
     const paid = paidAgent();
     return this.info?.available && paid ? paid.id : settings.value.agent;
   }
@@ -376,9 +376,9 @@ ${text}`
     // Another machine shown meanwhile: this answer is not its own.
     if (machine !== shownMachine()) return;
     this.info = info;
-    // No paid agent here but free models are set up: new sessions use Qanuvi's own agent.
+    // No paid agent here but free models are set up: new sessions use Jagnar's own agent.
     if (!this.info.available && settings.value.agent === "claude-code" && settings.value.brain.models.length) {
-      settings.set("agent", "qanuvi");
+      settings.set("agent", "jagnar");
       if (!this.selectedId) this.newSession();
     }
   }
@@ -572,7 +572,7 @@ ${text}`
       }
       if (id !== this.selectedId) return;
       if (event.kind === "line") {
-        if (event.line.includes('"qanuvi_interrupted"')) this.interrupting = false;
+        if (event.line.includes('"jagnar_interrupted"')) this.interrupting = false;
         this.items = reduce(this.items, event.line, ++this.#seq, Math.floor(Date.now() / 1000));
         // LM3: the agent shows its test browser live; Preview opens on it.
         if (id && asksToShowLive(event.line)) {
@@ -605,7 +605,7 @@ ${text}`
   }
 
   /**
-   * `note`: words Qanuvi adds for the agent after the user's (not shown as theirs); `before`: words it puts in front
+   * `note`: words Jagnar adds for the agent after the user's (not shown as theirs); `before`: words it puts in front
    * (a branch's earlier conversation, 24n part 6), not shown either.
    */
   async send(
@@ -637,7 +637,7 @@ ${text}`
       this.handover.queued.push(text);
       this.items = reduce(
         this.items,
-        JSON.stringify({ type: "qanuvi_user", text, during: true }),
+        JSON.stringify({ type: "jagnar_user", text, during: true }),
         ++this.#seq,
         nowSeconds(),
       );
@@ -649,7 +649,7 @@ ${text}`
     if (during && !opts.noHold && !note && !before && !this.attachments.length && HOLD_MS > 0) {
       this.items = reduce(
         this.items,
-        JSON.stringify({ type: "qanuvi_user", text, during: true, held: true }),
+        JSON.stringify({ type: "jagnar_user", text, during: true, held: true }),
         ++this.#seq,
         nowSeconds(),
       );
@@ -666,7 +666,7 @@ ${text}`
     this.items = reduce(
       this.items,
       JSON.stringify({
-        type: "qanuvi_user",
+        type: "jagnar_user",
         text,
         ...(files.length ? { attachments: files.map((f) => f.name) } : {}),
         // Images show straight away from the data in hand; the stored line names the kept copies.
@@ -690,7 +690,7 @@ ${text}`
       let sent = before + text + note;
       // Paid agent on top (24e): what a free model changes in chat is reviewed by the paid one.
       if (!during) this.freeTurn = null;
-      if (!during && this.providerId === "qanuvi" && this.model === "auto" && this.info?.available && paidAgent()) {
+      if (!during && this.providerId === "jagnar" && this.model === "auto" && this.info?.available && paidAgent()) {
         const mode = settings.value.team.mode;
         if (mode === "paid-decides" || mode === "priority")
           this.freeTurn = { projectId, request: text, before: await snapshotChanges(projectId) };
@@ -703,7 +703,7 @@ ${text}`
         // The paid agent overruled the free pick: this message goes to the model it asked for.
         model = this.#forceModel;
         this.#forceModel = null;
-      } else if (this.providerId !== "qanuvi" && this.model === "auto") {
+      } else if (this.providerId !== "jagnar" && this.model === "auto") {
         const pick = await this.#freePick(text);
         model = pick.model;
         // The paid agent sits on top (24e): it sees the pick and can overrule it.
@@ -752,7 +752,7 @@ ${text}`
   }
 
   /**
-   * Free decides, paid works (24b): Qanuvi core's free models, online ones first, pick the paid agent's model for a
+   * Free decides, paid works (24b): Jagnar core's free models, online ones first, pick the paid agent's model for a
    * message. The pick and its reason show in the conversation; when no free model answers, the agent's default is used.
    */
   async #freePick(text: string): Promise<{ model: string; why: string }> {
@@ -763,7 +763,7 @@ ${text}`
     const note = (t: string, model: string) =>
       (this.items = reduce(
         this.items,
-        JSON.stringify({ type: "system", subtype: "qanuvi_route", text: t, model }),
+        JSON.stringify({ type: "system", subtype: "jagnar_route", text: t, model }),
         ++this.#seq,
         nowSeconds(),
       ));
@@ -798,17 +798,17 @@ ${text}`
   showOwn(text: string): void {
     this.items = reduce(
       this.items,
-      JSON.stringify({ type: "qanuvi_user", text, during: true }),
+      JSON.stringify({ type: "jagnar_user", text, during: true }),
       ++this.#seq,
       nowSeconds(),
     );
   }
 
-  /** Adds a line from Qanuvi core to the conversation. */
+  /** Adds a line from Jagnar core to the conversation. */
   notice(text: string, model = ""): void {
     this.items = reduce(
       this.items,
-      JSON.stringify({ type: "system", subtype: "qanuvi_route", text, model }),
+      JSON.stringify({ type: "system", subtype: "jagnar_route", text, model }),
       ++this.#seq,
       nowSeconds(),
     );
@@ -832,7 +832,7 @@ ${text}`
       this.items,
       JSON.stringify({
         type: "system",
-        subtype: "qanuvi_route",
+        subtype: "jagnar_route",
         text: `${provider.name} overruled the free pick (${why}); ${modelLabel(provider, model)} works on it.`,
         model,
       }),
@@ -865,7 +865,7 @@ ${text}`
   }
 
   /**
-   * The paid agent hit its usage limit: the work goes on with Qanuvi's own agent and the free models, given the request
+   * The paid agent hit its usage limit: the work goes on with Jagnar's own agent and the free models, given the request
    * and what was done so far.
    */
   async handToFree(projectId: string): Promise<boolean> {
@@ -874,11 +874,11 @@ ${text}`
     if (!lastUser || lastUser.kind !== "user") return false;
     const done = itemsToMarkdown("What the paid agent did before its limit", this.items).slice(-5000);
     const prompt = `${lastUser.text}\n\n(The paid agent worked on this first and hit its usage limit. Go on from where it stopped; what it did, for reference:)\n\n${done}`;
-    const a = settings.agent("qanuvi");
+    const a = settings.agent("jagnar");
     this.selectedId = null;
     this.items = [];
     this.errors = [];
-    this.providerId = "qanuvi";
+    this.providerId = "jagnar";
     this.model = a.model;
     this.mode = a.mode;
     this.effort = a.effort;
@@ -920,7 +920,7 @@ ${text}`
       if (remember) this.loadGrants();
       this.items = reduce(
         this.items,
-        JSON.stringify({ type: "qanuvi_permission", request_id: requestId, allow }),
+        JSON.stringify({ type: "jagnar_permission", request_id: requestId, allow }),
         ++this.#seq,
         nowSeconds(),
       );

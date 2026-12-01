@@ -3,7 +3,7 @@
   /**
    * First-time setup (24c): one guided path so the user configures nothing by hand. It measures the computer and says
    * honestly what local models can do here, then sets up what the user ticks: a local model through Ollama (installed
-   * if missing), OpenRouter (the user signs in and pastes the key; Qanuvi does the rest) and OmniRoute (installed,
+   * if missing), OpenRouter (the user signs in and pastes the key; Jagnar does the rest) and OmniRoute (installed,
    * started and connected; sign-ins open in the browser). Every install, page and sign-in waits for a click.
    * It is the shown machine's (24z3 D2): an install is asked first with its exact command, then runs in a terminal
    * on that machine, shown here (a password it asks for is typed there), and its end is said.
@@ -246,7 +246,7 @@
         ? `${name} is installed on ${place}.`
         : `${name} was not installed${code !== null ? ` (exit code ${code})` : ""}. What it said is above.`;
     if (code === 0 && !there)
-      outcome += ` Qanuvi does not find it yet: restart Qanuvi on ${place} so it sees the new program.`;
+      outcome += ` Jagnar does not find it yet: restart Jagnar on ${place} so it sees the new program.`;
     installDone?.(code);
     installDone = null;
   }
@@ -336,7 +336,7 @@
     return ok;
   }
 
-  // OpenRouter: the user pastes the key; Qanuvi keeps it, checks it, finds and tests the free models, uses the best.
+  // OpenRouter: the user pastes the key; Jagnar keeps it, checks it, finds and tests the free models, uses the best.
   async function setUpOpenRouter() {
     const p = provider("openrouter");
     if (orKey.trim()) {
@@ -386,7 +386,7 @@
 
   async function omniStart(): Promise<boolean> {
     const p = provider("omniroute");
-    await run("Starting OmniRoute and connecting Qanuvi…", async () => {
+    await run("Starting OmniRoute and connecting Jagnar…", async () => {
       if (!brain.keys[p.id]) await brain.connect(p);
       else await brain.find(p);
       if (brain.errors[p.id] && !brain.keys[p.id]) throw new Error(brain.errors[p.id]);
@@ -403,19 +403,19 @@
 
   async function omniModels(): Promise<boolean> {
     const p = provider("omniroute");
-    await run("Testing OmniRoute's models and making Qanuvi's combo…", async () => {
+    await run("Testing OmniRoute's models and making Jagnar's combo…", async () => {
       await brain.find(p);
       // o2a-7: auto/best-chaos passed the old one-message test, then failed the first real question; now each model
       // does a short real task (a router twice) and only those that pass are used.
       const ok = (await testDown(p, 4, 10)).filter((n) => n.includes("/") && !n.startsWith("auto"));
-      if (ok.length) await omni.makeCombo(p, "qanuvi-free", ok);
+      if (ok.length) await omni.makeCombo(p, "jagnar-free", ok);
     });
     return !error;
   }
 
   /**
    * O2-C: the list ranked (online first for changes, the knowledge notes, quality, test speed; a question still goes
-   * to a model on the machine first: the core does that). The Qanuvi agent is chosen only when a model passed the test.
+   * to a model on the machine first: the core does that). The Jagnar agent is chosen only when a model passed the test.
    */
   function finish() {
     const b = settings.value.brain;
@@ -430,7 +430,7 @@
       };
     };
     settings.set("brain", { ...b, models: rankModels(b.models, facts) });
-    if (settings.value.brain.models.some((m) => brain.probes[m.id]?.state === "ok")) settings.set("agent", "qanuvi");
+    if (settings.value.brain.models.some((m) => brain.probes[m.id]?.state === "ok")) settings.set("agent", "jagnar");
   }
 
   /** The list the agent tries, in order, with each model's test and note (the Done step). */
@@ -475,11 +475,11 @@
       >
       <label class="check"
         ><input type="checkbox" bind:checked={want.omniroute} /> OmniRoute (free Claude and Gemini through your Google account;
-        Qanuvi installs and runs it)</label
+        Jagnar installs and runs it)</label
       >
       <label class="check"
         ><input type="checkbox" bind:checked={want.claude} /> Claude Code (paid: a Claude subscription or an Anthropic
-        Console account; Qanuvi installs it on {place} and you sign in from here)</label
+        Console account; Jagnar installs it on {place} and you sign in from here)</label
       >
       <button type="button" class="btn primary" disabled={auto} onclick={setUpEverything}>Set it all up for me</button>
       <button type="button" class="btn" disabled={auto} onclick={next}>Step by step</button>
@@ -495,7 +495,7 @@
       >
     {:else}
       <p>
-        Qanuvi downloads {[guides.local?.coder?.model.name, guides.local?.chat?.model.name]
+        Jagnar downloads {[guides.local?.coder?.model.name, guides.local?.chat?.model.name]
           .filter(Boolean)
           .join(" and ")}
         ({[guides.local?.coder?.model.sizeGb, guides.local?.chat?.model.sizeGb]
@@ -508,11 +508,11 @@
   {:else if step === "openrouter"}
     <h4>3. OpenRouter</h4>
     {#if brain.keys.openrouter}
-      <p>A key is already kept. Qanuvi checks it and picks the best free models.</p>
+      <p>A key is already kept. Jagnar checks it and picks the best free models.</p>
     {:else if !pasteKey}
       <p>
-        Sign in or sign up at OpenRouter (Google, GitHub or e-mail) in your browser; OpenRouter gives Qanuvi a key by
-        itself, kept in your system's credential store. Qanuvi uses its free models only.
+        Sign in or sign up at OpenRouter (Google, GitHub or e-mail) in your browser; OpenRouter gives Jagnar a key by
+        itself, kept in your system's credential store. Jagnar uses its free models only.
       </p>
       <button type="button" class="btn primary" disabled={!!busy} onclick={signInOpenRouter}
         >Sign in to OpenRouter</button
@@ -527,7 +527,7 @@
           >
         </li>
         <li>
-          Make a key named Qanuvi and copy it:
+          Make a key named Jagnar and copy it:
           <button type="button" class="link" onclick={() => openUrl("https://openrouter.ai/keys")}
             >open the keys page</button
           >
@@ -603,7 +603,7 @@
     {/if}
     {#if passed}
       <p>
-        The Qanuvi agent is set for new sessions. For a change it tries these in this order (online ones first; a
+        The Jagnar agent is set for new sessions. For a change it tries these in this order (online ones first; a
         question goes to a model on {place} first when there is one). You can reorder them any time.
       </p>
     {:else if ranked.length}
@@ -613,7 +613,7 @@
       </p>
     {:else}
       <p class="error">
-        No free model works yet, so the Qanuvi agent is not ready. What failed is above; try again later, or set up
+        No free model works yet, so the Jagnar agent is not ready. What failed is above; try again later, or set up
         another part step by step.
       </p>
     {/if}

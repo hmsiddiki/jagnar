@@ -1,6 +1,6 @@
 /**
  * The planner (Milestone 14): a strong model reads the project read-only (plan mode, lean, with the index tools) and
- * answers with task-list steps. Qanuvi checks them and writes them into the task list itself.
+ * answers with task-list steps. Jagnar checks them and writes them into the task list itself.
  */
 import { api, errorText, type AgentEvent, type Project } from "$lib/api";
 import { providerById, type AgentProvider } from "$lib/agents/providers";

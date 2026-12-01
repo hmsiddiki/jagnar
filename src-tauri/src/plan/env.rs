@@ -1,6 +1,6 @@
-//! What the plan runner needs from the world (24z R2a), as one trait: the project's files, Qanuvi's snapshots, agent
+//! What the plan runner needs from the world (24z R2a), as one trait: the project's files, Jagnar's snapshots, agent
 //! turns, checks, run records, the Inbox, what a plan keeps between runs and the user's memory. The core answers it
-//! (`CoreEnv`, used on the desktop and later in qanuvi-master); the scenario tests answer it from memory
+//! (`CoreEnv`, used on the desktop and later in jagnar-master); the scenario tests answer it from memory
 //! (`runner::fake`), so the run loop is tested end to end without a window, an agent or a disk.
 //!
 //! Built here on top of it: the memory slice a request gets and the planner call (a read-only turn whose final
@@ -30,7 +30,7 @@ pub struct TurnRequest {
     pub model: String,
     /// The permission mode ("auto", "plan" for read-only, ...).
     pub mode: String,
-    /// The agent ("claude-code", "qanuvi", ...).
+    /// The agent ("claude-code", "jagnar", ...).
     pub agent: String,
     pub base_url: Option<String>,
     pub effort: Option<String>,
@@ -39,7 +39,7 @@ pub struct TurnRequest {
     pub browser_tools: bool,
     /// Given before the prompt (the memory slice, a work packet).
     pub context: Option<String>,
-    /// The Qanuvi agent's setup, with its keys filled in.
+    /// The Jagnar agent's setup, with its keys filled in.
     pub setup: Option<String>,
     /// A new session's title in the agent list ("Decider: review step 3").
     pub title: Option<String>,
@@ -152,10 +152,10 @@ pub trait RunEnv: Send + Sync {
     /// Writes a file; with `expected_hash`, only when nobody changed it since it was read. Answers the new hash.
     fn write(&self, path: &str, text: &str, expected_hash: Option<&str>) -> Result<String, String>;
     fn log_append(&self, path: &str, text: &str) -> Result<(), String>;
-    /// Files changed at or after a moment (milliseconds), Qanuvi's own folder left out.
+    /// Files changed at or after a moment (milliseconds), Jagnar's own folder left out.
     fn changed_since(&self, since_ms: i64) -> Result<Vec<String>, String>;
 
-    // Qanuvi's snapshots (git optional).
+    // Jagnar's snapshots (git optional).
     fn snapshot_take(&self, also: &[String]) -> Result<Taken, String>;
     fn snapshot_changes(
         &self,
@@ -165,7 +165,7 @@ pub trait RunEnv: Send + Sync {
         skip: Option<&str>,
     ) -> Result<Changes, String>;
     /// Puts the files changed since snapshot `before` back as they were (24y Y3: a failed step undone); the plan's
-    /// own files (the plan, its archive and logs) are left alone. Added files are moved into Qanuvi's data folder.
+    /// own files (the plan, its archive and logs) are left alone. Added files are moved into Jagnar's data folder.
     fn snapshot_undo(
         &self,
         _before: &str,
@@ -272,13 +272,13 @@ pub trait RunEnv: Send + Sync {
 
     /// The project's settings now (the test command, where plan step changes come from).
     fn project_settings(&self) -> Result<ProjectSettings, String>;
-    /// Changes them (the owner's answer "Use Qanuvi's snapshots" to the changes-from question).
+    /// Changes them (the owner's answer "Use Jagnar's snapshots" to the changes-from question).
     fn set_project_settings(&self, settings: &ProjectSettings) -> Result<(), String>;
 
     // Added for the run loop (24z R2c).
     /// A session's agent lines so far (its log, notes, a usage limit's reset time, its context size).
     fn session_lines(&self, session_id: &str) -> Vec<String>;
-    /// Keeps a line of Qanuvi's own in the session's stored events (what the runner told the owner in the step's
+    /// Keeps a line of Jagnar's own in the session's stored events (what the runner told the owner in the step's
     /// chat), so the chat shows it when opened again later, not only while it is watched.
     fn keep_line(&self, session_id: &str, line: &str);
     /// The plan's private details (logins), kept in the credential store; empty when none or no store.
@@ -289,7 +289,7 @@ pub trait RunEnv: Send + Sync {
     fn outline(&self, path: &str) -> Vec<OutlineItem>;
     /// Definitions with this name in the code index.
     fn find_symbols(&self, name: &str) -> Vec<Location>;
-    /// Asks Qanuvi core's own models (the setup's, in order) for a decision; answers who answered and the text.
+    /// Asks Jagnar core's own models (the setup's, in order) for a decision; answers who answered and the text.
     fn free_decide(
         &self,
         setup: &str,
@@ -606,7 +606,7 @@ impl RunEnv for CoreEnv<'_> {
             session: Box::new(started),
         }));
         let mut last_said = String::new();
-        // A message sent while the agent worked (the owner's words): Qanuvi's own agent may read it only after it
+        // A message sent while the agent worked (the owner's words): Jagnar's own agent may read it only after it
         // went idle, and work on. The turn then waits a moment at idle, so that work is followed and answered by the
         // run rules, not left behind with nobody listening (2026-11-28: step 2 found the session busy and failed).
         let mut sent_during = false;
@@ -742,7 +742,7 @@ impl RunEnv for CoreEnv<'_> {
         let (added, new) = crate::inbox::add_new(&self.db, item)?;
         // `new`: not an update of an item with the same key (the desktop shows a notification only then).
         (self.notify)(
-            "qanuvi-inbox",
+            "jagnar-inbox",
             serde_json::json!({"change": "add", "item": added, "new": new}),
         );
         Ok(added)
@@ -759,7 +759,7 @@ impl RunEnv for CoreEnv<'_> {
         let gone = crate::inbox::resolve(&self.db, key)?;
         if gone {
             (self.notify)(
-                "qanuvi-inbox",
+                "jagnar-inbox",
                 serde_json::json!({"change": "resolve", "item": null}),
             );
         }
@@ -775,7 +775,7 @@ impl RunEnv for CoreEnv<'_> {
     fn plan_data_set(&self, file: &str, kind: Kind, value: &Value) -> Result<(), String> {
         let kept = crate::plan_data::set(&self.db, &self.project.id, file, kind, value)?;
         (self.notify)(
-            "qanuvi-plan-data",
+            "jagnar-plan-data",
             serde_json::json!({"project_id": self.project.id, "file": file, "kind": kind, "value": kept.map(|e| e.value)}),
         );
         Ok(())
@@ -816,14 +816,14 @@ impl RunEnv for CoreEnv<'_> {
     }
 
     fn plan_fact_files(&self) -> Vec<String> {
-        let dir = self.root().join(".qanuvi/plan-logs");
+        let dir = self.root().join(".jagnar/plan-logs");
         let mut out: Vec<String> = std::fs::read_dir(dir)
             .map(|d| {
                 d.flatten()
                     .filter(|e| e.path().join("FACTS.md").is_file())
                     .map(|e| {
                         format!(
-                            ".qanuvi/plan-logs/{}/FACTS.md",
+                            ".jagnar/plan-logs/{}/FACTS.md",
                             e.file_name().to_string_lossy()
                         )
                     })

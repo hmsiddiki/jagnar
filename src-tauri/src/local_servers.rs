@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// What Qanuvi found about a provider's server on this computer.
+/// What Jagnar found about a provider's server on this computer.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalServer {
@@ -16,11 +16,11 @@ pub struct LocalServer {
     pub installed: bool,
     /// Where it is installed (empty when not).
     pub path: String,
-    /// The command Qanuvi runs to start it (shown to the user).
+    /// The command Jagnar runs to start it (shown to the user).
     pub start: String,
 }
 
-/// The program behind a provider, when Qanuvi knows how to find and start it.
+/// The program behind a provider, when Jagnar knows how to find and start it.
 pub fn program_for(ep: &Endpoint) -> Option<&'static str> {
     if !ep.is_local() {
         return None;
@@ -59,7 +59,7 @@ fn usual_places(program: &str) -> Vec<PathBuf> {
         if let Some(roaming) = env("APPDATA") {
             list.push(roaming.join("npm").join(format!("{program}.cmd")));
         }
-        // Node.js's installer (a new install is not on the PATH Qanuvi started with).
+        // Node.js's installer (a new install is not on the PATH Jagnar started with).
         if let Some(files) = env("ProgramFiles") {
             let node = files.join("nodejs");
             list.push(node.join(format!("{program}.exe")));
@@ -82,7 +82,7 @@ fn usual_places(program: &str) -> Vec<PathBuf> {
 }
 
 /// O2-E: a program found in a Node.js unpacked for this user (npm, omniroute) starts with `env node`; that folder is
-/// not on the PATH Qanuvi started with, so the program's own folder goes first for it.
+/// not on the PATH Jagnar started with, so the program's own folder goes first for it.
 pub(crate) fn own_dir_first(cmd: &mut Command, path: &std::path::Path) {
     let Some(dir) = path.parent() else { return };
     let now = std::env::var_os("PATH").unwrap_or_default();
@@ -102,8 +102,8 @@ fn start_args(program: &str, ep: &Endpoint) -> Vec<String> {
     match program {
         "ollama" => vec!["serve".into()],
         _ => {
-            // Not --daemon: that starts the server in a console window of its own. Qanuvi starts it hidden and does
-            // not wait for it; it keeps running when Qanuvi closes.
+            // Not --daemon: that starts the server in a console window of its own. Jagnar starts it hidden and does
+            // not wait for it; it keeps running when Jagnar closes.
             let mut a: Vec<String> = ["serve", "--no-open", "--no-tray"]
                 .map(String::from)
                 .to_vec();
@@ -146,7 +146,7 @@ pub fn words(command: &str) -> Vec<String> {
 }
 
 /// The user's own start command for a server on this computer (llama.cpp, LM Studio, vLLM…), as words. Only for
-/// local addresses; Ollama and OmniRoute use Qanuvi's own commands.
+/// local addresses; Ollama and OmniRoute use Jagnar's own commands.
 fn custom_command(ep: &Endpoint, custom: Option<&str>) -> Option<Vec<String>> {
     if !ep.is_local() || program_for(ep).is_some() {
         return None;
@@ -195,7 +195,7 @@ pub fn start(ep: &Endpoint, custom: Option<&str>) -> Result<(), String> {
             resolve(&w[0]).ok_or_else(|| format!("{} was not found on this computer.", w[0]))?;
         (w[0].clone(), path, w[1..].to_vec())
     } else {
-        let program = program_for(ep).ok_or("Qanuvi does not know how to start this provider.")?;
+        let program = program_for(ep).ok_or("Jagnar does not know how to start this provider.")?;
         let path =
             find(program).ok_or_else(|| format!("{program} is not installed on this computer."))?;
         (program.to_string(), path, start_args(program, ep))
@@ -219,7 +219,7 @@ pub fn start(ep: &Endpoint, custom: Option<&str>) -> Result<(), String> {
         // A hidden console: the script and the server it starts inherit it, so no window opens.
         cmd.creation_flags(0x0800_0000);
     }
-    // The server keeps running when Qanuvi closes, like when the user starts it themselves.
+    // The server keeps running when Jagnar closes, like when the user starts it themselves.
     cmd.spawn()
         .map_err(|e| format!("{program} could not start: {e}"))?;
     let until = Instant::now() + Duration::from_secs(60);
@@ -290,7 +290,7 @@ fn available_in(answer: &str) -> Option<std::collections::HashSet<String>> {
     )
 }
 
-/// Asks the OmniRoute running on this computer for a new API key named "Qanuvi", through its own command line (it
+/// Asks the OmniRoute running on this computer for a new API key named "Jagnar", through its own command line (it
 /// signs in with this machine's local token). The key goes back to the caller only, to be kept in the credential
 /// store; it is never shown.
 pub fn omniroute_new_key(ep: &Endpoint) -> Result<String, String> {
@@ -300,8 +300,8 @@ pub fn omniroute_new_key(ep: &Endpoint) -> Result<String, String> {
     let path = find("omniroute").ok_or("OmniRoute is not installed on this computer.")?;
     // The request body goes through a file: quotes in arguments do not survive the .cmd wrapper on Windows.
     let body =
-        std::env::temp_dir().join(format!("qanuvi-omniroute-{}.json", crate::llm::short_id()));
-    std::fs::write(&body, r#"{"name":"Qanuvi"}"#).map_err(|e| e.to_string())?;
+        std::env::temp_dir().join(format!("jagnar-omniroute-{}.json", crate::llm::short_id()));
+    std::fs::write(&body, r#"{"name":"Jagnar"}"#).map_err(|e| e.to_string())?;
     let mut cmd = Command::new(&path);
     own_dir_first(&mut cmd, &path);
     cmd.args([
@@ -577,7 +577,7 @@ fn plan_for(
         tool,
         "ollama" | "node" | "omniroute" | "claude" | "claude-sign-in"
     ) {
-        return Err("Qanuvi does not install that.".into());
+        return Err("Jagnar does not install that.".into());
     }
     // c1: Claude Code's own native installer (for the user, no admin prompt), and its sign-in in the same terminal.
     if tool == "claude-sign-in" {
@@ -644,8 +644,8 @@ fn plan_for(
         });
     }
     // O2-E: Node.js for this user only, from nodejs.org (no admin prompt, no sudo; Windows Sandbox and servers have no
-    // winget or package manager Qanuvi may use): the newest LTS, unpacked into the user's folder and put on the user's
-    // PATH for new programs; Qanuvi finds it there at once (usual_places).
+    // winget or package manager Jagnar may use): the newest LTS, unpacked into the user's folder and put on the user's
+    // PATH for new programs; Jagnar finds it there at once (usual_places).
     if tool == "node" {
         if os == "windows" {
             return Ok(plan(
@@ -826,7 +826,7 @@ mod tests {
         let cmd = Some("llama-server -m q.gguf");
         assert_eq!(custom_command(&llama, cmd).unwrap()[0], "llama-server");
         assert!(custom_command(&llama, Some("  ")).is_none());
-        // Not for servers elsewhere, nor for the ones Qanuvi starts itself.
+        // Not for servers elsewhere, nor for the ones Jagnar starts itself.
         assert!(custom_command(&ep("x", Kind::Openai, "https://example.com/v1"), cmd).is_none());
         assert!(
             custom_command(&ep("ollama", Kind::Ollama, "http://127.0.0.1:11434"), cmd).is_none()
@@ -951,7 +951,7 @@ mod tests {
         );
         assert_eq!(
             plan_for("rm", "linux", &with(&[])).unwrap_err(),
-            "Qanuvi does not install that."
+            "Jagnar does not install that."
         );
     }
 }

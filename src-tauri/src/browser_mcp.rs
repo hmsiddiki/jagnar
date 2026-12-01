@@ -1,5 +1,5 @@
-//! Qanuvi's test browser offered to agents as MCP tools (`qanuvi --mcp-browser <project> [state file]`), so an agent
-//! checks pages in Qanuvi's browser instead of starting Playwright or its own Chrome. The browser starts on the first
+//! Jagnar's test browser offered to agents as MCP tools (`jagnar --mcp-browser <project> [state file]`), so an agent
+//! checks pages in Jagnar's browser instead of starting Playwright or its own Chrome. The browser starts on the first
 //! tool call and stops when the session ends. Answers are short text; a screenshot is sent only when asked for.
 
 use crate::browser::{Browser, new_lines, save_jpeg, short};
@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-pub const SERVER_NAME: &str = "qanuvi-browser";
+pub const SERVER_NAME: &str = "jagnar-browser";
 const OPEN_TEXT: usize = 1500;
 const READ_TEXT: usize = 4000;
 const MAX_TEXT: usize = 20000;
@@ -42,7 +42,7 @@ fn tools() -> Value {
     json!([
         {
             "name": "browser_open",
-            "description": "Open an address (http, https, localhost:port, or a file in the project) in Qanuvi's headless test browser and wait for it to load. Answers the title, HTTP status, counts of links/fields/buttons, headings, the start of the visible text and any errors.",
+            "description": "Open an address (http, https, localhost:port, or a file in the project) in Jagnar's headless test browser and wait for it to load. Answers the title, HTTP status, counts of links/fields/buttons, headings, the start of the visible text and any errors.",
             "inputSchema": {"type": "object", "properties": {
                 "url": {"type": "string"},
                 "width": {"type": "integer", "description": "Viewport width (default 1280; under 600 is treated as a phone)."},
@@ -99,7 +99,7 @@ fn tools() -> Value {
         },
         {
             "name": "browser_show_live",
-            "description": "Show this browser live to the user in Qanuvi's Preview (a moving picture of its page; the user only watches). Use it when the user asks to see or watch the browser, or after asking them in chat whether to watch live and getting a yes. Then go on working as usual.",
+            "description": "Show this browser live to the user in Jagnar's Preview (a moving picture of its page; the user only watches). Use it when the user asks to see or watch the browser, or after asking them in chat whether to watch live and getting a yes. Then go on working as usual.",
             "inputSchema": {"type": "object", "properties": {}}
         },
         {
@@ -382,7 +382,7 @@ impl BrowserTools {
                     .map(|d| d.as_millis() as u64)
                     .unwrap_or(0);
                 self.note_state_with(None, Some(at));
-                Ok("Qanuvi's Preview shows this browser live to the user now (while their window is open). Go on as usual: they see each change as it happens.".into())
+                Ok("Jagnar's Preview shows this browser live to the user now (while their window is open). Go on as usual: they see each change as it happens.".into())
             }
             "browser_read" => {
                 let max = n("max_chars", READ_TEXT as u64, MAX_TEXT as u64);
@@ -625,7 +625,7 @@ impl Tools for BrowserTools {
         SERVER_NAME
     }
     fn instructions(&self) -> &'static str {
-        "Qanuvi's headless test browser, with its own empty profile. Use it instead of starting Playwright or another browser to check pages: open, then read text, list fields, click and type by number, and check errors. Ask for a screenshot only when text cannot answer the question. When the user seeing the page move matters (a flow or animation they want to check), ask them in chat whether to watch it live; on a yes, or when they ask to see the browser, use browser_show_live."
+        "Jagnar's headless test browser, with its own empty profile. Use it instead of starting Playwright or another browser to check pages: open, then read text, list fields, click and type by number, and check errors. Ask for a screenshot only when text cannot answer the question. When the user seeing the page move matters (a flow or animation they want to check), ask them in chat whether to watch it live; on a yes, or when they ask to see the browser, use browser_show_live."
     }
     fn list(&self) -> Value {
         tools()

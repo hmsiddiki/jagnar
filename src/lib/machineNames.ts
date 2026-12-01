@@ -7,7 +7,7 @@
 /** The longest name, in characters. */
 export const NAME_MAX = 40;
 
-/** Names that mean this computer in Qanuvi's own words. */
+/** Names that mean this computer in Jagnar's own words. */
 const RESERVED = ["this pc", "this computer"];
 
 /** Characters that cannot be seen: control, zero-width and other format characters, private and unassigned ones. */
@@ -32,7 +32,7 @@ export function nameProblem(name: string, others: string[] = [], device = false)
     return "The name has a character that cannot be seen (a control or zero-width one); type it again.";
   if (length(n) > NAME_MAX) return `The name has ${length(n)} characters; at most ${NAME_MAX}.`;
   if (device) return "";
-  if (RESERVED.includes(nameKey(n))) return `"${n}" is what Qanuvi calls this computer; choose another name.`;
+  if (RESERVED.includes(nameKey(n))) return `"${n}" is what Jagnar calls this computer; choose another name.`;
   const taken = others.find((o) => nameKey(o) === nameKey(n));
   if (taken !== undefined) return `Another machine is already named "${taken}".`;
   return "";

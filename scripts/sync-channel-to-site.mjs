@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// O1 d: puts the update channel on qanuvi.com's download site, beside the releases:
+// O1 d: puts the update channel on jagnar.com's download site, beside the releases:
 //
-//   https://download.qanuvi.com/releases/latest.json          what installed copies read
-//   https://download.qanuvi.com/releases/<version>/...         the builds (the same files the Download page offers)
-//   https://download.qanuvi.com/releases/relays.json, qanuvi-relay-kit-linux-x86_64.tar.gz, knowledge.json (+ .sig)
+//   https://download.jagnar.com/releases/latest.json          what installed copies read
+//   https://download.jagnar.com/releases/<version>/...         the builds (the same files the Download page offers)
+//   https://download.jagnar.com/releases/relays.json, jagnar-relay-kit-linux-x86_64.tar.gz, knowledge.json (+ .sig)
 //
 //   node scripts/sync-channel-to-site.mjs [--dry-run]
 //
@@ -12,12 +12,12 @@
 // this copies what that folder holds now. Each build is stored once: a version folder that is already there (the
 // website's release step may have put it up) is only checked, a file in it that differs stops everything (files of a
 // version never change). latest.json goes in last, so no copy is told about a file that is not there yet. Version
-// folders other than the new one, the one the previous latest.json named and any qanuvi.com/download offers (the release
+// folders other than the new one, the one the previous latest.json named and any jagnar.com/download offers (the release
 // post is optional, so the page may offer an older version) are removed (old versions are not kept;
 // a download under way finishes). Every file is checked by SHA-256 on the server, and from outside at the end.
 //
-// QANUVI_UPDATES_DIR: the channel folder (as publish-update.mjs); QANUVI_SITE_HOST (root@relay.qanuvi.com, the same
-// server basevm376) and QANUVI_SITE_KEY (~/.ssh/vps_key): the server; QANUVI_SITE_DIR: the releases folder there.
+// JAGNAR_UPDATES_DIR: the channel folder (as publish-update.mjs); JAGNAR_SITE_HOST (root@relay.jagnar.com, the same
+// server basevm376) and JAGNAR_SITE_KEY (~/.ssh/vps_key): the server; JAGNAR_SITE_DIR: the releases folder there.
 import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -25,12 +25,12 @@ import os from "node:os";
 import path from "node:path";
 
 const dry = process.argv.includes("--dry-run");
-const channelDir = process.env.QANUVI_UPDATES_DIR || "E:/Wnmp/nginx-bins/default/www/qanuvi-updates/dev";
-const oldBase = process.env.QANUVI_UPDATES_URL || "https://qlopy.top/qanuvi-updates/dev";
-const siteBase = "https://download.qanuvi.com/releases";
-const host = process.env.QANUVI_SITE_HOST || "root@relay.qanuvi.com";
-const key = process.env.QANUVI_SITE_KEY || path.join(os.homedir(), ".ssh", "vps_key");
-const siteDir = process.env.QANUVI_SITE_DIR || "/var/www/download.qanuvi.com/web/releases";
+const channelDir = process.env.JAGNAR_UPDATES_DIR || "E:/Wnmp/nginx-bins/default/www/jagnar-updates/dev";
+const oldBase = process.env.JAGNAR_UPDATES_URL || "https://qlopy.top/jagnar-updates/dev";
+const siteBase = "https://download.jagnar.com/releases";
+const host = process.env.JAGNAR_SITE_HOST || "root@relay.jagnar.com";
+const key = process.env.JAGNAR_SITE_KEY || path.join(os.homedir(), ".ssh", "vps_key");
+const siteDir = process.env.JAGNAR_SITE_DIR || "/var/www/download.jagnar.com/web/releases";
 const owner = "web21:client0";
 
 const latest = JSON.parse(fs.readFileSync(path.join(channelDir, "latest.json"), "utf8"));
@@ -52,7 +52,7 @@ for (const [name, p] of Object.entries(latest.platforms ?? {})) {
 }
 // Beside them, in releases/: the free relay list and the relay kit (channel folder), the knowledge file (one up).
 const shared = [];
-for (const f of ["relays.json", "qanuvi-relay-kit-linux-x86_64.tar.gz"]) {
+for (const f of ["relays.json", "jagnar-relay-kit-linux-x86_64.tar.gz"]) {
   for (const g of [f, f + ".sig"])
     if (fs.existsSync(path.join(channelDir, g))) shared.push([g, path.join(channelDir, g)]);
 }
@@ -61,7 +61,7 @@ for (const f of ["knowledge.json", "knowledge.json.sig"]) {
   if (fs.existsSync(p)) shared.push([f, p]);
 }
 
-const work = fs.mkdtempSync(path.join(os.tmpdir(), "qanuvi-site-channel-"));
+const work = fs.mkdtempSync(path.join(os.tmpdir(), "jagnar-site-channel-"));
 const latestText = JSON.stringify(latest, null, 2) + "\n";
 fs.writeFileSync(path.join(work, "latest.json"), latestText);
 // SHA256SUMS of the version folder (as the website's release step makes it), and the list for the shared files.
@@ -124,18 +124,18 @@ console.log(
 for (const [f, from] of missing) send(from, `${stage}/${f}`);
 for (const [, from] of shared) send(from, `${stage}/${path.basename(from)}`);
 for (const f of ["latest.json", "SHA256SUMS", "top.sha256"]) send(path.join(work, f), `${stage}/${f}`);
-// The release post is optional (owner, 2026-11-29): the version qanuvi.com's Download page offers may be older than
+// The release post is optional (owner, 2026-11-29): the version jagnar.com's Download page offers may be older than
 // the update. Its folder is kept, whatever its age; when the page cannot be read, no folder is removed at all.
 let linked = null;
 try {
-  const page = await fetch("https://qanuvi.com/download", { cache: "no-store" });
+  const page = await fetch("https://jagnar.com/download", { cache: "no-store" });
   if (page.ok) {
-    linked = [...(await page.text()).matchAll(/download\.qanuvi\.com\/releases\/(\d+\.\d+\.\d+)\//g)].map((m) => m[1]);
+    linked = [...(await page.text()).matchAll(/download\.jagnar\.com\/releases\/(\d+\.\d+\.\d+)\//g)].map((m) => m[1]);
   }
 } catch {}
 console.log(
   linked === null
-    ? "qanuvi.com/download did not answer: no old version folder is removed this time."
+    ? "jagnar.com/download did not answer: no old version folder is removed this time."
     : `The Download page offers ${[...new Set(linked)].join(", ") || "no version"}: kept.`,
 );
 const keepVersions = [version, ...(linked ?? [])];

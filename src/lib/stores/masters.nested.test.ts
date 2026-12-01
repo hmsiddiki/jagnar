@@ -42,7 +42,7 @@ type Args = {
 };
 
 const hello = (machineId: string, host: string, forwards = true) => ({
-  name: "Qanuvi master",
+  name: "Jagnar master",
   version: "0",
   os: "linux",
   arch: "x86_64",
@@ -55,7 +55,7 @@ const server = (id: string, name: string) => ({
   id,
   name,
   target: `root@${id}`,
-  program: "qanuvi-master",
+  program: "jagnar-master",
   identity: "",
   autoConnect: false,
 });

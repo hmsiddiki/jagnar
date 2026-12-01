@@ -1,6 +1,6 @@
 <script lang="ts">
   import { shownError } from "$lib/stores/linkState.svelte";
-  /** Qanuvi's own agent (Milestone 24): the models its brain may use, and where they come from. */
+  /** Jagnar's own agent (Milestone 24): the models its brain may use, and where they come from. */
   import { knowledge } from "$lib/stores/knowledge.svelte";
   import { noteLine, releaseSummary } from "$lib/agents/knowledge";
   import ArrowUp from "@lucide/svelte/icons/arrow-up";
@@ -37,7 +37,7 @@
       return;
     }
     const ok = await ask(
-      "Qanuvi will ask your paid agent (Claude Code) to check OpenRouter's, OmniRoute's and Ollama's current pages on the web and bring these guides up to date. It uses your plan, may ask you to allow web pages, and changes no files. You see what changed before anything is kept.",
+      "Jagnar will ask your paid agent (Claude Code) to check OpenRouter's, OmniRoute's and Ollama's current pages on the web and bring these guides up to date. It uses your plan, may ask you to allow web pages, and changes no files. You see what changed before anything is kept.",
       { title: "Update the setup guides", okLabel: "Update", cancelLabel: "Not now" },
     );
     if (ok) await guides.update(projects.current, paidAgent);
@@ -102,7 +102,7 @@
     brain.saveProvider({ ...p, url: url.trim() });
   }
 
-  /** Servers on this computer that Qanuvi cannot start by itself take the user's start command. */
+  /** Servers on this computer that Jagnar cannot start by itself take the user's start command. */
   function takesStart(p: ModelProvider) {
     return (
       p.kind === "openai" && p.id !== "omniroute" && /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])[:/]/.test(p.url)
@@ -151,7 +151,7 @@
     min": changes of that kind need no approval for that long (risky commands always ask).
   </label>
   <h3>
-    Models Qanuvi core may use{#if b.models.length > 1}<button type="button" class="link" onclick={() => brain.clear()}
+    Models Jagnar core may use{#if b.models.length > 1}<button type="button" class="link" onclick={() => brain.clear()}
         >Remove all</button
       >{/if}
   </h3>
@@ -198,7 +198,7 @@
   </p>
   {#if shownError(guides.updateError)}<p class="error">{shownError(guides.updateError)}</p>{/if}
   <p class="muted small">
-    Qanuvi's knowledge on {here}:
+    Jagnar's knowledge on {here}:
     {#if knowledge.release}
       version {knowledge.release.version} from {knowledge.release.published} ({releaseSummary(knowledge.release)}).
     {:else}
@@ -263,7 +263,7 @@
           {#if brain.keyStore === "environment"}
             <span class="muted small env-key">
               {#if brain.keys[p.id]}Key set in {shownPlace()}'s environment ({keyEnvName(p.id)}).{:else}No key. This
-                server reads it from its environment: set {keyEnvName(p.id)} where qanuvi-master starts (for example in its
+                server reads it from its environment: set {keyEnvName(p.id)} where jagnar-master starts (for example in its
                 systemd unit), then restart it.{/if}
             </span>
           {:else}
@@ -283,8 +283,8 @@
               type="button"
               class="btn primary"
               disabled={brain.searching[p.id]}
-              title={`OmniRoute makes a key named Qanuvi; Qanuvi keeps it in ${here === "this computer" ? "your system" : here}'s credential store`}
-              onclick={() => brain.connect(p)}>Connect Qanuvi</button
+              title={`OmniRoute makes a key named Jagnar; Jagnar keeps it in ${here === "this computer" ? "your system" : here}'s credential store`}
+              onclick={() => brain.connect(p)}>Connect Jagnar</button
             >
           {/if}
           {#if p.kind === "openrouter"}
@@ -301,7 +301,7 @@
             spellcheck="false"
             placeholder={'Start command, e.g. llama-server -m "C:\\models\\qwen2.5-coder-7b.gguf" --port 8080'}
             aria-label="{p.name} start command"
-            title="Qanuvi runs this when the server does not answer (in the background, no window)."
+            title="Jagnar runs this when the server does not answer (in the background, no window)."
             onchange={(e) => setStart(p, e.currentTarget.value)}
           />
         </div>
@@ -313,7 +313,7 @@
             checked={b.omniAssist}
             onchange={(e) => settings.set("brain", { ...b, omniAssist: e.currentTarget.checked })}
           />
-          Let Qanuvi run OmniRoute for me (connections, sign-ins, fallback combo)
+          Let Jagnar run OmniRoute for me (connections, sign-ins, fallback combo)
         </label>
         {#if b.omniAssist}<OmniRoutePanel provider={p} />{/if}
       {/if}
@@ -342,7 +342,7 @@
                 <button
                   type="button"
                   class="btn small"
-                  title="Take it out of Qanuvi core's list"
+                  title="Take it out of Jagnar core's list"
                   onclick={() => brain.drop(f.id)}>Stop using</button
                 >
               {:else}

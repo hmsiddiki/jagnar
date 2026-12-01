@@ -17,7 +17,7 @@ use std::path::{Component, Path, PathBuf};
 pub struct RunRules {
     /// The card was answered once: later runs show one line ("Run rules: as before · Change") instead of the card.
     pub set: bool,
-    /// Keep a plan's work on its own git branch (Y3). False: Qanuvi's own copies, nothing goes into git.
+    /// Keep a plan's work on its own git branch (Y3). False: Jagnar's own copies, nothing goes into git.
     pub branch: bool,
     /// More command patterns the run may use without asking ("make test", "php artisan test*").
     pub allow: Vec<String>,
@@ -61,7 +61,7 @@ pub enum Unlisted {
     /// Auto with Claude Code: the user gave it room, so its own judgement decides (it runs what it finds safe; what
     /// it asks about is refused, nobody being there). Only the never-lists are held.
     AgentDecides,
-    /// Auto with Qanuvi's own agent: it asks for every change in a run, and what is not forbidden goes ahead.
+    /// Auto with Jagnar's own agent: it asks for every change in a run, and what is not forbidden goes ahead.
     Allow,
 }
 
@@ -222,7 +222,7 @@ const BUILDING: &[&str] = &[
     "composer test",
 ];
 
-/// The fixed never-list's additions for runs: nothing goes into git by the agent (Qanuvi keeps its own copies, or
+/// The fixed never-list's additions for runs: nothing goes into git by the agent (Jagnar keeps its own copies, or
 /// with a branch chosen it commits each step itself), and the user's main branch is never changed.
 const NO_GIT: &[&str] = &[
     "git commit",
@@ -348,13 +348,13 @@ impl Policy {
                 Verdict::Never("it changes a file outside the project".into())
             };
         }
-        if READ_TOOLS.contains(&tool) || tool.starts_with("mcp__qanuvi") {
+        if READ_TOOLS.contains(&tool) || tool.starts_with("mcp__jagnar") {
             return Verdict::Allow;
         }
         Verdict::Unlisted
     }
 
-    /// ST3b: a shell command that only stops processes Qanuvi found belong to the project or the run (`kill 12345`
+    /// ST3b: a shell command that only stops processes Jagnar found belong to the project or the run (`kill 12345`
     /// after the stop hint). The run answers it with an explicit yes: left to the agent's own judgement, Claude Code
     /// refused exactly that stop and the step's demo server stayed running.
     pub fn stops_only_own(&self, tool: &str, input: &Value) -> bool {
@@ -445,7 +445,7 @@ impl Policy {
         for p in &parts {
             if let Some(n) = self.never.iter().find(|n| matches(n, p)) {
                 return Verdict::Never(if NO_GIT.contains(&n.as_str()) {
-                    "nothing goes into git during a run (Qanuvi keeps its own copies)".into()
+                    "nothing goes into git during a run (Jagnar keeps its own copies)".into()
                 } else {
                     format!("this project's run rules forbid \"{n}\"")
                 });
@@ -611,7 +611,7 @@ pub fn refusal_message(v: &Verdict) -> String {
             format!("Not allowed in this run: {why}. Do not try another way to do it.")
         }
         _ => "This is not in the project's run rules, so it cannot run while nobody is there. The user can allow \
-              it in Qanuvi's Run panel, under Run rules (Change, then \"May also run without asking\")."
+              it in Jagnar's Run panel, under Run rules (Change, then \"May also run without asking\")."
             .to_string(),
     };
     format!("{why} Finish what you can without it, and say at the end what still needs it.")
@@ -1067,7 +1067,7 @@ mod tests {
             p.command("pid=$(pgrep sshd); kill $pid"),
             Verdict::Never(_)
         ));
-        // Not this process, not init, not a number Qanuvi cannot see; the refusal says how to stop one's own.
+        // Not this process, not init, not a number Jagnar cannot see; the refusal says how to stop one's own.
         for bad in [
             format!("kill {}", std::process::id()),
             "kill 1".to_string(),
@@ -1222,7 +1222,7 @@ mod tests {
             Verdict::Allow
         );
         assert_eq!(
-            p.decide("mcp__qanuvi__find_symbol", &json!({})),
+            p.decide("mcp__jagnar__find_symbol", &json!({})),
             Verdict::Allow
         );
         assert_eq!(p.decide("mcp__other__thing", &json!({})), Verdict::Unlisted);
@@ -1387,7 +1387,7 @@ mod tests {
         // bg4: "cat >> MAP.md <<'EOF'" with a note that says "model" or "download" was refused as deleting.
         let dir = tempfile::tempdir().unwrap();
         let p = Policy::new(&project(dir.path(), RunRules::default()), None);
-        let c = "cd .qanuvi/plan-logs/x; cat >> MAP.md <<'EOF'\ninc/download.php - the model of downloads; rm -r is not run\ngit push is only words here\nEOF\necho noted";
+        let c = "cd .jagnar/plan-logs/x; cat >> MAP.md <<'EOF'\ninc/download.php - the model of downloads; rm -r is not run\ngit push is only words here\nEOF\necho noted";
         assert!(
             !matches!(p.command(c), Verdict::Never(_)),
             "{:?}",
@@ -1410,12 +1410,12 @@ mod tests {
 
     #[test]
     fn the_projects_own_preview_site_may_be_fetched_and_other_sites_still_count_as_downloads() {
-        // bg5: curl to https://aloelo.dev/qanuvi/ (the project's Preview address) was refused as downloading.
+        // bg5: curl to https://aloelo.dev/jagnar/ (the project's Preview address) was refused as downloading.
         let dir = tempfile::tempdir().unwrap();
         let mut proj = project(dir.path(), RunRules::default());
-        proj.settings.preview_url = "https://aloelo.dev/qanuvi/".into();
+        proj.settings.preview_url = "https://aloelo.dev/jagnar/".into();
         let p = Policy::new(&proj, None);
-        let c = "curl -sk -o /tmp/qn.html -w \"%{http_code}\" https://aloelo.dev/qanuvi/admin/";
+        let c = "curl -sk -o /tmp/qn.html -w \"%{http_code}\" https://aloelo.dev/jagnar/admin/";
         assert_eq!(p.command(c), Verdict::Allow);
         assert!(matches!(
             p.command("curl -sk -o /tmp/x https://example.com/payload.sh"),
@@ -1462,7 +1462,7 @@ mod tests {
             "rm -rf /tmp/*",
             "rm -rf /tmp/../home/neel",
             "rm -f /tmp/x /etc/hosts",
-            "rm -rf /tmp/qanuvi-browser-123",
+            "rm -rf /tmp/jagnar-browser-123",
             // A pid file this command did not fill names whatever is in it: judged by that number (none here).
             "kill \"$(cat /tmp/st3-none.pid)\"",
             "echo $! > /tmp/a.pid; kill $(cat /tmp/b.pid)",

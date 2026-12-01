@@ -41,14 +41,14 @@ pub const BUNDLE_MS: u64 = 3000;
 /// The address a click opens: one item, or the Inbox itself.
 pub fn link(id: Option<&str>) -> String {
     match id {
-        Some(id) => format!("qanuvi://inbox/{id}"),
-        None => "qanuvi://inbox".into(),
+        Some(id) => format!("jagnar://inbox/{id}"),
+        None => "jagnar://inbox".into(),
     }
 }
 
-/// What a `qanuvi://` address asks for: `Some(Some(id))` one item, `Some(None)` the Inbox, `None` not ours.
+/// What a `jagnar://` address asks for: `Some(Some(id))` one item, `Some(None)` the Inbox, `None` not ours.
 pub fn parse_link(url: &str) -> Option<Option<String>> {
-    let rest = url.trim().strip_prefix("qanuvi://")?;
+    let rest = url.trim().strip_prefix("jagnar://")?;
     let rest = rest.trim_end_matches('/');
     let path = rest.strip_prefix("inbox")?;
     if path.is_empty() {
@@ -94,8 +94,8 @@ fn xml_text(s: &str) -> String {
         .replace('\'', "&apos;")
 }
 
-/// One notification as a Windows toast. `protocol`: a click starts its qanuvi:// link (an installed Qanuvi: from the
-/// banner, the notification centre or with Qanuvi closed); otherwise the program that showed it reads the click while
+/// One notification as a Windows toast. `protocol`: a click starts its jagnar:// link (an installed Jagnar: from the
+/// banner, the notification centre or with Jagnar closed); otherwise the program that showed it reads the click while
 /// the banner shows (a test build). "long" keeps the banner about 25 s.
 pub fn toast_xml(one: &Shown, protocol: bool) -> String {
     let url = link(one.id.as_deref());
@@ -265,11 +265,11 @@ mod tests {
         let id = "0b8e3c1a-1f2d-4c5e-9a7b-123456789abc";
         assert_eq!(parse_link(&link(Some(id))), Some(Some(id.to_string())));
         assert_eq!(parse_link(&link(None)), Some(None));
-        assert_eq!(parse_link("qanuvi://inbox/"), Some(None));
-        assert_eq!(parse_link("qanuvi://inbox/a b"), Some(None));
-        assert_eq!(parse_link("qanuvi://inbox/../x"), Some(None));
-        assert_eq!(parse_link("qanuvi://inboxes"), None);
-        assert_eq!(parse_link("qanuvi://other/1"), None);
+        assert_eq!(parse_link("jagnar://inbox/"), Some(None));
+        assert_eq!(parse_link("jagnar://inbox/a b"), Some(None));
+        assert_eq!(parse_link("jagnar://inbox/../x"), Some(None));
+        assert_eq!(parse_link("jagnar://inboxes"), None);
+        assert_eq!(parse_link("jagnar://other/1"), None);
         assert_eq!(parse_link("https://inbox/1"), None);
     }
 

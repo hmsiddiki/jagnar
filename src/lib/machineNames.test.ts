@@ -8,8 +8,8 @@ describe("machine names", () => {
     expect(nameProblem("   ")).toBe("Give it a name.");
     expect(nameProblem("home", ["Home"])).toBe('Another machine is already named "Home".');
     expect(nameProblem(" HOME ", ["Home"])).toContain("already named");
-    expect(nameProblem("This PC")).toContain("what Qanuvi calls this computer");
-    expect(nameProblem("this computer")).toContain("what Qanuvi calls this computer");
+    expect(nameProblem("This PC")).toContain("what Jagnar calls this computer");
+    expect(nameProblem("this computer")).toContain("what Jagnar calls this computer");
     expect(nameProblem("x".repeat(NAME_MAX))).toBe("");
     expect(nameProblem("x".repeat(NAME_MAX + 1))).toContain(`at most ${NAME_MAX}`);
     expect(nameProblem("VP\u200BS")).toContain("cannot be seen");

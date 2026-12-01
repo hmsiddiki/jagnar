@@ -1,8 +1,8 @@
 /**
- * The Inbox (24f, 15f, 24u part 4): what Qanuvi has to tell the owner — plan run reports, questions a run waits on,
- * sign-ins that need renewing, newer knowledge. Kept in Qanuvi's database, so every window shows the same list and
+ * The Inbox (24f, 15f, 24u part 4): what Jagnar has to tell the owner — plan run reports, questions a run waits on,
+ * sign-ins that need renewing, newer knowledge. Kept in Jagnar's database, so every window shows the same list and
  * the first answer anywhere closes a question everywhere. This store is the window's copy, kept fresh by the
- * "qanuvi-inbox" event.
+ * "jagnar-inbox" event.
  *
  * A connected master (a server without a window, 24z R2d part 3) has its own Inbox: a run there asks its questions
  * in it. Its items are shown in the same list, marked with the master, and what is done to one goes to that master.
@@ -20,7 +20,7 @@ import { DECIDE_TEXT, holdReply, type AnswerChoice, type HoldCard, type InboxAns
 export { DECIDE_TEXT, holdReply, type AnswerChoice, type HoldCard, type InboxAnswer };
 
 /** Where the old per-window Inbox was kept (before 24u part 4); brought into the database once. */
-const OLD_KEY = "qanuvi.inbox.v1";
+const OLD_KEY = "jagnar.inbox.v1";
 
 export type InboxType = "info" | "answer" | "problem";
 
@@ -129,7 +129,7 @@ class InboxStore {
   async start(): Promise<void> {
     if (this.#started) return;
     this.#started = true;
-    await listen<Change>("qanuvi-inbox", (e) => {
+    await listen<Change>("jagnar-inbox", (e) => {
       const item = e.payload.item;
       if (e.payload.change === "answer" && item) for (const fn of this.#answered) fn(item);
       void this.refresh();

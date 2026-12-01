@@ -81,7 +81,7 @@ fn transport_for(server: &Value) -> Result<Transport, String> {
             Ok(Transport::Process(crate::remote::command_for(
                 t,
                 if program.is_empty() {
-                    "qanuvi-master"
+                    "jagnar-master"
                 } else {
                     program
                 },

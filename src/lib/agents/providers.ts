@@ -1,6 +1,6 @@
 /**
- * Agents Qanuvi can run. Each agent describes itself here: its models, permission modes, effort levels, settings and
- * configuration files. Qanuvi's own interface reads these descriptions and names no agent itself, so later agents
+ * Agents Jagnar can run. Each agent describes itself here: its models, permission modes, effort levels, settings and
+ * configuration files. Jagnar's own interface reads these descriptions and names no agent itself, so later agents
  * (from extensions) plug in the same way.
  */
 import type { Component } from "svelte";
@@ -95,29 +95,29 @@ export const CLAUDE_CODE: AgentProvider = {
   supportsBaseUrl: true,
   baseUrlHint: "A proxy such as Headroom, for example http://127.0.0.1:8787. Empty: the agent's own setting.",
   installHint:
-    "Not on the shown machine yet: Qanuvi installs it below, or install it yourself so the claude command works in a terminal.",
+    "Not on the shown machine yet: Jagnar installs it below, or install it yourself so the claude command works in a terminal.",
 };
 
-/** The paid agent the user has: any agent that is not Qanuvi's own (Claude Code today, others as they come). */
+/** The paid agent the user has: any agent that is not Jagnar's own (Claude Code today, others as they come). */
 export function paidAgent(): AgentProvider | undefined {
-  return PROVIDERS.find((p) => p.id !== "qanuvi");
+  return PROVIDERS.find((p) => p.id !== "jagnar");
 }
 
-/** The model id that lets Qanuvi's brain choose. */
+/** The model id that lets Jagnar's brain choose. */
 export const AUTO_MODEL = "auto";
 
 /**
- * Qanuvi's own agent (Milestone 24): local models through Ollama and free or paid ones through OpenRouter, OmniRoute or
- * any OpenAI-compatible API, with Qanuvi's brain choosing and falling back between them.
+ * Jagnar's own agent (Milestone 24): local models through Ollama and free or paid ones through OpenRouter, OmniRoute or
+ * any OpenAI-compatible API, with Jagnar's brain choosing and falling back between them.
  */
-export const QANUVI_AGENT: AgentProvider = {
-  id: "qanuvi",
-  name: "Qanuvi agent",
-  kind: "Local and free models, chosen by Qanuvi",
+export const JAGNAR_AGENT: AgentProvider = {
+  id: "jagnar",
+  name: "Jagnar agent",
+  kind: "Local and free models, chosen by Jagnar",
   badge: "Q",
   color: "#0e9fb5",
   get models() {
-    return [{ id: AUTO_MODEL, label: "Auto (Qanuvi picks)" }, ...own.models];
+    return [{ id: AUTO_MODEL, label: "Auto (Jagnar picks)" }, ...own.models];
   },
   defaultModel: AUTO_MODEL,
   modes: CLAUDE_CODE.modes.map((m) =>
@@ -133,14 +133,14 @@ export const QANUVI_AGENT: AgentProvider = {
   installHint: "Add a model below: one on this computer through Ollama, or a free one through OpenRouter or OmniRoute.",
 };
 
-export const PROVIDERS: AgentProvider[] = [CLAUDE_CODE, QANUVI_AGENT];
+export const PROVIDERS: AgentProvider[] = [CLAUDE_CODE, JAGNAR_AGENT];
 
 /** Agents planned for later, shown in the Agents panel so the user knows what is coming. */
 export const COMING: { name: string; note: string }[] = [
   { name: "Codex CLI", note: "OpenAI's command-line agent" },
   { name: "Gemini CLI", note: "Google's command-line agent" },
   { name: "GitHub Copilot CLI", note: "GitHub's command-line agent" },
-  { name: "Agents from extensions", note: "Added by Qanuvi extensions" },
+  { name: "Agents from extensions", note: "Added by Jagnar extensions" },
 ];
 
 export function providerById(id: string | null | undefined): AgentProvider {
@@ -148,10 +148,10 @@ export function providerById(id: string | null | undefined): AgentProvider {
 }
 
 export function modelLabel(provider: AgentProvider, id: string): string {
-  // A plan step that went to Qanuvi's own agent with free models first (plan/runner.ts FREE_MODEL).
-  if (id.startsWith("qanuvi:")) return "Qanuvi core (free)";
+  // A plan step that went to Jagnar's own agent with free models first (plan/runner.ts FREE_MODEL).
+  if (id.startsWith("jagnar:")) return "Jagnar core (free)";
   // Free decides, paid works: a free model picks the paid agent's model for each message (24b).
-  if (id === "auto" && provider.id !== "qanuvi") return "Auto (a free model picks)";
+  if (id === "auto" && provider.id !== "jagnar") return "Auto (a free model picks)";
   // Another agent's model (a plan run that used both): its own label.
   return (
     provider.models.find((m) => m.id === id)?.label ??

@@ -1,20 +1,20 @@
-# Qanuvi
+# Jagnar
 
 A light, agent-first project handler and personal assistant. Free and open source.
 
-Qanuvi replaces a heavy editor and browser setup with one small window: projects, plans and task lists, a code editor,
+Jagnar replaces a heavy editor and browser setup with one small window: projects, plans and task lists, a code editor,
 terminals and a live preview, plus agents that work through a task list step by step while you do something else.
 
 Two core goals: a great, light workspace, and spending fewer tokens alongside it.
 
 - **Light:** a native Rust core (Tauri 2) with the system web view; built to sit on a second screen while you game.
-- **Agents do the work, the app does the rest:** Qanuvi searches, indexes, runs tests and prepares a small work packet,
+- **Agents do the work, the app does the rest:** Jagnar searches, indexes, runs tests and prepares a small work packet,
   so paid models (Claude, GPT, Gemini) spend tokens only on the hard part. Small local models take the cheap jobs.
 - **A model per step:** each step of a plan can run on a different model, chosen by rules and learned results.
 - **Personal layer:** memory, rules, style and learned routing that belong to the user, not to a model; stored
   locally or on the user's own storage (Google Drive, FTP, WebDAV, S3, own server) and synced between machines.
 - **Master and handlers:** a PC or a server does the work; a phone, laptop or browser signs in and gives commands.
-- **Any project:** PHP, Laravel, ASP.NET, Python, Node, Flutter, Android; Qanuvi can set up what a project needs when the
+- **Any project:** PHP, Laravel, ASP.NET, Python, Node, Flutter, Android; Jagnar can set up what a project needs when the
   user allows it.
 
 ## Status
@@ -37,7 +37,7 @@ npm run app:build    # release build
 npm run verify       # formatting, type check, lint and all tests
 ```
 
-Open a folder straight away with `qanuvi <folder>` (or `qanuvi .`), like `code .`.
+Open a folder straight away with `jagnar <folder>` (or `jagnar .`), like `code .`.
 
 ## Shortcuts
 

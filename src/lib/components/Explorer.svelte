@@ -139,7 +139,7 @@
     if (expanded.has(rel)) await load(rel);
   }
 
-  // s3: the folder is followed; a change made outside Qanuvi reloads the shown folders it touched.
+  // s3: the folder is followed; a change made outside Jagnar reloads the shown folders it touched.
   $effect(() => {
     fileWatch.follow(project.id);
   });

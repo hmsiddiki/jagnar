@@ -1,14 +1,14 @@
-//! qanuvi-voice: Qanuvi's voice on this computer. A separate small program so the engine (a large C++ library) is only
-//! on computers whose user turned voice on, never in servers or the app itself, and a fault in it cannot take Qanuvi
-//! down. Qanuvi's background part starts it and talks to it over stdin/stdout (see run.rs).
+//! jagnar-voice: Jagnar's voice on this computer. A separate small program so the engine (a large C++ library) is only
+//! on computers whose user turned voice on, never in servers or the app itself, and a fault in it cannot take Jagnar
+//! down. Jagnar's background part starts it and talks to it over stdin/stdout (see run.rs).
 //!
-//!   qanuvi-voice version
-//!   qanuvi-voice setup  --models DIR [--mirror URL] [--extended] [--lang L] [--noise strong]   fetch the models
+//!   jagnar-voice version
+//!   jagnar-voice setup  --models DIR [--mirror URL] [--extended] [--lang L] [--noise strong]   fetch the models
 //!                       (JSON progress lines); the extended listener's models depend on the language
-//!   qanuvi-voice run    --models DIR [--settings JSON] [--input-wav FILE] [--no-speaker]
-//!   qanuvi-voice say    --models DIR [--settings JSON] [--out FILE] TEXT
-//!   qanuvi-voice hear   --models DIR [--settings JSON] FILE
-//!   qanuvi-voice devices
+//!   jagnar-voice run    --models DIR [--settings JSON] [--input-wav FILE] [--no-speaker]
+//!   jagnar-voice say    --models DIR [--settings JSON] [--out FILE] TEXT
+//!   jagnar-voice hear   --models DIR [--settings JSON] FILE
+//!   jagnar-voice devices
 
 mod audio;
 mod engine;

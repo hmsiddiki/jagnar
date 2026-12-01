@@ -2379,6 +2379,64 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
+name = "jagnar"
+version = "0.1.65"
+dependencies = [
+ "arboard",
+ "argon2",
+ "base64 0.23.1",
+ "chacha20poly1305",
+ "dbus-secret-service",
+ "ed25519-dalek",
+ "flate2",
+ "futures-util",
+ "getrandom 0.4.3",
+ "globset",
+ "hkdf 0.13.0",
+ "ignore",
+ "jiff",
+ "keyring",
+ "libc",
+ "minisign-verify",
+ "notify",
+ "notify-rust",
+ "png",
+ "portable-pty",
+ "rcgen",
+ "regex",
+ "rusqlite",
+ "rustls",
+ "security-framework 3.7.0",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "socket2",
+ "spake2",
+ "tao",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-deep-link",
+ "tauri-plugin-dialog",
+ "tauri-plugin-opener",
+ "tauri-plugin-process",
+ "tauri-plugin-single-instance",
+ "tauri-plugin-window-state",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "trash",
+ "tray-icon",
+ "tungstenite",
+ "ureq",
+ "uuid",
+ "windows",
+ "windows-sys 0.61.2",
+ "x25519-dalek",
+ "zip",
+]
+
+[[package]]
 name = "javascriptcore-rs"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3701,63 +3759,6 @@ name = "pxfm"
 version = "0.1.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
-
-[[package]]
-name = "qanuvi"
-version = "0.1.65"
-dependencies = [
- "arboard",
- "argon2",
- "base64 0.23.1",
- "chacha20poly1305",
- "ed25519-dalek",
- "flate2",
- "futures-util",
- "getrandom 0.4.3",
- "globset",
- "hkdf 0.13.0",
- "ignore",
- "jiff",
- "keyring",
- "libc",
- "minisign-verify",
- "notify",
- "notify-rust",
- "png",
- "portable-pty",
- "rcgen",
- "regex",
- "rusqlite",
- "rustls",
- "security-framework 3.7.0",
- "serde",
- "serde_json",
- "sha2 0.11.1",
- "socket2",
- "spake2",
- "tao",
- "tauri",
- "tauri-build",
- "tauri-plugin-deep-link",
- "tauri-plugin-dialog",
- "tauri-plugin-opener",
- "tauri-plugin-process",
- "tauri-plugin-single-instance",
- "tauri-plugin-window-state",
- "tempfile",
- "tokio",
- "tokio-rustls",
- "tokio-tungstenite",
- "trash",
- "tray-icon",
- "tungstenite",
- "ureq",
- "uuid",
- "windows",
- "windows-sys 0.61.2",
- "x25519-dalek",
- "zip",
-]
 
 [[package]]
 name = "quick-error"

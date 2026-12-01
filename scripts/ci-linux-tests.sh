@@ -16,12 +16,12 @@ annotate() {
   echo "::error title=${title}::${body}"
 }
 
-cargo test --no-run --message-format=json 2>/tmp/qanuvi-build.txt > /tmp/qanuvi-build.json
+cargo test --no-run --message-format=json 2>/tmp/jagnar-build.txt > /tmp/jagnar-build.json
 build=$?
-node -e 'let s=require("fs").readFileSync("/tmp/qanuvi-build.json","utf8");const bins=[],errs=[];for(const l of s.split("\n")){try{const m=JSON.parse(l);if(m.reason==="compiler-artifact"&&m.executable&&m.profile&&m.profile.test)bins.push(m.executable);if(m.reason==="compiler-message"&&m.message&&m.message.level==="error")errs.push(m.message.rendered)}catch{}}require("fs").writeFileSync("/tmp/qanuvi-test-bins.txt",bins.join("\n")+(bins.length?"\n":""));require("fs").writeFileSync("/tmp/qanuvi-build-errors.txt",errs.join("\n"))'
-if [ "$build" -ne 0 ] || [ ! -s /tmp/qanuvi-test-bins.txt ]; then
-  errors=$(cat /tmp/qanuvi-build-errors.txt)
-  [ -n "$errors" ] || errors=$(tail -n 60 /tmp/qanuvi-build.txt)
+node -e 'let s=require("fs").readFileSync("/tmp/jagnar-build.json","utf8");const bins=[],errs=[];for(const l of s.split("\n")){try{const m=JSON.parse(l);if(m.reason==="compiler-artifact"&&m.executable&&m.profile&&m.profile.test)bins.push(m.executable);if(m.reason==="compiler-message"&&m.message&&m.message.level==="error")errs.push(m.message.rendered)}catch{}}require("fs").writeFileSync("/tmp/jagnar-test-bins.txt",bins.join("\n")+(bins.length?"\n":""));require("fs").writeFileSync("/tmp/jagnar-build-errors.txt",errs.join("\n"))'
+if [ "$build" -ne 0 ] || [ ! -s /tmp/jagnar-test-bins.txt ]; then
+  errors=$(cat /tmp/jagnar-build-errors.txt)
+  [ -n "$errors" ] || errors=$(tail -n 60 /tmp/jagnar-build.txt)
   echo "$errors"
   annotate "Rust tests did not build (exit $build)" "$errors"
   exit 1
@@ -35,16 +35,16 @@ while read -r bin; do
     start=$(date +%s)
     sudo --preserve-env env "PATH=$PATH" "HOME=$HOME" systemd-run --scope --quiet --uid="$(id -u)" --gid="$(id -g)" \
       -p MemoryMax=3G -p MemorySwapMax=0 -p TasksMax=256 \
-      timeout -k 5 180 "$bin" --exact "$name" --test-threads=1 --nocapture </dev/null 2>&1 | tee /tmp/qanuvi-test-out.txt
+      timeout -k 5 180 "$bin" --exact "$name" --test-threads=1 --nocapture </dev/null 2>&1 | tee /tmp/jagnar-test-out.txt
     code=${PIPESTATUS[0]}
     echo "::endgroup::"
     echo "$name: exit $code in $(( $(date +%s) - start ))s; free memory $(free -m | awk '/Mem:/{print $7}') MB"
     if [ "$code" -ne 0 ]; then
       failed+=("$name (exit $code)")
-      annotate "Rust test failed: $name (exit $code)" "$(cat /tmp/qanuvi-test-out.txt)"
+      annotate "Rust test failed: $name (exit $code)" "$(cat /tmp/jagnar-test-out.txt)"
     fi
   done < <("$bin" --list --format=terse 2>/dev/null | sed -n 's/: test$//p')
-done < /tmp/qanuvi-test-bins.txt
+done < /tmp/jagnar-test-bins.txt
 
 if [ "${#failed[@]}" -gt 0 ]; then
   echo "Failed or stopped tests (exit 124 = time limit, 137 = killed, often the memory limit):"

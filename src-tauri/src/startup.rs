@@ -1,6 +1,6 @@
-//! Start with Qanuvi: commands the owner wants running while Qanuvi is open (a Headroom proxy, for example). Each one
-//! starts hidden at start-up; when it has an address to wait for, Qanuvi checks that address, and when the address
-//! already answers (the owner started it), it leaves it alone. Only what Qanuvi started is stopped when it closes.
+//! Start with Jagnar: commands the owner wants running while Jagnar is open (a Headroom proxy, for example). Each one
+//! starts hidden at start-up; when it has an address to wait for, Jagnar checks that address, and when the address
+//! already answers (the owner started it), it leaves it alone. Only what Jagnar started is stopped when it closes.
 
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
@@ -157,7 +157,7 @@ impl Startup {
             set(
                 &status,
                 "already running",
-                "It answered already, so Qanuvi left it alone.",
+                "It answered already, so Jagnar left it alone.",
             );
         } else {
             match spawn(&item.command) {
@@ -300,7 +300,7 @@ fn spawn(command: &str) -> Result<Child, String> {
         .map_err(|e| format!("{first} could not start: {e}"))
 }
 
-/// Stops what Qanuvi started, with the processes it started in turn (a proxy's workers).
+/// Stops what Jagnar started, with the processes it started in turn (a proxy's workers).
 fn stop_child(e: &mut Entry) {
     if let Some(mut child) = e.child.take() {
         #[cfg(windows)]
@@ -316,7 +316,7 @@ fn stop_child(e: &mut Entry) {
         let _ = child.kill();
         let _ = child.wait();
     }
-    set(&e.status, "stopped", "Stopped by Qanuvi.");
+    set(&e.status, "stopped", "Stopped by Jagnar.");
 }
 
 #[cfg(test)]

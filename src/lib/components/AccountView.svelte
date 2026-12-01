@@ -1,8 +1,8 @@
 <script lang="ts">
   import { shownError } from "$lib/stores/linkState.svelte";
   /**
-   * The central Qanuvi account (Milestone 19), the shown machine's (migration M2: each machine keeps its own sign-in).
-   * Optional; Qanuvi works fully without it.
+   * The central Jagnar account (Milestone 19), the shown machine's (migration M2: each machine keeps its own sign-in).
+   * Optional; Jagnar works fully without it.
    */
   import UserRound from "@lucide/svelte/icons/user-round";
   import LoaderCircle from "@lucide/svelte/icons/loader-circle";
@@ -48,7 +48,7 @@
 
   async function signOutDevice(d: Device) {
     const ok = await ask(
-      `Sign ${d.name || "this device"} out of your Qanuvi account? It stops using the account until it signs in again.`,
+      `Sign ${d.name || "this device"} out of your Jagnar account? It stops using the account until it signs in again.`,
       {
         title: "Sign out a device",
         okLabel: "Sign out",
@@ -71,7 +71,7 @@
     [
       d.system,
       d.kind === "server" ? "server" : "",
-      d.version ? `Qanuvi ${d.version}` : "",
+      d.version ? `Jagnar ${d.version}` : "",
       `last seen ${when(d.seen)}`,
       d.memory ? `memory synced ${when(d.memory)}` : "",
     ]
@@ -81,7 +81,7 @@
 
 <div class="account">
   <h2>
-    <UserRound size={16} /> Qanuvi account{#if master}: {shownPlaceTitle()}{/if}
+    <UserRound size={16} /> Jagnar account{#if master}: {shownPlaceTitle()}{/if}
   </h2>
 
   {#if account.account}
@@ -93,11 +93,11 @@
       <button type="button" class="btn" onclick={() => account.signOut()}>Sign out</button>
       {#if account.account.via === "password"}
         <p class="muted small">
-          Signed in on {place} with an application password (qanuvi-master login). Signing out takes {place} off your devices
-          and removes that password on qanuvi.com.
+          Signed in on {place} with an application password (jagnar-master login). Signing out takes {place} off your devices
+          and removes that password on jagnar.com.
         </p>
       {:else}
-        <p class="muted small">Signing out ends the sign-in of {place} at qanuvi.com and takes it off your devices.</p>
+        <p class="muted small">Signing out ends the sign-in of {place} at jagnar.com and takes it off your devices.</p>
       {/if}
     </div>
 
@@ -113,7 +113,7 @@
 
     <h3 class="devices-title">Your devices</h3>
     <p class="muted small">
-      Every computer and server signed in to this account. Also on qanuvi.com under Account, Devices.
+      Every computer and server signed in to this account. Also on jagnar.com under Account, Devices.
     </p>
     {#if account.devices.length}
       <ul class="devices">
@@ -157,12 +157,12 @@
     <h3 class="devices-title">Synced memory</h3>
     {#if memoryMode === "account"}
       <p class="muted small">
-        About me and Tools and models are synced through this account, sealed on your devices so qanuvi.com cannot read
+        About me and Tools and models are synced through this account, sealed on your devices so jagnar.com cannot read
         them. Memory, Memory disk shows how it goes.
       </p>
     {:else if memoryMode === "off"}
       <p class="muted small">
-        Keep About me and Tools and models the same on all your devices? They are sealed here first: qanuvi.com keeps
+        Keep About me and Tools and models the same on all your devices? They are sealed here first: jagnar.com keeps
         them but cannot read them. Nothing to type; your other devices ask, and you say Yes once.
       </p>
       <button type="button" class="btn primary" disabled={memoryDisk.busy} onclick={syncMemory}
@@ -177,20 +177,20 @@
     {#if shownError(memoryError)}<p class="error">{shownError(memoryError)}</p>{/if}
   {:else}
     <p class="lead">
-      Sign in with your Qanuvi account to reach your computers from anywhere, use the phone app and keep your settings
+      Sign in with your Jagnar account to reach your computers from anywhere, use the phone app and keep your settings
       with you. It is optional: the editor, agents, servers and memory all work without an account.
     </p>
     <button type="button" class="btn primary" disabled={account.waiting} onclick={() => account.signIn()}>
       Sign in
     </button>
     <p class="muted small">
-      qanuvi.com opens in your browser, where you sign in with Google, Microsoft or GitHub. Qanuvi never sees your
+      jagnar.com opens in your browser, where you sign in with Google, Microsoft or GitHub. Jagnar never sees your
       password.{#if master}{" "}The browser opens on this computer; the sign-in is kept on {place}, not here.{/if}
     </p>
     {#if master}
       <p class="muted small">
-        On a server you can also sign in from its terminal: <code>qanuvi-master login</code>, with an application
-        password made on qanuvi.com under Machine passwords.
+        On a server you can also sign in from its terminal: <code>jagnar-master login</code>, with an application
+        password made on jagnar.com under Machine passwords.
       </p>
     {/if}
   {/if}
@@ -203,7 +203,7 @@
       <LoaderCircle size={22} class="spin" />
       <h3>Finish signing in in your browser</h3>
       <p class="muted">
-        qanuvi.com opened in your browser. Choose Google, Microsoft or GitHub there; this closes by itself when you are
+        jagnar.com opened in your browser. Choose Google, Microsoft or GitHub there; this closes by itself when you are
         signed in.
       </p>
       <button type="button" class="btn" onclick={() => account.cancel()}>Cancel</button>

@@ -1,7 +1,7 @@
 /**
  * Export a conversation (24n): the chat as one Markdown file a person can read, keep or share. The owner's messages
  * and the agent's answers in full; each step as one line, with a shell command and a file change shown as code; the
- * output only of steps that failed (cut short). Thinking, approvals and Qanuvi's own notices are left out.
+ * output only of steps that failed (cut short). Thinking, approvals and Jagnar's own notices are left out.
  */
 import type { Item } from "./events";
 import { editDiff } from "./diff";
@@ -59,7 +59,7 @@ export function exportMarkdown(items: Item[], title: string, when: string, agent
     }
     return out + t.slice(from);
   };
-  const out: string[] = [`# ${title.trim() || "Conversation"}`, "", `Exported from Qanuvi, ${when}. Agent: ${agent}.`];
+  const out: string[] = [`# ${title.trim() || "Conversation"}`, "", `Exported from Jagnar, ${when}. Agent: ${agent}.`];
   let last: "user" | "agent" | null = null;
   const head = (who: "user" | "agent") => {
     if (last === who) return;

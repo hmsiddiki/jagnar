@@ -21,7 +21,7 @@ pub struct AppInfo {
 impl AppInfo {
     pub fn current() -> Self {
         Self {
-            name: "Qanuvi",
+            name: "Jagnar",
             version: env!("CARGO_PKG_VERSION"),
             os: std::env::consts::OS,
             arch: std::env::consts::ARCH,
@@ -55,16 +55,16 @@ fn app_info() -> AppInfo {
     AppInfo::current()
 }
 
-/// u2: this screen's half of Qanuvi's use (the window, its WebView2 processes and link helpers), measured here
+/// u2: this screen's half of Jagnar's use (the window, its WebView2 processes and link helpers), measured here
 /// whatever master is shown, every master's service left out; the master's half comes from the master
-/// (qanuvi_usage).
+/// (jagnar_usage).
 #[tauri::command]
 async fn screen_usage(state: State<'_, AppState>) -> Res<Option<crate::usage::Usage>> {
     let links = state.remotes.link_pids();
     blocking(move || Ok(crate::usage::screen_usage(&links))).await
 }
 
-/// The folder given on the command line (`qanuvi path/to/project` or `qanuvi .`), if it is a folder.
+/// The folder given on the command line (`jagnar path/to/project` or `jagnar .`), if it is a folder.
 pub fn startup_folder(args: impl Iterator<Item = String>, cwd: &std::path::Path) -> Option<String> {
     args.skip(1)
         .filter(|a| !a.starts_with('-'))
@@ -287,7 +287,7 @@ async fn inspector_page_text(state: State<'_, AppState>, url: String) -> Res<Str
 
 // Signing in with a Qlopy site account (Milestone 19).
 
-/// The window's part of any machine's browser sign-in: qanuvi.com's sign-in page opens in this computer's browser
+/// The window's part of any machine's browser sign-in: jagnar.com's sign-in page opens in this computer's browser
 /// (Google, Microsoft or GitHub there); this waits up to 5 minutes for its answer and gives back the one-time code.
 #[tauri::command]
 async fn account_wait(
@@ -309,7 +309,7 @@ async fn account_wait(
         let st = app2.state::<AppState>();
         let done = match of.as_deref() {
             Some("openrouter") => "Connected to OpenRouter",
-            _ => "Signed in to Qanuvi",
+            _ => "Signed in to Jagnar",
         };
         let caught = st.accounts.catch_code(
             &url,
@@ -321,7 +321,7 @@ async fn account_wait(
             },
             done,
         );
-        // o2a-2: the browser stayed in front after the sign-in; Qanuvi comes back to where the user goes on.
+        // o2a-2: the browser stayed in front after the sign-in; Jagnar comes back to where the user goes on.
         bring_forward(&app2);
         caught
     })
@@ -502,7 +502,7 @@ fn backups_default() -> std::path::PathBuf {
     crate::backups::default_dir(crate::data_location::from_source())
 }
 
-/// Starts Qanuvi again (to finish a move): the new instance waits until this one has closed.
+/// Starts Jagnar again (to finish a move): the new instance waits until this one has closed.
 #[tauri::command]
 fn app_restart(app: tauri::AppHandle) -> Res<()> {
     let exe = crate::data_location::current_exe().map_err(|e| e.to_string())?;
@@ -517,7 +517,7 @@ fn app_restart(app: tauri::AppHandle) -> Res<()> {
         .arg(format!("--after-pid={}", std::process::id()))
         .args(keep)
         .spawn()
-        .map_err(|e| format!("Qanuvi could not start again: {e}"))?;
+        .map_err(|e| format!("Jagnar could not start again: {e}"))?;
     app.exit(0);
     Ok(())
 }
@@ -661,7 +661,7 @@ fn inspector_close(state: State<AppState>) {
     state.inspector.close();
 }
 
-/// A change to This PC's Inbox, heard from its master: told to every window ("qanuvi-inbox"), so they all show the
+/// A change to This PC's Inbox, heard from its master: told to every window ("jagnar-inbox"), so they all show the
 /// same list, with the desktop notification for a new item (once).
 fn inbox_heard(app: &tauri::AppHandle, change: serde_json::Value) {
     if change["change"] == "add"
@@ -670,10 +670,10 @@ fn inbox_heard(app: &tauri::AppHandle, change: serde_json::Value) {
     {
         crate::desktop_notify::new_item(app, &item);
     }
-    let _ = tauri::Emitter::emit(app, "qanuvi-inbox", change);
+    let _ = tauri::Emitter::emit(app, "jagnar-inbox", change);
 }
 
-// Desktop notifications (24u part 4, session B): the window sends This PC's settings (24z3 D2: never a master's); a click that started Qanuvi
+// Desktop notifications (24u part 4, session B): the window sends This PC's settings (24z3 D2: never a master's); a click that started Jagnar
 // waits until the window asks for it.
 #[tauri::command]
 fn notify_settings(
@@ -733,7 +733,7 @@ fn voice_bubble(app: tauri::AppHandle, show: bool) -> Res<()> {
     }
     let (w, h) = (300.0, 64.0);
     let mut b = tauri::WebviewWindowBuilder::new(&app, "voice-bubble", tauri::WebviewUrl::App("voice-bubble".into()))
-        .title("Qanuvi voice")
+        .title("Jagnar voice")
         .inner_size(w, h)
         .resizable(false)
         .maximizable(false)
@@ -803,8 +803,8 @@ async fn quit_question_answer(
     sent.map(|_| ())
 }
 
-/// t1: the app as the tray's Quit question alone, in a small window of Qanuvi's own look. No master starts here, no
-/// single-instance lock is taken (a Qanuvi opened meanwhile opens as always), and it ends once it has answered.
+/// t1: the app as the tray's Quit question alone, in a small window of Jagnar's own look. No master starts here, no
+/// single-instance lock is taken (a Jagnar opened meanwhile opens as always), and it ends once it has answered.
 fn run_quit_question(data: std::path::PathBuf, mut context: tauri::Context<tauri::Wry>) {
     QUESTION_ONLY.store(true, std::sync::atomic::Ordering::SeqCst);
     crate::paths::set_data_dir(data);
@@ -816,7 +816,7 @@ fn run_quit_question(data: std::path::PathBuf, mut context: tauri::Context<tauri
                 "quit-question",
                 tauri::WebviewUrl::App("quit-question".into()),
             )
-            .title("Quit Qanuvi")
+            .title("Quit Jagnar")
             .inner_size(440.0, 230.0)
             .resizable(false)
             .maximizable(false)
@@ -835,7 +835,7 @@ fn run_quit_question(data: std::path::PathBuf, mut context: tauri::Context<tauri
             quit_question_answer
         ])
         .run(context)
-        .expect("error while running Qanuvi's Quit question");
+        .expect("error while running Jagnar's Quit question");
 }
 
 // wn1: Inbox items answered or gone (here or on a connected master): their desktop notices are taken away.
@@ -863,7 +863,7 @@ fn notify_item(
 // Unsaved text of a machine the switcher hid (24z3 Part B2), kept here when the file is this computer's.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // Started by Qanuvi's own restart: the old instance closes first, so nothing it holds open is copied.
+    // Started by Jagnar's own restart: the old instance closes first, so nothing it holds open is copied.
     if let Some(pid) = crate::data_location::after_pid(std::env::args()) {
         crate::data_location::wait_for_exit(pid, std::time::Duration::from_secs(30));
     }
@@ -904,7 +904,7 @@ pub fn run() {
     ) {
         eprintln!("{note}");
     }
-    // M4c: started at sign-in ("Start Qanuvi when Windows starts"; "...when I sign in" before M5b): This PC's
+    // M4c: started at sign-in ("Start Jagnar when Windows starts"; "...when I sign in" before M5b): This PC's
     // master starts on the app's data with its tray icon, and the app ends without a window.
     if std::env::args().any(|a| a == crate::sign_in_start::FLAG) {
         crate::master::mark_app_data(&data);
@@ -922,7 +922,7 @@ pub fn run() {
         // window's storage, so the settings and layout live with the rest of the data.
         unsafe { std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &web) };
     }
-    // One Qanuvi at a time when installed: starting it again (or a notification's qanuvi:// link) reaches the
+    // One Jagnar at a time when installed: starting it again (or a notification's jagnar:// link) reaches the
     // running one. Not for test builds, which run beside the installed copy. A restart waits for the old instance
     // above, so its lock is free by now.
     let mut builder = tauri::Builder::default();
@@ -937,7 +937,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_process::init())
         // m2: the window comes back where it was (place, size, maximised); seen on the Mac, the same everywhere. Not
-        // its visibility: a background start stays without a window. Kept in Qanuvi's own data folder (a full path
+        // its visibility: a background start stays without a window. Kept in Jagnar's own data folder (a full path
         // replaces the plugin's config folder, which a test build shares with the installed copy), so a test window
         // never moves the installed one, and the place moves with the data folder and its backups.
         .plugin(
@@ -958,7 +958,7 @@ pub fn run() {
             app.manage(crate::desktop_notify::Notifier::default());
             let args: Vec<String> = std::env::args().collect();
             crate::desktop_notify::started_with(app.handle(), &args);
-            // macOS hands a clicked qanuvi:// link to the running app instead of starting it with the link.
+            // macOS hands a clicked jagnar:// link to the running app instead of starting it with the link.
             #[cfg(target_os = "macos")]
             {
                 use tauri_plugin_deep_link::DeepLinkExt;
@@ -1000,7 +1000,7 @@ pub fn run() {
                 }
             });
             // Every change to This PC's Inbox (made by any window, a run or the master's jobs) reaches all windows as
-            // "qanuvi-inbox", and a new item raises the desktop notification once.
+            // "jagnar-inbox", and a new item raises the desktop notification once.
             let inbox_dir = dir.clone();
             let handle = app.handle().clone();
             std::thread::spawn(move || {
@@ -1010,7 +1010,7 @@ pub fn run() {
                     move |change| inbox_heard(&handle, change),
                 );
             });
-            // M4c: the tray of This PC's master reaches the windows: "Open Qanuvi" shows one, "Quit Qanuvi" closes them
+            // M4c: the tray of This PC's master reaches the windows: "Open Jagnar" shows one, "Quit Jagnar" closes them
             // all (each as when closed by hand), and the master then ends.
             let app_dir = dir.clone();
             let handle = app.handle().clone();
@@ -1030,7 +1030,7 @@ pub fn run() {
                                     let _ = w.set_focus();
                                 }
                             }
-                            // t1: the tray's Quit question, in Qanuvi's own dialog in the window brought forward;
+                            // t1: the tray's Quit question, in Jagnar's own dialog in the window brought forward;
                             // with no window here the master opens a question window of its own.
                             Some("ask-quit") => {
                                 if let Some(w) =
@@ -1042,7 +1042,7 @@ pub fn run() {
                                     let _ = tauri::Emitter::emit_to(
                                         &handle,
                                         w.label(),
-                                        "qanuvi-quit-question",
+                                        "jagnar-quit-question",
                                         &ask,
                                     );
                                 } else {
@@ -1072,7 +1072,7 @@ pub fn run() {
                     },
                 );
             });
-            // An entry that starts Qanuvi at sign-in follows the app when it moved.
+            // An entry that starts Jagnar at sign-in follows the app when it moved.
             std::thread::spawn(crate::sign_in_start::refresh);
             Ok(())
         })
@@ -1083,14 +1083,14 @@ pub fn run() {
                 // The other windows stop showing its project as open elsewhere.
                 let _ = tauri::Emitter::emit(
                     window.app_handle(),
-                    "qanuvi-window-project",
+                    "jagnar-window-project",
                     serde_json::json!({"label": window.label(), "projectId": null}),
                 );
                 // Nor its machine (24z3 step 4): a machine window closed by itself does not come back at the next
                 // start (the window's own note may not leave before it is gone).
                 let _ = tauri::Emitter::emit(
                     window.app_handle(),
-                    "qanuvi-window-machine",
+                    "jagnar-window-machine",
                     serde_json::json!({"label": window.label(), "machine": null}),
                 );
                 // A second window takes only its own coding tools with it; the last window ends the window's side.
@@ -1109,7 +1109,7 @@ pub fn run() {
                 state.inspector.close();
                 state.remotes.disconnect_all();
                 // M4c: This PC's master stays with its tray icon, and its work goes on there (M5a: agents and plan
-                // runs too; the window said so before it closed). Its tray's "Quit Qanuvi" stops it. The link's
+                // runs too; the window said so before it closed). Its tray's "Quit Jagnar" stops it. The link's
                 // terminals end with the link.
             }
         })
@@ -1167,21 +1167,21 @@ pub fn run() {
             dap_stop_window,
         ])
         .run(context)
-        .expect("error while running Qanuvi");
+        .expect("error while running Jagnar");
 }
 
 #[cfg(test)]
 mod tests {
-    /// Saves, reads and deletes a test credential in the system store. Runs only with QANUVI_TEST_KEYRING=1.
+    /// Saves, reads and deletes a test credential in the system store. Runs only with JAGNAR_TEST_KEYRING=1.
     #[test]
     fn the_passphrase_goes_to_the_system_credential_store_and_back() {
-        if std::env::var("QANUVI_TEST_KEYRING").is_err() {
+        if std::env::var("JAGNAR_TEST_KEYRING").is_err() {
             return;
         }
-        let e = super::keyring_entry("Qanuvi-test").unwrap();
+        let e = super::keyring_entry("Jagnar-test").unwrap();
         e.set_password("a test passphrase").unwrap();
         assert_eq!(
-            super::keyring_entry("Qanuvi-test")
+            super::keyring_entry("Jagnar-test")
                 .unwrap()
                 .get_password()
                 .unwrap(),
@@ -1189,7 +1189,7 @@ mod tests {
         );
         e.delete_credential().unwrap();
         assert!(
-            super::keyring_entry("Qanuvi-test")
+            super::keyring_entry("Jagnar-test")
                 .unwrap()
                 .get_password()
                 .is_err()
@@ -1201,7 +1201,7 @@ mod tests {
     #[test]
     fn app_info_reports_the_package_version_and_platform() {
         let info = AppInfo::current();
-        assert_eq!(info.name, "Qanuvi");
+        assert_eq!(info.name, "Jagnar");
         assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
         assert_eq!(info.os, std::env::consts::OS);
         assert!(!info.arch.is_empty());
@@ -1219,11 +1219,11 @@ mod tests {
                 .into_iter()
         };
         let found =
-            startup_folder(args(&["qanuvi", "--flag", "file.txt", "site"]), dir.path()).unwrap();
+            startup_folder(args(&["jagnar", "--flag", "file.txt", "site"]), dir.path()).unwrap();
         assert!(found.ends_with("site"), "{found}");
-        assert!(startup_folder(args(&["qanuvi"]), dir.path()).is_none());
-        assert!(startup_folder(args(&["qanuvi", "missing"]), dir.path()).is_none());
-        assert!(startup_folder(args(&["qanuvi", "."]), dir.path()).is_some());
+        assert!(startup_folder(args(&["jagnar"]), dir.path()).is_none());
+        assert!(startup_folder(args(&["jagnar", "missing"]), dir.path()).is_none());
+        assert!(startup_folder(args(&["jagnar", "."]), dir.path()).is_some());
     }
 
     #[test]

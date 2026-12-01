@@ -17,7 +17,7 @@
     listening: "Listening…",
     waiting: "Thinking…",
     speaking: "Talking…",
-    idle: "Qanuvi",
+    idle: "Jagnar",
   };
 </script>
 
@@ -36,7 +36,7 @@
       />{:else}<Mic size={18} />{/if}
   </span>
   <span class="text">
-    <strong>{WORDS[voice.state] ?? "Qanuvi"}</strong>
+    <strong>{WORDS[voice.state] ?? "Jagnar"}</strong>
     {#if voice.heard && voice.state !== "listening"}<span class="heard">{voice.heard}</span>{/if}
   </span>
 </button>

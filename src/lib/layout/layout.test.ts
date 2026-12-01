@@ -52,15 +52,15 @@ describe("cleanLayoutName", () => {
 });
 
 describe("parseSavedLayouts", () => {
-  it("starts with the presets and the Qanuvi layout when nothing is saved", () => {
+  it("starts with the presets and the Jagnar layout when nothing is saved", () => {
     const saved = parseSavedLayouts(null);
     expect(Object.keys(saved.named)).toEqual(Object.keys(PRESETS));
-    expect(saved.active).toBe("Qanuvi");
-    expect(saved.current).toEqual(PRESETS.Qanuvi);
+    expect(saved.active).toBe("Jagnar");
+    expect(saved.current).toEqual(PRESETS.Jagnar);
   });
 
   it("survives broken JSON", () => {
-    expect(parseSavedLayouts("{not json").active).toBe("Qanuvi");
+    expect(parseSavedLayouts("{not json").active).toBe("Jagnar");
   });
 
   it("has the VS Code-like preset: files on the left, the conversation on the right", () => {
@@ -89,7 +89,7 @@ describe("parseSavedLayouts", () => {
   it("brings back a removed preset and falls back from an unknown active name", () => {
     const saved = parseSavedLayouts(JSON.stringify({ named: {}, active: "Gone" }));
     expect(saved.named.Review).toBeDefined();
-    expect(saved.active).toBe("Qanuvi");
+    expect(saved.active).toBe("Jagnar");
   });
 
   it("limits the number of named layouts", () => {

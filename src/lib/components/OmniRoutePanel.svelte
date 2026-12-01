@@ -1,8 +1,8 @@
 <script lang="ts">
   import { shownError } from "$lib/stores/linkState.svelte";
   /**
-   * OmniRoute run by Qanuvi (24c): connections and their health, free providers to add (recommended ones, or anything
-   * from OmniRoute's catalog for expert users), sign-in renewal and Qanuvi's fallback combo. Every action is a button
+   * OmniRoute run by Jagnar (24c): connections and their health, free providers to add (recommended ones, or anything
+   * from OmniRoute's catalog for expert users), sign-in renewal and Jagnar's fallback combo. Every action is a button
    * the user presses; keys go straight to OmniRoute.
    */
   import { onMount } from "svelte";
@@ -70,11 +70,11 @@
     }
   }
 
-  /** Makes the combo, then puts it in Qanuvi core's list (OmniRoute then handles the fallback inside it). */
+  /** Makes the combo, then puts it in Jagnar core's list (OmniRoute then handles the fallback inside it). */
   async function makeCombo() {
-    if (!(await omni.makeCombo(provider, "qanuvi-free", answered))) return;
+    if (!(await omni.makeCombo(provider, "jagnar-free", answered))) return;
     await brain.find(provider);
-    const m = brain.found[provider.id]?.find((x) => x.name === "qanuvi-free");
+    const m = brain.found[provider.id]?.find((x) => x.name === "jagnar-free");
     if (m) brain.use(m);
   }
 
@@ -84,7 +84,7 @@
   }
 
   /**
-   * OmniRoute tests key connections itself; it cannot test sign-in ones, so Qanuvi sends one of that provider's models
+   * OmniRoute tests key connections itself; it cannot test sign-in ones, so Jagnar sends one of that provider's models
    * a tiny message instead.
    */
   async function test(c: (typeof omni.connections & object)[number]) {
@@ -132,7 +132,7 @@
 
 <div class="omni">
   <div class="head">
-    <strong>OmniRoute, run by Qanuvi</strong>
+    <strong>OmniRoute, run by Jagnar</strong>
     <button type="button" class="link" onclick={() => omni.load(provider)}>Refresh</button>
     <button type="button" class="link" onclick={() => openPage(base())}>Open OmniRoute's panel</button>
   </div>
@@ -215,8 +215,8 @@
             <button
               type="button"
               class="btn small primary"
-              title="The key Qanuvi keeps for {f.name} goes to OmniRoute directly"
-              onclick={() => omni.addKey(provider, f.id, "", f.reuse)}>Use the key Qanuvi keeps</button
+              title="The key Jagnar keeps for {f.name} goes to OmniRoute directly"
+              onclick={() => omni.addKey(provider, f.id, "", f.reuse)}>Use the key Jagnar keeps</button
             >
           {:else}
             <button type="button" class="btn small" onclick={() => openUrl(f.url)}>Get a key</button>
@@ -238,10 +238,10 @@
   </ul>
 
   <p class="sub">
-    Qanuvi's fallback combo
+    Jagnar's fallback combo
     <span class="muted small"
       >OmniRoute tries the models in order, each standing in for the one before. Built from the models that answered
-      Qanuvi's test.</span
+      Jagnar's test.</span
     >
   </p>
   <div class="line">
@@ -249,7 +249,7 @@
       <code class="small">{answered.join(" → ")}</code>
       <span class="spacer"></span>
       <button type="button" class="btn small" disabled={!!omni.busy.combo} onclick={makeCombo}
-        >{omni.busy.combo ?? "Make qanuvi-free"}</button
+        >{omni.busy.combo ?? "Make jagnar-free"}</button
       >
     {:else}
       <span class="muted small">{testing ? "Testing OmniRoute's models…" : "No model tested yet."}</span>

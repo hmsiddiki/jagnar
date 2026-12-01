@@ -709,11 +709,11 @@ mod tests {
     fn helpers() {
         let d = ["  - Model: x", "  - Done: did it", "- done: lower"].map(String::from);
         assert_eq!(done_notes(&d), vec!["- Done: did it", "- done: lower"]);
-        let logs = ".qanuvi/plans/docs_PLAN";
+        let logs = ".jagnar/plans/docs_PLAN";
         assert!(is_plan_file("docs/PLAN.md", "docs/PLAN.md", logs));
         assert!(is_plan_file("docs/PLAN.archive.md", "docs/PLAN.md", logs));
         assert!(is_plan_file(
-            ".qanuvi/plans/docs_PLAN/3.md",
+            ".jagnar/plans/docs_PLAN/3.md",
             "docs/PLAN.md",
             logs
         ));

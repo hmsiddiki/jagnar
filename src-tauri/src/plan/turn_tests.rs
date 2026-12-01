@@ -141,17 +141,17 @@ fn a_resumed_session_counts_only_its_own_share() {
 }
 
 #[test]
-fn a_free_model_goes_to_qanuvis_own_agent() {
+fn a_free_model_goes_to_jagnars_own_agent() {
     let env = FakeEnv::new();
     let c = Controls::default();
     let mut w = watch(&env);
     let mut s = setup();
-    s.setups.insert("qanuvi".into(), "{\"keys\":1}".into());
+    s.setups.insert("jagnar".into(), "{\"keys\":1}".into());
     let mut a = ask("");
-    a.model = "qanuvi:auto".into();
+    a.model = "jagnar:auto".into();
     attempt(&env, &c, &mut w, &s, &a, &mut |_| {});
     let req = &env.requests()[0];
-    assert_eq!((req.agent.as_str(), req.model.as_str()), ("qanuvi", "auto"));
+    assert_eq!((req.agent.as_str(), req.model.as_str()), ("jagnar", "auto"));
     assert_eq!(req.setup.as_deref(), Some("{\"keys\":1}"));
     // The attempt keeps the model as the plan names it.
     assert_eq!(env.requests().len(), 1);

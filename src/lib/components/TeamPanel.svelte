@@ -12,7 +12,7 @@
     {
       id: "paid-decides",
       label: "Paid decides, free works",
-      text: `${paidName} decides who does what; free models do the work; ${paidName} does what they could not, or steps in when Qanuvi core sees them in trouble. Every free result is reviewed before it counts.`,
+      text: `${paidName} decides who does what; free models do the work; ${paidName} does what they could not, or steps in when Jagnar core sees them in trouble. Every free result is reviewed before it counts.`,
     },
     {
       id: "priority",
@@ -22,12 +22,12 @@
     {
       id: "direct",
       label: "Direct",
-      text: `Only ${paidName} works. Qanuvi core still gives it context (memory, the right files).`,
+      text: `Only ${paidName} works. Jagnar core still gives it context (memory, the right files).`,
     },
     {
       id: "free-only",
       label: "Free decides, free works",
-      text: `Only your free models work (Qanuvi's own agent decides and does the work); ${paidName} is not used. For when its limit is reached, or to spend nothing. Chats and plan runs both go to the free models.`,
+      text: `Only your free models work (Jagnar's own agent decides and does the work); ${paidName} is not used. For when its limit is reached, or to spend nothing. Chats and plan runs both go to the free models.`,
     },
     {
       id: "free-decides",
@@ -52,11 +52,11 @@
     {#if paid}
       {paidName} is here, so it decides. {free
         ? "Free models work alongside it as set here."
-        : "Add free models (Qanuvi agent below) for it to hand work to."}
+        : "Add free models (Jagnar agent below) for it to hand work to."}
     {:else if free}
-      No paid agent here: Qanuvi core's free models decide and work, best first, one after another.
+      No paid agent here: Jagnar core's free models decide and work, best first, one after another.
     {:else}
-      Add free models (Qanuvi agent below) or a paid agent.
+      Add free models (Jagnar agent below) or a paid agent.
     {/if}
   </p>
   {#if paid}

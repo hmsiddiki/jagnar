@@ -30,7 +30,7 @@ const server = (id: string, target: string, name = "") => ({
   id,
   name,
   target,
-  program: "qanuvi-master",
+  program: "jagnar-master",
   identity: "",
   autoConnect: false,
 });
@@ -42,7 +42,7 @@ beforeEach(() => {
   vi.mocked(invoke).mockImplementation((async (cmd: string, args?: Record<string, unknown>) => {
     if (cmd === "remote_connect") {
       const h = hellos[(args as { target: string }).target];
-      return { name: "Qanuvi master", version: "0", os: "linux", arch: "x86_64", dataDir: "/d", ...h };
+      return { name: "Jagnar master", version: "0", os: "linux", arch: "x86_64", dataDir: "/d", ...h };
     }
     if (cmd === "remote_unpair") unpaired.push((args as { pairing: string }).pairing);
     if (cmd === "remote_pair") return { relay: "wss://r", masterId: "m1", masterName: "", pairing: "p1" };
@@ -74,7 +74,7 @@ describe("machine names on the Servers screen", () => {
     expect(await masters.add(server("a", "root@vps", "my vps"))).toBe("");
     expect(masters.list[0].name).toBe("my vps");
     expect(await masters.add(server("b", "other", "My VPS"))).toBe('Another machine is already named "my vps".');
-    expect(await masters.add(server("c", "other", "This PC"))).toContain("what Qanuvi calls this computer");
+    expect(await masters.add(server("c", "other", "This PC"))).toContain("what Jagnar calls this computer");
     expect(masters.list.map((x) => x.id)).toEqual(["a"]);
   });
 
@@ -130,14 +130,14 @@ describe("machine names on the Servers screen", () => {
     const err = await masters.edit("a", {
       name: "",
       target: "one-alias",
-      program: "~/.local/bin/qanuvi-master",
+      program: "~/.local/bin/jagnar-master",
       identity: "k",
     });
     expect(err).toBe("");
     const m = masters.list[0];
     expect([m.target, m.program, m.identity, m.name, m.color]).toEqual([
       "one-alias",
-      "~/.local/bin/qanuvi-master",
+      "~/.local/bin/jagnar-master",
       "k",
       "h1",
       COLORS[4],
@@ -162,13 +162,13 @@ describe("machine names on the Servers screen", () => {
     await masters.add(server("a", "one"));
     await masters.add(server("b", "two"));
     vi.mocked(invoke).mockClear();
-    expect(await masters.edit("a", { name: "H2", target: "one", program: "qanuvi-master", identity: "" })).toBe(
+    expect(await masters.edit("a", { name: "H2", target: "one", program: "jagnar-master", identity: "" })).toBe(
       'Another machine is already named "h2".',
     );
-    expect(await masters.edit("a", { name: "Build box", target: "one", program: "qanuvi-master", identity: "" })).toBe(
+    expect(await masters.edit("a", { name: "Build box", target: "one", program: "jagnar-master", identity: "" })).toBe(
       "",
     );
-    expect(await masters.edit("a", { name: "", target: "one", program: "qanuvi-master", identity: "" })).toBe("");
+    expect(await masters.edit("a", { name: "", target: "one", program: "jagnar-master", identity: "" })).toBe("");
     expect(masters.list[0].name).toBe("h1");
     expect(vi.mocked(invoke).mock.calls.some(([c]) => c === "remote_connect")).toBe(false);
   });

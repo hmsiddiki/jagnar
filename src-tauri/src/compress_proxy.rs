@@ -1,4 +1,4 @@
-//! O3 part 2: Qanuvi's compression for Claude Code (and any agent that speaks the Anthropic Messages API). A small
+//! O3 part 2: Jagnar's compression for Claude Code (and any agent that speaks the Anthropic Messages API). A small
 //! HTTP proxy on 127.0.0.1, started the first time a session needs it and ending with the process that started it (so
 //! a closed terminal can never break other sessions, unlike a separate proxy). A session gets its address in
 //! `ANTHROPIC_BASE_URL`; the real address (the provider, or the user's own proxy) is part of the path, so one proxy
@@ -122,7 +122,7 @@ fn serve(conn: TcpStream, data_dir: &Path) -> std::io::Result<()> {
         }
         let close = header("connection").is_some_and(|v| v.eq_ignore_ascii_case("close"));
         let Some((upstream, path)) = route(&target) else {
-            write_simple(&mut out, 400, "Not a Qanuvi compression address.")?;
+            write_simple(&mut out, 400, "Not a Jagnar compression address.")?;
             return Ok(());
         };
         if method == "POST" && path.starts_with("/v1/messages") {
@@ -203,7 +203,7 @@ fn forward(
             return write_simple(
                 out,
                 502,
-                &format!("Qanuvi's compression proxy could not reach {url}: {e}"),
+                &format!("Jagnar's compression proxy could not reach {url}: {e}"),
             );
         }
     };
@@ -250,7 +250,7 @@ fn forward(
     out.flush()
 }
 
-/// A Messages request with its tool results compressed (originals kept for `qanuvi_retrieve`). Anything that is not
+/// A Messages request with its tool results compressed (originals kept for `jagnar_retrieve`). Anything that is not
 /// such a request is sent on as it came.
 pub fn rewrite(body: &[u8], data_dir: &Path) -> Vec<u8> {
     let Ok(mut v) = serde_json::from_slice::<Value>(body) else {
@@ -412,7 +412,7 @@ pub fn compress_messages(v: &mut Value, store: Option<&crate::compress::Store>) 
                 .and_then(|id| tools.get(id))
                 .cloned()
                 .unwrap_or_default();
-            // Qanuvi's own retrieval answers are what was asked for: never cut again.
+            // Jagnar's own retrieval answers are what was asked for: never cut again.
             if tool.ends_with(crate::compress::RETRIEVE_TOOL) {
                 continue;
             }

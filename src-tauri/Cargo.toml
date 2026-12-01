@@ -1,10 +1,10 @@
 [package]
-name = "qanuvi"
+name = "jagnar"
 version = "0.1.65"
 description = "A light, agent-first project handler and personal assistant"
 authors = ["Inner IT"]
 edition = "2024"
-default-run = "qanuvi"
+default-run = "jagnar"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
@@ -12,7 +12,7 @@ default-run = "qanuvi"
 # The `_lib` suffix may seem redundant but it is necessary
 # to make the lib name unique and wouldn't conflict with the bin name.
 # This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
-name = "qanuvi_lib"
+name = "jagnar_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
@@ -21,21 +21,26 @@ default = ["desktop"]
 desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-opener", "dep:tauri-plugin-dialog", "dep:keyring", "dep:tauri-plugin-process", "dep:tauri-plugin-single-instance", "dep:tauri-plugin-deep-link", "dep:tauri-plugin-window-state", "dep:windows", "dep:notify-rust", "dep:tray-icon", "dep:tao", "dep:png", "dep:arboard", "dep:security-framework"]
 
 [[bin]]
-name = "qanuvi"
+name = "jagnar"
 path = "src/main.rs"
 required-features = ["desktop"]
 
 [[bin]]
-name = "qanuvi-master"
-path = "src/bin/qanuvi-master.rs"
+name = "jagnar-master"
+path = "src/bin/jagnar-master.rs"
 
 [[bin]]
-name = "qanuvi-relay"
-path = "src/bin/qanuvi-relay.rs"
+name = "jagnar-relay"
+path = "src/bin/jagnar-relay.rs"
 
 [[bin]]
-name = "qanuvi-knowledge"
-path = "src/bin/qanuvi-knowledge.rs"
+name = "jagnar-move"
+path = "src/bin/jagnar-move.rs"
+required-features = ["desktop"]
+
+[[bin]]
+name = "jagnar-knowledge"
+path = "src/bin/jagnar-knowledge.rs"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [], optional = true }
@@ -106,12 +111,12 @@ strip = true
 tempfile = "3.27.0"
 
 [target."cfg(windows)".dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Diagnostics_ToolHelp", "Win32_System_ProcessStatus", "Win32_System_Console", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Registry", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Credentials", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Diagnostics_ToolHelp", "Win32_System_ProcessStatus", "Win32_System_Console", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Registry", "Win32_UI_WindowsAndMessaging"] }
 
 [target."cfg(unix)".dependencies]
 libc = "0.2"
 
-# Desktop notifications (24u part 4 session B): Windows toasts are built here (own app id, qanuvi:// launch).
+# Desktop notifications (24u part 4 session B): Windows toasts are built here (own app id, jagnar:// launch).
 [target."cfg(windows)".dependencies.windows]
 version = "0.62"
 features = ["Data_Xml_Dom", "UI_Notifications", "Foundation"]
@@ -120,6 +125,10 @@ optional = true
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 notify-rust = { version = "4", optional = true }
 
-# mk1: the Mac's secrets file finds the Keychain items Qanuvi kept before (names only) to move them once.
+# mk1: the Mac's secrets file finds the Keychain items Jagnar kept before (names only) to move them once.
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = { version = "3", optional = true }
+
+# jagnar-move (R3, one-off): lists the Secret Service items keyring stored under the old name.
+[target.'cfg(target_os = "linux")'.dependencies]
+dbus-secret-service = { version = "4.1", features = ["crypto-rust"] }

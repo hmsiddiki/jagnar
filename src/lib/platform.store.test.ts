@@ -11,10 +11,10 @@ vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ setDecorat
 
 const { platform } = await import("./platform.svelte");
 
-const on = (os: string) => (platform.info = { name: "Qanuvi", version: "0", os, arch: "x86_64" });
+const on = (os: string) => (platform.info = { name: "Jagnar", version: "0", os, arch: "x86_64" });
 
 describe("window buttons (LT)", () => {
-  it("are Qanuvi's on Windows and on Linux, the system's on macOS", () => {
+  it("are Jagnar's on Windows and on Linux, the system's on macOS", () => {
     on("windows");
     expect(platform.drawsWindowControls).toBe(true);
     on("linux");
@@ -28,7 +28,7 @@ describe("window buttons (LT)", () => {
     await platform.setSystemTitleBar(true);
     expect(platform.drawsWindowControls).toBe(false);
     expect(setDecorations).toHaveBeenLastCalledWith(true);
-    expect(localStorage.getItem("qanuvi.systemTitleBar")).toBe("true");
+    expect(localStorage.getItem("jagnar.systemTitleBar")).toBe("true");
     await platform.setSystemTitleBar(false);
     expect(platform.drawsWindowControls).toBe(true);
     expect(setDecorations).toHaveBeenLastCalledWith(false);

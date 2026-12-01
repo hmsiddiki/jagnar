@@ -219,7 +219,7 @@ pub fn closing_rerun_note(late: &[String]) -> String {
             if one { "was" } else { "were" },
             if one { "it is" } else { "they are" }
         ),
-        "Qanuvi opened this step again in the plan on purpose (it shows [ ] instead of [x]); mark it done again when".into(),
+        "Jagnar opened this step again in the plan on purpose (it shows [ ] instead of [x]); mark it done again when".into(),
         "finished. Bring your step's work up to date with them (and take them off your log's still-open list); do not".into(),
         "redo the rest.".into(),
     ]
@@ -246,7 +246,7 @@ pub fn set_aside_block(aside: &[AsideItem]) -> String {
         String::new(),
         format!("Set aside in this run (they wait for the owner): {}.", list.join("; ")),
         "Do what you can without them, write in your log what is still open because of them, and mark this step done".into(),
-        "([x]) for what you did: do not mark it blocked for them. Qanuvi runs this step again once they are done.".into(),
+        "([x]) for what you did: do not mark it blocked for them. Jagnar runs this step again once they are done.".into(),
     ]
     .join("\n")
 }

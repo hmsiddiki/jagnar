@@ -48,7 +48,7 @@
   let address = $state("");
   let reloadKey = $state(0);
   let error = $state("");
-  /** "window": the preview covers the whole Qanuvi window; "screen": the window is also full screen. */
+  /** "window": the preview covers the whole Jagnar window; "screen": the window is also full screen. */
   let expanded = $state<"" | "window" | "screen">("");
 
   let current = $derived(history[position] ?? "");
@@ -299,7 +299,7 @@
       shot = null;
       return;
     }
-    // Esc works while the focus is in Qanuvi; inside the page itself the page keeps its keys, so use Exit there.
+    // Esc works while the focus is in Jagnar; inside the page itself the page keeps its keys, so use Exit there.
     if (expanded && event.key === "Escape") {
       event.preventDefault();
       restore();
@@ -382,7 +382,7 @@
         <Minimize2 size={13} /> Exit
       </button>
     {:else}
-      <IconButton label="Fill the Qanuvi window" onclick={() => expand("window")}><Expand size={14} /></IconButton>
+      <IconButton label="Fill the Jagnar window" onclick={() => expand("window")}><Expand size={14} /></IconButton>
       <IconButton label="Full screen" onclick={() => expand("screen")}><Fullscreen size={14} /></IconButton>
     {/if}
   </form>

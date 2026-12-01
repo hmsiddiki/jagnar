@@ -90,7 +90,7 @@ fn nothing_changed_is_empty_and_the_next_snapshot_reads_nothing_new() {
 }
 
 #[test]
-fn skipped_files_and_qanuvis_own_folder_are_left_out() {
+fn skipped_files_and_jagnars_own_folder_are_left_out() {
     let dir = tempfile::tempdir().unwrap();
     let r = dir.path();
     write(r, "PLAN.md", "- [ ] **1. A**\n");
@@ -98,7 +98,7 @@ fn skipped_files_and_qanuvis_own_folder_are_left_out() {
     let t = take(r, &[]).unwrap();
     write(r, "PLAN.md", "- [x] **1. A**\n");
     write(r, "a.txt", "two\n");
-    write(r, ".qanuvi/plan-logs/1.md", "log\n");
+    write(r, ".jagnar/plan-logs/1.md", "log\n");
     let c = changes(r, &t.id, &[], false, &|p| p == "PLAN.md").unwrap();
     assert_eq!(paths_of(&c), [("a.txt", "changed")]);
 }
@@ -131,7 +131,7 @@ fn a_folder_the_projects_git_ignores_is_followed_when_named() {
             .contains("+class Cart { public $contact; }")
     );
 
-    // Git chosen: the project's repository ignores the folder, so Qanuvi's own snapshot shows it and says so.
+    // Git chosen: the project's repository ignores the folder, so Jagnar's own snapshot shows it and says so.
     let t = take(r, &["plugins/shop".into()]).unwrap();
     write(r, "plugins/shop/src/Cart.php", "<?php\nclass Cart {}\n");
     let c = changes(r, &t.id, &["plugins/shop".into()], true, &none).unwrap();
@@ -317,11 +317,11 @@ fn line_ops_match_a_plain_longest_common_subsequence() {
     }
 }
 
-/// Measures a real project: QANUVI_MEASURE=<folder> cargo test -- --ignored measure_a_real_project --nocapture
+/// Measures a real project: JAGNAR_MEASURE=<folder> cargo test -- --ignored measure_a_real_project --nocapture
 #[test]
 #[ignore]
 fn measure_a_real_project() {
-    let Ok(root) = std::env::var("QANUVI_MEASURE") else {
+    let Ok(root) = std::env::var("JAGNAR_MEASURE") else {
         return;
     };
     let r = Path::new(&root);
@@ -385,7 +385,7 @@ fn undo_puts_back_only_what_changed_since_and_moves_added_files_aside() {
     );
     assert_eq!(fs::read_to_string(r.join("gone.txt")).unwrap(), "bye\n");
     assert!(!r.join("src/new.php").exists());
-    // The added file is kept in Qanuvi's data folder, not deleted; skipped files keep the work's change.
+    // The added file is kept in Jagnar's data folder, not deleted; skipped files keep the work's change.
     assert!(Path::new(&u.moved_to).join("src/new.php").exists());
     assert_eq!(
         fs::read_to_string(r.join("plan/PLAN.md")).unwrap(),

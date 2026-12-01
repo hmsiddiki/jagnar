@@ -1,23 +1,23 @@
 //! Project secrets: logins, passwords and keys a project's work needs (a test database login, for example). The values
 //! live in the system's credential store, one entry per project, and never go back to the window, into plans, chats,
-//! memory or Qanuvi's database. Every agent session and the project's test command get them as environment variables,
+//! memory or Jagnar's database. Every agent session and the project's test command get them as environment variables,
 //! so every step and every model has them without anyone seeing or typing them again. A server build (no credential
-//! store, 24z3 A3) reads them from its own environment instead: `QANUVI_SECRET_DB_PASSWORD` gives `DB_PASSWORD` to
+//! store, 24z3 A3) reads them from its own environment instead: `JAGNAR_SECRET_DB_PASSWORD` gives `DB_PASSWORD` to
 //! every project's work there; the window cannot add or remove them, and says where to set them.
 
 use std::collections::BTreeMap;
 
-/// The credential store under the three calls every secret of Qanuvi goes through. The desktop build uses the system's
+/// The credential store under the three calls every secret of Jagnar goes through. The desktop build uses the system's
 /// store (keyring) on Windows and Linux; on a Mac (mk1) a file only the user can read (see `file_store`), since the
 /// Keychain asks for the password after every update of an app without an Apple team id. A server build without the
 /// desktop feature has none: nothing is read, saving says so, deleting is a no-op.
 #[cfg(feature = "desktop")]
 pub(crate) mod store {
-    /// The system's credential store under Qanuvi's name (a Mac reads its old items in `mac::Keychain`).
+    /// The system's credential store under Jagnar's name (a Mac reads its old items in `mac::Keychain`).
     #[cfg(not(target_os = "macos"))]
     pub(crate) mod system {
         fn entry(key: &str) -> Result<keyring::Entry, String> {
-            keyring::Entry::new("Qanuvi", key).map_err(|e| e.to_string())
+            keyring::Entry::new("Jagnar", key).map_err(|e| e.to_string())
         }
 
         /// The item, None when there is none, Err when the store would not give it.
@@ -60,7 +60,7 @@ pub(crate) mod store {
     pub use super::mac::{delete, read, write};
 }
 
-/// mk1: the Mac's secrets in one file of the user's, `~/Library/Application Support/dev.qanuvi.desktop/` (the app's
+/// mk1: the Mac's secrets in one file of the user's, `~/Library/Application Support/dev.jagnar.desktop/` (the app's
 /// own data folder), whichever data folder a process uses: the window, This PC's master and other masters on the Mac
 /// share it, as they shared the Keychain. The Keychain items kept before are moved in once, then deleted there.
 #[cfg(all(feature = "desktop", target_os = "macos"))]
@@ -70,10 +70,10 @@ mod mac {
 
     pub fn dir() -> PathBuf {
         PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
-            .join("Library/Application Support/dev.qanuvi.desktop")
+            .join("Library/Application Support/dev.jagnar.desktop")
     }
 
-    /// The Keychain's items of one service: "Qanuvi" (a test uses its own name).
+    /// The Keychain's items of one service: "Jagnar" (a test uses its own name).
     pub(super) struct Keychain(pub &'static str);
 
     impl Keychain {
@@ -121,15 +121,15 @@ mod mac {
     fn moved() {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
-            if let Err(e) = file_store::move_old(&dir(), &Keychain("Qanuvi")) {
-                eprintln!("qanuvi: the Keychain items could not all be moved: {e}");
+            if let Err(e) = file_store::move_old(&dir(), &Keychain("Jagnar")) {
+                eprintln!("jagnar: the Keychain items could not all be moved: {e}");
             }
         });
     }
 
     pub fn read(key: &str) -> Option<String> {
         moved();
-        file_store::read(&dir(), key, Some(&Keychain("Qanuvi")))
+        file_store::read(&dir(), key, Some(&Keychain("Jagnar")))
     }
 
     pub fn write(key: &str, text: &str) -> Result<(), String> {
@@ -139,7 +139,7 @@ mod mac {
 
     pub fn delete(key: &str) -> Result<(), String> {
         moved();
-        file_store::delete(&dir(), key, Some(&Keychain("Qanuvi")))
+        file_store::delete(&dir(), key, Some(&Keychain("Jagnar")))
     }
 
     /// FileVault: the file is only as safe as the disk when the Mac is off. Asked once per process.
@@ -158,7 +158,7 @@ mod mac {
 /// A file of secrets readable by its user only (mk1, the Mac's store): `{"moved": .., "items": {name: text}}`. Every
 /// change is made under a lock (the window and the masters share it), written to a new private file first and moved
 /// into place; on a Mac that new file is also left out of Time Machine before it takes the place. An unreadable file is
-/// never written over. Qanuvi's backups leave it out by name, and the agents are refused any call that names it.
+/// never written over. Jagnar's backups leave it out by name, and the agents are refused any call that names it.
 #[cfg_attr(not(all(feature = "desktop", target_os = "macos")), allow(dead_code))]
 pub(crate) mod file_store {
     use serde::{Deserialize, Serialize};
@@ -166,8 +166,8 @@ pub(crate) mod file_store {
     use std::io::Write;
     use std::path::Path;
 
-    pub const FILE: &str = "qanuvi-secrets.json";
-    const LOCK: &str = "qanuvi-secrets.lock";
+    pub const FILE: &str = "jagnar-secrets.json";
+    const LOCK: &str = "jagnar-secrets.lock";
 
     #[derive(Debug, Default, Serialize, Deserialize)]
     pub struct Kept {
@@ -333,7 +333,7 @@ pub(crate) mod file_store {
 
     /// The agents' guard: a tool call whose input names the file (or its lock or new copies) is refused.
     pub fn named_in(input: &serde_json::Value) -> bool {
-        input.to_string().contains("qanuvi-secrets.")
+        input.to_string().contains("jagnar-secrets.")
     }
 }
 
@@ -343,7 +343,7 @@ pub fn where_kept_note() -> String {
     #[cfg(all(feature = "desktop", target_os = "macos"))]
     {
         let mut s = String::from(
-            "On this Mac they are kept in a file only your user can read, in Qanuvi's data folder (not in the Keychain, which asked for your password after every update). Qanuvi's backups, synced memory and Time Machine leave it out, and agents are refused any command that names it.",
+            "On this Mac they are kept in a file only your user can read, in Jagnar's data folder (not in the Keychain, which asked for your password after every update). Jagnar's backups, synced memory and Time Machine leave it out, and agents are refused any command that names it.",
         );
         if mac::file_vault_off() {
             s.push_str(" FileVault is off, so the disk itself is not encrypted: turn it on in System Settings > Privacy & Security > FileVault.");
@@ -370,7 +370,7 @@ pub(crate) mod store {
 }
 
 /// The prefix of a server build's secrets in its environment.
-pub const ENV_PREFIX: &str = "QANUVI_SECRET_";
+pub const ENV_PREFIX: &str = "JAGNAR_SECRET_";
 
 /// Where this build keeps project secrets: "store" (the system's credential store) or "environment" (a server).
 pub fn kind() -> &'static str {
@@ -381,7 +381,7 @@ pub fn kind() -> &'static str {
     }
 }
 
-/// A server's secrets from its environment: each `QANUVI_SECRET_<NAME>` with a value, as `<NAME>`.
+/// A server's secrets from its environment: each `JAGNAR_SECRET_<NAME>` with a value, as `<NAME>`.
 pub fn from_env(vars: impl Iterator<Item = (String, String)>) -> BTreeMap<String, String> {
     vars.filter_map(|(k, v)| {
         let name = k.strip_prefix(ENV_PREFIX)?;
@@ -393,7 +393,7 @@ pub fn from_env(vars: impl Iterator<Item = (String, String)>) -> BTreeMap<String
 /// What a server says when the window tries to add or remove a secret.
 pub fn env_only(name: &str) -> String {
     format!(
-        "This server keeps secrets in its environment. Set (or remove) {ENV_PREFIX}{name} where qanuvi-master          starts, for example in its systemd unit, then restart it."
+        "This server keeps secrets in its environment. Set (or remove) {ENV_PREFIX}{name} where jagnar-master          starts, for example in its systemd unit, then restart it."
     )
 }
 
@@ -487,7 +487,7 @@ pub fn env(project_id: &str) -> Vec<(String, String)> {
 }
 
 /// Private details the owner gave during a plan's run (a login typed into a step): kept for that plan, in the
-/// credential store, so every later step and run of the plan has them; never in files or Qanuvi's database.
+/// credential store, so every later step and run of the plan has them; never in files or Jagnar's database.
 fn plan_key(project_id: &str, file: &str) -> String {
     format!("plan:{project_id}:{file}")
 }
@@ -526,11 +526,11 @@ mod tests {
     #[test]
     fn a_server_reads_its_secrets_from_its_environment() {
         let vars = [
-            ("QANUVI_SECRET_DB_PASSWORD", "pw"),
-            ("QANUVI_SECRET_EMPTY", ""),
-            ("QANUVI_SECRET_9BAD", "x"),
-            ("QANUVI_SECRET_", "x"),
-            ("QANUVI_KEY_OPENROUTER", "not a project secret"),
+            ("JAGNAR_SECRET_DB_PASSWORD", "pw"),
+            ("JAGNAR_SECRET_EMPTY", ""),
+            ("JAGNAR_SECRET_9BAD", "x"),
+            ("JAGNAR_SECRET_", "x"),
+            ("JAGNAR_KEY_OPENROUTER", "not a project secret"),
             ("PATH", "/usr/bin"),
         ]
         .map(|(k, v)| (k.to_string(), v.to_string()));
@@ -539,7 +539,7 @@ mod tests {
             got.into_iter().collect::<Vec<_>>(),
             vec![("DB_PASSWORD".to_string(), "pw".to_string())]
         );
-        assert!(env_only("DB_PASSWORD").contains("QANUVI_SECRET_DB_PASSWORD"));
+        assert!(env_only("DB_PASSWORD").contains("JAGNAR_SECRET_DB_PASSWORD"));
         assert_eq!(
             kind(),
             if cfg!(feature = "desktop") {
@@ -668,13 +668,13 @@ mod tests {
         );
     }
 
-    /// mk1 on a real Mac: items kept in the Keychain (under a test service, never Qanuvi's own) are found by name,
+    /// mk1 on a real Mac: items kept in the Keychain (under a test service, never Jagnar's own) are found by name,
     /// moved into the file and deleted there; the file is private and left out of Time Machine.
     #[cfg(all(feature = "desktop", target_os = "macos"))]
     #[test]
     fn a_mac_moves_its_real_keychain_items_into_the_file() {
         use file_store::Old;
-        let service = "Qanuvi-mk1-test";
+        let service = "Jagnar-mk1-test";
         let kc = mac::Keychain(service);
         for k in kc.names().unwrap() {
             kc.delete(&k).unwrap();
@@ -713,13 +713,13 @@ mod tests {
     fn the_agents_guard_sees_the_file_named_anywhere_in_a_call() {
         use serde_json::json;
         assert!(file_store::named_in(
-            &json!({"command": "cp \"$HOME/Library/Application Support/dev.qanuvi.desktop/qanuvi-secrets.json\" /tmp/x"})
+            &json!({"command": "cp \"$HOME/Library/Application Support/dev.jagnar.desktop/jagnar-secrets.json\" /tmp/x"})
         ));
         assert!(file_store::named_in(
-            &json!({"file_path": "/Users/a/Library/Application Support/dev.qanuvi.desktop/qanuvi-secrets.json"})
+            &json!({"file_path": "/Users/a/Library/Application Support/dev.jagnar.desktop/jagnar-secrets.json"})
         ));
         assert!(file_store::named_in(
-            &json!({"pattern": "x", "path": "qanuvi-secrets.lock"})
+            &json!({"pattern": "x", "path": "jagnar-secrets.lock"})
         ));
         assert!(!file_store::named_in(
             &json!({"command": "cargo test secrets"})

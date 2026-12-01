@@ -72,7 +72,7 @@ pub fn read_page(url: &str) -> Result<Attachment, String> {
     );
     let mut res = agent
         .get(url)
-        .header("User-Agent", "Mozilla/5.0 (Qanuvi page reader)")
+        .header("User-Agent", "Mozilla/5.0 (Jagnar page reader)")
         .call()
         .map_err(|e| format!("{url} could not be reached: {e}"))?;
     let status = res.status().as_u16();

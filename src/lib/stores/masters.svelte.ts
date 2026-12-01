@@ -1,5 +1,5 @@
 /**
- * Servers running Qanuvi without a window (Milestone 16): connecting over SSH or the relay, and what happens when a
+ * Servers running Jagnar without a window (Milestone 16): connecting over SSH or the relay, and what happens when a
  * connection ends. The calls themselves are routed in remote.ts; the sidebar lists only the machine on screen
  * (24z3 Part A2), so a master's projects show once it is shown.
  *
@@ -120,7 +120,7 @@ export function appHeld(m: Pick<MasterSettings, "target" | "relay">): boolean {
 
 /** What a server's line says when This PC's master, which held its connection, stopped. */
 export const THIS_PC_STOPPED =
-  "Qanuvi's background part on this computer stopped, and this connection ended with it. It connects again when it is back.";
+  "Jagnar's background part on this computer stopped, and this connection ended with it. It connects again when it is back.";
 
 /** A machine's name for the screen: as typed, or until it has said its computer name, its address. */
 export function displayName(m: MasterSettings): string {
@@ -839,7 +839,7 @@ class MastersStore {
    * Changes a server on its card: the name (same rules as rename; empty: its computer name) and, for SSH, the
    * address, the program and the key file. Changing how it is reached connects again with the new settings; when
    * that turns out to be another machine already in the list, the change is refused and the old settings stay.
-   * Its colour, "Connect when Qanuvi starts" and its place in the list stay. Answers an error text ("" when saved).
+   * Its colour, "Connect when Jagnar starts" and its place in the list stay. Answers an error text ("" when saved).
    */
   async edit(id: string, change: { name: string; target: string; program: string; identity: string }): Promise<string> {
     const m = this.list.find((x) => x.id === id);
@@ -851,7 +851,7 @@ class MastersStore {
       ? { target: m.target, program: m.program, identity: m.identity }
       : {
           target: change.target.trim(),
-          program: change.program.trim() || "qanuvi-master",
+          program: change.program.trim() || "jagnar-master",
           identity: change.identity.trim(),
         };
     if (!reach.target)

@@ -70,9 +70,9 @@ pub struct RunOptions {
     pub attempts_per_model: u32,
     /// Sessions without MCP servers and with only the file and command tools: cheaper, and cached between steps.
     pub lean: bool,
-    /// Give each step's session Qanuvi's code-index tools.
+    /// Give each step's session Jagnar's code-index tools.
     pub index_tools: bool,
-    /// Work packets: hand each step the code it mentions, and let Qanuvi run the tests and send back only failures.
+    /// Work packets: hand each step the code it mentions, and let Jagnar run the tests and send back only failures.
     pub packets: bool,
     /// When a step fails even on the strongest model, ask the planner once to rewrite it into smaller steps.
     pub replan: bool,
@@ -82,7 +82,7 @@ pub struct RunOptions {
     /// Which steps by number, for example "2-6, 10-15"; empty: all open steps from `from_line` (24f).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ranges: Option<String>,
-    /// The agent the run uses; missing: the one Qanuvi picks.
+    /// The agent the run uses; missing: the one Jagnar picks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_id: Option<String>,
     /// One model for every step; empty or missing: as the plan says.
@@ -138,17 +138,17 @@ pub struct RunOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_wait_minutes: Option<f64>,
     /// How long a run with nothing else to do waits for the answer to a question left open in the check before the
-    /// run, before Qanuvi decides it the safer way (as "Let Qanuvi decide") and says so in the Inbox; missing: 60
+    /// run, before Jagnar decides it the safer way (as "Let Jagnar decide") and says so in the Inbox; missing: 60
     /// minutes; 0: it waits for the owner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer_wait_minutes: Option<f64>,
 }
 
-/// The "model" of an attempt on Qanuvi's own agent (Qanuvi core picks among the free and local models).
-pub const FREE_MODEL: &str = "qanuvi:auto";
+/// The "model" of an attempt on Jagnar's own agent (Jagnar core picks among the free and local models).
+pub const FREE_MODEL: &str = "jagnar:auto";
 
 pub fn is_free(model: &str) -> bool {
-    model.starts_with("qanuvi:")
+    model.starts_with("jagnar:")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -182,10 +182,10 @@ pub struct Attempt {
     pub seconds: f64,
     #[serde(default)]
     pub note: String,
-    /// How often Qanuvi ran the tests in this attempt (work packets).
+    /// How often Jagnar ran the tests in this attempt (work packets).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub test_runs: Option<u32>,
-    /// Whether the last test run passed; None when Qanuvi did not run them.
+    /// Whether the last test run passed; None when Jagnar did not run them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tests_passed: Option<bool>,
     /// What its tool calls were for: reading, changing files, running commands.
@@ -313,7 +313,7 @@ pub struct PlanRun {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget_reached: Option<f64>,
     /// Why a run that was going stopped with its master (M5b: "shutdown", "crash", "update", ...); after a shutdown
-    /// the window offers starting Qanuvi with Windows.
+    /// the window offers starting Jagnar with Windows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped_by: Option<String>,
     pub started_at: f64,
@@ -330,7 +330,7 @@ pub struct PlanRun {
     /// The decider's own calls (assignment, reviews): they count in the run's cost (24e).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decider_calls: Option<Vec<DeciderCall>>,
-    /// Qanuvi's snapshot of the project when the run started (kept so the finishing pass still sees only the run's
+    /// Jagnar's snapshot of the project when the run started (kept so the finishing pass still sees only the run's
     /// own changes after a restart).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<RunSnapshot>,
@@ -389,7 +389,7 @@ pub struct RunReport {
     pub done: Vec<String>,
     pub set_aside: Vec<ReportLine>,
     pub waiting: Vec<ReportLine>,
-    /// Where the work is, when it went on the plan's branch ("on qanuvi/plan-x, 3 commits; merging is yours").
+    /// Where the work is, when it went on the plan's branch ("on jagnar/plan-x, 3 commits; merging is yours").
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub branch: String,
     /// Y6: what needs a look (on the review list in the Inbox); the run did not wait for it.
@@ -490,7 +490,7 @@ pub fn run_report(run: &PlanRun) -> RunReport {
     }) {
         // Owner (b): a yes to the plan's own branch that could not be kept is said in the report, not only in Decisions.
         r.branch = format!(
-            "Not on the plan's own branch: {why}. Nothing went into git; Qanuvi's own copies kept the work safe."
+            "Not on the plan's own branch: {why}. Nothing went into git; Jagnar's own copies kept the work safe."
         );
     }
     r
@@ -548,7 +548,7 @@ pub fn free_first_for(team: Option<RunTeam>, team_allows: bool, can_free: bool) 
 }
 
 /// Whether the run's Team choice wanted free models but none are set up, so every step goes to the paid agent.
-/// Not for runs on Qanuvi's own agent, or ones set to paid only.
+/// Not for runs on Jagnar's own agent, or ones set to paid only.
 pub fn free_wanted_but_missing(
     team: Option<RunTeam>,
     mode: TeamMode,

@@ -1,5 +1,5 @@
 //! One machine's connections to other masters (Milestones 16 and 20, migration M3b): connects to
-//! `qanuvi-master --stdio` through SSH, or to a paired computer through the relay, and passes calls to it. The desktop
+//! `jagnar-master --stdio` through SSH, or to a paired computer through the relay, and passes calls to it. The desktop
 //! app uses it for This PC's servers ("local" starts the master program next to the app, with its own data folder, for
 //! trying the feature without a server); a master uses the same code for the servers it connects to itself.
 
@@ -56,7 +56,7 @@ pub const MAX_DEPTH: usize = 3;
 
 pub fn too_deep() -> String {
     format!(
-        "That machine is more than {MAX_DEPTH} steps away. Qanuvi reaches machines at most {MAX_DEPTH} steps below the window."
+        "That machine is more than {MAX_DEPTH} steps away. Jagnar reaches machines at most {MAX_DEPTH} steps below the window."
     )
 }
 
@@ -148,7 +148,7 @@ pub fn check_command(command: &str) -> Result<(), String> {
     }
 }
 
-/// The command that reaches the master: SSH with keys only (Qanuvi cannot answer a password prompt), or the master
+/// The command that reaches the master: SSH with keys only (Jagnar cannot answer a password prompt), or the master
 /// program next to the app for "This PC".
 /// The SSH key file to use, with `~` for the home folder; it must exist.
 pub fn key_file(path: &str) -> Result<std::path::PathBuf, String> {
@@ -174,14 +174,14 @@ pub fn command_for(
     if target == "local" || target == "self" {
         let exe = crate::data_location::current_exe().map_err(|e| e.to_string())?;
         let name = if cfg!(windows) {
-            "qanuvi-master.exe"
+            "jagnar-master.exe"
         } else {
-            "qanuvi-master"
+            "jagnar-master"
         };
         let master = exe.with_file_name(name);
         if !master.is_file() {
             return Err(format!(
-                "The master program was not found next to Qanuvi ({}).",
+                "The master program was not found next to Jagnar ({}).",
                 master.display()
             ));
         }
@@ -422,7 +422,7 @@ impl Remotes {
         }
         if !rest.is_empty() && info["forwards"] != true {
             return Err(
-                "That machine runs an older Qanuvi that cannot pass calls on to its servers. Update it first."
+                "That machine runs an older Jagnar that cannot pass calls on to its servers. Update it first."
                     .into(),
             );
         }
@@ -488,7 +488,7 @@ impl Remotes {
             let (conn, info) = self.answered(&through)?;
             if info["forwards"] != true {
                 return Err(
-                    "This computer's background part is too old to reach its servers. Restart Qanuvi.".into(),
+                    "This computer's background part is too old to reach its servers. Restart Jagnar.".into(),
                 );
             }
             return Ok(Arc::new(Routed {
@@ -815,7 +815,7 @@ impl Remotes {
         }
     }
 
-    /// The processes this window started for its links (`qanuvi-master --stdio`, ssh), for its own measure (u2).
+    /// The processes this window started for its links (`jagnar-master --stdio`, ssh), for its own measure (u2).
     pub fn link_pids(&self) -> Vec<u32> {
         self.map
             .lock()
@@ -861,13 +861,13 @@ impl crate::pipes::Link for Connection {
 pub fn explain(text: &str) -> String {
     let t = text.to_lowercase();
     let hint = if t.contains("permission denied") {
-        "SSH refused the sign-in. Qanuvi signs in with SSH keys only: add your public key to the server (ssh-copy-id) and check that `ssh <address>` works without a password."
+        "SSH refused the sign-in. Jagnar signs in with SSH keys only: add your public key to the server (ssh-copy-id) and check that `ssh <address>` works without a password."
     } else if t.contains("could not resolve") || t.contains("name or service not known") {
         "The server's name was not found. Check the address."
     } else if t.contains("timed out") || t.contains("connection refused") {
         "The server did not answer on its SSH port."
     } else if t.contains("not found") || t.contains("no such file") {
-        "The master program was not found on the server. Install qanuvi-master there, or give its full path."
+        "The master program was not found on the server. Install jagnar-master there, or give its full path."
     } else if t.contains("host key verification failed") {
         "The server is not known yet: connect once with `ssh <address>` in a terminal to accept its key."
     } else {
@@ -891,8 +891,8 @@ mod tests {
         assert!(check_target("myvps").is_ok());
         assert!(check_target("-oProxyCommand=x").is_err());
         assert!(check_target("host; rm -rf ~").is_err());
-        assert!(check_command("~/.local/bin/qanuvi-master").is_ok());
-        assert!(check_command("qanuvi-master && evil").is_err());
+        assert!(check_command("~/.local/bin/jagnar-master").is_ok());
+        assert!(check_command("jagnar-master && evil").is_err());
     }
 
     #[test]
@@ -905,7 +905,7 @@ mod tests {
         assert!(key_file(&dir.path().join("missing").to_string_lossy()).is_err());
         let cmd = command_for(
             "root@host",
-            "qanuvi-master",
+            "jagnar-master",
             Some(&key.to_string_lossy()),
             dir.path(),
         )
@@ -918,7 +918,7 @@ mod tests {
         assert!(args.contains(&"IdentitiesOnly=yes".to_string()));
         assert_eq!(
             &args[args.len() - 3..],
-            ["root@host", "qanuvi-master", "--stdio"]
+            ["root@host", "jagnar-master", "--stdio"]
         );
     }
 
@@ -989,7 +989,7 @@ mod tests {
                 .link("old/x")
                 .err()
                 .unwrap()
-                .contains("older Qanuvi")
+                .contains("older Jagnar")
         );
         assert!(remotes.link("new/x/y").is_ok());
         assert_eq!(remotes.link("new/x/y/z").err().unwrap(), too_deep());
@@ -1073,7 +1073,7 @@ mod tests {
     fn explains_the_usual_failures() {
         assert!(explain("user@h: Permission denied (publickey).").starts_with("SSH refused"));
         assert!(
-            explain("bash: qanuvi-master: command not found").starts_with("The master program")
+            explain("bash: jagnar-master: command not found").starts_with("The master program")
         );
         assert_eq!(explain("something else"), "something else");
     }

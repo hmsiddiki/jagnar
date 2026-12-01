@@ -1,6 +1,6 @@
-//! O3 / 24v: Qanuvi's own context compression, for any AI, no Python. Tool output a model reads (logs, JSON, search
+//! O3 / 24v: Jagnar's own context compression, for any AI, no Python. Tool output a model reads (logs, JSON, search
 //! results, diffs, web pages) is cut down before it is sent; what was left out is kept on this machine and the model can
-//! ask for it back with the `qanuvi_retrieve` tool. Headroom's ideas (a router by content type, errors kept byte for
+//! ask for it back with the `jagnar_retrieve` tool. Headroom's ideas (a router by content type, errors kept byte for
 //! byte, statistics instead of keyword lists for JSON, originals kept for retrieval) were studied; this is our own code.
 //!
 //! Rules every compressor keeps:
@@ -21,14 +21,14 @@ use serde_json::Value;
 pub const MIN_CHARS: usize = 2_000;
 /// What a compressed result may still hold, at most, in characters (about 1,500 tokens).
 const TARGET_CHARS: usize = 6_000;
-/// The retrieval tool's name, for Qanuvi's own agent and the proxy's MCP tool.
-pub const RETRIEVE_TOOL: &str = "qanuvi_retrieve";
+/// The retrieval tool's name, for Jagnar's own agent and the proxy's MCP tool.
+pub const RETRIEVE_TOOL: &str = "jagnar_retrieve";
 /// How long originals are kept for retrieval.
 const KEEP_SECS: u64 = 24 * 3600;
 
-/// The machine setting for Qanuvi's built-in compression (Settings, Agents). Owner 2026-11-27: off until it is proven.
+/// The machine setting for Jagnar's built-in compression (Settings, Agents). Owner 2026-11-27: off until it is proven.
 /// "" or "off": off everywhere (Claude Code goes where its own settings send it, for example Headroom); "free":
-/// Qanuvi's own agent (its free and paid models) only, Claude Code untouched; "all": every model, Claude Code too,
+/// Jagnar's own agent (its free and paid models) only, Claude Code untouched; "all": every model, Claude Code too,
 /// through the built-in proxy instead of Headroom. 0.1.50's "builtin" reads as "all", its other values as off.
 pub const SETTING: &str = "compression";
 
@@ -36,9 +36,9 @@ pub const SETTING: &str = "compression";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Off,
-    /// Qanuvi's own agent only.
+    /// Jagnar's own agent only.
     Free,
-    /// Every model: Qanuvi's own agent and Claude Code (Headroom skipped).
+    /// Every model: Jagnar's own agent and Claude Code (Headroom skipped).
     All,
 }
 
@@ -51,7 +51,7 @@ pub fn mode_of(settings: &serde_json::Map<String, Value>) -> Mode {
     }
 }
 
-/// Whether Qanuvi's own agent compresses tool output.
+/// Whether Jagnar's own agent compresses tool output.
 pub fn own_on(settings: &serde_json::Map<String, Value>) -> bool {
     mode_of(settings) != Mode::Off
 }
@@ -355,7 +355,7 @@ fn compress_plain(text: &str, hint: &Hint, store: Option<&Store>) -> Compressed 
     }
 }
 
-/// How many characters the agent's own tool cut from the middle of an output before it reached Qanuvi, when it says
+/// How many characters the agent's own tool cut from the middle of an output before it reached Jagnar, when it says
 /// so: Claude Code's Bash writes a line "... [20012 characters truncated] ...".
 fn cut_by_agent(text: &str) -> Option<u64> {
     text.lines().find_map(|l| {
@@ -742,7 +742,7 @@ fn clip(s: &str, max: usize) -> String {
     format!("{}…", &s[..end])
 }
 
-/// The originals of compressed output, kept in the data folder for `qanuvi_retrieve` (24 hours).
+/// The originals of compressed output, kept in the data folder for `jagnar_retrieve` (24 hours).
 pub struct Store {
     dir: PathBuf,
 }
@@ -809,7 +809,7 @@ impl Store {
     }
 }
 
-/// The tool definition for `qanuvi_retrieve` (OpenAI-style function), for Qanuvi's own agent.
+/// The tool definition for `jagnar_retrieve` (OpenAI-style function), for Jagnar's own agent.
 pub fn retrieve_tool_definition() -> Value {
     serde_json::json!({
         "type": "function",

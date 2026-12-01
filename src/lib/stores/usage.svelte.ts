@@ -1,5 +1,5 @@
 /**
- * Qanuvi's total memory and processor use, for the status bar (1f). Two halves since the migration (u2): the shown
+ * Jagnar's total memory and processor use, for the status bar (1f). Two halves since the migration (u2): the shown
  * master's (its core and watcher, and every process the core started), and the screen's (this window and its
  * WebView2 processes), which the window measures itself, so any master version works. This PC shown: the total of
  * both. A server shown: that master's, with the screen in the tooltip only (the screen always runs on this PC).
@@ -53,7 +53,7 @@ export function shown(
     const processes = master.processes + (screen?.processes ?? 0);
     const split = masterSplit(master);
     if (screen) split.splice(1, 0, `screen ${bytes(screen.memory)}`);
-    // One line per program: the master's link helpers and the screen's are both qanuvi-master.
+    // One line per program: the master's link helpers and the screen's are both jagnar-master.
     const byName = new Map<string, UsagePart>();
     for (const p of [...master.parts, ...(screen?.parts ?? [])]) {
       const had = byName.get(p.name);
@@ -62,14 +62,14 @@ export function shown(
     const parts = [...byName.values()].sort((a, b) => b.memory - a.memory);
     return {
       text: `${bytes(memory)} · ${Math.min(100, cpu).toFixed(0)}%`,
-      title: [`Qanuvi in all on ${place} (${processes} processes):`, split.join(" · "), ...partLines(parts)].join("\n"),
+      title: [`Jagnar in all on ${place} (${processes} processes):`, split.join(" · "), ...partLines(parts)].join("\n"),
     };
   }
   const split = masterSplit(master);
   return {
     text: `${bytes(master.memory)} · ${master.cpu.toFixed(0)}%`,
     title: [
-      `Qanuvi in all on ${place} (${master.processes} processes):`,
+      `Jagnar in all on ${place} (${master.processes} processes):`,
       split.join(" · "),
       ...partLines(master.parts),
       ...(screen ? [`On this computer, the screen: ${bytes(screen.memory)}`] : []),
@@ -106,7 +106,7 @@ class UsageStore {
     const ask = ++this.#asks;
     const machine = shownMachine();
     try {
-      const u = await routed<Usage | null>("qanuvi_usage");
+      const u = await routed<Usage | null>("jagnar_usage");
       if (ask === this.#asks && machine === shownMachine()) {
         this.now = u;
         this.place = shownPlace();

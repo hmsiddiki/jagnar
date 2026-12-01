@@ -193,11 +193,11 @@ fn search_lines_are_told_from_log_lines_and_windows_paths_work() {
 }
 
 /// 24w: the measurement against Headroom. Runs only on request, on a folder of real tool outputs:
-/// QANUVI_O3_CORPUS=<folder> cargo test --lib measure_corpus -- --ignored --nocapture
+/// JAGNAR_O3_CORPUS=<folder> cargo test --lib measure_corpus -- --ignored --nocapture
 #[test]
 #[ignore]
 fn measure_corpus() {
-    let dir = std::env::var("QANUVI_O3_CORPUS").expect("QANUVI_O3_CORPUS");
+    let dir = std::env::var("JAGNAR_O3_CORPUS").expect("JAGNAR_O3_CORPUS");
     let mut names: Vec<_> = std::fs::read_dir(&dir)
         .unwrap()
         .flatten()
@@ -224,11 +224,11 @@ fn measure_corpus() {
             c.after,
             100.0 * (1.0 - c.after as f64 / c.before.max(1) as f64)
         );
-        std::fs::write(p.with_extension("qanuvi.out"), &c.text).ok();
+        std::fs::write(p.with_extension("jagnar.out"), &c.text).ok();
     }
 }
 
-/// Owner 2026-11-27: off until proven; Free models covers Qanuvi's own agent only, All models Claude Code too.
+/// Owner 2026-11-27: off until proven; Free models covers Jagnar's own agent only, All models Claude Code too.
 #[test]
 fn the_built_in_compression_is_off_until_chosen() {
     let set = |v: Option<&str>| {

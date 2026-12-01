@@ -20,7 +20,7 @@ pub struct ToolKinds {
 /// What an attempt's tool calls were for, from its session lines.
 pub fn tool_kinds(lines: &[String]) -> ToolKinds {
     static READ: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^(Read|Grep|Glob|LS|mcp__qanuvi__)").unwrap());
+        LazyLock::new(|| Regex::new(r"^(Read|Grep|Glob|LS|mcp__jagnar__)").unwrap());
     static CHANGE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^(Edit|Write|MultiEdit|NotebookEdit)$").unwrap());
     static READING: LazyLock<Regex> = LazyLock::new(|| {
@@ -185,7 +185,7 @@ mod tests {
     fn sorts_tool_calls_into_reading_changing_and_running() {
         let k = tool_kinds(&[
             use_("Read", json!({})),
-            use_("mcp__qanuvi__find_symbol", json!({})),
+            use_("mcp__jagnar__find_symbol", json!({})),
             use_(
                 "Bash",
                 json!({"description": "Read CheckoutPage first half"}),

@@ -24,7 +24,7 @@ const server = (id: string, target: string, name = "") => ({
   id,
   name,
   target,
-  program: "qanuvi-master",
+  program: "jagnar-master",
   identity: "",
   autoConnect: true,
 });

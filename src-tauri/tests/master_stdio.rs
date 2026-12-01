@@ -1,4 +1,4 @@
-//! `qanuvi-master --stdio` as a caller (SSH, a script) sees it: when the bridge ends, its output ends too, even
+//! `jagnar-master --stdio` as a caller (SSH, a script) sees it: when the bridge ends, its output ends too, even
 //! though the background service it started keeps running (finding k1: on Windows the service used to inherit the
 //! caller's output pipe, so the caller waited for ever).
 
@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
-const EXE: &str = env!("CARGO_BIN_EXE_qanuvi-master");
+const EXE: &str = env!("CARGO_BIN_EXE_jagnar-master");
 
 #[test]
 fn the_caller_sees_the_output_end_while_the_service_keeps_running() {

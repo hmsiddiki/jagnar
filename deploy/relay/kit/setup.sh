@@ -1,5 +1,5 @@
 #!/bin/sh
-# Qanuvi relay kit: sets up your own relay on this Linux server with one command.
+# Jagnar relay kit: sets up your own relay on this Linux server with one command.
 #
 #   sudo ./setup.sh                       a relay on port 47443 with its own certificate (no domain needed)
 #   sudo ./setup.sh --host 203.0.113.5    say the address devices use (behind NAT, or a name)
@@ -8,11 +8,11 @@
 #   sudo ./setup.sh --cap-per-day 2048    a daily share per computer in MB (slowed after it); none by default
 #   sudo ./setup.sh --remove [--purge]    stop and remove it (--purge also removes its data and user)
 #
-# Run it again with a newer qanuvi-relay beside it to update; the address stays the same. Nothing else on the server
+# Run it again with a newer jagnar-relay beside it to update; the address stays the same. Nothing else on the server
 # is touched: no web server, no port 80 or 443, no domain.
 set -eu
 
-NAME=qanuvi-relay
+NAME=jagnar-relay
 DATA=/var/lib/$NAME
 BIN=/usr/local/bin/$NAME
 UNIT=/etc/systemd/system/$NAME.service
@@ -117,7 +117,7 @@ if [ -z "$HOST" ]; then
 fi
 case "$HOST" in *:*) [ "${HOST#\[}" = "$HOST" ] && HOST_URL="[$HOST]" || HOST_URL=$HOST ;; *) HOST_URL=$HOST ;; esac
 
-echo "Setting up the Qanuvi relay on port $PORT..."
+echo "Setting up the Jagnar relay on port $PORT..."
 id "$NAME" >/dev/null 2>&1 || useradd --system --home "$DATA" --shell /usr/sbin/nologin "$NAME"
 install -d -o "$NAME" -g "$NAME" -m 0750 "$DATA"
 [ -f "$BIN" ] && cp -p "$BIN" "$BIN.prev"
@@ -133,7 +133,7 @@ if [ -n "$CERT" ]; then
   # A certificate the server already has: copied to the relay's folder now and whenever it is renewed.
   cat > "$CERT_UNIT" <<EOF
 [Unit]
-Description=Copy the certificate for the Qanuvi relay to where it can read it
+Description=Copy the certificate for the Jagnar relay to where it can read it
 
 [Service]
 Type=oneshot
@@ -142,7 +142,7 @@ ExecStart=/usr/bin/install -D -o $NAME -g $NAME -m 0600 $KEY $DATA/tls/key.pem
 EOF
   cat > "$CERT_PATH" <<EOF
 [Unit]
-Description=Watch the Qanuvi relay's certificate for renewals
+Description=Watch the Jagnar relay's certificate for renewals
 
 [Path]
 PathChanged=$CERT
@@ -170,7 +170,7 @@ fi
 
 cat > "$UNIT" <<EOF
 [Unit]
-Description=Qanuvi relay (passes sealed messages between Qanuvi devices; it cannot read them)
+Description=Jagnar relay (passes sealed messages between Jagnar devices; it cannot read them)
 After=$AFTER
 Wants=$AFTER
 
@@ -211,17 +211,17 @@ echo "Your relay:"
 echo
 echo "  $ADDRESS"
 echo
-echo "In Qanuvi: Settings, Reach this computer from anywhere, Relay · Change, Your own relay, paste it."
-echo "Qanuvi tests it when it is pasted; if it is not reached from there, open TCP port $PORT in your hosting"
+echo "In Jagnar: Settings, Reach this computer from anywhere, Relay · Change, Your own relay, paste it."
+echo "Jagnar tests it when it is pasted; if it is not reached from there, open TCP port $PORT in your hosting"
 echo "panel's or cloud provider's firewall too (they sit in front of this server)."
 case "$HOST" in *:*)
   echo
   echo "Note: this is an IPv6 address (this server has no public IPv4 one). Devices on networks without IPv6 cannot"
-  echo "reach it; for those, use a server with a public IPv4 address, Qanuvi's relay or a free relay." ;;
+  echo "reach it; for those, use a server with a public IPv4 address, Jagnar's relay or a free relay." ;;
 esac
 if [ "$BEHIND_NAT" = 1 ]; then
   echo
   echo "Note: this server has only a private address ($HOST), so it is behind NAT. Forward TCP port $PORT on the"
   echo "router to it and run setup again with --host <your public IP or a dynamic DNS name>. Without a public"
-  echo "address (CGNAT) a relay cannot be reached here; Qanuvi's relay or a free relay works instead."
+  echo "address (CGNAT) a relay cannot be reached here; Jagnar's relay or a free relay works instead."
 fi

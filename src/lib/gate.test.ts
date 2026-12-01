@@ -6,7 +6,7 @@ vi.mock("$lib/stores/account.svelte", () => ({ account: { signIn } }));
 
 describe("O1 (f) login gates in the window", () => {
   const raw =
-    "Needs sign-in (agent): Sign in to your Qanuvi account to use the agent chat. The account is free; the code editor works without it. From a terminal: qanuvi-master login.";
+    "Needs sign-in (agent): Sign in to your Jagnar account to use the agent chat. The account is free; the code editor works without it. From a terminal: jagnar-master login.";
 
   it("reads the core's refusal and says it in plain words", () => {
     expect(gateFeature(raw)).toBe("agent");

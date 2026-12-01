@@ -1,6 +1,6 @@
 /**
  * The folder picker for a server's folders (24z3 step 3, f1): the system picker only sees this PC, so a shown master
- * gets Qanuvi's own, reading that machine's folders (dirs_list). Every call names the machine, so a switch meanwhile
+ * gets Jagnar's own, reading that machine's folders (dirs_list). Every call names the machine, so a switch meanwhile
  * never reads another one's; the switch itself closes the picker.
  */
 import { errorText, type Folders } from "$lib/api";

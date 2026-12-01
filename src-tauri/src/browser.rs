@@ -17,9 +17,9 @@ const KEEP_LOG: usize = 50;
 const WIDTH: u32 = 1280;
 const HEIGHT: u32 = 800;
 
-/// Where to find a browser: `QANUVI_BROWSER`, else the usual install places of Chrome, Edge, Chromium and Brave.
+/// Where to find a browser: `JAGNAR_BROWSER`, else the usual install places of Chrome, Edge, Chromium and Brave.
 pub fn find_browser() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("QANUVI_BROWSER") {
+    if let Ok(p) = std::env::var("JAGNAR_BROWSER") {
         let p = PathBuf::from(p);
         if p.is_file() {
             return Some(p);
@@ -217,8 +217,8 @@ pub fn tie_to_this_process() {
     TIED.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// The profile folder prefix (`qanuvi-browser-<pid>-<uuid>` in the temp folder).
-const PROFILE_PREFIX: &str = "qanuvi-browser-";
+/// The profile folder prefix (`jagnar-browser-<pid>-<uuid>` in the temp folder).
+const PROFILE_PREFIX: &str = "jagnar-browser-";
 
 /// Whether a process with this id runs now.
 fn pid_alive(pid: u32) -> bool {
@@ -361,7 +361,7 @@ fn own_group(cmd: &mut Command) {
     let _ = cmd;
 }
 
-/// M5b: removes the folders the updater leaves in the temp folder (`Qanuvi-0.1.x-updater-…`, one per update, never
+/// M5b: removes the folders the updater leaves in the temp folder (`Jagnar-0.1.x-updater-…`, one per update, never
 /// removed by it), once their update has installed: any older than ten minutes (an install takes less).
 pub fn sweep_updater_folders() -> usize {
     sweep_updater_in(&std::env::temp_dir(), Duration::from_secs(600))
@@ -374,7 +374,7 @@ fn sweep_updater_in(temp: &Path, older_than: Duration) -> usize {
     let mut removed = 0;
     for e in list.flatten() {
         let name = e.file_name().to_string_lossy().to_lowercase();
-        if !(name.starts_with("qanuvi-") && name.contains("-updater-")) || !e.path().is_dir() {
+        if !(name.starts_with("jagnar-") && name.contains("-updater-")) || !e.path().is_dir() {
             continue;
         }
         let old = e
@@ -394,10 +394,10 @@ impl Browser {
     /// Starts a headless browser with a new empty profile and connects to its page.
     pub fn launch() -> Result<Self, String> {
         let exe = find_browser().ok_or(
-            "No Chrome, Edge, Chromium or Brave browser was found on this machine. Install one, or set QANUVI_BROWSER to its program file.",
+            "No Chrome, Edge, Chromium or Brave browser was found on this machine. Install one, or set JAGNAR_BROWSER to its program file.",
         )?;
         let profile = std::env::temp_dir().join(format!(
-            "qanuvi-browser-{}-{}",
+            "jagnar-browser-{}-{}",
             std::process::id(),
             uuid::Uuid::new_v4().simple()
         ));
@@ -720,7 +720,7 @@ impl Browser {
         Ok(())
     }
 
-    /// Runs Qanuvi's page helper (page.js) in the page.
+    /// Runs Jagnar's page helper (page.js) in the page.
     pub fn page(&mut self, mode: &str, arg: Value, max: usize) -> Result<Value, String> {
         let js = PAGE_JS.trim().trim_end_matches(';');
         // Between two pages (or on a slow machine) the document may not exist yet: wait for it, up to 5 s.
@@ -1046,7 +1046,7 @@ mod tests {
         let mut c = Command::new("true").spawn().unwrap();
         let gone = c.id();
         c.wait().unwrap();
-        let profile = temp.path().join(format!("qanuvi-browser-{gone}-d4"));
+        let profile = temp.path().join(format!("jagnar-browser-{gone}-d4"));
         std::fs::create_dir_all(&profile).unwrap();
         let mut left = Command::new("bash")
             .args([
@@ -1083,9 +1083,9 @@ mod tests {
         let gone = c.id();
         c.wait().unwrap();
         for n in [
-            format!("qanuvi-browser-{gone}-a1"),
-            format!("qanuvi-browser-{me}-b2"),
-            "qanuvi-browser-x-c3".to_string(),
+            format!("jagnar-browser-{gone}-a1"),
+            format!("jagnar-browser-{me}-b2"),
+            "jagnar-browser-x-c3".to_string(),
             "other-folder".to_string(),
         ] {
             std::fs::create_dir_all(temp.path().join(n).join("Default")).unwrap();
@@ -1094,24 +1094,24 @@ mod tests {
         assert!(
             !temp
                 .path()
-                .join(format!("qanuvi-browser-{gone}-a1"))
+                .join(format!("jagnar-browser-{gone}-a1"))
                 .exists()
         );
-        assert!(temp.path().join(format!("qanuvi-browser-{me}-b2")).exists());
+        assert!(temp.path().join(format!("jagnar-browser-{me}-b2")).exists());
         assert_eq!(sweep_profiles_in(temp.path(), true), 1);
-        assert!(temp.path().join("qanuvi-browser-x-c3").exists());
+        assert!(temp.path().join("jagnar-browser-x-c3").exists());
         assert!(temp.path().join("other-folder").exists());
     }
 
     #[test]
     fn sweeps_old_updater_folders() {
         let temp = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(temp.path().join("Qanuvi-0.1.24-updater-AbC")).unwrap();
+        std::fs::create_dir_all(temp.path().join("Jagnar-0.1.24-updater-AbC")).unwrap();
         std::fs::create_dir_all(temp.path().join("vscode-updater-x")).unwrap();
         // Younger than the limit: left (an install may be using it).
         assert_eq!(sweep_updater_in(temp.path(), Duration::from_secs(600)), 0);
         assert_eq!(sweep_updater_in(temp.path(), Duration::ZERO), 1);
-        assert!(!temp.path().join("Qanuvi-0.1.24-updater-AbC").exists());
+        assert!(!temp.path().join("Jagnar-0.1.24-updater-AbC").exists());
         assert!(temp.path().join("vscode-updater-x").exists());
     }
 

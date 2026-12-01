@@ -1,8 +1,8 @@
 <script lang="ts">
   import { shownError } from "$lib/stores/linkState.svelte";
   /**
-   * Backups (1d): a daily copy of Qanuvi's data (database, core records, agent histories, the window's settings) in a
-   * folder the user chooses, the last 7 kept. A restore is applied when Qanuvi starts again; the data in use is kept
+   * Backups (1d): a daily copy of Jagnar's data (database, core records, agent histories, the window's settings) in a
+   * folder the user chooses, the last 7 kept. A restore is applied when Jagnar starts again; the data in use is kept
    * beside it as a "before restore" backup.
    *
    * 24z3 D3: the page is the shown machine's, the same rules on every machine (on by default, a default folder in
@@ -81,7 +81,7 @@
       ((/^[a-z]:/i.test(info.dir) && info.dir.slice(0, 2).toLowerCase() === info.data.slice(0, 2).toLowerCase()) ||
         (info.dir.startsWith("/") && info.data.startsWith("/"))),
   );
-  const restartWord = $derived(machine ? place : "Qanuvi");
+  const restartWord = $derived(machine ? place : "Jagnar");
   // The booked backup, named by its time as in the list (its folder name has the UTC date, a day off at night).
   const booked = $derived(info?.restore ? info.backups.find((b) => b.path === info?.restore) : undefined);
 
@@ -96,7 +96,7 @@
   }
 
   async function choose() {
-    const picked = await open({ directory: true, title: "Where should Qanuvi keep backups?" }).catch(() => null);
+    const picked = await open({ directory: true, title: "Where should Jagnar keep backups?" }).catch(() => null);
     if (typeof picked === "string") await save(picked, info?.off ?? false);
   }
 
@@ -141,7 +141,7 @@
     await load();
   }
 
-  /** This PC starts Qanuvi again; a master restarts its service and the window connects to it again. */
+  /** This PC starts Jagnar again; a master restarts its service and the window connects to it again. */
   async function restartNow() {
     if (!machine) {
       await invoke("app_restart").catch((e) => (error = errorText(e)));
@@ -189,11 +189,11 @@
 <h2>Backups{machine ? `: ${place}` : ""}</h2>
 <p class="intro">
   {#if machine}
-    Once a day {place} copies its data: projects, sessions, memory, Qanuvi core's records and agent histories. The database
+    Once a day {place} copies its data: projects, sessions, memory, Jagnar core's records and agent histories. The database
     is copied whole while it runs. The last {info?.keep ?? 7} backups are kept, in a folder on {place}.
   {:else}
-    Once a day Qanuvi copies its data: projects, sessions, memory, Qanuvi core's records, agent histories and the
-    window's settings. The database is copied whole while Qanuvi runs. The last {info?.keep ?? 7} backups are kept.
+    Once a day Jagnar copies its data: projects, sessions, memory, Jagnar core's records, agent histories and the
+    window's settings. The database is copied whole while Jagnar runs. The last {info?.keep ?? 7} backups are kept.
   {/if}
 </p>
 
@@ -230,8 +230,8 @@
       <input
         bind:value={folder}
         placeholder={machine
-          ? `A full path on ${place}, for example /home/you/qanuvi-backups`
-          : "A folder, for example D:\\Qanuvi backups"}
+          ? `A full path on ${place}, for example /home/you/jagnar-backups`
+          : "A folder, for example D:\\Jagnar backups"}
         spellcheck="false"
         aria-label="Backups folder"
       />
@@ -262,7 +262,7 @@
       </p>
       <div class="row">
         <button type="button" class="btn primary" disabled={busy} onclick={restartNow}
-          >{machine ? `Restart ${place} now` : "Restart Qanuvi now"}</button
+          >{machine ? `Restart ${place} now` : "Restart Jagnar now"}</button
         >
         <button type="button" class="link" onclick={cancelRestore}>Cancel the restore</button>
       </div>
@@ -275,7 +275,7 @@
       <div class="what">
         <strong>{when(b.created)}</strong>
         <span class="muted small">
-          {KIND[b.kind]} · {size(b.bytes)} · {b.files} files · Qanuvi {b.version}{b.window || machine
+          {KIND[b.kind]} · {size(b.bytes)} · {b.files} files · Jagnar {b.version}{b.window || machine
             ? ""
             : " · no window settings"}
         </span>

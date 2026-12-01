@@ -18,7 +18,7 @@ import {
 } from "./events";
 
 const lines = [
-  JSON.stringify({ type: "qanuvi_user", text: "Create hello.txt" }),
+  JSON.stringify({ type: "jagnar_user", text: "Create hello.txt" }),
   JSON.stringify({ type: "system", subtype: "init", model: "claude-haiku-5-5", session_id: "abc" }),
   JSON.stringify({
     type: "assistant",
@@ -43,7 +43,7 @@ const lines = [
       input: { file_path: "C:/p/hello.txt", content: "hi\n" },
     },
   }),
-  JSON.stringify({ type: "qanuvi_permission", request_id: "req1", allow: false }),
+  JSON.stringify({ type: "jagnar_permission", request_id: "req1", allow: false }),
   JSON.stringify({
     type: "user",
     message: { content: [{ type: "tool_result", tool_use_id: "tool1", is_error: true, content: "Refused." }] },
@@ -74,7 +74,7 @@ describe("reduceAll", () => {
   it("marks an approval answered by an earlier 'for this session'", () => {
     const auto = reduceAll([
       lines.find((l) => l.includes("can_use_tool"))!,
-      JSON.stringify({ type: "qanuvi_permission", request_id: "req1", allow: true, auto: true }),
+      JSON.stringify({ type: "jagnar_permission", request_id: "req1", allow: true, auto: true }),
     ]).find((i) => i.kind === "approval");
     expect(auto).toMatchObject({ state: "allowed", auto: true });
   });
@@ -82,7 +82,7 @@ describe("reduceAll", () => {
   it("shows a command the run rules refused before any request came (their hook)", () => {
     const card = reduceAll([
       JSON.stringify({
-        type: "qanuvi_permission",
+        type: "jagnar_permission",
         request_id: "hook1",
         allow: false,
         auto: true,
@@ -133,8 +133,8 @@ describe("itemsToMarkdown", () => {
 
 describe("browser tools in the pane", () => {
   it("drops the MCP prefix from tool names", () => {
-    expect(shortToolName("mcp__qanuvi-browser__browser_open")).toBe("browser_open");
-    expect(shortToolName("mcp__qanuvi__find_symbol")).toBe("find_symbol");
+    expect(shortToolName("mcp__jagnar-browser__browser_open")).toBe("browser_open");
+    expect(shortToolName("mcp__jagnar__find_symbol")).toBe("find_symbol");
     expect(shortToolName("Read")).toBe("Read");
   });
 
@@ -142,7 +142,7 @@ describe("browser tools in the pane", () => {
     const use = JSON.stringify({
       type: "assistant",
       message: {
-        content: [{ type: "tool_use", id: "s1", name: "mcp__qanuvi-browser__browser_screenshot", input: {} }],
+        content: [{ type: "tool_use", id: "s1", name: "mcp__jagnar-browser__browser_screenshot", input: {} }],
       },
     });
     const result = JSON.stringify({
@@ -193,10 +193,10 @@ describe("live text and the model at work", () => {
     expect(looksLikeCall("The file says")).toBe(false);
   });
 
-  it("names the model Qanuvi core picked, then the one that took over", () => {
-    const route = (model: string) => JSON.stringify({ type: "system", subtype: "qanuvi_route", text: "x", model });
+  it("names the model Jagnar core picked, then the one that took over", () => {
+    const route = (model: string) => JSON.stringify({ type: "system", subtype: "jagnar_route", text: "x", model });
     const items = reduceAll([
-      JSON.stringify({ type: "system", subtype: "init", model: "Qanuvi core (auto)" }),
+      JSON.stringify({ type: "system", subtype: "init", model: "Jagnar core (auto)" }),
       route("openrouter/a:free"),
     ]);
     expect(currentModel(items)).toBe("openrouter/a:free");
@@ -208,7 +208,7 @@ describe("live text and the model at work", () => {
 
   it("shows the plan runner's words in a step's chat as a notice", () => {
     const items = reduceAll([
-      JSON.stringify({ type: "system", subtype: "qanuvi_runner", text: "Taken as a note: passed to the agent." }),
+      JSON.stringify({ type: "system", subtype: "jagnar_runner", text: "Taken as a note: passed to the agent." }),
     ]);
     expect(items).toEqual([
       { kind: "notice", id: expect.any(String), text: "Taken as a note: passed to the agent.", tone: "info" },
@@ -218,12 +218,12 @@ describe("live text and the model at work", () => {
   it("shows the owner's own words, once, for a message the runner passed on to the step's agent", () => {
     // The wording of src-tauri/src/plan/ownermsg.rs (note, rule, question and change messages).
     const wrapped = [
-      '(Qanuvi: a note from the owner for this step: "use "lib/money.php"". Take it into account and go on with the step.)',
-      '(Qanuvi: a standing rule from the owner for the whole plan: "always follow WordPress core style". Follow it from now on, in this step and after; Qanuvi keeps it in the plan\x27s FACTS.md for every later step.)',
-      '(Qanuvi: the owner asks: "why sqlite?". Answer briefly in the chat, in a few sentences, then go on with the step from where you were.)',
-      '(Qanuvi: the owner asks for a change: "also add a CSV export". Do not start it yet. Finish only the edit in hand, then answer "Waiting for the owner" and stop; Qanuvi asks the owner when it should be done.)',
+      '(Jagnar: a note from the owner for this step: "use "lib/money.php"". Take it into account and go on with the step.)',
+      '(Jagnar: a standing rule from the owner for the whole plan: "always follow WordPress core style". Follow it from now on, in this step and after; Jagnar keeps it in the plan\x27s FACTS.md for every later step.)',
+      '(Jagnar: the owner asks: "why sqlite?". Answer briefly in the chat, in a few sentences, then go on with the step from where you were.)',
+      '(Jagnar: the owner asks for a change: "also add a CSV export". Do not start it yet. Finish only the edit in hand, then answer "Waiting for the owner" and stop; Jagnar asks the owner when it should be done.)',
     ];
-    const items = reduceAll(wrapped.map((text) => JSON.stringify({ type: "qanuvi_user", text })));
+    const items = reduceAll(wrapped.map((text) => JSON.stringify({ type: "jagnar_user", text })));
     expect(items.map((i) => (i.kind === "user" ? i.text : i.kind))).toEqual([
       'use "lib/money.php"',
       "always follow WordPress core style",
@@ -232,8 +232,8 @@ describe("live text and the model at work", () => {
     ]);
     // Shown when typed: the passed-on copy does not show it twice.
     const typed = reduceAll([
-      JSON.stringify({ type: "qanuvi_user", text: "why sqlite?", during: true }),
-      JSON.stringify({ type: "qanuvi_user", text: wrapped[2] }),
+      JSON.stringify({ type: "jagnar_user", text: "why sqlite?", during: true }),
+      JSON.stringify({ type: "jagnar_user", text: wrapped[2] }),
     ]);
     expect(typed.filter((i) => i.kind === "user")).toHaveLength(1);
   });
@@ -252,8 +252,8 @@ describe("elapsedLabel", () => {
 describe("messages sent while the agent works", () => {
   it("keeps the mark, and only on those messages", () => {
     const items = reduceAll([
-      JSON.stringify({ type: "qanuvi_user", text: "Fix the header" }),
-      JSON.stringify({ type: "qanuvi_user", text: "Also the footer", during: true }),
+      JSON.stringify({ type: "jagnar_user", text: "Fix the header" }),
+      JSON.stringify({ type: "jagnar_user", text: "Also the footer", during: true }),
     ]);
     expect(items.map((i) => i.kind === "user" && i.during)).toEqual([undefined, true]);
   });
@@ -272,9 +272,9 @@ describe("messages sent while the agent works", () => {
 
   it("waits until the step in hand ends and the agent answers, then moves to where it was read", () => {
     const sent = [
-      JSON.stringify({ type: "qanuvi_user", text: "Run the tests" }),
+      JSON.stringify({ type: "jagnar_user", text: "Run the tests" }),
       tool("a"),
-      JSON.stringify({ type: "qanuvi_user", text: "Skip the slow ones", during: true }),
+      JSON.stringify({ type: "jagnar_user", text: "Skip the slow ones", during: true }),
     ];
     expect(waiting(reduceAll(sent))).toEqual(["Skip the slow ones"]);
     // The command ended but the agent has not answered yet: still waiting.
@@ -289,8 +289,8 @@ describe("messages sent while the agent works", () => {
 
   it("is read at the next turn when the turn ends first", () => {
     const items = reduceAll([
-      JSON.stringify({ type: "qanuvi_user", text: "Hi" }),
-      JSON.stringify({ type: "qanuvi_user", text: "And then", during: true }),
+      JSON.stringify({ type: "jagnar_user", text: "Hi" }),
+      JSON.stringify({ type: "jagnar_user", text: "And then", during: true }),
       JSON.stringify({ type: "result", duration_ms: 1000 }),
       answer("Now the second"),
     ]);
@@ -302,8 +302,8 @@ describe("messages sent while the agent works", () => {
     const state = (items: ReturnType<typeof reduceAll>) =>
       items.flatMap((i) => (i.kind === "user" && i.waiting ? [i.waiting] : []));
     const lines = [
-      JSON.stringify({ type: "qanuvi_user", text: "Hi" }),
-      JSON.stringify({ type: "qanuvi_user", text: "Make the plan file", during: true }),
+      JSON.stringify({ type: "jagnar_user", text: "Hi" }),
+      JSON.stringify({ type: "jagnar_user", text: "Make the plan file", during: true }),
       JSON.stringify({ type: "result", duration_ms: 1000 }),
     ];
     expect(state(reduceAll(lines))).toEqual(["next"]);
@@ -313,27 +313,27 @@ describe("messages sent while the agent works", () => {
   });
 
   it("a message kept back shows as held, and the stored message hides the withdrawal note", () => {
-    const held = reduceAll([JSON.stringify({ type: "qanuvi_user", text: "Wait", during: true, held: true })]);
+    const held = reduceAll([JSON.stringify({ type: "jagnar_user", text: "Wait", during: true, held: true })]);
     expect(held[0]).toMatchObject({ kind: "user", waiting: "held" });
     // Held is never read by a step's end or an answer: it is not with the agent yet.
     const after = reduceAll([
-      JSON.stringify({ type: "qanuvi_user", text: "Wait", during: true, held: true }),
+      JSON.stringify({ type: "jagnar_user", text: "Wait", during: true, held: true }),
       JSON.stringify({ type: "result", duration_ms: 1 }),
       answer("ok"),
     ]);
     expect(waiting(after)).toEqual(["Wait"]);
     const sent = reduceAll([
-      JSON.stringify({ type: "qanuvi_user", text: "Go on" + withdrawnNote(["Make the plan file"]) }),
+      JSON.stringify({ type: "jagnar_user", text: "Go on" + withdrawnNote(["Make the plan file"]) }),
     ]);
     expect(sent[0]).toMatchObject({ kind: "user", text: "Go on" });
   });
 
   it("an interrupt stops the running step without an error and the message is read next", () => {
     const items = reduceAll([
-      JSON.stringify({ type: "qanuvi_user", text: "Run the tests" }),
+      JSON.stringify({ type: "jagnar_user", text: "Run the tests" }),
       tool("a"),
-      JSON.stringify({ type: "qanuvi_user", text: "Stop, wrong folder", during: true }),
-      JSON.stringify({ type: "qanuvi_interrupted" }),
+      JSON.stringify({ type: "jagnar_user", text: "Stop, wrong folder", during: true }),
+      JSON.stringify({ type: "jagnar_interrupted" }),
       JSON.stringify({ type: "result", is_error: true, subtype: "error_during_execution", duration_ms: 5000 }),
     ]);
     const t = items.find((i) => i.kind === "tool");
@@ -360,8 +360,8 @@ describe("messages sent while the agent works", () => {
         },
       });
     for (const order of [
-      [rejected("a"), JSON.stringify({ type: "qanuvi_interrupted" })],
-      [JSON.stringify({ type: "qanuvi_interrupted" }), rejected("a")],
+      [rejected("a"), JSON.stringify({ type: "jagnar_interrupted" })],
+      [JSON.stringify({ type: "jagnar_interrupted" }), rejected("a")],
     ]) {
       const items = reduceAll([
         tool("a"),
@@ -381,7 +381,7 @@ describe("messages sent while the agent works", () => {
         request_id: id,
         request: { subtype: "can_use_tool", tool_name: "Edit", input: { file_path: "src/main.ts" } },
       });
-    const items = reduceAll([tool("a"), ask("r1"), JSON.stringify({ type: "qanuvi_interrupted" }), ask("r2")]);
+    const items = reduceAll([tool("a"), ask("r1"), JSON.stringify({ type: "jagnar_interrupted" }), ask("r2")]);
     const cards = items.filter((i) => i.kind === "approval");
     expect(cards.map((c) => (c as { state: string }).state)).toEqual(["stopped", "pending"]);
   });
@@ -389,7 +389,7 @@ describe("messages sent while the agent works", () => {
   it("a later turn's result is not marked stopped by an older interrupt", () => {
     const items = reduceAll([
       tool("a"),
-      JSON.stringify({ type: "qanuvi_interrupted" }),
+      JSON.stringify({ type: "jagnar_interrupted" }),
       JSON.stringify({ type: "result", duration_ms: 1000 }),
       answer("Next"),
       JSON.stringify({ type: "result", duration_ms: 2000 }),
@@ -401,8 +401,8 @@ describe("messages sent while the agent works", () => {
   it("after an interrupt the next answer has read the message", () => {
     const items = reduceAll([
       tool("a"),
-      JSON.stringify({ type: "qanuvi_user", text: "Stop, wrong folder", during: true }),
-      JSON.stringify({ type: "qanuvi_interrupted" }),
+      JSON.stringify({ type: "jagnar_user", text: "Stop, wrong folder", during: true }),
+      JSON.stringify({ type: "jagnar_interrupted" }),
       JSON.stringify({ type: "result", is_error: true, duration_ms: 5000 }),
       answer("Switching folders"),
     ]);
@@ -415,7 +415,7 @@ describe("images in the user's messages", () => {
   it("shows stored and in-hand images, and leaves out anything else", () => {
     const items = reduceAll([
       JSON.stringify({
-        type: "qanuvi_user",
+        type: "jagnar_user",
         text: "Look",
         attachments: ["a.png", "notes.txt"],
         images: [
@@ -464,7 +464,7 @@ describe("step cards, thinking and to-do lists", () => {
   it("names a read's file and range, and a browser step's address or element", () => {
     const items = reduceAll([
       call("r", "Read", { file_path: "C:/p/a.ts", offset: 10, limit: 20 }),
-      call("b", "mcp__qanuvi-browser__browser_click", { selector: "#buy", number: 3 }),
+      call("b", "mcp__jagnar-browser__browser_click", { selector: "#buy", number: 3 }),
     ]);
     expect(items[0]).toMatchObject({ input: "C:/p/a.ts (from line 10, 20 lines)" });
     expect(items[1]).toMatchObject({ name: "browser_click", input: "selector: #buy\nnumber: 3" });
@@ -578,7 +578,7 @@ describe("thinking as it is written", () => {
 describe("a step left open when its session ended", () => {
   const use = JSON.stringify({
     type: "assistant",
-    message: { content: [{ type: "tool_use", id: "m1", name: "mcp__qanuvi__memory_search", input: { query: "x" } }] },
+    message: { content: [{ type: "tool_use", id: "m1", name: "mcp__jagnar__memory_search", input: { query: "x" } }] },
   });
   const open = reduceAll([use]);
 

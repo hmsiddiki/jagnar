@@ -241,7 +241,7 @@
                     { label: "Reveal in File Explorer", action: () => files.reveal(p, "") },
                   ],
                   p.missing && [{ label: "Find its new place…", action: () => moveProject(p.id) }],
-                  [{ label: "Remove from Qanuvi…", danger: true, action: () => removeProject(p.id, p.name) }],
+                  [{ label: "Remove from Jagnar…", danger: true, action: () => removeProject(p.id, p.name) }],
                 ])}
               title="{p.missing ? 'Folder gone: ' : ''}{p.master
                 ? `On ${(p.master && masters.find(p.master)?.name) ?? 'a server'}: `
@@ -284,7 +284,7 @@
             <button
               type="button"
               class="mini"
-              title="Remove from Qanuvi"
+              title="Remove from Jagnar"
               aria-label="Remove {p.name}"
               onclick={() => removeProject(p.id, p.name)}
             >

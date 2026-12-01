@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * Settings → Notifications (24u part 4, session B): new Inbox items as desktop notifications. A click brings Qanuvi
+   * Settings → Notifications (24u part 4, session B): new Inbox items as desktop notifications. A click brings Jagnar
    * to the front with the Inbox open at the item. The Inbox keeps every item, whatever is shown here.
    */
   import { settings, type NotifySettings } from "$lib/stores/settings.svelte";
@@ -32,7 +32,7 @@
 
 <h2>Notifications</h2>
 <p class="intro">
-  New Inbox items can show as desktop notifications, so a run that waits for you is hard to miss. A click brings Qanuvi
+  New Inbox items can show as desktop notifications, so a run that waits for you is hard to miss. A click brings Jagnar
   to the front with the Inbox open at the item. Whatever is shown, the Inbox keeps every item; Do Not Disturb or Focus
   on your system still applies.
 </p>

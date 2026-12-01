@@ -1,5 +1,5 @@
-//! "Start Qanuvi when Windows starts" (migration M4c; renamed in M5b from "...when I sign in"), off by default.
-//! When on, signing in to this computer runs `qanuvi --background`: the app starts This PC's master on its own data folder and ends without a
+//! "Start Jagnar when Windows starts" (migration M4c; renamed in M5b from "...when I sign in"), off by default.
+//! When on, signing in to this computer runs `jagnar --background`: the app starts This PC's master on its own data folder and ends without a
 //! window, so the master's background jobs run and its tray icon shows. The entry itself is the setting (nothing
 //! else is kept): Windows has it under the user's Run key, Linux in ~/.config/autostart, macOS in
 //! ~/Library/LaunchAgents. A test build has its own entry beside the installed copy's.
@@ -16,45 +16,45 @@ fn test_build() -> bool {
 /// The entry's name: the installed copy's, or the test build's own.
 fn entry_name() -> &'static str {
     if test_build() {
-        "Qanuvi (test build)"
+        "Jagnar (test build)"
     } else {
-        "Qanuvi"
+        "Jagnar"
     }
 }
 
 /// The desktop app's program: this one, or the app beside the master that asks. f12: the live file, also when this
-/// program was replaced while it runs (the tray's "Open Qanuvi" tried the deleted path and nothing opened).
+/// program was replaced while it runs (the tray's "Open Jagnar" tried the deleted path and nothing opened).
 pub fn app_exe() -> Result<PathBuf, String> {
     let me = crate::data_location::current_exe().map_err(|e| e.to_string())?;
     let stem = me
         .file_stem()
         .map(|s| s.to_string_lossy().to_lowercase())
         .unwrap_or_default();
-    if stem != "qanuvi-master" {
+    if stem != "jagnar-master" {
         return Ok(me);
     }
-    // m1 (Mac): a master in its helper app inside Qanuvi.app.
+    // m1 (Mac): a master in its helper app inside Jagnar.app.
     if cfg!(target_os = "macos")
         && let Some(app) = crate::master::mac_app_of_helper(&me).filter(|a| a.is_file())
     {
         return Ok(app);
     }
     let app = me.with_file_name(if cfg!(windows) {
-        "qanuvi.exe"
+        "jagnar.exe"
     } else {
-        "qanuvi"
+        "jagnar"
     });
     if app.is_file() {
         Ok(app)
     } else {
         Err(format!(
-            "The Qanuvi app was not found next to its master ({}).",
+            "The Jagnar app was not found next to its master ({}).",
             app.display()
         ))
     }
 }
 
-/// Whether signing in starts Qanuvi in the background.
+/// Whether signing in starts Jagnar in the background.
 pub fn is_on() -> Result<bool, String> {
     Ok(read_entry()?.is_some())
 }
@@ -190,9 +190,9 @@ fn entry_file() -> Result<PathBuf, String> {
         .map(PathBuf::from)
         .ok_or("The home folder is not known.")?;
     let slug = if test_build() {
-        "qanuvi-test-build"
+        "jagnar-test-build"
     } else {
-        "qanuvi"
+        "jagnar"
     };
     Ok(if cfg!(target_os = "macos") {
         home.join("Library/LaunchAgents")
@@ -259,7 +259,7 @@ fn write_entry(exe: &Path) -> Result<(), String> {
         )
     } else {
         format!(
-            "[Desktop Entry]\nType=Application\nName={}\nComment=Starts Qanuvi in the background\nExec={}\n\
+            "[Desktop Entry]\nType=Application\nName={}\nComment=Starts Jagnar in the background\nExec={}\n\
              Terminal=false\nX-GNOME-Autostart-enabled=true\n",
             entry_name(),
             command_line(exe),

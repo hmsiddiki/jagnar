@@ -1,5 +1,5 @@
 <script lang="ts">
-  /** Model routing: monthly budget, this project's rules, and what Qanuvi has learned so far (Milestone 13). */
+  /** Model routing: monthly budget, this project's rules, and what Jagnar has learned so far (Milestone 13). */
   import { api, type Project } from "$lib/api";
   import type { AgentProvider } from "$lib/agents/providers";
   import { modelLabel } from "$lib/agents/providers";

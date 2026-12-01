@@ -1,9 +1,9 @@
 /**
- * M5b: the name of This PC's start setting ("Start Qanuvi when Windows starts"), so it is never read as the Qanuvi
+ * M5b: the name of This PC's start setting ("Start Jagnar when Windows starts"), so it is never read as the Jagnar
  * account, as "...when I sign in" could be. The window runs on This PC, so its own system names it.
  */
 export function startSettingLabel(userAgent: string = navigator.userAgent): string {
-  return /Windows/i.test(userAgent) ? "Start Qanuvi when Windows starts" : "Start Qanuvi when this computer starts";
+  return /Windows/i.test(userAgent) ? "Start Jagnar when Windows starts" : "Start Jagnar when this computer starts";
 }
 
 /** The offer is shown for a run that a shutdown cut off, while the setting is off and not turned away for good. */

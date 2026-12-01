@@ -1,5 +1,5 @@
-//! Automatic backups and restore (1d). Once a day (and on demand) Qanuvi copies its data into a folder the user
-//! chooses (another drive is best): a consistent copy of the database taken while Qanuvi runs (`VACUUM INTO` from a
+//! Automatic backups and restore (1d). Once a day (and on demand) Jagnar copies its data into a folder the user
+//! chooses (another drive is best): a consistent copy of the database taken while Jagnar runs (`VACUUM INTO` from a
 //! second, read-only connection, so the app never waits), the other files of the data folder (core records, agent
 //! histories, MCP configs, the device file) and the window's own settings (WebView2's Local Storage). The last 7
 //! daily and manual backups are kept; a copy made before a restore stays until the user removes it.
@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 const CONFIG: &str = "backups.json";
 const MANIFEST: &str = "backup.json";
-const PREFIX: &str = "qanuvi-backup-";
+const PREFIX: &str = "jagnar-backup-";
 pub const KEEP: usize = 7;
 const DAY: u64 = 24 * 60 * 60;
 
@@ -27,10 +27,10 @@ const SKIP: [&str; 19] = [
     "updates",
     "WebKitCache",
     "CacheStorage",
-    "qanuvi.db",
-    "qanuvi.db-wal",
-    "qanuvi.db-shm",
-    "qanuvi.db-journal",
+    "jagnar.db",
+    "jagnar.db-wal",
+    "jagnar.db-shm",
+    "jagnar.db-journal",
     "data-location.json",
     CONFIG,
     "webview",
@@ -123,20 +123,20 @@ pub fn stamp(secs: u64) -> String {
     )
 }
 
-/// The default backups folder: "Qanuvi backups" in the user's Documents (a test build: "Qanuvi backups (test build)"),
+/// The default backups folder: "Jagnar backups" in the user's Documents (a test build: "Jagnar backups (test build)"),
 /// outside the data folder, so removing the app's data never takes the backups with it.
 pub fn default_dir(test_build: bool) -> PathBuf {
     documents(if test_build {
-        "Qanuvi backups (test build)"
+        "Jagnar backups (test build)"
     } else {
-        "Qanuvi backups"
+        "Jagnar backups"
     })
 }
 
 /// A master's default backups folder (24z3 D3): on like the desktop app's, in the same Documents folder, under its
 /// own name, so a master on the same computer as a desktop app never lists or prunes the desktop's backups.
-/// Windows and macOS: Documents/"Qanuvi master backups", where people look there. Linux and other systems, usually a
-/// server without a desktop: ~/qanuvi-backups, in sight in the home folder and easy to copy off the machine (rsync,
+/// Windows and macOS: Documents/"Jagnar master backups", where people look there. Linux and other systems, usually a
+/// server without a desktop: ~/jagnar-backups, in sight in the home folder and easy to copy off the machine (rsync,
 /// scp), with no Documents folder made on a server. Decided by the system only, so the default never moves.
 pub fn master_default_dir(test_build: bool) -> PathBuf {
     master_default_for(cfg!(any(windows, target_os = "macos")), test_build)
@@ -144,10 +144,10 @@ pub fn master_default_dir(test_build: bool) -> PathBuf {
 
 fn master_default_for(desktop_system: bool, test_build: bool) -> PathBuf {
     match (desktop_system, test_build) {
-        (true, false) => documents("Qanuvi master backups"),
-        (true, true) => documents("Qanuvi master backups (test build)"),
-        (false, false) => home().join("qanuvi-backups"),
-        (false, true) => home().join("qanuvi-backups-test-build"),
+        (true, false) => documents("Jagnar master backups"),
+        (true, true) => documents("Jagnar master backups (test build)"),
+        (false, false) => home().join("jagnar-backups"),
+        (false, true) => home().join("jagnar-backups-test-build"),
     }
 }
 
@@ -195,7 +195,7 @@ pub fn set(data: &Path, folder: &str, off: bool) -> Result<(), String> {
             return Err("Choose a full folder path.".into());
         }
         if p.starts_with(data) {
-            return Err("The backups folder cannot be inside Qanuvi's data folder.".into());
+            return Err("The backups folder cannot be inside Jagnar's data folder.".into());
         }
         std::fs::create_dir_all(&p)
             .map_err(|e| format!("{} cannot be created: {e}", p.display()))?;
@@ -346,7 +346,7 @@ pub fn make(
     kind: Kind,
 ) -> Result<PathBuf, String> {
     if dest.starts_with(data) {
-        return Err("The backups folder cannot be inside Qanuvi's data folder.".into());
+        return Err("The backups folder cannot be inside Jagnar's data folder.".into());
     }
     std::fs::create_dir_all(dest)
         .map_err(|e| format!("{} cannot be created: {e}", dest.display()))?;
@@ -371,9 +371,9 @@ pub fn make(
         let mut tally = (0u64, 0u64);
         copy_dir(data, &work.join("data"), &SKIP, &mut tally)
             .map_err(|e| format!("copying {} failed: {e}", data.display()))?;
-        let db = data.join("qanuvi.db");
+        let db = data.join("jagnar.db");
         if db.exists() {
-            let to = work.join("data").join("qanuvi.db");
+            let to = work.join("data").join("jagnar.db");
             copy_database(&db, &to)?;
             tally.0 += 1;
             tally.1 += std::fs::metadata(&to).map(|m| m.len()).unwrap_or(0);
@@ -409,7 +409,7 @@ pub fn make(
     Ok(target)
 }
 
-/// The backups in a folder, newest first. Folders without a readable manifest are not Qanuvi backups.
+/// The backups in a folder, newest first. Folders without a readable manifest are not Jagnar backups.
 pub fn list(dest: &Path) -> Vec<Entry> {
     let mut out: Vec<Entry> = std::fs::read_dir(dest)
         .into_iter()
@@ -470,7 +470,7 @@ pub fn prune(dest: &Path, data: &Path, keep: usize) {
     }
 }
 
-/// Removes one backup the user chose (the window asked first). Only a Qanuvi backup in the backups folder.
+/// Removes one backup the user chose (the window asked first). Only a Jagnar backup in the backups folder.
 pub fn remove(dest: &Path, path: &Path) -> Result<(), String> {
     if !list(dest).iter().any(|e| e.path == path) {
         return Err("That is not a backup in the backups folder.".into());
@@ -629,20 +629,20 @@ mod tests {
     #[test]
     fn a_master_default_folder_follows_the_system() {
         let h = home();
-        // Windows and macOS: Documents; Linux and other systems (servers): ~/qanuvi-backups.
+        // Windows and macOS: Documents; Linux and other systems (servers): ~/jagnar-backups.
         assert_eq!(
             master_default_for(true, false),
-            h.join("Documents").join("Qanuvi master backups")
+            h.join("Documents").join("Jagnar master backups")
         );
         assert_eq!(
             master_default_for(true, true),
             h.join("Documents")
-                .join("Qanuvi master backups (test build)")
+                .join("Jagnar master backups (test build)")
         );
-        assert_eq!(master_default_for(false, false), h.join("qanuvi-backups"));
+        assert_eq!(master_default_for(false, false), h.join("jagnar-backups"));
         assert_eq!(
             master_default_for(false, true),
-            h.join("qanuvi-backups-test-build")
+            h.join("jagnar-backups-test-build")
         );
         // Never the desktop app's folder, on any system.
         for (d, t) in [(true, false), (true, true), (false, false), (false, true)] {
@@ -652,10 +652,10 @@ mod tests {
     }
 
     /// A data folder with a database in WAL mode; the connection is answered so the caller decides how long it stays
-    /// open (while it is, the rows are still in the WAL, as in a running Qanuvi).
+    /// open (while it is, the rows are still in the WAL, as in a running Jagnar).
     fn data_with_db(dir: &Path, rows: &[&str]) -> rusqlite::Connection {
         std::fs::create_dir_all(dir.join("mcp")).unwrap();
-        let conn = rusqlite::Connection::open(dir.join("qanuvi.db")).unwrap();
+        let conn = rusqlite::Connection::open(dir.join("jagnar.db")).unwrap();
         conn.pragma_update(None, "journal_mode", "WAL").unwrap();
         conn.execute_batch("CREATE TABLE IF NOT EXISTS t (v TEXT)")
             .unwrap();
@@ -703,11 +703,11 @@ mod tests {
         assert!(!b.join("data/test-builds").exists());
         assert!(b.join("data/mcp/test-builds/x").exists());
         assert_eq!(
-            rows(&b.join("data/qanuvi.db")),
+            rows(&b.join("data/jagnar.db")),
             ["a", "b"],
             "rows still in the WAL are in the copy"
         );
-        assert!(!b.join("data/qanuvi.db-wal").exists());
+        assert!(!b.join("data/jagnar.db-wal").exists());
         assert!(b.join("data/brain.json").exists() && b.join("data/mcp/a.json").exists());
         assert!(!b.join("data/brain.lock").exists());
         assert!(b.join("window/Local Storage/leveldb/000003.log").exists());
@@ -831,7 +831,7 @@ mod tests {
 
         // Later: more rows, other settings, a new file.
         {
-            let c = rusqlite::Connection::open(data.join("qanuvi.db")).unwrap();
+            let c = rusqlite::Connection::open(data.join("jagnar.db")).unwrap();
             c.execute("INSERT INTO t VALUES ('new')", []).unwrap();
         }
         std::fs::write(local_storage(&web).join("s"), b"new settings").unwrap();
@@ -842,7 +842,7 @@ mod tests {
         plan_restore(&base, &dest, &backup).unwrap();
         let note = apply_pending(&base, &data, Some(&web), None).unwrap();
         assert!(note.starts_with("Restored"), "{note}");
-        assert_eq!(rows(&data.join("qanuvi.db")), ["old"]);
+        assert_eq!(rows(&data.join("jagnar.db")), ["old"]);
         assert!(!data.join("later.json").exists());
         assert_eq!(
             std::fs::read(local_storage(&web).join("s")).unwrap(),
@@ -864,10 +864,10 @@ mod tests {
             .into_iter()
             .find(|e| e.manifest.kind == Kind::BeforeRestore)
             .unwrap();
-        assert_eq!(rows(&before.path.join("data/qanuvi.db")), ["old", "new"]);
+        assert_eq!(rows(&before.path.join("data/jagnar.db")), ["old", "new"]);
         plan_restore(&base, &dest, &before.path).unwrap();
         apply_pending(&base, &data, Some(&web), None).unwrap();
-        assert_eq!(rows(&data.join("qanuvi.db")), ["old", "new"]);
+        assert_eq!(rows(&data.join("jagnar.db")), ["old", "new"]);
         assert!(data.join("later.json").exists());
         assert_eq!(
             std::fs::read(local_storage(&web).join("s")).unwrap(),
@@ -896,7 +896,7 @@ mod tests {
         let dest = root.path().join("backups");
         set(&data, &dest.to_string_lossy(), false).unwrap();
         let made = run_due(&data, None, None, false).unwrap().unwrap();
-        assert!(made.join("data/qanuvi.db").exists());
+        assert!(made.join("data/jagnar.db").exists());
         assert!(
             !made.join("data/master.json").exists(),
             "the service file stays out"
@@ -920,7 +920,7 @@ mod tests {
         assert!(info(&data, &data, None).note.is_none());
         // A note about a moved data folder is not this page's to dismiss.
         let mut loc = crate::data_location::read(&data);
-        loc.note = Some("Qanuvi's data moved to x.".into());
+        loc.note = Some("Jagnar's data moved to x.".into());
         crate::data_location::write(&data, &loc).unwrap();
         dismiss_note(&data).unwrap();
         assert!(crate::data_location::read(&data).note.is_some());
@@ -930,6 +930,6 @@ mod tests {
         set(&data, "", false).unwrap();
         let note = apply_pending(&data, &data, None, None).unwrap();
         assert!(note.starts_with("The backup was not restored"), "{note}");
-        assert_eq!(rows(&data.join("qanuvi.db")), ["a"]);
+        assert_eq!(rows(&data.join("jagnar.db")), ["a"]);
     }
 }

@@ -1,4 +1,4 @@
-//! The Inbox (24u part 4): one list of what Qanuvi has to tell the owner, kept in the database so every window, the
+//! The Inbox (24u part 4): one list of what Jagnar has to tell the owner, kept in the database so every window, the
 //! runner and later the phone see the same items. An item is for your information, needs an answer, or tells about a
 //! problem. Answer items carry their form; the first answer anywhere closes the item everywhere.
 

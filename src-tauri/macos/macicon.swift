@@ -1,4 +1,4 @@
-// Draws Qanuvi's Mac app icon: the logo on a dark rounded square on Apple's 1024 grid (824 px square, 100 px margin).
+// Draws Jagnar's Mac app icon: the logo on a dark rounded square on Apple's 1024 grid (824 px square, 100 px margin).
 // Usage: macicon <logo.png> <out.png>
 import AppKit
 

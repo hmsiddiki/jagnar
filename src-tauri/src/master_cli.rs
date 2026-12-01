@@ -1,5 +1,5 @@
-// A master's server list from its own terminal (migration M3b): `qanuvi-master servers list | add | remove` and
-// `qanuvi-master pair`. Each is a thin client of the running service (started when needed), using the same
+// A master's server list from its own terminal (migration M3b): `jagnar-master servers list | add | remove` and
+// `jagnar-master pair`. Each is a thin client of the running service (started when needed), using the same
 // servers_* and remote_* commands a window sends, so a server added here is connected by the service and shows in any
 // window showing this master. Names follow the window's rules (machineNames.ts): at most 40 characters, none seen
 // twice (letter case aside), never "This PC".
@@ -35,7 +35,7 @@ pub fn name_problem(name: &str, others: &[String]) -> Option<String> {
     }
     if RESERVED.contains(&key(n).as_str()) {
         return Some(format!(
-            "\"{n}\" is what Qanuvi calls the window's own computer; choose another name."
+            "\"{n}\" is what Jagnar calls the window's own computer; choose another name."
         ));
     }
     others
@@ -204,20 +204,20 @@ fn add_and_connect(dir: &Path, mut server: Value) -> Result<(), String> {
     Ok(())
 }
 
-const USAGE: &str = "Usage: qanuvi-master servers list
-       qanuvi-master servers add <ssh address> [--name <name>] [--program <path>] [--key <ssh key file>] [--no-auto]
-       qanuvi-master servers remove <name or id>
-       qanuvi-master pair --code <pairing code> [--relay <your own relay>] [--name <this machine's name there>]
-       qanuvi-master pair [--name <this machine's name>] [--relay <your own relay>]   (shows a code to pair with)";
+const USAGE: &str = "Usage: jagnar-master servers list
+       jagnar-master servers add <ssh address> [--name <name>] [--program <path>] [--key <ssh key file>] [--no-auto]
+       jagnar-master servers remove <name or id>
+       jagnar-master pair --code <pairing code> [--relay <your own relay>] [--name <this machine's name there>]
+       jagnar-master pair [--name <this machine's name>] [--relay <your own relay>]   (shows a code to pair with)";
 
-/// `qanuvi-master servers …`; `args` are the words after `servers`.
+/// `jagnar-master servers …`; `args` are the words after `servers`.
 pub fn servers_cli(dir: &Path, args: &[String]) -> Result<(), String> {
     let w = words(args);
     match w.first().copied() {
         Some("list") | None => {
             let list = servers(dir)?;
             if list.is_empty() {
-                println!("No servers yet. Add one: qanuvi-master servers add <ssh address>");
+                println!("No servers yet. Add one: jagnar-master servers add <ssh address>");
                 return Ok(());
             }
             let states = call(dir, "remote_states", json!({}))?;
@@ -248,7 +248,7 @@ pub fn servers_cli(dir: &Path, args: &[String]) -> Result<(), String> {
             {
                 return Err(p);
             }
-            let program = flag(args, "--program").unwrap_or("qanuvi-master");
+            let program = flag(args, "--program").unwrap_or("jagnar-master");
             crate::remote::check_command(program)?;
             let identity = flag(args, "--key").unwrap_or("");
             if !identity.is_empty() {
@@ -274,7 +274,7 @@ pub fn servers_cli(dir: &Path, args: &[String]) -> Result<(), String> {
                 .find(|s| s["id"] == *which)
                 .or_else(|| list.iter().find(|s| key(&shown(s)) == key(which)))
                 .ok_or_else(|| {
-                    format!("No server named \"{which}\". See: qanuvi-master servers list")
+                    format!("No server named \"{which}\". See: jagnar-master servers list")
                 })?;
             if let Some(p) = s["relay"]["pairing"].as_str() {
                 call(dir, "remote_unpair", json!({"pairing": p}))?;
@@ -287,9 +287,9 @@ pub fn servers_cli(dir: &Path, args: &[String]) -> Result<(), String> {
     }
 }
 
-/// `qanuvi-master pair --code <code> [--relay <address>]`: pairs this master with a computer showing a pairing code.
+/// `jagnar-master pair --code <code> [--relay <address>]`: pairs this master with a computer showing a pairing code.
 pub fn pair_cli(dir: &Path, args: &[String]) -> Result<(), String> {
-    // 24rl A1: no --relay means Qanuvi's relay.
+    // 24rl A1: no --relay means Jagnar's relay.
     let relay = flag(args, "--relay").unwrap_or("");
     let Some(code) = flag(args, "--code") else {
         return offer_code(dir, args);
@@ -315,8 +315,8 @@ pub fn pair_cli(dir: &Path, args: &[String]) -> Result<(), String> {
     )
 }
 
-/// s13 (ST2): `qanuvi-master pair` on a machine without a window (a server): turns remote access on when it is off
-/// (Qanuvi's relay, or --relay), waits for the relay, and shows a pairing code for the other computer's window.
+/// s13 (ST2): `jagnar-master pair` on a machine without a window (a server): turns remote access on when it is off
+/// (Jagnar's relay, or --relay), waits for the relay, and shows a pairing code for the other computer's window.
 fn offer_code(dir: &Path, args: &[String]) -> Result<(), String> {
     if !words(args).is_empty() {
         return Err(USAGE.into());
@@ -364,7 +364,7 @@ fn offer_code(dir: &Path, args: &[String]) -> Result<(), String> {
     let code = call(dir, "relay_pair_start", json!({}))?;
     println!("Pairing code: {}", code.as_str().unwrap_or(""));
     println!(
-        "In Qanuvi on the other computer: Settings, Servers, \"Pair with a computer through the relay\": type it there. It works for 10 minutes."
+        "In Jagnar on the other computer: Settings, Servers, \"Pair with a computer through the relay\": type it there. It works for 10 minutes."
     );
     Ok(())
 }

@@ -124,7 +124,7 @@ describe("p2: the check's answers read by meaning", () => {
     expect(r.offered.map((f) => f.id)).toEqual(["secret:DB_HOST", "secret:SHOP_KEY"]);
     expect(r.holds.map((h) => h.step)).toEqual(["2a", "1", "3", "4b"]);
     expect(r.holds[1].why).toBe(
-      'it needs the test key (API_KEY). Before the run you wrote "what is this?"; It is the key from the test dashboard, like sk_test_123. Give the value, or say where Qanuvi can find it',
+      'it needs the test key (API_KEY). Before the run you wrote "what is this?"; It is the key from the test dashboard, like sk_test_123. Give the value, or say where Jagnar can find it',
     );
     expect(r.answers[1]).toBe("");
     expect(r.answers[2]).toBe("dark");
@@ -158,7 +158,7 @@ describe("p2: the check's answers read by meaning", () => {
     expect(r.holds.slice(0, 1)).toEqual([
       {
         step: "2a",
-        why: 'it needs where the test database is (DB_HOST). Before the run you wrote "the usual one". Give the value, or say where Qanuvi can find it',
+        why: 'it needs where the test database is (DB_HOST). Before the run you wrote "the usual one". Give the value, or say where Jagnar can find it',
         by: "default",
       },
     ]);
@@ -178,7 +178,7 @@ describe("p2: the check's answers read by meaning", () => {
       { DB_HOST: "je vous le dirai plus tard" },
       {},
       {},
-      [reading("secret:DB_HOST", "unclear", { reply: "Qanuvi will ask again." })],
+      [reading("secret:DB_HOST", "unclear", { reply: "Jagnar will ask again." })],
       {},
       "1",
     );
@@ -224,7 +224,7 @@ describe("p2: the check's answers read by meaning", () => {
         step: "3",
         why:
           'it needs the password of the MySQL user (NOTES_DB_PASSWORD). Before the run you wrote "look for it in the ' +
-          'config file"; the config has no password. Give the value, or say where Qanuvi can find it; also it needs ' +
+          'config file"; the config has no password. Give the value, or say where Jagnar can find it; also it needs ' +
           'your answer to: Should step 3 connect to MySQL? Before the run you wrote "what is mysql2?"; mysql2 is a ' +
           "free add-on library. Answer it in your own words",
         by: "default",
@@ -339,7 +339,7 @@ describe("the check before a run", () => {
     expect(p).toContain("not real money");
   });
 
-  it("settles the answers: Qanuvi's choices, the owner's, extra checks and holds", () => {
+  it("settles the answers: Jagnar's choices, the owner's, extra checks and holds", () => {
     const check = parsePreflight(
       JSON.stringify({
         questions: [
@@ -376,7 +376,7 @@ describe("the check before a run", () => {
     expect(r.cleared).toEqual(["1c", "1d", "2a", "2c"]);
   });
 
-  it("a recommended answer the owner accepts for a step that needs them is theirs, not Qanuvi's", () => {
+  it("a recommended answer the owner accepts for a step that needs them is theirs, not Jagnar's", () => {
     const check = parsePreflight(
       JSON.stringify({ questions: [{ step: "1b", question: "Bank?", sort: "you", recommended: "test bank" }] }),
     );
@@ -456,7 +456,7 @@ describe("PM: the project memory in the check", () => {
       ["project", false],
     ]);
     const answers = { 0: "https://shop.example.test/base/", 1: "dash", 2: "php tests/run.php", 3: "the seed file" };
-    // Qanuvi's own defaults are not the owner's: only the answer only they could give is kept.
+    // Jagnar's own defaults are not the owner's: only the answer only they could give is kept.
     expect(projectAnswers(c, answers, {})).toEqual([
       { title: "Which site should the run test on?", body: "https://shop.example.test/base/" },
     ]);

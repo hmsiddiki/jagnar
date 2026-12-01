@@ -1,4 +1,4 @@
-//! Qanuvi core: projects, files, git, the code index, checks, agent sessions, terminals and the test browser. The
+//! Jagnar core: projects, files, git, the code index, checks, agent sessions, terminals and the test browser. The
 //! desktop app (feature `desktop`, desktop.rs) and the master without a window (master.rs, Milestone 16) both use it.
 
 pub mod account;
@@ -90,7 +90,7 @@ pub use desktop::*;
 
 use std::path::PathBuf;
 
-/// Runs Qanuvi's own agent in the current folder (see `local_agent.rs`); returns the exit code.
+/// Runs Jagnar's own agent in the current folder (see `local_agent.rs`); returns the exit code.
 pub fn run_agent(args: &[String]) -> i32 {
     local_agent::run(args)
 }
@@ -106,8 +106,8 @@ pub fn run_mcp(folder: &str, memory: Option<(&str, &str)>) {
     {
         server = server.with_memory(db, scope);
     }
-    // O3: a Claude Code session through Qanuvi's compression gets `qanuvi_retrieve` (its MCP config sets this).
-    if let Some(dir) = std::env::var_os("QANUVI_RETRIEVE_DIR") {
+    // O3: a Claude Code session through Jagnar's compression gets `jagnar_retrieve` (its MCP config sets this).
+    if let Some(dir) = std::env::var_os("JAGNAR_RETRIEVE_DIR") {
         server = server.with_retrieve(std::path::Path::new(&dir));
     }
     mcp::serve(&mut server);
@@ -124,7 +124,7 @@ pub fn mcp_memory_args(args: &[String]) -> Option<(&str, &str)> {
     Some((at("--memory")?, at("--scope")?))
 }
 
-/// `qanuvi --mcp-browser <folder> [state file]`: the test browser's tools for an agent.
+/// `jagnar --mcp-browser <folder> [state file]`: the test browser's tools for an agent.
 pub fn run_mcp_browser(folder: &str, state: Option<&str>) {
     let root = std::path::Path::new(folder)
         .canonicalize()

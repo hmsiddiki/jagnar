@@ -10,13 +10,13 @@ export interface ProjectSettings {
   run_command: string;
   test_command: string;
   preview_url: string;
-  /** Where plan steps' changes come from for reviews: "" / "qanuvi" (own snapshots) or "git". */
+  /** Where plan steps' changes come from for reviews: "" / "jagnar" (own snapshots) or "git". */
   changes_from?: string;
   /** What a plan run may do while nobody is there (24y), set on the card before the run. */
   run_rules?: import("./plan/runRules").RunRules;
   /** PM e: the plans' notes from before the project memory were read once into suggestions (kept by the core). */
   memory_read?: boolean;
-  /** 24y Y8: how a plan run test-builds the app; {out} and {data} are filled in by Qanuvi. */
+  /** 24y Y8: how a plan run test-builds the app; {out} and {data} are filled in by Jagnar. */
   test_build?: TestBuild;
 }
 
@@ -29,7 +29,7 @@ export interface TestBuild {
   min_free_gb?: number;
 }
 
-/** Qanuvi's own record of a project's files (git or not). */
+/** Jagnar's own record of a project's files (git or not). */
 export interface SnapshotTaken {
   id: string;
   files: number;
@@ -42,7 +42,7 @@ export interface SnapshotTaken {
 
 export interface SnapshotChanges {
   changes: { path: string; kind: "added" | "changed" | "deleted"; diff: string }[];
-  /** With git chosen: changed files git cannot see (shown from Qanuvi's snapshot). */
+  /** With git chosen: changed files git cannot see (shown from Jagnar's snapshot). */
   unseen: string[];
   /** The snapshot taken now. */
   after: string;
@@ -57,7 +57,7 @@ export interface Project {
   settings: ProjectSettings;
   added_at: number;
   last_opened_at: number;
-  /** g2: its folder is not there any more (deleted, moved or renamed outside Qanuvi). */
+  /** g2: its folder is not there any more (deleted, moved or renamed outside Jagnar). */
   missing?: boolean;
   /** The server (master without a window) the project is on; absent for this PC. Set by the window only. */
   master?: string;
@@ -164,7 +164,7 @@ export type DapEvent =
   | { kind: "closed"; conn: number }
   | { kind: "exit"; code: number | null };
 
-/** A debugger Qanuvi knows, and whether it is installed. */
+/** A debugger Jagnar knows, and whether it is installed. */
 export interface DapStatus {
   id: string;
   label: string;
@@ -176,13 +176,13 @@ export interface DapStatus {
   missing: string;
 }
 
-/** A language server Qanuvi knows, and whether it is on this computer. */
+/** A language server Jagnar knows, and whether it is on this computer. */
 export interface LspStatus {
   id: string;
   label: string;
   serves: string;
-  /** "qanuvi" (installed by Qanuvi), "path" (found on this computer), "" (not installed). */
-  found: "qanuvi" | "path" | "";
+  /** "jagnar" (installed by Jagnar), "path" (found on this computer), "" (not installed). */
+  found: "jagnar" | "path" | "";
   /** What installing does; empty when it cannot be installed here. */
   install: string;
   /** Why it cannot be installed here. */
@@ -315,7 +315,7 @@ export function errorText(e: unknown): string {
   return String(e);
 }
 
-/** A project's plan run as the core shows it (`plan_run_state`, the "qanuvi-run" event). */
+/** A project's plan run as the core shows it (`plan_run_state`, the "jagnar-run" event). */
 export interface RunView {
   projectId: string;
   run: import("./plan/runner").PlanRun | null;
@@ -332,7 +332,7 @@ export interface RunView {
   notices: string[];
   pausing: boolean;
   stopping: boolean;
-  /** Qanuvi runs the project's checks now. */
+  /** Jagnar runs the project's checks now. */
   checking: boolean;
   /** Y8 (y9-7): the step's test build runs now. */
   testBuilding?: boolean;
@@ -431,16 +431,16 @@ export const api = {
     /** Files modified since a moment (ms since 1970): what a plan step changed. */
     changedSince: (projectId: string, sinceMs: number) =>
       invoke<string[]>("files_changed_since", { projectId, sinceMs: Math.floor(sinceMs) }),
-    /** Qanuvi's own snapshot of the project's files; `also`: folders followed whatever ignore rules say. */
+    /** Jagnar's own snapshot of the project's files; `also`: folders followed whatever ignore rules say. */
     snapshot: (projectId: string, also: string[] = []) => invoke<SnapshotTaken>("snapshots_take", { projectId, also }),
     /** What changed since a snapshot (each file's diff); `git`: the user chose git's diffs where git sees a file. */
     changesSince: (projectId: string, before: string, also: string[], git: boolean, skip: string | null = null) =>
       invoke<SnapshotChanges>("snapshots_changes", { projectId, before, also, git, skip }),
-    /** Adds to a plan step's log (under .qanuvi/plan-logs). */
+    /** Adds to a plan step's log (under .jagnar/plan-logs). */
     logAppend: (projectId: string, path: string, text: string) =>
       invoke<void>("files_log_append", { projectId, path, text }),
     read: (projectId: string, path: string) => invoke<FileContent>("files_read", { projectId, path }),
-    /** s3: changes in the project folder made outside Qanuvi, as they happen (older masters refuse it). */
+    /** s3: changes in the project folder made outside Jagnar, as they happen (older masters refuse it). */
     watch: (projectId: string, onEvent: Channel<FileChanges>) => invoke<void>("files_watch", { projectId, onEvent }),
     readPart: (projectId: string, path: string, offset: number) =>
       invoke<FilePart>("files_read_part", { projectId, path, offset }),
@@ -577,11 +577,11 @@ export const api = {
   },
   /** A conversation's Markdown export, saved on this computer (24n). */
   exportSave: (path: string, text: string) => invoke<void>("export_save", { path, text }),
-  /** Qanuvi's remote knowledge (24c): the signed file's text, its signature checked. */
+  /** Jagnar's remote knowledge (24c): the signed file's text, its signature checked. */
   knowledge: {
     fetch: (url = "") => invoke<string>("knowledge_fetch", { url }),
   },
-  /** Qanuvi core's own models (24b). */
+  /** Jagnar core's own models (24b). */
   core: {
     /** A short decision from the free models, asked one after another: [the model that answered, its text]. */
     decide: (setup: string, system: string, prompt: string) =>
@@ -747,7 +747,7 @@ export const api = {
         { projectId },
       ),
   },
-  /** Plan runs in the core (24z R2d): the window starts them and sends the owner's asks; "qanuvi-run" brings the view. */
+  /** Plan runs in the core (24z R2d): the window starts them and sends the owner's asks; "jagnar-run" brings the view. */
   planRun: {
     start: (projectId: string, start: unknown) => invoke<void>("plan_run_start", { projectId, start }),
     finish: (projectId: string, start: unknown, level: "light" | "full") =>

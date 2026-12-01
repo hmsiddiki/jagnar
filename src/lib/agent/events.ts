@@ -1,5 +1,5 @@
 /**
- * Turns the agent's streamed JSON messages (and Qanuvi's own notes of the user's messages and answers) into the items
+ * Turns the agent's streamed JSON messages (and Jagnar's own notes of the user's messages and answers) into the items
  * the agent pane shows: the user's messages, the agent's text, quiet step lines for tools, approval cards and a
  * result line with time, tokens and cost.
  */
@@ -27,7 +27,7 @@ export type Item = (
       images?: ShownImage[];
       during?: boolean;
       /**
-       * Sent while the agent worked and not taken in yet (24r): "held" while Qanuvi still keeps it back (a few seconds,
+       * Sent while the agent worked and not taken in yet (24r): "held" while Jagnar still keeps it back (a few seconds,
        * Don't send drops it), "sent" until the step in hand ends, "next" once it did, "turn" when the turn had ended
        * and the message started a turn of its own; the agent's next answer has read it.
        */
@@ -236,7 +236,7 @@ export function elapsedLabel(seconds: number): string {
   return `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")} min`;
 }
 
-/** A tool's name without the MCP server prefix: "mcp__qanuvi-browser__browser_open" → "browser_open". */
+/** A tool's name without the MCP server prefix: "mcp__jagnar-browser__browser_open" → "browser_open". */
 /** How a step ended by "Stop this command, read my message now" reads. */
 const STOPPED = "Stopped by you";
 /** Claude Code's result for the step in hand when a turn is interrupted. */
@@ -258,7 +258,7 @@ function takeIn(items: Item[], type: string, msg: Json): Item[] {
     type === "user" &&
     Array.isArray(obj(msg.message).content) &&
     (obj(msg.message).content as unknown[]).some((b) => obj(b).type === "tool_result");
-  if (toolResult || type === "result" || type === "qanuvi_interrupted")
+  if (toolResult || type === "result" || type === "jagnar_interrupted")
     return items.map((x) => (x.kind === "user" && x.waiting === "sent" ? { ...x, waiting: "next" as const } : x));
   // The turn had ended before the agent took the message in: Claude Code starts a turn for it (its init line).
   if (type === "system" && msg.subtype === "init")
@@ -311,7 +311,7 @@ function reduceLine(items: Item[], line: string, seq: number): Item[] {
   // Anything else ends the live text: the whole message (or a handover, or the end) takes its place.
   let out = items.filter((x) => !((x.kind === "text" || x.kind === "thinking") && x.live));
   out = takeIn(out, type, msg);
-  if (type === "qanuvi_user" && str(msg.text).startsWith(CHAT_HANDOVER_MARK)) {
+  if (type === "jagnar_user" && str(msg.text).startsWith(CHAT_HANDOVER_MARK)) {
     const size = /about (\d+)k tokens/.exec(str(msg.text))?.[1];
     out.push({
       kind: "notice",
@@ -319,7 +319,7 @@ function reduceLine(items: Item[], line: string, seq: number): Item[] {
       text: `Handing over to a new session${size ? ` (context ${size}k)` : ""}: the agent finishes the edit in hand and writes a note.`,
       tone: "info",
     });
-  } else if (type === "qanuvi_user" && parseResume(str(msg.text))) {
+  } else if (type === "jagnar_user" && parseResume(str(msg.text))) {
     const r = parseResume(str(msg.text))!;
     out.push({
       kind: "notice",
@@ -330,13 +330,13 @@ function reduceLine(items: Item[], line: string, seq: number): Item[] {
     });
     // A reopened starred chat: the user's message went in the same first turn and shows as theirs.
     if (r.next) out.push({ kind: "user", id: `u${seq}`, text: r.next });
-  } else if (type === "qanuvi_user" && runnerWords(str(msg.text)) !== null) {
+  } else if (type === "jagnar_user" && runnerWords(str(msg.text)) !== null) {
     // The runner passed the owner's chat message on to the step's agent (24z R2c): the chat shows the owner's own
     // words, once (the copy shown when they typed it stays).
     const words = runnerWords(str(msg.text))!;
     if (!out.some((x) => x.kind === "user" && x.waiting && x.text === words))
       out.push({ kind: "user", id: `u${seq}`, text: words, during: true });
-  } else if (type === "qanuvi_user") {
+  } else if (type === "jagnar_user") {
     const attachments = Array.isArray(msg.attachments) ? msg.attachments.map(str).filter(Boolean) : [];
     const images: ShownImage[] = Array.isArray(msg.images)
       ? msg.images
@@ -358,7 +358,7 @@ function reduceLine(items: Item[], line: string, seq: number): Item[] {
         ? { during: true, waiting: msg.held === true ? ("held" as const) : ("sent" as const) }
         : {}),
     });
-  } else if (type === "qanuvi_interrupted") {
+  } else if (type === "jagnar_interrupted") {
     // "Stop this command, read my message now": the steps still running were ended.
     for (let i = 0; i < out.length; i++) {
       const x = out[i];
@@ -372,7 +372,7 @@ function reduceLine(items: Item[], line: string, seq: number): Item[] {
       text: "Stopped the command in hand; the agent reads your message next.",
       tone: "info",
     });
-  } else if (type === "qanuvi_permission") {
+  } else if (type === "jagnar_permission") {
     const i = out.findIndex((x) => x.kind === "approval" && x.id === str(msg.request_id));
     if (i >= 0)
       out[i] = {
@@ -477,16 +477,16 @@ function reduceLine(items: Item[], line: string, seq: number): Item[] {
       text: msg.is_error ? firstLine(str(msg.result) || str(msg.subtype), 300) : "",
       ...(interrupted ? { stopped: true } : {}),
     });
-  } else if (type === "system" && str(msg.subtype) === "qanuvi_runner") {
+  } else if (type === "system" && str(msg.subtype) === "jagnar_runner") {
     // The plan runner's words in a step's chat: how it took the owner's message, or its question about a change.
     out.push({ kind: "notice", id: `rn${seq}`, text: str(msg.text), tone: "info" });
-  } else if (type === "system" && str(msg.subtype) === "qanuvi_route") {
-    // Qanuvi's brain gave the turn to a model (first pick or a handover), with the reason.
+  } else if (type === "system" && str(msg.subtype) === "jagnar_route") {
+    // Jagnar's brain gave the turn to a model (first pick or a handover), with the reason.
     const model = str(msg.model) || undefined;
     out.push({ kind: "notice", id: `n${seq}`, text: str(msg.text), tone: "info", model });
   } else if (type === "system" && str(msg.subtype) === "init") {
-    // Qanuvi's own agent starts as "Qanuvi brain (auto)": (older sessions: "Qanuvi brain (auto)"); the actual model is named per turn.
-    const model = /^Qanuvi (brain|core) /.test(str(msg.model)) ? undefined : str(msg.model) || undefined;
+    // Jagnar's own agent starts as "Jagnar brain (auto)": (older sessions: "Jagnar brain (auto)"); the actual model is named per turn.
+    const model = /^Jagnar (brain|core) /.test(str(msg.model)) ? undefined : str(msg.model) || undefined;
     out.push({ kind: "notice", id: `n${seq}`, text: `Started with ${str(msg.model)}`, tone: "info", model });
   }
   return out;
@@ -649,7 +649,7 @@ export function itemsToMarkdown(title: string, items: Item[]): string {
   );
 }
 
-/** The model working on the conversation now: the last one the agent named (Qanuvi's brain names each one it picks). */
+/** The model working on the conversation now: the last one the agent named (Jagnar's brain names each one it picks). */
 export function currentModel(items: Item[]): string {
   for (let i = items.length - 1; i >= 0; i--) {
     const x = items[i];

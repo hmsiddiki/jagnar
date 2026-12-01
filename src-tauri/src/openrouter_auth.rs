@@ -1,7 +1,7 @@
-//! O2-B: OpenRouter's own sign-in hands Qanuvi a key (OAuth PKCE), so nobody makes, copies or pastes one. The shown
+//! O2-B: OpenRouter's own sign-in hands Jagnar a key (OAuth PKCE), so nobody makes, copies or pastes one. The shown
 //! machine begins (keeps the verifier) and finishes (trades the code for the key and keeps it in its credential
 //! store); the window between only opens the page in this computer's browser and catches the answer on the same
-//! loopback address as the Qanuvi sign-in.
+//! loopback address as the Jagnar sign-in.
 
 use serde_json::{Value, json};
 use std::sync::Mutex;
@@ -20,9 +20,9 @@ struct Pending {
 
 static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
 
-/// The exchange address (`QANUVI_OPENROUTER_EXCHANGE` in tests: a local stand-in).
+/// The exchange address (`JAGNAR_OPENROUTER_EXCHANGE` in tests: a local stand-in).
 fn exchange_url() -> String {
-    std::env::var("QANUVI_OPENROUTER_EXCHANGE").unwrap_or_else(|_| EXCHANGE.into())
+    std::env::var("JAGNAR_OPENROUTER_EXCHANGE").unwrap_or_else(|_| EXCHANGE.into())
 }
 
 /// Begins: the page to open and the state its answer must carry.
@@ -34,7 +34,7 @@ pub fn begin() -> Result<Value, String> {
         crate::account::enc(crate::account::REDIRECT),
         crate::account::enc(&crate::account::challenge(&verifier)),
         crate::account::enc(&state),
-        crate::account::enc("Qanuvi"),
+        crate::account::enc("Jagnar"),
     );
     *PENDING.lock().unwrap_or_else(|e| e.into_inner()) = Some(Pending {
         state: state.clone(),
@@ -165,9 +165,9 @@ mod tests {
 
     fn trade_at(url: &str, code: &str, verifier: &str) -> Result<String, String> {
         // SAFETY of the environment: only this test reads the variable, set and removed here.
-        unsafe { std::env::set_var("QANUVI_OPENROUTER_EXCHANGE", url) };
+        unsafe { std::env::set_var("JAGNAR_OPENROUTER_EXCHANGE", url) };
         let r = trade(code, verifier);
-        unsafe { std::env::remove_var("QANUVI_OPENROUTER_EXCHANGE") };
+        unsafe { std::env::remove_var("JAGNAR_OPENROUTER_EXCHANGE") };
         r
     }
 }

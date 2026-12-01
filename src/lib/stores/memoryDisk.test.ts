@@ -13,7 +13,7 @@ describe("memory disk settings", () => {
       mode: "off",
       folder: "",
       server: "",
-      serverDir: "~/.qanuvi-memory",
+      serverDir: "~/.jagnar-memory",
       auto: true,
       target: "",
       identity: "",
@@ -27,16 +27,16 @@ describe("memory disk settings", () => {
   it("describe a folder or a server folder, or nothing", () => {
     const base = parseSettings(null).memoryDisk;
     expect(diskFrom(base, masters)).toBeNull();
-    expect(diskFrom({ ...base, mode: "folder", folder: " D:/Drive/Qanuvi " }, masters)).toEqual({
+    expect(diskFrom({ ...base, mode: "folder", folder: " D:/Drive/Jagnar " }, masters)).toEqual({
       kind: "folder",
-      path: "D:/Drive/Qanuvi",
+      path: "D:/Drive/Jagnar",
     });
     expect(diskFrom({ ...base, mode: "folder" }, masters)).toBeNull();
     expect(diskFrom({ ...base, mode: "server", server: "m1" }, masters)).toEqual({
       kind: "server",
       target: "root@203.0.113.5",
       identity: "~/.ssh/vps_key",
-      dir: "~/.qanuvi-memory",
+      dir: "~/.jagnar-memory",
     });
     expect(diskFrom({ ...base, mode: "server", server: "gone" }, masters)).toBeNull();
   });

@@ -6,7 +6,7 @@
  * setting (Settings, Updates, while it is shown), off unless switched on.
  *
  * M8d: This PC too. Its master updates the whole install: the build is the app's signed installer, and "Restart to
- * update" closes the windows (unsaved text kept as drafts) once nothing works there; the installer starts Qanuvi again.
+ * update" closes the windows (unsaved text kept as drafts) once nothing works there; the installer starts Jagnar again.
  */
 import { callMaster, shownMachine, THIS_PC } from "$lib/remote";
 import { errorText } from "$lib/api";
@@ -183,7 +183,7 @@ class MasterUpdateStore {
         this.#restartFor = null;
         this.note = "";
       } else if (got.install.stage === "restarting" && machine !== THIS_PC) {
-        // (This PC's windows close for its update; the installer opens Qanuvi again.)
+        // (This PC's windows close for its update; the installer opens Jagnar again.)
         this.#restartFor = { machine, version: got.install.version };
       }
     }

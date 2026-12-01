@@ -1,5 +1,5 @@
 //! Masters update themselves, part one (migration M8a): every master looks for a newer version on the same signed
-//! update channel the app reads (`latest.json`), on its own, window or not. It says so in `qanuvi-master status`, at
+//! update channel the app reads (`latest.json`), on its own, window or not. It says so in `jagnar-master status`, at
 //! the start of every terminal command, and to a window through `update_status`.
 //!
 //! The channel lists one version and a build per kind of machine: the app installer under Tauri's own key
@@ -7,14 +7,14 @@
 //! `master-<os>-<arch>` for every other master. Every build is signed with the update key; [`verify`] refuses a file
 //! whose signature does not match the public key in tauri.conf.json (used by the download, M8b).
 //!
-//! Part two (M8b): `qanuvi-master update` asks the running master to put the update in ([`Install`]): it downloads the
+//! Part two (M8b): `jagnar-master update` asks the running master to put the update in ([`Install`]): it downloads the
 //! build beside the program, checks its signature, starts it once to ask its version, waits while work runs (and
 //! says so), swaps it in with the old one kept as `.prev`, and restarts the service from the new one.
 //!
 //! Part four (M8d): This PC's master updates the whole install. Its build is the app's signed installer, kept in the
 //! data folder's `updates` folder ([`Target::Installer`]); after the same wait for running work, the master closes the
 //! app's windows (their unsaved text kept as drafts), ends, and the installer puts the app and the master in and
-//! starts Qanuvi again. The app has no updater of its own any more.
+//! starts Jagnar again. The app has no updater of its own any more.
 //!
 //! L2: on Linux the same: This PC's build (`linux-x86_64`) is the app and its master in a signed tarball; a helper puts
 //! it into the user's home folder (~/.local, no password, see master.rs `linux_install_script`).
@@ -36,14 +36,14 @@ fn conf() -> Value {
     serde_json::from_str(include_str!("../tauri.conf.json")).unwrap_or(Value::Null)
 }
 
-/// Where `latest.json` is: the app's own update address, or `QANUVI_UPDATES_URL` (the channel folder's address, as
+/// Where `latest.json` is: the app's own update address, or `JAGNAR_UPDATES_URL` (the channel folder's address, as
 /// publish-update.mjs takes it) for a test channel.
 pub fn channel_url() -> String {
-    match std::env::var("QANUVI_UPDATES_URL") {
+    match std::env::var("JAGNAR_UPDATES_URL") {
         Ok(base) if !base.trim().is_empty() => {
             format!("{}/latest.json", base.trim().trim_end_matches('/'))
         }
-        // O1 d: https://download.qanuvi.com/releases/latest.json.
+        // O1 d: https://download.jagnar.com/releases/latest.json.
         _ => conf()["plugins"]["updater"]["endpoints"][0]
             .as_str()
             .unwrap_or("")
@@ -51,9 +51,9 @@ pub fn channel_url() -> String {
     }
 }
 
-/// The channel's name for the Updates card: "dev", or the test channel's address when `QANUVI_UPDATES_URL` is set.
+/// The channel's name for the Updates card: "dev", or the test channel's address when `JAGNAR_UPDATES_URL` is set.
 pub fn channel_name() -> String {
-    match std::env::var("QANUVI_UPDATES_URL") {
+    match std::env::var("JAGNAR_UPDATES_URL") {
         Ok(base) if !base.trim().is_empty() => format!("test: {}", base.trim()),
         _ => "dev".into(),
     }
@@ -68,12 +68,12 @@ pub fn public_key() -> String {
 }
 
 /// The key a downloaded build is checked against: the app's own, or for a test channel on this machine only
-/// (`QANUVI_UPDATES_URL` at localhost or 127.0.0.1) a throwaway test key in `QANUVI_UPDATE_TEST_KEY`. A channel
+/// (`JAGNAR_UPDATES_URL` at localhost or 127.0.0.1) a throwaway test key in `JAGNAR_UPDATE_TEST_KEY`. A channel
 /// anywhere else is always checked against the app's key.
 pub fn trusted_key() -> String {
     trusted_key_for(
         &channel_url(),
-        std::env::var("QANUVI_UPDATE_TEST_KEY").ok().as_deref(),
+        std::env::var("JAGNAR_UPDATE_TEST_KEY").ok().as_deref(),
     )
 }
 
@@ -445,8 +445,8 @@ enum Job {
 }
 
 /// What a whole-install build's file name ends with: the Windows installer, or (L2) on Linux the app's programs in a
-/// tarball that the update puts into the user's home folder, or (MU2) on a Mac Qanuvi.app in a tarball that replaces
-/// the bundle Qanuvi runs from.
+/// tarball that the update puts into the user's home folder, or (MU2) on a Mac Jagnar.app in a tarball that replaces
+/// the bundle Jagnar runs from.
 pub const INSTALLER_END: &str = if cfg!(windows) {
     "_setup.exe"
 } else if cfg!(target_os = "macos") {
@@ -457,7 +457,7 @@ pub const INSTALLER_END: &str = if cfg!(windows) {
 
 /// M8d: the app installer of `version` in This PC's update folder.
 pub fn installer_path(folder: &Path, version: &str) -> PathBuf {
-    folder.join(format!("Qanuvi_{version}{INSTALLER_END}"))
+    folder.join(format!("Jagnar_{version}{INSTALLER_END}"))
 }
 
 /// M8d: downloads the app's installer into `folder` (the installers of older versions there go), checks its signature
@@ -480,7 +480,7 @@ pub fn prepare_installer(
         if let Ok(old) = std::fs::read_dir(folder) {
             for f in old.flatten() {
                 let name = f.file_name().to_string_lossy().to_string();
-                if name.starts_with("Qanuvi_") && name.ends_with(INSTALLER_END) {
+                if name.starts_with("Jagnar_") && name.ends_with(INSTALLER_END) {
                     let _ = std::fs::remove_file(f.path());
                 }
             }
@@ -566,7 +566,7 @@ fn download(url: &str, mut progress: impl FnMut(u64, u64)) -> Result<Vec<u8>, St
         .unwrap_or(0);
     if total > MAX_BUILD {
         return Err(
-            "The update's download is far larger than a Qanuvi build, so it was refused.".into(),
+            "The update's download is far larger than a Jagnar build, so it was refused.".into(),
         );
     }
     let mut reader = res.body_mut().with_config().limit(MAX_BUILD).reader();
@@ -684,9 +684,9 @@ pub fn auto_wanted(settings: &serde_json::Map<String, Value>, state: &UpdateStat
     on && has_build && (state.install.stage == "ready" || !state.install.under_way())
 }
 
-/// Whether this master looks by itself (`QANUVI_NO_UPDATE_CHECK=1` turns it off, for tests and throwaway masters).
+/// Whether this master looks by itself (`JAGNAR_NO_UPDATE_CHECK=1` turns it off, for tests and throwaway masters).
 pub fn checks_by_itself() -> bool {
-    std::env::var("QANUVI_NO_UPDATE_CHECK").map_or(true, |v| v.trim().is_empty() || v == "0")
+    std::env::var("JAGNAR_NO_UPDATE_CHECK").map_or(true, |v| v.trim().is_empty() || v == "0")
 }
 
 fn agent(timeout: Duration) -> ureq::Agent {
@@ -782,7 +782,7 @@ pub fn notice(state: &Value) -> Option<String> {
         .then(|| format!("Update available: {version}."))
 }
 
-/// `qanuvi-master status`'s update line.
+/// `jagnar-master status`'s update line.
 pub fn status_line(state: &Value) -> String {
     let current = state["current"].as_str().unwrap_or("?");
     // Inside brackets: its own first letter small and no full stop of its own.
@@ -826,13 +826,14 @@ mod tests {
 
     // A throwaway key pair made for these tests only (tauri signer generate), and one file signed with it.
     const TEST_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEIzNjE4RDg3ODhDNjNDQzYKUldUR1BNYUloNDFoc3pQVys4ZjAyOEc5bENEenpxR3V3SGVKay9mb2craGdSczFaWHZyTUdZZjkK";
+    // Signed bytes: they keep the old name (renaming them would break the signature this test checks).
     const TEST_FILE: &[u8] = b"Qanuvi master test build 0.9.0\n";
     const TEST_SIG: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUR1BNYUloNDFoczZ6L1lYMUJuMnNReS91NDZTUHVDb1E3RHltb1pDUkZ1V0VNM1ZjYUlvT3d3VE9rT0h4NHBFWlFhRmFJbjQzMXVQMGxQT0Q3UXdOaG1EZDVTajhFb0E4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk0OTg4NTcwCWZpbGU6YnVpbGQuYmluCjE3bk1JeEZaQWZ4OFlqMXJYMEJwOVVPTUhCZHNtZWFweEp3Z3poZTQrUndWT1FBUEt6WVVyT08xZ1EySHFkOFNpTWFCTTduWCtYRmVUZzFOSDNLNERBPT0K";
 
     #[test]
     fn a_signed_build_passes_and_a_changed_one_or_another_key_is_refused() {
         assert_eq!(verify(TEST_FILE, TEST_SIG, TEST_KEY), Ok(()));
-        let changed = b"Qanuvi master test build 0.9.1\n";
+        let changed = b"Jagnar master test build 0.9.1\n";
         assert!(
             verify(changed, TEST_SIG, TEST_KEY)
                 .unwrap_err()
@@ -850,12 +851,12 @@ mod tests {
     #[test]
     fn the_channel_and_key_are_the_apps() {
         assert!(public_key().len() > 40);
-        if std::env::var_os("QANUVI_UPDATES_URL").is_none() {
+        if std::env::var_os("JAGNAR_UPDATES_URL").is_none() {
             assert!(channel_url().ends_with("/latest.json"));
-            // O1 d: qanuvi.com's download site.
+            // O1 d: jagnar.com's download site.
             assert_eq!(
                 channel_url(),
-                "https://download.qanuvi.com/releases/latest.json"
+                "https://download.jagnar.com/releases/latest.json"
             );
         }
         let key = build_key(false);
@@ -869,8 +870,8 @@ mod tests {
             "version": "0.2.0",
             "notes": "Masters update themselves",
             "platforms": {
-                "windows-x86_64": {"url": "https://x/Qanuvi_0.2.0_x64-setup.exe", "signature": "c2lnMQ=="},
-                "master-linux-x86_64": {"url": "https://x/qanuvi-master_0.2.0_linux-x86_64", "signature": "c2lnMg=="},
+                "windows-x86_64": {"url": "https://x/Jagnar_0.2.0_x64-setup.exe", "signature": "c2lnMQ=="},
+                "master-linux-x86_64": {"url": "https://x/jagnar-master_0.2.0_linux-x86_64", "signature": "c2lnMg=="},
             }
         })
         .to_string();
@@ -975,7 +976,7 @@ mod tests {
             TEST_KEY
         );
         assert_eq!(
-            trusted_key_for("https://qanuvi.com/latest.json", Some(TEST_KEY)),
+            trusted_key_for("https://jagnar.com/latest.json", Some(TEST_KEY)),
             app
         );
         assert_eq!(
@@ -995,7 +996,7 @@ mod tests {
     #[test]
     fn the_swap_keeps_the_program_before_and_can_go_back() {
         let d = tempfile::tempdir().unwrap();
-        let exe = d.path().join("qanuvi-master");
+        let exe = d.path().join("jagnar-master");
         std::fs::write(&exe, "0.2.0").unwrap();
         std::fs::write(prev_path(&exe), "0.1.0").unwrap();
         std::fs::write(new_path(&exe), "0.3.0").unwrap();
@@ -1014,7 +1015,7 @@ mod tests {
     #[test]
     fn a_download_is_refused_on_a_wrong_signature_or_when_it_does_not_start_and_leaves_nothing() {
         let d = tempfile::tempdir().unwrap();
-        let exe = d.path().join("qanuvi-master");
+        let exe = d.path().join("jagnar-master");
         std::fs::write(&exe, "running").unwrap();
         let found = Found {
             version: "0.9.0".into(),
@@ -1066,7 +1067,7 @@ mod tests {
     #[test]
     fn an_update_asked_twice_runs_once_and_a_refused_one_changes_nothing() {
         let d = tempfile::tempdir().unwrap();
-        let exe = d.path().join("qanuvi-master");
+        let exe = d.path().join("jagnar-master");
         std::fs::write(&exe, "running").unwrap();
         let u = std::sync::Arc::new(Updates::default());
         u.0.lock().unwrap().available = Some(Found {
@@ -1116,7 +1117,7 @@ mod tests {
     #[test]
     fn a_held_build_waits_ready_then_goes_in_when_asked_without_hold() {
         let d = tempfile::tempdir().unwrap();
-        let exe = d.path().join("qanuvi-master");
+        let exe = d.path().join("jagnar-master");
         std::fs::write(&exe, "running").unwrap();
         std::fs::write(new_path(&exe), "checked 0.9.0").unwrap();
         let u = std::sync::Arc::new(Updates::default());
@@ -1184,7 +1185,7 @@ mod tests {
     fn a_ready_installer_is_run_by_the_restart_and_nothing_is_swapped() {
         let d = tempfile::tempdir().unwrap();
         let folder = d.path().join("updates");
-        let program = d.path().join("qanuvi-master.exe");
+        let program = d.path().join("jagnar-master.exe");
         std::fs::write(&program, "running").unwrap();
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(installer_path(&folder, "0.9.0"), "installer 0.9.0").unwrap();

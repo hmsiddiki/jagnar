@@ -27,7 +27,7 @@ export function absolutePath(project: Project, rel: string): string {
 /** Shows a problem to the user (actions run from a menu have no other place to say it). */
 async function report(what: string, e: unknown) {
   const { message } = await import("@tauri-apps/plugin-dialog");
-  await message(`${what}: ${errorText(e)}`, { title: "Qanuvi", kind: "error" }).catch(() => {});
+  await message(`${what}: ${errorText(e)}`, { title: "Jagnar", kind: "error" }).catch(() => {});
 }
 
 export const copyPath = (project: Project, rel: string) => copyText(absolutePath(project, rel));
