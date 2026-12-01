@@ -322,6 +322,8 @@ pub fn run(opts: Options) -> Result<(), String> {
     let mut talk_over = false;
     // Checks in a row that found the user's voice: two are needed (one alone was the fading echo once).
     let mut talk_yes = 0u32;
+    // The sentence last made for playing: when the user cuts in, it may be the one they cut off.
+    let mut last_sentence = String::new();
 
     emit(json!({
         "ev": "ready",
@@ -410,6 +412,7 @@ pub fn run(opts: Options) -> Result<(), String> {
             let o = out.get_or_insert_with(|| new_out(&s, opts.no_speaker, mouth.rate));
             if !left.is_empty() && o.left_secs() < 1.0 {
                 let text = left.pop_front().unwrap();
+                last_sentence = text.clone();
                 let samples = mouth.get().map(|m| m.say(&text, s.voice, s.speed, &s.speak_lang)).unwrap_or_default();
                 if let Some(p) = load_prints(&mut prints, &mut prints_failed, &models) {
                     p.learn_bot(s.voice, &samples, mouth.rate);
@@ -580,7 +583,7 @@ pub fn run(opts: Options) -> Result<(), String> {
                             }
                         }
                     }
-                    Mode::Speaking { id, talk_since, .. } => {
+                    Mode::Speaking { id, talk_since, left, .. } => {
                         let pieces = vad.feed(&a);
                         let stop = if s.barge_in == "any" {
                             if vad.speaking() {
@@ -624,7 +627,9 @@ pub fn run(opts: Options) -> Result<(), String> {
                                 || s.wake && pieces.iter().any(|p| wake_in(&mut ears, spot.as_ref(), p, &s.wake_words).is_some())
                         };
                         if stop {
-                            emit(json!({"ev": "spoke", "id": id, "interrupted": true}));
+                            // What was not said yet (the cut sentence and the rest), so the answer can go on later.
+                            let unsaid: Vec<String> = std::iter::once(last_sentence.clone()).chain(left.iter().cloned()).collect();
+                            emit(json!({"ev": "spoke", "id": id, "interrupted": true, "unsaid": unsaid.join(" ").trim()}));
                             if let Some(o) = out.as_mut() {
                                 o.stop();
                             }

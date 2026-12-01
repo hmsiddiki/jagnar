@@ -16,6 +16,7 @@ describe("what the voice assistant does with the model's reply", () => {
 
   it("finds the JSON inside other words", () => {
     expect(parseReply('Sure:\n```json\n{"do":"read_on"}\n```')).toEqual({ do: "read_on" });
+    expect(parseReply('{"do":"go_on"}')).toEqual({ do: "go_on" });
     expect(parseReply('{"do":"read_off"}')).toEqual({ do: "read_off" });
   });
 

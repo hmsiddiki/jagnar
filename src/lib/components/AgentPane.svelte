@@ -360,6 +360,13 @@
       void voice.speak(r.say, false).catch(() => {});
       return;
     }
+    if (r.do === "go_on") {
+      // Carry on with what the user cut off (B2).
+      const rest = voice.unsaid;
+      voice.unsaid = "";
+      void voice.speak(rest || "I had finished.", true).catch(() => {});
+      return;
+    }
     if (r.do === "answer" || r.do === "fail") {
       void voice.speak(r.say, r.do === "answer").catch(() => {});
       return;

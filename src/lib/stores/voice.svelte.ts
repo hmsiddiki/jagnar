@@ -180,9 +180,12 @@ class Voice {
         break;
       case "spoke":
         this.outLevel = 0;
+        // Cut in on (B2): what it had not said yet, so it can go on when the user wants.
+        if (e.interrupted && typeof e.unsaid === "string" && e.unsaid.trim()) this.unsaid = e.unsaid.trim();
         break;
       case "nothing":
         this.history = [];
+        this.unsaid = "";
         this.state = "idle";
         this.level = 0;
         break;
@@ -255,6 +258,8 @@ class Voice {
 
   /** The talk so far ("Hey Jagnar" and its follow-ups), so a follow-up question is understood; cleared when quiet. */
   history: { user: string; said: string }[] = [];
+  /** What it was saying when the user cut in and has not said yet (B2); cleared when it goes on or the talk ends. */
+  unsaid = "";
 
   /**
    * What words said after "Hey Jagnar" ask for, by their meaning (any language), in one model call: an answer said
@@ -271,7 +276,7 @@ class Voice {
     // followed (owner, 2026-12-01).
     const code = this.status?.settings.speak_lang || "en";
     const language = SPEAK_LANGS.find(([c]) => c === code)?.[1] ?? "English";
-    const prompt = `${past ? `The talk so far:\n${past}\n\n` : ""}The user is working in: ${place || "no project"}.\nThe user's language: ${language}.\nThe user says now: ${text}`;
+    const prompt = `${past ? `The talk so far:\n${past}\n\n` : ""}The user is working in: ${place || "no project"}.\nThe user's language: ${language}.${this.unsaid ? `\nYou were saying this out loud when the user cut in; not said yet: ${this.unsaid}` : ""}\nThe user says now: ${text}`;
     let raw: string;
     try {
       // Free models when there are any; else the user's own agent (Claude Code), asked once with no tools.
@@ -285,6 +290,7 @@ class Voice {
     }
     const r = parseReply(raw);
     if (r.do === "answer") this.history.push({ user: text, said: r.say });
+    if (r.do === "end") this.unsaid = "";
     return r;
   }
 
@@ -310,6 +316,7 @@ export function spellingOf(text: string): string | null {
 
 export type VoiceReply =
   | { do: "answer"; say: string }
+  | { do: "go_on" }
   | { do: "read_on" }
   | { do: "read_off" }
   | { do: "chat"; message: string }
@@ -319,6 +326,8 @@ export type VoiceReply =
 export const VOICE_SYSTEM = `You are Qanuvi, a voice assistant on the user's computer. The user just spoke to you. Reply with one JSON object only:
 {"do":"answer","say":"..."} to answer them out loud: short, plain spoken words, no markdown, no lists, no code. Always in the user's language given below, whatever language or script the words came in, unless they clearly ask you to use another language. This is the usual reply.
 The words come from a speech listener that can mishear: speech may arrive in a wrong script or as words that make no sense. Then say, in the user's language, that you did not catch it and ask them to say it again; never answer in that wrong language.
+{"do":"go_on"} only if you were cut off ("not said yet" below) and they want you to carry on with it (go on, continue, sorry carry on, or yes when you offered to go on).
+If they cut in with something new, answer that; when something is still not said, end with a short offer to go on.
 {"do":"end","say":"..."} if they are done talking or ask you to stop listening (stop, that's all, bye, thanks that's it); say is a short goodbye.
 {"do":"read_on"} only if they ask to have the chat's replies read aloud from now on.
 {"do":"read_off"} only if they ask to stop reading the chat's replies aloud.
@@ -333,6 +342,7 @@ export function parseReply(raw: string): VoiceReply {
       const v = JSON.parse(raw.slice(from, to + 1)) as Record<string, unknown>;
       const say = typeof v.say === "string" ? v.say.trim() : "";
       const message = typeof v.message === "string" ? v.message.trim() : "";
+      if (v.do === "go_on") return { do: "go_on" };
       if (v.do === "read_on") return { do: "read_on" };
       if (v.do === "read_off") return { do: "read_off" };
       if (v.do === "end") return { do: "end", say: say || "OK." };
