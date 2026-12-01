@@ -268,10 +268,12 @@ export type VoiceReply =
   | { do: "read_on" }
   | { do: "read_off" }
   | { do: "chat"; message: string }
+  | { do: "end"; say: string }
   | { do: "fail"; say: string };
 
 export const VOICE_SYSTEM = `You are Qanuvi, a voice assistant on the user's computer. The user just spoke to you. Reply with one JSON object only:
 {"do":"answer","say":"..."} to answer them out loud: short, plain spoken words, no markdown, no lists, no code, in the language they spoke. This is the usual reply.
+{"do":"end","say":"..."} if they are done talking or ask you to stop listening (stop, that's all, bye, thanks that's it); say is a short goodbye.
 {"do":"read_on"} only if they ask to have the chat's replies read aloud from now on.
 {"do":"read_off"} only if they ask to stop reading the chat's replies aloud.
 {"do":"chat","message":"..."} only if they ask to write or send something into the chat, or ask the coding agent to do work in the project; message is what goes to the chat, in their words.`;
@@ -287,6 +289,7 @@ export function parseReply(raw: string): VoiceReply {
       const message = typeof v.message === "string" ? v.message.trim() : "";
       if (v.do === "read_on") return { do: "read_on" };
       if (v.do === "read_off") return { do: "read_off" };
+      if (v.do === "end") return { do: "end", say: say || "OK." };
       if (v.do === "chat" && message) return { do: "chat", message };
       if (say) return { do: "answer", say };
     } catch {

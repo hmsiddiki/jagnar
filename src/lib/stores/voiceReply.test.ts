@@ -19,6 +19,11 @@ describe("what the voice assistant does with the model's reply", () => {
     expect(parseReply('{"do":"read_off"}')).toEqual({ do: "read_off" });
   });
 
+  it("ends the talk when the user is done", () => {
+    expect(parseReply('{"do":"end","say":"Bye, boss."}')).toEqual({ do: "end", say: "Bye, boss." });
+    expect(parseReply('{"do":"end"}')).toEqual({ do: "end", say: "OK." });
+  });
+
   it("sends to the chat only with a message", () => {
     expect(parseReply('{"do":"chat","message":"Add a test for the cart"}')).toEqual({
       do: "chat",

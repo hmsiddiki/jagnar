@@ -352,6 +352,12 @@
   /** Words said after "Hey Qanuvi": answered out loud; the chat gets them only when the user asks for it. */
   async function spoken(text: string) {
     const r = await voice.respond(text, project && !project.missing ? project.name : "");
+    if (r.do === "end") {
+      // The user is done: a short goodbye, then it waits for "Hey Qanuvi" again.
+      voice.history = [];
+      void voice.speak(r.say, false).catch(() => {});
+      return;
+    }
     if (r.do === "answer" || r.do === "fail") {
       void voice.speak(r.say, r.do === "answer").catch(() => {});
       return;
