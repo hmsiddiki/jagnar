@@ -94,7 +94,7 @@ pub fn feature_of(cmd: &str, args: &Value) -> Option<Feature> {
         "plan_run_start" | "plan_run_finish" => Some(Feature::Plans),
         "remote_connect" | "remote_pair" | "relay_pair_start" => Some(Feature::Machines),
         "remote_call" if !stops(innermost(cmd, args)) => Some(Feature::Machines),
-        "voice_listen" | "voice_speak" | "voice_try" | "voice_think" => Some(Feature::Voice),
+        "voice_listen" | "voice_speak" | "voice_try" | "voice_think" | "voice_answer" | "voice_warm" => Some(Feature::Voice),
         "voice_set" if args["values"]["on"] == true => Some(Feature::Voice),
         _ => None,
     }

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { runVoiceAction } from "$lib/voiceActions";
   import { contextMenu, copyText } from "$lib/stores/contextMenu.svelte";
   import AttachMenu from "./AttachMenu.svelte";
   import { clipboardFiles, pasteMayHoldPicture, pastedAttachments, pngFile } from "$lib/agent/paste";
@@ -325,12 +326,15 @@
       if (e.ev === "listening") {
         const why = String(e.why ?? "");
         // Teaching the wake word (Settings, Voice): what is heard is the user saying the name, not a question.
+        // A talk starts (the name, the microphone button or a follow-up): the thinking session gets ready (S2).
+        if ((why === "wake" || why === "button" || why === "followup") && myWindow === "main") voice.warm();
         if (why === "teach") listenFor = { kind: "dictate", window: "teach" };
         else if (why.startsWith("dictate:")) listenFor = { kind: "dictate", window: why.slice(8) };
         else if (why === "wake" || !listenFor) listenFor = { kind: "talk", window: "main" };
         dictating = listenFor.kind === "dictate" && listenFor.window === myWindow;
       } else if (e.ev === "wake") {
         listenFor = { kind: "talk", window: "main" };
+        if (myWindow === "main") voice.warm();
         dictating = false;
       } else if (e.ev === "heard") {
         // Heard with the window closed: Jagnar opened, and the main window takes it.
@@ -383,7 +387,14 @@
       return;
     }
     if (r.do === "answer" || r.do === "fail") {
-      void voice.speak(r.say, r.do === "answer").catch(() => {});
+      // An answer from the warm session was already spoken while it was written (S3).
+      if (!(r.do === "answer" && r.spoken)) void voice.speak(r.say, r.do === "answer").catch(() => {});
+      return;
+    }
+    if (r.do === "app") {
+      // A1: done in the app with the same calls its buttons make, then a short confirmation.
+      const done = runVoiceAction(r.action);
+      void voice.speak(done ? r.say || "Done." : "I cannot open that here.", false).catch(() => {});
       return;
     }
     if (r.do === "read_on" || r.do === "read_off") {

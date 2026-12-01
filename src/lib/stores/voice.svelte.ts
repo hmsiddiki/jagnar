@@ -3,6 +3,7 @@
  * the window follows what it says (wake, listening, heard, speaking, idle, the setup's progress), sends it commands
  * (listen, speak, stop, mute) and keeps its settings (Settings, Voice). Every window follows the same voice.
  */
+import { actionsForVoice } from "$lib/voiceActions";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { callThisPc, onThisPcLinkEnd } from "$lib/remote";
 import { plainGate } from "$lib/gate";
@@ -266,7 +267,15 @@ class Voice {
    * out loud (the usual), reading the chat's replies aloud switched on or off, or a message the user wants in the
    * chat (written there, or work for the agent). Nothing goes to the chat unless the user asks for it.
    */
-  async respond(text: string, place: string, chat = ""): Promise<VoiceReply> {
+  /** S2: the thinking session starts while the user is still talking (woken by name or the microphone button). */
+  warm(): void {
+    void callThisPc<void>("voice_warm", { system: VOICE_SYSTEM }).catch(() => {});
+  }
+
+  /** How long the last answers took (S1): until the first words were spoken, and in all. */
+  timing = $state<{ firstWordsMs: number; totalMs: number }[]>([]);
+
+  async respond(text: string, place: string, chat = ""): Promise<VoiceReply & { spoken?: boolean }> {
     const past = this.history
       .slice(-6)
       .map((h) => `User: ${h.user}\nJagnar: ${h.said}`)
@@ -276,19 +285,37 @@ class Voice {
     // followed (owner, 2026-12-01).
     const code = this.status?.settings.speak_lang || "en";
     const language = SPEAK_LANGS.find(([c]) => c === code)?.[1] ?? "English";
-    const prompt = `${past ? `The talk so far:\n${past}\n\n` : ""}The user is working in: ${place || "no project"}.${chat ? `\nThe chat open on the screen, newest last (what the user and the coding agent said):\n${chat}\n` : ""}\nThe user's language: ${language}.${this.unsaid ? `\nYou were saying this out loud when the user cut in; not said yet: ${this.unsaid}` : ""}\nThe user says now: ${text}`;
+    const prompt = `${past ? `The talk so far:\n${past}\n\n` : ""}The user is working in: ${place || "no project"}.${chat ? `\nThe chat open on the screen, newest last (what the user and the coding agent said):\n${chat}\n` : ""}\nThe user's language: ${language}.${this.unsaid ? `\nYou were saying this out loud when the user cut in; not said yet: ${this.unsaid}` : ""}\n
+What you can open in the app (id: what it opens):
+${actionsForVoice()}
+The user says now: ${text}`;
     let raw: string;
+    let spoken = false;
     try {
-      // Free models when there are any; else the user's own agent (Claude Code), asked once with no tools.
+      // S2/S3: the warm Claude Code session first (its answer is spoken while it is written); without Claude Code,
+      // or when it fails, the free models set up in Settings, Models.
       try {
-        raw = (await freeDecide(VOICE_SYSTEM, prompt)).text;
-      } catch {
-        raw = await callThisPc<string>("voice_think", { system: VOICE_SYSTEM, prompt });
+        const a = await callThisPc<{ raw: string; spoken: boolean; firstWordsMs: number; totalMs: number }>("voice_answer", {
+          system: VOICE_SYSTEM,
+          prompt,
+          id: String(Date.now()),
+          thenListen: true,
+        });
+        raw = a.raw;
+        spoken = a.spoken;
+        this.timing = [...this.timing.slice(-9), { firstWordsMs: a.firstWordsMs, totalMs: a.totalMs }];
+      } catch (warmErr) {
+        try {
+          raw = (await freeDecide(VOICE_SYSTEM, prompt)).text;
+        } catch {
+          throw warmErr;
+        }
       }
     } catch (e) {
       return { do: "fail", say: `I could not think about that: ${e instanceof Error ? e.message : String(e)}` };
     }
-    const r = parseReply(raw);
+    const r: VoiceReply & { spoken?: boolean } = { ...parseReply(raw), spoken };
+    if (spoken && r.do === "answer") this.said = r.say;
     if (r.do === "answer") this.history.push({ user: text, said: r.say });
     if (r.do === "end") this.unsaid = "";
     return r;
@@ -320,6 +347,7 @@ export type VoiceReply =
   | { do: "read_on" }
   | { do: "read_off" }
   | { do: "chat"; message: string }
+  | { do: "app"; action: string; say: string }
   | { do: "end"; say: string }
   | { do: "fail"; say: string };
 
@@ -331,7 +359,8 @@ If they cut in with something new, answer that; when something is still not said
 {"do":"end","say":"..."} if they are done talking or ask you to stop listening (stop, that's all, bye, thanks that's it); say is a short goodbye.
 {"do":"read_on"} only if they ask to have the chat's replies read aloud from now on.
 {"do":"read_off"} only if they ask to stop reading the chat's replies aloud.
-{"do":"chat","message":"..."} only if they ask to write or send something into the chat, or ask the coding agent to do work in the project; message is what goes to the chat, in their words.`;
+{"do":"chat","message":"..."} only if they ask to write or send something into the chat, or ask the coding agent to do work in the project; message is what goes to the chat, in their words.
+{"do":"app","action":"...","say":"..."} if they ask to open, show or go to something in this app (settings or a part of it, a view, a project); action is exactly one id from "What you can open in the app" below; say is a very short confirmation in the user's language. If nothing on that list fits, answer instead and say what you can open.`;
 
 /** The model's reply, read leniently: anything that is not one of the JSON forms is an answer to say. */
 export function parseReply(raw: string): VoiceReply {
@@ -347,6 +376,7 @@ export function parseReply(raw: string): VoiceReply {
       if (v.do === "read_off") return { do: "read_off" };
       if (v.do === "end") return { do: "end", say: say || "OK." };
       if (v.do === "chat" && message) return { do: "chat", message };
+      if (v.do === "app" && typeof v.action === "string" && v.action.trim()) return { do: "app", action: v.action.trim(), say };
       if (say) return { do: "answer", say };
     } catch {
       /* not JSON: said as it is */

@@ -133,7 +133,7 @@ pub fn available(_data: &Path) -> Result<(), String> {
     }
 }
 
-fn no_window(c: &mut Command) {
+pub(crate) fn no_window(c: &mut Command) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

@@ -1849,6 +1849,47 @@ impl Master {
             "voice_stop" => self.voice.send(&json!({"cmd": "stop"})).map(|()| Value::Null),
             // The voice's answer from the paid agent when no free models are set up (the window asks).
             "voice_think" => to(crate::voice::think_with_agent(&self.dir, &s(args, "system"), &s(args, "prompt"))),
+            // S2: the voice was woken; its thinking session starts while the user talks.
+            "voice_warm" => {
+                if crate::voice_think::possible() {
+                    let (dir, system) = (self.dir.clone(), s(args, "system"));
+                    std::thread::spawn(move || crate::voice_think::warm_up(&dir, &system));
+                }
+                Ok(Value::Null)
+            }
+            // S2/S3: the answer from the warm session, its "say" spoken sentence by sentence while it is written.
+            // Gives {raw, spoken}; without Claude Code an error, and the window asks its free models instead.
+            "voice_answer" => {
+                if !crate::voice_think::possible() {
+                    return Err("no warm thinker here".into());
+                }
+                let (id, then_listen) = (s(args, "id"), b(args, "thenListen"));
+                let mut said = 0usize;
+                let mut started = false;
+                let started_at = std::time::Instant::now();
+                let mut first_words_ms = 0u128;
+                let raw = crate::voice_think::answer(&self.dir, &s(args, "system"), &s(args, "prompt"), |text| {
+                    let Some((say, done)) = crate::voice_think::say_so_far(text) else { return };
+                    let end = if done { say.len() } else { crate::voice_think::sentences_end(&say) };
+                    if end <= said {
+                        return;
+                    }
+                    let part = crate::voice_think::plain(&say[said..end]);
+                    said = end;
+                    let cmd = if started {
+                        json!({"cmd": "more", "id": id, "text": part, "last": done})
+                    } else {
+                        first_words_ms = started_at.elapsed().as_millis();
+                        json!({"cmd": "speak", "id": id, "text": part, "then_listen": then_listen, "more": !done})
+                    };
+                    started = self.voice.send(&cmd).is_ok() || started;
+                })?;
+                if started {
+                    // The last words, in case the answer's end was never seen as complete.
+                    let _ = self.voice.send(&json!({"cmd": "more", "id": id, "text": "", "last": true}));
+                }
+                Ok(json!({"raw": raw, "spoken": started, "firstWordsMs": first_words_ms, "totalMs": started_at.elapsed().as_millis()}))
+            }
             "voice_mute" => self.voice.set_muted(b(args, "on")).map(|()| Value::Null),
             _ => Err(format!("This master does not know the command {cmd}.")),
         }

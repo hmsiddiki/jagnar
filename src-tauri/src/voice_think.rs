@@ -1,0 +1,292 @@
+//! The voice's thinking, fast (S2/S3): one Claude Code session kept running for the voice (the quick model, no tools,
+//! no MCP servers, in a folder of its own), asked line by line in stream-json. A cold start costs several seconds;
+//! a warm answer's first words come in about a second. The session starts when the user wakes the voice, so it is
+//! ready by the time they finish talking, and ends after ten quiet minutes (or after many turns, to stay small).
+//! The answer is read as it is written: the sentences of its "say" are handed to the speaker one by one.
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{Mutex, OnceLock, mpsc};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+/// A session quiet this long is ended (its memory goes back).
+const IDLE: Duration = Duration::from_secs(600);
+/// A session this many answers old is started again (each answer adds to what it carries).
+const MAX_TURNS: u32 = 24;
+/// The longest one answer may take.
+const ANSWER_LIMIT: Duration = Duration::from_secs(60);
+
+struct Warm {
+    child: Child,
+    stdin: ChildStdin,
+    lines: mpsc::Receiver<String>,
+    system: String,
+    turns: u32,
+    last: Instant,
+}
+
+impl Drop for Warm {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn slot() -> &'static Mutex<Option<Warm>> {
+    static SLOT: OnceLock<Mutex<Option<Warm>>> = OnceLock::new();
+    SLOT.get_or_init(|| {
+        // One watcher for the whole run: a quiet session is ended.
+        std::thread::spawn(|| {
+            loop {
+                std::thread::sleep(Duration::from_secs(30));
+                let mut g = slot().lock().unwrap_or_else(|e| e.into_inner());
+                if g.as_ref().is_some_and(|w| w.last.elapsed() >= IDLE) {
+                    *g = None;
+                }
+            }
+        });
+        Mutex::new(None)
+    })
+}
+
+/// Whether the warm path can be used here (Claude Code is installed).
+pub fn possible() -> bool {
+    crate::agent::find_claude().is_some()
+}
+
+fn spawn(data: &Path, system: &str) -> Result<Warm, String> {
+    let program = crate::agent::find_claude().ok_or("Claude Code is not installed.")?;
+    let dir = crate::voice::home(data).join("think");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let mut c = Command::new(program);
+    c.current_dir(&dir)
+        .args([
+            "-p",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--include-partial-messages",
+            "--model",
+            "haiku",
+            "--tools",
+            "",
+            "--strict-mcp-config",
+        ])
+        .arg("--system-prompt")
+        .arg(system)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    crate::voice::no_window(&mut c);
+    let mut child = c.spawn().map_err(|e| format!("Claude Code did not start: {e}"))?;
+    let stdin = child.stdin.take().ok_or("Claude Code took no input.")?;
+    let stdout = child.stdout.take().ok_or("Claude Code gave no output.")?;
+    let (tx, lines) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    Ok(Warm { child, stdin, lines, system: system.to_string(), turns: 0, last: Instant::now() })
+}
+
+/// The session for `system`, started (again) when there is none, it ended, it was for another system prompt, or it
+/// has grown old.
+fn ensure<'a>(g: &'a mut Option<Warm>, data: &Path, system: &str) -> Result<&'a mut Warm, String> {
+    let fresh = match g.as_mut() {
+        Some(w) => w.system != system || w.turns >= MAX_TURNS || !matches!(w.child.try_wait(), Ok(None)),
+        None => true,
+    };
+    if fresh {
+        *g = None;
+        *g = Some(spawn(data, system)?);
+    }
+    let w = g.as_mut().unwrap();
+    w.last = Instant::now();
+    Ok(w)
+}
+
+/// Starts the session now (the user woke the voice), so the answer does not wait for it. Errors are left for the
+/// answer to report.
+pub fn warm_up(data: &Path, system: &str) {
+    let mut g = slot().lock().unwrap_or_else(|e| e.into_inner());
+    let _ = ensure(&mut g, data, system);
+}
+
+/// One answer: `prompt` to the warm session; `on_text` gets the whole text written so far each time more comes.
+/// Gives the finished text.
+pub fn answer(data: &Path, system: &str, prompt: &str, mut on_text: impl FnMut(&str)) -> Result<String, String> {
+    let mut g = slot().lock().unwrap_or_else(|e| e.into_inner());
+    let w = ensure(&mut g, data, system)?;
+    // Lines left from an answer that was given up on belong to nothing now.
+    while w.lines.try_recv().is_ok() {}
+    let line = json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": prompt}]}});
+    if writeln!(w.stdin, "{line}").and_then(|()| w.stdin.flush()).is_err() {
+        *g = None;
+        return Err("Claude Code stopped; ask again.".into());
+    }
+    w.turns += 1;
+    let deadline = Instant::now() + ANSWER_LIMIT;
+    let mut text = String::new();
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let line = match w.lines.recv_timeout(left) {
+            Ok(l) => l,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                *g = None;
+                return Err("Claude Code took too long to answer.".into());
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                *g = None;
+                return Err("Claude Code stopped; ask again.".into());
+            }
+        };
+        let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+        match v["type"].as_str() {
+            Some("stream_event") => {
+                if v["event"]["delta"]["type"] == "text_delta" {
+                    if let Some(t) = v["event"]["delta"]["text"].as_str() {
+                        text.push_str(t);
+                        on_text(&text);
+                    }
+                }
+            }
+            Some("result") => {
+                w.last = Instant::now();
+                if v["is_error"].as_bool() == Some(true) {
+                    let why = v["result"].as_str().unwrap_or("").chars().take(300).collect::<String>();
+                    return Err(if why.is_empty() { "Claude Code gave no answer.".into() } else { why });
+                }
+                let full = v["result"].as_str().map(str::to_string).unwrap_or(text);
+                return if full.trim().is_empty() { Err("Claude Code gave no answer.".into()) } else { Ok(full) };
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The "say" of an answer that is still being written (`{"do":"answer","say":"..."}`): what is there so far, and
+/// whether it is complete. None while it is not (or not yet seen to be) an answer to say.
+pub fn say_so_far(text: &str) -> Option<(String, bool)> {
+    let do_at = text.find("\"do\"")?;
+    let after_do = &text[do_at + 4..];
+    let q = after_do.find('"')?;
+    let rest = &after_do[q + 1..];
+    let end = rest.find('"')?;
+    if &rest[..end] != "answer" {
+        return None;
+    }
+    let say_at = text.find("\"say\"")?;
+    let after = text[say_at + 5..].trim_start();
+    let after = after.strip_prefix(':')?.trim_start();
+    let body = after.strip_prefix('"')?;
+    let mut out = String::new();
+    let mut chars = body.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return Some((out, true)),
+            '\\' => match chars.next() {
+                Some('n') | Some('r') | Some('t') => out.push(' '),
+                Some('u') => {
+                    let hex: String = chars.by_ref().take(4).collect();
+                    if hex.len() < 4 {
+                        return Some((out, false));
+                    }
+                    if let Some(ch) = u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
+                        out.push(ch);
+                    }
+                }
+                Some(other) => out.push(other),
+                None => return Some((out, false)),
+            },
+            c => out.push(c),
+        }
+    }
+    Some((out, false))
+}
+
+/// Where the last finished sentence in `say` ends (after its . ! ? and the space that follows), 0 when none is.
+pub fn sentences_end(say: &str) -> usize {
+    let mut end = 0;
+    let mut prev_stop = false;
+    for (i, c) in say.char_indices() {
+        if prev_stop && c.is_whitespace() {
+            end = i;
+        }
+        prev_stop = matches!(c, '.' | '!' | '?' | '।' | '。' | '？' | '！' | '؟');
+    }
+    end
+}
+
+/// Plain words for the speaker (an answer should have none of these marks; a stray one is not read out).
+pub fn plain(text: &str) -> String {
+    text.chars().filter(|c| !matches!(c, '*' | '_' | '#' | '`' | '>')).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_say_of_an_answer_is_read_while_it_is_written() {
+        assert_eq!(say_so_far(r#"{"do":"ans"#), None);
+        assert_eq!(say_so_far(r#"{"do":"answer","sa"#), None);
+        assert_eq!(say_so_far(r#"{"do":"answer","say":"It is four. A"#), Some(("It is four. A".into(), false)));
+        assert_eq!(
+            say_so_far(r#"{"do": "answer", "say": "He said \"hi\". Done."}"#),
+            Some(("He said \"hi\". Done.".into(), true))
+        );
+        assert_eq!(say_so_far(r#"{"do":"answer","say":"café \u09"#), Some(("café ".into(), false)));
+        assert_eq!(say_so_far(r#"{"do":"chat","message":"x"}"#), None);
+        assert_eq!(say_so_far(r#"{"do":"end","say":"Bye."}"#), None);
+    }
+
+    #[test]
+    fn finished_sentences_are_found_in_any_script() {
+        assert_eq!(sentences_end("It is four"), 0);
+        assert_eq!(sentences_end("It is four. And"), 11);
+        assert_eq!(sentences_end("Yes! Is it? Maybe"), 11);
+        let bn = "এটা চার। আর";
+        assert_eq!(&bn[..sentences_end(bn)], "এটা চার।");
+        assert_eq!(sentences_end("Version 1.5 is out"), 0);
+    }
+}
+
+#[cfg(test)]
+mod live {
+    /// A real Claude Code session (needs Claude Code signed in): two questions, the second one warm.
+    /// cargo test --lib voice_think::live -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn a_warm_session_answers_fast_and_streams_the_say() {
+        let dir = std::env::temp_dir().join("jagnar-voice-think-live");
+        let system = r#"Reply with one JSON object only: {"do":"answer","say":"..."}: short plain spoken words."#;
+        for q in ["What is 2 plus 2? Answer in two short sentences.", "And 3 times 3? Two short sentences."] {
+            let t = std::time::Instant::now();
+            let mut first = None;
+            let mut parts = Vec::new();
+            let mut said = 0;
+            let raw = super::answer(&dir, system, q, |text| {
+                if let Some((say, done)) = super::say_so_far(text) {
+                    let end = if done { say.len() } else { super::sentences_end(&say) };
+                    if end > said {
+                        first.get_or_insert(t.elapsed());
+                        parts.push(say[said..end].to_string());
+                        said = end;
+                    }
+                }
+            })
+            .unwrap();
+            println!("{q} -> first words {:?}, all {:?}: {parts:?} / {raw}", first, t.elapsed());
+            assert!(!parts.is_empty(), "nothing streamed: {raw}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

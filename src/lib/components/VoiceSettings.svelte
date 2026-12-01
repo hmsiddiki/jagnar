@@ -132,6 +132,13 @@
 
   {#if voice.error}<p class="intro warn" role="alert">{voice.error}</p>{/if}
 
+  {#if voice.timing.length}
+    {@const last = voice.timing[voice.timing.length - 1]}
+    <p class="intro muted">
+      Last answer: first words after {(last.firstWordsMs / 1000).toFixed(1)} s, finished thinking after {(last.totalMs / 1000).toFixed(1)} s.
+    </p>
+  {/if}
+
   {#if s}
     <div class="card" class:off={!s.on}>
       <label class="row check">

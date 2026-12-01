@@ -45,4 +45,12 @@ describe("what the voice assistant does with the model's reply", () => {
     expect(parseReply("**It is** four.")).toEqual({ do: "answer", say: "It is four." });
     expect(parseReply("")).toEqual({ do: "answer", say: "Sorry, I have no answer for that." });
   });
+  it("reads an app action (A1) and refuses one without an action", () => {
+    expect(parseReply('{"do":"app","action":"settings:voice","say":"Opening voice settings."}')).toEqual({
+      do: "app",
+      action: "settings:voice",
+      say: "Opening voice settings.",
+    });
+    expect(parseReply('{"do":"app","say":"Done."}')).toEqual({ do: "answer", say: "Done." });
+  });
 });

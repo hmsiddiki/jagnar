@@ -3,7 +3,8 @@
 //! to it with one JSON object per line on stdin; it answers the same way on stdout.
 //!
 //! Commands: {"cmd":"listen","why":"button"}, {"cmd":"speak","id":"1","text":"...","then_listen":true},
-//! {"cmd":"stop"}, {"cmd":"mute","on":true}, {"cmd":"config", ...Settings fields}, {"cmd":"quit"}.
+//! {"cmd":"more","id":"1","text":"...","last":false} (S3: more of an answer that is still being written; "speak" with
+//! "more":true starts it), {"cmd":"stop"}, {"cmd":"mute","on":true}, {"cmd":"config", ...Settings fields}, {"cmd":"quit"}.
 //! Events: ready, wake, listening, speech, level, heard, nothing, speaking, spoke, idle, muted, error.
 //!
 //! The microphone is open only while it is needed: while the wake word is on (and not muted), or while listening.
@@ -105,6 +106,18 @@ enum Cmd {
         text: String,
         #[serde(default)]
         then_listen: bool,
+        /// S3: more of this answer follows ("more" commands); it does not end when these sentences run out.
+        #[serde(default)]
+        more: bool,
+    },
+    /// S3: the next sentences of the answer being spoken; "last" when the answer is complete.
+    More {
+        #[serde(default)]
+        id: String,
+        #[serde(default)]
+        text: String,
+        #[serde(default)]
+        last: bool,
     },
     Stop,
     Mute {
@@ -142,7 +155,8 @@ enum Mode {
     },
     /// What was heard went to Jagnar; waiting for its answer.
     Waiting { since: Instant },
-    Speaking { id: String, left: VecDeque<String>, then_listen: bool, talk_since: Option<Instant> },
+    /// `open_until`: more of the answer is still coming (S3); it stops waiting for it at that time.
+    Speaking { id: String, left: VecDeque<String>, then_listen: bool, talk_since: Option<Instant>, open_until: Option<Instant> },
 }
 
 enum Out {
@@ -411,7 +425,8 @@ pub fn run(opts: Options) -> Result<(), String> {
         }
 
         // Speaking: make the next sentence before the last one runs out; notice the end.
-        if let Mode::Speaking { id, left, then_listen, .. } = &mut mode {
+        if let Mode::Speaking { id, left, then_listen, open_until, .. } = &mut mode {
+            let waiting_more = open_until.is_some_and(|t| Instant::now() < t);
             let o = out.get_or_insert_with(|| new_out(&s, opts.no_speaker, mouth.rate));
             if !left.is_empty() && o.left_secs() < 1.0 {
                 let text = left.pop_front().unwrap();
@@ -428,7 +443,7 @@ pub fn run(opts: Options) -> Result<(), String> {
                     out_env.push_back((start + Duration::from_millis(80 * i as u64), (rms * 5.0).min(1.0)));
                 }
                 play_clock = start + Duration::from_secs_f32(samples.len() as f32 / mouth.rate as f32);
-            } else if left.is_empty() && o.done() {
+            } else if left.is_empty() && o.done() && !waiting_more {
                 emit(json!({"ev": "spoke", "id": id, "interrupted": false}));
                 let follow = *then_listen;
                 out = None;
@@ -486,6 +501,15 @@ pub fn run(opts: Options) -> Result<(), String> {
                 s = n;
                 emit(json!({"ev": "config", "ok": true}));
             }
+            Msg::Cmd(Cmd::More { id, text, last }) => {
+                // Only for the answer being spoken now; one cut off or replaced lets it go.
+                if let Mode::Speaking { id: now, left, open_until, .. } = &mut mode {
+                    if *now == id {
+                        left.extend(engine::sentences(&text));
+                        *open_until = (!last).then(|| Instant::now() + MORE_WAIT);
+                    }
+                }
+            }
             Msg::Cmd(Cmd::Stop) => {
                 if let Mode::Speaking { id, .. } = &mode {
                     emit(json!({"ev": "spoke", "id": id, "interrupted": true}));
@@ -508,10 +532,10 @@ pub fn run(opts: Options) -> Result<(), String> {
                 vad.reset();
                 mode = listening(if why.is_empty() { "button" } else { &why });
             }
-            Msg::Cmd(Cmd::Speak { id, text, then_listen }) => {
+            Msg::Cmd(Cmd::Speak { id, text, then_listen, more }) => {
                 let left: VecDeque<String> = engine::sentences(&text).into();
                 emit(json!({"ev": "speaking", "id": id}));
-                if left.is_empty() {
+                if left.is_empty() && !more {
                     emit(json!({"ev": "spoke", "id": id, "interrupted": false}));
                     mode = if then_listen { listening("followup") } else { idle() };
                     continue;
@@ -521,7 +545,8 @@ pub fn run(opts: Options) -> Result<(), String> {
                 }
                 out = None;
                 vad.reset();
-                mode = Mode::Speaking { id, left, then_listen, talk_since: None };
+                let open_until = more.then(|| Instant::now() + MORE_WAIT);
+                mode = Mode::Speaking { id, left, then_listen, talk_since: None, open_until };
             }
             Msg::Audio(a) => {
                 if muted {
@@ -568,6 +593,7 @@ pub fn run(opts: Options) -> Result<(), String> {
                                         left: VecDeque::from([text]),
                                         then_listen: true,
                                         talk_since: None,
+                                        open_until: None,
                                     }
                                 } else {
                                     // Said with the name: the rest of the talk is collected after it, the same
@@ -704,7 +730,14 @@ pub fn run(opts: Options) -> Result<(), String> {
                             *last_end = Some(Instant::now());
                             emit(json!({"ev": "partial", "text": parts.join(" ")}));
                         }
-                        let wait = Duration::from_millis(s.pause_ms.saturating_sub((s.end_silence * 1000.0) as u64).max(150));
+                        // S4: a sentence that ends like a finished one (. ? ! in any script) is answered at once;
+                        // the user's "pause before it answers" is for talk that sounds unfinished.
+                        let finished = parts.last().is_some_and(|t| t.trim_end().ends_with(['.', '?', '!', '।', '。', '？', '！', '؟']));
+                        let wait = if finished {
+                            Duration::from_millis(150)
+                        } else {
+                            Duration::from_millis(s.pause_ms.saturating_sub((s.end_silence * 1000.0) as u64).max(150))
+                        };
                         if !parts.is_empty() && !vad.speaking() && last_end.is_some_and(|t| t.elapsed() >= wait) {
                             emit(json!({"ev": "heard", "text": parts.join(" "), "lang": lang.clone()}));
                             mode = Mode::Waiting { since: Instant::now() };
@@ -729,6 +762,9 @@ fn new_out(s: &Settings, no_speaker: bool, rate: i32) -> Out {
         }
     }
 }
+
+/// S3: how long a spoken answer waits for its next sentences before it ends anyway.
+const MORE_WAIT: Duration = Duration::from_secs(20);
 
 const CHIME_RATE: i32 = 24000;
 
