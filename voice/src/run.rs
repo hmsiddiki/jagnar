@@ -47,6 +47,9 @@ pub struct Settings {
     pub user_name: String,
     /// "simple" (the small listener in the first download) or "extended" (the bigger one, fetched when chosen).
     pub listener: String,
+    /// Hearing online with the user's own key: "groq" or "deepgram"; empty = this computer's listener (cloud.rs).
+    /// The local listener stays the fallback.
+    pub online: String,
     /// Take room noise out of the microphone (older setting; `noise` wins when set).
     pub denoise: bool,
     /// Clean room noise: "off", "light" (RNNoise) or "strong" (DPDFNet, fetched when chosen); empty = from `denoise`.
@@ -81,6 +84,7 @@ impl Default for Settings {
             quiet_ms: 8000,
             user_name: String::new(),
             listener: "simple".into(),
+            online: String::new(),
             denoise: true,
             noise: String::new(),
             keep_heard: false,
@@ -122,6 +126,13 @@ enum Cmd {
     Stop,
     Mute {
         on: bool,
+    },
+    /// The online listeners' keys (kept in memory only).
+    Keys {
+        #[serde(default)]
+        deepgram: String,
+        #[serde(default)]
+        groq: String,
     },
     Config(Settings),
     Quit,
@@ -472,6 +483,7 @@ pub fn run(opts: Options) -> Result<(), String> {
             Msg::Eof => return Ok(()),
             Msg::Bad(e) => emit(json!({"ev": "error", "msg": format!("bad command: {e}")})),
             Msg::Cmd(Cmd::Quit) => return Ok(()),
+            Msg::Cmd(Cmd::Keys { deepgram, groq }) => crate::cloud::set_keys(&deepgram, &groq),
             Msg::Cmd(Cmd::Mute { on }) => {
                 muted = on;
                 if on {
@@ -569,7 +581,7 @@ pub fn run(opts: Options) -> Result<(), String> {
                         }
                         for piece in vad.feed(&a) {
                             keep(&models, &piece, &s);
-                            let found = wake_in(&mut ears, spot.as_ref(), &piece, &s.wake_words);
+                            let found = wake_in(&mut ears, spot.as_ref(), &piece, &s.wake_words, &Hearer::from(&s));
                             if s.debug && found.is_none() {
                                 let head = match ears.loaded() {
                                     Some(e) => e.hear(&piece[..piece.len().min((3 * RATE) as usize)]),
@@ -683,7 +695,7 @@ pub fn run(opts: Options) -> Result<(), String> {
                             }
                             by_voice
                                 || by_word
-                                || s.wake && pieces.iter().any(|p| wake_in(&mut ears, spot.as_ref(), p, &s.wake_words).is_some())
+                                || s.wake && pieces.iter().any(|p| wake_in(&mut ears, spot.as_ref(), p, &s.wake_words, &Hearer::local()).is_some())
                         };
                         if stop {
                             // What was not said yet (the cut sentence and the rest), so the answer can go on later.
@@ -724,7 +736,7 @@ pub fn run(opts: Options) -> Result<(), String> {
                             emit(json!({"ev": "speech"}));
                         }
                         // Each finished piece is read at once; the talk ends only after a longer pause.
-                        if let Some(h) = hear_pieces(&mut ears, pieces) {
+                        if let Some(h) = hear_pieces(&mut ears, pieces, &Hearer::from(&s)) {
                             parts.push(h.text);
                             *lang = h.lang;
                             *last_end = Some(Instant::now());
@@ -839,7 +851,7 @@ fn spotter(models: &Path, own_name: &str) -> Option<Spotter> {
     }
 }
 
-fn wake_in(ears: &mut WarmEars, spot: Option<&Spotter>, piece: &[f32], taught: &[String]) -> Option<engine::Heard> {
+fn wake_in(ears: &mut WarmEars, spot: Option<&Spotter>, piece: &[f32], taught: &[String], h: &Hearer) -> Option<engine::Heard> {
     let head_len = (3 * RATE) as usize;
     let mut found = None;
     // The written-name check runs only while the listener is in memory; waiting alone, the spotter wakes it.
@@ -864,12 +876,12 @@ fn wake_in(ears: &mut WarmEars, spot: Option<&Spotter>, piece: &[f32], taught: &
         }
         // The whole piece heard, the name taken off by its written shape; only when it is not written as the name is
         // the sound after the spotted name heard on its own (that cut can take a word: "what is" was lost once).
-        let mut whole = ears.get()?.hear(piece);
+        let mut whole = h.hear(ears, piece)?;
         whole.text = engine::without_tags(&whole.text);
         if let Some(rest) = engine::wake_split(&whole.text) {
             return Some(engine::Heard { text: rest, lang: whole.lang });
         }
-        let mut after = ears.get()?.hear(&piece[end..]);
+        let mut after = h.hear(ears, &piece[end..])?;
         after.text = engine::without_tags(&after.text);
         if engine::is_noise(&after.text) {
             after.text = String::new();
@@ -879,19 +891,58 @@ fn wake_in(ears: &mut WarmEars, spot: Option<&Spotter>, piece: &[f32], taught: &
     if piece.len() <= head_len {
         return Some(engine::Heard { text: rest, lang: head.lang });
     }
-    let mut full = ears.get()?.hear(piece);
+    let mut full = h.hear(ears, piece)?;
     full.text = engine::without_tags(&full.text);
     let text = engine::wake_split(&full.text).unwrap_or(full.text);
     Some(engine::Heard { text, lang: full.lang })
 }
 
+/// How a piece of speech becomes text: online with the user's key (Settings, Voice, Listener), or this computer's
+/// listener, which is also the fallback when the online one fails (said once, until it works again).
+struct Hearer {
+    online: String,
+    lang: String,
+    names: Vec<String>,
+}
+
+static ONLINE_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+impl Hearer {
+    fn from(s: &Settings) -> Hearer {
+        Hearer { online: s.online.clone(), lang: s.listen_lang.clone(), names: vec!["Jagnar".into(), s.wake_name.clone()] }
+    }
+
+    /// Always this computer's listener (what the speakers play back is never sent online).
+    fn local() -> Hearer {
+        Hearer { online: String::new(), lang: String::new(), names: Vec::new() }
+    }
+
+    fn hear(&self, ears: &mut WarmEars, samples: &[f32]) -> Option<engine::Heard> {
+        use std::sync::atomic::Ordering;
+        if let Some(key) = crate::cloud::key_for(&self.online) {
+            match crate::cloud::hear(&self.online, &key, samples, RATE as u32, &self.lang, &self.names) {
+                Ok(text) => {
+                    ONLINE_FAILED.store(false, Ordering::Relaxed);
+                    return Some(engine::Heard { text, lang: self.lang.clone() });
+                }
+                Err(e) => {
+                    if !ONLINE_FAILED.swap(true, Ordering::Relaxed) {
+                        emit(json!({"ev": "online_failed", "msg": e}));
+                    }
+                }
+            }
+        }
+        ears.get().map(|e| e.hear(samples))
+    }
+}
+
 /// Pieces of finished speech, heard; noise Whisper turns into "Thank you." is not something the user said.
-fn hear_pieces(ears: &mut WarmEars, pieces: Vec<Vec<f32>>) -> Option<engine::Heard> {
+fn hear_pieces(ears: &mut WarmEars, pieces: Vec<Vec<f32>>, h: &Hearer) -> Option<engine::Heard> {
     if pieces.is_empty() {
         return None;
     }
     let all: Vec<f32> = pieces.concat();
-    let mut heard = ears.get()?.hear(&all);
+    let mut heard = h.hear(ears, &all)?;
     heard.text = engine::without_tags(&heard.text);
     if engine::is_noise(&heard.text) {
         emit(json!({"ev": "noise", "text": heard.text}));
@@ -960,7 +1011,7 @@ pub fn hear(models: &Path, wavs: &[std::path::PathBuf], s: &Settings) -> Result<
         let t = Instant::now();
         let h = ears.get().ok_or("the listener did not load")?.hear(&samples);
         let ms = t.elapsed().as_millis() as u64;
-        let after = wake_in(&mut ears, spot.as_ref(), &samples, &s.wake_words).map(|w| w.text);
+        let after = wake_in(&mut ears, spot.as_ref(), &samples, &s.wake_words, &Hearer::from(s)).map(|w| w.text);
         let file = wav.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
         emit(json!({"ev": "heard", "file": file, "text": h.text, "lang": h.lang, "wake": after.is_some(), "after_wake": after, "ms": ms}));
     }

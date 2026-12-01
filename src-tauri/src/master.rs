@@ -624,6 +624,10 @@ impl Master {
             }
             "model_key_set" => {
                 crate::model_keys::set(&s(args, "endpoint"), &s(args, "key"))?;
+                // An online listener's key goes to a running voice at once.
+                if matches!(s(args, "endpoint").as_str(), "deepgram" | "groq") && self.voice.running() {
+                    self.voice.send_keys();
+                }
                 Ok(Value::Null)
             }
             "models_list" => to(crate::llm::list_models(
@@ -1815,6 +1819,7 @@ impl Master {
                 keep.insert(crate::voice::SETTINGS_KEY.into(), now.clone());
                 crate::settings::set_many(&self.db, &keep)?;
                 if now["on"] == true {
+                    self.voice.keep_running();
                     // A model the settings need is not fetched yet (the extended listener for this language, the strong
                     // noise cleaner): the voice stops, fetches it, and starts again.
                     if self.voice.running() && !crate::voice::all_fetched(&self.dir, &now) {
@@ -1836,6 +1841,16 @@ impl Master {
                 .voice
                 .send(&json!({"cmd": "listen", "why": s(args, "why")}))
                 .map(|()| Value::Null),
+            // The chat's microphone, with the voice on or off.
+            "voice_dictate" => {
+                let me = self.me.get().cloned();
+                let open: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                    if let Some(m) = me.as_ref().and_then(|w| w.upgrade()) {
+                        m.open_app_at(None);
+                    }
+                });
+                self.voice.dictate(&self.dir, &self.voice_settings(), &s(args, "why"), open).map(|()| Value::Null)
+            }
             "voice_speak" => {
                 let text = if b(args, "raw") { s(args, "text") } else { crate::voice::speakable(&s(args, "text"), 700) };
                 self.voice

@@ -1,7 +1,8 @@
 <script lang="ts">
   /**
    * Settings → Voice (O4 V-A): This PC's voice assistant. Say "Hey Jagnar" (or click the mic in a chat), talk, and it
-   * answers out loud. Everything runs on this computer: nothing is heard by anyone else. Turning it on fetches the
+   * answers out loud. Hearing runs on this computer unless online hearing (the user's own key) is chosen; waiting for the
+   * wake word always does. Turning it on fetches the
    * voice once (the helper and its models, about 340 MB).
    */
   import { onMount } from "svelte";
@@ -17,6 +18,23 @@
   // Teach it my voice: the user says "Hey Jagnar" five times (close, and from where they sit); how the listener writes
   // each one is kept, so their own way of saying the name wakes it.
   const TIMES = 5;
+  // Online hearing (Settings, Voice, Hearing your words): which keys This PC has, and the one being typed.
+  let keyHave = $state<Record<string, boolean>>({});
+  let keyText = $state("");
+  async function loadKeys() {
+    keyHave = { groq: await voice.hasKey("groq"), deepgram: await voice.hasKey("deepgram") };
+  }
+  async function saveKey(p: "groq" | "deepgram") {
+    try {
+      await voice.setKey(p, keyText.trim());
+      keyText = "";
+      await loadKeys();
+    } catch (e) {
+      voice.error = String(e);
+    }
+  }
+  onMount(() => void loadKeys());
+
   let teaching = $state(false);
   let taught = $state<string[]>([]);
   let teachNote = $state("");
@@ -98,8 +116,8 @@
 <h2>Voice</h2>
 <p class="intro">
   Say <strong>"Hey Jagnar"</strong> (said "JAG-nar") and talk: it goes to the chat. Replies are read aloud
-  when you ask for it. The microphone in the chat box types what you say into the box. It all runs on this computer: what
-  you say is not sent anywhere to be heard, only the words go to the model your chat uses.
+  when you ask for it. The microphone in the chat box types what you say into the box. The microphone works with the voice
+  on or off. Hearing runs on this computer unless you choose online hearing below; waiting for "Hey Jagnar" always stays here.
 </p>
 
 {#if st?.available}
@@ -258,11 +276,44 @@
       </div>
       <div class="row">
         <span>
-          <strong>Listening</strong>
+          <strong>Hearing your words</strong>
           <span class="muted">
-            Extended hears you better from a distance and with accents (Parakeet for English and European languages,
-            Omnilingual for Bangla and the rest); for the language below it fetches about {st.extendedMb} MB once and uses
-            more memory.
+            This computer: no key, works offline, uses more memory while you talk. Online with your own free key: hears
+            better and keeps this computer light; only what you say after the wake word or into the chat's microphone is
+            sent, waiting for "Hey Jagnar" stays here. When online hearing fails, this computer takes over.
+          </span>
+        </span>
+        <select value={s.online ?? ""} onchange={(e) => set({ online: e.currentTarget.value as VoiceSettings["online"] })}>
+          <option value="">This computer</option>
+          <option value="groq">Groq (online, free limits)</option>
+          <option value="deepgram">Deepgram (online, free credit)</option>
+        </select>
+      </div>
+      {#if s.online === "groq" || s.online === "deepgram"}
+        {@const online = s.online}
+        <div class="row">
+          <span>
+            <strong>{online === "groq" ? "Groq" : "Deepgram"} key</strong>
+            <span class="muted">
+              {#if keyHave[online]}Saved on this computer.{:else}No key yet: hearing stays on this computer until one is saved.{/if}
+              Get one free at
+              <a href={online === "groq" ? "https://console.groq.com/keys" : "https://console.deepgram.com/"} target="_blank" rel="noreferrer"
+                >{online === "groq" ? "console.groq.com" : "console.deepgram.com"}</a
+              >; it is kept in this computer's credential store with your model keys.
+            </span>
+          </span>
+          <span class="keyrow">
+            <input type="password" autocomplete="off" placeholder={keyHave[online] ? "Replace the key" : "Paste the key"} bind:value={keyText} />
+            <button type="button" class="btn" disabled={!keyText.trim()} onclick={() => saveKey(online)}>Save</button>
+          </span>
+        </div>
+      {/if}
+      <div class="row">
+        <span>
+          <strong>This computer's listener</strong>
+          <span class="muted">
+            Extended hears you better from a distance and with accents; for the language below it fetches about
+            {st.extendedMb} MB once and uses more memory.
           </span>
         </span>
         <select
@@ -444,5 +495,12 @@
 
   select {
     max-width: 260px;
+  }
+  .keyrow {
+    display: flex;
+    gap: 6px;
+  }
+  .keyrow input {
+    min-width: 220px;
   }
 </style>

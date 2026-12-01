@@ -159,6 +159,10 @@ struct Inner {
     devices: Value,
     last_error: String,
     restarts: Vec<Instant>,
+    /// Sent once the helper says it is ready (the chat's microphone asked while the voice was not running).
+    after_ready: Option<Value>,
+    /// Started only for the chat's microphone (the voice itself is off): it stops again once the words are in.
+    dictate_only: bool,
 }
 
 /// This PC's voice: the helper process and the windows that follow it.
@@ -408,6 +412,18 @@ impl Voice {
             }
         }
         let reached = self.tell(&v);
+        if ev == "ready" {
+            self.send_keys();
+            let next = self.lock().after_ready.take();
+            if let Some(cmd) = next {
+                let _ = self.send(&cmd);
+            }
+        }
+        // The chat's microphone with the voice off: once the words are in (or none came), the helper goes again.
+        if (ev == "heard" || ev == "nothing") && self.lock().dictate_only {
+            self.stop();
+            return;
+        }
         // Said with no window open: Jagnar opens, and what was heard waits for it.
         if reached == 0 && (ev == "wake" || ev == "heard") {
             if ev == "heard" {
@@ -417,6 +433,41 @@ impl Voice {
                 on_heard_alone();
             }
         }
+    }
+
+    /// The online listeners' keys (Settings, Voice, Listener; the same store as model keys) to the helper, over its
+    /// input only.
+    pub fn send_keys(&self) {
+        let key = |p: &str| crate::model_keys::get(p).unwrap_or_default();
+        let _ = self.send(&json!({"cmd": "keys", "deepgram": key("deepgram"), "groq": key("groq")}));
+    }
+
+    /// The chat's microphone: works whether the voice is on or off. Off, the helper starts just for this (no wake
+    /// word, nothing spoken) and stops when the words are in.
+    pub fn dictate(self: &Arc<Self>, data: &Path, settings: &Value, why: &str, on_heard_alone: Arc<dyn Fn() + Send + Sync>) -> Result<(), String> {
+        let listen = json!({"cmd": "listen", "why": why});
+        if self.running() && self.lock().state != "starting" {
+            return self.send(&listen);
+        }
+        let voice_on = settings["on"] == true;
+        {
+            let mut i = self.lock();
+            i.after_ready = Some(listen);
+            i.dictate_only = !voice_on;
+        }
+        if !self.running() {
+            let mut s = settings.clone();
+            if !voice_on {
+                s["wake"] = json!(false);
+            }
+            self.turn_on(data, s, on_heard_alone);
+        }
+        Ok(())
+    }
+
+    /// The voice was turned on in Settings while it ran only for the chat's microphone: it stays.
+    pub fn keep_running(&self) {
+        self.lock().dictate_only = false;
     }
 
     pub fn running(&self) -> bool {
@@ -528,6 +579,7 @@ pub fn settings_of(all: &serde_json::Map<String, Value>) -> Value {
         "user_name": "",
         "wake_words": [],
         "wake_name": "",
+        "online": "",
         "listener": "simple",
         "denoise": true,
         "noise": "light",

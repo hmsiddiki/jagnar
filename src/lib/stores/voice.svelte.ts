@@ -34,6 +34,8 @@ export type VoiceSettings = {
   wake_name?: string;
   /** "simple" (in the first download) or "extended" (a bigger listener, fetched when chosen). */
   listener: "simple" | "extended";
+  /** Hearing online with the user's own key ("groq" or "deepgram"); empty: this computer's listener. */
+  online?: "" | "groq" | "deepgram";
   /** Take room noise out of the microphone (older switch; `noise` wins when set). */
   denoise: boolean;
   /** Clean room noise: off, light (RNNoise) or strong (DPDFNet, fetched when chosen). */
@@ -202,6 +204,9 @@ class Voice {
         this.state = "off";
         void this.refresh();
         break;
+      case "online_failed":
+        this.error = `Online listening did not work (${String(e.msg ?? "")}); this computer's listener took over.`;
+        break;
       case "error":
         this.error = String(e.msg ?? "");
         if (e.fatal) {
@@ -238,6 +243,20 @@ class Voice {
     } catch (e) {
       this.error = plainGate(String(e));
     }
+  }
+
+  /** The chat's microphone: works with the voice on or off (off, it starts just for this and stops after). */
+  dictate(why: string): Promise<void> {
+    return callThisPc<void>("voice_dictate", { why });
+  }
+
+  /** An online listener's key on This PC (kept with the model keys, in the system's credential store). */
+  async hasKey(provider: "groq" | "deepgram"): Promise<boolean> {
+    return callThisPc<boolean>("model_key_has", { endpoint: provider }).catch(() => false);
+  }
+
+  async setKey(provider: "groq" | "deepgram", key: string): Promise<void> {
+    await callThisPc<void>("model_key_set", { endpoint: provider, key });
   }
 
   listen(why: string): Promise<void> {

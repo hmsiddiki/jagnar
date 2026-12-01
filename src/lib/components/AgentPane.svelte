@@ -443,7 +443,7 @@
   });
 
   async function micClick() {
-    if (!voice.on || !voice.status?.running) {
+    if (voice.status?.available) {
       ui.openSettings("voice");
       return;
     }
@@ -455,7 +455,8 @@
     }
     listenFor = { kind: "dictate", window: myWindow };
     dictating = true;
-    await voice.listen(`dictate:${myWindow}`).catch((e) => {
+    // With the voice on or off: off, the listener starts just for this and stops when the words are in.
+    await voice.dictate(`dictate:${myWindow}`).catch((e) => {
       dictating = false;
       agent.error = String(e);
     });

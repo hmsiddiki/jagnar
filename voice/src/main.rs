@@ -11,6 +11,7 @@
 //!   jagnar-voice devices
 
 mod audio;
+mod cloud;
 mod engine;
 mod models;
 mod run;
