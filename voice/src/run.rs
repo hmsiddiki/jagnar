@@ -10,6 +10,7 @@
 
 use crate::audio::{self, Mic, Playing, RATE};
 use crate::engine::{self, Ears, Mouth, Vad};
+use crate::spot::Spotter;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -55,6 +56,8 @@ pub struct Settings {
     pub pause_ms: u64,
     /// How the user's own "Hey Jagnar" is written by the listener, taught in Settings (see engine::taught_wake).
     pub wake_words: Vec<String>,
+    /// The user's own calling name, besides "Jagnar" (one; empty = none). Heard by its sounds (spot.rs).
+    pub wake_name: String,
     /// The silence that ends what the user is saying.
     pub end_silence: f32,
     /// Tests: say what was heard while waiting for the wake word, and the microphone's level (never on for users).
@@ -80,6 +83,7 @@ impl Default for Settings {
             keep_heard: false,
             pause_ms: 1500,
             wake_words: Vec::new(),
+            wake_name: String::new(),
             end_silence: 0.9,
             debug: false,
         }
@@ -222,6 +226,7 @@ pub fn run(opts: Options) -> Result<(), String> {
     let mouth = Mouth::new(&models)?;
     let mut ears = Ears::new(&models, &s.listen_lang, s.listener == "extended")?;
     let mut vad = Vad::new(&models, s.end_silence)?;
+    let mut spot = spotter(&models, &s.wake_name);
 
     let (tx, rx): (Sender<Msg>, Receiver<Msg>) = mpsc::channel();
     {
@@ -444,6 +449,9 @@ pub fn run(opts: Options) -> Result<(), String> {
                         Err(e) => emit(json!({"ev": "error", "msg": e})),
                     }
                 }
+                if n.wake_name != s.wake_name {
+                    spot = spotter(&models, &n.wake_name);
+                }
                 if (n.end_silence - s.end_silence).abs() > f32::EPSILON {
                     vad = Vad::new(&models, n.end_silence)?;
                 }
@@ -508,7 +516,7 @@ pub fn run(opts: Options) -> Result<(), String> {
                         }
                         for piece in vad.feed(&a) {
                             keep(&models, &piece, &s);
-                            let found = wake_in(&ears, &piece, &s.wake_words);
+                            let found = wake_in(&ears, spot.as_ref(), &piece, &s.wake_words);
                             if s.debug && found.is_none() {
                                 let head = ears.hear(&piece[..piece.len().min((3 * RATE) as usize)]);
                                 emit(json!({"ev": "overheard", "text": head.text, "secs": piece.len() as f32 / RATE as f32}));
@@ -555,7 +563,7 @@ pub fn run(opts: Options) -> Result<(), String> {
                                 false
                             }
                         } else {
-                            s.wake && pieces.iter().any(|p| wake_in(&ears, p, &s.wake_words).is_some())
+                            s.wake && pieces.iter().any(|p| wake_in(&ears, spot.as_ref(), p, &s.wake_words).is_some())
                         };
                         if stop {
                             emit(json!({"ev": "spoke", "id": id, "interrupted": true}));
@@ -662,7 +670,24 @@ fn idle() -> Mode {
 
 /// The wake word at the start of a piece of speech: Whisper reads the first 3 seconds (cheap); only when the name is
 /// there is the whole piece read, and what was said after the name is returned (empty when the user only woke it).
-fn wake_in(ears: &Ears, piece: &[f32], taught: &[String]) -> Option<engine::Heard> {
+/// The wake word spotter for "Jagnar" and the user's own name; without it (its model missing) only the text match
+/// wakes, said once.
+fn spotter(models: &Path, own_name: &str) -> Option<Spotter> {
+    match Spotter::new(models, own_name) {
+        Ok((s, problem)) => {
+            if let Some(p) = problem {
+                emit(json!({"ev": "error", "msg": p}));
+            }
+            Some(s)
+        }
+        Err(e) => {
+            emit(json!({"ev": "error", "msg": e}));
+            None
+        }
+    }
+}
+
+fn wake_in(ears: &Ears, spot: Option<&Spotter>, piece: &[f32], taught: &[String]) -> Option<engine::Heard> {
     let head_len = (3 * RATE) as usize;
     let mut found = None;
     for mut head in ears.hear_each(&piece[..piece.len().min(head_len)]) {
@@ -676,7 +701,20 @@ fn wake_in(ears: &Ears, piece: &[f32], taught: &[String]) -> Option<engine::Hear
             break;
         }
     }
-    let (rest, head) = found?;
+    let Some((rest, head)) = found else {
+        // Not written as the name: the spotter listens for its sounds at the start, and what follows the name is heard
+        // on its own.
+        let end = spot?.find(&piece[..piece.len().min(head_len + RATE as usize / 2)])?;
+        if piece.len() - end < (RATE as usize * 2) / 5 {
+            return Some(engine::Heard { text: String::new(), lang: String::new() });
+        }
+        let mut after = ears.hear(&piece[end..]);
+        after.text = engine::without_tags(&after.text);
+        if engine::is_noise(&after.text) {
+            after.text = String::new();
+        }
+        return Some(after);
+    };
     if piece.len() <= head_len {
         return Some(engine::Heard { text: rest, lang: head.lang });
     }
@@ -750,6 +788,7 @@ pub fn say(models: &Path, text: &str, s: &Settings, to_file: Option<&Path>) -> R
 /// `hear` test: what is said in each sound file, and whether the wake word is in it (the listeners load once).
 pub fn hear(models: &Path, wavs: &[std::path::PathBuf], s: &Settings) -> Result<(), String> {
     let ears = Ears::new(models, &s.listen_lang, s.listener == "extended")?;
+    let spot = spotter(models, &s.wake_name);
     for wav in wavs {
         let wave = sherpa_onnx::Wave::read(&wav.to_string_lossy()).ok_or("cannot read the sound file")?;
         let samples = match sherpa_onnx::LinearResampler::create(wave.sample_rate(), RATE) {
@@ -759,7 +798,7 @@ pub fn hear(models: &Path, wavs: &[std::path::PathBuf], s: &Settings) -> Result<
         let t = Instant::now();
         let h = ears.hear(&samples);
         let ms = t.elapsed().as_millis() as u64;
-        let after = wake_in(&ears, &samples, &s.wake_words).map(|w| w.text);
+        let after = wake_in(&ears, spot.as_ref(), &samples, &s.wake_words).map(|w| w.text);
         let file = wav.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
         emit(json!({"ev": "heard", "file": file, "text": h.text, "lang": h.lang, "wake": after.is_some(), "after_wake": after, "ms": ms}));
     }

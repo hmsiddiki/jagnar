@@ -67,7 +67,7 @@ fn helper_ready(data: &Path) -> bool {
 }
 
 fn models_ready(data: &Path) -> bool {
-    ["vad", "whisper", "tts"].iter().all(|d| models_dir(data).join(d).join(".done").is_file())
+    ["vad", "whisper", "tts", "kws"].iter().all(|d| models_dir(data).join(d).join(".done").is_file())
 }
 
 /// Languages the extended listener's Parakeet knows (the same list as the helper's models::PARAKEET_LANGS);
@@ -527,6 +527,7 @@ pub fn settings_of(all: &serde_json::Map<String, Value>) -> Value {
         "read_replies": false,
         "user_name": "",
         "wake_words": [],
+        "wake_name": "",
         "listener": "simple",
         "denoise": true,
         "noise": "light",

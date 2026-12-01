@@ -143,6 +143,22 @@
       </label>
       <div class="row">
         <span>
+          <strong>Your own calling name</strong>
+          <span class="muted">
+            One more name it answers to, besides Jagnar ("Jarvis", anything). English letters; it listens for how it
+            sounds.
+          </span>
+        </span>
+        <input
+          type="text"
+          value={s.wake_name ?? ""}
+          placeholder="None"
+          maxlength="24"
+          onchange={(e) => set({ wake_name: e.currentTarget.value.trim() })}
+        />
+      </div>
+      <div class="row">
+        <span>
           <strong>Teach it my voice</strong>
           <span class="muted">
             Say "Hey Jagnar" {TIMES} times, so your way of saying it wakes it from where you sit.

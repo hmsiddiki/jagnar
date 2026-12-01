@@ -63,6 +63,22 @@ pub const ITEMS: &[Item] = &[
             ("LICENSE", "LICENSE"),
         ],
     },
+    // The wake word, heard by its sounds (W1): a keyword spotter, English zipformer gigaspeech 3.3M. Upstream lists
+    // no digest for it; this sha256 is of the file fetched 2026-12-01.
+    Item {
+        dir: "kws",
+        file: "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2",
+        tag: "kws-models",
+        sha256: "f170013b4716e41b62b9bfd809687c207cef798ef9bc6534d524e17af9b6561a",
+        size: 17_626_723,
+        keep: &[
+            ("encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx", "encoder.onnx"),
+            ("decoder-epoch-12-avg-2-chunk-16-left-64.onnx", "decoder.onnx"),
+            ("joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx", "joiner.onnx"),
+            ("tokens.txt", "tokens.txt"),
+            ("bpe.model", "bpe.model"),
+        ],
+    },
 ];
 
 /// Languages the Parakeet listener knows (NVIDIA parakeet-tdt-0.6b-v3): English and 24 European languages.

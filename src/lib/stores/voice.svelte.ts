@@ -29,6 +29,8 @@ export type VoiceSettings = {
   user_name: string;
   /** How the listener writes the user's own "Hey Jagnar" (taught in Settings, Voice). */
   wake_words: string[];
+  /** The user's own calling name besides "Jagnar" (one; empty = none), heard by its sounds. */
+  wake_name?: string;
   /** "simple" (in the first download) or "extended" (a bigger listener, fetched when chosen). */
   listener: "simple" | "extended";
   /** Take room noise out of the microphone (older switch; `noise` wins when set). */

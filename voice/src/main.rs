@@ -14,6 +14,7 @@ mod audio;
 mod engine;
 mod models;
 mod run;
+mod spot;
 
 use serde_json::json;
 use std::path::PathBuf;
