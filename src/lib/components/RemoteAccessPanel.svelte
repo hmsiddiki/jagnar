@@ -55,7 +55,7 @@
     <div class="row">
       <input class="short" bind:value={name} placeholder={here ? "This computer's name" : "Its name on your devices"} />
     </div>
-    <!-- 24rl A2: Qanuvi's relay unless the user picks their own; nothing to type for the default. -->
+    <!-- 24rl A2: Jagnar's relay unless the user picks their own; nothing to type for the default. -->
     <RelayChoice bind:value={relay} />
     <div class="row">
       {#if on}

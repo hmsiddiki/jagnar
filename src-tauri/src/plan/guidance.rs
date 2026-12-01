@@ -18,7 +18,7 @@ fn re(p: &str) -> Regex {
 }
 
 /// Where the note starts in a sent message (the stored and shown message is the user's words only).
-pub const GUIDE_MARK: &str = "\n\n(Qanuvi: the user wrote this while you work on step ";
+pub const GUIDE_MARK: &str = "\n\n(Jagnar: the user wrote this while you work on step ";
 
 /// The note sent with the user's words.
 pub fn guidance_note(step: &str, file: &str) -> String {
@@ -29,12 +29,12 @@ pub fn guidance_note(step: &str, file: &str) -> String {
          the plan; when it is big, do not do it now: add it to the plan as a new open step right after {step}, numbered \
          {step}-1 (then {step}-2), in the plan's format, and say so; it runs after this step. If it asks you to \
          stop, stop and say where you left off. If it asks to go back to an earlier step (one that is blocked, skipped \
-         or not finished), set that step back to [ ] in the plan and remove its Blocked or Skipped line; Qanuvi runs it \
+         or not finished), set that step back to [ ] in the plan and remove its Blocked or Skipped line; Jagnar runs it \
          right after this step. Answer it in one short line before going on.)"
     )
 }
 
-/// The user's words only: the message without Qanuvi's note.
+/// The user's words only: the message without Jagnar's note.
 pub fn without_guidance(text: &str) -> &str {
     let at = [text.find(GUIDE_MARK), text.find(STOPPED_MARK)]
         .into_iter()
@@ -44,7 +44,7 @@ pub fn without_guidance(text: &str) -> &str {
 }
 
 /// Where the note starts in a message written in the chat of a step the run stopped at (shown: the words only).
-pub const STOPPED_MARK: &str = "\n\n(Qanuvi: the plan run is stopped at step ";
+pub const STOPPED_MARK: &str = "\n\n(Jagnar: the plan run is stopped at step ";
 
 /// The question the agent ends with when the run could go on; the owner's yes to it resumes the run.
 pub const RESUME_ASK: &str = "Should I resume the plan run from step";
@@ -57,7 +57,7 @@ pub fn stopped_chat_note(step: &str, file: &str) -> String {
          clearly. When they ask you to do something, do it here (with the usual approvals) and keep the plan file true: \
          the step's mark says what is really so. Do not go on with other steps. When the owner wants the run to go on, or \
          what blocked the step is settled, end your reply with this question on its own line: \
-         \"{RESUME_ASK} {step}? (yes/no)\". Qanuvi resumes the run only when the owner answers yes or says to continue.)"
+         \"{RESUME_ASK} {step}? (yes/no)\". Jagnar resumes the run only when the owner answers yes or says to continue.)"
     )
 }
 
@@ -93,7 +93,7 @@ pub fn asked_to_resume(reply: &str) -> bool {
     RE.is_match(reply) && reply.contains('?')
 }
 
-/// A plain order to stop the run ("stop", "stop the run", "halt now"): Qanuvi stops it at once.
+/// A plain order to stop the run ("stop", "stop the run", "halt now"): Jagnar stops it at once.
 pub fn is_stop_order(text: &str) -> bool {
     static RE: LazyLock<Regex> = LazyLock::new(|| {
         whole("(?:stop|halt|cancel|abort)(?: (?:it|now|the run|the plan|everything|running|here))*")
@@ -202,7 +202,7 @@ const PROGRESS_NOTE: &str = "a new session can work from without guessing: what 
 /// What the step's agent is told when its context is too big: finish the edit in hand, write a careful note, stop.
 pub fn handover_request(log: &str, context: u64) -> String {
     format!(
-        "(Qanuvi: this session's context is now about {}k tokens. A new session takes over this step, so the work \
+        "(Jagnar: this session's context is now about {}k tokens. A new session takes over this step, so the work \
          stays focused and the cost stays down. Finish the edit you are making so no file is left half-written or \
          broken; do not start anything new. Then add a \"Progress\" note to {log} that {PROGRESS_NOTE}",
         js::number(js::round(context as f64 / 1000.0))
@@ -215,7 +215,7 @@ pub const HANDOVER_RESUME: &str = "An earlier session worked on this step until 
 /// What the step's agent is told when the owner picks another model for the step while it works.
 pub fn model_switch_request(log: &str, model: &str) -> String {
     format!(
-        "(Qanuvi: the owner picked {model} for this step; it takes over in a new session. Finish the edit you are \
+        "(Jagnar: the owner picked {model} for this step; it takes over in a new session. Finish the edit you are \
          making so no file is left half-written or broken; do not start anything new. Then add a \"Progress\" note to \
          {log} that {PROGRESS_NOTE}"
     )
@@ -259,7 +259,7 @@ pub fn notes_in(text: &str) -> Vec<String> {
     out
 }
 
-/// A message that seems to hold a password or key (kept out of notes; Qanuvi offers project secrets instead).
+/// A message that seems to hold a password or key (kept out of notes; Jagnar offers project secrets instead).
 pub fn looks_secret(text: &str) -> bool {
     static KEY: LazyLock<Regex> =
         LazyLock::new(|| re(r"(?-u:\b)(?:sk|pk|ghp|gho|xox[abp])[-_][A-Za-z0-9_-]{16,}"));
@@ -374,7 +374,7 @@ pub fn log_dir(plan_file: &str) -> String {
     } else {
         &p
     };
-    format!(".qanuvi/plan-logs/{}", unsafe_chars(stem))
+    format!(".jagnar/plan-logs/{}", unsafe_chars(stem))
 }
 
 /// One step's log.
@@ -526,7 +526,7 @@ fn recent_lines(recent: &[Recent]) -> Vec<String> {
         .collect()
 }
 
-const INDEX_HINT: &str = "Finding your way: use Qanuvi's code index (find_symbol for where something is defined, outline for what a file holds, read_lines for just the lines you need, project_map for the layout) rather than reading whole files with cat or sed.";
+const INDEX_HINT: &str = "Finding your way: use Jagnar's code index (find_symbol for where something is defined, outline for what a file holds, read_lines for just the lines you need, project_map for the layout) rather than reading whole files with cat or sed.";
 
 /// Text cut to 8000 characters ("…" on a line of its own when cut).
 fn cut_8000(t: &str) -> String {
@@ -538,7 +538,7 @@ fn cut_8000(t: &str) -> String {
 }
 
 /// What a step gets so it does not have to find its way from nothing: the plan map, the files the last steps
-/// changed, how to find code (Qanuvi's index), and the rule to keep the map current.
+/// changed, how to find code (Jagnar's index), and the rule to keep the map current.
 pub fn context_block(plan_file: &str, map: &str, recent: &[Recent], index_tools: bool) -> String {
     let path = map_path(plan_file);
     let mut lines = vec![String::new()];
@@ -708,7 +708,7 @@ pub fn merge_api(existing: &str, updates: &[(String, String)]) -> String {
         }
     }
     let mut out = vec![
-        "# What this plan added (written by Qanuvi from its code index after each step)"
+        "# What this plan added (written by Jagnar from its code index after each step)"
             .to_string(),
         String::new(),
     ];
@@ -753,7 +753,7 @@ pub fn referenced_plans(plan_text: &str, plan_file: &str) -> Vec<String> {
                 && low != me
                 && !low.ends_with(&format!("/{me}"))
                 && !me.ends_with(&format!("/{low}"))
-                && !p.starts_with(".qanuvi/")
+                && !p.starts_with(".jagnar/")
         })
         .collect()
 }
@@ -952,11 +952,11 @@ mod tests {
     fn has_one_log_per_step() {
         assert_eq!(
             log_path("content/plugins/qcommerce/PLAN-D.md", Some("82b"), "x"),
-            ".qanuvi/plan-logs/content_plugins_qcommerce_PLAN-D/82b.md"
+            ".jagnar/plan-logs/content_plugins_qcommerce_PLAN-D/82b.md"
         );
         assert_eq!(
             log_path("PLAN.md", None, "Add greet test"),
-            ".qanuvi/plan-logs/PLAN/Add_greet_test.md"
+            ".jagnar/plan-logs/PLAN/Add_greet_test.md"
         );
     }
 
@@ -992,10 +992,10 @@ mod tests {
                 .contains("**Result: blocked** — no database login")
         );
         assert!(
-            logs_block("PLAN.md", ".qanuvi/plan-logs/PLAN/2.md", true).contains("tried before")
+            logs_block("PLAN.md", ".jagnar/plan-logs/PLAN/2.md", true).contains("tried before")
         );
         assert!(
-            !logs_block("PLAN.md", ".qanuvi/plan-logs/PLAN/2.md", false).contains("tried before")
+            !logs_block("PLAN.md", ".jagnar/plan-logs/PLAN/2.md", false).contains("tried before")
         );
     }
 
@@ -1086,7 +1086,7 @@ mod tests {
         );
         assert!(
             referenced_block(&strings(&["docs/OTHER-PLAN.md"]))
-                .contains(".qanuvi/plan-logs/docs_OTHER-PLAN/")
+                .contains(".jagnar/plan-logs/docs_OTHER-PLAN/")
         );
         assert_eq!(referenced_block(&[]), "");
     }
@@ -1144,10 +1144,10 @@ mod tests {
         assert!(ask.contains("half-written"));
         assert!(ask.contains("Do not mark the step done unless it is"));
         assert!(HANDOVER_RESUME.contains("check that what it calls done really is"));
-        let r = model_switch_request(".qanuvi/plan-logs/p/93a.md", "Opus 5.5");
+        let r = model_switch_request(".jagnar/plan-logs/p/93a.md", "Opus 5.5");
         assert!(r.contains("Opus 5.5"));
         assert!(r.contains("Finish the edit you are making"));
-        assert!(r.contains(".qanuvi/plan-logs/p/93a.md"));
+        assert!(r.contains(".jagnar/plan-logs/p/93a.md"));
         assert!(r.contains("Do not mark the step done unless it is"));
         assert!(SWITCH_RESUME.contains("Progress note"));
     }

@@ -1,4 +1,4 @@
-//! O1-K tests: a release is read part by part for this Qanuvi's version, taken only when newer and signed, kept with
+//! O1-K tests: a release is read part by part for this Jagnar's version, taken only when newer and signed, kept with
 //! its signature checked again, and says in one Inbox line what it brings.
 
 use super::*;
@@ -36,7 +36,7 @@ fn a_release_is_read_part_by_part_for_this_version() {
         "1 free provider, 1 local model, 1 model note, 2 smart responses"
     );
 
-    // An older Qanuvi skips the parts it cannot use and takes the rest.
+    // An older Jagnar skips the parts it cannot use and takes the rest.
     let mut newer = parts();
     newer["responses"]["needs"] = json!("0.2.0");
     newer["brainMethods"] = json!({"needs": "0.3.0", "items": []});
@@ -77,7 +77,7 @@ fn a_broken_release_is_refused_everywhere() {
     bad("says nothing", &|p| {
         p["modelNotes"]["items"][0] = json!({"model": "x"})
     });
-    // Also a broken part this Qanuvi would skip.
+    // Also a broken part this Jagnar would skip.
     bad("https", &|p| {
         p["freeProviders"]["needs"] = json!("9.0.0");
         p["freeProviders"]["items"][0]["url"] = json!("ftp://x")
@@ -85,7 +85,7 @@ fn a_broken_release_is_refused_everywhere() {
     assert!(
         parse(&json!({"format": 3}).to_string(), "0.1.60")
             .unwrap_err()
-            .contains("newer Qanuvi")
+            .contains("newer Jagnar")
     );
     assert!(parse(&release(2, json!({})), "0.1.60").is_err());
 }
@@ -207,7 +207,7 @@ fn a_test_key_counts_only_for_an_address_on_this_machine() {
     assert_eq!(trusted_key_for("http://127.0.0.1:9/k.json", Some("T")), "T");
     assert_eq!(
         trusted_key_for(
-            "https://download.qanuvi.com/releases/knowledge2.json",
+            "https://download.jagnar.com/releases/knowledge2.json",
             Some("T")
         ),
         knowledge::PUBLIC_KEY
@@ -233,7 +233,7 @@ fn a_kept_release_clears_older_knowledge_lines_and_keeps_its_own() {
     let old = crate::inbox::NewItem {
         kind_of: "info".into(),
         kind: "knowledge".into(),
-        title: "Newer knowledge from Qanuvi (version 1, 2026-11-11)".into(),
+        title: "Newer knowledge from Jagnar (version 1, 2026-11-11)".into(),
         text: String::new(),
         key: Some("knowledge:1".into()),
         open: None,

@@ -6,13 +6,13 @@ const p = (id: string, name: string, path: string) => ({ id, name, path });
 describe("projects with the same name", () => {
   it("shows the folder that tells them apart", () => {
     const list = [
-      p("a", "qanuvi", "/home/u/qc-scratch/y9/qanuvi"),
-      p("b", "qanuvi", "/home/u/qc-scratch/y10/qanuvi"),
+      p("a", "jagnar", "/home/u/qc-scratch/y9/jagnar"),
+      p("b", "jagnar", "/home/u/qc-scratch/y10/jagnar"),
       p("c", "site", "/home/u/site"),
     ];
     const hints = folderHints(list);
-    expect(shownName(list[0], hints)).toBe("qanuvi (y9)");
-    expect(shownName(list[1], hints)).toBe("qanuvi (y10)");
+    expect(shownName(list[0], hints)).toBe("jagnar (y9)");
+    expect(shownName(list[1], hints)).toBe("jagnar (y10)");
     expect(shownName(list[2], hints)).toBe("site");
   });
 

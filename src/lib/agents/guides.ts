@@ -1,6 +1,6 @@
 /**
- * Step-by-step setup guides for the model providers of Qanuvi's own agent (Milestone 24), and the rules Qanuvi uses
- * to recommend free models. The guides ship with Qanuvi (checked on the date they carry) and can be brought up to date
+ * Step-by-step setup guides for the model providers of Jagnar's own agent (Milestone 24), and the rules Jagnar uses
+ * to recommend free models. The guides ship with Jagnar (checked on the date they carry) and can be brought up to date
  * by a paid agent, with the user's permission; an update is checked here before it is kept.
  */
 
@@ -16,7 +16,7 @@ export interface GuideStep {
 }
 
 export interface Guide {
-  /** The provider id in Qanuvi (ollama, openrouter, omniroute). */
+  /** The provider id in Jagnar (ollama, openrouter, omniroute). */
   provider: string;
   title: string;
   /** When the steps were last checked (YYYY-MM-DD). */
@@ -48,37 +48,37 @@ export const BUILT_IN_GUIDES: Guide[] = [
       },
       {
         title: "Create a key",
-        text: 'On the Keys page press Create, name it "Qanuvi" and give it a small credit limit (free models use none). Copy the key now and keep it secret; if it is ever exposed, delete it there and make a new one.',
+        text: 'On the Keys page press Create, name it "Jagnar" and give it a small credit limit (free models use none). Copy the key now and keep it secret; if it is ever exposed, delete it there and make a new one.',
         action: "open",
         url: "https://openrouter.ai/keys",
       },
       {
-        title: "Give the key to Qanuvi",
-        text: "Paste it into the key field and press Save key. It goes to your system's credential store, never into Qanuvi's settings.",
+        title: "Give the key to Jagnar",
+        text: "Paste it into the key field and press Save key. It goes to your system's credential store, never into Jagnar's settings.",
         action: "key",
       },
       {
         title: "Check the key",
-        text: "Qanuvi asks OpenRouter whether the key works and how many free requests are left today.",
+        text: "Jagnar asks OpenRouter whether the key works and how many free requests are left today.",
         action: "check",
       },
       {
         title: "Find the free models",
-        text: "Qanuvi lists the free models that can use tools (an agent needs them).",
+        text: "Jagnar lists the free models that can use tools (an agent needs them).",
         action: "find",
       },
       {
         title: "Use the recommended ones",
-        text: "Qanuvi ranks them (coding models, bigger models, longer context; tiny ones left out) and adds the best three, with OpenRouter's own free router last as a fallback. You can reorder or remove them.",
+        text: "Jagnar ranks them (coding models, bigger models, longer context; tiny ones left out) and adds the best three, with OpenRouter's own free router last as a fallback. You can reorder or remove them.",
         action: "recommend",
       },
       {
         title: "Start working",
-        text: 'Choose "Qanuvi agent" for new sessions above, model Auto. When a free model is rate limited, Qanuvi core rests it and the next one takes over.',
+        text: 'Choose "Jagnar agent" for new sessions above, model Auto. When a free model is rate limited, Jagnar core rests it and the next one takes over.',
       },
     ],
     tips: [
-      "Only models ending in :free are free; Qanuvi recommends only those, so nothing is charged by accident.",
+      "Only models ending in :free are free; Jagnar recommends only those, so nothing is charged by accident.",
       "Free limits are per account: more keys do not add requests.",
       "Many free models at once: put several in the list, so a rate-limited one is skipped instead of stopping your work.",
     ],
@@ -98,7 +98,7 @@ export const BUILT_IN_GUIDES: Guide[] = [
       },
       {
         title: "Install OmniRoute",
-        text: "Run this in a terminal (Qanuvi's terminal works). With npm 11 and later, allow its install scripts if npm asks.",
+        text: "Run this in a terminal (Jagnar's terminal works). With npm 11 and later, allow its install scripts if npm asks.",
         action: "copy",
         command: "npm install -g omniroute",
       },
@@ -116,30 +116,30 @@ export const BUILT_IN_GUIDES: Guide[] = [
       },
       {
         title: "Copy OmniRoute's key",
-        text: "In the dashboard, Endpoints shows the key that apps like Qanuvi use.",
+        text: "In the dashboard, Endpoints shows the key that apps like Jagnar use.",
         action: "open",
         url: "http://localhost:20128",
       },
       {
-        title: "Give the key to Qanuvi",
+        title: "Give the key to Jagnar",
         text: "Paste it into the key field and press Save key (kept in your system's credential store).",
         action: "key",
       },
       {
         title: "Find the models",
-        text: "Qanuvi lists what OmniRoute offers: your connected models and its routes such as auto/coding.",
+        text: "Jagnar lists what OmniRoute offers: your connected models and its routes such as auto/coding.",
         action: "find",
       },
       {
         title: "Use the recommended ones",
-        text: "Qanuvi prefers OmniRoute's auto/coding route (it falls back between your free providers by itself), then coding models.",
+        text: "Jagnar prefers OmniRoute's auto/coding route (it falls back between your free providers by itself), then coding models.",
         action: "recommend",
       },
     ],
     tips: [
       "If the address differs, use the one OmniRoute prints when it starts.",
       "OmniRoute's auto route needs at least one connected provider; connect one first.",
-      "Whether tools work depends on the model behind a route; Qanuvi core moves away from models that keep breaking tool calls.",
+      "Whether tools work depends on the model behind a route; Jagnar core moves away from models that keep breaking tool calls.",
     ],
   },
   {
@@ -163,7 +163,7 @@ export const BUILT_IN_GUIDES: Guide[] = [
       },
       {
         title: "Find the models",
-        text: "Qanuvi lists the models Ollama has and which of them can use tools.",
+        text: "Jagnar lists the models Ollama has and which of them can use tools.",
         action: "find",
       },
       {
@@ -242,7 +242,7 @@ export function parseGuides(raw: unknown): Guide[] | string {
 /** The text a paid agent is asked to bring the guides up to date with. */
 export function updatePrompt(current: Guide[], today: string): string {
   return [
-    "Bring these setup guides for Qanuvi (a code editor) up to date. Qanuvi's own agent uses models from OpenRouter, OmniRoute and Ollama.",
+    "Bring these setup guides for Jagnar (a code editor) up to date. Jagnar's own agent uses models from OpenRouter, OmniRoute and Ollama.",
     "Look up the current official pages on the web (openrouter.ai and its docs, OmniRoute's GitHub README and docs, ollama.com) and check each step: sign-up, privacy settings for free models, creating and pasting keys, free-tier limits, install commands, addresses and ports, and how to pick good free models that can use tools for coding.",
     "Change only what is wrong or out of date; keep the same JSON shape, the same providers and these step actions: open (needs url), copy (needs command), key, check, find, recommend. Use plain, short sentences for people new to this. Do not change any files.",
     `Set checkedOn to ${today} for every guide you checked.`,
@@ -285,7 +285,7 @@ export function changes(before: Guide | undefined, after: Guide): string {
   return parts.length ? parts.join(", ") : "no changes";
 }
 
-/** A model a provider offers, as Qanuvi lists it. */
+/** A model a provider offers, as Jagnar lists it. */
 export interface FoundModel {
   id: string;
   endpoint: string;
@@ -311,7 +311,7 @@ export function sizeOf(name: string): number {
 }
 
 /**
- * How well a free model suits Qanuvi's agent: it must use tools and cost nothing; coding models, bigger models and a
+ * How well a free model suits Jagnar's agent: it must use tools and cost nothing; coding models, bigger models and a
  * long context count for it; tiny models and previews count against it. What the brain learned (turns finished) counts
  * too. OpenRouter's free router and OmniRoute's routes are fallbacks or first choices by their nature.
  */
@@ -459,7 +459,7 @@ export function suggestLocal(m: MachineInfo, catalogue: LocalModel[] = LOCAL_MOD
 }
 
 /**
- * Free providers worth connecting in OmniRoute for coding (checked 2026-11-10; to be updated from qanuvi.com). Each has
+ * Free providers worth connecting in OmniRoute for coding (checked 2026-11-10; to be updated from jagnar.com). Each has
  * a free tier with its own limits; "key" ones need a key from their site, "sign-in" ones a sign-in in the browser.
  */
 export interface FreeProvider {
@@ -470,7 +470,7 @@ export interface FreeProvider {
   /** Where the key is made (or the sign-in happens). */
   url: string;
   note: string;
-  /** Qanuvi's own provider whose kept key can be reused (no copying). */
+  /** Jagnar's own provider whose kept key can be reused (no copying). */
   reuse?: string;
 }
 
@@ -551,7 +551,7 @@ export function localVerdict(
     };
   return {
     level: "questions",
-    text: `Models that fit here (like ${coder.model.name}) answer questions and make small edits for free and offline, but they are not good enough for real coding work. For that, Qanuvi uses the free online models (Claude through OmniRoute, OpenRouter).`,
+    text: `Models that fit here (like ${coder.model.name}) answer questions and make small edits for free and offline, but they are not good enough for real coding work. For that, Jagnar uses the free online models (Claude through OmniRoute, OpenRouter).`,
   };
 }
 
@@ -625,7 +625,7 @@ export interface OneYes {
 
 /** O2-A: the one question before the free AI setup runs by itself: each part, each install's exact command. */
 export function oneYesQuestion(o: OneYes): string {
-  const lines = [`Qanuvi sets up free AI on ${o.place} by itself:`];
+  const lines = [`Jagnar sets up free AI on ${o.place} by itself:`];
   if (o.local) lines.push(`• models on ${o.place} through Ollama (${o.localGb} GB to download; they work offline)`);
   if (o.openrouter)
     lines.push(
@@ -633,7 +633,7 @@ export function oneYesQuestion(o: OneYes): string {
         ? "• OpenRouter's free models (a key is already kept)"
         : "• OpenRouter's free models: your browser opens once for you to sign in",
     );
-  if (o.omniroute) lines.push("• OmniRoute, started and run by Qanuvi");
+  if (o.omniroute) lines.push("• OmniRoute, started and run by Jagnar");
   if (o.installs.length) {
     lines.push(`\nFirst it installs ${o.installs.map((i) => i.name).join(", ")}:`);
     for (const i of o.installs) lines.push(i.line);

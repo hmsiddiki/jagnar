@@ -43,7 +43,7 @@ class GateStore {
     if (this.#asking) return true;
     this.#asking = true;
     void confirmDialog
-      .ask(`${gateText(f)}\n\nSigning in opens qanuvi.com in your browser.`, {
+      .ask(`${gateText(f)}\n\nSigning in opens jagnar.com in your browser.`, {
         title: TITLE[f],
         okLabel: "Sign in",
         cancelLabel: "Not now",

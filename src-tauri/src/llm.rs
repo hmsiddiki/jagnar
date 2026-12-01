@@ -1,4 +1,4 @@
-//! Talking to language models for Qanuvi's own agent (Milestone 24): Ollama on this machine or the network, and any
+//! Talking to language models for Jagnar's own agent (Milestone 24): Ollama on this machine or the network, and any
 //! OpenAI-compatible API (llama.cpp's server, LM Studio, OmniRoute, OpenRouter and others). Messages are kept in the
 //! OpenAI chat format and converted for Ollama.
 
@@ -9,7 +9,7 @@ use std::time::Duration;
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
-    /// Ollama's own API (`/api/chat`), which lets Qanuvi set the context size.
+    /// Ollama's own API (`/api/chat`), which lets Jagnar set the context size.
     Ollama,
     /// Any OpenAI-compatible API (`/chat/completions`).
     Openai,
@@ -27,7 +27,7 @@ pub struct Endpoint {
     pub key: Option<String>,
 }
 
-/// The context size Qanuvi asks Ollama for (its own default is small for an agent).
+/// The context size Jagnar asks Ollama for (its own default is small for an agent).
 pub const OLLAMA_CONTEXT: u32 = 16384;
 
 fn is_local_host(url: &str) -> bool {
@@ -173,8 +173,8 @@ fn send(
     }
     if ep.kind == Kind::Openrouter {
         req = req
-            .header("HTTP-Referer", "https://qanuvi.com")
-            .header("X-Title", "Qanuvi");
+            .header("HTTP-Referer", "https://jagnar.com")
+            .header("X-Title", "Jagnar");
     }
     req.send(body.to_string()).map_err(|e| {
         fail(
@@ -622,7 +622,7 @@ pub struct ModelInfo {
 }
 
 /// How much more memory (GB) an Ollama model needs to answer now: nothing when it is already loaded, else its size
-/// plus room for the conversation (Qanuvi asks for an OLLAMA_CONTEXT-token context). None when Ollama cannot tell.
+/// plus room for the conversation (Jagnar asks for an OLLAMA_CONTEXT-token context). None when Ollama cannot tell.
 pub fn ollama_need_gb(ep: &Endpoint, model: &str) -> Option<f64> {
     let loaded = get(ep, "/api/ps").ok()?;
     let is = |m: &Value| m["name"] == model || m["model"] == model;

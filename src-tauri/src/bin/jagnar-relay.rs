@@ -1,20 +1,20 @@
-//! `qanuvi-relay`: the relay server (Milestone 20). It passes sealed messages between computers and the devices that
+//! `jagnar-relay`: the relay server (Milestone 20). It passes sealed messages between computers and the devices that
 //! reach them, and cannot read them. It runs behind a TLS proxy (nginx or Caddy) for wss://, on its own TLS port, or
 //! both at once (24rl R2).
 //!
-//! qanuvi-relay [--listen 127.0.0.1:47300] [--tls-listen 0.0.0.0:47443 --cert <file> --key <file>]
+//! jagnar-relay [--listen 127.0.0.1:47300] [--tls-listen 0.0.0.0:47443 --cert <file> --key <file>]
 //!              [--public-direct wss://relay.example.com:47443] [--data <folder>]
 //!              [--cap-per-day <MB> [--slow-to <KB/s>]]   (24rl F3: a daily share per computer, slowed after it)
 //!              [--tls-self]   (relay kit K1: its own certificate, kept in --data; no domain needed)
-//! qanuvi-relay address --host <IP or name> [--port 47443] --data <folder>   (the address to paste into Qanuvi)
-//! qanuvi-relay check <address>   (connects as an app would and says OK or why not)
+//! jagnar-relay address --host <IP or name> [--port 47443] --data <folder>   (the address to paste into Jagnar)
+//! jagnar-relay check <address>   (connects as an app would and says OK or why not)
 
-const USAGE: &str = "Usage: qanuvi-relay [--listen 127.0.0.1:47300] \
+const USAGE: &str = "Usage: jagnar-relay [--listen 127.0.0.1:47300] \
 [--tls-listen 0.0.0.0:47443 --cert <fullchain.pem> --key <key.pem> | --tls-self] \
 [--public-direct wss://relay.example.com:47443] [--data <folder>] [--ping-every 30] \
 [--cap-per-day <MB> [--slow-to <KB/s, default 256>]]\n\
-       qanuvi-relay address --host <IP or name> [--port 47443] --data <folder>\n\
-       qanuvi-relay check <address>\n\
+       jagnar-relay address --host <IP or name> [--port 47443] --data <folder>\n\
+       jagnar-relay check <address>\n\
 With no --listen and no --tls-listen it listens on 127.0.0.1:47300 (for a TLS proxy in front).\n\
 --tls-self: the relay makes its own certificate (kept in --data) and apps check it by the pin in its address, \
 so a relay needs no domain.";
@@ -40,13 +40,13 @@ fn main() {
     let listen =
         value("--listen").or_else(|| tls_listen.is_none().then(|| "127.0.0.1:47300".to_string()));
     let tls = match (value("--cert"), value("--key")) {
-        (Some(cert), Some(key)) => Some(qanuvi_lib::relay_server::TlsFiles {
+        (Some(cert), Some(key)) => Some(jagnar_lib::relay_server::TlsFiles {
             cert: cert.into(),
             key: key.into(),
         }),
         _ => None,
     };
-    let options = qanuvi_lib::relay_server::Options {
+    let options = jagnar_lib::relay_server::Options {
         listen,
         tls_listen,
         tls,
@@ -69,10 +69,10 @@ fn main() {
     };
     for (what, addr) in [("", &options.listen), (" (TLS)", &options.tls_listen)] {
         if let Some(a) = addr {
-            eprintln!("qanuvi-relay listening on {a}{what}");
+            eprintln!("jagnar-relay listening on {a}{what}");
         }
     }
-    if let Err(e) = qanuvi_lib::relay_server::run_with(&options) {
+    if let Err(e) = jagnar_lib::relay_server::run_with(&options) {
         eprintln!("{e}");
         std::process::exit(1);
     }
@@ -95,9 +95,9 @@ fn address(host: Option<String>, port: Option<String>, data: Option<String>) {
     } else {
         host
     };
-    let files = qanuvi_lib::relay_server::self_made(std::path::Path::new(&data))
+    let files = jagnar_lib::relay_server::self_made(std::path::Path::new(&data))
         .unwrap_or_else(|e| fail(e));
-    let pin = qanuvi_lib::relay_server::pin_of_file(&files.cert).unwrap_or_else(|e| fail(e));
+    let pin = jagnar_lib::relay_server::pin_of_file(&files.cert).unwrap_or_else(|e| fail(e));
     println!("wss://{host}:{port}#pin={pin}");
 }
 
@@ -106,7 +106,7 @@ fn check(addr: Option<String>) {
     let addr = addr
         .unwrap_or_else(|| fail("check needs an address, like wss://203.0.113.5:47443#pin=..."));
     let started = std::time::Instant::now();
-    match qanuvi_lib::relay_client::Link::connect(&addr) {
+    match jagnar_lib::relay_client::Link::connect(&addr) {
         Ok(link) => {
             link.end();
             println!(

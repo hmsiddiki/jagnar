@@ -1,4 +1,4 @@
-//! 24rl R4: load test for qanuvi-relay (not shipped). Opens many master + handler pairs the way apps do, keeps most
+//! 24rl R4: load test for jagnar-relay (not shipped). Opens many master + handler pairs the way apps do, keeps most
 //! of them idle, lets some talk, and reports how many are up and how long a message takes. Every link answers the
 //! relay's pings and connects again (1 s, then up to 30 s apart, with jitter) when its link ends, as apps do.
 //!
@@ -9,7 +9,7 @@
 //! 127.0.0.2 .. 127.0.0.(N+1) so one machine does not run out of ports. --rate is new links per second.
 
 use futures_util::{SinkExt, StreamExt};
-use qanuvi_lib::relay::Msg;
+use jagnar_lib::relay::Msg;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};

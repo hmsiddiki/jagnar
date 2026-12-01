@@ -1,4 +1,4 @@
-//! The request Qanuvi prepares when the user asks the agent to write a task list Qanuvi can read (ported from
+//! The request Jagnar prepares when the user asks the agent to write a task list Jagnar can read (ported from
 //! `src/lib/plan/prompts.ts`).
 
 /// Claude Code's models, strongest first (as in `src/lib/agents/providers.ts`).
@@ -12,7 +12,7 @@ pub const CLAUDE_CODE_MODELS: [&str; 4] = [
 /// The task-list request for a file, with the agent's models (strongest first) to choose from.
 pub fn task_list_prompt(file: &str, models: &[&str]) -> String {
     [
-        format!("Write a task list for this project in {file}, in this format so Qanuvi can show and run it:"),
+        format!("Write a task list for this project in {file}, in this format so Jagnar can show and run it:"),
         String::new(),
         "## Section name".into(),
         String::new(),
@@ -47,7 +47,7 @@ mod tests {
         let p = task_list_prompt("PLAN.md", &CLAUDE_CODE_MODELS);
         assert!(p.contains("PLAN.md"));
         assert!(p.contains("  - Model: claude-opus-5-5"));
-        // The example step is one Qanuvi itself can read.
+        // The example step is one Jagnar itself can read.
         let example = &p[p.find("## Section name").unwrap()..p.find("For each step").unwrap()];
         let step = &crate::plan::tasklist::parse_plan(example).steps[0];
         assert_eq!(step.number.as_deref(), Some("1"));

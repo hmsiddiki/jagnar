@@ -85,7 +85,7 @@
       {#if note}<p class="note">{note}</p>{/if}
 
       <div class="section">Model · {provider.name}</div>
-      {#if provider.id !== "qanuvi" && settings.value.team.mode === "free-decides" && settings.value.brain.models.length}
+      {#if provider.id !== "jagnar" && settings.value.team.mode === "free-decides" && settings.value.brain.models.length}
         <button
           type="button"
           role="menuitemradio"

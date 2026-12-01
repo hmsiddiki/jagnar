@@ -1,4 +1,4 @@
-// A master's Inbox from its own terminal (migration M7b): `qanuvi-master inbox list | show | answer`. A thin client
+// A master's Inbox from its own terminal (migration M7b): `jagnar-master inbox list | show | answer`. A thin client
 // of the running service with the inbox_* commands a window sends, so the first answer anywhere still counts and a
 // question answered here closes in every window. A run reads its answers from this Inbox itself.
 //
@@ -10,9 +10,9 @@ use super::cli::{call, words};
 use super::{Value, json};
 use std::path::Path;
 
-const USAGE: &str = "Usage: qanuvi-master inbox list [--all]
-       qanuvi-master inbox show <number or id>
-       qanuvi-master inbox answer <number or id> <choice> [text]";
+const USAGE: &str = "Usage: jagnar-master inbox list [--all]
+       jagnar-master inbox show <number or id>
+       jagnar-master inbox answer <number or id> <choice> [text]";
 
 /// How many items `list` shows without --all.
 const SHOWN: usize = 20;
@@ -79,7 +79,7 @@ pub fn list_lines(items: &[Value], all: bool, now: i64) -> Vec<String> {
         .collect();
     if !all && items.len() > SHOWN {
         out.push(format!(
-            "     … and {} older (qanuvi-master inbox list --all).",
+            "     … and {} older (jagnar-master inbox list --all).",
             items.len() - SHOWN
         ));
     }
@@ -89,7 +89,7 @@ pub fn list_lines(items: &[Value], all: bool, now: i64) -> Vec<String> {
         .count();
     if asks > 0 {
         out.push(
-            "See one: qanuvi-master inbox show <number>. Answer: qanuvi-master inbox answer <number> <choice> [text]"
+            "See one: jagnar-master inbox show <number>. Answer: jagnar-master inbox answer <number> <choice> [text]"
                 .into(),
         );
     }
@@ -105,14 +105,14 @@ pub fn pick<'a>(items: &'a [Value], which: &str) -> Result<(usize, &'a Value), S
             .map(|it| (n, it))
             .ok_or_else(|| {
                 format!(
-                    "The Inbox has no item {n} (it has {}). See: qanuvi-master inbox list",
+                    "The Inbox has no item {n} (it has {}). See: jagnar-master inbox list",
                     items.len()
                 )
             });
     }
     if which.chars().count() < 4 {
         return Err(format!(
-            "\"{which}\" is not a number or an id. See: qanuvi-master inbox list"
+            "\"{which}\" is not a number or an id. See: jagnar-master inbox list"
         ));
     }
     let found: Vec<(usize, &Value)> = items
@@ -128,7 +128,7 @@ pub fn pick<'a>(items: &'a [Value], which: &str) -> Result<(usize, &'a Value), S
     match found.as_slice() {
         [one] => Ok(*one),
         [] => Err(format!(
-            "No Inbox item has the id {which}. See: qanuvi-master inbox list"
+            "No Inbox item has the id {which}. See: jagnar-master inbox list"
         )),
         _ => Err(format!(
             "{} items start with {which}; type more of the id.",
@@ -176,7 +176,7 @@ pub fn show_lines(n: usize, item: &Value, now: i64) -> Vec<String> {
         "needs your answer" | "to look at" => {
             out.push(String::new());
             if item["form"]["secret"] == true {
-                out.push("   This asks for a login or password. Type it in the run panel of the plan in a Qanuvi".into());
+                out.push("   This asks for a login or password. Type it in the run panel of the plan in a Jagnar".into());
                 out.push(
                     "   window, so it is kept as a private detail; it is not answered here.".into(),
                 );
@@ -204,7 +204,7 @@ pub fn show_lines(n: usize, item: &Value, now: i64) -> Vec<String> {
                 .and_then(|c| c["id"].as_str().map(String::from))
                 .unwrap_or_else(|| "<choice>".into());
             out.push(format!(
-                "   Answer: qanuvi-master inbox answer {n} {first}{}",
+                "   Answer: jagnar-master inbox answer {n} {first}{}",
                 if item["form"]["text"].is_string() {
                     " [text]"
                 } else {
@@ -243,7 +243,7 @@ pub fn answer_of(item: &Value, choice: &str, text: &str) -> Result<Value, String
         _ => return Err("This item is a note, not a question; nothing to answer.".into()),
     }
     if item["form"]["secret"] == true {
-        return Err("This asks for a login or password. Type it in the run panel of the plan in a Qanuvi window, so it is kept as a private detail.".into());
+        return Err("This asks for a login or password. Type it in the run panel of the plan in a Jagnar window, so it is kept as a private detail.".into());
     }
     let all = choices(item);
     let c = all
@@ -281,7 +281,7 @@ fn items(dir: &Path) -> Result<Vec<Value>, String> {
         .unwrap_or_default())
 }
 
-/// `qanuvi-master inbox …`; `args` are the words after `inbox`.
+/// `jagnar-master inbox …`; `args` are the words after `inbox`.
 pub fn inbox_cli(dir: &Path, args: &[String]) -> Result<(), String> {
     let w = words(args);
     let print = |lines: Vec<String>| lines.iter().for_each(|l| println!("{l}"));
@@ -442,7 +442,7 @@ mod tests {
         );
         assert!(
             l.iter()
-                .any(|x| x == "   Answer: qanuvi-master inbox answer 1 go [text]")
+                .any(|x| x == "   Answer: jagnar-master inbox answer 1 go [text]")
         );
         let mut done = ask();
         done["status"] = json!("answered");

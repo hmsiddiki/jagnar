@@ -223,7 +223,7 @@ mod tests {
     /// small vocabulary with the model's scores for these pieces.
     #[test]
     fn names_are_cut_like_the_model_cuts_them() {
-        let models = std::env::var("QANUVI_KWS_DIR");
+        let models = std::env::var("JAGNAR_KWS_DIR");
         let Ok(dir) = models else { return };
         let dir = Path::new(&dir);
         let vocab: HashSet<String> = std::fs::read_to_string(dir.join("tokens.txt"))
@@ -244,10 +244,10 @@ mod tests {
 mod stop_tests {
     use super::*;
 
-    /// A short stop word said while it speaks (a kept piece, QANUVI_STOP_WAV) is found by the stop spotter.
+    /// A short stop word said while it speaks (a kept piece, JAGNAR_STOP_WAV) is found by the stop spotter.
     #[test]
     fn a_short_stop_word_is_found() {
-        let (Ok(models), Ok(wav)) = (std::env::var("QANUVI_MODELS"), std::env::var("QANUVI_STOP_WAV")) else { return };
+        let (Ok(models), Ok(wav)) = (std::env::var("JAGNAR_MODELS"), std::env::var("JAGNAR_STOP_WAV")) else { return };
         let st = Spotter::stopper(Path::new(&models), "").unwrap();
         let w = sherpa_onnx::Wave::read(&wav).unwrap();
         assert!(st.find(w.samples()).is_some());

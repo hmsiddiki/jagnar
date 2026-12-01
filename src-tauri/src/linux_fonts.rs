@@ -1,7 +1,7 @@
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 //! L1: a blank window on Linux. WebKitGTK 2.52 (Ubuntu 24.04, Zorin 18) spins at full CPU before its first frame when
 //! fontconfig offers it a WOFF font: Zorin installs fonts-opendyslexic as /usr/share/fonts/woff/..., and every page
-//! of every WebKit app there stays empty. Qanuvi's own fonts are inside the app, so the window hides the system's
+//! of every WebKit app there stays empty. Jagnar's own fonts are inside the app, so the window hides the system's
 //! WOFF and WOFF2 fonts from WebKit: a fontconfig file of its own that includes the system's and rejects them. A
 //! FONTCONFIG_FILE the user set is kept as it is. What the window starts (This PC's master and through it the user's
 //! terminals) gets the user's fonts back (`give_back`).
@@ -13,7 +13,7 @@ use std::process::Command;
 /// font's whole path, so it starts with "/".
 pub const CONF: &str = r#"<?xml version="1.0"?>
 <!DOCTYPE fontconfig SYSTEM "fonts.dtd">
-<!-- Qanuvi's window only: the system's font settings without WOFF/WOFF2 fonts (WebKitGTK hangs on them). -->
+<!-- Jagnar's window only: the system's font settings without WOFF/WOFF2 fonts (WebKitGTK hangs on them). -->
 <fontconfig>
   <include ignore_missing="yes">/etc/fonts/fonts.conf</include>
   <selectfont>
@@ -25,7 +25,7 @@ pub const CONF: &str = r#"<?xml version="1.0"?>
 </fontconfig>
 "#;
 
-/// Where the window's fontconfig file is kept (in Qanuvi's data folder).
+/// Where the window's fontconfig file is kept (in Jagnar's data folder).
 pub fn conf_path(data: &Path) -> PathBuf {
     data.join("window-fonts.conf")
 }

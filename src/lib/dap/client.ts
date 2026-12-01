@@ -31,10 +31,10 @@ export class DapClient {
   closed = false;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   onEvent: (event: string, body: any) => void = () => {};
-  /** The adapter's requests to Qanuvi: answer the response body, or throw to refuse. */
+  /** The adapter's requests to Jagnar: answer the response body, or throw to refuse. */
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   onRequest: (command: string, args: any) => Promise<unknown> = async (command) => {
-    throw new Error(`Qanuvi does not handle "${command}".`);
+    throw new Error(`Jagnar does not handle "${command}".`);
   };
 
   constructor(send: (text: string) => Promise<void>) {

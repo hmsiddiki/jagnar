@@ -19,20 +19,20 @@ export interface RunOptions {
   attemptsPerModel: number;
   /** Sessions without MCP servers and with only the file and command tools: cheaper, and cached between steps. */
   lean: boolean;
-  /** Give each step's session Qanuvi's code-index tools. */
+  /** Give each step's session Jagnar's code-index tools. */
   indexTools: boolean;
-  /** Work packets: hand each step the code it mentions, and let Qanuvi run the tests and send back only failures. */
+  /** Work packets: hand each step the code it mentions, and let Jagnar run the tests and send back only failures. */
   packets: boolean;
   /** When a step fails even on the strongest model, ask the planner once to rewrite it into smaller steps. */
   replan: boolean;
   /**
-   * Free models first: each step (money and security work excepted) first goes to Qanuvi's own agent with the free and
-   * local models Qanuvi core picks; the paid agent takes over only when that attempt does not finish the step.
+   * Free models first: each step (money and security work excepted) first goes to Jagnar's own agent with the free and
+   * local models Jagnar core picks; the paid agent takes over only when that attempt does not finish the step.
    */
   freeFirst?: boolean;
   /** Which steps by number, for example "2-6, 10-15"; empty: all open steps from `fromLine` (24f). */
   ranges?: string;
-  /** The agent the run uses; missing: the one Qanuvi picks (a paid agent on top, else the chosen one). */
+  /** The agent the run uses; missing: the one Jagnar picks (a paid agent on top, else the chosen one). */
   providerId?: string;
   /** One model for every step, whatever the steps' own Model lines say; empty or missing: as the plan says. */
   model?: string;
@@ -43,7 +43,7 @@ export interface RunOptions {
   /** A step may cost at most this much (US dollars) and run this many minutes; 0 or missing: no limit. */
   stepCostLimit?: number;
   stepMinutes?: number;
-  /** How long a waiting run gives a question left open in the check before Qanuvi decides it; missing: 60, 0: no limit. */
+  /** How long a waiting run gives a question left open in the check before Jagnar decides it; missing: 60, 0: no limit. */
   answerWaitMinutes?: number;
   /** When the paid agent hits its usage limit: wait for the reset and go on, or let free models work until then. */
   onLimit?: "wait" | "free";
@@ -82,11 +82,11 @@ export interface RunOptions {
  */
 export type PauseMode = "never" | "decisions" | "step";
 
-/** The "model" of an attempt on Qanuvi's own agent (Qanuvi core picks among the free and local models). */
-export const FREE_MODEL = "qanuvi:auto";
+/** The "model" of an attempt on Jagnar's own agent (Jagnar core picks among the free and local models). */
+export const FREE_MODEL = "jagnar:auto";
 
 export function isFree(model: string): boolean {
-  return model.startsWith("qanuvi:");
+  return model.startsWith("jagnar:");
 }
 
 export interface Attempt {
@@ -98,9 +98,9 @@ export interface Attempt {
   outputTokens: number;
   seconds: number;
   note: string;
-  /** How often Qanuvi ran the tests in this attempt (work packets). */
+  /** How often Jagnar ran the tests in this attempt (work packets). */
   testRuns?: number;
-  /** Whether the last test run passed; null when Qanuvi did not run them. */
+  /** Whether the last test run passed; null when Jagnar did not run them. */
   testsPassed?: boolean | null;
   /** What its tool calls were for: reading, changing files, running commands. */
   tools?: import("./costs").ToolKinds;
@@ -167,7 +167,7 @@ export interface PlanRun {
   notes?: string[];
   /** The decider's own calls (assignment, reviews): they count in the run's cost (24e). */
   deciderCalls?: { model: string; costUsd: number }[];
-  /** Qanuvi's snapshot of the project when the run started (its id and followed folders), kept with the record so
+  /** Jagnar's snapshot of the project when the run started (its id and followed folders), kept with the record so
    * the finishing pass still sees only the run's own changes after a restart. */
   snapshot?: { id: string; also: string[] };
   /** The finishing pass over the whole run (24o), once it ran or runs. */

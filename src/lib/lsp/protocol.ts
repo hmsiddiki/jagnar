@@ -3,7 +3,7 @@
  * (URIs) and positions. Kept apart from the client so they can be tested on their own.
  */
 
-/** The servers Qanuvi knows (src-tauri/src/lsp.rs has the same ids). */
+/** The servers Jagnar knows (src-tauri/src/lsp.rs has the same ids). */
 export type ServerId = "php" | "typescript" | "svelte" | "rust" | "python";
 
 const BY_EXTENSION: Record<string, ServerId> = {

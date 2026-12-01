@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 /// How long the big models stay after their last use, so a follow-up is answered at once.
 pub fn warm_for() -> Duration {
-    let secs = std::env::var("QANUVI_VOICE_WARM_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(600);
+    let secs = std::env::var("JAGNAR_VOICE_WARM_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(600);
     Duration::from_secs(secs)
 }
 

@@ -3,7 +3,7 @@
  * one the owner picked last, remembered across restarts (the main window only; a project window shows its project's
  * machine).
  */
-export const SHOWN_KEY = "qanuvi.shownMachine";
+export const SHOWN_KEY = "jagnar.shownMachine";
 
 /**
  * A shown master that cannot be reached (24z3 Part E). "lost": its connection ended while it was shown; the screen

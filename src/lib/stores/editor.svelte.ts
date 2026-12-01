@@ -101,7 +101,7 @@ async function writeTab(tab: EditorTab, text: string, expected: string | null) {
 
 export const tabKey = (projectId: string, path: string) => `${projectId}::${path}`;
 
-const SPLIT_KEY = "qanuvi.editorSplit";
+const SPLIT_KEY = "jagnar.editorSplit";
 
 function loadSplit(): { direction: SplitDirection; ratio: number } {
   try {
@@ -321,7 +321,7 @@ class EditorStore {
   }
 
   /**
-   * s3: files of a project changed on disk (outside Qanuvi). An open tab without edits shows the new text; one with
+   * s3: files of a project changed on disk (outside Jagnar). An open tab without edits shows the new text; one with
    * edits gets the "changed on disk" bar. `all`: too many changes were listed, every open tab of the project is read.
    */
   async diskChanged(projectId: string, paths: string[], all: boolean): Promise<void> {

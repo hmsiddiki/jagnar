@@ -7,7 +7,7 @@
 //!
 //! Every entry belongs to one of three parts (24z3 D8): About me and Tools and models are the user's account memory
 //! and travel to their other machines; This project entries belong to one project and never leave the machine that has
-//! it. Only the user makes an entry active: whatever an agent or Qanuvi adds arrives as a suggestion.
+//! it. Only the user makes an entry active: whatever an agent or Jagnar adds arrives as a suggestion.
 
 use crate::store::{Db, now};
 use rusqlite::{OptionalExtension, Row, params};
@@ -27,7 +27,7 @@ pub struct Entry {
     #[serde(default)]
     pub id: String,
     pub kind: String,
-    /// "me", "project" or "tools"; "" (from before the parts, or a file of an older Qanuvi) is read from the scope.
+    /// "me", "project" or "tools"; "" (from before the parts, or a file of an older Jagnar) is read from the scope.
     #[serde(default)]
     pub part: String,
     /// The project id of a This project entry, else "".
@@ -385,7 +385,7 @@ pub fn slice(
     let ranked = rank(&others, query);
     let mut used = 0;
     let mut left_out = 0;
-    let header = "Notes from the user's memory in Qanuvi. Follow the rules and style; use the rest where it helps:";
+    let header = "Notes from the user's memory in Jagnar. Follow the rules and style; use the rest where it helps:";
     for e in always.into_iter().chain(ranked.iter().map(|(e, _)| *e)) {
         let l = line(e).chars().count() + 1;
         if used + l + header.len() > budget {
@@ -406,7 +406,7 @@ pub fn slice(
     text.extend(chosen.iter().map(|e| line(e)));
     if left_out > 0 {
         text.push(format!(
-            "({left_out} more entries match; the memory_search tool finds them when Qanuvi's tools are on.)"
+            "({left_out} more entries match; the memory_search tool finds them when Jagnar's tools are on.)"
         ));
     }
     let ids: Vec<String> = chosen.iter().map(|e| e.id.clone()).collect();

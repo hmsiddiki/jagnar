@@ -30,13 +30,13 @@
 
   let name = $state("");
   let target = $state("");
-  let program = $state("qanuvi-master");
+  let program = $state("jagnar-master");
   let identity = $state("");
   let auto = $state(true);
   let formError = $state("");
   let adding = $state(false);
 
-  // 24rl A3: Qanuvi's relay unless the code card names another one.
+  // 24rl A3: Jagnar's relay unless the code card names another one.
   let pairRelay = $state("");
   let pairCode = $state("");
   let pairName = $state("");
@@ -59,7 +59,7 @@
       id: crypto.randomUUID(),
       name: name.trim(),
       target: t,
-      program: program.trim() || "qanuvi-master",
+      program: program.trim() || "jagnar-master",
       identity: identity.trim(),
       autoConnect: auto,
     });
@@ -222,7 +222,7 @@
   </form>
   <p class="muted">
     {here} signs in with its own SSH keys. In its terminal the same list works too:
-    <code>qanuvi-master servers list</code>, <code>servers add &lt;ssh address&gt;</code>,
+    <code>jagnar-master servers list</code>, <code>servers add &lt;ssh address&gt;</code>,
     <code>servers remove &lt;name&gt;</code>, <code>pair --relay &lt;address&gt; --code &lt;code&gt;</code>.
   </p>
 {:else}

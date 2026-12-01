@@ -104,14 +104,14 @@ describe("OmniRoute on the shown machine", () => {
   it("the window's old muted list moves to This PC's settings once", () => {
     invoke.mockResolvedValue(null);
     settings.set("omniMuted", []);
-    kept.set("qanuvi.omni.muted", JSON.stringify(["k1", 5, "k2"]));
+    kept.set("jagnar.omni.muted", JSON.stringify(["k1", 5, "k2"]));
     showMachine("vps");
     moveOldMuted();
-    expect(kept.has("qanuvi.omni.muted")).toBe(true);
+    expect(kept.has("jagnar.omni.muted")).toBe(true);
     showMachine(null);
     moveOldMuted();
     expect(settings.value.omniMuted).toEqual(["k1", "k2"]);
-    expect(kept.has("qanuvi.omni.muted")).toBe(false);
+    expect(kept.has("jagnar.omni.muted")).toBe(false);
   });
 
   it("settings keep a clean muted list of their own", () => {

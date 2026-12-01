@@ -1,0 +1,7 @@
+[Unit]
+Description=Copy relay.jagnar.com's certificate (kept by ISPConfig, root only) to where jagnar-relay can read it
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/install -D -o jagnar-relay -g jagnar-relay -m 0644 /var/www/relay.jagnar.com/ssl/relay.jagnar.com-le.crt /var/lib/jagnar-relay/tls/fullchain.pem
+ExecStart=/usr/bin/install -D -o jagnar-relay -g jagnar-relay -m 0600 /var/www/relay.jagnar.com/ssl/relay.jagnar.com-le.key /var/lib/jagnar-relay/tls/key.pem

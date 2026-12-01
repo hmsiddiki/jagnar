@@ -1,6 +1,6 @@
 //! What a plan keeps between runs (24z R2a): the decider's model picks, the plan state (holds, answers, closings,
 //! decisions, extra checks), the plan's notes and its run settings. Once in the window's localStorage; now in the
-//! database, so a run in the core (and later in qanuvi-master) reads and writes the same as the window. One JSON value
+//! database, so a run in the core (and later in jagnar-master) reads and writes the same as the window. One JSON value
 //! per project, plan file and kind; the window keeps a copy and follows changes through an event.
 
 use crate::plan::picks::SavedPicks;
@@ -330,7 +330,7 @@ mod tests {
         assert_eq!(load_state(&db, &p, "PLAN-F.md"), state);
         let picks: SavedPicks = serde_json::from_value(json!({
             "at": 1, "providerId": "claude-code", "freeFirst": true,
-            "picks": {"1": {"title": "Schema", "worker": "free", "model": "qanuvi:qwen", "why": "small"}}
+            "picks": {"1": {"title": "Schema", "worker": "free", "model": "jagnar:qwen", "why": "small"}}
         }))
         .unwrap();
         save_picks(&db, &p, "PLAN.md", &picks).unwrap();

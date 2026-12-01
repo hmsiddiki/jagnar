@@ -1,8 +1,8 @@
 # macOS files
 
-- `master-Info.plist`: the master's own helper app inside Qanuvi.app (`Contents/Helpers/Qanuvi Master.app`), placed by
+- `master-Info.plist`: the master's own helper app inside Jagnar.app (`Contents/Helpers/Jagnar Master.app`), placed by
   `bundle.macOS.files` in `tauri.conf.json`. macOS keeps it apart from the app, so the Dock, `open` and the tray's
-  "Open Qanuvi" reach the window (m1).
+  "Open Jagnar" reach the window (m1).
 - `macicon.swift`, `mac-icon-1024.png`: the Mac app icon. macOS 26 and later put every app icon that is not a full
   rounded square on a light plate, so the Mac icon is the logo on a dark rounded square (Apple's 1024 grid: 824 px
   square, 100 px margin). `../icons/icon.icns` is made from it; Windows and Linux keep the transparent logo, and the

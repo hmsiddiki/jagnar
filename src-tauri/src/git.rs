@@ -423,7 +423,7 @@ pub fn switch(dir: &Path, name: &str, create: bool) -> Result<(), String> {
 
 // ---------- A plan's own branch (24y Y3, only when the user said yes before the run) ----------
 
-/// The branch a plan's work goes on: "qanuvi/" and the plan file's name ("PLAN-Y24.md" -> "qanuvi/plan-y24").
+/// The branch a plan's work goes on: "jagnar/" and the plan file's name ("PLAN-Y24.md" -> "jagnar/plan-y24").
 pub fn plan_branch_name(plan_file: &str) -> String {
     let name = plan_file.rsplit(['/', '\\']).next().unwrap_or(plan_file);
     let stem = name.strip_suffix(".md").unwrap_or(name);
@@ -436,7 +436,7 @@ pub fn plan_branch_name(plan_file: &str) -> String {
         }
     }
     let slug = slug.trim_matches('-');
-    format!("qanuvi/{}", if slug.is_empty() { "plan" } else { slug })
+    format!("jagnar/{}", if slug.is_empty() { "plan" } else { slug })
 }
 
 /// The branch checked out in `dir` (None: not a repository, or no branch checked out).
@@ -691,8 +691,8 @@ mod tests {
 
     #[test]
     fn a_plans_branch_takes_only_its_steps_files_and_never_commits_elsewhere() {
-        assert_eq!(plan_branch_name("docs/PLAN-Y24.md"), "qanuvi/plan-y24");
-        assert_eq!(plan_branch_name("a b__c.md"), "qanuvi/a-b-c");
+        assert_eq!(plan_branch_name("docs/PLAN-Y24.md"), "jagnar/plan-y24");
+        assert_eq!(plan_branch_name("a b__c.md"), "jagnar/a-b-c");
         let Some(dir) = repo() else { return };
         let d = dir.path();
         std::fs::write(d.join("a.txt"), "one\n").unwrap();
@@ -700,19 +700,19 @@ mod tests {
         git(d, &["commit", "-q", "-m", "start"]).unwrap();
         let first = status(d).unwrap().branch;
         std::fs::write(d.join("mine.txt"), "the user's own work\n").unwrap();
-        let said = to_plan_branch(d, "qanuvi/plan-x").unwrap();
-        assert!(said.starts_with("made qanuvi/plan-x from"), "{said}");
+        let said = to_plan_branch(d, "jagnar/plan-x").unwrap();
+        assert!(said.starts_with("made jagnar/plan-x from"), "{said}");
         assert!(
-            to_plan_branch(d, "qanuvi/plan-x")
+            to_plan_branch(d, "jagnar/plan-x")
                 .unwrap()
                 .contains("goes on")
         );
         std::fs::write(d.join("step.txt"), "from step 1\n").unwrap();
-        let id = commit_step(d, "qanuvi/plan-x", &["step.txt".into()], "Step 1").unwrap();
+        let id = commit_step(d, "jagnar/plan-x", &["step.txt".into()], "Step 1").unwrap();
         assert!(id.is_some());
         // Nothing new for those files: no empty commit.
         assert_eq!(
-            commit_step(d, "qanuvi/plan-x", &["step.txt".into()], "again").unwrap(),
+            commit_step(d, "jagnar/plan-x", &["step.txt".into()], "again").unwrap(),
             None
         );
         // The user's own file stayed out of the commit, uncommitted.
@@ -722,15 +722,15 @@ mod tests {
         // On another branch nothing is committed.
         switch(d, &first, false).unwrap();
         std::fs::write(d.join("step.txt"), "later\n").unwrap();
-        assert!(commit_step(d, "qanuvi/plan-x", &["step.txt".into()], "x").is_err());
+        assert!(commit_step(d, "jagnar/plan-x", &["step.txt".into()], "x").is_err());
         assert_eq!(log(d, None, 10).unwrap().len(), 1);
         // The plan's branch is there but not checked out: never switched to under a run.
-        let e = to_plan_branch(d, "qanuvi/plan-x").unwrap_err();
-        assert!(e.contains("switch to qanuvi/plan-x"), "{e}");
+        let e = to_plan_branch(d, "jagnar/plan-x").unwrap_err();
+        assert!(e.contains("switch to jagnar/plan-x"), "{e}");
         assert_eq!(status(d).unwrap().branch, first);
         // The plan's branch has the step's commit on top of where it started.
         std::fs::remove_file(d.join("step.txt")).unwrap();
-        switch(d, "qanuvi/plan-x", false).unwrap();
+        switch(d, "jagnar/plan-x", false).unwrap();
         assert_eq!(log(d, None, 10).unwrap().len(), 2);
     }
 
@@ -796,7 +796,7 @@ mod tests {
         );
         let first = status(d).unwrap().branch;
 
-        // Stage only part of a change: the staged text is what Qanuvi computed.
+        // Stage only part of a change: the staged text is what Jagnar computed.
         std::fs::write(d.join("src/a.txt"), "ONE\ntwo\nTHREE\n").unwrap();
         let v = versions(d, "src/a.txt").unwrap();
         assert_eq!(v.head.as_deref(), Some("one\ntwo\nthree\n"));

@@ -1,11 +1,11 @@
-//! O4 V-A: the voice on This PC. The engine lives in a separate helper program, qanuvi-voice (voice/ in this
+//! O4 V-A: the voice on This PC. The engine lives in a separate helper program, jagnar-voice (voice/ in this
 //! repository), fetched with its models only when the user turns voice on, so the installer, the app and servers
 //! never carry it. This PC's master starts it, passes the window's commands to it (listen, speak, stop, mute, the
 //! settings) and passes what it says (wake, listening, heard, spoke, idle, the setup's progress) to every window that
 //! follows it. Desktop only (owner, 2026-11-24): a server's or VPS's master never has a voice.
 //!
-//! Where things are: <data>/voice/bin/qanuvi-voice(.exe) and <data>/voice/models. The helper comes from qanuvi.com
-//! and is checked against the sha256 written here; QANUVI_VOICE_HELPER points at a local build instead (development).
+//! Where things are: <data>/voice/bin/jagnar-voice(.exe) and <data>/voice/models. The helper comes from jagnar.com
+//! and is checked against the sha256 written here; JAGNAR_VOICE_HELPER points at a local build instead (development).
 
 use crate::sink::Sink;
 use serde_json::{Value, json};
@@ -16,14 +16,14 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// The helper's version this Qanuvi uses, and its builds: (platform, sha256, size).
+/// The helper's version this Jagnar uses, and its builds: (platform, sha256, size).
 pub const HELPER_VERSION: &str = "0.1.0";
 const HELPER_BUILDS: &[(&str, &str, u64)] = &[(
     "windows-x86_64",
     "54047b10fb4a8e51f588a1e97b47c6503dfa87675193f9221ac4da29ebd9d909",
     23_599_616,
 )];
-const HELPER_BASE: &str = "https://download.qanuvi.com/voice/";
+const HELPER_BASE: &str = "https://download.jagnar.com/voice/";
 
 /// The settings key the voice keeps its settings under (Settings, Voice).
 pub const SETTINGS_KEY: &str = "voice";
@@ -33,7 +33,7 @@ fn platform() -> String {
 }
 
 fn exe_name() -> &'static str {
-    if cfg!(windows) { "qanuvi-voice.exe" } else { "qanuvi-voice" }
+    if cfg!(windows) { "jagnar-voice.exe" } else { "jagnar-voice" }
 }
 
 pub fn home(data: &Path) -> PathBuf {
@@ -45,7 +45,7 @@ fn models_dir(data: &Path) -> PathBuf {
 }
 
 fn helper_path(data: &Path) -> PathBuf {
-    if let Some(p) = std::env::var_os("QANUVI_VOICE_HELPER").filter(|p| !p.is_empty()) {
+    if let Some(p) = std::env::var_os("JAGNAR_VOICE_HELPER").filter(|p| !p.is_empty()) {
         return PathBuf::from(p);
     }
     home(data).join("bin").join(exe_name())
@@ -56,10 +56,10 @@ fn build_for_here() -> Option<(&'static str, &'static str, u64)> {
     HELPER_BUILDS.iter().copied().find(|(p, _, _)| *p == here)
 }
 
-/// The helper is there and is the one this Qanuvi expects (a local build named by QANUVI_VOICE_HELPER always is).
+/// The helper is there and is the one this Jagnar expects (a local build named by JAGNAR_VOICE_HELPER always is).
 fn helper_ready(data: &Path) -> bool {
     let p = helper_path(data);
-    if std::env::var_os("QANUVI_VOICE_HELPER").is_some_and(|v| !v.is_empty()) {
+    if std::env::var_os("JAGNAR_VOICE_HELPER").is_some_and(|v| !v.is_empty()) {
         return p.is_file();
     }
     let Some((_, sha, _)) = build_for_here() else { return false };
@@ -126,7 +126,7 @@ pub fn all_fetched(data: &Path, settings: &Value) -> bool {
 
 /// Whether this computer can have a voice at all: a desktop with a build of the helper for it.
 pub fn available(_data: &Path) -> Result<(), String> {
-    if std::env::var_os("QANUVI_VOICE_HELPER").is_some_and(|v| !v.is_empty()) || build_for_here().is_some() {
+    if std::env::var_os("JAGNAR_VOICE_HELPER").is_some_and(|v| !v.is_empty()) || build_for_here().is_some() {
         Ok(())
     } else {
         Err(format!("Voice is not ready for this kind of computer yet ({}).", platform()))
@@ -231,7 +231,7 @@ impl Voice {
         self.send(&json!({"cmd": "mute", "on": on}))
     }
 
-    /// Stops the helper (voice turned off, or Qanuvi ending).
+    /// Stops the helper (voice turned off, or Jagnar ending).
     pub fn stop(&self) {
         let mut i = self.lock();
         i.generation += 1;
@@ -296,7 +296,7 @@ impl Voice {
             if wants_strong_noise(settings) {
                 c.arg("--noise").arg("strong");
             }
-            if let Ok(m) = std::env::var("QANUVI_VOICE_MIRROR") {
+            if let Ok(m) = std::env::var("JAGNAR_VOICE_MIRROR") {
                 c.arg("--mirror").arg(m);
             }
             c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
@@ -324,7 +324,7 @@ impl Voice {
         let mut c = Command::new(helper_path(data));
         c.arg("run").arg("--models").arg(models_dir(data)).arg("--settings").arg(settings.to_string());
         // Test runs: a sound file is the microphone and nothing is played (the whole path driven without a person).
-        if let Some(wav) = std::env::var_os("QANUVI_VOICE_TEST_WAV").filter(|w| !w.is_empty()) {
+        if let Some(wav) = std::env::var_os("JAGNAR_VOICE_TEST_WAV").filter(|w| !w.is_empty()) {
             c.arg("--input-wav").arg(wav).arg("--no-speaker");
         }
         c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
@@ -408,7 +408,7 @@ impl Voice {
             }
         }
         let reached = self.tell(&v);
-        // Said with no window open: Qanuvi opens, and what was heard waits for it.
+        // Said with no window open: Jagnar opens, and what was heard waits for it.
         if reached == 0 && (ev == "wake" || ev == "heard") {
             if ev == "heard" {
                 self.lock().pending = Some(v.clone());
@@ -427,7 +427,7 @@ impl Voice {
 fn download_helper(data: &Path) -> Result<(), String> {
     let (plat, sha, size) = build_for_here().ok_or("Voice is not ready for this kind of computer yet.")?;
     let ext = if cfg!(windows) { ".exe" } else { "" };
-    let url = format!("{HELPER_BASE}{HELPER_VERSION}/qanuvi-voice-{plat}{ext}");
+    let url = format!("{HELPER_BASE}{HELPER_VERSION}/jagnar-voice-{plat}{ext}");
     let bin = home(data).join("bin");
     std::fs::create_dir_all(&bin).map_err(|e| e.to_string())?;
     let part = bin.join(format!("{}.part", exe_name()));
@@ -621,7 +621,7 @@ mod tests {
     #[test]
     fn spoken_text_leaves_out_code_links_and_marks() {
         let s = speakable(
-            "## Result\nThere are **42** files in [the project](https://x.y/z).\n```rust\nfn main() {}\n```\nSee https://qanuvi.com for more.",
+            "## Result\nThere are **42** files in [the project](https://x.y/z).\n```rust\nfn main() {}\n```\nSee https://jagnar.com for more.",
             600,
         );
         assert_eq!(s, "Result\nThere are 42 files in the project.\nI put the code in the chat.\nSee the link for more.");

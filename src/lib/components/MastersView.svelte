@@ -1,7 +1,7 @@
 <script lang="ts">
   import { shownError } from "$lib/stores/linkState.svelte";
   /**
-   * Servers (Milestone 16): Qanuvi without a window on a Linux server or VPS, reached over SSH. Add a server,
+   * Servers (Milestone 16): Jagnar without a window on a Linux server or VPS, reached over SSH. Add a server,
    * connect, and add its folders as projects; they then work like this PC's projects. The sidebar lists one machine
    * at a time (24z3 Part A2); the switcher at the top of the sidebar (Part B) picks it. A shown master's own list
    * (migration M3b: the servers it connects to itself) is MachineServersView.
@@ -25,11 +25,11 @@
 
   let name = $state("");
   let target = $state("");
-  let program = $state("qanuvi-master");
+  let program = $state("jagnar-master");
   let identity = $state("");
   let auto = $state(true);
   let formError = $state("");
-  // 24rl A3: Qanuvi's relay unless the code card names another one.
+  // 24rl A3: Jagnar's relay unless the code card names another one.
   let pairRelay = $state("");
   let pairCode = $state("");
   let pairName = $state("");
@@ -60,7 +60,7 @@
       // Empty: the machine's own computer name, from its first answer ("<name> (test)" for the test master here).
       name: name.trim(),
       target: t,
-      program: program.trim() || "qanuvi-master",
+      program: program.trim() || "jagnar-master",
       identity: identity.trim(),
       autoConnect: auto,
     };
@@ -108,7 +108,7 @@
 
   async function remove(m: MasterSettings) {
     const ok = await ask(
-      `Remove ${displayName(m)} from Qanuvi on this computer? It leaves every window. Nothing on the server is changed.`,
+      `Remove ${displayName(m)} from Jagnar on this computer? It leaves every window. Nothing on the server is changed.`,
       { title: "Remove server", okLabel: "Remove", cancelLabel: "Keep" },
     );
     if (ok) await masters.remove(m.id);
@@ -133,7 +133,7 @@
     <MachineServersView machine={switcher.shown} />
   {:else}
     <p class="lead">
-      Qanuvi without a window on a Linux server or VPS. Picked in the switcher at the top of the sidebar, its projects
+      Jagnar without a window on a Linux server or VPS. Picked in the switcher at the top of the sidebar, its projects
       work like this PC's: files, git, search, terminals and agents run on the server, and agent sessions keep going
       when this PC is off.
     </p>
@@ -174,7 +174,7 @@
               </label>
               <label>
                 Program on the server
-                <input bind:value={draft.program} placeholder="qanuvi-master" spellcheck="false" />
+                <input bind:value={draft.program} placeholder="jagnar-master" spellcheck="false" />
               </label>
               <label>
                 SSH key file (optional)
@@ -227,7 +227,7 @@
             checked={m.autoConnect}
             onchange={(e) => masters.save({ ...m, autoConnect: e.currentTarget.checked })}
           />
-          Connect when Qanuvi starts
+          Connect when Jagnar starts
         </label>
         <div class="colors" role="group" aria-label="Its colour">
           <span class="muted">Colour</span>
@@ -286,7 +286,7 @@
         SSH key file (optional)
         <input bind:value={identity} placeholder="~/.ssh/id_ed25519 · empty: your SSH defaults" spellcheck="false" />
       </label>
-      <label class="check"><input type="checkbox" bind:checked={auto} /> Connect when Qanuvi starts</label>
+      <label class="check"><input type="checkbox" bind:checked={auto} /> Connect when Jagnar starts</label>
       {#if shownError(formError)}<p class="error">{shownError(formError)}</p>{/if}
       <button type="submit" class="btn primary" disabled={adding}>{adding ? "Connecting…" : "Add and connect"}</button>
     </form>
@@ -294,25 +294,25 @@
     <h3>Setting up a server</h3>
     <ol class="help">
       <li>
-        Copy the <code>qanuvi-master</code> program to the server (for example to <code>~/.local/bin</code>) and make it
-        runnable: <code>chmod +x ~/.local/bin/qanuvi-master</code>. Install <code>git</code>, and the agent (<code
+        Copy the <code>jagnar-master</code> program to the server (for example to <code>~/.local/bin</code>) and make it
+        runnable: <code>chmod +x ~/.local/bin/jagnar-master</code>. Install <code>git</code>, and the agent (<code
           >claude</code
         >) if agents should run there.
       </li>
       <li>
-        Sign-in uses your SSH keys, never a password typed into Qanuvi: <code>ssh-copy-id deploy@your-server</code>,
+        Sign-in uses your SSH keys, never a password typed into Jagnar: <code>ssh-copy-id deploy@your-server</code>,
         then check that <code>ssh deploy@your-server</code> works without a password. For another port, add an alias in
         <code>~/.ssh/config</code> and use the alias here.
       </li>
       <li>
-        That is all: Qanuvi starts the master's background service on first connect. To keep it running after the server
-        restarts, run it as a user service: <code>systemctl --user enable --now qanuvi-master</code> with a unit whose
-        <code>ExecStart</code> is <code>%h/.local/bin/qanuvi-master serve</code> (and
+        That is all: Jagnar starts the master's background service on first connect. To keep it running after the server
+        restarts, run it as a user service: <code>systemctl --user enable --now jagnar-master</code> with a unit whose
+        <code>ExecStart</code> is <code>%h/.local/bin/jagnar-master serve</code> (and
         <code>loginctl enable-linger</code>).
       </li>
       <li>
         To try it without a server, add a server with the SSH address <code>local</code>: the master program next to
-        Qanuvi runs on this PC with its own data.
+        Jagnar runs on this PC with its own data.
       </li>
     </ol>
   {/if}

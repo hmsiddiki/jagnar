@@ -62,9 +62,9 @@ interface Conn {
   ended: boolean;
 }
 
-const BP_KEY = "qanuvi.breakpoints.v1";
-const WATCH_KEY = "qanuvi.debug.watch.v1";
-const PICK_KEY = "qanuvi.debug.pick.v1";
+const BP_KEY = "jagnar.breakpoints.v1";
+const WATCH_KEY = "jagnar.debug.watch.v1";
+const PICK_KEY = "jagnar.debug.pick.v1";
 const MAX_LINES = 2000;
 
 const fileKey = (projectId: string, path: string) => `${projectId}::${path}`;
@@ -83,8 +83,8 @@ function save(key: string, value: unknown): void {
 }
 
 const INITIALIZE = {
-  clientID: "qanuvi",
-  clientName: "Qanuvi",
+  clientID: "jagnar",
+  clientName: "Jagnar",
   pathFormat: "path",
   linesStartAt1: true,
   columnsStartAt1: true,
@@ -112,7 +112,7 @@ class DapStore {
   /** PHP and its Xdebug on each machine, as last checked. */
   #php = $state<Record<string, PhpInfo | null>>({});
 
-  /** launch.json's configurations for the current project (or Qanuvi's defaults), and why it could not be read. */
+  /** launch.json's configurations for the current project (or Jagnar's defaults), and why it could not be read. */
   configs = $state<LaunchConfig[]>([]);
   fromFile = $state(false);
   launchError = $state("");
@@ -223,7 +223,7 @@ class DapStore {
 
   // Configurations -----------------------------------------------------------------------------------------------
 
-  /** Reads launch.json for a project; without one, Qanuvi's defaults for the shown file. */
+  /** Reads launch.json for a project; without one, Jagnar's defaults for the shown file. */
   async loadConfigs(projectId: string): Promise<void> {
     const shown = editor.active && editor.active.projectId === projectId ? editor.active.path : "";
     let file: string | null = null;
@@ -255,7 +255,7 @@ class DapStore {
     save(PICK_KEY, this.picked);
   }
 
-  /** Opens launch.json, writing VS Code's form with Qanuvi's default first when there is none. */
+  /** Opens launch.json, writing VS Code's form with Jagnar's default first when there is none. */
   async openLaunchFile(projectId: string): Promise<void> {
     try {
       await api.files.read(projectId, ".vscode/launch.json");
@@ -334,7 +334,7 @@ class DapStore {
     if (!st?.installed) {
       this.offer = st ?? null;
       this.#offerMachine = machine;
-      this.lastError = st ? `${st.label} is not installed yet.` : `Qanuvi has no debugger called ${adapter}.`;
+      this.lastError = st ? `${st.label} is not installed yet.` : `Jagnar has no debugger called ${adapter}.`;
       return;
     }
     const shown = editor.active && editor.active.projectId === projectId ? editor.active : null;
@@ -347,7 +347,7 @@ class DapStore {
       home: "",
     });
     if (unknown.length) {
-      this.lastError = `Qanuvi cannot fill ${unknown.join(", ")} in "${config.name}" yet; write the value in launch.json.`;
+      this.lastError = `Jagnar cannot fill ${unknown.join(", ")} in "${config.name}" yet; write the value in launch.json.`;
       return;
     }
     if (config.request === "launch" && config.program === "${file}" && !shown) {
@@ -438,7 +438,7 @@ class DapStore {
       this.#open(id, true, args.request ?? "launch", args.configuration ?? {});
       return {};
     }
-    throw new Error(`Qanuvi does not handle "${command}" yet.`);
+    throw new Error(`Jagnar does not handle "${command}" yet.`);
   }
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -493,7 +493,7 @@ class DapStore {
           if (this.#renamed !== mine) return; // a newer session started meanwhile
           this.#info(
             `php.ini still has Xdebug 2 settings that Xdebug 3 renamed (${[...mine].join(", ")}); they ` +
-              "do nothing now. Qanuvi passes the Xdebug 3 settings itself. See xdebug.org/docs/upgrade_guide.",
+              "do nothing now. Jagnar passes the Xdebug 3 settings itself. See xdebug.org/docs/upgrade_guide.",
           );
         }, 400);
       }

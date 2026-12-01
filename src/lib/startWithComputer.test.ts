@@ -4,9 +4,9 @@ import { offerStartWithComputer, startSettingLabel } from "./startWithComputer";
 describe("start with the computer (M5b)", () => {
   it("names the setting by the system, never as a sign-in", () => {
     expect(startSettingLabel("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Edg/140")).toBe(
-      "Start Qanuvi when Windows starts",
+      "Start Jagnar when Windows starts",
     );
-    expect(startSettingLabel("Mozilla/5.0 (X11; Linux x86_64)")).toBe("Start Qanuvi when this computer starts");
+    expect(startSettingLabel("Mozilla/5.0 (X11; Linux x86_64)")).toBe("Start Jagnar when this computer starts");
     expect(startSettingLabel("Mozilla/5.0 (Macintosh)")).not.toMatch(/sign in/i);
   });
 

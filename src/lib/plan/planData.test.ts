@@ -62,67 +62,67 @@ beforeEach(() => {
 describe("plan data", () => {
   it("reads the project, file and kind from a key; file paths may have dots", async () => {
     const { parsePlanDataKey } = await import("./planData.svelte");
-    expect(parsePlanDataKey("qanuvi.plannotes.p1.content/plugins/qcommerce/PLAN-F.md")).toEqual({
+    expect(parsePlanDataKey("jagnar.plannotes.p1.content/plugins/qcommerce/PLAN-F.md")).toEqual({
       project_id: "p1",
       file: "content/plugins/qcommerce/PLAN-F.md",
       kind: "notes",
     });
-    expect(parsePlanDataKey("qanuvi.run.p1.PLAN.md")?.kind).toBe("run");
-    expect(parsePlanDataKey("qanuvi.plan.p1")).toBeNull();
-    expect(parsePlanDataKey("qanuvi.picks.p1")).toBeNull();
+    expect(parsePlanDataKey("jagnar.run.p1.PLAN.md")?.kind).toBe("run");
+    expect(parsePlanDataKey("jagnar.plan.p1")).toBeNull();
+    expect(parsePlanDataKey("jagnar.picks.p1")).toBeNull();
   });
 
   it("brings the old localStorage values in once, removes them, and keeps other keys", async () => {
-    store.set("qanuvi.planstate.p1.PLAN.md", '{"holds":[{"step":"3","why":"x","by":"you","at":1}]}');
-    store.set("qanuvi.plannotes.p1.PLAN.md", '["use staging"]');
-    store.set("qanuvi.plan.p1", "PLAN.md");
+    store.set("jagnar.planstate.p1.PLAN.md", '{"holds":[{"step":"3","why":"x","by":"you","at":1}]}');
+    store.set("jagnar.plannotes.p1.PLAN.md", '["use staging"]');
+    store.set("jagnar.plan.p1", "PLAN.md");
     const planData = await fresh();
     const started = planData.start();
     // Readable at once, before the core answers.
-    expect(planData.getItem("qanuvi.plannotes.p1.PLAN.md")).toBe('["use staging"]');
+    expect(planData.getItem("jagnar.plannotes.p1.PLAN.md")).toBe('["use staging"]');
     await started;
     const imported = h.calls.find((c) => c.cmd === "plan_data_import");
     expect((imported?.args.entries as unknown[]).length).toBe(2);
-    expect([...store.keys()]).toEqual(["qanuvi.plan.p1"]);
+    expect([...store.keys()]).toEqual(["jagnar.plan.p1"]);
   });
 
   it("keeps old values in localStorage when the import fails", async () => {
-    store.set("qanuvi.plannotes.p1.PLAN.md", '["a"]');
+    store.set("jagnar.plannotes.p1.PLAN.md", '["a"]');
     h.fail = true;
     const planData = await fresh();
     await planData.start();
-    expect(store.has("qanuvi.plannotes.p1.PLAN.md")).toBe(true);
-    expect(planData.getItem("qanuvi.plannotes.p1.PLAN.md")).toBe('["a"]');
+    expect(store.has("jagnar.plannotes.p1.PLAN.md")).toBe(true);
+    expect(planData.getItem("jagnar.plannotes.p1.PLAN.md")).toBe('["a"]');
   });
 
   it("writes through, and follows changes made elsewhere without an old echo undoing a newer write", async () => {
     h.rows = [{ project_id: "p1", file: "PLAN.md", kind: "run", value: { budget: 1 } }];
     const planData = await fresh();
     await planData.start();
-    expect(planData.getItem("qanuvi.run.p1.PLAN.md")).toBe('{"budget":1}');
-    planData.setItem("qanuvi.run.p1.PLAN.md", '{"budget":2}');
-    planData.setItem("qanuvi.run.p1.PLAN.md", '{"budget":3}');
+    expect(planData.getItem("jagnar.run.p1.PLAN.md")).toBe('{"budget":1}');
+    planData.setItem("jagnar.run.p1.PLAN.md", '{"budget":2}');
+    planData.setItem("jagnar.run.p1.PLAN.md", '{"budget":3}');
     const sets = h.calls.filter((c) => c.cmd === "plan_data_set");
     expect(sets.map((c) => c.args.value)).toEqual([{ budget: 2 }, { budget: 3 }]);
     expect(sets[0].args).toMatchObject({ projectId: "p1", file: "PLAN.md", kind: "run" });
     // The first echo comes back after the second write: the copy keeps the newer value.
     h.listener!({ payload: { project_id: "p1", file: "PLAN.md", kind: "run", value: { budget: 2 } } });
-    expect(planData.getItem("qanuvi.run.p1.PLAN.md")).toBe('{"budget":3}');
+    expect(planData.getItem("jagnar.run.p1.PLAN.md")).toBe('{"budget":3}');
     h.listener!({ payload: { project_id: "p1", file: "PLAN.md", kind: "run", value: { budget: 3 } } });
     // Another window (or the runner in the core) changes it: taken.
     const before = planData.changed;
     h.listener!({ payload: { project_id: "p1", file: "PLAN.md", kind: "notes", value: ["new"] } });
-    expect(planData.getItem("qanuvi.plannotes.p1.PLAN.md")).toBe('["new"]');
+    expect(planData.getItem("jagnar.plannotes.p1.PLAN.md")).toBe('["new"]');
     expect(planData.changed).toBe(before + 1);
     h.listener!({ payload: { project_id: "p1", file: "PLAN.md", kind: "notes", value: null } });
-    expect(planData.getItem("qanuvi.plannotes.p1.PLAN.md")).toBeNull();
+    expect(planData.getItem("jagnar.plannotes.p1.PLAN.md")).toBeNull();
   });
 
   it("removing sends an empty value", async () => {
     const planData = await fresh();
-    planData.setItem("qanuvi.picks.p1.PLAN.md", '{"at":1,"picks":{}}');
-    planData.removeItem("qanuvi.picks.p1.PLAN.md");
-    expect(planData.getItem("qanuvi.picks.p1.PLAN.md")).toBeNull();
+    planData.setItem("jagnar.picks.p1.PLAN.md", '{"at":1,"picks":{}}');
+    planData.removeItem("jagnar.picks.p1.PLAN.md");
+    expect(planData.getItem("jagnar.picks.p1.PLAN.md")).toBeNull();
     expect(h.calls.at(-1)?.args).toMatchObject({ kind: "picks", value: null });
   });
   // R2e part 2: a master project's plan data (holds, picks, run settings) lives on the master, where its runner reads
@@ -134,8 +134,8 @@ describe("plan data", () => {
     h.masterRows = [{ project_id: "pm", file: "PLAN-M.md", kind: "run", value: { holds: { "1b": "wait" } } }];
     await planData.start();
     await planData.loadMaster("m1");
-    expect(planData.getItem("qanuvi.run.pm.PLAN-M.md")).toBe('{"holds":{"1b":"wait"}}');
-    planData.setItem("qanuvi.run.pm.PLAN-M.md", '{"holds":{"1b":"go"}}');
+    expect(planData.getItem("jagnar.run.pm.PLAN-M.md")).toBe('{"holds":{"1b":"wait"}}');
+    planData.setItem("jagnar.run.pm.PLAN-M.md", '{"holds":{"1b":"go"}}');
     await Promise.resolve();
     const sent = h.calls.filter((c) => c.cmd === "remote_call");
     expect(sent.at(-1)?.args).toMatchObject({
@@ -147,9 +147,9 @@ describe("plan data", () => {
     // The master sends no echo for the window's own write: its runner's next change is still taken.
     await new Promise((r) => setTimeout(r, 0));
     planData.heard({ project_id: "pm", file: "PLAN-M.md", kind: "run", value: { holds: {} } });
-    expect(planData.getItem("qanuvi.run.pm.PLAN-M.md")).toBe('{"holds":{}}');
+    expect(planData.getItem("jagnar.run.pm.PLAN-M.md")).toBe('{"holds":{}}');
     // This computer's projects still write here.
-    planData.setItem("qanuvi.run.p1.PLAN.md", '{"budget":1}');
+    planData.setItem("jagnar.run.p1.PLAN.md", '{"budget":1}');
     expect(h.calls.at(-1)).toMatchObject({ cmd: "plan_data_set", args: { projectId: "p1" } });
   });
 });

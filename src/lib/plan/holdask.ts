@@ -3,12 +3,12 @@
  * functions, so the runner, the Inbox and the tests share them.
  */
 
-/** "keep" / "qanuvi": the answer to "git cannot see some of the plan's files" (which changes the reviews use). */
-export type AnswerChoice = "go" | "skip" | "decide" | "keep" | "qanuvi" | "end";
+/** "keep" / "jagnar": the answer to "git cannot see some of the plan's files" (which changes the reviews use). */
+export type AnswerChoice = "go" | "skip" | "decide" | "keep" | "jagnar" | "end";
 
 /**
  * n1: a blocked or unfinished step's question laid out so it stands on its own (the master writes it): what happened,
- * why only the owner can act, the exact change wanted, a snippet to copy, and what Qanuvi can do itself.
+ * why only the owner can act, the exact change wanted, a snippet to copy, and what Jagnar can do itself.
  */
 export interface HoldCard {
   /** n2: the plain answer to what the owner asked back, shown before the question. */
@@ -30,7 +30,7 @@ export interface InboxAnswer {
 export const ANSWER_HINT =
   'Your answer, in your own words: "do it yourself", "done, try again", "I don\'t understand"…';
 
-/** "Let Qanuvi decide" as the held step is told it. */
+/** "Let Jagnar decide" as the held step is told it. */
 export const DECIDE_TEXT =
   "Decide this yourself: choose what fits the plan and the project best, take the safer way when unsure, and say in your summary what you chose and why.";
 

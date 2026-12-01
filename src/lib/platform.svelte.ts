@@ -3,7 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { AppInfo } from "./platform";
 
 /** LT: this window's choice of the system's title bar on Linux (kept with the window, like its layout). */
-const SYSTEM_TITLE_BAR_KEY = "qanuvi.systemTitleBar";
+const SYSTEM_TITLE_BAR_KEY = "jagnar.systemTitleBar";
 
 function savedSystemTitleBar(): boolean {
   try {
@@ -16,7 +16,7 @@ function savedSystemTitleBar(): boolean {
 /** Facts about the running app, read once from the Rust core at start. */
 class PlatformStore {
   info = $state<AppInfo | null>(null);
-  /** LT: Linux only: the system draws the title bar and window buttons (off: Qanuvi draws them, as on Windows). */
+  /** LT: Linux only: the system draws the title bar and window buttons (off: Jagnar draws them, as on Windows). */
   systemTitleBar = $state(savedSystemTitleBar());
 
   get os(): string {
@@ -27,13 +27,13 @@ class PlatformStore {
     return this.os === "macos";
   }
 
-  /** Qanuvi draws its own window buttons on Windows, and on Linux unless the system's title bar is chosen (LT);
+  /** Jagnar draws its own window buttons on Windows, and on Linux unless the system's title bar is chosen (LT);
    * macOS keeps the system's. */
   get drawsWindowControls(): boolean {
     return this.os === "windows" || (this.os === "linux" && !this.systemTitleBar);
   }
 
-  /** LT: Linux: uses the system's title bar or Qanuvi's own, at once and from now on. */
+  /** LT: Linux: uses the system's title bar or Jagnar's own, at once and from now on. */
   async setSystemTitleBar(on: boolean): Promise<void> {
     this.systemTitleBar = on;
     try {

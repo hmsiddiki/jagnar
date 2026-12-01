@@ -92,7 +92,7 @@ pub struct PairStart {
 pub fn pair_start(code: &Code) -> PairStart {
     let (state, message) = Spake2::<Ed25519Group>::start_symmetric(
         &Password::new(code.secret.as_bytes()),
-        &Identity::new(format!("qanuvi-pair:{}", code.slot).as_bytes()),
+        &Identity::new(format!("jagnar-pair:{}", code.slot).as_bytes()),
     );
     PairStart { state, message }
 }
@@ -104,7 +104,7 @@ pub fn pair_finish(start: PairStart, other: &[u8]) -> Result<[u8; 32], String> {
         .finish(other)
         .map_err(|_| "The pairing failed.".to_string())?;
     let mut key = [0u8; 32];
-    Hkdf::<Sha256>::new(Some(b"qanuvi pairing"), &shared)
+    Hkdf::<Sha256>::new(Some(b"jagnar pairing"), &shared)
         .expand(b"pairing key", &mut key)
         .map_err(|e| e.to_string())?;
     Ok(key)
@@ -220,7 +220,7 @@ pub enum Msg {
     Welcome {
         master_id: String,
         secret: String,
-        /// 24rl R2: the relay's own TLS address (for example wss://relay.qanuvi.com:47443), tried before the saved
+        /// 24rl R2: the relay's own TLS address (for example wss://relay.jagnar.com:47443), tried before the saved
         /// one next time. Older apps ignore it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         direct: Option<String>,

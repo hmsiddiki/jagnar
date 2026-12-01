@@ -1,5 +1,5 @@
 /**
- * Qanuvi's own agent (Milestone 24): finding models at the user's providers, keeping their keys (in the credential
+ * Jagnar's own agent (Milestone 24): finding models at the user's providers, keeping their keys (in the credential
  * store, through the app), choosing which models the brain may use, and what it has learned about them.
  */
 import { deciderSeat } from "$lib/core/decider";
@@ -21,9 +21,9 @@ export interface ModelInfo {
 /** Where a machine keeps model keys: its credential store, or (a server build) its environment. */
 export type KeyStore = "store" | "environment";
 
-/** The variable a server reads a provider's key from (model_keys.rs env_name): QANUVI_KEY_OPENROUTER. */
+/** The variable a server reads a provider's key from (model_keys.rs env_name): JAGNAR_KEY_OPENROUTER. */
 export function keyEnvName(providerId: string): string {
-  return `QANUVI_KEY_${providerId.toUpperCase().replace(/-/g, "_")}`;
+  return `JAGNAR_KEY_${providerId.toUpperCase().replace(/-/g, "_")}`;
 }
 
 /** A local provider's program on the shown machine (from local_server_status). */
@@ -43,9 +43,9 @@ export interface ModelRecord {
   lastProblem: string;
 }
 
-/** What Qanuvi's agent gets for a session: the providers its models need (keys are added by the app) and the models. */
+/** What Jagnar's agent gets for a session: the providers its models need (keys are added by the app) and the models. */
 /**
- * A short decision from Qanuvi core's free models, online ones first, one after another (24b/24e): the decider seat
+ * A short decision from Jagnar core's free models, online ones first, one after another (24b/24e): the decider seat
  * when there is no paid agent, or while the paid one cannot answer. Returns the model that answered and its text;
  * throws when none did.
  */
@@ -73,9 +73,9 @@ export function ownSetup() {
   };
 }
 
-/** The setup to send with a session of this agent (only Qanuvi's own agent needs one). */
+/** The setup to send with a session of this agent (only Jagnar's own agent needs one). */
 export function setupFor(providerId: string) {
-  return providerId === "qanuvi" ? ownSetup() : null;
+  return providerId === "jagnar" ? ownSetup() : null;
 }
 
 class BrainStore {
@@ -90,7 +90,7 @@ class BrainStore {
   missing = $state<Record<string, boolean>>({});
   /**
    * Models tried with a real call (O2-C: one small agent turn, a file read through a tool and answered), by model id:
-   * whether they passed and how long it took. Kept while Qanuvi runs.
+   * whether they passed and how long it took. Kept while Jagnar runs.
    */
   probes = $state<Record<string, { state: "testing" | "ok" | "failed"; text: string; secs?: number }>>({});
   /** Where the shown machine keeps model keys. */
@@ -179,7 +179,7 @@ class BrainStore {
         text = this.keys[p.id]
           ? `${p.name} refused the key kept for it. Copy a new one from ${p.name} and save it above.`
           : p.id === "omniroute"
-            ? `${p.name} is running and needs its key. Press Connect Qanuvi (OmniRoute makes one for Qanuvi), or copy one as the steps below say.`
+            ? `${p.name} is running and needs its key. Press Connect Jagnar (OmniRoute makes one for Jagnar), or copy one as the steps below say.`
             : `${p.name} is running and needs its key. The steps below say where to copy it; paste it above and press Save key.`;
         this.missing = { ...this.missing, [p.id]: true };
       }
@@ -189,17 +189,17 @@ class BrainStore {
     }
   }
 
-  /** OmniRoute on the shown machine: it makes a key named Qanuvi, kept in that machine's credential store; then its models are found. */
+  /** OmniRoute on the shown machine: it makes a key named Jagnar, kept in that machine's credential store; then its models are found. */
   async connect(p: ModelProvider): Promise<void> {
     this.searching = { ...this.searching, [p.id]: true };
     this.errors = { ...this.errors, [p.id]: "" };
-    this.notes = { ...this.notes, [p.id]: "Asking OmniRoute for a key named Qanuvi…" };
+    this.notes = { ...this.notes, [p.id]: "Asking OmniRoute for a key named Jagnar…" };
     try {
       await invoke("omniroute_connect", { endpoint: { id: p.id, kind: p.kind, url: p.url } });
       this.keys = { ...this.keys, [p.id]: true };
       this.notes = {
         ...this.notes,
-        [p.id]: `Connected: OmniRoute made a key named Qanuvi, kept in ${shownPlace() === "this computer" ? "your system" : shownPlace()}'s credential store.`,
+        [p.id]: `Connected: OmniRoute made a key named Jagnar, kept in ${shownPlace() === "this computer" ? "your system" : shownPlace()}'s credential store.`,
       };
       this.missing = { ...this.missing, [p.id]: false };
     } catch (e) {

@@ -558,7 +558,7 @@ pub mod host {
         );
         let mut res = agent
             .get(url)
-            .header("User-Agent", "Qanuvi")
+            .header("User-Agent", "Jagnar")
             .call()
             .map_err(|e| format!("{url} could not be downloaded: {e}"))?;
         if res.status().as_u16() >= 400 {

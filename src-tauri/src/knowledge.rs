@@ -1,16 +1,16 @@
-//! Qanuvi's remote knowledge (24c): setup guides, free-provider lists and the like, published by the Qanuvi team as
-//! one JSON file with an Ed25519 signature next to it (`<file>.sig`, base64). Qanuvi only takes a file whose signature
+//! Jagnar's remote knowledge (24c): setup guides, free-provider lists and the like, published by the Jagnar team as
+//! one JSON file with an Ed25519 signature next to it (`<file>.sig`, base64). Jagnar only takes a file whose signature
 //! matches the public key built in here; the interface then shows what changed and uses it after the user's yes.
 
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use std::time::Duration;
 
-/// The public key that signs Qanuvi's knowledge files (base64). The private key stays with the publisher.
+/// The public key that signs Jagnar's knowledge files (base64). The private key stays with the publisher.
 pub const PUBLIC_KEY: &str = "ZVkoC8pbZs5CvTyph593L5rYW4NUKdR/c0rTsXUOfaY=";
 
-/// Where the knowledge file is published: qanuvi.com's download site (O1 d).
-pub const DEFAULT_URL: &str = "https://download.qanuvi.com/releases/knowledge.json";
+/// Where the knowledge file is published: jagnar.com's download site (O1 d).
+pub const DEFAULT_URL: &str = "https://download.jagnar.com/releases/knowledge.json";
 
 /// The built-in knowledge file.
 pub fn fetch_default() -> Result<String, String> {
@@ -53,7 +53,7 @@ pub fn verify(body: &[u8], sig_b64: &str, key_b64: &str) -> Result<(), String> {
         .try_into()
         .map_err(|_| "The signature is not 64 bytes.".to_string())?;
     key.verify(body, &Signature::from_bytes(&sig)).map_err(|_| {
-        "The signature does not match: the file was not published by Qanuvi, or it was changed."
+        "The signature does not match: the file was not published by Jagnar, or it was changed."
             .into()
     })
 }

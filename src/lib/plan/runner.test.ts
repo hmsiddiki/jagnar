@@ -41,7 +41,7 @@ describe("free models first", () => {
   it("counts what free models saved from what paid steps of the same kind cost before", () => {
     const stats = new Map([
       ["docs|claude-sonnet-5-5", { tries: 4, successes: 4, costUsd: 0.4 }],
-      ["docs|qanuvi:auto", { tries: 3, successes: 3, costUsd: 0 }],
+      ["docs|jagnar:auto", { tries: 3, successes: 3, costUsd: 0 }],
     ]);
     const per = paidPerStep(stats);
     expect(per.docs).toBeCloseTo(0.1);

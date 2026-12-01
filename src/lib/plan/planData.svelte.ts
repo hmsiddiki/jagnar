@@ -21,12 +21,12 @@ export interface Entry {
 
 /** The localStorage key prefixes of each kind (the keys stay the window's names for them). */
 const PREFIXES: [string, PlanDataKind][] = [
-  ["qanuvi.picks.", "picks"],
-  ["qanuvi.planstate.", "state"],
-  ["qanuvi.plannotes.", "notes"],
-  ["qanuvi.run.", "run"],
+  ["jagnar.picks.", "picks"],
+  ["jagnar.planstate.", "state"],
+  ["jagnar.plannotes.", "notes"],
+  ["jagnar.run.", "run"],
   // Y10: what the check before the run settled for the runner (written by the core).
-  ["qanuvi.check.", "check"],
+  ["jagnar.check.", "check"],
 ];
 
 /** A kind this window keeps (a newer master may send more). */

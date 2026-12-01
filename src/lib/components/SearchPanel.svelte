@@ -25,7 +25,7 @@
 
   let { project }: Props = $props();
 
-  const KEY = "qanuvi.search.v1";
+  const KEY = "jagnar.search.v1";
   const kept = (() => {
     try {
       return JSON.parse(localStorage.getItem(KEY) ?? "{}") as Partial<SearchOptions & { more: boolean }>;

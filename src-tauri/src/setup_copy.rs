@@ -1,7 +1,7 @@
 //! Set up like my other device (O1-S): each signed-in device with synced memory keeps a sealed set-up copy on the
 //! account (`<device>.qxs`, sealed with the account's memory key like the memory itself): the settings that travel,
 //! which tools it has, and its model keys. A new device can copy another device's set-up once, when the user says Yes:
-//! settings (ticked), keys (only when ticked), and the window installs the missing tools with the installers Qanuvi
+//! settings (ticked), keys (only when ticked), and the window installs the missing tools with the installers Jagnar
 //! already has. No leaves the device as a fresh install. After the copy, each device keeps its own settings.
 
 use crate::memory_account::Ctx;

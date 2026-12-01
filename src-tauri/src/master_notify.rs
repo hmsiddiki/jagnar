@@ -1,20 +1,20 @@
 //! Desktop notifications from This PC's master while no window follows it (migration M5a): a blocked step's question
 //! or a budget stop never waits unseen. The same notifications as the app's (notify.rs decides and words them); a
-//! click opens Qanuvi at the item: an installed Qanuvi through its qanuvi:// link, a test build through `open`.
+//! click opens Jagnar at the item: an installed Jagnar through its jagnar:// link, a test build through `open`.
 
 use crate::notify::Shown;
 
-/// The desktop app's identifier (tauri.conf.json), under which an installed Qanuvi's notifications show. Only the
+/// The desktop app's identifier (tauri.conf.json), under which an installed Jagnar's notifications show. Only the
 /// Windows banners use it; elsewhere only its test does.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub const APP_ID: &str = "dev.qanuvi.desktop";
+pub const APP_ID: &str = "dev.jagnar.desktop";
 
 #[cfg(windows)]
 static KEPT: std::sync::Mutex<
     std::collections::VecDeque<windows::UI::Notifications::ToastNotification>,
 > = std::sync::Mutex::new(std::collections::VecDeque::new());
 
-/// Shows one notification. `installed`: an installed Qanuvi (its own app id and link); `open` is called with the item
+/// Shows one notification. `installed`: an installed Jagnar (its own app id and link); `open` is called with the item
 /// when a test build's notification is clicked.
 #[cfg(windows)]
 pub fn show(
@@ -59,7 +59,7 @@ pub fn show(
 }
 
 /// m4 (Mac): the app macOS shows a notification as. Without one the notification library asks for a placeholder app
-/// ("Where is use_default?") instead of showing anything. Qanuvi's bundle when the program runs from Qanuvi.app (the
+/// ("Where is use_default?") instead of showing anything. Jagnar's bundle when the program runs from Jagnar.app (the
 /// app, or the master in its helper app, installed or a test build); a bare program outside a bundle shows as Terminal.
 #[cfg(any(target_os = "macos", test))]
 pub fn mac_sender(exe: &std::path::Path, app_id: &str) -> String {
@@ -91,7 +91,7 @@ pub fn show(
     #[cfg(target_os = "macos")]
     mac_set_sender(APP_ID);
     let mut n = notify_rust::Notification::new();
-    n.summary(&one.title).body(&one.text).appname("Qanuvi");
+    n.summary(&one.title).body(&one.text).appname("Jagnar");
     #[cfg(target_os = "linux")]
     n.action("default", "Open");
     let handle = n.show().map_err(|e| e.to_string())?;
@@ -124,18 +124,18 @@ mod tests {
         assert_eq!(conf["identifier"], super::APP_ID);
     }
 
-    /// m4: inside Qanuvi.app (the app or the master's helper) notifications come from Qanuvi, never a placeholder.
+    /// m4: inside Jagnar.app (the app or the master's helper) notifications come from Jagnar, never a placeholder.
     #[test]
-    fn mac_sender_is_qanuvi_inside_the_app() {
+    fn mac_sender_is_jagnar_inside_the_app() {
         use std::path::Path;
-        let app = Path::new("/Applications/Qanuvi.app/Contents/MacOS/qanuvi");
+        let app = Path::new("/Applications/Jagnar.app/Contents/MacOS/jagnar");
         let helper = Path::new(
-            "/Applications/Qanuvi.app/Contents/Helpers/Qanuvi Master.app/Contents/MacOS/qanuvi-master",
+            "/Applications/Jagnar.app/Contents/Helpers/Jagnar Master.app/Contents/MacOS/jagnar-master",
         );
         assert_eq!(super::mac_sender(app, super::APP_ID), super::APP_ID);
         assert_eq!(super::mac_sender(helper, super::APP_ID), super::APP_ID);
         assert_eq!(
-            super::mac_sender(Path::new("/usr/local/bin/qanuvi-master"), super::APP_ID),
+            super::mac_sender(Path::new("/usr/local/bin/jagnar-master"), super::APP_ID),
             "com.apple.Terminal"
         );
     }

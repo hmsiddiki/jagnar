@@ -1,6 +1,6 @@
 //! The check before a run (24i), ported from `src/lib/plan/preflight.ts`: the paid agent reads the open steps once and
 //! lists what the run will need from the owner (logins, decisions, risky steps, setup), so the owner answers once and
-//! the run then goes on alone. Its asks are sorted (24u part 3): Qanuvi decides, goes ahead with checks, or waits.
+//! the run then goes on alone. Its asks are sorted (24u part 3): Jagnar decides, goes ahead with checks, or waits.
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -18,7 +18,7 @@ pub struct PreflightStep {
     pub details: Vec<String>,
 }
 
-/// How an ask is sorted: "decide": Qanuvi takes the recommended answer and says so; "checks": the step goes ahead,
+/// How an ask is sorted: "decide": Jagnar takes the recommended answer and says so; "checks": the step goes ahead,
 /// but the decider reviews its diff and the tests must pass first; "you": truly needs the owner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -107,7 +107,7 @@ pub struct Promise {
     pub step: String,
 }
 
-/// Y10 d5: a program, address or secret the steps cannot run without; Qanuvi tries it before the run.
+/// Y10 d5: a program, address or secret the steps cannot run without; Jagnar tries it before the run.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Need {
     pub kind: String,
@@ -187,7 +187,7 @@ const CHECK_MORE: &[&str] = &[
     "Never-list forecast: for each step, think which commands its work will need. One the run rules refuse (deleting",
     "files, pushing, publishing, ssh, installs, outside sites) is a risky item that names the part in plain words (for",
     r#"example "removes the old test files"). Deleting files inside this project is the only thing a step can be given:"#,
-    r#"set "grant": "delete" and sort it "checks" (Qanuvi keeps a copy to undo it). Anything else the rules refuse is"#,
+    r#"set "grant": "delete" and sort it "checks" (Jagnar keeps a copy to undo it). Anything else the rules refuse is"#,
     r#"sorted "you", with no grant."#,
     "eyes: every check a person must look at or that needs a live drive (a window, a tray icon, a dialog, another",
     r#"machine). "do": "run" when the run can do it itself with what exists here (a test build, a script, a command; say"#,
@@ -197,11 +197,11 @@ const CHECK_MORE: &[&str] = &[
     "thing end to end as a user would after the last step (for a plan runner: run a small plan with the real agent and",
     "check that it finished), never only that it starts and never with stand-ins or fakes; else null. Use a command",
     "the run rules allow when one does it (a new folder under the system's temp folder instead of removing one). When",
-    "only a command they refuse uses it for real (ssh to another machine, a download), give that one: Qanuvi asks the",
+    "only a command they refuse uses it for real (ssh to another machine, a download), give that one: Jagnar asks the",
     "owner about it before the run. Never a weaker local check in its place.",
     r#"promises: a step that leaves part of its work for later or "until step N": from = that step, step = the open step"#,
     "that will do it (empty when no step does).",
-    "needs: the programs, addresses (http or host:port) and secrets the steps cannot run without; Qanuvi tries each on",
+    "needs: the programs, addresses (http or host:port) and secrets the steps cannot run without; Jagnar tries each on",
     "this machine before the run.",
     "A program a step needs that is neither in this project nor on the PATH (for example one found inside another",
     "project's folder) is not used quietly: add a setup item that names where it was found, that the run depends on",
@@ -405,7 +405,7 @@ pub fn parse_preflight(answer: &str) -> Preflight {
             .into_iter()
             .map(|q| {
                 let recommended = text(&q["recommended"]);
-                // Unsorted, a question with no recommended answer needs the owner; one with an answer Qanuvi decides.
+                // Unsorted, a question with no recommended answer needs the owner; one with an answer Jagnar decides.
                 let sort = sort_of(
                     &q["sort"],
                     if recommended.is_empty() {
@@ -548,7 +548,7 @@ pub fn parse_preflight(answer: &str) -> Preflight {
     }
 }
 
-/// A choice Qanuvi made for the owner (24u part 3): shown and logged as "Decided for you", changeable.
+/// A choice Jagnar made for the owner (24u part 3): shown and logged as "Decided for you", changeable.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DecidedForYou {
     pub step: String,
@@ -558,7 +558,7 @@ pub struct DecidedForYou {
     pub because: String,
 }
 
-/// Who set a hold: the owner chose Wait, or Qanuvi's default.
+/// Who set a hold: the owner chose Wait, or Jagnar's default.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum HoldBy {
@@ -594,7 +594,7 @@ pub struct SettledCheck {
     pub extra_checks: Vec<StepWhy>,
 }
 
-/// The plan note for a choice Qanuvi made, so every step and model follows it and keeps it easy to change.
+/// The plan note for a choice Jagnar made, so every step and model follows it and keeps it easy to change.
 pub fn decided_note(d: &DecidedForYou) -> String {
     let because = if d.because.is_empty() {
         String::new()
@@ -608,12 +608,12 @@ pub fn decided_note(d: &DecidedForYou) -> String {
 }
 
 /// Sorts the check's items into holds, decided-for-you choices and extra checks. `answers` and `risk` are the form's
-/// values by item index; `*_touched` marks the ones the owner changed (an untouched recommended answer is Qanuvi's
+/// values by item index; `*_touched` marks the ones the owner changed (an untouched recommended answer is Jagnar's
 /// decision, not theirs).
-/// How a hold for a question the check left open starts (Qanuvi decides it after a while with no answer).
+/// How a hold for a question the check left open starts (Jagnar decides it after a while with no answer).
 pub const OPEN_QUESTION: &str = "a question was left open";
 /// How the hold for a real end-to-end check the run rules refuse starts: only the owner answers it (never decided
-/// after a wait, no "Let Qanuvi decide").
+/// after a wait, no "Let Jagnar decide").
 pub const END_TO_END: &str = "the real end-to-end check needs your answer";
 
 pub fn settle_check(
@@ -857,16 +857,16 @@ pub fn answers_prompt(file: &str, items: &[TypedAnswer], known: &KnownForAnswers
     }
     let secrets = known.secrets.join(", ");
     let mut out: Vec<String> = vec![
-        format!("Before a run of {file}, Qanuvi asked the owner a few things. Read each answer by what it means (any wording,"),
+        format!("Before a run of {file}, Jagnar asked the owner a few things. Read each answer by what it means (any wording,"),
         "spelling or language, short or long), never word by word, and sort it:".into(),
         r#"- "value": the answer itself (an address, a user name, a choice). Put it in value, without words around it"#.into(),
         r#"  ("it is localhost:3306" gives "localhost:3306")."#.into(),
-        r#"- "instruction": the owner tells Qanuvi what to do instead (find it, look somewhere, use the same as another"#.into(),
+        r#"- "instruction": the owner tells Jagnar what to do instead (find it, look somewhere, use the same as another"#.into(),
         "  project, leave it, you decide). Carry it out now, read-only and quick (a few looks at most: this project's".into(),
         "  docs, config and example files, or the other projects below): put what you found in value and the file or".into(),
         "  place in where. When it is a known secret of another project, give copyFrom with that project's name and the".into(),
-        "  secret's name and leave value empty (Qanuvi copies it; you never see it). skip true only when the owner clearly".into(),
-        "  says to go on without it or lets Qanuvi decide.".into(),
+        "  secret's name and leave value empty (Jagnar copies it; you never see it). skip true only when the owner clearly".into(),
+        "  says to go on without it or lets Jagnar decide.".into(),
         "  Found nothing: value empty, and reply says in one sentence where you looked.".into(),
         r#"- "unclear": the owner asks back, is unsure, or you cannot tell what they mean. In reply, answer what they asked"#.into(),
         "  in one or two plain sentences with an example, for someone who does not know code; it is asked again later.".into(),
@@ -1002,7 +1002,7 @@ fn mid_sentence(text: &str) -> String {
 }
 
 /// The hold's question for an answer that did not give what was needed: it stands on its own in the Inbox. `choice`:
-/// an open choice (answered in words), else a login or value (given, or where Qanuvi can find it).
+/// an open choice (answered in words), else a login or value (given, or where Jagnar can find it).
 pub fn unsettled_why(ask: &str, typed: &str, reply: &str, choice: bool) -> String {
     let said = clip_reason(typed, 120);
     let more = reply.trim_end_matches(|c: char| {
@@ -1016,7 +1016,7 @@ pub fn unsettled_why(ask: &str, typed: &str, reply: &str, choice: bool) -> Strin
     let end = if choice {
         "Answer it in your own words"
     } else {
-        "Give the value, or say where Qanuvi can find it"
+        "Give the value, or say where Jagnar can find it"
     };
     let ask = mid_sentence(ask);
     let stop = if ask.ends_with(['.', '?', '!']) {
@@ -1159,7 +1159,7 @@ pub fn read_answers(
         }
         let instruction = r.kind == ReadingKind::Instruction;
         if instruction && r.skip {
-            // "You decide": the recommended answer, as Qanuvi's own choice; with none, the step waits.
+            // "You decide": the recommended answer, as Jagnar's own choice; with none, the step waits.
             out.answers.insert(i, q.recommended.clone());
             out.answers_touched.insert(i, false);
             continue;
@@ -1191,7 +1191,7 @@ pub fn read_answers(
     out
 }
 
-/// The settled check with the read answers' holds (`withReadHolds`): each replaces Qanuvi's default hold of the same
+/// The settled check with the read answers' holds (`withReadHolds`): each replaces Jagnar's default hold of the same
 /// step; one the owner set stays theirs with that need added; a step held this way is no longer cleared.
 pub fn with_read_holds(settled: &SettledCheck, holds: &[Hold]) -> SettledCheck {
     // The last one of a step counts, as a JavaScript Map built from the list keeps it.

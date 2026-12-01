@@ -45,7 +45,7 @@ export const emptyWorkspace = (): Workspace => ({
   preview: null,
 });
 
-const key = (projectId: string) => `qanuvi.workspace.${projectId}`;
+const key = (projectId: string) => `jagnar.workspace.${projectId}`;
 
 /** Reads a saved workspace, keeping only what makes sense. */
 export function parseWorkspace(json: string | null): Workspace {

@@ -108,7 +108,7 @@ describe("the Models page follows the shown machine (24z3 D1)", () => {
   });
 
   it("names the environment variable as the master's core does", () => {
-    expect(keyEnvName("openrouter")).toBe("QANUVI_KEY_OPENROUTER");
-    expect(keyEnvName("open-router")).toBe("QANUVI_KEY_OPEN_ROUTER");
+    expect(keyEnvName("openrouter")).toBe("JAGNAR_KEY_OPENROUTER");
+    expect(keyEnvName("open-router")).toBe("JAGNAR_KEY_OPEN_ROUTER");
   });
 });

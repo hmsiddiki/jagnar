@@ -1,7 +1,7 @@
 <script lang="ts">
   import { shownError } from "$lib/stores/linkState.svelte";
   /**
-   * c1: Claude Code on the shown machine, from the window. Suggested, never required: Qanuvi works without it. The
+   * c1: Claude Code on the shown machine, from the window. Suggested, never required: Jagnar works without it. The
    * install is Claude Code's own native installer, its command shown first; the sign-in runs `claude auth login` in a
    * terminal on that machine, shown here. Its sign-in page opens in this computer's browser from a button (a shown
    * VPS has no browser of its own), and the code the page gives goes in the box below, typed into that terminal.
@@ -65,7 +65,7 @@
     const lines = [
       `Install Claude Code on ${place}? It runs Claude Code's own installer:`,
       plan.line,
-      "You see it run here. Using Claude Code needs a Claude subscription or an Anthropic Console account; Qanuvi works without it.",
+      "You see it run here. Using Claude Code needs a Claude subscription or an Anthropic Console account; Jagnar works without it.",
     ];
     if (!(await ask(lines.join("\n\n"), { title: "Install Claude Code", okLabel: "Install" }))) return;
     begin("claude", plan.line);
@@ -150,7 +150,7 @@
     <p class="muted">{error ? "" : `Looking for Claude Code on ${place}…`}</p>
   {:else if !status.installed}
     <p>
-      Claude Code is not on {place}. Qanuvi can install it with Claude Code's own installer. It is optional: Qanuvi
+      Claude Code is not on {place}. Jagnar can install it with Claude Code's own installer. It is optional: Jagnar
       works without it, and using it needs a Claude subscription or an Anthropic Console account.
     </p>
     <button type="button" class="btn primary" disabled={!!job && !job.ended} onclick={install}

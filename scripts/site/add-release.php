@@ -1,11 +1,11 @@
 <?php
 /**
- * Adds or updates one release post on the qanuvi.com site (Qlopy, qanuvi theme), from the command line only.
+ * Adds or updates one release post on the jagnar.com site (Qlopy, jagnar theme), from the command line only.
  *
- * Lives OUTSIDE the web root on the server: /var/www/qanuvi.com/private/add-release.php (ISPConfig's private folder, which
+ * Lives OUTSIDE the web root on the server: /var/www/jagnar.com/private/add-release.php (ISPConfig's private folder, which
  * nginx never serves). Run it as the site's own user so files it may touch stay the site's:
  *
- *   sudo -u web19 php /var/www/qanuvi.com/private/add-release.php /var/www/qanuvi.com/private/release-0.1.56.json
+ *   sudo -u web19 php /var/www/jagnar.com/private/add-release.php /var/www/jagnar.com/private/release-0.1.56.json
  *
  * The JSON file (written by the publishing step, see docs/PUBLISH-TO-SITE.md):
  *   {
@@ -14,7 +14,7 @@
  *     "date":    "2026-11-30",                     new release: today when left out; existing: kept when left out
  *     "items":   [{"kind": "added|fixed|changed", "text": "..."}],    existing: kept when left out
  *     "files":   [{"system": "windows|macos|linux|server|other", "label": "Windows installer",
- *                  "file": "Qanuvi_0.1.56_x64-setup.exe", "size": "9.0 MB"}]          replaces the release's Files list
+ *                  "file": "Jagnar_0.1.56_x64-setup.exe", "size": "9.0 MB"}]          replaces the release's Files list
  *   }
  *
  * The release is found by its version (meta release_version); a new one gets slug v0-1-56 and is published at the
@@ -23,9 +23,9 @@
  */
 if (PHP_SAPI !== 'cli') { http_response_code(404); exit; }   // never from a browser, even if copied into the web root
 
-$site = getenv('QANUVI_SITE') ?: '/var/www/qanuvi.com/web';
+$site = getenv('JAGNAR_SITE') ?: '/var/www/jagnar.com/web';
 $spec = $argv[1] ?? '';
-if ($spec === '' || !is_file($spec)) { fwrite(STDERR, "Usage: php add-release.php <release.json>   (site: $site, QANUVI_SITE to change)\n"); exit(2); }
+if ($spec === '' || !is_file($spec)) { fwrite(STDERR, "Usage: php add-release.php <release.json>   (site: $site, JAGNAR_SITE to change)\n"); exit(2); }
 $r = json_decode((string)file_get_contents($spec), true);
 if (!is_array($r)) { fwrite(STDERR, "Not valid JSON: $spec\n"); exit(2); }
 

@@ -1,5 +1,5 @@
 //! Model providers' keys on this machine (Milestone 24; per machine since 24z3 D1). The desktop build keeps them in
-//! the system's credential store; a server build (no credential store) reads `QANUVI_KEY_<PROVIDER>` from its
+//! the system's credential store; a server build (no credential store) reads `JAGNAR_KEY_<PROVIDER>` from its
 //! environment, and the window cannot add or remove them there. Either build also takes the environment variable when
 //! the store has none. The key itself never goes to the window.
 //!
@@ -37,9 +37,9 @@ pub fn kind() -> &'static str {
     crate::secrets::kind()
 }
 
-/// The environment variable that holds a provider's key: `QANUVI_KEY_OPENROUTER` for `openrouter`.
+/// The environment variable that holds a provider's key: `JAGNAR_KEY_OPENROUTER` for `openrouter`.
 pub fn env_name(endpoint: &str) -> String {
-    format!("QANUVI_KEY_{}", endpoint.to_uppercase().replace('-', "_"))
+    format!("JAGNAR_KEY_{}", endpoint.to_uppercase().replace('-', "_"))
 }
 
 /// A provider's key: the credential store, or the environment variable.
@@ -57,7 +57,7 @@ pub fn has(endpoint: &str) -> bool {
 /// What a server says when the window tries to save or forget a key.
 pub fn env_only(endpoint: &str) -> String {
     format!(
-        "This server reads model keys from its environment. Set (or remove) {} where qanuvi-master starts, for example in its systemd unit, then restart it.",
+        "This server reads model keys from its environment. Set (or remove) {} where jagnar-master starts, for example in its systemd unit, then restart it.",
         env_name(endpoint)
     )
 }
@@ -92,7 +92,7 @@ mod tests {
 
     #[test]
     fn the_environment_name_matches_the_agents_one() {
-        assert_eq!(env_name("open-router"), "QANUVI_KEY_OPEN_ROUTER");
+        assert_eq!(env_name("open-router"), "JAGNAR_KEY_OPEN_ROUTER");
         let name = env_name("d1test-env");
         // SAFETY: no other test reads or writes this variable.
         unsafe { std::env::set_var(&name, "k1") };
@@ -104,6 +104,6 @@ mod tests {
     #[test]
     fn a_server_says_where_to_set_a_key() {
         let t = env_only("openrouter");
-        assert!(t.contains("QANUVI_KEY_OPENROUTER") && t.contains("restart"));
+        assert!(t.contains("JAGNAR_KEY_OPENROUTER") && t.contains("restart"));
     }
 }

@@ -8,8 +8,8 @@ const st = (id: string, found: string): LspStatus =>
   ({ id, label: id, serves: id, found, install: "Install", missing: "" }) as LspStatus;
 const api = {
   lsp: {
-    statuses: vi.fn(async (master: string | null) => [st("php", master ? "qanuvi" : "")]),
-    install: vi.fn(async (id: string) => st(id, "qanuvi")),
+    statuses: vi.fn(async (master: string | null) => [st("php", master ? "jagnar" : "")]),
+    install: vi.fn(async (id: string) => st(id, "jagnar")),
     stopWindow: vi.fn(async () => {}),
   },
 };
@@ -76,7 +76,7 @@ describe("language servers per machine", () => {
     expect(c?.uri).toBe("file:///root/shop/cart.php");
     expect(api.lsp.statuses).toHaveBeenCalledWith("vps");
     expect(started[0]).toMatchObject({ projectId: "there", root: "/root/shop", machine: "vps" });
-    expect(lsp.statuses[0].found, "the Languages page shows the shown machine's").toBe("qanuvi");
+    expect(lsp.statuses[0].found, "the Languages page shows the shown machine's").toBe("jagnar");
   });
 
   it("starts one server for two files of a project opened at once (finding w4)", async () => {
@@ -96,7 +96,7 @@ describe("language servers per machine", () => {
     expect(lsp.offer).toMatchObject({ server: "php", machine: null });
     await lsp.install("php");
     expect(api.lsp.install).toHaveBeenCalledWith("php", null, expect.any(Function));
-    expect(lsp.status("php", null)?.found).toBe("qanuvi");
+    expect(lsp.status("php", null)?.found).toBe("jagnar");
   });
 
   it("shows the newest lines of an install while it runs, and clears them after", async () => {
@@ -104,7 +104,7 @@ describe("language servers per machine", () => {
     api.lsp.install.mockImplementationOnce((async (id: string, _m: string | null, onLine: (l: string) => void) => {
       for (const l of ["a", "b", "c", "d", "e"]) onLine(l);
       seen = [...lsp.installLog];
-      return st(id, "qanuvi");
+      return st(id, "jagnar");
     }) as never);
     expect(await lsp.install("php", "vps")).toBe(true);
     expect(seen).toEqual(["b", "c", "d", "e"]);

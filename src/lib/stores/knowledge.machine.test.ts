@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // O1-K: the window shows the shown machine's knowledge release; nothing is kept in the window and nothing asks a Yes.
 vi.mock("@tauri-apps/api/core", () => ({ Channel: class {}, invoke: vi.fn() }));
-const kept = new Map<string, string>([["qanuvi.knowledge.v1", "{}"]]);
+const kept = new Map<string, string>([["jagnar.knowledge.v1", "{}"]]);
 vi.stubGlobal("localStorage", {
   getItem: (k: string) => kept.get(k) ?? null,
   setItem: (k: string, v: string) => void kept.set(k, v),
@@ -47,7 +47,7 @@ beforeEach(() => {
 
 describe("the shown machine's knowledge", () => {
   it("drops what windows kept before and uses the shipped lists without a release", async () => {
-    expect(kept.has("qanuvi.knowledge.v1")).toBe(false);
+    expect(kept.has("jagnar.knowledge.v1")).toBe(false);
     invoke.mockImplementation(() => Promise.reject("Unknown command: knowledge_state"));
     await knowledge.load();
     expect(knowledge.release).toBeNull();

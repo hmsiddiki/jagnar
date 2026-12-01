@@ -1,6 +1,6 @@
 //! O2-C: a model is tried with a real call before it is used. One tiny "reply OK" message said little: a router that
 //! picks a provider per call (OmniRoute's auto/best-chaos) passed it, then failed the first real question (o2a-7). The
-//! test is now one small agent turn as the Qanuvi agent sends it: its whole system prompt and every tool, a question
+//! test is now one small agent turn as the Jagnar agent sends it: its whole system prompt and every tool, a question
 //! that needs a file read, the file's words handed back as the tool result, and an answer that must use them. A model
 //! passes only when it calls a tool, its call is well formed, and its answer carries the words. Routers that choose a
 //! provider for each call must pass twice.
@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
 /// The file the test asks about, and the words "in" it (handed back as the tool result).
-const FILE: &str = "qanuvi-check.txt";
+const FILE: &str = "jagnar-check.txt";
 const WORDS: &str = "blue heron 417";
 
 /// Tool rounds the model may take before it must answer (a careful model may look around once more).
@@ -115,7 +115,7 @@ pub fn turn(
                 ));
             }
             // Whatever it looked at, the answer is the file's words (a listing or search finds the file too).
-            let content = if c.input.to_string().contains("qanuvi-check") {
+            let content = if c.input.to_string().contains("jagnar-check") {
                 read = true;
                 format!("{WORDS}\n")
             } else {
@@ -184,7 +184,7 @@ mod tests {
     #[test]
     fn passes_a_model_that_reads_and_answers_with_the_words() {
         let (r, seen) = script(vec![
-            Ok(calls("Read", json!({"file_path": "qanuvi-check.txt"}))),
+            Ok(calls("Read", json!({"file_path": "jagnar-check.txt"}))),
             Ok(says("The file says: Blue heron 417.")),
         ]);
         assert_eq!(r, Ok(()));
@@ -198,7 +198,7 @@ mod tests {
     fn lets_a_model_look_around_first() {
         let (r, _) = script(vec![
             Ok(calls("Glob", json!({"pattern": "*.txt"}))),
-            Ok(calls("read_lines", json!({"path": "qanuvi-check.txt"}))),
+            Ok(calls("read_lines", json!({"path": "jagnar-check.txt"}))),
             Ok(says("blue heron 417")),
         ]);
         assert_eq!(r, Ok(()));
@@ -220,12 +220,12 @@ mod tests {
         let (r, _) = script(vec![Ok(calls("open_file", json!({})))]);
         assert!(r.unwrap_err().contains("broken (open_file)"));
         let (r, _) = script(vec![
-            Ok(calls("Read", json!({"file_path": "qanuvi-check.txt"}))),
+            Ok(calls("Read", json!({"file_path": "jagnar-check.txt"}))),
             Ok(says("I could not read it.")),
         ]);
         assert!(r.unwrap_err().contains("did not use"));
         let (r, _) = script(vec![
-            Ok(calls("Read", json!({"file_path": "qanuvi-check.txt"}))),
+            Ok(calls("Read", json!({"file_path": "jagnar-check.txt"}))),
             Err(Failure {
                 kind: FailKind::Down,
                 reason: "upstream 503".into(),
@@ -245,7 +245,7 @@ mod tests {
         for n in ["auto/best-chaos", "auto", "openrouter/free", "x/auto"] {
             assert!(routes_per_call(n), "{n}");
         }
-        for n in ["qwen/qwen3-coder:free", "gemini-2.5-flash", "qanuvi-free"] {
+        for n in ["qwen/qwen3-coder:free", "gemini-2.5-flash", "jagnar-free"] {
             assert!(!routes_per_call(n), "{n}");
         }
     }
@@ -253,7 +253,7 @@ mod tests {
     #[test]
     fn the_test_uses_the_agents_real_prompt_and_tools() {
         let p = crate::local_agent::test_system_prompt("x/model");
-        assert!(p.contains("You are the Qanuvi agent") && p.contains("x/model"));
+        assert!(p.contains("You are the Jagnar agent") && p.contains("x/model"));
         assert_eq!(
             crate::local_agent::tool_definitions(false)
                 .as_array()
@@ -264,11 +264,11 @@ mod tests {
     }
 
     /// Run by hand against real providers, with this machine's kept keys:
-    /// QANUVI_LIVE_MODELS="id|kind|url|model;..." cargo test --lib model_test::tests::live -- --ignored --nocapture
+    /// JAGNAR_LIVE_MODELS="id|kind|url|model;..." cargo test --lib model_test::tests::live -- --ignored --nocapture
     #[test]
     #[ignore]
     fn live() {
-        let specs = std::env::var("QANUVI_LIVE_MODELS").unwrap_or_default();
+        let specs = std::env::var("JAGNAR_LIVE_MODELS").unwrap_or_default();
         for spec in specs.split(';').filter(|s| !s.trim().is_empty()) {
             let p: Vec<&str> = spec.trim().splitn(4, '|').collect();
             let ep: Endpoint =

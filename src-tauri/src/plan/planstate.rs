@@ -42,7 +42,7 @@ pub struct KeptClosing {
     pub late: Vec<String>,
 }
 
-/// A choice Qanuvi made for the owner in the check; `changed`: the owner's later answer.
+/// A choice Jagnar made for the owner in the check; `changed`: the owner's later answer.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct KeptDecided {
     #[serde(flatten)]
@@ -67,7 +67,7 @@ pub struct PlanState {
     pub decided: Vec<KeptDecided>,
     /// Steps that count as done only after the decider's review and passing tests (24u part 3).
     pub checks: Vec<StepWhy>,
-    /// The models the owner chose for steps in Qanuvi (R2e i), kept here, not in the plan file.
+    /// The models the owner chose for steps in Jagnar (R2e i), kept here, not in the plan file.
     #[serde(default)]
     pub models: Vec<KeptModel>,
     /// The steps the check before a run already went through, with a fingerprint of their text as it saw them: a run
@@ -84,7 +84,7 @@ pub struct PlanState {
     pub decided_folded: Option<u64>,
 }
 
-/// The model the owner chose for a step in Qanuvi (`KeptModel`).
+/// The model the owner chose for a step in Jagnar (`KeptModel`).
 /// A step the check before a run went through (`KeptChecked`): its key and its text's fingerprint then.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeptChecked {
@@ -117,7 +117,7 @@ impl PlanState {
             && self.checked.is_empty()
     }
 
-    /// The model the owner chose for the step in Qanuvi, if any.
+    /// The model the owner chose for the step in Jagnar, if any.
     pub fn kept_model(&self, number: Option<&str>, title: &str) -> Option<String> {
         let key = step_key(number, title);
         self.models
@@ -180,7 +180,7 @@ impl PlanState {
 pub fn hold_wording(why: &str, by: HoldBy) -> String {
     match by {
         HoldBy::You => format!("you asked to see it first ({why})"),
-        // Qanuvi's own hold says just what is needed (f3).
+        // Jagnar's own hold says just what is needed (f3).
         HoldBy::Default => why.to_string(),
     }
 }

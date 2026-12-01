@@ -1,5 +1,5 @@
 // sl1: time per call, master A called directly (--stdio) against master B -> relay -> A (remote_call), with two
-// scratch masters on this machine. Usage: node scripts/sl1-measure.mjs <qanuvi-master> <scratch folder> [relay]
+// scratch masters on this machine. Usage: node scripts/sl1-measure.mjs <jagnar-master> <scratch folder> [relay]
 // The scratch folder is deleted at the start and the end; nothing else is touched.
 import { spawn, execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -124,7 +124,7 @@ try {
   await sleep(1500);
   const states = (await b.call("remote_states")).ok ?? {};
   console.log("B's connection to A goes direct:", !!states[serverId]?.direct);
-  const host = (st?.relay || relay || "wss://relay.qanuvi.com").replace(/^wss?:\/\//, "").split(/[/:#]/)[0];
+  const host = (st?.relay || relay || "wss://relay.jagnar.com").replace(/^wss?:\/\//, "").split(/[/:#]/)[0];
   console.log(`TCP connect to ${host}:443 (one network round trip):`, await tcpRtt(host, 443));
 
   const cases = [

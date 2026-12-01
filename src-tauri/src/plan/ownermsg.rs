@@ -24,7 +24,7 @@ pub const SORT_SYSTEM: &str =
     "You sort an owner's chat message to a coding agent. Answer with JSON only.";
 
 /// Who sorted a message when no model did.
-pub const WORD_RULES: &str = "Qanuvi (no model)";
+pub const WORD_RULES: &str = "Jagnar (no model)";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -96,7 +96,7 @@ impl When {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sorted {
     pub kind: Kind,
-    /// Who sorted it (the free model's name, or Qanuvi with no model).
+    /// Who sorted it (the free model's name, or Jagnar with no model).
     pub by: String,
     /// For a change: a short title for it as a plan step.
     pub title: String,
@@ -203,12 +203,12 @@ pub fn tidy_title(title: &str) -> String {
     }
 }
 
-/// The decider's question. `waiting`: the owner's earlier change that Qanuvi asked about ("when should it be done?");
+/// The decider's question. `waiting`: the owner's earlier change that Jagnar asked about ("when should it be done?");
 /// the message may be their answer, in any language or spelling.
 pub fn sort_prompt(step: &str, text: &str, waiting: Option<&str>) -> String {
     let when = match waiting {
         Some(change) => format!(
-            "\n\nQanuvi is waiting for the owner's answer to: when should their change \"{change}\" be done: now in \
+            "\n\nJagnar is waiting for the owner's answer to: when should their change \"{change}\" be done: now in \
              this step, after this step in the same session, or as a new step of its own? Read the message by what it \
              means (any language, spelling or wording, however short), never word by word. If it answers that \
              question, give \"when\": \"now\", \"after\" or \"new\" (\"later\" or \"not now\" means \"new\"); if it is \
@@ -235,7 +235,7 @@ pub fn sort_prompt(step: &str, text: &str, waiting: Option<&str>) -> String {
 }
 
 /// The decider's answer: the kind, a change's title, and the answer to a waiting change question when the message is
-/// one. None when it is not clear (then Qanuvi with no model sorts it).
+/// one. None when it is not clear (then Jagnar with no model sorts it).
 pub fn parse_sort(answer: &str) -> Option<(Kind, String, Option<When>)> {
     let start = answer.find('{')?;
     let end = answer.rfind('}')?;
@@ -278,20 +278,20 @@ pub fn parse_keep(answer: &str) -> bool {
 
 pub fn note_message(text: &str) -> String {
     format!(
-        "(Qanuvi: the owner wrote in this step's chat: \"{text}\". Read what they mean and decide yourself, without \
+        "(Jagnar: the owner wrote in this step's chat: \"{text}\". Read what they mean and decide yourself, without \
          stopping the step: information, use it; an instruction for this step, do it as part of the step; new work \
          beyond this step, judge its size: small and safe, finish the step first, then do it right after in this \
          session; big, risky, or a choice the owner should confirm, do not start it: add it to the plan file as a new \
          open step right after this one, marked \"- [!]\" with a \"  - Blocked: ...\" line under it saying exactly \
-         what the owner should confirm (Qanuvi asks them and the run goes on), then finish this step. Say in your \
+         what the owner should confirm (Jagnar asks them and the run goes on), then finish this step. Say in your \
          summary what you did with it.)"
     )
 }
 
 pub fn rule_message(text: &str) -> String {
     format!(
-        "(Qanuvi: a standing rule from the owner for the whole plan: \"{text}\". Follow it from now on, in this step \
-         and after; Qanuvi keeps it in the plan's FACTS.md for every later step.)"
+        "(Jagnar: a standing rule from the owner for the whole plan: \"{text}\". Follow it from now on, in this step \
+         and after; Jagnar keeps it in the plan's FACTS.md for every later step.)"
     )
 }
 
@@ -302,15 +302,15 @@ pub fn rule_fact(text: &str) -> String {
 
 pub fn question_message(text: &str) -> String {
     format!(
-        "(Qanuvi: the owner asks: \"{text}\". Answer briefly in the chat, in a few sentences, then go on with the step \
+        "(Jagnar: the owner asks: \"{text}\". Answer briefly in the chat, in a few sentences, then go on with the step \
          from where you were.)"
     )
 }
 
 pub fn change_hold_message(text: &str) -> String {
     format!(
-        "(Qanuvi: the owner asks for a change: \"{text}\". Do not start it yet: go on with this step's own work as \
-         before; Qanuvi asks the owner when the change should be done and tells you the answer. If the step is done \
+        "(Jagnar: the owner asks for a change: \"{text}\". Do not start it yet: go on with this step's own work as \
+         before; Jagnar asks the owner when the change should be done and tells you the answer. If the step is done \
          before that, answer \"Waiting for the owner\" and stop.)"
     )
 }
@@ -318,15 +318,15 @@ pub fn change_hold_message(text: &str) -> String {
 pub fn when_message(when: When, text: &str) -> String {
     match when {
         When::Now => format!(
-            "(Qanuvi: the owner wants the change now, in this step: \"{text}\". Do it, then finish the step; say in \
+            "(Jagnar: the owner wants the change now, in this step: \"{text}\". Do it, then finish the step; say in \
              the step's log what you changed for it.)"
         ),
         When::After => format!(
-            "(Qanuvi: go on with the step as planned. When the step is done, also make the owner's change in this same \
+            "(Jagnar: go on with the step as planned. When the step is done, also make the owner's change in this same \
              session: \"{text}\". Say in the step's log what you changed for it.)"
         ),
         When::NewStep => format!(
-            "(Qanuvi: go on with the step as planned and do not make the owner's change \"{text}\" now: it becomes its \
+            "(Jagnar: go on with the step as planned and do not make the owner's change \"{text}\" now: it becomes its \
              own step in the plan, after this one.)"
         ),
     }
@@ -395,9 +395,9 @@ pub fn chosen_text(when: When, by_default: bool, wait_ms: i64) -> String {
     }
 }
 
-/// A line the step's chat shows as Qanuvi's (a notice, not the agent's or the owner's words).
+/// A line the step's chat shows as Jagnar's (a notice, not the agent's or the owner's words).
 pub fn chat_line(text: &str) -> String {
-    json!({"type": "system", "subtype": "qanuvi_runner", "text": text}).to_string()
+    json!({"type": "system", "subtype": "jagnar_runner", "text": text}).to_string()
 }
 
 /// The Inbox form of a change question.
@@ -505,7 +505,7 @@ mod tests {
             "{p}"
         );
         assert!(p.contains("any language"), "{p}");
-        assert!(!sort_prompt("1. Export", "x", None).contains("Qanuvi is waiting"));
+        assert!(!sort_prompt("1. Export", "x", None).contains("Jagnar is waiting"));
     }
 
     #[test]

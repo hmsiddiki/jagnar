@@ -1,4 +1,4 @@
-//! s3 (ST2): files made or changed outside Qanuvi (a terminal, git, other tools, an agent) show at once, as in VS
+//! s3 (ST2): files made or changed outside Jagnar (a terminal, git, other tools, an agent) show at once, as in VS
 //! Code. One watcher per project folder while a window follows it; changes are gathered for a moment and sent as the
 //! changed paths (relative, with `/`), with `git: true` when the repository's state changed (a commit, a branch).
 //! Build output and package folders are left out, and so is the inside of .git (only HEAD, the index and refs count).

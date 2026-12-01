@@ -1,5 +1,5 @@
 /**
- * Measuring plan runs (the owner's aim: Qanuvi spends less than working by hand): what each attempt spent its tool
+ * Measuring plan runs (the owner's aim: Jagnar spends less than working by hand): what each attempt spent its tool
  * calls on, and what finished steps cost in this run against the plan's earlier runs.
  */
 

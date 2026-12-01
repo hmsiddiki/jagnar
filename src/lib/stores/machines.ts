@@ -88,7 +88,7 @@ export async function show(machine: string | null): Promise<void> {
   await Promise.all([projects.load(), settings.loadMachine()]);
   // The Models page: its keys and records are the machine's, read once its provider list is in.
   await brain.switched();
-  // Asked once its settings are in: with no Claude Code there, its own default agent may become Qanuvi's.
+  // Asked once its settings are in: with no Claude Code there, its own default agent may become Jagnar's.
   await agent.loadInfo();
   // The status bar's OmniRoute warnings: the new machine's own.
   void omni.look();

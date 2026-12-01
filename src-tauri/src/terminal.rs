@@ -408,7 +408,7 @@ impl Terminals {
         cmd.cwd(cwd);
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
-        cmd.env("TERM_PROGRAM", "Qanuvi");
+        cmd.env("TERM_PROGRAM", "Jagnar");
         let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
         drop(pair.slave);
         let child: SharedChild = Arc::new(Mutex::new(child));

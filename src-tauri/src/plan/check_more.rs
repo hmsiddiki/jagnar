@@ -33,7 +33,7 @@ pub struct CheckRules {
     pub grants: Vec<Grant>,
     #[serde(default)]
     pub eyes: Vec<Eyes>,
-    /// The end checks Qanuvi wrote into steps before the run (d3): Qanuvi's own guess, not the owner's yardstick, so
+    /// The end checks Jagnar wrote into steps before the run (d3): Jagnar's own guess, not the owner's yardstick, so
     /// the step's agent may correct a command that could never pass (a real run blocked on one, 2026-11-28).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub written: Vec<Written>,
@@ -108,7 +108,7 @@ static ENV_NAME: LazyLock<Regex> =
 /// d5: answers a hold for each step that needs a secret the project does not have (only the owner can give one).
 /// `first` is the step a need with no steps named holds.
 ///
-/// Programs and addresses the check guessed hold nothing (owner, 2026-11-28): the guess was often wrong (Qanuvi's own
+/// Programs and addresses the check guessed hold nothing (owner, 2026-11-28): the guess was often wrong (Jagnar's own
 /// browser tool read as a program to install), and the working agent finds out itself, uses another way, starts the
 /// server, or marks the step blocked so the rest of the run goes on.
 pub fn probe(env: &dyn RunEnv, found: &Preflight, steps: &[Step], first: &str) -> Vec<Hold> {
@@ -203,7 +203,7 @@ pub fn probe_test_build(
 }
 
 /// The real end-to-end check the run rules refuse: its step waits for the owner before the run reaches it, with a
-/// plain question. Never a recommended skip: it is not decided after a wait and has no "Let Qanuvi decide".
+/// plain question. Never a recommended skip: it is not decided after a wait and has no "Let Jagnar decide".
 pub fn end_check_hold(
     env: &dyn RunEnv,
     found: &Preflight,
@@ -297,7 +297,7 @@ pub fn apply(
             });
         }
         out.said.push(format!(
-            "Step {step} may delete files inside the project ({}); Qanuvi keeps a copy to undo it",
+            "Step {step} may delete files inside the project ({}); Jagnar keeps a copy to undo it",
             r.why
         ));
     }
@@ -551,7 +551,7 @@ pub fn step_prompt_part(details: &[String], eyes: &[&Eyes], written: &[&Written]
     let mut out = String::from(
         "\n\nIf you leave part of this step's work for a later step or for later (\"until step N\", \"not yet\"), add a \
          line `- Left for later: <what> (step N)` under the step, N being the step that will do it (leave out the \
-         step when none will). Qanuvi carries it to that step; the plan does not count as finished while it is open.",
+         step when none will). Jagnar carries it to that step; the plan does not count as finished while it is open.",
     );
     if has_promises(details) {
         out.push_str(
@@ -582,7 +582,7 @@ pub fn step_prompt_part(details: &[String], eyes: &[&Eyes], written: &[&Written]
         out.push_str(&format!(
             "
 
-The check `{}` was written by Qanuvi before the run, not by the owner: your work must pass it, but              if the command itself is wrong (it could never pass, even with correct work), correct that Check line so              it still uses the real thing end to end in the same way, never a weaker check, and say in your summary              what was wrong with it. Qanuvi runs the corrected line on the next try.",
+The check `{}` was written by Jagnar before the run, not by the owner: your work must pass it, but              if the command itself is wrong (it could never pass, even with correct work), correct that Check line so              it still uses the real thing end to end in the same way, never a weaker check, and say in your summary              what was wrong with it. Jagnar runs the corrected line on the next try.",
             w.check
         ));
     }
@@ -673,17 +673,17 @@ mod tests {
             ..e
         };
         assert!(!step_prompt_part(&[], &[&skip], &[]).contains("yours to do"));
-        // An end check Qanuvi wrote may be corrected by the step, never weakened.
+        // An end check Jagnar wrote may be corrected by the step, never weakened.
         let w = Written {
             step: "5".into(),
             check: "npm test".into(),
         };
         let p = step_prompt_part(&[], &[], &[&w]);
         assert!(
-            p.contains("`npm test` was written by Qanuvi before the run"),
+            p.contains("`npm test` was written by Jagnar before the run"),
             "{p}"
         );
         assert!(p.contains("never a weaker check"), "{p}");
-        assert!(!step_prompt_part(&[], &[], &[]).contains("written by Qanuvi"));
+        assert!(!step_prompt_part(&[], &[], &[]).contains("written by Jagnar"));
     }
 }

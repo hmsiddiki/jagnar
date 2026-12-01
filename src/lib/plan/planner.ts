@@ -1,5 +1,5 @@
 /**
- * Planner and workers (Milestone 14): a strong model turns a request into task-list steps; Qanuvi checks them, numbers
+ * Planner and workers (Milestone 14): a strong model turns a request into task-list steps; Jagnar checks them, numbers
  * them and writes them into the file itself (the planner works read-only). When a step fails even on the strongest
  * model, the planner is asked once to rewrite it into smaller steps. Plain functions; the store is planner.svelte.ts.
  */
@@ -17,7 +17,7 @@ export function plannerPrompt(request: string, file: string, models: AgentModel[
     "Request:",
     request.trim(),
     "",
-    "Format of each step (Qanuvi reads exactly this):",
+    "Format of each step (Jagnar reads exactly this):",
     "```tasklist",
     "- [ ] **1. Short step title**",
     "  - What to do, concretely: files, functions, behaviour. One point per line.",
@@ -29,7 +29,7 @@ export function plannerPrompt(request: string, file: string, models: AgentModel[
     "- 2 to 15 steps, in order; each leaves the project working.",
     "- Size: one feature or change per step, touching at most 4 or 5 files, so one session finishes it in about 30 to 40 tool calls. Split bigger work into more steps: a session re-reads its whole conversation on every tool call, so one long step costs far more than several short ones.",
     `- Choose a model per step from: ${ids} (strongest first). Use the strongest for money, security and hard design; a mid model for normal coding; the smallest for docs and small edits.`,
-    "- Number the steps from 1; Qanuvi renumbers them to follow the steps already in " + file + ".",
+    "- Number the steps from 1; Jagnar renumbers them to follow the steps already in " + file + ".",
     "- Put tests in the same step as the code they test.",
   ].join("\n");
 }

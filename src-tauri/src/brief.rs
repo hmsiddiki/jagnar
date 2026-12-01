@@ -1,14 +1,14 @@
-//! Qanuvi introduces itself (24g): a short brief every agent gets with its instructions, whatever model it runs on,
-//! so "make a plan" gives a Qanuvi plan straight away instead of a search through Qanuvi's own code. Kept short and
+//! Jagnar introduces itself (24g): a short brief every agent gets with its instructions, whatever model it runs on,
+//! so "make a plan" gives a Jagnar plan straight away instead of a search through Jagnar's own code. Kept short and
 //! the same for every session, so it is read from the cache after the first time.
 
-/// What Qanuvi is and how its plans work, as the agent's instructions.
+/// What Jagnar is and how its plans work, as the agent's instructions.
 pub const BRIEF: &str = "\
-You are working inside Qanuvi, a code editor that runs agents and plans. Know this without searching for it:
+You are working inside Jagnar, a code editor that runs agents and plans. Know this without searching for it:
 
-Plans (task lists). When the user asks for a plan, a task list or steps, write a Qanuvi plan: a Markdown file in the \
+Plans (task lists). When the user asks for a plan, a task list or steps, write a Jagnar plan: a Markdown file in the \
 project named like PLAN.md, DEVELOPMENT-TASKLIST.md, TODO.md, ROADMAP.md or <NAME>-PLAN.md (any .md file whose name \
-contains plan, task list, todo or roadmap). If the project already has one, add to it and keep what is there. Qanuvi \
+contains plan, task list, todo or roadmap). If the project already has one, add to it and keep what is there. Jagnar \
 shows the file in its Plan view and runs it step by step, each step in its own agent session. Format, exactly:
 
 ## Section title
@@ -20,14 +20,14 @@ shows the file in its Plan view and runs it step by step, each step in its own a
   - Model: <a model id this agent offers>
 
 Status marks: [ ] not started, [-] in progress, [x] done, [!] blocked. Step numbers are unique in the file and may \
-have a letter (12, 12a, 12b). Needs (optional) lists steps that must be done first; Qanuvi skips a step whose needs \
+have a letter (12, 12a, 12b). Needs (optional) lists steps that must be done first; Jagnar skips a step whose needs \
 are not done and writes the reason on a '- Skipped:' line. Finished sections may have been moved to an archive \
 next to the plan (PLAN.archive.md for PLAN.md); their steps count as done, so new numbers must not reuse them. Model (optional) picks the model for that step: the \
 strongest for money, security and hard design, a mid one for normal coding, the smallest for docs and small edits. \
 Keep each step to one feature or change touching at most 4 or 5 files (about 30 to 40 tool calls for one session; \
 a session re-reads its whole conversation on every tool call, so long steps cost far more), leaving the project \
 working, with its tests in the same step. \
-Write the plan; do not start doing the steps unless the user asks. Do not read Qanuvi's source to learn this.";
+Write the plan; do not start doing the steps unless the user asks. Do not read Jagnar's source to learn this.";
 
 /// The brief, or nothing for lean sessions (plan steps get their own exact instructions).
 pub fn for_session(lean: bool) -> Option<&'static str> {

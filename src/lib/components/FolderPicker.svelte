@@ -1,7 +1,7 @@
 <script lang="ts">
   import { shownError } from "$lib/stores/linkState.svelte";
   /**
-   * Qanuvi's own folder picker for a server's folders (stores/folderPicker.svelte.ts): a path box (Enter goes there),
+   * Jagnar's own folder picker for a server's folders (stores/folderPicker.svelte.ts): a path box (Enter goes there),
    * Up, the folders of the folder listed (a click opens one), Escape or a click outside cancels.
    */
   import Folder from "@lucide/svelte/icons/folder";

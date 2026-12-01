@@ -1,6 +1,6 @@
 //! Debug adapters (15i part 3): the same debuggers VS Code uses, spoken to over the Debug Adapter Protocol. Nothing is
-//! bundled. An adapter is installed on demand, after the user's yes, into Qanuvi's data folder. It runs only while
-//! debugging: it starts with a debug session, runs at below-normal priority, ends with Qanuvi (a job object on
+//! bundled. An adapter is installed on demand, after the user's yes, into Jagnar's data folder. It runs only while
+//! debugging: it starts with a debug session, runs at below-normal priority, ends with Jagnar (a job object on
 //! Windows), and stops when its session, window or project closes.
 //!
 //! The window speaks the protocol itself (src/lib/dap). This side only frames the messages, the same
@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-/// How Qanuvi talks to an adapter.
+/// How Jagnar talks to an adapter.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Transport {
     /// Its standard input and output.
@@ -52,7 +52,7 @@ impl Archive {
     }
 }
 
-/// A debug adapter Qanuvi knows how to install and start.
+/// A debug adapter Jagnar knows how to install and start.
 pub struct Spec {
     pub id: &'static str,
     pub label: &'static str,
@@ -107,7 +107,7 @@ pub fn spec(id: &str) -> Result<&'static Spec, String> {
     SPECS
         .iter()
         .find(|s| s.id == id)
-        .ok_or_else(|| format!("Qanuvi has no debugger called {id}."))
+        .ok_or_else(|| format!("Jagnar has no debugger called {id}."))
 }
 
 /// The adapter's folder below the data folder (forward slashes, as the master's data-folder commands take it).
@@ -198,7 +198,7 @@ pub struct Status {
     pub id: &'static str,
     pub label: &'static str,
     pub types: &'static [&'static str],
-    /// Installed by Qanuvi.
+    /// Installed by Jagnar.
     pub installed: bool,
     /// The installed version (the release's tag), when known.
     pub version: String,
@@ -224,7 +224,7 @@ pub fn status(host: &dyn Host, spec: &'static Spec) -> Status {
         version,
         install: if problem.is_none() {
             format!(
-                "Downloads its latest release from GitHub (github.com/{}, {}) into Qanuvi's data folder on {place}; \
+                "Downloads its latest release from GitHub (github.com/{}, {}) into Jagnar's data folder on {place}; \
                  nothing is installed for the whole machine.",
                 spec.repo, spec.size
             )
@@ -265,7 +265,7 @@ fn latest(spec: &Spec) -> Result<(String, String, String), String> {
     let api = format!("https://api.github.com/repos/{}/releases/latest", spec.repo);
     let mut res = agent
         .get(&api)
-        .header("User-Agent", "Qanuvi")
+        .header("User-Agent", "Jagnar")
         .header("Accept", "application/vnd.github+json")
         .call()
         .map_err(|e| format!("GitHub could not be reached: {e}"))?;
@@ -314,13 +314,13 @@ pub struct PhpInfo {
     pub build: String,
     /// The Xdebug version a debug run gets; empty when it gets none.
     pub xdebug: String,
-    /// "ini" when PHP's own settings load Xdebug, "file" when Qanuvi loads the chosen file for debug runs only.
+    /// "ini" when PHP's own settings load Xdebug, "file" when Jagnar loads the chosen file for debug runs only.
     pub via: String,
     /// What is wrong, in words.
     pub note: String,
 }
 
-const PHP_MARK: &str = "@@qanuvi@@";
+const PHP_MARK: &str = "@@jagnar@@";
 
 /// Asks a php program for its version, build and Xdebug (with an extra Xdebug file loaded, when given).
 fn ask_php(
@@ -396,7 +396,7 @@ pub fn php_info(host: &dyn Host, xdebug_file: &str) -> PhpInfo {
     if file.is_empty() {
         info.note = format!(
             "PHP {} has no Xdebug. Download the Xdebug file for PHP {} {} from xdebug.org and choose it in \
-             Settings > Languages; Qanuvi loads it for debug runs only.",
+             Settings > Languages; Jagnar loads it for debug runs only.",
             info.version,
             minor(&info.version),
             info.build
@@ -486,7 +486,7 @@ impl Running {
     }
 }
 
-/// The running debug adapters of this Qanuvi, by key.
+/// The running debug adapters of this Jagnar, by key.
 #[derive(Default, Clone)]
 pub struct Adapters {
     map: Arc<Mutex<HashMap<String, Running>>>,
@@ -982,7 +982,7 @@ mod tests {
         // What Node 18 printed when js-debug 1.140 stopped at once (its minified source line shortened here).
         let long = "x".repeat(400);
         let out: Vec<String> = [
-            "/root/.local/share/qanuvi/debug-adapters/node/js-debug/src/dapDebugServer.js:91",
+            "/root/.local/share/jagnar/debug-adapters/node/js-debug/src/dapDebugServer.js:91",
             long.as_str(),
             "",
             "SyntaxError: Option 'input': Invalid flags supplied to RegExp constructor 'v'",

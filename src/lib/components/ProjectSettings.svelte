@@ -17,7 +17,7 @@
   let run = $state("");
   let test = $state("");
   let preview = $state("");
-  let changesFrom = $state("qanuvi");
+  let changesFrom = $state("jagnar");
   /** Y8: the test build recipe. */
   let tbBuild = $state("");
   let tbStart = $state("");
@@ -30,7 +30,7 @@
   let secretName = $state("");
   let secretValue = $state("");
   let secretError = $state("");
-  /** A server keeps them in its environment (QANUVI_SECRET_<NAME>): shown, not added or removed here. */
+  /** A server keeps them in its environment (JAGNAR_SECRET_<NAME>): shown, not added or removed here. */
   let secretStore = $state<"store" | "environment">("store");
   let secretNote = $state("");
   $effect(() => {
@@ -79,7 +79,7 @@
     run = project.settings.run_command;
     test = project.settings.test_command;
     preview = project.settings.preview_url;
-    changesFrom = project.settings.changes_from === "git" ? "git" : "qanuvi";
+    changesFrom = project.settings.changes_from === "git" ? "git" : "jagnar";
     const tb = project.settings.test_build;
     tbBuild = tb?.build ?? "";
     tbStart = tb?.start ?? "";
@@ -131,19 +131,19 @@
       >
       <label
         >Plan step changes from <select bind:value={changesFrom}>
-          <option value="qanuvi">Qanuvi's own snapshots (works with or without git)</option>
+          <option value="jagnar">Jagnar's own snapshots (works with or without git)</option>
           <option value="git">Git (each file's repository, against its last commit)</option>
         </select></label
       >
       <p class="note">
         What a plan step's review looks at. With git, files no repository sees (no git, or a folder it ignores) still
-        come from Qanuvi's snapshots, and the run tells you which.
+        come from Jagnar's snapshots, and the run tells you which.
       </p>
 
       <h3>Test build</h3>
       <p class="note">
         How a plan run test-builds the app: a step with the line <code>Check: test build</code> is done only when this
-        passes. Qanuvi fills in <code>{"{out}"}</code> (its own build folder) and <code>{"{data}"}</code> (fresh data, removed
+        passes. Jagnar fills in <code>{"{out}"}</code> (its own build folder) and <code>{"{data}"}</code> (fresh data, removed
         after); whatever Start runs is closed after. It never runs over the installed app.
       </p>
       <label
@@ -180,7 +180,7 @@
       {#if secretStore === "environment"}
         <p class="note">
           Logins and passwords this project's work needs. This server keeps them in its own environment: set
-          <code>QANUVI_SECRET_DB_PASSWORD</code> where qanuvi-master starts (for example in its systemd unit) and
+          <code>JAGNAR_SECRET_DB_PASSWORD</code> where jagnar-master starts (for example in its systemd unit) and
           restart it; every project's agents and test command there get it as <code>DB_PASSWORD</code>. No model sees
           them.
         </p>

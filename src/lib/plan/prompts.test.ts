@@ -3,7 +3,7 @@ import { parsePlan } from "./tasklist";
 import { taskListPrompt } from "./prompts";
 
 describe("taskListPrompt", () => {
-  it("names the file and shows a step format that Qanuvi itself can read", () => {
+  it("names the file and shows a step format that Jagnar itself can read", () => {
     const prompt = taskListPrompt("PLAN.md");
     expect(prompt).toContain("PLAN.md");
     const example = prompt.slice(prompt.indexOf("## Section name"), prompt.indexOf("For each step"));

@@ -1,5 +1,5 @@
 /**
- * Start with Qanuvi: the commands in Settings, Start-up run while Qanuvi is open (a Headroom proxy, for example).
+ * Start with Jagnar: the commands in Settings, Start-up run while Jagnar is open (a Headroom proxy, for example).
  * Each machine keeps its own list and its core starts it (24z3 D4: This PC's app at launch, a master in serve, with
  * no window needed). This store shows the shown machine's state, starts what was turned on, and follows it.
  */
@@ -21,7 +21,7 @@ class StartupStore {
   problem = $state("");
   #timer: ReturnType<typeof setInterval> | null = null;
 
-  /** At Qanuvi's start (once per window; Rust starts each command only once). */
+  /** At Jagnar's start (once per window; Rust starts each command only once). */
   async start(): Promise<void> {
     if (this.#timer) return;
     await this.apply();
@@ -47,7 +47,7 @@ class StartupStore {
   }
 
   /**
-   * The On box on the page. Off stops it now when Qanuvi started it (one started by hand is left alone), so the
+   * The On box on the page. Off stops it now when Jagnar started it (one started by hand is left alone), so the
    * page never says "off" while it still runs; on starts it now.
    */
   async setEnabled(id: string, on: boolean): Promise<void> {

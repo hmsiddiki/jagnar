@@ -1,5 +1,5 @@
 /**
- * Two projects with the same name (y9/qanuvi and y10/qanuvi) are told apart by their folder: the shortest end of the
+ * Two projects with the same name (y9/jagnar and y10/jagnar) are told apart by their folder: the shortest end of the
  * parent path that differs from the others with that name. Projects with a name of their own get no hint.
  */
 export interface Named {
@@ -40,7 +40,7 @@ export function folderHints(list: Named[]): Map<string, string> {
   return hints;
 }
 
-/** "qanuvi (y9)" when the name is shared, else the name. */
+/** "jagnar (y9)" when the name is shared, else the name. */
 export function shownName(p: Named, hints: Map<string, string>): string {
   const hint = hints.get(p.id);
   return hint ? `${p.name} (${hint})` : p.name;

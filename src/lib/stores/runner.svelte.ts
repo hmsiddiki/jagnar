@@ -37,7 +37,7 @@ interface Resume {
   section: string;
   base: Base;
   text: string;
-  /** Qanuvi's own words (a paused step's note), not the owner's. */
+  /** Jagnar's own words (a paused step's note), not the owner's. */
   isNote: boolean;
 }
 
@@ -70,7 +70,7 @@ class RunnerStore {
   changed = $state(0);
   /** Model of the attempt in progress. */
   currentModel = $state("");
-  /** Qanuvi is running the project's tests for the current step. */
+  /** Jagnar is running the project's tests for the current step. */
   checking = $state(false);
   /** Y8 (y9-7): the step's test build runs now. */
   testBuilding = $state(false);
@@ -188,7 +188,7 @@ class RunnerStore {
       else if (m.kind === "agent") this.#agentEvent({ projectId, sessionId: m.sessionId, event: m.event });
       // A master runner's plan data (holds, state, notes) as it changes there; its Inbox changes come on its own
       // Inbox stream (inbox.svelte.ts). This PC's come on its plan data stream (planData.svelte.ts).
-      else if (owner && m.kind === "event" && m.event === "qanuvi-plan-data") planData.heard(m.value as Entry);
+      else if (owner && m.kind === "event" && m.event === "jagnar-plan-data") planData.heard(m.value as Entry);
     };
     try {
       const view = await callOn<RunView>(owner, "plan_run_watch", { projectId, onEvent: events });
@@ -346,8 +346,8 @@ class RunnerStore {
         browserTools: !!a.browserTools,
         lean: !!options.lean,
         indexTools: !!options.indexTools,
-        // Qanuvi's own models (free steps, the free decider); the core fills in their keys.
-        setups: hasFree ? { qanuvi: JSON.stringify(ownSetup()) } : {},
+        // Jagnar's own models (free steps, the free decider); the core fills in their keys.
+        setups: hasFree ? { jagnar: JSON.stringify(ownSetup()) } : {},
         memory: { on: !!s.memoryContext, budget: s.memoryBudget },
         labels,
       },
@@ -640,7 +640,7 @@ class RunnerStore {
       );
       if (!steps.length) return "No open steps without a model of their own.";
       const team = settings.value.team;
-      const canFree = provider.id !== "qanuvi" && settings.value.brain.models.length > 0;
+      const canFree = provider.id !== "jagnar" && settings.value.brain.models.length > 0;
       const freeFirst = canFree && freeWorks(team, true, true);
       const priority = team.mode === "priority" ? team.priority : "save";
       const briefs = steps.map(briefOf);
@@ -667,7 +667,7 @@ class RunnerStore {
     }
   }
 
-  /** One decider call for these steps: the paid agent, else the free models, else Qanuvi core's rules. */
+  /** One decider call for these steps: the paid agent, else the free models, else Jagnar core's rules. */
   async #askPicks(
     project: Project,
     provider: AgentProvider,
@@ -698,11 +698,11 @@ class RunnerStore {
         answer = f.text;
         by = `${f.by} (free, ${provider.name} could not answer)`;
       } catch {
-        // No answer: Qanuvi core's rules decide (parsePicks falls back).
+        // No answer: Jagnar core's rules decide (parsePicks falls back).
       }
     }
     const list = parsePicks(answer, briefs, { ...opts, modelIds: provider.models.map((m) => m.id) });
-    return { list, by: answer ? by : "Qanuvi core" };
+    return { list, by: answer ? by : "Jagnar core" };
   }
 
   /** What earlier runs taught about models (the Plan view shows each step's likely pick from it). */

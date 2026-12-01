@@ -22,7 +22,7 @@ export const SECTION_LABELS: Record<SectionId, string> = {
   touched: "Touched in this session",
 };
 
-const KEY = "qanuvi.panel.v2";
+const KEY = "jagnar.panel.v2";
 const DEFAULT: SectionState[] = [
   { id: "files", open: true, hidden: false, height: 0 },
   { id: "editors", open: false, hidden: false, height: 180 },

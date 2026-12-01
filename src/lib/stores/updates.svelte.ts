@@ -1,5 +1,5 @@
 /**
- * The window's own part of Settings, Updates (1b): reload the window, restart Qanuvi, and what the last window says
+ * The window's own part of Settings, Updates (1b): reload the window, restart Jagnar, and what the last window says
  * when it closes while work goes on.
  *
  * Migration M8d: the app has no updater of its own any more. This PC's master looks for, downloads and puts in a new
@@ -43,8 +43,8 @@ class UpdatesStore {
         if (last && work && what && !(await invoke<boolean>("app_quitting").catch(() => false))) {
           // Sent before the window goes, but never waited for longer than 2 s.
           const shown = invoke("notify_notice", {
-            title: "Qanuvi keeps working",
-            text: `${what} ${keepVerb(work)} going on this computer. Quit Qanuvi from the tray icon to stop ${itOrThem(work)}.`,
+            title: "Jagnar keeps working",
+            text: `${what} ${keepVerb(work)} going on this computer. Quit Jagnar from the tray icon to stop ${itOrThem(work)}.`,
           }).catch(() => {});
           await Promise.race([shown, new Promise((done) => setTimeout(done, 2000))]);
         }
@@ -52,7 +52,7 @@ class UpdatesStore {
       .catch(() => {});
   }
 
-  /** A full restart of Qanuvi. */
+  /** A full restart of Jagnar. */
   async restart(): Promise<void> {
     if (!(await this.#okToStop())) return;
     await windowGoing();
@@ -79,8 +79,8 @@ class UpdatesStore {
     const what = work ? workText(work) : null;
     if (!what || !work) return true;
     const they = itOrThem(work) === "it" ? "It" : "They";
-    return ask(`Restarting Qanuvi stops ${what} on this computer. ${they} can be resumed afterwards.`, {
-      title: "Restart Qanuvi",
+    return ask(`Restarting Jagnar stops ${what} on this computer. ${they} can be resumed afterwards.`, {
+      title: "Restart Jagnar",
       kind: "warning",
       okLabel: "Restart",
       cancelLabel: "Wait",

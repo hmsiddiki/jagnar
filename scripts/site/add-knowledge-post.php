@@ -1,12 +1,12 @@
 <?php
 /**
- * O1-K: adds or updates the short "what's new" post of one knowledge release on qanuvi.com (Qlopy, qanuvi theme), from
+ * O1-K: adds or updates the short "what's new" post of one knowledge release on jagnar.com (Qlopy, jagnar theme), from
  * the command line only. A normal post in the category "Knowledge" (/category/knowledge), never a release post, so
  * the Download page and changelog are not touched.
  *
- * Lives OUTSIDE the web root on the server, beside add-release.php: /var/www/qanuvi.com/private/add-knowledge-post.php.
+ * Lives OUTSIDE the web root on the server, beside add-release.php: /var/www/jagnar.com/private/add-knowledge-post.php.
  *
- *   sudo -u web19 php /var/www/qanuvi.com/private/add-knowledge-post.php /var/www/qanuvi.com/private/knowledge-3.json
+ *   sudo -u web19 php /var/www/jagnar.com/private/add-knowledge-post.php /var/www/jagnar.com/private/knowledge-3.json
  *
  * The JSON file (written by scripts/release-knowledge.mjs):
  *   { "version": 3, "date": "2026-11-30", "note": "What is new", "items": ["3 free providers", "2 smart responses"] }
@@ -15,7 +15,7 @@
  */
 if (PHP_SAPI !== 'cli') { http_response_code(404); exit; }
 
-$site = getenv('QANUVI_SITE') ?: '/var/www/qanuvi.com/web';
+$site = getenv('JAGNAR_SITE') ?: '/var/www/jagnar.com/web';
 $spec = $argv[1] ?? '';
 if ($spec === '' || !is_file($spec)) { fwrite(STDERR, "Usage: php add-knowledge-post.php <knowledge-N.json>   (site: $site)\n"); exit(2); }
 $r = json_decode((string)file_get_contents($spec), true);
@@ -31,8 +31,8 @@ $items = array_values(array_filter(array_map(static fn($t) => trim((string)$t), 
 $h = static fn(string $s): string => htmlspecialchars($s, ENT_QUOTES, 'UTF-8');
 $content = '';
 if ($note !== '') $content .= '<p>' . $h($note) . '</p>';
-if ($items) $content .= '<p>Every Qanuvi takes it by itself with its next update check:</p><ul><li>' . implode('</li><li>', array_map($h, $items)) . '</li></ul>';
-$title = "Qanuvi knowledge $version";
+if ($items) $content .= '<p>Every Jagnar takes it by itself with its next update check:</p><ul><li>' . implode('</li><li>', array_map($h, $items)) . '</li></ul>';
+$title = "Jagnar knowledge $version";
 $slug = "knowledge-$version";
 
 if (!defined('QLOPY_INIT')) define('QLOPY_INIT', true);

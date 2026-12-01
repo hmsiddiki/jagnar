@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Qanuvi",
+  "productName": "Jagnar",
   "version": "0.1.65",
-  "identifier": "dev.qanuvi.desktop",
+  "identifier": "dev.jagnar.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Qanuvi",
+        "title": "Jagnar",
         "width": 1440,
         "height": 900,
         "minWidth": 900,
@@ -39,7 +39,7 @@
         "sidebarImage": "icons/installer-sidebar.bmp",
         "installMode": "currentUser",
         "displayLanguageSelector": false,
-        "startMenuFolder": "Qanuvi",
+        "startMenuFolder": "Jagnar",
         "uninstallerHeaderImage": "icons/installer-header.bmp",
         "installerHooks": "installer/hooks.nsh",
         "customLanguageFiles": {
@@ -49,25 +49,25 @@
     },
     "macOS": {
       "files": {
-        "Helpers/Qanuvi Master.app/Contents/Info.plist": "macos/master-Info.plist",
-        "Helpers/Qanuvi Master.app/Contents/MacOS/qanuvi-master": "target/release/qanuvi-master"
+        "Helpers/Jagnar Master.app/Contents/Info.plist": "macos/master-Info.plist",
+        "Helpers/Jagnar Master.app/Contents/MacOS/jagnar-master": "target/release/jagnar-master"
       }
     },
     "publisher": "Inner IT",
     "copyright": "© 2026 Inner IT",
-    "shortDescription": "Qanuvi",
-    "longDescription": "Qanuvi: an AI assistant that codes, thinks and researches, with its own task runner.",
-    "homepage": "https://qanuvi.com"
+    "shortDescription": "Jagnar",
+    "longDescription": "Jagnar: an AI assistant that codes, thinks and researches, with its own task runner.",
+    "homepage": "https://jagnar.com"
   },
   "plugins": {
     "deep-link": {
       "desktop": {
-        "schemes": ["qanuvi"]
+        "schemes": ["jagnar"]
       }
     },
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDlBNEU1OTk1NTgwQ0FGRDcKUldUWHJ3eFlsVmxPbXFaVENDRjREdHhIVlkxeUlMUVJBeXJrWnUwaGxBRERQYmNTQlpqU01RRXkK",
-      "endpoints": ["https://download.qanuvi.com/releases/latest.json"],
+      "endpoints": ["https://download.jagnar.com/releases/latest.json"],
       "windows": {
         "installMode": "quiet"
       }

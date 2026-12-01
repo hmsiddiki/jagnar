@@ -3,7 +3,7 @@
 # Writes everything to ~/r4-load/ ; run with nohup.
 set -u
 ulimit -n 1048576
-B=~/src/qanuvi/src-tauri/target/release
+B=~/src/jagnar/src-tauri/target/release
 OUT=~/r4-load
 rm -rf "$OUT"; mkdir -p "$OUT"
 cd "$OUT"
@@ -14,7 +14,7 @@ PAIRS=${PAIRS:-50000}
 HZ=$(getconf CLK_TCK)
 
 start_relay() {
-  "$B/qanuvi-relay" --listen 127.0.0.1:47391 --tls-listen 127.0.0.1:47492 --cert cert.pem --key key.pem "$@" \
+  "$B/jagnar-relay" --listen 127.0.0.1:47391 --tls-listen 127.0.0.1:47492 --cert cert.pem --key key.pem "$@" \
     >>relay.log 2>&1 &
   RELAY=$!
   sleep 1

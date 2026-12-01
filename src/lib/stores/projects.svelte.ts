@@ -7,7 +7,7 @@ import { folderHints, shownName } from "$lib/projectNames";
 
 /** The project each machine opens with: This PC keeps the old key, a master its own. */
 export const currentKey = (machine: string | null) =>
-  machine ? `qanuvi.currentProject.${machine}` : "qanuvi.currentProject";
+  machine ? `jagnar.currentProject.${machine}` : "jagnar.currentProject";
 
 /**
  * The project list and the project being worked on (24z3 Part A2): the list is the shown machine's only, never
@@ -21,7 +21,7 @@ class ProjectsStore {
   #localIds = new Set<string>();
   /** Bumped by each load, so an older answer that comes late is dropped. */
   #loads = 0;
-  /** The start-up folder (`qanuvi <folder>`) was looked at. */
+  /** The start-up folder (`jagnar <folder>`) was looked at. */
   #started = false;
   currentId = $state<string | null>(null);
   error = $state("");
@@ -30,7 +30,7 @@ class ProjectsStore {
   /** Remember the current project for the next start (the main window only). */
   persist = true;
 
-  /** Folder hints for projects sharing a name (y9/qanuvi, y10/qanuvi). */
+  /** Folder hints for projects sharing a name (y9/jagnar, y10/jagnar). */
   hints = $derived(folderHints(this.list));
 
   /** The folder that tells this project apart from one with the same name, or "". */
@@ -38,7 +38,7 @@ class ProjectsStore {
     return this.hints.get(p.id) ?? "";
   }
 
-  /** "qanuvi (y9)" when another project has the same name, else the name. */
+  /** "jagnar (y9)" when another project has the same name, else the name. */
   shownName(p: Project): string {
     return shownName(p, this.hints);
   }
@@ -110,7 +110,7 @@ class ProjectsStore {
         : this.startWith
           ? null
           : (this.list[0]?.id ?? null);
-      // `qanuvi <folder>` opens that folder as the current project (This PC's, once, at start-up).
+      // `jagnar <folder>` opens that folder as the current project (This PC's, once, at start-up).
       const start = this.startWith || machine || this.#started ? null : await api.startupPath();
       this.#started = true;
       if (start) await this.add(start);
@@ -131,7 +131,7 @@ class ProjectsStore {
     api.projects.touch(id).catch(() => {});
   }
 
-  /** Picks a folder of the shown machine and adds it: the system picker on This PC, Qanuvi's own on a master. */
+  /** Picks a folder of the shown machine and adds it: the system picker on This PC, Jagnar's own on a master. */
   async addWithPicker(): Promise<Project | null> {
     const machine = this.machine;
     if (machine) {

@@ -87,7 +87,7 @@
       textMenu(e, field);
       return;
     }
-    // Nothing of Qanuvi's own here: no browser menu in a release build (kept in development for inspecting).
+    // Nothing of Jagnar's own here: no browser menu in a release build (kept in development for inspecting).
     if (!import.meta.env.DEV) e.preventDefault();
   }
 

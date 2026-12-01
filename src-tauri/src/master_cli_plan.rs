@@ -1,4 +1,4 @@
-// A master's plan runs from its own terminal (migration M7c): `qanuvi-master plan run <file>`, `plan follow`, `plan
+// A master's plan runs from its own terminal (migration M7c): `jagnar-master plan run <file>`, `plan follow`, `plan
 // list` and `plan stop`. A thin client of the running service with the plan_run_* commands a window sends, so a run
 // started here is the master's own: it shows in any window showing this master, and Ctrl+C only leaves the terminal
 // (the run goes on until `plan stop`).
@@ -14,10 +14,10 @@ use super::{Value, ensure_service, json};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 
-const USAGE: &str = "Usage: qanuvi-master plan run <plan file> [--steps <for example 2-6, 9>] [--budget <dollars>] [--no-check] [--no-follow]
-       qanuvi-master plan follow [<project>]
-       qanuvi-master plan list
-       qanuvi-master plan stop [<project>] [--now]";
+const USAGE: &str = "Usage: jagnar-master plan run <plan file> [--steps <for example 2-6, 9>] [--budget <dollars>] [--no-check] [--no-follow]
+       jagnar-master plan follow [<project>]
+       jagnar-master plan list
+       jagnar-master plan stop [<project>] [--now]";
 
 fn list_of(v: Value) -> Vec<Value> {
     v.as_array().cloned().unwrap_or_default()
@@ -57,7 +57,7 @@ pub fn owning_project<'a>(list: &'a [Value], file: &str) -> Result<(&'a Value, S
         .map(|(p, rel, _)| (p, rel))
         .ok_or_else(|| {
             format!(
-                "{file} is not in any of this master's projects. Add its folder first: qanuvi-master projects add <folder>"
+                "{file} is not in any of this master's projects. Add its folder first: jagnar-master projects add <folder>"
             )
         })
 }
@@ -88,7 +88,7 @@ fn kept_start(dir: &Path, project_id: &str) -> Result<Value, String> {
             Ok(v)
         }
         None => Err("This master has not run a plan yet, so a terminal does not know which agent, models and \
-             permission mode to use. Start one plan run from a Qanuvi window showing this machine once; \
+             permission mode to use. Start one plan run from a Jagnar window showing this machine once; \
              later runs can start here."
             .into()),
     }
@@ -223,7 +223,7 @@ pub fn setup_line(start: &Value) -> String {
         start["providerName"]
             .as_str()
             .filter(|s| !s.is_empty())
-            .unwrap_or("as Qanuvi picks"),
+            .unwrap_or("as Jagnar picks"),
         mode_name(o["mode"].as_str().unwrap_or("default")),
         if budget > 0.0 {
             money(budget)
@@ -312,7 +312,7 @@ pub fn view_lines(before: Option<&Value>, now: &Value) -> Vec<String> {
             "failed" => format!("  FAILED: {}{note}", step_name(st)),
             "blocked" => format!("  blocked: {}{note}", step_name(st)),
             "held" => format!(
-                "  {} waits for your answer. See: qanuvi-master inbox list",
+                "  {} waits for your answer. See: jagnar-master inbox list",
                 step_name(st)
             ),
             "set-aside" => format!("  set aside: {} (waits for a held step)", step_name(st)),
@@ -350,7 +350,7 @@ pub fn view_lines(before: Option<&Value>, now: &Value) -> Vec<String> {
             .unwrap_or(0)
     {
         out.push(format!(
-            "  {asks} {} for you in the Inbox: qanuvi-master inbox list",
+            "  {asks} {} for you in the Inbox: jagnar-master inbox list",
             if asks == 1 {
                 "question waits"
             } else {
@@ -382,7 +382,7 @@ pub fn end_line(view: &Value) -> String {
     match run["status"].as_str() {
         Some("done") => format!("The run is done ({cost}).{tail}"),
         Some("needs-you") => {
-            format!("The run stopped: it needs you ({cost}).{tail} See: qanuvi-master inbox list")
+            format!("The run stopped: it needs you ({cost}).{tail} See: jagnar-master inbox list")
         }
         Some("paused") => format!("The run is paused ({cost}).{tail}"),
         Some("failed") => format!("The run failed ({cost}).{tail}"),
@@ -594,12 +594,12 @@ pub fn list_lines(rows: &[(Value, Option<Value>, bool)], now: i64) -> Vec<String
         ));
     }
     if out.is_empty() {
-        out.push("No plan runs yet. Start one: qanuvi-master plan run <plan file>".into());
+        out.push("No plan runs yet. Start one: jagnar-master plan run <plan file>".into());
     }
     out
 }
 
-/// `qanuvi-master plan …`; `args` are the words after `plan`.
+/// `jagnar-master plan …`; `args` are the words after `plan`.
 pub fn plan_cli(dir: &Path, args: &[String]) -> Result<(), String> {
     let w = words(args);
     let rest = || w.get(1..).map(|r| r.join(" "));
@@ -634,7 +634,7 @@ pub fn plan_cli(dir: &Path, args: &[String]) -> Result<(), String> {
                 .any(|a| *a == id.as_str())
             {
                 return Err(format!(
-                    "A plan run is going on in {name}. Follow it: qanuvi-master plan follow \"{name}\"  Stop it: qanuvi-master plan stop \"{name}\""
+                    "A plan run is going on in {name}. Follow it: jagnar-master plan follow \"{name}\"  Stop it: jagnar-master plan stop \"{name}\""
                 ));
             }
             let start = start_from(
@@ -654,17 +654,17 @@ pub fn plan_cli(dir: &Path, args: &[String]) -> Result<(), String> {
             println!("Plan run of {rel} in {name}. {}", setup_line(&start));
             if check {
                 println!(
-                    "First a read-only check of what the run needs (a few minutes: it reads the files the steps change); Qanuvi takes its \
+                    "First a read-only check of what the run needs (a few minutes: it reads the files the steps change); Jagnar takes its \
                      recommended answers, and a step that truly needs you waits for your answer in the Inbox."
                 );
             }
             if args.iter().any(|a| a == "--no-follow") {
                 call(dir, "plan_run_start", args_out)?;
-                println!("Started. Follow it: qanuvi-master plan follow \"{name}\"");
+                println!("Started. Follow it: jagnar-master plan follow \"{name}\"");
                 return Ok(());
             }
             println!(
-                "Ctrl+C leaves this terminal; the run goes on. Stop it: qanuvi-master plan stop \"{name}\""
+                "Ctrl+C leaves this terminal; the run goes on. Stop it: jagnar-master plan stop \"{name}\""
             );
             follow(
                 dir,
@@ -720,7 +720,7 @@ pub fn plan_cli(dir: &Path, args: &[String]) -> Result<(), String> {
                 println!("Stopping the run in {name} now.");
             } else {
                 println!(
-                    "Stopping the run in {name}: the step's agent finishes the edit in hand first. At once: qanuvi-master plan stop \"{name}\" --now"
+                    "Stopping the run in {name}: the step's agent finishes the edit in hand first. At once: jagnar-master plan stop \"{name}\" --now"
                 );
             }
             Ok(())
@@ -785,7 +785,7 @@ mod tests {
     fn b9_a_terminal_run_takes_the_agents_address_from_the_settings_of_now() {
         let kept = json!({"provider": "claude-code",
             "turns": {"baseUrl": "http://127.0.0.1:8797", "effort": "medium"}});
-        let direct = json!({"agents": {"claude-code": {"baseUrl": ""}, "qanuvi": {"baseUrl": ""}}});
+        let direct = json!({"agents": {"claude-code": {"baseUrl": ""}, "jagnar": {"baseUrl": ""}}});
         let s = with_current_agent(kept.clone(), &direct);
         assert_eq!(s["turns"]["baseUrl"], "");
         assert_eq!(s["turns"]["effort"], "medium");

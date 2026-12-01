@@ -1,4 +1,4 @@
-//! Qanuvi core's decision layer (24b), ported from `src/lib/core/decider.ts`. One model decides (what kind of job,
+//! Jagnar core's decision layer (24b), ported from `src/lib/core/decider.ts`. One model decides (what kind of job,
 //! which worker does it, whether a result is good enough) and the others work. Plain functions: prompts, parsing and
 //! fallbacks; the runner calls the models.
 //!
@@ -21,7 +21,7 @@ pub enum TeamMode {
     PaidDecides,
     /// Like paid-decides, leaning by `priority`.
     Priority,
-    /// Only the paid model works; Qanuvi core gives it context.
+    /// Only the paid model works; Jagnar core gives it context.
     Direct,
     /// A free model decides what to send to the paid one.
     FreeDecides,
@@ -225,7 +225,7 @@ pub fn parse_assignment(answer: &str, steps: &[StepBrief], priority: Priority) -
             given.get(&s.number).cloned().unwrap_or_else(|| Assignment {
                 number: s.number.clone(),
                 worker: fallback_worker(s, priority),
-                why: "Qanuvi core's rule (the decider gave no answer for it)".into(),
+                why: "Jagnar core's rule (the decider gave no answer for it)".into(),
                 model: None,
             })
         })
@@ -433,7 +433,7 @@ pub fn review_prompt_with_log(
     };
     let mut out = base.replacen(
         "Tests: none were run.",
-        "Tests: Qanuvi ran none itself; the agents' own test runs and checks are recorded in the step's log below.",
+        "Tests: Jagnar ran none itself; the agents' own test runs and checks are recorded in the step's log below.",
         1,
     );
     let done = js::cut(done, 1500);
@@ -572,7 +572,7 @@ pub fn step_diff(path: &str, before: &str, after: &str) -> Option<String> {
 pub const NEEDS_STRONGER: &str = "NEEDS_STRONGER_MODEL";
 
 /// The start of the note added for the paid agent (24e).
-pub const OVERRULE_MARK: &str = "\n\n(Qanuvi: a free model chose";
+pub const OVERRULE_MARK: &str = "\n\n(Jagnar: a free model chose";
 
 /// The note added to the message, so the paid agent sees the free model's pick and can overrule it.
 pub fn overrule_note(model: &str, why: &str) -> String {
@@ -584,13 +584,13 @@ pub fn overrule_note(model: &str, why: &str) -> String {
     [
         String::new(),
         String::new(),
-        format!("(Qanuvi: a free model chose {model} for this message{because}. If this message needs a"),
+        format!("(Jagnar: a free model chose {model} for this message{because}. If this message needs a"),
         format!("stronger model to be done well, answer only \"{NEEDS_STRONGER}: <the reason>\" and do nothing else.)"),
     ]
     .join("\n")
 }
 
-/// What the user wrote, without the note Qanuvi added for the paid agent.
+/// What the user wrote, without the note Jagnar added for the paid agent.
 pub fn without_overrule_note(text: &str) -> &str {
     text.find(OVERRULE_MARK).map_or(text, |i| &text[..i])
 }

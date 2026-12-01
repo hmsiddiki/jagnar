@@ -9,7 +9,7 @@ node_modules
 vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
 
-# Qanuvi
+# Jagnar
 src-tauri/target
 src-tauri/gen/schemas
 *.key

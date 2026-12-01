@@ -20,7 +20,7 @@ export interface Breakpoint {
   enabled: boolean;
 }
 
-/** Which of Qanuvi's debuggers serves each launch.json `type`. */
+/** Which of Jagnar's debuggers serves each launch.json `type`. */
 const ADAPTERS: Record<string, string> = {
   node: "node",
   "pwa-node": "node",
@@ -34,7 +34,7 @@ export interface PhpInfo {
   version: string;
   build: string;
   xdebug: string;
-  /** "ini": PHP's settings load Xdebug; "file": Qanuvi loads the chosen file for debug runs only; "": none. */
+  /** "ini": PHP's settings load Xdebug; "file": Jagnar loads the chosen file for debug runs only; "": none. */
   via: string;
   note: string;
   /** The Xdebug file chosen in Settings (added by the window). */
@@ -169,7 +169,7 @@ export function relPath(root: string, full: string): string | null {
   return a;
 }
 
-/** Fills VS Code's ${...} variables in a configuration. Answers the variables Qanuvi cannot fill (input, command). */
+/** Fills VS Code's ${...} variables in a configuration. Answers the variables Jagnar cannot fill (input, command). */
 export function substitute(config: LaunchConfig, ctx: VarContext): { config: LaunchConfig; unknown: string[] } {
   const unknown = new Set<string>();
   const sep = separator(ctx.root);
@@ -253,7 +253,7 @@ export function defaultConfigs(file: string): LaunchConfig[] {
   return [NODE_ATTACH, PHP_LISTEN];
 }
 
-/** A new launch.json with Qanuvi's defaults for the shown file, the same form VS Code writes. */
+/** A new launch.json with Jagnar's defaults for the shown file, the same form VS Code writes. */
 export function launchTemplate(file = ""): string {
   const configurations = PHP_FILE.test(file)
     ? [
@@ -290,7 +290,7 @@ const XDEBUG_ARGS: [string, string][] = [
 
 /**
  * A configuration in the form the debugger wants. js-debug names its Node type "pwa-node". A PHP run gets the PHP
- * Qanuvi found, the chosen Xdebug file (loaded for this run only, php.ini untouched) and the Xdebug settings it needs.
+ * Jagnar found, the chosen Xdebug file (loaded for this run only, php.ini untouched) and the Xdebug settings it needs.
  */
 export function forAdapter(adapter: string, config: LaunchConfig, php?: PhpInfo | null): LaunchConfig {
   if (adapter === "node" && config.type === "node") return { ...config, type: "pwa-node" };
@@ -309,10 +309,10 @@ export function forAdapter(adapter: string, config: LaunchConfig, php?: PhpInfo 
   return config;
 }
 
-/** Why Qanuvi cannot run a configuration yet, or "" when it can. */
+/** Why Jagnar cannot run a configuration yet, or "" when it can. */
 export function unsupported(config: LaunchConfig): string {
   if (!adapterFor(config.type)) {
-    return `Qanuvi has no debugger for "${config.type}" yet (Node.js and PHP with Xdebug work now).`;
+    return `Jagnar has no debugger for "${config.type}" yet (Node.js and PHP with Xdebug work now).`;
   }
   if (config.type === "node-terminal") return '"node-terminal" runs in VS Code\'s terminal; use "node" here.';
   return "";

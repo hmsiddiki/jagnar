@@ -1,5 +1,5 @@
 <script lang="ts">
-  // g2: a project whose folder is not there any more (deleted, moved or renamed outside Qanuvi). Shown in place of
+  // g2: a project whose folder is not there any more (deleted, moved or renamed outside Jagnar). Shown in place of
   // the editor, preview, plan and changes, instead of the system's "No such file or directory".
   import FolderX from "@lucide/svelte/icons/folder-x";
   import type { Project } from "$lib/api";
@@ -19,12 +19,12 @@
   <h3>This project's folder is gone</h3>
   <p class="path" title={project.path}>{project.path}</p>
   <p>
-    It was deleted, moved or renamed outside Qanuvi. If it is somewhere else now, show Qanuvi where; its chats, plans
+    It was deleted, moved or renamed outside Jagnar. If it is somewhere else now, show Jagnar where; its chats, plans
     and settings stay with it.
   </p>
   <div class="actions">
     <button type="button" class="primary" onclick={findIt}>Find its new place…</button>
-    <button type="button" onclick={() => removeProjectAsking(project.id, project.name)}>Remove from Qanuvi…</button>
+    <button type="button" onclick={() => removeProjectAsking(project.id, project.name)}>Remove from Jagnar…</button>
   </div>
   {#if why}<p class="why">{why}</p>{/if}
 </div>

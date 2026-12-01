@@ -1,7 +1,7 @@
-//! Signing in to Qanuvi with the central Qanuvi account at qanuvi.com (Milestone 19; the site runs on Qlopy and offers
+//! Signing in to Jagnar with the central Jagnar account at jagnar.com (Milestone 19; the site runs on Qlopy and offers
 //! Google, Microsoft or GitHub sign-in there): OAuth 2.0 authorization code with PKCE, the way an app
 //! on a computer should (RFC 8252). The site's own sign-in page opens in the user's browser (with its two-factor step,
-//! if the site has one); Qanuvi never sees the password. The short-lived access token lives only in memory.
+//! if the site has one); Jagnar never sees the password. The short-lived access token lives only in memory.
 //!
 //! Each machine has its own account (migration M2): the sign-in is kept by the machine it belongs to, in that
 //! machine's store (the system's credential store in a desktop build; in a server build, `account-sign-in.json` in its
@@ -9,7 +9,7 @@
 //! three: the master makes the PKCE verifier and the sign-in address (`begin`), the window opens the address in the
 //! browser on its own computer and catches the answer on 127.0.0.1 (`catch_code`), and hands the one-time code to the
 //! master, which alone trades it for tokens (`finish`). A server can also sign in with an application password made
-//! on the site (`qanuvi-master login`), sent as HTTP Basic, the way the site's REST API takes them.
+//! on the site (`jagnar-master login`), sent as HTTP Basic, the way the site's REST API takes them.
 
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -22,25 +22,25 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// The fixed loopback address Qanuvi listens on for the site's answer. Qlopy matches redirect addresses exactly, so this
-/// is the address to register for the Qanuvi app on the site (Settings > API > Apps).
+/// The fixed loopback address Jagnar listens on for the site's answer. Qlopy matches redirect addresses exactly, so this
+/// is the address to register for the Jagnar app on the site (Settings > API > Apps).
 pub const REDIRECT_PORT: u16 = 47213;
 pub const REDIRECT: &str = "http://127.0.0.1:47213/callback";
-/// The central account site and Qanuvi's app id registered there (qanuvi.com, Settings > API > Apps, "Qanuvi",
+/// The central account site and Jagnar's app id registered there (jagnar.com, Settings > API > Apps, "Jagnar",
 /// 2026-11-29; public: apps prove themselves with PKCE, there is no client secret).
-pub const HOME_SITE: &str = "https://qanuvi.com";
+pub const HOME_SITE: &str = "https://jagnar.com";
 pub const CLIENT_ID: &str = "qpc_ca8ec4dbb69092df";
 /// A server build's kept sign-ins, in its data folder.
 pub const KEPT_FILE: &str = "account-sign-in.json";
 
-/// The account site and app id: qanuvi.com, or a test site given in QANUVI_ACCOUNT_SITE (and QANUVI_ACCOUNT_CLIENT),
+/// The account site and app id: jagnar.com, or a test site given in JAGNAR_ACCOUNT_SITE (and JAGNAR_ACCOUNT_CLIENT),
 /// for trying the sign-in against a local copy of the site.
 pub fn home() -> (String, String) {
-    let site = std::env::var("QANUVI_ACCOUNT_SITE")
+    let site = std::env::var("JAGNAR_ACCOUNT_SITE")
         .ok()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| HOME_SITE.into());
-    let client = std::env::var("QANUVI_ACCOUNT_CLIENT")
+    let client = std::env::var("JAGNAR_ACCOUNT_CLIENT")
         .ok()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| CLIENT_ID.into());
@@ -158,7 +158,7 @@ struct Tokens {
 }
 
 /// Who is signed in (shown in the app), and how: "browser" (the site's sign-in page) or "password" (an application
-/// password given to `qanuvi-master login`).
+/// password given to `jagnar-master login`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Account {
     pub site: String,
@@ -299,7 +299,7 @@ impl Keep {
 
 struct Session {
     site: String,
-    /// The refresh token kept with it: when the kept sign-in changes (signed out, or `qanuvi-master login` while the
+    /// The refresh token kept with it: when the kept sign-in changes (signed out, or `jagnar-master login` while the
     /// service runs), this session is not used any more.
     refresh: String,
     access: String,
@@ -424,7 +424,7 @@ fn wait_for_code(
             )
         };
         let body = format!(
-            "<!doctype html><meta charset=utf-8><title>{title}</title><body style=\"font:16px system-ui;background:#141416;color:#e6e6e6;display:grid;place-items:center;height:90vh\"><div><h2>{title}</h2><p>You can close this tab and go back to Qanuvi.</p></div>"
+            "<!doctype html><meta charset=utf-8><title>{title}</title><body style=\"font:16px system-ui;background:#141416;color:#e6e6e6;display:grid;place-items:center;height:90vh\"><div><h2>{title}</h2><p>You can close this tab and go back to Jagnar.</p></div>"
         );
         let _ = write!(
             stream,
@@ -737,7 +737,7 @@ impl Accounts {
             .unwrap_or("")
     }
 
-    /// O1-D: one call to the site's devices API (`/api/qanuvi/v1/<path>`) as this machine's sign-in. A refused sign-in
+    /// O1-D: one call to the site's devices API (`/api/jagnar/v1/<path>`) as this machine's sign-in. A refused sign-in
     /// (signed out on the website or from another device) is forgotten here and answered as "Signed out by the site".
     fn call_site(
         &self,
@@ -755,7 +755,7 @@ impl Accounts {
             }
             Some(Kept::Password { login, password }) => basic(&login, &password),
         };
-        let url = format!("{site}/api/qanuvi/v1/{path}");
+        let url = format!("{site}/api/jagnar/v1/{path}");
         let a = agent();
         let sent = match (method, body) {
             ("GET", _) => a.get(&url).header("Authorization", &auth).call(),
@@ -834,7 +834,7 @@ impl Accounts {
         self.call_site(site, client_id, "DELETE", &format!("devices/{id}"), None)
     }
 
-    /// O1-M: one call to the account's synced memory (`memory...` under the Qanuvi API) as this machine's sign-in.
+    /// O1-M: one call to the account's synced memory (`memory...` under the Jagnar API) as this machine's sign-in.
     pub fn memory_call(
         &self,
         site: &str,
@@ -877,9 +877,9 @@ pub(crate) fn device_id(id: &str) -> Result<&str, String> {
 }
 
 /// O1-D: how often a master tells the site who it is (and so finds out it was signed out): every hour, or every
-/// QANUVI_DEVICE_CHECK_SECS seconds (at least 5) for a test.
+/// JAGNAR_DEVICE_CHECK_SECS seconds (at least 5) for a test.
 pub fn device_check_every() -> Duration {
-    std::env::var("QANUVI_DEVICE_CHECK_SECS")
+    std::env::var("JAGNAR_DEVICE_CHECK_SECS")
         .ok()
         .and_then(|s| s.trim().parse::<u64>().ok())
         .map(|s| Duration::from_secs(s.max(5)))
@@ -1026,7 +1026,7 @@ mod hidden {
     }
 }
 
-/// `qanuvi-master login`: signs a master in with an application password. Reads the login name and the password from
+/// `jagnar-master login`: signs a master in with an application password. Reads the login name and the password from
 /// the terminal (the password not shown), or the password from standard input with `--password-stdin`.
 pub fn cli_login(
     accounts: &Accounts,
@@ -1075,7 +1075,7 @@ pub fn cli_login(
     Ok(())
 }
 
-/// `qanuvi-master logout`: forgets the master's sign-in (a browser sign-in is revoked at the site too).
+/// `jagnar-master logout`: forgets the master's sign-in (a browser sign-in is revoked at the site too).
 pub fn cli_logout(accounts: &Accounts, site: Option<&str>) -> Result<(), String> {
     let (home_site, client) = home();
     let site = site_url(site.unwrap_or(&home_site))?;
@@ -1163,10 +1163,10 @@ mod tests {
             page
         });
         assert_eq!(
-            wait_for_code(&l, "good", &Default::default(), "Signed in to Qanuvi").unwrap(),
+            wait_for_code(&l, "good", &Default::default(), "Signed in to Jagnar").unwrap(),
             "c0de"
         );
-        assert!(browser.join().unwrap().contains("Signed in to Qanuvi"));
+        assert!(browser.join().unwrap().contains("Signed in to Jagnar"));
 
         let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = l.local_addr().unwrap().port();
@@ -1175,7 +1175,7 @@ mod tests {
             s.write_all(b"GET /callback?code=c0de&state=forged HTTP/1.1\r\n\r\n")
                 .unwrap();
         });
-        assert!(wait_for_code(&l, "good", &Default::default(), "Signed in to Qanuvi").is_err());
+        assert!(wait_for_code(&l, "good", &Default::default(), "Signed in to Jagnar").is_err());
     }
 
     #[test]
@@ -1184,13 +1184,13 @@ mod tests {
         let cancel = std::sync::atomic::AtomicBool::new(true);
         let started = Instant::now();
         assert_eq!(
-            wait_for_code(&l, "s", &cancel, "Signed in to Qanuvi").unwrap_err(),
+            wait_for_code(&l, "s", &cancel, "Signed in to Jagnar").unwrap_err(),
             "Sign-in cancelled."
         );
         assert!(started.elapsed() < Duration::from_secs(1));
         assert!(
             home().0.starts_with("http"),
-            "qanuvi.com unless a test site is given"
+            "jagnar.com unless a test site is given"
         );
     }
 
@@ -1280,7 +1280,7 @@ mod tests {
                     // O1-D: the owner signs this device out on the website.
                     signed_out = true;
                     (200, "{}".to_string())
-                } else if line.contains(" /api/qanuvi/v1/memory") {
+                } else if line.contains(" /api/jagnar/v1/memory") {
                     // O1-M: a write with an old key id is refused with 409; the rest answers what it got.
                     let what = line.split(' ').take(2).collect::<Vec<_>>().join(" ");
                     log2.lock()
@@ -1298,7 +1298,7 @@ mod tests {
                             r#"{"key_id":"a1b2c3d4e5f60718","files":[]}"#.to_string(),
                         )
                     }
-                } else if line.contains(" /api/qanuvi/v1/devices") {
+                } else if line.contains(" /api/jagnar/v1/devices") {
                     let authed = !signed_out
                         && (req.contains("Bearer a1")
                             || req.contains("Bearer a2")
@@ -1316,11 +1316,11 @@ mod tests {
                             .push(format!("{what} {body}").trim().to_string());
                         let list = r#"[{"id":"s-1","name":"Test PC","this":true},{"id":"s-2","name":"Laptop","this":false}]"#;
                         match what.as_str() {
-                            "PUT /api/qanuvi/v1/devices/me" => {
+                            "PUT /api/jagnar/v1/devices/me" => {
                                 (200, r#"{"id":"s-1","name":"Test PC","this":true}"#.to_string())
                             }
-                            "DELETE /api/qanuvi/v1/devices/me" => (200, "{}".to_string()),
-                            "PATCH /api/qanuvi/v1/devices/s-9" => (
+                            "DELETE /api/jagnar/v1/devices/me" => (200, "{}".to_string()),
+                            "PATCH /api/jagnar/v1/devices/s-9" => (
                                 400,
                                 r#"{"error":{"code":"invalid","message":"That device is not signed in any more.","status":400}}"#
                                     .to_string(),
@@ -1354,7 +1354,7 @@ mod tests {
         let file = dir.path().join(KEPT_FILE);
         // The master's part: it makes the address; the window (here: this test) opens it and catches the code.
         let master = Accounts::in_file(file.clone());
-        let begun = master.begin(&site, "qanuvi-test").unwrap();
+        let begun = master.begin(&site, "jagnar-test").unwrap();
         let q = query_of(&format!(
             "GET {} HTTP/1.1",
             &begun.url[begun.url.find("/api").unwrap()..]
@@ -1407,13 +1407,13 @@ mod tests {
         std::thread::sleep(Duration::from_millis(1100));
         let fresh = Accounts::in_file(file.clone());
         assert_eq!(
-            fresh.me_at(&site, "qanuvi-test").unwrap().name,
+            fresh.me_at(&site, "jagnar-test").unwrap().name,
             "Test Owner",
             "after a restart, from the kept sign-in"
         );
         // Signing out leaves the devices list (O1-D; its access token had run out, so one more refresh), then revokes
         // the newest refresh token, read from the file.
-        master.sign_out(&site, "qanuvi-test").unwrap();
+        master.sign_out(&site, "jagnar-test").unwrap();
         let calls = log.lock().unwrap().clone();
         assert_eq!(
             calls,
@@ -1421,13 +1421,13 @@ mod tests {
                 "authorization_code",
                 "refresh_token",
                 "refresh_token",
-                "DELETE /api/qanuvi/v1/devices/me",
+                "DELETE /api/jagnar/v1/devices/me",
                 "revoke r2"
             ]
         );
         assert!(!file.exists(), "nothing kept after signing out");
         assert_eq!(
-            fresh.me_at(&site, "qanuvi-test").unwrap_err(),
+            fresh.me_at(&site, "jagnar-test").unwrap_err(),
             "Not signed in."
         );
     }
@@ -1451,7 +1451,7 @@ mod tests {
         let calls: Vec<_> = (0..4)
             .map(|_| {
                 let (a, site) = (a.clone(), site.clone());
-                std::thread::spawn(move || a.me_at(&site, "qanuvi-test").map(|w| w.name))
+                std::thread::spawn(move || a.me_at(&site, "jagnar-test").map(|w| w.name))
             })
             .collect();
         for c in calls {
@@ -1467,7 +1467,7 @@ mod tests {
         assert!(file.exists(), "still signed in");
     }
 
-    /// `qanuvi-master login`: an application password is checked at the site before it is kept, sent as HTTP Basic,
+    /// `jagnar-master login`: an application password is checked at the site before it is kept, sent as HTTP Basic,
     /// and signing out forgets it here without an OAuth revoke (the site removes the password when the device leaves
     /// its list: DELETE devices/me, O1-D).
     #[test]
@@ -1546,7 +1546,7 @@ mod tests {
         let calls = log.lock().unwrap().clone();
         let put = calls
             .iter()
-            .find(|c| c.starts_with("PUT /api/qanuvi/v1/devices/me"))
+            .find(|c| c.starts_with("PUT /api/jagnar/v1/devices/me"))
             .unwrap();
         for part in [
             r#""name":"Test PC""#,
@@ -1557,12 +1557,12 @@ mod tests {
             assert!(put.contains(part), "{put}");
         }
         assert!(calls.iter().any(
-            |c| c.starts_with("PATCH /api/qanuvi/v1/devices/s-2") && c.contains("Zorin laptop")
+            |c| c.starts_with("PATCH /api/jagnar/v1/devices/s-2") && c.contains("Zorin laptop")
         ));
-        assert!(calls.contains(&"DELETE /api/qanuvi/v1/devices/s-2".to_string()));
+        assert!(calls.contains(&"DELETE /api/jagnar/v1/devices/s-2".to_string()));
         assert_eq!(
             calls.last().map(String::as_str),
-            Some("DELETE /api/qanuvi/v1/devices/me"),
+            Some("DELETE /api/jagnar/v1/devices/me"),
             "signing out here takes this device off the list"
         );
     }
@@ -1586,7 +1586,7 @@ mod tests {
         assert_eq!(a.me_at(&site, "x").unwrap_err(), "Not signed in.");
     }
 
-    /// O1-M: the memory calls go to the Qanuvi API as this sign-in (POST included); a 409 reads as "key changed";
+    /// O1-M: the memory calls go to the Jagnar API as this sign-in (POST included); a 409 reads as "key changed";
     /// only memory addresses are sent.
     #[test]
     fn o1m_memory_calls_reach_the_site_and_a_changed_key_is_told() {
@@ -1624,13 +1624,13 @@ mod tests {
         );
         let calls = log.lock().unwrap().clone();
         assert!(
-            calls.contains(&"GET /api/qanuvi/v1/memory".to_string()),
+            calls.contains(&"GET /api/jagnar/v1/memory".to_string()),
             "{calls:?}"
         );
         assert!(
             calls
                 .iter()
-                .any(|c| c.starts_with("POST /api/qanuvi/v1/memory/key/request"))
+                .any(|c| c.starts_with("POST /api/jagnar/v1/memory/key/request"))
         );
     }
 

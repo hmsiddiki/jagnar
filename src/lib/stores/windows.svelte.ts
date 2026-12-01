@@ -1,5 +1,5 @@
 /**
- * Qanuvi's windows (Milestone 15c): one window is the normal way of working; a project can also be opened in a window
+ * Jagnar's windows (Milestone 15c): one window is the normal way of working; a project can also be opened in a window
  * of its own, for two projects side by side. Windows tell each other which project they show, so a project open in
  * one window is shown as such in the others and opening it again brings that window forward instead.
  *
@@ -23,7 +23,7 @@ interface MachineNote {
 }
 
 /** The machine windows open when the main window closed, opened again at the next start. */
-export const MACHINE_WINDOWS_KEY = "qanuvi.machineWindows";
+export const MACHINE_WINDOWS_KEY = "jagnar.machineWindows";
 
 /** This PC in a window address (a master id is never this word). */
 const THIS_PC = "pc";
@@ -76,7 +76,7 @@ class WindowsStore {
       return; // not running inside the app (tests)
     }
     this.secondary = this.label !== "main";
-    await listen<ProjectNote>("qanuvi-window-project", (e) => {
+    await listen<ProjectNote>("jagnar-window-project", (e) => {
       const { label, projectId } = e.payload;
       if (label === this.label) return;
       const next = { ...this.others };
@@ -84,7 +84,7 @@ class WindowsStore {
       else delete next[label];
       this.others = next;
     });
-    await listen<MachineNote>("qanuvi-window-machine", (e) => {
+    await listen<MachineNote>("jagnar-window-machine", (e) => {
       const { label, machine } = e.payload;
       if (label === this.label) return;
       const next = { ...this.otherMachines };
@@ -95,17 +95,17 @@ class WindowsStore {
       if (!this.secondary) this.keepMachineWindows();
     });
     // A new window asks the others what they show.
-    await listen<{ label: string }>("qanuvi-window-hello", (e) => {
+    await listen<{ label: string }>("jagnar-window-hello", (e) => {
       if (e.payload.label === this.label) return;
       this.announce(this.#current());
       this.announceMachine(this.#machine());
     });
-    await emit("qanuvi-window-hello", { label: this.label });
+    await emit("jagnar-window-hello", { label: this.label });
     window.addEventListener("beforeunload", () => {
       // The main window closing ends the app: the machine windows still open come back at the next start.
       if (!this.secondary) this.keepMachineWindows();
-      emit("qanuvi-window-project", { label: this.label, projectId: null });
-      emit("qanuvi-window-machine", { label: this.label, machine: null });
+      emit("jagnar-window-project", { label: this.label, projectId: null });
+      emit("jagnar-window-machine", { label: this.label, machine: null });
     });
   }
 
@@ -117,7 +117,7 @@ class WindowsStore {
     if (!this.label.startsWith("machine-")) return;
     try {
       void getCurrentWebviewWindow()
-        .setTitle(`${name} · Qanuvi`)
+        .setTitle(`${name} · Jagnar`)
         .catch(() => {});
     } catch {
       // not running inside the app (tests)
@@ -125,7 +125,7 @@ class WindowsStore {
   }
 
   announceMachine(machine: string | null): void {
-    emit("qanuvi-window-machine", { label: this.label, machine: machine ?? "" }).catch(() => {});
+    emit("jagnar-window-machine", { label: this.label, machine: machine ?? "" }).catch(() => {});
   }
 
   /** The other window showing a machine (null: This PC), if any. */
@@ -164,11 +164,11 @@ class WindowsStore {
     const existing = this.windowOfMachine(machine);
     if (existing) return this.focus(existing);
     const label = `machine-${Date.now().toString(36)}`;
-    await this.#open(label, `/?machine=${encodeURIComponent(machine ?? THIS_PC)}`, `${name} · Qanuvi`);
+    await this.#open(label, `/?machine=${encodeURIComponent(machine ?? THIS_PC)}`, `${name} · Jagnar`);
   }
 
   announce(projectId: string | null): void {
-    emit("qanuvi-window-project", { label: this.label, projectId }).catch(() => {});
+    emit("jagnar-window-project", { label: this.label, projectId }).catch(() => {});
   }
 
   /** The other window showing a project, if any. */
@@ -179,7 +179,7 @@ class WindowsStore {
   /** Brings another window forward with its Inbox open at an item (it shows that item's machine). */
   async openInboxIn(label: string, id: string): Promise<void> {
     await this.focus(label).catch(() => {});
-    await emitTo(label, "qanuvi-inbox-open", { id }).catch(() => {});
+    await emitTo(label, "jagnar-inbox-open", { id }).catch(() => {});
   }
 
   async focus(label: string): Promise<void> {
@@ -193,7 +193,7 @@ class WindowsStore {
     const existing = this.windowOf(projectId);
     if (existing) return this.focus(existing);
     const label = `project-${Date.now().toString(36)}`;
-    await this.#open(label, `/?project=${encodeURIComponent(projectId)}`, `${name} · Qanuvi`);
+    await this.#open(label, `/?project=${encodeURIComponent(projectId)}`, `${name} · Jagnar`);
   }
 
   async #open(label: string, url: string, title: string): Promise<void> {

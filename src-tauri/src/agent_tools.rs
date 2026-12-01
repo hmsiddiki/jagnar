@@ -1,4 +1,4 @@
-//! The tools Qanuvi's own agent gives a model (Milestone 24): read, write and edit files, find files and text, and run
+//! The tools Jagnar's own agent gives a model (Milestone 24): read, write and edit files, find files and text, and run
 //! commands, all inside the project folder. They have the same names and inputs as the command-line agent's tools, so
 //! the session view, approvals and diffs show them the same way. Answers are kept short to save tokens.
 
@@ -103,8 +103,8 @@ fn ok(text: impl Into<String>) -> Outcome {
     }
 }
 
-/// mk1: what an agent hears when a call names Qanuvi's secrets file (on the never-list, whatever the mode).
-pub const SECRETS_FILE_REFUSED: &str = "Refused: that names Qanuvi's secrets file, which agents never read, change or copy. The project's secrets are already in the environment as variables; use those.";
+/// mk1: what an agent hears when a call names Jagnar's secrets file (on the never-list, whatever the mode).
+pub const SECRETS_FILE_REFUSED: &str = "Refused: that names Jagnar's secrets file, which agents never read, change or copy. The project's secrets are already in the environment as variables; use those.";
 
 fn err(text: impl Into<String>) -> Outcome {
     Outcome {
@@ -792,7 +792,7 @@ pub fn risky(command: &str) -> bool {
     risky_with(command, &[])
 }
 
-/// The host of an address ("https://aloelo.dev/qanuvi/" -> "aloelo.dev"); None when there is none.
+/// The host of an address ("https://aloelo.dev/jagnar/" -> "aloelo.dev"); None when there is none.
 pub fn host_of_url(url: &str) -> Option<String> {
     let u = url.trim().to_lowercase();
     let rest = u

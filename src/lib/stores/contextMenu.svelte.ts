@@ -1,5 +1,5 @@
 /**
- * Qanuvi's own right-click menus (15d): one menu at a time, filled by the place that was right-clicked, and a small
+ * Jagnar's own right-click menus (15d): one menu at a time, filled by the place that was right-clicked, and a small
  * name prompt for the actions that need one (rename, new file). The browser's own menu never shows in a release build.
  */
 

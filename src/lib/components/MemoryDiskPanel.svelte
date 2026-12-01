@@ -71,7 +71,7 @@
 
   async function startOver() {
     const ok = await ask(
-      "Start over with a new memory key? The synced memory on your Qanuvi account is deleted and this device writes its own again. Your other devices keep their memory and ask for the new key (say Yes in the Inbox here).",
+      "Start over with a new memory key? The synced memory on your Jagnar account is deleted and this device writes its own again. Your other devices keep their memory and ask for the new key (say Yes in the Inbox here).",
       { title: "Start over", kind: "warning", okLabel: "Start over", cancelLabel: "Cancel" },
     );
     if (ok) acctError = await memoryDisk.startOver();
@@ -145,7 +145,7 @@
       ><input type="radio" checked={s.mode === "off"} onchange={() => set({ mode: "off" })} />
       {onMaster ? "Only on this machine" : "This computer only"}</label
     >
-    <label><input type="radio" checked={s.mode === "account"} onchange={useAccount} /> Your Qanuvi account</label>
+    <label><input type="radio" checked={s.mode === "account"} onchange={useAccount} /> Your Jagnar account</label>
     <label><input type="radio" checked={s.mode === "folder"} onchange={() => set({ mode: "folder" })} /> A folder</label
     >
     {#if !onMaster || s.mode === "server"}
@@ -172,7 +172,7 @@
         value={s.folder}
         onchange={(e) => set({ folder: e.currentTarget.value })}
         placeholder={onMaster
-          ? "A folder on that machine, for example /srv/qanuvi-memory"
+          ? "A folder on that machine, for example /srv/jagnar-memory"
           : "For example a folder inside Google Drive, Dropbox or OneDrive"}
         spellcheck="false"
       />
@@ -190,7 +190,7 @@
       <input
         value={s.serverDir}
         onchange={(e) => set({ serverDir: e.currentTarget.value })}
-        placeholder="~/.qanuvi-memory"
+        placeholder="~/.jagnar-memory"
         spellcheck="false"
         aria-label="Folder on the server"
       />
@@ -203,7 +203,7 @@
       <p class="muted">Turning it on…</p>
     {:else if acct.state === "ready"}
       <p class="muted">
-        Synced with your Qanuvi account{acct.devices.length
+        Synced with your Jagnar account{acct.devices.length
           ? `, with ${acct.devices.join(", ")}`
           : ", no other device yet"}. It is sealed here with your account's memory key: the site keeps it but cannot
         read it. When another device signs in and turns this on, its question comes to the Inbox here; say Yes there.
@@ -226,7 +226,7 @@
         <button type="button" class="link" onclick={useAccount}>Start syncing anew</button>
       </p>
     {:else if acct.state === "signed-out"}
-      <p class="note">Sign in to your Qanuvi account first (Settings, Account).</p>
+      <p class="note">Sign in to your Jagnar account first (Settings, Account).</p>
     {:else if acct.state === "problem"}
       <p class="error">
         {shownError(acct.error)}

@@ -1,4 +1,4 @@
-/** Qanuvi's dark editor theme, built from the design tokens. */
+/** Jagnar's dark editor theme, built from the design tokens. */
 import { EditorView } from "@codemirror/view";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { tagHighlighter, tags as t } from "@lezer/highlight";
@@ -23,7 +23,7 @@ const c = {
   invalid: "#e5604b",
 };
 
-export const qanuviTheme = EditorView.theme(
+export const jagnarTheme = EditorView.theme(
   {
     "&": { color: c.text, backgroundColor: c.bg, height: "100%", fontSize: "var(--qx-editor-font-size, 13px)" },
     ".cm-scroller": { fontFamily: "var(--qx-font-mono)", lineHeight: "1.6" },
@@ -64,7 +64,7 @@ export const qanuviTheme = EditorView.theme(
   { dark: true },
 );
 
-export const qanuviHighlight = syntaxHighlighting(
+export const jagnarHighlight = syntaxHighlighting(
   HighlightStyle.define([
     { tag: [t.keyword, t.modifier, t.controlKeyword, t.operatorKeyword], color: c.keyword },
     { tag: [t.string, t.special(t.string), t.regexp], color: c.string },

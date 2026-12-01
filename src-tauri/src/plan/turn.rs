@@ -1,6 +1,6 @@
 //! A step's agent work in the core (24z R2b), ported from the window's runner (`#turn` and `#attempt` in
 //! `src/lib/stores/runner.svelte.ts`): one turn of an agent session that waits for its end, and one attempt at a step,
-//! that is a turn and, when Qanuvi runs the tests, up to two fix rounds in the same session with only the failures.
+//! that is a turn and, when Jagnar runs the tests, up to two fix rounds in the same session with only the failures.
 //!
 //! While a turn runs it keeps the step's limits (cost and time), hands over when the context grows too big, and
 //! hears the owner: pause, stop (gently, then at once), another model for the step, and "read my message now". The
@@ -26,7 +26,7 @@ pub const CHECK_TIMEOUT: Duration = Duration::from_secs(600);
 /// After "read my message now", the agent has this long to go on before the step counts as paused by the owner.
 pub const INTERRUPT_GRACE_MS: i64 = 30_000;
 /// Sent when the agent stays quiet after the owner's message: it goes on with the step.
-pub const INTERRUPT_GO_ON: &str = "(Qanuvi: the owner's message is taken into account. Go on with the step now from where you are; if the message changes what the step should do, follow it and say so in the step's log.)";
+pub const INTERRUPT_GO_ON: &str = "(Jagnar: the owner's message is taken into account. Go on with the step now from where you are; if the message changes what the step should do, follow it and say so in the step's log.)";
 /// How often the step's limits are checked while a turn runs.
 pub const LIMIT_CHECK_MS: i64 = 15_000;
 /// An agent asked to write its progress note and stop (handover, pause, another model) is stopped after this long.
@@ -46,7 +46,7 @@ pub const BACKGROUND_WAIT_LINE: &str =
 pub const BACKGROUND_LEFT_LINE: &str =
     "The step stopped; it no longer waits for its background command.";
 /// Sent when the background commands still run after BACKGROUND_WAIT_MS: the agent stops waiting for them.
-pub const BACKGROUND_GIVE_UP: &str = "(Qanuvi: your background command is still running after 30 minutes. Do not wait for it any longer: stop it if it is stuck, finish what you can of the step, and say in the step's log where it stands.)";
+pub const BACKGROUND_GIVE_UP: &str = "(Jagnar: your background command is still running after 30 minutes. Do not wait for it any longer: stop it if it is stuck, finish what you can of the step, and say in the step's log where it stands.)";
 
 /// How many background commands the agent's session has running, from Claude Code's
 /// `background_tasks_changed` line (None: another line).
@@ -212,7 +212,7 @@ impl Controls {
         self.asks().session_id.clone()
     }
 
-    /// Qanuvi runs the step's tests now.
+    /// Jagnar runs the step's tests now.
     pub fn checking(&self) -> bool {
         self.asks().checking
     }
@@ -341,7 +341,7 @@ pub struct TurnSetup {
     pub provider: String,
     /// Another agent for the turns now (a finishing pass on another provider).
     pub agent_override: Option<String>,
-    /// The Qanuvi agent's setup per agent, keys filled in.
+    /// The Jagnar agent's setup per agent, keys filled in.
     pub setups: BTreeMap<String, String>,
     pub memory: MemoryUse,
     /// Model names as the owner sees them ("Opus 5.5"), for the messages to the agent.
@@ -355,11 +355,11 @@ pub struct TurnSetup {
 }
 
 impl TurnSetup {
-    /// The agent and model a turn goes to: a free model ("qanuvi:...") goes to Qanuvi's own agent, which lets
-    /// Qanuvi core pick the model.
+    /// The agent and model a turn goes to: a free model ("jagnar:...") goes to Jagnar's own agent, which lets
+    /// Jagnar core pick the model.
     fn route(&self, model: &str) -> (String, String) {
         if is_free(model) {
-            return ("qanuvi".into(), model["qanuvi:".len()..].to_string());
+            return ("jagnar".into(), model["jagnar:".len()..].to_string());
         }
         let agent = self
             .agent_override
@@ -396,13 +396,13 @@ pub struct Turn {
 /// The texts the agent gets when the owner pauses or stops the run (as the window sent them).
 pub fn pause_request(log: &str) -> String {
     format!(
-        "(Qanuvi: the owner pauses the run now. Finish only the edit you are making; do not start anything new. Then \
+        "(Jagnar: the owner pauses the run now. Finish only the edit you are making; do not start anything new. Then \
          add a short \"Progress\" note to {log}: what is done, what is left, which files you touched and anything \
          half-way. Then stop and answer \"Paused\". When the run resumes, this same session goes on from here.)"
     )
 }
 
-pub const STOP_REQUEST: &str = "(Qanuvi: the owner stops the run. Finish only the edit you are making, start nothing new, then stop and answer \"Stopped\".)";
+pub const STOP_REQUEST: &str = "(Jagnar: the owner stops the run. Finish only the edit you are making, start nothing new, then stop and answer \"Stopped\".)";
 
 /// A change the owner asked for in the step's chat, waiting for their answer (now, after this step, new step).
 struct Asking {
@@ -414,7 +414,7 @@ struct Asking {
     until: i64,
 }
 
-/// Sorts the owner's message by its meaning on the free decider (any language; `waiting`: the change Qanuvi asked
+/// Sorts the owner's message by its meaning on the free decider (any language; `waiting`: the change Jagnar asked
 /// "when?" about, which the message may answer). With no model: a question by its mark, else a change (asked).
 fn sort_message(
     env: &dyn RunEnv,
@@ -423,7 +423,7 @@ fn sort_message(
     text: &str,
     waiting: Option<&str>,
 ) -> ownermsg::Sorted {
-    if let Some(free) = setup.setups.get("qanuvi")
+    if let Some(free) = setup.setups.get("jagnar")
         && let Ok((who, answer)) = env.free_decide(
             free,
             ownermsg::SORT_SYSTEM,
@@ -498,7 +498,7 @@ pub fn turn(
     // What the runner says in the step's chat is kept in the session too (opened later, the chat still shows it).
     let mut forward = |e: &AgentEvent| {
         if let AgentEvent::Line { line } = e
-            && line.contains("\"qanuvi_runner\"")
+            && line.contains("\"jagnar_runner\"")
             && let Some(sid) = controls.session_id()
         {
             env.keep_line(&sid, line);
@@ -891,7 +891,7 @@ impl Totals {
 /// How an attempt's note starts when the step's own checks still failed after its fix rounds (24y Y4).
 pub const CHECKS_FAILED: &str = "Checks failed: ";
 
-/// One attempt's request: the prompt, the model and mode it starts with, and the tests Qanuvi runs after it.
+/// One attempt's request: the prompt, the model and mode it starts with, and the tests Jagnar runs after it.
 #[derive(Clone, Debug, Default)]
 pub struct AttemptAsk {
     pub prompt: String,
@@ -899,7 +899,7 @@ pub struct AttemptAsk {
     pub mode: String,
     /// The session's title in the agent list.
     pub title: String,
-    /// The project's test command ("" = Qanuvi runs no tests).
+    /// The project's test command ("" = Jagnar runs no tests).
     pub test_command: String,
     /// The step's own checks (24y Y4), run after the test command; they must pass too.
     pub checks: Vec<String>,
@@ -918,7 +918,7 @@ pub struct AttemptEnd {
     pub totals: Totals,
 }
 
-/// One attempt at a step: a turn and, when Qanuvi runs the tests, up to two fix rounds in the same session with only
+/// One attempt at a step: a turn and, when Jagnar runs the tests, up to two fix rounds in the same session with only
 /// the failures. The session stays open; the run loop decides whether the next step continues it.
 pub fn attempt(
     env: &dyn RunEnv,

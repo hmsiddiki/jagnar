@@ -1,4 +1,4 @@
-//! The account's memory key (O1-M): what seals the synced memory (About me, Tools and models) that the Qanuvi account
+//! The account's memory key (O1-M): what seals the synced memory (About me, Tools and models) that the Jagnar account
 //! keeps, so the site keeps bytes it cannot open. Nothing to type: the first device makes the key, a new device gets it
 //! from one that has it after a Yes there, or from the recovery code.
 //!
@@ -48,7 +48,7 @@ impl MemKey {
 
     fn id_bytes(&self) -> [u8; ID] {
         let h = Sha256::new()
-            .chain_update(b"qanuvi memory key id")
+            .chain_update(b"jagnar memory key id")
             .chain_update(self.0)
             .finalize();
         let mut id = [0u8; ID];
@@ -90,7 +90,7 @@ impl MemKey {
     /// Opens a memory file; one sealed with another key, or changed, fails.
     pub fn open(&self, data: &[u8]) -> Result<Vec<u8>, String> {
         if data.len() < 4 + ID + NONCE + 16 || &data[..4] != MAGIC {
-            return Err("Not a Qanuvi memory file.".into());
+            return Err("Not a Jagnar memory file.".into());
         }
         if data[4..4 + ID] != self.id_bytes() {
             return Err("This memory file was sealed with another memory key.".into());
@@ -222,7 +222,7 @@ fn bytes32(b64: &str, what: &str) -> Result<[u8; 32], String> {
 /// The code both devices show for a request (6 digits from its public half), "482 193".
 pub fn match_code(public: &str) -> String {
     let h = Sha256::new()
-        .chain_update(b"qanuvi memory key code")
+        .chain_update(b"jagnar memory key code")
         .chain_update(public.trim().as_bytes())
         .finalize();
     let n = u32::from_be_bytes([h[0], h[1], h[2], h[3]]) % 1_000_000;
@@ -238,7 +238,7 @@ fn hand_over_key(
     info.extend_from_slice(sender);
     info.extend_from_slice(receiver);
     let mut k = [0u8; 32];
-    Hkdf::<Sha256>::new(Some(b"qanuvi memory key"), shared)
+    Hkdf::<Sha256>::new(Some(b"jagnar memory key"), shared)
         .expand(&info, &mut k)
         .map_err(|e| e.to_string())?;
     Ok(k)

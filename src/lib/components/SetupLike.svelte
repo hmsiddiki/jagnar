@@ -209,7 +209,7 @@
   {:else if step === "key"}
     <h3>One Yes on {chosen?.name || "your other device"}</h3>
     <p class="muted">
-      Its set-up is sealed with your account's key (qanuvi.com cannot read it). {chosen?.name || "The other device"}'s
+      Its set-up is sealed with your account's key (jagnar.com cannot read it). {chosen?.name || "The other device"}'s
       Inbox asks for it now.
       {#if memoryDisk.account?.code}It shows the code <b>{memoryDisk.account.code}</b>; say Yes there.{/if}
       This also turns on synced memory here.

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { shownError } from "$lib/stores/linkState.svelte";
   /**
-   * Settings → Languages (15i): the language servers Qanuvi knows, whether each is on this computer, Install (the
+   * Settings → Languages (15i): the language servers Jagnar knows, whether each is on this computer, Install (the
    * click is the user's yes), on or off per language, how long an unused server keeps running; then the debuggers
    * and the PHP / Xdebug check (15i part 3).
    */
@@ -42,7 +42,7 @@
   };
 
   const where = (found: string) =>
-    found === "qanuvi" ? "Installed by Qanuvi" : found === "path" ? `Found on ${shownPlace()}` : "Not installed";
+    found === "jagnar" ? "Installed by Jagnar" : found === "path" ? `Found on ${shownPlace()}` : "Not installed";
 
   function forget(server: string) {
     settings.set("languages", { ...l, never: l.never.filter((x) => x !== server) });
@@ -52,7 +52,7 @@
 <h2>Languages</h2>
 <p class="intro">
   Language servers give errors and warnings, completion, hover, exact go to definition, find references and rename.
-  Nothing comes with Qanuvi: a server is installed only when you click Install. One starts when the first file of its
+  Nothing comes with Jagnar: a server is installed only when you click Install. One starts when the first file of its
   language opens, runs at low priority, and stops when its project closes or after a while unused.
 </p>
 
@@ -138,7 +138,7 @@
       <div class="what">
         <strong>{s.label}</strong>
         <span class="muted"
-          >{s.installed ? `Installed by Qanuvi${s.version ? ` · ${s.version}` : ""}` : "Not installed"}</span
+          >{s.installed ? `Installed by Jagnar${s.version ? ` · ${s.version}` : ""}` : "Not installed"}</span
         >
         {#if !s.installed}<span class="muted small">{s.install || s.missing}</span>
         {:else if s.missing}<span class="muted small">{s.missing}</span>{/if}
@@ -166,7 +166,7 @@
       {#if dap.php?.note}<span class="muted small">{dap.php.note}</span>{/if}
       <label class="file">
         <span class="small"
-          >Xdebug file, when php.ini does not load one (Qanuvi loads it for debug runs only and leaves php.ini as it is)</span
+          >Xdebug file, when php.ini does not load one (Jagnar loads it for debug runs only and leaves php.ini as it is)</span
         >
         <span class="pick">
           <input

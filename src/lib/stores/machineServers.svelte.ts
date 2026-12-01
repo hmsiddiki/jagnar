@@ -166,7 +166,7 @@ class MachineServersStore {
     try {
       const p = await this.#call<{ relay: string; masterId: string; masterName: string; pairing: string }>(
         "remote_pair",
-        // 24rl A3: Qanuvi's relay written out, so a master from before A1 takes it too.
+        // 24rl A3: Jagnar's relay written out, so a master from before A1 takes it too.
         { relay: relay.trim() || DEFAULT_RELAY, code: code.trim(), name: mine },
       );
       const m: MasterSettings = {

@@ -3,7 +3,7 @@
  * changes made from a point on, and search in the conversation. Plain functions only; the pane does the rest.
  *
  * A branch is a new session that is told what was said before the edited message (the original session stays as it
- * was), so it works the same for every agent: Claude Code, Qanuvi's own and the free models.
+ * was), so it works the same for every agent: Claude Code, Jagnar's own and the free models.
  */
 import type { Item, Row } from "./events";
 import { diffCounts, revertEdits, type Edit } from "./diff";

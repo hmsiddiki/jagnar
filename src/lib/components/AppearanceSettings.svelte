@@ -52,7 +52,7 @@
       <span
         ><strong>Use the system title bar</strong>
         <span class="muted"
-          >The desktop's own bar and window buttons above Qanuvi's bar. Off: Qanuvi's bar is the title bar, with its own
+          >The desktop's own bar and window buttons above Jagnar's bar. Off: Jagnar's bar is the title bar, with its own
           window buttons. This window only.</span
         ></span
       >

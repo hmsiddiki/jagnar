@@ -12,7 +12,7 @@ import {
 } from "./layout";
 import { panel } from "$lib/stores/panel.svelte";
 
-const STORAGE_KEY = "qanuvi.layout.v1";
+const STORAGE_KEY = "jagnar.layout.v1";
 
 /** The live window layout, saved to local storage so it survives a restart. */
 class LayoutStore {

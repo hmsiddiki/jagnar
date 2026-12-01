@@ -31,7 +31,7 @@ describe("exportMarkdown (24n)", () => {
       [
         "# Add a comment",
         "",
-        "Exported from Qanuvi, 2026-11-20 05:40. Agent: Claude Code · Sonnet 5.5.",
+        "Exported from Jagnar, 2026-11-20 05:40. Agent: Claude Code · Sonnet 5.5.",
         "",
         "## You",
         "",

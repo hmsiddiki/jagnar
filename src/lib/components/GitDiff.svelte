@@ -19,7 +19,7 @@
   import { conflicts, giveBack, hunks, resolve, takeHunk, type Conflict, type Resolution } from "$lib/git/hunks";
   import { letterFor } from "$lib/git/decorations";
   import { languageFor, loadLanguage } from "$lib/editor/languages";
-  import { qanuviHighlight, qanuviTheme } from "$lib/editor/theme";
+  import { jagnarHighlight, jagnarTheme } from "$lib/editor/theme";
   import { editor } from "$lib/stores/editor.svelte";
   import { gitState } from "$lib/stores/git.svelte";
   import IconButton from "./IconButton.svelte";
@@ -38,7 +38,7 @@
 
   let host = $state<HTMLDivElement>();
   let layout = $state<"split" | "inline">(
-    (localStorage.getItem("qanuvi.diff.layout") as "split" | "inline" | null) ?? "split",
+    (localStorage.getItem("jagnar.diff.layout") as "split" | "inline" | null) ?? "split",
   );
   let a = $state(""); // old text
   let b = $state(""); // new text
@@ -93,8 +93,8 @@
       EditorView.editable.of(false),
       EditorState.readOnly.of(true),
       EditorView.lineWrapping,
-      qanuviTheme,
-      qanuviHighlight,
+      jagnarTheme,
+      jagnarHighlight,
       lang,
     ];
     host.replaceChildren();
@@ -148,7 +148,7 @@
 
   function setLayout(l: "split" | "inline") {
     layout = l;
-    localStorage.setItem("qanuvi.diff.layout", l);
+    localStorage.setItem("jagnar.diff.layout", l);
   }
 
   function openTab() {

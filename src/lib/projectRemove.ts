@@ -4,9 +4,9 @@ import { projects } from "$lib/stores/projects.svelte";
 import { terminals } from "$lib/stores/terminals.svelte";
 import { workspace } from "$lib/stores/workspace.svelte";
 
-/** Removes a project from Qanuvi after asking (its files are never touched): the sidebar and the g2 notice. */
+/** Removes a project from Jagnar after asking (its files are never touched): the sidebar and the g2 notice. */
 export async function removeProjectAsking(id: string, name: string): Promise<void> {
-  const ok = await ask(`Remove ${name} from Qanuvi? Its files stay where they are.`, {
+  const ok = await ask(`Remove ${name} from Jagnar? Its files stay where they are.`, {
     title: "Remove project",
     okLabel: "Remove",
     cancelLabel: "Keep",

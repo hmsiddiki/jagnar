@@ -65,14 +65,14 @@
 <div class="agents">
   <h2>Agents</h2>
   <p class="intro">
-    The agents Qanuvi can run. Each brings its own models, permission modes and settings; more arrive with extensions.
+    The agents Jagnar can run. Each brings its own models, permission modes and settings; more arrive with extensions.
   </p>
   <label class="ai-switch">
     <input type="checkbox" checked={settings.value.ai} onchange={(e) => settings.set("ai", e.currentTarget.checked)} />
     <span>
       <strong>AI features</strong>
       <span
-        >Agent pane, sessions and plan runs. Off: Qanuvi works as a plain code editor; nothing is sent anywhere.</span
+        >Agent pane, sessions and plan runs. Off: Jagnar works as a plain code editor; nothing is sent anywhere.</span
       >
     </span>
   </label>
@@ -184,9 +184,9 @@
         {/if}
       </div>
 
-      {#if p.id === "qanuvi" && ownModels}
+      {#if p.id === "jagnar" && ownModels}
         <OwnModelsPanel />
-      {:else if p.id === "qanuvi"}
+      {:else if p.id === "jagnar"}
         <p class="note">
           Its models, keys and setup are in
           <button type="button" class="link" onclick={() => ui.openSettings("models")}>Models and providers</button>.
@@ -198,7 +198,7 @@
             checked={a.indexTools}
             onchange={(e) => settings.setAgent(p.id, { indexTools: e.currentTarget.checked })}
           />
-          Give it Qanuvi&apos;s code index tools (find a definition, outline a file, read some lines; fewer tokens when it
+          Give it Jagnar&apos;s code index tools (find a definition, outline a file, read some lines; fewer tokens when it
           has to find its way around the code)
         </label>
         <label class="check">
@@ -207,7 +207,7 @@
             checked={a.browserTools}
             onchange={(e) => settings.setAgent(p.id, { browserTools: e.currentTarget.checked })}
           />
-          Give it Qanuvi&apos;s test browser (it checks pages as short text instead of starting Playwright or its own browser;
+          Give it Jagnar&apos;s test browser (it checks pages as short text instead of starting Playwright or its own browser;
           screenshots only when it asks; a headless browser with an empty profile, started only when needed)
         </label>
       {/if}
@@ -230,7 +230,7 @@
   {/each}
 
   {#if settings.value.ai}
-    <!-- O3: Qanuvi's built-in compression (owner 2026-11-27: off until it is proven; Headroom stays for Claude Code). -->
+    <!-- O3: Jagnar's built-in compression (owner 2026-11-27: off until it is proven; Headroom stays for Claude Code). -->
     <section class="card">
       <header>
         <div class="title">
@@ -239,11 +239,11 @@
         </div>
       </header>
       <p class="note">
-        Qanuvi can shorten long tool output (logs, JSON, search results, diffs, web pages) before the model reads it, so
+        Jagnar can shorten long tool output (logs, JSON, search results, diffs, web pages) before the model reads it, so
         a step uses fewer tokens. Error lines are always kept whole, files read for editing are never shortened, and the
-        model can ask for anything left out. Off: nothing is shortened by Qanuvi; Claude Code goes where its own
-        settings send it (your Headroom, for example). Free models: Qanuvi's own agent only; Claude Code keeps Headroom.
-        All models: every model, free or paid, Claude Code too, through Qanuvi instead of Headroom.
+        model can ask for anything left out. Off: nothing is shortened by Jagnar; Claude Code goes where its own
+        settings send it (your Headroom, for example). Free models: Jagnar's own agent only; Claude Code keeps Headroom.
+        All models: every model, free or paid, Claude Code too, through Jagnar instead of Headroom.
       </p>
       <div class="grid">
         <label>
@@ -253,7 +253,7 @@
             onchange={(e) => settings.set("compression", e.currentTarget.value as "off" | "free" | "all")}
           >
             <option value="off">Off</option>
-            <option value="free">Free models (Qanuvi agent)</option>
+            <option value="free">Free models (Jagnar agent)</option>
             <option value="all">All models (instead of Headroom)</option>
           </select>
         </label>

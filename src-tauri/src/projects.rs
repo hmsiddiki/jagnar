@@ -11,7 +11,7 @@ pub struct ProjectSettings {
     pub run_command: String,
     pub test_command: String,
     pub preview_url: String,
-    /// Where plan steps' changes come from for reviews: "" or "qanuvi" (Qanuvi's own snapshots, git or not), or
+    /// Where plan steps' changes come from for reviews: "" or "jagnar" (Jagnar's own snapshots, git or not), or
     /// "git" (each file's repository, against its last commit; files git cannot see still use the snapshots).
     pub changes_from: String,
     /// What a plan run may do while nobody is there (24y), set on the card before the run.
@@ -34,7 +34,7 @@ pub struct Project {
     pub settings: ProjectSettings,
     pub added_at: i64,
     pub last_opened_at: i64,
-    /// g2: the folder is not there any more (deleted, moved or renamed outside Qanuvi). Read fresh with the list.
+    /// g2: the folder is not there any more (deleted, moved or renamed outside Jagnar). Read fresh with the list.
     pub missing: bool,
 }
 
@@ -330,7 +330,7 @@ pub fn remove(db: &Db, id: &str) -> Result<(), String> {
     crate::plan_data::forget_project(db, id)
 }
 
-/// g2: a project whose folder was moved or renamed outside Qanuvi points at its new place. The project keeps its id,
+/// g2: a project whose folder was moved or renamed outside Jagnar points at its new place. The project keeps its id,
 /// name, settings, chats and plans; what the new folder holds is looked at again (kind and tags).
 pub fn move_to(db: &Db, id: &str, path: &str) -> Result<Project, String> {
     let project = get(db, id)?;
@@ -405,9 +405,9 @@ pub fn redetect(db: &Db, id: &str) -> Result<Project, String> {
     let project = get(db, id)?;
     let found = detect(Path::new(&project.path));
     // f2: commands the owner set stay; only the old guesses for a Node project ("npm run dev", "npm test", filled in
-    // before Qanuvi read package.json) give way to what package.json really has.
+    // before Jagnar read package.json) give way to what package.json really has.
     let mut settings = project.settings.clone();
-    // Y8: a project without a test build recipe gets the one Qanuvi knows for it (a recipe set is kept).
+    // Y8: a project without a test build recipe gets the one Jagnar knows for it (a recipe set is kept).
     if !settings.test_build.is_set() && found.settings.test_build.is_set() {
         settings.test_build = found.settings.test_build.clone();
     }
@@ -654,8 +654,8 @@ mod tests {
     #[test]
     fn display_path_drops_the_windows_verbatim_prefix() {
         assert_eq!(
-            display_path(Path::new(r"\\?\E:\Projects\qanuvi")),
-            r"E:\Projects\qanuvi"
+            display_path(Path::new(r"\\?\E:\Projects\jagnar")),
+            r"E:\Projects\jagnar"
         );
         assert_eq!(
             display_path(Path::new(r"\\?\UNC\server\share")),

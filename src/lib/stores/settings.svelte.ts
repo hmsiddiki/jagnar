@@ -9,7 +9,7 @@ import { DEFAULT_TEAM, parseTeam } from "$lib/core/decider";
 import { PROVIDERS, providerById } from "$lib/agents/providers";
 import { own } from "$lib/agents/ownModels.svelte";
 
-const KEY = "qanuvi.settings.v1";
+const KEY = "jagnar.settings.v1";
 
 /**
  * Settings that stay with the window, never kept among a machine's settings (settings.rs refuses them too). The server
@@ -51,9 +51,9 @@ export interface AgentSettings {
   effort: string;
   /** Address the agent talks to instead of its own (a proxy). Empty: the agent's own setting. */
   baseUrl: string;
-  /** Give the agent Qanuvi's code-index tools (find a definition, outline a file, read some lines). */
+  /** Give the agent Jagnar's code-index tools (find a definition, outline a file, read some lines). */
   indexTools: boolean;
-  /** Give the agent Qanuvi's test browser (open a page, read it, click, type, errors; screenshots on request). */
+  /** Give the agent Jagnar's test browser (open a page, read it, click, type, errors; screenshots on request). */
   browserTools: boolean;
 }
 
@@ -63,17 +63,17 @@ export interface Settings {
   defaultShell: string;
   explorerWidth: number;
   explorerVisible: boolean;
-  /** AI features (agent pane, sessions, plan runs). Off: Qanuvi is a plain code editor. */
+  /** AI features (agent pane, sessions, plan runs). Off: Jagnar is a plain code editor. */
   ai: boolean;
   /** The agent new sessions use. */
   agent: string;
-  /** O3: Qanuvi's built-in compression (owner: off until proven). "off": none (Claude Code goes where its own
-   * settings send it, e.g. Headroom); "free": Qanuvi's own agent only; "all": every model, Claude Code too (no Headroom). */
+  /** O3: Jagnar's built-in compression (owner: off until proven). "off": none (Claude Code goes where its own
+   * settings send it, e.g. Headroom); "free": Jagnar's own agent only; "all": every model, Claude Code too (no Headroom). */
   compression: "off" | "free" | "all";
   agents: Record<string, AgentSettings>;
   /** Monthly limit for all agent work, in US dollars; 0 means none. */
   monthlyBudgetUsd: number;
-  /** M5b: "Don't ask again" on the offer to start Qanuvi with the computer after a shutdown cut a run off. */
+  /** M5b: "Don't ask again" on the offer to start Jagnar with the computer after a shutdown cut a run off. */
   startOfferOff: boolean;
   /** O1-S: this machine's answer to "Set up like another device?": "" not asked yet, "no", or "done". */
   setupOffer: "" | "no" | "done";
@@ -83,25 +83,25 @@ export interface Settings {
   memoryContext: boolean;
   /** At most this many characters of memory per request (about a quarter as many tokens). */
   memoryBudget: number;
-  /** Servers running Qanuvi without a window, reached over SSH (Milestone 16). */
+  /** Servers running Jagnar without a window, reached over SSH (Milestone 16). */
   masters: MasterSettings[];
   /** Where the encrypted copy of the memory is kept (Milestone 18). */
   memoryDisk: MemoryDiskSettings;
   /** Letting this computer be reached through a relay (Milestone 20). */
   remoteAccess: { enabled: boolean; relay: string; name: string };
-  /** Signed in to the central Qanuvi account (Milestone 19); the sign-in itself is kept in the credential store. */
+  /** Signed in to the central Jagnar account (Milestone 19); the sign-in itself is kept in the credential store. */
   account: { signedIn: boolean };
-  /** Qanuvi's own agent (Milestone 24): where models are reached and the ones to use, best first. */
+  /** Jagnar's own agent (Milestone 24): where models are reached and the ones to use, best first. */
   /** local: false = free models online only (OpenRouter, OmniRoute); nothing is installed, loaded or started here. */
-  /** omniAssist: Qanuvi runs OmniRoute for the user (connections, sign-ins, combo); off for those who use its panel. */
+  /** omniAssist: Jagnar runs OmniRoute for the user (connections, sign-ins, combo); off for those who use its panel. */
   brain: { providers: ModelProvider[]; models: OwnModel[]; local: boolean; omniAssist: boolean };
   /** How the team works: who decides, who works (24b). */
   team: import("$lib/core/decider").TeamSettings;
-  /** How long "Allow for N minutes" lasts on Qanuvi's own agent's approval cards (1–240). */
+  /** How long "Allow for N minutes" lasts on Jagnar's own agent's approval cards (1–240). */
   approveMinutes: number;
-  /** How Qanuvi looks (15h): the editor's font size (px), the size of the whole interface (%), the minimap (15i). */
+  /** How Jagnar looks (15h): the editor's font size (px), the size of the whole interface (%), the minimap (15i). */
   appearance: { editorFontSize: number; uiScale: number; minimap: boolean };
-  /** Start with Qanuvi: commands started hidden when Qanuvi starts (a Headroom proxy, for example). */
+  /** Start with Jagnar: commands started hidden when Jagnar starts (a Headroom proxy, for example). */
   startup: StartupItem[];
   /** Updates (1b): off, a newer version waits for the user's click in the status bar before it downloads. */
   updates: { autoDownload: boolean; claudeAuto?: boolean };
@@ -174,7 +174,7 @@ export function parseNotifications(raw: unknown): NotifySettings {
 /** Default context size at which a chat offers a handover (24s). */
 export const CHAT_HANDOVER_LIMIT = 150_000;
 
-/** A command Qanuvi starts with itself (hidden), and the address that answers once it runs. */
+/** A command Jagnar starts with itself (hidden), and the address that answers once it runs. */
 export interface StartupItem {
   id: string;
   name: string;
@@ -213,7 +213,7 @@ export const DEFAULT_MODEL_PROVIDERS: ModelProvider[] = [
 
 export interface MemoryDiskSettings {
   /**
-   * "off": this machine only; "account": the Qanuvi account (O1-M, sealed with the account's memory key, nothing to
+   * "off": this machine only; "account": the Jagnar account (O1-M, sealed with the account's memory key, nothing to
    * type); "folder": a folder (a cloud drive's folder works); "server": a folder on a server.
    */
   mode: "off" | "account" | "folder" | "server";
@@ -242,7 +242,7 @@ export interface MasterSettings {
   program: string;
   /** SSH key file for this server (empty: SSH's own defaults and config). */
   identity: string;
-  /** Connect when Qanuvi starts. */
+  /** Connect when Jagnar starts. */
   autoConnect: boolean;
   /** Reached through the relay (Milestone 20) instead of SSH: the relay and the pairing (its key is in the credential store). */
   relay?: { url: string; masterId: string; pairing: string };
@@ -268,7 +268,7 @@ const DEFAULTS: Settings = {
     mode: "off",
     folder: "",
     server: "",
-    serverDir: "~/.qanuvi-memory",
+    serverDir: "~/.jagnar-memory",
     auto: true,
     target: "",
     identity: "",
@@ -321,7 +321,7 @@ export function parseSettings(json: string | null): Settings {
     mode: disk.mode === "folder" || disk.mode === "server" || disk.mode === "account" ? disk.mode : "off",
     folder: text(disk.folder, 500),
     server: text(disk.server, 60),
-    serverDir: text(disk.serverDir, 300) || "~/.qanuvi-memory",
+    serverDir: text(disk.serverDir, 300) || "~/.jagnar-memory",
     auto: disk.auto !== false,
     target: text(disk.target, 300),
     identity: text(disk.identity, 500),
@@ -401,7 +401,7 @@ export function parseSettings(json: string | null): Settings {
         ...(/^#[0-9a-f]{6}$/i.test(str(m.color)) ? { color: str(m.color) } : {}),
         ...(str(m.machineId) ? { machineId: str(m.machineId).slice(0, 64) } : {}),
         target: str(m.target).slice(0, 200),
-        program: str(m.program).slice(0, 300) || "qanuvi-master",
+        program: str(m.program).slice(0, 300) || "jagnar-master",
         identity: str(m.identity).slice(0, 400),
         autoConnect: m.autoConnect === true,
         ...(m.relay && typeof m.relay === "object"
@@ -456,7 +456,7 @@ export function parseSettings(json: string | null): Settings {
   return s;
 }
 
-/** Qanuvi's own agent's providers and models, checked: ids of letters, digits and dashes, http(s) addresses, models
+/** Jagnar's own agent's providers and models, checked: ids of letters, digits and dashes, http(s) addresses, models
  * that belong to a provider. */
 export function parseBrain(raw: unknown): Settings["brain"] {
   const b = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
@@ -515,7 +515,7 @@ class SettingsStore {
 
   /**
    * Reads the shown machine's settings from its database. This PC's first read moves the window's old copy in
-   * (Qanuvi kept them only in the window before).
+   * (Jagnar kept them only in the window before).
    */
   async loadMachine(): Promise<void> {
     const machine = shownMachine();
@@ -573,7 +573,7 @@ class SettingsStore {
       });
   }
 
-  /** The agent list shows the chosen models of Qanuvi's own agent. */
+  /** The agent list shows the chosen models of Jagnar's own agent. */
   #sync(): void {
     own.models = this.value.brain.models.map((m) => ({ id: m.id, label: m.label }));
   }

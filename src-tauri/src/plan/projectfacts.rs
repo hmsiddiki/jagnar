@@ -51,7 +51,7 @@ pub fn prompt(project: &str, notes: &str, memory: &[String], test_command: &str)
         out.extend(memory.iter().take(40).map(|m| format!("- {m}")));
     }
     out.push(format!(
-        "The project's test command in Qanuvi: {}",
+        "The project's test command in Jagnar: {}",
         if test_command.trim().is_empty() {
             "none set"
         } else {
@@ -117,7 +117,7 @@ pub fn memory_block(lines: &[String]) -> String {
         return String::new();
     }
     let mut out = vec![
-        "What this project's memory in Qanuvi says (the owner's own facts about the project: use them; never ask the owner what they already answer, say \"from the project memory\" where you use one):".to_string(),
+        "What this project's memory in Jagnar says (the owner's own facts about the project: use them; never ask the owner what they already answer, say \"from the project memory\" where you use one):".to_string(),
     ];
     out.extend(lines.iter().map(|l| format!("- {l}")));
     out.join("\n")
@@ -148,7 +148,7 @@ mod tests {
         );
         assert!(p.contains("\"Shop\""));
         assert!(p.contains("- [fact] Test site: https://example.test/"));
-        assert!(p.contains("test command in Qanuvi: none set"));
+        assert!(p.contains("test command in Jagnar: none set"));
         assert!(p.contains("<<<\n- Tests: php tests/run.php --strict\n>>>"));
         assert!(prompt("S", "", &[], "npm test").contains("- (nothing)"));
         let long = "x".repeat(NOTES_CHARS + 50);

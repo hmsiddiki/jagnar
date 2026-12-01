@@ -1,4 +1,4 @@
-//! The check before a run when nobody is at a window (y9-1): a run started from a terminal (`qanuvi-master plan run`)
+//! The check before a run when nobody is at a window (y9-1): a run started from a terminal (`jagnar-master plan run`)
 //! or by a master on its own gets the same check the window's Run panel makes, decided the way "Check and start"
 //! decides it: the recommended answers are taken, risky steps go ahead with extra checks, and only what truly needs
 //! the owner (or a login the project lacks) holds its step, with the question in the Inbox once the run reaches it.
@@ -110,7 +110,7 @@ pub fn rules_facts(r: &RunRules, auto: bool) -> String {
         if r.branch {
             "- The plan's work is kept on its own git branch.".into()
         } else {
-            "- Nothing goes into git; Qanuvi keeps its own copies to undo a step.".into()
+            "- Nothing goes into git; Jagnar keeps its own copies to undo a step.".into()
         },
     ];
     if !r.allow.is_empty() {
@@ -132,7 +132,7 @@ pub fn rules_facts(r: &RunRules, auto: bool) -> String {
 pub fn test_build_fact(recipe: &crate::test_build::TestBuild) -> String {
     if recipe.is_set() {
         format!(
-            "A step line \"Check: test build\" means Qanuvi itself test-builds the app after the step with the project's \
+            "A step line \"Check: test build\" means Jagnar itself test-builds the app after the step with the project's \
              recipe (build: {}; start: {}; check: {}), into its own folder and on fresh data, never over the installed \
              app. Nothing needs to be asked about it.",
             or_none(&recipe.build),
@@ -140,7 +140,7 @@ pub fn test_build_fact(recipe: &crate::test_build::TestBuild) -> String {
             or_none(&recipe.check)
         )
     } else {
-        "A step line \"Check: test build\" means Qanuvi test-builds the app after the step with the project's test build \
+        "A step line \"Check: test build\" means Jagnar test-builds the app after the step with the project's test build \
          recipe (Project settings, Test build, or the plan's own \"Test build\" section). This project has none yet: a \
          step that asks for one is set aside until it is set."
             .into()
@@ -251,7 +251,7 @@ pub fn check_before_run(env: &dyn RunEnv, setup: &RunSetup) -> Result<Checked, S
     )?;
     let mut found: Preflight = parse_preflight(&answer.text);
     found.secrets.retain(|s| !known.secrets.contains(&s.name));
-    // "Check and start" with nothing touched: Qanuvi's recommended answers, except where the owner is truly needed.
+    // "Check and start" with nothing touched: Jagnar's recommended answers, except where the owner is truly needed.
     let answers: HashMap<usize, String> = found
         .questions
         .iter()

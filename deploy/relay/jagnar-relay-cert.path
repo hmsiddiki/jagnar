@@ -1,0 +1,10 @@
+[Unit]
+Description=Watch relay.jagnar.com's certificate for renewals (ISPConfig / Let's Encrypt)
+
+[Path]
+PathChanged=/var/www/relay.jagnar.com/ssl/relay.jagnar.com-le.crt
+PathChanged=/var/www/relay.jagnar.com/ssl/relay.jagnar.com-le.key
+Unit=jagnar-relay-cert.service
+
+[Install]
+WantedBy=multi-user.target

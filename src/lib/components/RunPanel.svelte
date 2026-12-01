@@ -109,9 +109,9 @@
 
   let { project, file, plan, setup, onclose, onchanged, focusBudget = false, resume = false }: Props = $props();
 
-  /** The agent for this run: any that works on this computer (Claude Code needs its command; Qanuvi's own, models). */
+  /** The agent for this run: any that works on this computer (Claude Code needs its command; Jagnar's own, models). */
   let usable = $derived(
-    PROVIDERS.filter((p) => (p.id === "qanuvi" ? settings.value.brain.models.length > 0 : !!agent.info?.available)),
+    PROVIDERS.filter((p) => (p.id === "jagnar" ? settings.value.brain.models.length > 0 : !!agent.info?.available)),
   );
   let providerId = $state("");
   let provider = $derived(providerById(providerId || agent.runProviderId));
@@ -129,9 +129,9 @@
   };
   /** Modes that need free models set up. */
   const NEEDS_FREE: TeamMode[] = ["paid-decides", "priority", "free-decides", "free-only"];
-  /** Free decides, free works (here or in Settings): the run goes to Qanuvi's own agent. */
+  /** Free decides, free works (here or in Settings): the run goes to Jagnar's own agent. */
   let freeOnly = $derived(team === "free-only" || (team === "settings" && settings.value.team.mode === "free-only"));
-  /** Free models are set up (Qanuvi's own agent can work). */
+  /** Free models are set up (Jagnar's own agent can work). */
   let hasFree = $derived(settings.value.brain.models.length > 0);
   /** When the paid agent hits its usage limit. */
   let onLimit = $state<"wait" | "free">("wait");
@@ -165,9 +165,9 @@
   let indexTools = $state(settings.agent(agent.runProviderId).indexTools);
   let packets = $state(true);
   let replan = $state(true);
-  /** Free models can go first when the run's agent is a paid one and Qanuvi core has models. */
-  let canFree = $derived(provider.id !== "qanuvi" && settings.value.brain.models.length > 0);
-  /** The plan's own data (the models chosen for steps in Qanuvi among it). */
+  /** Free models can go first when the run's agent is a paid one and Jagnar core has models. */
+  let canFree = $derived(provider.id !== "jagnar" && settings.value.brain.models.length > 0);
+  /** The plan's own data (the models chosen for steps in Jagnar among it). */
   let keptState = $derived.by(() => {
     void planData.changed;
     return loadPlanState(project.id, file);
@@ -315,12 +315,12 @@
       writing = false;
     }
   }
-  /** A model's name in the run's lines: the free agent's attempts read as Qanuvi core. */
+  /** A model's name in the run's lines: the free agent's attempts read as Jagnar core. */
   function label(model: string) {
     if (model.startsWith(DECIDER)) return `Decider (${modelLabel(provider, model.slice(DECIDER.length))})`;
     if (model.startsWith(FINISHER))
       return `Finishing pass (${modelLabel(deciderProvider, model.slice(FINISHER.length))})`;
-    return isFree(model) ? "Qanuvi core (free)" : modelLabel(provider, model);
+    return isFree(model) ? "Jagnar core (free)" : modelLabel(provider, model);
   }
   let error = $state("");
 
@@ -338,7 +338,7 @@
     privateCount = 0;
   }
 
-  /** What Qanuvi decided for the owner in this plan's check (24u part 3), each one changeable. */
+  /** What Jagnar decided for the owner in this plan's check (24u part 3), each one changeable. */
   let decidedList = $state<KeptDecided[]>([]);
   let changing = $state<number | null>(null);
   let changeText = $state("");
@@ -456,15 +456,15 @@
   const missingHolds = $derived(probeHolds.filter((h) => !h.why.startsWith(END_TO_END)));
   let secretValues = $state<Record<string, string>>({});
   let answers = $state<Record<number, string>>({});
-  /** Answers the owner typed or changed (an untouched recommended answer is Qanuvi's decision). */
+  /** Answers the owner typed or changed (an untouched recommended answer is Jagnar's decision). */
   let answersTouched = $state<Record<number, boolean>>({});
   let riskyChoice = $state<Record<number, RiskChoice>>({});
-  /** Risky steps whose choice the owner set (a hold left at the default is Qanuvi's, not theirs). */
+  /** Risky steps whose choice the owner set (a hold left at the default is Jagnar's, not theirs). */
   let riskyTouched = $state<Record<number, boolean>>({});
   /** p2: the typed answers read by meaning (null: not read yet, or changed since). */
   let readings = $state<AnswerReading[] | null>(null);
   let readingAnswers = $state(false);
-  /** The owner's yes or no to each value Qanuvi found for an instruction. */
+  /** The owner's yes or no to each value Jagnar found for an instruction. */
   let used = $state<Record<string, boolean>>({});
   /** The other projects the reading could look in (kept for copying a secret from one by name). */
   let otherProjects: (OtherProject & { id: string })[] = [];
@@ -660,7 +660,7 @@
   }
 
   /**
-   * The check's recommended answers (24u part 3): Qanuvi's choices filled in, steps that truly need the owner left
+   * The check's recommended answers (24u part 3): Jagnar's choices filled in, steps that truly need the owner left
    * open. `all`: "Accept all recommended", which fills those in too and counts as the owner's own answer.
    */
   function recommendAll(c: Preflight, all: boolean) {
@@ -693,7 +693,7 @@
   }
 
   const SORT_LABEL: Record<AskSort, string> = {
-    decide: "Qanuvi decides",
+    decide: "Jagnar decides",
     checks: "goes ahead with extra checks",
     you: "needs you",
   };
@@ -702,7 +702,7 @@
   async function startChecked() {
     const c = check;
     if (!c) return go();
-    // p2: the answers are read by meaning first; what Qanuvi found for an instruction waits for the owner's yes.
+    // p2: the answers are read by meaning first; what Jagnar found for an instruction waits for the owner's yes.
     const firstStep = firstStepKey();
     if (readings === null) {
       readings = await readTyped(c);
@@ -722,11 +722,11 @@
       if (!done)
         read.holds.push({
           step: c.secrets.find((s) => s.name === x.name)?.steps[0] || firstStep,
-          why: `it needs ${x.name}; Qanuvi could not copy ${x.from} from ${x.project}. Give the value, or say where Qanuvi can find it`,
+          why: `it needs ${x.name}; Jagnar could not copy ${x.from} from ${x.project}. Give the value, or say where Jagnar can find it`,
           by: "default",
         });
     }
-    // Sorted (24u part 3): Qanuvi's own choices, steps with extra checks, and holds only where the owner is needed.
+    // Sorted (24u part 3): Jagnar's own choices, steps with extra checks, and holds only where the owner is needed.
     // Y10 d1-d5: grants, eyes, the end check and promises kept in the core; what is not on this machine waits.
     const extra = await api.planRun
       .checkSettle(project.id, file, checkAnswer, riskyChoice, mode, firstStep, true)
@@ -824,8 +824,8 @@
         stepCostLimit: Math.max(0, Number(stepUsd) || 0),
         stepMinutes: Math.max(0, Number(stepMin) || 0),
         finishPass: finishAuto,
-        // Free decides, free works: the whole run goes to Qanuvi's own agent with the free models.
-        ...(freeOnly && hasFree ? { providerId: "qanuvi", model: "" } : {}),
+        // Free decides, free works: the whole run goes to Jagnar's own agent with the free models.
+        ...(freeOnly && hasFree ? { providerId: "jagnar", model: "" } : {}),
       });
     } catch (e) {
       error = String(e instanceof Error ? e.message : e);
@@ -834,7 +834,7 @@
 
   let run = $derived(runner.run && runner.run.projectId === project.id && runner.run.file === file ? runner.run : null);
   /**
-   * M5b: a run This PC's shutdown cut off, while "Start Qanuvi when Windows starts" is off: offered each time it would
+   * M5b: a run This PC's shutdown cut off, while "Start Jagnar when Windows starts" is off: offered each time it would
    * have helped (the run would have gone on by itself), until "Don't ask again".
    */
   let startOn = $state<boolean | null>(null);
@@ -857,7 +857,7 @@
     }
   }
   let totals = $derived(runner.totals);
-  /** This plan's earlier runs, to compare the cost per finished step (the aim: Qanuvi spends less). */
+  /** This plan's earlier runs, to compare the cost per finished step (the aim: Jagnar spends less). */
   let history = $state<ReturnType<typeof planHistory> | null>(null);
   $effect(() => {
     void runner.changed;
@@ -1078,9 +1078,9 @@
     </label>
     <label
       class="check"
-      title="Each step gets the code it mentions up front, and Qanuvi runs the project's test command itself and sends back only the failures (up to two fix rounds)."
+      title="Each step gets the code it mentions up front, and Jagnar runs the project's test command itself and sends back only the failures (up to two fix rounds)."
     >
-      <input type="checkbox" bind:checked={packets} /> Work packets: hand each step its code, and let Qanuvi run
+      <input type="checkbox" bind:checked={packets} /> Work packets: hand each step its code, and let Jagnar run
       {project.settings.test_command
         ? project.settings.test_command
         : "the tests (set a test command in the project's settings)"}
@@ -1202,7 +1202,7 @@
           <div class="rules-branch">
             <span>Keep the work on its own git branch?</span>
             <label
-              ><input type="radio" name="rules-branch" value={false} bind:group={rules.branch} /> No, Qanuvi keeps its own
+              ><input type="radio" name="rules-branch" value={false} bind:group={rules.branch} /> No, Jagnar keeps its own
               copies</label
             >
             <label><input type="radio" name="rules-branch" value={true} bind:group={rules.branch} /> Yes</label>
@@ -1252,7 +1252,7 @@
           <p class="hint">
             Logins and keys the steps need. A value is saved as this project's secret; no model sees it. Leave one empty
             to run without it. Not sure? Write a sentence instead (for example "find it in the config" or "the same as
-            in another project"): Qanuvi reads it and tries it.
+            in another project"): Jagnar reads it and tries it.
           </p>
           {#each check.secrets as s (s.name)}
             <label class="secret">
@@ -1275,7 +1275,7 @@
         {/if}
         {#if check.questions.length || check.risky.length}
           <p class="hint">
-            Recommended answers are filled in: Qanuvi decides what has a sensible default (logged as "Decided for you",
+            Recommended answers are filled in: Jagnar decides what has a sensible default (logged as "Decided for you",
             changeable later), lets steps go ahead with extra checks (review and tests) where it can, and waits only for
             what truly needs you.
             <button type="button" class="link" onclick={() => check && recommendAll(check, true)}
@@ -1321,7 +1321,7 @@
                 {x.why} <span class="sort {x.sort}">{SORT_LABEL[x.sort]}</span>{#if x.because}<span class="dim">
                     {x.because}</span
                   >{/if}{#if x.grant === "delete"}<span class="dim">
-                    · Going ahead lets this step delete files inside this project (Qanuvi keeps a copy to undo it).</span
+                    · Going ahead lets this step delete files inside this project (Jagnar keeps a copy to undo it).</span
                   >{/if}</span
               >
               <select bind:value={riskyChoice[i]} onchange={() => (riskyTouched[i] = true)}>
@@ -1366,7 +1366,7 @@
         {/if}
         {#if readNow && (foundList.length || readNow.holds.length)}
           <div class="read-answers">
-            <strong>Qanuvi read your answers</strong>
+            <strong>Jagnar read your answers</strong>
             {#each foundList as f (f.id)}
               <div class="row-input">
                 <span
@@ -1442,8 +1442,8 @@
             {#if runner.waitingMemory}<span class="dim">
                 · test build waits for {runner.waitingMemory} GB of free memory</span
               >{:else if runner.testBuilding}<span class="dim">
-                · the agent is done; Qanuvi test-builds the app now (its own folder, can take minutes)</span
-              >{:else if runner.checking}<span class="dim"> · the agent is done; Qanuvi runs the tests now</span>{/if}
+                · the agent is done; Jagnar test-builds the app now (its own folder, can take minutes)</span
+              >{:else if runner.checking}<span class="dim"> · the agent is done; Jagnar runs the tests now</span>{/if}
             {#if runner.waitingUntil}<span class="dim">
                 · usage limit reached: goes on by itself at {runner.waitingUntil.toLocaleTimeString([], {
                   hour: "2-digit",
@@ -1495,7 +1495,7 @@
     {#if startOffer}
       <div class="start-offer">
         <span
-          >This run was cut off when the computer shut down. With <strong>{startSettingLabel()}</strong> on, Qanuvi starts
+          >This run was cut off when the computer shut down. With <strong>{startSettingLabel()}</strong> on, Jagnar starts
           in the background with the computer and runs like this go on by themselves.</span
         >
         <div class="row">
@@ -1624,7 +1624,7 @@
     {/if}
     {#if decidedList.length}
       <details class="decisions" open={decidedShown} ontoggle={(e) => decidedToggled(e.currentTarget.open)}>
-        <summary>Decided for you ({decidedList.length}): Qanuvi's choices from the check. Change?</summary>
+        <summary>Decided for you ({decidedList.length}): Jagnar's choices from the check. Change?</summary>
         <ul>
           {#each decidedList as d, i (d.step + d.what)}
             <li>

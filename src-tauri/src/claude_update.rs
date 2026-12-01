@@ -1,5 +1,5 @@
 //! Keeping Claude Code current: the installed version against the newest published one (the public npm registry), and
-//! an update through Claude Code's own `claude update` (its official way). Qanuvi never ships or changes Claude Code
+//! an update through Claude Code's own `claude update` (its official way). Jagnar never ships or changes Claude Code
 //! itself; the update is the owner's choice (a button, or "keep it up to date by itself").
 
 use serde::Serialize;
@@ -101,7 +101,7 @@ pub fn versions() -> Result<Versions, String> {
 }
 
 /// The proxy address Claude Code's own user settings on this machine send it to (headroom wrap sets one), if any:
-/// then every Claude Code there, Qanuvi's too, goes through it already.
+/// then every Claude Code there, Jagnar's too, goes through it already.
 pub fn settings_base_url() -> Option<String> {
     let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
     let path = std::path::Path::new(&home)
@@ -179,7 +179,7 @@ pub fn update() -> Result<String, String> {
         String::from_utf8_lossy(&out.stderr)
     );
     let text: String = text.trim().chars().take(2000).collect();
-    // Installed with winget: Claude Code leaves the update to winget, so Qanuvi asks winget (the owner pressed Update).
+    // Installed with winget: Claude Code leaves the update to winget, so Jagnar asks winget (the owner pressed Update).
     if text.contains("winget upgrade") {
         return winget_upgrade();
     }

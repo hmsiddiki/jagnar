@@ -1,5 +1,5 @@
 /**
- * Qanuvi's own confirm dialog: the same call as the system one (plugin-dialog's ask), drawn in Qanuvi's look, with
+ * Jagnar's own confirm dialog: the same call as the system one (plugin-dialog's ask), drawn in Jagnar's look, with
  * Enter to confirm and Escape to cancel. Answers true for the OK button.
  */
 
@@ -43,7 +43,7 @@ class ConfirmStore {
 
 export const confirmDialog = new ConfirmStore();
 
-/** Asks the user to confirm, in Qanuvi's own dialog (the same call as the system dialog's ask). */
+/** Asks the user to confirm, in Jagnar's own dialog (the same call as the system dialog's ask). */
 export function ask(message: string, options?: AskOptions | string): Promise<boolean> {
   const o = typeof options === "string" ? { title: options } : (options ?? {});
   return confirmDialog.ask(message, { ...o, otherLabel: undefined }) as Promise<boolean>;

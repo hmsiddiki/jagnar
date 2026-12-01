@@ -1,10 +1,10 @@
 <script lang="ts">
   import { shownError } from "$lib/stores/linkState.svelte";
   /**
-   * Where Qanuvi keeps its data (15e): any folder on any drive. The move happens when Qanuvi starts again (nothing is
+   * Where Jagnar keeps its data (15e): any folder on any drive. The move happens when Jagnar starts again (nothing is
    * in use then): everything is copied, checked and switched; the old copy is kept until the user removes it.
    *
-   * 24z3 D3: the shown machine's. A master's folder is set where it starts (--data or QANUVI_MASTER_DATA), so it
+   * 24z3 D3: the shown machine's. A master's folder is set where it starts (--data or JAGNAR_MASTER_DATA), so it
    * is only shown (fixed); moving it from here comes later.
    */
   import { routed as invoke, shownMachine, shownPlace } from "$lib/remote";
@@ -44,7 +44,7 @@
   });
 
   async function choose() {
-    const picked = await open({ directory: true, title: "Where should Qanuvi keep its data?" }).catch(() => null);
+    const picked = await open({ directory: true, title: "Where should Jagnar keep its data?" }).catch(() => null);
     if (typeof picked === "string") folder = picked;
   }
 
@@ -75,7 +75,7 @@
   async function removeOld() {
     if (!info?.old) return;
     const yes = await ask(
-      `Remove the old copy of Qanuvi's data in ${info.old}? Qanuvi now uses ${info.current}; the old copy cannot be brought back.`,
+      `Remove the old copy of Jagnar's data in ${info.old}? Jagnar now uses ${info.current}; the old copy cannot be brought back.`,
       { title: "Remove the old copy", kind: "warning", okLabel: "Remove", cancelLabel: "Keep it" },
     );
     if (!yes) return;
@@ -90,12 +90,12 @@
 
 {#if info}
   <section class="data">
-    <h3>Where {info.fixed ? place : "Qanuvi"} keeps its data</h3>
+    <h3>Where {info.fixed ? place : "Jagnar"} keeps its data</h3>
     <p class="muted">
       {#if info.fixed}
-        Projects, sessions, memory, Qanuvi core's records and agent histories, all in one folder on {place}.
+        Projects, sessions, memory, Jagnar core's records and agent histories, all in one folder on {place}.
       {:else}
-        Projects, sessions, memory, Qanuvi core's records, agent histories and the window's settings, all in one folder.
+        Projects, sessions, memory, Jagnar core's records, agent histories and the window's settings, all in one folder.
         Put it on any drive.
       {/if}
     </p>
@@ -116,22 +116,22 @@
 
     {#if info.fixed}
       <p class="muted small">
-        When it starts, {shownPlace()} is told where: <code>qanuvi-master serve --data &lt;folder&gt;</code>, or the
-        <code>QANUVI_MASTER_DATA</code> setting. Moving it from here comes later.
+        When it starts, {shownPlace()} is told where: <code>jagnar-master serve --data &lt;folder&gt;</code>, or the
+        <code>JAGNAR_MASTER_DATA</code> setting. Moving it from here comes later.
       </p>
     {:else if info.pending}
       <p class="warn">
-        Moves to <code>{info.pending}</code> when Qanuvi starts again: copied, checked, then switched.
+        Moves to <code>{info.pending}</code> when Jagnar starts again: copied, checked, then switched.
       </p>
       <div class="row">
-        <button type="button" class="btn primary" onclick={() => invoke("app_restart")}>Restart Qanuvi now</button>
+        <button type="button" class="btn primary" onclick={() => invoke("app_restart")}>Restart Jagnar now</button>
         <button type="button" class="link" onclick={cancel}>Cancel the move</button>
       </div>
     {:else}
       <div class="row">
         <input
           bind:value={folder}
-          placeholder="A folder, for example E:\Qanuvi"
+          placeholder="A folder, for example E:\Jagnar"
           spellcheck="false"
           aria-label="Folder"
         />
@@ -146,7 +146,7 @@
         {/if}
       </div>
       <p class="muted small">
-        A folder with other things in it gets a "Qanuvi" folder inside. Qanuvi checks the drive has room first.
+        A folder with other things in it gets a "Jagnar" folder inside. Jagnar checks the drive has room first.
       </p>
     {/if}
 

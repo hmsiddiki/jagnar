@@ -1,4 +1,4 @@
-// t1: the tray's "Quit Qanuvi" question, asked in Qanuvi's own dialog instead of a system box (the master has no
+// t1: the tray's "Quit Jagnar" question, asked in Jagnar's own dialog instead of a system box (the master has no
 // window). With a window open, the app shows it there (brought forward); with none, the app starts a small window of
 // its own for it (`--quit-question <id>`) that answers and ends. The answer comes back as `app_quit_answer`. No answer
 // (the window closed, the question window ended) keeps everything running. While one question is up, Quit again only
@@ -19,7 +19,7 @@ pub enum QuitChoice {
     Keep,
     /// "Quit": everything stops; a run waits for Resume.
     Quit,
-    /// "Go on next time": everything stops; the runs start again by themselves when Qanuvi starts next.
+    /// "Go on next time": everything stops; the runs start again by themselves when Jagnar starts next.
     Later,
 }
 
@@ -48,7 +48,7 @@ impl QuitQuestion {
 }
 
 impl Master {
-    /// Asks "Quit anyway?" in Qanuvi's own dialog and waits for the answer: true quits. A question already up is
+    /// Asks "Quit anyway?" in Jagnar's own dialog and waits for the answer: true quits. A question already up is
     /// brought forward instead, and this Quit says Keep (the first one goes on with the answer). `later` offers "Go on
     /// next time" beside Quit.
     pub(super) fn ask_quit(&self, text: &str, later: bool) -> QuitChoice {
@@ -165,7 +165,7 @@ fn start_question_window(id: u64) -> Option<std::process::Child> {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
-        .map_err(|e| eprintln!("Qanuvi's Quit question could not open: {e}"))
+        .map_err(|e| eprintln!("Jagnar's Quit question could not open: {e}"))
         .ok()
 }
 
@@ -203,10 +203,10 @@ mod tests {
         let rx = linked(&m);
         let asker = {
             let m = m.clone();
-            std::thread::spawn(move || m.ask_quit("Quitting Qanuvi stops 1 plan run.", false))
+            std::thread::spawn(move || m.ask_quit("Quitting Jagnar stops 1 plan run.", false))
         };
         let q = asked(&rx);
-        assert_eq!(q["text"], "Quitting Qanuvi stops 1 plan run.");
+        assert_eq!(q["text"], "Quitting Jagnar stops 1 plan run.");
         assert_eq!(m.quit_question_now()["id"], q["id"]);
         // Quit again while it is up: the same question once more, and this Quit says no.
         assert_eq!(m.ask_quit("other", false), QuitChoice::Keep);
@@ -255,7 +255,7 @@ mod tests {
         let rx = linked(&m);
         let asker = {
             let m = m.clone();
-            std::thread::spawn(move || m.ask_quit("Quitting Qanuvi stops 1 plan run.", true))
+            std::thread::spawn(move || m.ask_quit("Quitting Jagnar stops 1 plan run.", true))
         };
         let q = asked(&rx);
         assert_eq!(q["later"], true);
@@ -265,7 +265,7 @@ mod tests {
         // Not offered (only agent sessions work): a "later" answer is a plain Quit.
         let asker = {
             let m = m.clone();
-            std::thread::spawn(move || m.ask_quit("Quitting Qanuvi stops 1 agent session.", false))
+            std::thread::spawn(move || m.ask_quit("Quitting Jagnar stops 1 agent session.", false))
         };
         let q = asked(&rx);
         assert_eq!(q["later"], false);

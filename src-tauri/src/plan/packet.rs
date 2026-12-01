@@ -1,4 +1,4 @@
-//! Work packets (Milestone 12), ported from `src/lib/plan/packet.ts`: what Qanuvi hands an agent with a step so it
+//! Work packets (Milestone 12), ported from `src/lib/plan/packet.ts`: what Jagnar hands an agent with a step so it
 //! does not have to search for it, and what it sends back after running the tests itself.
 
 use regex::Regex;
@@ -208,12 +208,12 @@ pub fn packet_prompt(base: &str, context: &str, test_command: &str) -> String {
     let mut parts = vec![base.to_string()];
     if !context.is_empty() {
         parts.push(String::new());
-        parts.push("Where the code this step mentions is, from Qanuvi's index (go straight there instead of searching):".into());
+        parts.push("Where the code this step mentions is, from Jagnar's index (go straight there instead of searching):".into());
         parts.push(context.to_string());
     }
     if !test_command.is_empty() {
         parts.push(String::new());
-        parts.push(format!("Qanuvi runs `{test_command}` itself when you finish and sends you only the failures. Do not run the whole test suite yourself; you may run a single test while working."));
+        parts.push(format!("Jagnar runs `{test_command}` itself when you finish and sends you only the failures. Do not run the whole test suite yourself; you may run a single test while working."));
     }
     parts.join("\n")
 }
@@ -431,7 +431,7 @@ mod tests {
         assert_eq!(packet_prompt("Do it.", "", ""), "Do it.");
         let p = packet_prompt("Do it.", "src/a.js (x):\n   1  y", "npm test");
         assert!(p.contains("Where the code this step mentions is"));
-        assert!(p.contains("Qanuvi runs `npm test` itself"));
+        assert!(p.contains("Jagnar runs `npm test` itself"));
         assert!(fix_prompt("npm test", "boom", 1, 2).contains("fix round 1 of 2"));
     }
 

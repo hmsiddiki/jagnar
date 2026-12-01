@@ -66,10 +66,10 @@ pub(crate) fn moved(local: std::net::IpAddr, now: Option<std::net::IpAddr>) -> b
     }
 }
 
-/// 24rl A1: Qanuvi's relay, used whenever no relay is given (nobody types an address for the default).
-pub const DEFAULT_RELAY: &str = "wss://relay.qanuvi.com";
+/// 24rl A1: Jagnar's relay, used whenever no relay is given (nobody types an address for the default).
+pub const DEFAULT_RELAY: &str = "wss://relay.jagnar.com";
 
-/// The relay address to use: an empty one means Qanuvi's relay (24rl A1).
+/// The relay address to use: an empty one means Jagnar's relay (24rl A1).
 pub fn check_relay_url(url: &str) -> Result<String, String> {
     let u = url.trim().trim_end_matches('/');
     if u.is_empty() {
@@ -229,7 +229,7 @@ pub struct Road {
 
 /// The last link went to the relay's own TLS port.
 pub const OWN_PORT: &str = "own port";
-/// The last link went to the saved address (443 through nginx for Qanuvi's relay).
+/// The last link went to the saved address (443 through nginx for Jagnar's relay).
 pub const THROUGH_SAVED: &str = "443";
 /// How long the own port gets before the saved address is tried.
 const DIRECT_TRY: Duration = Duration::from_secs(3);
@@ -1269,12 +1269,12 @@ impl RelayMaster {
         let relay = if enabled {
             check_relay_url(relay)?
         } else {
-            // Turned off: an empty box is still Qanuvi's relay, so turning on again keeps this computer's id.
+            // Turned off: an empty box is still Jagnar's relay, so turning on again keeps this computer's id.
             check_relay_url(relay).unwrap_or_else(|_| relay.trim().to_string())
         };
         {
             let mut i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            // An empty saved relay is Qanuvi's too (24rl A1): the same relay keeps this computer's id.
+            // An empty saved relay is Jagnar's too (24rl A1): the same relay keeps this computer's id.
             let was = check_relay_url(&i.config.relay).unwrap_or_else(|_| i.config.relay.clone());
             if was != relay {
                 // Another relay: it gives this computer a new id.
@@ -1775,8 +1775,8 @@ mod tests {
 
     #[test]
     fn relay_addresses_must_be_wss_or_this_computer() {
-        assert!(check_relay_url("wss://relay.qanuvi.com").is_ok());
-        // 24rl A1: nothing typed is Qanuvi's relay.
+        assert!(check_relay_url("wss://relay.jagnar.com").is_ok());
+        // 24rl A1: nothing typed is Jagnar's relay.
         assert_eq!(check_relay_url("").as_deref(), Ok(DEFAULT_RELAY));
         assert_eq!(check_relay_url("  ").as_deref(), Ok(DEFAULT_RELAY));
         assert!(check_relay_url("ws://127.0.0.1:47300").is_ok());
@@ -2081,7 +2081,7 @@ mod tests {
         rm.configure(&relay, "Home PC", false, master).unwrap();
     }
 
-    /// rl1: an older Qanuvi (0.1.32 and before) never pings, it only keeps reading; the relay's pings are answered by
+    /// rl1: an older Jagnar (0.1.32 and before) never pings, it only keeps reading; the relay's pings are answered by
     /// its WebSocket on reading, so the new relay keeps it connected.
     #[test]
     fn an_older_client_that_only_reads_stays_connected() {

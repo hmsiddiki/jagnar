@@ -46,8 +46,8 @@ export const DEFAULT_LAYOUT: LayoutState = {
 
 /** Built-in layouts. The user can save more; these can be changed but always come back if removed. */
 export const PRESETS: Readonly<Record<string, LayoutState>> = {
-  // Qanuvi's own: the assistant first, the workspace in the sidebar.
-  Qanuvi: { ...DEFAULT_LAYOUT },
+  // Jagnar's own: the assistant first, the workspace in the sidebar.
+  Jagnar: { ...DEFAULT_LAYOUT },
   // More room for code: the files in the sidebar, a narrower conversation.
   Coding: { ...DEFAULT_LAYOUT, sidebarMode: "explorer", agentWidth: 340 },
   // As VS Code users know it: files on the left, the editor in the middle, the chat on the right.
@@ -66,11 +66,11 @@ export const PRESETS: Readonly<Record<string, LayoutState>> = {
   },
 };
 
-export const DEFAULT_LAYOUT_NAME = "Qanuvi";
+export const DEFAULT_LAYOUT_NAME = "Jagnar";
 
 /** What each built-in layout is for (the Layout tab in Settings). */
 export const PRESET_NOTES: Readonly<Record<string, string>> = {
-  Qanuvi: "The assistant first: the conversation in the middle, the workspace (projects, sessions) in the sidebar.",
+  Jagnar: "The assistant first: the conversation in the middle, the workspace (projects, sessions) in the sidebar.",
   Coding: "More room for code: the project's files in the sidebar and a narrower conversation.",
   "VS Code-like": "Files on the left, the editor in the middle, the conversation on the right, the terminal below.",
   "Side screen": "Only the conversation, for a narrow window beside other work.",

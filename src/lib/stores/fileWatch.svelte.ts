@@ -1,5 +1,5 @@
 /**
- * s3 (ST2): follows the shown project's folder on its machine, so files made or changed outside Qanuvi (a terminal,
+ * s3 (ST2): follows the shown project's folder on its machine, so files made or changed outside Jagnar (a terminal,
  * git, other tools, an agent) show at once in the tree, the Git list and open tabs, as in VS Code. Followed again
  * when the machine's link comes back; an older master without the watch keeps the 15-second Git refresh.
  */

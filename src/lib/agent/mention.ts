@@ -44,7 +44,7 @@ export function inProject(root: string, path: string): string | null {
 }
 
 /**
- * r1 (Mac drive): a file an agent's step names, relative to the project. Claude Code names full paths; Qanuvi's own
+ * r1 (Mac drive): a file an agent's step names, relative to the project. Claude Code names full paths; Jagnar's own
  * agent names paths relative to the project ("hello.js"), which inProject refused, so Revert said "outside the
  * project". A relative path counts when it does not climb out of the project.
  */

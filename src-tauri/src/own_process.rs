@@ -9,7 +9,7 @@ use std::sync::LazyLock;
 /// Told to the agent with a refused stop command, so it stops its own process the way the rules let it.
 pub const STOP_HINT: &str = "To stop a process this project started (a server or watcher a step opened), give its \
      number itself: `kill 12345` (Linux, macOS) or `taskkill /PID 12345 /F` (Windows), alone in the command, not in \
-     a variable; Qanuvi allows it when the process belongs to the project. Find the number with `ps`, `pgrep -f` or \
+     a variable; Jagnar allows it when the process belongs to the project. Find the number with `ps`, `pgrep -f` or \
      `lsof -i :PORT`.";
 
 /// Whether a command part is a stop command at all (kill, taskkill, Stop-Process), whatever it names.
@@ -81,7 +81,7 @@ pub fn stop_pids(part: &str) -> Option<Vec<u32>> {
 
 /// Whether the process belongs to the project or the run: never this process, its parent or pid 0/1. On Linux and
 /// macOS its working folder is inside the project; on Windows it was started (through
-/// any number of steps) by this Qanuvi.
+/// any number of steps) by this Jagnar.
 pub fn belongs(pid: u32, root: &Path) -> bool {
     let me = std::process::id();
     if pid <= 1 || pid == me || Some(pid) == parent_of(me) {
@@ -241,7 +241,7 @@ fn descends_from_me(_pid: u32) -> bool {
     false
 }
 
-/// b10 (Windows): one job object for every agent session this Qanuvi starts. Windows keeps a process in its job when
+/// b10 (Windows): one job object for every agent session this Jagnar starts. Windows keeps a process in its job when
 /// the process that started it ends, so a demo server started in the background by a shell that has since ended is
 /// still known as the run's own. No limits are set: no breakaway (Git Bash's runtime leaves any job that allows it,
 /// which made its background processes strangers again; Node's libuv never asks to leave), and nothing is ended when

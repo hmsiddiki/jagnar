@@ -64,7 +64,7 @@
   import { renderMarkdown } from "$lib/agent/markdown";
   import { openUrl } from "@tauri-apps/plugin-opener";
 
-  /** Links in an answer open in the user's browser, not inside Qanuvi. */
+  /** Links in an answer open in the user's browser, not inside Jagnar. */
   function openLink(e: MouseEvent) {
     const a = (e.target as HTMLElement).closest("a");
     if (!a) return;
@@ -80,14 +80,14 @@
   import { account } from "$lib/stores/account.svelte";
   import { wizard } from "$lib/stores/wizard.svelte";
 
-  /** No paid agent and no free models yet: Qanuvi's own agent can be set up for free. */
+  /** No paid agent and no free models yet: Jagnar's own agent can be set up for free. */
   async function signInHere() {
     await account.signIn(null);
     await gate.refresh();
   }
 
   function setUpFreeAi() {
-    settings.set("agent", "qanuvi");
+    settings.set("agent", "jagnar");
     agent.newSession();
     wizard.open = true;
     // O2-A: from the chat's card the setup runs by itself after one yes.
@@ -245,7 +245,7 @@
     if (!last || last.kind !== "result" || last.ok || !id || handedOver.has(id)) return;
     const team = settings.value.team;
     if (
-      agent.provider.id === "qanuvi" &&
+      agent.provider.id === "jagnar" &&
       agent.model === "auto" &&
       agent.info?.available &&
       (team.mode === "paid-decides" || team.mode === "priority") &&
@@ -333,7 +333,7 @@
         listenFor = { kind: "talk", window: "main" };
         dictating = false;
       } else if (e.ev === "heard") {
-        // Heard with the window closed: Qanuvi opened, and the main window takes it.
+        // Heard with the window closed: Jagnar opened, and the main window takes it.
         const to = listenFor ?? { kind: "talk", window: "main" };
         const text = String(e.text ?? "").trim();
         if (to.window !== myWindow || !text) return;
@@ -449,7 +449,7 @@
       agent.error = String(e);
     });
   }
-  /** The model at work, as the agent named it (Qanuvi's brain names each pick and handover). */
+  /** The model at work, as the agent named it (Jagnar's brain names each pick and handover). */
   let working = $derived(currentModel(agent.items));
   /** Messages sent while the agent works that it has not read yet (24r): shown above the box, not in the timeline. */
   /** A waiting message the agent took in only after its turn ended: it is reading it in a turn of its own. */
@@ -1107,7 +1107,7 @@
         <div class="badge" aria-hidden="true"><Bot size={18} /></div>
         <h2>Sign in to use the agent chat</h2>
         <p>
-          A free Qanuvi account turns on the agent chat, plan runs and your other machines. The code editor works
+          A free Jagnar account turns on the agent chat, plan runs and your other machines. The code editor works
           without it.
         </p>
         <button type="button" class="setup" disabled={account.waiting} onclick={signInHere}
@@ -1117,12 +1117,12 @@
           <button type="button" class="link" onclick={() => account.cancel()}>Cancel</button>
         {/if}
       </div>
-    {:else if (agent.provider.id === "claude-code" && agent.info && !agent.info.available) || (agent.provider.id === "qanuvi" && !settings.value.brain.models.length)}
+    {:else if (agent.provider.id === "claude-code" && agent.info && !agent.info.available) || (agent.provider.id === "jagnar" && !settings.value.brain.models.length)}
       <div class="empty">
         <div class="badge" aria-hidden="true"><Bot size={18} /></div>
         <h2>Get AI help for free</h2>
         <p>
-          Qanuvi's own agent works without a paid plan: with a model on this computer (Qanuvi suggests one that fits) or
+          Jagnar's own agent works without a paid plan: with a model on this computer (Jagnar suggests one that fits) or
           free models from OpenRouter. It takes a few steps.
         </p>
         <button type="button" class="setup" onclick={setUpFreeAi}>Set up free AI</button>
@@ -1136,20 +1136,20 @@
       <div class="empty">
         <div class="badge" aria-hidden="true"><Bot size={18} /></div>
         <h2>Add a project first</h2>
-        <p>Use the + next to Projects in the sidebar to add a folder. Then ask Qanuvi to work on it.</p>
+        <p>Use the + next to Projects in the sidebar to add a folder. Then ask Jagnar to work on it.</p>
       </div>
     {:else if project.missing && agent.items.length === 0}
       <div class="empty">
         <div class="badge" aria-hidden="true"><Bot size={18} /></div>
         <h2>{project.name}'s folder is gone</h2>
-        <p>Qanuvi cannot work on it until it knows where the folder is now. Past chats can still be read.</p>
+        <p>Jagnar cannot work on it until it knows where the folder is now. Past chats can still be read.</p>
       </div>
     {:else if agent.items.length === 0}
       <div class="empty">
         <div class="badge" aria-hidden="true"><Bot size={18} /></div>
         <h2>{session ? session.title : "New session"}</h2>
         <p>
-          Ask Qanuvi to work on {project.name}. Steps and results show here; changes wait for your approval unless you
+          Ask Jagnar to work on {project.name}. Steps and results show here; changes wait for your approval unless you
           allow them.
         </p>
       </div>
@@ -1294,7 +1294,7 @@
               : `Waiting · the agent reads ${waitingMsgs.length === 1 ? "it" : "them"} after the current step`}</span
         >
         <!-- Only while a message still waits behind the step in hand: stopping a turn that reads it would undo it. -->
-        {#if session && session.agent !== "qanuvi" && !agent.handover && waitingMsgs.some((m) => m.waiting === "held" || m.waiting === "sent")}
+        {#if session && session.agent !== "jagnar" && !agent.handover && waitingMsgs.some((m) => m.waiting === "held" || m.waiting === "sent")}
           <button
             type="button"
             class="link"
@@ -1328,7 +1328,7 @@ With the agent now: a message it has cannot be taken back.`}
                 onclick={() => agent.dropHeld(m.id)}>Don't send</button
               >
             </span>
-          {:else if m.waiting === "turn" && session && session.agent !== "qanuvi"}
+          {:else if m.waiting === "turn" && session && session.agent !== "jagnar"}
             <span class="waiting-actions">
               <button
                 type="button"
@@ -1391,7 +1391,7 @@ With the agent now: a message it has cannot be taken back.`}
           ? "This project's folder is gone"
           : running
             ? "Add to the task while it works…  (Enter to send; the agent reads it before its next step)"
-            : "Ask Qanuvi…  (Enter to send, Shift+Enter for a new line)"}
+            : "Ask Jagnar…  (Enter to send, Shift+Enter for a new line)"}
       aria-label="Message to the agent"
       disabled={!project || project.missing}
       onkeydown={keydown}
@@ -1672,7 +1672,7 @@ With the agent now: a message it has cannot be taken back.`}
       {#if item.state === "pending"}
         <div class="approval-actions">
           <button type="button" class="allow" onclick={() => agent.respond(item.id, true)}>Approve</button>
-          {#if session?.agent === "qanuvi"}
+          {#if session?.agent === "jagnar"}
             <!-- Free and local models: a while at a time. -->
             <button
               type="button"
@@ -1709,19 +1709,19 @@ With the agent now: a message it has cannot be taken back.`}
         : item.ok
           ? "Finished"
           : "Stopped with an error"}{` · ${item.seconds.toFixed(1)} s`}{item.text ? ` · ${item.text}` : ""}
-      {#if !item.ok && agent.provider.id === "qanuvi" && agent.model === "auto" && agent.info?.available && project}
+      {#if !item.ok && agent.provider.id === "jagnar" && agent.model === "auto" && agent.info?.available && project}
         <button type="button" class="to-auto" onclick={() => project && agent.handToPaid(project.id)}
           >Hand this to {paidAgent()?.name ?? "the paid agent"}</button
         >
       {/if}
-      {#if !item.ok && isLimit(item.text) && agent.provider.id !== "qanuvi" && settings.value.brain.models.length && project}
+      {#if !item.ok && isLimit(item.text) && agent.provider.id !== "jagnar" && settings.value.brain.models.length && project}
         <!-- The paid agent hit its limit: the free models can go on now. -->
         <button type="button" class="to-auto" onclick={() => project && agent.handToFree(project.id)}
           >Continue with free models</button
         >
       {/if}
       {#if !item.ok && item.text.includes("Switch to Auto") && agent.model !== "auto"}
-        <!-- The chosen model is the only one used; when it fails, Qanuvi core offers to choose again. -->
+        <!-- The chosen model is the only one used; when it fails, Jagnar core offers to choose again. -->
         <button type="button" class="to-auto" onclick={() => (agent.model = "auto")}>Switch to Auto</button>
       {/if}
     </div>

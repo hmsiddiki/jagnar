@@ -116,7 +116,7 @@ const STATS = {
   [`security|${O5}`]: { tries: 4, successes: 3, costUsd: 2, tokens: 300_000 },
   [`security|${F5}`]: { tries: 4, successes: 4, costUsd: 4, tokens: 250_000 },
   [`feature|${H5}`]: { tries: 3, successes: 1, costUsd: 0.5, tokens: 0 },
-  [`feature|qanuvi:auto`]: { tries: 3, successes: 3, costUsd: 0, tokens: 1 },
+  [`feature|jagnar:auto`]: { tries: 3, successes: 3, costUsd: 0, tokens: 1 },
 };
 const RUNS = [
   {
@@ -126,13 +126,13 @@ const RUNS = [
       sr("3", "failed", [att(F5, "error", 2, 1, 333)], { title: "Fix the crash" }),
     ],
   },
-  { steps: [sr("4", "done", [att("qanuvi:auto", "done", 0)], { title: "Add a page" })] },
+  { steps: [sr("4", "done", [att("jagnar:auto", "done", 0)], { title: "Add a page" })] },
 ];
 
 const RUN_STEPS = [
   sr("1", "done", [att(H5, "done", 0.25, 30), att(S5, "done", 0.5, 90)], { jobType: "docs" }),
-  sr("2", "done", [att("qanuvi:auto", "open", 0, 10), att("qanuvi:auto", "done", 0, 20)], { jobType: "docs" }),
-  sr("3", "done", [att("qanuvi:auto", "done", 0, 40)], { jobType: "ui" }),
+  sr("2", "done", [att("jagnar:auto", "open", 0, 10), att("jagnar:auto", "done", 0, 20)], { jobType: "docs" }),
+  sr("3", "done", [att("jagnar:auto", "done", 0, 40)], { jobType: "ui" }),
   sr("4", "skipped", [], { reason: "needs step 2, which is not done" }),
   sr(null, "blocked", [], { reason: "" }),
   sr("6", "held", [], { held: { kind: "hold", why: "it pushes to the live server" } }),

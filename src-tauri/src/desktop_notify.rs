@@ -1,9 +1,9 @@
-//! Desktop notifications, the window part (24u part 4, session B): shows what notify.rs decided and brings Qanuvi to
+//! Desktop notifications, the window part (24u part 4, session B): shows what notify.rs decided and brings Jagnar to
 //! the front with the Inbox open when one is clicked.
 //!
-//! Windows: an installed Qanuvi sends toasts under its own app id (the Start-menu shortcut's) with a protocol launch
-//! "qanuvi://inbox/<id>", so a click on the banner, on the copy in the notification centre or with Qanuvi closed all
-//! come in as that link (a running Qanuvi gets it from the single-instance plugin). A test build has no shortcut: it
+//! Windows: an installed Jagnar sends toasts under its own app id (the Start-menu shortcut's) with a protocol launch
+//! "jagnar://inbox/<id>", so a click on the banner, on the copy in the notification centre or with Jagnar closed all
+//! come in as that link (a running Jagnar gets it from the single-instance plugin). A test build has no shortcut: it
 //! sends under PowerShell's app id and reads the click in the process, which works while the banner shows.
 //! Linux and macOS: notify-rust, a thread waits for the click. A banner timing out is not an answer; the Inbox keeps
 //! every item.
@@ -14,14 +14,14 @@ use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager};
 
 /// The event a window gets to open its Inbox (at one item, or at the top).
-pub const OPEN_EVENT: &str = "qanuvi-inbox-open";
+pub const OPEN_EVENT: &str = "jagnar-inbox-open";
 
 #[derive(Default)]
 pub struct Notifier {
     settings: Mutex<NotifySettings>,
     /// Items gathered for one notification, and whether the gathering has started.
     gathered: Mutex<(Vec<InboxItem>, bool)>,
-    /// A click that started Qanuvi: kept until the window is ready to ask for it.
+    /// A click that started Jagnar: kept until the window is ready to ask for it.
     at_start: Mutex<Option<Option<String>>>,
     /// A master's items already told (each window following that master asks), so each shows once.
     told: Mutex<std::collections::VecDeque<String>>,
@@ -86,7 +86,7 @@ fn close(handle: Handle) {
         Handle::Xdg(id) => {
             if let Ok(h) = notify_rust::Notification::new()
                 .id(id)
-                .appname("Qanuvi")
+                .appname("Jagnar")
                 .summary("Answered")
                 .show()
             {
@@ -132,14 +132,14 @@ impl Notifier {
         true
     }
 
-    /// The click that started Qanuvi, once.
+    /// The click that started Jagnar, once.
     pub fn take_start(&self) -> Option<Option<String>> {
         self.at_start.lock().unwrap().take()
     }
 }
 
-/// An installed Qanuvi (not a test build out of `target/`): its own app id and the qanuvi:// link work. Only Windows
-/// asks (macOS: m4 shows every Qanuvi.app build as Qanuvi); unused elsewhere, and clippy fails CI on that.
+/// An installed Jagnar (not a test build out of `target/`): its own app id and the jagnar:// link work. Only Windows
+/// asks (macOS: m4 shows every Jagnar.app build as Jagnar); unused elsewhere, and clippy fails CI on that.
 #[cfg(windows)]
 fn installed() -> bool {
     !crate::data_location::from_source()
@@ -193,7 +193,7 @@ pub fn new_item_by(app: &AppHandle, item: &InboxItem, machine: Option<NotifySett
 /// A test notification from Settings (quiet hours do not apply to it).
 pub fn test(app: &AppHandle) -> Result<(), String> {
     let one = Shown {
-        title: "Qanuvi notifications are on".into(),
+        title: "Jagnar notifications are on".into(),
         text: "Questions from your plan runs show here. Click to open the Inbox.".into(),
         id: None,
     };
@@ -223,7 +223,7 @@ fn show(app: &AppHandle, one: &Shown, bundled: &[String]) {
     }
 }
 
-/// Brings a Qanuvi window to the front and opens its Inbox (at the item, when there is one).
+/// Brings a Jagnar window to the front and opens its Inbox (at the item, when there is one).
 pub fn open(app: &AppHandle, id: Option<String>) {
     let windows = app.webview_windows();
     let win = windows.get("main").or_else(|| windows.values().next());
@@ -234,19 +234,19 @@ pub fn open(app: &AppHandle, id: Option<String>) {
     let _ = app.emit_to(win.label(), OPEN_EVENT, serde_json::json!({ "id": id }));
 }
 
-/// The links among a start's arguments (a click on a notification starts Qanuvi with "qanuvi://inbox/<id>").
+/// The links among a start's arguments (a click on a notification starts Jagnar with "jagnar://inbox/<id>").
 fn links(args: &[String]) -> Option<Option<String>> {
     args.iter().find_map(|a| notify::parse_link(a))
 }
 
-/// Qanuvi was started with a link: kept for the window, which asks once it is ready.
+/// Jagnar was started with a link: kept for the window, which asks once it is ready.
 pub fn started_with(app: &AppHandle, args: &[String]) {
     if let (Some(n), Some(target)) = (app.try_state::<Notifier>(), links(args)) {
         *n.at_start.lock().unwrap() = Some(target);
     }
 }
 
-/// Qanuvi was started again while running (single instance): a link opens the Inbox, anything else just brings the
+/// Jagnar was started again while running (single instance): a link opens the Inbox, anything else just brings the
 /// window to the front.
 pub fn second_start(app: &AppHandle, args: &[String]) {
     match links(args) {
@@ -262,7 +262,7 @@ pub fn second_start(app: &AppHandle, args: &[String]) {
     }
 }
 
-/// A link that reached Qanuvi another way (macOS hands links to the running app).
+/// A link that reached Jagnar another way (macOS hands links to the running app).
 #[cfg(target_os = "macos")]
 pub fn opened_url(app: &AppHandle, url: &str) {
     if let Some(target) = notify::parse_link(url) {
@@ -319,11 +319,11 @@ fn show_now(app: &AppHandle, one: &Shown, items: &[String]) -> Result<(), String
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn show_now(app: &AppHandle, one: &Shown, items: &[String]) -> Result<(), String> {
-    // m4: shown as Qanuvi (its bundle id) whenever it runs from Qanuvi.app, a test build included.
+    // m4: shown as Jagnar (its bundle id) whenever it runs from Jagnar.app, a test build included.
     #[cfg(target_os = "macos")]
     crate::master_notify::mac_set_sender(&app.config().identifier);
     let mut n = notify_rust::Notification::new();
-    n.summary(&one.title).body(&one.text).appname("Qanuvi");
+    n.summary(&one.title).body(&one.text).appname("Jagnar");
     // Linux: "default" is the click on the notification itself (no button is shown for it).
     #[cfg(target_os = "linux")]
     n.action("default", "Open");
@@ -356,10 +356,10 @@ pub fn voice_notice(app: &AppHandle, text: Option<&str>) -> Result<(), String> {
     let app_id = if own { app.config().identifier.as_str() } else { POWERSHELL_APP_ID };
     let err = |e: windows::core::Error| e.message().to_string();
     if let Ok(h) = ToastNotificationManager::History() {
-        let _ = h.RemoveGroupedTagWithId(&HSTRING::from("voice"), &HSTRING::from("qanuvi"), &HSTRING::from(app_id));
+        let _ = h.RemoveGroupedTagWithId(&HSTRING::from("voice"), &HSTRING::from("jagnar"), &HSTRING::from(app_id));
     }
     let Some(text) = text else { return Ok(()) };
-    let one = Shown { title: "Qanuvi".into(), text: text.into(), id: None };
+    let one = Shown { title: "Jagnar".into(), text: text.into(), id: None };
     let xml = notify::toast_xml(&one, own)
         .replacen(r#"<toast duration="long""#, r#"<toast duration="short""#, 1)
         .replacen("</toast>", r#"<audio silent="true"/></toast>"#, 1);
@@ -367,7 +367,7 @@ pub fn voice_notice(app: &AppHandle, text: Option<&str>) -> Result<(), String> {
     doc.LoadXml(&HSTRING::from(xml)).map_err(err)?;
     let toast = ToastNotification::CreateToastNotification(&doc).map_err(err)?;
     toast.SetTag(&HSTRING::from("voice")).map_err(err)?;
-    toast.SetGroup(&HSTRING::from("qanuvi")).map_err(err)?;
+    toast.SetGroup(&HSTRING::from("jagnar")).map_err(err)?;
     ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(app_id))
         .and_then(|n| n.Show(&toast))
         .map_err(err)
@@ -377,7 +377,7 @@ pub fn voice_notice(app: &AppHandle, text: Option<&str>) -> Result<(), String> {
 pub fn voice_notice(_app: &AppHandle, text: Option<&str>) -> Result<(), String> {
     let Some(text) = text else { return Ok(()) };
     let mut n = notify_rust::Notification::new();
-    n.summary("Qanuvi").body(text).appname("Qanuvi").timeout(4000);
+    n.summary("Jagnar").body(text).appname("Jagnar").timeout(4000);
     #[cfg(target_os = "linux")]
     n.hint(notify_rust::Hint::SuppressSound(true));
     n.show().map(|_| ()).map_err(|e| e.to_string())

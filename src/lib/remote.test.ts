@@ -169,7 +169,7 @@ describe("a terminal whose link ended (j1)", () => {
   it("says the shell ended with it, naming the machine", () => {
     nameMachines((id) => (id === "vps" ? "VPS" : id));
     expect(linkEndedText(null)).toBe(
-      "Qanuvi's background part on this computer stopped, and this shell ended with it. Close this tab or open a new terminal.",
+      "Jagnar's background part on this computer stopped, and this shell ended with it. Close this tab or open a new terminal.",
     );
     expect(linkEndedText("vps")).toMatch(/^The connection to VPS ended, and this shell ended with it./);
   });

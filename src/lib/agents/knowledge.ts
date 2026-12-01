@@ -1,7 +1,7 @@
 /**
- * Qanuvi's knowledge releases (O1-K): made in their own workspace, signed, and taken by every machine by itself with
+ * Jagnar's knowledge releases (O1-K): made in their own workspace, signed, and taken by every machine by itself with
  * the app update check. The machine checks the signature and every part; the window shows the shown machine's
- * release. Each part is `{checkedOn?, items}`; parts that need a newer Qanuvi are left out by the machine.
+ * release. Each part is `{checkedOn?, items}`; parts that need a newer Jagnar are left out by the machine.
  */
 import { parseGuides, type FreeProvider, type Guide, type LocalModel } from "./guides";
 
@@ -32,7 +32,7 @@ export interface KnowledgeRelease {
     modelNotes?: Part<ModelNote>;
     responses?: Part<{ id: string; say: string }>;
   };
-  /** Parts that need a newer Qanuvi. */
+  /** Parts that need a newer Jagnar. */
   skipped: string[];
 }
 

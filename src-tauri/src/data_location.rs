@@ -1,4 +1,4 @@
-//! Where Qanuvi keeps its data (15e): any folder on any drive, not only the system drive. A small pointer file stays in
+//! Where Jagnar keeps its data (15e): any folder on any drive, not only the system drive. A small pointer file stays in
 //! the default place (`data-location.json`) and names the folder. Moving happens at the next start, before the
 //! database and the window open (nothing is in use then): copy everything, check the copy, switch. The old copy is
 //! kept until the user removes it.
@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// The app's identifier (tauri.conf.json); the default folders are named after it.
-pub const IDENTIFIER: &str = "dev.qanuvi.desktop";
+pub const IDENTIFIER: &str = "dev.jagnar.desktop";
 const POINTER: &str = "data-location.json";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -45,7 +45,7 @@ pub struct Defaults {
 }
 
 /// This program's own path, as `std::env::current_exe`, but the live file: f12 (ST1 Linux drive) a program replaced
-/// while it runs (an update, a package upgrade, a rebuild) reads as ".../qanuvi-master (deleted)" on Linux, and
+/// while it runs (an update, a package upgrade, a rebuild) reads as ".../jagnar-master (deleted)" on Linux, and
 /// everything started from that path (the app from the tray, agent helpers, a restart) failed with "No such file".
 pub fn current_exe() -> std::io::Result<PathBuf> {
     std::env::current_exe().map(live_path)
@@ -59,11 +59,11 @@ pub fn live_path(me: PathBuf) -> PathBuf {
     }
 }
 
-/// Whether this Qanuvi runs from a build in the source tree (`target/debug` or `target/release`): such a test build
+/// Whether this Jagnar runs from a build in the source tree (`target/debug` or `target/release`): such a test build
 /// keeps its own data, so trying a change never touches the installed copy's projects, sessions and settings.
-/// QANUVI_SHARED_DATA=1 turns this off.
+/// JAGNAR_SHARED_DATA=1 turns this off.
 pub fn from_source() -> bool {
-    if std::env::var_os("QANUVI_SHARED_DATA").is_some() {
+    if std::env::var_os("JAGNAR_SHARED_DATA").is_some() {
         return false;
     }
     current_exe().is_ok_and(|exe| from_source_path(&exe))
@@ -338,7 +338,7 @@ pub fn resolve(d: &Defaults) -> PathBuf {
                     let _ = std::fs::remove_dir_all(base.join("webview"));
                 }
                 loc.note = Some(format!(
-                    "Qanuvi's data moved to {}. The old copy is kept until you remove it.",
+                    "Jagnar's data moved to {}. The old copy is kept until you remove it.",
                     target.display()
                 ));
                 loc.old = Some(from);
@@ -352,7 +352,7 @@ pub fn resolve(d: &Defaults) -> PathBuf {
                     let _ = std::fs::remove_dir_all(&target);
                 }
                 loc.note = Some(format!(
-                    "The data was not moved: {e}. Qanuvi kept using {}.",
+                    "The data was not moved: {e}. Jagnar kept using {}.",
                     from.display()
                 ));
             }
@@ -363,7 +363,7 @@ pub fn resolve(d: &Defaults) -> PathBuf {
 }
 
 /// Waits (at most `limit`) until the process `pid` has ended: a restart must not copy the data while the old
-/// Qanuvi still has it open.
+/// Jagnar still has it open.
 #[cfg(windows)]
 pub fn wait_for_exit(pid: u32, limit: std::time::Duration) {
     use windows_sys::Win32::Foundation::CloseHandle;
@@ -400,7 +400,7 @@ pub fn after_pid(args: impl Iterator<Item = String>) -> Option<u32> {
         .next()
 }
 
-/// Where a move should go: the chosen folder if it is empty or new, else a "Qanuvi" folder inside it.
+/// Where a move should go: the chosen folder if it is empty or new, else a "Jagnar" folder inside it.
 pub fn target_for(chosen: &Path) -> PathBuf {
     let empty = std::fs::read_dir(chosen)
         .map(|mut d| d.next().is_none())
@@ -408,7 +408,7 @@ pub fn target_for(chosen: &Path) -> PathBuf {
     if empty {
         chosen.to_path_buf()
     } else {
-        chosen.join("Qanuvi")
+        chosen.join("Jagnar")
     }
 }
 
@@ -451,7 +451,7 @@ pub fn plan_move(d: &Defaults, current: &Path, chosen: &Path) -> Result<PathBuf,
         target_for(chosen)
     };
     if target == current {
-        return Err("Qanuvi's data is already there.".into());
+        return Err("Jagnar's data is already there.".into());
     }
     if target.starts_with(current) {
         return Err("The new folder cannot be inside the current data folder.".into());
@@ -462,7 +462,7 @@ pub fn plan_move(d: &Defaults, current: &Path, chosen: &Path) -> Result<PathBuf,
     // Writable?
     std::fs::create_dir_all(&target)
         .map_err(|e| format!("{} cannot be created: {e}", target.display()))?;
-    let probe = target.join(".qanuvi-write-test");
+    let probe = target.join(".jagnar-write-test");
     std::fs::write(&probe, b"ok")
         .map_err(|e| format!("{} is not writable: {e}", target.display()))?;
     let _ = std::fs::remove_file(&probe);
@@ -498,7 +498,7 @@ pub fn cancel_move(base: &Path) -> Result<(), String> {
 pub fn remove_old(base: &Path, current: &Path) -> Result<(), String> {
     let mut loc = read(base);
     let old = loc.old.clone().ok_or("There is no old copy.")?;
-    if old == current || current.starts_with(&old) || !current.join("qanuvi.db").exists() {
+    if old == current || current.starts_with(&old) || !current.join("jagnar.db").exists() {
         return Err("The old copy is still needed.".into());
     }
     if old == base {
@@ -534,12 +534,12 @@ mod tests {
     #[test]
     fn a_program_replaced_while_it_runs_is_found_at_its_live_path() {
         assert_eq!(
-            live_path(PathBuf::from("/opt/q/qanuvi-master (deleted)")),
-            PathBuf::from("/opt/q/qanuvi-master")
+            live_path(PathBuf::from("/opt/q/jagnar-master (deleted)")),
+            PathBuf::from("/opt/q/jagnar-master")
         );
         assert_eq!(
-            live_path(PathBuf::from("/opt/q/qanuvi-master")),
-            PathBuf::from("/opt/q/qanuvi-master")
+            live_path(PathBuf::from("/opt/q/jagnar-master")),
+            PathBuf::from("/opt/q/jagnar-master")
         );
     }
 
@@ -552,10 +552,10 @@ mod tests {
                 .into_iter()
         };
         assert_eq!(
-            after_pid(a(&["qanuvi", "--after-pid=4321", "E:/site"])),
+            after_pid(a(&["jagnar", "--after-pid=4321", "E:/site"])),
             Some(4321)
         );
-        assert_eq!(after_pid(a(&["qanuvi", "E:/site"])), None);
+        assert_eq!(after_pid(a(&["jagnar", "E:/site"])), None);
         // A process that already ended is not waited for.
         let t = std::time::Instant::now();
         wait_for_exit(u32::MAX - 7, std::time::Duration::from_secs(5));
@@ -581,33 +581,33 @@ mod tests {
             webview: Some(local.clone()),
         };
         std::fs::create_dir_all(base.join("agent-history")).unwrap();
-        std::fs::write(base.join("qanuvi.db"), b"database").unwrap();
+        std::fs::write(base.join("jagnar.db"), b"database").unwrap();
         std::fs::write(base.join("agent-history/a.json"), b"[]").unwrap();
         assert_eq!(resolve(&d), base);
 
         // Refused: inside the current folder, or a folder with other things in it.
         assert!(plan_move(&d, &base, &base.join("sub")).is_err());
         let busy = root.path().join("busy");
-        std::fs::create_dir_all(busy.join("Qanuvi")).unwrap();
-        std::fs::write(busy.join("Qanuvi/x"), b"x").unwrap();
+        std::fs::create_dir_all(busy.join("Jagnar")).unwrap();
+        std::fs::write(busy.join("Jagnar/x"), b"x").unwrap();
         assert!(
             plan_move(&d, &base, &busy)
                 .unwrap_err()
                 .contains("not empty")
         );
 
-        // A drive folder with other things: the data goes into a Qanuvi folder inside it.
+        // A drive folder with other things: the data goes into a Jagnar folder inside it.
         let drive = root.path().join("E");
         std::fs::create_dir_all(&drive).unwrap();
         std::fs::write(drive.join("photos.txt"), b"mine").unwrap();
         let target = plan_move(&d, &base, &drive).unwrap();
-        assert_eq!(target, drive.join("Qanuvi"));
+        assert_eq!(target, drive.join("Jagnar"));
         assert_eq!(read(&base).pending.as_deref(), Some(target.as_path()));
 
         // Next start: copied (window storage too), checked, switched; the old copy kept.
         assert_eq!(resolve(&d), target);
         assert_eq!(
-            std::fs::read(target.join("qanuvi.db")).unwrap(),
+            std::fs::read(target.join("jagnar.db")).unwrap(),
             b"database"
         );
         assert!(target.join("agent-history/a.json").exists());
@@ -618,12 +618,12 @@ mod tests {
         let loc = read(&base);
         assert!(loc.note.unwrap().contains("moved"));
         assert_eq!(loc.old.as_deref(), Some(base.as_path()));
-        assert!(base.join("qanuvi.db").exists());
+        assert!(base.join("jagnar.db").exists());
         assert_eq!(resolve(&d), target, "stays there");
 
         // Removing the old copy keeps the pointer; the user's other files are never touched.
         remove_old(&base, &target).unwrap();
-        assert!(!base.join("qanuvi.db").exists());
+        assert!(!base.join("jagnar.db").exists());
         assert!(!local.exists(), "the old window storage went with it");
         assert!(base.join(POINTER).exists());
         assert!(
@@ -635,13 +635,13 @@ mod tests {
 
         // Back to the default place, window storage included. An outdated side file left there (as an old copy would
         // have) is cleared, not mixed with the newer database.
-        std::fs::write(base.join("qanuvi.db-wal"), b"stale").unwrap();
-        std::fs::write(base.join("qanuvi.db"), b"old database").unwrap();
+        std::fs::write(base.join("jagnar.db-wal"), b"stale").unwrap();
+        std::fs::write(base.join("jagnar.db"), b"old database").unwrap();
         assert_eq!(plan_move(&d, &target, &base).unwrap(), base);
         assert_eq!(resolve(&d), base);
-        assert_eq!(std::fs::read(base.join("qanuvi.db")).unwrap(), b"database");
+        assert_eq!(std::fs::read(base.join("jagnar.db")).unwrap(), b"database");
         assert!(
-            !base.join("qanuvi.db-wal").exists(),
+            !base.join("jagnar.db-wal").exists(),
             "no stale side file next to the moved database"
         );
         assert!(base.join(POINTER).exists());
@@ -662,16 +662,16 @@ mod test_build_tests {
         #[cfg(windows)]
         {
             assert!(from_source_path(Path::new(
-                r"E:\Projects\qanuvi\src-tauri\target\release\qanuvi.exe"
+                r"E:\Projects\jagnar\src-tauri\target\release\jagnar.exe"
             )));
-            assert!(!from_source_path(Path::new(r"D:\qanuvi\qanuvi.exe")));
-            assert!(!from_source_path(Path::new(r"C:\target\qanuvi.exe")));
+            assert!(!from_source_path(Path::new(r"D:\jagnar\jagnar.exe")));
+            assert!(!from_source_path(Path::new(r"C:\target\jagnar.exe")));
         }
         assert!(from_source_path(Path::new(
-            "/home/u/qanuvi/src-tauri/target/debug/qanuvi"
+            "/home/u/jagnar/src-tauri/target/debug/jagnar"
         )));
-        assert!(!from_source_path(Path::new("/opt/qanuvi/qanuvi")));
-        assert!(!from_source_path(Path::new("/target/qanuvi")));
+        assert!(!from_source_path(Path::new("/opt/jagnar/jagnar")));
+        assert!(!from_source_path(Path::new("/target/jagnar")));
         assert_eq!(folder_name(true), format!("{IDENTIFIER}.source"));
         assert_eq!(folder_name(false), IDENTIFIER);
     }
@@ -688,7 +688,7 @@ mod test_build_tests {
             webview: Some(dir.path().join("test-web")),
         };
         std::fs::create_dir_all(&installed.base).unwrap();
-        std::fs::write(installed.base.join("qanuvi.db"), b"db").unwrap();
+        std::fs::write(installed.base.join("jagnar.db"), b"db").unwrap();
         std::fs::create_dir_all(installed.webview.as_ref().unwrap()).unwrap();
         std::fs::write(
             installed.webview.as_ref().unwrap().join("Local State"),
@@ -697,11 +697,11 @@ mod test_build_tests {
         .unwrap();
         let note = seed_from_installed(&test, &installed).unwrap();
         assert!(note.contains("own data"));
-        assert_eq!(std::fs::read(test.base.join("qanuvi.db")).unwrap(), b"db");
+        assert_eq!(std::fs::read(test.base.join("jagnar.db")).unwrap(), b"db");
         assert!(test.webview.as_ref().unwrap().join("Local State").exists());
         // Never again: the test build's data is its own from now on.
-        std::fs::write(installed.base.join("qanuvi.db"), b"newer").unwrap();
+        std::fs::write(installed.base.join("jagnar.db"), b"newer").unwrap();
         assert!(seed_from_installed(&test, &installed).is_none());
-        assert_eq!(std::fs::read(test.base.join("qanuvi.db")).unwrap(), b"db");
+        assert_eq!(std::fs::read(test.base.join("jagnar.db")).unwrap(), b"db");
     }
 }

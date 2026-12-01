@@ -1,6 +1,6 @@
 //! Running the OmniRoute on this computer for the user (2026-11-11): its connections and their health, adding a free
-//! provider with a key (also the OpenRouter key Qanuvi already keeps), renewing a sign-in, and a fallback combo for
-//! Qanuvi. Everything goes through OmniRoute's own command line, which signs in to the local server with this
+//! provider with a key (also the OpenRouter key Jagnar already keeps), renewing a sign-in, and a fallback combo for
+//! Jagnar. Everything goes through OmniRoute's own command line, which signs in to the local server with this
 //! machine's token. Keys go to OmniRoute through stdin, never on a command line, and never back to the window.
 
 use crate::llm::Endpoint;
@@ -89,7 +89,7 @@ fn run(
 }
 
 /// The useful line of a failed command (OmniRoute prints notes about its own setup first). Never echoes keys: the
-/// commands Qanuvi runs get keys only on stdin, and lines that look like keys are left out.
+/// commands Jagnar runs get keys only on stdin, and lines that look like keys are left out.
 fn reason(stderr: &str, stdout: &str) -> String {
     let noise = [
         "Loaded env",
@@ -236,7 +236,7 @@ pub fn add_key(ep: &Endpoint, provider: &str, key: &str) -> Result<(), String> {
     if key.len() < 8 || key.chars().any(char::is_whitespace) {
         return Err("That does not look like an API key.".into());
     }
-    let name = format!("Qanuvi {provider}");
+    let name = format!("Jagnar {provider}");
     run(
         ep,
         &[
@@ -336,7 +336,7 @@ pub fn make_combo(ep: &Endpoint, name: &str, models: &[String]) -> Result<(), St
     .map(|_| ())
 }
 
-/// Connects Qanuvi to the OmniRoute on this machine: OmniRoute makes an API key named Qanuvi, kept where this machine
+/// Connects Jagnar to the OmniRoute on this machine: OmniRoute makes an API key named Jagnar, kept where this machine
 /// keeps model keys (24z3 D5: a master keeps its own). A server keeps model keys in its environment, so it says so
 /// before OmniRoute makes a key nobody could keep.
 pub fn connect(ep: &Endpoint) -> Result<(), String> {
@@ -347,7 +347,7 @@ pub fn connect(ep: &Endpoint) -> Result<(), String> {
         ));
     }
     // o2a-6: the free AI setup asked a freshly installed OmniRoute for a key before anything had started it; it is
-    // started first when it does not answer (as the setup promises: "started and run by Qanuvi").
+    // started first when it does not answer (as the setup promises: "started and run by Jagnar").
     if !crate::local_servers::answers(ep) {
         crate::local_servers::start(ep, None)?;
     }
@@ -356,7 +356,7 @@ pub fn connect(ep: &Endpoint) -> Result<(), String> {
 }
 
 /// Connects a provider in OmniRoute with a key: one the user pasted, or (`saved`) the key this machine keeps for one
-/// of Qanuvi's own providers, which goes to OmniRoute without passing through the window.
+/// of Jagnar's own providers, which goes to OmniRoute without passing through the window.
 pub fn add_key_with(
     ep: &Endpoint,
     provider: &str,
@@ -366,7 +366,7 @@ pub fn add_key_with(
     let key = match (key.filter(|k| !k.trim().is_empty()), saved) {
         (Some(k), _) => k,
         (None, Some(from)) => {
-            crate::model_keys::get(&from).ok_or("Qanuvi keeps no key for that provider.")?
+            crate::model_keys::get(&from).ok_or("Jagnar keeps no key for that provider.")?
         }
         (None, None) => return Err("No key.".into()),
     };
@@ -376,7 +376,7 @@ pub fn add_key_with(
 /// How often each core looks at its OmniRoute (15f; in the core since 24z3 D5).
 pub const WATCH_EVERY: Duration = Duration::from_secs(30 * 60);
 
-/// The OmniRoute this machine's settings say Qanuvi runs for the user: none when omniAssist is off.
+/// The OmniRoute this machine's settings say Jagnar runs for the user: none when omniAssist is off.
 pub fn watched(settings: &serde_json::Map<String, Value>) -> Option<Endpoint> {
     let brain = settings.get("brain");
     if brain.is_some_and(|b| b["omniAssist"] == false) {
@@ -452,7 +452,7 @@ pub fn watch_items(
         .collect()
 }
 
-/// Looks once at this machine's OmniRoute (when Qanuvi runs it and has its key) and keeps its Inbox items: sign-ins
+/// Looks once at this machine's OmniRoute (when Jagnar runs it and has its key) and keeps its Inbox items: sign-ins
 /// to renew and keys that stopped working. Each core does it by itself, so a machine not shown is watched too.
 /// Answers the connections (None: nothing to watch, or OmniRoute could not be asked).
 pub fn look(db: &crate::store::Db, notify: &dyn Fn(&str, Value)) -> Option<Vec<Connection>> {
@@ -476,7 +476,7 @@ pub fn look(db: &crate::store::Db, notify: &dyn Fn(&str, Value)) -> Option<Vec<C
             Some(item) => {
                 if let Ok((added, new)) = crate::inbox::add_new(db, &item) {
                     notify(
-                        "qanuvi-inbox",
+                        "jagnar-inbox",
                         serde_json::json!({"change": "add", "item": added, "new": new}),
                     );
                 }
@@ -484,7 +484,7 @@ pub fn look(db: &crate::store::Db, notify: &dyn Fn(&str, Value)) -> Option<Vec<C
             None => {
                 if crate::inbox::resolve(db, &key).unwrap_or(false) {
                     notify(
-                        "qanuvi-inbox",
+                        "jagnar-inbox",
                         serde_json::json!({"change": "resolve", "item": null}),
                     );
                 }

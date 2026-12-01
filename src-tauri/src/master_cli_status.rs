@@ -1,5 +1,5 @@
-// A master from its own terminal, part two (migration M7a): `qanuvi-master status` says what the running master is
-// and does (version, account, projects, servers, work, Inbox), and `qanuvi-master projects list | add | remove`
+// A master from its own terminal, part two (migration M7a): `jagnar-master status` says what the running master is
+// and does (version, account, projects, servers, work, Inbox), and `jagnar-master projects list | add | remove`
 // keeps its project list. Both are thin clients of the running service over the same commands a window sends, so a
 // project added here shows in any window showing this master.
 
@@ -7,9 +7,9 @@ use super::cli::call;
 use super::{Value, json};
 use std::path::Path;
 
-const USAGE: &str = "Usage: qanuvi-master projects list
-       qanuvi-master projects add <folder>
-       qanuvi-master projects remove <name, folder or id>";
+const USAGE: &str = "Usage: jagnar-master projects list
+       jagnar-master projects add <folder>
+       jagnar-master projects remove <name, folder or id>";
 
 fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
@@ -30,7 +30,7 @@ pub fn status_lines(
 ) -> Vec<String> {
     let mut out = vec![
         format!(
-            "Running: Qanuvi master {} on {} ({}/{}).",
+            "Running: Jagnar master {} on {} ({}/{}).",
             hello["version"].as_str().unwrap_or("?"),
             hello["host"].as_str().unwrap_or("this computer"),
             hello["os"].as_str().unwrap_or("?"),
@@ -53,14 +53,14 @@ pub fn status_lines(
             )
         }
         Err(e) if e == "Not signed in." => {
-            "Account: not signed in. Sign in: qanuvi-master login".to_string()
+            "Account: not signed in. Sign in: jagnar-master login".to_string()
         }
         Err(e) => format!("Account: could not be checked ({e})."),
     });
     out.push(format!(
         "Projects: {}.",
         if projects == 0 {
-            "none yet (qanuvi-master projects add <folder>)".to_string()
+            "none yet (jagnar-master projects add <folder>)".to_string()
         } else {
             projects.to_string()
         }
@@ -73,7 +73,7 @@ pub fn status_lines(
         "Servers: none.".to_string()
     } else {
         format!(
-            "Servers: {}, {connected} connected (qanuvi-master servers list).",
+            "Servers: {}, {connected} connected (jagnar-master servers list).",
             servers.len()
         )
     });
@@ -112,11 +112,11 @@ fn list_of(v: Value, key: Option<&str>) -> Vec<Value> {
     v.as_array().cloned().unwrap_or_default()
 }
 
-/// `qanuvi-master status`. A master that is not running is not started to answer; it ends with exit code 1 then
+/// `jagnar-master status`. A master that is not running is not started to answer; it ends with exit code 1 then
 /// (Y8: a test build checks that its started master runs with it).
 pub fn status_cli(dir: &Path) -> Result<(), String> {
     if !super::is_running(dir) {
-        return Err("Not running. Start it: qanuvi-master serve".into());
+        return Err("Not running. Start it: jagnar-master serve".into());
     }
     let hello = call(dir, "hello", json!({}))?;
     let account = call(dir, "account_me", json!({}));
@@ -156,16 +156,16 @@ pub fn update_notice(dir: &Path) {
     }
 }
 
-/// M8b: `qanuvi-master update`. A running master puts the update in itself (this follows it; Ctrl+C leaves, and the
+/// M8b: `jagnar-master update`. A running master puts the update in itself (this follows it; Ctrl+C leaves, and the
 /// master goes on); with none running, it is put in here. M8d: This PC's master puts the whole app in, through its
-/// running service only (the installer replaces the app and the master, and starts Qanuvi again).
+/// running service only (the installer replaces the app and the master, and starts Jagnar again).
 pub fn update_cli(dir: &Path) -> Result<(), String> {
     use crate::master_update as mu;
     let whole = super::on_app_data(dir);
     if !super::is_running(dir) {
         if whole {
             return Err(
-                "This PC's Qanuvi is not running. Start Qanuvi, then run this again (its update goes in through it)."
+                "This PC's Jagnar is not running. Start Jagnar, then run this again (its update goes in through it)."
                     .into(),
             );
         }
@@ -198,7 +198,7 @@ fn follow_update(dir: &Path, started: &Value, whole: bool) -> Result<(), String>
     use std::time::{Duration, Instant};
     let version = started["version"].as_str().unwrap_or("");
     // The service's own program (on Linux this terminal's path names the kept one once the swap is done).
-    let prev = Path::new(started["program"].as_str().unwrap_or("qanuvi-master"));
+    let prev = Path::new(started["program"].as_str().unwrap_or("jagnar-master"));
     let prev = mu::prev_path(prev).display().to_string();
     let live = std::io::stdout().is_terminal();
     let (mut said, mut quarter, mut on_line) = (String::new(), 0u64, false);
@@ -209,7 +209,7 @@ fn follow_update(dir: &Path, started: &Value, whole: bool) -> Result<(), String>
     let mut gone_at: Option<Instant> = None;
     loop {
         std::thread::sleep(Duration::from_millis(400));
-        // M8d drive: This PC's install ends its service for the installer, which starts Qanuvi again. Following it
+        // M8d drive: This PC's install ends its service for the installer, which starts Jagnar again. Following it
         // further would start the old service again (a call starts one when none runs) and keep the master's program
         // in use while the installer replaces it; this terminal is a program the installer waits for too.
         if whole && !super::is_running(dir) {
@@ -217,7 +217,7 @@ fn follow_update(dir: &Path, started: &Value, whole: bool) -> Result<(), String>
                 println!();
             }
             println!(
-                "Qanuvi closes to put {version} in; the installer starts it again by itself. `qanuvi-master version` says {version} once it is done."
+                "Jagnar closes to put {version} in; the installer starts it again by itself. `jagnar-master version` says {version} once it is done."
             );
             return Ok(());
         }
@@ -226,7 +226,7 @@ fn follow_update(dir: &Path, started: &Value, whole: bool) -> Result<(), String>
             let since = *gone_at.get_or_insert_with(Instant::now);
             if since.elapsed() > Duration::from_secs(90) {
                 return Err(format!(
-                    "The service has not come back after the update to {version} yet; `qanuvi-master status` shows when it does."
+                    "The service has not come back after the update to {version} yet; `jagnar-master status` shows when it does."
                 ));
             }
             continue;
@@ -237,7 +237,7 @@ fn follow_update(dir: &Path, started: &Value, whole: bool) -> Result<(), String>
                 println!();
             }
             if whole {
-                println!("Updated to {version}: Qanuvi and its background part run it.");
+                println!("Updated to {version}: Jagnar and its background part run it.");
             } else {
                 println!(
                     "Updated to {version}: the service runs it. The program before is kept as {prev}."
@@ -323,7 +323,7 @@ fn update_here() -> Result<(), String> {
     .map_err(|e| format!("The update failed: {e} Nothing was changed."))?;
     mu::swap_in(&exe, &new).map_err(|e| format!("The update failed: {e} Nothing was changed."))?;
     println!(
-        "Updated to {}. The program before is kept as {}. The service does not run; `qanuvi-master serve` starts it.",
+        "Updated to {}. The program before is kept as {}. The service does not run; `jagnar-master serve` starts it.",
         found.version,
         mu::prev_path(&exe).display()
     );
@@ -365,7 +365,7 @@ pub fn find_project<'a>(list: &'a [Value], which: &str) -> Result<&'a Value, Str
         [p] => Ok(p),
         _ if let Some(p) = shown() => Ok(p),
         [] => Err(format!(
-            "No project named \"{which}\". See: qanuvi-master projects list"
+            "No project named \"{which}\". See: jagnar-master projects list"
         )),
         _ => Err(format!(
             "{} projects are named \"{which}\"; give the folder or the id instead.",
@@ -383,14 +383,14 @@ fn whole(folder: &str) -> Result<String, String> {
         .map_err(|e| format!("{folder} cannot be found: {e}"))
 }
 
-/// `qanuvi-master projects …`; `args` are the words after `projects`.
+/// `jagnar-master projects …`; `args` are the words after `projects`.
 pub fn projects_cli(dir: &Path, args: &[String]) -> Result<(), String> {
     let w = super::cli::words(args);
     match w.first().copied() {
         Some("list") | None => {
             let list = list_of(call(dir, "projects_list", json!({}))?, None);
             if list.is_empty() {
-                println!("No projects yet. Add one: qanuvi-master projects add <folder>");
+                println!("No projects yet. Add one: jagnar-master projects add <folder>");
             }
             for p in &list {
                 println!(
@@ -474,12 +474,12 @@ mod tests {
                 json!({"status": "answered", "type": "answer"}),
             ],
         );
-        assert_eq!(l[0], "Running: Qanuvi master 0.1.25 on box (linux/x86_64).");
+        assert_eq!(l[0], "Running: Jagnar master 0.1.25 on box (linux/x86_64).");
         assert_eq!(l[2], "Account: Test Owner at https://example.test.");
         assert_eq!(l[3], "Projects: 2.");
         assert_eq!(
             l[4],
-            "Servers: 2, 1 connected (qanuvi-master servers list)."
+            "Servers: 2, 1 connected (jagnar-master servers list)."
         );
         assert_eq!(l[5], "Working: 1 agent, 0 plan runs.");
         assert_eq!(l[6], "Inbox: 2 items open, 1 waiting for your answer.");
@@ -493,7 +493,7 @@ mod tests {
             json!({"agents": 0, "runs": 0}),
             vec![],
         );
-        assert_eq!(l[2], "Account: not signed in. Sign in: qanuvi-master login");
+        assert_eq!(l[2], "Account: not signed in. Sign in: jagnar-master login");
         assert_eq!(l[4], "Servers: none.");
         assert_eq!(l[5], "Working: nothing right now.");
         assert_eq!(l[6], "Inbox: nothing open.");

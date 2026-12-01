@@ -7,7 +7,7 @@
 export interface RunRules {
   /** The card was answered once. */
   set: boolean;
-  /** Keep a plan's work on its own git branch (false: Qanuvi's own copies, nothing goes into git). */
+  /** Keep a plan's work on its own git branch (false: Jagnar's own copies, nothing goes into git). */
   branch: boolean;
   /** More command patterns the run may use ("make test", "php artisan *"). */
   allow: string[];
@@ -55,7 +55,7 @@ export function rulesFacts(r: RunRules, auto = false): string {
     "- It never publishes, deletes outside the project, uses passwords, pushes, or changes the main branch.",
     r.branch
       ? "- The plan's work is kept on its own git branch."
-      : "- Nothing goes into git; Qanuvi keeps its own copies to undo a step.",
+      : "- Nothing goes into git; Jagnar keeps its own copies to undo a step.",
   ];
   if (r.allow.length) lines.push(`- Also allowed: ${r.allow.join("; ")}`);
   if (r.never.length) lines.push(`- Never: ${r.never.join("; ")}`);
@@ -76,7 +76,7 @@ export function testBuildFact(
   planOwn: boolean,
 ): string {
   const what =
-    'A step line "Check: test build" means Qanuvi itself test-builds the app after the step, into its own folder and on fresh data, never over the installed app';
+    'A step line "Check: test build" means Jagnar itself test-builds the app after the step, into its own folder and on fresh data, never over the installed app';
   if (planOwn) return `${what}, with the plan's own "Test build" section. Nothing needs to be asked about it.`;
   const set = (s: string) => s.trim() || "none";
   if (recipe && (recipe.build.trim() || recipe.check.trim()))
@@ -90,7 +90,7 @@ export function rulesLine(r: RunRules, git: boolean, auto = false): string {
     auto ? "Auto: the agent judges the rest" : "tests and builds may run",
     "never publishes or touches main",
   ];
-  if (git) parts.push(r.branch ? "own git branch" : "Qanuvi's own copies");
+  if (git) parts.push(r.branch ? "own git branch" : "Jagnar's own copies");
   const extra = r.allow.length + r.never.length;
   if (extra) parts.push(`${extra} rule${extra === 1 ? "" : "s"} of your own`);
   return parts.join(" · ");

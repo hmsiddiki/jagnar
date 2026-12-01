@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-// 24z3 step 3, f1: a shown server's "+" picks a folder on that server through Qanuvi's own picker; every read names
+// 24z3 step 3, f1: a shown server's "+" picks a folder on that server through Jagnar's own picker; every read names
 // the machine, a typed path must exist there, and switching machines closes it.
 const tree: Record<string, { parent: string | null; dirs: string[] }> = {
   "/root": { parent: "/", dirs: ["sites"] },

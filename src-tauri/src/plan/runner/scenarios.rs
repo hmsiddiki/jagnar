@@ -497,15 +497,15 @@ fn git_chosen_but_the_plans_folder_is_out_of_gits_sight_one_question_and_the_run
         .collect();
     assert_eq!(asks.len(), 1);
     assert!(asks[0].text.contains("content/plugins/shop"));
-    // The owner picks Qanuvi's snapshots: the project setting changes.
-    env.answer(asks[0].key.as_deref().unwrap(), json!({"choice": "qanuvi"}));
+    // The owner picks Jagnar's snapshots: the project setting changes.
+    env.answer(asks[0].key.as_deref().unwrap(), json!({"choice": "jagnar"}));
     // The core's answer follower applies it (R2d calls it when an Inbox item is answered).
     let answered = env
         .inbox_by_key(asks[0].key.as_deref().unwrap())
         .unwrap()
         .unwrap();
     crate::plan::run::on_answer(&*env, &answered);
-    assert_eq!(env.settings().changes_from, "qanuvi");
+    assert_eq!(env.settings().changes_from, "jagnar");
 }
 
 #[test]
@@ -724,7 +724,7 @@ fn a_blocked_step_asks_a_question_that_stands_on_its_own_and_talks_until_the_nee
     );
     wait_until("the question never came", &|| open_question(&env).is_some());
     let first = open_question(&env).unwrap();
-    // (a) The whole matter on its own: what failed, why the owner, the exact change to copy, what Qanuvi can do.
+    // (a) The whole matter on its own: what failed, why the owner, the exact change to copy, what Jagnar can do.
     assert!(
         first.text.starts_with("Add one rule to the web server"),
         "{}",
@@ -921,7 +921,7 @@ fn the_inbox_reads_every_reply_by_meaning_answers_a_question_back_guides_and_nev
             return says(if p.contains("<<<\nwhat is a port??\n>>>") {
                 r#"{"intent": "question", "reply": "A port is the number a program listens on, like a door number; MySQL usually uses 3306.", "card": {"headline": "Which door number does MySQL use on your computer?"}}"#
             } else if p.contains("<<<\nhuh\n>>>") {
-                // The very words of the first question: Qanuvi never asks the same way twice.
+                // The very words of the first question: Jagnar never asks the same way twice.
                 r#"{"intent": "unclear", "card": {"headline": "Which port does your MySQL use?", "wanted": "Open Wnmp and look at the number next to MySQL, for example 3306."}}"#
             } else if p.contains("<<<\nfind it yourself\n>>>") {
                 r#"{"intent": "tried", "card": {"headline": "I found port 3307 in my.ini. Shall I use it?"}}"#
@@ -982,7 +982,7 @@ fn the_inbox_reads_every_reply_by_meaning_answers_a_question_back_guides_and_nev
     assert_eq!(tries.load(std::sync::atomic::Ordering::SeqCst), 1);
 
     // Still stuck: the reading is told to guide, one small question with where to look and an example. Its card
-    // repeats the first question word for word, so Qanuvi words it differently.
+    // repeats the first question word for word, so Jagnar words it differently.
     let third = ask(&second, "huh");
     let huh = readings.lock().unwrap()[1].clone();
     assert!(huh.contains("still stuck"), "{huh}");
@@ -1055,7 +1055,7 @@ fn a_held_steps_typed_answer_is_read_too() {
             replan: false,
             wait_before: extra(
                 "2a",
-                "it needs Where the test database is (DB_HOST). Before the run you wrote \"the usual one\". Give the value, or say where Qanuvi can find it",
+                "it needs Where the test database is (DB_HOST). Before the run you wrote \"the usual one\". Give the value, or say where Jagnar can find it",
             ),
             ..options()
         },
@@ -1481,7 +1481,7 @@ fn the_owners_model_switch_hands_the_step_over_to_the_chosen_model() {
 }
 
 #[test]
-fn a_step_runs_on_the_model_the_owner_chose_in_qanuvi() {
+fn a_step_runs_on_the_model_the_owner_chose_in_jagnar() {
     let env =
         world("# Plan\n\n- [ ] **1. Rework**\n- [ ] **2. Docs**\n  - Model: claude-haiku-5-5\n");
     let mut state = crate::plan::planstate::PlanState::default();
@@ -1722,10 +1722,10 @@ fn a_go_ahead_while_the_run_still_waits_leaves_the_plan_to_the_run() {
 
 // ---------- The owner's messages in a step's chat (R2c part 2) ----------
 
-/// A run whose turns have Qanuvi's free models set up (the decider that sorts the owner's messages).
+/// A run whose turns have Jagnar's free models set up (the decider that sorts the owner's messages).
 fn with_free(env: &Arc<FakeEnv>, opts: RunOptions, stop: Stop) -> Run {
     let mut setup = test_setup(FILE, opts);
-    setup.turns.setups.insert("qanuvi".into(), "{}".into());
+    setup.turns.setups.insert("jagnar".into(), "{}".into());
     Run::start_setup(env.clone(), setup, stop)
 }
 
@@ -1965,7 +1965,7 @@ fn a_rule_said_in_step_1_reaches_step_3_on_another_model_and_a_one_off_note_stay
     let kept = crate::plan::env::RunEnv::session_lines(&*env, &sid);
     assert!(
         kept.iter()
-            .any(|l| l.contains("qanuvi_runner") && l.contains("Taken as a rule")),
+            .any(|l| l.contains("jagnar_runner") && l.contains("Taken as a rule")),
         "{kept:?}"
     );
 }
@@ -2163,7 +2163,7 @@ fn y24_part_2_checks_get_fix_rounds_a_failed_step_is_undone_done_steps_are_commi
         let n = step_of(c.prompt, &["1", "2", "3", "4"]);
         match n {
             "1" => {
-                assert!(c.prompt.contains("Qanuvi runs its checks (`npm run lint`)"));
+                assert!(c.prompt.contains("Jagnar runs its checks (`npm run lint`)"));
                 c.env
                     .put("src/math.js", "export const mul = (a, b) => a * b\n");
             }
@@ -2229,7 +2229,7 @@ fn y24_part_2_checks_get_fix_rounds_a_failed_step_is_undone_done_steps_are_commi
         four.held
     );
     // Y3: the plan's own branch, a commit per finished step with only its files.
-    assert_eq!(r.branch.as_deref(), Some("qanuvi/plan"));
+    assert_eq!(r.branch.as_deref(), Some("jagnar/plan"));
     let commits = env.commits.lock().unwrap().clone();
     assert_eq!(commits.len(), 2, "{commits:?}");
     assert!(commits[0].0.starts_with("Step 1: Add mul"));
@@ -2253,7 +2253,7 @@ fn y24_part_2_checks_get_fix_rounds_a_failed_step_is_undone_done_steps_are_commi
     );
     assert!(rep.waiting[0].action.starts_with("Read its log"));
     assert!(rep.waiting[1].action.starts_with("Do that part yourself"));
-    assert!(rep.branch.contains("qanuvi/plan (2 commits)"));
+    assert!(rep.branch.contains("jagnar/plan (2 commits)"));
 }
 
 #[test]
@@ -2333,7 +2333,7 @@ fn pm_a_run_offers_what_it_learned_about_the_project_once_and_keep_all_makes_it_
         "- Tests: php tests/run.php --strict\n- Step 1 left the cart for step 2\n",
     );
     env.put(
-        ".qanuvi/plan-logs/OLD-PLAN/FACTS.md",
+        ".jagnar/plan-logs/OLD-PLAN/FACTS.md",
         "- Test site: https://shop.example.test/ (start it with site.sh)\n",
     );
     env.set_decide(|prompt| {
@@ -2512,7 +2512,7 @@ fn st3_a_run_that_only_waits_for_the_owner_keeps_no_agent_open() {
     );
 }
 
-fn qanuvi_recipe() -> crate::test_build::TestBuild {
+fn jagnar_recipe() -> crate::test_build::TestBuild {
     crate::test_build::TestBuild {
         build: "cargo build --release --target-dir {out}".into(),
         start: "{out}/release/app --data {data}".into(),
@@ -2530,7 +2530,7 @@ fn y8_a_step_that_asks_for_the_test_build_waits_for_memory_gets_a_fix_round_and_
     );
     let mut s = settings("");
     s.test_command = String::new();
-    s.test_build = qanuvi_recipe();
+    s.test_build = jagnar_recipe();
     env.set_settings(s);
     // 1 GB free at first, then enough: the build waits once.
     *env.free_mb.lock().unwrap() = vec![1024, 8192];
@@ -2557,7 +2557,7 @@ fn y8_a_step_that_asks_for_the_test_build_waits_for_memory_gets_a_fix_round_and_
         let n = step_of(c.prompt, &["1", "2"]);
         if n == "1" {
             assert!(
-                c.prompt.contains("Qanuvi test-builds the app itself"),
+                c.prompt.contains("Jagnar test-builds the app itself"),
                 "{}",
                 c.prompt
             );
@@ -2574,7 +2574,7 @@ fn y8_a_step_that_asks_for_the_test_build_waits_for_memory_gets_a_fix_round_and_
     assert_eq!(one.status, RunStepStatus::Done);
     assert_eq!(one.attempts[0].test_runs, Some(2));
     let builds = env.test_builds.lock().unwrap().clone();
-    assert_eq!(builds, vec![qanuvi_recipe(), qanuvi_recipe()]);
+    assert_eq!(builds, vec![jagnar_recipe(), jagnar_recipe()]);
     // Step 2 names no test build: none ran for it.
     assert_eq!(step(&r, "2").status, RunStepStatus::Done);
 }
@@ -2640,7 +2640,7 @@ fn y8_the_plans_own_recipe_wins_and_too_little_memory_sets_the_step_aside() {
     );
     let mut s = settings("");
     s.test_command = String::new();
-    s.test_build = qanuvi_recipe();
+    s.test_build = jagnar_recipe();
     env.set_settings(s);
     *env.free_mb.lock().unwrap() = vec![5 * 1024];
     env.set_checks(|cmd| panic!("no build may run without the memory, not `{cmd}`"));
@@ -3003,7 +3003,7 @@ fn y9_1_a_run_started_without_a_window_gets_the_check_first_and_keeps_what_it_se
             c.prompt
         );
         assert!(
-            c.prompt.contains("\"Check: test build\" means Qanuvi"),
+            c.prompt.contains("\"Check: test build\" means Jagnar"),
             "{}",
             c.prompt
         );
@@ -3158,7 +3158,7 @@ fn y10_the_check_settles_grants_eyes_the_end_check_promises_and_tries_what_steps
         "secrets": [], "questions": [], "setup": [], "order": [],
         "risky": [{"step": "2", "why": "removes the old runner files", "sort": "checks", "because": "inside the project", "grant": "delete"}],
         "eyes": [{"step": "3", "what": "the tray menu", "do": "run", "how": "the test build"}],
-        "endCheck": {"step": "3", "check": "cargo run --bin qanuvi-master -- plan run demo.md", "why": "the real run"},
+        "endCheck": {"step": "3", "check": "cargo run --bin jagnar-master -- plan run demo.md", "why": "the real run"},
         "promises": [{"from": "1", "what": "wire the real agent turn", "step": "3"}],
         "needs": [{"kind": "program", "name": "chromium", "steps": ["4"]}, {"kind": "program", "name": "cargo", "steps": ["3"]}]
     })
@@ -3194,19 +3194,19 @@ fn y10_the_check_settles_grants_eyes_the_end_check_promises_and_tries_what_steps
     let rules = crate::plan::check_more::CheckRules::load(&*env, FILE);
     assert_eq!(rules.grants_of("2"), ["delete"]);
     assert_eq!(rules.eyes_of("3").len(), 1);
-    // The end check Qanuvi wrote is kept as its own, so step 3 may correct a command that could never pass.
+    // The end check Jagnar wrote is kept as its own, so step 3 may correct a command that could never pass.
     assert_eq!(
         rules
             .written_of("3")
             .iter()
             .map(|w| w.check.as_str())
             .collect::<Vec<_>>(),
-        ["cargo run --bin qanuvi-master -- plan run demo.md"]
+        ["cargo run --bin jagnar-master -- plan run demo.md"]
     );
     // d3 + d4: written into step 3.
     let t = env.text(FILE);
     assert!(
-        t.contains("**3. Wire it**\n  - Wire the turn.\n  - Check: the tray menu looks right\n  - Check: `cargo run --bin qanuvi-master -- plan run demo.md`\n  - Promised by step 1: wire the real agent turn\n"),
+        t.contains("**3. Wire it**\n  - Wire the turn.\n  - Check: the tray menu looks right\n  - Check: `cargo run --bin jagnar-master -- plan run demo.md`\n  - Promised by step 1: wire the real agent turn\n"),
         "{t}"
     );
     let notes = env.plan_data_get(FILE, Kind::Notes).unwrap().to_string();
@@ -3268,7 +3268,7 @@ fn y10_an_end_check_the_rules_refuse_is_not_dropped_unseen() {
 }
 
 /// The real end-to-end check's hold is the owner's own call: nobody answering never decides it, and its answer form
-/// has no "Let Qanuvi decide"; the other steps run, the run waits, and the owner's Go ahead lets the step run.
+/// has no "Let Jagnar decide"; the other steps run, the run waits, and the owner's Go ahead lets the step run.
 #[test]
 fn an_end_to_end_check_the_rules_refuse_waits_for_the_owner_and_is_never_decided_by_itself() {
     let env = world("# Plan\n\n- [ ] **1. Build it**\n- [ ] **2. The whole check**\n");
@@ -3307,7 +3307,7 @@ fn an_end_to_end_check_the_rules_refuse_waits_for_the_owner_and_is_never_decided
         form.contains("Go ahead") && form.contains("Skip this step"),
         "{form}"
     );
-    assert!(!form.contains("Let Qanuvi decide"), "{form}");
+    assert!(!form.contains("Let Jagnar decide"), "{form}");
     // Far past the (tiny) answer wait: still the owner's, nothing decided for them.
     std::thread::sleep(Duration::from_millis(600));
     assert!(
@@ -3455,7 +3455,7 @@ fn y10_a_question_nobody_answers_is_decided_after_the_wait_but_a_risky_step_stil
     );
 }
 
-/// A kept "it needs the program X" hold from an older version (owner's real case: "qanuvi-browser", Qanuvi's own
+/// A kept "it needs the program X" hold from an older version (owner's real case: "jagnar-browser", Jagnar's own
 /// browser tool) no longer stops anything: a run started again drops it, closes its question, and both steps run.
 #[test]
 fn a_kept_missing_program_hold_is_dropped_when_the_run_starts_again() {
@@ -3463,7 +3463,7 @@ fn a_kept_missing_program_hold_is_dropped_when_the_run_starts_again() {
     let hold = |step: &str| {
         preflight::Hold {
         step: step.into(),
-        why: "it needs the program qanuvi-browser, which is not on this machine; install it, then Try again"
+        why: "it needs the program jagnar-browser, which is not on this machine; install it, then Try again"
             .into(),
         by: preflight::HoldBy::Default,
     }
@@ -3491,12 +3491,12 @@ fn a_kept_missing_program_hold_is_dropped_when_the_run_starts_again() {
 #[test]
 fn baseline_a_plan_without_secrets_runs_start_to_end_without_asking_the_owner() {
     let env = world(
-        "# Plan\n\n- [ ] **7. Google**\n  - Open https://aloelo.dev/qanuvi/login/oauth/google/start in the browser.\n- [ ] **8. Microsoft**\n  - Live check like step 7.\n",
+        "# Plan\n\n- [ ] **7. Google**\n  - Open https://aloelo.dev/jagnar/login/oauth/google/start in the browser.\n- [ ] **8. Microsoft**\n  - Live check like step 7.\n",
     );
     let answer = json!({
         "secrets": [], "questions": [], "risky": [], "setup": [], "order": [], "eyes": [], "promises": [],
         "needs": [
-            {"kind": "program", "name": "qanuvi-browser", "steps": ["7", "8"]},
+            {"kind": "program", "name": "jagnar-browser", "steps": ["7", "8"]},
             {"kind": "program", "name": "chromium", "steps": ["7"]},
             {"kind": "address", "name": "http://127.0.0.1:9", "steps": ["8"]}
         ]
@@ -3530,7 +3530,7 @@ fn baseline_a_plan_without_secrets_runs_start_to_end_without_asking_the_owner() 
 }
 
 /// THE baseline (owner, 2026-11-28), the whole stream from the start of the project:
-/// the check before the run asks what is needed and lets Qanuvi decide what it can; with "Stop for me: Never" the run
+/// the check before the run asks what is needed and lets Jagnar decide what it can; with "Stop for me: Never" the run
 /// starts and keeps going to the end; nothing asks the owner while steps work; only something truly important (a step
 /// the agent marked blocked) waits, and only once everything else is done.
 #[test]
@@ -3542,7 +3542,7 @@ fn baseline_the_whole_stream_check_then_a_quiet_run_to_the_end_only_the_importan
         "secrets": [], "risky": [], "setup": [], "order": [], "eyes": [], "promises": [],
         "questions": [{"step": "2", "question": "Slug separator?", "sort": "decide", "recommended": "dash", "because": "URLs"}],
         "needs": [
-            {"kind": "program", "name": "qanuvi-browser", "steps": ["3"]},
+            {"kind": "program", "name": "jagnar-browser", "steps": ["3"]},
             {"kind": "address", "name": "http://127.0.0.1:9", "steps": ["4"]}
         ]
     })
@@ -3599,7 +3599,7 @@ fn baseline_the_whole_stream_check_then_a_quiet_run_to_the_end_only_the_importan
         c.env.mark(FILE, n, 'x');
         AgentReply::default()
     });
-    // 1. The check: Qanuvi decides the slug question, the guessed program and address hold nothing.
+    // 1. The check: Jagnar decides the slug question, the guessed program and address hold nothing.
     let setup = crate::plan::run::test_setup(FILE, options());
     let got = crate::plan::headless_check::check_before_run(&*env, &setup).unwrap();
     assert!(got.wait_before.is_empty(), "{:?}", got.wait_before);
@@ -3747,7 +3747,7 @@ fn baseline_a_held_step_that_needs_a_later_step_still_asks_its_own_question() {
 }
 
 /// ST3b (split run, 2026-11-29): a free try that ended in an error, its session not idle, was never stopped: 21 of
-/// Qanuvi's own agents (one per failed free try) stayed alive under the core after seven runs.
+/// Jagnar's own agents (one per failed free try) stayed alive under the core after seven runs.
 #[test]
 fn baseline_a_try_that_ended_in_an_error_has_its_session_stopped() {
     let env = world("# Plan\n\n- [ ] **1. Slugs**\n- [ ] **2. Titles**\n");
@@ -3755,7 +3755,7 @@ fn baseline_a_try_that_ended_in_an_error_has_its_session_stopped() {
         if planner(c) {
             return ok_review(c);
         }
-        if c.agent == "qanuvi" {
+        if c.agent == "jagnar" {
             return AgentReply {
                 status: Some("error"),
                 is_error: true,
@@ -3790,7 +3790,7 @@ fn baseline_a_try_that_ended_in_an_error_has_its_session_stopped() {
         .steps
         .iter()
         .flat_map(|s| s.attempts.iter())
-        .filter(|a| a.model.starts_with("qanuvi"))
+        .filter(|a| a.model.starts_with("jagnar"))
         .map(|a| a.session_id.clone())
         .filter(|id| !id.is_empty())
         .collect();
@@ -3810,9 +3810,9 @@ fn baseline_free_models_out_for_today_are_tried_once_then_paid_models_do_every_s
         if planner(c) {
             return ok_review(c);
         }
-        if c.agent == "qanuvi" {
+        if c.agent == "jagnar" {
             f.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let route = json!({"type": "system", "subtype": "qanuvi_route", "model": "openrouter/openrouter/free",
+            let route = json!({"type": "system", "subtype": "jagnar_route", "model": "openrouter/openrouter/free",
                 "text": format!("openrouter/x:free could not answer ({}); openrouter/openrouter/free takes over.",
                     crate::llm::DAILY_LIMIT)})
             .to_string();

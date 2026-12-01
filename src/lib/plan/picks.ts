@@ -18,7 +18,7 @@ export interface SavedPicks {
   picks: Record<string, StepPick>;
 }
 
-const key = (projectId: string, file: string) => `qanuvi.picks.${projectId}.${file}`;
+const key = (projectId: string, file: string) => `jagnar.picks.${projectId}.${file}`;
 
 export function loadPicks(store: Pick<Storage, "getItem">, projectId: string, file: string): SavedPicks | null {
   try {

@@ -1,5 +1,5 @@
 //! Planner and workers (Milestone 14), ported from `src/lib/plan/planner.ts`: a strong model turns a request into
-//! task-list steps; Qanuvi checks them, numbers them and writes them into the file itself (the planner works
+//! task-list steps; Jagnar checks them, numbers them and writes them into the file itself (the planner works
 //! read-only). When a step fails even on the strongest model, the planner is asked once to rewrite it into smaller
 //! steps.
 
@@ -30,7 +30,7 @@ pub fn planner_prompt(request: &str, file: &str, models: &[AgentModel]) -> Strin
         "Request:".into(),
         js::trim(request).to_string(),
         String::new(),
-        "Format of each step (Qanuvi reads exactly this):".into(),
+        "Format of each step (Jagnar reads exactly this):".into(),
         "```tasklist".into(),
         "- [ ] **1. Short step title**".into(),
         "  - What to do, concretely: files, functions, behaviour. One point per line.".into(),
@@ -42,7 +42,7 @@ pub fn planner_prompt(request: &str, file: &str, models: &[AgentModel]) -> Strin
         "- 2 to 15 steps, in order; each leaves the project working.".into(),
         "- Size: one feature or change per step, touching at most 4 or 5 files, so one session finishes it in about 30 to 40 tool calls. Split bigger work into more steps: a session re-reads its whole conversation on every tool call, so one long step costs far more than several short ones.".into(),
         format!("- Choose a model per step from: {} (strongest first). Use the strongest for money, security and hard design; a mid model for normal coding; the smallest for docs and small edits.", ids(models)),
-        format!("- Number the steps from 1; Qanuvi renumbers them to follow the steps already in {file}."),
+        format!("- Number the steps from 1; Jagnar renumbers them to follow the steps already in {file}."),
         "- Put tests in the same step as the code they test.".into(),
     ]
     .join("\n")

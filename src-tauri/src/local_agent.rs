@@ -1,5 +1,5 @@
-//! Qanuvi's own agent (Milestone 24): `qanuvi --agent` (or `qanuvi-master --agent`) runs in a project folder and
-//! talks to models through the brain. It speaks the same stream of JSON lines as the command-line agent Qanuvi already
+//! Jagnar's own agent (Milestone 24): `jagnar --agent` (or `jagnar-master --agent`) runs in a project folder and
+//! talks to models through the brain. It speaks the same stream of JSON lines as the command-line agent Jagnar already
 //! runs (user messages in; system, assistant, user tool results, permission requests and results out), so sessions,
 //! approvals, history, costs and Stop work the same, on this computer and on servers.
 
@@ -14,7 +14,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::Instant;
 
 /// The setup (providers with keys, and models) comes in this environment variable, never on the command line.
-pub const SETUP_ENV: &str = "QANUVI_AGENT_SETUP";
+pub const SETUP_ENV: &str = "JAGNAR_AGENT_SETUP";
 const MAX_ROUNDS: usize = 40;
 
 fn now() -> i64 {
@@ -106,7 +106,7 @@ fn read_only(name: &str) -> bool {
         || name == crate::compress::RETRIEVE_TOOL
 }
 
-/// The tool definitions sent to the model (O3: with `qanuvi_retrieve` when tool output is compressed).
+/// The tool definitions sent to the model (O3: with `jagnar_retrieve` when tool output is compressed).
 pub(crate) fn tool_definitions(compress: bool) -> Value {
     let mut all = agent_tools::definitions()
         .as_array()
@@ -132,7 +132,7 @@ pub(crate) fn test_system_prompt(model: &str) -> String {
 fn system_prompt(root: &Path, mode: &str, model: &str) -> String {
     let (_, _, shell) = agent_tools::shell();
     let mut p = format!(
-        "You are the Qanuvi agent, the coding agent built into the Qanuvi editor. Right now you run on the model {model}; \
+        "You are the Jagnar agent, the coding agent built into the Jagnar editor. Right now you run on the model {model}; \
          if asked who or what you are, say that, and do not claim to be any other assistant or company's product.\n\
          You work in the project folder {} on {}. The Bash tool runs {shell}.\n\
          Use the tools: look at files before changing them. To find your way, prefer find_symbol (where something is \
@@ -145,7 +145,7 @@ fn system_prompt(root: &Path, mode: &str, model: &str) -> String {
         root.display(),
         std::env::consts::OS
     );
-    // What Qanuvi is and how its plans work (24g), so no model has to search for it.
+    // What Jagnar is and how its plans work (24g), so no model has to search for it.
     p.push_str(
         "
 
@@ -273,7 +273,7 @@ impl Agent {
     /// Tells the window which model works on the turn now and why.
     fn notice(&self, model: &str, text: &str) {
         self.out.send(&json!({
-            "type": "system", "subtype": "qanuvi_route", "text": text, "model": model, "session_id": self.session
+            "type": "system", "subtype": "jagnar_route", "text": text, "model": model, "session_id": self.session
         }));
     }
 
@@ -314,7 +314,7 @@ impl Agent {
         let _ = std::fs::write(f, Value::Array(self.history.clone()).to_string());
     }
 
-    /// Asks the user (through Qanuvi) whether a tool may run; other messages that arrive meanwhile wait their turn.
+    /// Asks the user (through Jagnar) whether a tool may run; other messages that arrive meanwhile wait their turn.
     fn ask(&mut self, tool_use_id: &str, name: &str, input: &Value) -> Answer {
         self.asked += 1;
         let request_id = format!("qx-perm-{}", self.asked);
@@ -414,7 +414,7 @@ impl Agent {
                 // shows a button for this exact wording).
                 break Err(if self.opts.model != brain::AUTO {
                     format!(
-                        "{} did not answer: {}. Switch to Auto to let Qanuvi core use your other models.",
+                        "{} did not answer: {}. Switch to Auto to let Jagnar core use your other models.",
                         self.opts.model,
                         crate::llm::grouped(&problems)
                     )
@@ -482,7 +482,7 @@ impl Agent {
                         started.push(ep.id.clone());
                         self.notice(
                             &model,
-                            &format!("{} is not running; Qanuvi starts it.", ep.id),
+                            &format!("{} is not running; Jagnar starts it.", ep.id),
                         );
                         if crate::local_servers::start(&ep, None).is_ok() {
                             continue;
@@ -634,7 +634,7 @@ impl Agent {
                 "session_id": self.session
             }));
             if stop_turn {
-                break Err("Qanuvi closed the session.".into());
+                break Err("Jagnar closed the session.".into());
             }
             // A model that keeps getting tool calls wrong hands the turn to the next one.
             if broken_in_row >= 2 && at + 1 < order.len() {
@@ -726,7 +726,7 @@ pub fn serve(args: &[String], setup: Setup, root: PathBuf, rx: Receiver<Value>, 
     let records = Records::load(&opts.data);
     out.send(&json!({
         "type": "system", "subtype": "init", "session_id": session,
-        "model": if opts.model == brain::AUTO { "Qanuvi core (auto)".to_string() } else { opts.model.clone() },
+        "model": if opts.model == brain::AUTO { "Jagnar core (auto)".to_string() } else { opts.model.clone() },
         "cwd": root.to_string_lossy(), "tools": TOOL_NAMES, "permissionMode": opts.mode
     }));
     let index = crate::mcp::Server::new(&root);
@@ -786,7 +786,7 @@ pub fn serve(args: &[String], setup: Setup, root: PathBuf, rx: Receiver<Value>, 
                     agent.notice(
                         "",
                         &format!(
-                            "{images} attached image{} left out: Qanuvi core's models read text only. Claude Code can see images.",
+                            "{images} attached image{} left out: Jagnar core's models read text only. Claude Code can see images.",
                             if images == 1 { "" } else { "s" }
                         ),
                     );
@@ -1021,7 +1021,7 @@ mod tests {
         // The brain says which model it picked and why, then which one took over.
         let routes: Vec<&Value> = lines
             .iter()
-            .filter(|v| v["subtype"] == "qanuvi_route")
+            .filter(|v| v["subtype"] == "jagnar_route")
             .collect();
         assert_eq!(routes[0]["model"], "fake/busy");
         assert!(routes[0]["text"].as_str().unwrap().starts_with("A change:"));
@@ -1044,8 +1044,8 @@ mod tests {
             kinds,
             [
                 "system:init",
-                "system:qanuvi_route",
-                "system:qanuvi_route",
+                "system:jagnar_route",
+                "system:jagnar_route",
                 "assistant",
                 "user",
                 "assistant",

@@ -1,6 +1,6 @@
 name: Build
 
-# Builds and tests Qanuvi on Windows, Linux and macOS for every push and pull request.
+# Builds and tests Jagnar on Windows, Linux and macOS for every push and pull request.
 on:
   push:
     # Plan and documentation edits do not need a build (and must not cancel one that is running).
@@ -65,7 +65,7 @@ jobs:
 
       - uses: actions/upload-artifact@v5
         with:
-          name: qanuvi-${{ matrix.platform }}
+          name: jagnar-${{ matrix.platform }}
           path: |
             src-tauri/target/release/bundle/**/*
           if-no-files-found: warn
