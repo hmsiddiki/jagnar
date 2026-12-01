@@ -41,8 +41,8 @@ let edge = NSBezierPath(roundedRect: square.insetBy(dx: 1.5, dy: 1.5), xRadius: 
 edge.lineWidth = 3
 edge.stroke()
 
-// The logo, centred, about three quarters of the square.
-let side: CGFloat = 610
+// The logo, centred, about two thirds of the square (the logo file is cropped tight).
+let side: CGFloat = 530
 let logoRect = NSRect(x: (CGFloat(size) - side) / 2, y: (CGFloat(size) - side) / 2, width: side, height: side)
 logo.draw(in: logoRect, from: .zero, operation: .sourceOver, fraction: 1)
 
