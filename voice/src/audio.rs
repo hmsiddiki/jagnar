@@ -39,14 +39,56 @@ fn pick(devices: impl Iterator<Item = cpal::Device>, wanted: &str) -> Option<cpa
     devices.into_iter().find(|d| name_of(d) == wanted)
 }
 
+/// A sound stream kept on a thread of its own; dropping this ends the stream and the thread. Each device is opened
+/// on a fresh thread: on Windows, opening a device again on a thread that opened one before can fail with "Cannot
+/// change thread mode after it is set" (owner, 2026-12-01: a headset turned off left the voice deaf).
+pub struct Held {
+    stop: Option<std::sync::mpsc::Sender<()>>,
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        if let Some(s) = self.stop.take() {
+            let _ = s.send(());
+        }
+    }
+}
+
+fn on_own_thread<R: Send + 'static>(
+    open: impl FnOnce() -> Result<(Stream, R), String> + Send + 'static,
+) -> Result<(Held, R), String> {
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || match open() {
+        Ok((stream, r)) => {
+            let _ = ready_tx.send(Ok(r));
+            let _ = stop_rx.recv();
+            drop(stream);
+        }
+        Err(e) => {
+            let _ = ready_tx.send(Err(e));
+        }
+    });
+    let r = ready_rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .map_err(|_| "the sound device did not answer".to_string())??;
+    Ok((Held { stop: Some(stop_tx) }, r))
+}
+
 /// A running microphone. Dropping it stops it.
 pub struct Mic {
-    _stream: Stream,
+    _held: Held,
     pub name: String,
 }
 
 /// Start the microphone (the named one, or the system's default) and send 16 kHz mono pieces to `out`.
 pub fn start_mic(wanted: &str, denoise: bool, out: Sender<Vec<f32>>) -> Result<Mic, String> {
+    let wanted = wanted.to_string();
+    let (held, name) = on_own_thread(move || open_mic(&wanted, denoise, out))?;
+    Ok(Mic { _held: held, name })
+}
+
+fn open_mic(wanted: &str, denoise: bool, out: Sender<Vec<f32>>) -> Result<(Stream, String), String> {
     let host = cpal::default_host();
     let device = if wanted.is_empty() {
         host.default_input_device()
@@ -97,7 +139,7 @@ pub fn start_mic(wanted: &str, denoise: bool, out: Sender<Vec<f32>>) -> Result<M
     }
     .map_err(|e| format!("microphone: {e}"))?;
     stream.play().map_err(|e| format!("microphone: {e}"))?;
-    Ok(Mic { _stream: stream, name })
+    Ok((stream, name))
 }
 
 /// The microphone's sound made ready for listening: raised when quiet (Gain), room noise taken out (RNNoise, the
@@ -203,7 +245,7 @@ fn to_mono<T: Copy>(data: &[T], channels: usize, f: impl Fn(T) -> f32) -> Vec<f3
 
 /// Speech being played. `stop` ends it at once; `done` turns true when every sample was played.
 pub struct Playing {
-    _stream: Stream,
+    _held: Held,
     queue: Arc<Mutex<VecDeque<f32>>>,
     finished: Arc<AtomicBool>,
     rate: i32,
@@ -214,6 +256,21 @@ pub struct Playing {
 
 impl Playing {
     pub fn start(wanted: &str, src_rate: i32) -> Result<Playing, String> {
+        let queue: Arc<Mutex<VecDeque<f32>>> = Arc::new(Mutex::new(VecDeque::new()));
+        let finished = Arc::new(AtomicBool::new(false));
+        let (q, fin, wanted) = (queue.clone(), finished.clone(), wanted.to_string());
+        let (held, (rate, channels)) = on_own_thread(move || open_speaker(&wanted, q, fin))?;
+        let resampler = if src_rate != rate { LinearResampler::create(src_rate, rate) } else { None };
+        Ok(Playing { _held: held, queue, finished, rate, channels, resampler, src_rate })
+    }
+}
+
+fn open_speaker(
+    wanted: &str,
+    q: Arc<Mutex<VecDeque<f32>>>,
+    fin: Arc<AtomicBool>,
+) -> Result<(Stream, (i32, usize)), String> {
+    {
         let host = cpal::default_host();
         let device = if wanted.is_empty() {
             host.default_output_device()
@@ -226,10 +283,6 @@ impl Playing {
         let config: StreamConfig = supported.into();
         let channels = config.channels as usize;
         let rate = config.sample_rate as i32;
-        let queue: Arc<Mutex<VecDeque<f32>>> = Arc::new(Mutex::new(VecDeque::new()));
-        let finished = Arc::new(AtomicBool::new(false));
-        let q = queue.clone();
-        let fin = finished.clone();
         let fill = move |frames: usize, put: &mut dyn FnMut(usize, f32)| {
             let mut q = q.lock().unwrap();
             for i in 0..frames {
@@ -270,9 +323,11 @@ impl Playing {
         }
         .map_err(|e| format!("speaker: {e}"))?;
         stream.play().map_err(|e| format!("speaker: {e}"))?;
-        let resampler = if src_rate != rate { LinearResampler::create(src_rate, rate) } else { None };
-        Ok(Playing { _stream: stream, queue, finished, rate, channels, resampler, src_rate })
+        Ok((stream, (rate, channels)))
     }
+}
+
+impl Playing {
 
     /// Add speech (at the voice's own rate) to the end of what is playing.
     pub fn push(&mut self, samples: &[f32]) {

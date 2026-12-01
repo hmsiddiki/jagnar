@@ -256,6 +256,7 @@ pub fn run(opts: Options) -> Result<(), String> {
     let mut chime: Option<Out> = None;
     let mut chime_until = Instant::now();
     let mut was_listening = false;
+    let mut mic_error = String::new();
     // Devices come and go (a headset connects): looked at every few seconds; the microphone on "system default"
     // follows the system's default, and the lists in Settings follow.
     let mut devices_at = Instant::now();
@@ -281,10 +282,15 @@ pub fn run(opts: Options) -> Result<(), String> {
                 match audio::start_mic(&s.mic, s.denoise, atx.clone()) {
                     Ok(m) => {
                         emit(json!({"ev": "mic", "on": true, "name": m.name}));
+                        mic_error.clear();
                         mic = Some(m);
                     }
                     Err(e) => {
-                        emit(json!({"ev": "error", "msg": e}));
+                        // Said once, not at every try.
+                        if e != mic_error {
+                            emit(json!({"ev": "error", "msg": e}));
+                            mic_error = e;
+                        }
                         // Do not try again in a tight loop.
                         std::thread::sleep(Duration::from_secs(2));
                     }
