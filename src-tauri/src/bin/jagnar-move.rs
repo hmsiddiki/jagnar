@@ -209,14 +209,30 @@ fn rewrite_db(db: &Path) -> Result<(), String> {
                 .collect()
         };
         for col in cols {
-            for (o, n) in REWRITE {
+            for (o, n) in REWRITE.iter().chain(IDS) {
                 conn.execute(&format!("UPDATE {table} SET {col} = replace({col}, ?1, ?2)"), [o, n])
                     .map_err(|e| e.to_string())?;
             }
         }
     }
+    // The app's own names stored as values: the built-in agent and the "changes" source of a project. Text the
+    // owner wrote (chats, plans, memory) keeps the old name.
+    for (sql, o, n) in [
+        ("UPDATE projects SET settings = replace(settings, ?1, ?2)", r#""changes_from":"qanuvi""#, r#""changes_from":"jagnar""#),
+        ("UPDATE sessions SET agent = ?2 WHERE agent = ?1", "qanuvi", "jagnar"),
+    ] {
+        conn.execute(sql, [o, n]).map_err(|e| e.to_string())?;
+    }
     Ok(())
 }
+
+/// The app's own identifiers inside settings and servers JSON (not addresses): the built-in agent's settings key
+/// and the master program a server runs.
+const IDS: &[(&str, &str)] = &[
+    (r#""qanuvi":{"#, r#""jagnar":{"#),
+    (r#""agent":"qanuvi""#, r#""agent":"jagnar""#),
+    (r#""program":"qanuvi-master""#, r#""program":"jagnar-master""#),
+];
 
 fn project_paths(db: &Path) -> Vec<PathBuf> {
     let Ok(conn) = rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) else {
