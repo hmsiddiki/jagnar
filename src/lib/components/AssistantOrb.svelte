@@ -35,17 +35,23 @@
     waiting: "Thinking…",
     speaking: "Speaking…",
   };
+  /** Keep listening (a long conversation): it listens until the user says stop. */
+  let stay = $derived(!!voice.status?.settings.stay && mode !== "off" && mode !== "muted");
   let line = $derived(
     mode === "speaking" && voice.said
       ? voice.said
       : (mode === "waiting" || mode === "listening") && voice.heard
         ? `“${voice.heard}”`
-        : (WORDS[mode] ?? mode),
+        : stay && (mode === "listening" || mode === "idle")
+          ? "Keeping listening: say stop to end"
+          : (WORDS[mode] ?? mode),
   );
 
   function click() {
     if (mode === "off" || mode === "setup" || mode === "starting") return ui.openSettings("voice");
     if (mode === "muted") return void voice.mute(false);
+    // Keep listening: a click ends it (as saying stop does).
+    if (stay) return void voice.set({ stay: false }).then(() => voice.stop().catch(() => {}));
     if (mode === "idle") return void voice.listen("wake").catch(() => {});
     void voice.stop().catch(() => {});
   }
@@ -56,7 +62,14 @@
   class="assistant"
   class:collapsed
   data-state={mode}
-  title={mode === "idle" ? "Talk to Jagnar" : mode === "off" ? "Set up the voice" : "Click to stop"}
+  class:stay
+  title={stay
+    ? "Keeping listening: click to stop"
+    : mode === "idle"
+      ? "Talk to Jagnar"
+      : mode === "off"
+        ? "Set up the voice"
+        : "Click to stop"}
   aria-label="Jagnar assistant: {WORDS[mode] ?? mode}"
   onclick={click}
 >
@@ -99,6 +112,11 @@
 
   .assistant:hover {
     border-color: color-mix(in srgb, var(--qx-accent, #3b82f6) 60%, var(--qx-border));
+  }
+
+  /* Keep listening: a steady red edge, so it is plain that everything near the computer is heard. */
+  .assistant.stay {
+    border-color: color-mix(in srgb, #ef4444 70%, var(--qx-border));
   }
 
   .assistant.collapsed {

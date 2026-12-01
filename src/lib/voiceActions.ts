@@ -40,6 +40,8 @@ export function actionsForVoice(): string {
     "hearing:local: hear the user with this computer's own listener (no key, offline)",
     "hearing:groq: hear the user online with Groq (the user's own key)",
     "hearing:deepgram: hear the user online with Deepgram (the user's own key)",
+    "listening:stay: keep listening for a long conversation (no Hey Jagnar needed, quiet does not end it) until the user says stop",
+    "listening:normal: stop keeping listening; wait for Hey Jagnar again",
     ...VIEWS.map(([id, what]) => `view:${id}: show ${what}`),
     ...projects.list.filter((p) => !p.missing).map((p) => `project:${p.id}: open the project "${p.name}"`),
   ];
@@ -63,6 +65,11 @@ export function runVoiceAction(action: string): boolean {
     const online = arg === "local" ? "" : arg;
     if (online !== "" && online !== "groq" && online !== "deepgram") return false;
     void voice.set({ online });
+    return true;
+  }
+  if (kind === "listening") {
+    if (arg !== "stay" && arg !== "normal") return false;
+    void voice.set({ stay: arg === "stay" });
     return true;
   }
   if (kind === "settings_close") {

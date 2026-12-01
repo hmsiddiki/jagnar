@@ -327,7 +327,8 @@
         const why = String(e.why ?? "");
         // Teaching the wake word (Settings, Voice): what is heard is the user saying the name, not a question.
         // A talk starts (the name, the microphone button or a follow-up): the thinking session gets ready (S2).
-        if ((why === "wake" || why === "button" || why === "followup") && myWindow === "main") voice.warm();
+        if ((why === "wake" || why === "button" || why === "followup" || why === "stay") && myWindow === "main")
+          voice.warm();
         if (why === "teach") listenFor = { kind: "dictate", window: "teach" };
         else if (why.startsWith("dictate:")) listenFor = { kind: "dictate", window: why.slice(8) };
         else if (why === "wake" || !listenFor) listenFor = { kind: "talk", window: "main" };
@@ -361,7 +362,10 @@
    */
   function chatForVoice(): string {
     const lines = agent.items
-      .filter((i): i is Extract<Item, { kind: "user" | "text" }> => (i.kind === "user" || i.kind === "text") && !("live" in i && i.live))
+      .filter(
+        (i): i is Extract<Item, { kind: "user" | "text" }> =>
+          (i.kind === "user" || i.kind === "text") && !("live" in i && i.live),
+      )
       .slice(-10)
       .map((i) => {
         const t = i.text.replace(/\s+/g, " ").trim();
@@ -374,9 +378,16 @@
   async function spoken(text: string) {
     const r = await voice.respond(text, project && !project.missing ? project.name : "", chatForVoice());
     if (r.do === "end") {
-      // The user is done: a short goodbye, then it waits for "Hey Jagnar" again.
+      // The user is done: a short goodbye, then it waits for "Hey Jagnar" again (keep listening ends here too).
       voice.history = [];
+      if (voice.status?.settings.stay) await voice.set({ stay: false });
       void voice.speak(r.say, false).catch(() => {});
+      return;
+    }
+    if (r.do === "ignore") {
+      // Keep listening: words not meant for Jagnar are let go and it listens on, saying nothing.
+      if (voice.status?.settings.stay) void voice.listen("stay").catch(() => {});
+      else void voice.speak("Sorry, I did not catch that.", true).catch(() => {});
       return;
     }
     if (r.do === "go_on") {

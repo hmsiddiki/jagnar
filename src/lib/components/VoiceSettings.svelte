@@ -115,9 +115,9 @@
 
 <h2>Voice</h2>
 <p class="intro">
-  Say <strong>"Hey Jagnar"</strong> (said "JAG-nar") and talk: it goes to the chat. Replies are read aloud
-  when you ask for it. The microphone in the chat box types what you say into the box. The microphone works with the voice
-  on or off. Hearing runs on this computer unless you choose online hearing below; waiting for "Hey Jagnar" always stays here.
+  Say <strong>"Hey Jagnar"</strong> (said "JAG-nar") and talk: it goes to the chat. Replies are read aloud when you ask for
+  it. The microphone in the chat box types what you say into the box. The microphone works with the voice on or off. Hearing
+  runs on this computer unless you choose online hearing below; waiting for "Hey Jagnar" always stays here.
 </p>
 
 {#if st?.available}
@@ -153,7 +153,9 @@
   {#if voice.timing.length}
     {@const last = voice.timing[voice.timing.length - 1]}
     <p class="intro muted">
-      Last answer: first words after {(last.firstWordsMs / 1000).toFixed(1)} s, finished thinking after {(last.totalMs / 1000).toFixed(1)} s.
+      Last answer: first words after {(last.firstWordsMs / 1000).toFixed(1)} s, finished thinking after {(
+        last.totalMs / 1000
+      ).toFixed(1)} s.
     </p>
   {/if}
 
@@ -220,6 +222,17 @@
           onchange={(e) => set({ read_replies: e.currentTarget.checked })}
         />
       </label>
+      <label class="row check">
+        <span>
+          <strong>Keep listening</strong>
+          <span class="muted"
+            >For a long conversation: no "Hey Jagnar" needed, and quiet (reading, coding) does not end it. It stays on
+            until you say "stop listening" or click the assistant. Talk not meant for Jagnar is let go. Or just say "Hey
+            Jagnar, keep listening".</span
+          >
+        </span>
+        <input type="checkbox" checked={!!s.stay} onchange={(e) => set({ stay: e.currentTarget.checked })} />
+      </label>
       <div class="row">
         <span>
           <strong>While it listens, show</strong>
@@ -280,10 +293,15 @@
           <span class="muted">
             This computer: no key, works offline, uses more memory while you talk. Online with your own free key: hears
             better and keeps this computer light; only what you say after the wake word or into the chat's microphone is
-            sent, waiting for "Hey Jagnar" stays here. One listener at a time: if online hearing fails, Jagnar tells you why and you can switch by voice ("use this computer's listener").
+            sent, waiting for "Hey Jagnar" stays here (with keep listening on, all speech near the computer is sent;
+            silence never is). One listener at a time: if online hearing fails, Jagnar tells you why and you can switch
+            by voice ("use this computer's listener").
           </span>
         </span>
-        <select value={s.online ?? ""} onchange={(e) => set({ online: e.currentTarget.value as VoiceSettings["online"] })}>
+        <select
+          value={s.online ?? ""}
+          onchange={(e) => set({ online: e.currentTarget.value as VoiceSettings["online"] })}
+        >
           <option value="">This computer</option>
           <option value="groq">Groq (online, free limits)</option>
           <option value="deepgram">Deepgram (online, free credit)</option>
@@ -295,15 +313,23 @@
           <span>
             <strong>{online === "groq" ? "Groq" : "Deepgram"} key</strong>
             <span class="muted">
-              {#if keyHave[online]}Saved on this computer.{:else}No key yet: hearing stays on this computer until one is saved.{/if}
+              {#if keyHave[online]}Saved on this computer.{:else}No key yet: hearing stays on this computer until one is
+                saved.{/if}
               Get one free at
-              <a href={online === "groq" ? "https://console.groq.com/keys" : "https://console.deepgram.com/"} target="_blank" rel="noreferrer"
-                >{online === "groq" ? "console.groq.com" : "console.deepgram.com"}</a
+              <a
+                href={online === "groq" ? "https://console.groq.com/keys" : "https://console.deepgram.com/"}
+                target="_blank"
+                rel="noreferrer">{online === "groq" ? "console.groq.com" : "console.deepgram.com"}</a
               >; it is kept in this computer's credential store with your model keys.
             </span>
           </span>
           <span class="keyrow">
-            <input type="password" autocomplete="off" placeholder={keyHave[online] ? "Replace the key" : "Paste the key"} bind:value={keyText} />
+            <input
+              type="password"
+              autocomplete="off"
+              placeholder={keyHave[online] ? "Replace the key" : "Paste the key"}
+              bind:value={keyText}
+            />
             <button type="button" class="btn" disabled={!keyText.trim()} onclick={() => saveKey(online)}>Save</button>
           </span>
         </div>

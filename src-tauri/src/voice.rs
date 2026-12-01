@@ -458,7 +458,9 @@ impl Voice {
         if !self.running() {
             let mut s = settings.clone();
             if !voice_on {
+                // Just for the chat's microphone: no wake word and no keep listening; it stops after the words.
                 s["wake"] = json!(false);
+                s["stay"] = json!(false);
             }
             self.turn_on(data, s, on_heard_alone);
         }
@@ -576,6 +578,7 @@ pub fn settings_of(all: &serde_json::Map<String, Value>) -> Value {
         "quiet_ms": 8000,
         "end_silence": 0.9,
         "read_replies": false,
+        "stay": false,
         "user_name": "",
         "wake_words": [],
         "wake_name": "",

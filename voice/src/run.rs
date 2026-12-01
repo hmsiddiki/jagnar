@@ -68,6 +68,9 @@ pub struct Settings {
     pub end_silence: f32,
     /// Tests: say what was heard while waiting for the wake word, and the microphone's level (never on for users).
     pub debug: bool,
+    /// Keep listening (a long conversation, owner 2026-12-02): no wake word needed and quiet never ends the talk; it
+    /// stays on until the user says stop (the window switches it off).
+    pub stay: bool,
 }
 
 impl Default for Settings {
@@ -93,6 +96,7 @@ impl Default for Settings {
             wake_name: String::new(),
             end_silence: 0.9,
             debug: false,
+            stay: false,
         }
     }
 }
@@ -405,7 +409,9 @@ pub fn run(opts: Options) -> Result<(), String> {
         let now_listening = matches!(mode, Mode::Listening { .. });
         // No chime in the middle of what the user is already saying.
         // No chime when the user cut in: they are talking already.
-        let mid_talk = matches!(&mode, Mode::Listening { parts, why, .. } if !parts.is_empty() || why == "interrupt");
+        // No chime when it keeps listening by itself (keep listening): only after its own answers.
+        let mid_talk =
+            matches!(&mode, Mode::Listening { parts, why, .. } if !parts.is_empty() || why == "interrupt" || why == "stay");
         if now_listening && !was_listening && !mid_talk {
             let mut c = new_out(&s, opts.no_speaker, CHIME_RATE);
             let tone = chime_tone();
@@ -467,6 +473,11 @@ pub fn run(opts: Options) -> Result<(), String> {
             Ok(m) => m,
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 check_quiet(&mut mode, &s);
+                if s.stay && !muted && out.is_none() && matches!(mode, Mode::Idle) {
+                    // Keep listening: back to listening whenever it is not talking or thinking.
+                    vad.reset();
+                    mode = listening("stay");
+                }
                 if matches!(mode, Mode::Idle) {
                     ears.rest(warm);
                     mouth.rest(warm);
@@ -949,6 +960,13 @@ fn hear_pieces(ears: &mut WarmEars, pieces: Vec<Vec<f32>>, h: &Hearer) -> Option
 /// Listening with no speech for a while ends the conversation; so does a long wait for Jagnar's answer.
 fn check_quiet(mode: &mut Mode, s: &Settings) {
     match mode {
+        Mode::Listening { since, spoke, .. } if s.stay => {
+            // Keep listening: quiet never ends it; only a talk that never ends (ten minutes) starts over.
+            if *spoke && since.elapsed() >= Duration::from_secs(600) {
+                emit(json!({"ev": "nothing", "why": "too long"}));
+                *mode = listening("stay");
+            }
+        }
         Mode::Listening { since, spoke, why, .. } => {
             if !*spoke && since.elapsed() >= Duration::from_millis(s.quiet_ms) {
                 emit(json!({"ev": "nothing", "why": why}));

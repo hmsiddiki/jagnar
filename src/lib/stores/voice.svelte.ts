@@ -26,6 +26,8 @@ export type VoiceSettings = {
   end_silence: number;
   /** Read every finished chat reply aloud (switched by saying so, or here). */
   read_replies: boolean;
+  /** Keep listening (a long conversation): no "Hey Jagnar" needed and quiet never ends it, until the user says stop. */
+  stay?: boolean;
   /** What it calls the user when woken ("Yes, boss?"). */
   user_name: string;
   /** How the listener writes the user's own "Hey Jagnar" (taught in Settings, Voice). */
@@ -323,7 +325,10 @@ class Voice {
     // followed (owner, 2026-12-01).
     const code = this.status?.settings.speak_lang || "en";
     const language = SPEAK_LANGS.find(([c]) => c === code)?.[1] ?? "English";
-    const prompt = `${past ? `The talk so far:\n${past}\n\n` : ""}The user is working in: ${place || "no project"}.${chat ? `\nThe chat open on the screen, newest last (what the user and the coding agent said):\n${chat}\n` : ""}\nThe user's language: ${language}.${this.unsaid ? `\nYou were saying this out loud when the user cut in; not said yet: ${this.unsaid}` : ""}\n
+    const stay = this.status?.settings.stay
+      ? `Keep listening is on: you hear everything said near the computer, without "Hey Jagnar". If these words are not meant for you (talk with someone else, a call, reading aloud, the TV, a half word or noise), reply {"do":"ignore"}.\n`
+      : "";
+    const prompt = `${stay}${past ? `The talk so far:\n${past}\n\n` : ""}The user is working in: ${place || "no project"}.${chat ? `\nThe chat open on the screen, newest last (what the user and the coding agent said):\n${chat}\n` : ""}\nThe user's language: ${language}.${this.unsaid ? `\nYou were saying this out loud when the user cut in; not said yet: ${this.unsaid}` : ""}\n
 What you can open in the app (id: what it opens):
 ${actionsForVoice()}
 The user says now: ${text}`;
@@ -333,12 +338,15 @@ The user says now: ${text}`;
       // S2/S3: the warm Claude Code session first (its answer is spoken while it is written); without Claude Code,
       // or when it fails, the free models set up in Settings, Models.
       try {
-        const a = await callThisPc<{ raw: string; spoken: boolean; firstWordsMs: number; totalMs: number }>("voice_answer", {
-          system: VOICE_SYSTEM,
-          prompt,
-          id: String(Date.now()),
-          thenListen: true,
-        });
+        const a = await callThisPc<{ raw: string; spoken: boolean; firstWordsMs: number; totalMs: number }>(
+          "voice_answer",
+          {
+            system: VOICE_SYSTEM,
+            prompt,
+            id: String(Date.now()),
+            thenListen: true,
+          },
+        );
         raw = a.raw;
         spoken = a.spoken;
         this.timing = [...this.timing.slice(-9), { firstWordsMs: a.firstWordsMs, totalMs: a.totalMs }];
@@ -382,6 +390,7 @@ export function spellingOf(text: string): string | null {
 export type VoiceReply =
   | { do: "answer"; say: string }
   | { do: "go_on" }
+  | { do: "ignore" }
   | { do: "read_on" }
   | { do: "read_off" }
   | { do: "chat"; message: string }
@@ -394,7 +403,8 @@ export const VOICE_SYSTEM = `You are Jagnar, a voice assistant on the user's com
 The words come from a speech listener that can mishear: speech may arrive in a wrong script or as words that make no sense. Then say, in the user's language, that you did not catch it and ask them to say it again; never answer in that wrong language.
 {"do":"go_on"} only if you were cut off ("not said yet" below) and they want you to carry on with it (go on, continue, sorry carry on, or yes when you offered to go on).
 If they cut in with something new, answer that; when something is still not said, end with a short offer to go on.
-{"do":"end","say":"..."} if they are done talking or ask you to stop listening (stop, that's all, bye, thanks that's it); say is a short goodbye.
+{"do":"end","say":"..."} if they are done talking or ask you to stop listening (stop, stop listening, that's all, bye, thanks that's it); say is a short goodbye. This also ends keep listening.
+{"do":"ignore"} only while keep listening is on (said below) and the words are not meant for you; nothing is said.
 {"do":"read_on"} only if they ask to have the chat's replies read aloud from now on.
 {"do":"read_off"} only if they ask to stop reading the chat's replies aloud.
 {"do":"chat","message":"..."} only if they ask to write or send something into the chat, or ask the coding agent to do work in the project; message is what goes to the chat, in their words.
@@ -410,11 +420,13 @@ export function parseReply(raw: string): VoiceReply {
       const say = typeof v.say === "string" ? v.say.trim() : "";
       const message = typeof v.message === "string" ? v.message.trim() : "";
       if (v.do === "go_on") return { do: "go_on" };
+      if (v.do === "ignore") return { do: "ignore" };
       if (v.do === "read_on") return { do: "read_on" };
       if (v.do === "read_off") return { do: "read_off" };
       if (v.do === "end") return { do: "end", say: say || "OK." };
       if (v.do === "chat" && message) return { do: "chat", message };
-      if (v.do === "app" && typeof v.action === "string" && v.action.trim()) return { do: "app", action: v.action.trim(), say };
+      if (v.do === "app" && typeof v.action === "string" && v.action.trim())
+        return { do: "app", action: v.action.trim(), say };
       if (say) return { do: "answer", say };
     } catch {
       /* not JSON: said as it is */
@@ -444,7 +456,8 @@ export function startListeningSign(isFront: () => boolean): () => void {
       }
       return;
     }
-    if (e.ev === "listening" && !isFront()) {
+    // Keep listening starts over by itself all the time: no notice for that, only for a talk the user starts.
+    if (e.ev === "listening" && e.why !== "stay" && !isFront()) {
       shown = true;
       void invoke("voice_notice", { text: "Listening…" }).catch(() => {});
     } else if ((e.ev === "heard" || done) && shown) {

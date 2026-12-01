@@ -53,4 +53,25 @@ describe("what the voice assistant does with the model's reply", () => {
     });
     expect(parseReply('{"do":"app","say":"Done."}')).toEqual({ do: "answer", say: "Done." });
   });
+
+  it("lets go of talk not meant for it while keeping listening", () => {
+    expect(parseReply('{"do":"ignore"}')).toEqual({ do: "ignore" });
+  });
+});
+
+describe("keep listening by voice", () => {
+  it("switches it on and off with the same call as the Settings switch", async () => {
+    vi.resetModules();
+    const set = vi.fn().mockResolvedValue(undefined);
+    vi.doMock("$lib/stores/voice.svelte", () => ({ voice: { set } }));
+    vi.doMock("$lib/stores/ui.svelte", () => ({ ui: {} }));
+    vi.doMock("$lib/stores/projects.svelte", () => ({ projects: { list: [] } }));
+    const { actionsForVoice, runVoiceAction } = await import("$lib/voiceActions");
+    expect(actionsForVoice()).toContain("listening:stay:");
+    expect(runVoiceAction("listening:stay")).toBe(true);
+    expect(set).toHaveBeenLastCalledWith({ stay: true });
+    expect(runVoiceAction("listening:normal")).toBe(true);
+    expect(set).toHaveBeenLastCalledWith({ stay: false });
+    expect(runVoiceAction("listening:forever")).toBe(false);
+  });
 });
