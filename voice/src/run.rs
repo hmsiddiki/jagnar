@@ -356,6 +356,12 @@ pub fn run(opts: Options) -> Result<(), String> {
     let mut talk_yes = 0u32;
     // The sentence last made for playing: when the user cuts in, it may be the one they cut off.
     let mut last_sentence = String::new();
+    // Each finished talk is a turn; an answer made for an older turn is not spoken (owner 2026-12-02: it answered
+    // while the user was still talking). What was heard is kept until the answer starts, so talk that goes on after a
+    // pause carries on from it.
+    let mut turn: u64 = 0;
+    let mut heard_parts: (Vec<String>, String) = (Vec::new(), String::new());
+    let mut more_since: Option<Instant> = None;
 
     emit(json!({
         "ev": "ready",
@@ -534,6 +540,7 @@ pub fn run(opts: Options) -> Result<(), String> {
                 }
             }
             Msg::Cmd(Cmd::Stop) => {
+                heard_parts = Default::default();
                 if let Mode::Speaking { id, .. } = &mode {
                     emit(json!({"ev": "spoke", "id": id, "interrupted": true}));
                 }
@@ -553,9 +560,16 @@ pub fn run(opts: Options) -> Result<(), String> {
                 }
                 out = None;
                 vad.reset();
+                heard_parts = Default::default();
                 mode = listening(if why.is_empty() { "button" } else { &why });
             }
             Msg::Cmd(Cmd::Speak { id, text, then_listen, more }) => {
+                // An answer made for a talk the user went on with ("t<turn>-..."): not spoken.
+                if stale_turn(&id, turn) {
+                    emit(json!({"ev": "stale", "id": id}));
+                    continue;
+                }
+                heard_parts = Default::default();
                 let left: VecDeque<String> = engine::sentences(&text).into();
                 emit(json!({"ev": "speaking", "id": id}));
                 if left.is_empty() && !more {
@@ -576,6 +590,33 @@ pub fn run(opts: Options) -> Result<(), String> {
                     continue;
                 }
                 match &mut mode {
+                    Mode::Waiting { .. } if !heard_parts.0.is_empty() => {
+                        // The user goes on talking before the answer starts: back to listening with what was heard,
+                        // and the answer being made for it is dropped (a new turn). A third of a second of speech,
+                        // so a cough or a click does not.
+                        vad.feed(&a);
+                        if !vad.speaking() {
+                            more_since = None;
+                            continue;
+                        }
+                        if more_since.get_or_insert_with(Instant::now).elapsed() < Duration::from_millis(330) {
+                            continue;
+                        }
+                        turn += 1;
+                        more_since = None;
+                        let (parts, lang) = std::mem::take(&mut heard_parts);
+                        emit(json!({"ev": "more_talk", "turn": turn}));
+                        emit(json!({"ev": "listening", "why": "more"}));
+                        emit(json!({"ev": "partial", "text": parts.join(" ")}));
+                        mode = Mode::Listening {
+                            since: Instant::now(),
+                            spoke: true,
+                            why: "more".into(),
+                            parts,
+                            lang,
+                            last_end: None,
+                        };
+                    }
                     Mode::Idle | Mode::Waiting { .. } => {
                         if !s.wake {
                             continue;
@@ -706,7 +747,10 @@ pub fn run(opts: Options) -> Result<(), String> {
                             }
                             by_voice
                                 || by_word
-                                || s.wake && pieces.iter().any(|p| wake_in(&mut ears, spot.as_ref(), p, &s.wake_words, &Hearer::local()).is_some())
+                                || s.wake && {
+                                    let h = if s.online.is_empty() { Hearer::local() } else { Hearer::local_if_loaded() };
+                                    pieces.iter().any(|p| wake_in(&mut ears, spot.as_ref(), p, &s.wake_words, &h).is_some())
+                                }
                         };
                         if stop {
                             // What was not said yet (the cut sentence and the rest), so the answer can go on later.
@@ -756,13 +800,16 @@ pub fn run(opts: Options) -> Result<(), String> {
                         // S4: a sentence that ends like a finished one (. ? ! in any script) is answered at once;
                         // the user's "pause before it answers" is for talk that sounds unfinished.
                         let finished = parts.last().is_some_and(|t| t.trim_end().ends_with(['.', '?', '!', '।', '。', '？', '！', '؟']));
-                        let wait = if finished {
-                            Duration::from_millis(150)
-                        } else {
-                            Duration::from_millis(s.pause_ms.saturating_sub((s.end_silence * 1000.0) as u64).max(150))
-                        };
+                        // Listeners put a full stop after nearly every pause, so "finished" waits a little too
+                        // (150 ms answered a thinking pause, owner 2026-12-02); talk that goes on before the answer
+                        // starts is taken back into the same talk (Waiting below).
+                        let unfinished_ms = s.pause_ms.saturating_sub((s.end_silence * 1000.0) as u64).max(150);
+                        let wait = Duration::from_millis(if finished { (unfinished_ms / 2).max(400) } else { unfinished_ms });
                         if !parts.is_empty() && !vad.speaking() && last_end.is_some_and(|t| t.elapsed() >= wait) {
-                            emit(json!({"ev": "heard", "text": parts.join(" "), "lang": lang.clone()}));
+                            turn += 1;
+                            emit(json!({"ev": "heard", "text": parts.join(" "), "lang": lang.clone(), "turn": turn}));
+                            heard_parts = (parts.clone(), lang.clone());
+                            more_since = None;
                             mode = Mode::Waiting { since: Instant::now() };
                         }
                     }
@@ -822,6 +869,15 @@ fn listening(why: &str) -> Mode {
         lang: String::new(),
         last_end: None,
     }
+}
+
+/// An answer's id names the talk it answers ("t3-1733100000"): one for an older talk is stale. Other ids (greetings,
+/// notices, read replies) are never stale.
+fn stale_turn(id: &str, turn: u64) -> bool {
+    id.strip_prefix('t')
+        .and_then(|r| r.split('-').next())
+        .and_then(|n| n.parse::<u64>().ok())
+        .is_some_and(|n| n != turn)
 }
 
 fn idle() -> Mode {
@@ -915,19 +971,36 @@ struct Hearer {
     online: String,
     lang: String,
     names: Vec<String>,
+    /// Never load this computer's listener for this (see local_if_loaded).
+    no_load: bool,
 }
 
 impl Hearer {
     fn from(s: &Settings) -> Hearer {
-        Hearer { online: s.online.clone(), lang: s.listen_lang.clone(), names: vec!["Jagnar".into(), s.wake_name.clone()] }
+        Hearer {
+            online: s.online.clone(),
+            lang: s.listen_lang.clone(),
+            names: vec!["Jagnar".into(), s.wake_name.clone()],
+            no_load: false,
+        }
     }
 
     /// Always this computer's listener (what the speakers play back is never sent online).
     fn local() -> Hearer {
-        Hearer { online: String::new(), lang: String::new(), names: Vec::new() }
+        Hearer { online: String::new(), lang: String::new(), names: Vec::new(), no_load: false }
+    }
+
+    /// While it speaks with online hearing chosen: this computer's listener only if it is in memory already, never
+    /// loaded for this (owner 2026-12-02: online hearing should keep the big listener, ~650 MB, out of memory). The
+    /// name the spotter found still stops it.
+    fn local_if_loaded() -> Hearer {
+        Hearer { no_load: true, ..Hearer::local() }
     }
 
     fn hear(&self, ears: &mut WarmEars, samples: &[f32]) -> Option<engine::Heard> {
+        if self.no_load && !ears.is_loaded() {
+            return Some(engine::Heard { text: String::new(), lang: String::new() });
+        }
         if let Some(key) = crate::cloud::key_for(&self.online) {
             return match crate::cloud::hear(&self.online, &key, samples, RATE as u32, &self.lang, &self.names) {
                 Ok(text) => Some(engine::Heard { text, lang: self.lang.clone() }),
@@ -1029,4 +1102,18 @@ pub fn hear(models: &Path, wavs: &[std::path::PathBuf], s: &Settings) -> Result<
         emit(json!({"ev": "heard", "file": file, "text": h.text, "lang": h.lang, "wake": after.is_some(), "after_wake": after, "ms": ms}));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_answer_for_an_older_talk_is_stale() {
+        assert!(!stale_turn("t3-1733100000", 3));
+        assert!(stale_turn("t2-1733100000", 3));
+        // Greetings, notices and read replies have no turn.
+        assert!(!stale_turn("greet", 3));
+        assert!(!stale_turn("1733100000", 3));
+    }
 }

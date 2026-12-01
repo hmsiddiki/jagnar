@@ -418,6 +418,7 @@
   }
 
   async function spoken(text: string, facts = "") {
+    const turn = voice.turn;
     const r = await voice.respond(
       text,
       project && !project.missing ? project.name : "",
@@ -425,6 +426,8 @@
       runningForVoice(),
       facts,
     );
+    // The user went on talking while this was thought about: the whole talk is answered when it ends, not this part.
+    if (voice.turn !== turn) return;
     if (r.do === "search") {
       // S6: fresh facts with the user's own search key, then the same question again with them (one search only).
       if (facts) return void voice.speak("I could not find that in the search results.", true).catch(() => {});

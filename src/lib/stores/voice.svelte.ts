@@ -192,6 +192,11 @@ class Voice {
         this.state = "waiting";
         this.heard = String(e.text ?? "");
         this.level = 0;
+        if (typeof e.turn === "number") this.turn = e.turn;
+        break;
+      case "more_talk":
+        // The user went on talking before the answer: the answer being made is dropped (owner 2026-12-02).
+        if (typeof e.turn === "number") this.turn = e.turn;
         break;
       case "speaking":
         this.state = "speaking";
@@ -321,6 +326,8 @@ class Voice {
   history: { user: string; said: string }[] = [];
   /** What it was saying when the user cut in and has not said yet (B2); cleared when it goes on or the talk ends. */
   unsaid = "";
+  /** The helper's number for the user's latest talk (a new one when they go on talking before the answer). */
+  turn = 0;
   /** A2: files found by voice just now, so "open the second one" can be done. */
   found: string[] = [];
   /** A2: a change the voice asked the user about (yes/no in words); done only on their yes. */
@@ -370,6 +377,8 @@ class Voice {
     now = "",
     facts = "",
   ): Promise<VoiceReply & { spoken?: boolean }> {
+    // The talk this answers: the helper does not speak it if the user went on talking meanwhile.
+    const turn = this.turn;
     const past = this.history
       .slice(-6)
       .map((h) => `User: ${h.user}\nJagnar: ${h.said}`)
@@ -399,7 +408,7 @@ The user says now: ${text}`;
           {
             system: VOICE_SYSTEM,
             prompt,
-            id: String(Date.now()),
+            id: `t${turn}-${Date.now()}`,
             thenListen: true,
             ...this.#thinker(),
           },
