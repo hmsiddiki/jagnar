@@ -1,6 +1,6 @@
 [package]
 name = "jagnar"
-version = "0.1.65"
+version = "0.1.66"
 description = "A light, agent-first project handler and personal assistant"
 authors = ["Inner IT"]
 edition = "2024"
@@ -18,7 +18,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [features]
 # The desktop app with its window. Without it, only the master without a window is built (for a Linux server).
 default = ["desktop"]
-desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-opener", "dep:tauri-plugin-dialog", "dep:keyring", "dep:tauri-plugin-process", "dep:tauri-plugin-single-instance", "dep:tauri-plugin-deep-link", "dep:tauri-plugin-window-state", "dep:windows", "dep:notify-rust", "dep:tray-icon", "dep:tao", "dep:png", "dep:arboard", "dep:security-framework"]
+desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-opener", "dep:tauri-plugin-dialog", "dep:keyring", "dep:tauri-plugin-process", "dep:tauri-plugin-single-instance", "dep:tauri-plugin-deep-link", "dep:tauri-plugin-window-state", "dep:windows", "dep:notify-rust", "dep:tray-icon", "dep:tao", "dep:png", "dep:arboard", "dep:security-framework", "dep:dbus-secret-service"]
 
 [[bin]]
 name = "jagnar"
@@ -131,4 +131,4 @@ security-framework = { version = "3", optional = true }
 
 # jagnar-move (R3, one-off): lists the Secret Service items keyring stored under the old name.
 [target.'cfg(target_os = "linux")'.dependencies]
-dbus-secret-service = { version = "4.1", features = ["crypto-rust"] }
+dbus-secret-service = { version = "4.1", features = ["crypto-rust"], optional = true }
