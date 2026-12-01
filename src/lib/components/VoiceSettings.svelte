@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * Settings → Voice (O4 V-A): This PC's voice assistant. Say "Hey Qaxco" (or click the mic in a chat), talk, and it
+   * Settings → Voice (O4 V-A): This PC's voice assistant. Say "Hey Jagnar" (or click the mic in a chat), talk, and it
    * answers out loud. Everything runs on this computer: nothing is heard by anyone else. Turning it on fetches the
    * voice once (the helper and its models, about 340 MB).
    */
@@ -14,7 +14,7 @@
     type VoiceSettings,
   } from "$lib/stores/voice.svelte";
 
-  // Teach it my voice: the user says "Hey Qaxco" five times (close, and from where they sit); how the listener writes
+  // Teach it my voice: the user says "Hey Jagnar" five times (close, and from where they sit); how the listener writes
   // each one is kept, so their own way of saying the name wakes it.
   const TIMES = 5;
   let teaching = $state(false);
@@ -25,7 +25,7 @@
   function teach() {
     teaching = true;
     taught = [];
-    teachNote = `Say "Hey Qaxco" now (1 of ${TIMES}). Try once close, then from where you usually sit.`;
+    teachNote = `Say "Hey Jagnar" now (1 of ${TIMES}). Try once close, then from where you usually sit.`;
     stopTeach = voice.onEvent((e) => {
       if (!teaching) return;
       if (e.ev === "heard") {
@@ -35,7 +35,7 @@
         teachNote = `Heard "${said}". Say it again (${taught.length + 1} of ${TIMES}).`;
         setTimeout(() => void voice.listen("teach").catch(() => {}), 700);
       } else if (e.ev === "nothing") {
-        teachNote = `Nothing heard. Say "Hey Qaxco" (${taught.length + 1} of ${TIMES}).`;
+        teachNote = `Nothing heard. Say "Hey Jagnar" (${taught.length + 1} of ${TIMES}).`;
         setTimeout(() => void voice.listen("teach").catch(() => {}), 300);
       }
     });
@@ -61,7 +61,7 @@
     const all = [...new Set([...(s?.wake_words ?? []), ...kept])].slice(-12);
     await set({ wake_words: all });
     taught = [];
-    teachNote = 'Kept. Say "Hey Qaxco" from your chair to try it.';
+    teachNote = 'Kept. Say "Hey Jagnar" from your chair to try it.';
   }
 
   let st = $derived(voice.status);
@@ -87,7 +87,7 @@
     off: "Off",
     setup: "Fetching the voice…",
     starting: "Starting…",
-    idle: 'Ready: say "Hey Qaxco"',
+    idle: 'Ready: say "Hey Jagnar"',
     listening: "Listening…",
     waiting: "Thinking…",
     speaking: "Talking…",
@@ -97,7 +97,7 @@
 
 <h2>Voice</h2>
 <p class="intro">
-  Say <strong>"Hey Qaxco"</strong> (said "KAX-co"; "KWAX-co" works too) and talk: it goes to the chat. Replies are read aloud
+  Say <strong>"Hey Jagnar"</strong> (said "JAG-nar") and talk: it goes to the chat. Replies are read aloud
   when you ask for it. The microphone in the chat box types what you say into the box. It all runs on this computer: what
   you say is not sent anywhere to be heard, only the words go to the model your chat uses.
 </p>
@@ -136,7 +136,7 @@
     <div class="card" class:off={!s.on}>
       <label class="row check">
         <span>
-          <strong>Wake word "Hey Qaxco"</strong>
+          <strong>Wake word "Hey Jagnar"</strong>
           <span class="muted">Off: it only listens when you click the microphone in a chat.</span>
         </span>
         <input type="checkbox" checked={s.wake} onchange={(e) => set({ wake: e.currentTarget.checked })} />
@@ -145,7 +145,7 @@
         <span>
           <strong>Teach it my voice</strong>
           <span class="muted">
-            Say "Hey Qaxco" {TIMES} times, so your way of saying it wakes it from where you sit.
+            Say "Hey Jagnar" {TIMES} times, so your way of saying it wakes it from where you sit.
             {#if s.wake_words?.length}It knows {s.wake_words.length} of your ways now.{/if}
           </span>
         </span>
@@ -171,7 +171,7 @@
       <label class="row check">
         <span>
           <strong>Read chat replies aloud</strong>
-          <span class="muted">Or just say "Hey Qaxco, read the replies" or "stop reading the replies".</span>
+          <span class="muted">Or just say "Hey Jagnar, read the replies" or "stop reading the replies".</span>
         </span>
         <input
           type="checkbox"
@@ -192,7 +192,7 @@
       <div class="row">
         <span>
           <strong>Call me</strong>
-          <span class="muted">What it calls you when you say "Hey Qaxco" ("Yes, boss? How can I help?").</span>
+          <span class="muted">What it calls you when you say "Hey Jagnar" ("Yes, boss? How can I help?").</span>
         </span>
         <input
           type="text"
@@ -290,13 +290,13 @@
       <div class="row">
         <span>
           <strong>Stop it while it talks by</strong>
-          <span class="muted">With speakers it would hear itself, so only "Hey Qaxco" stops it.</span>
+          <span class="muted">With speakers it would hear itself, so only "Hey Jagnar" stops it.</span>
         </span>
         <select
           value={s.barge_in}
           onchange={(e) => set({ barge_in: e.currentTarget.value as VoiceSettings["barge_in"] })}
         >
-          <option value="wake">Saying "Hey Qaxco" (speakers)</option>
+          <option value="wake">Saying "Hey Jagnar" (speakers)</option>
           <option value="any">Just talking (headphones)</option>
         </select>
       </div>
@@ -317,7 +317,7 @@
       <div class="row">
         <span>
           <strong>It stops listening after</strong>
-          <span class="muted">Quiet for this long, the talk ends; say "Hey Qaxco" to start again.</span>
+          <span class="muted">Quiet for this long, the talk ends; say "Hey Jagnar" to start again.</span>
         </span>
         <select value={String(s.quiet_ms)} onchange={(e) => set({ quiet_ms: Number(e.currentTarget.value) })}>
           <option value="5000">5 seconds</option>

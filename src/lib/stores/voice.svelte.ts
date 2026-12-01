@@ -27,7 +27,7 @@ export type VoiceSettings = {
   read_replies: boolean;
   /** What it calls the user when woken ("Yes, boss?"). */
   user_name: string;
-  /** How the listener writes the user's own "Hey Qaxco" (taught in Settings, Voice). */
+  /** How the listener writes the user's own "Hey Jagnar" (taught in Settings, Voice). */
   wake_words: string[];
   /** "simple" (in the first download) or "extended" (a bigger listener, fetched when chosen). */
   listener: "simple" | "extended";
@@ -251,11 +251,11 @@ class Voice {
     return callThisPc<void>("voice_mute", { on });
   }
 
-  /** The talk so far ("Hey Qaxco" and its follow-ups), so a follow-up question is understood; cleared when quiet. */
+  /** The talk so far ("Hey Jagnar" and its follow-ups), so a follow-up question is understood; cleared when quiet. */
   history: { user: string; said: string }[] = [];
 
   /**
-   * What words said after "Hey Qaxco" ask for, by their meaning (any language), in one model call: an answer said
+   * What words said after "Hey Jagnar" ask for, by their meaning (any language), in one model call: an answer said
    * out loud (the usual), reading the chat's replies aloud switched on or off, or a message the user wants in the
    * chat (written there, or work for the agent). Nothing goes to the chat unless the user asks for it.
    */

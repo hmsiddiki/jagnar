@@ -15,31 +15,37 @@ fn threads() -> i32 {
     std::thread::available_parallelism().map(|n| (n.get() / 2).clamp(1, 4) as i32).unwrap_or(2)
 }
 
-/// The name, Qaxco, said "KAX-co" or "KWAX-co", as the listeners write it (measured 2026-12-01 with Whisper,
-/// Parakeet and Omnilingual, close and from a distance): Caxco, CAXCO, Casco, Cascow, Catsco, Capsco, Quaxco,
-/// Quacksco, "Quacks go", "Cax go", Kaksko, Taxco. Its shape: a K or T sound (or KW), an A, E or O, an X-like
-/// cluster (x, ks, cks, s, st, ts, ps), another K sound, a short end. Owner (2026-12-01): as wide as it can be, so
-/// "Costco", "Cosco" and "Kosko" wake it too.
+/// The name, Jagnar, said "JAG-nar", as the listeners write it (measured 2026-12-01 with Whisper, Parakeet and
+/// Omnilingual, close and from a distance): Jagner, Jagnair, Jagnaar, Jugnar, Jucknar, Jackner, Jackno, Jegnar,
+/// Jegnam, Jagna, Jagma, Jinar, Jainar, JnR, J-Narm, Jangar, Janger, Jaguar, "Jag nar", "Ja Ignar". Its shapes: a J,
+/// a short vowel, a G or K sound, an N (or M), a short end; or the G dropped with the R kept (Jinar, JnR); or the N
+/// and G swapped (Jangar). Owner: as wide as it can be, so Jaguar wakes it too.
 fn name_word(w: &str) -> bool {
     use std::sync::OnceLock;
     static LATIN: OnceLock<regex::Regex> = OnceLock::new();
     static BENGALI: OnceLock<regex::Regex> = OnceLock::new();
     let latin = LATIN.get_or_init(|| {
-        regex::Regex::new(r"^(?:qu|kw|[kcgqt])h?[aeo]+(?:x+[sk]*|c?k?s+t?|[tp]s)[kcgq]+[aeiouwyr]*[a-z]{0,2}$").unwrap()
+        regex::Regex::new(
+            r"^j(?:[aeiu]{0,2}(?:gg?|ck|k)[nm]+[aeiou]{0,2}[rm]?|[aeiu]{0,2}n+[ae]{0,2}r+m?|[aeiu]ng[ae]r|aguar)$",
+        )
+        .unwrap()
     });
     if w.len() <= 12 && latin.is_match(w) {
         return true;
     }
-    // Bengali script (Omnilingual writes Bangla speech in it): the consonants only, K (K) S K: ক্যাক্সকো, কাক্সকো, কাসকো.
-    let bengali = BENGALI.get_or_init(|| regex::Regex::new(r"^[কখগ]ক?[সশষ]+[কগখ]$").unwrap());
+    // Bengali script (Omnilingual writes Bangla speech in it): the consonants only, J (G) N R: জাগনার, জ্যাগনার,
+    // জগনার. Without the G the R must stay, so "জন" (people) does not wake it.
+    let bengali = BENGALI.get_or_init(|| regex::Regex::new(r"^[জঝ](?:[গকঘ]ন+[রম]?|ন+র)$").unwrap());
     let skeleton: String = w.chars().filter(|c| matches!(c, 'ক'..='হ') && *c != 'য').collect();
     !skeleton.is_empty() && bengali.is_match(&skeleton)
 }
 
-/// A greeting written together with what follows ("haykaxco", "heyquaxsko", "hayquaks go": Omnilingual leaves no
-/// space there): what follows it.
+/// A greeting written together with what follows ("hayjagnar", "hejagnar", "HJNAR": Omnilingual and Whisper leave
+/// no space there): what follows it.
 fn after_glued_greeting(w: &str) -> Option<&str> {
-    ["hey", "hay", "hai", "hei", "he", "ha", "hi"].iter().find_map(|g| w.strip_prefix(g).filter(|r| r.chars().count() >= 2))
+    ["hey", "hay", "hai", "hei", "he", "ha", "hi", "h"]
+        .iter()
+        .find_map(|g| w.strip_prefix(g).filter(|r| r.chars().count() >= 2))
 }
 
 fn distance(a: &str, b: &str) -> usize {
@@ -81,7 +87,8 @@ fn word_char(c: char) -> bool {
 fn is_greeting(w: &str) -> bool {
     matches!(
         w,
-        "hey" | "hi" | "hay" | "heh" | "hai" | "hei" | "he" | "ha" | "pay" | "ok" | "okay" | "hello" | "a" | "eh"
+        "hey" | "hi" | "hay" | "heh" | "hai" | "hei" | "he" | "ha" | "h" | "hik" | "hick" | "pay" | "ok" | "okay"
+            | "hello" | "a" | "eh"
             | "হে" | "হেই" | "হাই" | "এই" | "ওকে"
     )
 }
@@ -127,8 +134,8 @@ pub fn wake_split(text: &str) -> Option<String> {
     };
     // Without a greeting only the name as one word counts, so ordinary speech is not taken.
     let spans = if start == 1 { 3 } else { 1 };
-    // The shortest match first, so the word after the name stays the user's ("Kaxco. I want..."); a name the listener
-    // split in pieces ("Quacks go") still matches whole, as its first pieces alone do not.
+    // The shortest match first, so the word after the name stays the user's ("Jagnar. I want..."); a name the listener
+    // split in pieces ("Jag nar") still matches whole, as its first pieces alone do not.
     for n in 1..=spans {
         if start + n > words.len() {
             continue;
@@ -436,42 +443,64 @@ mod tests {
 
     #[test]
     fn the_wake_word_is_found_in_the_ways_the_listeners_write_it() {
-        // Written by Whisper, Parakeet and Omnilingual for "Hey Kaxco" / "Hey Quaxco" (measured 2026-12-01).
-        assert_eq!(wake_split("Hey Caxco, how many files are in this project?").as_deref(), Some("how many files are in this project?"));
-        assert_eq!(wake_split("Hey CAXCO. Open the last chat.").as_deref(), Some("Open the last chat."));
-        assert_eq!(wake_split("Hey CASCO, how many files").as_deref(), Some("how many files"));
-        assert_eq!(wake_split("Hey Cascow, how many files").as_deref(), Some("how many files"));
-        assert_eq!(wake_split("Hey Catsco, how many files").as_deref(), Some("how many files"));
-        assert_eq!(wake_split("Hey Capsco, open the last chapter").as_deref(), Some("open the last chapter"));
-        assert_eq!(wake_split("Hey Quaxco what is running now?").as_deref(), Some("what is running now?"));
-        assert_eq!(wake_split("Hey Quacksco, what is running now?").as_deref(), Some("what is running now?"));
-        assert_eq!(wake_split("Hey Quacks, go what is running now?").as_deref(), Some("what is running now?"));
-        assert_eq!(wake_split("Hey Cax go open my project.").as_deref(), Some("open my project."));
-        assert_eq!(wake_split("Hey CAXCo, open my project.").as_deref(), Some("open my project."));
-        assert_eq!(wake_split("haykaxco how many files are in this project").as_deref(), Some("how many files are in this project"));
-        assert_eq!(wake_split("hakaxko open the last chat").as_deref(), Some("open the last chat"));
-        assert_eq!(wake_split("heyquaxsko what is running").as_deref(), Some("what is running"));
-        assert_eq!(wake_split("hay caks co opened my project").as_deref(), Some("opened my project"));
-        assert_eq!(wake_split("hayquaks go what his running now").as_deref(), Some("what his running now"));
-        assert_eq!(wake_split("pay catsco how many files are in this project").as_deref(), Some("how many files are in this project"));
-        assert_eq!(wake_split("Hey Qaxco.").as_deref(), Some(""));
-        assert_eq!(wake_split("Kaxco what is running").as_deref(), Some("what is running"));
-        assert_eq!(wake_split("Hey Kaxco. I want to brief you.").as_deref(), Some("I want to brief you."));
-        // As wide as it can be (owner): the Costco-like ways and Taxco wake it too.
-        assert_eq!(wake_split("Hey Costco, open my project.").as_deref(), Some("open my project."));
-        assert_eq!(wake_split("hakosko opened my project").as_deref(), Some("opened my project"));
-        assert_eq!(wake_split("haycosco open my project").as_deref(), Some("open my project"));
-        assert_eq!(wake_split("Hey, Taxco. Open the last chapter").as_deref(), Some("Open the last chapter"));
-        assert_eq!(wake_split("Hey Cascale, how many files").as_deref(), Some("how many files"));
+        // Written by Whisper, Parakeet and Omnilingual for "Hey Jagnar" (measured 2026-12-01).
+        let heard = [
+            "Hey Jagnar, how many files are in this project?",
+            "Hey Jagner, how many files are in this project?",
+            "Hey Jagnair, how many files are in this project?",
+            "Hey Jagnaar how many files are in this project?",
+            "Hey, Jugnar, how many files are in this project?",
+            "Hick Jucknar, how many files are in this project?",
+            "hay jackner how many files are in this project",
+            "Hey Jackno. how many files are in this project?",
+            "hay jegnar how many files are in this project",
+            "pay jegnam how many files are in this project",
+            "Hey Jagna, how many files are in this project?",
+            "Hey, Jagma. how many files are in this project?",
+            "Hey Jinar, how many files are in this project?",
+            "Hey Jainar, how many files are in this project?",
+            "Hey JnR, how many files are in this project?",
+            "Hey J-Narm, how many files are in this project?",
+            "ha jinr how many files are in this project",
+            "h jinar how many files are in this project",
+            "HJNAR how many files are in this project",
+            "Hey Jag Nar, how many files are in this project?",
+            "hey jag nar how many files are in this project",
+            "Heyja Ignar how many files are in this project",
+            "Hey J Ignar, how many files are in this project?",
+            "hayjagnar how many files are in this project",
+            "hejagnar how many files are in this project",
+            "Jagnar how many files are in this project",
+            "Jangar how many files are in this project",
+            "Janger how many files are in this project",
+            "Jaguar how many files are in this project",
+        ];
+        for h in heard {
+            assert_eq!(wake_split(h).as_deref().map(|r| r.trim_end_matches('?')), Some("how many files are in this project"), "{h}");
+        }
+        assert_eq!(wake_split("Hey Jagnar.").as_deref(), Some(""));
+        assert_eq!(wake_split("Hey Jagnar. I want to brief you.").as_deref(), Some("I want to brief you."));
         // Bangla, written in Bengali script.
-        assert_eq!(wake_split("হেই ক্যাক্সকো, কয়টা ফাইল আছে").as_deref(), Some("কয়টা ফাইল আছে"));
-        assert_eq!(wake_split("হে কাক্সকো").as_deref(), Some(""));
+        assert_eq!(wake_split("হেই জাগনার, কয়টা ফাইল আছে").as_deref(), Some("কয়টা ফাইল আছে"));
+        assert_eq!(wake_split("হে জ্যাগনার").as_deref(), Some(""));
+        assert_eq!(wake_split("এই জগনার").as_deref(), Some(""));
     }
 
     #[test]
     fn other_words_do_not_wake_it() {
+        assert_eq!(wake_split("Hey John, open the project."), None);
+        assert_eq!(wake_split("Hey Jane, open my project."), None);
+        assert_eq!(wake_split("Hey junior"), None);
+        assert_eq!(wake_split("Hey Johnny"), None);
+        assert_eq!(wake_split("Hey Jack, open the file"), None);
+        assert_eq!(wake_split("Hey Jack and Nora"), None);
+        assert_eq!(wake_split("Jam"), None);
+        assert_eq!(wake_split("Join the call"), None);
+        assert_eq!(wake_split("Jungle"), None);
+        assert_eq!(wake_split("Hey Ginger"), None);
+        assert_eq!(wake_split("হেই জন"), None);
+        assert_eq!(wake_split("Hey Costco, open my project."), None);
         assert_eq!(wake_split("Hey Pascal, open the project."), None);
-        assert_eq!(wake_split("Hey Fasco, open my project."), None);
         assert_eq!(wake_split("Hey, Taro"), None);
         assert_eq!(wake_split("Hey Canvas"), None);
         assert_eq!(wake_split("Hey can you see this"), None);

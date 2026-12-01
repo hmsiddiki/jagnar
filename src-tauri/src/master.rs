@@ -1844,7 +1844,7 @@ impl Master {
             }
             "voice_try" => self
                 .voice
-                .send(&json!({"cmd": "speak", "id": "try", "text": "Hello! This is how I sound. Say Hey Qaxco when you need me.", "then_listen": false}))
+                .send(&json!({"cmd": "speak", "id": "try", "text": "Hello! This is how I sound. Say Hey Jagnar when you need me.", "then_listen": false}))
                 .map(|()| Value::Null),
             "voice_stop" => self.voice.send(&json!({"cmd": "stop"})).map(|()| Value::Null),
             // The voice's answer from the paid agent when no free models are set up (the window asks).

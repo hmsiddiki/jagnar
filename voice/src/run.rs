@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 #[derive(Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Settings {
-    /// Listen for "Hey Qaxco".
+    /// Listen for "Hey Jagnar".
     pub wake: bool,
     /// The microphone's name; empty = the system's default.
     pub mic: String,
@@ -53,7 +53,7 @@ pub struct Settings {
     /// How long a pause ends what the user says (ms). Shorter pauses are part of the same talk, so a long brief of
     /// several minutes is heard whole.
     pub pause_ms: u64,
-    /// How the user's own "Hey Qaxco" is written by the listener, taught in Settings (see engine::taught_wake).
+    /// How the user's own "Hey Jagnar" is written by the listener, taught in Settings (see engine::taught_wake).
     pub wake_words: Vec<String>,
     /// The silence that ends what the user is saying.
     pub end_silence: f32,

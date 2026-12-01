@@ -128,11 +128,13 @@ fn main() {
         };
         let tts = OfflineTts::create(&c).expect("tts");
         for (sid, text) in [
-            (0, "Hey Kaxco, how many files are in this project?"),
-            (6, "Hey Kaxco. Open the last chat and read me the summary."),
-            (3, "Hey Quaxco, what is running now?"),
-            (8, "Hey Kacksco, open my project."),
-            (1, "Hey Costco, open my project."),
+            (0, "Hey Jagnar, how many files are in this project?"),
+            (6, "Hey Jagnar. Open the last chat and read me the summary."),
+            (3, "Hey Jagnar, what is running now?"),
+            (8, "Hey Jaagnar, open my project."),
+            (1, "Jagnar, open my project."),
+            (2, "Hey Jugnar, what is running now?"),
+            (4, "Hey Jag Nar, open the last chapter."),
         ] {
             let mut extra = std::collections::HashMap::new();
             extra.insert("lang".to_string(), serde_json::json!("en"));
