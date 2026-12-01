@@ -151,11 +151,11 @@ pub fn answer(data: &Path, system: &str, prompt: &str, mut on_text: impl FnMut(&
         let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
         match v["type"].as_str() {
             Some("stream_event") => {
-                if v["event"]["delta"]["type"] == "text_delta" {
-                    if let Some(t) = v["event"]["delta"]["text"].as_str() {
-                        text.push_str(t);
-                        on_text(&text);
-                    }
+                if v["event"]["delta"]["type"] == "text_delta"
+                    && let Some(t) = v["event"]["delta"]["text"].as_str()
+                {
+                    text.push_str(t);
+                    on_text(&text);
                 }
             }
             Some("result") => {
@@ -230,9 +230,135 @@ pub fn plain(text: &str) -> String {
     text.chars().filter(|c| !matches!(c, '*' | '_' | '#' | '`' | '>')).collect()
 }
 
+// OWNER IDEA (2026-12-02): who thinks for the voice is chosen per machine (Settings, Voice): Claude Code kept warm, a
+// model on this computer (Ollama), or the free online models. Jagnar suggests one from the computer's own memory and
+// graphics card; it never forces it.
+
+/// A model in this computer's Ollama, with its size on disk (GB).
+#[derive(Debug, Clone, serde::Serialize, PartialEq)]
+pub struct LocalModel {
+    pub name: String,
+    pub gb: f64,
+}
+
+/// The biggest model kept for a voice: bigger ones answer too slowly to talk with.
+const VOICE_MODEL_MAX_GB: f64 = 6.0;
+
+/// What to suggest: ("local", model, why), ("claude", "", why) or ("free", "", why). A local model is suggested only
+/// when it fits on the graphics card (`card_gb`: an NVIDIA/AMD card's own memory, or the part of an Apple chip's
+/// shared memory models can use); on the processor alone it answers too slowly for talk.
+pub fn suggest(claude: bool, models: &[LocalModel], card_gb: f64) -> (String, String, String) {
+    let fits = |m: &&LocalModel| m.gb <= VOICE_MODEL_MAX_GB && m.gb * 1.25 + 1.0 <= card_gb * 0.9;
+    if let Some(m) = models.iter().filter(fits).max_by(|a, b| a.gb.total_cmp(&b.gb)) {
+        return (
+            "local".into(),
+            m.name.clone(),
+            format!(
+                "{} fits on this computer's graphics card ({card_gb:.0} GB): quick answers, free, nothing sent away.",
+                m.name
+            ),
+        );
+    }
+    let no_local = if models.is_empty() {
+        "No model is in Ollama here"
+    } else {
+        "No Ollama model here fits on the graphics card (on the processor alone it answers slowly)"
+    };
+    if claude {
+        ("claude".into(), String::new(), format!("{no_local}; Claude Code is installed and answers in about a second."))
+    } else {
+        ("free".into(), String::new(), format!("{no_local}; the free models set up in Settings, Models answer."))
+    }
+}
+
+fn ollama_at(url: &str) -> crate::llm::Endpoint {
+    let url = if url.trim().is_empty() { "http://127.0.0.1:11434" } else { url.trim() };
+    crate::llm::Endpoint { id: "ollama".into(), kind: crate::llm::Kind::Ollama, url: url.into(), key: None }
+}
+
+/// The chat models in this computer's Ollama (empty when it is not running here).
+pub fn local_models(url: &str) -> Vec<LocalModel> {
+    let ep = ollama_at(url);
+    if !ep.is_local() {
+        return Vec::new();
+    }
+    crate::llm::list_models(&ep, false)
+        .map(|l| {
+            l.into_iter()
+                .map(|m| LocalModel { name: m.name, gb: (m.size as f64 / 1e9 * 10.0).round() / 10.0 })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The local model is loaded now (the user woke the voice), so the answer does not wait for it.
+pub fn warm_local(url: &str, model: &str) {
+    let body = serde_json::json!({"model": model, "keep_alive": "30m"});
+    let _ = crate::llm::post(&ollama_at(url), "/api/generate", &body, Duration::from_secs(120));
+}
+
+/// One answer from the local model, streamed like the warm session's: `on_text` gets the whole text so far.
+pub fn answer_local(url: &str, model: &str, system: &str, prompt: &str, mut on_text: impl FnMut(&str)) -> Result<String, String> {
+    let ep = ollama_at(url);
+    let mut body = serde_json::json!({
+        "model": model,
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+        "stream": true,
+        // A voice answer cannot wait for a model's long thinking; the reply is one JSON object.
+        "think": false,
+        "format": "json",
+        "keep_alive": "30m",
+        "options": {"num_ctx": 6144},
+    });
+    let mut text = String::new();
+    let mut call = |body: &Value, text: &mut String| {
+        text.clear();
+        crate::llm::streamed(&ep, "/api/chat", body, ANSWER_LIMIT, &mut |piece: &str| {
+            text.push_str(piece);
+            on_text(text);
+        })
+    };
+    let v = match call(&body, &mut text) {
+        // A model that cannot be told not to think: asked again without it.
+        Err(e) if e.reason.to_lowercase().contains("think") => {
+            if let Some(o) = body.as_object_mut() {
+                o.remove("think");
+            }
+            call(&body, &mut text)
+        }
+        other => other,
+    }
+    .map_err(|e| e.reason)?;
+    let full = v["message"]["content"].as_str().unwrap_or("").to_string();
+    if full.trim().is_empty() { Err(format!("{model} gave no answer.")) } else { Ok(full) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn m(name: &str, gb: f64) -> LocalModel {
+        LocalModel { name: name.into(), gb }
+    }
+
+    #[test]
+    fn a_local_model_is_suggested_only_when_it_fits_on_the_card() {
+        let models = [m("qwen3:4b", 2.5), m("qwen3:14b", 9.3), m("tiny:1b", 0.8)];
+        // 6 GB card: the 4b model fits with its room (2.5 * 1.25 + 1.0 = 4.1 GB of 5.4), the 14b never.
+        let (kind, model, _) = suggest(true, &models, 6.0);
+        assert_eq!((kind.as_str(), model.as_str()), ("local", "qwen3:4b"));
+        // 4 GB card (This PC's RTX 3050 Ti, measured 2026-12-02: qwen3:4b took 4.15 GB loaded, half of it on the
+        // processor, 5.7 s to the first words): only the tiny one.
+        assert_eq!(suggest(true, &models, 4.0).1, "tiny:1b");
+        // 1.5 GB card: none fits.
+        assert_eq!(suggest(true, &models, 1.5).0, "claude");
+        // 24 GB card: the 14b is too slow for talk, the biggest under the cap wins.
+        assert_eq!(suggest(false, &models, 24.0).1, "qwen3:4b");
+        // No card: Claude Code when installed, else the free models.
+        assert_eq!(suggest(true, &models, 0.0).0, "claude");
+        assert_eq!(suggest(false, &models, 0.0).0, "free");
+        assert!(suggest(false, &[], 0.0).2.starts_with("No model is in Ollama here"));
+    }
 
     #[test]
     fn the_say_of_an_answer_is_read_while_it_is_written() {
@@ -256,6 +382,40 @@ mod tests {
         let bn = "এটা চার। আর";
         assert_eq!(&bn[..sentences_end(bn)], "এটা চার।");
         assert_eq!(sentences_end("Version 1.5 is out"), 0);
+    }
+}
+
+#[cfg(test)]
+mod live_local {
+    /// The voice thinking with a model in this computer's Ollama (JAGNAR_VOICE_MODEL, default qwen3:4b): two
+    /// questions, the second with the model loaded; the say is streamed.
+    /// cargo test --lib voice_think::live_local -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn a_local_model_answers_and_streams_the_say() {
+        let model = std::env::var("JAGNAR_VOICE_MODEL").unwrap_or_else(|_| "qwen3:4b".into());
+        let system = r#"Reply with one JSON object only: {"do":"answer","say":"..."}: short plain spoken words."#;
+        println!("thinkers here: {:?}", super::local_models(""));
+        super::warm_local("", &model);
+        for q in ["What is 2 plus 2? Answer in two short sentences.", "And 3 times 3? Two short sentences."] {
+            let t = std::time::Instant::now();
+            let mut first = None;
+            let mut parts = Vec::new();
+            let mut said = 0;
+            let raw = super::answer_local("", &model, system, q, |text| {
+                if let Some((say, done)) = super::say_so_far(text) {
+                    let end = if done { say.len() } else { super::sentences_end(&say) };
+                    if end > said {
+                        first.get_or_insert(t.elapsed());
+                        parts.push(say[said..end].to_string());
+                        said = end;
+                    }
+                }
+            })
+            .unwrap();
+            println!("{q} -> first words {:?}, all {:?}: {parts:?} / {raw}", first, t.elapsed());
+            assert!(!parts.is_empty(), "nothing streamed: {raw}");
+        }
     }
 }
 

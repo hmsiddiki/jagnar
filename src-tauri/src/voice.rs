@@ -579,6 +579,8 @@ pub fn settings_of(all: &serde_json::Map<String, Value>) -> Value {
         "end_silence": 0.9,
         "read_replies": false,
         "stay": false,
+        "thinker": "",
+        "thinker_model": "",
         "user_name": "",
         "wake_words": [],
         "wake_name": "",

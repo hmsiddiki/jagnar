@@ -1866,16 +1866,37 @@ impl Master {
             "voice_think" => to(crate::voice::think_with_agent(&self.dir, &s(args, "system"), &s(args, "prompt"))),
             // S2: the voice was woken; its thinking session starts while the user talks.
             "voice_warm" => {
-                if crate::voice_think::possible() {
+                // "local": the chosen Ollama model is loaded instead (who thinks: Settings, Voice).
+                if s(args, "via") == "local" {
+                    let (url, model) = (s(args, "url"), s(args, "model"));
+                    std::thread::spawn(move || crate::voice_think::warm_local(&url, &model));
+                } else if crate::voice_think::possible() {
                     let (dir, system) = (self.dir.clone(), s(args, "system"));
                     std::thread::spawn(move || crate::voice_think::warm_up(&dir, &system));
                 }
                 Ok(Value::Null)
             }
-            // S2/S3: the answer from the warm session, its "say" spoken sentence by sentence while it is written.
-            // Gives {raw, spoken}; without Claude Code an error, and the window asks its free models instead.
+            // Who can think for the voice here, and what Jagnar suggests (from the graphics card's memory).
+            "voice_thinkers" => {
+                let claude = crate::voice_think::possible();
+                let models = crate::voice_think::local_models(&s(args, "url"));
+                let m = crate::machine::detect();
+                let card = m.gpu.as_ref().map(|g| g.vram_gb).unwrap_or(0.0);
+                let (kind, model, why) = crate::voice_think::suggest(claude, &models, card);
+                Ok(json!({
+                    "claude": claude,
+                    "models": models,
+                    "cardGb": card,
+                    "ramGb": m.ram_gb,
+                    "suggest": {"kind": kind, "model": model, "why": why},
+                }))
+            }
+            // S2/S3: the answer from the warm session (or the local model with "via":"local"), its "say" spoken
+            // sentence by sentence while it is written. Gives {raw, spoken}; without a thinker here an error, and the
+            // window asks its free models instead.
             "voice_answer" => {
-                if !crate::voice_think::possible() {
+                let local = s(args, "via") == "local";
+                if !local && !crate::voice_think::possible() {
                     return Err("no warm thinker here".into());
                 }
                 let (id, then_listen) = (s(args, "id"), b(args, "thenListen"));
@@ -1883,7 +1904,8 @@ impl Master {
                 let mut started = false;
                 let started_at = std::time::Instant::now();
                 let mut first_words_ms = 0u128;
-                let raw = crate::voice_think::answer(&self.dir, &s(args, "system"), &s(args, "prompt"), |text| {
+                let (system, prompt) = (s(args, "system"), s(args, "prompt"));
+                let mut speak_so_far = |text: &str| {
                     let Some((say, done)) = crate::voice_think::say_so_far(text) else { return };
                     let end = if done { say.len() } else { crate::voice_think::sentences_end(&say) };
                     if end <= said {
@@ -1898,7 +1920,12 @@ impl Master {
                         json!({"cmd": "speak", "id": id, "text": part, "then_listen": then_listen, "more": !done})
                     };
                     started = self.voice.send(&cmd).is_ok() || started;
-                })?;
+                };
+                let raw = if local {
+                    crate::voice_think::answer_local(&s(args, "url"), &s(args, "model"), &system, &prompt, &mut speak_so_far)
+                } else {
+                    crate::voice_think::answer(&self.dir, &system, &prompt, &mut speak_so_far)
+                }?;
                 if started {
                     // The last words, in case the answer's end was never seen as complete.
                     let _ = self.voice.send(&json!({"cmd": "more", "id": id, "text": "", "last": true}));

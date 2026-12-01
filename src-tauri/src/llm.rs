@@ -153,7 +153,12 @@ fn http(timeout: Duration) -> ureq::Agent {
     )
 }
 
-fn post(ep: &Endpoint, path: &str, body: &Value, timeout: Duration) -> Result<Value, Failure> {
+pub(crate) fn post(
+    ep: &Endpoint,
+    path: &str,
+    body: &Value,
+    timeout: Duration,
+) -> Result<Value, Failure> {
     let res = send(ep, path, body, timeout)?;
     json_answer(ep, res)
 }
@@ -292,7 +297,7 @@ fn to_ollama(messages: &[Value]) -> Vec<Value> {
 /// Reads a streamed answer and puts it together in the shape of a whole one, passing text on as it arrives.
 /// Ollama sends JSON lines; OpenAI-compatible servers send "data: {...}" events. A server that ignores the stream
 /// request and answers in one piece works too.
-fn streamed(
+pub(crate) fn streamed(
     ep: &Endpoint,
     path: &str,
     body: &Value,

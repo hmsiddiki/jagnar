@@ -13,6 +13,7 @@
     SPEAK_LANGS,
     LISTEN_LANGS,
     type VoiceSettings,
+    type VoiceThinkers,
   } from "$lib/stores/voice.svelte";
 
   // Teach it my voice: the user says "Hey Jagnar" five times (close, and from where they sit); how the listener writes
@@ -33,7 +34,30 @@
       voice.error = String(e);
     }
   }
-  onMount(() => void loadKeys());
+  // Who thinks for the voice (owner 2026-12-02): what This PC has, and what Jagnar suggests (never forced).
+  let thinkers = $state<VoiceThinkers | null>(null);
+  onMount(() => {
+    void loadKeys();
+    void voice
+      .thinkers()
+      .then((t) => (thinkers = t))
+      .catch(() => {});
+  });
+  /** The setting as one choice: "", "claude", "free" or "local:<model>". */
+  function thinkerOf(v: VoiceSettings): string {
+    return v.thinker === "local" && v.thinker_model
+      ? `local:${v.thinker_model}`
+      : v.thinker === "local"
+        ? ""
+        : (v.thinker ?? "");
+  }
+  function setThinker(choice: string) {
+    if (choice.startsWith("local:")) void set({ thinker: "local", thinker_model: choice.slice(6) });
+    else void set({ thinker: choice as VoiceSettings["thinker"], thinker_model: "" });
+  }
+  let suggested = $derived(
+    !thinkers ? "" : thinkers.suggest.kind === "local" ? `local:${thinkers.suggest.model}` : thinkers.suggest.kind,
+  );
 
   let teaching = $state(false);
   let taught = $state<string[]>([]);
@@ -233,6 +257,31 @@
         </span>
         <input type="checkbox" checked={!!s.stay} onchange={(e) => set({ stay: e.currentTarget.checked })} />
       </label>
+      <div class="row">
+        <span>
+          <strong>Who thinks for the voice</strong>
+          <span class="muted">
+            {#if thinkers}Suggested here: {thinkers.suggest.why}{:else}Your choice; Jagnar only suggests.{/if}
+            {#if suggested && thinkerOf(s) !== suggested}
+              <button type="button" class="link" onclick={() => setThinker(suggested)}>Use the suggestion</button>
+            {/if}
+          </span>
+        </span>
+        <select value={thinkerOf(s)} onchange={(e) => setThinker(e.currentTarget.value)}>
+          <option value="">Automatic (Claude Code when installed, else free models)</option>
+          <option value="claude"
+            >Claude Code, kept warm{thinkers && !thinkers.claude ? " (not installed here)" : ""}</option
+          >
+          {#each thinkers?.models ?? [] as m (m.name)}
+            <option value={`local:${m.name}`}>On this computer: {m.name} ({m.gb} GB)</option>
+          {/each}
+          {#if s.thinker === "local" && s.thinker_model && !thinkers?.models.some((m) => m.name === s.thinker_model)}
+            <option value={`local:${s.thinker_model}`}>On this computer: {s.thinker_model} (not found in Ollama)</option
+            >
+          {/if}
+          <option value="free">The free models (Settings, Models)</option>
+        </select>
+      </div>
       <div class="row">
         <span>
           <strong>While it listens, show</strong>
@@ -504,6 +553,16 @@
 
   .muted {
     color: var(--qx-text-secondary);
+  }
+
+  .link {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--qx-accent, #3b82f6);
+    cursor: pointer;
+    font: inherit;
+    text-decoration: underline;
   }
 
   .bar {

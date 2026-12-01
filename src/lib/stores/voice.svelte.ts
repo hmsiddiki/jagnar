@@ -28,6 +28,10 @@ export type VoiceSettings = {
   read_replies: boolean;
   /** Keep listening (a long conversation): no "Hey Jagnar" needed and quiet never ends it, until the user says stop. */
   stay?: boolean;
+  /** Who thinks for the voice: "" (Claude Code kept warm when installed, else the free models), "claude", "local"
+   * (a model in this computer's Ollama, `thinker_model`) or "free" (the free models in Settings, Models). */
+  thinker?: "" | "claude" | "local" | "free";
+  thinker_model?: string;
   /** What it calls the user when woken ("Yes, boss?"). */
   user_name: string;
   /** How the listener writes the user's own "Hey Jagnar" (taught in Settings, Voice). */
@@ -68,6 +72,14 @@ export type VoiceStatus = {
 };
 
 export type VoiceEvent = { ev: string; [k: string]: unknown };
+
+export type VoiceThinkers = {
+  claude: boolean;
+  models: { name: string; gb: number }[];
+  cardGb: number;
+  ramGb: number;
+  suggest: { kind: "local" | "claude" | "free"; model: string; why: string };
+};
 
 /** The default voices' names (Supertonic 3: five female, five male). */
 export const VOICE_NAMES = ["F1", "F2", "F3", "F4", "F5", "M1", "M2", "M3", "M4", "M5"];
@@ -309,7 +321,21 @@ class Voice {
    */
   /** S2: the thinking session starts while the user is still talking (woken by name or the microphone button). */
   warm(): void {
-    void callThisPc<void>("voice_warm", { system: VOICE_SYSTEM }).catch(() => {});
+    void callThisPc<void>("voice_warm", { system: VOICE_SYSTEM, ...this.#thinker() }).catch(() => {});
+  }
+
+  /**
+   * Who thinks for the voice (Settings, Voice; owner 2026-12-02): "local" with its Ollama model, else nothing (the
+   * warm Claude Code session, or the free models; "free" skips Claude Code).
+   */
+  #thinker(): { via?: "local"; model?: string } {
+    const s = this.status?.settings;
+    return s?.thinker === "local" && s.thinker_model ? { via: "local", model: s.thinker_model } : {};
+  }
+
+  /** Who can think for the voice on This PC, and the one Jagnar suggests (from its graphics card). */
+  thinkers(): Promise<VoiceThinkers> {
+    return callThisPc<VoiceThinkers>("voice_thinkers", {});
   }
 
   /** How long the last answers took (S1): until the first words were spoken, and in all. */
@@ -335,9 +361,11 @@ The user says now: ${text}`;
     let raw: string;
     let spoken = false;
     try {
-      // S2/S3: the warm Claude Code session first (its answer is spoken while it is written); without Claude Code,
-      // or when it fails, the free models set up in Settings, Models.
+      // S2/S3: the warm Claude Code session first, or the local model when chosen (its answer is spoken while it is
+      // written); without either, when it fails, or with "free models" chosen, the free models set up in Settings,
+      // Models.
       try {
+        if (this.status?.settings.thinker === "free") throw new Error("the free models were chosen");
         const a = await callThisPc<{ raw: string; spoken: boolean; firstWordsMs: number; totalMs: number }>(
           "voice_answer",
           {
@@ -345,6 +373,7 @@ The user says now: ${text}`;
             prompt,
             id: String(Date.now()),
             thenListen: true,
+            ...this.#thinker(),
           },
         );
         raw = a.raw;
@@ -353,8 +382,8 @@ The user says now: ${text}`;
       } catch (warmErr) {
         try {
           raw = (await freeDecide(VOICE_SYSTEM, prompt)).text;
-        } catch {
-          throw warmErr;
+        } catch (freeErr) {
+          throw this.status?.settings.thinker === "free" ? freeErr : warmErr;
         }
       }
     } catch (e) {
