@@ -2640,7 +2640,7 @@ icons=@HOME@/.local/share/icons/hicolor/128x128/apps
 mkdir -p @HOME@/.local/bin "$apps" "$icons"
 ln -sfn "$lib/jagnar" @HOME@/.local/bin/jagnar
 [ -f "$lib/jagnar.png" ] && cp -f "$lib/jagnar.png" "$icons/jagnar.png"
-printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Jagnar' 'Comment=Jagnar' "Exec=\"$lib/jagnar\" %u" 'Icon=jagnar' 'Terminal=false' 'Categories=Development;' 'MimeType=x-scheme-handler/jagnar;' 'StartupWMClass=jagnar' > "$apps/Jagnar.desktop"
+printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Jagnar' 'Comment=Jagnar' "Exec=\"$lib/jagnar\" %u" "Icon=$icons/jagnar.png" 'Terminal=false' 'Categories=Development;' 'MimeType=x-scheme-handler/jagnar;' 'StartupWMClass=jagnar' > "$apps/Jagnar.desktop"
 update-desktop-database "$apps" >/dev/null 2>&1
 xdg-mime default Jagnar.desktop x-scheme-handler/jagnar >/dev/null 2>&1
 "$lib/jagnar" @FLAG@ </dev/null >/dev/null 2>&1 &
