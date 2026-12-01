@@ -31,7 +31,7 @@ const siteBase = "https://download.jagnar.com/releases";
 const host = process.env.JAGNAR_SITE_HOST || "root@relay.jagnar.com";
 const key = process.env.JAGNAR_SITE_KEY || path.join(os.homedir(), ".ssh", "vps_key");
 const siteDir = process.env.JAGNAR_SITE_DIR || "/var/www/download.jagnar.com/web/releases";
-const owner = "web21:client0";
+const owner = "web24:client0";
 
 const latest = JSON.parse(fs.readFileSync(path.join(channelDir, "latest.json"), "utf8"));
 const version = latest.version;
