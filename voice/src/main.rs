@@ -103,10 +103,8 @@ fn main() {
             }
         }
         "say" => run::say(&need_models(), &rest.join(" "), &settings, out_file.as_deref()),
-        "hear" => match rest.first() {
-            Some(f) => run::hear(&need_models(), &PathBuf::from(f), &settings),
-            None => Err("a sound file is needed".into()),
-        },
+        "hear" if rest.is_empty() => Err("a sound file is needed".into()),
+        "hear" => run::hear(&need_models(), &rest.iter().map(PathBuf::from).collect::<Vec<_>>(), &settings),
         _ => Err(format!("unknown command {cmd:?} (version, devices, status, setup, run, say, hear)")),
     };
     if let Err(e) = result {

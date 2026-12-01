@@ -664,13 +664,19 @@ fn idle() -> Mode {
 /// there is the whole piece read, and what was said after the name is returned (empty when the user only woke it).
 fn wake_in(ears: &Ears, piece: &[f32], taught: &[String]) -> Option<engine::Heard> {
     let head_len = (3 * RATE) as usize;
-    let mut head = ears.hear(&piece[..piece.len().min(head_len)]);
-    head.text = engine::without_tags(&head.text);
-    // The user's taught spelling, said alone (a short piece): woken, nothing after it.
-    if piece.len() <= head_len && engine::taught_wake(&head.text, taught) {
-        return Some(engine::Heard { text: String::new(), lang: head.lang });
+    let mut found = None;
+    for mut head in ears.hear_each(&piece[..piece.len().min(head_len)]) {
+        head.text = engine::without_tags(&head.text);
+        // The user's taught spelling, said alone (a short piece): woken, nothing after it.
+        if piece.len() <= head_len && engine::taught_wake(&head.text, taught) {
+            return Some(engine::Heard { text: String::new(), lang: head.lang });
+        }
+        if let Some(rest) = engine::wake_split(&head.text) {
+            found = Some((rest, head));
+            break;
+        }
     }
-    let rest = engine::wake_split(&head.text)?;
+    let (rest, head) = found?;
     if piece.len() <= head_len {
         return Some(engine::Heard { text: rest, lang: head.lang });
     }
@@ -741,18 +747,21 @@ pub fn say(models: &Path, text: &str, s: &Settings, to_file: Option<&Path>) -> R
     Ok(())
 }
 
-/// `hear` test: what is said in a sound file, and whether the wake word is in it.
-pub fn hear(models: &Path, wav: &Path, s: &Settings) -> Result<(), String> {
-    let wave = sherpa_onnx::Wave::read(&wav.to_string_lossy()).ok_or("cannot read the sound file")?;
-    let samples = match sherpa_onnx::LinearResampler::create(wave.sample_rate(), RATE) {
-        Some(r) if wave.sample_rate() != RATE => r.resample(wave.samples(), true),
-        _ => wave.samples().to_vec(),
-    };
+/// `hear` test: what is said in each sound file, and whether the wake word is in it (the listeners load once).
+pub fn hear(models: &Path, wavs: &[std::path::PathBuf], s: &Settings) -> Result<(), String> {
     let ears = Ears::new(models, &s.listen_lang, s.listener == "extended")?;
-    let t = Instant::now();
-    let h = ears.hear(&samples);
-    let ms = t.elapsed().as_millis() as u64;
-    let after = wake_in(&ears, &samples, &s.wake_words).map(|w| w.text);
-    emit(json!({"ev": "heard", "text": h.text, "lang": h.lang, "wake": after.is_some(), "after_wake": after, "ms": ms}));
+    for wav in wavs {
+        let wave = sherpa_onnx::Wave::read(&wav.to_string_lossy()).ok_or("cannot read the sound file")?;
+        let samples = match sherpa_onnx::LinearResampler::create(wave.sample_rate(), RATE) {
+            Some(r) if wave.sample_rate() != RATE => r.resample(wave.samples(), true),
+            _ => wave.samples().to_vec(),
+        };
+        let t = Instant::now();
+        let h = ears.hear(&samples);
+        let ms = t.elapsed().as_millis() as u64;
+        let after = wake_in(&ears, &samples, &s.wake_words).map(|w| w.text);
+        let file = wav.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+        emit(json!({"ev": "heard", "file": file, "text": h.text, "lang": h.lang, "wake": after.is_some(), "after_wake": after, "ms": ms}));
+    }
     Ok(())
 }

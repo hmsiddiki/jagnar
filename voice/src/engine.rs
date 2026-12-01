@@ -16,34 +16,60 @@ fn threads() -> i32 {
 }
 
 /// The name, Jagnar, said "JAG-nar", as the listeners write it (measured 2026-12-01 with Whisper, Parakeet and
-/// Omnilingual, close and from a distance): Jagner, Jagnair, Jagnaar, Jugnar, Jucknar, Jackner, Jackno, Jegnar,
-/// Jegnam, Jagna, Jagma, Jinar, Jainar, JnR, J-Narm, Jangar, Janger, Jaguar, "Jag nar", "Ja Ignar". Its shapes: a J,
-/// a short vowel, a G or K sound, an N (or M), a short end; or the G dropped with the R kept (Jinar, JnR); or the N
-/// and G swapped (Jangar). Owner: as wide as it can be, so Jaguar wakes it too.
+/// Omnilingual: a made voice close and far, and the owner's own voice from the chair): Jagner, Jagnair, Jugnar,
+/// Jucknar, Jackner, Jackno, Jacgner, Jackmer, Jegnar, Jagna, Jagma, Jinar, JnR, Jangar, Jaguar, "Jag nar"; and from
+/// the owner's voice the N heard as L (Jagler, Jaggler, jaglar, Daglan, Dangler) and the J as D or G (Dagner, Diagnos,
+/// Gagner). Its shapes: a J (or D, G, CH), a short vowel, a G or K sound, an N, M or L, a short end; or the G dropped
+/// with the R kept (Jinar, JnR); or N and G swapped (Jangar, Dangler). Owner: as wide as it can be. Words of other
+/// scripts are made Latin first (`latin_of`).
 fn name_word(w: &str) -> bool {
     use std::sync::OnceLock;
     static LATIN: OnceLock<regex::Regex> = OnceLock::new();
-    static BENGALI: OnceLock<regex::Regex> = OnceLock::new();
     let latin = LATIN.get_or_init(|| {
         regex::Regex::new(
-            r"^j(?:[aeiu]{0,2}(?:gg?|ck|k)[nm]+[aeiou]{0,2}[rm]?|[aeiu]{0,2}n+[ae]{0,2}r+m?|[aeiu]ng[ae]r|aguar)$",
+            r"^(?:(?:j|dj|d|g|ch)[aeiu]{0,3}(?:gg?d?|ck|cg|c|k|j|d)[nml]+[aeiou]{0,2}[rmnks]?|j[aeiu]{0,2}n+[ae]{0,2}r+m?|j[aeiu]{1,2}ngl?[ae]r|[dg][aeiu]{1,2}ngl[ae]r|jaguar)$",
         )
         .unwrap()
     });
-    if w.len() <= 12 && latin.is_match(w) {
-        return true;
-    }
-    // Bengali script (Omnilingual writes Bangla speech in it): the consonants only, J (G) N R: জাগনার, জ্যাগনার,
-    // জগনার. Without the G the R must stay, so "জন" (people) does not wake it.
-    let bengali = BENGALI.get_or_init(|| regex::Regex::new(r"^[জঝ](?:[গকঘ]ন+[রম]?|ন+র)$").unwrap());
-    let skeleton: String = w.chars().filter(|c| matches!(c, 'ক'..='হ') && *c != 'য').collect();
-    !skeleton.is_empty() && bengali.is_match(&skeleton)
+    w.len() <= 12 && latin.is_match(w)
 }
 
-/// A greeting written together with what follows ("hayjagnar", "hejagnar", "HJNAR": Omnilingual and Whisper leave
-/// no space there): what follows it.
+/// A word in Latin letters: Omnilingual writes speech in Bengali, Devanagari or Arabic script, often mixed inside
+/// one word ("جagna", "जakनa", "heজiagnar"); the sounds that matter for the name and the greetings are kept, the
+/// rest dropped. Latin letters stay as they are.
+fn latin_of(w: &str) -> String {
+    let mut out = String::new();
+    for c in w.chars() {
+        let s: &str = match c {
+            'a'..='z' | '0'..='9' => {
+                out.push(c);
+                continue;
+            }
+            // Bengali.
+            'জ' => "j", 'ঝ' => "jh", 'গ' => "g", 'ঘ' => "gh", 'ক' => "k", 'খ' => "kh", 'ন' | 'ণ' => "n",
+            'র' | 'ড়' => "r", 'ল' => "l", 'ম' => "m", 'ড' | 'দ' => "d", 'হ' => "h", 'স' | 'শ' | 'ষ' => "s",
+            'অ' | 'আ' | 'া' => "a", 'ই' | 'ঈ' | 'ি' | 'ী' => "i", 'উ' | 'ঊ' | 'ু' | 'ূ' => "u", 'এ' | 'ে' => "e",
+            'ঐ' | 'ৈ' => "oi", 'ও' | 'ো' => "o", 'ং' => "ng",
+            // Devanagari.
+            'ज' => "j", 'झ' => "jh", 'ग' => "g", 'घ' => "gh", 'क' => "k", 'ख' => "kh", 'न' | 'ण' => "n", 'र' => "r",
+            'ल' => "l", 'म' => "m", 'ड' | 'द' => "d", 'ह' => "h", 'स' | 'श' => "s", 'व' => "v",
+            'अ' | 'आ' | 'ा' => "a", 'इ' | 'ई' | 'ि' | 'ी' => "i", 'उ' | 'ऊ' | 'ु' | 'ू' => "u", 'ए' | 'े' => "e",
+            'ऐ' | 'ै' => "ai", 'ओ' | 'ो' => "o", 'ं' => "n",
+            // Arabic and Urdu.
+            'ج' => "j", 'چ' => "ch", 'ک' | 'ك' | 'ق' => "k", 'گ' => "g", 'ن' => "n", 'ر' => "r", 'ل' => "l", 'م' => "m",
+            'ا' | 'آ' | 'ع' => "a", 'ی' | 'ي' | 'ى' => "i", 'ے' => "e", 'ه' | 'ہ' | 'ح' => "h", 'د' | 'ڈ' => "d",
+            'و' => "o", 'ب' => "b", 'س' => "s", 'ش' => "sh",
+            _ => "",
+        };
+        out.push_str(s);
+    }
+    out
+}
+
+/// A greeting written together with what follows ("hayjagnar", "hejagnar", "HJNAR", "rejegnar", "mijagna":
+/// Omnilingual and Whisper leave no space there): what follows it.
 fn after_glued_greeting(w: &str) -> Option<&str> {
-    ["hey", "hay", "hai", "hei", "he", "ha", "hi", "h"]
+    ["hey", "hay", "hai", "hei", "he", "ha", "hi", "re", "mi", "h"]
         .iter()
         .find_map(|g| w.strip_prefix(g).filter(|r| r.chars().count() >= 2))
 }
@@ -69,7 +95,7 @@ fn distance(a: &str, b: &str) -> usize {
 pub fn spelling_of(text: &str) -> Option<String> {
     let words: Vec<String> = text
         .split_whitespace()
-        .map(|w| w.to_lowercase().chars().filter(|c| word_char(*c)).collect::<String>())
+        .map(|w| latin_of(&w.to_lowercase()))
         .filter(|w| !w.is_empty())
         .collect();
     let (first, rest) = words.split_first()?;
@@ -79,17 +105,12 @@ pub fn spelling_of(text: &str) -> Option<String> {
     Some(rest.concat())
 }
 
-/// A letter of a word: also the Bengali vowel signs and hasanta, which are not alphanumeric.
-fn word_char(c: char) -> bool {
-    c.is_alphanumeric() || ('\u{0980}'..='\u{09FF}').contains(&c)
-}
-
 fn is_greeting(w: &str) -> bool {
     matches!(
         w,
+        // "the", "re", "mi", "e", "we", "vey": how the listeners wrote the owner's "Hey" from the chair.
         "hey" | "hi" | "hay" | "heh" | "hai" | "hei" | "he" | "ha" | "h" | "hik" | "hick" | "pay" | "ok" | "okay"
-            | "hello" | "a" | "eh"
-            | "হে" | "হেই" | "হাই" | "এই" | "ওকে"
+            | "hello" | "a" | "eh" | "e" | "the" | "re" | "mi" | "we" | "vey" | "ei" | "oke"
     )
 }
 
@@ -110,7 +131,7 @@ pub fn wake_split(text: &str) -> Option<String> {
         for w in text.split_whitespace() {
             let at = text[pos..].find(w).map(|i| pos + i).unwrap_or(pos);
             pos = at + w.len();
-            let clean: String = w.to_lowercase().chars().filter(|c| word_char(*c)).collect();
+            let clean = latin_of(&w.to_lowercase());
             if !clean.is_empty() {
                 v.push((clean, pos));
             }
@@ -325,6 +346,18 @@ impl Ears {
             (None, None) => Heard { text: String::new(), lang: String::new() },
         }
     }
+
+    /// The start of a piece as each loaded listener writes it, Parakeet first: the wake check tries them all. With the
+    /// language found by itself Omnilingual alone mixed scripts in the name for the owner's voice ("e جagna",
+    /// 2026-12-01) while Parakeet wrote "Hey Jagner".
+    pub fn hear_each(&self, samples: &[f32]) -> Vec<Heard> {
+        let mut all = Vec::new();
+        for r in [&self.parakeet, &self.omni, &self.whisper].into_iter().flatten() {
+            let (text, lang) = decode(r, samples);
+            all.push(Heard { text, lang: if lang.is_empty() { self.lang.clone() } else { lang } });
+        }
+        all
+    }
 }
 
 /// Whisper writes these for noise, breathing or silence; they are not something the user said.
@@ -478,6 +511,18 @@ mod tests {
         for h in heard {
             assert_eq!(wake_split(h).as_deref().map(|r| r.trim_end_matches('?')), Some("how many files are in this project"), "{h}");
         }
+        // The owner's own voice from the chair (2026-12-01), as Parakeet, Whisper and Omnilingual wrote it; Omnilingual
+        // mixes scripts inside the name.
+        let owner = [
+            "The Jackner.", "A Jagler.", "The Jaggler.", "A Jagner.", "Hey, Jagna.", "Diagnos?", "Gagner?", "Daglan.",
+            "Jagler?", "Dagner.", "Hey, Dangler.", "Hey Jagner?", "A Jagna.", "We Jadna", "a Jagdna", "rejegnar",
+            "he jacgner", "mijagna", "e جagna", "hey jackna", "hey جack la", "जakनa", "e jackmer", "mi جagna",
+            "جاجنار", "heজiagnar", "hejeagna", "hey jaglar", "हey جakनa", "e جek nar", "جیکنر", "है जैग ना",
+            "hey jacknar", "he jag nak", "vey jagd na",
+        ];
+        for h in owner {
+            assert_eq!(wake_split(h).as_deref(), Some(""), "{h}");
+        }
         assert_eq!(wake_split("Hey Jagnar.").as_deref(), Some(""));
         assert_eq!(wake_split("Hey Jagnar. I want to brief you.").as_deref(), Some("I want to brief you."));
         // Bangla, written in Bengali script.
@@ -498,6 +543,14 @@ mod tests {
         assert_eq!(wake_split("Join the call"), None);
         assert_eq!(wake_split("Jungle"), None);
         assert_eq!(wake_split("Hey Ginger"), None);
+        assert_eq!(wake_split("Hey danger"), None);
+        assert_eq!(wake_split("Hey Jack"), None);
+        assert_eq!(wake_split("They diagnose the bug"), None);
+        assert_eq!(wake_split("Diagnose this error"), None);
+        assert_eq!(wake_split("We decline"), None);
+        assert_eq!(wake_split("The jacket is blue"), None);
+        assert_eq!(wake_split("A jigsaw"), None);
+        assert_eq!(wake_split("The dignity"), None);
         assert_eq!(wake_split("হেই জন"), None);
         assert_eq!(wake_split("Hey Costco, open my project."), None);
         assert_eq!(wake_split("Hey Pascal, open the project."), None);
