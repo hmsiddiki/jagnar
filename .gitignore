@@ -16,3 +16,11 @@ src-tauri/gen/schemas
 *.key.pub
 voice/target
 voice/target-next
+
+# Private planning: kept on disk only, never on GitHub
+/DEVELOPMENT-TASKLIST.md
+/docs/PLAN-*.md
+/docs/IDEAS-UPCOMING.md
+/docs/MIGRATION-VIEWER.md
+/docs/SITE-MIGRATION.md
+/docs/design/24z3-part-a-map.md
