@@ -42,6 +42,9 @@ pub struct CopyState {
     pub status: String,
     #[serde(default)]
     pub said: String,
+    /// The local web server has an address rule for the real site that the copy's address lacks (empty: none found).
+    #[serde(default)]
+    pub web_rule: String,
 }
 
 /// What the plan screen shows.
@@ -314,6 +317,7 @@ pub fn make(real: &Path, run_id: &str, also: &[String]) -> Result<CopyState, Str
         st.configs.push(l.from.clone());
     }
     st.snapshot = crate::snapshots::take(&copy, also)?.id;
+    st.web_rule = web_rule_note(&real, &copy);
     st.said = format!(
         "The steps work on a copy at {}{}; the work reaches the project only when every step is done.",
         st.copy,
@@ -323,6 +327,10 @@ pub fn make(real: &Path, run_id: &str, also: &[String]) -> Result<CopyState, Str
             format!(" with its own database {}", st.db_copy)
         }
     );
+    if !st.web_rule.is_empty() {
+        st.said.push(' ');
+        st.said.push_str(&st.web_rule);
+    }
     store(&st)?;
     Ok(st)
 }
@@ -357,6 +365,10 @@ pub fn step_note(st: &CopyState) -> String {
         " It is a test: nothing outside the copy is changed (another project's notes or memory, other folders); what would \
          change there is written under the step to look at.",
     );
+    if !st.web_rule.is_empty() {
+        out.push(' ');
+        out.push_str(&st.web_rule);
+    }
     out.push_str(" The real project gets the work only after every step is done.");
     out
 }
@@ -534,6 +546,75 @@ pub fn throw_away(run_id: &str) -> Result<String, String> {
     st.said = "The copy and its database are removed; the project was not changed.".into();
     store(&st)?;
     Ok(st.said)
+}
+
+/// The real site's address rule in a web server's settings text (`location /shop { try_files ... }`), when there is
+/// none for the copy: its line number and the same rule for the copy's folder.
+pub fn web_rule_in(text: &str, real_name: &str, copy_name: &str) -> Option<(usize, String)> {
+    let rule_for = |name: &str| {
+        regex::Regex::new(&format!(
+            r"^\s*location\s+(?:\^~\s+|=\s+)?/{}(?:/)?\s*\{{",
+            regex::escape(name)
+        ))
+        .ok()
+    };
+    let (real_re, copy_re) = (rule_for(real_name)?, rule_for(copy_name)?);
+    if text.lines().any(|l| copy_re.is_match(l)) {
+        return None;
+    }
+    let lines: Vec<&str> = text.lines().collect();
+    let n = lines.iter().position(|l| real_re.is_match(l))?;
+    // The rule to its closing brace (a block over a few lines, as nginx.conf often has it), with the copy's name.
+    let mut rule = Vec::new();
+    for l in lines.iter().skip(n).take(8) {
+        rule.push(l.trim());
+        if l.contains('}') {
+            break;
+        }
+    }
+    let copied = rule
+        .join(" ")
+        .replace(&format!("/{real_name}/"), &format!("/{copy_name}/"))
+        .replace(&format!("/{real_name} "), &format!("/{copy_name} "))
+        .replace(&format!("/{real_name}{{"), &format!("/{copy_name}{{"));
+    Some((n + 1, copied))
+}
+
+/// Gate run 2026-12-03: the copy's short page addresses gave 404 because the local nginx had a rule for the real
+/// folder only. The web server's settings near the project (a `conf/nginx.conf` above it, or /etc/nginx) are read;
+/// when the real site has a rule the copy lacks, the copy's note says so.
+fn web_rule_note(real: &Path, copy: &Path) -> String {
+    let (Some(real_name), Some(copy_name)) = (
+        real.file_name().map(|n| n.to_string_lossy().into_owned()),
+        copy.file_name().map(|n| n.to_string_lossy().into_owned()),
+    ) else {
+        return String::new();
+    };
+    let mut files: Vec<PathBuf> = real
+        .ancestors()
+        .skip(1)
+        .take(4)
+        .map(|a| a.join("conf").join("nginx.conf"))
+        .collect();
+    files.push(PathBuf::from("/etc/nginx/nginx.conf"));
+    for dir in ["/etc/nginx/sites-enabled", "/etc/nginx/conf.d"] {
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            files.extend(rd.flatten().map(|e| e.path()));
+        }
+    }
+    for f in files {
+        let Ok(text) = std::fs::read_to_string(&f) else {
+            continue;
+        };
+        if let Some((line, rule)) = web_rule_in(&text, &real_name, &copy_name) {
+            return format!(
+                "The web server's settings ({}, line {line}) have an address rule for /{real_name} but none for the \
+                 copy's /{copy_name}, so short page addresses on the copy give 404 until the same rule is added: {rule}",
+                f.display()
+            );
+        }
+    }
+    String::new()
 }
 
 #[cfg(test)]

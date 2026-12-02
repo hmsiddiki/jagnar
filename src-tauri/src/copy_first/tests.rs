@@ -346,3 +346,46 @@ fn a_run_that_goes_on_takes_its_unfinished_copy_and_nothing_else() {
     assert!(going_on(&id, &real).is_none());
     assert!(going_on("no-such-copy", &real).is_none());
 }
+
+/// Gate run 2026-12-03: the copy's short addresses gave 404, the local nginx had a rule for the real folder only.
+#[test]
+fn the_real_sites_web_rule_without_one_for_the_copy_is_named_with_the_copys_rule() {
+    let conf = "server {\n  location / {\n  }\n  location /qpfixbase { try_files $uri $uri/ /qpfixbase/index.php?$args; }\n}\n";
+    assert_eq!(
+        web_rule_in(conf, "qpfixbase", "qpfixbase-jagnar-copy"),
+        Some((
+            4,
+            "location /qpfixbase-jagnar-copy { try_files $uri $uri/ /qpfixbase-jagnar-copy/index.php?$args; }".into()
+        ))
+    );
+    // The copy has its own rule already, or the real site has none: nothing to say.
+    let both = format!(
+        "{conf}location /qpfixbase-jagnar-copy {{ try_files $uri /qpfixbase-jagnar-copy/index.php; }}\n"
+    );
+    assert_eq!(
+        web_rule_in(&both, "qpfixbase", "qpfixbase-jagnar-copy"),
+        None
+    );
+    assert_eq!(web_rule_in(conf, "qpgate", "qpgate-jagnar-copy"), None);
+    // A longer name that starts the same is another site.
+    assert_eq!(
+        web_rule_in(
+            "location /qpfixbase2 { }\n",
+            "qpfixbase",
+            "qpfixbase-jagnar-copy"
+        ),
+        None
+    );
+}
+
+#[test]
+fn a_rule_written_as_a_block_is_given_whole() {
+    let conf = "location /qpfixbase {\n\t\ttry_files $uri $uri/ /qpfixbase/index.php?$args;\n}\n";
+    assert_eq!(
+        web_rule_in(conf, "qpfixbase", "qpfixbase-jagnar-copy"),
+        Some((
+            1,
+            "location /qpfixbase-jagnar-copy { try_files $uri $uri/ /qpfixbase-jagnar-copy/index.php?$args; }".into()
+        ))
+    );
+}
