@@ -132,3 +132,16 @@ describe("the talk adds no questions the run can settle itself", () => {
     expect(rules).not.toContain("When an answer opens something new the run will need, add it as a new question.");
   });
 });
+
+describe("a held step's question in the run panel", () => {
+  it("is a talk unless it asks for a login, which keeps the private box", async () => {
+    const { asksForLogin } = await import("./askChat");
+    expect(asksForLogin("Please send an admin username for the copy site and share its password privately")).toBe(true);
+    expect(asksForLogin("Which API key should the run use?")).toBe(true);
+    expect(
+      asksForLogin(
+        "Do you want the test copy's web server changed so its short page addresses can be fully tested, or is the check already done enough?",
+      ),
+    ).toBe(false);
+  });
+});

@@ -208,3 +208,11 @@ export function agreedNotes(questions: AskQuestion[], checkQuestions: number): s
     .filter((q) => q.verdict)
     .map((q) => `Agreed with the owner before the run: ${q.text} -> ${q.verdict}`);
 }
+
+/** A held step's question that asks for a login, password, key or token: answered in the run panel's private box,
+ * never in a talk (its words would go to a model). */
+export function asksForLogin(text: string): boolean {
+  return /\b(password|passphrase|passcode|api[ -]?key|secret key|access token|credentials?|log ?in details|sign[- ]in details|username and password|admin login)\b/i.test(
+    text,
+  );
+}

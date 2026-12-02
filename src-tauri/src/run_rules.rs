@@ -307,7 +307,12 @@ impl Policy {
     }
 
     /// Copy-first: the run works on a copy (see `copy_first::auto_mode_note`).
+    /// A copy run may also delete inside the copy (its own test bed: gate re-run 2026-12-03 left a test plugin folder
+    /// there and asked the owner to delete it); the real project gets the work only once every step is done.
     pub fn with_scratch(mut self, note: Option<(String, String)>) -> Self {
+        if note.is_some() {
+            self.delete_inside = true;
+        }
         self.scratch = note;
         self
     }
@@ -1060,6 +1065,17 @@ mod tests {
         let del = "rm -f src/lib/plan/parity.test.ts";
         assert!(matches!(plain.command(del), Verdict::Never(_)));
         assert_eq!(granted.command(del), Verdict::Allow);
+        // A copy run has the same leave inside its copy (gate re-run 2026-12-03: a test plugin folder was left for the
+        // owner to delete).
+        let copy_run = Policy::new(&pr, None).with_scratch(Some(("env".into(), "allow".into())));
+        assert_eq!(
+            copy_run.command("rm -rf content/plugins/zz-trial-cpt"),
+            Verdict::Allow
+        );
+        assert!(matches!(
+            copy_run.command("rm -rf ../other"),
+            Verdict::Never(_)
+        ));
         assert_eq!(
             granted.command("cargo test && rm -rf src/old && git rm -q src/x.ts"),
             Verdict::Allow

@@ -7,7 +7,7 @@
   import AskChat from "./AskChat.svelte";
   import ReturnPoint from "./ReturnPoint.svelte";
   import { copyQuestion } from "$lib/plan/returnPoint";
-  import { agreedNotes, questionsFromCheck, type AskQuestion } from "$lib/plan/askChat";
+  import { agreedNotes, asksForLogin, questionsFromCheck, type AskQuestion } from "$lib/plan/askChat";
   import Play from "@lucide/svelte/icons/play";
   import Square from "@lucide/svelte/icons/square";
   import LoaderCircle from "@lucide/svelte/icons/loader-circle";
@@ -1026,6 +1026,28 @@
   /** Steps set aside for the owner's answer (24u), and the steps waiting for each. */
   let heldSteps = $derived(run?.status === "running" ? run.steps.filter((s) => s.status === "held") : []);
   let replies = $state<Record<string, string>>({});
+  /**
+   * A held step's question as a short talk, the same as in the Inbox (owner 2026-12-03: "if this has a chat, this
+   * should also have"): answered in the owner's own words, it asks back when unclear, the verdict goes to the run.
+   * A question for a login keeps the private box.
+   */
+  let heldTalk = $state<Record<string, AskQuestion[]>>({});
+  $effect(() => {
+    for (const s of heldSteps) {
+      const k = heldKey(s);
+      if (!untrack(() => heldTalk[k]))
+        heldTalk[k] = [{ id: "q1", text: s.held?.card?.headline || s.held?.why || s.title }];
+    }
+  });
+  function heldAsksLogin(s: StepRun): boolean {
+    const c = s.held?.card;
+    return asksForLogin([s.held?.why, c?.headline, c?.wanted].filter(Boolean).join(" "));
+  }
+  function heldVerdict(s: StepRun, q: AskQuestion) {
+    if (!q.verdict) return;
+    replies[heldKey(s)] = q.verdict;
+    reply(s, "go");
+  }
   const heldKey = (s: StepRun) => s.number ?? s.title;
   function waitingFor(s: StepRun): StepRun[] {
     return (run?.steps ?? []).filter((x) => x.status === "set-aside" && x.waitsFor?.step === heldKey(s));
@@ -1627,6 +1649,7 @@
         {#each heldSteps as s (heldKey(s))}
           {@const others = waitingFor(s)}
           {@const typed = !!replies[heldKey(s)]?.trim()}
+          {@const talk = !heldAsksLogin(s) && !!heldTalk[heldKey(s)]}
           <div class="ask">
             <div>
               Step {s.number ? `${s.number}. ` : ""}{s.title}
@@ -1639,19 +1662,33 @@
             </div>
             <!-- n1: the question laid out, so it is answered without reading the chat. -->
             {#if s.held?.card}<HoldCardView card={s.held.card} />{/if}
+            {#if talk}
+              <AskChat
+                {project}
+                bind:questions={heldTalk[heldKey(s)]}
+                context={`A plan run in the project ${project.name} asks this about step ${s.number || s.title}: ${s.held?.card?.headline || s.held?.why || s.title}`}
+                model={defaultPlannerModel(provider)}
+                agentId={provider.id}
+                single
+                name={`held-${project.id}-${heldKey(s)}`}
+                onverdict={(q) => heldVerdict(s, q)}
+              />
+            {/if}
             <div class="row">
-              <textarea
-                rows={typed ? 3 : 2}
-                aria-label="Your answer"
-                placeholder={s.held?.kind === "hold" ? "Your answer (optional)" : ANSWER_HINT}
-                title="Enter sends, Shift+Enter starts a new line"
-                bind:value={replies[heldKey(s)]}
-                onkeydown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey && !e.isComposing && typed) {
-                    e.preventDefault();
-                    reply(s, "go");
-                  }
-                }}></textarea>
+              {#if !talk}
+                <textarea
+                  rows={typed ? 3 : 2}
+                  aria-label="Your answer"
+                  placeholder={s.held?.kind === "hold" ? "Your answer (optional)" : ANSWER_HINT}
+                  title="Enter sends, Shift+Enter starts a new line"
+                  bind:value={replies[heldKey(s)]}
+                  onkeydown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey && !e.isComposing && typed) {
+                      e.preventDefault();
+                      reply(s, "go");
+                    }
+                  }}></textarea>
+              {/if}
               <button type="button" class="primary" onclick={() => reply(s, "go")}
                 >{typed ? "Send answer" : s.held?.kind === "hold" ? "Go ahead" : "Try again"}</button
               >
