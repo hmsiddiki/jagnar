@@ -257,8 +257,8 @@
         <span>
           <strong>Read a run's questions aloud</strong>
           <span class="muted"
-            >Only for the plan open on screen, and only the question in view. Off: a question is read only when you
-            press its speaker button.</span
+            >Only for the plan open on screen, and only the question in view; needs the voice assistant on. Off: a
+            question is read only when you press its speaker button.</span
           >
         </span>
         <input
