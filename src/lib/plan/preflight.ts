@@ -171,6 +171,8 @@ export function preflightPrompt(
     "Setup only for what the owner must do by hand because the run cannot do it on this computer (buy or register",
     "something, sign in to an outside account, plug in a device). Starting a local server or database, test accounts",
     "and test data on a local or copy site, and the order of the plan's own steps are the run's own work: not setup.",
+    "Never ask whether a step should wait for earlier ones (a closing step until the others are done): the run goes in",
+    "order, a step that needs others waits for them, and a step marked blocked may be tried again by this run.",
     "Risky only for steps that are hard to undo or reach outside this computer; order only when a step must run after",
     "steps listed below it (the run goes in file order otherwise; each becomes a Needs line in the plan). At most 3",
     "questions and 8 items in each other list.",

@@ -530,6 +530,7 @@ describe("setup is only what the owner must do by hand", () => {
   it("leaves local servers, test accounts and data on a copy, and step order to the run", () => {
     const p = preflightPrompt("P.md", [], { secrets: [], testCommand: "", previewUrl: "", notes: [] });
     expect(p).toContain("Setup only for what the owner must do by hand");
+    expect(p).toContain("Never ask whether a step should wait for earlier ones");
     expect(p).toContain(
       "test accounts\nand test data on a local or copy site, and the order of the plan's own steps are the run's own work",
     );
