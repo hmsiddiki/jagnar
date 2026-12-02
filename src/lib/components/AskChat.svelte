@@ -37,7 +37,7 @@
     single = false,
     name = "check",
     onverdict,
-    quietStart = false,
+    autoRead = false,
   }: {
     project: Project;
     questions: AskQuestion[];
@@ -50,8 +50,9 @@
     /** Tells this chat's microphone apart from the others. */
     name?: string;
     onverdict?: (q: AskQuestion) => void;
-    /** Its first line is not read aloud by itself (the Inbox list: opening it read every question there at once). */
-    quietStart?: boolean;
+    /** Owner 2026-12-03: a talk reads aloud by itself only in the run panel of the plan on screen, only when Settings,
+     * Voice allows it (readRunQuestions), and only the one in view; elsewhere only its speaker button reads. */
+    autoRead?: boolean;
   } = $props();
 
   let talk = $state<ChatLine[]>([]);
@@ -63,7 +64,11 @@
   let box = $state<HTMLTextAreaElement | null>(null);
   let log = $state<HTMLDivElement | null>(null);
   /** Read Jagnar's lines out loud (the speaker button; kept as a setting). */
-  let aloud = $state(!!settings.value.askAloud);
+  /** This talk reads aloud: its speaker button was pressed (this talk only), or Settings allow it here. */
+  let clicked = $state(false);
+  /** Its speaker button turned it off (also when Settings would read it). */
+  let muted = $state(false);
+  const aloud = $derived(!muted && (clicked || (autoRead && !!settings.value.readRunQuestions)));
 
   let open = $derived(questions.filter((q) => !q.verdict));
   let settledBefore = $derived(questions.filter((q) => q.verdict && q.settledBefore));
@@ -87,7 +92,7 @@
   let root = $state<HTMLDivElement | null>(null);
   $effect(() => {
     const el = root;
-    if (!el || quietStart || typeof IntersectionObserver === "undefined") return;
+    if (!el || !autoRead || !settings.value.readRunQuestions || typeof IntersectionObserver === "undefined") return;
     let done = false;
     const seen = new IntersectionObserver(
       (entries) => {
@@ -179,9 +184,10 @@
   }
 
   function toggleAloud() {
-    aloud = !aloud;
-    void settings.set("askAloud", aloud);
-    if (aloud) {
+    const on = !aloud;
+    clicked = on;
+    muted = !on;
+    if (on) {
       const last = [...talk].reverse().find((l) => l.who === "jagnar");
       if (last) void voice.speak(last.text, false).catch(() => {});
     } else void voice.stop().catch(() => {});

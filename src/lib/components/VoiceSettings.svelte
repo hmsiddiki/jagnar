@@ -5,6 +5,7 @@
    * wake word always does. Turning it on fetches the
    * voice once (the helper and its models, about 340 MB).
    */
+  import { settings } from "$lib/stores/settings.svelte";
   import { onMount } from "svelte";
   import {
     voice,
@@ -250,6 +251,20 @@
           type="checkbox"
           checked={s.read_replies}
           onchange={(e) => set({ read_replies: e.currentTarget.checked })}
+        />
+      </label>
+      <label class="row check">
+        <span>
+          <strong>Read a run's questions aloud</strong>
+          <span class="muted"
+            >Only for the plan open on screen, and only the question in view. Off: a question is read only when you
+            press its speaker button.</span
+          >
+        </span>
+        <input
+          type="checkbox"
+          checked={!!settings.value.readRunQuestions}
+          onchange={(e) => void settings.set("readRunQuestions", e.currentTarget.checked)}
         />
       </label>
       <label class="row check">
