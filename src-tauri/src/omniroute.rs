@@ -258,6 +258,26 @@ pub fn add_key(ep: &Endpoint, provider: &str, key: &str) -> Result<(), String> {
     .map(|_| ())
 }
 
+/// Stops this computer's OmniRoute server with its own `omniroute stop` (owner 2026-12-02: an on/off switch for it),
+/// then waits until its address no longer answers.
+pub fn stop(ep: &Endpoint) -> Result<(), String> {
+    if !crate::local_servers::answers(ep) {
+        return Ok(());
+    }
+    run(ep, &["stop"], None, Duration::from_secs(30))?;
+    let until = std::time::Instant::now() + Duration::from_secs(15);
+    while std::time::Instant::now() < until {
+        if !crate::local_servers::answers(ep) {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    Err(
+        "OmniRoute was asked to stop but still answers. Its own window or tray icon can stop it."
+            .into(),
+    )
+}
+
 /// Starts this computer's OmniRoute when it does not answer (the commands that go through its server need it).
 fn running(ep: &Endpoint) -> Result<(), String> {
     if crate::local_servers::answers(ep) {

@@ -214,6 +214,34 @@ class BrainStore {
     if (!this.errors[p.id]) this.notes = { ...this.notes, [p.id]: note };
   }
 
+  /** OmniRoute's server on the shown machine: running or not (null while unknown), and the switch's work. */
+  server = $state<Record<string, boolean | null>>({});
+  serverBusy = $state<Record<string, boolean>>({});
+
+  async serverState(p: ModelProvider): Promise<void> {
+    const gen = this.#gen;
+    const on = await invoke<boolean>("local_server_running", {
+      endpoint: { id: p.id, kind: p.kind, url: p.url },
+    }).catch(() => null);
+    if (gen === this.#gen) this.server = { ...this.server, [p.id]: on };
+  }
+
+  /** Owner 2026-12-02: OmniRoute's server gets a visible on/off switch (a Groq key failed while it was off). */
+  async switchServer(p: ModelProvider, on: boolean): Promise<void> {
+    const endpoint = { id: p.id, kind: p.kind, url: p.url };
+    this.serverBusy = { ...this.serverBusy, [p.id]: true };
+    this.errors = { ...this.errors, [p.id]: "" };
+    try {
+      await invoke(on ? "local_server_start" : "local_server_stop", { endpoint, start: p.start ?? null });
+      this.notes = { ...this.notes, [p.id]: on ? "OmniRoute is running." : "OmniRoute is stopped." };
+    } catch (e) {
+      this.errors = { ...this.errors, [p.id]: errorText(e) };
+    } finally {
+      this.serverBusy = { ...this.serverBusy, [p.id]: false };
+      await this.serverState(p);
+    }
+  }
+
   /** Which keys the shown machine has; an older master that cannot say leaves none and sets keyError. */
   async loadKeys(): Promise<void> {
     const gen = this.#gen;
@@ -261,6 +289,7 @@ class BrainStore {
     this.#gen++;
     this.shownCount++;
     this.found = {};
+    this.server = {};
     this.errors = {};
     this.searching = {};
     this.notes = {};

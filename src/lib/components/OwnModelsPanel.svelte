@@ -6,7 +6,7 @@
   import ArrowUp from "@lucide/svelte/icons/arrow-up";
   import ArrowDown from "@lucide/svelte/icons/arrow-down";
   import X from "@lucide/svelte/icons/x";
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { brain, keyEnvName } from "$lib/stores/brain.svelte";
   import { shownPlace } from "$lib/remote";
   import { settings, type ModelProvider } from "$lib/stores/settings.svelte";
@@ -58,6 +58,7 @@
     void brain.shownCount;
     keyDraft = {};
     keyNote = {};
+    for (const p of untrack(() => settings.value.brain.providers)) if (p.id === "omniroute") void brain.serverState(p);
   });
 
   onMount(() => {
@@ -306,6 +307,29 @@
           />
         </div>
       {/if}
+      {#if p.id === "omniroute"}
+        <div class="row server">
+          <span class="muted small">
+            {#if brain.server[p.id] === true}<span class="dot on"></span> OmniRoute is running on {here}.
+            {:else if brain.server[p.id] === false}<span class="dot"></span> OmniRoute is stopped on {here}.
+            {:else}OmniRoute: checking…{/if}
+          </span>
+          <button
+            type="button"
+            class="btn"
+            disabled={brain.serverBusy[p.id] || brain.server[p.id] == null}
+            onclick={() => brain.switchServer(p, !brain.server[p.id])}
+          >
+            {brain.serverBusy[p.id]
+              ? brain.server[p.id]
+                ? "Stopping…"
+                : "Starting…"
+              : brain.server[p.id]
+                ? "Stop OmniRoute"
+                : "Start OmniRoute"}
+          </button>
+        </div>
+      {/if}
       {#if p.id === "omniroute" && brain.keys[p.id]}
         <label class="check assist">
           <input
@@ -450,6 +474,17 @@
     font-size: 10px;
   }
 
+  .dot {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    margin-right: 4px;
+    background: var(--qx-text-muted);
+  }
+  .dot.on {
+    background: var(--qx-status-done);
+  }
   .tag.local {
     background: rgba(14, 159, 181, 0.2);
     color: #38bdd8;

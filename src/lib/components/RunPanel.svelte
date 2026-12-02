@@ -121,6 +121,8 @@
   let provider = $derived(providerById(providerId || agent.runProviderId));
   /** One model for every step ("" = as the plan says), and whether a failing step may move to a stronger one. */
   let oneModel = $state("");
+  /** The check before the run: "" = the suggestion (the agent's strongest model), or the model the owner picked. */
+  let checkModel = $state("");
   let strongerOnFail = $state(true);
   /** This run's Team mode ("settings": the one in Settings, Team). */
   let team = $state<"settings" | TeamMode>("settings");
@@ -182,6 +184,14 @@
       .map((s) => s.model?.trim() || keptModel(keptState, s) || settings.agent(provider.id).model)
       .filter((m) => !!m),
   );
+  // The check's model: the owner's pick, else the suggestion.
+  let checkUses = $derived(
+    checkModel ||
+      provider.models[0]?.id ||
+      oneModel ||
+      settings.agent(provider.id).model ||
+      defaultPlannerModel(provider),
+  );
   let ratio = $derived(oneModel ? costRatio(provider.models, stepModels, oneModel) : null);
 
   /** Run settings are kept per plan file, so each plan keeps its own way of running. */
@@ -189,6 +199,7 @@
   interface Kept {
     providerId: string;
     oneModel: string;
+    checkModel?: string;
     strongerOnFail: boolean;
     team: "settings" | TeamMode;
     budget: number;
@@ -220,6 +231,7 @@
       const p = providerById(providerId || agent.runProviderId);
       oneModel = k.oneModel && p.models.some((m) => m.id === k.oneModel) ? k.oneModel : "";
       strongerOnFail = k.strongerOnFail ?? !oneModel;
+      checkModel = k.checkModel && p.models.some((m) => m.id === k.checkModel) ? k.checkModel : "";
       if (k.team === "settings" || (typeof k.team === "string" && k.team in TEAM_LABELS)) team = k.team;
       if (typeof k.budget === "number") budget = k.budget;
       if (typeof k.perModel === "number") perModel = k.perModel;
@@ -251,6 +263,7 @@
     const k: Kept = {
       providerId,
       oneModel,
+      checkModel,
       strongerOnFail,
       team,
       budget,
@@ -282,6 +295,7 @@
     providerId = id;
     const p = providerById(id);
     if (oneModel && !p.models.some((m) => m.id === oneModel)) oneModel = "";
+    if (checkModel && !p.models.some((m) => m.id === checkModel)) checkModel = "";
     mode = p.modes.some((m) => m.id === "auto") ? "auto" : settings.agent(p.id).mode;
   }
 
@@ -480,7 +494,9 @@
       `Project: ${project.name}. Plan file: ${file}.`,
       steps ? `Steps in this run:\n${steps}` : "",
       `Test command: ${project.settings.test_command || "none set"}. Preview address: ${project.settings.preview_url || "none set"}.`,
-      check?.secrets.length ? `Logins asked in the login boxes: ${check.secrets.map((s) => s.what || s.name).join("; ")}.` : "",
+      check?.secrets.length
+        ? `Logins asked in the login boxes: ${check.secrets.map((s) => s.what || s.name).join("; ")}.`
+        : "",
     ]
       .filter(Boolean)
       .join("\n");
@@ -651,8 +667,9 @@
       const r = await planner.ask(
         project,
         preflightPrompt(file, steps, known),
-        // Y10 d6: the agent's strongest model reads the files the steps change; else the run's model.
-        provider.models[0]?.id || oneModel || settings.agent(provider.id).model || defaultPlannerModel(provider),
+        // Y10 d6: the model the owner picked for the check, else the suggestion (the agent's strongest model reads
+        // the files the steps change), else the run's model.
+        checkUses,
         "Before the run: what it needs",
         {
           agentId: provider.id,
@@ -1222,12 +1239,19 @@
     >
       <input type="checkbox" bind:checked={checkFirst} /> Check what the run needs from me first
     </label>
+    {#if checkFirst && provider.models.length}
+      <label class="check-model">
+        Check on
+        <select bind:value={checkModel} disabled={checking}>
+          <option value="">{modelLabel(provider, provider.models[0].id)} (suggested: the strongest reads best)</option>
+          {#each provider.models.slice(1) as m (m.id)}<option value={m.id}>{m.label}</option>{/each}
+        </select>
+      </label>
+    {/if}
     {#if checking}
       <p class="hint">
-        Checking what the run needs from you: one read-only pass on {modelLabel(
-          provider,
-          provider.models[0]?.id || oneModel || settings.agent(provider.id).model,
-        )}, a few minutes (it reads the files the steps change). The run starts after you answer.
+        Checking what the run needs from you: one read-only pass on {modelLabel(provider, checkUses)}, a few minutes (it
+        reads the files the steps change). The run starts after you answer.
       </p>
     {/if}
     <div class="rules-card">
@@ -1343,7 +1367,8 @@
             <div class="row-input">
               <span
                 ><strong>{x.step}</strong>
-                {x.why}{#if x.because}<span class="dim">{" "}
+                {x.why}{#if x.because}<span class="dim"
+                    >{" "}
                     {x.because}</span
                   >{/if}{#if x.grant === "delete"}<span class="dim">
                     · Going ahead lets this step delete files inside this project (Jagnar keeps a copy to undo it).</span

@@ -772,8 +772,7 @@ pub fn speakable(text: &str) -> String {
         out.push_str(&clean);
         out.push('\n');
     }
-    let out = out.trim().to_string();
-    out
+    out.trim().to_string()
 }
 
 #[cfg(test)]

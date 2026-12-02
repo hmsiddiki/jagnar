@@ -662,6 +662,18 @@ impl Master {
                 )?;
                 Ok(Value::Null)
             }
+            // The OmniRoute switch in Models and providers: is its server running, and stopping it.
+            "local_server_running" => to(Ok(crate::local_servers::answers(&endpoint_arg(args)?))),
+            "local_server_stop" => {
+                let ep = endpoint_arg(args)?;
+                if crate::local_servers::program_for(&ep) != Some("omniroute") {
+                    return Err(
+                        "Jagnar stops only OmniRoute from here; stop this server where it was started.".into(),
+                    );
+                }
+                crate::omniroute::stop(&ep)?;
+                Ok(Value::Null)
+            }
             "ollama_pull" => {
                 let sink = stream(&s(args, "onEvent"));
                 let mut last = Instant::now() - Duration::from_secs(1);
@@ -4607,6 +4619,8 @@ mod tests {
             "model_key_check",
             "local_server_status",
             "local_server_start",
+            "local_server_running",
+            "local_server_stop",
             "ollama_pull",
         ] {
             let e = call(&m, cmd, json!({"endpoint": {"id": "x"}})).unwrap_err();
