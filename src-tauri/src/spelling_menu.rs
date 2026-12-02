@@ -236,8 +236,191 @@ mod win {
 pub fn install(window: &tauri::WebviewWindow) {
     #[cfg(windows)]
     win::install(window);
-    #[cfg(not(windows))]
+    // WebKitGTK checks spelling only when asked to: then misspelled words are underlined as on the other systems.
+    #[cfg(target_os = "linux")]
+    let _ = window.with_webview(|wv| {
+        use webkit2gtk::{WebContextExt, WebViewExt};
+        if let Some(ctx) = wv.inner().context() {
+            ctx.set_spell_checking_enabled(true);
+            let lang = system::language();
+            ctx.set_spell_checking_languages(&[lang.as_str()]);
+        }
+    });
+    #[cfg(not(any(windows, target_os = "linux")))]
     let _ = window;
+}
+
+/// The system spell checker's answer for one word (Mac and Linux; on Windows the fixes come with WebView2's menu).
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
+pub struct Checked {
+    pub wrong: bool,
+    pub fixes: Vec<String>,
+}
+
+/// Mac: NSSpellChecker, the checker every Mac app uses (its language and learned words).
+#[cfg(target_os = "macos")]
+mod system {
+    use super::Checked;
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSSpellChecker;
+    use objc2_foundation::{NSNotFound, NSRange, NSString};
+
+    #[allow(unused_unsafe)]
+    pub fn check(word: &str) -> Checked {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return Checked::default();
+        };
+        let text = NSString::from_str(word);
+        unsafe {
+            let sc = NSSpellChecker::sharedSpellChecker(mtm);
+            let bad = sc.checkSpellingOfString_startingAt(&text, 0);
+            if bad.location == NSNotFound as usize {
+                return Checked::default();
+            }
+            let range = NSRange::new(0, text.length());
+            let fixes = sc
+                .guessesForWordRange_inString_language_inSpellDocumentWithTag(range, &text, None, 0)
+                .map(|list| list.iter().map(|s| s.to_string()).collect())
+                .unwrap_or_default();
+            Checked { wrong: true, fixes }
+        }
+    }
+
+    #[allow(unused_unsafe)]
+    pub fn learn(word: &str) -> Result<(), String> {
+        let mtm = MainThreadMarker::new().ok_or("not on the main thread")?;
+        unsafe { NSSpellChecker::sharedSpellChecker(mtm).learnWord(&NSString::from_str(word)) };
+        Ok(())
+    }
+}
+
+/// Linux: the system's Hunspell dictionary for the user's language (the one LibreOffice and Firefox use), with the
+/// words added from Jagnar kept in its data folder.
+#[cfg(target_os = "linux")]
+mod system {
+    use super::Checked;
+    use std::sync::{Mutex, OnceLock};
+
+    const FOLDERS: &[&str] = &[
+        "/usr/share/hunspell",
+        "/usr/share/myspell",
+        "/usr/share/myspell/dicts",
+    ];
+
+    /// The user's language as a dictionary name ("en_US.UTF-8" becomes "en_US").
+    pub fn language() -> String {
+        let raw = ["LC_ALL", "LC_MESSAGES", "LANG"]
+            .iter()
+            .filter_map(|k| std::env::var(k).ok())
+            .find(|v| !v.is_empty() && v != "C" && v != "POSIX")
+            .unwrap_or_default();
+        let lang = raw.split(['.', '@']).next().unwrap_or("").to_string();
+        if lang.is_empty() {
+            "en_US".into()
+        } else {
+            lang
+        }
+    }
+
+    fn own_words() -> std::path::PathBuf {
+        crate::paths::data_dir().join("spelling-words.txt")
+    }
+
+    fn load() -> Option<spellbook::Dictionary> {
+        let lang = language();
+        let base = lang.split('_').next().unwrap_or("").to_string();
+        for name in [lang.as_str(), base.as_str(), "en_US"] {
+            for dir in FOLDERS {
+                let aff = std::path::Path::new(dir).join(format!("{name}.aff"));
+                let dic = std::path::Path::new(dir).join(format!("{name}.dic"));
+                let (Ok(a), Ok(d)) = (std::fs::read_to_string(&aff), std::fs::read_to_string(&dic))
+                else {
+                    continue;
+                };
+                if let Ok(mut dict) = spellbook::Dictionary::new(&a, &d) {
+                    for w in std::fs::read_to_string(own_words())
+                        .unwrap_or_default()
+                        .lines()
+                    {
+                        let _ = dict.add(w.trim());
+                    }
+                    return Some(dict);
+                }
+            }
+        }
+        None
+    }
+
+    fn dict() -> &'static Mutex<Option<spellbook::Dictionary>> {
+        static D: OnceLock<Mutex<Option<spellbook::Dictionary>>> = OnceLock::new();
+        D.get_or_init(|| Mutex::new(load()))
+    }
+
+    pub fn check(word: &str) -> Checked {
+        let guard = dict().lock().unwrap_or_else(|e| e.into_inner());
+        let Some(d) = guard.as_ref() else {
+            return Checked::default();
+        };
+        if d.check(word) {
+            return Checked::default();
+        }
+        let mut fixes = Vec::new();
+        d.suggest(word, &mut fixes);
+        Checked { wrong: true, fixes }
+    }
+
+    pub fn learn(word: &str) -> Result<(), String> {
+        use std::io::Write;
+        let mut guard = dict().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(d) = guard.as_mut() {
+            let _ = d.add(word);
+        }
+        let path = own_words();
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .map_err(|e| e.to_string())?;
+        writeln!(f, "{word}").map_err(|e| e.to_string())
+    }
+}
+
+/// Windows: the fixes come with WebView2's own menu (see `win`), so the window never asks.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+mod system {
+    use super::Checked;
+    pub fn check(_word: &str) -> Checked {
+        Checked::default()
+    }
+    pub fn learn(_word: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// A word that may be checked: one word, letters in it, not too long (the window sends the word under the pointer).
+fn checkable(word: &str) -> Option<&str> {
+    let w = word.trim();
+    (!w.is_empty()
+        && w.chars().count() <= 64
+        && !w.contains(char::is_whitespace)
+        && w.chars().any(char::is_alphabetic))
+    .then_some(w)
+}
+
+/// Is `word` misspelled, and the system spell checker's fixes for it (Mac and Linux).
+#[tauri::command]
+pub fn spelling_suggest(word: String) -> Checked {
+    checkable(&word).map(system::check).unwrap_or_default()
+}
+
+/// "Add to dictionary": the system spell checker keeps `word` from now on.
+#[tauri::command]
+pub fn spelling_learn(word: String) -> Result<(), String> {
+    let w = checkable(&word).ok_or("Not a word.")?;
+    system::learn(w)
 }
 
 /// The window's answer to a "jagnar-spelling" menu: the picked command, or -1 when the menu closed without one.
@@ -287,6 +470,16 @@ mod tests {
         );
     }
 
+    #[test]
+    fn only_one_real_word_goes_to_the_system_spell_checker() {
+        assert_eq!(checkable("  unbeliveable "), Some("unbeliveable"));
+        assert_eq!(checkable("don't"), Some("don't"));
+        assert_eq!(checkable("été"), Some("été"));
+        assert_eq!(checkable(""), None);
+        assert_eq!(checkable("1234"), None);
+        assert_eq!(checkable("two words"), None);
+        assert_eq!(checkable(&"a".repeat(65)), None);
+    }
     #[test]
     fn menu_labels_lose_their_access_marks() {
         assert_eq!(plain_label("&Paste"), "Paste");

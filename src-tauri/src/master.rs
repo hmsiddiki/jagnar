@@ -6275,6 +6275,8 @@ mod tests {
     const INTERFACE: &[&str] = &[
         // The spelling fixes in Jagnar's menu: the pick goes back to this window's own web view.
         "spelling_pick",
+        "spelling_suggest",
+        "spelling_learn",
         // t1: the tray Quit question in the main window passes the answer on to the master (app_quit_answer).
         "quit_question_answer",
         // Popup notifications, the app itself, this screen's files and data folder.

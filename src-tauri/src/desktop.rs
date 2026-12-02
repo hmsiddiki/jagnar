@@ -1128,6 +1128,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             crate::spelling_menu::spelling_pick,
+            crate::spelling_menu::spelling_suggest,
+            crate::spelling_menu::spelling_learn,
             notify_settings,
             notify_take_start,
             notify_test,

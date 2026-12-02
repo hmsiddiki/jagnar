@@ -9,13 +9,8 @@
   import { listen } from "@tauri-apps/api/event";
   import { nativeSpellingMenu } from "$lib/spelling";
   import { spellingGroups, type BrowserItem } from "$lib/spellingMenu";
-  import {
-    clipboardText,
-    contextMenu,
-    copyText,
-    type MenuGroups,
-    type MenuItem,
-  } from "$lib/stores/contextMenu.svelte";
+  import { showWithSpelling } from "$lib/systemSpelling";
+  import { clipboardText, contextMenu, copyText, type MenuGroups, type MenuItem } from "$lib/stores/contextMenu.svelte";
   import { platform } from "$lib/platform.svelte";
   import { keysFor } from "$lib/shortcuts";
 
@@ -139,7 +134,17 @@
     const field = t.closest("input, textarea") as HTMLInputElement | HTMLTextAreaElement | null;
     // Spelling (Windows): WebView2 hands its menu with the fixes to the app, and Jagnar's menu shows them.
     if (platform.os === "windows" && nativeSpellingMenu(field) && field) {
-      spellingAt = { x: e.clientX, y: e.clientY, at: Date.now(), groups: contextMenu.takeFieldGroups() ?? textGroups(field) };
+      spellingAt = {
+        x: e.clientX,
+        y: e.clientY,
+        at: Date.now(),
+        groups: contextMenu.takeFieldGroups() ?? textGroups(field),
+      };
+      return;
+    }
+    // Spelling (Mac, Linux): the system's spell checker is asked for the word under the pointer.
+    if (platform.os !== "windows" && nativeSpellingMenu(field) && field) {
+      showWithSpelling(e, field, contextMenu.takeFieldGroups() ?? textGroups(field));
       return;
     }
     contextMenu.takeFieldGroups();

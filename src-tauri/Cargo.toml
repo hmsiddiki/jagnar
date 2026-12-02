@@ -18,7 +18,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [features]
 # The desktop app with its window. Without it, only the master without a window is built (for a Linux server).
 default = ["desktop"]
-desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-opener", "dep:tauri-plugin-dialog", "dep:keyring", "dep:tauri-plugin-process", "dep:tauri-plugin-single-instance", "dep:tauri-plugin-deep-link", "dep:tauri-plugin-window-state", "dep:windows", "dep:webview2-com", "dep:notify-rust", "dep:tray-icon", "dep:tao", "dep:png", "dep:arboard", "dep:security-framework", "dep:dbus-secret-service"]
+desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-opener", "dep:tauri-plugin-dialog", "dep:keyring", "dep:tauri-plugin-process", "dep:tauri-plugin-single-instance", "dep:tauri-plugin-deep-link", "dep:tauri-plugin-window-state", "dep:windows", "dep:webview2-com", "dep:notify-rust", "dep:tray-icon", "dep:tao", "dep:png", "dep:arboard", "dep:security-framework", "dep:dbus-secret-service", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation", "dep:webkit2gtk", "dep:spellbook"]
 
 [[bin]]
 name = "jagnar"
@@ -130,7 +130,14 @@ notify-rust = { version = "4", optional = true }
 # mk1: the Mac's secrets file finds the Keychain items Jagnar kept before (names only) to move them once.
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = { version = "3", optional = true }
+# The spelling fixes in Jagnar's menu come from NSSpellChecker (same versions as Tauri's).
+objc2 = { version = "0.6", optional = true }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSSpellChecker"], optional = true }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSArray", "NSRange", "NSObjCRuntime"], optional = true }
 
 # jagnar-move (R3, one-off): lists the Secret Service items keyring stored under the old name.
 [target.'cfg(target_os = "linux")'.dependencies]
 dbus-secret-service = { version = "4.1", features = ["crypto-rust"], optional = true }
+# Spelling: WebKitGTK underlines misspelled words once asked (same version as Tauri's); fixes from the Hunspell dictionaries.
+webkit2gtk = { version = "2.0", optional = true }
+spellbook = { version = "0.4", optional = true }

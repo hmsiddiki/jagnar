@@ -211,8 +211,9 @@
         { label: "Paste", hint: "Ctrl+V", action: () => pasteFromMenu() },
       ],
     ];
-    // Spelling (Windows): this menu goes under the spell checker's fixes, shown once WebView2 hands them over.
-    if (platform.os === "windows" && nativeSpellingMenu(box)) {
+    // Spelling: this menu goes under the spell checker's fixes (Windows: once WebView2 hands them over; Mac and Linux:
+    // the window's menu asks the system's spell checker).
+    if (nativeSpellingMenu(box)) {
       contextMenu.setFieldGroups(groups);
       return;
     }
