@@ -213,6 +213,15 @@ export const DEFAULT_MODEL_PROVIDERS: ModelProvider[] = [
   { id: "ollama", name: "Ollama (this computer)", kind: "ollama", url: "http://127.0.0.1:11434" },
   { id: "openrouter", name: "OpenRouter", kind: "openrouter", url: "https://openrouter.ai/api/v1" },
   { id: "omniroute", name: "OmniRoute", kind: "openai", url: "http://localhost:20128/v1" },
+  // Popular free tiers, connected directly without OmniRoute (owner 2026-12-02): OpenAI-compatible, a key each.
+  { id: "groq", name: "Groq", kind: "openai", url: "https://api.groq.com/openai/v1" },
+  { id: "nvidia", name: "NVIDIA NIM", kind: "openai", url: "https://integrate.api.nvidia.com/v1" },
+  {
+    id: "gemini",
+    name: "Google Gemini (AI Studio)",
+    kind: "openai",
+    url: "https://generativelanguage.googleapis.com/v1beta/openai",
+  },
 ];
 
 export interface MemoryDiskSettings {
@@ -494,6 +503,9 @@ export function parseBrain(raw: unknown): Settings["brain"] {
       context: typeof m.context === "number" && Number.isFinite(m.context) ? Math.max(0, Math.round(m.context)) : 0,
     });
   }
+  // Built-in providers added in a later version join a saved list that does not have them yet (the same id is
+  // never added twice; one the user set up under that id stays as it is).
+  for (const d of DEFAULT_MODEL_PROVIDERS) if (!providers.some((p) => p.id === d.id)) providers.push(d);
   return { providers, models, local: b.local !== false, omniAssist: b.omniAssist !== false };
 }
 

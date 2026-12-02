@@ -44,7 +44,7 @@ beforeEach(async () => {
 describe("the Models page follows the shown machine (24z3 D1)", () => {
   it("reads This PC's keys from its credential store", () => {
     expect(brain.keyStore).toBe("store");
-    expect(brain.keys).toEqual({ openrouter: true, omniroute: false });
+    expect(brain.keys).toEqual({ openrouter: true, omniroute: false, groq: false, nvidia: false, gemini: false });
     expect(brain.keyError).toBe("");
   });
 
@@ -59,10 +59,10 @@ describe("the Models page follows the shown machine (24z3 D1)", () => {
     showMachine("vps");
     await brain.switched();
     expect(brain.keyStore).toBe("environment");
-    expect(brain.keys).toEqual({ openrouter: false, omniroute: true });
+    expect(brain.keys).toEqual({ openrouter: false, omniroute: true, groq: false, nvidia: false, gemini: false });
     expect(Object.keys(brain.records)).toEqual(["openrouter/x"]);
     // Every call went to the master, none to This PC.
-    expect(vi.mocked(invoke).mock.calls.map(([cmd]) => cmd)).toEqual(Array(4).fill("remote_call"));
+    expect(vi.mocked(invoke).mock.calls.map(([cmd]) => cmd)).toEqual(Array(7).fill("remote_call"));
   });
 
   it("says plainly when an older master cannot list its keys, never 'no key'", async () => {

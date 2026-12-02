@@ -13,9 +13,16 @@ const { PROVIDERS, JAGNAR_AGENT } = await import("$lib/agents/providers");
 const { reduce } = await import("$lib/agent/events");
 
 describe("Jagnar agent settings", () => {
-  it("starts with Ollama, OpenRouter and OmniRoute and no models", () => {
+  it("starts with Ollama, OpenRouter, OmniRoute, Groq, NVIDIA NIM and Gemini and no models", () => {
     const s = parseSettings(null);
-    expect(s.brain.providers.map((p) => p.id)).toEqual(["ollama", "openrouter", "omniroute"]);
+    expect(s.brain.providers.map((p) => p.id)).toEqual([
+      "ollama",
+      "openrouter",
+      "omniroute",
+      "groq",
+      "nvidia",
+      "gemini",
+    ]);
     expect(s.brain.models).toEqual([]);
   });
 
@@ -41,8 +48,16 @@ describe("Jagnar agent settings", () => {
         { id: "has space/x" },
       ],
     });
-    expect(b.providers.map((p) => p.id)).toEqual(["ollama", "openrouter", "omniroute", "llamacpp"]);
-    expect(b.providers[3].kind).toBe("openai");
+    expect(b.providers.map((p) => p.id)).toEqual([
+      "ollama",
+      "openrouter",
+      "omniroute",
+      "groq",
+      "nvidia",
+      "gemini",
+      "llamacpp",
+    ]);
+    expect(b.providers[6].kind).toBe("openai");
     expect(b.models.map((m) => m.id)).toEqual(["ollama/qwen2.5-coder:3b"]);
   });
 
@@ -143,5 +158,18 @@ describe("online models only", () => {
     expect(ownSetup().endpoints.map((e) => e.id)).toEqual(["openrouter"]);
     expect(parseBrain({}).local).toBe(true);
     expect(parseBrain({ local: false }).local).toBe(false);
+  });
+});
+
+describe("providers added in a later version", () => {
+  it("join a saved list that does not have them, once", async () => {
+    const { parseBrain } = await import("./settings.svelte");
+    const b = parseBrain({
+      providers: [{ id: "ollama", name: "Ollama", kind: "ollama", url: "http://127.0.0.1:11434" }],
+    });
+    expect(b.providers.map((p) => p.id)).toEqual(["ollama", "openrouter", "omniroute", "groq", "nvidia", "gemini"]);
+    expect(b.providers.find((p) => p.id === "gemini")?.url).toBe(
+      "https://generativelanguage.googleapis.com/v1beta/openai",
+    );
   });
 });

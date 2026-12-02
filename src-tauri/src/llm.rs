@@ -668,6 +668,41 @@ fn get(ep: &Endpoint, path: &str) -> Result<Value, String> {
     serde_json::from_str(&text).map_err(|e| format!("{}: {e}", ep.id))
 }
 
+/// Models a provider's free tier covers (2026-12-03 research, docs/IDEAS: free providers): Groq's and NVIDIA NIM's
+/// models are free within their limits; Google's Gemini API only its Flash, Flash-Lite and Gemma text models (its
+/// image, video, Pro and audio models are paid or not chat).
+pub fn free_tier(url: &str, name: &str) -> bool {
+    let host = url
+        .split("://")
+        .nth(1)
+        .unwrap_or(url)
+        .split(['/', ':'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let n = name.to_ascii_lowercase();
+    match host.as_str() {
+        "api.groq.com" | "integrate.api.nvidia.com" => true,
+        "generativelanguage.googleapis.com" => {
+            (n.contains("flash") || n.contains("gemma"))
+                && ![
+                    "image",
+                    "pro",
+                    "tts",
+                    "live",
+                    "audio",
+                    "embedding",
+                    "veo",
+                    "imagen",
+                    "transcribe",
+                ]
+                .iter()
+                .any(|w| n.contains(w))
+        }
+        _ => false,
+    }
+}
+
 /// The models a provider offers. OpenRouter's list is limited to free models that can use tools, unless `all`.
 pub fn list_models(ep: &Endpoint, all: bool) -> Result<Vec<ModelInfo>, String> {
     ep.check()?;
@@ -742,6 +777,7 @@ pub fn list_models(ep: &Endpoint, all: bool) -> Result<Vec<ModelInfo>, String> {
                         .or_else(|| m["pricing"][k].as_f64())
                 };
                 let free = ep.is_local()
+                    || free_tier(&ep.url, &name)
                     || name.ends_with(":free")
                     || (price("prompt") == Some(0.0) && price("completion") == Some(0.0));
                 let tools = m["supported_parameters"]
@@ -877,6 +913,27 @@ pub fn ollama_pull(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Groq, NVIDIA NIM and Gemini connect directly (owner 2026-12-02); their free tiers mark the right models free.
+    #[test]
+    fn direct_free_providers_mark_what_their_free_tier_covers() {
+        assert!(free_tier(
+            "https://api.groq.com/openai/v1",
+            "openai/gpt-oss-120b"
+        ));
+        assert!(free_tier(
+            "https://integrate.api.nvidia.com/v1",
+            "deepseek-ai/deepseek-v4-pro"
+        ));
+        let g = "https://generativelanguage.googleapis.com/v1beta/openai";
+        assert!(free_tier(g, "models/gemini-3.8-flash"));
+        assert!(free_tier(g, "models/gemini-3.5-flash-lite"));
+        assert!(free_tier(g, "models/gemma-4-31b-it"));
+        assert!(!free_tier(g, "models/gemini-3.1-pro-preview"));
+        assert!(!free_tier(g, "models/gemini-3.1-flash-image"));
+        assert!(!free_tier(g, "models/gemini-3.8-flash-tts"));
+        assert!(!free_tier("https://api.openai.com/v1", "gpt-5"));
+    }
 
     const KNOWN: &[&str] = &["Read", "Edit", "Bash"];
 
