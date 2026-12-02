@@ -289,6 +289,7 @@ impl Master {
             project: projects::get(&self.db, project_id)?,
             notify,
             real_root: None,
+            scratch: None,
         })
     }
 
@@ -559,6 +560,7 @@ fn copy_first_start(
         format!("The copy for this run could not be made ({e}). Start again without \"Work on a copy first\".")
     })?;
     env.real_root = Some(real);
+    env.scratch = Some(crate::copy_first::auto_mode_note(&st));
     env.project.path = st.copy.clone();
     setup.options.copy_id = Some(id.clone());
     Ok(Some(id))

@@ -438,6 +438,8 @@ pub struct CoreEnv<'a> {
     pub notify: Notify,
     /// Copy-first: `project.path` is the copy and this is the real project (its return point is saved there).
     pub real_root: Option<std::path::PathBuf>,
+    /// Copy-first: what Claude Code's Auto check is told about the copy (`copy_first::auto_mode_note`).
+    pub scratch: Option<(String, String)>,
 }
 
 impl CoreEnv<'_> {
@@ -593,7 +595,8 @@ impl RunEnv for CoreEnv<'_> {
                 crate::run_rules::Policy::new(&project, req.plan_rules.as_ref())
                     .in_mode(&req.mode, agent == crate::agent::OWN_AGENT)
                     // The values the session gets in its environment (agent.rs), for fetches that name one.
-                    .with_vars(crate::secrets::env(&project.id)),
+                    .with_vars(crate::secrets::env(&project.id))
+                    .with_scratch(self.scratch.clone()),
             )
         });
         let send = |tx: std::sync::Arc<std::sync::mpsc::Sender<AgentEvent>>,

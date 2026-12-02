@@ -265,3 +265,45 @@ fn every_step_is_told_to_test_the_copys_site_and_database() {
         .contains("site")
     );
 }
+
+/// Gate run 2 (2026-12-02): Claude Code's own Auto check refused a temporary admin in the copy's database and curl on the
+/// copy's site, and the run asked the owner for a login. The copy run's sessions now tell that check what the copy is,
+/// and keep the real project, database and site outside it; the step note says to make the login itself.
+#[test]
+fn the_agents_own_check_learns_the_copy_is_the_runs_test_bed_and_the_real_project_is_not() {
+    let st = CopyState {
+        real: r"E:\www\qpgate".into(),
+        copy: r"E:\www\qpgate-jagnar-copy".into(),
+        url_real: "https://aloelo.dev/qpgate".into(),
+        url_copy: "https://aloelo.dev/qpgate-jagnar-copy".into(),
+        db_real: "qpgate".into(),
+        db_copy: "qpgate_jagnar_copy".into(),
+        ..Default::default()
+    };
+    let (env, allow) = auto_mode_note(&st);
+    assert!(
+        env.contains(
+            r"in the folder E:\www\qpgate-jagnar-copy, with its own database qpgate_jagnar_copy"
+        ),
+        "{env}"
+    );
+    assert!(
+        env.contains("its own local site at https://aloelo.dev/qpgate-jagnar-copy"),
+        "{env}"
+    );
+    assert!(
+        env.contains(r"never to be changed: the real project folder E:\www\qpgate, the database qpgate, the site https://aloelo.dev/qpgate."),
+        "{env}"
+    );
+    assert!(allow.starts_with("Scratch Copy Testing:"), "{allow}");
+    assert!(allow.contains("temporary admin"), "{allow}");
+    assert!(
+        allow.contains("Does not cover the real project folder"),
+        "{allow}"
+    );
+    let n = step_note(&st);
+    assert!(
+        n.contains("never ask the owner for a login to the copy"),
+        "{n}"
+    );
+}

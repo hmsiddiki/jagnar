@@ -633,7 +633,9 @@ impl Master {
             "model_key_set" => {
                 crate::model_keys::set(&s(args, "endpoint"), &s(args, "key"))?;
                 // An online listener's key goes to a running voice at once.
-                if matches!(s(args, "endpoint").as_str(), "deepgram" | "groq") && self.voice.running() {
+                if matches!(s(args, "endpoint").as_str(), "deepgram" | "groq")
+                    && self.voice.running()
+                {
                     self.voice.send_keys();
                 }
                 Ok(Value::Null)
@@ -1810,7 +1812,9 @@ impl Master {
     /// O4: the voice_* commands (This PC's own Jagnar only).
     fn voice_cmd(&self, cmd: &str, args: &Value, stream: Streams) -> Result<Value, String> {
         if !self.app_data {
-            return Err("The voice is only on a desktop computer's own Jagnar, not on a server.".into());
+            return Err(
+                "The voice is only on a desktop computer's own Jagnar, not on a server.".into(),
+            );
         }
         match cmd {
             "voice_status" => Ok(self.voice.status(&self.dir, &self.voice_settings())),
@@ -5381,7 +5385,12 @@ mod tests {
         std::fs::create_dir_all(&project).unwrap();
         std::fs::write(project.join("PLAN.md"), "# Plan\n\n- [x] **1. Done**\n").unwrap();
         let m = Master::open(data.path()).unwrap().shared();
-        let p = call(&m, "projects_add", json!({"path": project.to_string_lossy()})).unwrap();
+        let p = call(
+            &m,
+            "projects_add",
+            json!({"path": project.to_string_lossy()}),
+        )
+        .unwrap();
         let id = p["id"].as_str().unwrap().to_string();
         let size = call(&m, "plan_run_copy_size", json!({"projectId": id})).unwrap();
         assert_eq!(size["files"], 1);
@@ -5405,16 +5414,31 @@ mod tests {
             .as_str()
             .expect("the run names its copy")
             .to_string();
-        let copy = call(&m, "plan_run_copy", json!({"projectId": id, "copyId": copy_id})).unwrap();
+        let copy = call(
+            &m,
+            "plan_run_copy",
+            json!({"projectId": id, "copyId": copy_id}),
+        )
+        .unwrap();
         assert_eq!(copy["status"], "applied", "{copy}");
-        assert!(!holder.path().join("shop-jagnar-copy").exists(), "the copy is removed");
+        assert!(
+            !holder.path().join("shop-jagnar-copy").exists(),
+            "the copy is removed"
+        );
         let items = crate::inbox::list(&m.db).unwrap();
         assert!(
-            items.iter().any(|i| i.title.ends_with("the copy's work is in the project")),
+            items
+                .iter()
+                .any(|i| i.title.ends_with("the copy's work is in the project")),
             "{items:?}"
         );
         // A rewind with no return point says so plainly.
-        let e = call(&m, "plan_run_rewind", json!({"projectId": id, "runId": "nothing"})).unwrap_err();
+        let e = call(
+            &m,
+            "plan_run_rewind",
+            json!({"projectId": id, "runId": "nothing"}),
+        )
+        .unwrap_err();
         assert!(e.contains("no return point"), "{e}");
     }
 
@@ -6249,6 +6273,8 @@ mod tests {
 
     /// Commands that stay with the interface (the visual container).
     const INTERFACE: &[&str] = &[
+        // The spelling fixes in Jagnar's menu: the pick goes back to this window's own web view.
+        "spelling_pick",
         // t1: the tray Quit question in the main window passes the answer on to the master (app_quit_answer).
         "quit_question_answer",
         // Popup notifications, the app itself, this screen's files and data folder.

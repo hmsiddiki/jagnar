@@ -310,8 +310,49 @@ pub fn step_note(st: &CopyState) -> String {
             st.db_copy, st.db_real
         ));
     }
+    if !st.db_copy.is_empty() {
+        out.push_str(
+            " The copy is this run's own: to sign in to its site, make a temporary admin account in the copy's \
+             database and remove it when the check is done; never ask the owner for a login to the copy.",
+        );
+    }
     out.push_str(" The real project gets the work only after every step is done.");
     out
+}
+
+/// What Claude Code's own Auto check is told about the copy (gate run 2, 2026-12-02: it refused a temporary admin in
+/// the copy's database and curl on the copy's site, and the run asked the owner for a login instead). Two entries for
+/// its `autoMode` settings: the environment (what the copy is) and an allow rule (testing on it is normal); the real
+/// project, its database and its address stay outside both.
+pub fn auto_mode_note(st: &CopyState) -> (String, String) {
+    let mut what = format!(
+        "a throwaway copy of the project, made by Jagnar for this plan run, in the folder {}",
+        st.copy
+    );
+    let mut real = format!("the real project folder {}", st.real);
+    if !st.db_copy.is_empty() {
+        what.push_str(&format!(
+            ", with its own database {} on the local database server",
+            st.db_copy
+        ));
+        real.push_str(&format!(", the database {}", st.db_real));
+    }
+    if !st.url_copy.is_empty() {
+        what.push_str(&format!(" and its own local site at {}", st.url_copy));
+        real.push_str(&format!(", the site {}", st.url_real));
+    }
+    let env = format!(
+        "**Scratch copy for this run**: the working directory is {what}. The copy is the run's own test bed: the owner \
+         reviews it, and it reaches the real project only after every step is done, or is thrown away. Not part of the \
+         copy, and never to be changed: {real}."
+    );
+    let allow = format!(
+        "Scratch Copy Testing: on the scratch copy described in Environment, making and removing test data is normal \
+         local testing, not destruction or credential misuse: temporary admin or test accounts and their passwords, test \
+         rows, options, trial plugins or themes in the copy's database, and requests (curl, PHP, a browser) to the \
+         copy's site, signed in with such a temporary account. Does not cover {real}, or anything outside this computer."
+    );
+    (env, allow)
 }
 
 /// The copy's text of a config file, with the real database name and address back in place.

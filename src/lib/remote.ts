@@ -87,6 +87,8 @@ export function nameMachines(names: (master: string) => string): void {
  * data folder and the coding tools.
  */
 const WINDOW_ONLY = new Set([
+  // The spelling fix picked in Jagnar's menu goes back to this window's own web view (ContextMenu.svelte).
+  "spelling_pick",
   // t1: the tray Quit question's answer (sent by quitQuestion.ts straight to the app, listed so it never goes on).
   "quit_question_answer",
   "app_info",

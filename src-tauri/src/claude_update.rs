@@ -110,6 +110,49 @@ pub fn settings_base_url() -> Option<String> {
     base_url_in(&std::fs::read_to_string(path).ok()?)
 }
 
+/// Claude Code's `autoMode` settings for a copy-first run's session: its defaults ("$defaults"), the entries the
+/// user or the project set (settings given on the command line replace theirs, so they are carried over), then the
+/// copy's environment and allow entries. `texts` are the settings files' contents, lowest rank first.
+pub fn auto_mode_with(texts: &[String], scratch: &(String, String)) -> serde_json::Value {
+    let mut environment = vec!["$defaults".to_string()];
+    let mut allow = vec!["$defaults".to_string()];
+    for t in texts {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(t) else {
+            continue;
+        };
+        for (key, list) in [("environment", &mut environment), ("allow", &mut allow)] {
+            for e in v["autoMode"][key].as_array().into_iter().flatten() {
+                if let Some(s) = e.as_str()
+                    && !list.iter().any(|x| x == s)
+                {
+                    list.push(s.to_string());
+                }
+            }
+        }
+    }
+    environment.push(scratch.0.clone());
+    allow.push(scratch.1.clone());
+    serde_json::json!({ "environment": environment, "allow": allow })
+}
+
+/// The settings files whose `autoMode` entries a session in `project_root` would use, lowest rank first.
+pub fn auto_mode_sources(project_root: &std::path::Path) -> Vec<String> {
+    let mut paths = Vec::new();
+    if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+        paths.push(
+            std::path::Path::new(&home)
+                .join(".claude")
+                .join("settings.json"),
+        );
+    }
+    paths.push(project_root.join(".claude").join("settings.json"));
+    paths.push(project_root.join(".claude").join("settings.local.json"));
+    paths
+        .iter()
+        .filter_map(|p| std::fs::read_to_string(p).ok())
+        .collect()
+}
+
 /// Whether Claude Code's user settings turned its own tool search off as part of a Headroom setup (Headroom defers
 /// the tools itself, so it asks for `ENABLE_TOOL_SEARCH` "false"). A session sent past Headroom (built-in compression on
 /// "All models") then gets Claude Code's own "auto" back; a "false" set without Headroom is the user's and is kept.
@@ -232,6 +275,26 @@ fn winget_upgrade() -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Settings on the command line replace the user's `autoMode` lists (checked with Claude Code 2.1.329: a list of one
+    /// entry left one; "$defaults" brought the 21 defaults back), so a copy run's session keeps the defaults and the
+    /// user's and project's own entries, then adds the copy's.
+    #[test]
+    fn a_copy_runs_auto_mode_keeps_defaults_and_the_users_entries_and_adds_the_copy() {
+        let user = r#"{"autoMode":{"environment":["**Trusted internal domains**: example.test"],"allow":["Mine: x"]}}"#;
+        let project = r#"{"autoMode":{"environment":["**Trusted internal domains**: example.test","Proj: y"]}}"#;
+        let got = auto_mode_with(
+            &[user.into(), "not json".into(), project.into()],
+            &("ENV".into(), "ALLOW".into()),
+        );
+        assert_eq!(
+            got,
+            serde_json::json!({
+                "environment": ["$defaults", "**Trusted internal domains**: example.test", "Proj: y", "ENV"],
+                "allow": ["$defaults", "Mine: x", "ALLOW"]
+            })
+        );
+    }
 
     #[test]
     fn reads_and_compares_versions() {

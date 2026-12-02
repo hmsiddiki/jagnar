@@ -79,6 +79,8 @@ pub struct Policy {
     vars: Vars,
     /// Y10 d1: deleting files inside the project is allowed in this turn (its step was given leave before the run).
     delete_inside: bool,
+    /// Copy-first: what Claude Code's own Auto check is told about the copy (environment entry, allow entry).
+    scratch: Option<(String, String)>,
 }
 
 /// The values the run's sessions get in their environment (the project's secrets): a fetch that names one
@@ -300,7 +302,18 @@ impl Policy {
             never,
             unlisted: Unlisted::Refuse,
             vars: Vars::default(),
+            scratch: None,
         }
+    }
+
+    /// Copy-first: the run works on a copy (see `copy_first::auto_mode_note`).
+    pub fn with_scratch(mut self, note: Option<(String, String)>) -> Self {
+        self.scratch = note;
+        self
+    }
+
+    pub fn scratch(&self) -> Option<&(String, String)> {
+        self.scratch.as_ref()
     }
 
     /// The environment values the run's sessions get (the project's secrets), for judging fetches that name one.

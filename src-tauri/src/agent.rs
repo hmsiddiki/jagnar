@@ -1444,6 +1444,14 @@ impl Agents {
                 }
                 cmd.arg("--allowedTools").arg(allowed.join(","));
             }
+            let mut flag_settings = json!({});
+            // Copy-first: Claude Code's own Auto check is told that the copy (its folder, database and site) is the
+            // run's test bed, or it refuses test accounts and site checks there and the run asks the owner instead.
+            if let Some(scratch) = policy.as_ref().and_then(|p| p.scratch()) {
+                let sources =
+                    crate::claude_update::auto_mode_sources(std::path::Path::new(&project.path));
+                flag_settings["autoMode"] = crate::claude_update::auto_mode_with(&sources, scratch);
+            }
             if let Some(url) = proxied.as_ref().or(base_url.as_ref()) {
                 cmd.env("ANTHROPIC_BASE_URL", url);
                 // o3a (Windows drive): an ANTHROPIC_BASE_URL in Claude Code's own ~/.claude/settings.json (a Headroom
@@ -1456,7 +1464,10 @@ impl Agents {
                 if proxied.is_some() && crate::claude_update::tool_search_off_for_headroom() {
                     env["ENABLE_TOOL_SEARCH"] = json!("auto");
                 }
-                cmd.arg("--settings").arg(json!({ "env": env }).to_string());
+                flag_settings["env"] = env;
+            }
+            if flag_settings.as_object().is_some_and(|o| !o.is_empty()) {
+                cmd.arg("--settings").arg(flag_settings.to_string());
             }
         }
         no_window(&mut cmd);
