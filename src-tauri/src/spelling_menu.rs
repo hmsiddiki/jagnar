@@ -27,6 +27,7 @@ pub struct Asked {
 }
 
 /// A menu label without its keyboard-access marks ("&Paste" becomes "Paste", "&&" stays one "&").
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn plain_label(label: &str) -> String {
     let mut out = String::new();
     let mut it = label.chars().peekable();
@@ -45,6 +46,7 @@ pub fn plain_label(label: &str) -> String {
 
 /// Gives the spelling items without words the suggestions in order; items left without one are dropped (a fix with no
 /// word cannot be shown).
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn fill_labels(items: &mut Vec<Item>, words: &[String]) {
     let mut next = words.iter();
     items.retain_mut(|i| {
