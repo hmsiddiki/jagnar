@@ -5,7 +5,7 @@
   import { ANSWER_HINT } from "$lib/plan/holdask";
   import HoldCardView from "./HoldCardView.svelte";
   import AskChat from "./AskChat.svelte";
-  import type { AskQuestion } from "$lib/plan/askChat";
+  import { agreedNotes, questionsFromCheck, type AskQuestion } from "$lib/plan/askChat";
   import Play from "@lucide/svelte/icons/play";
   import Square from "@lucide/svelte/icons/square";
   import LoaderCircle from "@lucide/svelte/icons/loader-circle";
@@ -451,19 +451,7 @@
    * A question Jagnar settles itself (a sensible default, or the project memory) starts settled and is folded away.
    */
   let chatQs = $state<AskQuestion[]>([]);
-  function chatFrom(c: Preflight): AskQuestion[] {
-    return c.questions.map((q, i) => {
-      const mine = q.fromMemory || q.sort !== "you";
-      return {
-        id: `q${i + 1}`,
-        text: q.question,
-        why: q.because || undefined,
-        suggestion: q.recommended || undefined,
-        verdict: mine && q.recommended ? q.recommended : undefined,
-        settledBefore: mine && !!q.recommended,
-      };
-    });
-  }
+  const chatFrom = questionsFromCheck;
   /** A verdict from the talk is the owner's answer to that question. */
   function chatVerdict(q: AskQuestion) {
     const i = Number(q.id.slice(1)) - 1;
@@ -790,10 +778,7 @@
       ...settled.notes,
       ...settled.decided.map(decidedNote),
       // The talk before the run: what it added and settled (owner 2026-12-02).
-      ...chatQs
-        .slice(c.questions.length)
-        .filter((q) => q.verdict)
-        .map((q) => `Agreed with the owner before the run: ${q.text} -> ${q.verdict}`),
+      ...agreedNotes(chatQs, c.questions.length),
     ];
     // Holds are kept per plan (24u part 2): a later run holds the same steps, saying who set each hold.
     const holds: Omit<KeptHold, "at">[] = settled.holds;
@@ -1341,7 +1326,7 @@
             <div class="row-input">
               <span
                 ><strong>{x.step}</strong>
-                {x.why}{#if x.because}<span class="dim">
+                {x.why}{#if x.because}<span class="dim">{" "}
                     {x.because}</span
                   >{/if}{#if x.grant === "delete"}<span class="dim">
                     · Going ahead lets this step delete files inside this project (Jagnar keeps a copy to undo it).</span
@@ -1372,11 +1357,10 @@
               </li>{/each}
           </ul>
         {/if}
-        {#if check.setup.length || check.order.length}
+        {#if check.order.length}
           <details class="taken">
-            <summary class="hint">What I take care of myself ({check.setup.length + check.order.length})</summary>
+            <summary class="hint">The order I keep ({check.order.length})</summary>
             <ul>
-              {#each check.setup as x, i (i)}<li>{x.what} <span class="dim">{x.why}</span></li>{/each}
               {#each check.order as x, i (i)}<li>
                   Step {x.step} runs after {x.after.join(", ")} <span class="dim">{x.why}</span>
                 </li>{/each}

@@ -245,7 +245,7 @@
 <style>
   .ask {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(240px, 340px);
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
     gap: var(--qx-space-3, 12px);
     align-items: start;
     margin: 6px 0;

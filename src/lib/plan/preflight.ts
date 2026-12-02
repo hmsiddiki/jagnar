@@ -257,7 +257,7 @@ export function parsePreflight(text: string): Preflight {
       .filter((r) => r.step)
       .slice(0, 8),
     setup: arr(raw.setup)
-      .map((x) => ({ what: str(x.what), why: str(x.why) }))
+      .map((x) => ({ what: full(x.what), why: str(x.why) }))
       .filter((x) => x.what)
       .slice(0, 8),
     order: arr(raw.order)

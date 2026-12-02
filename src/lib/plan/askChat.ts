@@ -148,3 +148,36 @@ export function opening(questions: AskQuestion[]): string {
 export function nextOpen(questions: AskQuestion[]): AskQuestion | null {
   return questions.find((q) => !q.verdict) ?? null;
 }
+
+/** The check's findings as the talk's questions: q1.. are the check's questions (in order), then what must be set up
+ * before the run. One Jagnar settles itself (a sensible default, or the project memory) starts settled and folded. */
+export function questionsFromCheck(c: {
+  questions: { question: string; because: string; recommended: string; sort: string; fromMemory: boolean }[];
+  setup: { what: string; why: string }[];
+}): AskQuestion[] {
+  const asked = c.questions.map((q, i) => {
+    const mine = q.fromMemory || q.sort !== "you";
+    return {
+      id: `q${i + 1}`,
+      text: q.question,
+      why: q.because || undefined,
+      suggestion: q.recommended || undefined,
+      verdict: mine && q.recommended ? q.recommended : undefined,
+      settledBefore: mine && !!q.recommended,
+    };
+  });
+  const setup = c.setup.map((x, i) => ({
+    id: `q${c.questions.length + i + 1}`,
+    text: x.what,
+    why: x.why || undefined,
+  }));
+  return [...asked, ...setup];
+}
+
+/** The talk's verdicts beyond the check's own questions, as notes every step of the run gets. */
+export function agreedNotes(questions: AskQuestion[], checkQuestions: number): string[] {
+  return questions
+    .slice(checkQuestions)
+    .filter((q) => q.verdict)
+    .map((q) => `Agreed with the owner before the run: ${q.text} -> ${q.verdict}`);
+}

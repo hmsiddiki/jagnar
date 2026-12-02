@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { applyReply, chatPrompt, nextOpen, opening, parseChatReply, type AskQuestion } from "./askChat";
+import {
+  agreedNotes,
+  applyReply,
+  chatPrompt,
+  nextOpen,
+  opening,
+  parseChatReply,
+  questionsFromCheck,
+  type AskQuestion,
+} from "./askChat";
 
 const QS: AskQuestion[] = [
   { id: "q1", text: "Where are the core notes?", suggestion: "the qchmmart memory folder", why: "steps 1-6 update them" },
@@ -39,5 +48,35 @@ describe("the talk that settles a run's questions", () => {
   it("opens with how many things it needs and the first, and says when it has everything", () => {
     expect(opening(QS)).toContain("I need 2 things from you. First: Where are the core notes? I suggest: the qchmmart memory folder");
     expect(opening(QS.map((q) => ({ ...q, verdict: "x" })))).toContain("I have everything I need");
+  });
+});
+
+describe("the check's findings in the talk (driven with CORE-BUGFIX-PLAN.md on a scratch copy, 2026-12-02)", () => {
+  const check = {
+    questions: [
+      { question: "Create a throwaway admin in the scratch database?", because: "admin pages", recommended: "Yes, remove it after", sort: "decide", fromMemory: false },
+      { question: "Where are the core notes?", because: "steps 1-6", recommended: "", sort: "you", fromMemory: false },
+      { question: "Open tabs in your browser?", because: "", recommended: "No", sort: "you", fromMemory: true },
+    ],
+    setup: [{ what: "Optional: add a rule for /qpfixscratch to the web server settings and reload it. " + "x".repeat(320), why: "pretty addresses" }],
+  };
+
+  it("baseline: what Jagnar settles itself starts folded with its answer; what needs the owner and setup start open, in full", () => {
+    const q = questionsFromCheck(check);
+    expect(q.map((x) => [x.id, !!x.verdict, !!x.settledBefore])).toEqual([
+      ["q1", true, true],
+      ["q2", false, false],
+      ["q3", true, true],
+      ["q4", false, false],
+    ]);
+    expect(q[0].verdict).toBe("Yes, remove it after");
+    expect(q[3].text).toBe(check.setup[0].what);
+  });
+
+  it("baseline: the talk's verdicts beyond the check's own questions go to every step as notes", () => {
+    const q = questionsFromCheck(check).map((x) => (x.id === "q4" ? { ...x, verdict: "Leave the web server alone" } : x));
+    expect(agreedNotes(q, check.questions.length)).toEqual([
+      `Agreed with the owner before the run: ${check.setup[0].what} -> Leave the web server alone`,
+    ]);
   });
 });

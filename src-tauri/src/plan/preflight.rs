@@ -472,7 +472,7 @@ pub fn parse_preflight(answer: &str) -> Preflight {
         setup: items(field("setup"))
             .into_iter()
             .map(|x| Setup {
-                what: text(&x["what"]),
+                what: text_long(&x["what"]),
                 why: text(&x["why"]),
             })
             .filter(|x| !x.what.is_empty())
