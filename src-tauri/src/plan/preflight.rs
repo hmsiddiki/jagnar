@@ -281,10 +281,17 @@ pub fn preflight_prompt(file: &str, steps: &[PreflightStep], known: &Known) -> S
         "that answer; never ask the owner to sort out a rule. A login the project's secrets, test settings or files already".into(),
         "give is used, not asked.".into(),
         NEUTRAL_EXAMPLES.into(),
-        "Questions only for real choices the steps leave open, not for things you can decide from the code; risky only".into(),
-        "for steps that are hard to undo or reach outside this computer; order only when a step must run after steps".into(),
-        "listed below it (the run goes in file order otherwise; each becomes a Needs line in the plan). At most 8 items".into(),
-        "in each list.".into(),
+        // Owner, 2026-12-02: a real run listed 16 "decided for you" items for a plan of 5 bug fixes; told plainly to an
+        // agent, the same plan would have raised hardly any question. Ask like that agent would.
+        "Questions: only what a capable developer handed this plan would have to ask its owner before starting. Anything".into(),
+        "they would settle themselves while working is NOT a question and is not listed at all (not even as decide): how".into(),
+        "to test on this computer (a local server, an installed version instead of a missing one), design details inside".into(),
+        "what the plan asks, optional extras the plan itself describes (do them as written), where to write notes, which".into(),
+        "check line to use. The step decides those and says what it did in its summary. When in doubt, it is not a".into(),
+        "question. For most plans the questions list is empty. Never ask the same thing twice (one item per subject).".into(),
+        "Risky only for steps that are hard to undo or reach outside this computer; order only when a step must run after".into(),
+        "steps listed below it (the run goes in file order otherwise; each becomes a Needs line in the plan). At most 3".into(),
+        "questions and 8 items in each other list.".into(),
         "Sort every question and risky step (sort):".into(),
         r#"- "decide": a sensible default exists that can be changed later (a setting, not hard-coded); give it as"#.into(),
         "  recommended and say why. Most naming, format, layout and library choices are this.".into(),
@@ -1277,8 +1284,13 @@ mod tests {
             "Steps 1 to 6 must keep the core reference notes up to date, {}but those notes are kept outside this project. Where are they, and may the run update them there?",
             "the map of the core, the sign-in and roles notes, the subsystem notes, ".repeat(4)
         );
-        let recommended = format!("Give the folder of the reference notes {}and allow updates there.", "x ".repeat(200));
-        let got = parse(json!({"questions": [{"step": "1", "question": question, "sort": "you", "recommended": recommended}]}));
+        let recommended = format!(
+            "Give the folder of the reference notes {}and allow updates there.",
+            "x ".repeat(200)
+        );
+        let got = parse(
+            json!({"questions": [{"step": "1", "question": question, "sort": "you", "recommended": recommended}]}),
+        );
         assert_eq!(got.questions[0].question, question);
         assert_eq!(got.questions[0].recommended, recommended);
     }
