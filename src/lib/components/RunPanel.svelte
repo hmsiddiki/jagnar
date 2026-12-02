@@ -1032,11 +1032,14 @@
    * A question for a login keeps the private box.
    */
   let heldTalk = $state<Record<string, AskQuestion[]>>({});
+  const heldQuestion = (s: StepRun) => s.held?.card?.headline || s.held?.why || s.title;
+  // Each new question of a step gets a talk of its own (a step asked again kept "All answered" from the last one).
+  const talkKey = (s: StepRun) => `${heldKey(s)}|${heldQuestion(s)}`;
+  const shortHash = (t: string) => [...t].reduce((h, c) => (h * 33 + c.charCodeAt(0)) >>> 0, 5381).toString(36);
   $effect(() => {
     for (const s of heldSteps) {
-      const k = heldKey(s);
-      if (!untrack(() => heldTalk[k]))
-        heldTalk[k] = [{ id: "q1", text: s.held?.card?.headline || s.held?.why || s.title }];
+      const k = talkKey(s);
+      if (!untrack(() => heldTalk[k])) heldTalk[k] = [{ id: "q1", text: heldQuestion(s) }];
     }
   });
   function heldAsksLogin(s: StepRun): boolean {
@@ -1649,7 +1652,7 @@
         {#each heldSteps as s (heldKey(s))}
           {@const others = waitingFor(s)}
           {@const typed = !!replies[heldKey(s)]?.trim()}
-          {@const talk = !heldAsksLogin(s) && !!heldTalk[heldKey(s)]}
+          {@const talk = !heldAsksLogin(s) && !!heldTalk[talkKey(s)]}
           <div class="ask">
             <div>
               Step {s.number ? `${s.number}. ` : ""}{s.title}
@@ -1665,12 +1668,12 @@
             {#if talk}
               <AskChat
                 {project}
-                bind:questions={heldTalk[heldKey(s)]}
+                bind:questions={heldTalk[talkKey(s)]}
                 context={`A plan run in the project ${project.name} asks this about step ${s.number || s.title}: ${s.held?.card?.headline || s.held?.why || s.title}`}
                 model={defaultPlannerModel(provider)}
                 agentId={provider.id}
                 single
-                name={`held-${project.id}-${heldKey(s)}`}
+                name={`held-${project.id}-${heldKey(s)}-${shortHash(heldQuestion(s))}`}
                 onverdict={(q) => heldVerdict(s, q)}
               />
             {/if}
