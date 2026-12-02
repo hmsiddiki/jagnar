@@ -407,6 +407,12 @@ fn first_line(b: &[u8]) -> String {
 
 /// Dumps the database into `to` (a whole-database dump that drops and makes the database again when loaded).
 fn dump(l: &DbLogin, to: &Path) -> Result<u64, String> {
+    dump_as(l, to, true)
+}
+
+/// `whole`: with DROP/CREATE DATABASE and USE (loads back into the same name); else only the tables, so the dump
+/// loads into any database (copy-first). Never with the dump date, so two dumps of the same data are the same text.
+pub(crate) fn dump_as(l: &DbLogin, to: &Path, whole: bool) -> Result<u64, String> {
     if l.kind == "sqlite" {
         return std::fs::copy(&l.file, to).map_err(|e| e.to_string());
     }
@@ -418,13 +424,17 @@ fn dump(l: &DbLogin, to: &Path) -> Result<u64, String> {
         login_args(&mut cmd, &opt, l);
         cmd.args([
             "--single-transaction",
-            "--add-drop-database",
             "--skip-lock-tables",
+            "--skip-dump-date",
         ])
         .args(extra)
-        .arg(format!("--result-file={}", to.to_string_lossy()))
-        .args(["--databases", &l.name])
-        .stdin(Stdio::null());
+        .arg(format!("--result-file={}", to.to_string_lossy()));
+        if whole {
+            cmd.args(["--add-drop-database", "--databases", &l.name]);
+        } else {
+            cmd.arg(&l.name);
+        }
+        cmd.stdin(Stdio::null());
         crate::agent::no_window(&mut cmd);
         cmd.output()
     };
@@ -446,6 +456,20 @@ fn dump(l: &DbLogin, to: &Path) -> Result<u64, String> {
 
 /// Loads a dump made by `dump` (or puts the SQLite copy back).
 fn load_dump(l: &DbLogin, from: &Path) -> Result<(), String> {
+    load_as(l, from, None)
+}
+
+/// Runs SQL text with the login (no database chosen first).
+pub(crate) fn run_sql(l: &DbLogin, at: &Path, text: &str) -> Result<(), String> {
+    let f = at.join(format!("q-{}.sql", std::process::id()));
+    std::fs::write(&f, text).map_err(|e| e.to_string())?;
+    let out = load_as(l, &f, None);
+    let _ = std::fs::remove_file(&f);
+    out
+}
+
+/// Loads SQL from `from`; with `into`, into that database (a tables-only dump from `dump_as(.., false)`).
+pub(crate) fn load_as(l: &DbLogin, from: &Path, into: Option<&str>) -> Result<(), String> {
     if l.kind == "sqlite" {
         return std::fs::copy(from, &l.file)
             .map(|_| ())
@@ -458,6 +482,9 @@ fn load_dump(l: &DbLogin, from: &Path) -> Result<(), String> {
     let out = input.and_then(|input| {
         let mut cmd = Command::new(&client);
         login_args(&mut cmd, &opt, l);
+        if let Some(db) = into {
+            cmd.arg(db);
+        }
         cmd.stdin(Stdio::from(input));
         crate::agent::no_window(&mut cmd);
         cmd.output().map_err(|e| e.to_string())

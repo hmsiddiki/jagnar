@@ -346,7 +346,7 @@ fn outcome_word(o: Outcome) -> String {
         .unwrap_or_default()
 }
 
-fn folder_of(path: &str) -> String {
+pub(crate) fn folder_of(path: &str) -> String {
     match path.rfind('/') {
         Some(i) if i > 0 => path[..i].to_string(),
         _ => String::new(),
@@ -699,6 +699,21 @@ impl<'a> Loop<'a> {
                 .return_point_save(&self.run.id, &file, &sn.0.id, &sn.0.also),
             None => Err("Jagnar could not record the project's files".into()),
         };
+        if let Some(copy) = self
+            .s
+            .options
+            .copy_id
+            .as_ref()
+            .and_then(|id| crate::copy_first::load(id))
+        {
+            self.decide(
+                "decided",
+                "Jagnar",
+                "Work on a copy",
+                &copy.said,
+                "you chose to work on a copy first for this run",
+            );
+        }
         match point {
             Ok(said) => self.decide(
                 "decided",

@@ -5371,6 +5371,53 @@ mod tests {
         assert!(bad.contains("start is not valid"));
     }
 
+    /// Copy-first (owner 2026-12-02, an option): the run works on a copy beside the project; with every step done
+    /// the copy is applied and removed, the run names its copy, and the Inbox says where the work is.
+    #[test]
+    fn a_copy_first_run_works_on_a_copy_and_applies_it_when_every_step_is_done() {
+        let data = tempfile::tempdir().unwrap();
+        let holder = tempfile::tempdir().unwrap();
+        let project = holder.path().join("shop");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("PLAN.md"), "# Plan\n\n- [x] **1. Done**\n").unwrap();
+        let m = Master::open(data.path()).unwrap().shared();
+        let p = call(&m, "projects_add", json!({"path": project.to_string_lossy()})).unwrap();
+        let id = p["id"].as_str().unwrap().to_string();
+        let size = call(&m, "plan_run_copy_size", json!({"projectId": id})).unwrap();
+        assert_eq!(size["files"], 1);
+        let start = json!({"projectId": id, "start": {"file": "PLAN.md", "projectName": "Shop", "provider": "jagnar",
+            "options": {"fromLine": 0, "onlyOne": false, "mode": "auto", "budgetUsd": 0, "attemptsPerModel": 1,
+                "lean": true, "indexTools": false, "packets": false, "replan": false, "copyFirst": true}}});
+        call(&m, "plan_run_start", start).unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        while !call(&m, "plan_run_active", json!({}))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .is_empty()
+        {
+            assert!(Instant::now() < until, "the run did not end");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let state = call(&m, "plan_run_state", json!({"projectId": id})).unwrap();
+        assert_eq!(state["run"]["status"], "done", "{state}");
+        let copy_id = state["run"]["options"]["copyId"]
+            .as_str()
+            .expect("the run names its copy")
+            .to_string();
+        let copy = call(&m, "plan_run_copy", json!({"projectId": id, "copyId": copy_id})).unwrap();
+        assert_eq!(copy["status"], "applied", "{copy}");
+        assert!(!holder.path().join("shop-jagnar-copy").exists(), "the copy is removed");
+        let items = crate::inbox::list(&m.db).unwrap();
+        assert!(
+            items.iter().any(|i| i.title.ends_with("the copy's work is in the project")),
+            "{items:?}"
+        );
+        // A rewind with no return point says so plainly.
+        let e = call(&m, "plan_run_rewind", json!({"projectId": id, "runId": "nothing"})).unwrap_err();
+        assert!(e.contains("no return point"), "{e}");
+    }
+
     /// b8 (Windows split run, 2026-11-29): a terminal run started with --no-follow whose check failed said "Started"
     /// and left no trace (no run in the list, nothing in the Inbox). A run that ends in an error before it runs is
     /// told in the Inbox with its reason.

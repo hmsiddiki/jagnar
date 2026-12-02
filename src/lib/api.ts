@@ -757,6 +757,16 @@ export const api = {
     /** What run `runId` kept before it started (files, database), or null. */
     returnPoint: (projectId: string, runId: string) =>
       invoke<import("$lib/plan/returnPoint").ReturnPointInfo | null>("plan_run_return_point", { projectId, runId }),
+    /** Copy-first: the copy's state ("working", "kept", "applied", "thrown"), or null. */
+    copy: (projectId: string, copyId: string) =>
+      invoke<{ copy: string; status: string; said: string; url: string } | null>("plan_run_copy", {
+        projectId,
+        copyId,
+      }),
+    copySize: (projectId: string) => invoke<{ files: number; bytes: number }>("plan_run_copy_size", { projectId }),
+    copyApply: (projectId: string, copyId: string, runId: string) =>
+      invoke<string>("plan_run_copy_apply", { projectId, copyId, runId }),
+    copyThrow: (projectId: string, copyId: string) => invoke<string>("plan_run_copy_throw", { projectId, copyId }),
     /** Puts the project back as it was before run `runId`; without `force`, files changed after it are asked first. */
     rewind: (projectId: string, runId: string, force: boolean) =>
       invoke<import("$lib/plan/returnPoint").Rewound>("plan_run_rewind", { projectId, runId, force }),

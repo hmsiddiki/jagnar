@@ -6,6 +6,7 @@
   import HoldCardView from "./HoldCardView.svelte";
   import AskChat from "./AskChat.svelte";
   import ReturnPoint from "./ReturnPoint.svelte";
+  import { copyQuestion } from "$lib/plan/returnPoint";
   import { agreedNotes, questionsFromCheck, type AskQuestion } from "$lib/plan/askChat";
   import Play from "@lucide/svelte/icons/play";
   import Square from "@lucide/svelte/icons/square";
@@ -447,6 +448,16 @@
   let checkFirst = $state(true);
   let checking = $state(false);
   let check = $state<Preflight | null>(null);
+  /** Copy-first (owner 2026-12-02): offered by the check as one plain question, never the default, never kept. */
+  let copyFirst = $state(false);
+  let copySize = $state<{ files: number; bytes: number } | null>(null);
+  $effect(() => {
+    if (!check || copySize) return;
+    api.planRun
+      .copySize(project.id)
+      .then((s) => (copySize = s))
+      .catch(() => {});
+  });
   /**
    * The check's questions for the talk (owner 2026-12-02): q1.. follow check.questions; ones the talk adds come after.
    * A question Jagnar settles itself (a sensible default, or the project memory) starts settled and is folded away.
@@ -849,6 +860,7 @@
         carryAcrossSections: carryAcross,
         fullChecks,
         forgetPrivateWhenDone: forgetPrivate,
+        copyFirst: copyFirst || undefined,
         carryLimit: Math.max(20, Math.min(400, Number(carryK) || 150)) * 1000,
         handoverLimit: handoverOn ? Math.max(80, Math.min(800, Number(handoverK) || 200)) * 1000 : 0,
         waitBefore,
@@ -1274,6 +1286,10 @@
     {#if check}
       <div class="check-list">
         <strong>Before the run</strong>
+        <label class="check copy-first">
+          <input type="checkbox" bind:checked={copyFirst} />
+          <span>{copyQuestion(copySize)}</span>
+        </label>
         {#if checkedBefore}
           <p class="hint">
             {checkedBefore} step{checkedBefore === 1 ? " was" : "s were"} checked before and {checkedBefore === 1
@@ -1684,7 +1700,12 @@
       </details>
     {/if}
     {#if run.endedAt}
-      <ReturnPoint projectId={project.id} runId={run.id} onrewound={() => onchanged?.()} />
+      <ReturnPoint
+        projectId={project.id}
+        runId={run.id}
+        copyId={run.options.copyId ?? ""}
+        onrewound={() => onchanged?.()}
+      />
     {/if}
     {#if run.decisions?.length}
       <details class="decisions">

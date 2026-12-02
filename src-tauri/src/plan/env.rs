@@ -436,6 +436,8 @@ pub struct CoreEnv<'a> {
     pub indexes: &'a crate::index::Indexes,
     pub project: crate::projects::Project,
     pub notify: Notify,
+    /// Copy-first: `project.path` is the copy and this is the real project (its return point is saved there).
+    pub real_root: Option<std::path::PathBuf>,
 }
 
 impl CoreEnv<'_> {
@@ -518,12 +520,17 @@ impl RunEnv for CoreEnv<'_> {
         snapshot: &str,
         also: &[String],
     ) -> Result<String, String> {
-        crate::return_points::save(&self.root(), run_id, plan_file, snapshot, also)
+        // Copy-first: the return point is the real project's, taken now (the run's snapshot is the copy's).
+        let (root, snap) = match &self.real_root {
+            Some(real) => (real.clone(), crate::snapshots::take(real, also)?.id),
+            None => (self.root(), snapshot.to_string()),
+        };
+        crate::return_points::save(&root, run_id, plan_file, &snap, also)
             .map(|p| crate::return_points::said(&p))
     }
 
     fn return_point_close(&self, run_id: &str) -> Result<(), String> {
-        crate::return_points::close(&self.root(), run_id)
+        crate::return_points::close(self.real_root.as_deref().unwrap_or(&self.root()), run_id)
     }
 
     fn plan_branch(&self, name: &str) -> Result<String, String> {

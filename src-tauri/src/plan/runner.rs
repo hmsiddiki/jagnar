@@ -111,6 +111,12 @@ pub struct RunOptions {
     /// When every step of the plan is done, its private details (logins) are deleted; missing: yes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forget_private_when_done: Option<bool>,
+    /// Copy-first (an option, never the default): the steps work on a copy of the project, applied when every step
+    /// is done. The core sets `copy_id` once the copy is made (the plan screen reads the copy's state by it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_first: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_id: Option<String>,
     /// Steps in a row on the same model and in the same section continue one session; missing: yes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub carry_on: Option<bool>,

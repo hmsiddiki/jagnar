@@ -56,6 +56,10 @@ export interface RunOptions {
   extraChecks?: { step: string; why: string }[];
   /** When every step of the plan is done, its private details (logins) are deleted; missing: yes. */
   forgetPrivateWhenDone?: boolean;
+  /** Copy-first: the steps work on a copy of the project, applied when every step is done (never the default). */
+  copyFirst?: boolean;
+  /** Set by the core once the copy is made. */
+  copyId?: string;
   /** Steps in a row on the same model and in the same section continue one session; missing: yes. */
   carryOn?: boolean;
   /** A session also goes on into the next section (same model, still under the limit); missing: yes. */

@@ -1,18 +1,22 @@
 <script lang="ts">
   /** "Rewind to before this run" (owner, 2026-12-02): under an ended run, what its return point holds and the one
-   * action that puts the project's files and database back. Files changed after the run are named first. */
+   * action that puts the project's files and database back. Files changed after the run are named first. A run that
+   * worked on a copy also shows where its work is, with "Apply anyway" / "Throw the copy away" while it is kept. */
   import { api, errorText } from "$lib/api";
-  import { pointLine, rewindQuestion, type ReturnPointInfo } from "$lib/plan/returnPoint";
+  import { copyLine, pointLine, rewindQuestion, type ReturnPointInfo } from "$lib/plan/returnPoint";
 
   interface Props {
     projectId: string;
     runId: string;
-    /** Called after a rewind, so the plan is read again. */
+    /** The run's copy, when it worked on one. */
+    copyId?: string;
+    /** Called after a rewind or an apply, so the plan is read again. */
     onrewound?: () => void;
   }
-  let { projectId, runId, onrewound }: Props = $props();
+  let { projectId, runId, copyId = "", onrewound }: Props = $props();
 
   let info = $state<ReturnPointInfo | null>(null);
+  let copy = $state<{ copy: string; status: string; said: string; url: string } | null>(null);
   let busy = $state(false);
   let asked = $state<string[]>([]);
   let said = $state("");
@@ -24,21 +28,37 @@
     } catch {
       info = null;
     }
+    try {
+      copy = copyId ? await api.planRun.copy(projectId, copyId) : null;
+    } catch {
+      copy = null;
+    }
   }
 
   $effect(() => {
     void projectId;
     void runId;
+    void copyId;
     asked = [];
     said = "";
     error = "";
     load();
   });
 
-  async function rewind(force: boolean) {
+  async function act(what: () => Promise<void>) {
     busy = true;
     error = "";
     try {
+      await what();
+    } catch (e) {
+      error = errorText(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  const rewind = (force: boolean) =>
+    act(async () => {
       const r = await api.planRun.rewind(projectId, runId, force);
       if (!r.done) {
         asked = r.asked;
@@ -48,27 +68,47 @@
       said = r.said;
       await load();
       onrewound?.();
-    } catch (e) {
-      error = errorText(e);
-    } finally {
-      busy = false;
-    }
-  }
+    });
+
+  const applyCopy = () =>
+    act(async () => {
+      said = await api.planRun.copyApply(projectId, copyId, runId);
+      await load();
+      onrewound?.();
+    });
+
+  const throwCopy = () =>
+    act(async () => {
+      said = await api.planRun.copyThrow(projectId, copyId);
+      await load();
+    });
 
   let line = $derived(pointLine(info));
+  let copied = $derived(copyLine(copy));
 </script>
 
-{#if line}
+{#if line || copied}
   <div class="return-point">
-    <span class="dim">{line}</span>
-    {#if !info?.rewoundAt && !asked.length}
-      <button
-        type="button"
-        disabled={busy}
-        onclick={() => rewind(false)}
-        title="Puts the project's files (and its database, when saved) back as they were before this run. Files the run added are moved aside, and the database as it is now is kept first, so nothing is lost."
-        >{busy ? "Rewinding…" : "Rewind to before this run"}</button
-      >
+    {#if copied}
+      <div class="ask">
+        <span class="dim">{copied}</span>
+        {#if copy?.status === "kept"}
+          <button type="button" disabled={busy} onclick={applyCopy}>Apply anyway</button>
+          <button type="button" disabled={busy} onclick={throwCopy}>Throw the copy away</button>
+        {/if}
+      </div>
+    {/if}
+    {#if line}
+      <span class="dim">{line}</span>
+      {#if !info?.rewoundAt && !asked.length}
+        <button
+          type="button"
+          disabled={busy}
+          onclick={() => rewind(false)}
+          title="Puts the project's files (and its database, when saved) back as they were before this run. Files the run added are moved aside, and the database as it is now is kept first, so nothing is lost."
+          >{busy ? "Working…" : "Rewind to before this run"}</button
+        >
+      {/if}
     {/if}
     {#if asked.length}
       <div class="ask">

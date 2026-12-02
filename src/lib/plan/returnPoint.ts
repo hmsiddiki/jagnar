@@ -47,3 +47,19 @@ export function rewindQuestion(asked: string[]): string {
   const shown = asked.slice(0, 5).join(", ") + (n > 5 ? ` and ${n - 5} more` : "");
   return `${n === 1 ? "A file was" : `${n} files were`} changed after this run (${shown}). Rewinding puts ${n === 1 ? "it" : "them"} back too. Rewind anyway?`;
 }
+
+/** Copy-first, offered before the run as one plain question (never the default). */
+export function copyQuestion(size: { files: number; bytes: number } | null): string {
+  const gb = size ? size.bytes / 1024 ** 3 : 0;
+  const amount = size
+    ? ` (${size.files.toLocaleString("en")} files, ${gb >= 1 ? `${gb.toFixed(1)} GB` : `${Math.max(1, Math.round(size.bytes / 1024 ** 2))} MB`})`
+    : "";
+  return `Work on a copy first? The steps change a copy of the project${amount}, and the work reaches the project only when every step is done. Without it the steps change the project itself, and you can rewind it after the run.`;
+}
+
+/** The copy's state under the run. */
+export function copyLine(c: { copy: string; status: string; said: string } | null): string {
+  if (!c) return "";
+  if (c.status === "working") return `The steps work on a copy at ${c.copy}.`;
+  return c.said;
+}

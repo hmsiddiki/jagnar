@@ -288,6 +288,7 @@ impl Master {
             indexes: &self.indexes,
             project: projects::get(&self.db, project_id)?,
             notify,
+            real_root: None,
         })
     }
 
@@ -325,8 +326,9 @@ impl Master {
                 let file = args["start"]["file"].as_str().unwrap_or("").to_string();
                 to(self.runs.start_run(&pid, self.watchers.clone(), move |sh| {
                     let out = (|| {
-                        let env = me.run_env(&p)?;
+                        let mut env = me.run_env(&p)?;
                         let mut setup = setup;
+                        let copy_id = copy_first_start(&mut env, &mut setup)?;
                         if check_first {
                             let c = crate::plan::headless_check::check_before_run(&env, &setup).map_err(|e| {
                                 format!("The check before the run did not answer ({e}). Start it again, or with --no-check.")
@@ -335,7 +337,11 @@ impl Master {
                             o.wait_before.get_or_insert_with(Vec::new).extend(c.wait_before);
                             o.extra_checks.get_or_insert_with(Vec::new).extend(c.extra_checks);
                         }
-                        run_plan(&env, sh, setup)
+                        let run = run_plan(&env, sh, setup);
+                        if let (Some(id), Ok(r)) = (&copy_id, &run) {
+                            copy_first_end(&env, id, r);
+                        }
+                        run
                     })();
                     // b8: a run that ended in an error before it ran is said in the Inbox; a terminal started with
                     // --no-follow (or a window that was closed) would otherwise never hear why.
@@ -384,6 +390,30 @@ impl Master {
             "plan_run_active" => to(Ok(self.runs.active())),
             // Return points (owner 2026-12-02): what a run kept before it started, and putting it back.
             "plan_run_return_point" => to(Ok(crate::return_points::info(&s(args, "runId")))),
+            // Copy-first: the copy's state, and the owner's "Apply anyway" / "Throw the copy away".
+            "plan_run_copy" => to(Ok(crate::copy_first::info(&s(args, "copyId")))),
+            "plan_run_copy_size" => {
+                let root = std::path::PathBuf::from(projects::get(&self.db, &pid)?.path);
+                let (files, bytes) = crate::copy_first::measure(&root);
+                to(Ok(json!({"files": files, "bytes": bytes})))
+            }
+            "plan_run_copy_apply" | "plan_run_copy_throw" => {
+                if self.runs.active().contains(&pid) {
+                    return Err("A run is going on in this project; wait for it to end.".into());
+                }
+                let id = s(args, "copyId");
+                if cmd == "plan_run_copy_throw" {
+                    return to(crate::copy_first::throw_away(&id));
+                }
+                let said = crate::copy_first::apply(&id)?;
+                // The return point learns the project as the apply left it.
+                let root = std::path::PathBuf::from(projects::get(&self.db, &pid)?.path);
+                let run_id = s(args, "runId");
+                if !run_id.is_empty() {
+                    let _ = crate::return_points::close(&root, &run_id);
+                }
+                to(Ok(said))
+            }
             "plan_run_rewind" => {
                 if self.runs.active().contains(&pid) {
                     return Err(
@@ -508,4 +538,66 @@ impl Master {
             _ => Err(format!("This master does not know the command {cmd}.")),
         }
     }
+}
+
+/// Copy-first (the run's own option, never the default): the copy is made beside the project and the run's world
+/// becomes the copy; the real project keeps the return point. Answers the copy's id.
+fn copy_first_start(
+    env: &mut CoreEnv<'_>,
+    setup: &mut crate::plan::run::RunSetup,
+) -> Result<Option<String>, String> {
+    if setup.options.copy_first != Some(true) {
+        return Ok(None);
+    }
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let real = std::path::PathBuf::from(&env.project.path);
+    let also: Vec<String> = vec![crate::plan::run::folder_of(&setup.file)]
+        .into_iter()
+        .filter(|f| !f.is_empty())
+        .collect();
+    let st = crate::copy_first::make(&real, &id, &also).map_err(|e| {
+        format!("The copy for this run could not be made ({e}). Start again without \"Work on a copy first\".")
+    })?;
+    env.real_root = Some(real);
+    env.project.path = st.copy.clone();
+    setup.options.copy_id = Some(id.clone());
+    Ok(Some(id))
+}
+
+/// The copy-first run ended: with every step done its work is applied to the project (and the return point learns
+/// the project as the apply left it); otherwise the copy is kept. Said in the Inbox either way.
+fn copy_first_end(env: &CoreEnv<'_>, id: &str, run: &crate::plan::runner::PlanRun) {
+    use crate::plan::env::RunEnv;
+    use crate::plan::runner::{RunStatus, RunStepStatus};
+    let all_done =
+        run.status == RunStatus::Done && run.steps.iter().all(|s| s.status == RunStepStatus::Done);
+    let said = match crate::copy_first::finish(id, all_done) {
+        Ok(said) => {
+            if all_done && let Some(real) = &env.real_root {
+                let _ = crate::return_points::close(real, &run.id);
+            }
+            said
+        }
+        Err(e) => format!(
+            "The copy's work could not be applied ({e}). What did not reach the project is still on the copy; \"Rewind to before this run\" puts the project back."
+        ),
+    };
+    let _ = env.inbox_add(&crate::inbox::NewItem {
+        kind_of: "info".into(),
+        kind: "run".into(),
+        title: format!(
+            "{}: {}",
+            env.project.name,
+            if said.starts_with("Applied") {
+                "the copy's work is in the project"
+            } else {
+                "the work is on the copy"
+            }
+        ),
+        text: said,
+        key: Some(format!("copy:{id}")),
+        open: Some(json!({"label": "Open the plan", "view": "plan", "projectId": env.project.id})),
+        form: None,
+        source: None,
+    });
 }
