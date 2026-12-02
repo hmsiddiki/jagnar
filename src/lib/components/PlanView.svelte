@@ -122,6 +122,11 @@
   let candidates = $state<string[]>([]);
   let file = $state("");
   let text = $state("");
+  /**
+   * The copy this plan's run works in (owner 2026-12-03: steps done on the copy showed no tick, the list showed the
+   * project's plan): the list shows the plan as it is there, and step edits wait until the copy is applied or thrown away.
+   */
+  let copyOf = $state<{ copy: string; copyId: string } | null>(null);
   let hash = $state("");
   let error = $state("");
   let filter = $state<"all" | "open" | "done">("all");
@@ -257,6 +262,15 @@
       return;
     }
     try {
+      const c = await api.planRun.copyNext(project.id, file).catch(() => null);
+      if (c?.plan) {
+        copyOf = { copy: c.copy, copyId: c.copyId };
+        text = c.plan;
+        hash = "";
+        error = "";
+        return;
+      }
+      copyOf = null;
       const content = await api.files.read(project.id, file);
       text = content.text;
       hash = content.hash;
@@ -281,6 +295,10 @@
    * returns whether the edit was saved. A failure stays on screen and the list shows the file as it is.
    */
   async function applyToStep(step: Step, edit: (current: string, line: number, title: string) => string) {
+    if (copyOf) {
+      error = "The run works on a copy of this project: change the plan once its work is applied or thrown away.";
+      return false;
+    }
     let failure = "";
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
@@ -306,6 +324,17 @@
     if (!file) return;
     const timer = setInterval(async () => {
       if (document.hidden || editing !== null) return;
+      // A run working in a copy: its plan is the one that moves.
+      const c = await api.planRun.copyNext(project.id, file).catch(() => null);
+      if (c?.plan) {
+        copyOf = { copy: c.copy, copyId: c.copyId };
+        if (c.plan !== text) text = c.plan;
+        return;
+      }
+      if (copyOf) {
+        copyOf = null;
+        hash = "";
+      }
       const now = await api.files.read(project.id, file).catch(() => null);
       if (now && now.hash !== hash) {
         text = now.text;
@@ -515,6 +544,7 @@
     >
   </header>
 
+  {#if copyOf}<p class="copy-note">The run works on a copy: these steps are as they are in {copyOf.copy}.</p>{/if}
   {#if shownError(error)}<p class="error">{shownError(error)}</p>{/if}
   {#if runner.picking}<p class="pick-note">Picking models for the open steps…</p>
   {:else if pickNote}<p class="pick-note">{pickNote}</p>{/if}
@@ -734,6 +764,11 @@
 </div>
 
 <style>
+  .copy-note {
+    margin: 0 0 6px;
+    color: var(--qx-text-secondary);
+    font-size: var(--qx-text-small);
+  }
   .plan {
     height: 100%;
     display: flex;
