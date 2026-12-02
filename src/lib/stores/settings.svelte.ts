@@ -198,6 +198,8 @@ export interface ModelProvider {
   url: string;
   /** A server on this computer: the command that starts it (llama.cpp, LM Studio, vLLM…), run when it does not answer. */
   start?: string;
+  /** The key is on a paid plan (owner 2026-12-03): its free-tier models cost money then, so none is marked free. */
+  plan?: "paid";
 }
 
 export interface OwnModel {
@@ -487,7 +489,14 @@ export function parseBrain(raw: unknown): Settings["brain"] {
     const kind = p.kind === "ollama" || p.kind === "openrouter" ? p.kind : "openai";
     if (!/^[A-Za-z0-9_-]+$/.test(id) || !/^https?:\/\/\S+$/.test(url) || providers.some((x) => x.id === id)) continue;
     const start = text(p.start, 500).replace(/[\r\n]+/g, " ");
-    providers.push({ id, name: text(p.name, 60) || id, kind, url, ...(start ? { start } : {}) });
+    providers.push({
+      id,
+      name: text(p.name, 60) || id,
+      kind,
+      url,
+      ...(start ? { start } : {}),
+      ...(p.plan === "paid" ? { plan: "paid" as const } : {}),
+    });
   }
   const models: OwnModel[] = [];
   for (const m of Array.isArray(b.models) ? (b.models as Record<string, unknown>[]) : []) {
@@ -639,3 +648,22 @@ class SettingsStore {
 }
 
 export const settings = new SettingsStore();
+
+/** Providers whose free tier Jagnar knows (the Rust side's `llm::free_tier`, same rule): Groq and NVIDIA NIM cover
+ * every model; Google's Gemini API its Flash, Flash-Lite and Gemma text models. */
+export function hasFreeTier(url: string): boolean {
+  const host = (url.split("://")[1] ?? url).split(/[/:]/)[0].toLowerCase();
+  return ["api.groq.com", "integrate.api.nvidia.com", "generativelanguage.googleapis.com"].includes(host);
+}
+
+export function freeTier(url: string, name: string): boolean {
+  const host = (url.split("://")[1] ?? url).split(/[/:]/)[0].toLowerCase();
+  const n = name.toLowerCase();
+  if (host === "api.groq.com" || host === "integrate.api.nvidia.com") return true;
+  if (host === "generativelanguage.googleapis.com")
+    return (
+      (n.includes("flash") || n.includes("gemma")) &&
+      !["image", "pro", "tts", "live", "audio", "embedding", "veo", "imagen", "transcribe"].some((w) => n.includes(w))
+    );
+  return false;
+}

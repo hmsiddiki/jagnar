@@ -25,6 +25,10 @@ pub struct Endpoint {
     pub url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+    /// The owner said this provider's key is on a paid plan (owner 2026-12-03): its free-tier models cost money
+    /// then, so none is marked free.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paid: bool,
 }
 
 /// The context size Jagnar asks Ollama for (its own default is small for an agent).
@@ -777,7 +781,7 @@ pub fn list_models(ep: &Endpoint, all: bool) -> Result<Vec<ModelInfo>, String> {
                         .or_else(|| m["pricing"][k].as_f64())
                 };
                 let free = ep.is_local()
-                    || free_tier(&ep.url, &name)
+                    || (!ep.paid && free_tier(&ep.url, &name))
                     || name.ends_with(":free")
                     || (price("prompt") == Some(0.0) && price("completion") == Some(0.0));
                 let tools = m["supported_parameters"]
@@ -1024,6 +1028,7 @@ mod tests {
             kind: Kind::Openai,
             url: url.into(),
             key: key.map(str::to_string),
+            paid: false,
         };
         assert!(ep("http://127.0.0.1:11434", None).check().is_ok());
         assert!(ep("http://localhost:20128/v1", Some("k")).check().is_ok());

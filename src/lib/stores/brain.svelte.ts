@@ -5,7 +5,7 @@
 import { deciderSeat } from "$lib/core/decider";
 import { routed as invoke, shownPlace } from "$lib/remote";
 import { api, errorText } from "$lib/api";
-import { settings, type ModelProvider, type OwnModel } from "./settings.svelte";
+import { freeTier, settings, type ModelProvider, type OwnModel } from "./settings.svelte";
 
 export interface ModelInfo {
   id: string;
@@ -125,7 +125,7 @@ class BrainStore {
   }
 
   async find(p: ModelProvider, all = false): Promise<void> {
-    const endpoint = { id: p.id, kind: p.kind, url: p.url };
+    const endpoint = { id: p.id, kind: p.kind, url: p.url, paid: p.plan === "paid" };
     const list = () => invoke<ModelInfo[]>("models_list", { endpoint, all });
     const gen = this.#gen;
     const here = shownPlace();
@@ -340,6 +340,28 @@ class BrainStore {
       ? b.providers.map((x) => (x.id === p.id ? p : x))
       : [...b.providers, p];
     settings.set("brain", { ...b, providers });
+  }
+
+  /**
+   * Owner 2026-12-03: a key on a paid plan makes the free-tier models cost money, so none of that provider's models
+   * counts as free ("free models only" runs leave them alone); back on the free tier, its free-tier ones count again.
+   */
+  setPlan(p: ModelProvider, paid: boolean): void {
+    const b = settings.value.brain;
+    const { plan: _old, ...rest } = p;
+    const next: ModelProvider = paid ? { ...rest, plan: "paid" } : rest;
+    const providers = b.providers.map((x) => (x.id === p.id ? next : x));
+    const models = b.models.map((m) =>
+      m.id.startsWith(`${p.id}/`) && !m.local
+        ? { ...m, free: !paid && freeTier(p.url, m.id.slice(p.id.length + 1)) }
+        : m,
+    );
+    settings.set("brain", { ...b, providers, models });
+    // What was found under the old plan is listed again under the new one.
+    this.found = {
+      ...this.found,
+      [p.id]: (this.found[p.id] ?? []).map((f) => ({ ...f, free: !paid && freeTier(p.url, f.name) })),
+    };
   }
 }
 

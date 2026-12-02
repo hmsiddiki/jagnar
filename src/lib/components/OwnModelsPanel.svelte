@@ -9,7 +9,7 @@
   import { onMount, untrack } from "svelte";
   import { brain, keyEnvName } from "$lib/stores/brain.svelte";
   import { shownPlace } from "$lib/remote";
-  import { settings, type ModelProvider } from "$lib/stores/settings.svelte";
+  import { hasFreeTier, settings, type ModelProvider } from "$lib/stores/settings.svelte";
   import { ask } from "$lib/stores/confirm.svelte";
   import { agent } from "$lib/stores/agent.svelte";
   import { guides } from "$lib/stores/guides.svelte";
@@ -287,6 +287,18 @@
               title={`OmniRoute makes a key named Jagnar; Jagnar keeps it in ${here === "this computer" ? "your system" : here}'s credential store`}
               onclick={() => brain.connect(p)}>Connect Jagnar</button
             >
+          {/if}
+          {#if hasFreeTier(p.url)}
+            <!-- Owner 2026-12-03: a key on a paid plan; then nothing of this provider counts as free. -->
+            <select
+              value={p.plan === "paid" ? "paid" : "free"}
+              aria-label="{p.name} plan"
+              title="On a paid plan the free-tier models cost money too, so none of them counts as free"
+              onchange={(e) => brain.setPlan(p, e.currentTarget.value === "paid")}
+            >
+              <option value="free">Free tier</option>
+              <option value="paid">Paid plan</option>
+            </select>
           {/if}
           {#if p.kind === "openrouter"}
             <label class="check"><input type="checkbox" bind:checked={paid[p.id]} /> paid models too</label>

@@ -375,6 +375,7 @@ mod tests {
             kind: Kind::Openai,
             url: url.into(),
             key: None,
+            paid: false,
         };
         let c = |id: &str, local: bool| Candidate {
             id: id.into(),

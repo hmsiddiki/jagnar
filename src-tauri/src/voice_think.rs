@@ -330,6 +330,7 @@ fn ollama_at(url: &str) -> crate::llm::Endpoint {
         kind: crate::llm::Kind::Ollama,
         url: url.into(),
         key: None,
+        paid: false,
     }
 }
 

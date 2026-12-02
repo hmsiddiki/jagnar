@@ -173,3 +173,39 @@ describe("providers added in a later version", () => {
     );
   });
 });
+
+// Owner 2026-12-03: "one can have a paid model and add the key there, what for them?"
+describe("a provider's plan", () => {
+  const gemini = "https://generativelanguage.googleapis.com/v1beta/openai";
+  it("follows the same free-tier rule as the core", async () => {
+    const { freeTier, hasFreeTier } = await import("./settings.svelte");
+    expect(freeTier("https://api.groq.com/openai/v1", "openai/gpt-oss-120b")).toBe(true);
+    expect(freeTier(gemini, "models/gemini-3.8-flash")).toBe(true);
+    expect(freeTier(gemini, "models/gemini-3.1-pro-preview")).toBe(false);
+    expect(freeTier(gemini, "models/gemini-3.1-flash-image")).toBe(false);
+    expect(hasFreeTier("https://openrouter.ai/api/v1")).toBe(false);
+  });
+  it("is kept, and a paid plan makes none of its models free; back on the free tier its free ones count again", async () => {
+    const { brain } = await import("./brain.svelte");
+    settings.set("brain", {
+      local: true,
+      omniAssist: true,
+      providers: DEFAULT_MODEL_PROVIDERS,
+      models: [
+        { id: "gemini/models/gemini-3.8-flash", label: "flash", local: false, free: true, context: 0 },
+        { id: "gemini/models/gemini-3.1-pro-preview", label: "pro", local: false, free: false, context: 0 },
+        { id: "openrouter/x:free", label: "x", local: false, free: true, context: 0 },
+      ],
+    });
+    const g = settings.value.brain.providers.find((p) => p.id === "gemini")!;
+    brain.setPlan(g, true);
+    expect(parseBrain(settings.value.brain).providers.find((p) => p.id === "gemini")?.plan).toBe("paid");
+    expect(settings.value.brain.models.map((m) => m.free)).toEqual([false, false, true]);
+    brain.setPlan(
+      settings.value.brain.providers.find((p) => p.id === "gemini")!,
+      false,
+    );
+    expect(settings.value.brain.providers.find((p) => p.id === "gemini")?.plan).toBeUndefined();
+    expect(settings.value.brain.models.map((m) => m.free)).toEqual([true, false, true]);
+  });
+});

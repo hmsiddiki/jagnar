@@ -760,6 +760,7 @@ mod tests {
             kind,
             url: url.into(),
             key: None,
+            paid: false,
         }
     }
 
