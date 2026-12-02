@@ -2204,7 +2204,10 @@ impl<'a> Loop<'a> {
             if let Some(why) = &extra {
                 prompt.push_str(&format!(
                     "\n\nThis step goes ahead with extra checks ({why}): the full tests must pass and the decider \
-                     reviews your diff before it counts as done. Keep the change small and easy to check."
+                     reviews your diff before it counts as done. Keep the change small and easy to check. That \
+                     review is Jagnar's own, asked for as soon as you mark the step done: when the work and its \
+                     checks are done, mark it done (`[x]`); never mark it blocked to wait for the review or for \
+                     anyone's approval of the diff."
                 ));
             }
             if !checks.is_empty() {
@@ -2623,6 +2626,22 @@ impl<'a> Loop<'a> {
                     StepOutcome::Blocked => Outcome::Blocked,
                     StepOutcome::Open | StepOutcome::Missing => Outcome::Open,
                 };
+                // Baseline (real run 2026-12-02): a step with extra checks left blocked only to wait for the review
+                // gets the review now; the run hung on an owner question for it.
+                if attempt.outcome == Outcome::Blocked
+                    && extra.is_some()
+                    && waits_only_for_review(&self.blocked_reason(i))
+                    && self.unblock_for_review(&file, st.number.as_deref(), &st.title)
+                {
+                    attempt.outcome = Outcome::Done;
+                    self.decide(
+                        "repaired",
+                        "Jagnar",
+                        &format!("Step {}", key(&st)),
+                        "its review is done by the run now, not waited for",
+                        "the step's agent marked it blocked to wait for the decider's review",
+                    );
+                }
                 // With Jagnar running the tests, "done" also needs them to pass.
                 if attempt.outcome == Outcome::Done
                     && (!test_command.is_empty() || !checks.is_empty() || test_build.is_some())
@@ -3566,6 +3585,35 @@ impl<'a> Loop<'a> {
             // The list changed meanwhile: the reason stays in the run's record.
             let _ = self.env.write(&self.s.file, &next, Some(&now.hash));
         }
+    }
+
+    /// A step blocked only to wait for the review: marked done again and its "Blocked:" line removed, so the run's
+    /// own review judges it. False when the plan could not be written.
+    fn unblock_for_review(&self, file: &str, number: Option<&str>, title: &str) -> bool {
+        let Some(now) = self.plan() else {
+            return false;
+        };
+        let Some(found) = find(&now.text, number, title) else {
+            return false;
+        };
+        let Ok(done) = set_step_status(&now.text, found.line, StepStatus::Done, Some(&found.title))
+        else {
+            return false;
+        };
+        let eol = if done.contains("\r\n") { "\r\n" } else { "\n" };
+        let kept: Vec<&str> = done
+            .split(eol)
+            .enumerate()
+            .filter(|(n, l)| {
+                !(*n > found.line
+                    && *n < found.end
+                    && l.trim().to_lowercase().starts_with("- blocked:"))
+            })
+            .map(|(_, l)| l)
+            .collect();
+        self.env
+            .write(file, &kept.join(eol), Some(&now.hash))
+            .is_ok()
     }
 
     /// The "Blocked: ..." line the agent wrote under a step it marked blocked, without the label.
@@ -4759,6 +4807,24 @@ impl<'a> Loop<'a> {
 }
 
 /// Why a step was set aside for commands the run rules refused (24y), in plain words with what to do about it.
+/// A "Blocked:" reason that only waits for a review or an approval of the diff (the step agent's words, not the
+/// owner's): nothing else is named as missing.
+fn waits_only_for_review(reason: &str) -> bool {
+    let r = reason.to_lowercase();
+    let about_review = r.contains("review") || r.contains("approv");
+    let needs_else = [
+        "password",
+        "secret",
+        "token",
+        "api key",
+        "login",
+        "credential",
+    ]
+    .iter()
+    .any(|w| r.contains(w));
+    about_review && !needs_else
+}
+
 pub fn refused_reason(refused: &[crate::run_rules::Refusal]) -> String {
     let mut seen: Vec<&str> = Vec::new();
     let mut parts: Vec<String> = Vec::new();
@@ -4952,5 +5018,29 @@ pub(crate) fn test_setup(file: &str, options: RunOptions) -> RunSetup {
         },
         resume: None,
         options,
+    }
+}
+
+#[cfg(test)]
+mod review_wait_tests {
+    use super::waits_only_for_review;
+
+    #[test]
+    fn baseline_only_a_wait_for_the_review_is_taken_back_a_real_need_stays_with_the_owner() {
+        assert!(waits_only_for_review(
+            "waiting for the decider's review of the diff (the extra check set for this step). Tests pass."
+        ));
+        assert!(waits_only_for_review(
+            "needs the owner's approval of the change"
+        ));
+        assert!(!waits_only_for_review(
+            "needs the admin password before the review"
+        ));
+        assert!(!waits_only_for_review(
+            "the MySQL login fails; review later"
+        ));
+        assert!(!waits_only_for_review(
+            "needs the MySQL port of the local server"
+        ));
     }
 }

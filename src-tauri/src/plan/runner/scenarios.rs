@@ -357,6 +357,58 @@ fn plan_f_97a_a_review_that_sees_no_diff_of_real_work_does_not_turn_the_step_dow
     assert!(env.text(FILE).contains("- [x] **97a."));
 }
 
+/// Baseline (real run 2026-12-02, CORE-BUGFIX-PLAN step 2): a step with extra checks finished its work, then marked
+/// itself blocked "waiting for the decider's review of the diff". That review is the run's own: it is done at once,
+/// the step counts as done when accepted, and the owner is never asked for it (the run hung on an Inbox question).
+#[test]
+fn baseline_a_checks_step_blocked_only_to_wait_for_the_review_gets_the_review_not_the_owner() {
+    let env = world("# Plan\n\n- [ ] **2. Updater scans**\n  - skip plain files\n");
+    env.set_agent(|c| {
+        if planner(c) {
+            return ok_review(c);
+        }
+        assert!(
+            c.prompt.contains("never mark it blocked to wait for the review"),
+            "the step is told the review is not its to wait for"
+        );
+        c.env.put("includes/updater.php", "<?php // is_dir check\n");
+        c.env.mark(FILE, "2", '!');
+        let text = c.env.text(FILE).replace(
+            "  - skip plain files\n",
+            "  - skip plain files\n  - Blocked: waiting for the decider's review of the diff (the extra check set for this step). Tests pass.\n",
+        );
+        c.env.put(FILE, &text);
+        AgentReply {
+            result: Some("Done and tested; waiting for the review before it counts.".into()),
+            ..Default::default()
+        }
+    });
+    let r = run(
+        &env,
+        RunOptions {
+            extra_checks: extra("2", "changes the updater"),
+            ..options()
+        },
+    );
+    assert_eq!(r.status, RunStatus::Done);
+    assert_eq!(step(&r, "2").status, RunStepStatus::Done);
+    assert_eq!(
+        questions(&env),
+        0,
+        "the owner is not asked for the decider's review"
+    );
+    let review = r
+        .decisions
+        .iter()
+        .flatten()
+        .find(|d| d.kind == "review")
+        .expect("a review decision");
+    assert_eq!(review.decision, "accepted");
+    let plan = env.text(FILE);
+    assert!(plan.contains("- [x] **2."), "{plan}");
+    assert!(!plan.contains("Blocked:"), "{plan}");
+}
+
 #[test]
 fn a_review_sees_a_steps_change_in_an_ignored_plugin_folder_and_judges_it() {
     let env = world("# Plan\n\n- [ ] **3. Contact column**\n");
