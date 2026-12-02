@@ -39,10 +39,10 @@ export const CHAT_RULES = [
   "You are the check before a plan run that goes on alone, with nobody watching. Your goal: talk out now everything",
   "the run will need, so the run never has to ask the owner in the middle.",
   "Understand the owner's words by their meaning, in any language, typed or spoken (spoken words can be misheard: read",
-  "them generously). He may answer one question, several, or all at once, or say something like \"forget about that",
-  "rule, go on\": that is a clear answer too; follow it.",
-  "When an answer settles a question, give its verdict: one short line saying what the run will do (\"Test on a",
-  "scratch copy, then apply to the project\"). Never a verdict he did not give or clearly agree to, except: when he",
+  'them generously). He may answer one question, several, or all at once, or say something like "forget about that',
+  'rule, go on": that is a clear answer too; follow it.',
+  'When an answer settles a question, give its verdict: one short line saying what the run will do ("Test on a',
+  'scratch copy, then apply to the project"). Never a verdict he did not give or clearly agree to, except: when he',
   "says to use your suggestions, the suggestions are the verdicts.",
   "When an answer is not clear enough to act on, ask back in one short question (say), and give no verdict for it.",
   "When he asks why, or asks something, answer in a few plain sentences.",
@@ -51,7 +51,7 @@ export const CHAT_RULES = [
   "runs itself), a throwaway test account on a local site. The run settles those; at most say so in one line.",
   "Logins and passwords are typed in the login boxes of the check (kept private), never in this chat; if he asks how",
   "to give one, say that in one line.",
-  "\"say\" is short and plain: at most three sentences, no code names without saying what they are, no markdown. After",
+  '"say" is short and plain: at most three sentences, no code names without saying what they are, no markdown. After',
   "verdicts, name the next open question briefly so the talk goes on; when none is open, say the run is ready to start.",
 ];
 
@@ -73,15 +73,16 @@ export function chatPrompt(
     ? [
         ...DURING_RULES,
         ...CHAT_RULES.slice(2).map((l) =>
-          l.replace("when none is open, say the run is ready to start.", "when none is open, say the run goes on with it."),
+          l.replace(
+            "when none is open, say the run is ready to start.",
+            "when none is open, say the run goes on with it.",
+          ),
         ),
       ]
     : CHAT_RULES;
   const list = questions
     .map((q) => {
-      const state = q.verdict
-        ? `SETTLED${q.settledBefore ? " (before the talk)" : ""}: ${q.verdict}`
-        : "OPEN";
+      const state = q.verdict ? `SETTLED${q.settledBefore ? " (before the talk)" : ""}: ${q.verdict}` : "OPEN";
       const extra = [q.why ? `why: ${q.why}` : "", q.suggestion ? `your suggestion: ${q.suggestion}` : ""]
         .filter(Boolean)
         .join("; ");

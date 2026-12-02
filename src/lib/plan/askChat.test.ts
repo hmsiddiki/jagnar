@@ -12,17 +12,31 @@ import {
 } from "./askChat";
 
 const QS: AskQuestion[] = [
-  { id: "q1", text: "Where are the core notes?", suggestion: "the qchmmart memory folder", why: "steps 1-6 update them" },
+  {
+    id: "q1",
+    text: "Where are the core notes?",
+    suggestion: "the qchmmart memory folder",
+    why: "steps 1-6 update them",
+  },
   { id: "q2", text: "Test on a scratch copy, or on the site after a backup?", suggestion: "a scratch copy" },
   { id: "q3", text: "Open tabs in your browser?", verdict: "No, the run loads the pages itself", settledBefore: true },
 ];
 
 describe("the talk that settles a run's questions", () => {
   it("baseline: a free answer like 'forget about that rule, go on' reaches the model with every question and the talk", () => {
-    const p = chatPrompt("Plan CORE-BUGFIX-PLAN.md, steps 1-5", QS, [{ who: "jagnar", text: "I need 2 things." }], "forget about that rule, go on");
+    const p = chatPrompt(
+      "Plan CORE-BUGFIX-PLAN.md, steps 1-5",
+      QS,
+      [{ who: "jagnar", text: "I need 2 things." }],
+      "forget about that rule, go on",
+    );
     expect(p).toContain("The owner says now: forget about that rule, go on");
-    expect(p).toContain("- q1 [OPEN] Where are the core notes? (why: steps 1-6 update them; your suggestion: the qchmmart memory folder)");
-    expect(p).toContain("- q3 [SETTLED (before the talk): No, the run loads the pages itself] Open tabs in your browser?");
+    expect(p).toContain(
+      "- q1 [OPEN] Where are the core notes? (why: steps 1-6 update them; your suggestion: the qchmmart memory folder)",
+    );
+    expect(p).toContain(
+      "- q3 [SETTLED (before the talk): No, the run loads the pages itself] Open tabs in your browser?",
+    );
     expect(p).toContain("You: I need 2 things.");
     expect(p).toContain("forget about that");
   });
@@ -43,7 +57,12 @@ describe("the talk that settles a run's questions", () => {
     const r = parseChatReply('{"say":"Which site do you mean?","verdicts":[],"reopen":["q3"]}', QS);
     const after = applyReply(QS, r);
     expect(after.filter((q) => q.verdict)).toHaveLength(0);
-    expect(parseChatReply("Sorry, say that again?", QS)).toEqual({ say: "Sorry, say that again?", verdicts: [], add: [], reopen: [] });
+    expect(parseChatReply("Sorry, say that again?", QS)).toEqual({
+      say: "Sorry, say that again?",
+      verdicts: [],
+      add: [],
+      reopen: [],
+    });
   });
 
   it("in the Inbox it talks as part of a run that goes on, not as the check before it", () => {
@@ -55,7 +74,9 @@ describe("the talk that settles a run's questions", () => {
   });
 
   it("opens with how many things it needs and the first, and says when it has everything", () => {
-    expect(opening(QS)).toContain("I need 2 things from you. First: Where are the core notes? I suggest: the qchmmart memory folder");
+    expect(opening(QS)).toContain(
+      "I need 2 things from you. First: Where are the core notes? I suggest: the qchmmart memory folder",
+    );
     expect(opening(QS.map((q) => ({ ...q, verdict: "x" })))).toContain("I have everything I need");
   });
 });
@@ -63,11 +84,22 @@ describe("the talk that settles a run's questions", () => {
 describe("the check's findings in the talk (driven with CORE-BUGFIX-PLAN.md on a scratch copy, 2026-12-02)", () => {
   const check = {
     questions: [
-      { question: "Create a throwaway admin in the scratch database?", because: "admin pages", recommended: "Yes, remove it after", sort: "decide", fromMemory: false },
+      {
+        question: "Create a throwaway admin in the scratch database?",
+        because: "admin pages",
+        recommended: "Yes, remove it after",
+        sort: "decide",
+        fromMemory: false,
+      },
       { question: "Where are the core notes?", because: "steps 1-6", recommended: "", sort: "you", fromMemory: false },
       { question: "Open tabs in your browser?", because: "", recommended: "No", sort: "you", fromMemory: true },
     ],
-    setup: [{ what: "Optional: add a rule for /qpfixscratch to the web server settings and reload it. " + "x".repeat(320), why: "pretty addresses" }],
+    setup: [
+      {
+        what: "Optional: add a rule for /qpfixscratch to the web server settings and reload it. " + "x".repeat(320),
+        why: "pretty addresses",
+      },
+    ],
   };
 
   it("baseline: what Jagnar settles itself starts folded with its answer; what needs the owner and setup start open, in full", () => {
@@ -83,7 +115,9 @@ describe("the check's findings in the talk (driven with CORE-BUGFIX-PLAN.md on a
   });
 
   it("baseline: the talk's verdicts beyond the check's own questions go to every step as notes", () => {
-    const q = questionsFromCheck(check).map((x) => (x.id === "q4" ? { ...x, verdict: "Leave the web server alone" } : x));
+    const q = questionsFromCheck(check).map((x) =>
+      x.id === "q4" ? { ...x, verdict: "Leave the web server alone" } : x,
+    );
     expect(agreedNotes(q, check.questions.length)).toEqual([
       `Agreed with the owner before the run: ${check.setup[0].what} -> Leave the web server alone`,
     ]);
