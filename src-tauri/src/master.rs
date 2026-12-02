@@ -1862,6 +1862,17 @@ impl Master {
                 .send(&json!({"cmd": "speak", "id": "try", "text": "Hello! This is how I sound. Say Hey Jagnar when you need me.", "then_listen": false}))
                 .map(|()| Value::Null),
             "voice_stop" => self.voice.send(&json!({"cmd": "stop"})).map(|()| Value::Null),
+            // S5: what was said, matched by meaning on this computer; the helper answers with a "meaning" event the
+            // window waits for (no model call when it is sure).
+            "voice_meaning" => self
+                .voice
+                .send(&json!({"cmd": "meaning", "id": s(args, "id"), "text": s(args, "text"), "choices": args["choices"],
+                    "min": args["min"], "gap": args["gap"]}))
+                .map(|()| Value::Null),
+            "voice_meaning_warm" => self
+                .voice
+                .send(&json!({"cmd": "meaning_warm", "choices": args["choices"]}))
+                .map(|()| Value::Null),
             // The voice's answer from the paid agent when no free models are set up (the window asks).
             "voice_think" => to(crate::voice::think_with_agent(&self.dir, &s(args, "system"), &s(args, "prompt"))),
             // S2: the voice was woken; its thinking session starts while the user talks.

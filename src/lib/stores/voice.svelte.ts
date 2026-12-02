@@ -4,6 +4,7 @@
  * (listen, speak, stop, mute) and keeps its settings (Settings, Voice). Every window follows the same voice.
  */
 import { actionsForVoice } from "$lib/voiceActions";
+import { meaningChoices, replyForPick, sureEnough } from "$lib/voiceMeaning";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { callThisPc, onThisPcLinkEnd } from "$lib/remote";
 import { plainGate } from "$lib/gate";
@@ -34,6 +35,8 @@ export type VoiceSettings = {
   thinker_model?: string;
   /** S6: a web search for fresh facts with the user's own key ("brave" or "tavily"); empty: off. */
   search?: "" | "brave" | "tavily";
+  /** S5: simple things (stop, go on, open a part of the app, the time) decided on this computer, no model call. */
+  decide_here?: boolean;
   /** What it calls the user when woken ("Yes, boss?"). */
   user_name: string;
   /** How the listener writes the user's own "Hey Jagnar" (taught in Settings, Voice). */
@@ -194,6 +197,9 @@ class Voice {
         this.level = 0;
         if (typeof e.turn === "number") this.turn = e.turn;
         break;
+      case "meaning":
+        this.#meaningWaits.get(String(e.id ?? ""))?.(e);
+        break;
       case "more_talk":
         // The user went on talking before the answer: the answer being made is dropped (owner 2026-12-02).
         if (typeof e.turn === "number") this.turn = e.turn;
@@ -346,6 +352,49 @@ class Voice {
   /** S2: the thinking session starts while the user is still talking (woken by name or the microphone button). */
   warm(): void {
     void callThisPc<void>("voice_warm", { system: VOICE_SYSTEM, ...this.#thinker() }).catch(() => {});
+    // S5: the meaning model loads and reads the choices while the user is still talking.
+    if (this.status?.settings.decide_here !== false)
+      void callThisPc<void>("voice_meaning_warm", { choices: meaningChoices(actionsForVoice(), !!this.unsaid) }).catch(
+        () => {},
+      );
+  }
+
+  #meaningWaits = new Map<string, (e: VoiceEvent) => void>();
+
+  /**
+   * S5: what was said, decided on this computer when the match is sure (any language); null = ask the model. Never
+   * while a yes/no question waits (that answer is the model's to read), and never longer than a moment.
+   */
+  async decideHere(text: string): Promise<VoiceReply | null> {
+    const s = this.status?.settings;
+    if (!s || s.decide_here === false || this.pending) return null;
+    const id = `m${Date.now()}`;
+    const stay = !!s.stay;
+    const e = await new Promise<VoiceEvent | null>((done) => {
+      const timer = setTimeout(() => {
+        this.#meaningWaits.delete(id);
+        done(null);
+      }, 900);
+      this.#meaningWaits.set(id, (ev) => {
+        clearTimeout(timer);
+        this.#meaningWaits.delete(id);
+        done(ev);
+      });
+      callThisPc<void>("voice_meaning", {
+        id,
+        text,
+        choices: meaningChoices(actionsForVoice(), !!this.unsaid),
+        // Keep listening hears talk not meant for Jagnar: a clearer match there.
+        ...(stay ? { min: 0.9, gap: 0.05 } : {}),
+      }).catch(() => {
+        clearTimeout(timer);
+        this.#meaningWaits.delete(id);
+        done(null);
+      });
+    });
+    const pick = String(e?.pick ?? "");
+    if (!e || !sureEnough(pick, Number(e.score ?? 0), Number(e.next_score ?? 0))) return null;
+    return replyForPick(pick, s.speak_lang || "en", new Date());
   }
 
   /**
@@ -395,6 +444,13 @@ class Voice {
 What you can open in the app (id: what it opens):
 ${actionsForVoice()}${now ? `\nRunning now: ${now}` : ""}${this.found.length ? `\nFiles found just now (newest first):\n${this.found.map((f, i) => `${i + 1}. ${f}`).join("\n")}` : ""}${this.pending ? `\nYou asked the user (yes/no): ${this.pending.question}` : ""}${this.status?.settings.search && !facts ? "\nWeb search: set up (ask for one when fresh facts are needed)." : ""}${facts ? `\nFresh facts from a web search for this question (answer from them; do not search again):\n${facts}` : ""}
 The user says now: ${text}`;
+    // S5: decided here when sure, with no model call.
+    const here = facts ? null : await this.decideHere(text);
+    if (here) {
+      if (here.do === "answer") this.history.push({ user: text, said: here.say });
+      if (here.do === "end") this.unsaid = "";
+      return here;
+    }
     let raw: string;
     let spoken = false;
     try {

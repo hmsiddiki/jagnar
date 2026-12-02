@@ -113,6 +113,16 @@ fn extended_mb(data: &Path, settings: &Value) -> u64 {
         .sum()
 }
 
+/// S5: deciding simple things on this computer (Settings, Voice; on unless switched off). Its model is optional: a
+/// failed fetch never stops the voice, every sentence then goes to the model as before.
+fn wants_meaning(settings: &Value) -> bool {
+    settings["decide_here"] != false
+}
+
+fn meaning_ready(data: &Path) -> bool {
+    ["meaning", "meaning-words"].iter().all(|d| models_dir(data).join(d).join(".done").is_file())
+}
+
 fn strong_noise_ready(data: &Path) -> bool {
     models_dir(data).join("dpdfnet").join(".done").is_file()
 }
@@ -291,7 +301,8 @@ impl Voice {
             self.tell(&json!({"ev": "setup", "file": "helper", "done": 0, "total": 0}));
             download_helper(data)?;
         }
-        if !all_fetched(data, settings) {
+        let meaning_missing = wants_meaning(settings) && !meaning_ready(data);
+        if !all_fetched(data, settings) || meaning_missing {
             let mut c = Command::new(helper_path(data));
             c.arg("setup").arg("--models").arg(models_dir(data));
             if wants_extended(settings) {
@@ -299,6 +310,9 @@ impl Voice {
             }
             if wants_strong_noise(settings) {
                 c.arg("--noise").arg("strong");
+            }
+            if wants_meaning(settings) {
+                c.arg("--meaning");
             }
             if let Ok(m) = std::env::var("JAGNAR_VOICE_MIRROR") {
                 c.arg("--mirror").arg(m);
@@ -316,7 +330,9 @@ impl Voice {
                 self.tell(&v);
             }
             let status = child.wait().map_err(|e| e.to_string())?;
-            if !status.success() || !all_fetched(data, settings) {
+            // Only what the voice needs counts: a failed fetch of the optional S5 model leaves the voice working.
+            let _ = status;
+            if !all_fetched(data, settings) {
                 return Err(fatal.unwrap_or_else(|| "The voice models could not be fetched.".into()));
             }
         }
@@ -582,6 +598,7 @@ pub fn settings_of(all: &serde_json::Map<String, Value>) -> Value {
         "thinker": "",
         "thinker_model": "",
         "search": "",
+        "decide_here": true,
         "user_name": "",
         "wake_words": [],
         "wake_name": "",

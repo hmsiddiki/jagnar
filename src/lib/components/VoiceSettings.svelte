@@ -254,6 +254,20 @@
       </label>
       <label class="row check">
         <span>
+          <strong>Decide simple things on this computer</strong>
+          <span class="muted"
+            >"Stop", "go on", "open the Inbox", "what time is it": understood here in any language and done at once,
+            without asking a model. Anything else goes to the model as before. Uses a small 135 MB model.</span
+          >
+        </span>
+        <input
+          type="checkbox"
+          checked={s.decide_here !== false}
+          onchange={(e) => set({ decide_here: e.currentTarget.checked })}
+        />
+      </label>
+      <label class="row check">
+        <span>
           <strong>Keep listening</strong>
           <span class="muted"
             >For a long conversation: no "Hey Jagnar" needed, and quiet (reading, coding) does not end it. It stays on

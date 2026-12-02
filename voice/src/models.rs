@@ -278,6 +278,11 @@ pub fn setup(models: &Path, mirror: &str, w: &Want, emit: &dyn Fn(serde_json::Va
             }
         }
         if !got {
+            // S5's model is optional: without it every sentence goes to the model, so the rest goes on.
+            if item.dir == MEANING.dir || item.dir == MEANING_WORDS.dir {
+                emit(json!({"ev": "setup_note", "file": item.dir, "msg": format!("optional, skipped: {last_err}")}));
+                continue;
+            }
             return Err(format!("could not fetch a part of the voice; check the internet connection and try again ({last_err})"));
         }
         let dest = models.join(item.dir);
