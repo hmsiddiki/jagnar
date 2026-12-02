@@ -303,7 +303,8 @@ fn the_agents_own_check_learns_the_copy_is_the_runs_test_bed_and_the_real_projec
     );
     let n = step_note(&st);
     assert!(
-        n.contains("never ask the owner for a login to the copy"),
+        n.contains("never ask the owner for a login to the copy")
+            && n.contains("nothing outside the copy is changed (another project's notes or memory"),
         "{n}"
     );
 }

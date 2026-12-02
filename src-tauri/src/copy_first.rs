@@ -351,6 +351,12 @@ pub fn step_note(st: &CopyState) -> String {
              database and remove it when the check is done; never ask the owner for a login to the copy.",
         );
     }
+    // Gate re-run 2026-12-03: the check decided the run could update another project's notes; the owner: "it's a test,
+    // it should not overwrite the core memory".
+    out.push_str(
+        " It is a test: nothing outside the copy is changed (another project's notes or memory, other folders); what would \
+         change there is written under the step to look at.",
+    );
     out.push_str(" The real project gets the work only after every step is done.");
     out
 }
