@@ -451,7 +451,7 @@ impl Policy {
                 None => why.into(),
             });
         }
-        if let Some(target) = outside_write(command, |t| self.may_write(t)) {
+        if let Some(target) = outside_write(&with_local_vars(command), |t| self.may_write(t)) {
             return Verdict::Never(format!("it writes {target}, outside the project"));
         }
         let parts = parts(command);
@@ -565,6 +565,33 @@ fn deletes_scratch(part: &str) -> bool {
         })
 }
 
+/// The command with the plain values it sets itself put in (`S="C:/tmp/x"; cat > $S/a`): a write through such a
+/// variable is judged by the place it names. Only literal values (no `$`, backquote or command) are taken; the
+/// project's secrets are never put in here, so a reason that names the place never shows one.
+fn with_local_vars(command: &str) -> String {
+    static ASSIGN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r#"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(?:"([^"$`]*)"|'([^']*)'|([^\s"'$`;&|<>()]+))$"#,
+        )
+        .unwrap()
+    });
+    let mut vars = Vec::new();
+    for p in raw_parts(command) {
+        if let Some(c) = ASSIGN.captures(p.trim()) {
+            let v = c
+                .get(2)
+                .or(c.get(3))
+                .or(c.get(4))
+                .map_or("", |m| m.as_str());
+            vars.push((c[1].to_string(), v.to_string()));
+        }
+    }
+    if vars.is_empty() {
+        return command.to_string();
+    }
+    expand_vars(command, &Vars(vars))
+}
+
 /// A file a command writes into with > or >> that may not be written (outside the project and the folders the owner
 /// allowed; the null device is fine).
 fn outside_write(command: &str, may_write: impl Fn(&str) -> bool) -> Option<String> {
@@ -575,7 +602,8 @@ fn outside_write(command: &str, may_write: impl Fn(&str) -> bool) -> Option<Stri
             continue;
         };
         let rest = rest.trim_start_matches('>');
-        if rest.starts_with('&') {
+        // `2>\&1` (escaped inside a quoted script) is `2>&1`, not a file.
+        if rest.starts_with('&') || rest.starts_with(r"\&") {
             continue;
         }
         let target = if rest.is_empty() {
@@ -691,6 +719,15 @@ fn npm_scripts(root: &Path) -> Vec<String> {
 
 /// A command split into the commands it runs: at &&, ||, ;, | and new lines (outside quotes).
 fn parts(command: &str) -> Vec<String> {
+    raw_parts(command)
+        .into_iter()
+        .map(|p| clean(&p))
+        .filter(|p| !p.is_empty())
+        .collect()
+}
+
+/// The command split at `;`, newlines, `|`, `&&` and `||` outside quotes, each part as written.
+fn raw_parts(command: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut quote: Option<char> = None;
@@ -720,10 +757,7 @@ fn parts(command: &str) -> Vec<String> {
         i += 1;
     }
     out.push(cur);
-    out.into_iter()
-        .map(|p| clean(&p))
-        .filter(|p| !p.is_empty())
-        .collect()
+    out
 }
 
 /// One command part, tidied: spaces collapsed, a redirect of its output (2>&1, > file) left out, an environment
@@ -1251,6 +1285,38 @@ mod tests {
             Verdict::Allow
         );
         assert_eq!(p.command("ls > /tmp/list.txt"), Verdict::Allow);
+        // Gate re-run 2026-12-03: a step wrote helper scripts into the agent's own scratch folder through a variable
+        // set in the same command, and a quoted sed script held `2>\&1`; it was refused as "it writes \".
+        let tmp = std::env::temp_dir()
+            .join("claude")
+            .join("s1")
+            .join("scratchpad");
+        let tmp = tmp.to_string_lossy().replace('\\', "/");
+        assert_eq!(
+            outside_write(
+                &with_local_vars(&format!(
+                    "S=\"{tmp}\"; cat > $S/route.php <<'EOF'\nx\nEOF\nphp $S/route.php > $S/route.log"
+                )),
+                |t| p.may_write(t)
+            ),
+            None
+        );
+        assert_eq!(
+            outside_write(r#"sed -i 's|a|exec("php x 2>\&1 >NUL")|' f.php"#, |t| p
+                .may_write(t)),
+            None
+        );
+        // A variable set to a place outside the project is still outside.
+        assert!(
+            outside_write(
+                &with_local_vars(&format!(
+                    "D={}; echo x > $D/a",
+                    if cfg!(windows) { "C:/Windows" } else { "/etc" }
+                )),
+                |t| p.may_write(t)
+            )
+            .is_some()
+        );
         assert_eq!(
             p.decide("Read", &json!({"file_path": "/etc/hosts"})),
             Verdict::Allow
