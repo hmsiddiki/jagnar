@@ -161,7 +161,7 @@
    * The copy this plan's run goes on in (its unfinished work; found 2026-12-03: the check read the project and asked
    * about steps already done on the copy). The check then reads the copy's plan and works inside the copy.
    */
-  let goingOn = $state<{ copyId: string; copy: string; said: string; plan: string } | null>(null);
+  let goingOn = $state<{ copyId: string; copy: string; said: string; plan: string; note: string } | null>(null);
   $effect(() => {
     const id = project.id;
     const f = file;
@@ -660,6 +660,13 @@
             ? ["This plan file has its own Run rules section: it wins over the project's rules for this plan."]
             : []),
           testBuildFact(project.settings.test_build, planHas("test build")),
+          // The run goes on in Jagnar's copy: test logins, test data and checks on it are the run's own work.
+          ...(goingOn
+            ? [
+                ...(goingOn.note ? [goingOn.note] : []),
+                "Jagnar made this copy, its database and its site address for the run, and they are set up: the run makes and removes its own test accounts and test data there and checks the copy's site itself. None of that is asked of the owner.",
+              ]
+            : []),
         ],
         // PM c: what the project memory knows is used, not asked again.
         memory: await api.memory.lines(project.id).catch(() => [] as string[]),

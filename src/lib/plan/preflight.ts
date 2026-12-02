@@ -166,6 +166,11 @@ export function preflightPrompt(
     "what the plan asks, optional extras the plan itself describes (do them as written), where to write notes, which",
     "check line to use. The step decides those and says what it did in its summary. When in doubt, it is not a",
     "question. For most plans the questions list is empty. Never ask the same thing twice (one item per subject).",
+    // Gate re-run 2026-12-03: "the copy site must be running" and "steps 1-3 must be finished first" were shown to the
+    // owner as things needed from them. Setup is only what the owner must do by hand.
+    "Setup only for what the owner must do by hand because the run cannot do it on this computer (buy or register",
+    "something, sign in to an outside account, plug in a device). Starting a local server or database, test accounts",
+    "and test data on a local or copy site, and the order of the plan's own steps are the run's own work: not setup.",
     "Risky only for steps that are hard to undo or reach outside this computer; order only when a step must run after",
     "steps listed below it (the run goes in file order otherwise; each becomes a Needs line in the plan). At most 3",
     "questions and 8 items in each other list.",

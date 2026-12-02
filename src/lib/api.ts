@@ -768,10 +768,13 @@ export const api = {
       }),
     /** The copy a run of this plan goes on in (its unfinished work), with the plan as it is there; null for a fresh run. */
     copyNext: (projectId: string, file: string) =>
-      invoke<{ copyId: string; copy: string; url: string; said: string; plan: string } | null>("plan_run_copy_next", {
-        projectId,
-        file,
-      }),
+      invoke<{ copyId: string; copy: string; url: string; said: string; plan: string; note: string } | null>(
+        "plan_run_copy_next",
+        {
+          projectId,
+          file,
+        },
+      ),
     copySize: (projectId: string) => invoke<{ files: number; bytes: number }>("plan_run_copy_size", { projectId }),
     copyApply: (projectId: string, copyId: string, runId: string) =>
       invoke<string>("plan_run_copy_apply", { projectId, copyId, runId }),

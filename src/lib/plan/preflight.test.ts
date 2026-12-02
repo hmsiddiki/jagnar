@@ -523,3 +523,15 @@ describe("PM: the project memory in the check", () => {
     ]);
   });
 });
+
+// Gate re-run 2026-12-03: on a run going on in its copy the check listed "the copy site must be running" and "steps
+// 1-3 must be finished first" as things needed from the owner, and asked whether it may make a test admin there.
+describe("setup is only what the owner must do by hand", () => {
+  it("leaves local servers, test accounts and data on a copy, and step order to the run", () => {
+    const p = preflightPrompt("P.md", [], { secrets: [], testCommand: "", previewUrl: "", notes: [] });
+    expect(p).toContain("Setup only for what the owner must do by hand");
+    expect(p).toContain(
+      "test accounts\nand test data on a local or copy site, and the order of the plan's own steps are the run's own work",
+    );
+  });
+});

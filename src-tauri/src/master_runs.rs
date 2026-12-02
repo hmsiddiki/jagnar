@@ -661,6 +661,6 @@ pub(super) fn copy_next(
     let rel = crate::copy_first::plain(&std::path::PathBuf::from(&st.copy)).join(file);
     let plan = std::fs::read_to_string(&rel).unwrap_or_default();
     Ok(
-        json!({"copyId": st.run_id, "copy": st.copy, "url": st.url_copy, "said": st.said, "plan": plan}),
+        json!({"copyId": st.run_id, "copy": st.copy, "url": st.url_copy, "said": st.said, "plan": plan, "note": crate::copy_first::step_note(&st)}),
     )
 }
