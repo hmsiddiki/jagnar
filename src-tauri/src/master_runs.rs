@@ -232,7 +232,7 @@ impl Master {
     }
 
     /// b8: an Inbox item for a plan run that ended in an error before it ran (its check, its plan file, its agent).
-    fn tell_not_started(&self, project_id: &str, file: &str, why: &str) {
+    pub(super) fn tell_not_started(&self, project_id: &str, file: &str, why: &str) {
         let name = projects::get(&self.db, project_id)
             .map(|p| p.name)
             .unwrap_or_else(|_| "a project".into());
@@ -310,7 +310,18 @@ impl Master {
         let sh = || self.runs.shared(&pid);
         match cmd {
             "plan_run_start" => {
-                projects::get(&self.db, &pid)?;
+                let project = projects::get(&self.db, &pid)?;
+                // A real start (2026-12-03): a window still showed a plan's old address after the plan was moved
+                // into another folder; four starts each ended as an Inbox problem. Said to the caller at once.
+                let wanted = args["start"]["file"].as_str().unwrap_or("");
+                if !wanted.is_empty()
+                    && !crate::files::resolve(std::path::Path::new(&project.path), wanted)
+                        .is_ok_and(|f| f.is_file())
+                {
+                    return Err(format!(
+                        "The plan {wanted} is not there any more (moved or renamed). Pick it again in the plan list."
+                    ));
+                }
                 let setup = start_of(args)?.setup();
                 // Said to the caller at once (the window or terminal), not as a run that ends straight away.
                 if let Some(why) = crate::agent::missing(&setup.provider) {

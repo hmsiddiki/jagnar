@@ -918,6 +918,9 @@
       });
     } catch (e) {
       error = String(e instanceof Error ? e.message : e);
+      // The panel is closed by now: say it where the owner looks, and read the plan list again (a moved plan).
+      agent.notice(`The plan run did not start: ${error}`);
+      onchanged?.();
     }
   }
 

@@ -5603,18 +5603,15 @@ mod tests {
         )
         .unwrap();
         let id = p["id"].as_str().unwrap().to_string();
-        let start = json!({"projectId": id, "start": {"file": "MISSING.md", "projectName": "Shop", "provider": "jagnar"}});
-        call(&m, "plan_run_start", start).unwrap();
-        let until = Instant::now() + Duration::from_secs(10);
-        while !call(&m, "plan_run_active", json!({}))
-            .unwrap()
-            .as_array()
-            .unwrap()
-            .is_empty()
-        {
-            assert!(Instant::now() < until, "the run did not end");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        // A plan that is not there (moved since the window read the list, a real start 2026-12-03) is said to the
+        // caller at once: no run starts and nothing goes to the Inbox.
+        let start = json!({"projectId": id, "start": {"file": "all_plans/MISSING.md", "projectName": "Shop", "provider": "jagnar"}});
+        let e = call(&m, "plan_run_start", start).unwrap_err();
+        assert!(e.contains("all_plans/MISSING.md is not there any more"), "{e}");
+        assert!(call(&m, "plan_run_active", json!({})).unwrap().as_array().unwrap().is_empty());
+        assert!(crate::inbox::list(&m.db).unwrap().is_empty());
+        // A run that ends in an error before its first step (its check, its agent) is told in the Inbox.
+        m.tell_not_started(&id, "MISSING.md", "The check before the run did not answer.");
         let items = crate::inbox::list(&m.db).unwrap();
         let said = items
             .iter()

@@ -400,7 +400,11 @@ impl Policy {
         // bg4: what a heredoc writes (<<'EOF' ... EOF) is text for a file, not commands: a word like "model" or
         // "download" in a plan note is not a delete or a download.
         let command = &crate::agent_tools::without_heredocs(command);
-        let expanded = expand_vars(command, &self.vars);
+        // A real run (2026-12-03): `B=http://localhost/site; curl -s $B/` was refused as a download on every try, so
+        // the step asked the owner again and again. The plain values the command sets itself count as well.
+        let own = local_vars(command);
+        let fill = |s: &str| expand_vars(&expand_vars(s, &own), &self.vars);
+        let expanded = fill(command);
         let hosts: Vec<&str> = self.preview_host.as_deref().into_iter().collect();
         // Y10 d1: a step given leave to delete inside the project: its deletes there are judged as the rest is.
         let mut granted: Vec<String> = if self.delete_inside {
@@ -428,7 +432,7 @@ impl Policy {
         let expanded = if granted.is_empty() {
             expanded
         } else {
-            expand_vars(command, &self.vars)
+            fill(command)
         };
         if crate::agent_tools::risky_with(command, &hosts)
             && crate::agent_tools::risky_with(&expanded, &hosts)
@@ -437,7 +441,7 @@ impl Policy {
             // text alone never shows it, so the question asked "what was that script for" instead.
             let part = parts(command).into_iter().find(|p| {
                 crate::agent_tools::risky_with(p, &hosts)
-                    && crate::agent_tools::risky_with(&expand_vars(p, &self.vars), &hosts)
+                    && crate::agent_tools::risky_with(&fill(p), &hosts)
             });
             let why = "it is on the never-list (deleting, pushing, downloading, publishing or system changes)";
             return Verdict::Never(match part {
@@ -471,7 +475,7 @@ impl Policy {
         }
         if parts.iter().all(|p| {
             self.allow.iter().any(|a| matches(a, p))
-                || crate::agent_tools::local_fetch_with(&expand_vars(p, &self.vars), &hosts)
+                || crate::agent_tools::local_fetch_with(&fill(p), &hosts)
         }) {
             Verdict::Allow
         } else {
@@ -574,6 +578,15 @@ fn deletes_scratch(part: &str) -> bool {
 /// variable is judged by the place it names. Only literal values (no `$`, backquote or command) are taken; the
 /// project's secrets are never put in here, so a reason that names the place never shows one.
 fn with_local_vars(command: &str) -> String {
+    let vars = local_vars(command);
+    if vars.0.is_empty() {
+        return command.to_string();
+    }
+    expand_vars(command, &vars)
+}
+
+/// The plain values a command sets itself (`B=http://localhost/site; curl $B/`); see with_local_vars().
+fn local_vars(command: &str) -> Vars {
     static ASSIGN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(
             r#"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(?:"([^"$`]*)"|'([^']*)'|([^\s"'$`;&|<>()]+))$"#,
@@ -591,10 +604,7 @@ fn with_local_vars(command: &str) -> String {
             vars.push((c[1].to_string(), v.to_string()));
         }
     }
-    if vars.is_empty() {
-        return command.to_string();
-    }
-    expand_vars(command, &Vars(vars))
+    Vars(vars)
 }
 
 /// A file a command writes into with > or >> that may not be written (outside the project and the folders the owner
@@ -1257,6 +1267,29 @@ mod tests {
         );
         assert_eq!(expand_vars("$ENV:SITE_URL", &v), "b");
         assert_eq!(expand_vars("no vars here", &v), "no vars here");
+    }
+
+    /// A real run (qpfixbase, 2026-12-03): the step set the site address in a variable and fetched through it; every
+    /// try was refused as a download and the owner was asked again and again.
+    #[test]
+    fn a_fetch_through_an_address_the_command_sets_itself_is_local() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = Policy::new(&project(dir.path(), RunRules::default()), None);
+        for c in [
+            r#"cd /e/site; B=http://localhost/qpfixbase; curl -s -o /dev/null -w "%{http_code}\n" $B/; ls admin | head -40"#,
+            r#"B=http://localhost/qpfixbase; curl -s -c cj -b cj $B/admin/login.php | grep -io "<form""#,
+            r#"B="http://localhost/qpfixbase"; curl -s ${B}/ | grep -i canonical; curl -s $B/sitemap.xml | head -c 600"#,
+        ] {
+            assert!(!matches!(p.command(c), Verdict::Never(_)), "{c}");
+        }
+        // An address from anywhere else stays a download, whatever variable carries it.
+        for c in [
+            "B=https://example.com; curl -s $B/x",
+            "B=http://localhost; curl -s $OTHER/x",
+            "B=$(cat url.txt); curl -s $B/",
+        ] {
+            assert!(matches!(p.command(c), Verdict::Never(_)), "{c}");
+        }
     }
 
     #[test]

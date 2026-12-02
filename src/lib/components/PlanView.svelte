@@ -271,7 +271,14 @@
         return;
       }
       copyOf = null;
-      const content = await api.files.read(project.id, file);
+      // The plan may have been moved since the list was read (a real start sent its old address four times): read
+      // the list again, and open the plan where it is now.
+      const was = file;
+      const content = await api.files.read(project.id, file).catch(async (e) => {
+        await discover();
+        if (file && file !== was) return api.files.read(project.id, file);
+        throw e;
+      });
       text = content.text;
       hash = content.hash;
       error = "";
