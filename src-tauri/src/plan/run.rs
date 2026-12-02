@@ -478,12 +478,23 @@ impl<'a> Loop<'a> {
         {
             text = opened;
         }
-        let steps = steps_to_run(
+        let mut steps = steps_to_run(
             &parse_plan(&text).steps,
             options.from_line,
             options.only_one,
             &ranges.ranges,
         );
+        // Such a step is in this run even when it sits before the start step (the window starts at the first step
+        // not blocked); a run of one step or of a range keeps to what was chosen.
+        if !options.only_one && ranges.ranges.is_empty() && !reopened.is_empty() {
+            for st in parse_plan(&text).steps {
+                let k = st.number.clone().unwrap_or_else(|| st.title.clone());
+                if reopened.contains_key(&k) && !steps.iter().any(|x| x.line == st.line) {
+                    steps.push(st);
+                }
+            }
+            steps.sort_by_key(|s| s.line);
+        }
         // What is done already, to check each step's Needs line; steps moved to the plan's archive count.
         let archive = env.read(&archive_path(&file)).ok().map(|f| f.text);
         let archived = done_numbers(&[archive.as_deref()]);
@@ -1868,6 +1879,17 @@ impl<'a> Loop<'a> {
                 && st.status == StepStatus::Blocked
                 && let Ok(next) =
                     set_step_status(&now.text, st.line, StepStatus::Open, Some(&st.title))
+            {
+                let _ = self.env.write(&file, &next, Some(&now.hash));
+            }
+            // Its old "Blocked:" line goes: the reason is in this note, and the next try starts clean.
+            if released.kind == HeldKind::Blocked
+                && let Some(now) = self.plan()
+                && let Some(next) = without_blocked_lines(
+                    &now.text,
+                    self.run.steps[i].number.as_deref(),
+                    &self.run.steps[i].title,
+                )
             {
                 let _ = self.env.write(&file, &next, Some(&now.hash));
             }
@@ -4852,7 +4874,6 @@ fn reopen_answered_blocked(
     let plan = parse_plan(text);
     let eol = plan.eol.clone();
     let mut lines: Vec<String> = text.split(eol.as_str()).map(String::from).collect();
-    let mut drop: HashSet<usize> = HashSet::new();
     let mut out = HashMap::new();
     for st in plan
         .steps
@@ -4892,30 +4913,33 @@ fn reopen_answered_blocked(
             continue;
         };
         lines = open.split(eol.as_str()).map(String::from).collect();
-        let mut reason = String::new();
-        for (n, line) in lines
+        let reason = st
+            .details
             .iter()
-            .enumerate()
-            .take(st.end.min(lines.len()))
-            .skip(st.line + 1)
-        {
-            let l = line.trim();
-            if l.to_lowercase().starts_with("- blocked:") {
-                if reason.is_empty() {
-                    reason = l["- blocked:".len()..].trim().chars().take(300).collect();
-                }
-                drop.insert(n);
-            }
-        }
+            .map(|d| d.trim())
+            .find(|d| d.to_lowercase().starts_with("- blocked:"))
+            .map(|d| d["- blocked:".len()..].trim().chars().take(300).collect())
+            .unwrap_or_default();
         out.insert(k, reason);
     }
-    let kept: Vec<String> = lines
-        .into_iter()
+    // Only marks change here: the lines stay where they are, so a start line the window chose still points right.
+    (lines.join(eol.as_str()), out)
+}
+
+/// The step's "Blocked:" lines taken out (its next try starts on it). None when there is nothing to take out.
+fn without_blocked_lines(text: &str, number: Option<&str>, title: &str) -> Option<String> {
+    let st = find(text, number, title)?;
+    let eol = parse_plan(text).eol;
+    let lines: Vec<&str> = text.split(eol.as_str()).collect();
+    let kept: Vec<&str> = lines
+        .iter()
         .enumerate()
-        .filter(|(n, _)| !drop.contains(n))
-        .map(|(_, l)| l)
+        .filter(|(n, l)| {
+            !(*n > st.line && *n < st.end && l.trim().to_lowercase().starts_with("- blocked:"))
+        })
+        .map(|(_, l)| *l)
         .collect();
-    (kept.join(eol.as_str()), out)
+    (kept.len() != lines.len()).then(|| kept.join(eol.as_str()))
 }
 
 /// A "Blocked:" reason that only waits for a review or an approval of the diff (the step agent's words, not the

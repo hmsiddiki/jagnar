@@ -452,7 +452,14 @@ fn baseline_a_blocked_step_answered_try_again_runs_again_with_the_runs_review_an
         c.env.mark(FILE, n, 'x');
         AgentReply::default()
     });
-    let r = run(&env, options());
+    // The window starts at the first step not blocked (step 3, line 6): step 2 is still in the run.
+    let r = run(
+        &env,
+        RunOptions {
+            from_line: 6,
+            ..options()
+        },
+    );
     assert_eq!(r.status, RunStatus::Done);
     assert_eq!(step(&r, "2").status, RunStepStatus::Done);
     assert_eq!(step(&r, "3").status, RunStepStatus::Done);
