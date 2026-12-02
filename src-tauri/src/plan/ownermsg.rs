@@ -118,7 +118,7 @@ pub struct Record {
 }
 
 /// A change the owner wants as its own step: the run loop writes it into the plan after the step at work.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewStep {
     pub title: String,
     pub text: String,
@@ -422,6 +422,55 @@ pub fn log_entry(r: &Record, time: &str) -> String {
 
 /// Writes the owner's change into the plan as its own step, right after the step `number`/`title` (with a free
 /// number and a Needs line on that step). Answers the new text and the new step's number.
+/// A step the owner asked for later (in a step's talk) put after the plan's last step: "Asked by the owner during step
+/// N" and "Needs:" the last step, so it runs once everything before it is done.
+pub fn add_step_at_end(
+    text: &str,
+    archive: &str,
+    during: &str,
+    new: &NewStep,
+) -> Result<(String, String), String> {
+    let plan = parse_plan(text);
+    let last = plan.steps.last().ok_or("The plan has no steps.")?;
+    // The next whole number after every step here and in the archive (7 after 6), else a free label after the last.
+    let whole = |t: &str| -> Vec<u64> {
+        parse_plan(t)
+            .steps
+            .iter()
+            .filter_map(|s| {
+                s.number
+                    .as_deref()?
+                    .split(|c: char| !c.is_ascii_digit())
+                    .next()?
+                    .parse()
+                    .ok()
+            })
+            .collect()
+    };
+    let label = match whole(text).into_iter().chain(whole(archive)).max() {
+        Some(n) => (n + 1).to_string(),
+        None => free_labels(text, archive, last.number.as_deref(), 1)
+            .into_iter()
+            .next()
+            .ok_or("no free step number")?,
+    };
+    let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut lines: Vec<String> = text.split(eol).map(String::from).collect();
+    let mut insert = vec![
+        format!("- [ ] **{label}. {}**", tidy_title(&new.title)),
+        format!(
+            "  - Asked by the owner during step {during}: \"{}\"",
+            new.text
+        ),
+    ];
+    if let Some(n) = &last.number {
+        insert.push(format!("  - Needs: {n}"));
+    }
+    let at = last.end.min(lines.len());
+    lines.splice(at..at, insert);
+    Ok((lines.join(eol), label))
+}
+
 pub fn add_step(
     text: &str,
     archive: &str,
@@ -586,6 +635,24 @@ mod tests {
                 }
             )
             .is_err()
+        );
+    }
+
+    /// Owner 2026-12-03: "after the run, remove the rule and reload", said during step 1, goes after the plan's last
+    /// step and needs it, so the plan does it at the end.
+    #[test]
+    fn a_later_ask_goes_after_the_last_step_and_needs_it() {
+        let text =
+            "# P\n\n- [x] **1. Fix**\n  - Done.\n- [ ] **6. Close the plan**\n  - x\n\n## Notes\n";
+        let new = NewStep {
+            title: "Remove the copy's nginx rule and reload nginx".into(),
+            text: "after the run, remove the rule and reload nginx".into(),
+        };
+        let (next, label) = add_step_at_end(text, "", "1", &new).unwrap();
+        assert_eq!(label, "7");
+        assert!(
+            next.contains("- [ ] **6. Close the plan**\n  - x\n- [ ] **7. Remove the copy's nginx rule and reload nginx**\n  - Asked by the owner during step 1: \"after the run, remove the rule and reload nginx\"\n  - Needs: 6\n"),
+            "{next}"
         );
     }
 

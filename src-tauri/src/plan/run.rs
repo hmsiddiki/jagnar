@@ -1080,30 +1080,53 @@ impl<'a> Loop<'a> {
             });
     }
 
-    /// wd1: the owner allowed a folder outside the project: it goes into the project's run rules before the step
-    /// runs again, so the write guard lets it through this time and in later runs (listed in the decisions).
-    fn allow_write_dir(&mut self, dir: &str) {
-        let Ok(mut ps) = self.env.project_settings() else {
-            return;
-        };
-        if ps
-            .run_rules
-            .write_dirs
-            .iter()
-            .any(|d| d.eq_ignore_ascii_case(dir))
-        {
-            return;
-        }
-        ps.run_rules.write_dirs.push(dir.to_string());
-        if self.env.set_project_settings(&ps).is_ok() {
-            self.decide(
-                "rules",
+    /// What the owner asked for later in a step's talk ("after the run, remove the rule and reload") becomes a step of
+    /// its own at the end of the plan, so the plan does it, not the step that heard it (owner 2026-12-03).
+    fn add_later_step(&mut self, during: &str, new: &ownermsg::NewStep) {
+        let Some(now) = self.plan() else { return };
+        let archive = self
+            .env
+            .read(&archive_path(&self.s.file))
+            .map(|f| f.text)
+            .unwrap_or_default();
+        match ownermsg::add_step_at_end(&now.text, &archive, during, new) {
+            Ok((next, label)) => {
+                if self.env.write(&self.s.file, &next, Some(&now.hash)).is_ok() {
+                    self.decide(
+                        "plan",
+                        "Jagnar",
+                        "Added to the plan",
+                        &format!("step {label}: {}", new.title),
+                        &format!("you asked for it later, during step {during}"),
+                    );
+                }
+            }
+            Err(e) => self.decide(
+                "plan",
                 "Jagnar",
-                "Run rules: may write in",
-                dir,
-                "your answer allowed this folder outside the project, so the step's next try may write there",
-            );
+                "Not added to the plan",
+                &new.title,
+                &format!("it could not be added as a step ({e})"),
+            ),
         }
+    }
+
+    /// wd1: the owner allowed a folder outside the project. Owner 2026-12-03: it is this run's (every later step of the
+    /// run may write there), not the project's for good; the end of the run offers to keep it for later runs.
+    fn allow_write_dir(&mut self, dir: &str) {
+        let rules = self.s.turns.plan_rules.get_or_insert_with(Default::default);
+        if rules.write_dirs.iter().any(|d| d.eq_ignore_ascii_case(dir)) {
+            return;
+        }
+        rules.write_dirs.push(dir.to_string());
+        self.decide(
+            "rules",
+            "Jagnar",
+            "This run may write in",
+            dir,
+            "your answer allowed this folder outside the project; every step of this run may write there, later runs \
+             only if you keep it",
+        );
     }
 
     /// PM a: what the owner said about the project goes into This project memory at once (it is theirs); a site
@@ -1287,7 +1310,25 @@ impl<'a> Loop<'a> {
             } else {
                 format!("{}: ", self.s.project_name)
             };
-            let text = vec![message.to_string(), report_text(&report)];
+            // Owner 2026-12-03: a folder allowed in a step's talk was this run's only; said here so it can be kept.
+            let allowed: Vec<String> = self
+                .run
+                .decisions
+                .iter()
+                .flatten()
+                .filter(|d| d.subject == "This run may write in")
+                .map(|d| d.decision.clone())
+                .collect();
+            let kept_note = if allowed.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "This run was allowed to write in {} (outside the project); later runs are not. To keep it, add it \
+                     under the plan's Run rules (Change).",
+                    allowed.join(", ")
+                )
+            };
+            let text = vec![message.to_string(), report_text(&report), kept_note];
             let _ = self.env.inbox_add(&NewItem {
                 kind_of: "info".into(),
                 kind: "run".into(),
@@ -4058,6 +4099,7 @@ impl<'a> Loop<'a> {
                     instruction: how,
                     fact,
                     write_dir,
+                    later,
                 } => {
                     instruction = Some(how).filter(|h| !h.is_empty());
                     if let Some(f) = fact {
@@ -4065,6 +4107,13 @@ impl<'a> Loop<'a> {
                     }
                     if let Some(dir) = write_dir {
                         self.allow_write_dir(&dir);
+                    }
+                    if let Some(new) = later {
+                        let during = self.run.steps[i]
+                            .number
+                            .clone()
+                            .unwrap_or_else(|| self.run.steps[i].title.clone());
+                        self.add_later_step(&during, &new);
                     }
                 }
                 ownerask::Reading::Clarify(card) | ownerask::Reading::FollowUp(card) => {
@@ -4343,6 +4392,7 @@ impl<'a> Loop<'a> {
                 instruction: String::new(),
                 fact: None,
                 write_dir: None,
+                later: None,
             },
         }
     }

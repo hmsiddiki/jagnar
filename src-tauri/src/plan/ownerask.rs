@@ -88,6 +88,9 @@ pub enum Reading {
         fact: Option<ProjectFact>,
         /// wd1: a folder outside the project the owner allowed the step to write into (absolute, as asked).
         write_dir: Option<String>,
+        /// What the owner wants done later (after this step or at the end of the run: undo, clean up, a follow-up):
+        /// the run adds it to the plan as a step of its own (owner 2026-12-03: "the plan handles it").
+        later: Option<super::ownermsg::NewStep>,
     },
     /// "I don't understand": the same need asked again, simpler and in more detail.
     Clarify(Card),
@@ -232,6 +235,11 @@ pub fn reading_prompt(f: &StepFacts, card: &Card, answer: &str) -> String {
         "- \"act\": it settles the need: a value, \"it is done now\", \"do it yourself\", \"do it another way\", or a \
          yes to something you offered. Give \"instruction\": what the step must do now, in one or two exact sentences."
             .into(),
+        "- When the reply also asks for something later (after this step or once the run is done: undo a change, \
+         clean up, reload again, a follow-up), keep that out of \"instruction\" and give \"later\": {\"title\": a short \
+         step title, \"text\": what the owner asked, with the exact places}. Jagnar adds it to the plan as a step of \
+         its own at the end, so the plan does it; null when nothing is for later."
+            .into(),
         "- \"question\": the owner asks something back (what a word means, why, where). Give \"reply\": the plain \
          answer to what they asked, one or two sentences with an example; and \"card\": the need asked again in the \
          light of that answer."
@@ -271,7 +279,7 @@ pub fn reading_prompt(f: &StepFacts, card: &Card, answer: &str) -> String {
         PROJECT_FACT_RULE.into(),
         ALLOW_WRITE_RULE.into(),
         format!(
-            "Answer with JSON only: {{\"intent\": \"act\" | \"question\" | \"tried\" | \"unclear\" | \"followup\", \"instruction\": \"...\", \"reply\": \"...\", \"card\": {CARD_SHAPE} or null, \"projectFact\": {{\"title\": \"...\", \"text\": \"...\"}} or null, \"allowWrite\": \"...\" or null}}"
+            "Answer with JSON only: {{\"intent\": \"act\" | \"question\" | \"tried\" | \"unclear\" | \"followup\", \"instruction\": \"...\", \"reply\": \"...\", \"card\": {CARD_SHAPE} or null, \"projectFact\": {{\"title\": \"...\", \"text\": \"...\"}} or null, \"allowWrite\": \"...\" or null, \"later\": {{\"title\": \"...\", \"text\": \"...\"}} or null}}"
         ),
     ]);
     out.join("\n")
@@ -393,6 +401,13 @@ pub fn parse_reading(text: &str) -> Option<Reading> {
                 .get("allowWrite")
                 .and_then(Value::as_str)
                 .and_then(crate::run_rules::writable_dir),
+            later: v.get("later").and_then(|l| {
+                let s = |k: &str| {
+                    js::cut(l.get(k).and_then(Value::as_str).unwrap_or("").trim(), 300).to_string()
+                };
+                let (title, text) = (s("title"), s("text"));
+                (!title.is_empty()).then_some(super::ownermsg::NewStep { title, text })
+            }),
         }),
         "clarify" | "question" | "unclear" => card.map(Reading::Clarify),
         "followup" | "tried" => card.map(Reading::FollowUp),
@@ -572,8 +587,21 @@ mod tests {
                     .into(),
                 fact: None,
                 write_dir: None,
+                later: None,
             })
         );
+        // Owner 2026-12-03: what the reply asks for later becomes a step of the plan, apart from what the step does now.
+        let r = parse_reading(
+            r#"{"intent": "act", "instruction": "Add the nginx rule and reload.", "later": {"title": "Remove the copy's nginx rule and reload nginx", "text": "after the run, remove the rule from nginx.conf and reload nginx"}}"#,
+        );
+        assert!(
+            matches!(&r, Some(Reading::Act { later: Some(l), .. }) if l.title == "Remove the copy's nginx rule and reload nginx"),
+            "{r:?}"
+        );
+        assert!(matches!(
+            parse_reading(r#"{"intent": "act", "later": {"title": "", "text": "x"}}"#),
+            Some(Reading::Act { later: None, .. })
+        ));
         // wd1: a folder the owner allowed comes with it; a system folder never does.
         // A full path on this system (a drive path is not one on Linux).
         let allowed = if cfg!(windows) {
