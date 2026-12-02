@@ -353,13 +353,25 @@ pub fn voice_notice(app: &AppHandle, text: Option<&str>) -> Result<(), String> {
     use windows::core::HSTRING;
 
     let own = installed();
-    let app_id = if own { app.config().identifier.as_str() } else { POWERSHELL_APP_ID };
+    let app_id = if own {
+        app.config().identifier.as_str()
+    } else {
+        POWERSHELL_APP_ID
+    };
     let err = |e: windows::core::Error| e.message().to_string();
     if let Ok(h) = ToastNotificationManager::History() {
-        let _ = h.RemoveGroupedTagWithId(&HSTRING::from("voice"), &HSTRING::from("jagnar"), &HSTRING::from(app_id));
+        let _ = h.RemoveGroupedTagWithId(
+            &HSTRING::from("voice"),
+            &HSTRING::from("jagnar"),
+            &HSTRING::from(app_id),
+        );
     }
     let Some(text) = text else { return Ok(()) };
-    let one = Shown { title: "Jagnar".into(), text: text.into(), id: None };
+    let one = Shown {
+        title: "Jagnar".into(),
+        text: text.into(),
+        id: None,
+    };
     let xml = notify::toast_xml(&one, own)
         .replacen(r#"<toast duration="long""#, r#"<toast duration="short""#, 1)
         .replacen("</toast>", r#"<audio silent="true"/></toast>"#, 1);
@@ -377,7 +389,10 @@ pub fn voice_notice(app: &AppHandle, text: Option<&str>) -> Result<(), String> {
 pub fn voice_notice(_app: &AppHandle, text: Option<&str>) -> Result<(), String> {
     let Some(text) = text else { return Ok(()) };
     let mut n = notify_rust::Notification::new();
-    n.summary("Jagnar").body(text).appname("Jagnar").timeout(4000);
+    n.summary("Jagnar")
+        .body(text)
+        .appname("Jagnar")
+        .timeout(4000);
     #[cfg(target_os = "linux")]
     n.hint(notify_rust::Hint::SuppressSound(true));
     n.show().map(|_| ()).map_err(|e| e.to_string())

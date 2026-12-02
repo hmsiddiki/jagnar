@@ -305,13 +305,16 @@ pub fn sign_in(ep: &Endpoint, provider: &str) -> Result<(), String> {
         return Err("panel".into());
     }
     match provider {
-        "antigravity" => running(ep).and_then(|_| run(
-            ep,
-            &["login", "antigravity", "--push", "--timeout", "300000"],
-            None,
-            Duration::from_secs(320),
-        ))
-        .map(|_| ()),
+        "antigravity" => running(ep)
+            .and_then(|_| {
+                run(
+                    ep,
+                    &["login", "antigravity", "--push", "--timeout", "300000"],
+                    None,
+                    Duration::from_secs(320),
+                )
+            })
+            .map(|_| ()),
         _ => Err("panel".into()),
     }
 }

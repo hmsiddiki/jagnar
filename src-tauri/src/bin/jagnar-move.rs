@@ -48,18 +48,31 @@ impl Run {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let has = |f: &str| args.iter().any(|a| a == f);
-    let val = |f: &str| args.iter().position(|a| a == f).and_then(|i| args.get(i + 1)).map(PathBuf::from);
-    let mut run = Run { go: has("--go"), steps: 0 };
+    let val = |f: &str| {
+        args.iter()
+            .position(|a| a == f)
+            .and_then(|i| args.get(i + 1))
+            .map(PathBuf::from)
+    };
+    let mut run = Run {
+        go: has("--go"),
+        steps: 0,
+    };
 
     if !has("--force") {
         let running = running_old();
         if !running.is_empty() {
-            eprintln!("Qanuvi is still running ({}). Quit it (tray, Quit) first, or pass --force.", running.join(", "));
+            eprintln!(
+                "Qanuvi is still running ({}). Quit it (tray, Quit) first, or pass --force.",
+                running.join(", ")
+            );
             std::process::exit(2);
         }
     }
 
-    let home = PathBuf::from(std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap_or_default());
+    let home = PathBuf::from(
+        std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap_or_default(),
+    );
     let (from, to, webview) = match (val("--from"), val("--to")) {
         (Some(f), Some(t)) => (f, t, None),
         _ if has("--master") => master_dirs(&home),
@@ -72,7 +85,11 @@ fn main() {
         move_data(&mut run, &from, &to, !has("--no-projects"));
     }
     if let Some((wf, wt)) = webview.filter(|(wf, _)| wf.is_dir()) {
-        let what = format!("copy the window's storage {} -> {}", wf.display(), wt.display());
+        let what = format!(
+            "copy the window's storage {} -> {}",
+            wf.display(),
+            wt.display()
+        );
         if wt.exists() {
             println!("skip: {} exists already", wt.display());
         } else {
@@ -85,9 +102,10 @@ fn main() {
         if to_mem.exists() {
             println!("skip: {} exists already", to_mem.display());
         } else {
-            run.step(format!("rename {} -> {}", mem.display(), to_mem.display()), || {
-                std::fs::rename(&mem, &to_mem).map_err(|e| e.to_string())
-            });
+            run.step(
+                format!("rename {} -> {}", mem.display(), to_mem.display()),
+                || std::fs::rename(&mem, &to_mem).map_err(|e| e.to_string()),
+            );
         }
     }
     if !has("--no-secrets") {
@@ -96,7 +114,11 @@ fn main() {
     println!(
         "{} step(s){}",
         run.steps,
-        if run.go { "." } else { ". Nothing changed; run again with --go to move." }
+        if run.go {
+            "."
+        } else {
+            ". Nothing changed; run again with --go to move."
+        }
     );
 }
 
@@ -107,11 +129,19 @@ fn app_dirs(home: &Path) -> (PathBuf, PathBuf, Option<(PathBuf, PathBuf)>) {
     if cfg!(windows) {
         let roaming = PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default());
         let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default());
-        (roaming.join(id(OLD)), roaming.join(id(NEW)), Some((local.join(id(OLD)), local.join(id(NEW)))))
+        (
+            roaming.join(id(OLD)),
+            roaming.join(id(NEW)),
+            Some((local.join(id(OLD)), local.join(id(NEW)))),
+        )
     } else if cfg!(target_os = "macos") {
         let base = home.join("Library/Application Support");
         let kit = home.join("Library/WebKit");
-        (base.join(id(OLD)), base.join(id(NEW)), Some((kit.join(id(OLD)), kit.join(id(NEW)))))
+        (
+            base.join(id(OLD)),
+            base.join(id(NEW)),
+            Some((kit.join(id(OLD)), kit.join(id(NEW)))),
+        )
     } else {
         let base = std::env::var_os("XDG_DATA_HOME")
             .filter(|x| !x.is_empty())
@@ -126,7 +156,11 @@ fn app_dirs(home: &Path) -> (PathBuf, PathBuf, Option<(PathBuf, PathBuf)>) {
 fn master_dirs(home: &Path) -> (PathBuf, PathBuf, Option<(PathBuf, PathBuf)>) {
     if cfg!(windows) {
         let roaming = PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default());
-        (roaming.join(format!("{OLD}-master")), roaming.join(format!("{NEW}-master")), None)
+        (
+            roaming.join(format!("{OLD}-master")),
+            roaming.join(format!("{NEW}-master")),
+            None,
+        )
     } else {
         let base = std::env::var_os("XDG_DATA_HOME")
             .filter(|x| !x.is_empty())
@@ -137,10 +171,20 @@ fn master_dirs(home: &Path) -> (PathBuf, PathBuf, Option<(PathBuf, PathBuf)>) {
 }
 
 fn move_data(run: &mut Run, from: &Path, to: &Path, projects: bool) {
-    if to.exists() && std::fs::read_dir(to).map(|mut d| d.next().is_some()).unwrap_or(false) {
-        println!("skip the copy: {} has data already (a Jagnar that ran before?)", to.display());
+    if to.exists()
+        && std::fs::read_dir(to)
+            .map(|mut d| d.next().is_some())
+            .unwrap_or(false)
+    {
+        println!(
+            "skip the copy: {} has data already (a Jagnar that ran before?)",
+            to.display()
+        );
     } else {
-        run.step(format!("copy {} -> {}", from.display(), to.display()), || copy_dir(from, to));
+        run.step(
+            format!("copy {} -> {}", from.display(), to.display()),
+            || copy_dir(from, to),
+        );
     }
     // A data folder moved elsewhere (data-location.json): its files are named and rewritten there too.
     let mut places = vec![to.to_path_buf()];
@@ -152,7 +196,11 @@ fn move_data(run: &mut Run, from: &Path, to: &Path, projects: bool) {
         println!("the data lives in {} (data-location.json)", dir.display());
         places.push(dir);
     }
-    let names = if run.go { places.clone() } else { vec![from.to_path_buf()] };
+    let names = if run.go {
+        places.clone()
+    } else {
+        vec![from.to_path_buf()]
+    };
     for (i, place) in places.iter().enumerate() {
         // In a dry run the copy does not exist yet: the names are read from the old folder.
         let look = names.get(i).cloned().unwrap_or_else(|| place.clone());
@@ -171,22 +219,31 @@ fn move_data(run: &mut Run, from: &Path, to: &Path, projects: bool) {
             let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
             if name.ends_with(".json") && REWRITE.iter().any(|(o, _)| text.contains(o)) {
                 let file = place.join(name.replace(OLD, NEW));
-                run.step(format!("rewrite the addresses in {}", file.display()), || {
-                    let mut t = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
-                    for (o, n) in REWRITE {
-                        t = t.replace(o, n);
-                    }
-                    std::fs::write(&file, t).map_err(|e| e.to_string())
-                });
+                run.step(
+                    format!("rewrite the addresses in {}", file.display()),
+                    || {
+                        let mut t = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
+                        for (o, n) in REWRITE {
+                            t = t.replace(o, n);
+                        }
+                        std::fs::write(&file, t).map_err(|e| e.to_string())
+                    },
+                );
             }
         }
     }
     let db_old = from.join(format!("{OLD}.db"));
     if db_old.is_file() {
         let db = to.join(format!("{NEW}.db"));
-        run.step(format!("rewrite the addresses in the settings of {}", db.display()), || rewrite_db(&db));
+        run.step(
+            format!("rewrite the addresses in the settings of {}", db.display()),
+            || rewrite_db(&db),
+        );
         for project in project_paths(&db_old).into_iter().filter(|_| projects) {
-            let (a, b) = (project.join(format!(".{OLD}")), project.join(format!(".{NEW}")));
+            let (a, b) = (
+                project.join(format!(".{OLD}")),
+                project.join(format!(".{NEW}")),
+            );
             if a.is_dir() && !b.exists() {
                 run.step(format!("rename {} -> .{NEW}", a.display()), || {
                     std::fs::rename(&a, &b).map_err(|e| e.to_string())
@@ -200,7 +257,9 @@ fn rewrite_db(db: &Path) -> Result<(), String> {
     let conn = rusqlite::Connection::open(db).map_err(|e| e.to_string())?;
     for table in ["settings", "servers"] {
         let cols: Vec<String> = {
-            let mut st = conn.prepare(&format!("PRAGMA table_info({table})")).map_err(|e| e.to_string())?;
+            let mut st = conn
+                .prepare(&format!("PRAGMA table_info({table})"))
+                .map_err(|e| e.to_string())?;
             st.query_map([], |r| Ok((r.get::<_, String>(1)?, r.get::<_, String>(2)?)))
                 .map_err(|e| e.to_string())?
                 .flatten()
@@ -210,16 +269,27 @@ fn rewrite_db(db: &Path) -> Result<(), String> {
         };
         for col in cols {
             for (o, n) in REWRITE.iter().chain(IDS) {
-                conn.execute(&format!("UPDATE {table} SET {col} = replace({col}, ?1, ?2)"), [o, n])
-                    .map_err(|e| e.to_string())?;
+                conn.execute(
+                    &format!("UPDATE {table} SET {col} = replace({col}, ?1, ?2)"),
+                    [o, n],
+                )
+                .map_err(|e| e.to_string())?;
             }
         }
     }
     // The app's own names stored as values: the built-in agent and the "changes" source of a project. Text the
     // owner wrote (chats, plans, memory) keeps the old name.
     for (sql, o, n) in [
-        ("UPDATE projects SET settings = replace(settings, ?1, ?2)", r#""changes_from":"qanuvi""#, r#""changes_from":"jagnar""#),
-        ("UPDATE sessions SET agent = ?2 WHERE agent = ?1", "qanuvi", "jagnar"),
+        (
+            "UPDATE projects SET settings = replace(settings, ?1, ?2)",
+            r#""changes_from":"qanuvi""#,
+            r#""changes_from":"jagnar""#,
+        ),
+        (
+            "UPDATE sessions SET agent = ?2 WHERE agent = ?1",
+            "qanuvi",
+            "jagnar",
+        ),
     ] {
         conn.execute(sql, [o, n]).map_err(|e| e.to_string())?;
     }
@@ -231,15 +301,24 @@ fn rewrite_db(db: &Path) -> Result<(), String> {
 const IDS: &[(&str, &str)] = &[
     (r#""qanuvi":{"#, r#""jagnar":{"#),
     (r#""agent":"qanuvi""#, r#""agent":"jagnar""#),
-    (r#""program":"qanuvi-master""#, r#""program":"jagnar-master""#),
+    (
+        r#""program":"qanuvi-master""#,
+        r#""program":"jagnar-master""#,
+    ),
 ];
 
 fn project_paths(db: &Path) -> Vec<PathBuf> {
-    let Ok(conn) = rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) else {
+    let Ok(conn) =
+        rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+    else {
         return Vec::new();
     };
-    let Ok(mut st) = conn.prepare("SELECT path FROM projects") else { return Vec::new() };
-    st.query_map([], |r| r.get::<_, String>(0)).map(|rows| rows.flatten().map(PathBuf::from).collect()).unwrap_or_default()
+    let Ok(mut st) = conn.prepare("SELECT path FROM projects") else {
+        return Vec::new();
+    };
+    st.query_map([], |r| r.get::<_, String>(0))
+        .map(|rows| rows.flatten().map(PathBuf::from).collect())
+        .unwrap_or_default()
 }
 
 fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
@@ -260,11 +339,17 @@ fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
 /// The names of Qanuvi's programs that are running.
 fn running_old() -> Vec<String> {
     let out = if cfg!(windows) {
-        std::process::Command::new("tasklist").args(["/FO", "CSV", "/NH"]).output()
+        std::process::Command::new("tasklist")
+            .args(["/FO", "CSV", "/NH"])
+            .output()
     } else {
-        std::process::Command::new("ps").args(["-eo", "comm"]).output()
+        std::process::Command::new("ps")
+            .args(["-eo", "comm"])
+            .output()
     };
-    let text = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let text = out
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
     let mut seen: Vec<String> = text
         .lines()
         .filter_map(|l| l.split(',').next())
@@ -294,20 +379,26 @@ fn secrets(run: &mut Run, drop_old: bool) {
         for (o, n) in REWRITE {
             new_key = new_key.replace(o, n);
         }
-        run.step(format!("copy the secret {key:?} to Jagnar as {new_key:?}"), || {
-            let old = keyring::Entry::new("Qanuvi", &key).map_err(|e| e.to_string())?;
-            let new = keyring::Entry::new("Jagnar", &new_key).map_err(|e| e.to_string())?;
-            if new.get_password().is_ok() {
-                return Ok(());
-            }
-            let v = old.get_password().map_err(|e| e.to_string())?;
-            new.set_password(&v).map_err(|e| e.to_string())
-        });
+        run.step(
+            format!("copy the secret {key:?} to Jagnar as {new_key:?}"),
+            || {
+                let old = keyring::Entry::new("Qanuvi", &key).map_err(|e| e.to_string())?;
+                let new = keyring::Entry::new("Jagnar", &new_key).map_err(|e| e.to_string())?;
+                if new.get_password().is_ok() {
+                    return Ok(());
+                }
+                let v = old.get_password().map_err(|e| e.to_string())?;
+                new.set_password(&v).map_err(|e| e.to_string())
+            },
+        );
         if drop_old {
             run.step(format!("delete the old secret {key:?} (Qanuvi)"), || {
                 let old = keyring::Entry::new("Qanuvi", &key).map_err(|e| e.to_string())?;
                 let new = keyring::Entry::new("Jagnar", &new_key).map_err(|e| e.to_string())?;
-                let (o, n) = (old.get_password().map_err(|e| e.to_string())?, new.get_password().map_err(|e| e.to_string())?);
+                let (o, n) = (
+                    old.get_password().map_err(|e| e.to_string())?,
+                    new.get_password().map_err(|e| e.to_string())?,
+                );
                 if o != n {
                     return Err("the Jagnar copy differs; kept".into());
                 }
@@ -352,13 +443,18 @@ fn old_secret_keys() -> Result<Vec<String>, String> {
 #[cfg(target_os = "linux")]
 fn old_secret_keys() -> Result<Vec<String>, String> {
     use dbus_secret_service::{EncryptionType, SecretService};
-    let ss = SecretService::connect(EncryptionType::Dh).map_err(|e| format!("the Secret Service: {e}"))?;
+    let ss = SecretService::connect(EncryptionType::Dh)
+        .map_err(|e| format!("the Secret Service: {e}"))?;
     let found = ss
         .search_items(std::collections::HashMap::from([("service", "Qanuvi")]))
         .map_err(|e| e.to_string())?;
     let mut keys = Vec::new();
     for item in found.unlocked.iter().chain(found.locked.iter()) {
-        if let Some(u) = item.get_attributes().ok().and_then(|a| a.get("username").cloned()) {
+        if let Some(u) = item
+            .get_attributes()
+            .ok()
+            .and_then(|a| a.get("username").cloned())
+        {
             keys.push(u);
         }
     }

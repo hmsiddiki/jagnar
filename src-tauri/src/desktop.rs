@@ -710,9 +710,11 @@ async fn notify_notice(app: tauri::AppHandle, title: String, text: String) -> Re
 /// O4: the voice's silent "Listening…" notice (Settings, Voice: listening sign = notice); no text takes it away.
 #[tauri::command]
 async fn voice_notice(app: tauri::AppHandle, text: Option<String>) -> Res<()> {
-    tauri::async_runtime::spawn_blocking(move || crate::desktop_notify::voice_notice(&app, text.as_deref()))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::desktop_notify::voice_notice(&app, text.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// O4: the voice's small always-on-top bubble (Settings, Voice: listening sign = bubble), shown while it listens,
@@ -732,23 +734,30 @@ fn voice_bubble(app: tauri::AppHandle, show: bool) -> Res<()> {
         return Ok(());
     }
     let (w, h) = (300.0, 64.0);
-    let mut b = tauri::WebviewWindowBuilder::new(&app, "voice-bubble", tauri::WebviewUrl::App("voice-bubble".into()))
-        .title("Jagnar voice")
-        .inner_size(w, h)
-        .resizable(false)
-        .maximizable(false)
-        .minimizable(false)
-        .decorations(false)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .focused(false)
-        .background_color(tauri::webview::Color(24, 24, 27, 255))
-        .theme(Some(tauri::Theme::Dark));
+    let mut b = tauri::WebviewWindowBuilder::new(
+        &app,
+        "voice-bubble",
+        tauri::WebviewUrl::App("voice-bubble".into()),
+    )
+    .title("Jagnar voice")
+    .inner_size(w, h)
+    .resizable(false)
+    .maximizable(false)
+    .minimizable(false)
+    .decorations(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .focused(false)
+    .background_color(tauri::webview::Color(24, 24, 27, 255))
+    .theme(Some(tauri::Theme::Dark));
     if let Ok(Some(m)) = app.primary_monitor() {
         let scale = m.scale_factor();
         let size = m.size().to_logical::<f64>(scale);
         let pos = m.position().to_logical::<f64>(scale);
-        b = b.position(pos.x + size.width - w - 24.0, pos.y + size.height - h - 72.0);
+        b = b.position(
+            pos.x + size.width - w - 24.0,
+            pos.y + size.height - h - 72.0,
+        );
     }
     b.build().map(|_| ()).map_err(|e| e.to_string())
 }

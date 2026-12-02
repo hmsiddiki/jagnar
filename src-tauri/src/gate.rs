@@ -94,7 +94,9 @@ pub fn feature_of(cmd: &str, args: &Value) -> Option<Feature> {
         "plan_run_start" | "plan_run_finish" => Some(Feature::Plans),
         "remote_connect" | "remote_pair" | "relay_pair_start" => Some(Feature::Machines),
         "remote_call" if !stops(innermost(cmd, args)) => Some(Feature::Machines),
-        "voice_listen" | "voice_speak" | "voice_try" | "voice_think" | "voice_answer" | "voice_warm" | "voice_dictate" | "voice_pc" | "voice_search" | "voice_meaning" | "voice_meaning_warm" => Some(Feature::Voice),
+        "voice_listen" | "voice_speak" | "voice_try" | "voice_think" | "voice_answer"
+        | "voice_warm" | "voice_dictate" | "voice_pc" | "voice_search" | "voice_meaning"
+        | "voice_meaning_warm" => Some(Feature::Voice),
         "voice_set" if args["values"]["on"] == true => Some(Feature::Voice),
         _ => None,
     }
@@ -142,12 +144,21 @@ mod tests {
         // O4: talking to the voice and turning it on need sign-in; looking at it, turning it off and stopping it do not.
         assert_eq!(feature_of("voice_listen", &json!({})), Some(Feature::Voice));
         assert_eq!(feature_of("voice_speak", &json!({})), Some(Feature::Voice));
-        assert_eq!(feature_of("voice_set", &json!({"values": {"on": true}})), Some(Feature::Voice));
+        assert_eq!(
+            feature_of("voice_set", &json!({"values": {"on": true}})),
+            Some(Feature::Voice)
+        );
         for free in ["voice_status", "voice_follow", "voice_stop", "voice_mute"] {
             assert_eq!(feature_of(free, &json!({})), None, "{free}");
         }
-        assert_eq!(feature_of("voice_set", &json!({"values": {"on": false}})), None);
-        assert_eq!(feature_of("voice_set", &json!({"values": {"voice": 3}})), None);
+        assert_eq!(
+            feature_of("voice_set", &json!({"values": {"on": false}})),
+            None
+        );
+        assert_eq!(
+            feature_of("voice_set", &json!({"values": {"voice": 3}})),
+            None
+        );
         assert_eq!(
             feature_of("plan_run_start", &json!({})),
             Some(Feature::Plans)

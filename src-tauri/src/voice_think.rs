@@ -83,7 +83,9 @@ fn spawn(data: &Path, system: &str) -> Result<Warm, String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     crate::voice::no_window(&mut c);
-    let mut child = c.spawn().map_err(|e| format!("Claude Code did not start: {e}"))?;
+    let mut child = c
+        .spawn()
+        .map_err(|e| format!("Claude Code did not start: {e}"))?;
     let stdin = child.stdin.take().ok_or("Claude Code took no input.")?;
     let stdout = child.stdout.take().ok_or("Claude Code gave no output.")?;
     let (tx, lines) = mpsc::channel();
@@ -94,14 +96,23 @@ fn spawn(data: &Path, system: &str) -> Result<Warm, String> {
             }
         }
     });
-    Ok(Warm { child, stdin, lines, system: system.to_string(), turns: 0, last: Instant::now() })
+    Ok(Warm {
+        child,
+        stdin,
+        lines,
+        system: system.to_string(),
+        turns: 0,
+        last: Instant::now(),
+    })
 }
 
 /// The session for `system`, started (again) when there is none, it ended, it was for another system prompt, or it
 /// has grown old.
 fn ensure<'a>(g: &'a mut Option<Warm>, data: &Path, system: &str) -> Result<&'a mut Warm, String> {
     let fresh = match g.as_mut() {
-        Some(w) => w.system != system || w.turns >= MAX_TURNS || !matches!(w.child.try_wait(), Ok(None)),
+        Some(w) => {
+            w.system != system || w.turns >= MAX_TURNS || !matches!(w.child.try_wait(), Ok(None))
+        }
         None => true,
     };
     if fresh {
@@ -122,13 +133,21 @@ pub fn warm_up(data: &Path, system: &str) {
 
 /// One answer: `prompt` to the warm session; `on_text` gets the whole text written so far each time more comes.
 /// Gives the finished text.
-pub fn answer(data: &Path, system: &str, prompt: &str, mut on_text: impl FnMut(&str)) -> Result<String, String> {
+pub fn answer(
+    data: &Path,
+    system: &str,
+    prompt: &str,
+    mut on_text: impl FnMut(&str),
+) -> Result<String, String> {
     let mut g = slot().lock().unwrap_or_else(|e| e.into_inner());
     let w = ensure(&mut g, data, system)?;
     // Lines left from an answer that was given up on belong to nothing now.
     while w.lines.try_recv().is_ok() {}
     let line = json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": prompt}]}});
-    if writeln!(w.stdin, "{line}").and_then(|()| w.stdin.flush()).is_err() {
+    if writeln!(w.stdin, "{line}")
+        .and_then(|()| w.stdin.flush())
+        .is_err()
+    {
         *g = None;
         return Err("Claude Code stopped; ask again.".into());
     }
@@ -148,7 +167,9 @@ pub fn answer(data: &Path, system: &str, prompt: &str, mut on_text: impl FnMut(&
                 return Err("Claude Code stopped; ask again.".into());
             }
         };
-        let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+        let Ok(v) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
         match v["type"].as_str() {
             Some("stream_event") => {
                 if v["event"]["delta"]["type"] == "text_delta"
@@ -161,11 +182,24 @@ pub fn answer(data: &Path, system: &str, prompt: &str, mut on_text: impl FnMut(&
             Some("result") => {
                 w.last = Instant::now();
                 if v["is_error"].as_bool() == Some(true) {
-                    let why = v["result"].as_str().unwrap_or("").chars().take(300).collect::<String>();
-                    return Err(if why.is_empty() { "Claude Code gave no answer.".into() } else { why });
+                    let why = v["result"]
+                        .as_str()
+                        .unwrap_or("")
+                        .chars()
+                        .take(300)
+                        .collect::<String>();
+                    return Err(if why.is_empty() {
+                        "Claude Code gave no answer.".into()
+                    } else {
+                        why
+                    });
                 }
                 let full = v["result"].as_str().map(str::to_string).unwrap_or(text);
-                return if full.trim().is_empty() { Err("Claude Code gave no answer.".into()) } else { Ok(full) };
+                return if full.trim().is_empty() {
+                    Err("Claude Code gave no answer.".into())
+                } else {
+                    Ok(full)
+                };
             }
             _ => {}
         }
@@ -227,7 +261,9 @@ pub fn sentences_end(say: &str) -> usize {
 
 /// Plain words for the speaker (an answer should have none of these marks; a stray one is not read out).
 pub fn plain(text: &str) -> String {
-    text.chars().filter(|c| !matches!(c, '*' | '_' | '#' | '`' | '>')).collect()
+    text.chars()
+        .filter(|c| !matches!(c, '*' | '_' | '#' | '`' | '>'))
+        .collect()
 }
 
 // OWNER IDEA (2026-12-02): who thinks for the voice is chosen per machine (Settings, Voice): Claude Code kept warm, a
@@ -249,7 +285,11 @@ const VOICE_MODEL_MAX_GB: f64 = 6.0;
 /// shared memory models can use); on the processor alone it answers too slowly for talk.
 pub fn suggest(claude: bool, models: &[LocalModel], card_gb: f64) -> (String, String, String) {
     let fits = |m: &&LocalModel| m.gb <= VOICE_MODEL_MAX_GB && m.gb * 1.25 + 1.0 <= card_gb * 0.9;
-    if let Some(m) = models.iter().filter(fits).max_by(|a, b| a.gb.total_cmp(&b.gb)) {
+    if let Some(m) = models
+        .iter()
+        .filter(fits)
+        .max_by(|a, b| a.gb.total_cmp(&b.gb))
+    {
         return (
             "local".into(),
             m.name.clone(),
@@ -265,15 +305,32 @@ pub fn suggest(claude: bool, models: &[LocalModel], card_gb: f64) -> (String, St
         "No Ollama model here fits on the graphics card (on the processor alone it answers slowly)"
     };
     if claude {
-        ("claude".into(), String::new(), format!("{no_local}; Claude Code is installed and answers in about a second."))
+        (
+            "claude".into(),
+            String::new(),
+            format!("{no_local}; Claude Code is installed and answers in about a second."),
+        )
     } else {
-        ("free".into(), String::new(), format!("{no_local}; the free models set up in Settings, Models answer."))
+        (
+            "free".into(),
+            String::new(),
+            format!("{no_local}; the free models set up in Settings, Models answer."),
+        )
     }
 }
 
 fn ollama_at(url: &str) -> crate::llm::Endpoint {
-    let url = if url.trim().is_empty() { "http://127.0.0.1:11434" } else { url.trim() };
-    crate::llm::Endpoint { id: "ollama".into(), kind: crate::llm::Kind::Ollama, url: url.into(), key: None }
+    let url = if url.trim().is_empty() {
+        "http://127.0.0.1:11434"
+    } else {
+        url.trim()
+    };
+    crate::llm::Endpoint {
+        id: "ollama".into(),
+        kind: crate::llm::Kind::Ollama,
+        url: url.into(),
+        key: None,
+    }
 }
 
 /// The chat models in this computer's Ollama (empty when it is not running here).
@@ -285,7 +342,10 @@ pub fn local_models(url: &str) -> Vec<LocalModel> {
     crate::llm::list_models(&ep, false)
         .map(|l| {
             l.into_iter()
-                .map(|m| LocalModel { name: m.name, gb: (m.size as f64 / 1e9 * 10.0).round() / 10.0 })
+                .map(|m| LocalModel {
+                    name: m.name,
+                    gb: (m.size as f64 / 1e9 * 10.0).round() / 10.0,
+                })
                 .collect()
         })
         .unwrap_or_default()
@@ -294,11 +354,22 @@ pub fn local_models(url: &str) -> Vec<LocalModel> {
 /// The local model is loaded now (the user woke the voice), so the answer does not wait for it.
 pub fn warm_local(url: &str, model: &str) {
     let body = serde_json::json!({"model": model, "keep_alive": "30m"});
-    let _ = crate::llm::post(&ollama_at(url), "/api/generate", &body, Duration::from_secs(120));
+    let _ = crate::llm::post(
+        &ollama_at(url),
+        "/api/generate",
+        &body,
+        Duration::from_secs(120),
+    );
 }
 
 /// One answer from the local model, streamed like the warm session's: `on_text` gets the whole text so far.
-pub fn answer_local(url: &str, model: &str, system: &str, prompt: &str, mut on_text: impl FnMut(&str)) -> Result<String, String> {
+pub fn answer_local(
+    url: &str,
+    model: &str,
+    system: &str,
+    prompt: &str,
+    mut on_text: impl FnMut(&str),
+) -> Result<String, String> {
     let ep = ollama_at(url);
     let mut body = serde_json::json!({
         "model": model,
@@ -330,7 +401,11 @@ pub fn answer_local(url: &str, model: &str, system: &str, prompt: &str, mut on_t
     }
     .map_err(|e| e.reason)?;
     let full = v["message"]["content"].as_str().unwrap_or("").to_string();
-    if full.trim().is_empty() { Err(format!("{model} gave no answer.")) } else { Ok(full) }
+    if full.trim().is_empty() {
+        Err(format!("{model} gave no answer."))
+    } else {
+        Ok(full)
+    }
 }
 
 #[cfg(test)]
@@ -338,7 +413,10 @@ mod tests {
     use super::*;
 
     fn m(name: &str, gb: f64) -> LocalModel {
-        LocalModel { name: name.into(), gb }
+        LocalModel {
+            name: name.into(),
+            gb,
+        }
     }
 
     #[test]
@@ -357,19 +435,29 @@ mod tests {
         // No card: Claude Code when installed, else the free models.
         assert_eq!(suggest(true, &models, 0.0).0, "claude");
         assert_eq!(suggest(false, &models, 0.0).0, "free");
-        assert!(suggest(false, &[], 0.0).2.starts_with("No model is in Ollama here"));
+        assert!(
+            suggest(false, &[], 0.0)
+                .2
+                .starts_with("No model is in Ollama here")
+        );
     }
 
     #[test]
     fn the_say_of_an_answer_is_read_while_it_is_written() {
         assert_eq!(say_so_far(r#"{"do":"ans"#), None);
         assert_eq!(say_so_far(r#"{"do":"answer","sa"#), None);
-        assert_eq!(say_so_far(r#"{"do":"answer","say":"It is four. A"#), Some(("It is four. A".into(), false)));
+        assert_eq!(
+            say_so_far(r#"{"do":"answer","say":"It is four. A"#),
+            Some(("It is four. A".into(), false))
+        );
         assert_eq!(
             say_so_far(r#"{"do": "answer", "say": "He said \"hi\". Done."}"#),
             Some(("He said \"hi\". Done.".into(), true))
         );
-        assert_eq!(say_so_far(r#"{"do":"answer","say":"café \u09"#), Some(("café ".into(), false)));
+        assert_eq!(
+            say_so_far(r#"{"do":"answer","say":"café \u09"#),
+            Some(("café ".into(), false))
+        );
         assert_eq!(say_so_far(r#"{"do":"chat","message":"x"}"#), None);
         assert_eq!(say_so_far(r#"{"do":"end","say":"Bye."}"#), None);
     }
@@ -397,14 +485,21 @@ mod live_local {
         let system = r#"Reply with one JSON object only: {"do":"answer","say":"..."}: short plain spoken words."#;
         println!("thinkers here: {:?}", super::local_models(""));
         super::warm_local("", &model);
-        for q in ["What is 2 plus 2? Answer in two short sentences.", "And 3 times 3? Two short sentences."] {
+        for q in [
+            "What is 2 plus 2? Answer in two short sentences.",
+            "And 3 times 3? Two short sentences.",
+        ] {
             let t = std::time::Instant::now();
             let mut first = None;
             let mut parts = Vec::new();
             let mut said = 0;
             let raw = super::answer_local("", &model, system, q, |text| {
                 if let Some((say, done)) = super::say_so_far(text) {
-                    let end = if done { say.len() } else { super::sentences_end(&say) };
+                    let end = if done {
+                        say.len()
+                    } else {
+                        super::sentences_end(&say)
+                    };
                     if end > said {
                         first.get_or_insert(t.elapsed());
                         parts.push(say[said..end].to_string());
@@ -413,7 +508,11 @@ mod live_local {
                 }
             })
             .unwrap();
-            println!("{q} -> first words {:?}, all {:?}: {parts:?} / {raw}", first, t.elapsed());
+            println!(
+                "{q} -> first words {:?}, all {:?}: {parts:?} / {raw}",
+                first,
+                t.elapsed()
+            );
             assert!(!parts.is_empty(), "nothing streamed: {raw}");
         }
     }
@@ -428,14 +527,21 @@ mod live {
     fn a_warm_session_answers_fast_and_streams_the_say() {
         let dir = std::env::temp_dir().join("jagnar-voice-think-live");
         let system = r#"Reply with one JSON object only: {"do":"answer","say":"..."}: short plain spoken words."#;
-        for q in ["What is 2 plus 2? Answer in two short sentences.", "And 3 times 3? Two short sentences."] {
+        for q in [
+            "What is 2 plus 2? Answer in two short sentences.",
+            "And 3 times 3? Two short sentences.",
+        ] {
             let t = std::time::Instant::now();
             let mut first = None;
             let mut parts = Vec::new();
             let mut said = 0;
             let raw = super::answer(&dir, system, q, |text| {
                 if let Some((say, done)) = super::say_so_far(text) {
-                    let end = if done { say.len() } else { super::sentences_end(&say) };
+                    let end = if done {
+                        say.len()
+                    } else {
+                        super::sentences_end(&say)
+                    };
                     if end > said {
                         first.get_or_insert(t.elapsed());
                         parts.push(say[said..end].to_string());
@@ -444,7 +550,11 @@ mod live {
                 }
             })
             .unwrap();
-            println!("{q} -> first words {:?}, all {:?}: {parts:?} / {raw}", first, t.elapsed());
+            println!(
+                "{q} -> first words {:?}, all {:?}: {parts:?} / {raw}",
+                first,
+                t.elapsed()
+            );
             assert!(!parts.is_empty(), "nothing streamed: {raw}");
         }
         let _ = std::fs::remove_dir_all(&dir);

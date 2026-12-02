@@ -33,7 +33,11 @@ fn platform() -> String {
 }
 
 fn exe_name() -> &'static str {
-    if cfg!(windows) { "jagnar-voice.exe" } else { "jagnar-voice" }
+    if cfg!(windows) {
+        "jagnar-voice.exe"
+    } else {
+        "jagnar-voice"
+    }
 }
 
 pub fn home(data: &Path) -> PathBuf {
@@ -62,19 +66,24 @@ fn helper_ready(data: &Path) -> bool {
     if std::env::var_os("JAGNAR_VOICE_HELPER").is_some_and(|v| !v.is_empty()) {
         return p.is_file();
     }
-    let Some((_, sha, _)) = build_for_here() else { return false };
-    std::fs::read_to_string(home(data).join("bin").join(".sha256")).is_ok_and(|s| s.trim() == sha) && p.is_file()
+    let Some((_, sha, _)) = build_for_here() else {
+        return false;
+    };
+    std::fs::read_to_string(home(data).join("bin").join(".sha256")).is_ok_and(|s| s.trim() == sha)
+        && p.is_file()
 }
 
 fn models_ready(data: &Path) -> bool {
-    ["vad", "whisper", "tts", "kws", "spk"].iter().all(|d| models_dir(data).join(d).join(".done").is_file())
+    ["vad", "whisper", "tts", "kws", "spk"]
+        .iter()
+        .all(|d| models_dir(data).join(d).join(".done").is_file())
 }
 
 /// Languages the extended listener's Parakeet knows (the same list as the helper's models::PARAKEET_LANGS);
 /// other languages are heard by Omnilingual.
 const PARAKEET_LANGS: &[&str] = &[
-    "en", "bg", "hr", "cs", "da", "nl", "et", "fi", "fr", "de", "el", "hu", "it", "lv", "lt", "mt", "pl", "pt",
-    "ro", "sk", "sl", "es", "sv", "ru", "uk",
+    "en", "bg", "hr", "cs", "da", "nl", "et", "fi", "fr", "de", "el", "hu", "it", "lv", "lt", "mt",
+    "pl", "pt", "ro", "sk", "sl", "es", "sv", "ru", "uk",
 ];
 
 /// The extended listener's model folders for a language, with their download sizes in MB: Parakeet for its
@@ -101,7 +110,9 @@ fn listen_lang(settings: &Value) -> &str {
 
 /// The extended listener's models for the chosen language are there (Settings, Voice, Listening: Extended).
 pub fn extended_ready(data: &Path, settings: &Value) -> bool {
-    extended_parts(listen_lang(settings)).iter().all(|(d, _)| models_dir(data).join(d).join(".done").is_file())
+    extended_parts(listen_lang(settings))
+        .iter()
+        .all(|(d, _)| models_dir(data).join(d).join(".done").is_file())
 }
 
 /// How much the extended listener still fetches for the chosen language (MB).
@@ -120,7 +131,9 @@ fn wants_meaning(settings: &Value) -> bool {
 }
 
 fn meaning_ready(data: &Path) -> bool {
-    ["meaning", "meaning-words"].iter().all(|d| models_dir(data).join(d).join(".done").is_file())
+    ["meaning", "meaning-words"]
+        .iter()
+        .all(|d| models_dir(data).join(d).join(".done").is_file())
 }
 
 fn strong_noise_ready(data: &Path) -> bool {
@@ -136,10 +149,15 @@ pub fn all_fetched(data: &Path, settings: &Value) -> bool {
 
 /// Whether this computer can have a voice at all: a desktop with a build of the helper for it.
 pub fn available(_data: &Path) -> Result<(), String> {
-    if std::env::var_os("JAGNAR_VOICE_HELPER").is_some_and(|v| !v.is_empty()) || build_for_here().is_some() {
+    if std::env::var_os("JAGNAR_VOICE_HELPER").is_some_and(|v| !v.is_empty())
+        || build_for_here().is_some()
+    {
         Ok(())
     } else {
-        Err(format!("Voice is not ready for this kind of computer yet ({}).", platform()))
+        Err(format!(
+            "Voice is not ready for this kind of computer yet ({}).",
+            platform()
+        ))
     }
 }
 
@@ -199,7 +217,10 @@ impl Voice {
         if let Some(p) = &pending {
             let _ = sink.send(p.clone());
         }
-        self.followers.lock().unwrap_or_else(|e| e.into_inner()).push(sink);
+        self.followers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(sink);
         Value::Null
     }
 
@@ -233,7 +254,11 @@ impl Voice {
             return Err("Voice is off. Turn it on in Settings, Voice.".into());
         };
         let line = format!("{cmd}\n");
-        if stdin.write_all(line.as_bytes()).and_then(|_| stdin.flush()).is_err() {
+        if stdin
+            .write_all(line.as_bytes())
+            .and_then(|_| stdin.flush())
+            .is_err()
+        {
             i.stdin = None;
             return Err("The voice stopped. It starts again in a moment.".into());
         }
@@ -270,7 +295,12 @@ impl Voice {
 
     /// Fetches what is missing (the helper, then its models), then starts it. Runs on its own thread; progress goes
     /// to the following windows.
-    pub fn turn_on(self: &Arc<Self>, data: &Path, settings: Value, on_heard_alone: Arc<dyn Fn() + Send + Sync>) {
+    pub fn turn_on(
+        self: &Arc<Self>,
+        data: &Path,
+        settings: Value,
+        on_heard_alone: Arc<dyn Fn() + Send + Sync>,
+    ) {
         {
             let mut i = self.lock();
             if i.setting_up {
@@ -283,7 +313,9 @@ impl Voice {
         let me = self.clone();
         let data = data.to_path_buf();
         std::thread::spawn(move || {
-            let r = me.fetch(&data, &settings).and_then(|()| me.start(&data, &settings, on_heard_alone));
+            let r = me
+                .fetch(&data, &settings)
+                .and_then(|()| me.start(&data, &settings, on_heard_alone));
             let mut i = me.lock();
             i.setting_up = false;
             if let Err(e) = r {
@@ -317,13 +349,19 @@ impl Voice {
             if let Ok(m) = std::env::var("JAGNAR_VOICE_MIRROR") {
                 c.arg("--mirror").arg(m);
             }
-            c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+            c.stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
             no_window(&mut c);
-            let mut child = c.spawn().map_err(|e| format!("The voice helper did not start: {e}"))?;
+            let mut child = c
+                .spawn()
+                .map_err(|e| format!("The voice helper did not start: {e}"))?;
             let out = child.stdout.take().ok_or("no output")?;
             let mut fatal = None;
             for line in BufReader::new(out).lines().map_while(Result::ok) {
-                let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+                let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
                 if v["ev"] == "error" {
                     fatal = v["msg"].as_str().map(String::from);
                 }
@@ -333,23 +371,38 @@ impl Voice {
             // Only what the voice needs counts: a failed fetch of the optional S5 model leaves the voice working.
             let _ = status;
             if !all_fetched(data, settings) {
-                return Err(fatal.unwrap_or_else(|| "The voice models could not be fetched.".into()));
+                return Err(
+                    fatal.unwrap_or_else(|| "The voice models could not be fetched.".into())
+                );
             }
         }
         Ok(())
     }
 
     /// Starts the helper with the settings; its lines go to the windows.
-    fn start(self: &Arc<Self>, data: &Path, settings: &Value, on_heard_alone: Arc<dyn Fn() + Send + Sync>) -> Result<(), String> {
+    fn start(
+        self: &Arc<Self>,
+        data: &Path,
+        settings: &Value,
+        on_heard_alone: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<(), String> {
         let mut c = Command::new(helper_path(data));
-        c.arg("run").arg("--models").arg(models_dir(data)).arg("--settings").arg(settings.to_string());
+        c.arg("run")
+            .arg("--models")
+            .arg(models_dir(data))
+            .arg("--settings")
+            .arg(settings.to_string());
         // Test runs: a sound file is the microphone and nothing is played (the whole path driven without a person).
         if let Some(wav) = std::env::var_os("JAGNAR_VOICE_TEST_WAV").filter(|w| !w.is_empty()) {
             c.arg("--input-wav").arg(wav).arg("--no-speaker");
         }
-        c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        c.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
         no_window(&mut c);
-        let mut child = c.spawn().map_err(|e| format!("The voice helper did not start: {e}"))?;
+        let mut child = c
+            .spawn()
+            .map_err(|e| format!("The voice helper did not start: {e}"))?;
         let stdout = child.stdout.take().ok_or("no output")?;
         let stdin = child.stdin.take();
         let generation = {
@@ -369,7 +422,9 @@ impl Voice {
         let settings = settings.clone();
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+                let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
                 me.on_line(generation, v, &on_heard_alone);
             }
             // The helper ended. Not asked to: started again, three times in ten minutes at most.
@@ -381,7 +436,8 @@ impl Voice {
                 i.child = None;
                 i.stdin = None;
                 i.state = "off".into();
-                i.restarts.retain(|t| t.elapsed() < Duration::from_secs(600));
+                i.restarts
+                    .retain(|t| t.elapsed() < Duration::from_secs(600));
                 i.restarts.push(Instant::now());
                 i.restarts.len() <= 3
             };
@@ -392,7 +448,9 @@ impl Voice {
                     me.lock().last_error = e;
                 }
             } else {
-                me.lock().last_error = "The voice stopped several times; turn it off and on again in Settings, Voice.".into();
+                me.lock().last_error =
+                    "The voice stopped several times; turn it off and on again in Settings, Voice."
+                        .into();
             }
         });
         Ok(())
@@ -421,7 +479,11 @@ impl Voice {
                 "idle" | "nothing" => i.state = "idle".into(),
                 "muted" => {
                     i.muted = v["on"].as_bool().unwrap_or(false);
-                    i.state = if i.muted { "muted".into() } else { "idle".into() };
+                    i.state = if i.muted {
+                        "muted".into()
+                    } else {
+                        "idle".into()
+                    };
                 }
                 "error" => i.last_error = v["msg"].as_str().unwrap_or("").to_string(),
                 _ => {}
@@ -455,12 +517,19 @@ impl Voice {
     /// input only.
     pub fn send_keys(&self) {
         let key = |p: &str| crate::model_keys::get(p).unwrap_or_default();
-        let _ = self.send(&json!({"cmd": "keys", "deepgram": key("deepgram"), "groq": key("groq")}));
+        let _ =
+            self.send(&json!({"cmd": "keys", "deepgram": key("deepgram"), "groq": key("groq")}));
     }
 
     /// The chat's microphone: works whether the voice is on or off. Off, the helper starts just for this (no wake
     /// word, nothing spoken) and stops when the words are in.
-    pub fn dictate(self: &Arc<Self>, data: &Path, settings: &Value, why: &str, on_heard_alone: Arc<dyn Fn() + Send + Sync>) -> Result<(), String> {
+    pub fn dictate(
+        self: &Arc<Self>,
+        data: &Path,
+        settings: &Value,
+        why: &str,
+        on_heard_alone: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<(), String> {
         let listen = json!({"cmd": "listen", "why": why});
         if self.running() && self.lock().state != "starting" {
             return self.send(&listen);
@@ -494,13 +563,16 @@ impl Voice {
 }
 
 fn download_helper(data: &Path) -> Result<(), String> {
-    let (plat, sha, size) = build_for_here().ok_or("Voice is not ready for this kind of computer yet.")?;
+    let (plat, sha, size) =
+        build_for_here().ok_or("Voice is not ready for this kind of computer yet.")?;
     let ext = if cfg!(windows) { ".exe" } else { "" };
     let url = format!("{HELPER_BASE}{HELPER_VERSION}/jagnar-voice-{plat}{ext}");
     let bin = home(data).join("bin");
     std::fs::create_dir_all(&bin).map_err(|e| e.to_string())?;
     let part = bin.join(format!("{}.part", exe_name()));
-    let resp = ureq::get(&url).call().map_err(|e| format!("The voice helper could not be fetched: {e}"))?;
+    let resp = ureq::get(&url)
+        .call()
+        .map_err(|e| format!("The voice helper could not be fetched: {e}"))?;
     let mut reader = resp.into_body().into_reader();
     let mut out = std::fs::File::create(&part).map_err(|e| e.to_string())?;
     let mut hash = Sha256::new();
@@ -541,20 +613,32 @@ fn download_helper(data: &Path) -> Result<(), String> {
 /// never forced): one question to Claude Code's quick model, no tools, no MCP servers, in a folder of its own, the
 /// prompt on stdin. About 5 seconds.
 pub fn think_with_agent(data: &Path, system: &str, prompt: &str) -> Result<String, String> {
-    let program = crate::agent::find_claude()
-        .ok_or("No model to think with: set up free models in Settings, Models, or install Claude Code.")?;
+    let program = crate::agent::find_claude().ok_or(
+        "No model to think with: set up free models in Settings, Models, or install Claude Code.",
+    )?;
     let dir = home(data).join("think");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let mut c = Command::new(program);
     c.current_dir(&dir)
-        .args(["-p", "--model", "haiku", "--output-format", "text", "--tools", "", "--strict-mcp-config"])
+        .args([
+            "-p",
+            "--model",
+            "haiku",
+            "--output-format",
+            "text",
+            "--tools",
+            "",
+            "--strict-mcp-config",
+        ])
         .arg("--system-prompt")
         .arg(system)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     no_window(&mut c);
-    let mut child = c.spawn().map_err(|e| format!("Claude Code did not start: {e}"))?;
+    let mut child = c
+        .spawn()
+        .map_err(|e| format!("Claude Code did not start: {e}"))?;
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(prompt.as_bytes());
     }
@@ -573,8 +657,16 @@ pub fn think_with_agent(data: &Path, system: &str, prompt: &str) -> Result<Strin
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
     let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if !out.status.success() || text.is_empty() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().chars().take(300).collect::<String>();
-        return Err(if err.is_empty() { "Claude Code gave no answer.".into() } else { err });
+        let err = String::from_utf8_lossy(&out.stderr)
+            .trim()
+            .chars()
+            .take(300)
+            .collect::<String>();
+        return Err(if err.is_empty() {
+            "Claude Code gave no answer.".into()
+        } else {
+            err
+        });
     }
     Ok(text)
 }
@@ -667,7 +759,13 @@ pub fn speakable(text: &str, max: usize) -> String {
         }
         let clean: String = clean
             .split_whitespace()
-            .map(|w| if w.starts_with("http://") || w.starts_with("https://") { "the link" } else { w })
+            .map(|w| {
+                if w.starts_with("http://") || w.starts_with("https://") {
+                    "the link"
+                } else {
+                    w
+                }
+            })
             .collect::<Vec<_>>()
             .join(" ");
         out.push_str(&clean);
@@ -682,7 +780,10 @@ pub fn speakable(text: &str, max: usize) -> String {
         while !out.is_char_boundary(cut) {
             cut -= 1;
         }
-        let at = out[..cut].rfind(['.', '!', '?', '\n']).map(|i| i + 1).unwrap_or(cut);
+        let at = out[..cut]
+            .rfind(['.', '!', '?', '\n'])
+            .map(|i| i + 1)
+            .unwrap_or(cut);
         out.truncate(at);
         out.push_str("\nThe rest is in the chat.");
     }
@@ -699,7 +800,10 @@ mod tests {
             "## Result\nThere are **42** files in [the project](https://x.y/z).\n```rust\nfn main() {}\n```\nSee https://jagnar.com for more.",
             600,
         );
-        assert_eq!(s, "Result\nThere are 42 files in the project.\nI put the code in the chat.\nSee the link for more.");
+        assert_eq!(
+            s,
+            "Result\nThere are 42 files in the project.\nI put the code in the chat.\nSee the link for more."
+        );
     }
 
     #[test]
