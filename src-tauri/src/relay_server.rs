@@ -1829,7 +1829,10 @@ mod tests {
     }
 
     /// Relay kit: one listener on [::] takes IPv4 and IPv6 links, and a pinned IPv6 address (brackets) connects.
+    // Not on Windows: a listener on every address makes Windows show its firewall question to whoever is at the
+    // screen, and the test waits behind it. Linux and the Mac run it.
     #[test]
+    #[cfg(not(windows))]
     fn a_dual_stack_listener_takes_both_and_a_pinned_ipv6_address_connects() {
         let dir = tempfile::tempdir().unwrap();
         let files = self_made(dir.path()).unwrap();

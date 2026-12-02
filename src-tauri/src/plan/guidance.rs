@@ -227,6 +227,12 @@ pub const SWITCH_RESUME: &str = "The owner switched this step to you while anoth
 /// How an agent leaves something for the later steps of a run (a decision, a command), in its answer.
 pub const NOTE_PREFIX: &str = "Note for the next steps:";
 
+/// Told to a step when this machine trusts its local test certificates for the commands the step runs (local_trust).
+pub const LOCAL_TRUST: &str = "Local https sites on this computer use test certificates that the commands you run \
+                               already trust (PHP, curl, Python, Node). A certificate error on such a site is not a \
+                               reason to block or to ask the owner: try the command again, and if a tool still \
+                               refuses, point it at the CA file in SSL_CERT_FILE yourself.\n\n";
+
 /// The run's notes for a step's request, and how to leave new ones.
 pub fn notes_block(notes: &[String]) -> String {
     let mut lines: Vec<String> = vec![];

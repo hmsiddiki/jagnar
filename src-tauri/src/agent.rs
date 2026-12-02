@@ -1352,6 +1352,8 @@ impl Agents {
         // The project's secrets (a test database login...) as environment variables: every step and model has them,
         // and none of them sees the values in its text.
         cmd.envs(crate::secrets::env(&project.id));
+        // Local test certificates (mkcert) are trusted by what the agent runs, as by the browser.
+        cmd.envs(crate::local_trust::env());
         if let Some(raw) = &own_setup {
             cmd.args([
                 "--agent",

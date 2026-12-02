@@ -34,6 +34,7 @@ pub mod live;
 pub mod llm;
 pub mod local_agent;
 pub mod local_servers;
+pub mod local_trust;
 pub mod login_path;
 pub mod lsp;
 pub mod machine;

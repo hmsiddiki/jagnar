@@ -1612,6 +1612,10 @@ impl<'a> Loop<'a> {
         if self.run.status != RunStatus::Running {
             return;
         }
+        // Local test certificates trusted for this run (local_trust): said once, with what Jagnar does itself.
+        if let Some(said) = self.env.local_trust() {
+            self.sh.notice(said);
+        }
         loop {
             let mut again = false;
             self.cursor = 0;
@@ -2225,6 +2229,9 @@ impl<'a> Loop<'a> {
             prompt.push_str(&answer_note);
             prompt.push_str(&aside_note);
             prompt.push_str(&g::private_block(&private));
+            if self.env.local_trust().is_some() {
+                prompt.push_str(g::LOCAL_TRUST);
+            }
             prompt.push_str(&g::logs_block(&file, &own_log, own_log_exists));
             if !full_now {
                 prompt.push_str(

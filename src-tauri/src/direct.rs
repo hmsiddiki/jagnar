@@ -363,7 +363,9 @@ pub fn serve(sessions: Arc<dyn Sessions>, from: u16) -> Option<u16> {
         (from..from.saturating_add(PORTS)).collect()
     };
     let (v4, port) = tries.into_iter().find_map(|p| {
-        let any = if loopback_only() {
+        // Port 0 is only asked by tests: they stay on this computer (a listener on every address makes Windows
+        // show its firewall question, which waits for somebody at the screen).
+        let any = if loopback_only() || from == 0 {
             "127.0.0.1"
         } else {
             "0.0.0.0"
@@ -376,6 +378,7 @@ pub fn serve(sessions: Arc<dyn Sessions>, from: u16) -> Option<u16> {
     let mut listeners = vec![v4];
     // IPv6 on the same port when there is any (home networks with ULA addresses).
     if !loopback_only()
+        && from != 0
         && let Ok(l) = TcpListener::bind(("::", port))
     {
         listeners.push(l);

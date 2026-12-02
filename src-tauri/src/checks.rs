@@ -22,6 +22,13 @@ pub struct CheckResult {
 /// The shell a command runs in. `like_agent`: a plan run's checks run where the agent's own commands run (Git Bash on
 /// Windows, when there is one); everything else (test-build recipes with Windows paths) keeps cmd on Windows.
 fn shell(command: &str, like_agent: bool) -> Command {
+    let mut c = shell_only(command, like_agent);
+    // Local test certificates (mkcert) are trusted by checks and test builds, as by the agent.
+    c.envs(crate::local_trust::env());
+    c
+}
+
+fn shell_only(command: &str, like_agent: bool) -> Command {
     // b11 (Windows split run, 2026-11-29): a step's check ran in cmd, where a check written as a shell command
     // (`cd x && ...`, `$VAR`, `/tmp`) could never pass.
     if let Some(bash) = crate::agent_tools::git_bash().filter(|_| like_agent) {

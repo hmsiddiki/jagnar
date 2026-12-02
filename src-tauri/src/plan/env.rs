@@ -285,6 +285,10 @@ pub trait RunEnv: Send + Sync {
     fn plan_private(&self, file: &str) -> Vec<String>;
     /// The whole plan is done: its private details go.
     fn plan_private_clear(&self, file: &str);
+    /// What this machine set up for local test certificates (local_trust), said once to the run; None when nothing.
+    fn local_trust(&self) -> Option<String> {
+        None
+    }
     /// The code index's outline of a file (empty when not indexed).
     fn outline(&self, path: &str) -> Vec<OutlineItem>;
     /// Definitions with this name in the code index.
@@ -852,6 +856,10 @@ impl RunEnv for CoreEnv<'_> {
 
     fn plan_private_clear(&self, file: &str) {
         let _ = crate::secrets::plan_private_clear(&self.project.id, file);
+    }
+
+    fn local_trust(&self) -> Option<String> {
+        crate::local_trust::active().then(|| crate::local_trust::SAID.to_string())
     }
 
     fn outline(&self, path: &str) -> Vec<OutlineItem> {
