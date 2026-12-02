@@ -1652,7 +1652,7 @@
       <!-- Set aside for an answer (24u): answer while the run goes on; it goes back to them after the step in hand. -->
       <div class="asks">
         <strong>Needs your answer ({heldSteps.length})</strong>
-        {#each heldSteps as s (heldKey(s))}
+        {#each heldSteps as s, si (heldKey(s))}
           {@const others = waitingFor(s)}
           {@const typed = !!replies[heldKey(s)]?.trim()}
           {@const talk = !heldAsksLogin(s) && !!heldTalk[talkKey(s)]}
@@ -1684,6 +1684,7 @@
                 model={defaultPlannerModel(provider)}
                 agentId={provider.id}
                 single
+                quietStart={si > 0}
                 name={`held-${project.id}-${heldKey(s)}-${shortHash(heldQuestion(s))}`}
                 onverdict={(q) => heldVerdict(s, q)}
               />

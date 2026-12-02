@@ -36,6 +36,7 @@
     single = false,
     name = "check",
     onverdict,
+    quietStart = false,
   }: {
     project: Project;
     questions: AskQuestion[];
@@ -48,6 +49,8 @@
     /** Tells this chat's microphone apart from the others. */
     name?: string;
     onverdict?: (q: AskQuestion) => void;
+    /** Its first line is not read aloud by itself (the Inbox list: opening it read every question there at once). */
+    quietStart?: boolean;
   } = $props();
 
   let talk = $state<ChatLine[]>([]);
@@ -65,9 +68,9 @@
   let settledBefore = $derived(questions.filter((q) => q.verdict && q.settledBefore));
   let shown = $derived(questions.filter((q) => !q.settledBefore || !q.verdict));
 
-  function say(text: string) {
+  function say(text: string, quiet = false) {
     talk = [...talk, { who: "jagnar", text }];
-    if (aloud && text) void voice.speak(text, false).catch(() => {});
+    if (aloud && text && !quiet) void voice.speak(text, false).catch(() => {});
     void tick().then(() => log?.scrollTo({ top: log.scrollHeight }));
   }
 
@@ -76,7 +79,7 @@
   $effect(() => {
     if (started) return;
     started = true;
-    say(opening(questions, single));
+    say(opening(questions, single), quietStart);
   });
 
   async function send() {
@@ -89,11 +92,17 @@
     thinking = true;
     void tick().then(() => log?.scrollTo({ top: log.scrollHeight }));
     try {
-      const r = await planner.ask(project, chatPrompt(context, questions, before, said, single), model, single ? "Inbox: talk" : "Before the run: talk", {
-        agentId,
-        lean: true,
-        quiet: true,
-      });
+      const r = await planner.ask(
+        project,
+        chatPrompt(context, questions, before, said, single),
+        model,
+        single ? "Inbox: talk" : "Before the run: talk",
+        {
+          agentId,
+          lean: true,
+          quiet: true,
+        },
+      );
       const reply = parseChatReply(r.text, questions);
       const next = applyReply(questions, reply);
       for (const v of reply.verdicts) {
@@ -103,7 +112,11 @@
       questions = next;
       say(
         reply.say ||
-          (nextOpen(next) ? `Next: ${nextOpen(next)?.text}` : single ? "Thanks, the run goes on with that." : "I have everything I need."),
+          (nextOpen(next)
+            ? `Next: ${nextOpen(next)?.text}`
+            : single
+              ? "Thanks, the run goes on with that."
+              : "I have everything I need."),
       );
     } catch (e) {
       error = `It could not answer (${errorText(e)}). Say it again, or answer under the question.`;
@@ -204,7 +217,8 @@
         class:on={aloud}
         title={aloud ? "Stop reading out loud" : "Read the questions out loud"}
         aria-label={aloud ? "Stop reading out loud" : "Read the questions out loud"}
-        onclick={toggleAloud}>{#if aloud}<Volume2 size={14} />{:else}<VolumeX size={14} />{/if}</button
+        onclick={toggleAloud}
+        >{#if aloud}<Volume2 size={14} />{:else}<VolumeX size={14} />{/if}</button
       >
     </div>
     <div class="log" bind:this={log}>
