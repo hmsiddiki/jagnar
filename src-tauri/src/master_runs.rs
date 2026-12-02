@@ -78,6 +78,62 @@ impl Master {
         }
     }
 
+    /// Before an update restarts this master: the runs that only wait for the owner's answers are written down, so
+    /// the next master keeps them waiting (not stopped) and starts each again once it is answered.
+    pub(super) fn keep_waiting_runs(&self) {
+        let waiting = self.runs.waiting_only();
+        let file = super::waiting_runs_file(&self.dir);
+        if waiting.is_empty() {
+            let _ = std::fs::remove_file(file);
+        } else {
+            let _ = std::fs::write(file, json!(waiting).to_string());
+        }
+    }
+
+    /// An answer to a question of a run that waited through an update: once none of that run's questions is still
+    /// open, the run starts again from its kept start (unless the answer ends it).
+    pub(super) fn go_on_after_answer(&self, item: &crate::inbox::InboxItem) {
+        let Some(src) = item.source.as_ref() else {
+            return;
+        };
+        let (pid, run_id) = (
+            src["projectId"].as_str().unwrap_or(""),
+            src["runId"].as_str().unwrap_or(""),
+        );
+        if pid.is_empty() || run_id.is_empty() || self.runs.busy(pid) {
+            return;
+        }
+        let waited = runs::list(&self.db, pid).ok().is_some_and(|l| {
+            l.iter().any(|r| {
+                r.id == run_id
+                    && r.status == "needs-you"
+                    && serde_json::from_str::<Value>(&r.data)
+                        .is_ok_and(|d| d["stoppedBy"] == runs::UPDATE_WAITING)
+            })
+        });
+        if !waited {
+            return;
+        }
+        let ends = item
+            .answer
+            .as_ref()
+            .and_then(|a| a.get("choice"))
+            .and_then(Value::as_str)
+            == Some("end");
+        let still_open = crate::inbox::list(&self.db).ok().is_some_and(|all| {
+            all.iter().any(|i| {
+                i.status == "open"
+                    && i.source
+                        .as_ref()
+                        .is_some_and(|s| s["runId"] == run_id && s["kind"] == "hold")
+            })
+        });
+        if ends || still_open || !runs::take_waiting_through_update(&self.db, run_id) {
+            return;
+        }
+        self.resume_one_because(pid, runs::UPDATE_WAITING);
+    }
+
     /// M5b: after a shutdown, with "Start Jagnar when Windows starts" on, This PC's runs that were cut off go on by
     /// themselves (half a minute after start, so its start-up commands answer first), each said in the Inbox. With
     /// the setting off, the window shows the stop with Resume and offers the setting. s10: runs stopped by the Quit
@@ -106,15 +162,20 @@ impl Master {
     /// Starts a cut-off run again with its kept start and says so in the Inbox, saying why it was cut off: a
     /// shutdown, or Quit's "Go on next time" (`quit-later`).
     pub(super) fn resume_one_because(&self, project_id: &str, why: &str) {
-        let cut = if why == "quit-later" {
-            "stopped when Jagnar was quit, to go on at its next start"
-        } else {
-            "cut off when the computer shut down"
-        };
-        let started = if why == "quit-later" {
-            "Jagnar started again and"
-        } else {
-            "Jagnar started with the computer and"
+        let answered = why == runs::UPDATE_WAITING;
+        let (cut, started) = match why {
+            "quit-later" => (
+                "stopped when Jagnar was quit, to go on at its next start",
+                "Jagnar started again and",
+            ),
+            runs::UPDATE_WAITING => (
+                "waiting for your answer when Jagnar updated",
+                "You answered and",
+            ),
+            _ => (
+                "cut off when the computer shut down",
+                "Jagnar started with the computer and",
+            ),
         };
         let name = projects::get(&self.db, project_id)
             .map(|p| p.name)
@@ -137,6 +198,8 @@ impl Master {
         let no_stream = |_: &str| Sink::new(|_: Value| true);
         let args = json!({"projectId": project_id, "start": start});
         let (title, text, kind_of) = match self.plan_run("plan_run_start", &args, &no_stream) {
+            // The owner answered and expects it to go on: nothing to tell.
+            Ok(_) if answered => return,
             Ok(_) => (
                 format!("Plan run resumed on its own: {name}"),
                 format!(

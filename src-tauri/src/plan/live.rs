@@ -115,6 +115,31 @@ impl Runs {
             .collect()
     }
 
+    /// Projects whose run only waits for the owner's answers: nothing at work, no agent open (it closed when the wait
+    /// began), so an update need not wait for it.
+    pub fn waiting_only(&self) -> Vec<String> {
+        // The handles are taken out first: a run's own lock is never asked for while the map is held.
+        let runs: Vec<(String, Arc<Shared>)> = self
+            .map()
+            .iter()
+            .filter(|(_, e)| e.busy == Some(Busy::Run))
+            .map(|(k, e)| (k.clone(), e.shared.clone()))
+            .collect();
+        runs.into_iter()
+            .filter(|(_, sh)| sh.waiting_answers() > 0)
+            .map(|(k, _)| k)
+            .collect()
+    }
+
+    /// Projects with work going on now: `active` without the runs that only wait for the owner.
+    pub fn working(&self) -> Vec<String> {
+        let waiting = self.waiting_only();
+        self.active()
+            .into_iter()
+            .filter(|p| !waiting.contains(p))
+            .collect()
+    }
+
     pub fn view(&self, project_id: &str) -> RunView {
         let (sh, busy, error) = {
             let map = self.map();

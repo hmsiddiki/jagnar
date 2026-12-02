@@ -121,6 +121,39 @@ pub fn stop_note(why: &str) -> Option<&'static str> {
     }
 }
 
+/// What a run says when an update went in while it only waited for the owner's answers.
+pub const WAITING_THROUGH_UPDATE: &str =
+    "Waiting for your answer. Jagnar updated meanwhile; the run goes on by itself once you answer.";
+
+/// `stoppedBy` of a run that waited for answers when an update went in; it starts again on the owner's answer.
+pub const UPDATE_WAITING: &str = "update-waiting";
+
+/// Runs of these projects that were going but only waited for the owner when the update went in: they need the owner
+/// (not stopped), and say they go on once answered. Called before [`mark_interrupted_because`].
+pub fn mark_waiting_for_answers(db: &Db, project_ids: &[String]) {
+    for pid in project_ids {
+        let _ = db.conn().execute(
+            "UPDATE plan_runs SET status = 'needs-you', \
+             data = json_set(data, '$.status', 'needs-you', '$.message', ?1, '$.stoppedBy', ?2) \
+             WHERE status = 'running' AND project_id = ?3 AND json_valid(data)",
+            params![WAITING_THROUGH_UPDATE, UPDATE_WAITING, pid],
+        );
+    }
+}
+
+/// The run waited for answers through an update and has not gone on yet; marks it as going on now. Answers whether it
+/// was such a run (so exactly one answer starts it again).
+pub fn take_waiting_through_update(db: &Db, run_id: &str) -> bool {
+    db.conn()
+        .execute(
+            "UPDATE plan_runs SET data = json_set(data, '$.stoppedBy', 'update-waiting-answered') \
+             WHERE id = ?1 AND status = 'needs-you' AND json_valid(data) \
+             AND json_extract(data, '$.stoppedBy') = ?2",
+            params![run_id, UPDATE_WAITING],
+        )
+        .is_ok_and(|n| n > 0)
+}
+
 /// Marks the runs that were going as stopped, with why in their message (and `stoppedBy`) when it is known.
 /// Answers the projects whose run was going.
 pub fn mark_interrupted_because(db: &Db, why: Option<&str>) -> Vec<String> {

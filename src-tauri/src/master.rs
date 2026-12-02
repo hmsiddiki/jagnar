@@ -203,6 +203,14 @@ impl Master {
             .map(|w| w.trim().to_string())
             .filter(|w| !w.is_empty())
             .or_else(|| watch::unclean_why(state_at, watch::boot_time()).map(String::from));
+        // Runs that only waited for the owner when an update went in: they wait on, and go on once answered.
+        if let Some(waiting) = std::fs::read_to_string(waiting_runs_file(dir))
+            .ok()
+            .and_then(|t| serde_json::from_str::<Vec<String>>(&t).ok())
+        {
+            runs::mark_waiting_for_answers(&db, &waiting);
+        }
+        let _ = std::fs::remove_file(waiting_runs_file(dir));
         let cut_off = runs::mark_interrupted_because(&db, why.as_deref());
         // The watcher's crash report goes into the Inbox (the window shows it, and tells it).
         if let Ok(t) = std::fs::read_to_string(watch::report_file(dir)) {
@@ -1597,6 +1605,11 @@ fn stop_note_file(dir: &Path) -> PathBuf {
     dir.join("master-stopped-why")
 }
 
+/// The projects whose run only waited for the owner's answers when an update went in, read once by the next master.
+fn waiting_runs_file(dir: &Path) -> PathBuf {
+    dir.join("runs-waiting-for-answers.json")
+}
+
 /// The lock a running master holds on its data folder (s1).
 fn lock_file(dir: &Path) -> PathBuf {
     dir.join("master.lock")
@@ -2222,7 +2235,9 @@ impl Master {
         let hooks = crate::master_update::InstallHooks {
             busy: Box::new(move || {
                 let m = busy_me.upgrade()?;
-                work_text((crate::agent::working_count(&m.db), m.runs.active().len()))
+                // A run that only waits for the owner's answers holds nothing back: it goes on after the restart
+                // once answered (keep_waiting_runs).
+                work_text((crate::agent::working_count(&m.db), m.runs.working().len()))
             }),
             waits: Box::new(move |version, what| {
                 let Some(m) = wait_me.upgrade() else { return };
@@ -2250,8 +2265,18 @@ impl Master {
                 }
             }),
             restart: Box::new(move |path| match me.upgrade() {
-                Some(m) if m.app_data => m.install_whole_app(path),
-                Some(m) => m.restart_from(&dir, Some(path)),
+                Some(m) => {
+                    m.keep_waiting_runs();
+                    let out = if m.app_data {
+                        m.install_whole_app(path)
+                    } else {
+                        m.restart_from(&dir, Some(path))
+                    };
+                    if out.is_err() {
+                        let _ = std::fs::remove_file(waiting_runs_file(&dir));
+                    }
+                    out
+                }
                 None => Err("The master ended before the update went in.".into()),
             }),
         };
@@ -5772,6 +5797,119 @@ mod tests {
         let r = runs::list(&m.db, &pid).unwrap().remove(0);
         assert_eq!(r.status, "stopped");
         assert!(r.data.contains(runs::stop_note("update").unwrap()));
+    }
+
+    /// A run that only waited for the owner's answers did not hold the update back: after the restart it still needs
+    /// the owner (not stopped) and says it goes on once answered; the last answer to its questions starts it again
+    /// (once), and an answer that ends it starts nothing.
+    #[test]
+    fn a_run_waiting_for_answers_through_an_update_goes_on_once_answered() {
+        let data = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        mark_app_data(data.path());
+        let (pid, other) = {
+            let m = Master::open(data.path()).unwrap();
+            let add = |p: &Path| {
+                call(&m, "projects_add", json!({"path": p.to_string_lossy()})).unwrap()["id"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            };
+            let pid = add(project.path());
+            let second = tempfile::tempdir().unwrap();
+            let other = add(second.path());
+            for (p, id) in [(&pid, "r1"), (&other, "r2")] {
+                runs::save(&m.db, p, id, "T.md", "running", r#"{"status":"running"}"#).unwrap();
+            }
+            // Nothing waits in this master: the list is not written (an old one goes).
+            std::fs::write(waiting_runs_file(data.path()), "[]").unwrap();
+            m.keep_waiting_runs();
+            assert!(!waiting_runs_file(data.path()).exists());
+            (pid, other)
+        };
+        std::fs::write(waiting_runs_file(data.path()), json!([pid]).to_string()).unwrap();
+        std::fs::write(stop_note_file(data.path()), "update").unwrap();
+        let m = Master::open(data.path()).unwrap();
+        assert!(!waiting_runs_file(data.path()).exists(), "read once");
+        let r = runs::list(&m.db, &pid).unwrap().remove(0);
+        assert_eq!(r.status, "needs-you");
+        let d: Value = serde_json::from_str(&r.data).unwrap();
+        assert_eq!(d["status"], "needs-you");
+        assert_eq!(d["stoppedBy"], runs::UPDATE_WAITING);
+        assert_eq!(d["message"], runs::WAITING_THROUGH_UPDATE);
+        // A run that was at work is stopped by the update as before.
+        assert_eq!(runs::list(&m.db, &other).unwrap()[0].status, "stopped");
+        // Two questions of the run; a kept start that is not valid here, so no run starts in a test (its Inbox
+        // note shows the start was tried).
+        m.keep_start(&pid, &json!({"file": 5}));
+        let ask = |step: &str| {
+            crate::inbox::add(
+                &m.db,
+                &crate::inbox::NewItem {
+                    kind_of: "answer".into(),
+                    kind: "run".into(),
+                    title: format!("step {step}"),
+                    text: String::new(),
+                    key: Some(format!("hold-{step}")),
+                    open: None,
+                    form: Some(json!({"choices": ["go", "skip", "end"]})),
+                    source: Some(json!({"kind": "hold", "projectId": pid, "file": "T.md",
+                        "runId": "r1", "step": step})),
+                },
+            )
+            .unwrap()
+        };
+        let (a, b) = (ask("1"), ask("2"));
+        let tried = |m: &Master| {
+            crate::inbox::list(&m.db)
+                .unwrap()
+                .iter()
+                .filter(|i| i.title.starts_with("Plan run not resumed"))
+                .count()
+        };
+        let answered = crate::inbox::answer(&m.db, &a.id, &json!({"choice": "go"}), "test")
+            .unwrap()
+            .unwrap();
+        m.go_on_after_answer(&answered);
+        assert_eq!(tried(&m), 0, "one question is still open");
+        let answered = crate::inbox::answer(&m.db, &b.id, &json!({"choice": "go"}), "test")
+            .unwrap()
+            .unwrap();
+        m.go_on_after_answer(&answered);
+        assert_eq!(tried(&m), 1, "the last answer starts the run");
+        m.go_on_after_answer(&answered);
+        assert_eq!(tried(&m), 1, "only once");
+        // An End answer starts nothing.
+        runs::save(
+            &m.db,
+            &pid,
+            "r3",
+            "T.md",
+            "running",
+            r#"{"status":"running"}"#,
+        )
+        .unwrap();
+        runs::mark_waiting_for_answers(&m.db, std::slice::from_ref(&pid));
+        let c = crate::inbox::add(
+            &m.db,
+            &crate::inbox::NewItem {
+                kind_of: "answer".into(),
+                kind: "run".into(),
+                title: "step 3".into(),
+                text: String::new(),
+                key: Some("hold-3".into()),
+                open: None,
+                form: Some(json!({"choices": ["go", "skip", "end"]})),
+                source: Some(json!({"kind": "hold", "projectId": pid, "file": "T.md",
+                    "runId": "r3", "step": "3"})),
+            },
+        )
+        .unwrap();
+        let answered = crate::inbox::answer(&m.db, &c.id, &json!({"choice": "end"}), "test")
+            .unwrap()
+            .unwrap();
+        m.go_on_after_answer(&answered);
+        assert_eq!(tried(&m), 1);
     }
 
     /// M5b: a master that left no stop note but a state note from before the computer last started was cut off by

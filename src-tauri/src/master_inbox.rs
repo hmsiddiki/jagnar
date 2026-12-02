@@ -161,5 +161,7 @@ impl Master {
         if let Ok(env) = self.run_env(pid) {
             crate::plan::run::on_answer(&env, item);
         }
+        // A run that waited for this answer through an update goes on now.
+        self.go_on_after_answer(item);
     }
 }

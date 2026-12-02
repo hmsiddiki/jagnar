@@ -335,3 +335,39 @@ fn a_run_record_left_running_when_jagnar_closed_reads_as_stopped_and_can_be_resu
     assert_eq!(f.status, FinishStatus::Stopped);
     assert!(f.note.unwrap().contains("Jagnar closed"));
 }
+
+/// A run that only waits for the owner's answers is not work an update waits for: it is in `active` (it is still
+/// going) and in `waiting_only`, never in `working`.
+#[test]
+fn a_run_that_only_waits_for_answers_is_not_working() {
+    let env = world("");
+    env.set_agent(|c: &AgentCall| {
+        if c.mode == "plan" {
+            return AgentReply {
+                result: Some(r#"{"ok": true, "why": "fine"}"#.into()),
+                ..Default::default()
+            };
+        }
+        let n = if c.prompt.contains("**1. ") { "1" } else { "2" };
+        c.env.mark(FILE, n, '!');
+        AgentReply::default()
+    });
+    let runs = Arc::new(Runs::default());
+    let pid = env.project_id().to_string();
+    let e = env.clone();
+    runs.start_run(&pid, Arc::new(Heard::default()), move |sh| {
+        run_plan(&*e, sh, test_setup(FILE, options()))
+    })
+    .expect("the run starts");
+    let until = Instant::now() + Duration::from_secs(20);
+    while runs.view(&pid).waiting_answers == 0 {
+        assert!(Instant::now() < until, "the run never waited for an answer");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(runs.active(), vec![pid.clone()]);
+    assert_eq!(runs.waiting_only(), vec![pid.clone()]);
+    assert!(runs.working().is_empty(), "{:?}", runs.working());
+    runs.shared(&pid).stop();
+    wait_idle(&runs, &pid);
+    assert!(runs.waiting_only().is_empty());
+}
