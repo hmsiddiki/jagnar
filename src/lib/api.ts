@@ -754,6 +754,12 @@ export const api = {
       invoke<void>("plan_run_finish", { projectId, start, level }),
     state: (projectId: string) => invoke<RunView>("plan_run_state", { projectId }),
     active: () => invoke<string[]>("plan_run_active"),
+    /** What run `runId` kept before it started (files, database), or null. */
+    returnPoint: (projectId: string, runId: string) =>
+      invoke<import("$lib/plan/returnPoint").ReturnPointInfo | null>("plan_run_return_point", { projectId, runId }),
+    /** Puts the project back as it was before run `runId`; without `force`, files changed after it are asked first. */
+    rewind: (projectId: string, runId: string, force: boolean) =>
+      invoke<import("$lib/plan/returnPoint").Rewound>("plan_run_rewind", { projectId, runId, force }),
     stop: (projectId: string) => invoke<void>("plan_run_stop", { projectId }),
     pause: (projectId: string) => invoke<void>("plan_run_pause", { projectId }),
     finishWithout: (projectId: string) => invoke<void>("plan_run_finish_without", { projectId }),

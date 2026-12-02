@@ -5,6 +5,7 @@
   import { ANSWER_HINT } from "$lib/plan/holdask";
   import HoldCardView from "./HoldCardView.svelte";
   import AskChat from "./AskChat.svelte";
+  import ReturnPoint from "./ReturnPoint.svelte";
   import { agreedNotes, questionsFromCheck, type AskQuestion } from "$lib/plan/askChat";
   import Play from "@lucide/svelte/icons/play";
   import Square from "@lucide/svelte/icons/square";
@@ -1681,6 +1682,9 @@
           {#each run.notes as n, i (i)}<li>{n}</li>{/each}
         </ul>
       </details>
+    {/if}
+    {#if run.endedAt}
+      <ReturnPoint projectId={project.id} runId={run.id} onrewound={() => onchanged?.()} />
     {/if}
     {#if run.decisions?.length}
       <details class="decisions">

@@ -382,6 +382,21 @@ impl Master {
                 to(Ok(self.runs.view(&pid)))
             }
             "plan_run_active" => to(Ok(self.runs.active())),
+            // Return points (owner 2026-12-02): what a run kept before it started, and putting it back.
+            "plan_run_return_point" => to(Ok(crate::return_points::info(&s(args, "runId")))),
+            "plan_run_rewind" => {
+                if self.runs.active().contains(&pid) {
+                    return Err(
+                        "A run is going on in this project; stop it before rewinding.".into(),
+                    );
+                }
+                let root = std::path::PathBuf::from(projects::get(&self.db, &pid)?.path);
+                to(crate::return_points::rewind(
+                    &root,
+                    &s(args, "runId"),
+                    args["force"].as_bool().unwrap_or(false),
+                ))
+            }
             "plan_run_stop" => {
                 sh().stop();
                 Ok(Value::Null)

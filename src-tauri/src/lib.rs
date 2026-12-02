@@ -70,6 +70,7 @@ pub mod settings;
 pub mod setup_copy;
 pub mod sign_in_start;
 pub mod sink;
+pub mod return_points;
 pub mod snapshots;
 pub mod startup;
 pub mod store;

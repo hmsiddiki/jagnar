@@ -174,6 +174,21 @@ pub trait RunEnv: Send + Sync {
     ) -> Result<crate::snapshots::Undone, String> {
         Err("undo is not available here".into())
     }
+    /// The run's return point (owner 2026-12-02): the start snapshot `snapshot` and the project's database are kept,
+    /// so the whole run can be rewound in one action. Answers what was saved, in plain words.
+    fn return_point_save(
+        &self,
+        _run_id: &str,
+        _plan_file: &str,
+        _snapshot: &str,
+        _also: &[String],
+    ) -> Result<String, String> {
+        Err("return points are not available here".into())
+    }
+    /// The run ended: the files as it left them are recorded with its return point.
+    fn return_point_close(&self, _run_id: &str) -> Result<(), String> {
+        Ok(())
+    }
     /// Puts the project on the plan's own branch (24y Y3, only after the user's yes); answers what was done.
     fn plan_branch(&self, _name: &str) -> Result<String, String> {
         Err("the project is not in a git repository".into())
@@ -494,6 +509,21 @@ impl RunEnv for CoreEnv<'_> {
         crate::snapshots::undo(&self.root(), before, also, &|p| {
             super::finishing::is_plan_file(p, plan_file, &logs)
         })
+    }
+
+    fn return_point_save(
+        &self,
+        run_id: &str,
+        plan_file: &str,
+        snapshot: &str,
+        also: &[String],
+    ) -> Result<String, String> {
+        crate::return_points::save(&self.root(), run_id, plan_file, snapshot, also)
+            .map(|p| crate::return_points::said(&p))
+    }
+
+    fn return_point_close(&self, run_id: &str) -> Result<(), String> {
+        crate::return_points::close(&self.root(), run_id)
     }
 
     fn plan_branch(&self, name: &str) -> Result<String, String> {

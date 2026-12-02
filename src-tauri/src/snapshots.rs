@@ -180,7 +180,7 @@ fn mark_of(path: &Path, prev: Option<&Mark>, prev_at: u128, stored: &mut usize) 
         && p.size == size
         && p.modified == modified
         && modified + 2_000 < prev_at
-        && (!p.text || blob_path(&p.hash).exists())
+        && (p.hash.is_empty() || blob_path(&p.hash).exists())
     {
         return Some(p.clone());
     }
@@ -195,11 +195,10 @@ fn mark_of(path: &Path, prev: Option<&Mark>, prev_at: u128, stored: &mut usize) 
     let bytes = std::fs::read(path).ok()?;
     let hash = files::fingerprint(&bytes);
     let text = !files::looks_binary(&bytes);
-    if text {
-        let blob = blob_path(&hash);
-        if !blob.exists() && write_atomic(&blob, &bytes).is_ok() {
-            *stored += 1;
-        }
+    // Binary files are kept too (up to MAX_TEXT_BYTES), so a return point puts images and the like back as well.
+    let blob = blob_path(&hash);
+    if !blob.exists() && write_atomic(&blob, &bytes).is_ok() {
+        *stored += 1;
     }
     Some(Mark {
         size,
@@ -321,7 +320,8 @@ pub struct Undone {
     pub restored: Vec<String>,
     /// Files the work added, moved out of the project (into `moved_to`), not deleted.
     pub removed: Vec<String>,
-    /// Changed files that could not be put back (binary or too large, so their earlier content was never stored).
+    /// Changed files that could not be put back (larger than MAX_TEXT_BYTES, or from a snapshot
+    /// taken before binary files were kept, so their earlier content was never stored).
     pub kept: Vec<String>,
     /// Where added files went (empty when none were added).
     pub moved_to: String,
@@ -370,10 +370,10 @@ pub fn undo(
                 }
             }
             (Some(b), _) => {
-                let bytes = if b.text {
-                    std::fs::read(blob_path(&b.hash)).ok()
-                } else {
+                let bytes = if b.hash.is_empty() {
                     None
+                } else {
+                    std::fs::read(blob_path(&b.hash)).ok()
                 };
                 match bytes {
                     Some(bytes) if write_atomic(&full, &bytes).is_ok() => {
@@ -646,6 +646,27 @@ pub fn unified(path: &str, before: &str, after: &str) -> String {
 
 static LAST_PRUNE: std::sync::Mutex<u128> = std::sync::Mutex::new(0);
 
+/// Snapshots kept past KEEP_DAYS because something still needs them (the return points of the last runs).
+fn pinned() -> BTreeSet<String> {
+    std::fs::read_to_string(dir().join("pinned"))
+        .unwrap_or_default()
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect()
+}
+
+/// Replaces the list of snapshots kept past KEEP_DAYS.
+pub fn set_pinned(ids: &BTreeSet<String>) -> Result<(), String> {
+    let text: String = ids.iter().map(|i| format!("{i}\n")).collect();
+    write_atomic(&dir().join("pinned"), text.as_bytes())
+}
+
+/// Whether snapshot `id` is still there.
+pub fn exists(id: &str) -> bool {
+    load(id).is_ok()
+}
+
 /// At most once an hour: removes old snapshots (keeping each project's latest) and texts no snapshot needs.
 fn prune_now_and_then() {
     let now = now_ms();
@@ -675,14 +696,20 @@ fn prune(now: u128, keep_ms: u128) -> Result<(), String> {
             manifests.push(id.to_string());
         }
     }
+    let pins = pinned();
     let mut needed = BTreeSet::new();
     for id in manifests {
         let Ok(s) = load(&id) else { continue };
-        if !latest_ids.contains(&id) && now.saturating_sub(s.at) > keep_ms {
+        if !latest_ids.contains(&id) && !pins.contains(&id) && now.saturating_sub(s.at) > keep_ms {
             let _ = std::fs::remove_file(manifest_path(&id)?);
             continue;
         }
-        needed.extend(s.files.into_values().filter(|m| m.text).map(|m| m.hash));
+        needed.extend(
+            s.files
+                .into_values()
+                .filter(|m| !m.hash.is_empty())
+                .map(|m| m.hash),
+        );
     }
     let blobs = d.join("blobs");
     for sub in std::fs::read_dir(&blobs).into_iter().flatten().flatten() {

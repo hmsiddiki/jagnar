@@ -691,6 +691,30 @@ impl<'a> Loop<'a> {
                 also: sn.0.also.clone(),
             });
         }
+        // The return point (owner 2026-12-02, the default for every run): the files as they were and the database,
+        // so the whole run can be rewound in one action from the plan screen.
+        let point = match &start {
+            Some(sn) => self
+                .env
+                .return_point_save(&self.run.id, &file, &sn.0.id, &sn.0.also),
+            None => Err("Jagnar could not record the project's files".into()),
+        };
+        match point {
+            Ok(said) => self.decide(
+                "decided",
+                "Jagnar",
+                "Return point",
+                &said,
+                "kept before every run, so the whole run can be undone in one action",
+            ),
+            Err(e) => self.decide(
+                "decided",
+                "Jagnar",
+                "Return point",
+                &format!("none for this run: {e}"),
+                "the run goes on; a failed step is still undone by itself",
+            ),
+        }
         self.check_changes_seen(start.as_ref());
         // The plan's notes from earlier runs: the owner's instructions hold for every run of this plan.
         self.run.notes = Some(vec![]);
@@ -1216,6 +1240,7 @@ impl<'a> Loop<'a> {
     }
 
     fn finish(&mut self, status: RunStatus, message: &str) {
+        let _ = self.env.return_point_close(&self.run.id);
         self.run.status = status;
         self.run.message = message.to_string();
         self.run.ended_at = Some(self.env.now_ms() as f64);

@@ -402,6 +402,22 @@ impl RunEnv for FakeEnv {
         Ok(self.take())
     }
 
+    fn return_point_save(
+        &self,
+        _run_id: &str,
+        _plan_file: &str,
+        snapshot: &str,
+        _also: &[String],
+    ) -> Result<String, String> {
+        self.call(&format!("return_point_save {snapshot}"));
+        Ok("the project's files are saved; \"Rewind to before this run\" puts them back".into())
+    }
+
+    fn return_point_close(&self, _run_id: &str) -> Result<(), String> {
+        self.call("return_point_close");
+        Ok(())
+    }
+
     fn snapshot_undo(
         &self,
         before: &str,

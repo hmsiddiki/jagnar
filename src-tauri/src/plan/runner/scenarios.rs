@@ -4146,3 +4146,53 @@ fn o1k_a_known_error_tells_the_next_try_what_to_do_and_work_text_never_counts() 
         "{log}"
     );
 }
+
+/// Return point (owner, 2026-12-02): every run keeps the project as it was before its first step (files and
+/// database), says so in its decisions, and records how it left the files when it ends, so the plan screen can offer
+/// "Rewind to before this run".
+#[test]
+fn baseline_every_run_keeps_a_return_point_before_its_first_step_and_closes_it_at_the_end() {
+    let env = world("# Plan\n\n- [ ] **1. Fix**\n");
+    env.set_agent(|c| {
+        if planner(c) {
+            return ok_review(c);
+        }
+        c.env.put("src/a.php", "<?php // fixed\n");
+        c.env.mark(FILE, "1", 'x');
+        AgentReply::default()
+    });
+    let r = Run::start(env.clone(), FILE, options(), stop_button()).wait();
+    assert_eq!(
+        r.status,
+        RunStatus::Done,
+        "{:?} {}",
+        statuses(&r),
+        r.message
+    );
+    let calls = env.calls();
+    let start = r.snapshot.as_ref().expect("a start snapshot").id.clone();
+    let saved = calls
+        .iter()
+        .position(|c| *c == format!("return_point_save {start}"))
+        .unwrap_or_else(|| panic!("the return point is the start snapshot: {calls:?}"));
+    let first_turn = calls
+        .iter()
+        .position(|c| c == "agent_start")
+        .unwrap_or(usize::MAX);
+    assert!(
+        saved < first_turn,
+        "saved before any agent works: {calls:?}"
+    );
+    let closed = calls
+        .iter()
+        .rposition(|c| c == "return_point_close")
+        .expect("closed when the run ends");
+    assert!(closed > saved);
+    assert!(
+        r.decisions.iter().flatten().any(
+            |d| d.subject == "Return point" && d.decision.contains("Rewind to before this run")
+        ),
+        "{:?}",
+        r.decisions
+    );
+}
