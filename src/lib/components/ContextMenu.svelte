@@ -4,9 +4,18 @@
    * or a click elsewhere closes. Text fields that have no menu of their own get cut / copy / paste / select all; in a
    * release build nothing else shows the browser's menu, and its reload keys do nothing.
    */
-  import { tick } from "svelte";
+  import { onMount, tick } from "svelte";
+  import { invoke } from "@tauri-apps/api/core";
+  import { listen } from "@tauri-apps/api/event";
   import { nativeSpellingMenu } from "$lib/spelling";
-  import { clipboardText, contextMenu, copyText, type MenuItem } from "$lib/stores/contextMenu.svelte";
+  import { spellingGroups, type BrowserItem } from "$lib/spellingMenu";
+  import {
+    clipboardText,
+    contextMenu,
+    copyText,
+    type MenuGroups,
+    type MenuItem,
+  } from "$lib/stores/contextMenu.svelte";
   import { platform } from "$lib/platform.svelte";
   import { keysFor } from "$lib/shortcuts";
 
@@ -56,6 +65,10 @@
 
   // ---------- Text fields: their own small menu ----------
   function textMenu(e: MouseEvent, el: HTMLInputElement | HTMLTextAreaElement) {
+    contextMenu.show(e, textGroups(el));
+  }
+
+  function textGroups(el: HTMLInputElement | HTMLTextAreaElement): MenuGroups {
     const start = el.selectionStart ?? 0;
     const end = el.selectionEnd ?? 0;
     const selected = el.value.slice(start, end);
@@ -65,7 +78,7 @@
       el.setRangeText(text, start, end, "end");
       el.dispatchEvent(new Event("input", { bubbles: true }));
     };
-    contextMenu.show(e, [
+    return [
       [
         {
           label: "Cut",
@@ -77,15 +90,59 @@
         { label: "Paste", hint: "Ctrl+V", disabled: !writable, action: async () => put(await clipboardText()) },
       ],
       [{ label: "Select all", hint: "Ctrl+A", action: () => (el.focus(), el.select()) }],
-    ]);
+    ];
   }
+
+  // ---------- Spelling: the browser's fixes in Jagnar's own menu (Windows) ----------
+  // The right-click in a field that checks spelling goes on to WebView2, which hands its menu to the app instead of
+  // showing it ("jagnar-spelling"); the fixes go on top of the field's own menu, and the pick goes back to WebView2,
+  // which replaces the word (undo works as for typing).
+  let spellingAt: { x: number; y: number; at: number; groups: MenuGroups } | null = null;
+
+  onMount(() => {
+    let stop: (() => void) | undefined;
+    listen<{ id: number; items: BrowserItem[] }>("jagnar-spelling", (e) => {
+      const { id, items } = e.payload;
+      const send = (commandId: number) => invoke("spelling_pick", { id, commandId }).catch(() => {});
+      const at = spellingAt;
+      spellingAt = null;
+      if (!at || Date.now() - at.at > 3000) return void send(-1);
+      if (import.meta.env.DEV) (window as unknown as { __jgSpelling: unknown }).__jgSpelling = items;
+      const { fixes, add } = spellingGroups(items);
+      let picked = false;
+      const pick = (commandId: number) => {
+        picked = true;
+        send(commandId);
+      };
+      contextMenu.showAt(
+        at.x,
+        at.y,
+        [
+          fixes.map((f) => ({ label: f.label, action: () => pick(f.commandId) })),
+          add && [{ label: "Add to dictionary", action: () => pick(add.commandId) }],
+          ...at.groups,
+        ],
+        false,
+        () => {
+          if (!picked) send(-1);
+        },
+      );
+    })
+      .then((fn) => (stop = fn))
+      .catch(() => {});
+    return () => stop?.();
+  });
 
   function windowMenu(e: MouseEvent) {
     if (e.defaultPrevented) return;
     const t = e.target as HTMLElement;
     const field = t.closest("input, textarea") as HTMLInputElement | HTMLTextAreaElement | null;
-    // Spelling: the browser's own menu has the fixes for a misspelled word (a page cannot read them).
-    if (nativeSpellingMenu(field)) return;
+    // Spelling (Windows): WebView2 hands its menu with the fixes to the app, and Jagnar's menu shows them.
+    if (platform.os === "windows" && nativeSpellingMenu(field) && field) {
+      spellingAt = { x: e.clientX, y: e.clientY, at: Date.now(), groups: contextMenu.takeFieldGroups() ?? textGroups(field) };
+      return;
+    }
+    contextMenu.takeFieldGroups();
     if (field && !["checkbox", "radio", "range", "button", "submit", "file", "color"].includes(field.type)) {
       textMenu(e, field);
       return;

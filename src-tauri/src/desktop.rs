@@ -956,6 +956,10 @@ pub fn run() {
             std::fs::create_dir_all(&dir)?;
             // M5a: the app no longer opens the database; This PC's master is the only one with it open.
             app.manage(crate::desktop_notify::Notifier::default());
+            // The spell checker's fixes go into Jagnar's own right-click menu.
+            if let Some(w) = app.get_webview_window("main") {
+                crate::spelling_menu::install(&w);
+            }
             let args: Vec<String> = std::env::args().collect();
             crate::desktop_notify::started_with(app.handle(), &args);
             // macOS hands a clicked jagnar:// link to the running app instead of starting it with the link.
@@ -1114,6 +1118,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            crate::spelling_menu::spelling_pick,
             notify_settings,
             notify_take_start,
             notify_test,

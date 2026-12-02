@@ -2,6 +2,7 @@
   import { runVoiceAction } from "$lib/voiceActions";
   import { contextMenu, copyText } from "$lib/stores/contextMenu.svelte";
   import { nativeSpellingMenu } from "$lib/spelling";
+  import { platform } from "$lib/platform.svelte";
   import AttachMenu from "./AttachMenu.svelte";
   import { clipboardFiles, pasteMayHoldPicture, pastedAttachments, pngFile } from "$lib/agent/paste";
   import ChatImage from "./ChatImage.svelte";
@@ -194,10 +195,8 @@
   /** Right-click in the message box: cut, copy, and paste that also takes images (like Ctrl+V). */
   function boxMenu(e: MouseEvent) {
     const box = agent.input;
-    // The browser's own menu: the fixes for a misspelled word, Cut/Copy/Paste (pasted images still come in by paste).
-    if (nativeSpellingMenu(box)) return;
     const picked = box ? agent.draft.slice(box.selectionStart, box.selectionEnd) : "";
-    contextMenu.show(e, [
+    const groups = [
       [
         {
           label: "Cut",
@@ -211,7 +210,13 @@
         { label: "Copy", hint: "Ctrl+C", disabled: !picked, action: () => copyText(picked) },
         { label: "Paste", hint: "Ctrl+V", action: () => pasteFromMenu() },
       ],
-    ]);
+    ];
+    // Spelling (Windows): this menu goes under the spell checker's fixes, shown once WebView2 hands them over.
+    if (platform.os === "windows" && nativeSpellingMenu(box)) {
+      contextMenu.setFieldGroups(groups);
+      return;
+    }
+    contextMenu.show(e, groups);
   }
   async function pasteFromMenu() {
     const box = agent.input;

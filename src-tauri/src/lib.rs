@@ -92,6 +92,8 @@ mod desktop_notify;
 #[cfg(feature = "desktop")]
 mod master_notify;
 #[cfg(feature = "desktop")]
+mod spelling_menu;
+#[cfg(feature = "desktop")]
 pub use desktop::*;
 
 use std::path::PathBuf;

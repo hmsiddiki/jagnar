@@ -236,6 +236,9 @@ pub fn add_key(ep: &Endpoint, provider: &str, key: &str) -> Result<(), String> {
     if key.len() < 8 || key.chars().any(char::is_whitespace) {
         return Err("That does not look like an API key.".into());
     }
+    // OmniRoute adds a provider through its running server: started first when it does not answer (live 2026-12-02:
+    // a Groq key failed while OmniRoute was not running).
+    running(ep)?;
     let name = format!("Jagnar {provider}");
     run(
         ep,
@@ -255,9 +258,19 @@ pub fn add_key(ep: &Endpoint, provider: &str, key: &str) -> Result<(), String> {
     .map(|_| ())
 }
 
+/// Starts this computer's OmniRoute when it does not answer (the commands that go through its server need it).
+fn running(ep: &Endpoint) -> Result<(), String> {
+    if crate::local_servers::answers(ep) {
+        return Ok(());
+    }
+    crate::local_servers::start(ep, None)
+        .map_err(|e| format!("OmniRoute is not running and could not be started: {e}"))
+}
+
 /// Tests one connection (a real call through OmniRoute).
 pub fn test(ep: &Endpoint, id: &str) -> Result<(), String> {
     valid_id(id)?;
+    running(ep)?;
     let out = run(
         ep,
         &["providers", "test", id],
@@ -292,12 +305,12 @@ pub fn sign_in(ep: &Endpoint, provider: &str) -> Result<(), String> {
         return Err("panel".into());
     }
     match provider {
-        "antigravity" => run(
+        "antigravity" => running(ep).and_then(|_| run(
             ep,
             &["login", "antigravity", "--push", "--timeout", "300000"],
             None,
             Duration::from_secs(320),
-        )
+        ))
         .map(|_| ()),
         _ => Err("panel".into()),
     }
@@ -348,9 +361,7 @@ pub fn connect(ep: &Endpoint) -> Result<(), String> {
     }
     // o2a-6: the free AI setup asked a freshly installed OmniRoute for a key before anything had started it; it is
     // started first when it does not answer (as the setup promises: "started and run by Jagnar").
-    if !crate::local_servers::answers(ep) {
-        crate::local_servers::start(ep, None)?;
-    }
+    running(ep)?;
     let key = crate::local_servers::omniroute_new_key(ep)?;
     crate::model_keys::set(&ep.id, &key)
 }

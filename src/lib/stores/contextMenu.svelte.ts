@@ -21,6 +21,18 @@ class ContextMenuStore {
   /** `fromKeys`: a key opened it (Ctrl+.), so its first item is marked and Enter runs it, as in VS Code. */
   open = $state<{ x: number; y: number; groups: MenuItem[][]; fromKeys: boolean } | null>(null);
   prompt = $state<{ title: string; value: string; ok: string; done: (value: string) => unknown } | null>(null);
+  /** A field's own menu (the chat box: its Paste takes images), left here for the spelling menu to build on. */
+  private fieldGroups: MenuGroups | null = null;
+  setFieldGroups(groups: MenuGroups): void {
+    this.fieldGroups = groups;
+  }
+  takeFieldGroups(): MenuGroups | null {
+    const g = this.fieldGroups;
+    this.fieldGroups = null;
+    return g;
+  }
+  /** Called once when the open menu goes away (picked, Escape, a click outside, another menu). */
+  private onClose: (() => void) | null = null;
 
   /** Shows a menu where the mouse is; the browser's menu and outer menus do not show. */
   show(event: MouseEvent, groups: MenuGroups): void {
@@ -30,17 +42,30 @@ class ContextMenuStore {
   }
 
   /** Shows a menu at a point of the window (a key opened it, for example Ctrl+. at the cursor). */
-  showAt(x: number, y: number, groups: MenuGroups, fromKeys = true): void {
+  showAt(x: number, y: number, groups: MenuGroups, fromKeys = true, onClose?: () => void): void {
+    this.ended();
     const clean = groups
       .filter((g): g is readonly Maybe<MenuItem>[] => !!g)
       .map((g) => g.filter((i): i is MenuItem => !!i))
       .filter((g) => g.length);
-    if (!clean.length) return;
+    if (!clean.length) {
+      onClose?.();
+      return;
+    }
     this.open = { x, y, groups: clean, fromKeys };
+    this.onClose = onClose ?? null;
   }
 
   close(): void {
     this.open = null;
+    this.ended();
+  }
+
+  private ended(): void {
+    const fn = this.onClose;
+    this.onClose = null;
+    // After the picked item's own action, which runs right after the menu closes.
+    if (fn) setTimeout(fn, 0);
   }
 
   /** Asks for a name (selecting the part before the extension, as file managers do). */

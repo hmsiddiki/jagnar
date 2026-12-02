@@ -18,7 +18,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [features]
 # The desktop app with its window. Without it, only the master without a window is built (for a Linux server).
 default = ["desktop"]
-desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-opener", "dep:tauri-plugin-dialog", "dep:keyring", "dep:tauri-plugin-process", "dep:tauri-plugin-single-instance", "dep:tauri-plugin-deep-link", "dep:tauri-plugin-window-state", "dep:windows", "dep:notify-rust", "dep:tray-icon", "dep:tao", "dep:png", "dep:arboard", "dep:security-framework", "dep:dbus-secret-service"]
+desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-opener", "dep:tauri-plugin-dialog", "dep:keyring", "dep:tauri-plugin-process", "dep:tauri-plugin-single-instance", "dep:tauri-plugin-deep-link", "dep:tauri-plugin-window-state", "dep:windows", "dep:webview2-com", "dep:notify-rust", "dep:tray-icon", "dep:tao", "dep:png", "dep:arboard", "dep:security-framework", "dep:dbus-secret-service"]
 
 [[bin]]
 name = "jagnar"
@@ -111,6 +111,8 @@ strip = true
 tempfile = "3.27.0"
 
 [target."cfg(windows)".dependencies]
+# The spelling fixes for Jagnar's own right-click menu come from WebView2's context menu event (same version as Tauri's).
+webview2-com = { version = "0.39", optional = true }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Credentials", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Diagnostics_ToolHelp", "Win32_System_ProcessStatus", "Win32_System_Console", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Registry", "Win32_UI_WindowsAndMessaging"] }
 
 [target."cfg(unix)".dependencies]
@@ -119,7 +121,7 @@ libc = "0.2"
 # Desktop notifications (24u part 4 session B): Windows toasts are built here (own app id, jagnar:// launch).
 [target."cfg(windows)".dependencies.windows]
 version = "0.62"
-features = ["Data_Xml_Dom", "UI_Notifications", "Foundation"]
+features = ["Data_Xml_Dom", "UI_Notifications", "Foundation", "Win32_Globalization", "Win32_System_Com"]
 optional = true
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
