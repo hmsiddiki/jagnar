@@ -464,6 +464,25 @@ pub struct StepCheck {
     pub at_start: bool,
 }
 
+/// A line the run or a step's agent wrote under the step: "Done ...", "Blocked: ...", "Skipped: ...", "To look at:
+/// ...", "Promised by step N: ...", "Waiting for ...", "Owner ...", "Core notes: ...".
+fn is_run_note(line: &str) -> bool {
+    const NOTES: &[&str] = &[
+        "done",
+        "blocked",
+        "skipped",
+        "to look at",
+        "promised by",
+        "waiting for",
+        "owner",
+        "core notes",
+    ];
+    let lower = line.trim_start_matches(['*', '_', ' ']).to_lowercase();
+    NOTES
+        .iter()
+        .any(|n| lower.starts_with(n) && lower[n.len()..].starts_with([':', ' ', '(', '*', ',']))
+}
+
 /// At most this many checks per step.
 const MAX_CHECKS: usize = 5;
 
@@ -477,6 +496,11 @@ pub fn step_checks(step: &Step) -> Vec<StepCheck> {
     let lines = std::iter::once(step.note.as_str()).chain(step.details.iter().map(String::as_str));
     for line in lines.flat_map(str::lines) {
         let line = line.trim().trim_start_matches(['-', '*']).trim();
+        // What the run and its agents write under a step (its report, why it stopped, what to look at) is never a
+        // check: gate re-run 2026-12-03 ran the quoted words of a "Done ...: Check: grep for `OPEN ...`" note.
+        if is_run_note(line) {
+            continue;
+        }
         let Some(m) = KEY.find(line) else {
             continue;
         };
@@ -723,6 +747,16 @@ Plain step without bold\n- [ ] **15b. Git like VS Code** (added by the owner)\n 
                 ("the page looks right".to_string(), false),
             ]
         );
+        // Gate re-run 2026-12-03: the agent's own report under the step ("Done ...: Check: grep for `OPEN (found ...`")
+        // was read as checks and its quoted words were run as commands. Notes the agent writes are never checks.
+        let noted = parse_plan(
+            "- [ ] **6. Close**\n  - Check: `npm test`\n  - Done (2026-12-03, in the project): status line updated. Check: grep for `OPEN (found 2026-11-2` gives no matches.\n  - Blocked: the checks `grep`, `inc/releases.php` failed.\n  - To look at: Check: `rm -rf x`\n  - Skipped: Check: `make`\n  - Promised by step 6: Check: `x`\n",
+        );
+        let got: Vec<String> = step_checks(&noted.steps[0])
+            .into_iter()
+            .map(|c| c.command)
+            .collect();
+        assert_eq!(got, ["npm test"]);
         // A plain mention of a check in prose is no check.
         let plain = parse_plan("- [ ] **2. Docs**\n  - We check with care.\n");
         assert!(step_checks(&plain.steps[0]).is_empty());
