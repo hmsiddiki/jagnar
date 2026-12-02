@@ -91,6 +91,15 @@ pub fn info(run_id: &str) -> Option<CopyInfo> {
     })
 }
 
+/// A canonical path without the Windows verbatim prefix (`\\?\E:\x` becomes `E:\x`).
+pub fn plain(p: &Path) -> PathBuf {
+    let s = p.to_string_lossy();
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) if !rest.starts_with("UNC\\") => PathBuf::from(rest),
+        _ => p.to_path_buf(),
+    }
+}
+
 /// Where the copy of `real` goes: beside it, so a local web server serves it the same way.
 pub fn copy_path(real: &Path) -> Result<PathBuf, String> {
     let name = real
@@ -194,7 +203,8 @@ fn hash_file(p: &Path) -> String {
 /// Makes the copy of `real` for run `run_id`: files (not .git), the database under its copy name, the copy's config
 /// pointed at both, and a snapshot of the copy as it was made. Answers the state; one plain line in `said`.
 pub fn make(real: &Path, run_id: &str, also: &[String]) -> Result<CopyState, String> {
-    let real = real.canonicalize().map_err(|e| e.to_string())?;
+    // Plain paths (no Windows verbatim prefix): the copy's path is the agents' working folder and is shown to the owner.
+    let real = plain(&real.canonicalize().map_err(|e| e.to_string())?);
     let copy = copy_path(&real)?;
     if copy.exists() {
         if !copy.join(MARKER).exists() {
@@ -280,6 +290,28 @@ pub fn make(real: &Path, run_id: &str, also: &[String]) -> Result<CopyState, Str
     );
     store(&st)?;
     Ok(st)
+}
+
+/// What every step of a copy-first run is told: where it works, and which site and database to test.
+pub fn step_note(st: &CopyState) -> String {
+    let mut out = format!(
+        "This run works on a copy of the project at {}; every change and every test happen there.",
+        st.copy
+    );
+    if !st.url_copy.is_empty() {
+        out.push_str(&format!(
+            " Test on the copy's site at {}, not on {} (the real site does not have this run's work).",
+            st.url_copy, st.url_real
+        ));
+    }
+    if !st.db_copy.is_empty() {
+        out.push_str(&format!(
+            " The copy's database is {} (not {}).",
+            st.db_copy, st.db_real
+        ));
+    }
+    out.push_str(" The real project gets the work only after every step is done.");
+    out
 }
 
 /// The copy's text of a config file, with the real database name and address back in place.

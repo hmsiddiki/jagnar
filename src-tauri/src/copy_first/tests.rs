@@ -36,6 +36,11 @@ fn with_every_step_done_the_copys_work_is_applied_and_the_copy_is_removed() {
     assert!(copy.join(MARKER).exists());
     assert!(!copy.join(".git").exists(), "git history is not copied");
     assert!(st.said.contains("only when every step is done"));
+    assert!(
+        !st.copy.contains("?") && !st.said.contains("?\\"),
+        "plain paths: {}",
+        st.copy
+    );
 
     // The run's work, on the copy only.
     write(&copy, "a.php", b"<?php // fixed\n");
@@ -232,4 +237,31 @@ fn live_mysql_copy_first_applies_the_copys_database() {
             .contains("jagnar_copy")
     );
     rp::run_sql(&l, &at, "DROP DATABASE IF EXISTS jagnar_cf_scratch; DROP DATABASE IF EXISTS jagnar_cf_scratch_jagnar_copy;").unwrap();
+}
+
+/// Gate run 2026-12-02: the check's verdict said "test on https://aloelo.dev/qpgate" while the work was on the copy.
+/// Every step is told the copy's address and database.
+#[test]
+fn every_step_is_told_to_test_the_copys_site_and_database() {
+    let st = CopyState {
+        copy: r"E:\www\qpgate-jagnar-copy".into(),
+        url_real: "https://aloelo.dev/qpgate".into(),
+        url_copy: "https://aloelo.dev/qpgate-jagnar-copy".into(),
+        db_real: "qpgate".into(),
+        db_copy: "qpgate_jagnar_copy".into(),
+        ..Default::default()
+    };
+    let n = step_note(&st);
+    assert!(n.contains("Test on the copy's site at https://aloelo.dev/qpgate-jagnar-copy, not on https://aloelo.dev/qpgate"), "{n}");
+    assert!(
+        n.contains("The copy's database is qpgate_jagnar_copy (not qpgate)."),
+        "{n}"
+    );
+    assert!(
+        !step_note(&CopyState {
+            copy: "c".into(),
+            ..Default::default()
+        })
+        .contains("site")
+    );
 }

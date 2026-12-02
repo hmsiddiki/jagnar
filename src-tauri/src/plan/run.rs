@@ -713,6 +713,11 @@ impl<'a> Loop<'a> {
                 &copy.said,
                 "you chose to work on a copy first for this run",
             );
+            // Every step tests the copy (its address and database), never the real site (gate run 2026-12-02).
+            let _ = self.env.log_append(
+                &g::facts_path(&file),
+                &format!("- {}\n", crate::copy_first::step_note(&copy)),
+            );
         }
         match point {
             Ok(said) => self.decide(

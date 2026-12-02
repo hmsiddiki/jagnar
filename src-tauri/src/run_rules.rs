@@ -884,6 +884,13 @@ fn inside(root: &Path, file: &str) -> bool {
                     out.pop();
                 }
                 Component::CurDir => {}
+                // \\?\E: and E: are the same drive (a canonical project folder has the verbatim form).
+                Component::Prefix(px) => out.push(match px.kind() {
+                    std::path::Prefix::VerbatimDisk(d) | std::path::Prefix::Disk(d) => {
+                        format!("{}:", (d as char).to_ascii_lowercase())
+                    }
+                    _ => px.as_os_str().to_string_lossy().to_lowercase(),
+                }),
                 c => out.push(
                     c.as_os_str()
                         .to_string_lossy()
@@ -901,6 +908,20 @@ fn inside(root: &Path, file: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Live 2026-12-02 (copy-first gate run): the copy's folder had the verbatim form (\\?\E:\...), the agent wrote to
+    /// E:\...\admin\admin_head.php, and the write was refused as outside the project. Both forms are the same place.
+    #[test]
+    #[cfg(windows)]
+    fn a_verbatim_project_folder_and_a_plain_file_path_are_the_same_place() {
+        let root = Path::new(r"\\?\E:\www\site-jagnar-copy");
+        assert!(inside(
+            root,
+            r"E:\www\site-jagnar-copy\admin\admin_head.php"
+        ));
+        assert!(inside(Path::new(r"E:\www\site"), r"\\?\E:\www\site\a.php"));
+        assert!(!inside(root, r"E:\www\site\admin\admin_head.php"));
+    }
     use crate::projects::ProjectSettings;
     use serde_json::json;
 

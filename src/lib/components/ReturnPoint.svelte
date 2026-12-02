@@ -117,7 +117,7 @@
         <button type="button" disabled={busy} onclick={() => (asked = [])}>Cancel</button>
       </div>
     {/if}
-    {#if said}<p class="said">{said}</p>{/if}
+    {#if said && said !== copied}<p class="said">{said}</p>{/if}
     {#if error}<p class="error">{error}</p>{/if}
   </div>
 {/if}

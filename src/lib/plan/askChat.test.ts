@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  CHAT_RULES,
   agreedNotes,
   applyReply,
   chatPrompt,
@@ -86,5 +87,14 @@ describe("the check's findings in the talk (driven with CORE-BUGFIX-PLAN.md on a
     expect(agreedNotes(q, check.questions.length)).toEqual([
       `Agreed with the owner before the run: ${check.setup[0].what} -> Leave the web server alone`,
     ]);
+  });
+});
+
+describe("the talk adds no questions the run can settle itself", () => {
+  it("baseline: the rules forbid asking about addresses, logins, test setup the run can find or make (gate run 2026-12-02)", () => {
+    const rules = CHAT_RULES.join(" ");
+    expect(rules).toContain("Add a new question only when his answer opens a choice that only he can make.");
+    expect(rules).toMatch(/Never ask what the run can find or settle itself: addresses, logins/);
+    expect(rules).not.toContain("When an answer opens something new the run will need, add it as a new question.");
   });
 });
