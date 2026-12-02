@@ -261,18 +261,14 @@ pub struct Checked {
 #[cfg(target_os = "macos")]
 mod system {
     use super::Checked;
-    use objc2::MainThreadMarker;
     use objc2_app_kit::NSSpellChecker;
     use objc2_foundation::{NSNotFound, NSRange, NSString};
 
     #[allow(unused_unsafe)]
     pub fn check(word: &str) -> Checked {
-        let Some(mtm) = MainThreadMarker::new() else {
-            return Checked::default();
-        };
         let text = NSString::from_str(word);
         unsafe {
-            let sc = NSSpellChecker::sharedSpellChecker(mtm);
+            let sc = NSSpellChecker::sharedSpellChecker();
             let bad = sc.checkSpellingOfString_startingAt(&text, 0);
             if bad.location == NSNotFound as usize {
                 return Checked::default();
@@ -288,8 +284,7 @@ mod system {
 
     #[allow(unused_unsafe)]
     pub fn learn(word: &str) -> Result<(), String> {
-        let mtm = MainThreadMarker::new().ok_or("not on the main thread")?;
-        unsafe { NSSpellChecker::sharedSpellChecker(mtm).learnWord(&NSString::from_str(word)) };
+        unsafe { NSSpellChecker::sharedSpellChecker().learnWord(&NSString::from_str(word)) };
         Ok(())
     }
 }
@@ -479,6 +474,20 @@ mod tests {
         assert_eq!(checkable("1234"), None);
         assert_eq!(checkable("two words"), None);
         assert_eq!(checkable(&"a".repeat(65)), None);
+    }
+
+    /// The system's own checker (Mac: NSSpellChecker; Linux: the Hunspell dictionary, when one is installed).
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn the_system_spell_checker_knows_a_misspelled_word_and_its_fix() {
+        #[cfg(target_os = "linux")]
+        if !std::path::Path::new("/usr/share/hunspell/en_US.dic").exists() {
+            return;
+        }
+        let got = spelling_suggest("unbeliveable".into());
+        assert!(got.wrong, "{got:?}");
+        assert!(got.fixes.iter().any(|f| f == "unbelievable"), "{got:?}");
+        assert_eq!(spelling_suggest("believable".into()), Checked::default());
     }
     #[test]
     fn menu_labels_lose_their_access_marks() {
