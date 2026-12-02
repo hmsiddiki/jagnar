@@ -4,6 +4,8 @@
   import { editor } from "$lib/stores/editor.svelte";
   import { ANSWER_HINT } from "$lib/plan/holdask";
   import HoldCardView from "./HoldCardView.svelte";
+  import AskChat from "./AskChat.svelte";
+  import type { AskQuestion } from "$lib/plan/askChat";
   import Play from "@lucide/svelte/icons/play";
   import Square from "@lucide/svelte/icons/square";
   import LoaderCircle from "@lucide/svelte/icons/loader-circle";
@@ -444,6 +446,45 @@
   let checkFirst = $state(true);
   let checking = $state(false);
   let check = $state<Preflight | null>(null);
+  /**
+   * The check's questions for the talk (owner 2026-12-02): q1.. follow check.questions; ones the talk adds come after.
+   * A question Jagnar settles itself (a sensible default, or the project memory) starts settled and is folded away.
+   */
+  let chatQs = $state<AskQuestion[]>([]);
+  function chatFrom(c: Preflight): AskQuestion[] {
+    return c.questions.map((q, i) => {
+      const mine = q.fromMemory || q.sort !== "you";
+      return {
+        id: `q${i + 1}`,
+        text: q.question,
+        why: q.because || undefined,
+        suggestion: q.recommended || undefined,
+        verdict: mine && q.recommended ? q.recommended : undefined,
+        settledBefore: mine && !!q.recommended,
+      };
+    });
+  }
+  /** A verdict from the talk is the owner's answer to that question. */
+  function chatVerdict(q: AskQuestion) {
+    const i = Number(q.id.slice(1)) - 1;
+    if (check && i >= 0 && i < check.questions.length) {
+      answers[i] = q.verdict ?? "";
+      answersTouched[i] = true;
+      answerChanged();
+    }
+  }
+  /** What the run is about, for the talk's session. */
+  function chatContext(): string {
+    const steps = (checkSteps ?? []).map((s) => `- ${s.number ? s.number + ". " : ""}${s.title}`).join("\n");
+    return [
+      `Project: ${project.name}. Plan file: ${file}.`,
+      steps ? `Steps in this run:\n${steps}` : "",
+      `Test command: ${project.settings.test_command || "none set"}. Preview address: ${project.settings.preview_url || "none set"}.`,
+      check?.secrets.length ? `Logins asked in the login boxes: ${check.secrets.map((s) => s.what || s.name).join("; ")}.` : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }
   /** The steps the check in hand went through (kept once the run starts), and how many it left out as checked before. */
   let checkSteps: { number: string | null; title: string; details: string[] }[] = [];
   let checkedBefore = $state(0);
@@ -628,6 +669,7 @@
         .then((x) => x.holds)
         .catch(() => []);
       check = found;
+      chatQs = chatFrom(found);
       recommendAll(found, false);
       if (
         !found.secrets.length &&
@@ -747,6 +789,11 @@
       ...(extra?.said ?? []).map((s) => `Settled before the run: ${s}.`),
       ...settled.notes,
       ...settled.decided.map(decidedNote),
+      // The talk before the run: what it added and settled (owner 2026-12-02).
+      ...chatQs
+        .slice(c.questions.length)
+        .filter((q) => q.verdict)
+        .map((q) => `Agreed with the owner before the run: ${q.text} -> ${q.verdict}`),
     ];
     // Holds are kept per plan (24u part 2): a later run holds the same steps, saying who set each hold.
     const holds: Omit<KeptHold, "at">[] = settled.holds;
@@ -1250,9 +1297,8 @@
         {/if}
         {#if check.secrets.length}
           <p class="hint">
-            Logins and keys the steps need. A value is saved as this project's secret; no model sees it. Leave one empty
-            to run without it. Not sure? Write a sentence instead (for example "find it in the config" or "the same as
-            in another project"): Jagnar reads it and tries it.
+            Logins I could not find in the project. Type them here (kept private on this computer), or write where to
+            find them, for example "the same as in the other project".
           </p>
           {#each check.secrets as s (s.name)}
             <label class="secret">
@@ -1273,66 +1319,29 @@
             </label>
           {/each}
         {/if}
-        {#if check.questions.length || check.risky.length}
+        {#if chatQs.length}
           <p class="hint">
-            Recommended answers are filled in: Jagnar decides what has a sensible default (logged as "Decided for you",
-            changeable later), lets steps go ahead with extra checks (review and tests) where it can, and waits only for
-            what truly needs you.
-            <button type="button" class="link" onclick={() => check && recommendAll(check, true)}
-              >Accept all recommended</button
-            >
+            {chatQs.some((q) => !q.verdict)
+              ? "Answer these once, in your own words, and the run goes on without you."
+              : "Everything is settled. Change anything in the chat, or start the run."}
           </p>
-        {/if}
-        {#if check.questions.length}
-          <p class="hint">
-            Choices the steps leave open (kept as notes for this plan; left empty, the run waits there):
-          </p>
-          {#each check.questions as q, i (i)}
-            <label class="row-input question"
-              ><span
-                ><strong>{q.step}</strong>
-                {q.question}
-                <span class="sort {q.sort}">{q.fromMemory ? "from memory" : SORT_LABEL[q.sort]}</span
-                >{#if q.about === "project" && !q.fromMemory}<span
-                    class="dim"
-                    title="Your answer goes into This project memory, so later plans and checks do not ask again"
-                  >
-                    · kept for the project</span
-                  >{/if}{#if q.because}<span class="dim">{" "}{q.because}</span>{/if}{#if q.recommended}<span
-                    class="recommended"
-                    ><span class="dim">Recommended:</span>
-                    {q.recommended}{#if (answers[i] ?? "") !== q.recommended}{" "}<button
-                        type="button"
-                        class="link"
-                        onclick={(e) => {
-                          // Inside the label: the click must not also land in the answer box.
-                          e.preventDefault();
-                          answers[i] = q.recommended;
-                          answersTouched[i] = true;
-                          answerChanged();
-                        }}>Use this</button
-                      >{/if}</span
-                  >{/if}</span
-              >
-              <textarea
-                rows={Math.min(6, Math.max(1, Math.ceil((answers[i] ?? "").length / 90)))}
-                placeholder={q.recommended ? "your answer (or Use this above)" : "your answer"}
-                bind:value={answers[i]}
-                oninput={() => {
-                  answersTouched[i] = true;
-                  answerChanged();
-                }}
-              ></textarea></label
-            >
-          {/each}
+          <AskChat
+            {project}
+            bind:questions={chatQs}
+            context={chatContext()}
+            model={defaultPlannerModel(provider)}
+            agentId={provider.id}
+            name="check"
+            onverdict={chatVerdict}
+          />
         {/if}
         {#if check.risky.length}
-          <p class="hint">Risky steps (hard to undo, or they reach outside this computer):</p>
+          <p class="hint">Steps that are hard to undo or reach outside this computer:</p>
           {#each check.risky as x, i (i)}
             <div class="row-input">
               <span
                 ><strong>{x.step}</strong>
-                {x.why} <span class="sort {x.sort}">{SORT_LABEL[x.sort]}</span>{#if x.because}<span class="dim">
+                {x.why}{#if x.because}<span class="dim">
                     {x.because}</span
                   >{/if}{#if x.grant === "delete"}<span class="dim">
                     · Going ahead lets this step delete files inside this project (Jagnar keeps a copy to undo it).</span
@@ -1347,7 +1356,7 @@
           {/each}
         {/if}
         {#if endToEndHolds.length}
-          <p class="hint">Real end-to-end check (only this step waits for your answer; the rest runs):</p>
+          <p class="hint">The full test at the end waits for your yes (the rest runs):</p>
           <ul>
             {#each endToEndHolds as h, i (i)}<li>
                 <strong>Step {h.step}</strong>
@@ -1356,27 +1365,23 @@
           </ul>
         {/if}
         {#if missingHolds.length}
-          <p class="hint">Not on this machine (only these steps wait until it is there; the rest runs):</p>
+          <p class="hint">Missing on this computer (only these steps wait; the rest runs):</p>
           <ul>
             {#each missingHolds as h, i (i)}<li>
                 <strong>Step {h.step}</strong> <span class="dim">{h.why}</span>
               </li>{/each}
           </ul>
         {/if}
-        {#if check.setup.length}
-          <p class="hint">To have running or set:</p>
-          <ul>
-            {#each check.setup as x, i (i)}<li><strong>{x.what}</strong> <span class="dim">{x.why}</span></li>{/each}
-          </ul>
-        {/if}
-        {#if check.order.length}
-          <p class="hint">Order (written into the plan as Needs lines when the run starts):</p>
-          <ul>
-            {#each check.order as x, i (i)}<li>
-                <strong>Step {x.step} after {x.after.join(", ")}</strong>
-                <span class="dim">{x.why}</span>
-              </li>{/each}
-          </ul>
+        {#if check.setup.length || check.order.length}
+          <details class="taken">
+            <summary class="hint">What I take care of myself ({check.setup.length + check.order.length})</summary>
+            <ul>
+              {#each check.setup as x, i (i)}<li>{x.what} <span class="dim">{x.why}</span></li>{/each}
+              {#each check.order as x, i (i)}<li>
+                  Step {x.step} runs after {x.after.join(", ")} <span class="dim">{x.why}</span>
+                </li>{/each}
+            </ul>
+          </details>
         {/if}
         {#if readNow && (foundList.length || readNow.holds.length)}
           <div class="read-answers">

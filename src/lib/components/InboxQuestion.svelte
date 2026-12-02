@@ -6,12 +6,36 @@
    */
   import { inbox, type AnswerChoice, type InboxItem } from "$lib/stores/inbox.svelte";
   import HoldCardView from "./HoldCardView.svelte";
+  import AskChat from "./AskChat.svelte";
+  import type { AskQuestion } from "$lib/plan/askChat";
+  import { projects } from "$lib/stores/projects.svelte";
+  import { settings } from "$lib/stores/settings.svelte";
+  import { providerById } from "$lib/agents/providers";
+  import { defaultPlannerModel } from "$lib/stores/planner.svelte";
 
   let { item, onopen }: { item: InboxItem; onopen?: (item: InboxItem) => void } = $props();
 
   let text = $state("");
   let busy = $state(false);
   let late = $state(false);
+
+  // A question the run asks in words gets a short talk (owner 2026-12-02): the owner answers in his own words,
+  // it asks back when unclear, and the verdict it settles on goes to the run as the answer.
+  const projectId = $derived(item.source?.projectId ?? item.open?.projectId ?? "");
+  const project = $derived(projects.list.find((p) => p.id === projectId) ?? null);
+  const provider = $derived(providerById(settings.value.agent));
+  let talkQs = $state<AskQuestion[]>([]);
+  $effect(() => {
+    talkQs = [{ id: "q1", text: item.text || item.title }];
+  });
+  const talks = $derived(!!item.form?.text && !item.form?.secret && !!project && !!item.form?.choices[0]);
+
+  async function settled(q: AskQuestion) {
+    if (!q.verdict || busy) return;
+    busy = true;
+    late = !(await inbox.answer(item.id, { choice: choices[0].id, text: q.verdict }));
+    busy = false;
+  }
 
   async function send(choice: AnswerChoice) {
     if (busy) return;
@@ -42,6 +66,17 @@
       This asks for a login or password. Type it in the run panel of the plan, so it is kept as a private detail and
       never shown here.
     </p>
+  {:else if talks && project}
+    <AskChat
+      {project}
+      bind:questions={talkQs}
+      context={`A plan run in the project ${project.name} is going on and asks this: ${item.text || item.title}`}
+      model={defaultPlannerModel(provider)}
+      agentId={provider.id}
+      single
+      name={`inbox-${item.id}`}
+      onverdict={(q) => void settled(q)}
+    />
   {:else if item.form?.text}
     <textarea
       rows={typed ? 3 : 2}

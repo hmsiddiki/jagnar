@@ -75,6 +75,8 @@ export interface Settings {
   monthlyBudgetUsd: number;
   /** M5b: "Don't ask again" on the offer to start Jagnar with the computer after a shutdown cut a run off. */
   startOfferOff: boolean;
+  /** The run questions' chat reads its lines out loud (the speaker button in Before the run and the Inbox). */
+  askAloud: boolean;
   /** O1-S: this machine's answer to "Set up like another device?": "" not asked yet, "no", or "done". */
   setupOffer: "" | "no" | "done";
   /** Per project: job type -> model to start steps of that kind on. */
@@ -259,6 +261,7 @@ const DEFAULTS: Settings = {
   agents: {},
   monthlyBudgetUsd: 0,
   startOfferOff: false,
+  askAloud: false,
   setupOffer: "",
   rules: {},
   masters: [],
@@ -419,6 +422,7 @@ export function parseSettings(json: string | null): Settings {
       });
     }
   if (typeof raw.startOfferOff === "boolean") s.startOfferOff = raw.startOfferOff;
+  if (typeof raw.askAloud === "boolean") s.askAloud = raw.askAloud;
   if (raw.setupOffer === "no" || raw.setupOffer === "done") s.setupOffer = raw.setupOffer;
   if (typeof raw.monthlyBudgetUsd === "number" && Number.isFinite(raw.monthlyBudgetUsd))
     s.monthlyBudgetUsd = Math.min(100000, Math.max(0, raw.monthlyBudgetUsd));

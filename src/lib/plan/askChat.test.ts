@@ -1,0 +1,43 @@
+import { describe, expect, it } from "vitest";
+import { applyReply, chatPrompt, nextOpen, opening, parseChatReply, type AskQuestion } from "./askChat";
+
+const QS: AskQuestion[] = [
+  { id: "q1", text: "Where are the core notes?", suggestion: "the qchmmart memory folder", why: "steps 1-6 update them" },
+  { id: "q2", text: "Test on a scratch copy, or on the site after a backup?", suggestion: "a scratch copy" },
+  { id: "q3", text: "Open tabs in your browser?", verdict: "No, the run loads the pages itself", settledBefore: true },
+];
+
+describe("the talk that settles a run's questions", () => {
+  it("baseline: a free answer like 'forget about that rule, go on' reaches the model with every question and the talk", () => {
+    const p = chatPrompt("Plan CORE-BUGFIX-PLAN.md, steps 1-5", QS, [{ who: "jagnar", text: "I need 2 things." }], "forget about that rule, go on");
+    expect(p).toContain("The owner says now: forget about that rule, go on");
+    expect(p).toContain("- q1 [OPEN] Where are the core notes? (why: steps 1-6 update them; your suggestion: the qchmmart memory folder)");
+    expect(p).toContain("- q3 [SETTLED (before the talk): No, the run loads the pages itself] Open tabs in your browser?");
+    expect(p).toContain("You: I need 2 things.");
+    expect(p).toContain("forget about that");
+  });
+
+  it("baseline: a verdict is written under its question and the next open one is named", () => {
+    const r = parseChatReply(
+      'ok {"say":"Got it.","verdicts":[{"id":"q1","verdict":"Notes: list the changes in the report"},{"id":"q9","verdict":"x"}],"add":[{"text":"Keep a backup of the site?","suggestion":"yes"}],"reopen":[]}',
+      QS,
+    );
+    expect(r.verdicts).toEqual([{ id: "q1", verdict: "Notes: list the changes in the report" }]);
+    const after = applyReply(QS, r);
+    expect(after[0].verdict).toBe("Notes: list the changes in the report");
+    expect(after[3]).toEqual({ id: "q4", text: "Keep a backup of the site?", suggestion: "yes" });
+    expect(nextOpen(after)?.id).toBe("q2");
+  });
+
+  it("an unclear answer settles nothing; a reopened verdict is open again; plain text is said as it is", () => {
+    const r = parseChatReply('{"say":"Which site do you mean?","verdicts":[],"reopen":["q3"]}', QS);
+    const after = applyReply(QS, r);
+    expect(after.filter((q) => q.verdict)).toHaveLength(0);
+    expect(parseChatReply("Sorry, say that again?", QS)).toEqual({ say: "Sorry, say that again?", verdicts: [], add: [], reopen: [] });
+  });
+
+  it("opens with how many things it needs and the first, and says when it has everything", () => {
+    expect(opening(QS)).toContain("I need 2 things from you. First: Where are the core notes? I suggest: the qchmmart memory folder");
+    expect(opening(QS.map((q) => ({ ...q, verdict: "x" })))).toContain("I have everything I need");
+  });
+});
