@@ -24,10 +24,9 @@
   const projectId = $derived(item.source?.projectId ?? item.open?.projectId ?? "");
   const project = $derived(projects.list.find((p) => p.id === projectId) ?? null);
   const provider = $derived(providerById(settings.value.agent));
-  let talkQs = $state<AskQuestion[]>([]);
-  $effect(() => {
-    talkQs = [{ id: "q1", text: item.text || item.title }];
-  });
+  // Set at once (not in an effect), so the chat's first line already sees the question.
+  // svelte-ignore state_referenced_locally
+  let talkQs = $state<AskQuestion[]>([{ id: "q1", text: item.text || item.title }]);
   const talks = $derived(!!item.form?.text && !item.form?.secret && !!project && !!item.form?.choices[0]);
 
   async function settled(q: AskQuestion) {

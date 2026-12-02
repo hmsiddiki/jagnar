@@ -45,6 +45,14 @@ describe("the talk that settles a run's questions", () => {
     expect(parseChatReply("Sorry, say that again?", QS)).toEqual({ say: "Sorry, say that again?", verdicts: [], add: [], reopen: [] });
   });
 
+  it("in the Inbox it talks as part of a run that goes on, not as the check before it", () => {
+    const p = chatPrompt("A run asks this", QS.slice(0, 1), [], "use mailpit", true);
+    expect(p).toContain("It stopped at the question below");
+    expect(p).toContain("when none is open, say the run goes on with it.");
+    expect(p).not.toContain("ready to start");
+    expect(opening(QS.slice(0, 1), true)).toContain("then the run goes on with it");
+  });
+
   it("opens with how many things it needs and the first, and says when it has everything", () => {
     expect(opening(QS)).toContain("I need 2 things from you. First: Where are the core notes? I suggest: the qchmmart memory folder");
     expect(opening(QS.map((q) => ({ ...q, verdict: "x" })))).toContain("I have everything I need");

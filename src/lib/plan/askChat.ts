@@ -53,8 +53,28 @@ export const CHAT_RULES = [
   "verdicts, name the next open question briefly so the talk goes on; when none is open, say the run is ready to start.",
 ];
 
-/** The prompt for one turn of the talk. */
-export function chatPrompt(context: string, questions: AskQuestion[], talk: ChatLine[], said: string): string {
+/** During a run (the Inbox): the run stopped at this question and goes on with the verdict. */
+const DURING_RULES = [
+  "You are helping a plan run that goes on alone, with nobody watching. It stopped at the question below and goes on",
+  "with the verdict you settle with the owner now.",
+];
+
+/** The prompt for one turn of the talk. `during`: the Inbox, while the run goes on. */
+export function chatPrompt(
+  context: string,
+  questions: AskQuestion[],
+  talk: ChatLine[],
+  said: string,
+  during = false,
+): string {
+  const rules = during
+    ? [
+        ...DURING_RULES,
+        ...CHAT_RULES.slice(2).map((l) =>
+          l.replace("when none is open, say the run is ready to start.", "when none is open, say the run goes on with it."),
+        ),
+      ]
+    : CHAT_RULES;
   const list = questions
     .map((q) => {
       const state = q.verdict
@@ -71,7 +91,7 @@ export function chatPrompt(context: string, questions: AskQuestion[], talk: Chat
     .map((l) => `${l.who === "owner" ? "Owner" : "You"}: ${l.text}`)
     .join("\n");
   return [
-    ...CHAT_RULES,
+    ...rules,
     "",
     "About the run:",
     context.trim() || "(nothing more)",
@@ -136,8 +156,12 @@ export function applyReply(questions: AskQuestion[], r: ChatReply): AskQuestion[
 }
 
 /** What Jagnar says first: how many things it needs, and the first one (said out loud too when voice is on). */
-export function opening(questions: AskQuestion[]): string {
+export function opening(questions: AskQuestion[], during = false): string {
   const open = questions.filter((q) => !q.verdict);
+  if (during)
+    return open.length
+      ? "Answer here in your own words, by text or voice. I will ask back if anything is unclear, then the run goes on with it."
+      : "Answered. The run goes on with it.";
   if (!open.length) return "I have everything I need. Start the run when you are ready, or tell me anything to change.";
   const first = open[0];
   const more = open.length === 1 ? "I need one thing from you." : `I need ${open.length} things from you.`;

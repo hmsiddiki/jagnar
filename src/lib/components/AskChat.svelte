@@ -76,7 +76,7 @@
   $effect(() => {
     if (started) return;
     started = true;
-    say(opening(questions));
+    say(opening(questions, single));
   });
 
   async function send() {
@@ -89,7 +89,7 @@
     thinking = true;
     void tick().then(() => log?.scrollTo({ top: log.scrollHeight }));
     try {
-      const r = await planner.ask(project, chatPrompt(context, questions, before, said), model, "Before the run: talk", {
+      const r = await planner.ask(project, chatPrompt(context, questions, before, said, single), model, single ? "Inbox: talk" : "Before the run: talk", {
         agentId,
         lean: true,
         quiet: true,
@@ -101,7 +101,10 @@
         if (q) onverdict?.(q);
       }
       questions = next;
-      say(reply.say || (nextOpen(next) ? `Next: ${nextOpen(next)?.text}` : "I have everything I need."));
+      say(
+        reply.say ||
+          (nextOpen(next) ? `Next: ${nextOpen(next)?.text}` : single ? "Thanks, the run goes on with that." : "I have everything I need."),
+      );
     } catch (e) {
       error = `It could not answer (${errorText(e)}). Say it again, or answer under the question.`;
     } finally {
