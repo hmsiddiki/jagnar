@@ -8,7 +8,50 @@
   import type { HoldCard } from "$lib/plan/holdask";
   import { copyText } from "$lib/stores/contextMenu.svelte";
 
-  let { card }: { card: HoldCard } = $props();
+  import { invoke } from "@tauri-apps/api/core";
+  import { platform } from "$lib/platform.svelte";
+  import { switcher } from "$lib/stores/switcher.svelte";
+
+  let {
+    card,
+    projectId = "",
+    inCopy = "",
+    onadmin,
+  }: {
+    card: HoldCard;
+    projectId?: string;
+    inCopy?: string;
+    /** The command ran as administrator: what to send the step as the answer. */
+    onadmin?: (answer: string) => void;
+  } = $props();
+
+  // Owner 2026-12-03: a step that needs one command run as administrator (reloading nginx) gets a button; Windows asks
+  // Yes or No in its own prompt, and the result goes to the step, which goes on by itself. This PC only.
+  const canAdmin = $derived(
+    !!card.admin?.trim() && !!projectId && !!onadmin && platform.os === "windows" && switcher.shown === null,
+  );
+  let adminBusy = $state(false);
+  let adminError = $state("");
+  async function runAdmin() {
+    if (!card.admin || adminBusy) return;
+    adminBusy = true;
+    adminError = "";
+    try {
+      const r = await invoke<{ code: number; output: string }>("run_as_admin", {
+        projectId,
+        command: card.admin,
+        inCopy: inCopy || null,
+      });
+      const out = r.output.trim();
+      onadmin?.(
+        `I ran it as administrator: "${card.admin}" (exit code ${r.code}).${out ? ` It printed: ${out.slice(-1500)}` : ""} Go on from there.`,
+      );
+    } catch (e) {
+      adminError = e instanceof Error ? e.message : String(e);
+    } finally {
+      adminBusy = false;
+    }
+  }
 
   let copied = $state(false);
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -34,6 +77,20 @@
   <!-- The owner's rule (2026-12-02): a short question and a one-line suggestion; the rest only when asked for. -->
   <p class="headline"><PlainText text={card.headline} /></p>
   {#if card.canDo?.trim()}<p class="can-do"><PlainText text={card.canDo} /></p>{/if}
+  {#if canAdmin}
+    <div class="admin">
+      <button
+        type="button"
+        class="primary"
+        disabled={adminBusy}
+        title="Windows asks you Yes or No first; only your Yes runs it"
+        onclick={() => void runAdmin()}
+        >{adminBusy ? "Waiting for your Yes in Windows…" : "Run as administrator"}</button
+      >
+      <code>{card.admin}</code>
+    </div>
+    {#if adminError}<p class="admin-error">{adminError}</p>{/if}
+  {/if}
   {#if parts.length || card.snippet?.text}
     <details class="more">
       <summary>Details</summary>
@@ -54,6 +111,34 @@
 </div>
 
 <style>
+  .admin {
+    display: flex;
+    align-items: center;
+    gap: var(--qx-space-2);
+    margin: 0 0 6px;
+    flex-wrap: wrap;
+  }
+  .admin code {
+    font-family: var(--qx-font-mono);
+    color: var(--qx-text-secondary);
+  }
+  .admin-error {
+    color: var(--qx-status-failed);
+  }
+  .admin {
+    display: flex;
+    align-items: center;
+    gap: var(--qx-space-2);
+    margin: 0 0 6px;
+    flex-wrap: wrap;
+  }
+  .admin code {
+    font-family: var(--qx-font-mono);
+    color: var(--qx-text-secondary);
+  }
+  .admin-error {
+    color: var(--qx-status-failed);
+  }
   .card {
     margin: 0 0 8px;
   }

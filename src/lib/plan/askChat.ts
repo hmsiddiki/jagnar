@@ -161,9 +161,11 @@ export function applyReply(questions: AskQuestion[], r: ChatReply): AskQuestion[
 /** What Jagnar says first: how many things it needs, and the first one (said out loud too when voice is on). */
 export function opening(questions: AskQuestion[], during = false): string {
   const open = questions.filter((q) => !q.verdict);
+  // A run's question: the question itself first (owner 2026-12-03: the talk, and so the voice reading it, had only
+  // "Answer here"), then how to answer.
   if (during)
     return open.length
-      ? "Answer here in your own words, by text or voice. I will ask back if anything is unclear, then the run goes on with it."
+      ? `${open[0].text}${open[0].suggestion ? ` I suggest: ${open[0].suggestion}` : ""} Answer here in your own words, by text or voice. I will ask back if anything is unclear, then the run goes on with it.`
       : "Answered. The run goes on with it.";
   if (!open.length) return "I have everything I need. Start the run when you are ready, or tell me anything to change.";
   const first = open[0];

@@ -44,6 +44,10 @@ pub struct Card {
     /// What Jagnar can do itself when asked to, and what it would need for that.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub can_do: String,
+    /// The one command that only failed for lack of administrator rights (owner 2026-12-03: "cant it handle nginx
+    /// reload itself when I already permitted it"): the window offers to run it through the system's own prompt.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub admin: String,
 }
 
 /// One round of the talk about a step: what was asked (its headline) and what the owner said.
@@ -149,7 +153,7 @@ pub struct StepFacts<'a> {
     pub talk: &'a [Exchange],
 }
 
-const CARD_SHAPE: &str = r#"{"headline": "...", "happened": "...", "whyYou": "...", "wanted": "...", "snippet": {"label": "...", "text": "..."} or null, "canDo": "..."}"#;
+const CARD_SHAPE: &str = r#"{"headline": "...", "happened": "...", "whyYou": "...", "wanted": "...", "snippet": {"label": "...", "text": "..."} or null, "canDo": "...", "admin": ""}"#;
 
 const CARD_RULES: &str = "The owner may read this on a phone, without the chat, and may not be a programmer. Write plain, \
 short sentences; no step numbers, no tool names, no talk about agents or prompts.\n\
@@ -159,6 +163,7 @@ short sentences; no step numbers, no tool names, no talk about agents or prompts
 - wanted: the exact change or information wanted, with file names, places and values when known.\n\
 - snippet: the exact text to copy (a config rule, a command, code) and where it goes; null when there is none. Never invent paths or values that are not in what you read; say what is unknown instead.\n\
 - canDo: the suggestion shown under the headline, in one plain sentence: what Jagnar suggests, or can do itself if the owner says so and what it would need for that (for example the file's place); empty when nothing.\n\
+- admin: when the step failed only because a command needs administrator rights (access denied, a service or server that runs as administrator, for example reloading a web server), that one command exactly as it would be typed, run in the folder it needs; else empty. Never a password prompt and never more than one command.\n\
 Examples use made-up neutral names (for example \"Example Shop Ltd\"), never the owner's own name or a name taken from a folder path, user name or account.\n\
 Never put passwords, keys or tokens in any field.";
 
@@ -309,6 +314,15 @@ fn json_in(text: &str) -> Option<Value> {
         .flatten()
 }
 
+/// A command offered to run as administrator: one line only (a second line would be a second command), else none.
+fn one_line(cmd: &str) -> String {
+    let c = cmd.trim();
+    if c.is_empty() || c.contains(['\n', '\r']) {
+        return String::new();
+    }
+    c.to_string()
+}
+
 fn card_of(v: &Value) -> Option<Card> {
     let s = |k: &str, max: usize| {
         js::cut(v.get(k).and_then(Value::as_str).unwrap_or("").trim(), max).to_string()
@@ -340,6 +354,7 @@ fn card_of(v: &Value) -> Option<Card> {
         wanted: s("wanted", 800),
         snippet,
         can_do: s("canDo", 400),
+        admin: one_line(&s("admin", 500)),
     })
 }
 
@@ -429,6 +444,7 @@ pub fn fallback_card(f: &StepFacts) -> Card {
         snippet: first_block(f.last_message),
         can_do: String::new(),
         reply: String::new(),
+        admin: String::new(),
     }
 }
 
@@ -480,6 +496,21 @@ mod tests {
 
     const NGINX: &str = "The uploads return 404 because nginx does not serve /files/. Add this to nginx.conf:\n\
 ```nginx\nlocation /files/ {\n    alias /srv/app/files/;\n}\n```\nThen reload nginx.";
+
+    /// Owner 2026-12-03: a step that only needs one command run as administrator (an nginx reload) offers it as a button.
+    #[test]
+    fn a_card_names_one_command_to_run_as_administrator_and_never_two() {
+        let v = serde_json::json!({"headline": "Reload the web server", "admin": " cd /d E:/nginx && nginx -s reload "});
+        assert_eq!(
+            card_of(&v).unwrap().admin,
+            "cd /d E:/nginx && nginx -s reload"
+        );
+        let two = serde_json::json!({"headline": "x", "admin": "nginx -s reload\nshutdown /s"});
+        assert_eq!(card_of(&two).unwrap().admin, "");
+        assert!(CARD_RULES.contains(
+            "- admin: when the step failed only because a command needs administrator rights"
+        ));
+    }
 
     #[test]
     fn reads_a_card_and_writes_it_as_plain_text() {

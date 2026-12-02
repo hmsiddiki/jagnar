@@ -145,3 +145,12 @@ describe("a held step's question in the run panel", () => {
     ).toBe(false);
   });
 });
+
+describe("a run's question in the talk", () => {
+  it("starts with the question itself, so reading it aloud says what is asked", async () => {
+    const { opening } = await import("./askChat");
+    const said = opening([{ id: "q1", text: "Reload the web server as administrator?" }], true);
+    expect(said.startsWith("Reload the web server as administrator? Answer here in your own words")).toBe(true);
+    expect(opening([{ id: "q1", text: "x", verdict: "yes" }], true)).toBe("Answered. The run goes on with it.");
+  });
+});

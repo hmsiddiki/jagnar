@@ -58,7 +58,14 @@
 
 <div class="question">
   {#if item.form?.card}
-    <HoldCardView card={item.form.card} />
+    <HoldCardView
+      card={item.form.card}
+      {projectId}
+      onadmin={(t) => {
+        text = t;
+        if (choices[0]) void send(choices[0].id);
+      }}
+    />
   {:else if item.text}<p class="why"><PlainText text={item.text} /></p>{/if}
   {#if item.form?.secret}
     <p class="secret">

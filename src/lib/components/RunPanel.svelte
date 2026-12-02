@@ -1664,7 +1664,15 @@
               >
             </div>
             <!-- n1: the question laid out, so it is answered without reading the chat. -->
-            {#if s.held?.card}<HoldCardView card={s.held.card} />{/if}
+            {#if s.held?.card}<HoldCardView
+                card={s.held.card}
+                projectId={project.id}
+                inCopy={run?.options.copyId ?? ""}
+                onadmin={(t) => {
+                  replies[heldKey(s)] = t;
+                  reply(s, "go");
+                }}
+              />{/if}
             {#if talk}
               <AskChat
                 {project}

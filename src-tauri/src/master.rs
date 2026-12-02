@@ -663,6 +663,18 @@ impl Master {
                 Ok(Value::Null)
             }
             // The OmniRoute switch in Models and providers: is its server running, and stopping it.
+            // A step's one command that needs administrator rights, run through the system's own Yes/No prompt (the
+            // owner's click there decides); in the project's folder, or the copy a run works on.
+            "run_as_admin" => {
+                let project = projects::get(db, &s(args, "projectId"))?;
+                let mut dir = std::path::PathBuf::from(&project.path);
+                if let Some(id) = opt(args, "inCopy").filter(|i| !i.is_empty())
+                    && let Some(st) = crate::copy_first::unfinished(&id, &dir)
+                {
+                    dir = std::path::PathBuf::from(st.copy);
+                }
+                to(crate::as_admin::run(&s(args, "command"), &dir))
+            }
             "local_server_running" => to(Ok(crate::local_servers::answers(&endpoint_arg(args)?))),
             "local_server_stop" => {
                 let ep = endpoint_arg(args)?;

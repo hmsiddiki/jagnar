@@ -19,6 +19,8 @@ export interface HoldCard {
   wanted?: string;
   snippet?: { label: string; text: string };
   canDo?: string;
+  /** The one command that needs administrator rights, offered as "Run as administrator" (Windows, This PC). */
+  admin?: string;
 }
 
 export interface InboxAnswer {
