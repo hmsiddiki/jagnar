@@ -4125,10 +4125,16 @@ impl<'a> Loop<'a> {
         if kind != HeldKind::Hold {
             let _ = self.env.inbox_resolve(&self.hold_key(&k));
         }
-        let card = st.held.as_ref().and_then(|h| h.card.clone());
+        // The owner's rule (2026-12-02): a question is one short sentence and a one-line suggestion; the rest is
+        // behind Details. A long reason with no card of its own becomes one (the short question, the reason below).
+        let card = st
+            .held
+            .as_ref()
+            .and_then(|h| h.card.clone())
+            .or_else(|| ownerask::card_for_long(&sentence_start(why)));
         let text = card
             .as_ref()
-            .map(ownerask::card_text)
+            .map(ownerask::short_question)
             .unwrap_or_else(|| sentence_start(why));
         let mut form = hold_form(kind, why);
         form.card = card;

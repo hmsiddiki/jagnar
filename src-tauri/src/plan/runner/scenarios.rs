@@ -823,6 +823,15 @@ fn wait_until(what: &str, f: &dyn Fn() -> bool) {
     }
 }
 
+/// The whole question as the window shows it with Details open (the Inbox text is the short question).
+fn whole(i: &crate::inbox::InboxItem) -> String {
+    i.form
+        .as_ref()
+        .and_then(|f| serde_json::from_value::<crate::plan::ownerask::Card>(f["card"].clone()).ok())
+        .map(|c| crate::plan::ownerask::card_text(&c))
+        .unwrap_or_else(|| i.text.clone())
+}
+
 fn open_question(env: &FakeEnv) -> Option<crate::inbox::InboxItem> {
     env.inbox()
         .into_iter()
@@ -873,21 +882,18 @@ fn a_blocked_step_asks_a_question_that_stands_on_its_own_and_talks_until_the_nee
     );
     wait_until("the question never came", &|| open_question(&env).is_some());
     let first = open_question(&env).unwrap();
-    // (a) The whole matter on its own: what failed, why the owner, the exact change to copy, what Jagnar can do.
+    // (a) The whole matter on its own: what failed, why the owner, the exact change to copy, what Jagnar can do. The
+    // Inbox text is only the short question and the one-line suggestion; the rest is in the card (Details).
     assert!(
         first.text.starts_with("Add one rule to the web server"),
         "{}",
         first.text
     );
+    assert!(first.text.lines().count() <= 2, "{}", first.text);
+    assert!(!first.text.contains("Why it needs you"), "{}", first.text);
+    assert!(whole(&first).contains("Why it needs you: nginx.conf is on the server"));
     assert!(
-        first
-            .text
-            .contains("Why it needs you: nginx.conf is on the server")
-    );
-    assert!(
-        first
-            .text
-            .contains("Add to nginx.conf, inside the server block:\nlocation /files/ {")
+        whole(&first).contains("Add to nginx.conf, inside the server block:\nlocation /files/ {")
     );
     let form = first.form.clone().unwrap();
     assert_eq!(
@@ -917,7 +923,7 @@ fn a_blocked_step_asks_a_question_that_stands_on_its_own_and_talks_until_the_nee
             .text
             .starts_with("The web server needs to be told where uploaded files are")
     );
-    assert!(second.text.contains("sudo nginx -s reload"));
+    assert!(whole(&second).contains("sudo nginx -s reload"));
     assert_eq!(
         tries.load(std::sync::atomic::Ordering::SeqCst),
         1,
@@ -990,12 +996,12 @@ fn without_any_model_the_question_still_says_it_all_and_end_the_run_leaves_the_s
     let first = open_question(&env).unwrap();
     // The agent's own words and its snippet, never only "it needs you".
     assert!(
-        first.text.contains("needs an nginx rule on the server"),
+        whole(&first).contains("needs an nginx rule on the server"),
         "{}",
         first.text
     );
-    assert!(first.text.contains("Uploads return 404"));
-    assert!(first.text.contains("alias /srv/app/files/;"));
+    assert!(whole(&first).contains("Uploads return 404"));
+    assert!(whole(&first).contains("alias /srv/app/files/;"));
     // n2: no phrase list. With no model to read the reply, the owner's words go to the step's own agent, told to
     // answer a question back and ask again rather than guess or redo the work.
     env.answer(

@@ -31,20 +31,26 @@
 
 <div class="card">
   {#if card.reply?.trim()}<p class="reply"><PlainText text={card.reply} /></p>{/if}
+  <!-- The owner's rule (2026-12-02): a short question and a one-line suggestion; the rest only when asked for. -->
   <p class="headline"><PlainText text={card.headline} /></p>
-  {#each parts as [label, text] (label)}
-    <p class="part"><span class="label">{label}:</span> <PlainText {text} /></p>
-  {/each}
-  {#if card.snippet?.text}
-    <div class="snippet">
-      <div class="snippet-head">
-        <span class="label">{card.snippet.label || "Copy this"}</span>
-        <button type="button" class="copy" onclick={() => void copy()}>{copied ? "Copied" : "Copy"}</button>
-      </div>
-      <pre>{card.snippet.text}</pre>
-    </div>
-  {/if}
   {#if card.canDo?.trim()}<p class="can-do"><PlainText text={card.canDo} /></p>{/if}
+  {#if parts.length || card.snippet?.text}
+    <details class="more">
+      <summary>Details</summary>
+      {#each parts as [label, text] (label)}
+        <p class="part"><span class="label">{label}:</span> <PlainText {text} /></p>
+      {/each}
+      {#if card.snippet?.text}
+        <div class="snippet">
+          <div class="snippet-head">
+            <span class="label">{card.snippet.label || "Copy this"}</span>
+            <button type="button" class="copy" onclick={() => void copy()}>{copied ? "Copied" : "Copy"}</button>
+          </div>
+          <pre>{card.snippet.text}</pre>
+        </div>
+      {/if}
+    </details>
+  {/if}
 </div>
 
 <style>
@@ -67,9 +73,15 @@
     background: color-mix(in srgb, var(--qx-accent) 8%, transparent);
   }
 
-  .part,
-  .can-do {
+  .part {
     color: var(--qx-text-secondary);
+  }
+
+  .more summary {
+    margin: 0 0 6px;
+    color: var(--qx-text-secondary);
+    font-size: 0.92em;
+    cursor: pointer;
   }
 
   .label {

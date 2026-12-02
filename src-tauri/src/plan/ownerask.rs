@@ -94,7 +94,49 @@ pub enum Reading {
 /// The words a text answer box gets: plain examples of what can be said.
 pub const ANSWER_HINT: &str = "Your answer, in your own words: \"do it yourself\", \"done, try again\", \"I don't understand\"…";
 
-/// The card as plain text: the Inbox item's text, a notification, `jagnar-master inbox list`, and older windows.
+/// Most words in a question's headline and in its one-line suggestion (the owner's rule: about 20).
+pub const SHORT_WORDS: usize = 22;
+
+/// `text` in at most `n` words: whole sentences while they fit (a question after a finding stays), else the first
+/// `n` words and "…".
+pub fn short_words(text: &str, n: usize) -> String {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    if words.len() <= n {
+        return words.join(" ");
+    }
+    let ends = |w: &str| w.ends_with(['.', '?', '!']);
+    if let Some(last) = (0..n).rev().find(|&i| ends(words[i])) {
+        return words[..=last].join(" ");
+    }
+    let cut = words[..n].join(" ");
+    format!("{}…", cut.trim_end_matches([',', ';', ':', '.']))
+}
+
+/// The question as the Inbox and a notification say it: the headline and the one-line suggestion; the rest of the
+/// card is behind Details in the window.
+pub fn short_question(c: &Card) -> String {
+    let mut out = vec![];
+    if !c.reply.trim().is_empty() {
+        out.push(short_words(&c.reply, SHORT_WORDS));
+    }
+    out.push(short_words(&c.headline, SHORT_WORDS));
+    if !c.can_do.trim().is_empty() {
+        out.push(short_words(&c.can_do, SHORT_WORDS));
+    }
+    out.join("\n")
+}
+
+/// A reason longer than a short question, with no card of its own: the short question, the whole reason behind it.
+pub fn card_for_long(why: &str) -> Option<Card> {
+    let short = short_words(why, SHORT_WORDS);
+    (short != why.trim()).then(|| Card {
+        headline: short,
+        happened: why.trim().to_string(),
+        ..Card::default()
+    })
+}
+
+/// The card as plain text (the talk's prompt: everything the owner was shown).
 pub fn card_text(c: &Card) -> String {
     let mut out = vec![];
     if !c.reply.trim().is_empty() {
@@ -143,12 +185,12 @@ const CARD_SHAPE: &str = r#"{"headline": "...", "happened": "...", "whyYou": "..
 
 const CARD_RULES: &str = "The owner may read this on a phone, without the chat, and may not be a programmer. Write plain, \
 short sentences; no step numbers, no tool names, no talk about agents or prompts.\n\
-- headline: one sentence saying what is wanted from the owner.\n\
+- headline: one short sentence (at most 20 words) saying what is wanted from the owner; most owners read only this.\n\
 - happened: what the step tried and what went wrong (two sentences at most).\n\
 - whyYou: why it cannot be done without the owner (no access, a decision only they can make, a password, a server outside the project…).\n\
 - wanted: the exact change or information wanted, with file names, places and values when known.\n\
 - snippet: the exact text to copy (a config rule, a command, code) and where it goes; null when there is none. Never invent paths or values that are not in what you read; say what is unknown instead.\n\
-- canDo: what Jagnar can do itself if the owner says so, and what it would need for that (for example the file's place); empty when nothing.\n\
+- canDo: the one-line suggestion shown under the headline (at most 20 words): what Jagnar suggests, or can do itself if the owner says so and what it would need for that (for example the file's place); empty when nothing.\n\
 Examples use made-up neutral names (for example \"Example Shop Ltd\"), never the owner's own name or a name taken from a folder path, user name or account.\n\
 Never put passwords, keys or tokens in any field.";
 
@@ -303,10 +345,17 @@ fn card_of(v: &Value) -> Option<Card> {
     let s = |k: &str, max: usize| {
         js::cut(v.get(k).and_then(Value::as_str).unwrap_or("").trim(), max).to_string()
     };
-    let headline = s("headline", 300);
-    if headline.is_empty() {
+    let full = s("headline", 300);
+    if full.is_empty() {
         return None;
     }
+    // A headline longer than a short question is cut; its whole text opens what happened.
+    let headline = short_words(&full, SHORT_WORDS);
+    let happened = if headline == full {
+        s("happened", 600)
+    } else {
+        format!("{full} {}", s("happened", 600)).trim().to_string()
+    };
     let snippet = v.get("snippet").and_then(|n| {
         let text = n
             .get("text")
@@ -325,7 +374,7 @@ fn card_of(v: &Value) -> Option<Card> {
     Some(Card {
         reply: s("reply", 600),
         headline,
-        happened: s("happened", 600),
+        happened,
         why_you: s("whyYou", 400),
         wanted: s("wanted", 800),
         snippet,
@@ -689,5 +738,52 @@ mod tests {
         assert!(
             r.contains("The owner's reply (reply 1 about this step):\n<<<\ndo it yourself\n>>>")
         );
+    }
+
+    /// 2026-12-02, a real run: step 6's blocked reason (about 150 words) was the whole Inbox question. The question is
+    /// now about 20 words and a one-line suggestion; the whole reason stays behind Details.
+    #[test]
+    fn a_question_is_one_short_sentence_and_a_one_line_suggestion() {
+        let why = "The end check `php admin/dev/jwt-refresh-race-test.php https://aloelo.dev/qpfixscratch` (without \
+                   `--insecure`) fails on this computer at the first sign-in with \"SSL certificate problem: unable to \
+                   get local issuer certificate\" (reproduced again on fix round 2). Cause: the local certificate is \
+                   from mkcert, and the CA file PHP uses does not contain the mkcert root. Only you can act.";
+        let card = card_for_long(why).expect("a long reason gets a card");
+        assert!(card.headline.split_whitespace().count() <= SHORT_WORDS);
+        assert!(card.headline.ends_with('…'), "{}", card.headline);
+        assert_eq!(card.happened, why.trim());
+        let q = short_question(&card);
+        assert!(q.split_whitespace().count() <= SHORT_WORDS + 1, "{q}");
+        assert_eq!(
+            card_for_long("Use the test login?"),
+            None,
+            "short stays as it is"
+        );
+
+        let long_head = "Please choose whether the stored end check should be the insecure form or whether you add the \
+                         local root to the shared CA file used by PHP on this computer";
+        let c = parse_card(&format!(
+            r#"{{"headline": "{long_head}", "happened": "The check failed.", "canDo": "Say go and I will use the insecure form for this run only, then put it back. Nothing else changes on this computer."}}"#
+        ))
+        .unwrap();
+        assert!(c.headline.split_whitespace().count() <= SHORT_WORDS);
+        assert!(c.happened.starts_with(long_head) && c.happened.ends_with("The check failed."));
+        let q = short_question(&c);
+        let lines: Vec<&str> = q.lines().collect();
+        assert_eq!(lines.len(), 2, "{q}");
+        assert!(
+            lines[1].starts_with("Say go") && lines[1].split_whitespace().count() <= SHORT_WORDS
+        );
+    }
+
+    #[test]
+    fn short_words_keeps_whole_sentences_and_cuts_at_a_word() {
+        assert_eq!(short_words("Use it? Then a few more words.", 4), "Use it?");
+        assert_eq!(
+            short_words("I found port 3307 in my.ini. Shall I use it?", 20),
+            "I found port 3307 in my.ini. Shall I use it?"
+        );
+        assert_eq!(short_words("a b c d e", 3), "a b c…");
+        assert_eq!(short_words("Version 1.5 is out", 20), "Version 1.5 is out");
     }
 }
