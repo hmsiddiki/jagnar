@@ -709,8 +709,9 @@ pub fn settings_of(all: &serde_json::Map<String, Value>) -> Value {
     v
 }
 
-/// Text made fit to be spoken: code, links and markdown marks are left out; long answers are cut short with a note.
-pub fn speakable(text: &str, max: usize) -> String {
+/// Text made fit to be spoken: code, links and markdown marks are left out. Never cut short: speaking is this
+/// computer's own and costs nothing, so it reads to the end unless the user says stop (owner, 2026-12-03).
+pub fn speakable(text: &str) -> String {
     let mut out = String::new();
     let mut in_code = false;
     let mut code_said = false;
@@ -770,23 +771,8 @@ pub fn speakable(text: &str, max: usize) -> String {
             .join(" ");
         out.push_str(&clean);
         out.push('\n');
-        if out.len() > max {
-            break;
-        }
     }
-    let mut out = out.trim().to_string();
-    if out.len() > max {
-        let mut cut = max;
-        while !out.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        let at = out[..cut]
-            .rfind(['.', '!', '?', '\n'])
-            .map(|i| i + 1)
-            .unwrap_or(cut);
-        out.truncate(at);
-        out.push_str("\nThe rest is in the chat.");
-    }
+    let out = out.trim().to_string();
     out
 }
 
@@ -798,7 +784,6 @@ mod tests {
     fn spoken_text_leaves_out_code_links_and_marks() {
         let s = speakable(
             "## Result\nThere are **42** files in [the project](https://x.y/z).\n```rust\nfn main() {}\n```\nSee https://jagnar.com for more.",
-            600,
         );
         assert_eq!(
             s,
@@ -807,12 +792,12 @@ mod tests {
     }
 
     #[test]
-    fn long_answers_are_cut_at_a_sentence() {
-        let long = "One sentence here. ".repeat(100);
-        let s = speakable(&long, 100);
-        assert!(s.len() < 140, "{s}");
-        assert!(s.ends_with("The rest is in the chat."));
-        assert!(s.starts_with("One sentence here."));
+    /// Owner 2026-12-03: reading stopped after 3-4 lines ("the rest is in the chat"); a long text is read to its end.
+    fn long_text_is_read_to_its_end() {
+        let long = "One sentence here. ".repeat(1000);
+        let s = speakable(&long);
+        assert_eq!(s, long.trim());
+        assert!(!s.contains("The rest is in the chat"));
     }
 
     #[test]

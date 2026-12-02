@@ -515,6 +515,7 @@ export type VoiceReply =
   | { do: "ignore" }
   | { do: "read_on" }
   | { do: "read_off" }
+  | { do: "read"; back: number }
   | { do: "chat"; message: string }
   | { do: "app"; action: string; say: string }
   | { do: "pc"; act: PcAct; target: string; say: string }
@@ -536,6 +537,7 @@ If they cut in with something new, answer that; when something is still not said
 {"do":"ignore"} only while keep listening is on (said below) and the words are not meant for you; nothing is said.
 {"do":"read_on"} only if they ask to have the chat's replies read aloud from now on.
 {"do":"read_off"} only if they ask to stop reading the chat's replies aloud.
+{"do":"read","back":1} if they ask you to read the chat, a reply or what the agent said: the app reads that whole reply aloud itself. back is which agent reply counting from the newest (1 = the last one, 2 = the one before). The chat below shows each message shortened with "…"; that is only a preview, the whole reply is in the chat, so never say it was cut off or that you cannot read it.
 {"do":"chat","message":"..."} only if they ask to write or send something into the chat, or ask the coding agent to do work in the project; message is what goes to the chat, in their words.
 {"do":"app","action":"...","say":"..."} if they ask to open, show or go to something in this app (settings or a part of it, a view, a project, another machine), or to start, pause or stop the plan run (only when they clearly ask for it; starting opens the run's settings, say they press Start); action is exactly one id from "What you can open in the app" below; say is a very short confirmation in the user's language. If nothing on that list fits, answer instead and say what you can open.
 {"do":"pc","act":"...","target":"...","say":"..."} for things on the computer itself, outside this app: act "open_url" (target a web address; for a site named by the user use its usual address), "open_app" (target the app's name, e.g. Spotify), "open_path" (target a whole folder or file path, e.g. one of the files found below), "find" (target the words of a file's name), "close_app" (target the app's name; you only ask, the user says yes first). say is a very short line in the user's language.
@@ -556,6 +558,8 @@ export function parseReply(raw: string): VoiceReply {
       if (v.do === "ignore") return { do: "ignore" };
       if (v.do === "read_on") return { do: "read_on" };
       if (v.do === "read_off") return { do: "read_off" };
+      if (v.do === "read")
+        return { do: "read", back: Math.max(1, Math.round(typeof v.back === "number" ? v.back : 1)) };
       if (v.do === "end") return { do: "end", say: say || "OK." };
       if (v.do === "chat" && message) return { do: "chat", message };
       if (v.do === "app" && typeof v.action === "string" && v.action.trim())

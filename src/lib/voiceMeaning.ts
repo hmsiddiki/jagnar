@@ -67,12 +67,30 @@ export function saysOfAction(line: string): MeaningChoice | null {
 /** Everything that can be decided here now. `unsaid`: it was cut off, so "go on" means something. */
 export function meaningChoices(actionLines: string, unsaid: boolean): MeaningChoice[] {
   const out: MeaningChoice[] = [
-    { id: "end", says: ["stop listening", "that's all, thanks", "goodbye", "bye Jagnar", "I'm done, thank you", "nothing else, thanks"] },
-    { id: "read_on", says: ["read the chat replies out loud", "read the answers aloud from now on"] },
+    {
+      id: "end",
+      says: [
+        "stop listening",
+        "that's all, thanks",
+        "goodbye",
+        "bye Jagnar",
+        "I'm done, thank you",
+        "nothing else, thanks",
+      ],
+    },
+    {
+      id: "read",
+      says: ["read the chat", "read me the last reply", "read what the agent said", "read that reply to me"],
+    },
+    {
+      id: "read_on",
+      says: ["read every chat reply out loud from now on", "keep reading the answers aloud from now on"],
+    },
     { id: "read_off", says: ["stop reading the replies aloud", "don't read the chat answers out loud"] },
     { id: "time", says: ["what time is it", "tell me the time"] },
   ];
-  if (unsaid) out.push({ id: "go_on", says: ["go on", "continue", "carry on with what you were saying", "keep going"] });
+  if (unsaid)
+    out.push({ id: "go_on", says: ["go on", "continue", "carry on with what you were saying", "keep going"] });
   for (const line of actionLines.split("\n")) {
     const c = saysOfAction(line.trim());
     if (c) out.push(c);
@@ -113,6 +131,7 @@ export function replyForPick(pick: string, lang: string, now: Date): VoiceReply 
   const ok = OK[lang] ?? OK.en;
   if (pick === "end") return { do: "end", say: ok };
   if (pick === "go_on") return { do: "go_on" };
+  if (pick === "read") return { do: "read", back: 1 };
   if (pick === "read_on") return { do: "read_on" };
   if (pick === "read_off") return { do: "read_off" };
   if (pick === "time") {

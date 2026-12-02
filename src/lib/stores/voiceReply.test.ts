@@ -7,7 +7,7 @@ vi.mock("$lib/stores/masters.svelte", () => ({ masters: { tree: [] }, displayNam
 vi.mock("$lib/stores/switcher.svelte", () => ({ switcher: { shown: null } }));
 vi.mock("$lib/stores/runner.svelte", () => ({ runner: { running: false } }));
 
-const { parseReply, spellingOf } = await import("./voice.svelte");
+const { parseReply, spellingOf, VOICE_SYSTEM } = await import("./voice.svelte");
 
 describe("what the voice assistant does with the model's reply", () => {
   it("says an answer", () => {
@@ -189,5 +189,17 @@ describe("machines and plan runs by voice (A1 part 2)", () => {
   it("offers no run without an open project", async () => {
     const { actionsForVoice } = await load(false, null);
     expect(actionsForVoice()).not.toContain("run:");
+  });
+});
+
+// Owner 2026-12-03: "read the chat" stopped after 3-4 lines with "the reply was cut off": the model saw only the
+// chat's shortened preview, and spoken answers are cut at ~700 characters. Reading is now the app's own job.
+describe("reading a chat reply aloud", () => {
+  it("is the app's job, with which reply counted from the newest", () => {
+    expect(parseReply('{"do":"read","back":1}')).toEqual({ do: "read", back: 1 });
+    expect(parseReply('{"do":"read","back":2}')).toEqual({ do: "read", back: 2 });
+    expect(parseReply('{"do":"read"}')).toEqual({ do: "read", back: 1 });
+    expect(parseReply('{"do":"read","back":0}')).toEqual({ do: "read", back: 1 });
+    expect(VOICE_SYSTEM).toContain("never say it was cut off or that you cannot read it");
   });
 });

@@ -1869,7 +1869,7 @@ impl Master {
                 self.voice.dictate(&self.dir, &self.voice_settings(), &s(args, "why"), open).map(|()| Value::Null)
             }
             "voice_speak" => {
-                let text = if b(args, "raw") { s(args, "text") } else { crate::voice::speakable(&s(args, "text"), 700) };
+                let text = if b(args, "raw") { s(args, "text") } else { crate::voice::speakable(&s(args, "text")) };
                 self.voice
                     .send(&json!({"cmd": "speak", "id": s(args, "id"), "text": text, "then_listen": b(args, "thenListen")}))
                     .map(|()| Value::Null)

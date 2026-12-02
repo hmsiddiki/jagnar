@@ -3,7 +3,9 @@ import { meaningChoices, replyForPick, saysOfAction, sureEnough } from "./voiceM
 
 describe("S5: deciding simple things on this computer", () => {
   it("turns the app's action lines into ways of saying them", () => {
-    expect(saysOfAction("settings:voice: open Settings at Voice (this assistant: wake word, voice, microphone)")).toEqual({
+    expect(
+      saysOfAction("settings:voice: open Settings at Voice (this assistant: wake word, voice, microphone)"),
+    ).toEqual({
       id: "app:settings:voice",
       says: ["open Settings at Voice", "open Voice settings"],
     });
@@ -17,7 +19,16 @@ describe("S5: deciding simple things on this computer", () => {
 
   it("offers go on only after being cut off, and always keeps other talk as a choice that never wins", () => {
     const lines = "settings: open Settings\nview:inbox: show the Inbox";
-    expect(meaningChoices(lines, false).map((c) => c.id)).toEqual(["end", "read_on", "read_off", "time", "app:settings", "app:view:inbox", "none"]);
+    expect(meaningChoices(lines, false).map((c) => c.id)).toEqual([
+      "end",
+      "read",
+      "read_on",
+      "read_off",
+      "time",
+      "app:settings",
+      "app:view:inbox",
+      "none",
+    ]);
     expect(meaningChoices(lines, true).map((c) => c.id)).toContain("go_on");
     expect(sureEnough("none", 0.99, 0.5)).toBe(false);
   });
@@ -33,6 +44,7 @@ describe("S5: deciding simple things on this computer", () => {
     const now = new Date(2026, 11, 2, 9, 5);
     expect(replyForPick("end", "de", now)).toEqual({ do: "end", say: "Okay." });
     expect(replyForPick("app:settings:voice", "xx", now)).toEqual({ do: "app", action: "settings:voice", say: "OK." });
+    expect(replyForPick("read", "en", now)).toEqual({ do: "read", back: 1 });
     expect(replyForPick("time", "en", now)).toEqual({ do: "answer", say: "9:05 AM" });
     expect(replyForPick("go_on", "en", now)).toEqual({ do: "go_on" });
     expect(replyForPick("whatever", "en", now)).toBeNull();

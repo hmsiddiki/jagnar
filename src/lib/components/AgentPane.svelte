@@ -370,6 +370,13 @@
    * The open chat for the voice (owner, 2026-12-01: "tell me about the last chat" was answered with "I have no record"):
    * its last ten messages, each cut short, so questions about it can be answered out loud.
    */
+  /** The agent's finished replies in the open chat, oldest first (whole, for reading aloud). */
+  function agentReplies(): string[] {
+    return agent.items
+      .filter((i): i is Extract<Item, { kind: "text" }> => i.kind === "text" && !i.live)
+      .map((i) => i.text);
+  }
+
   function chatForVoice(): string {
     const lines = agent.items
       .filter(
@@ -502,6 +509,12 @@
           : "OK, I will stop reading the chat's replies.",
         false,
       );
+      return;
+    }
+    if (r.do === "read") {
+      // The whole reply, read by the app (the model sees only a shortened preview of the chat).
+      const reply = agentReplies().at(-r.back);
+      void voice.speak(reply ?? "There is no reply in the chat to read.", false).catch(() => {});
       return;
     }
     if (!project || project.missing) {
