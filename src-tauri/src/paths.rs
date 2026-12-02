@@ -6,6 +6,11 @@ use std::sync::OnceLock;
 static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 pub fn set_data_dir(dir: PathBuf) {
+    // Tests run side by side: the first master opened would move every other test's data folder mid-test, so tests
+    // keep the one in the temp directory.
+    if cfg!(test) {
+        return;
+    }
     let _ = DATA_DIR.set(dir);
 }
 

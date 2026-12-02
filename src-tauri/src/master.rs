@@ -5442,6 +5442,78 @@ mod tests {
         assert!(e.contains("no return point"), "{e}");
     }
 
+    /// Found 2026-12-03: a copy-first run stopped with steps left was resumed on a NEW copy (or, from the window's
+    /// Resume with the box not ticked, on the real project) while its done work sat in the first copy. A run of the
+    /// same plan goes on in that copy, whether the start asks for a copy or not.
+    #[test]
+    fn a_copy_first_run_with_steps_left_goes_on_in_the_same_copy() {
+        let data = tempfile::tempdir().unwrap();
+        let holder = tempfile::tempdir().unwrap();
+        let project = holder.path().join("shop");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(
+            project.join("PLAN.md"),
+            "# Plan\n\n- [x] **1. Done**\n- [!] **2. Blocked**\n  - Blocked: needs the owner.\n",
+        )
+        .unwrap();
+        let m = Master::open(data.path()).unwrap().shared();
+        let p = call(
+            &m,
+            "projects_add",
+            json!({"path": project.to_string_lossy()}),
+        )
+        .unwrap();
+        let id = p["id"].as_str().unwrap().to_string();
+        let run = |copy_first: bool| {
+            let start = json!({"projectId": id, "start": {"file": "PLAN.md", "projectName": "Shop", "provider": "jagnar",
+                "options": {"fromLine": 0, "onlyOne": false, "mode": "auto", "budgetUsd": 0, "attemptsPerModel": 1,
+                    "lean": true, "indexTools": false, "packets": false, "replan": false, "copyFirst": copy_first}}});
+            call(&m, "plan_run_start", start).unwrap();
+            let until = Instant::now() + Duration::from_secs(10);
+            while !call(&m, "plan_run_active", json!({}))
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .is_empty()
+            {
+                assert!(Instant::now() < until, "the run did not end");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let state = call(&m, "plan_run_state", json!({"projectId": id})).unwrap();
+            state["run"]["options"]["copyId"]
+                .as_str()
+                .map(str::to_string)
+        };
+        let first = run(true).expect("the run names its copy");
+        let copy = holder.path().join("shop-jagnar-copy");
+        assert!(copy.is_dir(), "a run with a step left keeps its copy");
+        std::fs::write(copy.join("done-on-the-copy.txt"), "x").unwrap();
+        // The window's Resume (box not ticked) and a start that asks for a copy both go on in the same copy.
+        assert_eq!(run(false).as_deref(), Some(first.as_str()));
+        assert_eq!(run(true).as_deref(), Some(first.as_str()));
+        assert!(
+            copy.join("done-on-the-copy.txt").exists(),
+            "the copy's work is still there"
+        );
+        assert!(
+            !project.join("done-on-the-copy.txt").exists(),
+            "the project is untouched"
+        );
+        let facts = std::fs::read_to_string(copy.join(".jagnar/plan-logs/PLAN/FACTS.md"))
+            .unwrap_or_default();
+        assert!(
+            facts.matches("This run works on a copy").count() <= 1,
+            "{facts}"
+        );
+        // Thrown away, the next run is on the project again.
+        call(
+            &m,
+            "plan_run_copy_throw",
+            json!({"projectId": id, "copyId": first}),
+        )
+        .unwrap();
+        assert_eq!(run(false), None);
+    }
     /// b8 (Windows split run, 2026-11-29): a terminal run started with --no-follow whose check failed said "Started"
     /// and left no trace (no run in the list, nothing in the Inbox). A run that ends in an error before it runs is
     /// told in the Inbox with its reason.

@@ -307,3 +307,41 @@ fn the_agents_own_check_learns_the_copy_is_the_runs_test_bed_and_the_real_projec
         "{n}"
     );
 }
+
+/// Found 2026-12-03: a copy-first run that stopped with steps left was resumed by making a NEW copy from the real
+/// project, so the copy's done steps were left behind. A run that goes on finds its plan's copy while that copy still
+/// holds unfinished work; an applied or thrown copy, another project's copy, or a missing folder is never taken.
+#[test]
+fn a_run_that_goes_on_takes_its_unfinished_copy_and_nothing_else() {
+    let (t, real) = project();
+    write(&real, "a.php", b"a\n");
+    let id = run_id();
+    let st = make(&real, &id, &[]).unwrap();
+    write(Path::new(&st.copy), "a.php", b"step 4 done\n");
+    finish(&id, false).unwrap();
+    assert_eq!(info(&id).unwrap().status, "kept");
+
+    let back = going_on(&id, &real).expect("the kept copy");
+    assert_eq!(back.copy, st.copy);
+    assert_eq!(info(&id).unwrap().status, "working");
+    assert_eq!(
+        fs::read(Path::new(&back.copy).join("a.php")).unwrap(),
+        b"step 4 done\n"
+    );
+    // The same project written another way (a verbatim path on Windows) is still the same project.
+    assert!(going_on(&id, &plain(&fs::canonicalize(&real).unwrap())).is_some());
+
+    // Not another project's, and not once thrown away.
+    let other = t.path().join("other");
+    fs::create_dir_all(&other).unwrap();
+    assert!(going_on(&id, &other).is_none());
+    throw_away(&id).unwrap();
+    assert!(going_on(&id, &real).is_none());
+
+    // Not once applied.
+    let id = run_id();
+    make(&real, &id, &[]).unwrap();
+    finish(&id, true).unwrap();
+    assert!(going_on(&id, &real).is_none());
+    assert!(going_on("no-such-copy", &real).is_none());
+}

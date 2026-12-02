@@ -547,11 +547,29 @@ fn copy_first_start(
     env: &mut CoreEnv<'_>,
     setup: &mut crate::plan::run::RunSetup,
 ) -> Result<Option<String>, String> {
+    let real = std::path::PathBuf::from(&env.project.path);
+    // A run that goes on (Resume, after an update or a shutdown) goes on in its plan's copy while that copy is still
+    // being worked on: a new copy would leave the done steps behind, the real project would miss them (found 2026-12-03).
+    let last = setup.options.copy_id.clone().or_else(|| {
+        runs::list(&env.db, &env.project.id)
+            .ok()?
+            .into_iter()
+            .find(|r| r.file == setup.file)
+            .and_then(|r| serde_json::from_str::<Value>(&r.data).ok())
+            .and_then(|d| d["options"]["copyId"].as_str().map(str::to_string))
+    });
+    if let Some(st) = last.and_then(|id| crate::copy_first::going_on(&id, &real)) {
+        env.real_root = Some(real);
+        env.scratch = Some(crate::copy_first::auto_mode_note(&st));
+        env.project.path = st.copy.clone();
+        setup.options.copy_first = Some(true);
+        setup.options.copy_id = Some(st.run_id.clone());
+        return Ok(Some(st.run_id));
+    }
     if setup.options.copy_first != Some(true) {
         return Ok(None);
     }
     let id = uuid::Uuid::new_v4().simple().to_string();
-    let real = std::path::PathBuf::from(&env.project.path);
     let also: Vec<String> = vec![crate::plan::run::folder_of(&setup.file)]
         .into_iter()
         .filter(|f| !f.is_empty())
@@ -571,8 +589,13 @@ fn copy_first_start(
 fn copy_first_end(env: &CoreEnv<'_>, id: &str, run: &crate::plan::runner::PlanRun) {
     use crate::plan::env::RunEnv;
     use crate::plan::runner::{RunStatus, RunStepStatus};
-    let all_done =
-        run.status == RunStatus::Done && run.steps.iter().all(|s| s.status == RunStepStatus::Done);
+    // Every step of the plan, not only the ones this run took: a run with nothing open ("No open steps to run") while
+    // a step is still blocked or open in the copy's plan is not done (found 2026-12-03).
+    let all_done = run.status == RunStatus::Done
+        && run.steps.iter().all(|s| s.status == RunStepStatus::Done)
+        && env
+            .read(&run.file)
+            .is_ok_and(|f| crate::copy_first::every_step_ticked(&f.text));
     let said = match crate::copy_first::finish(id, all_done) {
         Ok(said) => {
             if all_done && let Some(real) = &env.real_root {

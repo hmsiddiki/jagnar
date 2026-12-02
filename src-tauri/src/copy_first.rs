@@ -100,6 +100,37 @@ pub fn plain(p: &Path) -> PathBuf {
     }
 }
 
+/// Every step of the plan text is done (none open, started or blocked): only then does a copy's work go to the project.
+pub fn every_step_ticked(plan: &str) -> bool {
+    crate::plan::tasklist::parse_plan(plan)
+        .steps
+        .iter()
+        .all(|s| s.status == crate::plan::tasklist::StepStatus::Done)
+}
+
+/// The copy a run of `real` goes on in: copy `id` while it still holds unfinished work ("working": cut off; "kept":
+/// stopped with steps left), its folder is there and it is a copy of this project. Marked "working" again.
+pub fn going_on(id: &str, real: &Path) -> Option<CopyState> {
+    let mut st = load(id)?;
+    let same = |a: &Path, b: &Path| {
+        let (a, b) = (plain(a), plain(b));
+        if cfg!(windows) {
+            a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+        } else {
+            a == b
+        }
+    };
+    if !matches!(st.status.as_str(), "working" | "kept")
+        || !Path::new(&st.copy).join(MARKER).is_file()
+        || !same(Path::new(&st.real), real)
+    {
+        return None;
+    }
+    st.status = "working".into();
+    store(&st).ok()?;
+    Some(st)
+}
+
 /// Where the copy of `real` goes: beside it, so a local web server serves it the same way.
 pub fn copy_path(real: &Path) -> Result<PathBuf, String> {
     let name = real

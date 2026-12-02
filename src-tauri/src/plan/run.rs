@@ -713,11 +713,13 @@ impl<'a> Loop<'a> {
                 &copy.said,
                 "you chose to work on a copy first for this run",
             );
-            // Every step tests the copy (its address and database), never the real site (gate run 2026-12-02).
-            let _ = self.env.log_append(
-                &g::facts_path(&file),
-                &format!("- {}\n", crate::copy_first::step_note(&copy)),
-            );
+            // Every step tests the copy (its address and database), never the real site (gate run 2026-12-02). Once:
+            // a run that goes on in the same copy finds it there already.
+            let facts = g::facts_path(&file);
+            let note = crate::copy_first::step_note(&copy);
+            if !self.env.read(&facts).is_ok_and(|f| f.text.contains(&note)) {
+                let _ = self.env.log_append(&facts, &format!("- {note}\n"));
+            }
         }
         match point {
             Ok(said) => self.decide(
