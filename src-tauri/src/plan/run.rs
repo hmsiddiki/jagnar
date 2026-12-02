@@ -406,6 +406,8 @@ struct Loop<'a> {
     plan_refs: Vec<String>,
     wait_list: Vec<preflight::StepWhy>,
     extra_checks: HashMap<String, String>,
+    /// Steps marked blocked in the plan that the owner answered with "Try again", with their blocked reason.
+    retried: HashMap<String, String>,
     /// Y8: the plan file's own "Test build" section (it wins over the project's recipe for this plan).
     plan_test_build: Option<crate::test_build::TestBuild>,
     /// Y10 (a): work a done step left for later that no open step does: the run does not end "finished" with it.
@@ -466,6 +468,15 @@ impl<'a> Loop<'a> {
         let ranges = parse_ranges(options.ranges.as_deref());
         if !ranges.error.is_empty() {
             return Err(ranges.error);
+        }
+        // Blocked steps the owner answered with "Try again" are open again, so this run takes them.
+        let (opened, reopened) = reopen_answered_blocked(env, &file, &text);
+        if opened != text
+            && let Ok(now) = env.read(&file)
+            && now.text == text
+            && env.write(&file, &opened, Some(&now.hash)).is_ok()
+        {
+            text = opened;
         }
         let steps = steps_to_run(
             &parse_plan(&text).steps,
@@ -575,6 +586,7 @@ impl<'a> Loop<'a> {
             plan_refs: vec![],
             wait_list: vec![],
             extra_checks: HashMap::new(),
+            retried: reopened,
             plan_test_build: None,
             left_open: Vec::new(),
             assignment: HashMap::new(),
@@ -783,6 +795,23 @@ impl<'a> Loop<'a> {
                 if a.choice == planstate::AnswerChoice::Skip {
                     st.status = RunStepStatus::Skipped;
                     st.reason = Some("you chose to skip it (in an earlier run)".into());
+                } else if let Some(reason) = self.retried.get(&a.step) {
+                    // Its agent blocked it and the owner said "Try again": a new try, not a go-ahead on anything.
+                    st.answer = Some(a.text.clone());
+                    st.held = Some(Held {
+                        kind: HeldKind::Blocked,
+                        why: if reason.is_empty() {
+                            "it was blocked in an earlier run".into()
+                        } else {
+                            reason.clone()
+                        },
+                        card: None,
+                    });
+                    if waits_only_for_review(reason) {
+                        self.extra_checks
+                            .entry(a.step.clone())
+                            .or_insert_with(|| "its diff waits for the decider's review".into());
+                    }
                 } else {
                     st.answer = Some(a.text.clone());
                     st.held = Some(Held {
@@ -1820,7 +1849,8 @@ impl<'a> Loop<'a> {
                 )
             } else if released.kind == HeldKind::Hold {
                 format!(
-                    "\n\nThis step was held for the owner ({}); they said go ahead.{said}{means}",
+                    "\n\nThis step was held for the owner ({}); they said go ahead, which lets it run. It approves \
+                     nothing else: no review, and no change they have not seen.{said}{means}",
                     released.why
                 )
             } else {
@@ -4807,6 +4837,87 @@ impl<'a> Loop<'a> {
 }
 
 /// Why a step was set aside for commands the run rules refused (24y), in plain words with what to do about it.
+/// Baseline (real run 2026-12-02): steps their agent marked blocked ("- [!]") that the owner answered with "Try again"
+/// (kept for this plan, or answered in the Inbox while no run went on) are open again in the plan, without their
+/// "Blocked:" line, so this run takes them. Gives the new text and each such step's key with its blocked reason.
+fn reopen_answered_blocked(
+    env: &dyn RunEnv,
+    file: &str,
+    text: &str,
+) -> (String, HashMap<String, String>) {
+    let state = env
+        .plan_data_get(file, Kind::State)
+        .map(|v| PlanState::from_json(&v))
+        .unwrap_or_default();
+    let plan = parse_plan(text);
+    let eol = plan.eol.clone();
+    let mut lines: Vec<String> = text.split(eol.as_str()).map(String::from).collect();
+    let mut drop: HashSet<usize> = HashSet::new();
+    let mut out = HashMap::new();
+    for st in plan
+        .steps
+        .iter()
+        .filter(|s| s.status == StepStatus::Blocked)
+    {
+        let k = st.number.clone().unwrap_or_else(|| st.title.clone());
+        let kept_go = state
+            .answers
+            .iter()
+            .rev()
+            .find(|a| a.step == k)
+            .is_some_and(|a| a.choice == planstate::AnswerChoice::Go);
+        let inbox_go = env
+            .inbox_by_key(&hold_key(env.project_id(), file, &k))
+            .ok()
+            .flatten()
+            .filter(|i| i.status == "answered")
+            .and_then(|i| i.answer)
+            .and_then(|a| serde_json::from_value::<InboxAnswer>(a).ok())
+            .map(|a| hold_reply(&a).choice)
+            .is_some_and(|c| {
+                matches!(
+                    c,
+                    super::holdask::AnswerChoice::Go | super::holdask::AnswerChoice::Decide
+                )
+            });
+        if !kept_go && !inbox_go {
+            continue;
+        }
+        let Ok(open) = set_step_status(
+            &lines.join(eol.as_str()),
+            st.line,
+            StepStatus::Open,
+            Some(&st.title),
+        ) else {
+            continue;
+        };
+        lines = open.split(eol.as_str()).map(String::from).collect();
+        let mut reason = String::new();
+        for (n, line) in lines
+            .iter()
+            .enumerate()
+            .take(st.end.min(lines.len()))
+            .skip(st.line + 1)
+        {
+            let l = line.trim();
+            if l.to_lowercase().starts_with("- blocked:") {
+                if reason.is_empty() {
+                    reason = l["- blocked:".len()..].trim().chars().take(300).collect();
+                }
+                drop.insert(n);
+            }
+        }
+        out.insert(k, reason);
+    }
+    let kept: Vec<String> = lines
+        .into_iter()
+        .enumerate()
+        .filter(|(n, _)| !drop.contains(n))
+        .map(|(_, l)| l)
+        .collect();
+    (kept.join(eol.as_str()), out)
+}
+
 /// A "Blocked:" reason that only waits for a review or an approval of the diff (the step agent's words, not the
 /// owner's): nothing else is named as missing.
 fn waits_only_for_review(reason: &str) -> bool {

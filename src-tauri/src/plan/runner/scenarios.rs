@@ -409,6 +409,96 @@ fn baseline_a_checks_step_blocked_only_to_wait_for_the_review_gets_the_review_no
     assert!(!plan.contains("Blocked:"), "{plan}");
 }
 
+/// Baseline (real run 2026-12-02): step 2 was left blocked "waiting for the decider's review"; the owner answered its
+/// question with "Try again" and no words. The next run (a) skipped it, as a step marked blocked in the plan, and once it
+/// was opened by hand (b) told its agent "they said go ahead", which it took as the owner accepting the diff. Now the
+/// run takes it again, says only that earlier tries did not finish it, and the review is the run's own.
+#[test]
+fn baseline_a_blocked_step_answered_try_again_runs_again_with_the_runs_review_and_no_claimed_approval()
+ {
+    let env = world(
+        "# Plan\n\n- [x] **1. First**\n- [!] **2. Updater scans**\n  - skip plain files\n  - Blocked: waiting for the decider's review of the diff (the extra check set for this step). Tests pass.\n- [ ] **3. Close**\n  - Needs: 2\n",
+    );
+    let state = crate::plan::planstate::keep_answer(
+        &crate::plan::planstate::PlanState::default(),
+        "2",
+        crate::plan::planstate::AnswerChoice::Go,
+        "",
+        1.0,
+    );
+    env.plan_data_set(
+        FILE,
+        crate::plan_data::Kind::State,
+        &serde_json::to_value(&state).unwrap(),
+    )
+    .unwrap();
+    env.set_agent(|c| {
+        if planner(c) {
+            return ok_review(c);
+        }
+        let n = step_of(c.prompt, &["2", "3"]);
+        if n == "2" {
+            assert!(
+                !c.prompt.contains("they said go ahead"),
+                "no approval is claimed for the owner"
+            );
+            assert!(c.prompt.contains("Earlier tries did not finish this step"));
+            assert!(
+                c.prompt
+                    .contains("never mark it blocked to wait for the review")
+            );
+            c.env.put("includes/updater.php", "<?php // is_dir check\n");
+        }
+        c.env.mark(FILE, n, 'x');
+        AgentReply::default()
+    });
+    let r = run(&env, options());
+    assert_eq!(r.status, RunStatus::Done);
+    assert_eq!(step(&r, "2").status, RunStepStatus::Done);
+    assert_eq!(step(&r, "3").status, RunStepStatus::Done);
+    assert_eq!(questions(&env), 0);
+    let review = r
+        .decisions
+        .iter()
+        .flatten()
+        .find(|d| d.kind == "review")
+        .expect("the run's own review of step 2");
+    assert_eq!(review.decision, "accepted");
+    let plan = env.text(FILE);
+    assert!(!plan.contains("Blocked:"), "{plan}");
+}
+
+/// A step blocked for something only the owner has (a password) and answered "Try again" runs again too, but with no
+/// review added: the review is only for a wait on the review itself.
+#[test]
+fn baseline_a_blocked_step_answered_try_again_for_a_real_need_runs_again_without_a_review() {
+    let env = world("# Plan\n\n- [!] **4. Mail**\n  - Blocked: needs the SMTP password\n");
+    let state = crate::plan::planstate::keep_answer(
+        &crate::plan::planstate::PlanState::default(),
+        "4",
+        crate::plan::planstate::AnswerChoice::Go,
+        "added it to the project secrets",
+        1.0,
+    );
+    env.plan_data_set(
+        FILE,
+        crate::plan_data::Kind::State,
+        &serde_json::to_value(&state).unwrap(),
+    )
+    .unwrap();
+    env.set_agent(|c| {
+        if planner(c) {
+            return ok_review(c);
+        }
+        assert!(c.prompt.contains("added it to the project secrets"));
+        c.env.mark(FILE, "4", 'x');
+        AgentReply::default()
+    });
+    let r = run(&env, options());
+    assert_eq!(step(&r, "4").status, RunStepStatus::Done);
+    assert!(!r.decisions.iter().flatten().any(|d| d.kind == "review"));
+}
+
 #[test]
 fn a_review_sees_a_steps_change_in_an_ignored_plugin_folder_and_judges_it() {
     let env = world("# Plan\n\n- [ ] **3. Contact column**\n");
