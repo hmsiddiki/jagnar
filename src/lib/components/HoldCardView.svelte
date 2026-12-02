@@ -9,7 +9,6 @@
   import { copyText } from "$lib/stores/contextMenu.svelte";
 
   import { invoke } from "@tauri-apps/api/core";
-  import { platform } from "$lib/platform.svelte";
   import { switcher } from "$lib/stores/switcher.svelte";
 
   let {
@@ -27,9 +26,7 @@
 
   // Owner 2026-12-03: a step that needs one command run as administrator (reloading nginx) gets a button; Windows asks
   // Yes or No in its own prompt, and the result goes to the step, which goes on by itself. This PC only.
-  const canAdmin = $derived(
-    !!card.admin?.trim() && !!projectId && !!onadmin && platform.os === "windows" && switcher.shown === null,
-  );
+  const canAdmin = $derived(!!card.admin?.trim() && !!projectId && !!onadmin && switcher.shown === null);
   let adminBusy = $state(false);
   let adminError = $state("");
   async function runAdmin() {
@@ -83,9 +80,9 @@
         type="button"
         class="primary"
         disabled={adminBusy}
-        title="Windows asks you Yes or No first; only your Yes runs it"
+        title="The system asks you first (Windows: Yes or No; Mac and Linux: your password in its own dialog); only your OK runs it"
         onclick={() => void runAdmin()}
-        >{adminBusy ? "Waiting for your Yes in Windows…" : "Run as administrator"}</button
+        >{adminBusy ? "Waiting for your OK in the system prompt…" : "Run as administrator"}</button
       >
       <code>{card.admin}</code>
     </div>

@@ -19,6 +19,7 @@ pub struct Ran {
 const LIMIT: Duration = Duration::from_secs(120);
 
 /// The batch file that runs `command` in `dir`, writing what it prints to `out` and its exit code to `code`.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn script(command: &str, dir: &Path, out: &Path, code: &Path) -> String {
     format!(
         "@echo off\r\ncd /d \"{}\"\r\n{} > \"{}\" 2>&1\r\necho %ERRORLEVEL% > \"{}\"\r\n",
@@ -106,9 +107,75 @@ pub fn run(command: &str, dir: &Path) -> Result<Ran, String> {
     })
 }
 
+/// The Mac and Linux (owner 2026-12-03: "for other OS ask sudo permission"): the system's own administrator prompt,
+/// the Mac's password dialog (`osascript ... with administrator privileges`) or Linux's polkit dialog (`pkexec`). The
+/// password goes into the system's dialog, never into Jagnar.
 #[cfg(not(windows))]
-pub fn run(_command: &str, _dir: &Path) -> Result<Ran, String> {
-    Err("On this system run it yourself with sudo in a terminal; running it as administrator from Jagnar works on Windows.".into())
+pub fn run(command: &str, dir: &Path) -> Result<Ran, String> {
+    use std::process::{Command, Stdio};
+    let command = command.trim();
+    if command.is_empty() || command.contains(['\n', '\r']) {
+        return Err("Give one command on one line.".into());
+    }
+    let script = format!(
+        "cd {} && {command} 2>&1",
+        shell_quote(&dir.to_string_lossy())
+    );
+    let mut cmd = if cfg!(target_os = "macos") {
+        let mut c = Command::new("osascript");
+        c.arg("-e").arg(format!(
+            "do shell script \"{}\" with administrator privileges",
+            applescript_text(&script)
+        ));
+        c
+    } else {
+        let mut c = Command::new("pkexec");
+        c.args(["sh", "-c", &script]);
+        c
+    };
+    let child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| {
+            if cfg!(target_os = "macos") {
+                format!("The Mac's administrator prompt could not be opened: {e}")
+            } else {
+                format!("pkexec (the system's administrator prompt) is not available: {e}. Run it with sudo in a terminal.")
+            }
+        })?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(child.wait_with_output());
+    });
+    let out = rx
+        .recv_timeout(LIMIT)
+        .map_err(|_| format!("It did not finish within {} seconds.", LIMIT.as_secs()))?
+        .map_err(|e| e.to_string())?;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let code = out.status.code().unwrap_or(-1);
+    // The owner said No: the Mac's dialog answers "User canceled" (-128); pkexec exits 126 when dismissed.
+    if stderr.contains("-128") || (!cfg!(target_os = "macos") && code == 126) {
+        return Err("You said No in the system prompt, so it did not run.".into());
+    }
+    let output = tail(
+        &format!("{}{stderr}", String::from_utf8_lossy(&out.stdout)),
+        4000,
+    );
+    Ok(Ran { code, output })
+}
+
+/// A shell word in single quotes.
+#[cfg(not(windows))]
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+/// Text inside an AppleScript string: backslashes and double quotes escaped.
+#[cfg(not(windows))]
+fn applescript_text(s: &str) -> String {
+    s.replace('\\', r"\\").replace('"', "\\\"")
 }
 
 #[cfg(test)]
@@ -128,6 +195,15 @@ mod tests {
             "@echo off\r\ncd /d \"E:\\Wnmp\\nginx-bins\\default\"\r\nnginx -s reload > \"C:\\t\\out.txt\" 2>&1\r\necho %ERRORLEVEL% > \"C:\\t\\code.txt\"\r\n"
         );
         assert_eq!(tail("abcdef", 3), "def");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn the_command_is_quoted_for_the_shell_and_for_the_macs_prompt() {
+        assert_eq!(shell_quote("/srv/my site"), "'/srv/my site'");
+        assert_eq!(shell_quote("it's"), r"'it'\''s'");
+        assert_eq!(applescript_text(r#"echo "a\b""#), r#"echo \"a\\b\""#);
+        assert!(run("echo a\necho b", Path::new(".")).is_err());
     }
 
     #[cfg(windows)]
