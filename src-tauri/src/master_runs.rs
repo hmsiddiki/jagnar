@@ -393,6 +393,17 @@ impl Master {
             "plan_run_return_point" => to(Ok(crate::return_points::info(&s(args, "runId")))),
             // Copy-first: the copy's state, and the owner's "Apply anyway" / "Throw the copy away".
             "plan_run_copy" => to(Ok(crate::copy_first::info(&s(args, "copyId")))),
+            // The copy a run of this plan goes on in (the window's check then reads the copy, not the project).
+            "plan_run_copy_next" => {
+                let file = s(args, "file");
+                if file.is_empty()
+                    || file.contains("..")
+                    || std::path::Path::new(&file).is_absolute()
+                {
+                    return Err("Name the plan file inside the project.".into());
+                }
+                copy_next(&self.db, &pid, &file)
+            }
             "plan_run_copy_size" => {
                 let root = std::path::PathBuf::from(projects::get(&self.db, &pid)?.path);
                 let (files, bytes) = crate::copy_first::measure(&root);
@@ -550,14 +561,11 @@ fn copy_first_start(
     let real = std::path::PathBuf::from(&env.project.path);
     // A run that goes on (Resume, after an update or a shutdown) goes on in its plan's copy while that copy is still
     // being worked on: a new copy would leave the done steps behind, the real project would miss them (found 2026-12-03).
-    let last = setup.options.copy_id.clone().or_else(|| {
-        runs::list(&env.db, &env.project.id)
-            .ok()?
-            .into_iter()
-            .find(|r| r.file == setup.file)
-            .and_then(|r| serde_json::from_str::<Value>(&r.data).ok())
-            .and_then(|d| d["options"]["copyId"].as_str().map(str::to_string))
-    });
+    let last = setup
+        .options
+        .copy_id
+        .clone()
+        .or_else(|| last_copy_id(&env.db, &env.project.id, &setup.file));
     if let Some(st) = last.and_then(|id| crate::copy_first::going_on(&id, &real)) {
         env.real_root = Some(real);
         env.scratch = Some(crate::copy_first::auto_mode_note(&st));
@@ -625,4 +633,34 @@ fn copy_first_end(env: &CoreEnv<'_>, id: &str, run: &crate::plan::runner::PlanRu
         form: None,
         source: None,
     });
+}
+
+/// The copy the last run of `file` in this project worked on, if it named one.
+pub(super) fn last_copy_id(db: &crate::store::Db, project_id: &str, file: &str) -> Option<String> {
+    runs::list(db, project_id)
+        .ok()?
+        .into_iter()
+        .find(|r| r.file == file)
+        .and_then(|r| serde_json::from_str::<Value>(&r.data).ok())
+        .and_then(|d| d["options"]["copyId"].as_str().map(str::to_string))
+}
+
+/// The copy a run of `file` would go on in (its unfinished work), for the window's check before the run: the copy,
+/// its address, what is said about it and the plan file as it is on the copy. None when the run would start fresh.
+pub(super) fn copy_next(
+    db: &crate::store::Db,
+    project_id: &str,
+    file: &str,
+) -> Result<Value, String> {
+    let project = projects::get(db, project_id)?;
+    let Some(st) = last_copy_id(db, project_id, file)
+        .and_then(|id| crate::copy_first::unfinished(&id, std::path::Path::new(&project.path)))
+    else {
+        return Ok(Value::Null);
+    };
+    let rel = crate::copy_first::plain(&std::path::PathBuf::from(&st.copy)).join(file);
+    let plan = std::fs::read_to_string(&rel).unwrap_or_default();
+    Ok(
+        json!({"copyId": st.run_id, "copy": st.copy, "url": st.url_copy, "said": st.said, "plan": plan}),
+    )
 }

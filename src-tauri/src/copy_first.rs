@@ -111,7 +111,16 @@ pub fn every_step_ticked(plan: &str) -> bool {
 /// The copy a run of `real` goes on in: copy `id` while it still holds unfinished work ("working": cut off; "kept":
 /// stopped with steps left), its folder is there and it is a copy of this project. Marked "working" again.
 pub fn going_on(id: &str, real: &Path) -> Option<CopyState> {
-    let mut st = load(id)?;
+    let mut st = unfinished(id, real)?;
+    st.status = "working".into();
+    store(&st).ok()?;
+    Some(st)
+}
+
+/// Copy `id` of `real` while it holds unfinished work, unchanged (for the window's check before the run and for
+/// sessions that read the copy).
+pub fn unfinished(id: &str, real: &Path) -> Option<CopyState> {
+    let st = load(id)?;
     let same = |a: &Path, b: &Path| {
         let (a, b) = (plain(a), plain(b));
         if cfg!(windows) {
@@ -120,15 +129,10 @@ pub fn going_on(id: &str, real: &Path) -> Option<CopyState> {
             a == b
         }
     };
-    if !matches!(st.status.as_str(), "working" | "kept")
-        || !Path::new(&st.copy).join(MARKER).is_file()
-        || !same(Path::new(&st.real), real)
-    {
-        return None;
-    }
-    st.status = "working".into();
-    store(&st).ok()?;
-    Some(st)
+    (matches!(st.status.as_str(), "working" | "kept")
+        && Path::new(&st.copy).join(MARKER).is_file()
+        && same(Path::new(&st.real), real))
+    .then_some(st)
 }
 
 /// Where the copy of `real` goes: beside it, so a local web server serves it the same way.

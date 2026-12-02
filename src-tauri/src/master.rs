@@ -1309,7 +1309,15 @@ impl Master {
             "agent_session_events" => to(agent::session_events(db, &s(args, "sessionId"))),
             "agent_session_times" => to(agent::session_event_times(db, &s(args, "sessionId"))),
             "agent_start" => {
-                let project = projects::get(db, &s(args, "projectId"))?;
+                let mut project = projects::get(db, &s(args, "projectId"))?;
+                // The check before a run that goes on in its copy reads the copy (found 2026-12-03: it read the
+                // project and asked about steps already done on the copy). Only that project's unfinished copy.
+                if let Some(id) = opt(args, "inCopy").filter(|i| !i.is_empty()) {
+                    let st =
+                        crate::copy_first::unfinished(&id, std::path::Path::new(&project.path))
+                            .ok_or("That copy of the project is not there any more.")?;
+                    project.path = st.copy;
+                }
                 let sink = stream(&s(args, "onEvent"));
                 let events = Sink::new(move |e: agent::AgentEvent| {
                     sink.send(serde_json::to_value(e).unwrap_or(Value::Null))
@@ -5513,6 +5521,33 @@ mod tests {
             !project.join("done-on-the-copy.txt").exists(),
             "the project is untouched"
         );
+        // The window's check before the next run reads the copy: its plan and an agent session inside it.
+        let next = call(
+            &m,
+            "plan_run_copy_next",
+            json!({"projectId": id, "file": "PLAN.md"}),
+        )
+        .unwrap();
+        assert_eq!(next["copyId"], json!(first), "{next}");
+        assert!(
+            next["plan"].as_str().unwrap().contains("**2. Blocked**"),
+            "{next}"
+        );
+        assert!(
+            call(
+                &m,
+                "plan_run_copy_next",
+                json!({"projectId": id, "file": "../x.md"})
+            )
+            .is_err()
+        );
+        let e = call(
+            &m,
+            "agent_start",
+            json!({"projectId": id, "prompt": "x", "model": "m", "mode": "plan", "inCopy": "not-a-copy"}),
+        )
+        .unwrap_err();
+        assert!(e.contains("not there any more"), "{e}");
         let facts = std::fs::read_to_string(copy.join(".jagnar/plan-logs/PLAN/FACTS.md"))
             .unwrap_or_default();
         assert!(
@@ -5527,6 +5562,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(run(false), None);
+        assert_eq!(
+            call(
+                &m,
+                "plan_run_copy_next",
+                json!({"projectId": id, "file": "PLAN.md"})
+            )
+            .unwrap(),
+            Value::Null
+        );
     }
     /// b8 (Windows split run, 2026-11-29): a terminal run started with --no-follow whose check failed said "Started"
     /// and left no trace (no run in the list, nothing in the Inbox). A run that ends in an error before it runs is

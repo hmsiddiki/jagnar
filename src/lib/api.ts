@@ -611,6 +611,8 @@ export const api = {
       agent = "claude-code",
       setup: unknown = null,
       files: Attachment[] = [],
+      /** The id of the project's unfinished copy: the session works in that copy (the check before a run). */
+      inCopy: string | null = null,
     ) => {
       const channel = new Channel<AgentEvent>();
       channel.onmessage = onEvent;
@@ -629,6 +631,7 @@ export const api = {
         browserTools,
         context,
         files: files.length ? files : null,
+        inCopy,
         onEvent: channel,
       });
     },
@@ -762,6 +765,12 @@ export const api = {
       invoke<{ copy: string; status: string; said: string; url: string } | null>("plan_run_copy", {
         projectId,
         copyId,
+      }),
+    /** The copy a run of this plan goes on in (its unfinished work), with the plan as it is there; null for a fresh run. */
+    copyNext: (projectId: string, file: string) =>
+      invoke<{ copyId: string; copy: string; url: string; said: string; plan: string } | null>("plan_run_copy_next", {
+        projectId,
+        file,
       }),
     copySize: (projectId: string) => invoke<{ files: number; bytes: number }>("plan_run_copy_size", { projectId }),
     copyApply: (projectId: string, copyId: string, runId: string) =>

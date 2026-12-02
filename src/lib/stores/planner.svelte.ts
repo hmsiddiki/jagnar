@@ -50,7 +50,7 @@ class PlannerStore {
     prompt: string,
     model: string,
     title: string,
-    opts: { agentId?: string; lean?: boolean; quiet?: boolean } = {},
+    opts: { agentId?: string; lean?: boolean; quiet?: boolean; inCopy?: string } = {},
   ): Promise<{ text: string; costUsd: number }> {
     const provider = providerById(opts.agentId ?? settings.value.agent);
     const s = settings.agent(provider.id);
@@ -117,6 +117,8 @@ class PlannerStore {
             context,
             provider.id,
             setupFor(provider.id),
+            [],
+            opts.inCopy ?? null,
           ),
         )
         .then((session) => {

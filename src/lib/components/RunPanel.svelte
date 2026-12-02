@@ -13,7 +13,7 @@
   import LoaderCircle from "@lucide/svelte/icons/loader-circle";
   import X from "@lucide/svelte/icons/x";
   import type { Project } from "$lib/api";
-  import { addOrderNeeds, setStepModel, type Plan } from "$lib/plan/tasklist";
+  import { addOrderNeeds, parsePlan, setStepModel, type Plan } from "$lib/plan/tasklist";
   import { modelLabel, providerById, PROVIDERS } from "$lib/agents/providers";
   import { api, errorText } from "$lib/api";
   import { untrack } from "svelte";
@@ -157,7 +157,23 @@
   let forgetPrivate = $state(true);
   /** At the end of a run that got done: offer the finishing pass, or run it by itself (24o). */
   let finishAuto = $state<FinishAuto>("ask");
-  let openSteps = $derived(plan.steps.filter((s) => s.status !== "x" && s.status !== "!"));
+  /**
+   * The copy this plan's run goes on in (its unfinished work; found 2026-12-03: the check read the project and asked
+   * about steps already done on the copy). The check then reads the copy's plan and works inside the copy.
+   */
+  let goingOn = $state<{ copyId: string; copy: string; said: string; plan: string } | null>(null);
+  $effect(() => {
+    const id = project.id;
+    const f = file;
+    void setup;
+    api.planRun
+      .copyNext(id, f)
+      .then((c) => (goingOn = c))
+      .catch(() => (goingOn = null));
+  });
+  // A run that goes on in its copy: the copy's plan says which steps are open.
+  let stepsPlan = $derived(goingOn?.plan ? parsePlan(goingOn.plan) : plan);
+  let openSteps = $derived(stepsPlan.steps.filter((s) => s.status !== "x" && s.status !== "!"));
   let fromLine = $state(-1);
   let onlyOne = $state(false);
   /** Which steps by number ("2-6, 10-15"); empty: from the start step to the end (24f). */
@@ -675,6 +691,7 @@
           agentId: provider.id,
           lean: true,
           quiet: true,
+          inCopy: goingOn?.copyId,
         },
       );
       const found = parsePreflight(r.text);
@@ -1310,10 +1327,16 @@
     {#if check}
       <div class="check-list">
         <strong>Before the run</strong>
-        <label class="check copy-first">
-          <input type="checkbox" bind:checked={copyFirst} />
-          <span>{copyQuestion(copySize)}</span>
-        </label>
+        {#if goingOn}
+          <p class="hint copy-first">
+            This run goes on in its copy at {goingOn.copy}, where the work so far is; the check reads the copy.
+          </p>
+        {:else}
+          <label class="check copy-first">
+            <input type="checkbox" bind:checked={copyFirst} />
+            <span>{copyQuestion(copySize)}</span>
+          </label>
+        {/if}
         {#if checkedBefore}
           <p class="hint">
             {checkedBefore} step{checkedBefore === 1 ? " was" : "s were"} checked before and {checkedBefore === 1
