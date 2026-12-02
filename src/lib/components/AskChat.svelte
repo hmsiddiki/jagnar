@@ -26,6 +26,7 @@
     type AskQuestion,
     type ChatLine,
   } from "$lib/plan/askChat";
+  import { askToRead } from "$lib/aloudTurn";
 
   let {
     project,
@@ -79,9 +80,31 @@
   $effect(() => {
     if (started) return;
     started = true;
-    say(opening(questions, single), quietStart);
+    // Read aloud only once it is in view and the topmost talk in view (aloudTurn.ts), never all talks at once.
+    say(opening(questions, single), true);
   });
 
+  let root = $state<HTMLDivElement | null>(null);
+  $effect(() => {
+    const el = root;
+    if (!el || quietStart || typeof IntersectionObserver === "undefined") return;
+    let done = false;
+    const seen = new IntersectionObserver(
+      (entries) => {
+        if (done || !entries.some((e) => e.isIntersecting)) return;
+        done = true;
+        seen.disconnect();
+        const first = talk.find((l) => l.who === "jagnar")?.text;
+        if (first)
+          askToRead(el.getBoundingClientRect().top, () => {
+            if (aloud) void voice.speak(first, false).catch(() => {});
+          });
+      },
+      { threshold: 0.5 },
+    );
+    seen.observe(el);
+    return () => seen.disconnect();
+  });
   async function send() {
     const said = draft.trim();
     if (!said || thinking) return;
