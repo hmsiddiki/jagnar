@@ -15,12 +15,16 @@ const UPSTREAM: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/
 pub struct Item {
     /// The folder it goes to under the models folder.
     pub dir: &'static str,
-    /// The file name (the same on the mirror and upstream).
+    /// The file name (the same on the mirror and upstream, unless `upstream` is given).
     pub file: &'static str,
     /// The upstream release tag.
     pub tag: &'static str,
     pub sha256: &'static str,
     pub size: u64,
+    /// The whole upstream address when it is not a sherpa-onnx release ("" = built from the tag).
+    pub upstream: &'static str,
+    /// The name a plain file is kept as ("" = its file name).
+    pub save_as: &'static str,
     /// (name inside the archive, name it is kept as). Empty for a plain file kept as is.
     pub keep: &'static [(&'static str, &'static str)],
 }
@@ -32,6 +36,8 @@ pub const ITEMS: &[Item] = &[
         tag: "asr-models",
         sha256: "6b99cbfd39246b6706f98ec13c7c50c6b299181f2474fa05cbc8046acc274396",
         size: 2_313_101,
+        upstream: "",
+        save_as: "",
         keep: &[],
     },
     Item {
@@ -40,6 +46,8 @@ pub const ITEMS: &[Item] = &[
         tag: "asr-models",
         sha256: "911b2083efd7c0dca2ac3b358b75222660dc09fb716d64fbfc417ba6c99ff3de",
         size: 207_557_382,
+        upstream: "",
+        save_as: "",
         keep: &[
             ("base-encoder.int8.onnx", "encoder.onnx"),
             ("base-decoder.int8.onnx", "decoder.onnx"),
@@ -52,6 +60,8 @@ pub const ITEMS: &[Item] = &[
         tag: "tts-models",
         sha256: "82fa96f91c4ef8abaae3a14a3f4153facf88bed821d1f7331cec2700f432c427",
         size: 128_774_318,
+        upstream: "",
+        save_as: "",
         keep: &[
             ("duration_predictor.int8.onnx", "duration_predictor.onnx"),
             ("text_encoder.int8.onnx", "text_encoder.onnx"),
@@ -71,6 +81,8 @@ pub const ITEMS: &[Item] = &[
         tag: "kws-models",
         sha256: "f170013b4716e41b62b9bfd809687c207cef798ef9bc6534d524e17af9b6561a",
         size: 17_626_723,
+        upstream: "",
+        save_as: "",
         keep: &[
             ("encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx", "encoder.onnx"),
             ("decoder-epoch-12-avg-2-chunk-16-left-64.onnx", "decoder.onnx"),
@@ -87,6 +99,8 @@ pub const ITEMS: &[Item] = &[
         tag: "speaker-recongition-models",
         sha256: "231fe146b6ee64ffc39042e9953a1640fa3bd28c043ff3fcf0ea619e3aacb7ae",
         size: 29_281_639,
+        upstream: "",
+        save_as: "",
         keep: &[],
     },
 ];
@@ -105,6 +119,8 @@ pub const PARAKEET: Item = Item {
     tag: "asr-models",
     sha256: "1495e91b59d7fc53ddca91f3431758ec99f8fa253fdb0e1e851be0f72b14b0f9",
     size: 487_211_443,
+    upstream: "",
+    save_as: "",
     keep: &[
         ("encoder.int8.onnx", "encoder.onnx"),
         ("decoder.int8.onnx", "decoder.onnx"),
@@ -122,6 +138,8 @@ pub const OMNI: Item = Item {
     tag: "asr-models",
     sha256: "951b32409aade32bd525310bb39e9666773ba3fc611a39e817f620936d76c631",
     size: 292_313_120,
+    upstream: "",
+    save_as: "",
     keep: &[("model.int8.onnx", "model.onnx"), ("tokens.txt", "tokens.txt"), ("LICENSE", "LICENSE")],
 };
 
@@ -132,8 +150,38 @@ pub const DPDFNET: Item = Item {
     tag: "speech-enhancement-models",
     sha256: "ce35d6025fc71df0ef10d1540e1b7916837bbfe5f6896deb744508d2cad487a9",
     size: 10_249_356,
+    upstream: "",
+    save_as: "",
     keep: &[],
 };
+
+/// S5, deciding simple things on this computer: multilingual-e5-small (MIT; about 100 languages, Bangla too), int8.
+/// Optional: without it every sentence goes to the model as before. Upstream is pinned to one revision.
+pub const MEANING: Item = Item {
+    dir: "meaning",
+    file: "multilingual-e5-small-int8.onnx",
+    tag: "",
+    sha256: "f80102d3f2a1229f387d3c81909990d8945513e347b0eab049f7de3c6f98c193",
+    size: 118_308_185,
+    upstream: "https://huggingface.co/Xenova/multilingual-e5-small/resolve/761b726dd34fb83930e26aab4e9ac3899aa1fa78/onnx/model_quantized.onnx",
+    save_as: crate::meaning::MODEL,
+    keep: &[],
+};
+
+pub const MEANING_WORDS: Item = Item {
+    dir: "meaning-words",
+    file: "multilingual-e5-small-tokenizer.json",
+    tag: "",
+    sha256: "0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39",
+    size: 17_082_730,
+    upstream: "https://huggingface.co/Xenova/multilingual-e5-small/resolve/761b726dd34fb83930e26aab4e9ac3899aa1fa78/tokenizer.json",
+    save_as: crate::meaning::TOKENIZER,
+    keep: &[],
+};
+
+pub fn meaning_ready(models: &Path) -> bool {
+    is_ready(models, &MEANING) && is_ready(models, &MEANING_WORDS)
+}
 
 /// What the user chose that decides which models are needed.
 #[derive(Clone, Debug, Default)]
@@ -142,6 +190,8 @@ pub struct Want {
     /// The language listened for; empty = found by itself.
     pub lang: String,
     pub strong_noise: bool,
+    /// S5 (fetched by "setup --meaning"; never needed for the voice to start).
+    pub meaning: bool,
 }
 
 pub fn is_parakeet_lang(lang: &str) -> bool {
@@ -166,6 +216,10 @@ pub fn items(w: &Want) -> Vec<&'static Item> {
     }
     if w.strong_noise {
         v.push(&DPDFNET);
+    }
+    if w.meaning {
+        v.push(&MEANING);
+        v.push(&MEANING_WORDS);
     }
     v
 }
@@ -205,7 +259,7 @@ pub fn setup(models: &Path, mirror: &str, w: &Want, emit: &dyn Fn(serde_json::Va
         // "+" in a file name ("CAM++") is written %2B in the address, as the release pages write it.
         let name = item.file.replace('+', "%2B");
         let mirror_url = format!("{}{}", mirror.trim_end_matches('/').to_string() + "/", name);
-        let upstream_url = format!("{UPSTREAM}{}/{}", item.tag, name);
+        let upstream_url = if item.upstream.is_empty() { format!("{UPSTREAM}{}/{}", item.tag, name) } else { item.upstream.to_string() };
         let mut last_err = String::new();
         let mut got = false;
         for (from, url) in [("jagnar.com", mirror_url.as_str()), ("upstream", upstream_url.as_str())] {
@@ -230,7 +284,8 @@ pub fn setup(models: &Path, mirror: &str, w: &Want, emit: &dyn Fn(serde_json::Va
         let _ = fs::remove_dir_all(&dest);
         fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
         if item.keep.is_empty() {
-            fs::rename(&part, dest.join(item.file)).map_err(|e| e.to_string())?;
+            let keep_as = if item.save_as.is_empty() { item.file } else { item.save_as };
+            fs::rename(&part, dest.join(keep_as)).map_err(|e| e.to_string())?;
         } else {
             unpack(&part, &dest, item)?;
             let _ = fs::remove_file(&part);

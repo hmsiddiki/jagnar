@@ -3,16 +3,19 @@
 //! down. Jagnar's background part starts it and talks to it over stdin/stdout (see run.rs).
 //!
 //!   jagnar-voice version
-//!   jagnar-voice setup  --models DIR [--mirror URL] [--extended] [--lang L] [--noise strong]   fetch the models
-//!                       (JSON progress lines); the extended listener's models depend on the language
+//!   jagnar-voice setup  --models DIR [--mirror URL] [--extended] [--lang L] [--noise strong] [--meaning]
+//!                       fetch the models (JSON progress lines); the extended listener's models depend on the
+//!                       language; --meaning adds the model for deciding simple things on this computer (S5)
 //!   jagnar-voice run    --models DIR [--settings JSON] [--input-wav FILE] [--no-speaker]
 //!   jagnar-voice say    --models DIR [--settings JSON] [--out FILE] TEXT
 //!   jagnar-voice hear   --models DIR [--settings JSON] FILE
 //!   jagnar-voice devices
+//!   jagnar-voice match  --models DIR --choices FILE TEXT   S5 scores for each choice (development: thresholds)
 
 mod audio;
 mod cloud;
 mod engine;
+mod meaning;
 mod models;
 mod run;
 mod spot;
@@ -33,6 +36,8 @@ fn main() {
     let mut extended = false;
     let mut lang: Option<String> = None;
     let mut noise = String::new();
+    let mut meaning = false;
+    let mut choices: Option<PathBuf> = None;
     let mut out_file = None;
     let mut rest: Vec<String> = Vec::new();
     let mut i = 1;
@@ -65,6 +70,11 @@ fn main() {
             }
             "--no-speaker" => no_speaker = true,
             "--extended" => extended = true,
+            "--meaning" => meaning = true,
+            "--choices" => {
+                choices = next.map(PathBuf::from);
+                i += 1;
+            }
             "--lang" => {
                 lang = Some(next.unwrap_or_default());
                 i += 1;
@@ -81,6 +91,7 @@ fn main() {
         extended,
         lang: lang.clone().unwrap_or_else(|| settings.listen_lang.clone()),
         strong_noise: noise == "strong",
+        meaning,
     };
     let need_models = || models.clone().unwrap_or_else(|| fail("--models DIR is needed"));
     let result = match cmd.as_str() {
@@ -109,7 +120,8 @@ fn main() {
         "say" => run::say(&need_models(), &rest.join(" "), &settings, out_file.as_deref()),
         "hear" if rest.is_empty() => Err("a sound file is needed".into()),
         "hear" => run::hear(&need_models(), &rest.iter().map(PathBuf::from).collect::<Vec<_>>(), &settings),
-        _ => Err(format!("unknown command {cmd:?} (version, devices, status, setup, run, say, hear)")),
+        "match" => match_cmd(&need_models(), choices.as_deref(), &rest.join(" ")),
+        _ => Err(format!("unknown command {cmd:?} (version, devices, status, setup, run, say, hear, match)")),
     };
     if let Err(e) = result {
         fail(&e);
@@ -119,4 +131,22 @@ fn main() {
 fn fail(msg: &str) -> ! {
     run::emit(json!({"ev": "error", "msg": msg, "fatal": true}));
     std::process::exit(1);
+}
+
+/// S5 thresholds by hand: every choice's score for one sentence, best first, and the decision with the usual numbers.
+fn match_cmd(models: &std::path::Path, choices: Option<&std::path::Path>, text: &str) -> Result<(), String> {
+    let file = choices.ok_or("--choices FILE is needed")?;
+    let list: Vec<meaning::Choice> =
+        serde_json::from_str(&std::fs::read_to_string(file).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let mut m = meaning::Meaning::load(models)?;
+    let started = std::time::Instant::now();
+    let mut scores = m.scores(text, &list)?;
+    let first_ms = started.elapsed().as_millis() as u64;
+    let again = std::time::Instant::now();
+    m.scores(text, &list)?;
+    let warm_ms = again.elapsed().as_millis() as u64;
+    let pick = meaning::decide(scores.clone(), meaning::MIN, meaning::GAP);
+    scores.sort_by(|a, b| b.1.total_cmp(&a.1));
+    run::emit(json!({"ev": "match", "text": text, "pick": pick.id, "scores": scores, "first_ms": first_ms, "warm_ms": warm_ms}));
+    Ok(())
 }

@@ -139,6 +139,21 @@ enum Cmd {
         groq: String,
     },
     Config(Settings),
+    /// S5: which of the choices what was said means, if it is sure ({"ev":"meaning"} answers; meaning.rs).
+    Meaning {
+        #[serde(default)]
+        id: String,
+        text: String,
+        choices: Vec<crate::meaning::Choice>,
+        #[serde(default)]
+        min: Option<f32>,
+        #[serde(default)]
+        gap: Option<f32>,
+    },
+    /// S5: the choices made ready while the user is still talking.
+    MeaningWarm {
+        choices: Vec<crate::meaning::Choice>,
+    },
     Quit,
 }
 
@@ -233,7 +248,8 @@ pub fn noise_of(s: &Settings, models: &Path) -> audio::Noise {
 
 /// The models the settings need.
 pub fn want_of(s: &Settings) -> crate::models::Want {
-    crate::models::Want { extended: s.listener == "extended", lang: s.listen_lang.clone(), strong_noise: s.noise == "strong" }
+    // The meaning model (S5) is never needed to start: without it every sentence goes to the model.
+    crate::models::Want { extended: s.listener == "extended", lang: s.listen_lang.clone(), strong_noise: s.noise == "strong", meaning: false }
 }
 
 /// Tests (`keep_heard`): a piece of speech kept as a sound file; its name is said, with what was heard when known.
@@ -260,6 +276,8 @@ pub fn run(opts: Options) -> Result<(), String> {
     let warm = warm_for();
     let mut vad = Vad::new(&models, s.end_silence)?;
     let mut spot = spotter(&models, &s.wake_name);
+    // S5: loaded on the first question of a talk, on its own thread.
+    let meaning = crate::meaning::spawn(models.clone());
 
     let (tx, rx): (Sender<Msg>, Receiver<Msg>) = mpsc::channel();
     {
@@ -529,6 +547,19 @@ pub fn run(opts: Options) -> Result<(), String> {
                 }
                 s = n;
                 emit(json!({"ev": "config", "ok": true}));
+            }
+            Msg::Cmd(Cmd::Meaning { id, text, choices, min, gap }) => {
+                let ask = crate::meaning::Ask::Match {
+                    id,
+                    text,
+                    choices,
+                    min: min.unwrap_or(crate::meaning::MIN),
+                    gap: gap.unwrap_or(crate::meaning::GAP),
+                };
+                let _ = meaning.send(ask);
+            }
+            Msg::Cmd(Cmd::MeaningWarm { choices }) => {
+                let _ = meaning.send(crate::meaning::Ask::Warm(choices));
             }
             Msg::Cmd(Cmd::More { id, text, last }) => {
                 // Only for the answer being spoken now; one cut off or replaced lets it go.
