@@ -1416,7 +1416,7 @@
             model={defaultPlannerModel(provider)}
             agentId={provider.id}
             name="check"
-            autoRead
+            autoRead={!!settings.value.readRunQuestions}
             onverdict={chatVerdict}
           />
         {/if}
@@ -1685,7 +1685,7 @@
                 model={defaultPlannerModel(provider)}
                 agentId={provider.id}
                 single
-                autoRead
+                autoRead={!!settings.value.readRunQuestions}
                 name={`held-${project.id}-${heldKey(s)}-${shortHash(heldQuestion(s))}`}
                 onverdict={(q) => heldVerdict(s, q)}
               />

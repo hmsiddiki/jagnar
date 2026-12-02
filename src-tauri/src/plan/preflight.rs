@@ -234,6 +234,9 @@ pub fn preflight_prompt(file: &str, steps: &[PreflightStep], known: &Known) -> S
         format!("Before an unattended run of {file}, read these open steps and the files they will change (read-only: open as"),
         "many as you need, but take minutes, not a step's work) and list".into(),
         "what the run will need from the owner, so the owner answers once and the run then goes on alone. Change nothing.".into(),
+        // Gate re-run 2026-12-03 (same lines as preflight.ts): the check searched the owner's private memory folders.
+        "Read inside this project and the folders the steps name only; never search other folders (other projects, the".into(),
+        "owner's home or private notes) to find something a step mentions: what the steps say is enough for this list.".into(),
         String::new(),
         "Already known:".into(),
         format!(

@@ -50,8 +50,8 @@
     /** Tells this chat's microphone apart from the others. */
     name?: string;
     onverdict?: (q: AskQuestion) => void;
-    /** Owner 2026-12-03: a talk reads aloud by itself only in the run panel of the plan on screen, only when Settings,
-     * Voice allows it (readRunQuestions), and only the one in view; elsewhere only its speaker button reads. */
+    /** Owner 2026-12-03: a talk reads aloud by itself only when its place allows it in Settings, Voice (the run panel
+     * of the plan on screen, or the Inbox), and only the one in view; otherwise only its speaker button reads. */
     autoRead?: boolean;
   } = $props();
 
@@ -68,7 +68,7 @@
   let clicked = $state(false);
   /** Its speaker button turned it off (also when Settings would read it). */
   let muted = $state(false);
-  const aloud = $derived(!muted && (clicked || (autoRead && !!settings.value.readRunQuestions)));
+  const aloud = $derived(!muted && (clicked || autoRead));
 
   let open = $derived(questions.filter((q) => !q.verdict));
   let settledBefore = $derived(questions.filter((q) => q.verdict && q.settledBefore));
@@ -92,7 +92,7 @@
   let root = $state<HTMLDivElement | null>(null);
   $effect(() => {
     const el = root;
-    if (!el || !autoRead || !settings.value.readRunQuestions || typeof IntersectionObserver === "undefined") return;
+    if (!el || !autoRead || typeof IntersectionObserver === "undefined") return;
     let done = false;
     const seen = new IntersectionObserver(
       (entries) => {

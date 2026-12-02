@@ -77,6 +77,8 @@ export interface Settings {
   startOfferOff: boolean;
   /** The run questions' chat reads its lines out loud (the speaker button in Before the run and the Inbox). */
   readRunQuestions: boolean;
+  /** Questions in the Inbox read themselves aloud (the one in view), owner 2026-12-03; off by default. */
+  readInboxQuestions: boolean;
   /** O1-S: this machine's answer to "Set up like another device?": "" not asked yet, "no", or "done". */
   setupOffer: "" | "no" | "done";
   /** Per project: job type -> model to start steps of that kind on. */
@@ -262,6 +264,7 @@ const DEFAULTS: Settings = {
   monthlyBudgetUsd: 0,
   startOfferOff: false,
   readRunQuestions: false,
+  readInboxQuestions: false,
   setupOffer: "",
   rules: {},
   masters: [],
@@ -423,6 +426,7 @@ export function parseSettings(json: string | null): Settings {
     }
   if (typeof raw.startOfferOff === "boolean") s.startOfferOff = raw.startOfferOff;
   if (typeof raw.readRunQuestions === "boolean") s.readRunQuestions = raw.readRunQuestions;
+  if (typeof raw.readInboxQuestions === "boolean") s.readInboxQuestions = raw.readInboxQuestions;
   if (raw.setupOffer === "no" || raw.setupOffer === "done") s.setupOffer = raw.setupOffer;
   if (typeof raw.monthlyBudgetUsd === "number" && Number.isFinite(raw.monthlyBudgetUsd))
     s.monthlyBudgetUsd = Math.min(100000, Math.max(0, raw.monthlyBudgetUsd));

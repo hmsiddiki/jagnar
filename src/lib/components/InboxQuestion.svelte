@@ -82,6 +82,7 @@
       single
       name={`inbox-${item.id}`}
       onverdict={(q) => void settled(q)}
+      autoRead={!!settings.value.readInboxQuestions}
     />
   {:else if item.form?.text}
     <textarea

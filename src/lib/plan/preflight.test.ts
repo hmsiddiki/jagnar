@@ -531,6 +531,7 @@ describe("setup is only what the owner must do by hand", () => {
     const p = preflightPrompt("P.md", [], { secrets: [], testCommand: "", previewUrl: "", notes: [] });
     expect(p).toContain("Setup only for what the owner must do by hand");
     expect(p).toContain("Never ask whether a step should wait for earlier ones");
+    expect(p).toContain("never search other folders (other projects, the\nowner's home or private notes)");
     expect(p).toContain(
       "test accounts\nand test data on a local or copy site, and the order of the plan's own steps are the run's own work",
     );

@@ -269,6 +269,20 @@
       </label>
       <label class="row check">
         <span>
+          <strong>Read Inbox questions aloud</strong>
+          <span class="muted"
+            >When the Inbox is open, the question in view reads itself; needs the voice assistant on. Off: only its
+            speaker button reads it.</span
+          >
+        </span>
+        <input
+          type="checkbox"
+          checked={!!settings.value.readInboxQuestions}
+          onchange={(e) => void settings.set("readInboxQuestions", e.currentTarget.checked)}
+        />
+      </label>
+      <label class="row check">
+        <span>
           <strong>Decide simple things on this computer</strong>
           <span class="muted"
             >"Stop", "go on", "open the Inbox", "what time is it": understood here in any language and done at once,

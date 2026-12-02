@@ -121,6 +121,10 @@ export function preflightPrompt(
     `Before an unattended run of ${file}, read these open steps and the files they will change (read-only: open as`,
     "many as you need, but take minutes, not a step's work) and list",
     "what the run will need from the owner, so the owner answers once and the run then goes on alone. Change nothing.",
+    // Gate re-run 2026-12-03: the check went through the owner's private agent memory folders to find notes a step
+    // mentioned.
+    "Read inside this project and the folders the steps name only; never search other folders (other projects, the",
+    "owner's home or private notes) to find something a step mentions: what the steps say is enough for this list.",
     "",
     "Already known:",
     `- Project secrets (environment variables every step gets): ${known.secrets.join(", ") || "none"}`,

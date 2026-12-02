@@ -1825,8 +1825,12 @@ impl Master {
     }
 
     /// O4: the voice starts with Jagnar when it was left on (This PC only).
+    /// A test build from the source tree does not start it by itself (owner 2026-12-03: a test window beside the
+    /// installed Jagnar read questions aloud); turning it on by hand still works, and JAGNAR_TEST_VOICE=1 starts it.
     pub fn voice_start_if_on(&self) {
-        if self.app_data && self.voice_settings()["on"] == true {
+        let test_build =
+            crate::data_location::from_source() && std::env::var_os("JAGNAR_TEST_VOICE").is_none();
+        if self.app_data && !test_build && self.voice_settings()["on"] == true {
             self.voice_turn_on();
         }
     }
