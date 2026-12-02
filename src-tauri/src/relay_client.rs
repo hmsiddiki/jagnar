@@ -1,5 +1,5 @@
 //! Both ends of a relay connection (Milestone 20). A handler (the laptop or phone) pairs with a code and opens
-//! encrypted sessions; a master (the computer being reached) stays connected to the relay, answers pairings, and serves
+//! encrypted sessions; a master (the computer                     let stuck = link_stuck(i.config.enabled, i.connected, i.beat.map(|b| b.elapsed()));eing reached) stays connected to the relay, answers pairings, and serves
 //! each session with the same commands as over SSH (master.rs), keeping an activity log and a way to stop everything.
 
 use crate::relay::{
@@ -233,6 +233,15 @@ pub const OWN_PORT: &str = "own port";
 pub const THROUGH_SAVED: &str = "443";
 /// How long the own port gets before the saved address is tried.
 const DIRECT_TRY: Duration = Duration::from_secs(3);
+/// How often the watchdog looks at the link thread, and how long it may stay quiet while nothing is connected.
+const WATCH_EVERY: Duration = Duration::from_secs(60);
+const STUCK_AFTER: Duration = Duration::from_secs(180);
+
+/// The link thread is stuck: remote access is on, nothing is connected, and it has not come round for a while.
+fn link_stuck(enabled: bool, connected: bool, quiet_for: Option<Duration>) -> bool {
+    enabled && !connected && quiet_for.is_none_or(|q| q > STUCK_AFTER)
+}
+
 /// A port that did not answer is left alone this long (a network that blocks it costs 3 s once, not every time).
 const SKIP_BLOCKED: i64 = 6 * 3600;
 /// The saved address gets this long to connect and shake hands (it had no limit: a dead network hung the link).
@@ -1055,6 +1064,9 @@ struct Inner {
     generation: u64,
     /// 24rl F3: what the relay last said about today's use.
     usage: Option<Usage>,
+    /// The link thread's last sign of life (owner 2026-12-03: Home PC's link dropped with the home internet and
+    /// never came back, the laptop saw "not online" for hours).
+    beat: Option<Instant>,
 }
 
 /// The master's relay side, shared by its link thread, its sessions and the commands that manage it.
@@ -1064,6 +1076,8 @@ pub struct RelayMaster {
     file: PathBuf,
     /// S3: the port this master takes direct links on (once listening; None before, or when no port was free).
     direct_port: Mutex<Option<Option<u16>>>,
+    /// The watchdog thread is running (one per master).
+    watching: AtomicBool,
 }
 
 impl crate::direct::Sessions for RelayMaster {
@@ -1166,6 +1180,7 @@ impl RelayMaster {
             outbox: Mutex::new(None),
             file,
             direct_port: Mutex::new(None),
+            watching: AtomicBool::new(false),
         })
     }
 
@@ -1310,8 +1325,66 @@ impl RelayMaster {
             return;
         }
         self.listen_direct();
+        self.beat();
+        self.watch(&master);
         let me = self.clone();
         std::thread::spawn(move || me.run(generation, master));
+    }
+
+    /// The link thread is alive (its loop came round).
+    fn beat(&self) {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).beat = Some(Instant::now());
+    }
+
+    /// Owner 2026-12-03: after a home internet blip the link never came back and nothing said why. A line per change
+    /// goes to relay.log beside relay.json (kept small), so the next time shows what happened.
+    fn note(&self, what: &str) {
+        use std::io::Write;
+        let path = self.file.with_file_name("relay.log");
+        if std::fs::metadata(&path).is_ok_and(|m| m.len() > 256 * 1024) {
+            let _ = std::fs::rename(&path, path.with_extension("log.old"));
+        }
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
+            let at = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let _ = writeln!(f, "{at} {what}");
+        }
+    }
+
+    /// A link thread that stopped coming round (stuck in a lookup or a connect after the network went away) while
+    /// remote access is on and nothing is connected: a new link is started in its place (the old one gives way).
+    fn watch(self: &Arc<Self>, master: &Arc<crate::master::Master>) {
+        if self.watching.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let (me, master) = (Arc::downgrade(self), Arc::downgrade(master));
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(WATCH_EVERY);
+                let (Some(me), Some(master)) = (me.upgrade(), master.upgrade()) else {
+                    return;
+                };
+                let stuck = {
+                    let mut i = me.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    let stuck =
+                        link_stuck(i.config.enabled, i.connected, i.beat.map(|b| b.elapsed()));
+                    if stuck {
+                        i.generation += 1;
+                    }
+                    stuck
+                };
+                if stuck {
+                    me.note("the link stopped coming round: started a new one");
+                    me.start(master);
+                }
+            }
+        });
     }
 
     fn current(&self, generation: u64) -> bool {
@@ -1326,9 +1399,11 @@ impl RelayMaster {
     fn run(self: Arc<Self>, generation: u64, master: Arc<crate::master::Master>) {
         let mut wait = Duration::from_secs(1);
         while self.current(generation) {
+            self.beat();
             match self.connected_loop(generation, &master) {
                 Ok(()) => return,
                 Err(e) => {
+                    self.note(&format!("link ended: {e}"));
                     // rl1: the sessions went with the link (the relay forgets them too), so they end here as
                     // well; the devices connect again on their own.
                     let ended: Vec<String> = {
@@ -1397,6 +1472,7 @@ impl RelayMaster {
             if ended.load(Ordering::SeqCst) {
                 break Err("The connection to the relay ended.".to_string());
             }
+            self.beat();
             match link.poll() {
                 Ok(Some(m)) => {
                     if let Err(e) = self.on_message(m, &tx, master) {
@@ -1422,6 +1498,7 @@ impl RelayMaster {
             Msg::Welcome {
                 master_id, secret, ..
             } => {
+                self.note("connected");
                 let mut i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                 i.connected = true;
                 i.error.clear();
@@ -2142,6 +2219,31 @@ mod tests {
     }
 
     /// rl1: a relay that says nothing at all (not even a pong) counts as gone on the client's side too.
+    /// Owner 2026-12-03: Home PC's link dropped with the home internet and never came back. The watchdog starts a new
+    /// one when the link thread is quiet while remote access is on and nothing is connected; never while connected,
+    /// never when remote access is off, never while it is still coming round.
+    #[test]
+    fn a_quiet_link_thread_with_nothing_connected_is_started_again() {
+        let long = Some(STUCK_AFTER + Duration::from_secs(1));
+        assert!(link_stuck(true, false, long));
+        assert!(link_stuck(true, false, None));
+        assert!(!link_stuck(true, true, long));
+        assert!(!link_stuck(false, false, long));
+        assert!(!link_stuck(true, false, Some(Duration::from_secs(30))));
+    }
+
+    #[test]
+    fn link_changes_go_to_a_small_log_beside_the_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let rm = RelayMaster::open(dir.path());
+        rm.note("connected");
+        rm.note("link ended: read failed");
+        let log = std::fs::read_to_string(dir.path().join("relay.log")).unwrap();
+        let lines: Vec<&str> = log.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].ends_with(" connected") && lines[1].ends_with(" link ended: read failed"));
+    }
+
     #[test]
     fn a_relay_that_stopped_answering_ends_the_link() {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
