@@ -5,6 +5,7 @@
    * release build nothing else shows the browser's menu, and its reload keys do nothing.
    */
   import { tick } from "svelte";
+  import { nativeSpellingMenu } from "$lib/spelling";
   import { clipboardText, contextMenu, copyText, type MenuItem } from "$lib/stores/contextMenu.svelte";
   import { platform } from "$lib/platform.svelte";
   import { keysFor } from "$lib/shortcuts";
@@ -83,6 +84,8 @@
     if (e.defaultPrevented) return;
     const t = e.target as HTMLElement;
     const field = t.closest("input, textarea") as HTMLInputElement | HTMLTextAreaElement | null;
+    // Spelling: the browser's own menu has the fixes for a misspelled word (a page cannot read them).
+    if (nativeSpellingMenu(field)) return;
     if (field && !["checkbox", "radio", "range", "button", "submit", "file", "color"].includes(field.type)) {
       textMenu(e, field);
       return;

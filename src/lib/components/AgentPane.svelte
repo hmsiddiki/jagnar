@@ -1,6 +1,7 @@
 <script lang="ts">
   import { runVoiceAction } from "$lib/voiceActions";
   import { contextMenu, copyText } from "$lib/stores/contextMenu.svelte";
+  import { nativeSpellingMenu } from "$lib/spelling";
   import AttachMenu from "./AttachMenu.svelte";
   import { clipboardFiles, pasteMayHoldPicture, pastedAttachments, pngFile } from "$lib/agent/paste";
   import ChatImage from "./ChatImage.svelte";
@@ -193,6 +194,8 @@
   /** Right-click in the message box: cut, copy, and paste that also takes images (like Ctrl+V). */
   function boxMenu(e: MouseEvent) {
     const box = agent.input;
+    // The browser's own menu: the fixes for a misspelled word, Cut/Copy/Paste (pasted images still come in by paste).
+    if (nativeSpellingMenu(box)) return;
     const picked = box ? agent.draft.slice(box.selectionStart, box.selectionEnd) : "";
     contextMenu.show(e, [
       [
