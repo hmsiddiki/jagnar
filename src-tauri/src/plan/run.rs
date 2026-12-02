@@ -1323,8 +1323,8 @@ impl<'a> Loop<'a> {
                 String::new()
             } else {
                 format!(
-                    "This run was allowed to write in {} (outside the project); later runs are not. To keep it, add it \
-                     under the plan's Run rules (Change).",
+                    "This run was allowed to write in {} (outside the project); later runs are not unless you keep it \
+                     (asked in the Inbox).",
                     allowed.join(", ")
                 )
             };
@@ -1347,6 +1347,27 @@ impl<'a> Loop<'a> {
                 form: None,
                 source: None,
             });
+            // Owner 2026-12-03: keeping a run's permission for later runs is one click.
+            if !allowed.is_empty() {
+                let _ = self.env.inbox_add(&NewItem {
+                    kind_of: "answer".into(),
+                    kind: "run".into(),
+                    title: format!(
+                        "{project}keep \"may write in {}\" for later runs?",
+                        allowed.join(", ")
+                    ),
+                    text: "You allowed this folder outside the project during the run; it was this run's only. Keep \
+                           it: later runs of this project may write there too."
+                        .into(),
+                    key: Some(format!("write-dirs:{}:{}", self.env.project_id(), self.run.id)),
+                    open: Some(self.open_plan()),
+                    form: Some(json!({"choices": [
+                        {"id": "keep", "label": "Keep it"},
+                        {"id": "later", "label": "Not now"}
+                    ]})),
+                    source: Some(json!({"kind": "write-dirs", "dirs": allowed})),
+                });
+            }
         }
     }
 
@@ -5151,6 +5172,31 @@ pub fn on_answer(env: &dyn RunEnv, item: &crate::inbox::InboxItem) {
             })
             .unwrap_or_default();
         env.memory_approve(&ids);
+    }
+    // Owner 2026-12-03: "Keep it" makes a folder a run was allowed to write in the project's for later runs too.
+    if kind == Some("write-dirs")
+        && choice == Some("keep")
+        && let Ok(mut s) = env.project_settings()
+    {
+        let dirs = item
+            .source
+            .as_ref()
+            .and_then(|s| s.get("dirs"))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        for d in dirs.iter().filter_map(Value::as_str) {
+            if let Some(dir) = crate::run_rules::writable_dir(d)
+                && !s
+                    .run_rules
+                    .write_dirs
+                    .iter()
+                    .any(|x| x.eq_ignore_ascii_case(&dir))
+            {
+                s.run_rules.write_dirs.push(dir);
+            }
+        }
+        let _ = env.set_project_settings(&s);
     }
     if kind == Some("changes-from")
         && choice == Some("jagnar")

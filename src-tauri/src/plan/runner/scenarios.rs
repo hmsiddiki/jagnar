@@ -4196,3 +4196,71 @@ fn baseline_every_run_keeps_a_return_point_before_its_first_step_and_closes_it_a
         r.decisions
     );
 }
+
+/// Owner 2026-12-03: a folder allowed in a step's talk is this run's: the project does not keep it, the end asks in
+/// the Inbox, and "Keep it" makes it the project's for later runs.
+#[test]
+fn a_folder_allowed_in_a_steps_talk_is_the_runs_and_kept_only_with_one_click() {
+    let env = world("# Plan\n\n- [ ] **2a. Add the web server rule**\n");
+    let allowed = tempfile::tempdir().unwrap();
+    let dir = allowed.path().to_string_lossy().replace('\\', "/");
+    let answer = format!(
+        r#"{{"intent": "act", "instruction": "Add the rule there.", "allowWrite": "{dir}/"}}"#
+    );
+    env.set_agent(move |c| {
+        let title = c.title.unwrap_or("");
+        if title.starts_with("Your answer") {
+            return says(&answer);
+        }
+        if planner(c) {
+            return ok_review(c);
+        }
+        c.env.mark(FILE, "2a", 'x');
+        AgentReply::default()
+    });
+    let running = Run::start(
+        env.clone(),
+        FILE,
+        RunOptions {
+            replan: false,
+            wait_before: extra(
+                "2a",
+                "it needs to write the rule into the web server's settings, outside the project",
+            ),
+            ..options()
+        },
+        stop_button(),
+    );
+    wait_until("the question never came", &|| open_question(&env).is_some());
+    let q = open_question(&env).unwrap();
+    env.answer(
+        q.key.as_deref().unwrap(),
+        json!({"choice": "go", "text": "yes, write it there"}),
+    );
+    let r = running.wait();
+    assert_eq!(r.status, RunStatus::Done);
+    assert!(
+        env.settings().run_rules.write_dirs.is_empty(),
+        "the project does not keep it by itself"
+    );
+    let keep = env
+        .inbox()
+        .into_iter()
+        .find(|i| {
+            i.key
+                .as_deref()
+                .is_some_and(|k| k.starts_with("write-dirs:"))
+        })
+        .expect("the end asks whether to keep it");
+    assert!(keep.title.contains("for later runs?"), "{}", keep.title);
+    let mut answered = keep.clone();
+    answered.status = "answered".into();
+    answered.answer = Some(json!({"choice": "keep"}));
+    crate::plan::run::on_answer(&*env, &answered);
+    let kept = env.settings().run_rules.write_dirs;
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert!(
+        kept[0].trim_end_matches('/').eq_ignore_ascii_case(&dir),
+        "{kept:?}"
+    );
+}
