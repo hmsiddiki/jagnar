@@ -174,6 +174,9 @@
   // A run that goes on in its copy: the copy's plan says which steps are open.
   let stepsPlan = $derived(goingOn?.plan ? parsePlan(goingOn.plan) : plan);
   let openSteps = $derived(stepsPlan.steps.filter((s) => s.status !== "x" && s.status !== "!"));
+  // A blocked step answered "Try again" is the next run's work: Start stays on for it (gate re-run 2026-12-03, step 6
+  // blocked on the copy greyed out "Check and start").
+  let startable = $derived(openSteps.length > 0 || stepsPlan.steps.some((s) => s.status === "!"));
   let fromLine = $state(-1);
   let onlyOne = $state(false);
   /** Which steps by number ("2-6, 10-15"); empty: from the start step to the end (24f). */
@@ -1504,7 +1507,7 @@
     {/if}
     <div class="row">
       <span class="spacer"></span>
-      <button type="submit" class="primary" disabled={openSteps.length === 0 || !!rangeError || readingAnswers}
+      <button type="submit" class="primary" disabled={!startable || !!rangeError || readingAnswers}
         >{#if checking}<LoaderCircle size={13} class="spin" /> Checking…{:else if readingAnswers}<LoaderCircle
             size={13}
             class="spin"
