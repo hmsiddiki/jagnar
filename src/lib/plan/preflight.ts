@@ -201,7 +201,12 @@ export function parsePreflight(text: string): Preflight {
   const arr = (v: unknown) =>
     Array.isArray(v) ? (v as Record<string, unknown>[]).filter((x) => x && typeof x === "object") : [];
   // A placeholder in place of the words (seen: "<<ccr:0bd3c8834676,string,348B>>") is no text: never shown to the owner.
-  const str = (v: unknown) => (typeof v === "string" && !PLACEHOLDER.test(v.trim()) ? clipReason(v.trim()) : "");
+  const textOf = (v: unknown, n: number) =>
+    typeof v === "string" && !PLACEHOLDER.test(v.trim()) ? clipReason(v.trim(), n) : "";
+  // One argument only: it is used as .map(str), which passes the index second.
+  const str = (v: unknown) => textOf(v, 300);
+  // What the owner answers is never cut short: a question cut at 300 lost its actual ask ("Where are...").
+  const full = (v: unknown) => textOf(v, 2000);
   const okName = (n: string) => /^[A-Za-z_][A-Za-z0-9_]{0,99}$/.test(n);
   return {
     secrets: arr(raw.secrets)
@@ -217,12 +222,12 @@ export function parsePreflight(text: string): Preflight {
       .slice(0, 8),
     questions: arr(raw.questions)
       .map((q) => {
-        const recommended = str(q.recommended);
+        const recommended = full(q.recommended);
         // Unsorted, a question with no recommended answer needs the owner; one with an answer Jagnar can decide.
         const sort = sortOf(q.sort, recommended ? "decide" : "you");
         return {
           step: str(q.step),
-          question: str(q.question),
+          question: full(q.question),
           // Nothing to go ahead with: only the owner can answer it.
           sort: !recommended ? ("you" as const) : sort,
           recommended,

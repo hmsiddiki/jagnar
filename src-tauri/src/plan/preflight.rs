@@ -314,6 +314,15 @@ fn text(v: &Value) -> String {
         .unwrap_or_default()
 }
 
+/// What the owner answers (a question, its recommended answer): never cut short; a question cut at 300 lost its
+/// actual ask (real run 2026-12-02). Same as the window's `full`.
+fn text_long(v: &Value) -> String {
+    v.as_str()
+        .filter(|s| !is_placeholder(js::trim(s)))
+        .map(|s| clip_reason(js::trim(s), 2000))
+        .unwrap_or_default()
+}
+
 /// A command (the end check): kept whole, never cut with "…" (a cut command can never run, found on a real run
 /// 2026-11-28); one longer than 2000 characters is dropped instead.
 fn command(v: &Value) -> String {
@@ -404,7 +413,7 @@ pub fn parse_preflight(answer: &str) -> Preflight {
         questions: items(field("questions"))
             .into_iter()
             .map(|q| {
-                let recommended = text(&q["recommended"]);
+                let recommended = text_long(&q["recommended"]);
                 // Unsorted, a question with no recommended answer needs the owner; one with an answer Jagnar decides.
                 let sort = sort_of(
                     &q["sort"],
@@ -416,7 +425,7 @@ pub fn parse_preflight(answer: &str) -> Preflight {
                 );
                 PreflightQuestion {
                     step: text(&q["step"]),
-                    question: text(&q["question"]),
+                    question: text_long(&q["question"]),
                     // Nothing to go ahead with: only the owner can answer it.
                     sort: if recommended.is_empty() {
                         AskSort::You
@@ -1251,6 +1260,20 @@ mod tests {
         let huge =
             json!({"endCheck": {"step": "5", "check": "y".repeat(2500), "why": "w"}}).to_string();
         assert!(parse_preflight(&huge).end_check.is_none());
+    }
+
+    /// Found on a real run 2026-12-02: a question longer than 300 characters was cut before its ask ("Where
+    /// are..."), so the owner could not answer it and the run could not go on.
+    #[test]
+    fn baseline_a_long_question_and_its_recommended_answer_are_kept_whole() {
+        let question = format!(
+            "Steps 1 to 6 must keep the core reference notes up to date, {}but those notes are kept outside this project. Where are they, and may the run update them there?",
+            "the map of the core, the sign-in and roles notes, the subsystem notes, ".repeat(4)
+        );
+        let recommended = format!("Give the folder of the reference notes {}and allow updates there.", "x ".repeat(200));
+        let got = parse(json!({"questions": [{"step": "1", "question": question, "sort": "you", "recommended": recommended}]}));
+        assert_eq!(got.questions[0].question, question);
+        assert_eq!(got.questions[0].recommended, recommended);
     }
 
     fn parse(v: Value) -> Preflight {

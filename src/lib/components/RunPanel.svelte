@@ -1288,7 +1288,7 @@
             Choices the steps leave open (kept as notes for this plan; left empty, the run waits there):
           </p>
           {#each check.questions as q, i (i)}
-            <label class="row-input"
+            <label class="row-input question"
               ><span
                 ><strong>{q.step}</strong>
                 {q.question}
@@ -1298,17 +1298,31 @@
                     title="Your answer goes into This project memory, so later plans and checks do not ask again"
                   >
                     · kept for the project</span
-                  >{/if}{#if q.because}<span class="dim">{" "}{q.because}</span>{/if}</span
+                  >{/if}{#if q.because}<span class="dim">{" "}{q.because}</span>{/if}{#if q.recommended}<span
+                    class="recommended"
+                    ><span class="dim">Recommended:</span>
+                    {q.recommended}{#if (answers[i] ?? "") !== q.recommended}{" "}<button
+                        type="button"
+                        class="link"
+                        onclick={(e) => {
+                          // Inside the label: the click must not also land in the answer box.
+                          e.preventDefault();
+                          answers[i] = q.recommended;
+                          answersTouched[i] = true;
+                          answerChanged();
+                        }}>Use this</button
+                      >{/if}</span
+                  >{/if}</span
               >
-              <input
-                type="text"
-                placeholder={q.recommended ? `recommended: ${q.recommended}` : "your answer"}
+              <textarea
+                rows={Math.min(6, Math.max(1, Math.ceil((answers[i] ?? "").length / 90)))}
+                placeholder={q.recommended ? "your answer (or Use this above)" : "your answer"}
                 bind:value={answers[i]}
                 oninput={() => {
                   answersTouched[i] = true;
                   answerChanged();
                 }}
-              /></label
+              ></textarea></label
             >
           {/each}
         {/if}
@@ -2121,6 +2135,29 @@
   .secret input {
     max-width: 420px;
     margin-top: 4px;
+  }
+
+  /* A question and its recommended answer are read in full; the answer box goes under them at full width. */
+  .row-input.question {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
+  }
+
+  .row-input .recommended {
+    display: block;
+    margin-top: 2px;
+  }
+
+  .row-input textarea {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 4px 8px;
+    border: 1px solid var(--qx-border);
+    border-radius: 6px;
+    background: var(--qx-bg-panel);
+    color: var(--qx-text);
+    font: inherit;
+    resize: vertical;
   }
 
   .row-input input,

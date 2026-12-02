@@ -274,6 +274,18 @@ describe("the check before a run", () => {
     expect(p).toContain("Change nothing");
   });
 
+  // Found on a real run 2026-12-02: a question longer than 300 characters lost its actual ask ("Where are...").
+  it("baseline: a long question and its recommended answer are kept whole", () => {
+    const question =
+      "Steps 1 to 6 must keep the core reference notes up to date, " +
+      "the map of the core, the sign-in and roles notes, the subsystem notes, ".repeat(4) +
+      "but those notes are kept outside this project. Where are they, and may the run update them there?";
+    const recommended = "Give the folder of the reference notes " + "x ".repeat(200) + "and allow updates there.";
+    const r = parsePreflight(JSON.stringify({ questions: [{ step: "1", question, sort: "you", recommended }] }));
+    expect(r.questions[0].question).toBe(question);
+    expect(r.questions[0].recommended).toBe(recommended);
+  });
+
   it("reads the answer and drops what is not usable", () => {
     const r = parsePreflight(
       'Here: {"secrets":[{"name":"QCOMMERCE_TEST_PASSWORD","why":"db tests","steps":["82e"]},{"name":"bad name","why":"x"}],' +
