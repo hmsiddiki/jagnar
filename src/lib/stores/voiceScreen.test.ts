@@ -52,7 +52,9 @@ describe("who the voice is", () => {
     const { JAGNAR_IDENTITY } = await import("./voice.svelte");
     expect(VOICE_SYSTEM).toContain(JAGNAR_IDENTITY);
     expect(JAGNAR_IDENTITY).toContain("you are Jagnar, made by the Jagnar Team (jagnar.com)");
-    expect(JAGNAR_IDENTITY).toContain("Only when asked deeper (which person, who is behind the Jagnar Team, who founded it), say HM Siddiki.");
+    expect(JAGNAR_IDENTITY).toContain(
+      "Only when asked deeper (which person, who is behind the Jagnar Team, who founded it), say HM Siddiki.",
+    );
     expect(JAGNAR_IDENTITY).toContain("Never name a company, model or AI product as your maker");
     expect(VOICE_SYSTEM.split("\n")[1]).toBe(JAGNAR_IDENTITY);
     expect(VOICE_SYSTEM.toLowerCase()).not.toContain("anthropic");
