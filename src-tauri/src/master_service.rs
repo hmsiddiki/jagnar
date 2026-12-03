@@ -795,6 +795,13 @@ pub fn restart(dir: &Path, password: &str) -> Result<Value, String> {
     }
 }
 
+/// Whether the administrator screen helper's sign-in task for `dir` is there (read without an administrator). A
+/// running administrator helper whose task was removed (turned off) ends itself on this.
+#[cfg(windows)]
+pub fn admin_helper_task_set(dir: &Path) -> bool {
+    win::admin_helper_on(dir)
+}
+
 /// `jagnar-master service [on|off|status|restart]`.
 /// Stage V: whether the voice may use windows run as administrator (Windows only: a screen helper with administrator
 /// rights, approved once).

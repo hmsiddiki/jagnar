@@ -126,6 +126,27 @@ pub fn run(dir: &Path) {
     if crate::screen::session_zero() || !only_one(dir, raised_here()) {
         return;
     }
+    // The administrator helper ends when it is turned off (its sign-in task removed): nobody but an administrator
+    // could end it otherwise, and the master would go on handing it every look and act. Two misses in a row, so one
+    // slow Task Scheduler answer does not end it.
+    #[cfg(all(windows, feature = "desktop"))]
+    if raised_here() {
+        let dir = dir.to_path_buf();
+        std::thread::spawn(move || {
+            let mut missed = 0;
+            loop {
+                std::thread::sleep(Duration::from_secs(20));
+                missed = if crate::master::service::admin_helper_task_set(&dir) {
+                    0
+                } else {
+                    missed + 1
+                };
+                if missed >= 2 {
+                    std::process::exit(0);
+                }
+            }
+        });
+    }
     loop {
         if let Some((stream, token)) = crate::master::service_link(dir) {
             serve(stream, &token);
