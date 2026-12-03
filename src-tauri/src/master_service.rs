@@ -486,7 +486,27 @@ mod mac {
             "Off: after a restart of this Mac, its tasks wait until you sign in. Turning it on asks for the Mac's \
              admin password once."
         };
+        let note = if file_vault_on() {
+            format!(
+                "{note} FileVault is on: after a restart the Mac waits at its unlock screen until someone types a \
+                 password there, and nothing starts before that. For a restart from afar, use: sudo fdesetup \
+                 authrestart (it unlocks once, by itself)."
+            )
+        } else {
+            note.to_string()
+        };
         json!({"way": "launchd", "on": set, "set": set, "linger": Value::Null, "platform": "macos", "note": note})
+    }
+
+    /// FileVault on: the disk is locked at boot until a password is typed at the Mac (asked once per process).
+    fn file_vault_on() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| {
+            std::process::Command::new("fdesetup")
+                .arg("status")
+                .output()
+                .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("FileVault is On"))
+        })
     }
 
     pub fn set(dir: &Path, name: &str, on: bool) -> Result<Value, String> {
