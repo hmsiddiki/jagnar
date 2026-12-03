@@ -41,6 +41,8 @@ pub use quit_question::QUESTION_FLAG;
 mod plan_runs;
 #[path = "master_servers.rs"]
 mod server_cmds;
+#[path = "master_service.rs"]
+pub mod service;
 #[path = "master_tasks.rs"]
 mod task_cmds;
 #[path = "master_watch.rs"]
@@ -79,6 +81,8 @@ pub struct Master {
     inbox_watchers: Arc<inbox_cmds::InboxWatchers>,
     /// Tasks running now (T1: each in its own slot, never twice at once), and the connections that follow the list.
     task_slots: Mutex<HashSet<String>>,
+    /// Running tasks the owner asked to stop (T4): their current job ends and the rest do not run.
+    task_stops: Mutex<HashSet<String>>,
     task_watchers: inbox_cmds::InboxWatchers,
     /// The connections that follow what plans keep between runs (migration M5a: every window of This PC sees a
     /// change made in another, or by a run).
@@ -268,6 +272,7 @@ impl Master {
             watchers: Arc::default(),
             inbox_watchers: Arc::default(),
             task_slots: Mutex::default(),
+            task_stops: Mutex::default(),
             task_watchers: inbox_cmds::InboxWatchers::default(),
             plan_data_watchers: Arc::default(),
             remotes,

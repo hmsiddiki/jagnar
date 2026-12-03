@@ -785,17 +785,25 @@ pub fn reminder_item(
 }
 
 /// The Inbox note a task run leaves (T1): one per task, the newest replacing the last, so a repeat every few hours
-/// does not fill the Inbox (its history is in the Tasks view).
-pub fn report_item(t: &Task, ok: bool, late: bool, summary: &str) -> crate::inbox::NewItem {
+/// does not fill the Inbox (its history is in the Tasks view). `ok` None: the owner stopped it (T4).
+pub fn report_item(t: &Task, ok: Option<bool>, late: bool, summary: &str) -> crate::inbox::NewItem {
     let lead = if late {
         "Ran late (the machine was off). "
     } else {
         ""
     };
     crate::inbox::NewItem {
-        kind_of: if ok { "info" } else { "problem" }.into(),
+        kind_of: if ok == Some(false) { "problem" } else { "info" }.into(),
         kind: "task".into(),
-        title: format!("{}: {}", t.title, if ok { "done" } else { "failed" }),
+        title: format!(
+            "{}: {}",
+            t.title,
+            match ok {
+                Some(true) => "done",
+                Some(false) => "failed",
+                None => "stopped",
+            }
+        ),
         text: format!("{lead}{}", summary.chars().take(3000).collect::<String>()),
         key: Some(format!("task:{}", t.id)),
         open: Some(json!({"label": "Open Tasks", "view": "tasks"})),
@@ -1132,7 +1140,11 @@ mod tests {
         assert!(item.text.starts_with("Late:"));
         assert!(crate::inbox::add(&db, &item).is_ok());
         let t = add_in(&db, &command("true", Schedule::Manual, "once"), NOW, &z).unwrap();
-        let rep = report_item(&t, false, false, "Exit code 1.");
+        let rep = report_item(&t, Some(false), false, "Exit code 1.");
+        assert_eq!(
+            report_item(&t, None, false, "x").title,
+            "mail check: stopped"
+        );
         assert_eq!(
             (rep.kind_of.as_str(), rep.title.as_str()),
             ("problem", "mail check: failed")

@@ -18,7 +18,7 @@ const USAGE: &str = "Usage: jagnar-master task list
        jagnar-master task add --plan <file> [--steps 2-4] [--budget <$>] [--no-check] [--plan <next> …]
                               --project <name or id> [time options as above]
        jagnar-master task add --agent \"<what to do>\" [--budget <$>] --project <name or id> [time options]
-       jagnar-master task run | pause | resume | rm | history <number or id>
+       jagnar-master task run | stop | pause | resume | rm | history <number or id>
        jagnar-master task snooze <number or id> <time>
 A time is 18:30, 45m, 2h, 1d or 2026-12-04 09:00. A task with no time runs only when asked (task run).
 Jobs run in the order typed (--command, --plan and --agent may mix); --steps, --budget and --no-check belong to
@@ -316,6 +316,12 @@ pub fn list_lines(all: &[Value], zone: &TimeZone) -> Vec<String> {
             let last = match t["lastOk"].as_bool() {
                 Some(true) => "  last: done",
                 Some(false) => "  last: FAILED",
+                None if t["lastText"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("Stopped by you")) =>
+                {
+                    "  last: stopped"
+                }
                 None => "",
             };
             format!(
@@ -409,7 +415,7 @@ pub fn tasks_cli(dir: &Path, args: &[String]) -> Result<(), String> {
             );
             Ok(())
         }
-        Some(c @ ("run" | "pause" | "resume" | "rm" | "history" | "snooze")) => {
+        Some(c @ ("run" | "stop" | "pause" | "resume" | "rm" | "history" | "snooze")) => {
             let which = words.get(1).ok_or_else(|| USAGE.to_string())?;
             let all = list()?;
             let t = pick(&all, which)?;
@@ -424,6 +430,13 @@ pub fn tasks_cli(dir: &Path, args: &[String]) -> Result<(), String> {
                         println!(
                             "{title}: started. See how it went: jagnar-master task history {which}"
                         );
+                    }
+                }
+                "stop" => {
+                    if call(dir, "tasks_stop", json!({"id": id}))? == true {
+                        println!("{title}: stopping (its current job ends, the rest do not run).");
+                    } else {
+                        println!("{title} is not running.");
                     }
                 }
                 "pause" | "resume" => {
@@ -463,7 +476,8 @@ pub fn tasks_cli(dir: &Path, args: &[String]) -> Result<(), String> {
                     for r in runs {
                         let how = match (r["by"].as_str(), r["ok"].as_bool()) {
                             (Some("skipped"), _) => "skipped",
-                            (_, None) => "running",
+                            (_, None) if r["endedAt"].is_null() => "running",
+                            (_, None) => "stopped",
                             (_, Some(true)) => "done",
                             (_, Some(false)) => "FAILED",
                         };

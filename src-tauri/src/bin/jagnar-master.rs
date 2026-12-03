@@ -5,6 +5,7 @@
 //!                           starts the core, restarts it after a crash and (This PC) shows the tray icon
 //! jagnar-master core        the core itself (started by the watcher)
 //! jagnar-master --stdio     what the desktop app starts through SSH (starts the service when needed)
+//! jagnar-master start       start the service unless it runs (what the start at boot calls)
 //! jagnar-master status      is the service running?
 //! jagnar-master stop        stop the service
 //! jagnar-master login       sign this machine in to its Jagnar account with an application password
@@ -16,6 +17,7 @@
 //! jagnar-master inbox       questions and notes: list, show <number>, answer <number> <choice> [text]
 //! jagnar-master update      put a newer version in (the running service does it and restarts from it)
 //! jagnar-master version     this program's version
+//! jagnar-master service     start this master when its machine starts, with nobody signed in: on, off, status (T4)
 //! jagnar-master plan        plan runs: run <plan file> (follows it; Ctrl+C leaves, the run goes on), follow, list, stop
 //! Options: --data <folder>  where its database and settings are (default: the desktop app's data when the app is on
 //!                           this computer, else ~/.local/share/jagnar)
@@ -108,6 +110,7 @@ fn main() {
                 jagnar_lib::master::serve(&data, tray())
             }
             Some("core") => jagnar_lib::master::serve_core(&data),
+            Some("start") => jagnar_lib::master::service::start_cli(&data),
             Some("stop") => {
                 let stopped = jagnar_lib::master::stop_service(&data);
                 println!("{}", if stopped { "Stopped." } else { "Not running." });
@@ -134,7 +137,7 @@ fn main() {
             Some("logout") => {
                 jagnar_lib::account::cli_logout(&jagnar_lib::master::accounts_at(&data), site)
             }
-            Some(c @ ("servers" | "pair" | "projects" | "inbox" | "plan" | "task" | "tasks")) => {
+            Some(c @ ("servers" | "pair" | "projects" | "inbox" | "plan" | "task" | "tasks" | "service")) => {
                 let rest: Vec<String> = args
                     .iter()
                     .skip_while(|a| a.as_str() != c)
@@ -147,12 +150,13 @@ fn main() {
                     "inbox" => jagnar_lib::master::inbox_cli(&data, &rest),
                     "plan" => jagnar_lib::master::plan_cli(&data, &rest),
                     "task" | "tasks" => jagnar_lib::master::tasks_cli(&data, &rest),
+                    "service" => jagnar_lib::master::service::service_cli(&data, &rest),
                     _ => jagnar_lib::master::pair_cli(&data, &rest),
                 }
             }
             _ => {
                 eprintln!(
-                    "Usage: jagnar-master serve | core | --stdio | status | stop | update | version | login | logout | servers | pair | projects | inbox | plan | task  [--data <folder>] [--site <address>]"
+                    "Usage: jagnar-master serve | core | --stdio | start | status | stop | service | update | version | login | logout | servers | pair | projects | inbox | plan | task  [--data <folder>] [--site <address>]"
                 );
                 std::process::exit(2);
             }

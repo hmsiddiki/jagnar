@@ -9,6 +9,7 @@
   import Plus from "@lucide/svelte/icons/plus";
   import Play from "@lucide/svelte/icons/play";
   import Pause from "@lucide/svelte/icons/pause";
+  import Square from "@lucide/svelte/icons/square";
   import Pencil from "@lucide/svelte/icons/pencil";
   import Trash from "@lucide/svelte/icons/trash";
   import History from "@lucide/svelte/icons/history";
@@ -29,13 +30,14 @@
     type Job,
     type Task,
     type TaskRun,
+    type ServiceState,
     type NewTask,
     type Schedule,
   } from "$lib/stores/tasks.svelte";
   import IconButton from "./IconButton.svelte";
   import ArrowUp from "@lucide/svelte/icons/arrow-up";
   import X from "@lucide/svelte/icons/x";
-  import { api } from "$lib/api";
+  import { api, errorText } from "$lib/api";
   import { findTaskLists } from "$lib/plan/tasklist";
 
   let { mode }: { mode: "tasks" | "reminders" } = $props();
@@ -96,6 +98,31 @@
     if (!form) return;
     void tasks.sending().then((s) => (ready = s));
   });
+
+  /** T4: whether the shown machine's master starts by itself when the machine starts (Linux: nobody signed in). */
+  let service = $state<ServiceState | null>(null);
+  let serviceBusy = $state(false);
+  let serviceError = $state("");
+  $effect(() => {
+    void settings.machine;
+    service = null;
+    serviceError = "";
+    const asked = settings.machine;
+    void tasks.service().then((s) => {
+      if (settings.machine === asked) service = s;
+    });
+  });
+
+  async function setService(on: boolean): Promise<void> {
+    serviceBusy = true;
+    serviceError = "";
+    try {
+      service = await tasks.setService(on);
+    } catch (e) {
+      serviceError = errorText(e);
+    }
+    serviceBusy = false;
+  }
 
   const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
@@ -356,8 +383,14 @@
 
   function runText(r: TaskRun): string {
     if (r.by === "skipped") return "skipped";
-    if (r.ok === null) return "running";
+    if (r.ok === null) return r.endedAt ? "stopped" : "running";
     return r.ok ? "done" : "failed";
+  }
+
+  /** A run ended with no verdict: skipped (the last was still going) or stopped by the owner (T4). */
+  function lastText(t: Task): string {
+    if (t.lastOk === null) return t.lastText.startsWith("Stopped by you") ? "stopped" : "skipped";
+    return t.lastOk ? "done" : "failed";
   }
 
   function toggleDay(d: number): void {
@@ -380,6 +413,28 @@
       each run leaves a report in the Inbox and its history here. Ask in a chat too: "every night run PLAN.md".
     {/if}
   </p>
+
+  {#if service}
+    <div class="service" class:on={service.on}>
+      <span
+        ><strong>{service.on ? "Starts by itself" : "Start at boot"}</strong>
+        <span class="muted">{service.note}</span></span
+      >
+      {#if service.platform === "linux"}
+        <span class="spacer"></span>
+        <button
+          type="button"
+          class="btn"
+          class:primary={!service.set}
+          disabled={serviceBusy}
+          onclick={() => void setService(!service?.set)}>{service.set ? "Turn off" : `Start ${place} at boot`}</button
+        >
+      {:else if !service.on}
+        <button type="button" class="link" onclick={() => ui.openSettings("startup")}>Settings, Start-up</button>
+      {/if}
+    </div>
+    {#if serviceError}<p class="error">{serviceError}</p>{/if}
+  {/if}
 
   {#if reminders && waiting.length}
     <h3>Due now</h3>
@@ -629,7 +684,13 @@
         >
         <span class="spacer"></span>
         {#if !reminders}
-          <IconButton label="Run now" onclick={() => void tasks.runNow(t.id)}><Play size={13} /></IconButton>
+          {#if t.running}
+            <IconButton label="Stop: the current job ends, the rest do not run" onclick={() => void tasks.stop(t.id)}
+              ><Square size={13} /></IconButton
+            >
+          {:else}
+            <IconButton label="Run now" onclick={() => void tasks.runNow(t.id)}><Play size={13} /></IconButton>
+          {/if}
         {/if}
         {#if t.state === "on"}
           <IconButton label="Pause" onclick={() => void tasks.setOn(t.id, false)}><Pause size={13} /></IconButton>
@@ -647,7 +708,7 @@
         <p class="body mono">{t.jobs.map(jobText).join("  →  ")}</p>
         {#if t.lastAt}
           <p class="body last" class:failed={t.lastOk === false}>
-            Last run {clockText(t.lastAt)}: {t.lastOk === null ? "skipped" : t.lastOk ? "done" : "failed"}{t.lastText
+            Last run {clockText(t.lastAt)}: {lastText(t)}{t.lastText
               ? ` · ${t.lastText.split("\n").slice(-2).join(" ").slice(0, 200)}`
               : ""}
           </p>
@@ -862,6 +923,21 @@
 
   .entry.off {
     opacity: 0.7;
+  }
+
+  .service {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin: var(--qx-space-2) 0;
+    padding: 6px var(--qx-space-2);
+    border: 1px solid var(--qx-border);
+    border-radius: var(--qx-radius-card);
+  }
+
+  .service.on {
+    border-color: color-mix(in srgb, var(--qx-status-done, var(--qx-accent)) 50%, var(--qx-border));
   }
 
   .due {

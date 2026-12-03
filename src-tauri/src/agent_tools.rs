@@ -376,6 +376,16 @@ fn bash(root: &Path, command: &str) -> Result<Outcome, String> {
 /// Runs one command in [`shell`] in `root`, ended (with what it started) after `timeout`: the agent's Bash tool, and a
 /// task's command job (T1). The end of long output is kept.
 pub fn run_command(root: &Path, command: &str, timeout: Duration) -> Result<Outcome, String> {
+    run_command_until(root, command, timeout, &|| false)
+}
+
+/// [`run_command`] that also ends (with what it started) as soon as `stop` says so: a task stopped by the owner (T4).
+pub fn run_command_until(
+    root: &Path,
+    command: &str,
+    timeout: Duration,
+    stop: &dyn Fn() -> bool,
+) -> Result<Outcome, String> {
     let command = command.trim();
     if command.is_empty() {
         return Err("Bash needs a command.".into());
@@ -416,11 +426,13 @@ pub fn run_command(root: &Path, command: &str, timeout: Duration) -> Result<Outc
         b
     });
     let start = Instant::now();
+    let mut stopped = false;
     let status = loop {
         if let Ok(Some(st)) = child.try_wait() {
             break Some(st);
         }
-        if start.elapsed() > timeout {
+        stopped = stop();
+        if stopped || start.elapsed() > timeout {
             #[cfg(unix)]
             crate::checks::kill_group(child.id());
             let _ = child.kill();
@@ -455,6 +467,9 @@ pub fn run_command(root: &Path, command: &str, timeout: Duration) -> Result<Outc
         text.push_str(&tail(stderr.trim_end(), 6_000));
     }
     match status {
+        None if stopped => Ok(err(format!("{text}\nStopped by you.")
+            .trim_start()
+            .to_string())),
         None => Ok(err(format!(
             "{text}\nStopped after {} s.",
             timeout.as_secs()

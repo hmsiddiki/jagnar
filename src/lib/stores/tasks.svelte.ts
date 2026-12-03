@@ -93,6 +93,18 @@ export interface SendingShown {
   smsReady: boolean;
 }
 
+/** T4: a master's start at boot (master_service.rs). */
+export interface ServiceState {
+  /** systemd user unit, crontab @reboot, or "signin" (Windows / macOS: starts when the owner signs in). */
+  way: "systemd" | "cron" | "signin";
+  on: boolean;
+  /** The unit is enabled (linger may still be off). */
+  set: boolean;
+  linger: boolean | null;
+  platform: "linux" | "windows" | "macos";
+  note: string;
+}
+
 export interface TaskRun {
   id: string;
   taskId: string;
@@ -256,6 +268,20 @@ class TasksStore {
   /** Runs it now; false when it is still running from before. */
   runNow(id: string): Promise<boolean | null> {
     return this.#act<boolean>("tasks_run_now", { id });
+  }
+
+  /** Whether the shown machine's master starts when its machine starts (T4; null: an older Jagnar there). */
+  service(): Promise<ServiceState | null> {
+    return callOn<ServiceState>(shownMachine(), "tasks_service_get", {}).catch(() => null);
+  }
+
+  setService(on: boolean): Promise<ServiceState> {
+    return callOn<ServiceState>(shownMachine(), "tasks_service_set", { on });
+  }
+
+  /** Stops a running task (T4): its current job ends, the rest do not run. False when it was not running. */
+  stop(id: string): Promise<boolean | null> {
+    return this.#act<boolean>("tasks_stop", { id });
   }
 
   runs(id: string): Promise<TaskRun[]> {

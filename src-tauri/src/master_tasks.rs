@@ -90,6 +90,23 @@ impl Master {
                     .ok_or("The master is ending.")?;
                 to(Ok(me.task_run(t, false, "now")))
             }
+            // T4: stops a running task: its current job ends (a plan run is stopped, a command ended) and the jobs
+            // after it do not run. False when it was not running.
+            "tasks_stop" => {
+                let id = s(args, "id");
+                let running = self
+                    .task_slots
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .contains(&id);
+                if running {
+                    self.task_stops
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(id);
+                }
+                to(Ok(running))
+            }
             // Email and SMS on this machine (notify_send.rs): the set-up is kept here; secrets never go back.
             "tasks_sending_get" => Ok(crate::notify_send::shown(db, &self.dir)),
             "tasks_sending_set" => {
@@ -114,6 +131,9 @@ impl Master {
                     _ => crate::notify_send::sms(db, &self.dir, &text),
                 })
             }
+            // T4: whether this master starts by itself when its machine starts (a VPS: with nobody signed in).
+            "tasks_service_get" => Ok(super::service::status(&self.dir)),
+            "tasks_service_set" => super::service::set(&self.dir, args["on"] == true),
             "tasks_snooze" => {
                 let id = s(args, "id");
                 let at = tasks::parse_time(&s(args, "when"), tasks::now_ms(), &TimeZone::system())
@@ -201,9 +221,21 @@ impl Master {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&id);
+            m.task_stops
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&id);
             m.tasks_changed();
         });
         true
+    }
+
+    /// Whether the owner asked this task to stop (T4).
+    fn task_stopped(&self, id: &str) -> bool {
+        self.task_stops
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(id)
     }
 
     /// The jobs in order, stopping at the first that fails; the run's report goes to the history and the Inbox.
@@ -217,7 +249,11 @@ impl Master {
         let mut ok = true;
         // Email and SMS sent for this run: their own lines in the report; a failed one does not fail the task.
         let mut sent: Vec<Value> = Vec::new();
+        let stopped = || self.task_stopped(&t.id);
         for job in &t.jobs {
+            if stopped() {
+                break;
+            }
             let (good, label, text) = match job {
                 Job::Remind { text } => {
                     let due = t.next_at.filter(|_| by == "timer").unwrap_or(started);
@@ -252,7 +288,7 @@ impl Master {
                     let limit = Duration::from_secs(
                         u64::from(minutes.unwrap_or(tasks::COMMAND_MINUTES)) * 60,
                     );
-                    match crate::agent_tools::run_command(&dir, command, limit) {
+                    match crate::agent_tools::run_command_until(&dir, command, limit, &stopped) {
                         Ok(out) => (!out.is_error, command.clone(), out.text),
                         Err(e) => (false, command.clone(), e),
                     }
@@ -288,10 +324,34 @@ impl Master {
                 break;
             }
         }
-        let summary = summary_of(&report, t.jobs.len());
+        // A stop is the owner's choice, not a failure: the run ends with no verdict and says what did not run.
+        let by_owner = stopped();
+        let summary = if by_owner {
+            let done = report.iter().filter(|r| r["ok"] == true).count();
+            format!(
+                "Stopped by you after {done} of {} jobs; the rest did not run.\n{}",
+                t.jobs.len(),
+                report
+                    .last()
+                    .and_then(|r| r["text"].as_str())
+                    .unwrap_or("")
+                    .trim()
+            )
+            .trim_end()
+            .to_string()
+        } else {
+            summary_of(&report, t.jobs.len())
+        };
+        let verdict = (!by_owner).then_some(ok);
         if t.kind == "task" {
             let host = super::hostname();
-            let how = if ok { "done" } else { "FAILED" };
+            let how = if by_owner {
+                "stopped"
+            } else if ok {
+                "done"
+            } else {
+                "FAILED"
+            };
             let last = summary.lines().last().unwrap_or("");
             sent.extend(crate::notify_send::tell(
                 &self.db,
@@ -303,10 +363,10 @@ impl Master {
             ));
         }
         report.extend(sent);
-        let _ = tasks::end_run(&self.db, &run, Some(ok), &Value::Array(report), &summary);
+        let _ = tasks::end_run(&self.db, &run, verdict, &Value::Array(report), &summary);
         // A reminder's question is its report; a task tells how it went.
         if t.kind == "task" {
-            let item = tasks::report_item(t, ok, late, &summary);
+            let item = tasks::report_item(t, verdict, late, &summary);
             if let Ok((added, new)) = crate::inbox::add_new(&self.db, &item) {
                 self.inbox_teller()(&json!({"change": "add", "item": added, "new": new}));
             }
@@ -404,6 +464,11 @@ impl Master {
         // A plan list's next plan, or the owner's own run: this job waits its turn.
         let waited = std::time::Instant::now();
         while busy() {
+            if self.task_stopped(&t.id) {
+                return Err(format!(
+                    "Stopped by you while waiting; {rel} did not start."
+                ));
+            }
             if waited.elapsed() > WAIT_FOR_RUN
                 || tasks::get(&self.db, &t.id).ok().flatten().is_none()
             {
@@ -425,7 +490,17 @@ impl Master {
             &json!({"projectId": project_id, "start": start}),
             &no_stream,
         )?;
+        // T4: a stop of the task stops its plan run, once; the run ends as any stopped run does.
+        let mut asked = false;
         while busy() {
+            if !asked && self.task_stopped(&t.id) {
+                asked = true;
+                let _ = self.plan_run(
+                    "plan_run_stop",
+                    &json!({"projectId": project_id}),
+                    &no_stream,
+                );
+            }
             std::thread::sleep(RUN_LOOK);
         }
         let view = serde_json::to_value(self.runs.view(project_id)).map_err(|e| e.to_string())?;
@@ -545,6 +620,65 @@ mod tests {
                 .unwrap_err()
                 .contains("not set up")
         );
+    }
+
+    /// T4: a stopped task ends its running command at once, the jobs after it do not run, and the run is "stopped"
+    /// (no verdict: not counted as failed); stopping a task that is not running says so.
+    #[test]
+    fn a_stopped_task_ends_its_job_and_runs_no_more() {
+        let data = tempfile::tempdir().unwrap();
+        let m = Master::open(data.path()).unwrap().shared();
+        let t = call(
+            &m,
+            "tasks_add",
+            json!({"task": {"title": "long one",
+            "jobs": [{"kind": "command", "command": "echo started && sleep 60"},
+                     {"kind": "command", "command": "echo second"}],
+            "schedule": {"kind": "manual"}}}),
+        )
+        .unwrap();
+        assert_eq!(
+            call(&m, "tasks_stop", json!({"id": t["id"]})).unwrap(),
+            false
+        );
+        call(&m, "tasks_run_now", json!({"id": t["id"]})).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        let began = std::time::Instant::now();
+        assert_eq!(
+            call(&m, "tasks_stop", json!({"id": t["id"]})).unwrap(),
+            true
+        );
+        let last = || call(&m, "tasks_list", json!({})).unwrap()[0].clone();
+        wait_for(|| last()["running"] == false);
+        assert!(
+            began.elapsed().as_secs() < 10,
+            "the command was ended, not waited out"
+        );
+        let t2 = last();
+        assert_eq!(t2["lastOk"], Value::Null);
+        assert!(
+            t2["lastText"]
+                .as_str()
+                .unwrap()
+                .starts_with("Stopped by you after 0 of 2 jobs")
+        );
+        let runs = call(&m, "tasks_runs", json!({"id": t["id"]})).unwrap();
+        let report = runs[0]["report"].as_array().unwrap();
+        assert_eq!(report.len(), 1, "the second job did not run: {report:?}");
+        let item = call(&m, "inbox_list", json!({}))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["kind"] == "task")
+            .cloned()
+            .unwrap();
+        assert_eq!(item["title"], "long one: stopped");
+        // The next run is not stopped by the last stop.
+        call(&m, "tasks_run_now", json!({"id": t["id"]})).unwrap();
+        wait_for(|| last()["running"] == true || last()["lastOk"] != Value::Null);
+        call(&m, "tasks_stop", json!({"id": t["id"]})).unwrap();
+        wait_for(|| last()["running"] == false);
     }
 
     /// T1 + T2 on a real master: a due reminder asks in the Inbox and a snooze brings it back; a command task runs in
