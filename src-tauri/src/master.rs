@@ -1488,7 +1488,8 @@ impl Master {
             c if c.starts_with("voice_") => self.voice_cmd(c, args, stream),
             // Stage V: the screen helper in the signed-in session links here (screen_helper.rs).
             "screen_helper_attach" => {
-                let id = crate::screen_helper::attach(stream(&s(args, "onEvent")));
+                let id =
+                    crate::screen_helper::attach(stream(&s(args, "onEvent")), b(args, "raised"));
                 Ok(json!({"helper": id}))
             }
             "screen_helper_reply" => {
@@ -2005,6 +2006,8 @@ impl Master {
             "voice_see" => crate::screen::run("see", args),
             // V2 Act: one act on the screen (screen_act::Act); closing a window comes only after the user's yes.
             "voice_act" => crate::screen::run("act", args),
+            // Whether the voice may use windows run as administrator: {"on": true} asks Windows' admin question once.
+            "voice_admin" => service::screen_admin(&self.dir, args.get("on").and_then(Value::as_bool)),
             // S6: a web search for the voice, with the service and key the user chose (Settings, Voice).
             "voice_search" => {
                 let provider = self.voice_settings()["search"].as_str().unwrap_or("").to_string();

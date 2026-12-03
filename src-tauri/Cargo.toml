@@ -122,7 +122,7 @@ libc = "0.2"
 # Desktop notifications (24u part 4 session B): Windows toasts are built here (own app id, jagnar:// launch).
 [target."cfg(windows)".dependencies.windows]
 version = "0.62"
-features = ["Data_Xml_Dom", "UI_Notifications", "Foundation", "Win32_Globalization", "Win32_System_Com", "Win32_UI_Accessibility", "Win32_System_Variant", "Win32_System_Ole", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging", "Win32_System_RemoteDesktop", "Win32_System_StationsAndDesktops", "Win32_System_Threading", "Win32_Security", "Win32_UI_Input_KeyboardAndMouse"]
+features = ["Data_Xml_Dom", "UI_Notifications", "Foundation", "Win32_Globalization", "Win32_System_Com", "Win32_UI_Accessibility", "Win32_System_Variant", "Win32_System_Ole", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging", "Win32_System_RemoteDesktop", "Win32_System_StationsAndDesktops", "Win32_System_Threading", "Win32_Security", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Power"]
 optional = true
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]

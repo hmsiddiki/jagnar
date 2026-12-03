@@ -17,6 +17,10 @@ use serde_json::{Value, json};
 /// The start of the refusal when the owner took the mouse: the loop stops on it.
 pub const STOPPED: &str = "Stopped: you moved the mouse";
 
+/// Said for a locked screen. Windows keeps every program off its lock screen (only a person signs in there), so Jagnar
+/// waits; while it works it keeps the screen from locking itself.
+pub const LOCKED: &str = "The screen is locked. Windows lets no program onto the lock screen, so unlock it and Jagnar      goes on (while Jagnar works, it keeps the screen from locking itself).";
+
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum Button {
@@ -90,6 +94,10 @@ pub enum Act {
     },
     /// Where the pointer is.
     Cursor,
+    /// Keep the screen on (and from locking itself) for this many minutes, for a job that waits between acts.
+    Awake {
+        minutes: u32,
+    },
 }
 
 /// A key as asked: a virtual key, or a character found on the keyboard's layout when pressed.
@@ -226,11 +234,14 @@ pub fn act(args: &Value) -> Result<Value, String> {
 
 #[cfg(all(windows, feature = "desktop"))]
 mod imp {
-    use super::{Act, Button, Chord, Key, STOPPED, extended, parse_keys};
+    use super::{Act, Button, Chord, Key, LOCKED, STOPPED, extended, parse_keys};
     use serde_json::{Value, json};
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
     use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+    use windows::Win32::System::Power::{
+        ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
+    };
     use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
     use windows::Win32::UI::HiDpi::{
         DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
@@ -273,6 +284,42 @@ mod imp {
 
     fn remember() {
         *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((cursor(), Instant::now()));
+        keep_awake(AWAKE_AFTER_ACT);
+    }
+
+    /// While Jagnar works the screen must not lock itself (Windows keeps every program off the lock screen, so a job
+    /// would stand still): the display stays on until this long after the last act.
+    const AWAKE_AFTER_ACT: Duration = Duration::from_secs(5 * 60);
+    static AWAKE_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
+
+    /// Keeps the screen on and unlocked-by-idle until `for_` from now (one small thread while it lasts; it ends by
+    /// itself and lets Windows' own timers count again).
+    pub fn keep_awake(for_: Duration) {
+        let until = Instant::now() + for_;
+        let mut awake = AWAKE_UNTIL.lock().unwrap_or_else(|e| e.into_inner());
+        let running = awake.is_some();
+        if awake.is_none_or(|u| u < until) {
+            *awake = Some(until);
+        }
+        if running {
+            return;
+        }
+        std::thread::spawn(|| {
+            // SAFETY: this thread's own execution state, cleared before it ends.
+            unsafe {
+                SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)
+            };
+            loop {
+                std::thread::sleep(Duration::from_secs(5));
+                let mut awake = AWAKE_UNTIL.lock().unwrap_or_else(|e| e.into_inner());
+                if awake.is_none_or(|u| Instant::now() >= u) {
+                    *awake = None;
+                    break;
+                }
+            }
+            // SAFETY: as above.
+            unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
+        });
     }
 
     fn pid_of(h: HWND) -> u32 {
@@ -286,7 +333,7 @@ mod imp {
     fn out_of_reach(h: HWND) -> Result<(), String> {
         if !h.is_invalid() && crate::screen::raised_above_us(pid_of(h)) {
             return Err(format!(
-                "\"{}\" runs as administrator, so this Jagnar cannot use it. Start Jagnar as administrator to work in it.",
+                "\"{}\" runs as administrator, so Windows keeps it from Jagnar. Say yes once to let Jagnar use such windows (Windows asks its admin question once; or jagnar-master screen-admin on).",
                 crate::screen::window_title(h.0 as usize as u64)
             ));
         }
@@ -305,7 +352,7 @@ mod imp {
         };
         if x < vx || y < vy || x >= vx + vw || y >= vy + vh {
             return Err(format!(
-                "{x},{y} is off the screens ({vx},{vy} to {},{}).",
+                "{x},{y} is outside every screen ({vx},{vy} to {},{}), so there is nothing there to use:                  the place was worked out wrong. Look again and take the place from the new look.",
                 vx + vw - 1,
                 vy + vh - 1
             ));
@@ -411,11 +458,9 @@ mod imp {
     pub fn act(a: &Act) -> Result<Value, String> {
         // SAFETY: this thread's DPI awareness only.
         unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-        if !matches!(a, Act::Cursor | Act::Window { .. }) {
+        if !matches!(a, Act::Cursor | Act::Window { .. } | Act::Awake { .. }) {
             if crate::screen::locked() {
-                return Err(
-                    "The screen is locked; Jagnar cannot use it until you unlock it.".into(),
-                );
+                return Err(LOCKED.into());
             }
             guard()?;
         }
@@ -423,6 +468,11 @@ mod imp {
             Act::Cursor => {
                 let p = cursor();
                 return Ok(json!({"x": p.x, "y": p.y}));
+            }
+            Act::Awake { minutes } => {
+                let minutes = (*minutes).clamp(1, 240);
+                keep_awake(Duration::from_secs(u64::from(minutes) * 60));
+                return Ok(json!({"done": format!("The screen stays on for {minutes} minutes.")}));
             }
             Act::Move { x, y } => {
                 point_to(*x, *y)?;
@@ -755,6 +805,10 @@ mod tests {
             }
         );
         assert_eq!(act_of(json!({"act": "cursor"})), Act::Cursor);
+        assert_eq!(
+            act_of(json!({"act": "awake", "minutes": 30})),
+            Act::Awake { minutes: 30 }
+        );
         assert!(serde_json::from_value::<Act>(json!({"act": "explode"})).is_err());
         assert!(serde_json::from_value::<Act>(json!({"act": "click", "x": 1})).is_err());
     }

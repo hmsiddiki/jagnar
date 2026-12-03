@@ -127,6 +127,10 @@ fn main() {
                 jagnar_lib::screen_helper::run(&data);
                 Ok(())
             }
+            Some("screen-admin") => jagnar_lib::master::service::screen_admin_cli(
+                &data,
+                &args.iter().skip_while(|a| a.as_str() != "screen-admin").skip(1).cloned().collect::<Vec<_>>(),
+            ),
             Some("update") => jagnar_lib::master::update_cli(&data),
             Some("version") => {
                 println!("{}", env!("CARGO_PKG_VERSION"));
@@ -166,7 +170,7 @@ fn main() {
             }
             _ => {
                 eprintln!(
-                    "Usage: jagnar-master serve | core | --stdio | start | status | see | stop | service | update | version | login | logout | servers | pair | projects | inbox | plan | task  [--data <folder>] [--site <address>]"
+                    "Usage: jagnar-master serve | core | --stdio | start | status | see | screen-admin | stop | service | update | version | login | logout | servers | pair | projects | inbox | plan | task  [--data <folder>] [--site <address>]"
                 );
                 std::process::exit(2);
             }

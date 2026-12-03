@@ -26,12 +26,15 @@ const ANSWER_TIME: Duration = Duration::from_secs(90);
 struct Helpers {
     /// The linked helper: its number and where its requests go.
     linked: Option<(u64, Sink<Value>)>,
+    /// The linked helper with administrator rights (approved once): it can use every window, so it goes first.
+    raised: Option<(u64, Sink<Value>)>,
     next: u64,
     waiting: BTreeMap<u64, mpsc::Sender<Result<Value, String>>>,
 }
 
 static HELPERS: Mutex<Helpers> = Mutex::new(Helpers {
     linked: None,
+    raised: None,
     next: 1,
     waiting: BTreeMap::new(),
 });
@@ -40,17 +43,28 @@ fn helpers() -> std::sync::MutexGuard<'static, Helpers> {
     HELPERS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// A helper linked (a newer one takes over from an older one).
-pub fn attach(sink: Sink<Value>) -> u64 {
+/// A helper linked (a newer one takes over from an older one of its kind). `raised`: it runs with administrator
+/// rights.
+pub fn attach(sink: Sink<Value>, raised: bool) -> u64 {
     let mut h = helpers();
     let id = h.next;
     h.next += 1;
-    h.linked = Some((id, sink));
+    if raised {
+        h.raised = Some((id, sink));
+    } else {
+        h.linked = Some((id, sink));
+    }
     id
 }
 
 pub fn linked() -> bool {
-    helpers().linked.is_some()
+    let h = helpers();
+    h.linked.is_some() || h.raised.is_some()
+}
+
+/// Whether a helper with administrator rights is linked (then every look and act goes to it).
+pub fn raised_linked() -> bool {
+    helpers().raised.is_some()
 }
 
 /// The helper's answer to request `req`.
@@ -69,7 +83,7 @@ fn ask_within(op: &str, args: &Value, time: Duration) -> Result<Value, String> {
     let (tx, rx) = mpsc::channel();
     let (req, link) = {
         let mut h = helpers();
-        let Some((link, sink)) = h.linked.clone() else {
+        let Some((link, sink)) = h.raised.clone().or_else(|| h.linked.clone()) else {
             return Err(NO_HELPER.into());
         };
         let req = h.next;
@@ -88,7 +102,12 @@ fn ask_within(op: &str, args: &Value, time: Duration) -> Result<Value, String> {
         if h.linked.as_ref().is_some_and(|(id, _)| *id == link.0) {
             h.linked = None;
         }
-        return Err(NO_HELPER.into());
+        if h.raised.as_ref().is_some_and(|(id, _)| *id == link.0) {
+            h.raised = None;
+        }
+        drop(h);
+        // The other helper, if one is linked.
+        return ask_within(op, args, time);
     }
     match rx.recv_timeout(time) {
         Ok(answer) => answer,
@@ -104,7 +123,7 @@ fn ask_within(op: &str, args: &Value, time: Duration) -> Result<Value, String> {
 pub fn run(dir: &Path) {
     // In session 0 it could see nothing either; only one per data folder.
     #[cfg(all(windows, feature = "desktop"))]
-    if crate::screen::session_zero() || !only_one(dir) {
+    if crate::screen::session_zero() || !only_one(dir, raised_here()) {
         return;
     }
     loop {
@@ -126,7 +145,7 @@ fn serve(stream: std::net::TcpStream, token: &str) {
     if !say(&out, &json!({"token": token, "from": "screen"}))
         || !say(
             &out,
-            &json!({"id": "attach", "cmd": "screen_helper_attach", "args": {"onEvent": "screen"}}),
+            &json!({"id": "attach", "cmd": "screen_helper_attach", "args": {"onEvent": "screen", "raised": raised_here()}}),
         )
     {
         return;
@@ -158,19 +177,31 @@ fn serve(stream: std::net::TcpStream, token: &str) {
     }
 }
 
-/// Whether this is the only helper for `dir` (a named mutex, kept for the process's life).
+/// Whether this process runs with administrator rights.
+fn raised_here() -> bool {
+    #[cfg(all(windows, feature = "desktop"))]
+    {
+        crate::screen::raised_here()
+    }
+    #[cfg(not(all(windows, feature = "desktop")))]
+    false
+}
+
+/// Whether this is the only helper of its kind for `dir` (a named mutex, kept for the process's life; one plain and
+/// one with administrator rights may run side by side).
 #[cfg(all(windows, feature = "desktop"))]
-fn only_one(dir: &Path) -> bool {
+fn only_one(dir: &Path, raised: bool) -> bool {
     use sha2::Digest;
     use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
     use windows::Win32::System::Threading::CreateMutexW;
     let hash = sha2::Sha256::digest(dir.to_string_lossy().to_lowercase().as_bytes());
     let name: String = format!(
-        "Local\\JagnarScreenHelper-{}",
+        "Local\\JagnarScreenHelper-{}{}",
         hash.iter()
             .take(8)
             .map(|b| format!("{b:02x}"))
-            .collect::<String>()
+            .collect::<String>(),
+        if raised { "-admin" } else { "" }
     );
     let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
     // SAFETY: a named mutex; its handle is kept open on purpose until the process ends.
@@ -252,7 +283,7 @@ pub fn run_line(app: &Path, dir: &Path) -> String {
 
 /// The desktop app next to this master (installed together).
 #[cfg(windows)]
-fn app_exe() -> Option<std::path::PathBuf> {
+pub fn app_exe() -> Option<std::path::PathBuf> {
     let me = crate::data_location::current_exe().ok()?;
     let app = me.parent()?.join("jagnar.exe");
     app.is_file().then_some(app)
@@ -268,6 +299,7 @@ mod tests {
     fn clear() {
         let mut h = helpers();
         h.linked = None;
+        h.raised = None;
         h.waiting.clear();
     }
 
@@ -284,19 +316,22 @@ mod tests {
         let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         clear();
         // A helper that answers at once on its own thread, as the real one does over its link.
-        attach(Sink::new(|e: Value| {
-            let req = e["req"].as_u64().unwrap();
-            let op = e["op"].as_str().unwrap().to_string();
-            let x = e["args"]["x"].clone();
-            std::thread::spawn(move || {
-                if op == "act" {
-                    reply(req, Ok(json!({"done": x})));
-                } else {
-                    reply(req, Err("no".into()));
-                }
-            });
-            true
-        }));
+        attach(
+            Sink::new(|e: Value| {
+                let req = e["req"].as_u64().unwrap();
+                let op = e["op"].as_str().unwrap().to_string();
+                let x = e["args"]["x"].clone();
+                std::thread::spawn(move || {
+                    if op == "act" {
+                        reply(req, Ok(json!({"done": x})));
+                    } else {
+                        reply(req, Err("no".into()));
+                    }
+                });
+                true
+            }),
+            false,
+        );
         assert!(linked());
         assert_eq!(ask("act", &json!({"x": 5})).unwrap(), json!({"done": 5}));
         assert_eq!(ask("see", &json!({})).unwrap_err(), "no");
@@ -307,13 +342,37 @@ mod tests {
     fn a_gone_helper_is_forgotten_and_a_silent_one_times_out() {
         let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         clear();
-        attach(Sink::new(|_: Value| false));
+        attach(Sink::new(|_: Value| false), false);
         assert_eq!(ask("see", &json!({})).unwrap_err(), NO_HELPER);
         assert!(!linked());
-        attach(Sink::new(|_: Value| true));
+        attach(Sink::new(|_: Value| true), false);
         let e = ask_within("see", &json!({}), Duration::from_millis(50)).unwrap_err();
         assert!(e.contains("did not answer"), "{e}");
         assert!(helpers().waiting.is_empty());
+        clear();
+    }
+
+    #[test]
+    fn the_helper_with_administrator_rights_goes_first_and_the_plain_one_steps_in() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        clear();
+        let answering = |who: &'static str| {
+            Sink::new(move |e: Value| {
+                let req = e["req"].as_u64().unwrap();
+                std::thread::spawn(move || reply(req, Ok(json!(who))));
+                true
+            })
+        };
+        attach(answering("plain"), false);
+        assert!(!raised_linked());
+        assert_eq!(ask("act", &json!({})).unwrap(), json!("plain"));
+        attach(answering("raised"), true);
+        assert!(raised_linked());
+        assert_eq!(ask("act", &json!({})).unwrap(), json!("raised"));
+        // The raised one is gone (signed out of its task, say): the plain one answers.
+        attach(Sink::new(|_: Value| false), true);
+        assert_eq!(ask("act", &json!({})).unwrap(), json!("plain"));
+        assert!(!raised_linked());
         clear();
     }
 

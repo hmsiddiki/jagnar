@@ -207,7 +207,8 @@ pub fn here(op: &str, args: &serde_json::Value) -> Result<serde_json::Value, Str
 /// A look or an act for the voice: done here, or by the screen helper in the signed-in session when this master has
 /// no screen (Windows session 0). `"via": "helper"` sends it to the helper anyway (checks).
 pub fn run(op: &str, args: &serde_json::Value) -> Result<serde_json::Value, String> {
-    if args["via"] == "helper" || session_zero() {
+    // A helper with administrator rights (approved once) can use every window: it goes first when linked.
+    if args["via"] == "helper" || session_zero() || crate::screen_helper::raised_linked() {
         crate::screen_helper::ask(op, args)
     } else {
         here(op, args)
@@ -215,7 +216,9 @@ pub fn run(op: &str, args: &serde_json::Value) -> Result<serde_json::Value, Stri
 }
 
 #[cfg(all(windows, feature = "desktop"))]
-pub(crate) use imp::{locked, program as program_of, raised_above_us, session_zero, window_title};
+pub(crate) use imp::{
+    locked, program as program_of, raised_above_us, raised_here, session_zero, window_title,
+};
 
 #[cfg(not(all(windows, feature = "desktop")))]
 pub(crate) fn session_zero() -> bool {
@@ -584,8 +587,28 @@ mod imp {
 
     /// Whether a program runs as administrator while this Jagnar does not (Windows then keeps it from being read or
     /// driven).
+    /// Whether this process runs with administrator rights.
+    pub fn raised_here() -> bool {
+        // SAFETY: the pseudo handle of this process needs no closing.
+        raised(unsafe { GetCurrentProcess() }) == Some(true)
+    }
+
     pub fn raised_above_us(pid: u32) -> bool {
-        fn raised(process: HANDLE) -> Option<bool> {
+        // SAFETY: the pseudo handle of this process needs no closing; the other is closed when dropped.
+        unsafe {
+            if raised(GetCurrentProcess()) == Some(true) {
+                return false;
+            }
+            let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+                return false;
+            };
+            let p = windows::core::Owned::new(p);
+            raised(*p) == Some(true)
+        }
+    }
+
+    fn raised(process: HANDLE) -> Option<bool> {
+        {
             // SAFETY: a query-only token, closed when dropped.
             unsafe {
                 let mut token = HANDLE::default();
@@ -603,17 +626,6 @@ mod imp {
                 .ok()?;
                 Some(e.TokenIsElevated != 0)
             }
-        }
-        // SAFETY: the pseudo handle of this process needs no closing; the other is closed when dropped.
-        unsafe {
-            if raised(GetCurrentProcess()) == Some(true) {
-                return false;
-            }
-            let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
-                return false;
-            };
-            let p = windows::core::Owned::new(p);
-            raised(*p) == Some(true)
         }
     }
 
@@ -648,8 +660,7 @@ mod imp {
                     }
                     match got {
                         Ok(g) if g.is_empty() && raised_above_us(*pid) => notes.push(format!(
-                            "\"{title}\" runs as administrator, so this Jagnar can neither read nor use it. \
-                             Start Jagnar as administrator to work in it."
+                            "\"{title}\" runs as administrator, so Windows keeps it from Jagnar. Say yes once to let Jagnar use such windows (Windows asks its admin question once; or jagnar-master screen-admin on)."
                         )),
                         Ok(g) => out.extend(g),
                         Err(e) => notes.push(format!("The parts of \"{title}\" could not be read: {e}")),

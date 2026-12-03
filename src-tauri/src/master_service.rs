@@ -277,6 +277,79 @@ mod win {
         )
     }
 
+    /// Stage V: the screen helper with administrator rights, started by Task Scheduler at the user's sign-in (approved
+    /// once with Windows' admin question). Windows lets only such a program use windows run as administrator.
+    pub fn admin_helper_xml(app: &Path, dir: &Path, user: &str) -> String {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>Jagnar screen helper: lets the voice use windows run as administrator</Description></RegistrationInfo>
+  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger></Triggers>
+  <Principals><Principal id="Author"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>7</Priority>
+  </Settings>
+  <Actions Context="Author"><Exec><Command>{app}</Command><Arguments>--screen-helper --admin --data "{dir}"</Arguments></Exec></Actions>
+</Task>
+"#,
+            user = esc(user),
+            app = esc(&app.to_string_lossy()),
+            dir = esc(&dir.to_string_lossy()),
+        )
+    }
+
+    pub fn admin_helper_task(dir: &Path) -> String {
+        format!(
+            "Screen helper (administrator) {}",
+            crate::screen_helper::run_name(dir)
+                .rsplit(' ')
+                .next()
+                .unwrap_or("")
+        )
+    }
+
+    pub fn admin_helper_on(dir: &Path) -> bool {
+        task_set(&admin_helper_task(dir))
+    }
+
+    /// Turns the administrator helper on (Windows' admin question once; started at once) or off.
+    pub fn admin_helper_set(dir: &Path, on: bool) -> Result<bool, String> {
+        let name = admin_helper_task(dir);
+        let tn = task_name(&name);
+        if on {
+            let app = crate::screen_helper::app_exe().ok_or(
+                "The Jagnar app is not next to this master, so the screen helper cannot start.",
+            )?;
+            let xml = dir.join("screen-helper-task.xml");
+            let mut bytes = vec![0xFF, 0xFE];
+            for u in admin_helper_xml(&app, dir, &user()).encode_utf16() {
+                bytes.extend(u.to_le_bytes());
+            }
+            std::fs::write(&xml, bytes).map_err(|e| format!("{}: {e}", xml.display()))?;
+            let code = schtasks_as_admin(&format!(
+                "/Create /TN \"{tn}\" /XML \"{}\" /F",
+                xml.display()
+            ));
+            let _ = std::fs::remove_file(&xml);
+            if code? != 0 {
+                return Err("Task Scheduler did not take the screen helper.".into());
+            }
+            // Now, without another question: its user may run the task.
+            let _ = std::process::Command::new("schtasks")
+                .args(["/Run", "/TN", &tn])
+                .creation_flags(NO_WINDOW)
+                .stdin(std::process::Stdio::null())
+                .output();
+        } else if task_set(&name) && schtasks_as_admin(&format!("/Delete /TN \"{tn}\" /F"))? != 0 {
+            return Err("Task Scheduler did not remove the screen helper.".into());
+        }
+        Ok(admin_helper_on(dir))
+    }
+
     /// Whether the task is there (asked without an administrator: its user may read it).
     fn task_set(name: &str) -> bool {
         std::process::Command::new("schtasks")
@@ -723,6 +796,41 @@ pub fn restart(dir: &Path, password: &str) -> Result<Value, String> {
 }
 
 /// `jagnar-master service [on|off|status|restart]`.
+/// Stage V: whether the voice may use windows run as administrator (Windows only: a screen helper with administrator
+/// rights, approved once).
+pub fn screen_admin(dir: &Path, on: Option<bool>) -> Result<Value, String> {
+    #[cfg(windows)]
+    {
+        let now = match on {
+            Some(on) => win::admin_helper_set(dir, on)?,
+            None => win::admin_helper_on(dir),
+        };
+        Ok(json!({"on": now, "note": if now {
+            "Jagnar can use windows run as administrator too (its screen helper starts with administrator rights at your sign-in)."
+        } else {
+            "Windows run as administrator are out of Jagnar's reach. Turning this on asks Windows' admin question once."
+        }}))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (dir, on);
+        Ok(json!({"on": false, "note": "Only Windows keeps administrator windows apart."}))
+    }
+}
+
+/// `jagnar-master screen-admin on|off|status`.
+pub fn screen_admin_cli(dir: &Path, args: &[String]) -> Result<(), String> {
+    let on = match args.first().map(String::as_str) {
+        Some("on") => Some(true),
+        Some("off") => Some(false),
+        Some("status") | None => None,
+        Some(_) => return Err("Usage: jagnar-master screen-admin on | off | status".into()),
+    };
+    let v = screen_admin(dir, on)?;
+    println!("{}", v["note"].as_str().unwrap_or(""));
+    Ok(())
+}
+
 pub fn service_cli(dir: &Path, args: &[String]) -> Result<(), String> {
     let shown = match args.first().map(String::as_str) {
         None | Some("status") => status(dir),
@@ -806,6 +914,29 @@ mod tests {
             "taken out, the rest kept"
         );
         assert_eq!(cron_with("", &line, false), "");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_admin_screen_helper_starts_at_sign_in_with_administrator_rights() {
+        let x = win::admin_helper_xml(
+            Path::new(r"D:\j\jagnar.exe"),
+            Path::new(r"C:\d & e"),
+            r"PC\me",
+        );
+        assert!(x.contains(
+            r"<LogonTrigger><Enabled>true</Enabled><UserId>PC\me</UserId></LogonTrigger>"
+        ));
+        assert!(x.contains(
+            "<LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel>"
+        ));
+        assert!(x.contains(r"<Command>D:\j\jagnar.exe</Command>"));
+        assert!(
+            x.contains(r#"<Arguments>--screen-helper --admin --data "C:\d &amp; e"</Arguments>"#)
+        );
+        assert!(
+            win::admin_helper_task(Path::new("C:/x")).starts_with("Screen helper (administrator) ")
+        );
     }
 
     #[cfg(windows)]
