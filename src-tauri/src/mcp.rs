@@ -124,6 +124,27 @@ fn memory_tools() -> Vec<Value> {
                 "all_projects": {"type": "boolean", "description": "Same as part \"me\" (kept for older callers)."}
             }, "required": ["kind", "title", "body"]}
         }),
+        json!({
+            "name": "task_add",
+            "description": "Make a task this machine runs by itself, once, on a timer or when the user presses Run, with no window open; each run is reported in the Inbox and the task's history (and by email or SMS when asked). Use it when the user wants a job done later or again and again. Before calling: ask the user only what you cannot find yourself (which mailbox, which template, how often); never put passwords or keys in the task: tell the user to add them as project secrets, which every run gets as environment variables. Jobs run in order and stop at the first that fails. Job kinds: agent (work said in words, run as a one-step plan in this project with its run rules; say exactly what to do and what to report), plan (a plan file of this project, path from its root; several in a row are a plan list), command (a shell command). No time given: it runs only when asked.",
+            "inputSchema": {"type": "object", "properties": {
+                "title": {"type": "string", "description": "A short name the user will recognise."},
+                "jobs": {"type": "array", "items": {"type": "object", "properties": {
+                    "kind": {"type": "string", "enum": ["agent", "plan", "command"]},
+                    "prompt": {"type": "string", "description": "agent: what to do, step by step, and what to report."},
+                    "file": {"type": "string", "description": "plan: the plan file, from the project's root."},
+                    "steps": {"type": "string", "description": "plan: only these steps, like 2-4 (optional)."},
+                    "command": {"type": "string", "description": "command: the shell command."},
+                    "budget": {"type": "number", "description": "agent or plan: most dollars it may spend (optional)."}
+                }, "required": ["kind"]}},
+                "at": {"type": "string", "description": "Once: HH:MM, YYYY-MM-DD HH:MM, or a delay like 2h (or the first time of a repeat)."},
+                "every": {"type": "string", "description": "Repeats: a period like 30m, 12h, 7d."},
+                "daily": {"type": "string", "description": "Repeats daily at HH:MM (with days to pick weekdays)."},
+                "days": {"type": "string", "description": "With daily: like 1-5 or mon,fri."},
+                "email": {"type": "boolean", "description": "Also report by email (set up in Jagnar's Settings, Notifications)."},
+                "sms": {"type": "boolean", "description": "Also report by SMS."}
+            }, "required": ["title", "jobs"]}
+        }),
     ]
 }
 
@@ -332,6 +353,25 @@ impl Server {
                     crate::master::task_when_text(&serde_json::json!(t.schedule))
                 ))
             }
+            "task_add" => {
+                let (db, scope) = self
+                    .memory
+                    .as_ref()
+                    .ok_or("Tasks are not available here.")?;
+                let task = Self::task_from_tool(args, scope)?;
+                let t = crate::tasks::add(db, &task)?;
+                let zone = jiff::tz::TimeZone::system();
+                let when = t
+                    .next_at
+                    .map(|at| format!(", first at {}", crate::tasks::clock(at, &zone)))
+                    .unwrap_or_default();
+                Ok(format!(
+                    "Task set: \"{}\" ({}{when}), {} job(s). The user sees it in Jagnar's Tasks, can run it now, change or delete it.",
+                    t.title,
+                    crate::master::task_when_text(&serde_json::json!(t.schedule)),
+                    t.jobs.len()
+                ))
+            }
             "reminders_list" => {
                 let (db, _) = self
                     .memory
@@ -344,6 +384,59 @@ impl Server {
             }
             _ => Err(format!("Unknown tool {name}.")),
         }
+    }
+
+    /// T3: the task a chat agent asks for; agent and plan jobs run in this chat's project (its scope).
+    fn task_from_tool(args: &Value, scope: &str) -> Result<crate::tasks::NewTask, String> {
+        let s = |k: &str| args[k].as_str().unwrap_or("").trim().to_string();
+        let mut set = vec![("--command".to_string(), "x".to_string())];
+        for (k, f) in [
+            ("at", "--at"),
+            ("every", "--every"),
+            ("daily", "--daily"),
+            ("days", "--days"),
+        ] {
+            if !s(k).is_empty() {
+                set.push((f.to_string(), s(k)));
+            }
+        }
+        let schedule = crate::master::task_from_flags(
+            &set,
+            crate::tasks::now_ms(),
+            &jiff::tz::TimeZone::system(),
+        )?["schedule"]
+            .clone();
+        let needs_project = |kind: &str| {
+            if scope.is_empty() {
+                Err(format!(
+                    "A {kind} job runs in a project; this chat has none."
+                ))
+            } else {
+                Ok(scope.to_string())
+            }
+        };
+        let mut jobs = Vec::new();
+        for j in args["jobs"].as_array().into_iter().flatten() {
+            let text = |k: &str| j[k].as_str().unwrap_or("").to_string();
+            let budget = j["budget"].as_f64();
+            jobs.push(match j["kind"].as_str().unwrap_or("") {
+            "agent" => json!({"kind": "agent", "projectId": needs_project("agent")?, "prompt": text("prompt"), "budget": budget}),
+            "plan" => json!({"kind": "plan", "projectId": needs_project("plan")?, "file": text("file"),
+                "steps": j["steps"].as_str(), "budget": budget}),
+            "command" => json!({"kind": "command", "command": text("command")}),
+            other => return Err(format!("A job is agent, plan or command, not \"{other}\".")),
+        });
+        }
+        let mut tell = vec!["banner"];
+        if args["email"].as_bool() == Some(true) {
+            tell.push("email");
+        }
+        if args["sms"].as_bool() == Some(true) {
+            tell.push("sms");
+        }
+        serde_json::from_value(json!({"kind": "task", "title": s("title"), "projectId": (!scope.is_empty()).then_some(scope),
+        "jobs": jobs, "schedule": schedule, "tell": tell}))
+    .map_err(|e| e.to_string())
     }
 
     /// A short tree: folders with their file and definition counts, down to `depth` levels.
@@ -618,6 +711,50 @@ mod tests {
         assert!(call(&mut server, "nope", json!({})).1);
         let (none, err) = call(&mut server, "find_symbol", json!({"name": "zzzz"}));
         assert!(!err && none.starts_with("No definition"));
+    }
+
+    /// T3: a chat makes a task in its own project: agent and plan jobs get the chat's project, a repeat and SMS as
+    /// asked; with no project a chat can only make command tasks.
+    #[test]
+    fn a_chat_makes_a_task_in_its_project() {
+        let dir = project();
+        let db = crate::store::Db::open_in_memory().unwrap();
+        let mut server = Server::new(dir.path()).with_memory(db.clone(), "p1");
+        let (text, err) = call(
+            &mut server,
+            "task_add",
+            json!({"title": "Weekly log tidy", "every": "7d", "sms": true, "jobs": [
+                {"kind": "agent", "prompt": "Delete logs older than 30 days and say how many."},
+                {"kind": "plan", "file": "docs/PLAN-CLEAN.md", "steps": "2-3"},
+                {"kind": "command", "command": "df -h"}
+            ]}),
+        );
+        assert!(!err, "{text}");
+        assert!(
+            text.starts_with("Task set: \"Weekly log tidy\" (every 7 d"),
+            "{text}"
+        );
+        let t = &crate::tasks::list(&db).unwrap()[0];
+        assert_eq!(t.project_id.as_deref(), Some("p1"));
+        assert_eq!(t.tell, ["banner", "sms"]);
+        assert_eq!(t.jobs.len(), 3);
+        assert!(
+            matches!(&t.jobs[0], crate::tasks::Job::Agent { project_id, .. } if project_id == "p1")
+        );
+        assert!(matches!(&t.jobs[1], crate::tasks::Job::Plan { steps: Some(s), .. } if s == "2-3"));
+        let mut none = Server::new(dir.path()).with_memory(db.clone(), "");
+        let (text, err) = call(
+            &mut none,
+            "task_add",
+            json!({"title": "x", "jobs": [{"kind": "agent", "prompt": "do it"}]}),
+        );
+        assert!(err && text.contains("this chat has none"), "{text}");
+        let (text, err) = call(
+            &mut none,
+            "task_add",
+            json!({"title": "x", "jobs": [{"kind": "ftp"}]}),
+        );
+        assert!(err && text.contains("agent, plan or command"), "{text}");
     }
 
     #[test]
