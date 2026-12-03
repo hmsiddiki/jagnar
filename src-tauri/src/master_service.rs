@@ -217,6 +217,7 @@ mod linux {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 fn not_here() -> Value {
     json!({"way": "signin", "on": false, "set": false, "linger": Value::Null,
         "platform": if cfg!(windows) { "windows" } else { "macos" },
