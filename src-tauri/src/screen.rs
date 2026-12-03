@@ -1,0 +1,861 @@
+//! Stage V, V1 See: what is on this computer's screen, for the voice's look-act-look loop (docs/PLAN-TASKS.md, "OWNER
+//! DECISION (2026-12-04)"). One look gives:
+//! - a picture of each screen, scaled down so a model can read it (`scale` maps its pixels back to the screen's);
+//! - the open windows, front first (title, program, place, focused, minimized);
+//! - the parts of the front windows a person could read or use (buttons, fields, links, text, list items ...) with
+//!   their names, values and places on the screen, from the system's accessibility tree.
+//!
+//! A password field's value is never read. All places are real screen pixels (the whole desktop's coordinates, which
+//! can be negative for a screen left of or above the main one).
+//!
+//! This PC (Windows) first: GDI for the pictures, UI Automation for the parts. macOS (AX) and Linux (AT-SPI) follow in
+//! Stage V's order and say so meanwhile.
+
+use serde::{Deserialize, Serialize};
+
+/// What a look asks for.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Look {
+    /// The longest side of each screen's picture in pixels (0 = no pictures).
+    pub max_side: u32,
+    /// Read the parts of this many front windows (0 = none).
+    pub windows_deep: usize,
+    /// At most this many parts in all.
+    pub max_elements: usize,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self {
+            max_side: 1568,
+            windows_deep: 3,
+            max_elements: 600,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Screen {
+    pub index: usize,
+    pub primary: bool,
+    #[serde(flatten)]
+    pub rect: Rect,
+    /// The picture's pixels per screen pixel (1.0 = full size).
+    pub scale: f64,
+    /// The picture as PNG in base64 (empty when no picture was asked for).
+    pub png: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Window {
+    /// The window's own number on this computer (stays while the window lives).
+    pub id: u64,
+    pub title: String,
+    /// The program's file name ("chrome.exe").
+    pub app: String,
+    pub pid: u32,
+    #[serde(flatten)]
+    pub rect: Rect,
+    pub focused: bool,
+    pub minimized: bool,
+    pub maximized: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Element {
+    /// The window (`Window::id`) it is in.
+    pub window: u64,
+    /// What it is, in plain words: "button", "edit", "hyperlink", "check box" ...
+    pub role: String,
+    pub name: String,
+    /// What it holds (a field's text, a slider's number); never a password.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub value: String,
+    /// A check box or switch: "on", "off" or "mixed".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<&'static str>,
+    #[serde(flatten)]
+    pub rect: Rect,
+    pub enabled: bool,
+    pub focused: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub password: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Seen {
+    pub screens: Vec<Screen>,
+    pub windows: Vec<Window>,
+    pub elements: Vec<Element>,
+    /// Something the looker should know (the screen is locked, a window did not answer in time ...).
+    pub notes: Vec<String>,
+}
+
+/// The longest value or name kept for one part (a document's whole text is not wanted in a look).
+#[cfg_attr(not(all(windows, feature = "desktop")), allow(dead_code))]
+const MAX_TEXT: usize = 300;
+
+/// Text as a person reads it: icon-font glyphs (private-use characters, as VS Code's icons) are left out, and long
+/// text is clipped.
+#[cfg_attr(not(all(windows, feature = "desktop")), allow(dead_code))]
+fn clip(s: &str) -> String {
+    let s: String = s
+        .chars()
+        .filter(|c| !matches!(*c as u32, 0xE000..=0xF8FF | 0xF0000..=0x10FFFF))
+        .collect();
+    let s = s.trim();
+    match s.char_indices().nth(MAX_TEXT) {
+        Some((i, _)) => format!("{}...", &s[..i]),
+        None => s.to_string(),
+    }
+}
+
+/// The plain name of a UI Automation control type (UIA_*ControlTypeId, 50000 up).
+pub fn role_name(id: i32) -> &'static str {
+    const NAMES: [&str; 41] = [
+        "button",
+        "calendar",
+        "check box",
+        "combo box",
+        "edit",
+        "hyperlink",
+        "image",
+        "list item",
+        "list",
+        "menu",
+        "menu bar",
+        "menu item",
+        "progress bar",
+        "radio button",
+        "scroll bar",
+        "slider",
+        "spinner",
+        "status bar",
+        "tab",
+        "tab item",
+        "text",
+        "tool bar",
+        "tool tip",
+        "tree",
+        "tree item",
+        "custom",
+        "group",
+        "thumb",
+        "data grid",
+        "data item",
+        "document",
+        "split button",
+        "window",
+        "pane",
+        "header",
+        "header item",
+        "table",
+        "title bar",
+        "separator",
+        "semantic zoom",
+        "app bar",
+    ];
+    usize::try_from(id - 50000)
+        .ok()
+        .and_then(|i| NAMES.get(i))
+        .copied()
+        .unwrap_or("other")
+}
+
+/// Whether a part is worth giving: something a person can see and read or use. Unnamed frames (panes, groups,
+/// separators, scroll thumbs) only add noise.
+pub fn worth_giving(role: &str, name: &str, value: &str, rect: &Rect) -> bool {
+    if rect.width <= 1 || rect.height <= 1 {
+        return false;
+    }
+    match role {
+        "separator" | "thumb" | "scroll bar" | "title bar" => false,
+        "pane" | "group" | "custom" | "window" | "document" | "table" | "data grid" | "tree"
+        | "list" | "tool bar" | "menu bar" | "status bar" | "header" | "app bar" | "tab"
+        | "semantic zoom" => !name.trim().is_empty(),
+        "text" | "image" => !name.trim().is_empty() || !value.trim().is_empty(),
+        _ => true,
+    }
+}
+
+/// A look at the screen. Done on a thread of its own with a time limit: a program that hangs must not hang the
+/// voice (its parts are then left out and a note says so).
+pub fn see(look: &Look) -> Result<Seen, String> {
+    imp::see(look)
+}
+
+#[cfg(all(windows, feature = "desktop"))]
+mod imp {
+    use super::{Element, Look, Rect, Screen, Seen, Window, clip, role_name, worth_giving};
+    use base64::Engine;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+    use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, RECT};
+    use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+    use windows::Win32::Graphics::Gdi::{
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CAPTUREBLT, CreateCompatibleBitmap,
+        CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, EnumDisplayMonitors, GetDC,
+        GetDIBits, GetMonitorInfoW, HALFTONE, HDC, HMONITOR, MONITORINFO, ReleaseDC, SRCCOPY,
+        SelectObject, SetStretchBltMode, StretchBlt,
+    };
+    use windows::Win32::Security::{
+        GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+    };
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+        CoUninitialize,
+    };
+    use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+    use windows::Win32::System::StationsAndDesktops::{
+        CloseDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, OpenInputDesktop,
+    };
+    use windows::Win32::System::Threading::{
+        GetCurrentProcess, GetCurrentProcessId, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    };
+    use windows::Win32::System::Variant::{
+        VARENUM, VARIANT, VT_BOOL, VT_BSTR, VT_I4, VariantClear,
+    };
+    use windows::Win32::UI::Accessibility::*;
+    use windows::Win32::UI::HiDpi::{
+        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GWL_EXSTYLE, GetForegroundWindow, GetWindowLongW, GetWindowRect,
+        GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+        IsZoomed, MONITORINFOF_PRIMARY, WS_EX_TOOLWINDOW,
+    };
+    use windows::core::BOOL;
+
+    /// How long the parts of all front windows may take.
+    const PARTS_TIME: Duration = Duration::from_secs(6);
+
+    pub fn see(look: &Look) -> Result<Seen, String> {
+        let mut session = 0u32;
+        // SAFETY: plain query of this process's session.
+        if unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) }.is_ok()
+            && session == 0
+        {
+            return Err("This computer's Jagnar runs with nobody signed in on its screen, so there is no screen to \
+                        see. Sign in on the computer, and it can see and use it."
+                .into());
+        }
+        let look = look.clone();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(look_here(&look));
+        });
+        rx.recv_timeout(PARTS_TIME + Duration::from_secs(10))
+            .map_err(|_| "The screen did not answer in time.".to_string())?
+    }
+
+    fn look_here(look: &Look) -> Result<Seen, String> {
+        // Real pixels on every screen, whatever the scaling (this thread only).
+        // SAFETY: changes this thread's DPI awareness, which only this look uses.
+        unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        let mut notes = Vec::new();
+        if locked() {
+            notes.push(
+                "The screen is locked: the picture shows the lock screen, not the desktop.".into(),
+            );
+        }
+        let screens = screens(look.max_side)?;
+        let windows = windows();
+        let elements = if look.windows_deep > 0 && look.max_elements > 0 {
+            let front: Vec<(u64, String, u32)> = windows
+                .iter()
+                .filter(|w| !w.minimized)
+                .take(look.windows_deep)
+                .map(|w| (w.id, w.title.clone(), w.pid))
+                .collect();
+            parts(&front, look.max_elements, &mut notes)
+        } else {
+            Vec::new()
+        };
+        Ok(Seen {
+            screens,
+            windows,
+            elements,
+            notes,
+        })
+    }
+
+    fn locked() -> bool {
+        // SAFETY: opens and closes a handle to the desktop that gets input; failing means it is the secure desktop.
+        match unsafe { OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS) } {
+            Ok(d) => {
+                let _ = unsafe { CloseDesktop(d) };
+                false
+            }
+            Err(_) => true,
+        }
+    }
+
+    fn rect(r: &RECT) -> Rect {
+        Rect {
+            x: r.left,
+            y: r.top,
+            width: r.right - r.left,
+            height: r.bottom - r.top,
+        }
+    }
+
+    // ---- Pictures ----
+
+    fn screens(max_side: u32) -> Result<Vec<Screen>, String> {
+        unsafe extern "system" fn each(m: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
+            // SAFETY: data is the Vec handed to EnumDisplayMonitors below, alive for the whole call.
+            let list = unsafe { &mut *(data.0 as *mut Vec<(Rect, bool)>) };
+            let mut info = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if unsafe { GetMonitorInfoW(m, &mut info) }.as_bool() {
+                list.push((
+                    rect(&info.rcMonitor),
+                    info.dwFlags & MONITORINFOF_PRIMARY != 0,
+                ));
+            }
+            true.into()
+        }
+        let mut found: Vec<(Rect, bool)> = Vec::new();
+        // SAFETY: the callback only touches `found`, which outlives the call.
+        unsafe {
+            let _ = EnumDisplayMonitors(
+                None,
+                None,
+                Some(each),
+                LPARAM(&mut found as *mut _ as isize),
+            );
+        }
+        if found.is_empty() {
+            return Err("No screen was found on this computer.".into());
+        }
+        // The main screen first, then left to right.
+        found.sort_by_key(|(r, primary)| (!primary, r.x, r.y));
+        found
+            .into_iter()
+            .enumerate()
+            .map(|(index, (rect, primary))| {
+                let (scale, png) = if max_side == 0 {
+                    (1.0, String::new())
+                } else {
+                    let (scale, png) = shot(&rect, max_side)?;
+                    (scale, base64::engine::general_purpose::STANDARD.encode(png))
+                };
+                Ok(Screen {
+                    index,
+                    primary,
+                    rect,
+                    scale,
+                    png,
+                })
+            })
+            .collect()
+    }
+
+    /// The picture's size for a screen: the longest side at most `max_side`, never larger than the screen.
+    pub(super) fn fit(width: i32, height: i32, max_side: u32) -> (i32, i32, f64) {
+        let long = width.max(height).max(1) as f64;
+        let scale = (max_side as f64 / long).min(1.0);
+        (
+            ((width as f64 * scale).round() as i32).max(1),
+            ((height as f64 * scale).round() as i32).max(1),
+            scale,
+        )
+    }
+
+    fn shot(r: &Rect, max_side: u32) -> Result<(f64, Vec<u8>), String> {
+        let (w, h, scale) = fit(r.width, r.height, max_side);
+        // SAFETY: plain GDI: every handle made here is released before returning.
+        unsafe {
+            let screen = GetDC(None);
+            let mem = CreateCompatibleDC(Some(screen));
+            let bmp = CreateCompatibleBitmap(screen, w, h);
+            let old = SelectObject(mem, bmp.into());
+            SetStretchBltMode(mem, HALFTONE);
+            let copied = StretchBlt(
+                mem,
+                0,
+                0,
+                w,
+                h,
+                Some(screen),
+                r.x,
+                r.y,
+                r.width,
+                r.height,
+                SRCCOPY | CAPTUREBLT,
+            )
+            .as_bool();
+            let mut info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    biHeight: -h, // top row first
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bgra = vec![0u8; (w * h * 4) as usize];
+            SelectObject(mem, old);
+            let rows = GetDIBits(
+                mem,
+                bmp,
+                0,
+                h as u32,
+                Some(bgra.as_mut_ptr().cast()),
+                &mut info,
+                DIB_RGB_COLORS,
+            );
+            let _ = DeleteObject(bmp.into());
+            let _ = DeleteDC(mem);
+            ReleaseDC(None, screen);
+            if !copied || rows == 0 {
+                return Err("The screen's picture could not be taken.".into());
+            }
+            let mut rgb = Vec::with_capacity((w * h * 3) as usize);
+            for px in bgra.as_chunks::<4>().0 {
+                rgb.extend_from_slice(&[px[2], px[1], px[0]]);
+            }
+            Ok((scale, png(w as u32, h as u32, &rgb)?))
+        }
+    }
+
+    fn png(width: u32, height: u32, rgb: &[u8]) -> Result<Vec<u8>, String> {
+        let mut out = Vec::new();
+        let mut enc = png::Encoder::new(&mut out, width, height);
+        enc.set_color(png::ColorType::Rgb);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.set_compression(png::Compression::Fast);
+        let mut writer = enc.write_header().map_err(|e| e.to_string())?;
+        writer.write_image_data(rgb).map_err(|e| e.to_string())?;
+        drop(writer);
+        Ok(out)
+    }
+
+    // ---- Windows ----
+
+    fn windows() -> Vec<Window> {
+        unsafe extern "system" fn each(hwnd: HWND, data: LPARAM) -> BOOL {
+            // SAFETY: data is the Vec handed to EnumWindows below.
+            let list = unsafe { &mut *(data.0 as *mut Vec<HWND>) };
+            list.push(hwnd);
+            true.into()
+        }
+        let mut all: Vec<HWND> = Vec::new();
+        // SAFETY: the callback only pushes into `all`. EnumWindows gives top-level windows front first.
+        unsafe {
+            let _ = EnumWindows(Some(each), LPARAM(&mut all as *mut _ as isize));
+        }
+        // SAFETY: plain window queries on handles that may vanish meanwhile (each call then just fails).
+        let front = unsafe { GetForegroundWindow() };
+        all.into_iter()
+            .filter_map(|h| unsafe {
+                if !IsWindowVisible(h).as_bool()
+                    || GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 != 0
+                {
+                    return None;
+                }
+                let mut cloaked = 0u32;
+                let _ = DwmGetWindowAttribute(
+                    h,
+                    DWMWA_CLOAKED,
+                    &mut cloaked as *mut _ as *mut _,
+                    size_of::<u32>() as u32,
+                );
+                if cloaked != 0 {
+                    return None; // on another virtual desktop, or a hidden store app
+                }
+                let len = GetWindowTextLengthW(h);
+                if len <= 0 {
+                    return None;
+                }
+                let mut buf = vec![0u16; len as usize + 1];
+                let got = GetWindowTextW(h, &mut buf);
+                let title = String::from_utf16_lossy(&buf[..got.max(0) as usize]);
+                let mut r = RECT::default();
+                let _ = GetWindowRect(h, &mut r);
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(h, Some(&mut pid));
+                Some(Window {
+                    id: h.0 as usize as u64,
+                    title: clip(&title),
+                    app: program(pid),
+                    pid,
+                    rect: rect(&r),
+                    focused: h == front,
+                    minimized: IsIconic(h).as_bool(),
+                    maximized: IsZoomed(h).as_bool(),
+                })
+            })
+            .collect()
+    }
+
+    fn program(pid: u32) -> String {
+        // SAFETY: a query-only handle, closed when dropped by `windows`' Owned wrapper below.
+        unsafe {
+            let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+                return String::new();
+            };
+            let p = windows::core::Owned::new(p);
+            let mut buf = vec![0u16; 1024];
+            let mut len = buf.len() as u32;
+            if QueryFullProcessImageNameW(
+                *p,
+                PROCESS_NAME_WIN32,
+                windows::core::PWSTR(buf.as_mut_ptr()),
+                &mut len,
+            )
+            .is_err()
+            {
+                return String::new();
+            }
+            let path = String::from_utf16_lossy(&buf[..len as usize]);
+            path.rsplit(['\\', '/']).next().unwrap_or("").to_string()
+        }
+    }
+
+    // ---- Parts (UI Automation) ----
+
+    /// A window giving fewer parts than this is asked again once (see `parts`).
+    const FEW_PARTS: usize = 12;
+
+    /// Whether a program runs as administrator while this Jagnar does not (Windows then keeps it from being read or
+    /// driven).
+    fn raised_above_us(pid: u32) -> bool {
+        fn raised(process: HANDLE) -> Option<bool> {
+            // SAFETY: a query-only token, closed when dropped.
+            unsafe {
+                let mut token = HANDLE::default();
+                OpenProcessToken(process, TOKEN_QUERY, &mut token).ok()?;
+                let token = windows::core::Owned::new(token);
+                let mut e = TOKEN_ELEVATION::default();
+                let mut len = 0u32;
+                GetTokenInformation(
+                    *token,
+                    TokenElevation,
+                    Some(&mut e as *mut _ as *mut _),
+                    size_of::<TOKEN_ELEVATION>() as u32,
+                    &mut len,
+                )
+                .ok()?;
+                Some(e.TokenIsElevated != 0)
+            }
+        }
+        // SAFETY: the pseudo handle of this process needs no closing; the other is closed when dropped.
+        unsafe {
+            if raised(GetCurrentProcess()) == Some(true) {
+                return false;
+            }
+            let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+                return false;
+            };
+            let p = windows::core::Owned::new(p);
+            raised(*p) == Some(true)
+        }
+    }
+
+    fn parts(front: &[(u64, String, u32)], max: usize, notes: &mut Vec<String>) -> Vec<Element> {
+        // SAFETY: COM on this look's own thread, undone at the end.
+        let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let mut out = Vec::new();
+        let started = Instant::now();
+        match unsafe {
+            CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
+        } {
+            Ok(uia) => {
+                for (i, (id, title, pid)) in front.iter().enumerate() {
+                    if out.len() >= max {
+                        break;
+                    }
+                    if started.elapsed() > PARTS_TIME {
+                        notes.push(format!(
+                            "Only the parts of the first {i} windows were read (the rest took too long)."
+                        ));
+                        break;
+                    }
+                    let room = max - out.len();
+                    let mut got = window_parts(&uia, *id, room);
+                    // Chromium and Electron programs (browsers, VS Code ...) build their parts only once something
+                    // asks for them: a window that gave almost nothing is asked once more after a moment.
+                    if got.as_ref().is_ok_and(|g| g.len() < FEW_PARTS)
+                        && started.elapsed() < PARTS_TIME / 2
+                    {
+                        std::thread::sleep(Duration::from_millis(600));
+                        got = window_parts(&uia, *id, room);
+                    }
+                    match got {
+                        Ok(g) if g.is_empty() && raised_above_us(*pid) => notes.push(format!(
+                            "\"{title}\" runs as administrator, so this Jagnar can neither read nor use it. \
+                             Start Jagnar as administrator to work in it."
+                        )),
+                        Ok(g) => out.extend(g),
+                        Err(e) => notes.push(format!("The parts of \"{title}\" could not be read: {e}")),
+                    }
+                }
+                if out.len() >= max {
+                    notes.push(format!("Only the first {max} parts were given."));
+                }
+            }
+            Err(e) => notes.push(format!("The screen's parts could not be read: {e}")),
+        }
+        if com.is_ok() {
+            unsafe { CoUninitialize() };
+        }
+        out
+    }
+
+    fn window_parts(
+        uia: &IUIAutomation,
+        id: u64,
+        room: usize,
+    ) -> windows::core::Result<Vec<Element>> {
+        let mut out = Vec::new();
+        // SAFETY: COM calls on interfaces this thread made; VARIANTs are cleared after reading.
+        unsafe {
+            let cache = uia.CreateCacheRequest()?;
+            for p in [
+                UIA_NamePropertyId,
+                UIA_ControlTypePropertyId,
+                UIA_BoundingRectanglePropertyId,
+                UIA_IsEnabledPropertyId,
+                UIA_HasKeyboardFocusPropertyId,
+                UIA_IsOffscreenPropertyId,
+                UIA_IsPasswordPropertyId,
+                UIA_ValueValuePropertyId,
+                UIA_ToggleToggleStatePropertyId,
+                UIA_IsValuePatternAvailablePropertyId,
+                UIA_IsTogglePatternAvailablePropertyId,
+            ] {
+                cache.AddProperty(p)?;
+            }
+            let hwnd = HWND(id as usize as *mut _);
+            let root = uia.ElementFromHandle(hwnd)?;
+            let found = root.FindAllBuildCache(
+                TreeScope_Descendants,
+                &uia.ControlViewCondition()?,
+                &cache,
+            )?;
+            for i in 0..found.Length()? {
+                if out.len() >= room {
+                    break;
+                }
+                let Ok(e) = found.GetElement(i) else { continue };
+                if e.CachedIsOffscreen().map(|b| b.as_bool()).unwrap_or(false) {
+                    continue;
+                }
+                let role = role_name(e.CachedControlType().map(|t| t.0).unwrap_or(0));
+                let name = clip(&e.CachedName().map(|b| b.to_string()).unwrap_or_default());
+                let password = e.CachedIsPassword().map(|b| b.as_bool()).unwrap_or(false);
+                let has = |p| matches!(read(&e, p), Got::Number(1));
+                let value = if password || !has(UIA_IsValuePatternAvailablePropertyId) {
+                    String::new()
+                } else {
+                    match read(&e, UIA_ValueValuePropertyId) {
+                        Got::Text(t) => clip(&t),
+                        _ => String::new(),
+                    }
+                };
+                let toggle = if has(UIA_IsTogglePatternAvailablePropertyId) {
+                    read(&e, UIA_ToggleToggleStatePropertyId)
+                } else {
+                    Got::Nothing
+                };
+                let state = match toggle {
+                    Got::Number(0) => Some("off"),
+                    Got::Number(1) => Some("on"),
+                    Got::Number(2) => Some("mixed"),
+                    _ => None,
+                };
+                let r = rect(&e.CachedBoundingRectangle().unwrap_or_default());
+                if !worth_giving(role, &name, &value, &r) {
+                    continue;
+                }
+                out.push(Element {
+                    window: id,
+                    role: role.to_string(),
+                    // A name the same as the value says nothing more.
+                    value: if value == name { String::new() } else { value },
+                    name,
+                    state,
+                    rect: r,
+                    enabled: e.CachedIsEnabled().map(|b| b.as_bool()).unwrap_or(true),
+                    focused: e
+                        .CachedHasKeyboardFocus()
+                        .map(|b| b.as_bool())
+                        .unwrap_or(false),
+                    password,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    enum Got {
+        Text(String),
+        Number(i32),
+        Nothing,
+    }
+
+    /// A cached property's value (text, number or yes/no), read from its VARIANT and cleared.
+    unsafe fn read(e: &IUIAutomationElement, id: UIA_PROPERTY_ID) -> Got {
+        let Ok(mut v) = (unsafe { e.GetCachedPropertyValue(id) }) else {
+            return Got::Nothing;
+        };
+        let got = unsafe { variant(&v) };
+        let _ = unsafe { VariantClear(&mut v) };
+        got
+    }
+
+    unsafe fn variant(v: &VARIANT) -> Got {
+        // SAFETY: the union member read is the one `vt` names.
+        unsafe {
+            let inner = &v.Anonymous.Anonymous;
+            match VARENUM(inner.vt.0) {
+                VT_BSTR => Got::Text(inner.Anonymous.bstrVal.to_string()),
+                VT_I4 => Got::Number(inner.Anonymous.lVal),
+                VT_BOOL => Got::Number((inner.Anonymous.boolVal.0 != 0) as i32),
+                _ => Got::Nothing,
+            }
+        }
+    }
+}
+
+#[cfg(not(all(windows, feature = "desktop")))]
+mod imp {
+    use super::{Look, Seen};
+
+    pub fn see(_: &Look) -> Result<Seen, String> {
+        Err(
+            if cfg!(any(target_os = "macos", target_os = "linux")) && cfg!(feature = "desktop") {
+                "Seeing the screen works on Windows so far; this system comes next.".into()
+            } else {
+                "This Jagnar has no screen to see (a server without a desktop).".into()
+            },
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn r(width: i32, height: i32) -> Rect {
+        Rect {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn roles_have_plain_names() {
+        assert_eq!(role_name(50000), "button");
+        assert_eq!(role_name(50004), "edit");
+        assert_eq!(role_name(50005), "hyperlink");
+        assert_eq!(role_name(50040), "app bar");
+        assert_eq!(role_name(49999), "other");
+        assert_eq!(role_name(50041), "other");
+    }
+
+    #[test]
+    fn only_parts_a_person_could_read_or_use_are_given() {
+        assert!(worth_giving("button", "", "", &r(20, 20)));
+        assert!(worth_giving("edit", "", "", &r(100, 20)));
+        assert!(!worth_giving("button", "OK", "", &r(0, 20)));
+        assert!(!worth_giving("separator", "x", "", &r(100, 2)));
+        assert!(!worth_giving("pane", "", "", &r(800, 600)));
+        assert!(worth_giving("pane", "Inbox", "", &r(800, 600)));
+        assert!(!worth_giving("text", " ", "", &r(10, 10)));
+        assert!(worth_giving("text", "Hello", "", &r(10, 10)));
+    }
+
+    #[test]
+    fn long_text_is_clipped_on_a_character() {
+        let long = "ä".repeat(MAX_TEXT + 5);
+        let c = clip(&long);
+        assert!(c.ends_with("..."));
+        assert_eq!(c.chars().count(), MAX_TEXT + 3);
+        assert_eq!(clip("  short  "), "short");
+        assert_eq!(clip(" Save"), "Save");
+        assert_eq!(clip(""), "");
+    }
+
+    #[test]
+    fn a_look_asks_for_model_sized_pictures_by_default() {
+        let l: Look = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(l.max_side, 1568);
+        let l: Look =
+            serde_json::from_value(serde_json::json!({"maxSide": 0, "windowsDeep": 1})).unwrap();
+        assert_eq!((l.max_side, l.windows_deep, l.max_elements), (0, 1, 600));
+    }
+
+    #[cfg(all(windows, feature = "desktop"))]
+    #[test]
+    fn pictures_fit_the_longest_side_and_never_grow() {
+        assert_eq!(imp::fit(2560, 1440, 1568), (1568, 882, 0.6125));
+        assert_eq!(imp::fit(1440, 2560, 1568).0, 882);
+        assert_eq!(imp::fit(1280, 720, 1568), (1280, 720, 1.0));
+    }
+
+    /// A real look at this computer's screen, written to the system's temp folder.
+    /// cargo test --lib screen::live -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live() {
+        let started = std::time::Instant::now();
+        let seen = see(&Look::default()).unwrap();
+        println!("look took {:?}", started.elapsed());
+        for s in &seen.screens {
+            let path = std::env::temp_dir().join(format!("jagnar-see-{}.png", s.index));
+            use base64::Engine;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(&s.png)
+                .unwrap();
+            std::fs::write(&path, &bytes).unwrap();
+            println!(
+                "screen {} {:?} primary={} scale={} -> {} ({} KB)",
+                s.index,
+                s.rect,
+                s.primary,
+                s.scale,
+                path.display(),
+                bytes.len() / 1024
+            );
+        }
+        for w in seen.windows.iter().take(12) {
+            println!(
+                "window {} [{}] {:?} focused={} min={}",
+                w.title, w.app, w.rect, w.focused, w.minimized
+            );
+        }
+        println!("{} parts; first 40:", seen.elements.len());
+        for e in seen.elements.iter().take(40) {
+            println!(
+                "  {} '{}' '{}' {:?} {:?}",
+                e.role, e.name, e.value, e.state, e.rect
+            );
+        }
+        println!("notes: {:?}", seen.notes);
+        assert!(!seen.screens.is_empty());
+    }
+}

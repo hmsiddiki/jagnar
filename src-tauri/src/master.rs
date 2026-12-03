@@ -50,7 +50,7 @@ pub mod watch;
 pub use cli::{pair_cli, servers_cli};
 pub use cli_inbox::inbox_cli;
 pub use cli_plan::plan_cli;
-pub use cli_status::{projects_cli, status_cli, update_cli, update_notice};
+pub use cli_status::{projects_cli, see_cli, status_cli, update_cli, update_notice};
 pub use cli_tasks::{
     list_lines as task_list_lines, new_task as task_from_flags, tasks_cli,
     when_text as task_when_text,
@@ -1984,6 +1984,12 @@ impl Master {
                     other => Err(format!("The voice cannot do {other} on this computer.")),
                 }
             }
+            // V1 See: the screen(s) as pictures, the open windows and the parts of the front windows (Stage V,
+            // docs/PLAN-TASKS.md). Optional maxSide, windowsDeep, maxElements (screen::Look).
+            "voice_see" => {
+                let look: crate::screen::Look = serde_json::from_value(args.clone()).unwrap_or_default();
+                to(crate::screen::see(&look))
+            }
             // S6: a web search for the voice, with the service and key the user chose (Settings, Voice).
             "voice_search" => {
                 let provider = self.voice_settings()["search"].as_str().unwrap_or("").to_string();
@@ -3856,6 +3862,48 @@ mod tests {
     fn call(m: &Master, cmd: &str, args: Value) -> Result<Value, String> {
         let streams = |_: &str| Sink::new(|_: Value| true);
         m.dispatch(cmd, &args, &streams, &Mutex::new(HashSet::new()))
+    }
+
+    /// V1 See through the master's own command, as the voice calls it (a real look at this computer's screen).
+    /// cargo test --lib master::tests::voice_see_live -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn voice_see_live() {
+        let data = tempfile::tempdir().unwrap();
+        mark_app_data(data.path());
+        let m = Master::open(data.path()).unwrap();
+        let seen = call(
+            &m,
+            "voice_see",
+            json!({"maxSide": 800, "windowsDeep": 1, "maxElements": 50}),
+        )
+        .unwrap();
+        let screens = seen["screens"].as_array().unwrap();
+        assert!(!screens.is_empty());
+        assert!(
+            screens[0]["png"].as_str().unwrap().starts_with("iVBOR"),
+            "a PNG"
+        );
+        assert!(screens[0]["scale"].as_f64().unwrap() <= 1.0);
+        assert!(
+            seen["windows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|w| w["focused"] == true)
+        );
+        assert!(seen["elements"].as_array().unwrap().len() <= 50);
+        println!(
+            "{} screens, {} windows, {} parts, notes {}",
+            screens.len(),
+            seen["windows"].as_array().unwrap().len(),
+            seen["elements"].as_array().unwrap().len(),
+            seen["notes"]
+        );
+        // No pictures, no parts: only the windows.
+        let bare = call(&m, "voice_see", json!({"maxSide": 0, "windowsDeep": 0})).unwrap();
+        assert_eq!(bare["screens"][0]["png"], "");
+        assert_eq!(bare["elements"].as_array().unwrap().len(), 0);
     }
 
     /// ma1: turning synced memory on makes the account the memory disk, whoever asks (not only the window).

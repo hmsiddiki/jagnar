@@ -68,6 +68,7 @@ pub mod remote;
 pub mod return_points;
 pub mod run_rules;
 pub mod runs;
+pub mod screen;
 pub mod secrets;
 pub mod servers;
 pub mod settings;

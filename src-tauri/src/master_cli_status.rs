@@ -440,6 +440,74 @@ pub fn projects_cli(dir: &Path, args: &[String]) -> Result<(), String> {
     }
 }
 
+/// V1 See from the terminal: `jagnar-master see [--out <folder>]` takes one look at this computer's screen through the
+/// running master (the same `voice_see` the voice uses), saves each screen's picture and lists the windows and parts.
+pub fn see_cli(dir: &Path, args: &[String]) -> Result<(), String> {
+    use base64::Engine;
+    let out = args
+        .iter()
+        .position(|a| a == "--out")
+        .and_then(|i| args.get(i + 1))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+    let seen = call(dir, "voice_see", json!({}))?;
+    for s in seen["screens"].as_array().into_iter().flatten() {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(s["png"].as_str().unwrap_or(""))
+            .map_err(|e| e.to_string())?;
+        let path = out.join(format!("screen-{}.png", s["index"]));
+        std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        println!(
+            "Screen {}{}: {}x{} at {},{} -> {}",
+            s["index"],
+            if s["primary"] == true { " (main)" } else { "" },
+            s["width"],
+            s["height"],
+            s["x"],
+            s["y"],
+            path.display()
+        );
+    }
+    let windows = seen["windows"].as_array().cloned().unwrap_or_default();
+    println!("{}:", plural(windows.len(), "window", "windows"));
+    for w in &windows {
+        println!(
+            "  {}{} [{}]",
+            if w["focused"] == true { "* " } else { "  " },
+            w["title"].as_str().unwrap_or(""),
+            w["app"].as_str().unwrap_or("")
+        );
+    }
+    let parts = seen["elements"].as_array().cloned().unwrap_or_default();
+    println!(
+        "{} in the front windows:",
+        plural(parts.len(), "part", "parts")
+    );
+    for e in &parts {
+        let value = e["value"].as_str().unwrap_or("");
+        println!(
+            "  {} \"{}\"{}{} at {},{}",
+            e["role"].as_str().unwrap_or(""),
+            e["name"].as_str().unwrap_or(""),
+            if value.is_empty() {
+                String::new()
+            } else {
+                format!(" = \"{value}\"")
+            },
+            e["state"]
+                .as_str()
+                .map(|s| format!(" ({s})"))
+                .unwrap_or_default(),
+            e["x"],
+            e["y"]
+        );
+    }
+    for n in seen["notes"].as_array().into_iter().flatten() {
+        println!("Note: {}", n.as_str().unwrap_or(""));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
