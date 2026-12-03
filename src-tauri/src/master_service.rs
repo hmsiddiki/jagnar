@@ -525,14 +525,14 @@ mod mac {
         input
     }
 
-    /// The root script: with FileVault, the next restart is set to unlock once by itself (-delayminutes -1), then the
-    /// Mac restarts a few seconds later, so the answer gets back to the window first.
+    /// The root script: with FileVault, the next restart is set to unlock once by itself (-delayminutes -1), then a
+    /// restart is set for a minute later, so the answer gets back to the window first. `shutdown -r +1` waits in a
+    /// process of its own; a `sleep` in the background was ended with sudo when it returned (live check 2026-12-03).
     pub fn restart_script(file_vault: bool) -> &'static str {
         if file_vault {
-            "/usr/bin/fdesetup authrestart -delayminutes -1 -inputplist && \
-             (sleep 5; /sbin/shutdown -r now) </dev/null >/dev/null 2>&1 &"
+            "/usr/bin/fdesetup authrestart -delayminutes -1 -inputplist && /sbin/shutdown -r +1 >/dev/null"
         } else {
-            "(sleep 5; /sbin/shutdown -r now) </dev/null >/dev/null 2>&1 &"
+            "/sbin/shutdown -r +1 >/dev/null"
         }
     }
 
@@ -579,7 +579,7 @@ mod mac {
             "Start at boot is off, so its tasks wait until Jagnar is started again."
         };
         Ok(json!({"restarting": true, "note": format!(
-            "Restarting in a few seconds{}. {back}",
+            "Restarting in about a minute{}. {back}",
             if fv { "; FileVault unlocks once by itself" } else { "" }
         )}))
     }
