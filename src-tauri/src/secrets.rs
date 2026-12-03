@@ -440,6 +440,7 @@ pub(crate) mod file_store {
 
     /// Every item handed to `put` (the store they go back to), then the file goes. One `put` refuses: the file stays
     /// as it was, and the items already put are only copies.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn drain(dir: &Path, put: &dyn Fn(&str, &str) -> Result<(), String>) -> Result<(), String> {
         let _held = lock(dir)?;
         let kept = load(dir)?;
@@ -736,6 +737,44 @@ mod tests {
             self.items.lock().unwrap().remove(key);
             Ok(())
         }
+    }
+
+    /// T4 on a real machine (run by hand: `cargo test --lib real_secrets_go_to_the_file_and_back -- --ignored`): this
+    /// user's Jagnar secrets move to the installed app's file and back, every value the same. Prints counts only.
+    #[cfg(all(feature = "desktop", not(target_os = "macos")))]
+    #[test]
+    #[ignore]
+    fn real_secrets_go_to_the_file_and_back() {
+        use file_store::Old;
+        let names = boot::System.names().unwrap();
+        let before: BTreeMap<String, String> = names
+            .iter()
+            .filter_map(|k| Some((k.clone(), store::system::read(k).ok()??)))
+            .collect();
+        println!(
+            "in the store: {} named, {} readable",
+            names.len(),
+            before.len()
+        );
+        assert!(boot::file_dir().is_none(), "start at boot already on here");
+        boot::to_file().unwrap();
+        assert!(boot::file_dir().is_some());
+        let left = boot::System.names().unwrap().len();
+        let in_file = before
+            .keys()
+            .filter(|k| store::read(k).as_deref() == before.get(*k).map(String::as_str))
+            .count();
+        println!("moved: {in_file} read back the same from the file; {left} left in the store");
+        boot::to_store().unwrap();
+        assert!(boot::file_dir().is_none(), "the file goes");
+        let after = before
+            .iter()
+            .filter(|(k, v)| store::system::read(k).ok().flatten().as_deref() == Some(v.as_str()))
+            .count();
+        println!("back in the store, the same: {after} of {}", before.len());
+        assert_eq!(in_file, before.len());
+        assert_eq!(left, 0);
+        assert_eq!(after, before.len());
     }
 
     /// T4 start at boot (Windows, Linux): every secret moves into the file and is deleted in the store; turned off, they
