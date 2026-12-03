@@ -1500,8 +1500,15 @@ mod tests {
         assert!(usage.is_empty(), "{usage:?}");
 
         // A 10 KB cap, 20 KB/s after it: the 30 KB over the cap take about 1.5 s, and all of it arrives.
-        let (capped, _) = start_local_capped(10 << 10, 20 << 10).unwrap();
-        let (took, usage) = send_40kb(&capped);
+        // The share starts again at UTC midnight: a send that crossed it (the 0.1.73 baseline ran at 00:00 UTC) is
+        // sent again on a fresh relay.
+        let capped_send = || {
+            let (capped, _) = start_local_capped(10 << 10, 20 << 10).unwrap();
+            let day = today();
+            let out = send_40kb(&capped);
+            (today() == day).then_some(out)
+        };
+        let (took, usage) = capped_send().or_else(capped_send).expect("two days in a row?");
         assert!(
             took >= Duration::from_millis(1200),
             "over the cap, yet fast: {took:?}"
