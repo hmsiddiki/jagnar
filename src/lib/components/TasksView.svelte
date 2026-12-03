@@ -422,7 +422,7 @@
         ><strong>{service.on ? "Starts by itself" : "Start at boot"}</strong>
         <span class="muted">{service.note}</span></span
       >
-      {#if service.platform === "linux"}
+      {#if service.way !== "signin"}
         <span class="spacer"></span>
         <button
           type="button"

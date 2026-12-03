@@ -96,10 +96,13 @@ export interface SendingShown {
 
 /** T4: a master's start at boot (master_service.rs). */
 export interface ServiceState {
-  /** systemd user unit, crontab @reboot, or "signin" (Windows / macOS: starts when the owner signs in). */
-  way: "systemd" | "cron" | "signin";
+  /**
+   * How it starts at boot: a systemd user unit or crontab @reboot (Linux), a Task Scheduler task (Windows), a
+   * LaunchDaemon (macOS); "signin": an older master there that only starts when the owner signs in.
+   */
+  way: "systemd" | "cron" | "task" | "launchd" | "signin";
   on: boolean;
-  /** The unit is enabled (linger may still be off). */
+  /** Set to start at boot (on Linux, linger may still be off). */
   set: boolean;
   linger: boolean | null;
   platform: "linux" | "windows" | "macos";

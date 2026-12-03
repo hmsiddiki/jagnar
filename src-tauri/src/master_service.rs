@@ -1,12 +1,15 @@
-// T4: a master that runs with nobody signed in (docs/PLAN-TASKS.md), so a VPS's tasks and timers go on after a
-// reboot with the owner's PC off. One step, from the master itself (`jagnar-master service on`, or the Tasks page of
-// that machine): on Linux a systemd user unit that starts the service at boot, plus "linger" so the user's units run
-// without a sign-in; where there is no systemd for the user, a crontab @reboot line does the same.
+// T4: a master that runs with nobody signed in to the computer (docs/PLAN-TASKS.md), so tasks and timers go on after a
+// reboot, as a remote-desktop service does. One step, from the master itself (`jagnar-master service on`, or the Tasks
+// page of that machine), on every system, always as the user (never as root or SYSTEM, so projects, git and agent logins
+// are the user's own):
+// - Linux: a systemd user unit plus "linger" (the user's units run without a sign-in); no systemd: crontab @reboot.
+// - Windows: a Task Scheduler task at boot, "whether the user is signed in or not", with no password kept (S4U).
+// - macOS: a LaunchDaemon with the user's name in /Library/LaunchDaemons.
+// The system's secret store opens only at a sign-in, so with this on the Jagnar sign-in and project secrets live in a
+// file only the user can read (secrets::boot; a Mac does so always); turned off, they go back.
 //
-// The unit only starts the service the usual way (`jagnar-master start`), which runs on by itself: updates and
+// The start only starts the service the usual way (`jagnar-master start`), which runs on by itself: updates and
 // restarts work as before, and turning this off never stops a running master (it only stops the start at boot).
-// Windows and macOS masters start when the owner signs in (Settings, Start-up); running there with nobody signed in
-// would lose the user's own secret store, so it is not offered.
 
 use serde_json::{Value, json};
 use std::path::Path;
@@ -176,7 +179,7 @@ mod linux {
                 _ => "Off: after a restart of this machine, its tasks wait until Jagnar is started again.".into(),
             };
             return json!({"way": "systemd", "on": enabled && linger, "set": enabled, "linger": linger,
-                "note": format!("{note}{}", keyring_note()), "platform": "linux"});
+                "note": note, "platform": "linux"});
         }
         let line = cron_line(&exe, dir);
         let on = crontab().is_some_and(|c| c.lines().any(|l| l.trim_end() == line));
@@ -186,18 +189,7 @@ mod linux {
             "Off: after a restart of this machine, its tasks wait until Jagnar is started again."
         };
         json!({"way": "cron", "on": on, "set": on, "linger": Value::Null, "platform": "linux",
-            "note": format!("{note}{}", keyring_note())})
-    }
-
-    /// Tasks need this machine signed in to a Jagnar account (gate.rs). A server build keeps the sign-in in a file of
-    /// its own, there at boot; the desktop app keeps it in the desktop keyring, which opens only when someone signs in.
-    fn keyring_note() -> &'static str {
-        if cfg!(feature = "desktop") {
-            " Tasks need the Jagnar sign-in, which the desktop app keeps in this computer's keyring: after a restart \
-             they wait until you sign in to the computer. A server install keeps it in its own file and runs them at once."
-        } else {
-            ""
-        }
+            "note": note})
     }
 
     pub fn set(dir: &Path, name: &str, on: bool) -> Result<Value, String> {
@@ -232,38 +224,385 @@ mod linux {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
-fn not_here() -> Value {
-    json!({"way": "signin", "on": false, "set": false, "linger": Value::Null,
-        "platform": if cfg!(windows) { "windows" } else { "macos" },
-        "note": "On Windows and macOS this master starts when you sign in (Settings, Start-up). Running with nobody \
-                 signed in is for Linux servers."})
+/// Windows: a Task Scheduler task that starts this master at boot as the user, whether or not anyone is signed in
+/// (S4U: no password is kept; the task can reach the internet but not the user's network shares). A boot trigger needs
+/// an administrator, so turning it on or off asks Windows' admin question once.
+#[cfg(windows)]
+mod win {
+    use super::*;
+    use std::os::windows::process::CommandExt;
+
+    const NO_WINDOW: u32 = 0x0800_0000;
+
+    pub fn task_name(name: &str) -> String {
+        format!("\\Jagnar\\{}", name.trim_end_matches(".service"))
+    }
+
+    fn user() -> String {
+        let v = |k| std::env::var(k).unwrap_or_default();
+        match (v("USERDOMAIN"), v("USERNAME")) {
+            (d, u) if d.is_empty() => u,
+            (d, u) => format!("{d}\\{u}"),
+        }
+    }
+
+    fn esc(s: &str) -> String {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    }
+
+    pub fn task_xml(exe: &Path, dir: &Path, user: &str) -> String {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>Jagnar master: tasks, timers and plan runs with nobody signed in</Description></RegistrationInfo>
+  <Triggers><BootTrigger><Enabled>true</Enabled><Delay>PT30S</Delay></BootTrigger></Triggers>
+  <Principals><Principal id="Author"><UserId>{user}</UserId><LogonType>S4U</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>7</Priority>
+  </Settings>
+  <Actions Context="Author"><Exec><Command>{exe}</Command><Arguments>start --data "{dir}"</Arguments></Exec></Actions>
+</Task>
+"#,
+            user = esc(user),
+            exe = esc(&exe.to_string_lossy()),
+            dir = esc(&dir.to_string_lossy()),
+        )
+    }
+
+    /// Whether the task is there (asked without an administrator: its user may read it).
+    fn task_set(name: &str) -> bool {
+        std::process::Command::new("schtasks")
+            .args(["/Query", "/TN", &task_name(name)])
+            .creation_flags(NO_WINDOW)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .is_ok_and(|o| o.status.success())
+    }
+
+    /// Runs schtasks as an administrator (Windows' admin question) and waits for it; its exit code.
+    fn schtasks_as_admin(params: &str) -> Result<u32, String> {
+        use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess, INFINITE, WaitForSingleObject,
+        };
+        use windows_sys::Win32::UI::Shell::{
+            SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
+        };
+        let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+        let (verb, file, params) = (wide("runas"), wide("schtasks.exe"), wide(params));
+        // SAFETY: a zeroed SHELLEXECUTEINFOW is valid; every string lives until the call returns.
+        let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+        info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+        info.fMask = SEE_MASK_NOCLOSEPROCESS;
+        info.lpVerb = verb.as_ptr();
+        info.lpFile = file.as_ptr();
+        info.lpParameters = params.as_ptr();
+        info.nShow = 0;
+        // SAFETY: info is filled in as the call needs.
+        if unsafe { ShellExecuteExW(&mut info) } == 0 {
+            // SAFETY: plain call.
+            let e = unsafe { GetLastError() };
+            return Err(if e == 1223 {
+                "Windows' admin question was declined, so nothing changed.".into()
+            } else {
+                format!("schtasks could not start as an administrator (error {e}).")
+            });
+        }
+        let mut code = 1u32;
+        // SAFETY: hProcess is ours (SEE_MASK_NOCLOSEPROCESS) and closed here.
+        unsafe {
+            WaitForSingleObject(info.hProcess, INFINITE);
+            GetExitCodeProcess(info.hProcess, &mut code);
+            CloseHandle(info.hProcess);
+        }
+        Ok(code)
+    }
+
+    pub fn status(_dir: &Path, name: &str) -> Value {
+        let set = task_set(name);
+        let on = set && crate::secrets::kept_in_file();
+        let note = match (set, on) {
+            (true, true) => {
+                "Starts when this computer starts, with nobody signed in (Task Scheduler)."
+            }
+            (true, false) => {
+                "Set to start, but the Jagnar sign-in is still in Windows' Credential Manager, which \
+                              opens only when you sign in. Turn this off and on again to move it."
+            }
+            _ => "Off: after a restart of this computer, its tasks wait until you sign in.",
+        };
+        json!({"way": "task", "on": on, "set": set, "linger": Value::Null, "platform": "windows", "note": note})
+    }
+
+    pub fn set(dir: &Path, name: &str, on: bool) -> Result<Value, String> {
+        let tn = task_name(name);
+        if on {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            // schtasks reads a task's XML as UTF-16 with its mark.
+            let xml = dir.join("boot-task.xml");
+            let mut bytes = vec![0xFF, 0xFE];
+            for u in task_xml(&exe, dir, &user()).encode_utf16() {
+                bytes.extend(u.to_le_bytes());
+            }
+            std::fs::write(&xml, bytes).map_err(|e| format!("{}: {e}", xml.display()))?;
+            let code = schtasks_as_admin(&format!(
+                "/Create /TN \"{tn}\" /XML \"{}\" /F",
+                xml.display()
+            ));
+            let _ = std::fs::remove_file(&xml);
+            if code? != 0 {
+                return Err("Task Scheduler did not take the start-at-boot task.".into());
+            }
+        } else if task_set(name) && schtasks_as_admin(&format!("/Delete /TN \"{tn}\" /F"))? != 0 {
+            return Err("Task Scheduler did not remove the start-at-boot task.".into());
+        }
+        Ok(status(dir, name))
+    }
+}
+
+/// macOS: a LaunchDaemon that starts this master at boot as the user, before anyone signs in. Its secrets are in the
+/// user's file already (mk1), so nothing has to wait for the Keychain. Putting it in /Library/LaunchDaemons needs an
+/// administrator: the Mac asks for the admin password once (or run the command with sudo from a terminal).
+#[cfg(target_os = "macos")]
+mod mac {
+    use super::*;
+
+    pub fn label(name: &str) -> String {
+        format!("dev.jagnar.{}", name.trim_end_matches(".service"))
+    }
+
+    fn plist_path(name: &str) -> std::path::PathBuf {
+        Path::new("/Library/LaunchDaemons").join(format!("{}.plist", label(name)))
+    }
+
+    fn esc(s: &str) -> String {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    }
+
+    /// Who it runs as: the user (sudo's user when run with sudo), with that user's home.
+    fn who() -> (String, String) {
+        let user = std::env::var("SUDO_USER")
+            .ok()
+            .filter(|u| !u.is_empty() && u != "root")
+            .or_else(|| std::env::var("USER").ok())
+            .unwrap_or_default();
+        let home = if std::env::var_os("SUDO_USER").is_some() {
+            format!("/Users/{user}")
+        } else {
+            std::env::var("HOME").unwrap_or_else(|_| format!("/Users/{user}"))
+        };
+        (user, home)
+    }
+
+    pub fn plist(
+        label: &str,
+        exe: &Path,
+        dir: &Path,
+        user: &str,
+        home: &str,
+        path: &str,
+    ) -> String {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>{label}</string>
+  <key>UserName</key><string>{user}</string>
+  <key>ProgramArguments</key>
+  <array><string>{exe}</string><string>start</string><string>--data</string><string>{dir}</string></array>
+  <key>EnvironmentVariables</key>
+  <dict><key>HOME</key><string>{home}</string><key>USER</key><string>{user}</string><key>PATH</key><string>{path}</string></dict>
+  <key>RunAtLoad</key><true/>
+  <!-- The service runs on by itself (and restarts itself on an update): launchd leaves it running. -->
+  <key>AbandonProcessGroup</key><true/>
+</dict>
+</plist>
+"#,
+            label = esc(label),
+            user = esc(user),
+            exe = esc(&exe.to_string_lossy()),
+            dir = esc(&dir.to_string_lossy()),
+            home = esc(home),
+            path = esc(path),
+        )
+    }
+
+    fn sh_quote(s: &str) -> String {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
+
+    /// A shell script as root: straight when run with sudo, else through the Mac's admin password box.
+    fn as_admin(script: &str, cli_hint: &str) -> Result<(), String> {
+        // SAFETY: plain call.
+        let root = unsafe { libc::geteuid() } == 0;
+        let out = if root {
+            std::process::Command::new("/bin/sh")
+                .args(["-c", script])
+                .output()
+        } else {
+            let apple = format!(
+                "do shell script \"{}\" with administrator privileges",
+                script.replace('\\', "\\\\").replace('"', "\\\"")
+            );
+            std::process::Command::new("osascript")
+                .args(["-e", &apple])
+                .output()
+        }
+        .map_err(|e| e.to_string())?;
+        if out.status.success() {
+            return Ok(());
+        }
+        let err = String::from_utf8_lossy(&out.stderr).to_string();
+        Err(if err.contains("-128") {
+            "The admin password was not given, so nothing changed.".into()
+        } else if !root && err.contains("-60007") || err.contains("No user interaction") {
+            format!(
+                "The Mac could not ask for the admin password here. From a terminal: sudo {cli_hint}"
+            )
+        } else {
+            format!("It could not be set up as an administrator: {}", err.trim())
+        })
+    }
+
+    pub fn status(_dir: &Path, name: &str) -> Value {
+        let set = plist_path(name).is_file();
+        let note = if set {
+            "Starts when this Mac starts, with nobody signed in (a LaunchDaemon that runs as you)."
+        } else {
+            "Off: after a restart of this Mac, its tasks wait until you sign in."
+        };
+        json!({"way": "launchd", "on": set, "set": set, "linger": Value::Null, "platform": "macos", "note": note})
+    }
+
+    pub fn set(dir: &Path, name: &str, on: bool) -> Result<Value, String> {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let (lb, plist_at) = (label(name), plist_path(name));
+        let hint = format!(
+            "{} service {} --data {}",
+            sh_quote(&exe.to_string_lossy()),
+            if on { "on" } else { "off" },
+            sh_quote(&dir.to_string_lossy())
+        );
+        let target = sh_quote(&plist_at.to_string_lossy());
+        if on {
+            let (user, home) = who();
+            let path =
+                std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin:/usr/sbin:/sbin".into());
+            let tmp = dir.join("boot-daemon.plist");
+            std::fs::write(&tmp, plist(&lb, &exe, dir, &user, &home, &path))
+                .map_err(|e| format!("{}: {e}", tmp.display()))?;
+            let script = format!(
+                "install -m 644 -o root -g wheel {src} {target} && (launchctl bootout system/{lb} 2>/dev/null; \
+                 launchctl bootstrap system {target})",
+                src = sh_quote(&tmp.to_string_lossy()),
+            );
+            let done = as_admin(&script, &hint);
+            let _ = std::fs::remove_file(&tmp);
+            done?;
+        } else if plist_at.is_file() {
+            // bootout leaves the running master running (it is in its own process group).
+            as_admin(
+                &format!("launchctl bootout system/{lb} 2>/dev/null; rm -f {target}"),
+                &hint,
+            )?;
+        }
+        Ok(status(dir, name))
+    }
+}
+
+/// Where the secrets are, said under the status: with start at boot on, the sign-in and project secrets are in a file
+/// of the user's, there before anyone signs in.
+fn with_secrets_note(mut v: Value) -> Value {
+    if cfg!(feature = "desktop") && v["set"] == true && crate::secrets::kept_in_file() {
+        let note = format!(
+            "{} Your Jagnar sign-in and project secrets are kept in a file only your user can read, so they are there \
+             before anyone signs in.",
+            v["note"].as_str().unwrap_or("")
+        );
+        v["note"] = Value::String(note);
+    }
+    v
+}
+
+fn this_unit(dir: &Path) -> String {
+    unit_name(dir, &super::default_data_dir())
 }
 
 /// Whether this master starts by itself when its machine starts (`tasks_service_get`).
 pub fn status(dir: &Path) -> Value {
+    let name = this_unit(dir);
     #[cfg(target_os = "linux")]
+    let v = linux::status(dir, &name);
+    #[cfg(windows)]
+    let v = win::status(dir, &name);
+    #[cfg(target_os = "macos")]
+    let v = mac::status(dir, &name);
+    with_secrets_note(v)
+}
+
+/// The secrets to the file (on) or back to the system's store (off): Windows and Linux desktop apps (a Mac keeps them
+/// in the file always; a server build in its own file).
+fn move_secrets(on: bool) -> Result<(), String> {
+    #[cfg(all(feature = "desktop", not(target_os = "macos")))]
     {
-        linux::status(dir, &unit_name(dir, &super::default_data_dir()))
+        if on {
+            crate::secrets::boot::to_file()
+        } else {
+            crate::secrets::boot::to_store()
+        }
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(all(feature = "desktop", not(target_os = "macos"))))]
     {
-        let _ = dir;
-        not_here()
+        let _ = on;
+        Ok(())
     }
 }
 
-/// Turns the start at boot on or off (`tasks_service_set`, `jagnar-master service on|off`).
-pub fn set(dir: &Path, on: bool) -> Result<Value, String> {
+fn set_here(dir: &Path, name: &str, on: bool) -> Result<Value, String> {
     #[cfg(target_os = "linux")]
-    {
-        linux::set(dir, &unit_name(dir, &super::default_data_dir()), on)
+    return linux::set(dir, name, on);
+    #[cfg(windows)]
+    return win::set(dir, name, on);
+    #[cfg(target_os = "macos")]
+    return mac::set(dir, name, on);
+}
+
+/// Turns the start at boot on or off (`tasks_service_set`, `jagnar-master service on|off`). On: the secrets move to the
+/// file first (so the master started at boot can read them), then the start is set; if that fails they go back. Off:
+/// the start goes, then the secrets go back to the system's store.
+pub fn set(dir: &Path, on: bool) -> Result<Value, String> {
+    let name = this_unit(dir);
+    if on {
+        move_secrets(true).map_err(|e| {
+            format!("The secrets could not move to the file, so nothing changed: {e}")
+        })?;
+        return match set_here(dir, &name, true) {
+            Ok(v) => Ok(with_secrets_note(v)),
+            Err(e) => {
+                let _ = move_secrets(false);
+                Err(e)
+            }
+        };
     }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (dir, on);
-        Ok(not_here())
+    let mut v = set_here(dir, &name, false)?;
+    if let Err(e) = move_secrets(false) {
+        v["note"] = Value::String(format!(
+            "{} The secrets stay in the file for now ({e}); turn this off again once you are signed in to the computer.",
+            v["note"].as_str().unwrap_or("")
+        ));
     }
+    Ok(v)
 }
 
 /// `jagnar-master service [on|off|status]`.
@@ -341,5 +680,50 @@ mod tests {
             "taken out, the rest kept"
         );
         assert_eq!(cron_with("", &line, false), "");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_windows_task_starts_this_master_at_boot_as_the_user() {
+        let x = win::task_xml(
+            Path::new(r"C:\Program Files\Jagnar\jagnar-master.exe"),
+            Path::new(r"C:\d&x"),
+            r"PC\owner",
+        );
+        assert!(x.contains("<BootTrigger>") && x.contains("<LogonType>S4U</LogonType>"));
+        assert!(x.contains(r"<UserId>PC\owner</UserId>"));
+        assert!(x.contains(r"<Command>C:\Program Files\Jagnar\jagnar-master.exe</Command>"));
+        assert!(
+            x.contains(r#"<Arguments>start --data "C:\d&amp;x"</Arguments>"#),
+            "{x}"
+        );
+        assert!(x.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"));
+        assert_eq!(
+            win::task_name("jagnar-master.service"),
+            r"\Jagnar\jagnar-master"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_mac_daemon_starts_this_master_at_boot_as_the_user() {
+        let p = mac::plist(
+            "dev.jagnar.jagnar-master",
+            Path::new("/A/m"),
+            Path::new("/d<1"),
+            "neel",
+            "/Users/neel",
+            "/usr/bin",
+        );
+        assert!(p.contains("<key>UserName</key><string>neel</string>"));
+        assert!(p.contains("<string>/A/m</string><string>start</string><string>--data</string><string>/d&lt;1</string>"));
+        assert!(
+            p.contains("<key>RunAtLoad</key><true/>")
+                && p.contains("<key>AbandonProcessGroup</key><true/>")
+        );
+        assert_eq!(
+            mac::label("jagnar-master.service"),
+            "dev.jagnar.jagnar-master"
+        );
     }
 }

@@ -41,23 +41,151 @@ pub(crate) mod store {
         }
     }
 
+    // Windows and Linux: the system's store, or (start at boot on, see `boot`) the file of the user's that a Mac uses.
     #[cfg(not(target_os = "macos"))]
     pub fn read(key: &str) -> Option<String> {
-        system::read(key).ok().flatten()
+        match super::boot::file_dir() {
+            Some(dir) => super::file_store::read(&dir, key, Some(&super::boot::System)),
+            None => system::read(key).ok().flatten(),
+        }
     }
 
     #[cfg(not(target_os = "macos"))]
     pub fn write(key: &str, text: &str) -> Result<(), String> {
-        system::write(key, text)
+        match super::boot::file_dir() {
+            Some(dir) => super::file_store::write(&dir, key, text),
+            None => system::write(key, text),
+        }
     }
 
     #[cfg(not(target_os = "macos"))]
     pub fn delete(key: &str) -> Result<(), String> {
-        system::delete(key)
+        match super::boot::file_dir() {
+            Some(dir) => super::file_store::delete(&dir, key, Some(&super::boot::System)),
+            None => system::delete(key),
+        }
     }
 
     #[cfg(target_os = "macos")]
     pub use super::mac::{delete, read, write};
+}
+
+/// T4 (start at boot, Windows and Linux): the system's store opens only when the user signs in to the computer, so a
+/// master started at boot could not read the Jagnar sign-in or a project's secrets. With start at boot on, they live in
+/// the file of the user's a Mac always uses (mk1), in the app's own data folder; turned off, they go back. The file's
+/// being there is the switch, so every process on the machine (the window and each master) agrees.
+#[cfg(all(feature = "desktop", not(target_os = "macos")))]
+pub(crate) mod boot {
+    use super::file_store::{self, Old};
+    use super::store::system;
+    use std::path::PathBuf;
+
+    /// The app's own data folder (the same for the window and every master of this install).
+    pub fn dir() -> PathBuf {
+        crate::data_location::Defaults::real().base
+    }
+
+    /// The folder of the file, when the secrets are kept there.
+    pub fn file_dir() -> Option<PathBuf> {
+        let d = dir();
+        d.join(file_store::FILE).is_file().then_some(d)
+    }
+
+    /// The system's store under Jagnar's name, as the store the items move from.
+    pub struct System;
+
+    impl Old for System {
+        fn names(&self) -> Result<Vec<String>, String> {
+            names()
+        }
+        fn read(&self, key: &str) -> Result<Option<String>, String> {
+            system::read(key)
+        }
+        fn delete(&self, key: &str) -> Result<(), String> {
+            system::delete(key)
+        }
+    }
+
+    #[cfg(windows)]
+    fn names() -> Result<Vec<String>, String> {
+        use windows_sys::Win32::Security::Credentials::{CREDENTIALW, CredEnumerateW, CredFree};
+        let filter: Vec<u16> = "*.Jagnar\0".encode_utf16().collect();
+        let mut count = 0u32;
+        let mut list: *mut *mut CREDENTIALW = std::ptr::null_mut();
+        // SAFETY: the filter is NUL-ended; the list is freed with CredFree below.
+        if unsafe { CredEnumerateW(filter.as_ptr(), 0, &mut count, &mut list) } == 0 {
+            // ERROR_NOT_FOUND: none kept.
+            return Ok(Vec::new());
+        }
+        let mut keys = Vec::new();
+        for i in 0..count as usize {
+            // SAFETY: CredEnumerateW gave `count` valid pointers, each target NUL-ended.
+            let target = unsafe {
+                let p = (**list.add(i)).TargetName;
+                let mut n = 0;
+                while *p.add(n) != 0 {
+                    n += 1;
+                }
+                String::from_utf16_lossy(std::slice::from_raw_parts(p, n))
+            };
+            if let Some(k) = target.strip_suffix(".Jagnar") {
+                keys.push(k.to_string());
+            }
+        }
+        // SAFETY: the list came from CredEnumerateW.
+        unsafe { CredFree(list as *const _) };
+        Ok(keys)
+    }
+
+    #[cfg(not(windows))]
+    fn names() -> Result<Vec<String>, String> {
+        use dbus_secret_service::{EncryptionType, SecretService};
+        let ss = SecretService::connect(EncryptionType::Dh)
+            .map_err(|e| format!("the Secret Service: {e}"))?;
+        let found = ss
+            .search_items(std::collections::HashMap::from([("service", "Jagnar")]))
+            .map_err(|e| e.to_string())?;
+        let mut keys: Vec<String> = found
+            .unlocked
+            .iter()
+            .chain(found.locked.iter())
+            .filter_map(|i| i.get_attributes().ok()?.get("username").cloned())
+            .collect();
+        keys.sort();
+        keys.dedup();
+        Ok(keys)
+    }
+
+    /// Start at boot turned on: every secret moves into the file (each kept there first, then deleted in the store).
+    pub fn to_file() -> Result<(), String> {
+        file_store::move_old(&dir(), &System)?;
+        if file_dir().is_none() {
+            return Err("The secrets file could not be made.".into());
+        }
+        Ok(())
+    }
+
+    /// Start at boot turned off: every secret goes back into the system's store, then the file goes. One the store
+    /// would not take keeps the file (and the secrets in it) as it was.
+    pub fn to_store() -> Result<(), String> {
+        file_store::drain(&dir(), &|k, v| system::write(k, v))
+    }
+}
+
+/// Where the secrets are kept now: "file" (a Mac, or start at boot on) or "store".
+pub fn kept_in_file() -> bool {
+    #[cfg(all(feature = "desktop", target_os = "macos"))]
+    {
+        true
+    }
+    #[cfg(all(feature = "desktop", not(target_os = "macos")))]
+    {
+        boot::file_dir().is_some()
+    }
+    #[cfg(not(feature = "desktop"))]
+    {
+        false
+    }
 }
 
 /// mk1: the Mac's secrets in one file of the user's, `~/Library/Application Support/dev.jagnar.desktop/` (the app's
@@ -185,10 +313,10 @@ pub(crate) mod file_store {
         fn delete(&self, key: &str) -> Result<(), String>;
     }
 
-    /// The lock: one at a time in this process, and (Unix) across processes with flock on a file beside it.
+    /// The lock: one at a time in this process, and across processes with a lock on a file beside it (flock on Unix,
+    /// LockFileEx on Windows, where start at boot keeps the secrets here too).
     struct Held {
         _this: std::sync::MutexGuard<'static, ()>,
-        #[cfg(unix)]
         _file: std::fs::File,
     }
 
@@ -216,7 +344,19 @@ pub(crate) mod file_store {
             })
         }
         #[cfg(not(unix))]
-        Ok(Held { _this: this })
+        {
+            let file = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(dir.join(LOCK))
+                .map_err(|e| e.to_string())?;
+            file.lock().map_err(|e| e.to_string())?;
+            Ok(Held {
+                _this: this,
+                _file: file,
+            })
+        }
     }
 
     fn load(dir: &Path) -> Result<Kept, String> {
@@ -296,6 +436,20 @@ pub(crate) mod file_store {
         Ok(())
     }
 
+    /// Every item handed to `put` (the store they go back to), then the file goes. One `put` refuses: the file stays
+    /// as it was, and the items already put are only copies.
+    pub fn drain(dir: &Path, put: &dyn Fn(&str, &str) -> Result<(), String>) -> Result<(), String> {
+        let _held = lock(dir)?;
+        let kept = load(dir)?;
+        for (k, v) in &kept.items {
+            put(k, v).map_err(|e| format!("{k} could not go back to the system's store: {e}"))?;
+        }
+        match std::fs::remove_file(dir.join(FILE)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        }
+    }
+
     pub fn read(dir: &Path, key: &str, old: Option<&dyn Old>) -> Option<String> {
         let _held = lock(dir).ok()?;
         let mut kept = load(dir).ok()?;
@@ -350,7 +504,14 @@ pub fn where_kept_note() -> String {
         }
         s
     }
-    #[cfg(not(all(feature = "desktop", target_os = "macos")))]
+    #[cfg(all(feature = "desktop", not(target_os = "macos")))]
+    {
+        if kept_in_file() {
+            return "Start at boot is on (Tasks), so they are kept in a file only your user can read, in Jagnar's data folder, where a master started before anyone signs in can read them. Jagnar's backups and synced memory leave it out, and agents are refused any command that names it. Turning start at boot off moves them back to the system's store.".into();
+        }
+        String::new()
+    }
+    #[cfg(not(feature = "desktop"))]
     String::new()
 }
 
@@ -573,6 +734,54 @@ mod tests {
             self.items.lock().unwrap().remove(key);
             Ok(())
         }
+    }
+
+    /// T4 start at boot (Windows, Linux): every secret moves into the file and is deleted in the store; turned off, they
+    /// all go back and the file goes, and a store that refuses one keeps the file as it was.
+    #[test]
+    fn start_at_boot_moves_the_secrets_to_the_file_and_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let store = FakeOld::default();
+        for (k, v) in [
+            ("account:https://jagnar.com", "{}"),
+            ("secrets:p1", "{\"A\":\"1\"}"),
+        ] {
+            store.items.lock().unwrap().insert(k.into(), v.into());
+        }
+        file_store::move_old(d, &store).unwrap();
+        assert!(
+            store.items.lock().unwrap().is_empty(),
+            "deleted in the store"
+        );
+        assert_eq!(
+            file_store::read(d, "secrets:p1", None).as_deref(),
+            Some("{\"A\":\"1\"}")
+        );
+        file_store::write(d, "relay:x", "k").unwrap();
+
+        let refuse = |k: &str, _: &str| {
+            if k == "relay:x" {
+                Err("locked".to_string())
+            } else {
+                Ok(())
+            }
+        };
+        assert!(
+            file_store::drain(d, &refuse)
+                .unwrap_err()
+                .contains("relay:x")
+        );
+        assert!(d.join(file_store::FILE).is_file(), "kept as it was");
+
+        let put = |k: &str, v: &str| {
+            store.items.lock().unwrap().insert(k.into(), v.into());
+            Ok(())
+        };
+        file_store::drain(d, &put).unwrap();
+        assert!(!d.join(file_store::FILE).exists(), "the file goes");
+        assert_eq!(store.items.lock().unwrap().len(), 3);
+        assert_eq!(store.items.lock().unwrap()["relay:x"], "k");
     }
 
     #[test]
