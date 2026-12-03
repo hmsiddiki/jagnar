@@ -9,6 +9,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { callThisPc, onThisPcLinkEnd } from "$lib/remote";
 import { plainGate } from "$lib/gate";
 import { freeDecide } from "./brain.svelte";
+import { settings as appSettings } from "./settings.svelte";
 
 export type VoiceSettings = {
   on: boolean;
@@ -33,6 +34,9 @@ export type VoiceSettings = {
    * (a model in this computer's Ollama, `thinker_model`) or "free" (the free models in Settings, Models). */
   thinker?: "" | "claude" | "local" | "free";
   thinker_model?: string;
+  /** V3: who reads the screen for jobs on it: "" (Claude Code, Sonnet, when installed), "claude:<model>",
+   * "local:<Ollama model>" or "online:<provider/model>" (Settings, Models). The model must read pictures. */
+  screen_reader?: string;
   /** S6: a web search for fresh facts with the user's own key ("brave" or "tavily"); empty: off. */
   search?: "" | "brave" | "tavily";
   /** S5: simple things (stop, go on, open a part of the app, the time) decided on this computer, no model call. */
@@ -77,6 +81,36 @@ export type VoiceStatus = {
 };
 
 export type VoiceEvent = { ev: string; [k: string]: unknown };
+
+/** V3: a job on the screen (screen_loop.rs status). */
+export type ScreenJob = {
+  id: string;
+  goal: string;
+  by: string;
+  state: "working" | "asking" | "done" | "stopped" | "failed";
+  steps: number;
+  asking: string;
+  secs: number;
+  say?: string;
+};
+
+/** V3: the `voice_do` arguments for who reads the screen (the setting `screen_reader`). */
+export function screenReaderArgs(choice: string): Record<string, unknown> {
+  if (choice.startsWith("claude:")) return { via: "claude", model: choice.slice(7) };
+  if (choice.startsWith("local:")) return { via: "local", model: choice.slice(6) };
+  if (choice.startsWith("online:")) {
+    const id = choice.slice(7);
+    const cut = id.indexOf("/");
+    const provider = appSettings.value.brain.providers.find((p) => p.id === id.slice(0, cut));
+    if (cut < 0 || !provider) return { via: "online", model: "" };
+    return {
+      via: "online",
+      model: id.slice(cut + 1),
+      endpoint: { id: provider.id, kind: provider.kind, url: provider.url },
+    };
+  }
+  return { via: "claude" };
+}
 
 /** The keys the voice uses, kept with the model keys: online listeners (groq, deepgram) and web search (brave, tavily). */
 export type VoiceKey = "groq" | "deepgram" | "brave" | "tavily";
@@ -237,6 +271,15 @@ class Voice {
         this.state = "off";
         void this.refresh();
         break;
+      case "do": {
+        // V3: a job on the screen told a step; a question waits for the user's yes or no in words.
+        const job = e as unknown as ScreenJob;
+        const ended = job.state === "done" || job.state === "stopped" || job.state === "failed";
+        this.doing = ended ? null : job;
+        if (job.state === "asking") this.pending = { act: "screen", target: job.goal, question: String(job.say ?? "") };
+        else if (this.pending?.act === "screen") this.pending = null;
+        break;
+      }
       case "online_failed": {
         // One listener at a time: the online one failed, so nothing was heard. Say why and how to switch (at most
         // once a minute), in words the user can answer with "Hey Jagnar, use this computer's listener".
@@ -337,7 +380,31 @@ class Voice {
   /** A2: files found by voice just now, so "open the second one" can be done. */
   found: string[] = [];
   /** A2: a change the voice asked the user about (yes/no in words); done only on their yes. */
-  pending: { act: PcAct; target: string; question: string } | null = null;
+  pending: { act: PcAct | "screen"; target: string; question: string } | null = null;
+  /** V3: the job on the screen now, or null. */
+  doing = $state<ScreenJob | null>(null);
+
+  /** V3: starts a job on the screen (look, act, look until the goal is met), in the user's speaking language. */
+  doOnScreen(goal: string): Promise<ScreenJob> {
+    const code = this.status?.settings.speak_lang || "en";
+    const language = SPEAK_LANGS.find(([c]) => c === code)?.[1] ?? "English";
+    return callThisPc<ScreenJob>("voice_do", {
+      goal,
+      language,
+      ...screenReaderArgs(this.status?.settings.screen_reader ?? ""),
+    }).then((j) => (this.doing = j));
+  }
+
+  /** V3: the user's yes or no to the job's question. */
+  answerScreen(yes: boolean): Promise<{ taken: boolean }> {
+    return callThisPc<{ taken: boolean }>("voice_do_answer", { yes });
+  }
+
+  /** V3: stops the job on the screen (the user said stop). */
+  stopScreen(): Promise<{ stopped: boolean }> {
+    this.doing = null;
+    return callThisPc<{ stopped: boolean }>("voice_do_stop", {});
+  }
 
   /** A2: runs one action on This PC (the window asked first for anything that changes something). */
   pc(act: PcAct, target: string): Promise<{ done?: string; found?: string[] }> {
@@ -442,7 +509,7 @@ class Voice {
       : "";
     const prompt = `${stay}${past ? `The talk so far:\n${past}\n\n` : ""}The user is working in: ${place || "no project"}.${chat ? `\nThe chat open on the screen, newest last (what the user and the coding agent said):\n${chat}\n` : ""}\nThe user's language: ${language}.${this.unsaid ? `\nYou were saying this out loud when the user cut in; not said yet: ${this.unsaid}` : ""}\n
 What you can open in the app (id: what it opens):
-${actionsForVoice()}${now ? `\nRunning now: ${now}` : ""}${this.found.length ? `\nFiles found just now (newest first):\n${this.found.map((f, i) => `${i + 1}. ${f}`).join("\n")}` : ""}${this.pending ? `\nYou asked the user (yes/no): ${this.pending.question}` : ""}${this.status?.settings.search && !facts ? "\nWeb search: set up (ask for one when fresh facts are needed)." : ""}${facts ? `\nFresh facts from a web search for this question (answer from them; do not search again):\n${facts}` : ""}
+${actionsForVoice()}${now ? `\nRunning now: ${now}` : ""}${this.found.length ? `\nFiles found just now (newest first):\n${this.found.map((f, i) => `${i + 1}. ${f}`).join("\n")}` : ""}${this.pending ? `\nYou asked the user (yes/no): ${this.pending.question}` : ""}${this.doing ? `\nWorking on the screen now (a job): ${this.doing.goal}` : ""}${this.status?.settings.search && !facts ? "\nWeb search: set up (ask for one when fresh facts are needed)." : ""}${facts ? `\nFresh facts from a web search for this question (answer from them; do not search again):\n${facts}` : ""}
 The user says now: ${text}`;
     // S5: decided here when sure, with no model call.
     const here = facts ? null : await this.decideHere(text);
@@ -519,6 +586,7 @@ export type VoiceReply =
   | { do: "chat"; message: string }
   | { do: "app"; action: string; say: string }
   | { do: "pc"; act: PcAct; target: string; say: string }
+  | { do: "screen"; goal: string; say: string }
   | { do: "confirm"; yes: boolean }
   | { do: "search"; query: string }
   | { do: "end"; say: string }
@@ -541,6 +609,8 @@ If they cut in with something new, answer that; when something is still not said
 {"do":"chat","message":"..."} only if they ask to write or send something into the chat, or ask the coding agent to do work in the project; message is what goes to the chat, in their words.
 {"do":"app","action":"...","say":"..."} if they ask to open, show or go to something in this app (settings or a part of it, a view, a project, another machine), or to start, pause or stop the plan run (only when they clearly ask for it; starting opens the run's settings, say they press Start); action is exactly one id from "What you can open in the app" below; say is a very short confirmation in the user's language. If nothing on that list fits, answer instead and say what you can open.
 {"do":"pc","act":"...","target":"...","say":"..."} for things on the computer itself, outside this app: act "open_url" (target a web address; for a site named by the user use its usual address), "open_app" (target the app's name, e.g. Spotify), "open_path" (target a whole folder or file path, e.g. one of the files found below), "find" (target the words of a file's name), "close_app" (target the app's name; you only ask, the user says yes first). say is a very short line in the user's language.
+{"do":"screen","goal":"...","say":"..."} for anything the user wants done on the computer that needs looking at the screen, clicking, typing or reading: using an app or a website, filling a form, writing or reading an email or message, changing a setting, reading out what is on the screen, anything a person could do at this computer with the mouse and keyboard. goal is the whole task in plain words with every detail the user gave (names, text to type, where); say is a very short line in the user's language that you start and that they should keep hands off the mouse for a moment. Never say you cannot do something a person could do on screen: give it to the screen as a job. Use "pc" only for a plain open or find.
+While a job on the screen is running (below), "stop" or the like is {"do":"end"}; a new task for the screen replaces it.
 {"do":"confirm","yes":true} or {"do":"confirm","yes":false} only when you asked the user a yes/no question (below) and this is their answer, by its meaning in any language.
 For "what is running", answer from "Running now" below.
 {"do":"search","query":"..."} only when "Web search" below says it is set up and the question needs fresh facts you cannot know (news, weather, prices, scores, today's events, anything recent); query is a short web search. Never when "Fresh facts" are given below: answer from those, naming the source in a few words.`;
@@ -567,6 +637,8 @@ export function parseReply(raw: string): VoiceReply {
       const target = typeof v.target === "string" ? v.target.trim() : "";
       if (v.do === "pc" && PC_ACTS.includes(v.act as PcAct) && target)
         return { do: "pc", act: v.act as PcAct, target, say };
+      const goal = typeof v.goal === "string" ? v.goal.trim() : "";
+      if (v.do === "screen" && goal) return { do: "screen", goal, say };
       if (v.do === "confirm" && typeof v.yes === "boolean") return { do: "confirm", yes: v.yes };
       const query = typeof v.query === "string" ? v.query.trim() : "";
       if (v.do === "search" && query) return { do: "search", query };

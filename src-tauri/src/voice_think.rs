@@ -19,11 +19,33 @@ const MAX_TURNS: u32 = 24;
 /// The longest one answer may take.
 const ANSWER_LIMIT: Duration = Duration::from_secs(60);
 
+/// Who a warm session is for: the voice's talk (the quick model), or the screen loop (V3, a model that reads
+/// screenshots; it may be a stronger one). Each has a session of its own, so one never ends the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Seat {
+    Voice,
+    Screen,
+}
+
+impl Seat {
+    fn folder(self) -> &'static str {
+        match self {
+            Seat::Voice => "think",
+            Seat::Screen => "think-screen",
+        }
+    }
+}
+
+/// A screen session is started again after this many looks: each look carries pictures, and the loop gives the
+/// whole story in every prompt, so a fresh session loses nothing.
+const SCREEN_TURNS: u32 = 6;
+
 struct Warm {
     child: Child,
     stdin: ChildStdin,
     lines: mpsc::Receiver<String>,
     system: String,
+    model: String,
     turns: u32,
     last: Instant,
 }
@@ -35,14 +57,19 @@ impl Drop for Warm {
     }
 }
 
-fn slot() -> &'static Mutex<Option<Warm>> {
-    static SLOT: OnceLock<Mutex<Option<Warm>>> = OnceLock::new();
-    SLOT.get_or_init(|| {
-        // One watcher for the whole run: a quiet session is ended.
-        std::thread::spawn(|| {
+fn slot(seat: Seat) -> &'static Mutex<Option<Warm>> {
+    static VOICE: OnceLock<Mutex<Option<Warm>>> = OnceLock::new();
+    static SCREEN: OnceLock<Mutex<Option<Warm>>> = OnceLock::new();
+    let cell = match seat {
+        Seat::Voice => &VOICE,
+        Seat::Screen => &SCREEN,
+    };
+    cell.get_or_init(|| {
+        // One watcher per seat for the whole run: a quiet session is ended.
+        std::thread::spawn(move || {
             loop {
                 std::thread::sleep(Duration::from_secs(30));
-                let mut g = slot().lock().unwrap_or_else(|e| e.into_inner());
+                let mut g = slot(seat).lock().unwrap_or_else(|e| e.into_inner());
                 if g.as_ref().is_some_and(|w| w.last.elapsed() >= IDLE) {
                     *g = None;
                 }
@@ -57,9 +84,9 @@ pub fn possible() -> bool {
     crate::agent::find_claude().is_some()
 }
 
-fn spawn(data: &Path, system: &str) -> Result<Warm, String> {
+fn spawn(data: &Path, seat: Seat, system: &str, model: &str) -> Result<Warm, String> {
     let program = crate::agent::find_claude().ok_or("Claude Code is not installed.")?;
-    let dir = crate::voice::home(data).join("think");
+    let dir = crate::voice::home(data).join(seat.folder());
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let mut c = Command::new(program);
     c.current_dir(&dir)
@@ -72,7 +99,7 @@ fn spawn(data: &Path, system: &str) -> Result<Warm, String> {
             "--verbose",
             "--include-partial-messages",
             "--model",
-            "haiku",
+            model,
             "--tools",
             "",
             "--strict-mcp-config",
@@ -101,23 +128,34 @@ fn spawn(data: &Path, system: &str) -> Result<Warm, String> {
         stdin,
         lines,
         system: system.to_string(),
+        model: model.to_string(),
         turns: 0,
         last: Instant::now(),
     })
 }
 
-/// The session for `system`, started (again) when there is none, it ended, it was for another system prompt, or it
-/// has grown old.
-fn ensure<'a>(g: &'a mut Option<Warm>, data: &Path, system: &str) -> Result<&'a mut Warm, String> {
+/// The session for `system` and `model`, started (again) when there is none, it ended, it was for another system
+/// prompt or model, or it has grown old (`max_turns` answers).
+fn ensure<'a>(
+    g: &'a mut Option<Warm>,
+    data: &Path,
+    seat: Seat,
+    system: &str,
+    model: &str,
+    max_turns: u32,
+) -> Result<&'a mut Warm, String> {
     let fresh = match g.as_mut() {
         Some(w) => {
-            w.system != system || w.turns >= MAX_TURNS || !matches!(w.child.try_wait(), Ok(None))
+            w.system != system
+                || w.model != model
+                || w.turns >= max_turns
+                || !matches!(w.child.try_wait(), Ok(None))
         }
         None => true,
     };
     if fresh {
         *g = None;
-        *g = Some(spawn(data, system)?);
+        *g = Some(spawn(data, seat, system, model)?);
     }
     let w = g.as_mut().unwrap();
     w.last = Instant::now();
@@ -127,8 +165,14 @@ fn ensure<'a>(g: &'a mut Option<Warm>, data: &Path, system: &str) -> Result<&'a 
 /// Starts the session now (the user woke the voice), so the answer does not wait for it. Errors are left for the
 /// answer to report.
 pub fn warm_up(data: &Path, system: &str) {
-    let mut g = slot().lock().unwrap_or_else(|e| e.into_inner());
-    let _ = ensure(&mut g, data, system);
+    let mut g = slot(Seat::Voice).lock().unwrap_or_else(|e| e.into_inner());
+    let _ = ensure(&mut g, data, Seat::Voice, system, "haiku", MAX_TURNS);
+}
+
+/// Starts the screen loop's session now (a job is starting), with its model.
+pub fn warm_screen(data: &Path, system: &str, model: &str) {
+    let mut g = slot(Seat::Screen).lock().unwrap_or_else(|e| e.into_inner());
+    let _ = ensure(&mut g, data, Seat::Screen, system, model, SCREEN_TURNS);
 }
 
 /// One answer: `prompt` to the warm session; `on_text` gets the whole text written so far each time more comes.
@@ -137,13 +181,53 @@ pub fn answer(
     data: &Path,
     system: &str,
     prompt: &str,
+    on_text: impl FnMut(&str),
+) -> Result<String, String> {
+    let content = json!([{"type": "text", "text": prompt}]);
+    answer_with(data, Seat::Voice, system, "haiku", &content, on_text)
+}
+
+/// One answer for the screen loop (V3): the text and the screens' pictures (PNG in base64) to its own warm session.
+pub fn answer_screen(
+    data: &Path,
+    system: &str,
+    model: &str,
+    prompt: &str,
+    pictures: &[String],
+) -> Result<String, String> {
+    let mut content = vec![json!({"type": "text", "text": prompt})];
+    for png in pictures {
+        content.push(json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": png}}));
+    }
+    answer_with(
+        data,
+        Seat::Screen,
+        system,
+        model,
+        &Value::Array(content),
+        |_| {},
+    )
+}
+
+/// One answer from a seat's warm session: `content` is the user message's content blocks.
+fn answer_with(
+    data: &Path,
+    seat: Seat,
+    system: &str,
+    model: &str,
+    content: &Value,
     mut on_text: impl FnMut(&str),
 ) -> Result<String, String> {
-    let mut g = slot().lock().unwrap_or_else(|e| e.into_inner());
-    let w = ensure(&mut g, data, system)?;
+    let max_turns = if seat == Seat::Screen {
+        SCREEN_TURNS
+    } else {
+        MAX_TURNS
+    };
+    let mut g = slot(seat).lock().unwrap_or_else(|e| e.into_inner());
+    let w = ensure(&mut g, data, seat, system, model, max_turns)?;
     // Lines left from an answer that was given up on belong to nothing now.
     while w.lines.try_recv().is_ok() {}
-    let line = json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": prompt}]}});
+    let line = json!({"type": "user", "message": {"role": "user", "content": content}});
     if writeln!(w.stdin, "{line}")
         .and_then(|()| w.stdin.flush())
         .is_err()

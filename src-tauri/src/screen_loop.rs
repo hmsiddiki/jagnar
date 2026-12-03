@@ -1,0 +1,1168 @@
+//! Stage V, V3 Loop (docs/PLAN-TASKS.md): "Hey Jagnar, <anything on the computer>" becomes a job that looks at the
+//! screen (V1 See), asks a model that reads screenshots what to do next, does that one act (V2 Act), and looks again,
+//! until the goal is met. It says briefly what it does, asks in words before anything that sends, pays, deletes,
+//! submits or closes, and for the administrator yes when a window needs it; it stops when the owner moves the mouse
+//! or says stop.
+//!
+//! Agent-neutral: the model is the user's pick (Claude Code's warm session, a vision model in Ollama, or an online
+//! OpenAI-compatible model with its key). Jagnar suggests; it never forces one.
+//!
+//! Places: the model sees each screen's picture and gives places in that picture's pixels (`"screen": 0, "x", "y"`)
+//! or names a part by its number from the look (`"part": 12`); both are turned into real screen pixels here, so the
+//! model never deals with monitor layouts or display scaling.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+use crate::screen::{Seen, Window};
+
+/// The most acts one job may take (a job that needs more is asked again, in parts).
+pub const MAX_STEPS: usize = 40;
+/// The longest one job may run.
+pub const MAX_TIME: Duration = Duration::from_secs(15 * 60);
+/// How long a question waits for the owner's answer.
+const ANSWER_WAIT: Duration = Duration::from_secs(120);
+/// The pictures' longest side for the loop (smaller than a plain look: each step sends them again).
+const LOOK_SIDE: u32 = 1280;
+/// Parts given to the model per look.
+const LOOK_PARTS: usize = 250;
+/// Lines of the job's story kept in each prompt.
+const STORY_LINES: usize = 24;
+
+/// Who reads the screen for the loop.
+#[derive(Debug, Clone)]
+pub enum Thinker {
+    /// Claude Code's warm screen session with this model ("sonnet", "haiku", "opus" or a full id).
+    Claude { model: String },
+    /// A vision model in Ollama (llava, qwen2.5vl, gemma3 ...).
+    Local { url: String, model: String },
+    /// An online OpenAI-compatible model that takes pictures (its key comes from the credential store).
+    Online {
+        endpoint: crate::llm::Endpoint,
+        model: String,
+    },
+}
+
+impl Thinker {
+    /// Plain words for the user: who looks at the screen.
+    pub fn label(&self) -> String {
+        match self {
+            Thinker::Claude { model } => format!("Claude Code ({model})"),
+            Thinker::Local { model, .. } => format!("{model} in Ollama"),
+            Thinker::Online { endpoint, model } => format!("{model} at {}", endpoint.id),
+        }
+    }
+
+    fn warm(&self, data: &Path) {
+        if let Thinker::Claude { model } = self {
+            crate::voice_think::warm_screen(data, SYSTEM, model);
+        }
+    }
+
+    fn think(&self, data: &Path, prompt: &str, pictures: &[String]) -> Result<String, String> {
+        match self {
+            Thinker::Claude { model } => {
+                crate::voice_think::answer_screen(data, SYSTEM, model, prompt, pictures)
+            }
+            Thinker::Local { url, model } => {
+                let ep = crate::llm::Endpoint {
+                    id: "ollama".into(),
+                    kind: crate::llm::Kind::Ollama,
+                    url: if url.trim().is_empty() {
+                        "http://127.0.0.1:11434".into()
+                    } else {
+                        url.trim().into()
+                    },
+                    key: None,
+                    paid: false,
+                };
+                let body = json!({
+                    "model": model,
+                    "messages": [
+                        {"role": "system", "content": SYSTEM},
+                        {"role": "user", "content": prompt, "images": pictures},
+                    ],
+                    "stream": false,
+                    "format": "json",
+                    "keep_alive": "30m",
+                    "options": {"num_ctx": 16384},
+                });
+                let v = crate::llm::post(&ep, "/api/chat", &body, Duration::from_secs(180))
+                    .map_err(|e| e.reason)?;
+                Ok(v["message"]["content"].as_str().unwrap_or("").to_string())
+            }
+            Thinker::Online { endpoint, model } => {
+                let mut content = vec![json!({"type": "text", "text": prompt})];
+                for png in pictures {
+                    content.push(json!({"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{png}")}}));
+                }
+                let body = json!({
+                    "model": model,
+                    "messages": [
+                        {"role": "system", "content": SYSTEM},
+                        {"role": "user", "content": content},
+                    ],
+                });
+                let v = crate::llm::post(
+                    endpoint,
+                    "/chat/completions",
+                    &body,
+                    Duration::from_secs(120),
+                )
+                .map_err(|e| e.reason)?;
+                Ok(v["choices"][0]["message"]["content"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string())
+            }
+        }
+    }
+
+    /// The thinker a `voice_do` call asks for: `"via"` "claude" (default, `"model"` default sonnet), "local" (`"url"`,
+    /// `"model"`) or "online" (`"endpoint"` {id, kind, url}, `"model"`).
+    pub fn from_args(args: &Value) -> Result<Thinker, String> {
+        let s = |k: &str| args[k].as_str().unwrap_or("").trim().to_string();
+        match s("via").as_str() {
+            "" | "claude" => {
+                if !crate::voice_think::possible() {
+                    return Err("Claude Code is not installed here: choose who reads the screen in Settings, Voice (a vision model in Ollama or an online model).".into());
+                }
+                let model = s("model");
+                Ok(Thinker::Claude {
+                    model: if model.is_empty() {
+                        "sonnet".into()
+                    } else {
+                        model
+                    },
+                })
+            }
+            "local" if !s("model").is_empty() => Ok(Thinker::Local {
+                url: s("url"),
+                model: s("model"),
+            }),
+            "online" if !s("model").is_empty() => {
+                let ep: crate::llm::Endpoint = serde_json::from_value(args["endpoint"].clone())
+                    .map_err(|e| format!("No online model to read the screen: {e}"))?;
+                ep.check()?;
+                Ok(Thinker::Online {
+                    endpoint: crate::model_keys::with_key(ep),
+                    model: s("model"),
+                })
+            }
+            _ => Err("No model was chosen to read the screen (Settings, Voice).".into()),
+        }
+    }
+}
+
+pub const SYSTEM: &str = r#"You are Jagnar's hands on the user's computer. You get a goal, the story of what you did so far, and a look at the screen now: a picture of each screen, the open windows (front first) and the parts of the front windows (numbered, with their place in their screen's picture). You do the goal the way a person at this computer would: with the mouse and keyboard, step by step. You may use any app, the browser, the user's own sign-ins as they are.
+
+Reply with ONE JSON object only, no other text:
+{"say":"...","act":{...}}  one act now; say is a very short line in the user's language about what you do (or "" when nothing new is worth saying).
+{"say":"...","done":true}  the goal is met (or there is nothing to do); say reports the result in a sentence or two.
+{"say":"...","fail":true}  it cannot be done (say why, plainly, and what the user could do).
+{"say":"question?","ask":true,"act":{...}}  ask the user first; the act is done only on their yes.
+{"say":"question?","ask":"admin"}  a window run as administrator must be used (a note says so): ask whether Jagnar may use such windows (Windows asks its own admin question once).
+{"say":"","wait":2}  wait this many seconds (1 to 10) for something to load, then look again.
+
+Acts:
+{"act":"click","part":12} or {"act":"click","screen":0,"x":640,"y":360}; add "button":"right" or "count":2 (double click).
+{"act":"move", ...place}   {"act":"scroll", ...place, "dy":3} (dy > 0 down, < 0 up; dx sideways)
+{"act":"drag","screen":0,"x":..,"y":..,"toX":..,"toY":..}
+{"act":"type","text":"..."} types into what has the keyboard focus (click the field first); "\n" is Enter.
+{"act":"keys","keys":"ctrl+l"} key presses: "enter", "tab", "ctrl+a delete", "alt+tab", "win+r", "ctrl+shift+t".
+{"act":"window","id":123,"do":"focus"} do: focus, minimize, maximize, restore; "close" only through ask.
+{"act":"open","what":"url","target":"https://..."}  what: url, app (by name), path (a whole file or folder path).
+
+Rules:
+- Places are in the pixels of the picture of the screen you name ("screen" number); prefer "part" when the thing is in the parts list.
+- One act per reply. After each act you get a new look; check that it worked before going on.
+- ALWAYS ask first (ask:true) before an act that sends, posts, pays, buys, deletes, submits a form, signs up, accepts terms, or closes a window: the act is the very click or key that does it.
+- Never type a password, card number or one-time code; leave those to the user (fail or ask them to do that part).
+- If the user's own mouse use stopped you, the job ends; do not fight the user for the mouse.
+- Read what is on the screen for the user when the goal is a question about it ("what does this say", "read me the email").
+- Keep going until the goal is met; do not stop to report half-way unless you must ask."#;
+
+/// What the model asked for in one step.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Step {
+    Act { say: String, act: Value },
+    Ask { say: String, act: Option<Value> },
+    Admin { say: String },
+    Wait { say: String, secs: u64 },
+    Done { say: String },
+    Fail { say: String },
+}
+
+/// The model's reply, read leniently (the first JSON object in it). Text that is no step at all is a failure that
+/// says what came back.
+pub fn parse_step(raw: &str) -> Step {
+    let from = raw.find('{');
+    let to = raw.rfind('}');
+    let v: Option<Value> = match (from, to) {
+        (Some(a), Some(b)) if b > a => serde_json::from_str(&raw[a..=b]).ok(),
+        _ => None,
+    };
+    let Some(v) = v else {
+        let t: String = raw.trim().chars().take(200).collect();
+        return Step::Fail {
+            say: if t.is_empty() {
+                "The model that reads the screen gave no answer.".into()
+            } else {
+                format!("The model that reads the screen answered without a step: {t}")
+            },
+        };
+    };
+    let say = v["say"].as_str().unwrap_or("").trim().to_string();
+    let has_act = v["act"].is_object() && v["act"]["act"].is_string();
+    if v["ask"] == "admin" {
+        return Step::Admin { say };
+    }
+    if v["ask"] == true {
+        return Step::Ask {
+            say,
+            act: has_act.then(|| v["act"].clone()),
+        };
+    }
+    if v["done"] == true {
+        return Step::Done { say };
+    }
+    if v["fail"] == true {
+        return Step::Fail { say };
+    }
+    if let Some(secs) = v["wait"].as_f64() {
+        return Step::Wait {
+            say,
+            secs: secs.clamp(1.0, 10.0) as u64,
+        };
+    }
+    if has_act {
+        return Step::Act {
+            say,
+            act: v["act"].clone(),
+        };
+    }
+    // An act written at the top level: {"act":"click","part":3,"say":"..."}.
+    if v["act"].is_string() {
+        let mut act = v.clone();
+        if let Some(o) = act.as_object_mut() {
+            o.remove("say");
+        }
+        return Step::Act { say, act };
+    }
+    Step::Fail {
+        say: if say.is_empty() {
+            "The model that reads the screen gave no step.".into()
+        } else {
+            say
+        },
+    }
+}
+
+/// The screen a real point is on, and where it is in that screen's picture.
+pub fn to_picture(seen: &Seen, x: i32, y: i32) -> Option<(usize, i32, i32)> {
+    seen.screens.iter().find_map(|s| {
+        let inside = x >= s.rect.x
+            && y >= s.rect.y
+            && x < s.rect.x + s.rect.width
+            && y < s.rect.y + s.rect.height;
+        inside.then(|| {
+            (
+                s.index,
+                ((x - s.rect.x) as f64 * s.scale).round() as i32,
+                ((y - s.rect.y) as f64 * s.scale).round() as i32,
+            )
+        })
+    })
+}
+
+/// A place in a screen's picture, as a real screen point.
+pub fn to_real(seen: &Seen, screen: usize, px: f64, py: f64) -> Result<(i32, i32), String> {
+    let s = seen
+        .screens
+        .iter()
+        .find(|s| s.index == screen)
+        .ok_or_else(|| format!("There is no screen {screen}; look again."))?;
+    let scale = if s.scale > 0.0 { s.scale } else { 1.0 };
+    let (x, y) = (
+        s.rect.x + (px / scale).round() as i32,
+        s.rect.y + (py / scale).round() as i32,
+    );
+    if px < 0.0 || py < 0.0 || x >= s.rect.x + s.rect.width || y >= s.rect.y + s.rect.height {
+        return Err(format!(
+            "The place {px},{py} is outside screen {screen}'s picture; look again."
+        ));
+    }
+    Ok((x, y))
+}
+
+/// The model's act with its places turned into real screen points, ready for V2 Act. A window is closed only after
+/// the user's yes (`asked`).
+pub fn real_act(act: &Value, seen: &Seen, asked: bool) -> Result<Value, String> {
+    let mut out = act.clone();
+    let kind = act["act"].as_str().unwrap_or("").to_string();
+    let num = |k: &str| act[k].as_f64();
+    let screen = act["screen"].as_u64().unwrap_or(0) as usize;
+    if matches!(kind.as_str(), "click" | "move" | "scroll" | "drag") {
+        let (x, y) = if let Some(n) = act["part"].as_u64() {
+            let e = seen
+                .elements
+                .get(n as usize)
+                .ok_or_else(|| format!("There is no part {n} in the last look; look again."))?;
+            (e.rect.x + e.rect.width / 2, e.rect.y + e.rect.height / 2)
+        } else {
+            match (num("x"), num("y")) {
+                (Some(px), Some(py)) => to_real(seen, screen, px, py)?,
+                _ if kind == "scroll" => {
+                    // A scroll with no place: where the pointer is.
+                    return Ok(
+                        json!({"act": "scroll", "x": cursor_or(seen).0, "y": cursor_or(seen).1,
+                        "dx": act["dx"].as_i64().unwrap_or(0), "dy": act["dy"].as_i64().unwrap_or(0)}),
+                    );
+                }
+                _ => {
+                    return Err(format!(
+                        "The {kind} needs a part or a place (screen, x, y)."
+                    ));
+                }
+            }
+        };
+        out["x"] = json!(x);
+        out["y"] = json!(y);
+        if kind == "drag" {
+            let (tx, ty) = match (num("toX"), num("toY")) {
+                (Some(px), Some(py)) => to_real(seen, screen, px, py)?,
+                _ => return Err("A drag needs toX and toY.".into()),
+            };
+            out["toX"] = json!(tx);
+            out["toY"] = json!(ty);
+        }
+        if let Some(o) = out.as_object_mut() {
+            o.remove("part");
+            o.remove("screen");
+        }
+    }
+    if kind == "window" && act["do"] == "close" && !asked {
+        return Err("Closing a window is asked first (ask: true).".into());
+    }
+    Ok(out)
+}
+
+/// The middle of the main screen: where a scroll with no place goes when nothing better is known.
+fn cursor_or(seen: &Seen) -> (i32, i32) {
+    seen.screens
+        .iter()
+        .find(|s| s.primary)
+        .or(seen.screens.first())
+        .map(|s| (s.rect.x + s.rect.width / 2, s.rect.y + s.rect.height / 2))
+        .unwrap_or((0, 0))
+}
+
+/// One look in words for the model, and the pictures (in screen order).
+pub fn describe(seen: &Seen) -> (String, Vec<String>) {
+    let mut t = String::new();
+    let mut pictures = Vec::new();
+    t.push_str("Screens (one picture each, in this order):\n");
+    for s in &seen.screens {
+        let (w, h) = (
+            (s.rect.width as f64 * s.scale).round() as i32,
+            (s.rect.height as f64 * s.scale).round() as i32,
+        );
+        t.push_str(&format!(
+            "- screen {}{}: picture {w}x{h}\n",
+            s.index,
+            if s.primary { " (main)" } else { "" }
+        ));
+        if !s.png.is_empty() {
+            pictures.push(s.png.clone());
+        }
+    }
+    t.push_str("\nOpen windows, front first (id: title, program, flags):\n");
+    for w in &seen.windows {
+        t.push_str(&format!("- {}: {}\n", w.id, window_line(w)));
+    }
+    if !seen.elements.is_empty() {
+        t.push_str("\nParts of the front windows (number: role \"name\" = value [state] @ screen:x,y in its picture):\n");
+        for (i, e) in seen.elements.iter().enumerate() {
+            let (cx, cy) = (e.rect.x + e.rect.width / 2, e.rect.y + e.rect.height / 2);
+            let place = to_picture(seen, cx, cy)
+                .map(|(s, x, y)| format!("{s}:{x},{y}"))
+                .unwrap_or_else(|| "off screen".into());
+            let mut line = format!("{i}: {} \"{}\"", e.role, e.name);
+            if !e.value.is_empty() {
+                line.push_str(&format!(" = \"{}\"", e.value));
+            }
+            if let Some(st) = &e.state {
+                line.push_str(&format!(" [{st}]"));
+            }
+            if e.focused {
+                line.push_str(" [focused]");
+            }
+            if !e.enabled {
+                line.push_str(" [disabled]");
+            }
+            if e.password {
+                line.push_str(" [password]");
+            }
+            line.push_str(&format!(" @ {place}\n"));
+            t.push_str(&line);
+        }
+    }
+    if !seen.notes.is_empty() {
+        t.push_str("\nNotes:\n");
+        for n in &seen.notes {
+            t.push_str(&format!("- {n}\n"));
+        }
+    }
+    (t, pictures)
+}
+
+fn window_line(w: &Window) -> String {
+    let mut flags = Vec::new();
+    if w.focused {
+        flags.push("focused");
+    }
+    if w.minimized {
+        flags.push("minimized");
+    }
+    if w.maximized {
+        flags.push("maximized");
+    }
+    format!(
+        "\"{}\", {}{}",
+        w.title,
+        w.app,
+        if flags.is_empty() {
+            String::new()
+        } else {
+            format!(", {}", flags.join(", "))
+        }
+    )
+}
+
+/// The prompt for one step.
+pub fn prompt(goal: &str, language: &str, step: usize, story: &[String], look: &str) -> String {
+    let start = story.len().saturating_sub(STORY_LINES);
+    let told = if story.is_empty() {
+        "(nothing yet: this is the first look)".to_string()
+    } else {
+        story[start..].join("\n")
+    };
+    format!(
+        "Goal: {goal}\nThe user's language: {language}\nStep {step} of at most {MAX_STEPS}.\n\nWhat you did so far:\n{told}\n\nThe screen now.\n{look}"
+    )
+}
+
+/// A look ("see") or an act ("act") on the screen.
+pub type ScreenFn = Box<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync>;
+/// Says a line; `true` = listen for the answer afterwards.
+pub type SpeakFn = Box<dyn Fn(&str, bool) + Send + Sync>;
+
+/// How the loop reaches the screen, the owner's voice and the window (put in by the master; tests put in fakes).
+pub struct Hands {
+    /// A look or an act (`screen::run`).
+    pub screen: ScreenFn,
+    /// Says a line; `true` = listen for the owner's answer afterwards.
+    pub speak: SpeakFn,
+    /// An event for the windows following the voice (`{"ev": "do", ...}`).
+    pub tell: Box<dyn Fn(Value) + Send + Sync>,
+    /// Turns on the administrator helper (Windows' admin question once).
+    pub admin_on: Box<dyn Fn() -> Result<Value, String> + Send + Sync>,
+}
+
+/// One job on the screen.
+pub struct Job {
+    pub id: String,
+    pub goal: String,
+    pub by: String,
+    stop: AtomicBool,
+    steps: AtomicUsize,
+    asking: Mutex<String>,
+    answer: Mutex<Option<bool>>,
+    answered: Condvar,
+    started: Instant,
+}
+
+impl Job {
+    fn status(&self, state: &str) -> Value {
+        json!({
+            "id": self.id,
+            "goal": self.goal,
+            "by": self.by,
+            "state": state,
+            "steps": self.steps.load(Ordering::Relaxed),
+            "asking": self.asking.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+            "secs": self.started.elapsed().as_secs(),
+        })
+    }
+
+    /// Waits for the owner's yes or no (None: no answer in time, or the job was stopped).
+    fn wait_answer(&self) -> Option<bool> {
+        let deadline = Instant::now() + ANSWER_WAIT;
+        let mut a = self.answer.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(yes) = a.take() {
+                return Some(yes);
+            }
+            if self.stop.load(Ordering::Relaxed) {
+                return None;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return None;
+            }
+            a = self
+                .answered
+                .wait_timeout(a, left.min(Duration::from_millis(500)))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+}
+
+fn current() -> &'static Mutex<Option<Arc<Job>>> {
+    static JOB: Mutex<Option<Arc<Job>>> = Mutex::new(None);
+    &JOB
+}
+
+/// Starts a job (one at a time: a new goal stops the one before). Gives its status at once; the job runs on its own
+/// thread and tells its steps as `{"ev": "do"}` events.
+pub fn start(
+    data: PathBuf,
+    goal: &str,
+    language: &str,
+    thinker: Thinker,
+    hands: Hands,
+) -> Result<Value, String> {
+    let goal = goal.trim();
+    if goal.is_empty() {
+        return Err("No goal was given.".into());
+    }
+    if let Some(old) = current().lock().unwrap_or_else(|e| e.into_inner()).take() {
+        old.stop.store(true, Ordering::Relaxed);
+        old.answered.notify_all();
+    }
+    let job = Arc::new(Job {
+        id: format!("do{}", crate::llm::short_id()),
+        goal: goal.to_string(),
+        by: thinker.label(),
+        stop: AtomicBool::new(false),
+        steps: AtomicUsize::new(0),
+        asking: Mutex::new(String::new()),
+        answer: Mutex::new(None),
+        answered: Condvar::new(),
+        started: Instant::now(),
+    });
+    *current().lock().unwrap_or_else(|e| e.into_inner()) = Some(job.clone());
+    let status = job.status("working");
+    let language = if language.trim().is_empty() {
+        "English".to_string()
+    } else {
+        language.trim().to_string()
+    };
+    std::thread::spawn(move || {
+        let end = run(&data, &job, &language, &thinker, &hands);
+        let (state, say) = match end {
+            Ok(say) => ("done", say),
+            Err(say) => (
+                if job.stop.load(Ordering::Relaxed) {
+                    "stopped"
+                } else {
+                    "failed"
+                },
+                say,
+            ),
+        };
+        if !say.is_empty() {
+            (hands.speak)(&say, false);
+        }
+        let mut st = job.status(state);
+        st["ev"] = json!("do");
+        st["say"] = json!(say);
+        (hands.tell)(st);
+        let mut cur = current().lock().unwrap_or_else(|e| e.into_inner());
+        if cur.as_ref().is_some_and(|j| Arc::ptr_eq(j, &job)) {
+            *cur = None;
+        }
+    });
+    Ok(status)
+}
+
+/// Stops the running job (the owner said stop). Gives whether one was running.
+pub fn stop() -> bool {
+    match current().lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        Some(j) => {
+            j.stop.store(true, Ordering::Relaxed);
+            j.answered.notify_all();
+            true
+        }
+        None => false,
+    }
+}
+
+/// The owner's yes or no to the running job's question. Gives whether a question was waiting.
+pub fn answer(yes: bool) -> bool {
+    let cur = current().lock().unwrap_or_else(|e| e.into_inner());
+    let Some(j) = cur.as_ref() else { return false };
+    if j.asking
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_empty()
+    {
+        return false;
+    }
+    *j.answer.lock().unwrap_or_else(|e| e.into_inner()) = Some(yes);
+    j.answered.notify_all();
+    true
+}
+
+/// The running job, or null.
+pub fn status() -> Value {
+    current()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|j| {
+            let asking = !j
+                .asking
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_empty();
+            j.status(if asking { "asking" } else { "working" })
+        })
+        .unwrap_or(Value::Null)
+}
+
+/// The job's loop. Ok = what to say at the end (the goal met); Err = why it ended early.
+fn run(
+    data: &Path,
+    job: &Job,
+    language: &str,
+    thinker: &Thinker,
+    hands: &Hands,
+) -> Result<String, String> {
+    thinker.warm(data);
+    let mut story: Vec<String> = Vec::new();
+    let look_args = json!({"maxSide": LOOK_SIDE, "windowsDeep": 3, "maxElements": LOOK_PARTS});
+    let tell_step = |state: &str, say: &str| {
+        let mut st = job.status(state);
+        st["ev"] = json!("do");
+        st["say"] = json!(say);
+        (hands.tell)(st);
+    };
+    for step in 1..=MAX_STEPS {
+        if job.stop.load(Ordering::Relaxed) {
+            return Err("Stopped.".into());
+        }
+        if job.started.elapsed() > MAX_TIME {
+            return Err(format!(
+                "I stopped after {} minutes; ask again to go on.",
+                MAX_TIME.as_secs() / 60
+            ));
+        }
+        let seen: Seen = (hands.screen)("see", &look_args)
+            .and_then(|v| seen_from(&v))
+            .map_err(|e| format!("I could not look at the screen: {e}"))?;
+        let (look, pictures) = describe(&seen);
+        let p = prompt(&job.goal, language, step, &story, &look);
+        let raw = thinker
+            .think(data, &p, &pictures)
+            .map_err(|e| format!("The model that reads the screen did not answer: {e}"))?;
+        if job.stop.load(Ordering::Relaxed) {
+            return Err("Stopped.".into());
+        }
+        match parse_step(&raw) {
+            Step::Done { say } => {
+                return Ok(if say.is_empty() { "Done.".into() } else { say });
+            }
+            Step::Fail { say } => return Err(say),
+            Step::Wait { say, secs } => {
+                if !say.is_empty() {
+                    (hands.speak)(&say, false);
+                }
+                story.push(format!("{step}. waited {secs} s"));
+                std::thread::sleep(Duration::from_secs(secs));
+            }
+            Step::Admin { say } => {
+                let q = if say.is_empty() {
+                    "A window here runs as administrator. May I use such windows? Windows asks its own question once.".to_string()
+                } else {
+                    say
+                };
+                match ask(job, hands, &q) {
+                    Some(true) => {
+                        let r = (hands.admin_on)();
+                        story.push(format!(
+                            "{step}. asked to use administrator windows: the user said yes; {}",
+                            match r {
+                                Ok(v) => format!("turned on ({v})"),
+                                Err(e) => format!("it did not work: {e}"),
+                            }
+                        ));
+                    }
+                    Some(false) => {
+                        story.push(format!(
+                            "{step}. asked to use administrator windows: the user said no"
+                        ));
+                    }
+                    None => return Err(no_answer(job)),
+                }
+            }
+            Step::Ask { say, act } => {
+                let q = if say.is_empty() {
+                    "Shall I go ahead?".to_string()
+                } else {
+                    say
+                };
+                match ask(job, hands, &q) {
+                    Some(true) => match act {
+                        Some(act) => {
+                            let r = do_act(&act, &seen, true, hands);
+                            stopped_by_owner(&r)?;
+                            story.push(format!("{step}. asked \"{q}\": yes; {} -> {}", act, outcome(&r)));
+                        }
+                        None => story.push(format!("{step}. asked \"{q}\": the user said yes")),
+                    },
+                    Some(false) => story.push(format!(
+                        "{step}. asked \"{q}\": the user said no (do not do that; find another way or finish)"
+                    )),
+                    None => return Err(no_answer(job)),
+                }
+            }
+            Step::Act { say, act } => {
+                if !say.is_empty() {
+                    (hands.speak)(&say, false);
+                }
+                job.steps.fetch_add(1, Ordering::Relaxed);
+                tell_step("working", &say);
+                let r = do_act(&act, &seen, false, hands);
+                stopped_by_owner(&r)?;
+                story.push(format!("{step}. {} -> {}", act, outcome(&r)));
+                // Let the screen catch up before the next look.
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        }
+    }
+    Err(format!(
+        "I stopped after {MAX_STEPS} steps without finishing; ask again to go on."
+    ))
+}
+
+fn seen_from(v: &Value) -> Result<Seen, String> {
+    serde_json::from_value(v.clone()).map_err(|e| format!("an unreadable look: {e}"))
+}
+
+fn do_act(act: &Value, seen: &Seen, asked: bool, hands: &Hands) -> Result<Value, String> {
+    let real = real_act(act, seen, asked)?;
+    (hands.screen)("act", &real)
+}
+
+/// The owner moved the mouse: the job ends at once (it never fights the owner for it).
+fn stopped_by_owner(r: &Result<Value, String>) -> Result<(), String> {
+    match r {
+        Err(e) if e.starts_with(crate::screen_act::STOPPED) => Err(
+            "You moved the mouse, so I stopped and left it to you. Ask again when you want me to go on.".into(),
+        ),
+        _ => Ok(()),
+    }
+}
+
+fn outcome(r: &Result<Value, String>) -> String {
+    match r {
+        Ok(v) if v.is_null() => "done".into(),
+        Ok(v) => format!("done {v}"),
+        Err(e) => format!("FAILED: {e}"),
+    }
+}
+
+/// Asks the owner in words and waits for the answer.
+fn ask(job: &Job, hands: &Hands, question: &str) -> Option<bool> {
+    *job.asking.lock().unwrap_or_else(|e| e.into_inner()) = question.to_string();
+    *job.answer.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    let mut st = job.status("asking");
+    st["ev"] = json!("do");
+    st["say"] = json!(question);
+    (hands.tell)(st);
+    (hands.speak)(question, true);
+    let a = job.wait_answer();
+    job.asking.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    a
+}
+
+fn no_answer(job: &Job) -> String {
+    if job.stop.load(Ordering::Relaxed) {
+        "Stopped.".into()
+    } else {
+        "I got no answer, so I left it there.".into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::screen::{Element, Rect, Screen};
+
+    fn seen() -> Seen {
+        // Two screens: a 2560x1440 main one shown at half size, and a 1920x1080 one to its left at 2/3.
+        Seen {
+            screens: vec![
+                Screen {
+                    index: 0,
+                    primary: true,
+                    rect: Rect {
+                        x: 0,
+                        y: 0,
+                        width: 2560,
+                        height: 1440,
+                    },
+                    scale: 0.5,
+                    png: "AAA".into(),
+                },
+                Screen {
+                    index: 1,
+                    primary: false,
+                    rect: Rect {
+                        x: -1920,
+                        y: 0,
+                        width: 1920,
+                        height: 1080,
+                    },
+                    scale: 2.0 / 3.0,
+                    png: "BBB".into(),
+                },
+            ],
+            windows: vec![Window {
+                id: 77,
+                title: "Inbox".into(),
+                app: "chrome.exe".into(),
+                pid: 1,
+                rect: Rect {
+                    x: 0,
+                    y: 0,
+                    width: 2560,
+                    height: 1400,
+                },
+                focused: true,
+                minimized: false,
+                maximized: true,
+            }],
+            elements: vec![
+                Element {
+                    window: 77,
+                    role: "button".into(),
+                    name: "Send".into(),
+                    value: String::new(),
+                    state: None,
+                    rect: Rect {
+                        x: 100,
+                        y: 200,
+                        width: 80,
+                        height: 40,
+                    },
+                    enabled: true,
+                    focused: false,
+                    password: false,
+                },
+                Element {
+                    window: 77,
+                    role: "edit".into(),
+                    name: "To".into(),
+                    value: "a@b.c".into(),
+                    state: None,
+                    rect: Rect {
+                        x: -1000,
+                        y: 100,
+                        width: 300,
+                        height: 30,
+                    },
+                    enabled: true,
+                    focused: true,
+                    password: false,
+                },
+            ],
+            notes: vec!["A window runs as administrator.".into()],
+        }
+    }
+
+    #[test]
+    fn picture_places_map_to_real_points_on_each_screen() {
+        let s = seen();
+        assert_eq!(to_real(&s, 0, 640.0, 360.0).unwrap(), (1280, 720));
+        assert_eq!(to_real(&s, 1, 640.0, 360.0).unwrap(), (-960, 540));
+        assert!(to_real(&s, 0, 1300.0, 10.0).is_err());
+        assert!(to_real(&s, 0, -1.0, 10.0).is_err());
+        assert!(to_real(&s, 5, 1.0, 1.0).is_err());
+        assert_eq!(to_picture(&s, 1280, 720), Some((0, 640, 360)));
+        assert_eq!(to_picture(&s, -960, 540), Some((1, 640, 360)));
+        assert_eq!(to_picture(&s, 5000, 5), None);
+    }
+
+    #[test]
+    fn acts_get_real_points_from_parts_or_picture_places() {
+        let s = seen();
+        let a = real_act(&json!({"act": "click", "part": 0}), &s, false).unwrap();
+        assert_eq!(a, json!({"act": "click", "x": 140, "y": 220}));
+        let a = real_act(
+            &json!({"act": "click", "screen": 1, "x": 640, "y": 360, "count": 2}),
+            &s,
+            false,
+        )
+        .unwrap();
+        assert_eq!(a, json!({"act": "click", "x": -960, "y": 540, "count": 2}));
+        let a = real_act(
+            &json!({"act": "drag", "screen": 0, "x": 10, "y": 10, "toX": 20, "toY": 30}),
+            &s,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            (a["x"].clone(), a["toX"].clone(), a["toY"].clone()),
+            (json!(20), json!(40), json!(60))
+        );
+        assert!(real_act(&json!({"act": "click", "part": 9}), &s, false).is_err());
+        assert!(real_act(&json!({"act": "click"}), &s, false).is_err());
+        // Typing and keys pass as they are.
+        let t = json!({"act": "type", "text": "hello"});
+        assert_eq!(real_act(&t, &s, false).unwrap(), t);
+        // A scroll with no place goes to the main screen's middle.
+        assert_eq!(
+            real_act(&json!({"act": "scroll", "dy": 3}), &s, false).unwrap(),
+            json!({"act": "scroll", "x": 1280, "y": 720, "dx": 0, "dy": 3})
+        );
+        // Closing a window only after the user's yes.
+        let close = json!({"act": "window", "id": 77, "do": "close"});
+        assert!(real_act(&close, &s, false).is_err());
+        assert_eq!(real_act(&close, &s, true).unwrap(), close);
+    }
+
+    #[test]
+    fn steps_are_read_leniently() {
+        assert_eq!(
+            parse_step(
+                r#"Sure. {"say":"Opening Gmail","act":{"act":"open","what":"url","target":"https://mail.google.com"}}"#
+            ),
+            Step::Act {
+                say: "Opening Gmail".into(),
+                act: json!({"act":"open","what":"url","target":"https://mail.google.com"})
+            }
+        );
+        assert_eq!(
+            parse_step(r#"{"say":"Sent.","done":true}"#),
+            Step::Done {
+                say: "Sent.".into()
+            }
+        );
+        assert_eq!(
+            parse_step(r#"{"say":"Send it?","ask":true,"act":{"act":"click","part":0}}"#),
+            Step::Ask {
+                say: "Send it?".into(),
+                act: Some(json!({"act":"click","part":0}))
+            }
+        );
+        assert_eq!(
+            parse_step(r#"{"say":"May I?","ask":"admin"}"#),
+            Step::Admin {
+                say: "May I?".into()
+            }
+        );
+        assert_eq!(
+            parse_step(r#"{"say":"","wait":60}"#),
+            Step::Wait {
+                say: String::new(),
+                secs: 10
+            }
+        );
+        assert_eq!(
+            parse_step(r#"{"act":"keys","keys":"ctrl+l","say":"address bar"}"#),
+            Step::Act {
+                say: "address bar".into(),
+                act: json!({"act":"keys","keys":"ctrl+l"})
+            }
+        );
+        assert!(matches!(
+            parse_step("I cannot see anything"),
+            Step::Fail { .. }
+        ));
+        assert!(matches!(parse_step(""), Step::Fail { .. }));
+    }
+
+    #[test]
+    fn a_look_is_described_in_picture_places() {
+        let (t, pics) = describe(&seen());
+        assert_eq!(pics, vec!["AAA".to_string(), "BBB".to_string()]);
+        assert!(t.contains("- screen 0 (main): picture 1280x720"), "{t}");
+        assert!(t.contains("- screen 1: picture 1280x720"), "{t}");
+        assert!(
+            t.contains("- 77: \"Inbox\", chrome.exe, focused, maximized"),
+            "{t}"
+        );
+        assert!(t.contains("0: button \"Send\" @ 0:70,110"), "{t}");
+        assert!(
+            t.contains("1: edit \"To\" = \"a@b.c\" [focused] @ 1:713,77"),
+            "{t}"
+        );
+        assert!(t.contains("A window runs as administrator."), "{t}");
+        let p = prompt("send the mail", "English", 1, &[], &t);
+        assert!(p.contains("Goal: send the mail") && p.contains("first look"));
+        let story: Vec<String> = (1..=40).map(|i| format!("{i}. x")).collect();
+        let p = prompt("g", "English", 41, &story, "");
+        assert!(!p.contains("\n1. x\n") && p.contains("40. x"));
+    }
+
+    /// A whole job with a fake screen and a scripted model stands in for the real loop's wiring: act, ask (yes),
+    /// done; the owner's mouse stops a job.
+    #[test]
+    fn a_job_runs_asks_and_ends() {
+        use std::sync::mpsc;
+        let s = serde_json::to_value(seen()).unwrap();
+        let acts = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let (tx, rx) = mpsc::channel::<Value>();
+        let said = Arc::new(Mutex::new(Vec::<String>::new()));
+        let hands = {
+            let (acts, said) = (acts.clone(), said.clone());
+            let tx = Mutex::new(tx);
+            Hands {
+                screen: Box::new(move |op, a| {
+                    if op == "see" {
+                        Ok(s.clone())
+                    } else {
+                        acts.lock().unwrap().push(a.clone());
+                        Ok(Value::Null)
+                    }
+                }),
+                speak: Box::new(move |t, _| said.lock().unwrap().push(t.to_string())),
+                tell: Box::new(move |v| {
+                    let _ = tx.lock().unwrap().send(v);
+                }),
+                admin_on: Box::new(|| Ok(json!({"on": true}))),
+            }
+        };
+        // The scripted model: a fake thinker is not part of Thinker, so the loop's pieces are driven here directly.
+        let job = Job {
+            id: "t".into(),
+            goal: "send".into(),
+            by: "test".into(),
+            stop: AtomicBool::new(false),
+            steps: AtomicUsize::new(0),
+            asking: Mutex::new(String::new()),
+            answer: Mutex::new(None),
+            answered: Condvar::new(),
+            started: Instant::now(),
+        };
+        let sv = seen();
+        do_act(&json!({"act": "click", "part": 1}), &sv, false, &hands).unwrap();
+        // A question answered from another thread.
+        let job = Arc::new(job);
+        let j2 = job.clone();
+        let t = std::thread::spawn(move || {
+            for _ in 0..100 {
+                if !j2.asking.lock().unwrap().is_empty() {
+                    *j2.answer.lock().unwrap() = Some(true);
+                    j2.answered.notify_all();
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+        assert_eq!(ask(&job, &hands, "Send it?"), Some(true));
+        t.join().unwrap();
+        assert!(job.asking.lock().unwrap().is_empty());
+        let ev = rx.recv().unwrap();
+        assert_eq!(
+            (ev["ev"].as_str(), ev["state"].as_str(), ev["say"].as_str()),
+            (Some("do"), Some("asking"), Some("Send it?"))
+        );
+        assert_eq!(said.lock().unwrap().as_slice(), ["Send it?"]);
+        assert_eq!(
+            acts.lock().unwrap()[0],
+            json!({"act": "click", "x": -850, "y": 115})
+        );
+        // Stopped while asking: no answer.
+        job.stop.store(true, Ordering::Relaxed);
+        assert_eq!(ask(&job, &hands, "Again?"), None);
+        assert_eq!(no_answer(&job), "Stopped.");
+        // The owner's mouse ends a job.
+        let stopped: Result<Value, String> = Err(format!(
+            "{}, so Jagnar left it to you.",
+            crate::screen_act::STOPPED
+        ));
+        assert!(
+            stopped_by_owner(&stopped)
+                .unwrap_err()
+                .starts_with("You moved the mouse")
+        );
+        assert!(stopped_by_owner(&Ok(Value::Null)).is_ok());
+    }
+}
+
+#[cfg(all(test, windows, feature = "desktop"))]
+mod live {
+    use super::*;
+    use base64::Engine;
+
+    /// A made-up screen (grey, one red square), not the owner's: the screen session must see the picture and click
+    /// the square in picture pixels. Needs Claude Code signed in.
+    /// cargo test --lib screen_loop::live -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn claude_code_reads_a_picture_and_points_at_it() {
+        let (w, h) = (640u32, 360u32);
+        let mut rgb = vec![200u8; (w * h * 3) as usize];
+        for y in 200..260 {
+            for x in 420..500 {
+                let i = ((y * w + x) * 3) as usize;
+                rgb[i..i + 3].copy_from_slice(&[220, 20, 20]);
+            }
+        }
+        let mut out = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut out, w, h);
+            enc.set_color(png::ColorType::Rgb);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.write_header().unwrap().write_image_data(&rgb).unwrap();
+        }
+        let png = base64::engine::general_purpose::STANDARD.encode(&out);
+        let seen = Seen {
+            screens: vec![crate::screen::Screen {
+                index: 0,
+                primary: true,
+                rect: crate::screen::Rect {
+                    x: 0,
+                    y: 0,
+                    width: 1280,
+                    height: 720,
+                },
+                scale: 0.5,
+                png,
+            }],
+            windows: vec![],
+            elements: vec![],
+            notes: vec![],
+        };
+        let dir = std::env::temp_dir().join("jagnar-screen-loop-live");
+        let (look, pictures) = describe(&seen);
+        let p = prompt("Click the red square.", "English", 1, &[], &look);
+        let t = Instant::now();
+        let raw = Thinker::Claude {
+            model: "sonnet".into(),
+        }
+        .think(&dir, &p, &pictures)
+        .unwrap();
+        println!("{:?}: {raw}", t.elapsed());
+        let Step::Act { act, .. } = parse_step(&raw) else {
+            panic!("no act: {raw}")
+        };
+        let real = real_act(&act, &seen, false).unwrap();
+        println!("real act: {real}");
+        let (x, y) = (real["x"].as_i64().unwrap(), real["y"].as_i64().unwrap());
+        // The square is 840..1000 x 400..520 on the real screen.
+        assert!(
+            (830..=1010).contains(&x) && (390..=530).contains(&y),
+            "missed: {real}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

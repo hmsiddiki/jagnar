@@ -35,7 +35,7 @@ impl Default for Look {
     }
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Rect {
     pub x: i32,
@@ -44,7 +44,7 @@ pub struct Rect {
     pub height: i32,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Screen {
     pub index: usize,
@@ -57,7 +57,7 @@ pub struct Screen {
     pub png: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Window {
     /// The window's own number on this computer (stays while the window lives).
@@ -73,7 +73,7 @@ pub struct Window {
     pub maximized: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Element {
     /// The window (`Window::id`) it is in.
@@ -82,20 +82,21 @@ pub struct Element {
     pub role: String,
     pub name: String,
     /// What it holds (a field's text, a slider's number); never a password.
-    #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub value: String,
     /// A check box or switch: "on", "off" or "mixed".
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub state: Option<&'static str>,
+    #[serde(default)]
+    pub state: Option<String>,
     #[serde(flatten)]
     pub rect: Rect,
     pub enabled: bool,
     pub focused: bool,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub password: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Seen {
     pub screens: Vec<Screen>,
@@ -750,7 +751,7 @@ mod imp {
                     // A name the same as the value says nothing more.
                     value: if value == name { String::new() } else { value },
                     name,
-                    state,
+                    state: state.map(str::to_string),
                     rect: r,
                     enabled: e.CachedIsEnabled().map(|b| b.as_bool()).unwrap_or(true),
                     focused: e

@@ -101,7 +101,9 @@ pub fn feature_of(cmd: &str, args: &Value) -> Option<Feature> {
         "remote_call" if !stops(innermost(cmd, args)) => Some(Feature::Machines),
         "voice_listen" | "voice_speak" | "voice_try" | "voice_think" | "voice_answer"
         | "voice_warm" | "voice_dictate" | "voice_pc" | "voice_search" | "voice_meaning"
-        | "voice_meaning_warm" | "voice_see" | "voice_act" => Some(Feature::Voice),
+        | "voice_meaning_warm" | "voice_see" | "voice_act" | "voice_do" | "voice_do_answer" => {
+            Some(Feature::Voice)
+        }
         "voice_admin" if args["on"] == true => Some(Feature::Voice),
         "voice_set" if args["values"]["on"] == true => Some(Feature::Voice),
         "tasks_add" | "tasks_update" | "tasks_run_now" | "tasks_resume" | "tasks_snooze"

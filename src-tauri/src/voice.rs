@@ -689,6 +689,7 @@ pub fn settings_of(all: &serde_json::Map<String, Value>) -> Value {
         "stay": false,
         "thinker": "",
         "thinker_model": "",
+        "screen_reader": "",
         "search": "",
         "decide_here": true,
         "user_name": "",

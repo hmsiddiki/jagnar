@@ -11,7 +11,7 @@
   import ArrowUp from "@lucide/svelte/icons/arrow-up";
   import Square from "@lucide/svelte/icons/square";
   import Mic from "@lucide/svelte/icons/mic";
-  import { voice, type VoiceReply } from "$lib/stores/voice.svelte";
+  import { voice, type PcAct, type VoiceReply } from "$lib/stores/voice.svelte";
   import Star from "@lucide/svelte/icons/star";
   import Bot from "@lucide/svelte/icons/bot";
   import CircleCheck from "@lucide/svelte/icons/circle-check";
@@ -457,12 +457,23 @@
     }
     // A yes/no question stands only for the next words (a reply that is something else drops it).
     const asked = voice.pending;
-    if (r.do !== "ignore") voice.pending = null;
+    // A job on the screen keeps its question until it gets a yes or no (or ends): other talk in between leaves it.
+    if (r.do !== "ignore" && !(asked?.act === "screen" && r.do !== "confirm" && r.do !== "end")) voice.pending = null;
+    if (r.do === "confirm" && asked?.act === "screen") {
+      // V3: the job goes on (or leaves that step) and says so itself.
+      try {
+        const { taken } = await voice.answerScreen(r.yes);
+        if (!taken) void voice.speak("That question has gone; the job ended.", false).catch(() => {});
+      } catch (e) {
+        void voice.speak(e instanceof Error ? e.message : String(e), false).catch(() => {});
+      }
+      return;
+    }
     if (r.do === "confirm") {
       if (!asked) return void voice.speak("There was nothing to say yes to.", true).catch(() => {});
       if (!r.yes) return void voice.speak("OK, I left it.", true).catch(() => {});
       try {
-        const res = await voice.pc(asked.act, asked.target);
+        const res = await voice.pc(asked.act as PcAct, asked.target);
         void voice.speak(`Closed ${res.done ?? asked.target}.`, false).catch(() => {});
       } catch (e) {
         void voice.speak(e instanceof Error ? e.message : String(e), false).catch(() => {});
@@ -470,7 +481,19 @@
       return;
     }
     if (r.do === "pc") return onPc(r);
+    if (r.do === "screen") {
+      // V3: a job on the screen (look, act, look); it tells its steps and asks in words before sending or closing.
+      void voice.speak(r.say || "On it. Hands off the mouse for a moment.", false).catch(() => {});
+      try {
+        await voice.doOnScreen(r.goal);
+      } catch (e) {
+        void voice.speak(e instanceof Error ? e.message : String(e), false).catch(() => {});
+      }
+      return;
+    }
     if (r.do === "end") {
+      // A job on the screen stops with the talk ("stop").
+      if (voice.doing) await voice.stopScreen().catch(() => {});
       // The user is done: a short goodbye, then it waits for "Hey Jagnar" again (keep listening ends here too).
       voice.history = [];
       if (voice.status?.settings.stay) await voice.set({ stay: false });

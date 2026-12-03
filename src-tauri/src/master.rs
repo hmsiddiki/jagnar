@@ -2008,6 +2008,27 @@ impl Master {
             "voice_act" => crate::screen::run("act", args),
             // Whether the voice may use windows run as administrator: {"on": true} asks Windows' admin question once.
             "voice_admin" => service::screen_admin(&self.dir, args.get("on").and_then(Value::as_bool)),
+            // V3 Loop: a job on the screen ("goal", "language"; who reads the screen: "via" claude|local|online with
+            // "model", "url", "endpoint"). Runs on its own thread; its steps come as {"ev":"do"} voice events.
+            "voice_do" => {
+                let thinker = crate::screen_loop::Thinker::from_args(args)?;
+                let (speak_to, tell_to, dir) = (self.voice.clone(), self.voice.clone(), self.dir.clone());
+                let hands = crate::screen_loop::Hands {
+                    screen: Box::new(crate::screen::run),
+                    speak: Box::new(move |text, listen| {
+                        let _ = speak_to.send(&json!({"cmd": "speak", "id": format!("do{}", crate::llm::short_id()),
+                            "text": crate::voice::speakable(text), "then_listen": listen}));
+                    }),
+                    tell: Box::new(move |v| {
+                        tell_to.tell(&v);
+                    }),
+                    admin_on: Box::new(move || service::screen_admin(&dir, Some(true))),
+                };
+                crate::screen_loop::start(self.dir.clone(), &s(args, "goal"), &s(args, "language"), thinker, hands)
+            }
+            "voice_do_stop" => Ok(json!({"stopped": crate::screen_loop::stop()})),
+            "voice_do_answer" => Ok(json!({"taken": crate::screen_loop::answer(b(args, "yes"))})),
+            "voice_do_status" => Ok(crate::screen_loop::status()),
             // S6: a web search for the voice, with the service and key the user chose (Settings, Voice).
             "voice_search" => {
                 let provider = self.voice_settings()["search"].as_str().unwrap_or("").to_string();
