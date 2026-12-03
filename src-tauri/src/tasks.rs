@@ -83,7 +83,7 @@ pub struct Task {
     pub schedule: Schedule,
     /// A time missed while the machine was off: "once" (run once when it is back) or "skip" (to the next time).
     pub missed: String,
-    /// How the owner is told: "banner" for now (email and SMS come with their set-up).
+    /// How the owner is told: "banner" always, "email" and "sms" when asked (sent by the master, notify_send.rs).
     pub tell: Vec<String>,
     /// "on", "paused" or "done" (a one-off that ran).
     pub state: String,
@@ -208,10 +208,11 @@ fn checked(t: &NewTask, now: i64) -> Result<NewTask, String> {
     }
     t.missed = Some(missed);
     let mut tell = t.tell.clone().unwrap_or_else(|| vec!["banner".into()]);
-    tell.retain(|w| w == "banner");
-    if tell.is_empty() {
-        tell.push("banner".into());
-    }
+    // The banner (the Inbox item) always comes; email and SMS when asked (notify_send.rs).
+    tell.retain(|w| matches!(w.as_str(), "email" | "sms"));
+    tell.sort();
+    tell.dedup();
+    tell.insert(0, "banner".into());
     t.tell = Some(tell);
     match &mut t.schedule {
         Schedule::Once { at } => {

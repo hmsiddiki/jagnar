@@ -97,6 +97,7 @@ tao = { version = "0.37", optional = true }
 png = { version = "0.18", optional = true }
 # lx1: a copied screen capture the web view does not hand over on a paste (WebKitGTK on Linux).
 arboard = { version = "3", optional = true }
+lettre = { version = "0.11.25", default-features = false, features = ["smtp-transport", "builder", "hostname", "rustls", "ring", "rustls-platform-verifier"] }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

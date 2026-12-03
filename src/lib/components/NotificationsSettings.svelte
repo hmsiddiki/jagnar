@@ -5,6 +5,7 @@
    */
   import { settings, type NotifySettings } from "$lib/stores/settings.svelte";
   import { testNotification } from "$lib/stores/notify.svelte";
+  import SendingSettings from "./SendingSettings.svelte";
 
   let n = $derived(settings.value.notifications);
   let tested = $state("");
@@ -110,6 +111,8 @@
   </div>
   {#if tested}<p class="status">{tested}</p>{/if}
 </div>
+
+<SendingSettings />
 
 <style>
   h2 {

@@ -43,6 +43,32 @@ export interface NewTask {
   jobs: Job[];
   schedule: Schedule;
   missed?: "once" | "skip";
+  /** "banner" always; "email" and "sms" are sent by the master when set up there. */
+  tell?: string[];
+}
+
+/** Email and SMS on a machine (notify_send.rs). Secret values never come back: only which are kept. */
+export interface Sending {
+  email: { host: string; port: number; security: "starttls" | "tls" | "none"; user: string; from: string; to: string };
+  sms: {
+    kind: "" | "twilio" | "http";
+    to: string;
+    twilioSid: string;
+    twilioFrom: string;
+    url: string;
+    method: "GET" | "POST";
+    numberKey: string;
+    messageKey: string;
+    params: { key: string; value: string; secret: boolean }[];
+  };
+}
+
+export interface SendingShown {
+  sending: Sending;
+  /** Secret names kept on the machine: smtp_password, twilio_token, param:<key>. */
+  kept: string[];
+  emailReady: boolean;
+  smsReady: boolean;
 }
 
 export interface TaskRun {
@@ -212,6 +238,20 @@ class TasksStore {
 
   runs(id: string): Promise<TaskRun[]> {
     return this.#call<TaskRun[]>("tasks_runs", { id, limit: 20 }).catch(() => []);
+  }
+
+  /** The shown machine's email and SMS set-up (null: an older Jagnar there). */
+  sending(): Promise<SendingShown | null> {
+    return callOn<SendingShown>(shownMachine(), "tasks_sending_get", {}).catch(() => null);
+  }
+
+  saveSending(sending: Sending, secrets: Record<string, string>, forget: string[]): Promise<SendingShown> {
+    return callOn<SendingShown>(shownMachine(), "tasks_sending_set", { sending, secrets, forget });
+  }
+
+  /** Sends a test message one way ("email" or "sms"); the answer says what the service said. */
+  testSending(way: "email" | "sms"): Promise<string> {
+    return callOn<string>(shownMachine(), "tasks_sending_test", { way });
   }
 }
 

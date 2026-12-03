@@ -90,6 +90,30 @@ impl Master {
                     .ok_or("The master is ending.")?;
                 to(Ok(me.task_run(t, false, "now")))
             }
+            // Email and SMS on this machine (notify_send.rs): the set-up is kept here; secrets never go back.
+            "tasks_sending_get" => Ok(crate::notify_send::shown(db, &self.dir)),
+            "tasks_sending_set" => {
+                let sending: crate::notify_send::Sending =
+                    serde_json::from_value(args["sending"].clone())
+                        .map_err(|e| format!("Not a set-up: {e}"))?;
+                let secrets: std::collections::BTreeMap<String, String> =
+                    serde_json::from_value(args["secrets"].clone()).unwrap_or_default();
+                let forget: Vec<String> =
+                    serde_json::from_value(args["forget"].clone()).unwrap_or_default();
+                crate::notify_send::set(db, &self.dir, sending, &secrets, &forget)
+            }
+            "tasks_sending_test" => {
+                let host = super::hostname();
+                let text = format!(
+                    "Jagnar test message from {host}: email and SMS for tasks and reminders work."
+                );
+                to(match s(args, "way").as_str() {
+                    "email" => {
+                        crate::notify_send::email(db, &self.dir, "Jagnar test message", &text)
+                    }
+                    _ => crate::notify_send::sms(db, &self.dir, &text),
+                })
+            }
             "tasks_snooze" => {
                 let id = s(args, "id");
                 let at = tasks::parse_time(&s(args, "when"), tasks::now_ms(), &TimeZone::system())
@@ -191,6 +215,8 @@ impl Master {
         let zone = TimeZone::system();
         let mut report = Vec::new();
         let mut ok = true;
+        // Email and SMS sent for this run: their own lines in the report; a failed one does not fail the task.
+        let mut sent: Vec<Value> = Vec::new();
         for job in &t.jobs {
             let (good, label, text) = match job {
                 Job::Remind { text } => {
@@ -201,6 +227,15 @@ impl Master {
                             self.inbox_teller()(
                                 &json!({"change": "add", "item": added, "new": new}),
                             );
+                            let host = super::hostname();
+                            sent.extend(crate::notify_send::tell(
+                                &self.db,
+                                &self.dir,
+                                &t.tell,
+                                &format!("Reminder: {}", t.title),
+                                &format!("{text}\n\n{}\nFrom Jagnar on {host}.", item.text),
+                                &format!("Reminder: {text}"),
+                            ));
                             (true, "remind".to_string(), "Told.".to_string())
                         }
                         Err(e) => (false, "remind".to_string(), e),
@@ -230,6 +265,20 @@ impl Master {
             }
         }
         let summary = summary_of(&report, t.jobs.len());
+        if t.kind == "task" {
+            let host = super::hostname();
+            let how = if ok { "done" } else { "FAILED" };
+            let last = summary.lines().last().unwrap_or("");
+            sent.extend(crate::notify_send::tell(
+                &self.db,
+                &self.dir,
+                &t.tell,
+                &format!("{}: {how}", t.title),
+                &format!("{summary}\n\nFrom Jagnar on {host}."),
+                &format!("{} {how} on {host}: {last}", t.title),
+            ));
+        }
+        report.extend(sent);
         let _ = tasks::end_run(&self.db, &run, Some(ok), &Value::Array(report), &summary);
         // A reminder's question is its report; a task tells how it went.
         if t.kind == "task" {
@@ -325,6 +374,40 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         panic!("waited 10 s");
+    }
+
+    /// A task that asks for email and SMS on a machine with neither set up still runs; its report says why they did not
+    /// go, and the task's own result is not changed by it. The set-up's secrets never come back to the window.
+    #[test]
+    fn email_and_sms_not_set_up_are_reported_not_failed() {
+        let data = tempfile::tempdir().unwrap();
+        let m = Master::open(data.path()).unwrap().shared();
+        let t = call(
+            &m,
+            "tasks_add",
+            json!({"task": {"title": "tell me", "tell": ["sms", "email", "pigeon"],
+            "jobs": [{"kind": "command", "command": "echo hi"}], "schedule": {"kind": "manual"}}}),
+        )
+        .unwrap();
+        assert_eq!(t["tell"], json!(["banner", "email", "sms"]));
+        call(&m, "tasks_run_now", json!({"id": t["id"]})).unwrap();
+        let last = || call(&m, "tasks_list", json!({})).unwrap()[0].clone();
+        wait_for(|| last()["lastOk"] == true && last()["running"] == false);
+        let runs = call(&m, "tasks_runs", json!({"id": t["id"]})).unwrap();
+        let report = runs[0]["report"].as_array().unwrap().clone();
+        let ways: Vec<&str> = report.iter().map(|r| r["job"].as_str().unwrap()).collect();
+        assert_eq!(ways, ["echo hi", "email", "sms"]);
+        assert!(report[1]["text"].as_str().unwrap().contains("not set up"));
+        let shown = call(&m, "tasks_sending_get", json!({})).unwrap();
+        assert_eq!(
+            (shown["emailReady"].as_bool(), shown["smsReady"].as_bool()),
+            (Some(false), Some(false))
+        );
+        assert!(
+            call(&m, "tasks_sending_test", json!({"way": "sms"}))
+                .unwrap_err()
+                .contains("not set up")
+        );
     }
 
     /// T1 + T2 on a real master: a due reminder asks in the Inbox and a snooze brings it back; a command task runs in

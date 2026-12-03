@@ -50,6 +50,7 @@ pub mod memory_key;
 pub mod model_keys;
 pub mod model_test;
 pub mod notify;
+pub mod notify_send;
 pub mod omniroute;
 pub mod openrouter_auth;
 pub mod own_process;

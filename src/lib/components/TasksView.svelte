@@ -62,6 +62,8 @@
     days: number[];
     missed: "once" | "skip";
     minutes: number;
+    email: boolean;
+    sms: boolean;
   }
 
   let form = $state<Form | null>(null);
@@ -69,6 +71,12 @@
   let busy = $state(false);
   let historyOf = $state<string | null>(null);
   let history = $state<TaskRun[]>([]);
+  /** Whether email and SMS are set up on the shown machine (read when the form opens). */
+  let ready = $state<{ emailReady: boolean; smsReady: boolean } | null>(null);
+  $effect(() => {
+    if (!form) return;
+    void tasks.sending().then((s) => (ready = s));
+  });
 
   const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
@@ -88,6 +96,8 @@
       days: [],
       missed: "once",
       minutes: 10,
+      email: false,
+      sms: false,
     };
   }
 
@@ -97,6 +107,8 @@
     f.title = t.title;
     f.projectId = t.projectId ?? "";
     f.missed = t.missed;
+    f.email = t.tell.includes("email");
+    f.sms = t.tell.includes("sms");
     for (const j of t.jobs) {
       if (j.kind === "remind") f.text = j.text;
       else {
@@ -176,6 +188,7 @@
         : commands.map((command) => ({ kind: "command" as const, command, minutes: f.minutes })),
       schedule,
       missed: f.missed,
+      tell: ["banner", ...(f.email ? ["email"] : []), ...(f.sms ? ["sms"] : [])],
     };
     busy = true;
     const done = f.id ? await tasks.update(f.id, task) : await tasks.add(task);
@@ -365,6 +378,19 @@
           >
         </div>
       {/if}
+      <div class="row">
+        <span class="check">Also tell me by</span>
+        <label class="check"><input type="checkbox" bind:checked={form.email} /> email</label>
+        <label class="check"><input type="checkbox" bind:checked={form.sms} /> SMS</label>
+        {#if (form.email && ready && !ready.emailReady) || (form.sms && ready && !ready.smsReady)}
+          <span class="muted"
+            >Not set up on {place} yet:
+            <button type="button" class="link" onclick={() => ui.openSettings("notifications")}
+              >Settings, Notifications, Email and SMS</button
+            ></span
+          >
+        {/if}
+      </div>
       {#if formError}<p class="error">{formError}</p>{/if}
       <div class="row">
         <button type="submit" class="btn primary" disabled={busy}>{form.id ? "Save" : "Add"}</button>
@@ -378,6 +404,12 @@
       <div class="head">
         <strong>{t.title}</strong>
         <span class="muted">{whenText(t.schedule)}</span>
+        {#if t.tell.some((w) => w !== "banner")}<span class="muted small"
+            >+ {t.tell
+              .filter((w) => w !== "banner")
+              .map((w) => (w === "sms" ? "SMS" : w))
+              .join(", ")}</span
+          >{/if}
         <span class="state" class:running={t.running} class:failed={t.lastOk === false && !t.running}
           >{stateText(t)}</span
         >
@@ -509,6 +541,19 @@
 
   .num {
     width: 64px;
+  }
+
+  .small {
+    font-size: var(--qx-text-small);
+  }
+
+  .link {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--qx-accent);
+    font: inherit;
+    cursor: pointer;
   }
 
   .edit {
