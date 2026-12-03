@@ -23,5 +23,17 @@ fn main() {
         );
         return;
     }
+    // `jagnar --screen-helper --data <folder>`: the voice's eyes and hands in the signed-in session for a master
+    // started at boot (Stage V, screen_helper.rs); no window.
+    if args.get(1).map(String::as_str) == Some("--screen-helper") {
+        let data = args
+            .iter()
+            .position(|a| a == "--data")
+            .and_then(|i| args.get(i + 1))
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(jagnar_lib::master::default_data_dir);
+        jagnar_lib::screen_helper::run(&data);
+        return;
+    }
     jagnar_lib::run()
 }

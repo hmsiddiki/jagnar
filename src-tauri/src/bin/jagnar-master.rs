@@ -121,6 +121,12 @@ fn main() {
                 &data,
                 &args.iter().skip_while(|a| a.as_str() != "see").skip(1).cloned().collect::<Vec<_>>(),
             ),
+            // The screen helper from a terminal (checks; the sign-in starts `jagnar --screen-helper`, which opens
+            // no console).
+            Some("screen-helper") => {
+                jagnar_lib::screen_helper::run(&data);
+                Ok(())
+            }
             Some("update") => jagnar_lib::master::update_cli(&data),
             Some("version") => {
                 println!("{}", env!("CARGO_PKG_VERSION"));

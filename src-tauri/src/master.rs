@@ -1486,6 +1486,22 @@ impl Master {
             c if c.starts_with("inbox_") => self.inbox(c, args, stream),
             c if c.starts_with("tasks_") => self.tasks(c, args, stream),
             c if c.starts_with("voice_") => self.voice_cmd(c, args, stream),
+            // Stage V: the screen helper in the signed-in session links here (screen_helper.rs).
+            "screen_helper_attach" => {
+                let id = crate::screen_helper::attach(stream(&s(args, "onEvent")));
+                Ok(json!({"helper": id}))
+            }
+            "screen_helper_reply" => {
+                let answer = match args.get("err") {
+                    Some(e) => Err(e
+                        .as_str()
+                        .unwrap_or("The screen helper failed.")
+                        .to_string()),
+                    None => Ok(args["ok"].clone()),
+                };
+                crate::screen_helper::reply(args["req"].as_u64().unwrap_or(0), answer);
+                Ok(Value::Null)
+            }
             c if c.starts_with("servers_") || c.starts_with("remote_") => {
                 let out = self.servers(c, args, stream)?;
                 if c == "remote_call" {
@@ -1986,10 +2002,9 @@ impl Master {
             }
             // V1 See: the screen(s) as pictures, the open windows and the parts of the front windows (Stage V,
             // docs/PLAN-TASKS.md). Optional maxSide, windowsDeep, maxElements (screen::Look).
-            "voice_see" => {
-                let look: crate::screen::Look = serde_json::from_value(args.clone()).unwrap_or_default();
-                to(crate::screen::see(&look))
-            }
+            "voice_see" => crate::screen::run("see", args),
+            // V2 Act: one act on the screen (screen_act::Act); closing a window comes only after the user's yes.
+            "voice_act" => crate::screen::run("act", args),
             // S6: a web search for the voice, with the service and key the user chose (Settings, Voice).
             "voice_search" => {
                 let provider = self.voice_settings()["search"].as_str().unwrap_or("").to_string();
@@ -3134,6 +3149,12 @@ pub fn serve_core(dir: &Path) -> Result<(), String> {
     note_state(&master);
     master.start_own();
     master.voice_start_if_on();
+    // Stage V: a master started at boot has no screen; its helper starts with the user's sign-in (set here too for a
+    // start at boot turned on before the helper existed).
+    #[cfg(windows)]
+    if master.app_data && crate::screen::session_zero() {
+        let _ = crate::screen_helper::at_sign_in(dir, true);
+    }
     let me = Arc::downgrade(&master);
     std::thread::spawn(move || {
         loop {
@@ -3241,6 +3262,11 @@ fn connect(dir: &Path) -> Option<(TcpStream, String)> {
     let s =
         TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_secs(2)).ok()?;
     Some((s, token))
+}
+
+/// A link to the running service of `dir` and its token, without starting one (the screen helper).
+pub fn service_link(dir: &Path) -> Option<(TcpStream, String)> {
+    connect(dir)
 }
 
 pub fn is_running(dir: &Path) -> bool {

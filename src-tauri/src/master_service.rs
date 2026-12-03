@@ -367,6 +367,10 @@ mod win {
         } else if task_set(name) && schtasks_as_admin(&format!("/Delete /TN \"{tn}\" /F"))? != 0 {
             return Err("Task Scheduler did not remove the start-at-boot task.".into());
         }
+        // Stage V: started at boot, the master has no screen; the screen helper starts with the user's sign-in.
+        if let Err(e) = crate::screen_helper::at_sign_in(dir, on) {
+            eprintln!("{e}");
+        }
         Ok(status(dir, name))
     }
 }

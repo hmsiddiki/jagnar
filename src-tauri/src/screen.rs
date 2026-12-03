@@ -192,6 +192,36 @@ pub fn worth_giving(role: &str, name: &str, value: &str, rect: &Rect) -> bool {
     }
 }
 
+/// Does a look ("see") or an act ("act") in this process.
+pub fn here(op: &str, args: &serde_json::Value) -> Result<serde_json::Value, String> {
+    match op {
+        "see" => {
+            let look: Look = serde_json::from_value(args.clone()).unwrap_or_default();
+            see(&look).and_then(|s| serde_json::to_value(s).map_err(|e| e.to_string()))
+        }
+        "act" => crate::screen_act::act(args),
+        other => Err(format!("The screen cannot \"{other}\".")),
+    }
+}
+
+/// A look or an act for the voice: done here, or by the screen helper in the signed-in session when this master has
+/// no screen (Windows session 0). `"via": "helper"` sends it to the helper anyway (checks).
+pub fn run(op: &str, args: &serde_json::Value) -> Result<serde_json::Value, String> {
+    if args["via"] == "helper" || session_zero() {
+        crate::screen_helper::ask(op, args)
+    } else {
+        here(op, args)
+    }
+}
+
+#[cfg(all(windows, feature = "desktop"))]
+pub(crate) use imp::{locked, program as program_of, raised_above_us, session_zero, window_title};
+
+#[cfg(not(all(windows, feature = "desktop")))]
+pub(crate) fn session_zero() -> bool {
+    false
+}
+
 /// A look at the screen. Done on a thread of its own with a time limit: a program that hangs must not hang the
 /// voice (its parts are then left out and a note says so).
 pub fn see(look: &Look) -> Result<Seen, String> {
@@ -245,11 +275,7 @@ mod imp {
     const PARTS_TIME: Duration = Duration::from_secs(6);
 
     pub fn see(look: &Look) -> Result<Seen, String> {
-        let mut session = 0u32;
-        // SAFETY: plain query of this process's session.
-        if unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) }.is_ok()
-            && session == 0
-        {
+        if session_zero() {
             return Err("This computer's Jagnar runs with nobody signed in on its screen, so there is no screen to \
                         see. Sign in on the computer, and it can see and use it."
                 .into());
@@ -294,7 +320,25 @@ mod imp {
         })
     }
 
-    fn locked() -> bool {
+    /// Whether this process runs in session 0 (services, a task started at boot): no screen there.
+    pub fn session_zero() -> bool {
+        let mut session = 0u32;
+        // SAFETY: plain query of this process's session.
+        unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) }.is_ok() && session == 0
+    }
+
+    /// A window's title by its id (empty for a gone one).
+    pub fn window_title(id: u64) -> String {
+        let h = HWND(id as usize as *mut _);
+        // SAFETY: plain queries on a handle that may be gone (they then give nothing).
+        unsafe {
+            let mut buf = vec![0u16; GetWindowTextLengthW(h).max(0) as usize + 1];
+            let got = GetWindowTextW(h, &mut buf);
+            clip(&String::from_utf16_lossy(&buf[..got.max(0) as usize]))
+        }
+    }
+
+    pub fn locked() -> bool {
         // SAFETY: opens and closes a handle to the desktop that gets input; failing means it is the secure desktop.
         match unsafe { OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS) } {
             Ok(d) => {
@@ -509,7 +553,7 @@ mod imp {
             .collect()
     }
 
-    fn program(pid: u32) -> String {
+    pub fn program(pid: u32) -> String {
         // SAFETY: a query-only handle, closed when dropped by `windows`' Owned wrapper below.
         unsafe {
             let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
@@ -540,7 +584,7 @@ mod imp {
 
     /// Whether a program runs as administrator while this Jagnar does not (Windows then keeps it from being read or
     /// driven).
-    fn raised_above_us(pid: u32) -> bool {
+    pub fn raised_above_us(pid: u32) -> bool {
         fn raised(process: HANDLE) -> Option<bool> {
             // SAFETY: a query-only token, closed when dropped.
             unsafe {
