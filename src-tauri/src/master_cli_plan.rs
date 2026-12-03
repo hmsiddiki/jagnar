@@ -63,7 +63,7 @@ pub fn owning_project<'a>(list: &'a [Value], file: &str) -> Result<(&'a Value, S
 }
 
 /// The kept start a terminal run copies: the project's own, else the newest of another project (its rules dropped).
-fn kept_start(dir: &Path, project_id: &str) -> Result<Value, String> {
+pub(super) fn kept_start(dir: &Path, project_id: &str) -> Result<Value, String> {
     let at = dir.join("run-starts");
     let read = |f: &PathBuf| {
         std::fs::read_to_string(f)

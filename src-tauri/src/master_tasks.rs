@@ -257,6 +257,30 @@ impl Master {
                         Err(e) => (false, command.clone(), e),
                     }
                 }
+                Job::Plan {
+                    project_id,
+                    file,
+                    steps,
+                    budget,
+                    check,
+                } => {
+                    let label = format!("plan {file}");
+                    match self.task_plan(t, project_id, file, steps.as_deref(), *budget, *check) {
+                        Ok((good, text)) => (good, label, text),
+                        Err(e) => (false, label, e),
+                    }
+                }
+                Job::Agent {
+                    project_id,
+                    prompt,
+                    budget,
+                } => {
+                    let label = "agent work".to_string();
+                    match self.task_agent(t, project_id, prompt, *budget) {
+                        Ok((good, text)) => (good, label, text),
+                        Err(e) => (false, label, e),
+                    }
+                }
             };
             report.push(json!({"job": label, "ok": good, "text": text}));
             if !good {
@@ -321,6 +345,117 @@ impl Master {
             }
         }
         true
+    }
+}
+
+/// How long a plan job waits for a run already going in its project before it gives up.
+const WAIT_FOR_RUN: Duration = Duration::from_secs(24 * 3600);
+/// How often a plan job looks whether its run (or the one before it) is still going.
+const RUN_LOOK: Duration = Duration::from_secs(5);
+
+/// The one-step plan an agent job runs (T3): written fresh before each run, so a repeat starts with the step open.
+pub fn agent_plan_text(title: &str, prompt: &str) -> String {
+    let head: String = prompt
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("Agent work")
+        .trim()
+        .trim_start_matches(['#', '-', '*', ' '])
+        .chars()
+        .take(80)
+        .collect();
+    let body: String = prompt
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| format!("  - {}\n", l.trim()))
+        .collect();
+    format!(
+        "# Task: {title}\n\nWritten by Jagnar for this task and written again before each run; change the task, not \
+         this file.\n\n## Steps\n\n- [ ] **1. {}**\n{body}",
+        head.replace("**", "")
+    )
+}
+
+impl Master {
+    /// T3: runs a project's plan as `jagnar-master plan run` does and waits for it to end: (finished, what it said).
+    fn task_plan(
+        &self,
+        t: &Task,
+        project_id: &str,
+        file: &str,
+        steps: Option<&str>,
+        budget: Option<f64>,
+        check: bool,
+    ) -> Result<(bool, String), String> {
+        let project = crate::projects::get(&self.db, project_id)
+            .map_err(|_| "Its project is not on this machine any more.".to_string())?;
+        // A path from the project's root, as the plan list gives it (an absolute one inside the project is made so).
+        let rel = std::path::Path::new(file)
+            .strip_prefix(&project.path)
+            .map(|r| r.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| file.to_string());
+        let list =
+            serde_json::to_value(crate::projects::list(&self.db)?).map_err(|e| e.to_string())?;
+        let shown = super::cli_plan::shown_name(
+            list.as_array().map(Vec::as_slice).unwrap_or(&[]),
+            project_id,
+        );
+        let busy = || self.runs.active().iter().any(|a| a == project_id);
+        // A plan list's next plan, or the owner's own run: this job waits its turn.
+        let waited = std::time::Instant::now();
+        while busy() {
+            if waited.elapsed() > WAIT_FOR_RUN
+                || tasks::get(&self.db, &t.id).ok().flatten().is_none()
+            {
+                return Err(format!(
+                    "A plan run in {shown} was still going; {rel} did not start."
+                ));
+            }
+            std::thread::sleep(RUN_LOOK);
+        }
+        let kept = super::cli_plan::kept_start(&self.dir, project_id)?;
+        let start = super::cli_plan::start_from(kept, &shown, &rel, steps, budget);
+        let settings =
+            serde_json::to_value(crate::settings::get_all(&self.db)?).map_err(|e| e.to_string())?;
+        let mut start = super::cli_plan::with_current_agent(start, &settings);
+        start["checkFirst"] = json!(check);
+        let no_stream = |_: &str| crate::sink::Sink::new(|_: Value| true);
+        self.plan_run(
+            "plan_run_start",
+            &json!({"projectId": project_id, "start": start}),
+            &no_stream,
+        )?;
+        while busy() {
+            std::thread::sleep(RUN_LOOK);
+        }
+        let view = serde_json::to_value(self.runs.view(project_id)).map_err(|e| e.to_string())?;
+        let done =
+            view["run"]["status"] == "done" && view["error"].as_str().is_none_or(str::is_empty);
+        Ok((
+            done,
+            format!("{rel} in {shown}: {}", super::cli_plan::end_line(&view)),
+        ))
+    }
+
+    /// T3: agent work said in words, run as a one-step plan in its project (`.jagnar/tasks/<task>.md`).
+    fn task_agent(
+        &self,
+        t: &Task,
+        project_id: &str,
+        prompt: &str,
+        budget: Option<f64>,
+    ) -> Result<(bool, String), String> {
+        let project = crate::projects::get(&self.db, project_id)
+            .map_err(|_| "Its project is not on this machine any more.".to_string())?;
+        let rel = format!(".jagnar/tasks/{}.md", t.id);
+        let path = std::path::Path::new(&project.path).join(&rel);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
+        std::fs::write(&path, agent_plan_text(&t.title, prompt))
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        // The step is the whole job: no read-only check before it.
+        self.task_plan(t, project_id, &rel, None, budget, false)
     }
 }
 
@@ -503,6 +638,87 @@ mod tests {
         // Removed: its Inbox note goes with it.
         call(&m, "tasks_remove", json!({"id": t["id"]})).unwrap();
         assert!(!inbox().iter().any(|i| i["kind"] == "task"));
+    }
+
+    /// T3: an agent job's one-step plan is read by the runner as one open step holding the whole request.
+    #[test]
+    fn an_agent_job_is_one_open_step() {
+        let text = super::agent_plan_text(
+            "Weekly tidy",
+            "## Find old logs
+Delete *.log older than 30 days in logs/.
+
+Say how many.",
+        );
+        let plan = crate::plan::tasklist::parse_plan(&text);
+        assert_eq!(plan.steps.len(), 1, "{text}");
+        let step = &plan.steps[0];
+        assert_eq!(step.number.as_deref(), Some("1"));
+        assert_eq!(step.title, "Find old logs");
+        assert!(
+            step.details
+                .iter()
+                .any(|d| d.contains("older than 30 days"))
+                && step.details.iter().any(|d| d.contains("Say how many")),
+            "{:?}",
+            step.details
+        );
+    }
+
+    /// T3: plan and agent jobs are checked like the others; a plan job in a project this master does not have fails
+    /// with a plain reason, and the task goes on to report it.
+    #[test]
+    fn plan_and_agent_jobs_are_checked_and_report_a_missing_project() {
+        let data = tempfile::tempdir().unwrap();
+        let m = Master::open(data.path()).unwrap().shared();
+        let bad = |job: Value| {
+            call(
+                &m,
+                "tasks_add",
+                json!({"task": {"jobs": [job], "schedule": {"kind": "manual"}}}),
+            )
+            .unwrap_err()
+        };
+        assert!(
+            bad(json!({"kind": "plan", "projectId": "", "file": "PLAN.md"}))
+                .contains("project and plan file")
+        );
+        assert!(
+            bad(json!({"kind": "agent", "projectId": "p", "prompt": " "})).contains("Say what")
+        );
+        assert!(bad(json!({"kind": "agent", "projectId": "", "prompt": "x"})).contains("pick one"));
+        assert!(
+            bad(json!({"kind": "plan", "projectId": "p", "file": "A.md", "budget": -1}))
+                .contains("dollars")
+        );
+        let t = call(&m, "tasks_add", json!({"task": {"jobs": [
+            {"kind": "plan", "projectId": "gone", "file": "PLAN-A.md"},
+            {"kind": "plan", "projectId": "gone", "file": "PLAN-B.md", "steps": " 2-3 ", "check": false}
+        ], "schedule": {"kind": "manual"}}}))
+        .unwrap();
+        assert_eq!(t["title"], "Run PLAN-A.md");
+        assert_eq!(t["jobs"][1]["steps"], "2-3");
+        assert_eq!(
+            t["jobs"][0]["check"], true,
+            "the check before the run is on unless turned off"
+        );
+        call(&m, "tasks_run_now", json!({"id": t["id"]})).unwrap();
+        let last = || call(&m, "tasks_list", json!({})).unwrap()[0].clone();
+        wait_for(|| last()["lastOk"] == false && last()["running"] == false);
+        assert!(
+            last()["lastText"]
+                .as_str()
+                .unwrap()
+                .contains("not on this machine"),
+            "{}",
+            last()["lastText"]
+        );
+        assert!(
+            last()["lastText"]
+                .as_str()
+                .unwrap()
+                .starts_with("0 of 2 jobs done")
+        );
     }
 
     #[test]

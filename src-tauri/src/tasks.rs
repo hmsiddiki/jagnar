@@ -41,6 +41,36 @@ pub enum Job {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         minutes: Option<u32>,
     },
+    /// T3: runs a plan of a project on this machine, as `jagnar-master plan run` does (the project's last start
+    /// settings: agent, models, run rules), and waits for it to end. Several plan jobs in a row are a plan list. A run
+    /// already going in that project is waited for first. `steps`: only these ("2-4"); `budget`: its dollars;
+    /// `check`: the read-only check before the run.
+    #[serde(rename = "plan")]
+    Plan {
+        #[serde(rename = "projectId")]
+        project_id: String,
+        file: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        steps: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        budget: Option<f64>,
+        #[serde(default = "yes")]
+        check: bool,
+    },
+    /// T3: one piece of agent work in a project, said in words: run unattended as a one-step plan (the project's run
+    /// rules decide what it may do with nobody there; what truly needs the owner asks in the Inbox).
+    #[serde(rename = "agent")]
+    Agent {
+        #[serde(rename = "projectId")]
+        project_id: String,
+        prompt: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        budget: Option<f64>,
+    },
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// When a task runs by itself.
@@ -179,6 +209,41 @@ fn checked(t: &NewTask, now: i64) -> Result<NewTask, String> {
                     *m = (*m).clamp(1, COMMAND_MINUTES_MAX);
                 }
             }
+            Job::Plan {
+                project_id,
+                file,
+                steps,
+                budget,
+                ..
+            } => {
+                *file = file.trim().to_string();
+                if project_id.trim().is_empty() || file.is_empty() {
+                    return Err(bad("A plan job needs its project and plan file."));
+                }
+                *steps = steps
+                    .take()
+                    .map(|x| x.trim().to_string())
+                    .filter(|x| !x.is_empty());
+                if budget.is_some_and(|b| !b.is_finite() || b < 0.0) {
+                    return Err(bad("A budget is an amount of dollars."));
+                }
+            }
+            Job::Agent {
+                project_id,
+                prompt,
+                budget,
+            } => {
+                *prompt = prompt.trim().to_string();
+                if project_id.trim().is_empty() {
+                    return Err(bad("Agent work runs in a project: pick one."));
+                }
+                if prompt.is_empty() || prompt.len() > MAX_TEXT {
+                    return Err(bad("Say what the agent should do (up to 8000 characters)."));
+                }
+                if budget.is_some_and(|b| !b.is_finite() || b < 0.0) {
+                    return Err(bad("A budget is an amount of dollars."));
+                }
+            }
         }
     }
     let reminds = t
@@ -191,13 +256,21 @@ fn checked(t: &NewTask, now: i64) -> Result<NewTask, String> {
     }
     if t.kind == "task" && reminds > 0 {
         return Err(bad(
-            "A task's jobs are commands; a message at a time is a reminder.",
+            "A task's jobs are commands, plans and agent work; a message at a time is a reminder.",
         ));
     }
     if t.title.trim().is_empty() {
         t.title = match &t.jobs[0] {
             Job::Remind { text } => text.clone(),
             Job::Command { command, .. } => command.clone(),
+            Job::Plan { file, .. } => format!("Run {file}"),
+            Job::Agent { prompt, .. } => prompt
+                .lines()
+                .next()
+                .unwrap_or("")
+                .chars()
+                .take(80)
+                .collect(),
         };
     }
     t.title = t.title.trim().chars().take(MAX_TITLE).collect();
