@@ -62,6 +62,13 @@
   /** Where the Inbox drop-down opens: beside the Inbox entry. */
   let inboxAt = $state({ left: 260, top: 120 });
 
+  /** Opened from elsewhere (the Reminders page's "Open in the Inbox"): it opens beside the Inbox entry too. */
+  $effect(() => {
+    if (!ui.inboxOpen) return;
+    const r = document.querySelector<HTMLElement>('[data-nav="inbox"]')?.getBoundingClientRect();
+    if (r) inboxAt = { left: r.right + 8, top: r.top };
+  });
+
   const items = [
     { id: "home", label: "Home", icon: House },
     { id: "inbox", label: "Inbox", icon: Inbox },

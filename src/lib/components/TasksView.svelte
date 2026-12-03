@@ -217,7 +217,8 @@
     if (t.running) return "running";
     if (t.state === "paused") return "paused";
     if (t.state === "done") return reminders ? "done" : "ran";
-    return t.nextAt ? `next ${clockText(t.nextAt)}` : "when asked";
+    // A task run only when asked says so once, in its schedule.
+    return t.nextAt ? `next ${clockText(t.nextAt)}` : "";
   }
 
   function runText(r: TaskRun): string {
