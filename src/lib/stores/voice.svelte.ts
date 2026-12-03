@@ -94,6 +94,60 @@ export type ScreenJob = {
   say?: string;
 };
 
+export type OpenWindow = { title: string; app: string; minimized?: boolean };
+
+/** Programs a user names to do something in ("in Vivaldi"): the request needs the screen, not a blind open. */
+const NAMED_APPS =
+  /\b(?:in|on|with|using|inside)\s+(?:my\s+|the\s+)?(vivaldi|chrome|google chrome|edge|microsoft edge|firefox|brave|opera|safari|arc|orion|excel|word|outlook|gmail|thunderbird|explorer|file explorer|finder|notepad|vs ?code|visual studio code|terminal|powershell|whatsapp|telegram|slack|teams|discord|spotify)\b/i;
+
+/** The main name of a web address ("https://pagespeed.web.dev/" -> "pagespeed"; "www.youtube.com" -> "youtube"). */
+export function siteName(url: string): string {
+  const host = url
+    .replace(/^[a-z]+:\/\//i, "")
+    .split(/[/?#:]/)[0]
+    .toLowerCase()
+    .replace(/^www\./, "");
+  return host.split(".")[0] ?? "";
+}
+
+/**
+ * The routing guard: a quick open ("pc" open_url/open_app) or an empty app action becomes a screen job when the user
+ * named the app to do it in, or when the site or app is already open in a window (the screen job switches to it).
+ */
+export function toScreenWhenNeeded(r: VoiceReply, raw: string, text: string, windows: OpenWindow[]): VoiceReply {
+  const goal = `${text.trim()} (first check whether it is already open in a window or browser tab and switch to it instead of opening it again)`;
+  const say = "say" in r && r.say ? r.say : "On it. Hands off the mouse for a moment.";
+  if (r.do !== "app" && /"do"\s*:\s*"app"/.test(raw)) return { do: "screen", goal, say };
+  if (r.do !== "pc" || (r.act !== "open_url" && r.act !== "open_app")) return r;
+  if (NAMED_APPS.test(text)) return { do: "screen", goal, say };
+  const key = (r.act === "open_url" ? siteName(r.target) : r.target).toLowerCase().replace(/[^a-z0-9]/g, "");
+  const open = windows.some((w) => {
+    const t = w.title.toLowerCase().replace(/[^a-z0-9]/g, "");
+    return (
+      key.length >= 3 &&
+      (t.includes(key) ||
+        (r.act === "open_app" &&
+          w.app
+            .toLowerCase()
+            .replace(/\.exe$/, "")
+            .replace(/[^a-z0-9]/g, "") === key))
+    );
+  });
+  return open ? { do: "screen", goal, say } : r;
+}
+
+/** The open windows as lines for the voice model: at most 20, Jagnar's own left in, titles cut at 120 characters. */
+export function windowLines(windows: OpenWindow[]): string {
+  return windows
+    .filter((w) => w.title.trim())
+    .slice(0, 20)
+    .map((w) => {
+      const t = w.title.trim();
+      return `- ${t.length > 120 ? `${t.slice(0, 120)}…` : t} (${w.app.replace(/\.exe$/i, "")}${w.minimized ? ", minimized" : ""})`;
+    })
+    .join("\n");
+}
+
 /** V3: the `voice_do` arguments for who reads the screen (the setting `screen_reader`). */
 export function screenReaderArgs(choice: string): Record<string, unknown> {
   if (choice.startsWith("claude:")) return { via: "claude", model: choice.slice(7) };
@@ -395,6 +449,31 @@ class Voice {
     }).then((j) => (this.doing = j));
   }
 
+  /**
+   * The windows open on This PC now (owner 2026-12-04: asked to open a site in Vivaldi, the voice opened a second tab
+   * of a page already open and then said it could not see the screen). A quick look without pictures or parts (a few
+   * ms); empty when the screen cannot be read (no voice gate, Mac/Linux before their looks).
+   */
+  /** The windows seen by the last openWindows(), for the routing guard. */
+  lastWindows: OpenWindow[] = [];
+
+  async openWindows(): Promise<string> {
+    this.lastWindows = [];
+    try {
+      const seen = await Promise.race([
+        callThisPc<{ windows?: OpenWindow[] }>("voice_see", {
+          maxSide: 0,
+          windowsDeep: 0,
+        }),
+        new Promise<null>((done) => setTimeout(() => done(null), 800)),
+      ]);
+      this.lastWindows = seen?.windows ?? [];
+      return windowLines(this.lastWindows);
+    } catch {
+      return "";
+    }
+  }
+
   /** V3: the user's yes or no to the job's question. */
   answerScreen(yes: boolean): Promise<{ taken: boolean }> {
     return callThisPc<{ taken: boolean }>("voice_do_answer", { yes });
@@ -507,9 +586,10 @@ class Voice {
     const stay = this.status?.settings.stay
       ? `Keep listening is on: you hear everything said near the computer, without "Hey Jagnar". If these words are not meant for you (talk with someone else, a call, reading aloud, the TV, a half word or noise), reply {"do":"ignore"}.\n`
       : "";
+    const windows = await this.openWindows();
     const prompt = `${stay}${past ? `The talk so far:\n${past}\n\n` : ""}The user is working in: ${place || "no project"}.${chat ? `\nThe chat open on the screen, newest last (what the user and the coding agent said):\n${chat}\n` : ""}\nThe user's language: ${language}.${this.unsaid ? `\nYou were saying this out loud when the user cut in; not said yet: ${this.unsaid}` : ""}\n
 What you can open in the app (id: what it opens):
-${actionsForVoice()}${now ? `\nRunning now: ${now}` : ""}${this.found.length ? `\nFiles found just now (newest first):\n${this.found.map((f, i) => `${i + 1}. ${f}`).join("\n")}` : ""}${this.pending ? `\nYou asked the user (yes/no): ${this.pending.question}` : ""}${this.doing ? `\nWorking on the screen now (a job): ${this.doing.goal}` : ""}${this.status?.settings.search && !facts ? "\nWeb search: set up (ask for one when fresh facts are needed)." : ""}${facts ? `\nFresh facts from a web search for this question (answer from them; do not search again):\n${facts}` : ""}
+${actionsForVoice()}${now ? `\nRunning now: ${now}` : ""}${this.found.length ? `\nFiles found just now (newest first):\n${this.found.map((f, i) => `${i + 1}. ${f}`).join("\n")}` : ""}${this.pending ? `\nYou asked the user (yes/no): ${this.pending.question}` : ""}${this.doing ? `\nWorking on the screen now (a job): ${this.doing.goal}` : ""}${windows ? `\nOpen windows on this computer now, front first (title, program):\n${windows}` : ""}${this.status?.settings.search && !facts ? "\nWeb search: set up (ask for one when fresh facts are needed)." : ""}${facts ? `\nFresh facts from a web search for this question (answer from them; do not search again):\n${facts}` : ""}
 The user says now: ${text}`;
     // S5: decided here when sure, with no model call.
     const here = facts ? null : await this.decideHere(text);
@@ -549,7 +629,12 @@ The user says now: ${text}`;
     } catch (e) {
       return { do: "fail", say: `I could not think about that: ${e instanceof Error ? e.message : String(e)}` };
     }
-    const r: VoiceReply & { spoken?: boolean } = { ...parseReply(raw), spoken };
+    // The routing guard: a request in a named app, on something already open, or an empty app action goes to the
+    // screen, whatever the quick model picked (owner 2026-12-04: a second PageSpeed tab in Vivaldi).
+    const r: VoiceReply & { spoken?: boolean } = {
+      ...toScreenWhenNeeded(parseReply(raw), raw, text, this.lastWindows),
+      spoken,
+    };
     if (spoken && r.do === "answer") this.said = r.say;
     if (r.do === "answer") this.history.push({ user: text, said: r.say });
     if (r.do === "end") this.unsaid = "";
@@ -615,9 +700,10 @@ If they cut in with something new, answer that; when something is still not said
 {"do":"read_off"} only if they ask to stop reading the chat's replies aloud.
 {"do":"read","back":1} if they ask you to read the chat, a reply or what the agent said: the app reads that whole reply aloud itself. back is which agent reply counting from the newest (1 = the last one, 2 = the one before). The chat below shows each message shortened with "…"; that is only a preview, the whole reply is in the chat, so never say it was cut off or that you cannot read it.
 {"do":"chat","message":"..."} only if they ask to write or send something into the chat, or ask the coding agent to do work in the project; message is what goes to the chat, in their words.
-{"do":"app","action":"...","say":"..."} if they ask to open, show or go to something in this app (settings or a part of it, a view, a project, another machine), or to start, pause or stop the plan run (only when they clearly ask for it; starting opens the run's settings, say they press Start); action is exactly one id from "What you can open in the app" below; say is a very short confirmation in the user's language. If nothing on that list fits, answer instead and say what you can open.
+{"do":"app","action":"...","say":"..."} only for Jagnar's own window, never for another program (a browser, a website, any other app): if they ask to open, show or go to something in this app (settings or a part of it, a view, a project, another machine), or to start, pause or stop the plan run (only when they clearly ask for it; starting opens the run's settings, say they press Start); action is exactly one id from "What you can open in the app" below; say is a very short confirmation in the user's language. If nothing on that list fits, answer instead and say what you can open.
 {"do":"pc","act":"...","target":"...","say":"..."} for things on the computer itself, outside this app: act "open_url" (target a web address; for a site named by the user use its usual address), "open_app" (target the app's name, e.g. Spotify), "open_path" (target a whole folder or file path, e.g. one of the files found below), "find" (target the words of a file's name), "close_app" (target the app's name; you only ask, the user says yes first). say is a very short line in the user's language.
-{"do":"screen","goal":"...","say":"..."} for anything the user wants done on the computer that needs looking at the screen, clicking, typing or reading: using an app or a website, filling a form, writing or reading an email or message, changing a setting, reading out what is on the screen, anything a person could do at this computer with the mouse and keyboard. goal is the whole task in plain words with every detail the user gave (names, text to type, where); say is a very short line in the user's language that you start and that they should keep hands off the mouse for a moment. Never say you cannot do something a person could do on screen: give it to the screen as a job. Use "pc" only for a plain open or find.
+{"do":"screen","goal":"...","say":"..."} for anything the user wants done on the computer that needs looking at the screen, clicking, typing or reading: using an app or a website, filling a form, writing or reading an email or message, changing a setting, reading out what is on the screen, anything a person could do at this computer with the mouse and keyboard. Also use "screen" whenever the user names the app to do it in ("in Vivaldi", "in Chrome", "in Excel"), and whenever the thing may already be open (a window below shows that app or that site): switching to an open tab or window, reading it, or opening it in a named app; the screen job first checks what is open and uses an open tab or window instead of opening another. goal is the whole task in plain words with every detail the user gave (names, text to type, where, which app); say is a very short line in the user's language that you start and that they should keep hands off the mouse for a moment. Never say you cannot do something a person could do on screen: give it to the screen as a job. Use "pc" only for a plain open or find with no app named and nothing related open.
+You can see the screen: "Open windows" below lists every window open now, and a screen job looks at and uses everything on the screen. Never say you cannot see the user's screen.
 While a job on the screen is running (below), "stop" or the like is {"do":"end"}; a new task for the screen replaces it.
 {"do":"confirm","yes":true} or {"do":"confirm","yes":false} only when you asked the user a yes/no question (below) and this is their answer, by its meaning in any language.
 For "what is running", answer from "Running now" below.

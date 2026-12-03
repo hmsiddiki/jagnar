@@ -60,3 +60,68 @@ describe("who the voice is", () => {
     expect(VOICE_SYSTEM.toLowerCase()).not.toContain("anthropic");
   });
 });
+
+describe("the voice knows what is open", () => {
+  it("lists open windows briefly for the model", async () => {
+    const { windowLines } = await import("./voice.svelte");
+    expect(
+      windowLines([
+        { title: "PageSpeed Insights - Vivaldi", app: "vivaldi.exe" },
+        { title: "", app: "x.exe" },
+        { title: "Notes", app: "notepad.exe", minimized: true },
+      ]),
+    ).toBe("- PageSpeed Insights - Vivaldi (vivaldi)\n- Notes (notepad, minimized)");
+    expect(windowLines([{ title: "a".repeat(200), app: "b" }])).toBe(`- ${"a".repeat(120)}… (b)`);
+  });
+
+  it("sends tasks in a named app or on something already open to the screen, and never says it cannot see", () => {
+    expect(VOICE_SYSTEM).toContain('Also use "screen" whenever the user names the app to do it in');
+    expect(VOICE_SYSTEM).toContain("Never say you cannot see the user's screen.");
+    expect(VOICE_SYSTEM).toContain(
+      'Use "pc" only for a plain open or find with no app named and nothing related open.',
+    );
+  });
+});
+
+describe("the routing guard (a second PageSpeed tab in Vivaldi, 2026-12-04)", () => {
+  const vivaldi = [{ title: "PageSpeed Insights - Vivaldi", app: "vivaldi.exe" }];
+  const open = {
+    do: "pc" as const,
+    act: "open_url" as const,
+    target: "https://pagespeed.web.dev/",
+    say: "Opening it.",
+  };
+
+  it("sends an open in a named app to the screen", async () => {
+    const { toScreenWhenNeeded } = await import("./voice.svelte");
+    const r = toScreenWhenNeeded(open, "", "Open PageSpeed Insights in Vivaldi", []);
+    expect(r.do).toBe("screen");
+    expect(r.do === "screen" && r.goal).toContain("already open");
+  });
+
+  it("sends an open of a site already open in a window to the screen", async () => {
+    const { toScreenWhenNeeded } = await import("./voice.svelte");
+    expect(toScreenWhenNeeded(open, "", "open page speed insights", vivaldi).do).toBe("screen");
+    // Nothing related open and no app named: the quick open stays.
+    expect(
+      toScreenWhenNeeded(open, "", "open page speed insights", [{ title: "Inbox - Gmail", app: "vivaldi.exe" }]),
+    ).toBe(open);
+    const yt = { ...open, target: "https://www.youtube.com" };
+    expect(toScreenWhenNeeded(yt, "", "open youtube", vivaldi)).toBe(yt);
+  });
+
+  it("sends an empty app action to the screen, and leaves other replies alone", async () => {
+    const { toScreenWhenNeeded, siteName } = await import("./voice.svelte");
+    const said = { do: "answer" as const, say: "Opening it." };
+    expect(toScreenWhenNeeded(said, '{"do":"app","action":"","say":"Opening it."}', "open it in vivaldi", []).do).toBe(
+      "screen",
+    );
+    expect(toScreenWhenNeeded(said, '{"do":"answer","say":"Opening it."}', "hello", vivaldi)).toBe(said);
+    const spotify = { do: "pc" as const, act: "open_app" as const, target: "Spotify", say: "" };
+    expect(toScreenWhenNeeded(spotify, "", "open spotify", [{ title: "Spotify Premium", app: "Spotify.exe" }]).do).toBe(
+      "screen",
+    );
+    expect(siteName("https://www.youtube.com/watch?v=1")).toBe("youtube");
+    expect(siteName("pagespeed.web.dev")).toBe("pagespeed");
+  });
+});

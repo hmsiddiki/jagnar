@@ -181,6 +181,7 @@ Acts:
 Rules:
 - Places are in the pixels of the picture of the screen you name ("screen" number); prefer "part" when the thing is in the parts list.
 - One act per reply. After each act you get a new look; check that it worked before going on.
+- Before opening a site, file or app, check whether it is already open (a window title, a browser tab in the parts list): switch to that tab or window instead of opening it again. In a browser, a tab is a "tab item" part; click it to switch.
 - ALWAYS ask first (ask:true) before an act that sends, posts, pays, buys, deletes, submits a form, signs up, accepts terms, or closes a window: the act is the very click or key that does it.
 - Never type a password, card number or one-time code; leave those to the user (fail or ask them to do that part).
 - If the user's own mouse use stopped you, the job ends; do not fight the user for the mouse.
