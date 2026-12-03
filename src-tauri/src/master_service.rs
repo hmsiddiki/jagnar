@@ -337,7 +337,10 @@ mod win {
                 "Set to start, but the Jagnar sign-in is still in Windows' Credential Manager, which \
                               opens only when you sign in. Turn this off and on again to move it."
             }
-            _ => "Off: after a restart of this computer, its tasks wait until you sign in.",
+            _ => {
+                "Off: after a restart of this computer, its tasks wait until you sign in. Turning it on asks Windows' admin \
+                 question once."
+            }
         };
         json!({"way": "task", "on": on, "set": set, "linger": Value::Null, "platform": "windows", "note": note})
     }
@@ -480,7 +483,8 @@ mod mac {
         let note = if set {
             "Starts when this Mac starts, with nobody signed in (a LaunchDaemon that runs as you)."
         } else {
-            "Off: after a restart of this Mac, its tasks wait until you sign in."
+            "Off: after a restart of this Mac, its tasks wait until you sign in. Turning it on asks for the Mac's \
+             admin password once."
         };
         json!({"way": "launchd", "on": set, "set": set, "linger": Value::Null, "platform": "macos", "note": note})
     }
