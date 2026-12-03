@@ -8,7 +8,27 @@ import { Channel } from "@tauri-apps/api/core";
 import { callOn, onThisPcLinkEnd, shownMachine } from "$lib/remote";
 import { errorText } from "$lib/api";
 
-export type Job = { kind: "remind"; text: string } | { kind: "command"; command: string; minutes?: number };
+export type Job =
+  | { kind: "remind"; text: string }
+  | { kind: "command"; command: string; minutes?: number }
+  /** T3: a project's plan, run as the terminal starts it (several in a row are a plan list). */
+  | { kind: "plan"; projectId: string; file: string; steps?: string; budget?: number; check?: boolean }
+  /** T3: agent work said in words, run as a one-step plan with the project's run rules. */
+  | { kind: "agent"; projectId: string; prompt: string; budget?: number };
+
+/** One line for a job in the list: the command, "plan PLAN.md 2-4", or the agent words' first line. */
+export function jobText(j: Job): string {
+  switch (j.kind) {
+    case "command":
+      return j.command;
+    case "plan":
+      return `plan ${j.file}${j.steps ? ` ${j.steps}` : ""}`;
+    case "agent":
+      return `agent: ${(j.prompt.split("\n")[0] ?? "").slice(0, 80)}`;
+    default:
+      return "";
+  }
+}
 
 export type Schedule =
   | { kind: "once"; at: number }

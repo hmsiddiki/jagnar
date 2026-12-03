@@ -15,19 +15,28 @@ const USAGE: &str = "Usage: jagnar-master task list
        jagnar-master task add --command <command> [--command <next> …] [--title <t>] [--project <name or id>]
                               [--at <time> | --every <n>m|h|d | --daily HH:MM [--days mon,fri]] [--missed once|skip]
                               [--minutes <time limit per command>]
+       jagnar-master task add --plan <file> [--steps 2-4] [--budget <$>] [--no-check] [--plan <next> …]
+                              --project <name or id> [time options as above]
+       jagnar-master task add --agent \"<what to do>\" [--budget <$>] --project <name or id> [time options]
        jagnar-master task run | pause | resume | rm | history <number or id>
        jagnar-master task snooze <number or id> <time>
-A time is 18:30, 45m, 2h, 1d or 2026-12-04 09:00. A command task with no time runs only when asked (task run).";
+A time is 18:30, 45m, 2h, 1d or 2026-12-04 09:00. A task with no time runs only when asked (task run).
+Jobs run in the order typed (--command, --plan and --agent may mix); --steps, --budget and --no-check belong to
+the --plan or --agent just before them. A plan job starts as `plan run` does (the project's last start).";
 
 /// Each `--flag` with its value, in order (a flag may repeat).
 type Flags = Vec<(String, String)>;
 
 /// The value after each `--flag` (a flag may repeat), the words that are not flags, and refused unknown flags.
 fn flags(args: &[String]) -> Result<(Flags, Vec<String>), String> {
-    const VALUED: [&str; 12] = [
+    const VALUED: [&str; 16] = [
         "--data",
         "--remind",
         "--command",
+        "--plan",
+        "--agent",
+        "--steps",
+        "--budget",
         "--title",
         "--project",
         "--at",
@@ -48,6 +57,9 @@ fn flags(args: &[String]) -> Result<(Flags, Vec<String>), String> {
                 .ok_or_else(|| format!("{a} needs a value.\n{USAGE}"))?;
             set.push((a.clone(), v.clone()));
             i += 2;
+        } else if a == "--no-check" {
+            set.push((a.clone(), String::new()));
+            i += 1;
         } else if a.starts_with("--") {
             return Err(format!("Unknown option {a}.\n{USAGE}"));
         } else {
@@ -119,43 +131,94 @@ fn days(v: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// The jobs of a typed `add`, in the order typed: `--command`, `--plan <file>`, `--agent <words>`. `--steps`,
+/// `--budget` and `--no-check` belong to the plan or agent job typed just before them. Plan and agent jobs get their
+/// project (`--project`) from the caller: here it is left empty.
+fn typed_jobs(set: &[(String, String)]) -> Result<Vec<Value>, String> {
+    let minutes = one(set, "--minutes")
+        .map(|m| {
+            m.parse::<u32>()
+                .map_err(|_| "--minutes is a number of minutes.".to_string())
+        })
+        .transpose()?;
+    let mut jobs: Vec<Value> = Vec::new();
+    for (k, v) in set {
+        let last = jobs
+            .last_mut()
+            .filter(|j| j["kind"] == "plan" || j["kind"] == "agent");
+        match k.as_str() {
+            "--command" => {
+                let mut j = json!({"kind": "command", "command": v});
+                if let Some(m) = minutes {
+                    j["minutes"] = json!(m);
+                }
+                jobs.push(j);
+            }
+            "--plan" => {
+                jobs.push(json!({"kind": "plan", "projectId": "", "file": v, "check": true}))
+            }
+            "--agent" => jobs.push(json!({"kind": "agent", "projectId": "", "prompt": v})),
+            "--steps" => {
+                let j = last
+                    .filter(|j| j["kind"] == "plan")
+                    .ok_or("--steps goes after the --plan it belongs to.")?;
+                j["steps"] = json!(v);
+            }
+            "--budget" => {
+                let j = last.ok_or("--budget goes after the --plan or --agent it belongs to.")?;
+                let b: f64 = v
+                    .trim()
+                    .trim_start_matches('$')
+                    .parse()
+                    .ok()
+                    .filter(|b: &f64| b.is_finite() && *b >= 0.0)
+                    .ok_or_else(|| format!("--budget {v}: a number of dollars, like 2.50."))?;
+                j["budget"] = json!(b);
+            }
+            "--no-check" => {
+                let j = last
+                    .filter(|j| j["kind"] == "plan")
+                    .ok_or("--no-check goes after the --plan it belongs to.")?;
+                j["check"] = json!(false);
+            }
+            _ => {}
+        }
+    }
+    Ok(jobs)
+}
+
+/// Whether a task's jobs need a project (plan and agent work run in one).
+fn needs_project(task: &Value) -> bool {
+    task["jobs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|j| j["kind"] == "plan" || j["kind"] == "agent")
+}
+
+/// Puts the task's project on it and on its plan and agent jobs.
+fn set_project(task: &mut Value, id: &Value) {
+    task["projectId"] = id.clone();
+    for j in task["jobs"].as_array_mut().into_iter().flatten() {
+        if j["kind"] == "plan" || j["kind"] == "agent" {
+            j["projectId"] = id.clone();
+        }
+    }
+}
+
 /// The task a typed `add` describes.
 pub fn new_task(set: &[(String, String)], now: i64, zone: &TimeZone) -> Result<Value, String> {
     let remind = one(set, "--remind");
-    let commands: Vec<&str> = set
-        .iter()
-        .filter(|(k, _)| k == "--command")
-        .map(|(_, v)| v.as_str())
-        .collect();
-    let (kind, jobs) = match (remind, commands.is_empty()) {
+    let jobs = typed_jobs(set)?;
+    let (kind, jobs) = match (remind, jobs.is_empty()) {
         (Some(_), false) => {
-            return Err(
-                "A reminder is a message; a task runs commands. Give one or the other.".into(),
-            );
+            return Err("A reminder is a message; a task runs jobs. Give one or the other.".into());
         }
         (Some(text), true) => ("reminder", json!([{"kind": "remind", "text": text}])),
-        (None, false) => {
-            let minutes = one(set, "--minutes")
-                .map(|m| {
-                    m.parse::<u32>()
-                        .map_err(|_| "--minutes is a number of minutes.".to_string())
-                })
-                .transpose()?;
-            let jobs: Vec<Value> = commands
-                .iter()
-                .map(|c| {
-                    let mut j = json!({"kind": "command", "command": c});
-                    if let Some(m) = minutes {
-                        j["minutes"] = json!(m);
-                    }
-                    j
-                })
-                .collect();
-            ("task", Value::Array(jobs))
-        }
+        (None, false) => ("task", Value::Array(jobs)),
         (None, true) => {
             return Err(format!(
-                "What should it do? --remind <text> or --command <command>.\n{USAGE}"
+                "What should it do? --remind <text>, or --command, --plan or --agent.\n{USAGE}"
             ));
         }
     };
@@ -329,7 +392,11 @@ pub fn tasks_cli(dir: &Path, args: &[String]) -> Result<(), String> {
                     .ok_or_else(|| {
                         format!("No project here is called {p}. See: jagnar-master projects")
                     })?;
-                task["projectId"] = found["id"].clone();
+                set_project(&mut task, &found["id"]);
+            } else if needs_project(&task) {
+                return Err(
+                    "Plan and agent jobs run in a project: add --project <name or id>.".into(),
+                );
             }
             let added = call(dir, "tasks_add", json!({"task": task}))?;
             let next = added["nextAt"].as_i64().map(|at| tasks::clock(at, &zone));
@@ -490,6 +557,57 @@ mod tests {
         );
         assert!(new_task(&set(&[("--remind", "x"), ("--at", "soon")]), NOW, &z).is_err());
         assert!(flags(&["add".into(), "--bogus".into()]).is_err());
+    }
+
+    #[test]
+    fn typed_plan_and_agent_jobs_keep_their_order_and_options() {
+        let z = TimeZone::UTC;
+        let args: Vec<String> = [
+            "add",
+            "--plan",
+            "A.md",
+            "--steps",
+            "2-4",
+            "--no-check",
+            "--command",
+            "uptime",
+            "--plan",
+            "B.md",
+            "--budget",
+            "$2.5",
+            "--agent",
+            "tidy the readme",
+            "--budget",
+            "1",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let (s, words) = flags(&args).unwrap();
+        assert_eq!(words, ["add"]);
+        let mut t = new_task(&s, NOW, &z).unwrap();
+        assert_eq!(t["kind"], "task");
+        assert!(needs_project(&t));
+        set_project(&mut t, &json!("p1"));
+        assert_eq!(
+            t["jobs"],
+            json!([
+                {"kind": "plan", "projectId": "p1", "file": "A.md", "check": false, "steps": "2-4"},
+                {"kind": "command", "command": "uptime"},
+                {"kind": "plan", "projectId": "p1", "file": "B.md", "check": true, "budget": 2.5},
+                {"kind": "agent", "projectId": "p1", "prompt": "tidy the readme", "budget": 1.0},
+            ])
+        );
+        assert_eq!(t["projectId"], "p1");
+        // Options with no plan or agent job before them are refused.
+        assert!(new_task(&set(&[("--steps", "2"), ("--plan", "A.md")]), NOW, &z).is_err());
+        assert!(new_task(&set(&[("--command", "x"), ("--budget", "1")]), NOW, &z).is_err());
+        assert!(new_task(&set(&[("--agent", "x"), ("--steps", "1")]), NOW, &z).is_err());
+        assert!(new_task(&set(&[("--plan", "A.md"), ("--budget", "lots")]), NOW, &z).is_err());
+        assert!(new_task(&set(&[("--remind", "x"), ("--plan", "A.md")]), NOW, &z).is_err());
+        assert!(!needs_project(
+            &new_task(&set(&[("--command", "x")]), NOW, &z).unwrap()
+        ));
     }
 
     #[test]

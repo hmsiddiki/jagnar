@@ -1,5 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { clockText, localInput, whenText } from "./tasks.svelte";
+import { clockText, jobText, localInput, whenText } from "./tasks.svelte";
+
+describe("job lines (T3)", () => {
+  it("shows command, plan and agent jobs in the list", () => {
+    expect(jobText({ kind: "command", command: "uptime" })).toBe("uptime");
+    expect(jobText({ kind: "plan", projectId: "p", file: "PLAN.md" })).toBe("plan PLAN.md");
+    expect(jobText({ kind: "plan", projectId: "p", file: "docs/A.md", steps: "2-4" })).toBe("plan docs/A.md 2-4");
+    expect(jobText({ kind: "agent", projectId: "p", prompt: "Tidy the readme\nand more" })).toBe(
+      "agent: Tidy the readme",
+    );
+    expect(jobText({ kind: "remind", text: "x" })).toBe("");
+  });
+});
 
 describe("tasks wording (T1, T2)", () => {
   it("says when a task runs", () => {

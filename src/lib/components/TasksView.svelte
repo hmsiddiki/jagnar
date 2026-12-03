@@ -2,7 +2,8 @@
   /**
    * Tasks and Reminders (T1, T2; docs/PLAN-TASKS.md): the shown machine's own list, kept and run by its master with no
    * window open. One page with two modes: Reminders (a message at a time, highlighted; Done or Snooze in the Inbox) and
-   * Tasks (commands run in order, once, on a timer or when asked; each run reported). Pause, edit, run now or delete.
+   * Tasks (jobs run in order, once, on a timer or when asked; each run reported). A job is a command, a project's plan
+   * (several in a row are a plan list) or agent work said in words (T3). Pause, edit, run now or delete.
    */
   import { shownError } from "$lib/stores/linkState.svelte";
   import Plus from "@lucide/svelte/icons/plus";
@@ -24,12 +25,18 @@
     whenText,
     clockText,
     localInput,
+    jobText,
+    type Job,
     type Task,
     type TaskRun,
     type NewTask,
     type Schedule,
   } from "$lib/stores/tasks.svelte";
   import IconButton from "./IconButton.svelte";
+  import ArrowUp from "@lucide/svelte/icons/arrow-up";
+  import X from "@lucide/svelte/icons/x";
+  import { api } from "$lib/api";
+  import { findTaskLists } from "$lib/plan/tasklist";
 
   let { mode }: { mode: "tasks" | "reminders" } = $props();
 
@@ -48,11 +55,24 @@
 
   type Repeat = "none" | "every" | "daily" | "manual";
 
+  /** One job in the editor; only the fields of its kind are sent. */
+  interface JobRow {
+    kind: "command" | "plan" | "agent";
+    command: string;
+    minutes: number;
+    projectId: string;
+    file: string;
+    steps: string;
+    budget: string;
+    check: boolean;
+    prompt: string;
+  }
+
   interface Form {
     id: string | null;
     title: string;
     text: string;
-    commands: string;
+    jobs: JobRow[];
     projectId: string;
     repeat: Repeat;
     at: string;
@@ -61,7 +81,6 @@
     daily: string;
     days: number[];
     missed: "once" | "skip";
-    minutes: number;
     email: boolean;
     sms: boolean;
   }
@@ -80,13 +99,101 @@
 
   const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
+  function blankJob(kind: JobRow["kind"] = "command", projectId = ""): JobRow {
+    return { kind, command: "", minutes: 10, projectId, file: "", steps: "", budget: "", check: true, prompt: "" };
+  }
+
+  function rowOf(j: Job): JobRow | null {
+    switch (j.kind) {
+      case "command":
+        return { ...blankJob("command"), command: j.command, minutes: j.minutes ?? 10 };
+      case "plan":
+        return {
+          ...blankJob("plan", j.projectId),
+          file: j.file,
+          steps: j.steps ?? "",
+          budget: j.budget != null ? String(j.budget) : "",
+          check: j.check ?? true,
+        };
+      case "agent":
+        return {
+          ...blankJob("agent", j.projectId),
+          prompt: j.prompt,
+          budget: j.budget != null ? String(j.budget) : "",
+        };
+      default:
+        return null;
+    }
+  }
+
+  /** A row as the job the master keeps, or what is missing in it. */
+  function jobOf(r: JobRow, n: number): Job | string {
+    const budget = r.budget.trim() ? Number(r.budget) : undefined;
+    if (budget !== undefined && !(budget >= 0)) return `Job ${n}: the budget is a number of dollars, or empty.`;
+    switch (r.kind) {
+      case "command":
+        if (!r.command.trim()) return `Job ${n}: which command should it run?`;
+        return { kind: "command", command: r.command.trim(), minutes: r.minutes };
+      case "plan":
+        if (!r.projectId) return `Job ${n}: which project's plan?`;
+        if (!r.file.trim()) return `Job ${n}: which plan file?`;
+        return {
+          kind: "plan",
+          projectId: r.projectId,
+          file: r.file.trim(),
+          ...(r.steps.trim() ? { steps: r.steps.trim() } : {}),
+          ...(budget !== undefined ? { budget } : {}),
+          check: r.check,
+        };
+      default:
+        if (!r.projectId) return `Job ${n}: agent work runs in a project: pick one.`;
+        if (!r.prompt.trim()) return `Job ${n}: say what the agent should do.`;
+        return {
+          kind: "agent",
+          projectId: r.projectId,
+          prompt: r.prompt.trim(),
+          ...(budget !== undefined ? { budget } : {}),
+        };
+    }
+  }
+
+  /** Plan files per project on the shown machine, read when a plan job picks that project. */
+  let planFiles = $state<Record<string, string[] | "reading" | "failed">>({});
+  $effect(() => {
+    void settings.machine;
+    planFiles = {};
+  });
+  $effect(() => {
+    for (const r of form?.jobs ?? []) {
+      if (r.kind !== "plan" || !r.projectId || planFiles[r.projectId]) continue;
+      const id = r.projectId;
+      planFiles[id] = "reading";
+      api.files
+        .markdown(id)
+        .then((all) => (planFiles[id] = findTaskLists(all)))
+        .catch(() => (planFiles[id] = "failed"));
+    }
+  });
+
+  function moveUp(i: number): void {
+    if (!form || i < 1) return;
+    const jobs = [...form.jobs];
+    [jobs[i - 1], jobs[i]] = [jobs[i], jobs[i - 1]];
+    form.jobs = jobs;
+  }
+
+  function projectName(id: string): string {
+    const p = projects.list.find((x) => x.id === id);
+    return p ? projects.shownName(p) : "a project not on this machine";
+  }
+
   function blank(): Form {
     const inAnHour = Math.ceil((Date.now() + 3_600_000) / 300_000) * 300_000;
     return {
       id: null,
       title: "",
       text: "",
-      commands: "",
+      jobs: [blankJob()],
       projectId: "",
       repeat: reminders ? "none" : "manual",
       at: localInput(inAnHour),
@@ -95,7 +202,6 @@
       daily: "09:00",
       days: [],
       missed: "once",
-      minutes: 10,
       email: false,
       sms: false,
     };
@@ -109,13 +215,15 @@
     f.missed = t.missed;
     f.email = t.tell.includes("email");
     f.sms = t.tell.includes("sms");
+    const rows: JobRow[] = [];
     for (const j of t.jobs) {
       if (j.kind === "remind") f.text = j.text;
       else {
-        f.commands += (f.commands ? "\n" : "") + j.command;
-        if (j.minutes) f.minutes = j.minutes;
+        const r = rowOf(j);
+        if (r) rows.push(r);
       }
     }
+    if (rows.length) f.jobs = rows;
     const s = t.schedule;
     if (s.kind === "once") {
       f.repeat = "none";
@@ -167,25 +275,31 @@
       formError = schedule;
       return;
     }
-    const commands = f.commands
-      .split("\n")
-      .map((c) => c.trim())
-      .filter(Boolean);
     if (reminders && !f.text.trim()) {
       formError = "What should the reminder say?";
       return;
     }
-    if (!reminders && !commands.length) {
-      formError = "Which command should it run? One per line; they run in order.";
-      return;
+    const jobs: Job[] = [];
+    if (reminders) jobs.push({ kind: "remind", text: f.text.trim() });
+    else {
+      if (!f.jobs.length) {
+        formError = "Add a job: a command, a plan or agent work.";
+        return;
+      }
+      for (const [i, r] of f.jobs.entries()) {
+        const j = jobOf(r, i + 1);
+        if (typeof j === "string") {
+          formError = j;
+          return;
+        }
+        jobs.push(j);
+      }
     }
     const task: NewTask = {
       kind: reminders ? "reminder" : "task",
       title: f.title.trim(),
       projectId: f.projectId || null,
-      jobs: reminders
-        ? [{ kind: "remind", text: f.text.trim() }]
-        : commands.map((command) => ({ kind: "command" as const, command, minutes: f.minutes })),
+      jobs,
       schedule,
       missed: f.missed,
       tell: ["banner", ...(f.email ? ["email"] : []), ...(f.sms ? ["sms"] : [])],
@@ -255,8 +369,9 @@
       Reminders on {place}. When one is due you get a banner and a highlighted Inbox item with Done and Snooze, even
       with Jagnar's window closed. Ask in a chat too: "remind me at 5 to call the bank".
     {:else}
-      Jobs {place} runs by itself: once, on a timer, or when you press Run. Commands run one after another and stop at the
-      first that fails; each run leaves a report in the Inbox and its history here. Agent jobs and plan lists come next.
+      Jobs {place} runs by itself: once, on a timer, or when you press Run. A job is a command, a project's plan (several
+      in a row are a plan list) or agent work said in words. They run one after another and stop at the first that fails;
+      each run leaves a report in the Inbox and its history here. Ask in a chat too: "every night run PLAN.md".
     {/if}
   </p>
 
@@ -304,24 +419,117 @@
           maxlength="200"
           autofocus
         />
-        <textarea
-          bind:value={form.commands}
-          rows="3"
-          spellcheck="false"
-          class="mono"
-          placeholder="Commands, one per line, run in order (for example: systemctl is-active postfix)"></textarea>
         <div class="row">
           <label class="check"
-            >In
+            >Project
             <select bind:value={form.projectId} aria-label="Project">
-              <option value="">the home folder</option>
+              <option value="">none (commands run in the home folder)</option>
               {#each projects.list as p (p.id)}<option value={p.id}>{projects.shownName(p)}</option>{/each}
             </select>
           </label>
-          <label class="check"
-            >Time limit per command
-            <input type="number" min="1" max="1440" bind:value={form.minutes} class="num" /> min</label
-          >
+        </div>
+        <span class="check">Jobs, run in order; the first that fails stops the rest:</span>
+        {#each form.jobs as r, i (i)}
+          <div class="job">
+            <div class="row">
+              <span class="n">{i + 1}.</span>
+              <select bind:value={r.kind} aria-label="Job {i + 1} kind">
+                <option value="command">Command</option>
+                <option value="plan">Plan</option>
+                <option value="agent">Agent work</option>
+              </select>
+              {#if r.kind !== "command"}
+                <select bind:value={r.projectId} aria-label="Job {i + 1} project">
+                  <option value="" disabled>pick a project</option>
+                  {#if r.projectId && !projects.list.some((p) => p.id === r.projectId)}
+                    <option value={r.projectId}>{projectName(r.projectId)}</option>
+                  {/if}
+                  {#each projects.list as p (p.id)}<option value={p.id}>{projects.shownName(p)}</option>{/each}
+                </select>
+              {/if}
+              <span class="spacer"></span>
+              {#if i > 0}
+                <IconButton label="Move up" onclick={() => moveUp(i)}><ArrowUp size={13} /></IconButton>
+              {/if}
+              {#if form.jobs.length > 1}
+                <IconButton label="Remove job" onclick={() => form && (form.jobs = form.jobs.filter((_, k) => k !== i))}
+                  ><X size={13} /></IconButton
+                >
+              {/if}
+            </div>
+            {#if r.kind === "command"}
+              <input
+                bind:value={r.command}
+                spellcheck="false"
+                class="mono"
+                placeholder="A command (for example: systemctl is-active postfix)"
+              />
+              <label class="check"
+                >Time limit <input type="number" min="1" max="1440" bind:value={r.minutes} class="num" /> min</label
+              >
+            {:else if r.kind === "plan"}
+              {@const files = r.projectId ? planFiles[r.projectId] : undefined}
+              <div class="row">
+                {#if Array.isArray(files) && (files.length || r.file)}
+                  <select bind:value={r.file} aria-label="Job {i + 1} plan file">
+                    <option value="" disabled>pick a plan</option>
+                    {#if r.file && !files.includes(r.file)}<option value={r.file}>{r.file}</option>{/if}
+                    {#each files as f (f)}<option value={f}>{f}</option>{/each}
+                  </select>
+                {:else}
+                  <input
+                    bind:value={r.file}
+                    spellcheck="false"
+                    class="mono"
+                    placeholder="Plan file from the project folder (for example: PLAN.md)"
+                  />
+                  {#if files === "reading"}<span class="muted small">reading the project's plans…</span>{/if}
+                  {#if Array.isArray(files) && !files.length}<span class="muted small"
+                      >no plan found in this project</span
+                    >{/if}
+                {/if}
+                <label class="check"
+                  >Steps <input
+                    bind:value={r.steps}
+                    placeholder="all"
+                    class="num"
+                    aria-label="Steps, for example 2-4"
+                  /></label
+                >
+                <label class="check"
+                  >Budget $<input bind:value={r.budget} placeholder="none" inputmode="decimal" class="num" /></label
+                >
+                <label class="check"><input type="checkbox" bind:checked={r.check} /> check before the run</label>
+              </div>
+              <span class="muted small"
+                >Started as the terminal starts it: with the agent, models and run rules of the project's last plan run
+                on
+                {place}.</span
+              >
+            {:else}
+              <textarea
+                bind:value={r.prompt}
+                rows="3"
+                maxlength="8000"
+                placeholder="What the agent should do, in your words (it runs alone with the project's run rules; real questions come to the Inbox)"
+              ></textarea>
+              <label class="check"
+                >Budget $<input bind:value={r.budget} placeholder="none" inputmode="decimal" class="num" /></label
+              >
+            {/if}
+          </div>
+        {/each}
+        <div class="row">
+          {#each [["command", "Command"], ["plan", "Plan"], ["agent", "Agent work"]] as [k, label] (k)}
+            <button
+              type="button"
+              class="btn"
+              onclick={() =>
+                form &&
+                (form.jobs = [...form.jobs, blankJob(k as JobRow["kind"], k === "command" ? "" : form.projectId)])}
+              ><Plus size={13} /> {label}</button
+            >
+          {/each}
         </div>
       {/if}
 
@@ -430,7 +638,7 @@
         <IconButton label="Delete" onclick={() => void remove(t)}><Trash size={13} /></IconButton>
       </div>
       {#if !reminders}
-        <p class="body mono">{t.jobs.map((j) => (j.kind === "command" ? j.command : "")).join("  →  ")}</p>
+        <p class="body mono">{t.jobs.map(jobText).join("  →  ")}</p>
         {#if t.lastAt}
           <p class="body last" class:failed={t.lastOk === false}>
             Last run {clockText(t.lastAt)}: {t.lastOk === null ? "skipped" : t.lastOk ? "done" : "failed"}{t.lastText
@@ -563,6 +771,22 @@
     padding: var(--qx-space-2) var(--qx-space-3);
     border: 1px solid var(--qx-accent);
     border-radius: var(--qx-radius-card);
+  }
+
+  .job {
+    display: grid;
+    gap: 4px;
+    padding: 4px 8px 6px;
+    border: 1px solid var(--qx-border);
+    border-radius: var(--qx-radius-card);
+  }
+
+  .job .row {
+    margin: 0;
+  }
+
+  .n {
+    color: var(--qx-text-muted);
   }
 
   .check {
