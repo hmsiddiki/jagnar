@@ -4,7 +4,9 @@
  */
 
 /** "keep" / "jagnar": the answer to "git cannot see some of the plan's files" (which changes the reviews use). */
-export type AnswerChoice = "go" | "skip" | "decide" | "keep" | "jagnar" | "end";
+/** A plan step's answers, and a reminder's (T2: Done, or Snooze). */
+export type AnswerChoice =
+  "go" | "skip" | "decide" | "keep" | "jagnar" | "end" | "done" | "snooze10" | "snooze60" | "tomorrow";
 
 /**
  * n1: a blocked or unfinished step's question laid out so it stands on its own (the master writes it): what happened,

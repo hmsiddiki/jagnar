@@ -78,7 +78,17 @@ fn main() {
     // in its own lines; the service, its core and the window's bridge never print it).
     if matches!(
         command,
-        Some("login" | "logout" | "servers" | "pair" | "projects" | "inbox" | "plan")
+        Some(
+            "login"
+                | "logout"
+                | "servers"
+                | "pair"
+                | "projects"
+                | "inbox"
+                | "plan"
+                | "task"
+                | "tasks"
+        )
     ) && !args.iter().any(|a| a == "--stdio")
     {
         jagnar_lib::master::update_notice(&data);
@@ -124,7 +134,7 @@ fn main() {
             Some("logout") => {
                 jagnar_lib::account::cli_logout(&jagnar_lib::master::accounts_at(&data), site)
             }
-            Some(c @ ("servers" | "pair" | "projects" | "inbox" | "plan")) => {
+            Some(c @ ("servers" | "pair" | "projects" | "inbox" | "plan" | "task" | "tasks")) => {
                 let rest: Vec<String> = args
                     .iter()
                     .skip_while(|a| a.as_str() != c)
@@ -136,12 +146,13 @@ fn main() {
                     "projects" => jagnar_lib::master::projects_cli(&data, &rest),
                     "inbox" => jagnar_lib::master::inbox_cli(&data, &rest),
                     "plan" => jagnar_lib::master::plan_cli(&data, &rest),
+                    "task" | "tasks" => jagnar_lib::master::tasks_cli(&data, &rest),
                     _ => jagnar_lib::master::pair_cli(&data, &rest),
                 }
             }
             _ => {
                 eprintln!(
-                    "Usage: jagnar-master serve | core | --stdio | status | stop | update | version | login | logout | servers | pair | projects | inbox | plan  [--data <folder>] [--site <address>]"
+                    "Usage: jagnar-master serve | core | --stdio | status | stop | update | version | login | logout | servers | pair | projects | inbox | plan | task  [--data <folder>] [--site <address>]"
                 );
                 std::process::exit(2);
             }

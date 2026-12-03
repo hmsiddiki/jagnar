@@ -73,6 +73,11 @@ pub fn wanted(s: &NotifySettings, item: &InboxItem) -> bool {
     }
 }
 
+/// Whether quiet hours hold this item back now. A reminder (T2) is not held: the owner set its time on purpose.
+pub fn held_quiet(s: &NotifySettings, item: &InboxItem, minute: u16) -> bool {
+    item.kind != "reminder" && quiet_now(s, minute)
+}
+
 /// Whether `minute` (after local midnight) falls in the quiet hours; a span past midnight (22:00-07:00) works.
 pub fn quiet_now(s: &NotifySettings, minute: u16) -> bool {
     if !s.quiet || s.quiet_from == s.quiet_to {
@@ -155,6 +160,7 @@ fn is_review(item: &InboxItem) -> bool {
 fn one(item: &InboxItem) -> Shown {
     let what = match item.kind_of.as_str() {
         "answer" if is_review(item) => format!("To look at (nothing waits): {}", item.title),
+        "answer" if item.kind == "reminder" => format!("Reminder: {}", item.title),
         "answer" => format!("Needs your answer: {}", item.title),
         "problem" => format!("Problem: {}", item.title),
         _ => item.title.clone(),
@@ -224,6 +230,37 @@ pub fn local_minute() -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T2: a reminder reads as one and shows in quiet hours; other items keep to them.
+    #[test]
+    fn reminders_read_as_reminders_and_pass_quiet_hours() {
+        let mut item = crate::inbox::InboxItem {
+            id: "r1".into(),
+            at: 0,
+            kind_of: "answer".into(),
+            kind: "reminder".into(),
+            title: "call the bank".into(),
+            text: String::new(),
+            read: false,
+            key: None,
+            open: None,
+            form: None,
+            source: None,
+            status: "open".into(),
+            answer: None,
+            answered_by: None,
+            answered_at: None,
+            machine: None,
+        };
+        let s = NotifySettings {
+            quiet: true,
+            ..Default::default()
+        };
+        assert_eq!(one(&item).title, "Reminder: call the bank");
+        assert!(!held_quiet(&s, &item, 23 * 60));
+        item.kind = "run".into();
+        assert!(held_quiet(&s, &item, 23 * 60));
+    }
 
     /// y9-5: the plan's review list never says it needs an answer (nothing waits on it).
     #[test]

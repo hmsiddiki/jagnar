@@ -1,0 +1,438 @@
+// Tasks and reminders on a master (T1, T2; docs/PLAN-TASKS.md). The master keeps its own tasks and runs them with no
+// window: a timer looks for due ones every few seconds, and each run takes its own slot (a thread of its own), so it
+// never waits for, or blocks, a plan run in the same project, and a task never runs twice at once. A reminder asks a
+// highlighted Inbox question (Done / Snooze); a task leaves one Inbox note per task (the newest), its full history
+// stays in the Tasks view. The Inbox carries both to every window that follows this master, banners included.
+
+use super::{Master, Streams, opt, s, to};
+use crate::tasks::{self, Job, Task, Turn};
+use jiff::tz::TimeZone;
+use serde_json::{Value, json};
+use std::sync::Arc;
+use std::time::Duration;
+
+impl Master {
+    fn tasks_changed(&self) {
+        self.task_watchers.send(&json!({"change": "tasks"}));
+    }
+
+    /// The list with what runs now marked.
+    fn tasks_listed(&self) -> Result<Vec<Task>, String> {
+        let running = self
+            .task_slots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let mut all = tasks::list(&self.db)?;
+        for t in &mut all {
+            t.running = running.contains(&t.id);
+        }
+        Ok(all)
+    }
+
+    /// The `tasks_*` commands.
+    pub(super) fn tasks(&self, cmd: &str, args: &Value, stream: Streams) -> Result<Value, String> {
+        let db = &self.db;
+        let new_task = || -> Result<tasks::NewTask, String> {
+            serde_json::from_value(args["task"].clone()).map_err(|e| format!("Not a task: {e}"))
+        };
+        match cmd {
+            "tasks_watch" => {
+                if let Some(name) = opt(args, "onEvent").filter(|n| !n.is_empty()) {
+                    self.task_watchers.add(stream(&name));
+                }
+                to(self.tasks_listed())
+            }
+            "tasks_list" => to(self.tasks_listed()),
+            "tasks_add" => {
+                let t = new_task()?;
+                if let Some(p) = &t.project_id {
+                    crate::projects::get(db, p)?;
+                }
+                let added = tasks::add(db, &t)?;
+                self.tasks_changed();
+                to(Ok(added))
+            }
+            "tasks_update" => {
+                let t = new_task()?;
+                let changed = tasks::update(db, &s(args, "id"), &t)?;
+                self.tasks_changed();
+                to(Ok(changed))
+            }
+            "tasks_pause" | "tasks_resume" => {
+                let t = tasks::set_on(db, &s(args, "id"), cmd == "tasks_resume")?;
+                self.tasks_changed();
+                to(Ok(t))
+            }
+            "tasks_remove" => {
+                let id = s(args, "id");
+                let gone = tasks::remove(db, &id)?;
+                // Its waiting reminder or last report goes with it.
+                let a = crate::inbox::resolve(db, &format!("reminder:{id}"))?;
+                let b = crate::inbox::resolve(db, &format!("task:{id}"))?;
+                if a || b {
+                    self.inbox_teller()(&json!({"change": "remove"}));
+                }
+                self.tasks_changed();
+                to(Ok(gone))
+            }
+            "tasks_runs" => to(tasks::runs(
+                db,
+                &s(args, "id"),
+                args["limit"].as_i64().unwrap_or(20),
+            )),
+            "tasks_run_now" => {
+                let t = tasks::get(db, &s(args, "id"))?.ok_or("That task is gone.")?;
+                let me = self
+                    .me
+                    .get()
+                    .and_then(std::sync::Weak::upgrade)
+                    .ok_or("The master is ending.")?;
+                to(Ok(me.task_run(t, false, "now")))
+            }
+            "tasks_snooze" => {
+                let id = s(args, "id");
+                let at = tasks::parse_time(&s(args, "when"), tasks::now_ms(), &TimeZone::system())
+                    .ok_or("That is not a time I can read. Try 18:30, 45m, 2h or 1d.")?;
+                let t = tasks::snooze(db, &id, at)?;
+                crate::inbox::resolve(db, &format!("reminder:{id}"))?;
+                self.inbox_teller()(&json!({"change": "remove"}));
+                self.tasks_changed();
+                to(Ok(t))
+            }
+            _ => Err(format!("This master does not know the command {cmd}.")),
+        }
+    }
+
+    /// Starts the timer: due tasks are looked for every few seconds for as long as the master runs. Runs a restart
+    /// cut off are closed first.
+    pub(super) fn start_task_timer(self: &Arc<Self>) {
+        if let Ok(n) = tasks::end_cut_off(&self.db)
+            && n > 0
+        {
+            eprintln!("{n} task run(s) were cut off by the last stop.");
+        }
+        let me = Arc::downgrade(self);
+        std::thread::spawn(move || {
+            loop {
+                let Some(m) = me.upgrade() else { return };
+                m.tasks_tick();
+                drop(m);
+                std::thread::sleep(tasks::TICK);
+            }
+        });
+    }
+
+    /// One look for due tasks: each takes its turn (its next time moves on) and runs in its own slot.
+    pub(crate) fn tasks_tick(self: &Arc<Self>) {
+        let now = tasks::now_ms();
+        let zone = TimeZone::system();
+        let Ok(due) = tasks::due(&self.db, now) else {
+            return;
+        };
+        if due.is_empty() {
+            return;
+        }
+        for t in due {
+            match tasks::take_turn(&self.db, &t, now, &zone) {
+                Ok(Turn::Run { late }) => {
+                    self.task_run(t, late, "timer");
+                }
+                Ok(Turn::Skip) => {}
+                Err(e) => eprintln!("Task {} could not take its turn: {e}", t.title),
+            }
+        }
+        self.tasks_changed();
+    }
+
+    /// Runs a task in its own slot. Returns false when it is still running from before (a repeat never overlaps
+    /// itself; the skipped turn is noted in its history).
+    pub(crate) fn task_run(self: &Arc<Self>, t: Task, late: bool, by: &str) -> bool {
+        {
+            let mut slots = self.task_slots.lock().unwrap_or_else(|e| e.into_inner());
+            if !slots.insert(t.id.clone()) {
+                drop(slots);
+                let note = "Skipped: the last run was still going.";
+                if let Ok(run) = tasks::start_run(&self.db, &t.id, tasks::now_ms(), late, "skipped")
+                {
+                    let _ = tasks::end_run(
+                        &self.db,
+                        &run,
+                        None,
+                        &json!([{"job": "", "ok": true, "text": note}]),
+                        note,
+                    );
+                }
+                return false;
+            }
+        }
+        self.tasks_changed();
+        let me = Arc::downgrade(self);
+        let by = by.to_string();
+        std::thread::spawn(move || {
+            let Some(m) = me.upgrade() else { return };
+            let id = t.id.clone();
+            m.task_work(&t, late, &by);
+            m.task_slots
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&id);
+            m.tasks_changed();
+        });
+        true
+    }
+
+    /// The jobs in order, stopping at the first that fails; the run's report goes to the history and the Inbox.
+    fn task_work(&self, t: &Task, late: bool, by: &str) {
+        let started = tasks::now_ms();
+        let Ok(run) = tasks::start_run(&self.db, &t.id, started, late, by) else {
+            return;
+        };
+        let zone = TimeZone::system();
+        let mut report = Vec::new();
+        let mut ok = true;
+        for job in &t.jobs {
+            let (good, label, text) = match job {
+                Job::Remind { text } => {
+                    let due = t.next_at.filter(|_| by == "timer").unwrap_or(started);
+                    let item = tasks::reminder_item(t, text, due.min(started), late, &zone);
+                    match crate::inbox::add_new(&self.db, &item) {
+                        Ok((added, new)) => {
+                            self.inbox_teller()(
+                                &json!({"change": "add", "item": added, "new": new}),
+                            );
+                            (true, "remind".to_string(), "Told.".to_string())
+                        }
+                        Err(e) => (false, "remind".to_string(), e),
+                    }
+                }
+                Job::Command { command, minutes } => {
+                    let dir = t
+                        .project_id
+                        .as_deref()
+                        .and_then(|p| crate::projects::get(&self.db, p).ok())
+                        .map(|p| std::path::PathBuf::from(p.path))
+                        .or_else(crate::agent_config::home_dir)
+                        .unwrap_or_else(std::env::temp_dir);
+                    let limit = Duration::from_secs(
+                        u64::from(minutes.unwrap_or(tasks::COMMAND_MINUTES)) * 60,
+                    );
+                    match crate::agent_tools::run_command(&dir, command, limit) {
+                        Ok(out) => (!out.is_error, command.clone(), out.text),
+                        Err(e) => (false, command.clone(), e),
+                    }
+                }
+            };
+            report.push(json!({"job": label, "ok": good, "text": text}));
+            if !good {
+                ok = false;
+                break;
+            }
+        }
+        let summary = summary_of(&report, t.jobs.len());
+        let _ = tasks::end_run(&self.db, &run, Some(ok), &Value::Array(report), &summary);
+        // A reminder's question is its report; a task tells how it went.
+        if t.kind == "task" {
+            let item = tasks::report_item(t, ok, late, &summary);
+            if let Ok((added, new)) = crate::inbox::add_new(&self.db, &item) {
+                self.inbox_teller()(&json!({"change": "add", "item": added, "new": new}));
+            }
+        }
+    }
+
+    /// An answer to a reminder's question (Done, Snooze, or a typed time): a snooze brings it back then; a time it
+    /// cannot read asks again, saying so. True when the item was a reminder's.
+    pub(super) fn reminder_answered(&self, item: &crate::inbox::InboxItem) -> bool {
+        let Some(src) = item.source.as_ref().filter(|s| s["kind"] == "reminder") else {
+            return false;
+        };
+        let Some(id) = src["taskId"].as_str() else {
+            return true;
+        };
+        let answer = item.answer.clone().unwrap_or(Value::Null);
+        let zone = TimeZone::system();
+        match tasks::reminder_answer(&answer, tasks::now_ms(), &zone) {
+            Ok(None) => {}
+            Ok(Some(at)) => {
+                if tasks::snooze(&self.db, id, at).is_ok() {
+                    self.tasks_changed();
+                }
+            }
+            Err(why) => {
+                // Asked again (a closed copy would not come back): the same question, saying what was not read.
+                let _ = crate::inbox::resolve(&self.db, item.key.as_deref().unwrap_or(""));
+                if let Ok(Some(t)) = tasks::get(&self.db, id) {
+                    let mut again =
+                        tasks::reminder_item(&t, &item.title, tasks::now_ms(), false, &zone);
+                    again.text = why;
+                    if let Ok((added, _)) = crate::inbox::add_new(&self.db, &again) {
+                        self.inbox_teller()(&json!({"change": "add", "item": added, "new": false}));
+                    }
+                }
+            }
+        }
+        true
+    }
+}
+
+/// "2 of 3 jobs done; failed: <command>: <its end>", or the one job's own output.
+fn summary_of(report: &[Value], jobs: usize) -> String {
+    let tail = |t: &str| {
+        let t = t.trim();
+        let n = t.chars().count();
+        if n <= 1500 {
+            t.to_string()
+        } else {
+            format!("…{}", t.chars().skip(n - 1500).collect::<String>())
+        }
+    };
+    let done = report.iter().filter(|r| r["ok"] == true).count();
+    let last = report.last();
+    match (jobs, last) {
+        (_, None) => "Nothing ran.".into(),
+        (1, Some(r)) => tail(r["text"].as_str().unwrap_or("")),
+        (_, Some(r)) if r["ok"] == true => format!(
+            "All {jobs} jobs done.\n{}",
+            tail(r["text"].as_str().unwrap_or(""))
+        ),
+        (_, Some(r)) => format!(
+            "{done} of {jobs} jobs done; this one failed: {}\n{}",
+            r["job"].as_str().unwrap_or(""),
+            tail(r["text"].as_str().unwrap_or(""))
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::summary_of;
+    use crate::master::Master;
+    use crate::sink::Sink;
+    use serde_json::{Value, json};
+    use std::collections::HashSet;
+    use std::sync::Mutex;
+
+    fn call(m: &Master, cmd: &str, args: Value) -> Result<Value, String> {
+        let streams = |_: &str| Sink::new(|_: Value| true);
+        m.dispatch(cmd, &args, &streams, &Mutex::new(HashSet::new()))
+    }
+
+    fn wait_for(what: impl Fn() -> bool) {
+        for _ in 0..200 {
+            if what() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("waited 10 s");
+    }
+
+    /// T1 + T2 on a real master: a due reminder asks in the Inbox and a snooze brings it back; a command task runs in
+    /// its own slot (never twice at once), reports, and keeps its history; a missed repeat set to skip does not run.
+    #[test]
+    fn reminders_and_tasks_run_on_the_master() {
+        let data = tempfile::tempdir().unwrap();
+        let m = Master::open(data.path()).unwrap().shared();
+        let now = crate::tasks::now_ms();
+        let r = call(&m, "tasks_add", json!({"task": {"kind": "reminder",
+            "jobs": [{"kind": "remind", "text": "call the bank"}], "schedule": {"kind": "once", "at": now}}}))
+        .unwrap();
+        m.tasks_tick();
+        let inbox = || {
+            call(&m, "inbox_list", json!({}))
+                .unwrap()
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        };
+        wait_for(|| inbox().iter().any(|i| i["kind"] == "reminder"));
+        let item = inbox()
+            .into_iter()
+            .find(|i| i["kind"] == "reminder")
+            .unwrap();
+        assert_eq!(
+            (item["type"].as_str(), item["title"].as_str()),
+            (Some("answer"), Some("call the bank"))
+        );
+        let task = |id: &Value| {
+            call(&m, "tasks_list", json!({}))
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["id"] == *id)
+                .cloned()
+                .unwrap()
+        };
+        assert_eq!(task(&r["id"])["state"], "done");
+        call(
+            &m,
+            "inbox_answer",
+            json!({"id": item["id"], "answer": {"choice": "snooze10"}}),
+        )
+        .unwrap();
+        let back = task(&r["id"]);
+        assert_eq!(back["state"], "on");
+        assert!(back["nextAt"].as_i64().unwrap() >= now + 9 * 60_000);
+        // A typed time it cannot read asks again, saying so.
+        call(&m, "tasks_snooze", json!({"id": r["id"], "when": "1m"})).unwrap();
+        assert!(call(&m, "tasks_snooze", json!({"id": r["id"], "when": "later"})).is_err());
+
+        // A command task, run when asked: one slot, a report, a history.
+        let t = call(&m, "tasks_add", json!({"task": {"title": "say hi",
+            "jobs": [{"kind": "command", "command": "echo hi && sleep 1"}], "schedule": {"kind": "manual"}}}))
+        .unwrap();
+        assert_eq!(
+            call(&m, "tasks_run_now", json!({"id": t["id"]})).unwrap(),
+            true
+        );
+        assert_eq!(
+            call(&m, "tasks_run_now", json!({"id": t["id"]})).unwrap(),
+            false,
+            "never twice at once"
+        );
+        wait_for(|| task(&t["id"])["lastOk"] == true && task(&t["id"])["running"] == false);
+        let runs = call(&m, "tasks_runs", json!({"id": t["id"]})).unwrap();
+        let runs = runs.as_array().unwrap();
+        assert_eq!(runs.len(), 2);
+        assert!(runs.iter().any(|r| r["by"] == "skipped"));
+        assert!(runs.iter().any(|r| r["ok"] == true && r["report"][0]["text"].as_str().unwrap().contains("hi")));
+        let note = inbox().into_iter().find(|i| i["kind"] == "task").unwrap();
+        assert_eq!(
+            (note["type"].as_str(), note["title"].as_str()),
+            (Some("info"), Some("say hi: done"))
+        );
+
+        // Missed while the machine was off, set to skip: nothing runs, the next time moves on.
+        let skip = call(&m, "tasks_add", json!({"task": {"title": "skip me", "missed": "skip",
+            "jobs": [{"kind": "command", "command": "exit 3"}], "schedule": {"kind": "every", "minutes": 60, "from": 0}}}))
+        .unwrap();
+        m.db.conn()
+            .execute(
+                "UPDATE tasks SET next_at = ?1 WHERE id = ?2",
+                rusqlite::params![now - 3 * 3_600_000, skip["id"].as_str()],
+            )
+            .unwrap();
+        m.tasks_tick();
+        let s = task(&skip["id"]);
+        assert!(s["nextAt"].as_i64().unwrap() > now);
+        assert!(s["lastOk"].is_null(), "skipped, not run");
+        // Removed: its Inbox note goes with it.
+        call(&m, "tasks_remove", json!({"id": t["id"]})).unwrap();
+        assert!(!inbox().iter().any(|i| i["kind"] == "task"));
+    }
+
+    #[test]
+    fn a_batch_report_says_where_it_stopped() {
+        let r = [
+            json!({"job": "a", "ok": true, "text": "fine"}),
+            json!({"job": "b", "ok": false, "text": "Exit code 1."}),
+        ];
+        assert_eq!(
+            summary_of(&r, 3),
+            "1 of 3 jobs done; this one failed: b\nExit code 1."
+        );
+        assert_eq!(summary_of(&r[..1], 1), "fine");
+        assert_eq!(summary_of(&r[..1], 2), "All 2 jobs done.\nfine");
+    }
+}

@@ -27,6 +27,7 @@ import {
 } from "$lib/remote";
 import { planData } from "$lib/plan/planData.svelte";
 import { inbox } from "./inbox.svelte";
+import { tasks } from "./tasks.svelte";
 import { show, showOffline } from "./machines";
 import { switcher } from "./switcher.svelte";
 import { projects } from "./projects.svelte";
@@ -401,6 +402,7 @@ class MastersStore {
     const { [id]: _gone, ...counts } = this.projectCount;
     this.projectCount = counts;
     inbox.dropMaster(id);
+    tasks.dropMachine(id);
     projects.dropMaster(id);
     runner.dropMaster(id);
     this.#set(id, error ? { state: "error", error } : { state: "off" });

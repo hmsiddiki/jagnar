@@ -370,6 +370,12 @@ pub fn shell() -> (PathBuf, Vec<&'static str>, &'static str) {
 }
 
 fn bash(root: &Path, command: &str) -> Result<Outcome, String> {
+    run_command(root, command, BASH_TIMEOUT)
+}
+
+/// Runs one command in [`shell`] in `root`, ended (with what it started) after `timeout`: the agent's Bash tool, and a
+/// task's command job (T1). The end of long output is kept.
+pub fn run_command(root: &Path, command: &str, timeout: Duration) -> Result<Outcome, String> {
     let command = command.trim();
     if command.is_empty() {
         return Err("Bash needs a command.".into());
@@ -414,7 +420,7 @@ fn bash(root: &Path, command: &str) -> Result<Outcome, String> {
         if let Ok(Some(st)) = child.try_wait() {
             break Some(st);
         }
-        if start.elapsed() > BASH_TIMEOUT {
+        if start.elapsed() > timeout {
             #[cfg(unix)]
             crate::checks::kill_group(child.id());
             let _ = child.kill();
@@ -451,7 +457,7 @@ fn bash(root: &Path, command: &str) -> Result<Outcome, String> {
     match status {
         None => Ok(err(format!(
             "{text}\nStopped after {} s.",
-            BASH_TIMEOUT.as_secs()
+            timeout.as_secs()
         ))),
         Some(st) if st.success() => Ok(ok(if text.is_empty() {
             "(no output)".to_string()

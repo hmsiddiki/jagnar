@@ -76,6 +76,7 @@ pub mod sink;
 pub mod snapshots;
 pub mod startup;
 pub mod store;
+pub mod tasks;
 pub mod terminal;
 pub mod test_build;
 pub mod usage;

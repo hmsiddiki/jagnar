@@ -22,6 +22,10 @@
   import Server from "@lucide/svelte/icons/server";
   import Brain from "@lucide/svelte/icons/brain";
   import { memory } from "$lib/stores/memory.svelte";
+  import ListTodo from "@lucide/svelte/icons/list-todo";
+  import BellRing from "@lucide/svelte/icons/bell-ring";
+  import { tasks } from "$lib/stores/tasks.svelte";
+  import { isOpenReminder } from "$lib/stores/inbox.svelte";
   import AppWindow from "@lucide/svelte/icons/app-window";
   import { windows } from "$lib/stores/windows.svelte";
   import { masters } from "$lib/stores/masters.svelte";
@@ -63,14 +67,19 @@
     { id: "inbox", label: "Inbox", icon: Inbox },
     { id: "projects", label: "Projects", icon: FolderKanban },
     { id: "plans", label: "Plans", icon: ListChecks },
+    { id: "tasks", label: "Tasks", icon: ListTodo },
+    { id: "reminders", label: "Reminders", icon: BellRing },
     { id: "agents", label: "Agents", icon: Bot },
     { id: "memory", label: "Memory", icon: Brain },
     { id: "servers", label: "Servers", icon: Server },
-    // Reminders (step 22) comes back when it is built; an entry that does nothing is hidden meanwhile.
   ];
 
   let collapsed = $derived(layout.state.sidebarCollapsed);
   let waiting = $derived(agent.sessions.filter((s) => s.status === "waiting").length + inbox.unread);
+  /** T2: reminders that came and wait for Done or Snooze on the shown machine; T1: its tasks whose last run failed. */
+  let dueReminders = $derived(
+    inbox.items.filter((i) => isOpenReminder(i) && (i.master ?? null) === settings.machine && !i.offline).length,
+  );
 
   /** The session list (24s part 2): starred chats under Saved on top; a filter box once the list is long. */
   let chatFilter = $state("");
@@ -84,7 +93,11 @@
   let lit = $derived(
     ui.inboxOpen
       ? "inbox"
-      : ui.settings === "agents" || ui.settings === "memory" || ui.settings === "servers"
+      : ui.settings === "agents" ||
+          ui.settings === "memory" ||
+          ui.settings === "servers" ||
+          ui.settings === "tasks" ||
+          ui.settings === "reminders"
         ? ui.settings
         : ui.settings
           ? null
@@ -100,7 +113,8 @@
       if (ui.view === "plan") ui.show("editor");
     }
     if (id === "plans") ui.show("plan");
-    if (id === "agents" || id === "memory" || id === "servers") ui.openSettings(id);
+    if (id === "agents" || id === "memory" || id === "servers" || id === "tasks" || id === "reminders")
+      ui.openSettings(id);
     if (id === "inbox") {
       const el = document.querySelector<HTMLElement>('[data-nav="inbox"]');
       const r = el?.getBoundingClientRect();
@@ -199,6 +213,14 @@
             {#if item.id === "memory" && memory.waiting > 0}<span
                 class="pill"
                 title="{memory.waiting} suggested by agents">{memory.waiting}</span
+              >{/if}
+            {#if item.id === "reminders" && dueReminders > 0}<span
+                class="pill reminder"
+                title="{dueReminders} due: Done or Snooze in the Inbox">{dueReminders}</span
+              >{/if}
+            {#if item.id === "tasks" && tasks.failing > 0}<span
+                class="pill failed"
+                title="{tasks.failing} whose last run failed">{tasks.failing}</span
               >{/if}
             {#if item.id === "inbox" && waiting > 0}<span class="pill" title="{waiting} waiting for you or not read yet"
                 >{waiting}</span
@@ -488,6 +510,11 @@
     font-size: 11px;
     font-weight: 700;
     text-align: center;
+  }
+
+  .pill.failed {
+    background: var(--qx-status-failed);
+    color: #fff;
   }
 
   .group {

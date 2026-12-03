@@ -67,7 +67,7 @@ export interface InboxItem {
   id: string;
   at: number;
   type: InboxType;
-  kind: "run" | "sign-in" | "knowledge" | "chats" | "drafts";
+  kind: "run" | "sign-in" | "knowledge" | "chats" | "drafts" | "reminder" | "task";
   title: string;
   text: string;
   read: boolean;
@@ -103,6 +103,8 @@ const newest = (a: InboxItem, b: InboxItem) => b.at - a.at;
 /** Y6: the plan's review list (things to look at); answered like a question, but nothing waits on it (y9-5). */
 export const isReviewList = (i: InboxItem) => i.source?.kind === "review";
 export const isOpenQuestion = (i: InboxItem) => i.type === "answer" && i.status === "open" && !isReviewList(i);
+/** T2: a reminder that came and waits for Done or Snooze (shown highlighted, apart from the questions). */
+export const isOpenReminder = (i: InboxItem) => i.kind === "reminder" && i.type === "answer" && i.status === "open";
 /** An open review list: shown under "To look at", never under "Needs your answer". */
 export const isOpenReview = (i: InboxItem) => i.type === "answer" && i.status === "open" && isReviewList(i);
 
@@ -115,6 +117,22 @@ class InboxStore {
   #following = new Set<string>();
   #started = false;
   #answered = new Set<(item: InboxItem) => void>();
+  #reminded = new Set<(item: InboxItem) => void>();
+  /** Reminders already told in this window (each is told once, whichever way it arrived). */
+  #toldReminders = new Set<string>();
+
+  /** T2: called once with each reminder that comes (this computer's or a followed master's), to read it aloud. */
+  onReminder(fn: (item: InboxItem) => void): () => void {
+    this.#reminded.add(fn);
+    return () => this.#reminded.delete(fn);
+  }
+
+  #remind(item: InboxItem | null | undefined, isNew: boolean | undefined): void {
+    if (!item || item.kind !== "reminder" || item.status !== "open" || isNew === false) return;
+    if (this.#toldReminders.has(item.id)) return;
+    this.#toldReminders.add(item.id);
+    for (const fn of this.#reminded) fn(item);
+  }
 
   get unread(): number {
     return this.items.filter((i) => !i.read).length;
@@ -132,6 +150,7 @@ class InboxStore {
     await listen<Change>("jagnar-inbox", (e) => {
       const item = e.payload.item;
       if (e.payload.change === "answer" && item) for (const fn of this.#answered) fn(item);
+      if (e.payload.change === "add") this.#remind(item, e.payload.new);
       void this.refresh();
     });
     try {
@@ -193,6 +212,7 @@ class InboxStore {
     events.onmessage = (c) => {
       const item = c.item ? { ...c.item, master } : null;
       if (c.change === "answer" && item) for (const fn of this.#answered) fn(item);
+      if (c.change === "add") this.#remind(item, c.new);
       if (c.change === "add" && item && c.new !== false)
         void invoke("notify_item", {
           item: { ...c.item, machine: machineName(master) },

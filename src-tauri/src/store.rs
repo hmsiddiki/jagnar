@@ -283,6 +283,44 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              COMMIT;",
         )?;
     }
+    if version < 14 {
+        // Tasks and reminders (T1, T2): each belongs to this machine and is run by its master; task_runs is a task's
+        // history (the newest runs kept).
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE tasks (
+                 id TEXT PRIMARY KEY,
+                 kind TEXT NOT NULL,
+                 title TEXT NOT NULL,
+                 project_id TEXT,
+                 jobs TEXT NOT NULL,
+                 schedule TEXT NOT NULL,
+                 missed TEXT NOT NULL,
+                 tell TEXT NOT NULL,
+                 state TEXT NOT NULL,
+                 next_at INTEGER,
+                 last_at INTEGER,
+                 last_ok INTEGER,
+                 last_text TEXT NOT NULL DEFAULT '',
+                 created_at INTEGER NOT NULL,
+                 updated_at INTEGER NOT NULL
+             );
+             CREATE INDEX tasks_due ON tasks (state, next_at);
+             CREATE TABLE task_runs (
+                 id TEXT PRIMARY KEY,
+                 task_id TEXT NOT NULL,
+                 started_at INTEGER NOT NULL,
+                 ended_at INTEGER,
+                 ok INTEGER,
+                 late INTEGER NOT NULL,
+                 by TEXT NOT NULL,
+                 report TEXT NOT NULL
+             );
+             CREATE INDEX task_runs_task ON task_runs (task_id, started_at);
+             PRAGMA user_version = 14;
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -305,7 +343,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 13);
+        assert_eq!(version, 14);
         migrate(&conn).unwrap();
         let tables: i64 = conn
             .query_row(

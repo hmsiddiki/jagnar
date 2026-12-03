@@ -235,7 +235,15 @@ pub fn grant_group(tool: &str) -> String {
 pub fn own_read_only(tool: &str) -> bool {
     matches!(
         tool.strip_prefix("mcp__jagnar__"),
-        Some("project_map" | "find_symbol" | "outline" | "read_lines" | "search" | "memory_search")
+        Some(
+            "project_map"
+                | "find_symbol"
+                | "outline"
+                | "read_lines"
+                | "search"
+                | "memory_search"
+                | "reminders_list"
+        )
     )
 }
 

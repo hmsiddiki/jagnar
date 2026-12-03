@@ -5,7 +5,7 @@ import { layout } from "$lib/layout/layout.svelte";
 export type WorkView = "editor" | "preview" | "plan" | "search" | "diff" | "inbox";
 
 /** Where a link can lead: a view of the work area, or a part of the settings page. */
-export type Place = WorkView | "agents" | "servers" | "memory" | "account";
+export type Place = WorkView | "agents" | "servers" | "memory" | "account" | "tasks" | "reminders";
 
 /** The parts of the settings page (15h). */
 export type SettingsTab =
@@ -14,6 +14,8 @@ export type SettingsTab =
   | "team"
   | "servers"
   | "memory"
+  | "tasks"
+  | "reminders"
   | "backups"
   | "account"
   | "layout"
@@ -30,6 +32,8 @@ const SETTINGS_VIEWS: Record<string, SettingsTab> = {
   servers: "servers",
   memory: "memory",
   account: "account",
+  tasks: "tasks",
+  reminders: "reminders",
 };
 
 class UiStore {

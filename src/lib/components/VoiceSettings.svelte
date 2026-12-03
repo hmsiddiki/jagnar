@@ -283,6 +283,20 @@
       </label>
       <label class="row check">
         <span>
+          <strong>Say reminders aloud</strong>
+          <span class="muted"
+            >When a reminder comes (from this computer or a connected machine), Jagnar says it once; needs the voice
+            assistant on and a Jagnar window open. The banner and the Inbox item come either way.</span
+          >
+        </span>
+        <input
+          type="checkbox"
+          checked={settings.value.readReminders !== false}
+          onchange={(e) => void settings.set("readReminders", e.currentTarget.checked)}
+        />
+      </label>
+      <label class="row check">
+        <span>
           <strong>Decide simple things on this computer</strong>
           <span class="muted"
             >"Stop", "go on", "open the Inbox", "what time is it": understood here in any language and done at once,

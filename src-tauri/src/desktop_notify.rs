@@ -157,7 +157,7 @@ pub fn new_item_by(app: &AppHandle, item: &InboxItem, machine: Option<NotifySett
         return;
     };
     let s = machine.unwrap_or_else(|| n.settings.lock().unwrap().clone());
-    if !notify::wanted(&s, item) || notify::quiet_now(&s, notify::local_minute()) {
+    if !notify::wanted(&s, item) || notify::held_quiet(&s, item, notify::local_minute()) {
         return;
     }
     if !s.bundle {

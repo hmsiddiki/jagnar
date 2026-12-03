@@ -93,6 +93,22 @@ fn tools() -> Value {
 fn memory_tools() -> Vec<Value> {
     vec![
         json!({
+            "name": "reminder_add",
+            "description": "Set a reminder for the user on this machine (Jagnar tells them at that time: a banner and an Inbox question with Done and Snooze; it works with no window open). Use it when the user asks to be reminded of something. Times are this machine's local time. Say back when it will come (the answer gives it).",
+            "inputSchema": {"type": "object", "properties": {
+                "text": {"type": "string", "description": "What to remind them of, short, in their words."},
+                "at": {"type": "string", "description": "When: HH:MM (next time the clock shows it), YYYY-MM-DD HH:MM, or a delay like 45m, 2h, 1d."},
+                "every": {"type": "string", "description": "Repeats: a period like 30m, 12h, 7d (first time: at, or one period from now)."},
+                "daily": {"type": "string", "description": "Repeats daily at HH:MM instead (with days to pick weekdays)."},
+                "days": {"type": "string", "description": "With daily: weekdays like 1-5 or mon,fri (1 is Monday)."}
+            }, "required": ["text"]}
+        }),
+        json!({
+            "name": "reminders_list",
+            "description": "List this machine's reminders and tasks: what, when, and how the last run went.",
+            "inputSchema": {"type": "object", "properties": {}}
+        }),
+        json!({
             "name": "memory_search",
             "description": "Search the user's memory for this project (rules, style, facts, decisions, past solutions, approved examples). The most relevant entries already came with the task; use this when you need more.",
             "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}
@@ -284,6 +300,47 @@ impl Server {
                 };
                 crate::memory::suggest(db, &s("kind"), &part, scope, &s("title"), &s("body"))?;
                 Ok("Suggested. The user approves or dismisses it in Jagnar's Memory view; until then it is not used.".into())
+            }
+            "reminder_add" => {
+                let (db, _) = self
+                    .memory
+                    .as_ref()
+                    .ok_or("Reminders are not available here.")?;
+                let zone = jiff::tz::TimeZone::system();
+                let mut set = vec![("--remind".to_string(), s("text"))];
+                for (k, f) in [
+                    ("at", "--at"),
+                    ("every", "--every"),
+                    ("daily", "--daily"),
+                    ("days", "--days"),
+                ] {
+                    if !s(k).trim().is_empty() {
+                        set.push((f.to_string(), s(k)));
+                    }
+                }
+                let task = crate::master::task_from_flags(&set, crate::tasks::now_ms(), &zone)?;
+                let task: crate::tasks::NewTask =
+                    serde_json::from_value(task).map_err(|e| e.to_string())?;
+                let t = crate::tasks::add(db, &task)?;
+                let when = t
+                    .next_at
+                    .map(|at| crate::tasks::clock(at, &zone))
+                    .unwrap_or_default();
+                Ok(format!(
+                    "Reminder set: \"{}\" at {when} ({}). The user can change it in Jagnar's Reminders.",
+                    t.title,
+                    crate::master::task_when_text(&serde_json::json!(t.schedule))
+                ))
+            }
+            "reminders_list" => {
+                let (db, _) = self
+                    .memory
+                    .as_ref()
+                    .ok_or("Reminders are not available here.")?;
+                let all =
+                    serde_json::to_value(crate::tasks::list(db)?).map_err(|e| e.to_string())?;
+                let all = all.as_array().cloned().unwrap_or_default();
+                Ok(crate::master::task_list_lines(&all, &jiff::tz::TimeZone::system()).join("\n"))
             }
             _ => Err(format!("Unknown tool {name}.")),
         }

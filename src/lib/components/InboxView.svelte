@@ -8,7 +8,7 @@
    */
   import { onMount } from "svelte";
   import { agent } from "$lib/stores/agent.svelte";
-  import { inbox, isOpenQuestion, isOpenReview, type InboxItem } from "$lib/stores/inbox.svelte";
+  import { inbox, isOpenQuestion, isOpenReminder, isOpenReview, type InboxItem } from "$lib/stores/inbox.svelte";
   import InboxQuestion from "./InboxQuestion.svelte";
   import { projects } from "$lib/stores/projects.svelte";
   import { ui } from "$lib/stores/ui.svelte";
@@ -38,7 +38,9 @@
   let waiting = $derived(
     filter === "all" || filter === (switcher.shown ?? "") ? agent.sessions.filter((s) => s.status === "waiting") : [],
   );
-  let questions = $derived(inbox.items.filter((i) => isOpenQuestion(i) && mine(i)));
+  // T2: reminders that came stand apart, highlighted, above the questions.
+  let reminders = $derived(inbox.items.filter((i) => isOpenReminder(i) && mine(i)));
+  let questions = $derived(inbox.items.filter((i) => isOpenQuestion(i) && !isOpenReminder(i) && mine(i)));
   // Y6 (y9-5): a plan's review list waits for nobody: its own heading, answered the same way.
   let toLook = $derived(inbox.items.filter((i) => isOpenReview(i) && mine(i)));
   let happened = $derived(inbox.items.filter((i) => !isOpenQuestion(i) && !isOpenReview(i) && mine(i)));
@@ -63,6 +65,8 @@
     knowledge: "Knowledge",
     chats: "Chats",
     drafts: "Unsaved text",
+    reminder: "Reminder",
+    task: "Task",
   };
 
   async function open(item: InboxItem) {
@@ -124,6 +128,33 @@
       >
     {/if}
   </header>
+
+  {#if reminders.length}
+    <h3>Reminders</h3>
+    {#each reminders as item (item.id)}
+      <div
+        class="item unread reminder"
+        class:offline={item.offline}
+        data-id={item.id}
+        class:focus={ui.inboxFocus === item.id}
+      >
+        <div class="line">
+          <span class="kind">{KIND[item.kind]}</span>
+          <strong class="title">{item.title}</strong>
+          <span class="muted small when">{ago(Math.floor(item.at / 1000))}</span>
+        </div>
+        {#if several}{@const m = machineOf(item)}
+          <div class="machine">
+            <span class="dot" style:background={m.color}></span>{m.name}
+          </div>{/if}
+        {#if item.offline}
+          <p class="text gone">{machineOf(item).name} is not connected. Answer it once it is back.</p>
+        {:else}
+          <InboxQuestion {item} onopen={open} />
+        {/if}
+      </div>
+    {/each}
+  {/if}
 
   {#if questions.length}
     <h3>Needs your answer</h3>
@@ -264,6 +295,13 @@
 
   .item.unread {
     border-color: var(--qx-accent);
+  }
+
+  /* T2: a reminder that came is shown highlighted. */
+  .item.reminder {
+    border-color: var(--qx-status-waiting);
+    border-left-width: 3px;
+    background: color-mix(in srgb, var(--qx-status-waiting) 10%, var(--qx-bg-raised));
   }
 
   .item.focus {

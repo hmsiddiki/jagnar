@@ -19,6 +19,9 @@
   import TeamPanel from "./TeamPanel.svelte";
   import MastersView from "./MastersView.svelte";
   import MemoryView from "./MemoryView.svelte";
+  import TasksView from "./TasksView.svelte";
+  import ListTodo from "@lucide/svelte/icons/list-todo";
+  import BellRing from "@lucide/svelte/icons/bell-ring";
   import AccountView from "./AccountView.svelte";
   import LayoutSettings from "./LayoutSettings.svelte";
   import AppearanceSettings from "./AppearanceSettings.svelte";
@@ -69,6 +72,18 @@
       label: "Memory",
       icon: Brain,
       words: "memory entries preferences facts memory disk sync passphrase",
+    },
+    {
+      id: "tasks",
+      label: "Tasks",
+      icon: ListTodo,
+      words: "tasks jobs timer schedule every hours daily cron command run batch report history vps check",
+    },
+    {
+      id: "reminders",
+      label: "Reminders",
+      icon: BellRing,
+      words: "reminders remind me alarm snooze time",
     },
     {
       id: "backups",
@@ -241,6 +256,10 @@
         <MastersView />
       {:else if tab === "memory"}
         <MemoryView />
+      {:else if tab === "tasks"}
+        <TasksView mode="tasks" />
+      {:else if tab === "reminders"}
+        <TasksView mode="reminders" />
       {:else if tab === "backups"}
         <BackupsSettings />
       {:else if tab === "account"}

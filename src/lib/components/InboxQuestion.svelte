@@ -96,7 +96,9 @@
   {/if}
   <div class="choices">
     {#if typed && choices[0]}
-      <button type="button" class="primary" disabled={busy} onclick={() => send(choices[0].id)}>Send answer</button>
+      <button type="button" class="primary" disabled={busy} onclick={() => send(choices[0].id)}
+        >{item.kind === "reminder" ? "Remind me then" : "Send answer"}</button
+      >
     {/if}
     {#each shownChoices as c, i (c.id)}
       <button type="button" class:primary={!typed && i === 0} title={c.hint} disabled={busy} onclick={() => send(c.id)}

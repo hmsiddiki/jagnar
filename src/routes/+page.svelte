@@ -42,6 +42,7 @@
   import { terminals } from "$lib/stores/terminals.svelte";
   import { agent } from "$lib/stores/agent.svelte";
   import { inbox } from "$lib/stores/inbox.svelte";
+  import { tasks } from "$lib/stores/tasks.svelte";
   import { planData } from "$lib/plan/planData.svelte";
   import { startNotifications } from "$lib/stores/notify.svelte";
   import { startQuitQuestion } from "$lib/stores/quitQuestion";
@@ -83,6 +84,10 @@
     if (!extra && getCurrentWebview().label === "main") {
       void voice.follow();
       startListeningSign(() => document.hasFocus());
+      // T2: a reminder that comes is said once, by the main window only (other windows would say it again).
+      inbox.onReminder((item) => {
+        if (settings.value.readReminders !== false && voice.on) void voice.speak(`Reminder: ${item.title}`, false);
+      });
     }
     terminals.remote = (id) => !!projects.list.find((p) => p.id === id)?.master;
     // Servers marked to connect at start-up connect once This PC's projects are listed (a project window for a
@@ -289,6 +294,12 @@
       }
     }
   }
+
+  // T1/T2: the shown machine's tasks and reminders (the sidebar counts them), followed while it is shown.
+  $effect(() => {
+    void settings.machine;
+    untrack(() => void tasks.show());
+  });
 
   // A memory change is copied to the memory disk a little later.
   $effect(() => {

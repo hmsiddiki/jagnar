@@ -30,6 +30,8 @@ mod cli_inbox;
 mod cli_plan;
 #[path = "master_cli_status.rs"]
 mod cli_status;
+#[path = "master_cli_tasks.rs"]
+mod cli_tasks;
 #[path = "master_inbox.rs"]
 mod inbox_cmds;
 #[path = "master_quit.rs"]
@@ -39,12 +41,18 @@ pub use quit_question::QUESTION_FLAG;
 mod plan_runs;
 #[path = "master_servers.rs"]
 mod server_cmds;
+#[path = "master_tasks.rs"]
+mod task_cmds;
 #[path = "master_watch.rs"]
 pub mod watch;
 pub use cli::{pair_cli, servers_cli};
 pub use cli_inbox::inbox_cli;
 pub use cli_plan::plan_cli;
 pub use cli_status::{projects_cli, status_cli, update_cli, update_notice};
+pub use cli_tasks::{
+    list_lines as task_list_lines, new_task as task_from_flags, tasks_cli,
+    when_text as task_when_text,
+};
 pub use watch::Watch;
 
 /// What a running master shares with its connections.
@@ -69,6 +77,9 @@ pub struct Master {
     watchers: Arc<plan_runs::Watchers>,
     /// The connections that follow this master's Inbox (24z R2d part 3).
     inbox_watchers: Arc<inbox_cmds::InboxWatchers>,
+    /// Tasks running now (T1: each in its own slot, never twice at once), and the connections that follow the list.
+    task_slots: Mutex<HashSet<String>>,
+    task_watchers: inbox_cmds::InboxWatchers,
     /// The connections that follow what plans keep between runs (migration M5a: every window of This PC sees a
     /// change made in another, or by a run).
     plan_data_watchers: Arc<inbox_cmds::InboxWatchers>,
@@ -256,6 +267,8 @@ impl Master {
             runs: Arc::default(),
             watchers: Arc::default(),
             inbox_watchers: Arc::default(),
+            task_slots: Mutex::default(),
+            task_watchers: inbox_cmds::InboxWatchers::default(),
             plan_data_watchers: Arc::default(),
             remotes,
             remote_watchers: inbox_cmds::InboxWatchers::default(),
@@ -1466,6 +1479,7 @@ impl Master {
             "runs_list_all" => to(runs::list_all(db, n(args, "limit").max(1) as usize)),
             c if c.starts_with("plan_run_") => self.plan_run(c, args, stream),
             c if c.starts_with("inbox_") => self.inbox(c, args, stream),
+            c if c.starts_with("tasks_") => self.tasks(c, args, stream),
             c if c.starts_with("voice_") => self.voice_cmd(c, args, stream),
             c if c.starts_with("servers_") || c.starts_with("remote_") => {
                 let out = self.servers(c, args, stream)?;
@@ -1703,6 +1717,8 @@ impl Master {
             }
         });
         self.offer_home_install();
+        // Tasks and reminders (T1, T2): due ones are run by this master, window or not.
+        self.start_task_timer();
         let me = Arc::downgrade(self);
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(20));
@@ -2232,7 +2248,7 @@ impl Master {
             .and_then(|v| serde_json::from_value(v).ok())
             .unwrap_or_default();
         if !crate::notify::wanted(&s, &item)
-            || crate::notify::quiet_now(&s, crate::notify::local_minute())
+            || crate::notify::held_quiet(&s, &item, crate::notify::local_minute())
         {
             return;
         }
@@ -5607,11 +5623,24 @@ mod tests {
         // caller at once: no run starts and nothing goes to the Inbox.
         let start = json!({"projectId": id, "start": {"file": "all_plans/MISSING.md", "projectName": "Shop", "provider": "jagnar"}});
         let e = call(&m, "plan_run_start", start).unwrap_err();
-        assert!(e.contains("all_plans/MISSING.md is not there any more"), "{e}");
-        assert!(call(&m, "plan_run_active", json!({})).unwrap().as_array().unwrap().is_empty());
+        assert!(
+            e.contains("all_plans/MISSING.md is not there any more"),
+            "{e}"
+        );
+        assert!(
+            call(&m, "plan_run_active", json!({}))
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
         assert!(crate::inbox::list(&m.db).unwrap().is_empty());
         // A run that ends in an error before its first step (its check, its agent) is told in the Inbox.
-        m.tell_not_started(&id, "MISSING.md", "The check before the run did not answer.");
+        m.tell_not_started(
+            &id,
+            "MISSING.md",
+            "The check before the run did not answer.",
+        );
         let items = crate::inbox::list(&m.db).unwrap();
         let said = items
             .iter()
@@ -6526,6 +6555,7 @@ mod tests {
         arms(include_str!("master_inbox.rs"), "fn inbox(", &mut all);
         arms(include_str!("master_runs.rs"), "fn plan_run(", &mut all);
         arms(include_str!("master_servers.rs"), "fn servers(", &mut all);
+        arms(include_str!("master_tasks.rs"), "fn tasks(", &mut all);
         all
     }
 
