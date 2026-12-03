@@ -80,9 +80,11 @@ pub(crate) mod boot {
     use super::store::system;
     use std::path::PathBuf;
 
-    /// The app's own data folder (the same for the window and every master of this install).
+    /// The installed app's data folder (the same for the window and every master on this machine).
     pub fn dir() -> PathBuf {
-        crate::data_location::Defaults::real().base
+        // The installed app's folder, as on a Mac: every Jagnar on the machine shares the store under "Jagnar", so a
+        // test build beside it must find the secrets where the installed one keeps them.
+        crate::data_location::Defaults::installed().base
     }
 
     /// The folder of the file, when the secrets are kept there.
