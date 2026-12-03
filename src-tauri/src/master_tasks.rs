@@ -455,7 +455,9 @@ impl Master {
         std::fs::write(&path, agent_plan_text(&t.title, prompt))
             .map_err(|e| format!("{}: {e}", path.display()))?;
         // The step is the whole job: no read-only check before it.
-        self.task_plan(t, project_id, &rel, None, budget, false)
+        let (ok, text) = self.task_plan(t, project_id, &rel, None, budget, false)?;
+        // The history names the work, not the file Jagnar wrote for it.
+        Ok((ok, text.replacen(&rel, "Agent work", 1)))
     }
 }
 
@@ -652,6 +654,11 @@ Say how many.",
         );
         let plan = crate::plan::tasklist::parse_plan(&text);
         assert_eq!(plan.steps.len(), 1, "{text}");
+        // The run's Inbox note names the task, not the written file.
+        assert_eq!(
+            crate::plan::run::task_title(&text).as_deref(),
+            Some("Weekly tidy")
+        );
         let step = &plan.steps[0];
         assert_eq!(step.number.as_deref(), Some("1"));
         assert_eq!(step.title, "Find old logs");

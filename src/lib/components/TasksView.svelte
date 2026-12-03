@@ -175,6 +175,12 @@
     }
   });
 
+  /** Plan and agent jobs with no project yet take the task's project. */
+  function fillProjects(): void {
+    if (!form?.projectId) return;
+    for (const r of form.jobs) if (r.kind !== "command" && !r.projectId) r.projectId = form.projectId;
+  }
+
   function moveUp(i: number): void {
     if (!form || i < 1) return;
     const jobs = [...form.jobs];
@@ -422,7 +428,7 @@
         <div class="row">
           <label class="check"
             >Project
-            <select bind:value={form.projectId} aria-label="Project">
+            <select bind:value={form.projectId} aria-label="Project" onchange={fillProjects}>
               <option value="">none (commands run in the home folder)</option>
               {#each projects.list as p (p.id)}<option value={p.id}>{projects.shownName(p)}</option>{/each}
             </select>
@@ -433,7 +439,7 @@
           <div class="job">
             <div class="row">
               <span class="n">{i + 1}.</span>
-              <select bind:value={r.kind} aria-label="Job {i + 1} kind">
+              <select bind:value={r.kind} aria-label="Job {i + 1} kind" onchange={fillProjects}>
                 <option value="command">Command</option>
                 <option value="plan">Plan</option>
                 <option value="agent">Agent work</option>

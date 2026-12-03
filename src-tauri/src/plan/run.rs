@@ -285,6 +285,14 @@ impl Shared {
 /// How long a waiting run gives a question left open in the check before Jagnar decides it (0: no limit).
 pub const ANSWER_WAIT_DEFAULT_MINUTES: f64 = 60.0;
 
+/// The task's name in a task plan's "# Task: <title>" heading (master_tasks.rs `agent_plan_text`).
+pub fn task_title(text: &str) -> Option<String> {
+    text.lines()
+        .find_map(|l| l.trim().strip_prefix("# Task:"))
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+}
+
 fn answer_wait_ms(o: &RunOptions) -> i64 {
     let m = o.answer_wait_minutes.unwrap_or(ANSWER_WAIT_DEFAULT_MINUTES);
     if m > 0.0 { (m * 60_000.0) as i64 } else { 0 }
@@ -1276,6 +1284,16 @@ impl<'a> Loop<'a> {
     }
 
     fn plan_name(&self) -> String {
+        // A task's agent job runs a one-step plan Jagnar wrote (.jagnar/tasks/<id>.md): named by its task, not the id.
+        if self.s.file.starts_with(".jagnar/tasks/")
+            && let Some(title) = self
+                .env
+                .read(&self.s.file)
+                .ok()
+                .and_then(|f| task_title(&f.text))
+        {
+            return format!("task \"{title}\"");
+        }
         self.s
             .file
             .rsplit('/')

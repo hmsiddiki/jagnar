@@ -22,9 +22,11 @@ export function jobText(j: Job): string {
     case "command":
       return j.command;
     case "plan":
-      return `plan ${j.file}${j.steps ? ` ${j.steps}` : ""}`;
-    case "agent":
-      return `agent: ${(j.prompt.split("\n")[0] ?? "").slice(0, 80)}`;
+      return `plan ${j.file}${j.steps ? ` (steps ${j.steps})` : ""}`;
+    case "agent": {
+      const line = j.prompt.split("\n")[0] ?? "";
+      return `agent: ${line.length > 80 ? `${line.slice(0, 79)}…` : line}`;
+    }
     default:
       return "";
   }

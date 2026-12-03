@@ -5,7 +5,10 @@ describe("job lines (T3)", () => {
   it("shows command, plan and agent jobs in the list", () => {
     expect(jobText({ kind: "command", command: "uptime" })).toBe("uptime");
     expect(jobText({ kind: "plan", projectId: "p", file: "PLAN.md" })).toBe("plan PLAN.md");
-    expect(jobText({ kind: "plan", projectId: "p", file: "docs/A.md", steps: "2-4" })).toBe("plan docs/A.md 2-4");
+    expect(jobText({ kind: "plan", projectId: "p", file: "docs/A.md", steps: "2-4" })).toBe(
+      "plan docs/A.md (steps 2-4)",
+    );
+    expect(jobText({ kind: "agent", projectId: "p", prompt: "x".repeat(90) })).toBe(`agent: ${"x".repeat(79)}…`);
     expect(jobText({ kind: "agent", projectId: "p", prompt: "Tidy the readme\nand more" })).toBe(
       "agent: Tidy the readme",
     );
