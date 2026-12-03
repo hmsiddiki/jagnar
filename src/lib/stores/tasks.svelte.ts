@@ -285,6 +285,14 @@ class TasksStore {
     return callOn<ServiceState>(shownMachine(), "tasks_service_set", { on });
   }
 
+  /**
+   * Restarts the shown Mac from afar with its password (sent once over the link, never kept): with FileVault on it
+   * unlocks once by itself and comes back with nobody signed in.
+   */
+  restartMac(password: string): Promise<{ restarting: boolean; note: string }> {
+    return callOn(shownMachine(), "tasks_restart", { password });
+  }
+
   /** Stops a running task (T4): its current job ends, the rest do not run. False when it was not running. */
   stop(id: string): Promise<boolean | null> {
     return this.#act<boolean>("tasks_stop", { id });

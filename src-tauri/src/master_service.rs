@@ -509,6 +509,81 @@ mod mac {
         })
     }
 
+    /// What goes to `sudo -S` on its input: the password (sudo reads one line), then for FileVault the plist that
+    /// `fdesetup authrestart -inputplist` reads. Nothing of it is ever on a command line.
+    pub fn restart_input(user: &str, password: &str, file_vault: bool) -> String {
+        let x = |s: &str| esc(s);
+        let mut input = format!("{password}\n");
+        if file_vault {
+            input.push_str(&format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>Username</key>\
+                 <string>{}</string><key>Password</key><string>{}</string></dict></plist>\n",
+                x(user),
+                x(password)
+            ));
+        }
+        input
+    }
+
+    /// The root script: with FileVault, the next restart is set to unlock once by itself (-delayminutes -1), then the
+    /// Mac restarts a few seconds later, so the answer gets back to the window first.
+    pub fn restart_script(file_vault: bool) -> &'static str {
+        if file_vault {
+            "/usr/bin/fdesetup authrestart -delayminutes -1 -inputplist && \
+             (sleep 5; /sbin/shutdown -r now) </dev/null >/dev/null 2>&1 &"
+        } else {
+            "(sleep 5; /sbin/shutdown -r now) </dev/null >/dev/null 2>&1 &"
+        }
+    }
+
+    /// Restarts this Mac from afar (the Tasks page, `jagnar-master service restart`): the user's password goes to
+    /// sudo on its input, and with FileVault on to `fdesetup authrestart`, so the Mac unlocks once by itself and comes
+    /// back to its login window with nobody signed in; start at boot then brings the master back. Never kept.
+    pub fn restart(dir: &Path, password: &str) -> Result<Value, String> {
+        use std::io::Write;
+        if password.is_empty() {
+            return Err("Type this Mac's password to restart it.".into());
+        }
+        let (user, _) = who();
+        let fv = file_vault_on();
+        let mut child = std::process::Command::new("/usr/bin/sudo")
+            .args(["-S", "-k", "-p", "", "/bin/sh", "-c", restart_script(fv)])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("sudo: {e}"))?;
+        if let Some(mut input) = child.stdin.take() {
+            let _ = input.write_all(restart_input(&user, password, fv).as_bytes());
+        }
+        let out = child.wait_with_output().map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr).to_string();
+            return Err(
+                if err.contains("try again") || err.contains("incorrect password") {
+                    format!(
+                        "That is not the password of {user} on this Mac, so it did not restart."
+                    )
+                } else if err.contains("not in the sudoers") {
+                    format!(
+                        "{user} is not an administrator of this Mac, so it cannot restart it from here."
+                    )
+                } else {
+                    format!("The Mac did not restart: {}", err.trim())
+                },
+            );
+        }
+        let back = if status(dir, &this_unit(dir))["set"] == true {
+            "Jagnar starts again by itself."
+        } else {
+            "Start at boot is off, so its tasks wait until Jagnar is started again."
+        };
+        Ok(json!({"restarting": true, "note": format!(
+            "Restarting in a few seconds{}. {back}",
+            if fv { "; FileVault unlocks once by itself" } else { "" }
+        )}))
+    }
+
     pub fn set(dir: &Path, name: &str, on: bool) -> Result<Value, String> {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let (lb, plist_at) = (label(name), plist_path(name));
@@ -629,16 +704,39 @@ pub fn set(dir: &Path, on: bool) -> Result<Value, String> {
     Ok(v)
 }
 
-/// `jagnar-master service [on|off|status]`.
+/// Restarts this machine from afar with the user's password (`tasks_restart`): a Mac only for now, where FileVault
+/// would otherwise hold the restart at its unlock screen.
+pub fn restart(dir: &Path, password: &str) -> Result<Value, String> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::restart(dir, password)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (dir, password);
+        Err("Restarting from Jagnar is for a Mac for now.".into())
+    }
+}
+
+/// `jagnar-master service [on|off|status|restart]`.
 pub fn service_cli(dir: &Path, args: &[String]) -> Result<(), String> {
     let shown = match args.first().map(String::as_str) {
         None | Some("status") => status(dir),
         Some("on") => set(dir, true)?,
         Some("off") => set(dir, false)?,
+        // The password from stdin (one line), never from the command line.
+        Some("restart") => {
+            let mut line = String::new();
+            std::io::stdin()
+                .read_line(&mut line)
+                .map_err(|e| e.to_string())?;
+            restart(dir, line.trim_end_matches(['\r', '\n']))?
+        }
         Some(_) => {
             return Err(
-                "Usage: jagnar-master service [status | on | off]\nOn: this master starts when its machine starts, \
-                 with nobody signed in (Linux: a systemd user unit and linger, or crontab @reboot)."
+                "Usage: jagnar-master service [status | on | off | restart]\nOn: this master starts when its machine \
+                 starts, with nobody signed in. restart (a Mac): reads the password from stdin, restarts, and with \
+                 FileVault on unlocks once by itself."
                     .into(),
             );
         }
@@ -749,5 +847,20 @@ mod tests {
             mac::label("jagnar-master.service"),
             "dev.jagnar.jagnar-master"
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_restart_sends_the_password_only_on_input() {
+        let i = mac::restart_input("owner", "p<&>w", true);
+        assert!(i.starts_with("p<&>w\n"), "sudo reads the first line");
+        assert!(i.contains("<key>Username</key><string>owner</string>"));
+        assert!(i.contains("<key>Password</key><string>p&lt;&amp;&gt;w</string>"));
+        assert_eq!(mac::restart_input("owner", "pw", false), "pw\n");
+        let s = mac::restart_script(true);
+        assert!(
+            s.contains("fdesetup authrestart -delayminutes -1 -inputplist") && !s.contains("pw")
+        );
+        assert!(!mac::restart_script(false).contains("fdesetup"));
     }
 }

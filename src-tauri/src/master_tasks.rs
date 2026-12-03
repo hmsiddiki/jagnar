@@ -134,6 +134,8 @@ impl Master {
             // T4: whether this master starts by itself when its machine starts (a VPS: with nobody signed in).
             "tasks_service_get" => Ok(super::service::status(&self.dir)),
             "tasks_service_set" => super::service::set(&self.dir, args["on"] == true),
+            // A Mac from afar: the password goes to sudo and FileVault on their input, and is never kept.
+            "tasks_restart" => super::service::restart(&self.dir, &s(args, "password")),
             "tasks_snooze" => {
                 let id = s(args, "id");
                 let at = tasks::parse_time(&s(args, "when"), tasks::now_ms(), &TimeZone::system())

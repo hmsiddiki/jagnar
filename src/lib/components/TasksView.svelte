@@ -104,6 +104,24 @@
   let service = $state<ServiceState | null>(null);
   let serviceBusy = $state(false);
   let serviceError = $state("");
+  // A Mac restarted from afar: its password, typed here and sent once (never kept).
+  let restartOpen = $state(false);
+  let restartPassword = $state("");
+  let restartNote = $state("");
+
+  async function restartMac(): Promise<void> {
+    serviceBusy = true;
+    serviceError = "";
+    try {
+      restartNote = (await tasks.restartMac(restartPassword)).note;
+      restartOpen = false;
+    } catch (e) {
+      gate.ask(e);
+      serviceError = errorText(e);
+    }
+    restartPassword = "";
+    serviceBusy = false;
+  }
   $effect(() => {
     void settings.machine;
     service = null;
@@ -434,7 +452,31 @@
       {:else if !service.on}
         <button type="button" class="link" onclick={() => ui.openSettings("startup")}>Settings, Start-up</button>
       {/if}
+      {#if service.platform === "macos" && !restartOpen}
+        <button type="button" class="btn" disabled={serviceBusy} onclick={() => (restartOpen = true)}
+          >Restart this Mac</button
+        >
+      {/if}
     </div>
+    {#if restartOpen}
+      <form
+        class="service restart"
+        onsubmit={(e) => {
+          e.preventDefault();
+          void restartMac();
+        }}
+      >
+        <span class="muted"
+          >Restarts {place}; with FileVault on it unlocks once by itself, so it comes back with nobody signed in. Its
+          password is sent once and never kept.</span
+        >
+        <input type="password" autocomplete="off" placeholder="This Mac's password" bind:value={restartPassword} />
+        <button type="submit" class="btn primary" disabled={serviceBusy || !restartPassword}>Restart</button>
+        <button type="button" class="btn" onclick={() => ((restartOpen = false), (restartPassword = ""))}>Cancel</button
+        >
+      </form>
+    {/if}
+    {#if restartNote}<p class="muted">{restartNote}</p>{/if}
     {#if serviceError}<p class="error">{serviceError}</p>{/if}
   {/if}
 
@@ -936,6 +978,10 @@
     padding: 6px var(--qx-space-2);
     border: 1px solid var(--qx-border);
     border-radius: var(--qx-radius-card);
+  }
+
+  .service.restart input {
+    flex: 1 1 180px;
   }
 
   .service.on {

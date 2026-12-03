@@ -104,7 +104,7 @@ pub fn feature_of(cmd: &str, args: &Value) -> Option<Feature> {
         | "voice_meaning_warm" => Some(Feature::Voice),
         "voice_set" if args["values"]["on"] == true => Some(Feature::Voice),
         "tasks_add" | "tasks_update" | "tasks_run_now" | "tasks_resume" | "tasks_snooze"
-        | "tasks_sending_test" => Some(Feature::Tasks),
+        | "tasks_sending_test" | "tasks_restart" => Some(Feature::Tasks),
         "tasks_service_set" if args["on"] == true => Some(Feature::Tasks),
         _ => None,
     }
@@ -158,6 +158,7 @@ mod tests {
             "tasks_add",
             "tasks_update",
             "tasks_run_now",
+            "tasks_restart",
             "tasks_resume",
             "tasks_snooze",
         ] {
