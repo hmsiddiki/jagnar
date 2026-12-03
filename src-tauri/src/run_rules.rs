@@ -416,7 +416,12 @@ impl Policy {
             Vec::new()
         };
         // ST3: a step may remove its own scratch files (it may write them, so it may tidy them away).
-        granted.extend(parts(command).into_iter().filter(|p| deletes_scratch(p)));
+        // A real run: `J=/tmp/qpcj; rm -f $J` (its own cookie file) counts by the place the command set itself.
+        granted.extend(
+            parts(command)
+                .into_iter()
+                .filter(|p| deletes_scratch(p) || deletes_scratch(&expand_vars(p, &own))),
+        );
         // A step may stop a process the project or the run started (a demo server it opened): `kill <pid>`,
         // `taskkill /PID`, `Stop-Process -Id` by number, or `kill $!` / `kill $pid` after `pid=$!` in the same command
         // (the job it just started). Any other kill stays on the never-list.
@@ -1282,11 +1287,28 @@ mod tests {
         ] {
             assert!(!matches!(p.command(c), Verdict::Never(_)), "{c}");
         }
+        // The same run on 0.1.73 (06:32, 06:34): a POST with `&` inside its quoted data, a small function around
+        // curl, and removing its own cookie file through a variable.
+        for c in [
+            r#"B=http://localhost/qpfixbase; J=/tmp/qpcj1
+T=$(curl -s -b $J $B/admin/plugins.php | grep -o 'qpAdminToken = "[^"]*"' | sed 's/.*= "//;s/"//')
+curl -s -b $J -o /dev/null -w "activate %{http_code}\n" --data-urlencode "_qpa=$T" -d "plugin=zz-slug-test&action=activate" $B/admin/plugins.php"#,
+            r#"B=http://localhost/qpfixbase; J=/tmp/qpcj1
+tok(){ curl -s -b $J $B/admin/$1 | grep -o 'qpAdminToken = "[^"]*"' | sed 's/.*= "//;s/"//'; }
+T=$(tok plugins.php)"#,
+            r#"B=http://localhost/qpfixbase; J=/tmp/qpcj; rm -f $J
+curl -s -c $J -b $J -o /dev/null -w "login %{http_code}\n" --data-urlencode "username=$U" $B/admin/login.php"#,
+        ] {
+            assert!(!matches!(p.command(c), Verdict::Never(_)), "{c}: {:?}", p.command(c));
+        }
         // An address from anywhere else stays a download, whatever variable carries it.
         for c in [
             "B=https://example.com; curl -s $B/x",
             "B=http://localhost; curl -s $OTHER/x",
             "B=$(cat url.txt); curl -s $B/",
+            r#"curl -s -d "a=1&b=2" https://example.com/x"#,
+            "get(){ curl -s https://example.com/$1; }; get x",
+            "J=/home/me/keep.txt; rm -f $J",
         ] {
             assert!(matches!(p.command(c), Verdict::Never(_)), "{c}");
         }

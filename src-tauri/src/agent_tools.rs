@@ -669,6 +669,14 @@ pub fn local_fetch_with(part: &str, local_hosts: &[&str]) -> bool {
     };
     // ST3b: a group's brackets are not part of the command: `(curl ... || true)` runs curl.
     let mut part = part.trim();
+    // A small shell function around the fetch (`tok(){ curl -s $B/admin/$1 ...; }`, a real run): its body is the
+    // command.
+    static FUNC: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^(?:function\s+)?[A-Za-z_][A-Za-z0-9_-]*\s*\(\)\s*\{?\s*").unwrap()
+    });
+    if let Some(m) = FUNC.find(part) {
+        part = &part[m.end()..];
+    }
     // `page=$(curl ...)` or `$(curl ...)`: the fetch inside the substitution is the command.
     if let Some(at) = part.find("$(") {
         let before = part[..at].trim().trim_end_matches('=');
@@ -883,6 +891,28 @@ pub fn without_printed_text(command: &str) -> String {
     out
 }
 
+/// The text cut at any of `seps` that stands outside single or double quotes.
+fn split_unquoted(text: &str, seps: &[char]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    for c in text.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if seps.contains(&c) => {
+                out.push(std::mem::take(&mut cur));
+                continue;
+            }
+            None => {}
+        }
+        cur.push(c);
+    }
+    out.push(cur);
+    out
+}
+
 /// risky(), with more hosts that count as this computer (bg5: the project's own preview site).
 pub fn risky_with(command: &str, local_hosts: &[&str]) -> bool {
     let command = without_printed_text(command);
@@ -890,8 +920,10 @@ pub fn risky_with(command: &str, local_hosts: &[&str]) -> bool {
     let c = command.to_lowercase().replace("> /dev/null", "");
     // PM d: a fetch from this computer is reading; a part that fetches from anywhere else is still a download.
     let fetch = ["curl ", "wget ", "invoke-webrequest"];
-    let fetches_outside = c
-        .split(['\n', ';', '|', '&'])
+    // Split outside quotes only: a POST's `-d "a=1&b=2"` is one word (a real run's plugin activation was cut at its
+    // `&`, its address fell into another piece, and the fetch was refused as a download).
+    let fetches_outside = split_unquoted(&c, &['\n', ';', '|', '&'])
+        .iter()
         .any(|p| fetch.iter().any(|w| p.contains(w)) && !local_fetch_with(p, local_hosts));
     if fetches_outside {
         return true;
