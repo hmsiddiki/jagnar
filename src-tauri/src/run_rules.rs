@@ -1299,7 +1299,11 @@ T=$(tok plugins.php)"#,
             r#"B=http://localhost/qpfixbase; J=/tmp/qpcj; rm -f $J
 curl -s -c $J -b $J -o /dev/null -w "login %{http_code}\n" --data-urlencode "username=$U" $B/admin/login.php"#,
         ] {
-            assert!(!matches!(p.command(c), Verdict::Never(_)), "{c}: {:?}", p.command(c));
+            assert!(
+                !matches!(p.command(c), Verdict::Never(_)),
+                "{c}: {:?}",
+                p.command(c)
+            );
         }
         // An address from anywhere else stays a download, whatever variable carries it.
         for c in [

@@ -177,6 +177,30 @@ impl Master {
         if due.is_empty() {
             return;
         }
+        // Tasks need this machine signed in to a Jagnar account (gate.rs): signed out, due tasks keep their turn and
+        // run once it signs in again (a repeat missed meanwhile runs once, or skips as it is set). One note says why.
+        let key = "tasks:signed-out";
+        if !self.signed_in() {
+            let item = crate::inbox::NewItem {
+                kind_of: "problem".into(),
+                kind: "task".into(),
+                title: "Tasks are waiting: this machine is signed out".into(),
+                text: "Tasks and timers need this machine signed in to your Jagnar account (free). The tasks that \
+                       are due run as soon as it is signed in again. From a terminal: jagnar-master login."
+                    .into(),
+                key: Some(key.into()),
+                open: Some(json!({"label": "Open Tasks", "view": "tasks"})),
+                form: None,
+                source: Some(json!({"kind": "task"})),
+            };
+            if let Ok((added, true)) = crate::inbox::add_new(&self.db, &item) {
+                self.inbox_teller()(&json!({"change": "add", "item": added, "new": true}));
+            }
+            return;
+        }
+        if crate::inbox::resolve(&self.db, key).unwrap_or(false) {
+            self.inbox_teller()(&json!({"change": "remove"}));
+        }
         for t in due {
             match tasks::take_turn(&self.db, &t, now, &zone) {
                 Ok(Turn::Run { late }) => {
@@ -588,12 +612,67 @@ mod tests {
         panic!("waited 10 s");
     }
 
+    /// Tasks need sign-in (gate.rs): a test master counts as signed in for the next hour.
+    fn signed_in(m: &Master) {
+        *m.signed.lock().unwrap() = Some((
+            std::time::Instant::now() + std::time::Duration::from_secs(3600),
+            true,
+        ));
+    }
+
+    /// Signed out, a due task keeps its turn and one Inbox note says why; signed in again, it runs and the note goes.
+    #[test]
+    fn a_signed_out_master_holds_its_due_tasks_until_sign_in() {
+        let data = tempfile::tempdir().unwrap();
+        let m = Master::open(data.path()).unwrap().shared();
+        signed_in(&m);
+        let now = crate::tasks::now_ms();
+        let t = call(&m, "tasks_add", json!({"task": {"title": "held",
+            "jobs": [{"kind": "command", "command": "echo ran"}], "schedule": {"kind": "once", "at": now}}}))
+        .unwrap();
+        *m.signed.lock().unwrap() = Some((
+            std::time::Instant::now() + std::time::Duration::from_secs(3600),
+            false,
+        ));
+        let note = |m: &Master| {
+            call(m, "inbox_list", json!({}))
+                .unwrap()
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|i| i["key"] == "tasks:signed-out")
+                .count()
+        };
+        m.tasks_tick();
+        m.tasks_tick();
+        assert_eq!(note(&m), 1, "one note");
+        assert!(
+            call(&m, "tasks_runs", json!({"id": t["id"]}))
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .is_empty(),
+            "held"
+        );
+        signed_in(&m);
+        m.tasks_tick();
+        wait_for(|| {
+            call(&m, "tasks_runs", json!({"id": t["id"]}))
+                .unwrap()
+                .as_array()
+                .is_some_and(|r| r.first().is_some_and(|r| r["endedAt"].is_i64()))
+        });
+        assert_eq!(note(&m), 0, "the note goes");
+    }
+
     /// A task that asks for email and SMS on a machine with neither set up still runs; its report says why they did not
     /// go, and the task's own result is not changed by it. The set-up's secrets never come back to the window.
     #[test]
     fn email_and_sms_not_set_up_are_reported_not_failed() {
         let data = tempfile::tempdir().unwrap();
         let m = Master::open(data.path()).unwrap().shared();
+        signed_in(&m);
         let t = call(
             &m,
             "tasks_add",
@@ -628,6 +707,7 @@ mod tests {
     fn a_stopped_task_ends_its_job_and_runs_no_more() {
         let data = tempfile::tempdir().unwrap();
         let m = Master::open(data.path()).unwrap().shared();
+        signed_in(&m);
         let t = call(
             &m,
             "tasks_add",
@@ -687,6 +767,7 @@ mod tests {
     fn reminders_and_tasks_run_on_the_master() {
         let data = tempfile::tempdir().unwrap();
         let m = Master::open(data.path()).unwrap().shared();
+        signed_in(&m);
         let now = crate::tasks::now_ms();
         let r = call(&m, "tasks_add", json!({"task": {"kind": "reminder",
             "jobs": [{"kind": "remind", "text": "call the bank"}], "schedule": {"kind": "once", "at": now}}}))
@@ -812,6 +893,7 @@ Say how many.",
     fn plan_and_agent_jobs_are_checked_and_report_a_missing_project() {
         let data = tempfile::tempdir().unwrap();
         let m = Master::open(data.path()).unwrap().shared();
+        signed_in(&m);
         let bad = |job: Value| {
             call(
                 &m,

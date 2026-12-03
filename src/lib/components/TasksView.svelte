@@ -6,6 +6,7 @@
    * (several in a row are a plan list) or agent work said in words (T3). Pause, edit, run now or delete.
    */
   import { shownError } from "$lib/stores/linkState.svelte";
+  import { gate } from "$lib/stores/gate.svelte";
   import Plus from "@lucide/svelte/icons/plus";
   import Play from "@lucide/svelte/icons/play";
   import Pause from "@lucide/svelte/icons/pause";
@@ -119,6 +120,7 @@
     try {
       service = await tasks.setService(on);
     } catch (e) {
+      gate.ask(e);
       serviceError = errorText(e);
     }
     serviceBusy = false;

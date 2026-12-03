@@ -13,6 +13,8 @@ describe("O1 (f) login gates in the window", () => {
     expect(plainGate(raw)).toBe(gateText("agent"));
     expect(gateFeature(gateText("machines"))).toBe("machines");
     expect(gateFeature("Needs sign-in (voice): Sign in…")).toBe("voice");
+    expect(gateFeature("Needs sign-in (tasks): Sign in…")).toBe("tasks");
+    expect(plainGate("Needs sign-in (tasks): x")).toBe(gateText("tasks"));
     expect(gateFeature("Not signed in.")).toBeNull();
     expect(plainGate("The site could not be reached")).toBe("The site could not be reached");
   });

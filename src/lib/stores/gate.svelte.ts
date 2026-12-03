@@ -14,6 +14,7 @@ const TITLE: Record<GateFeature, string> = {
   plans: "Sign in to run plans",
   machines: "Sign in to use other machines",
   voice: "Sign in to use the voice assistant",
+  tasks: "Sign in to use tasks and timers",
 };
 
 class GateStore {

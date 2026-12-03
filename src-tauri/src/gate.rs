@@ -22,6 +22,9 @@ pub enum Feature {
     Machines,
     /// O4: the voice assistant (turning it on, listening, speaking).
     Voice,
+    /// Tasks and timers: making or changing a task, running one, and the master starting at boot to run them. Looking
+    /// at them, pausing, removing and stopping one stay free; a signed-out master holds its due tasks until sign-in.
+    Tasks,
 }
 
 impl Feature {
@@ -31,6 +34,7 @@ impl Feature {
             Feature::Plans => "plans",
             Feature::Machines => "machines",
             Feature::Voice => "voice",
+            Feature::Tasks => "tasks",
         }
     }
 
@@ -40,6 +44,7 @@ impl Feature {
             Feature::Plans => "plan runs",
             Feature::Machines => "other machines and servers",
             Feature::Voice => "the voice assistant",
+            Feature::Tasks => "tasks and timers",
         }
     }
 }
@@ -98,6 +103,9 @@ pub fn feature_of(cmd: &str, args: &Value) -> Option<Feature> {
         | "voice_warm" | "voice_dictate" | "voice_pc" | "voice_search" | "voice_meaning"
         | "voice_meaning_warm" => Some(Feature::Voice),
         "voice_set" if args["values"]["on"] == true => Some(Feature::Voice),
+        "tasks_add" | "tasks_update" | "tasks_run_now" | "tasks_resume" | "tasks_snooze"
+        | "tasks_sending_test" => Some(Feature::Tasks),
+        "tasks_service_set" if args["on"] == true => Some(Feature::Tasks),
         _ => None,
     }
 }
@@ -136,10 +144,34 @@ mod tests {
             "inbox_list",
             "settings_set",
             "account_begin",
+            "tasks_list",
+            "tasks_runs",
+            "tasks_pause",
+            "tasks_remove",
+            "tasks_stop",
+            "tasks_service_get",
         ] {
             assert_eq!(feature_of(free, &json!({})), None, "{free}");
         }
         assert_eq!(feature_of("agent_start", &json!({})), Some(Feature::Agent));
+        for gated in [
+            "tasks_add",
+            "tasks_update",
+            "tasks_run_now",
+            "tasks_resume",
+            "tasks_snooze",
+        ] {
+            assert_eq!(
+                feature_of(gated, &json!({})),
+                Some(Feature::Tasks),
+                "{gated}"
+            );
+        }
+        assert_eq!(
+            feature_of("tasks_service_set", &json!({"on": true})),
+            Some(Feature::Tasks)
+        );
+        assert_eq!(feature_of("tasks_service_set", &json!({"on": false})), None);
         assert_eq!(feature_of("core_decide", &json!({})), Some(Feature::Agent));
         // O4: talking to the voice and turning it on need sign-in; looking at it, turning it off and stopping it do not.
         assert_eq!(feature_of("voice_listen", &json!({})), Some(Feature::Voice));

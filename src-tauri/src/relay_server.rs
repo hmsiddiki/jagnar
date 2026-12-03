@@ -1508,7 +1508,9 @@ mod tests {
             let out = send_40kb(&capped);
             (today() == day).then_some(out)
         };
-        let (took, usage) = capped_send().or_else(capped_send).expect("two days in a row?");
+        let (took, usage) = capped_send()
+            .or_else(capped_send)
+            .expect("two days in a row?");
         assert!(
             took >= Duration::from_millis(1200),
             "over the cap, yet fast: {took:?}"

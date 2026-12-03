@@ -1,19 +1,20 @@
 /**
  * O1 (f) login gates, as the window reads them (the core decides: src-tauri/src/gate.rs). A plain code editor works
- * without an account; the agent chat (whichever agent answers), plan runs and other machines need this computer signed
+ * without an account; the agent chat (whichever agent answers), plan runs, other machines, the voice assistant and tasks need this computer signed
  * in to a Jagnar account (free). A refusal comes as "Needs sign-in (agent): ..."; the window says it in plain words.
  */
 
-export type GateFeature = "agent" | "plans" | "machines" | "voice";
+export type GateFeature = "agent" | "plans" | "machines" | "voice" | "tasks";
 
 const WHAT: Record<GateFeature, string> = {
   agent: "the agent chat",
   plans: "plan runs",
   machines: "other machines and servers",
   voice: "the voice assistant",
+  tasks: "tasks and timers",
 };
 
-const RAW = /^Needs sign-in \((agent|plans|machines|voice)\)/;
+const RAW = /^Needs sign-in \((agent|plans|machines|voice|tasks)\)/;
 
 /** The plain sentence for a refusal. */
 export function gateText(f: GateFeature): string {

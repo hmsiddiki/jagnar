@@ -7,6 +7,7 @@
 import { Channel } from "@tauri-apps/api/core";
 import { callOn, onThisPcLinkEnd, shownMachine } from "$lib/remote";
 import { errorText } from "$lib/api";
+import { gate } from "./gate.svelte";
 
 export type Job =
   | { kind: "remind"; text: string }
@@ -244,6 +245,8 @@ class TasksStore {
       await this.refresh();
       return out;
     } catch (e) {
+      // Tasks need sign-in (gate.rs): the sign-in is offered; the page says why too.
+      gate.ask(e);
       this.error = errorText(e);
       return null;
     }

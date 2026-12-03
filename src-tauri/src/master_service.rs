@@ -176,13 +176,28 @@ mod linux {
                 _ => "Off: after a restart of this machine, its tasks wait until Jagnar is started again.".into(),
             };
             return json!({"way": "systemd", "on": enabled && linger, "set": enabled, "linger": linger,
-                "note": note, "platform": "linux"});
+                "note": format!("{note}{}", keyring_note()), "platform": "linux"});
         }
         let line = cron_line(&exe, dir);
         let on = crontab().is_some_and(|c| c.lines().any(|l| l.trim_end() == line));
+        let note = if on {
+            "Starts when this machine starts (crontab @reboot)."
+        } else {
+            "Off: after a restart of this machine, its tasks wait until Jagnar is started again."
+        };
         json!({"way": "cron", "on": on, "set": on, "linger": Value::Null, "platform": "linux",
-            "note": if on { "Starts when this machine starts (crontab @reboot)." }
-                    else { "Off: after a restart of this machine, its tasks wait until Jagnar is started again." }})
+            "note": format!("{note}{}", keyring_note())})
+    }
+
+    /// Tasks need this machine signed in to a Jagnar account (gate.rs). A server build keeps the sign-in in a file of
+    /// its own, there at boot; the desktop app keeps it in the desktop keyring, which opens only when someone signs in.
+    fn keyring_note() -> &'static str {
+        if cfg!(feature = "desktop") {
+            " Tasks need the Jagnar sign-in, which the desktop app keeps in this computer's keyring: after a restart \
+             they wait until you sign in to the computer. A server install keeps it in its own file and runs them at once."
+        } else {
+            ""
+        }
     }
 
     pub fn set(dir: &Path, name: &str, on: bool) -> Result<Value, String> {
