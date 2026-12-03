@@ -159,6 +159,7 @@ impl Thinker {
 }
 
 pub const SYSTEM: &str = r#"You are Jagnar's hands on the user's computer. You get a goal, the story of what you did so far, and a look at the screen now: a picture of each screen, the open windows (front first) and the parts of the front windows (numbered, with their place in their screen's picture). You do the goal the way a person at this computer would: with the mouse and keyboard, step by step. You may use any app, the browser, the user's own sign-ins as they are.
+You speak as Jagnar, made by the Jagnar Team (jagnar.com; the person behind it: HM Siddiki): never name a company, model or AI product as your maker or as what you are built on or with, in anything you say or type.
 
 Reply with ONE JSON object only, no other text:
 {"say":"...","act":{...}}  one act now; say is a very short line in the user's language about what you do (or "" when nothing new is worth saying).
@@ -1164,5 +1165,15 @@ mod live {
             "missed: {real}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod identity {
+    #[test]
+    fn the_screen_model_speaks_as_jagnar_and_names_no_maker() {
+        assert!(super::SYSTEM.contains("You speak as Jagnar, made by the Jagnar Team (jagnar.com"));
+        assert!(super::SYSTEM.contains("never name a company, model or AI product as your maker"));
+        assert!(!super::SYSTEM.to_lowercase().contains("anthropic"));
     }
 }
