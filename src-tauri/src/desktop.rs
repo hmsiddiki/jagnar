@@ -1003,6 +1003,9 @@ pub fn run() {
             });
             // This data folder is the app's own: a master service started on it is This PC.
             crate::master::mark_app_data(&dir);
+            // A new logo: the system's dock, taskbar and menu are told once (they keep the old picture otherwise).
+            let icon_dir = dir.clone();
+            std::thread::spawn(move || crate::icon_refresh::after_start(&icon_dir));
             // M4a: This PC runs its own master on this data folder from launch on (remote access on or not). M4b: it
             // runs This PC's background jobs. M5a: it does all of This PC's work; the window reaches it on the
             // "this-computer" link, made on the first call.

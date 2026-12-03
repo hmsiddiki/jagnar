@@ -26,6 +26,7 @@ pub mod files;
 pub mod free_relays;
 pub mod gate;
 pub mod git;
+pub mod icon_refresh;
 pub mod inbox;
 pub mod index;
 pub mod knowledge;
