@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Jagnar V4 form</title>
+    <style>
+      body { font: 16px system-ui, sans-serif; max-width: 640px; margin: 24px auto; }
+      label { display: block; margin: 18px 0 6px; font-weight: 600; }
+      input[type="text"], input[type="email"], input[type="date"], select, textarea { width: 100%; padding: 8px; font: inherit; }
+      .spacer { height: 900px; border-left: 4px dashed #ccc; margin: 24px 0; padding-left: 12px; color: #888; }
+      button { margin-top: 24px; padding: 10px 24px; font: inherit; }
+      #result { margin-top: 24px; white-space: pre-wrap; background: #eef; padding: 12px; }
+    </style>
+  </head>
+  <body>
+    <!-- A test page for the voice's browser + forms check (V4). Nothing leaves the page: the "sent" values are shown
+         below and put into the window title, where the check reads them. -->
+    <h1>Event sign-up (test)</h1>
+    <form id="f">
+      <label for="name">Full name</label>
+      <input id="name" name="name" type="text" autocomplete="off" />
+
+      <label for="email">Email</label>
+      <input id="email" name="email" type="email" autocomplete="off" />
+
+      <label for="country">Country</label>
+      <select id="country" name="country">
+        <option value="">Choose…</option>
+        <option>Bangladesh</option>
+        <option>Germany</option>
+        <option>Japan</option>
+        <option>Malaysia</option>
+        <option>United States</option>
+      </select>
+
+      <fieldset>
+        <legend>Ticket</legend>
+        <label><input type="radio" name="ticket" value="basic" /> Basic</label>
+        <label><input type="radio" name="ticket" value="pro" /> Pro</label>
+        <label><input type="radio" name="ticket" value="team" /> Team</label>
+      </fieldset>
+
+      <label for="date">Date</label>
+      <input id="date" name="date" type="date" />
+
+      <div class="spacer">The rest of the form is further down the page.</div>
+
+      <label for="notes">Notes</label>
+      <textarea id="notes" name="notes" rows="3"></textarea>
+
+      <label><input id="news" name="news" type="checkbox" /> Send me the newsletter</label>
+
+      <button type="submit">Sign up</button>
+    </form>
+    <div id="result"></div>
+    <script>
+      document.getElementById("f").addEventListener("submit", (e) => {
+        e.preventDefault();
+        const d = Object.fromEntries(new FormData(e.target).entries());
+        d.news = document.getElementById("news").checked;
+        const text = JSON.stringify(d);
+        document.getElementById("result").textContent = "Sent: " + text;
+        document.title = "SENT " + text;
+      });
+    </script>
+  </body>
+</html>

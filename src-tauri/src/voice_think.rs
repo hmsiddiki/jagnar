@@ -18,6 +18,8 @@ const IDLE: Duration = Duration::from_secs(600);
 const MAX_TURNS: u32 = 24;
 /// The longest one answer may take.
 const ANSWER_LIMIT: Duration = Duration::from_secs(60);
+/// A screen step's answer (a look and one step) normally takes 2-6 s (live 2026-12-04).
+const SCREEN_ANSWER_LIMIT: Duration = Duration::from_secs(30);
 
 /// Who a warm session is for: the voice's talk (the quick model), or the screen loop (V3, a model that reads
 /// screenshots; it may be a stronger one). Each has a session of its own, so one never ends the other.
@@ -108,7 +110,16 @@ fn spawn(data: &Path, seat: Seat, system: &str, model: &str) -> Result<Warm, Str
         .arg(system)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        // What Claude Code says on its error stream, kept beside the session (the last start only) for a hang or a failure.
+        .stderr(
+            std::fs::File::create(dir.join("errors.log"))
+                .map(Stdio::from)
+                .unwrap_or_else(|_| Stdio::null()),
+        );
+    if seat == Seat::Screen {
+        // A step is a short JSON object; a runaway answer (made-up tool calls) ends soon instead of at the time limit.
+        c.env("CLAUDE_CODE_MAX_OUTPUT_TOKENS", "2048");
+    }
     crate::voice::no_window(&mut c);
     let mut child = c
         .spawn()
@@ -209,6 +220,18 @@ pub fn answer_screen(
     )
 }
 
+/// Text that is a made-up tool call rather than an answer (the sessions have no tools).
+pub fn made_up_tool_call(text: &str) -> bool {
+    [
+        "<invoke",
+        "<function_calls",
+        "<parameter name=",
+        "<tool_use",
+    ]
+    .iter()
+    .any(|m| text.contains(m))
+}
+
 /// One answer from a seat's warm session: `content` is the user message's content blocks.
 fn answer_with(
     data: &Path,
@@ -236,7 +259,13 @@ fn answer_with(
         return Err("Claude Code stopped; ask again.".into());
     }
     w.turns += 1;
-    let deadline = Instant::now() + ANSWER_LIMIT;
+    // The screen's answers come in a few seconds; one that hangs is given up sooner, so the loop's retry comes soon.
+    let deadline = Instant::now()
+        + if seat == Seat::Screen {
+            SCREEN_ANSWER_LIMIT
+        } else {
+            ANSWER_LIMIT
+        };
     let mut text = String::new();
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -244,7 +273,12 @@ fn answer_with(
             Ok(l) => l,
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 *g = None;
-                return Err("Claude Code took too long to answer.".into());
+                let so_far: String = text.trim().chars().take(160).collect();
+                return Err(if so_far.is_empty() {
+                    "Claude Code took too long to answer.".into()
+                } else {
+                    format!("Claude Code took too long to answer (it wrote: {so_far})")
+                });
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 *g = None;
@@ -260,6 +294,12 @@ fn answer_with(
                     && let Some(t) = v["event"]["delta"]["text"].as_str()
                 {
                     text.push_str(t);
+                    // The screen's session often writes a made-up tool call before (or around) its JSON step (live
+                    // 2026-12-04); the loop reads the step past it. Only a runaway one is cut off.
+                    if seat == Seat::Screen && made_up_tool_call(&text) && text.len() > 4000 {
+                        *g = None;
+                        return Ok(text);
+                    }
                     on_text(&text);
                 }
             }
@@ -643,5 +683,18 @@ mod live {
             assert!(!parts.is_empty(), "nothing streamed: {raw}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod made_up_tests {
+    #[test]
+    fn made_up_tool_calls_are_seen() {
+        assert!(super::made_up_tool_call(
+            "<invoke name=\"bash\">\n<parameter name=\"command\">echo skip</parameter>"
+        ));
+        assert!(!super::made_up_tool_call(
+            r#"{"say":"Typing <b>","act":{"act":"type","text":"x"}}"#
+        ));
     }
 }

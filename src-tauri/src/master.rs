@@ -2029,6 +2029,7 @@ impl Master {
             "voice_do_stop" => Ok(json!({"stopped": crate::screen_loop::stop()})),
             "voice_do_answer" => Ok(json!({"taken": crate::screen_loop::answer(b(args, "yes"))})),
             "voice_do_status" => Ok(crate::screen_loop::status()),
+            "voice_do_last" => Ok(crate::screen_loop::last()),
             // S6: a web search for the voice, with the service and key the user chose (Settings, Voice).
             "voice_search" => {
                 let provider = self.voice_settings()["search"].as_str().unwrap_or("").to_string();
