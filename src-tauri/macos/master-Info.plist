@@ -20,5 +20,9 @@
   <true/>
   <key>LSMinimumSystemVersion</key>
   <string>11.0</string>
+  <!-- The voice helper started by the background master: macOS asks for the microphone on its behalf with this text
+       (without it macOS stops the helper when it opens the microphone). Same text as src-tauri/Info.plist. -->
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Jagnar listens for its name and for what you say to it, when you turn the voice on. What it hears stays on this Mac unless you choose a cloud listener.</string>
 </dict>
 </plist>

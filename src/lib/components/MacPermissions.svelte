@@ -14,6 +14,8 @@
     mac: boolean;
     screenRecording?: boolean;
     accessibility?: boolean;
+    /** The voice's microphone: allowed, denied, restricted, not_asked or unknown. */
+    microphone?: string;
     program?: string;
     name?: string;
     folder?: string;
@@ -83,6 +85,15 @@
       }
     }, "Jagnar's background part started again and read the permissions anew.");
   }
+
+  const MIC: Record<string, string> = {
+    allowed: "on",
+    denied: "turned off",
+    restricted: "blocked",
+    not_asked: "not asked yet",
+  };
+  const micOn = $derived(st?.microphone === "allowed");
+  const micOff = $derived(st?.microphone === "denied" || st?.microphone === "restricted");
 
   const PAGES = [
     {
@@ -172,6 +183,55 @@
     </section>
   {/each}
 
+  {#if st.microphone && st.microphone !== "unknown"}
+    <section class="perm">
+      <h3>
+        <span class="mark" class:on={micOn} class:wait={!micOn && !micOff}>{micOn ? "✓" : micOff ? "✗" : "–"}</span>
+        Microphone
+        <span class="muted small">{MIC[st.microphone] ?? st.microphone}, only the voice needs it</span>
+      </h3>
+      <p class="muted">
+        Jagnar needs it to hear its name and what you say, when the voice is on (Settings, Voice). The screen jobs above
+        work without it.
+      </p>
+      {#if st.microphone === "not_asked"}
+        <p class="muted">
+          Nothing to do now: the first time the voice listens, macOS asks whether <strong>Jagnar</strong> may use the
+          microphone. Press <strong>Allow</strong>.
+        </p>
+      {:else if st.microphone === "denied"}
+        <ol>
+          <li>
+            Press <strong>Open the macOS page</strong> below (or: Apple menu, System Settings, Privacy & Security,
+            Microphone).
+          </li>
+          <li>
+            Turn on the switch next to <strong>Jagnar</strong> (and <strong>{name}</strong> if it is listed too: that is
+            Jagnar's background part, which listens while no window is open).
+          </li>
+          <li>Turn the voice off and on again in Settings, Voice, then press <strong>Check again</strong> here.</li>
+        </ol>
+        <div class="bar">
+          <button
+            type="button"
+            class="btn primary"
+            disabled={busy}
+            onclick={() =>
+              void act(
+                () => call("mac_permissions_open", { which: "microphone" }),
+                `The Microphone page is open on ${place}.`,
+              )}>Open the macOS page</button
+          >
+        </div>
+      {:else if st.microphone === "restricted"}
+        <p class="muted">
+          A profile installed on this Mac (by a school or company) or Screen Time blocks the microphone. Whoever manages
+          the Mac can lift it; Jagnar cannot.
+        </p>
+      {/if}
+    </section>
+  {/if}
+
   <div class="bar">
     <button type="button" class="btn" disabled={busy} onclick={() => void act(load, "Checked.")}>Check again</button>
     {#if !allOn}
@@ -229,6 +289,9 @@
   }
   .mark.on {
     color: #30a46c;
+  }
+  .mark.wait {
+    color: var(--qx-text-secondary);
   }
   ol {
     margin: 6px 0 8px;

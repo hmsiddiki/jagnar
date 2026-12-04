@@ -386,6 +386,12 @@ impl Voice {
         settings: &Value,
         on_heard_alone: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<(), String> {
+        // A Mac that refused the microphone: say so instead of listening to silence (a test sound file needs none).
+        if std::env::var_os("JAGNAR_VOICE_TEST_WAV").is_none_or(|w| w.is_empty())
+            && let Some(why) = crate::mac_permissions::microphone_refused()
+        {
+            return Err(why);
+        }
         let mut c = Command::new(helper_path(data));
         c.arg("run")
             .arg("--models")

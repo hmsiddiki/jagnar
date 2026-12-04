@@ -89,6 +89,11 @@ pub fn folder_name(source: bool) -> String {
     }
 }
 
+/// The installed copy's running master: where it listens with its token, and its state. Copied, a test build would
+/// find that master alive and use it instead of its own (Mac 2026-12-05: the test window attached to the installed
+/// core). master.lock is in SKIP already.
+const RUNNING_MASTER: [&str; 3] = ["master.json", "master-state.json", "master-restarting"];
+
 /// A test build's first start: its folders begin as a copy of the installed copy's data (from wherever that data
 /// lives), so it has the projects and settings to try things on. Answers a note for the user, or None when there was
 /// nothing to do. A copy that fails leaves an empty start, which works too.
@@ -108,6 +113,9 @@ pub fn seed_from_installed(test: &Defaults, installed: &Defaults) -> Option<Stri
     let _ = std::fs::remove_file(test.base.join(POINTER));
     // Nor its backups settings: a test build backs up into its own folder, never pruning the installed copy's backups.
     let _ = std::fs::remove_file(test.base.join("backups.json"));
+    for f in RUNNING_MASTER {
+        let _ = std::fs::remove_file(test.base.join(f));
+    }
     Some(match data.and(web) {
         Ok(()) => format!(
             "This test build keeps its own data, started as a copy of {}.",
@@ -689,6 +697,11 @@ mod test_build_tests {
         };
         std::fs::create_dir_all(&installed.base).unwrap();
         std::fs::write(installed.base.join("jagnar.db"), b"db").unwrap();
+        // The installed copy's running master: its address, token and state are not this build's (Mac 2026-12-05: a
+        // test window attached to the installed core through the copied master.json).
+        for f in RUNNING_MASTER {
+            std::fs::write(installed.base.join(f), b"{\"pid\":1}").unwrap();
+        }
         std::fs::create_dir_all(installed.webview.as_ref().unwrap()).unwrap();
         std::fs::write(
             installed.webview.as_ref().unwrap().join("Local State"),
@@ -699,6 +712,10 @@ mod test_build_tests {
         assert!(note.contains("own data"));
         assert_eq!(std::fs::read(test.base.join("jagnar.db")).unwrap(), b"db");
         assert!(test.webview.as_ref().unwrap().join("Local State").exists());
+        for f in RUNNING_MASTER {
+            assert!(!test.base.join(f).exists(), "{f} was copied");
+            assert!(installed.base.join(f).exists(), "{f} left the installed copy");
+        }
         // Never again: the test build's data is its own from now on.
         std::fs::write(installed.base.join("jagnar.db"), b"newer").unwrap();
         assert!(seed_from_installed(&test, &installed).is_none());

@@ -5,6 +5,10 @@
 //! in Finder, and Jagnar says so in the Inbox when one is missing.
 //!
 //! The program that needs them is this master (on a Mac: Jagnar Master, inside Jagnar.app's Helpers folder).
+//!
+//! The voice adds a third, the Microphone: macOS asks for it itself the first time the voice helper listens (on behalf
+//! of the app that started it, with the text in its Info.plist); the page shows its state and, once it was refused,
+//! how to turn it on. It is not part of the screen's two and never raises the Inbox item: only the voice needs it.
 
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -44,6 +48,7 @@ pub fn status() -> Value {
             "mac": true,
             "screenRecording": record,
             "accessibility": access,
+            "microphone": microphone(),
             "program": p.display().to_string(),
             "name": listed_name(&p),
             "folder": p.parent().map(|f| f.display().to_string()).unwrap_or_default(),
@@ -56,12 +61,64 @@ pub fn status() -> Value {
     }
 }
 
-/// Opens macOS's own page for one allow ("screen" or "accessibility").
+/// The microphone's state for this program: "allowed", "denied", "restricted" (a profile or parental control blocks
+/// it), "not_asked" (macOS asks the first time the voice listens), or "unknown" (not a Mac, or macOS did not say).
+/// Asks macOS nothing.
+pub fn microphone() -> &'static str {
+    #[cfg(all(target_os = "macos", feature = "desktop"))]
+    {
+        use objc2::msg_send;
+        use objc2::runtime::{AnyClass, AnyObject};
+        #[link(name = "AVFoundation", kind = "framework")]
+        unsafe extern "C" {
+            static AVMediaTypeAudio: &'static AnyObject;
+        }
+        let Some(class) = AnyClass::get(c"AVCaptureDevice") else {
+            return "unknown";
+        };
+        // SAFETY: a class method that only reads the state; AVMediaTypeAudio is AVFoundation's own constant.
+        let state: isize = unsafe { msg_send![class, authorizationStatusForMediaType: AVMediaTypeAudio] };
+        return microphone_word(state);
+    }
+    #[allow(unreachable_code)]
+    {
+        let _ = microphone_word;
+        "unknown"
+    }
+}
+
+/// AVAuthorizationStatus in words.
+fn microphone_word(state: isize) -> &'static str {
+    match state {
+        0 => "not_asked",
+        1 => "restricted",
+        2 => "denied",
+        3 => "allowed",
+        _ => "unknown",
+    }
+}
+
+/// Why the voice cannot listen on this Mac (None when it may, or macOS will ask): the voice says it instead of
+/// listening to silence.
+pub fn microphone_refused() -> Option<String> {
+    match microphone() {
+        "denied" => Some(
+            "macOS does not let Jagnar use the microphone. Settings, Mac permissions shows how to turn it on.".into(),
+        ),
+        "restricted" => Some(
+            "The microphone is blocked on this Mac by a profile or by Screen Time, so Jagnar cannot listen.".into(),
+        ),
+        _ => None,
+    }
+}
+
+/// Opens macOS's own page for one allow ("screen", "accessibility" or "microphone").
 pub fn open_page(which: &str) -> Result<(), String> {
     let anchor = match which {
         "screen" => "Privacy_ScreenCapture",
         "accessibility" => "Privacy_Accessibility",
-        _ => return Err("Which page: screen or accessibility?".into()),
+        "microphone" => "Privacy_Microphone",
+        _ => return Err("Which page: screen, accessibility or microphone?".into()),
     };
     if !cfg!(target_os = "macos") {
         return Err("These pages are on a Mac.".into());
@@ -147,5 +204,12 @@ mod tests {
         .unwrap();
         assert!(both.contains("and Accessibility (to use the mouse and keys) permissions"));
         assert!(open_page("other").is_err());
+        assert_eq!(microphone_word(0), "not_asked");
+        assert_eq!(microphone_word(2), "denied");
+        assert_eq!(microphone_word(3), "allowed");
+        assert_eq!(microphone_word(9), "unknown");
+        // The microphone never raises the screen's Inbox item.
+        let mic_off = json!({"mac": true, "screenRecording": true, "accessibility": true, "microphone": "denied"});
+        assert!(inbox_text(&mic_off).is_none());
     }
 }
