@@ -503,9 +503,17 @@ fn cursor_or(seen: &Seen) -> (i32, i32) {
         .unwrap_or((0, 0))
 }
 
-/// One look in words for the model, and the pictures (in screen order).
 /// Most characters of a part's name or value given to the model.
 const PART_TEXT: usize = 160;
+
+/// The system the screen belongs to, where its keys differ from Windows' (the acts are written as on Windows).
+const SYSTEM_NOTE: &str = if cfg!(target_os = "macos") {
+    "This computer is a Mac: shortcuts use cmd where Windows uses ctrl (cmd+l the address bar, cmd+c, cmd+v, cmd+a, \
+     cmd+t, cmd+w, cmd+q quits an app, cmd+tab switches apps, cmd+space opens Spotlight); ctrl is the Control key \
+     and alt is Option. There is no win key.\n\n"
+} else {
+    ""
+};
 
 /// A part's text as given to the model: on one line, cut to PART_TEXT characters.
 fn shown(text: &str) -> String {
@@ -517,9 +525,11 @@ fn shown(text: &str) -> String {
     }
 }
 
+/// One look in words for the model, and the pictures (in screen order).
 pub fn describe(seen: &Seen) -> (String, Vec<String>) {
     let mut t = String::new();
     let mut pictures = Vec::new();
+    t.push_str(SYSTEM_NOTE);
     t.push_str("Screens (one picture each, in this order):\n");
     for s in &seen.screens {
         let (w, h) = (

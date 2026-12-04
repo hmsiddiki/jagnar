@@ -8,8 +8,8 @@
 //! A password field's value is never read. All places are real screen pixels (the whole desktop's coordinates, which
 //! can be negative for a screen left of or above the main one).
 //!
-//! This PC (Windows) first: GDI for the pictures, UI Automation for the parts. macOS (AX) and Linux (AT-SPI) follow in
-//! Stage V's order and say so meanwhile.
+//! Windows: GDI for the pictures, UI Automation for the parts. macOS: screencapture and Accessibility (AX), in
+//! screen_mac.rs. Linux (AT-SPI) follows in Stage V's order and says so meanwhile.
 
 use serde::{Deserialize, Serialize};
 
@@ -113,7 +113,7 @@ const MAX_TEXT: usize = 300;
 /// Text as a person reads it: icon-font glyphs (private-use characters, as VS Code's icons) are left out, and long
 /// text is clipped.
 #[cfg_attr(not(all(windows, feature = "desktop")), allow(dead_code))]
-fn clip(s: &str) -> String {
+pub(crate) fn clip(s: &str) -> String {
     let s: String = s
         .chars()
         .filter(|c| !matches!(*c as u32, 0xE000..=0xF8FF | 0xF0000..=0x10FFFF))
@@ -795,18 +795,24 @@ mod imp {
     }
 }
 
-#[cfg(not(all(windows, feature = "desktop")))]
+#[cfg(all(target_os = "macos", feature = "desktop"))]
+mod imp {
+    pub use crate::screen_mac::see;
+}
+
+#[cfg(not(any(
+    all(windows, feature = "desktop"),
+    all(target_os = "macos", feature = "desktop")
+)))]
 mod imp {
     use super::{Look, Seen};
 
     pub fn see(_: &Look) -> Result<Seen, String> {
-        Err(
-            if cfg!(any(target_os = "macos", target_os = "linux")) && cfg!(feature = "desktop") {
-                "Seeing the screen works on Windows so far; this system comes next.".into()
-            } else {
-                "This Jagnar has no screen to see (a server without a desktop).".into()
-            },
-        )
+        Err(if cfg!(target_os = "linux") && cfg!(feature = "desktop") {
+            "Seeing the screen works on Windows so far; this system comes next.".into()
+        } else {
+            "This Jagnar has no screen to see (a server without a desktop).".into()
+        })
     }
 }
 

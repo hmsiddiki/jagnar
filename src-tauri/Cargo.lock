@@ -2419,6 +2419,8 @@ dependencies = [
  "argon2",
  "base64 0.23.1",
  "chacha20poly1305",
+ "core-foundation 0.10.1",
+ "core-graphics",
  "dbus-secret-service",
  "ed25519-dalek",
  "flate2",

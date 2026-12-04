@@ -18,7 +18,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [features]
 # The desktop app with its window. Without it, only the master without a window is built (for a Linux server).
 default = ["desktop"]
-desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-opener", "dep:tauri-plugin-dialog", "dep:keyring", "dep:tauri-plugin-process", "dep:tauri-plugin-single-instance", "dep:tauri-plugin-deep-link", "dep:tauri-plugin-window-state", "dep:windows", "dep:webview2-com", "dep:notify-rust", "dep:tray-icon", "dep:tao", "dep:png", "dep:arboard", "dep:security-framework", "dep:dbus-secret-service", "dep:objc2-app-kit", "dep:objc2-foundation", "dep:webkit2gtk", "dep:spellbook"]
+desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-opener", "dep:tauri-plugin-dialog", "dep:keyring", "dep:tauri-plugin-process", "dep:tauri-plugin-single-instance", "dep:tauri-plugin-deep-link", "dep:tauri-plugin-window-state", "dep:windows", "dep:webview2-com", "dep:notify-rust", "dep:tray-icon", "dep:tao", "dep:png", "dep:arboard", "dep:security-framework", "dep:dbus-secret-service", "dep:objc2-app-kit", "dep:objc2-foundation", "dep:core-graphics", "dep:core-foundation", "dep:webkit2gtk", "dep:spellbook"]
 
 [[bin]]
 name = "jagnar"
@@ -134,6 +134,9 @@ security-framework = { version = "3", optional = true }
 # The spelling fixes in Jagnar's menu come from NSSpellChecker (same versions as Tauri's).
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSSpellChecker"], optional = true }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSArray", "NSRange", "NSObjCRuntime"], optional = true }
+# Stage V on the Mac: the screen's windows, mouse and keys (CoreGraphics) and the Accessibility parts (same versions as Tauri's).
+core-graphics = { version = "0.25", optional = true }
+core-foundation = { version = "0.10", optional = true }
 
 # jagnar-move (R3, one-off): lists the Secret Service items keyring stored under the old name.
 [target.'cfg(target_os = "linux")'.dependencies]

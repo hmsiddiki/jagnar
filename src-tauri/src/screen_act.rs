@@ -731,7 +731,15 @@ mod imp {
     }
 }
 
-#[cfg(not(all(windows, feature = "desktop")))]
+#[cfg(all(target_os = "macos", feature = "desktop"))]
+mod imp {
+    pub use crate::screen_mac::act;
+}
+
+#[cfg(not(any(
+    all(windows, feature = "desktop"),
+    all(target_os = "macos", feature = "desktop")
+)))]
 mod imp {
     use super::Act;
     use serde_json::Value;
