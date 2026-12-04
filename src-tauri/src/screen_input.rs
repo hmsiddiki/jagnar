@@ -6,6 +6,7 @@
 //! as ctrl+c; plain typing is never put together from them: what was typed is read from the fields afterwards, and
 //! never from a password field).
 
+#[cfg_attr(not(feature = "desktop"), allow(unused_imports))]
 use serde_json::{Value, json};
 
 /// The keys a lesson notes, by name.
