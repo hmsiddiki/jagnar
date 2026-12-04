@@ -77,7 +77,6 @@ unsafe extern "C" {
 const SCROLL_LINES: u32 = 1;
 
 const ON_SCREEN_ONLY: u32 = 1;
-const INCLUDING_WINDOW: u32 = 8;
 const EXCLUDE_DESKTOP: u32 = 16;
 const AX_POINT: u32 = 1;
 const AX_SIZE: u32 = 2;
@@ -210,7 +209,8 @@ impl Ax {
             AXUIElementCopyMultipleAttributeValues(self.0, names.as_concrete_TypeRef(), 0, &mut out)
         };
         if err != 0 || out.is_null() {
-            return vec![None; names.len() as usize];
+            // Some programs (WebKit's web parts) refuse the batch: one attribute at a time then.
+            return names.iter().map(|n| self.get(&n.to_string())).collect();
         }
         // SAFETY: we own the returned array.
         let arr: CFArray<CFType> = unsafe { CFArray::wrap_under_create_rule(out) };
@@ -631,6 +631,14 @@ fn windows() -> (Vec<Window>, HashMap<u64, AxWindow>) {
             }
         }
     }
+    // When the focused window is not matched as an object (TextEdit), the front app's frontmost window is the one
+    // (the list is front first here).
+    if focused_id.is_none() {
+        focused_id = list
+            .iter()
+            .find(|w| w.pid as i32 == focused_pid && !w.minimized)
+            .map(|w| w.id);
+    }
     for w in &mut list {
         if let Some(a) = axw.get(&w.id) {
             if w.title.is_empty() {
@@ -771,6 +779,7 @@ unsafe extern "C" {
 /// Plain words for an Accessibility role, as Windows' parts are named (so the voice reads both the same way).
 pub fn role_word(role: &str, subrole: &str) -> &'static str {
     match (role, subrole) {
+        ("AXCheckBox", "AXToggle") => "button",
         (_, "AXSwitch") | ("AXCheckBox", _) => "check box",
         (_, "AXTabButton") => "tab item",
         (_, "AXSearchField") => "edit",
@@ -918,7 +927,27 @@ fn walk(
     if name.trim().is_empty() {
         name = s(10);
     }
+    // A window's own buttons have no title: their kind names them.
+    if name.trim().is_empty() {
+        name = match subrole.as_str() {
+            "AXCloseButton" => "Close",
+            "AXMinimizeButton" => "Minimize",
+            "AXZoomButton" => "Zoom",
+            "AXFullScreenButton" => "Full screen",
+            _ => "",
+        }
+        .to_string();
+    }
+    let toggle = subrole == "AXToggle";
     let (value, state) = match word {
+        _ if toggle => (
+            String::new(),
+            match raw_value.as_str() {
+                "1" => Some("on".to_string()),
+                "0" => Some("off".to_string()),
+                _ => None,
+            },
+        ),
         "check box" | "radio button" | "tab item" => (
             String::new(),
             match raw_value.as_str() {
@@ -1416,7 +1445,16 @@ static BEFORE_ZOOM: Mutex<Option<HashMap<u64, Rect>>> = Mutex::new(None);
 
 /// The owner pid and Accessibility element of a window by its number.
 fn find_window(id: u64) -> Result<(i32, String, Ax), String> {
-    let info = window_list(INCLUDING_WINDOW, id as u32);
+    // Every window (a minimized one is not in the on-screen list), the one with this number.
+    let info: Vec<_> = window_list(EXCLUDE_DESKTOP, 0)
+        .into_iter()
+        .filter(|d| {
+            d.find(cfs("kCGWindowNumber"))
+                .and_then(|v| v.downcast::<CFNumber>())
+                .and_then(|n| n.to_i64())
+                == Some(id as i64)
+        })
+        .collect();
     let pid = info
         .first()
         .and_then(|d| {
@@ -1435,6 +1473,30 @@ fn find_window(id: u64) -> Result<(i32, String, Ax), String> {
         .map(|(_, w)| w)
         .ok_or("That window cannot be reached (it has no Accessibility window).")?;
     Ok((pid, app_name, w))
+}
+
+/// Places (and sizes) a window: place first, then size; a window still settling drops a change made too soon, so
+/// both are set again after a moment until they hold (three tries). Whether the place held.
+fn set_frame(w: &Ax, x: i32, y: i32, size: Option<(i32, i32)>) -> bool {
+    let place = ax_point(f64::from(x), f64::from(y));
+    for _ in 0..3 {
+        w.set("AXPosition", &place);
+        pause(120);
+        if let Some((wd, ht)) = size {
+            w.set("AXSize", &ax_size(f64::from(wd), f64::from(ht)));
+            pause(120);
+        }
+        if w.frame().is_some_and(|f| f.x == x && f.y == y) {
+            // The size once more after a moment: it may still have been cut by the old place (macOS keeps the
+            // height above the Dock, so the size itself cannot be checked).
+            if let Some((wd, ht)) = size {
+                pause(150);
+                w.set("AXSize", &ax_size(f64::from(wd), f64::from(ht)));
+            }
+            return true;
+        }
+    }
+    false
 }
 
 fn window(
@@ -1494,15 +1556,19 @@ fn window(
                 .unwrap_or_else(|e| e.into_inner())
                 .get_or_insert_with(HashMap::new)
                 .insert(id, r);
-            // The menu bar stays visible at the top of each screen.
-            const MENU_BAR: i32 = 25;
-            w.set(
-                "AXPosition",
-                &ax_point(f64::from(screen.x), f64::from(screen.y + MENU_BAR)),
-            );
-            w.set(
-                "AXSize",
-                &ax_size(f64::from(screen.width), f64::from(screen.height - MENU_BAR)),
+            // The menu bar stays visible at the top of each screen (its real height: macOS refuses a place under
+            // it, and its height differs between Macs).
+            let menu_bar = app
+                .element("AXMenuBar")
+                .and_then(|b| b.frame())
+                .map(|r| r.height)
+                .filter(|h| (20..=60).contains(h))
+                .unwrap_or(30);
+            set_frame(
+                &w,
+                screen.x,
+                screen.y + menu_bar,
+                Some((screen.width, screen.height - menu_bar)),
             );
             Ok(format!("Maximized \"{title}\"."))
         }
@@ -1517,8 +1583,7 @@ fn window(
                 .as_mut()
                 .and_then(|m| m.remove(&id))
             {
-                w.set("AXPosition", &ax_point(f64::from(r.x), f64::from(r.y)));
-                w.set("AXSize", &ax_size(f64::from(r.width), f64::from(r.height)));
+                set_frame(&w, r.x, r.y, Some((r.width, r.height)));
             }
             Ok(format!("Restored \"{title}\"."))
         }
@@ -1526,11 +1591,8 @@ fn window(
             let (Some(x), Some(y)) = (x, y) else {
                 return Err("Moving a window needs x and y.".into());
             };
-            if !w.set("AXPosition", &ax_point(f64::from(x), f64::from(y))) {
-                return Err(format!("\"{title}\" could not be moved."));
-            }
-            if let (Some(wd), Some(ht)) = (width, height) {
-                w.set("AXSize", &ax_size(f64::from(wd), f64::from(ht)));
+            if !set_frame(&w, x, y, width.zip(height)) {
+                return Err(format!("\"{title}\" could not be moved there."));
             }
             Ok(format!("Moved \"{title}\" to {x},{y}."))
         }
@@ -1601,6 +1663,7 @@ mod tests {
         assert_eq!(role_word("AXTextField", "AXSearchField"), "edit");
         assert_eq!(role_word("AXRadioButton", "AXTabButton"), "tab item");
         assert_eq!(role_word("AXCheckBox", "AXSwitch"), "check box");
+        assert_eq!(role_word("AXCheckBox", "AXToggle"), "button");
         assert_eq!(role_word("AXLink", ""), "hyperlink");
         assert_eq!(role_word("AXStaticText", ""), "text");
         assert_eq!(role_word("AXRow", "AXOutlineRow"), "tree item");
