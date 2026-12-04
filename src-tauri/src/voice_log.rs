@@ -236,9 +236,122 @@ pub fn parse_learned(raw: &str) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
+/// How many misheard words are kept (the newest win).
+pub const MISHEARD_KEPT: usize = 40;
+
+/// Whether the user turned on learning the words they are misheard on (Settings, Voice; off by default, owner
+/// 2026-12-04: an option, never a rule; a better microphone or headset is the first fix).
+pub fn learns_misheard(settings: &serde_json::Value) -> bool {
+    settings["learn_misheard"].as_bool().unwrap_or(false)
+}
+
+/// What the listener wrote and what the user meant, from the learning's reply:
+/// `{"misheard":[{"heard":"pay speed","meant":"PageSpeed"}]}`, read leniently. Pairs that are the same word, too long,
+/// or look like a secret are left out.
+pub fn parse_misheard(raw: &str) -> Vec<(String, String)> {
+    let (Some(from), Some(to)) = (raw.find('{'), raw.rfind('}')) else {
+        return Vec::new();
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw[from..=to]) else {
+        return Vec::new();
+    };
+    let fit = |s: &str| {
+        let s = s.trim();
+        (!s.is_empty() && s.chars().count() <= 60 && !crate::plan::guidance::looks_secret(s))
+            .then(|| s.to_string())
+    };
+    v["misheard"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|e| {
+                    let heard = fit(e["heard"].as_str()?)?;
+                    let meant = fit(e["meant"].as_str()?)?;
+                    (!heard.eq_ignore_ascii_case(&meant)).then_some((heard, meant))
+                })
+                .take(10)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The kept misheard words with new pairs added: a pair for words already kept replaces the old one (the newest
+/// meaning wins); at most [`MISHEARD_KEPT`]. Gives the list and how many pairs were new.
+pub fn merge_misheard(
+    kept: &serde_json::Value,
+    new: &[(String, String)],
+) -> (serde_json::Value, usize) {
+    let mut list: Vec<(String, String)> = kept
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|e| {
+                    Some((
+                        e["heard"].as_str()?.to_string(),
+                        e["meant"].as_str()?.to_string(),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut added = 0;
+    for (heard, meant) in new {
+        let had = list.len();
+        list.retain(|(h, _)| !h.eq_ignore_ascii_case(heard));
+        if list.len() == had {
+            added += 1;
+        }
+        list.push((heard.clone(), meant.clone()));
+    }
+    let skip = list.len().saturating_sub(MISHEARD_KEPT);
+    let out = list
+        .into_iter()
+        .skip(skip)
+        .map(|(heard, meant)| serde_json::json!({"heard": heard, "meant": meant}))
+        .collect();
+    (serde_json::Value::Array(out), added)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn misheard_words_are_read_kept_and_replaced() {
+        let raw = r#"note {"learned":[],"misheard":[{"heard":"pay speed","meant":"PageSpeed"},
+            {"heard":"Jagger","meant":"Jagnar"},{"heard":"same","meant":"Same"},{"heard":"","meant":"x"},
+            {"heard":"my key","meant":"sk-abcdefghijklmnopqrstuvwxyz0123456789"}]}"#;
+        let pairs = parse_misheard(raw);
+        assert_eq!(
+            pairs,
+            vec![
+                ("pay speed".to_string(), "PageSpeed".to_string()),
+                ("Jagger".to_string(), "Jagnar".to_string())
+            ]
+        );
+        assert!(parse_misheard("no json").is_empty());
+        let kept = serde_json::json!([{"heard": "jagger", "meant": "Jaguar"}, {"heard": "vivaldy", "meant": "Vivaldi"}]);
+        let (list, added) = merge_misheard(&kept, &pairs);
+        assert_eq!(added, 1, "Jagger replaced the old pair, pay speed is new");
+        assert_eq!(
+            list,
+            serde_json::json!([
+                {"heard": "vivaldy", "meant": "Vivaldi"},
+                {"heard": "pay speed", "meant": "PageSpeed"},
+                {"heard": "Jagger", "meant": "Jagnar"}
+            ])
+        );
+        let many: Vec<(String, String)> = (0..50)
+            .map(|i| (format!("w{i}"), format!("m{i}")))
+            .collect();
+        let (list, _) = merge_misheard(&list, &many);
+        assert_eq!(list.as_array().unwrap().len(), MISHEARD_KEPT);
+        assert_eq!(list[MISHEARD_KEPT - 1]["heard"], "w49");
+        assert!(!learns_misheard(&serde_json::json!({})));
+        assert!(learns_misheard(
+            &serde_json::json!({"learn_misheard": true})
+        ));
+    }
 
     fn tmp(name: &str) -> PathBuf {
         let d =

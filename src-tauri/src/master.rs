@@ -2126,10 +2126,14 @@ impl Master {
                     .filter(|e| e.part() == "me")
                     .map(|e| e.title)
                     .collect();
+                let settings = self.voice_settings();
                 Ok(json!({
                     "lines": crate::voice_log::lines(&turns),
                     "last": turns.last().map(|t| t.t).unwrap_or(0),
                     "known": known,
+                    // Misheard words are looked for only when the user turned that on (Settings, Voice).
+                    "misheard": crate::voice_log::learns_misheard(&settings),
+                    "knownMisheard": settings["misheard"],
                 }))
             }
             // The learning's findings: suggestions in About me (the user keeps or deletes them in Memory).
@@ -2140,8 +2144,22 @@ impl Master {
                         added += 1;
                     }
                 }
+                // Misheard words: kept (the user sees and deletes them in Settings, Voice) only while that is on.
+                let mut settings = self.voice_settings();
+                let mut misheard = 0;
+                if crate::voice_log::learns_misheard(&settings) {
+                    let pairs = crate::voice_log::parse_misheard(&s(args, "raw"));
+                    if !pairs.is_empty() {
+                        let (list, new) = crate::voice_log::merge_misheard(&settings["misheard"], &pairs);
+                        settings["misheard"] = list;
+                        let mut keep = serde_json::Map::new();
+                        keep.insert(crate::voice::SETTINGS_KEY.into(), settings);
+                        crate::settings::set_many(&self.db, &keep)?;
+                        misheard = new;
+                    }
+                }
                 crate::voice_log::mark_learned(&self.dir, args["last"].as_i64().unwrap_or_else(crate::store::now))?;
-                Ok(json!({"added": added}))
+                Ok(json!({"added": added, "misheard": misheard}))
             }
             // What About me says (kept entries only), as short lines for the voice.
             "voice_about_me" => {

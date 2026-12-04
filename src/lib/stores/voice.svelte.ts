@@ -61,7 +61,14 @@ export type VoiceSettings = {
   log?: boolean;
   /** How many days the log keeps (30 by default). */
   log_days?: number;
+  /** Learn the words the listener mishears for the user (off by default; owner 2026-12-04: an option, never a rule). */
+  learn_misheard?: boolean;
+  /** The misheard words learned so far (the user sees and deletes them in Settings, Voice). */
+  misheard?: Misheard[];
 };
+
+/** A word the listener wrote wrongly for the user, and what they meant. */
+export type Misheard = { heard: string; meant: string };
 
 /** One turn kept in the voice's log (voice_log.rs). */
 export type LoggedTurn = { t: number; heard: string; listener: string; route: string; said: string };
@@ -114,8 +121,30 @@ export function recallLines(turns: LoggedTurn[]): string {
     .join("\n");
 }
 
-/** What the learning asks: facts about the user and how they work, for About me. */
-export const LEARN_SYSTEM = `You read a log of a user's talks with Jagnar, their voice assistant, and note lasting things about the user that help Jagnar work for them: how they work, their habits, which apps, browsers and sites they use, names they use for things, words the speech listener often mishears for them and what they meant, and their preferences. Only what the log clearly shows, and only things that stay true; never one-off requests, passwords, keys, account numbers or other secrets, never anything about other people. Skip anything already in "Already known". Reply with one JSON object only: {"learned":[{"title":"short title","body":"one or two plain sentences"}]}, at most 5 items, or {"learned":[]} when there is nothing new.`;
+/**
+ * What the learning asks: facts about the user and how they work, for About me. Misheard words are looked for only
+ * when the user turned that on (Settings, Voice; owner 2026-12-04: an option, never a rule); off, nothing about how
+ * the user speaks is learned.
+ */
+export function learnSystem(misheard: boolean): string {
+  return `You read a log of a user's talks with Jagnar, their voice assistant, and note lasting things about the user that help Jagnar work for them: how they work, their habits, which apps, browsers and sites they use, names they use for things, and their preferences. Only what the log clearly shows, and only things that stay true; never one-off requests, passwords, keys, account numbers or other secrets, never anything about other people. Skip anything already in "Already known". ${
+    misheard
+      ? `Also note words the speech listener wrote wrongly for this user and what they meant, only where the log makes the meaning clear (the user said it again rightly, corrected it, or Jagnar's answer shows it), never guesses; skip the ones in "Misheard already". Reply with one JSON object only: {"learned":[{"title":"short title","body":"one or two plain sentences"}],"misheard":[{"heard":"what the listener wrote","meant":"what the user meant"}]}, at most 5 learned items and 10 misheard pairs, or empty lists when there is nothing new.`
+      : `Note nothing about how the user speaks or how the listener heard them (no misheard words). Reply with one JSON object only: {"learned":[{"title":"short title","body":"one or two plain sentences"}]}, at most 5 items, or {"learned":[]} when there is nothing new.`
+  }`;
+}
+/** The learning with misheard words off (the default). */
+export const LEARN_SYSTEM = learnSystem(false);
+
+/**
+ * The words the listener mishears for the user, for the voice's prompt: only while "Learn the words I'm misheard on"
+ * is on. A hint read by meaning, never a word swap: the words may be meant as they were heard.
+ */
+export function misheardForVoice(s: Pick<VoiceSettings, "learn_misheard" | "misheard"> | undefined): string {
+  const list = s?.learn_misheard ? (s.misheard ?? []) : [];
+  if (!list.length) return "";
+  return `\nWords the listener often writes wrongly for this user (written = meant; read the user's words with these in mind, but they may mean the written words):\n${list.map((m) => `"${m.heard}" = "${m.meant}"`).join("\n")}`;
+}
 
 export type VoiceStatus = {
   /** Why voice cannot be on this computer, or null. */
@@ -733,7 +762,7 @@ class Voice {
     const [windows, aboutMe, skills] = await Promise.all([this.openWindows(), this.aboutMe(), this.skillsForVoice()]);
     const prompt = `${stay}${past ? `The talk so far:\n${past}\n\n` : ""}The user is working in: ${place || "no project"}.${chat ? `\nThe chat open on the screen, newest last (what the user and the coding agent said):\n${chat}\n` : ""}\nThe user's language: ${language}.${this.unsaid ? `\nYou were saying this out loud when the user cut in; not said yet: ${this.unsaid}` : ""}\n
 What you can open in the app (id: what it opens):
-${actionsForVoice()}${now ? `\nRunning now: ${now}` : ""}${this.found.length ? `\nFiles found just now (newest first):\n${this.found.map((f, i) => `${i + 1}. ${f}`).join("\n")}` : ""}${this.pending ? `\nYou asked the user (yes/no): ${this.pending.question}` : ""}${this.doing ? `\nWorking on the screen now (a job): ${this.doing.goal}` : ""}${windows ? `\nOpen windows on this computer now, front first (title, program):\n${windows}` : ""}${this.status?.settings.search && !facts ? "\nWeb search: set up (ask for one when fresh facts are needed)." : ""}${facts ? `\nFresh facts from a web search for this question (answer from them; do not search again):\n${facts}` : ""}${aboutMe ? `\nAbout the user (their memory):\n${aboutMe}` : ""}${skills ? `\nSkills the user taught you (name: first step):\n${skills}` : ""}${this.lesson ? "\nA lesson is on now: the user is showing you how they do a job, and you are watching." : ""}${recalled ? `\nEarlier talks from the voice's log (oldest first; answer from them, do not look back again):\n${recalled}` : ""}
+${actionsForVoice()}${now ? `\nRunning now: ${now}` : ""}${this.found.length ? `\nFiles found just now (newest first):\n${this.found.map((f, i) => `${i + 1}. ${f}`).join("\n")}` : ""}${this.pending ? `\nYou asked the user (yes/no): ${this.pending.question}` : ""}${this.doing ? `\nWorking on the screen now (a job): ${this.doing.goal}` : ""}${windows ? `\nOpen windows on this computer now, front first (title, program):\n${windows}` : ""}${this.status?.settings.search && !facts ? "\nWeb search: set up (ask for one when fresh facts are needed)." : ""}${facts ? `\nFresh facts from a web search for this question (answer from them; do not search again):\n${facts}` : ""}${aboutMe ? `\nAbout the user (their memory):\n${aboutMe}` : ""}${misheardForVoice(this.status?.settings)}${skills ? `\nSkills the user taught you (name: first step):\n${skills}` : ""}${this.lesson ? "\nA lesson is on now: the user is showing you how they do a job, and you are watching." : ""}${recalled ? `\nEarlier talks from the voice's log (oldest first; answer from them, do not look back again):\n${recalled}` : ""}
 The user says now: ${text}${
       recalled
         ? `
@@ -838,14 +867,24 @@ The user says now: ${text}${
     if (this.#learning) return;
     this.#learning = true;
     try {
-      const input = await callThisPc<{ lines: string; last: number; known: string[] } | null>("voice_log_to_learn", {});
+      const input = await callThisPc<{
+        lines: string;
+        last: number;
+        known: string[];
+        misheard?: boolean;
+        knownMisheard?: Misheard[];
+      } | null>("voice_log_to_learn", {});
       if (!input) return;
-      const prompt = `Already known:\n${input.known.map((k) => `- ${k}`).join("\n") || "(nothing)"}\n\nThe log, oldest first:\n${input.lines}`;
+      const system = learnSystem(!!input.misheard);
+      const already = input.misheard
+        ? `\n\nMisheard already:\n${(input.knownMisheard ?? []).map((m) => `- "${m.heard}" = "${m.meant}"`).join("\n") || "(nothing)"}`
+        : "";
+      const prompt = `Already known:\n${input.known.map((k) => `- ${k}`).join("\n") || "(nothing)"}${already}\n\nThe log, oldest first:\n${input.lines}`;
       let raw: string;
       try {
         if (this.status?.settings.thinker === "free") throw new Error("the free models were chosen");
         const a = await callThisPc<{ raw: string }>("voice_answer", {
-          system: LEARN_SYSTEM,
+          system,
           prompt,
           id: `learn-${Date.now()}`,
           thenListen: false,
@@ -853,7 +892,7 @@ The user says now: ${text}${
         });
         raw = a.raw;
       } catch {
-        raw = (await freeDecide(LEARN_SYSTEM, prompt)).text;
+        raw = (await freeDecide(system, prompt)).text;
       }
       await callThisPc("voice_log_learned", { raw, last: input.last });
     } catch {

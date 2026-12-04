@@ -418,6 +418,41 @@
             {/each}
           </select>
         </div>
+        <label class="row check">
+          <span>
+            <strong>Learn the words I'm misheard on</strong>
+            <span class="muted"
+              >Mishearing mostly comes from distance and the microphone: a headset, or a microphone close to you, helps
+              most. When this is on, Jagnar notes from the log which words the listener writes wrongly for you and what
+              you meant, and keeps them in mind when it reads what you say. Off: nothing about how you speak is learned.</span
+            >
+          </span>
+          <input
+            type="checkbox"
+            checked={!!s.learn_misheard}
+            onchange={(e) => set({ learn_misheard: e.currentTarget.checked })}
+          />
+        </label>
+        {#if s.misheard?.length}
+          <div class="misheard">
+            <span class="muted small"
+              >{s.learn_misheard ? "Kept in mind" : "Learned before (not used while this is off)"}: written → meant</span
+            >
+            {#each s.misheard as m (m.heard)}
+              <span class="pair"
+                >"{m.heard}" → "{m.meant}"
+                <button
+                  type="button"
+                  class="link"
+                  aria-label={`Forget "${m.heard}"`}
+                  onclick={() => set({ misheard: (s.misheard ?? []).filter((x) => x.heard !== m.heard) })}
+                  >Forget</button
+                ></span
+              >
+            {/each}
+            <button type="button" class="link" onclick={() => set({ misheard: [] })}>Forget them all</button>
+          </div>
+        {/if}
       {/if}
       <div class="row">
         <span>
@@ -734,6 +769,18 @@
 
   .check {
     cursor: pointer;
+  }
+
+  .misheard {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px 14px;
+    padding: 4px 0 8px;
+  }
+
+  .small {
+    font-size: 0.9em;
   }
 
   .muted {

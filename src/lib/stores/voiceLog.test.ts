@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { loggedSaid, parseReply, recallLines, LEARN_SYSTEM, VOICE_SYSTEM } from "./voice.svelte";
+import {
+  loggedSaid,
+  parseReply,
+  recallLines,
+  LEARN_SYSTEM,
+  VOICE_SYSTEM,
+  learnSystem,
+  misheardForVoice,
+} from "./voice.svelte";
 
 describe("the voice's log", () => {
   it("keeps what each reply did in a few words", () => {
@@ -31,5 +39,23 @@ describe("the voice's log", () => {
     expect(LEARN_SYSTEM).toContain('{"learned":[');
     expect(LEARN_SYSTEM).toMatch(/never one-off requests, passwords/);
     expect(LEARN_SYSTEM).toContain("never anything about other people");
+  });
+  it("looks for misheard words only when the user turned that on", () => {
+    expect(LEARN_SYSTEM).toContain("Note nothing about how the user speaks");
+    expect(LEARN_SYSTEM).not.toContain('"misheard":[');
+    const on = learnSystem(true);
+    expect(on).toContain('"misheard":[{"heard"');
+    expect(on).toContain("never guesses");
+    expect(on).toContain("never anything about other people");
+  });
+
+  it("tells the voice the misheard words only while the option is on", () => {
+    const misheard = [{ heard: "pay speed", meant: "PageSpeed" }];
+    expect(misheardForVoice({ learn_misheard: false, misheard })).toBe("");
+    expect(misheardForVoice({ learn_misheard: true, misheard: [] })).toBe("");
+    expect(misheardForVoice(undefined)).toBe("");
+    const line = misheardForVoice({ learn_misheard: true, misheard });
+    expect(line).toContain('"pay speed" = "PageSpeed"');
+    expect(line).toContain("they may mean the written words");
   });
 });
