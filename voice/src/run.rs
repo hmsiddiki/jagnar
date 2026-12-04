@@ -325,20 +325,27 @@ pub fn run(opts: Options) -> Result<(), String> {
         let atx = atx.clone();
         // The same cleaning as the microphone (gain, room noise), so it can be tested with a sound file.
         let mut clean = audio::Clean::new(RATE, &noise_of(&s, &models))?;
+        // Pieces of 100 ms, or what JAGNAR_VOICE_TEST_PIECE_MS says: a Mac headset gives ~10 ms pieces with no gap
+        // between them (2026-12-05: keep listening never came back after a turn there).
+        let piece_ms = std::env::var("JAGNAR_VOICE_TEST_PIECE_MS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .filter(|ms| (1..=1000).contains(ms))
+            .unwrap_or(100);
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(300));
-            let step = (RATE / 10) as usize;
+            let step = (RATE as u64 * piece_ms / 1000) as usize;
             for chunk in samples.chunks(step) {
                 if atx.send(clean.take(chunk.to_vec())).is_err() {
                     return;
                 }
-                std::thread::sleep(Duration::from_millis(100));
+                std::thread::sleep(Duration::from_millis(piece_ms));
             }
             loop {
                 if atx.send(vec![0.0; step]).is_err() {
                     return;
                 }
-                std::thread::sleep(Duration::from_millis(100));
+                std::thread::sleep(Duration::from_millis(piece_ms));
             }
         });
     }
@@ -380,6 +387,8 @@ pub fn run(opts: Options) -> Result<(), String> {
     let mut turn: u64 = 0;
     let mut heard_parts: (Vec<String>, String) = (Vec::new(), String::new());
     let mut more_since: Option<Instant> = None;
+    // When the loop last looked at the clock-driven things (quiet, keep listening, resting the models).
+    let mut ticked = Instant::now();
 
     emit(json!({
         "ev": "ready",
@@ -493,26 +502,32 @@ pub fn run(opts: Options) -> Result<(), String> {
             }
         }
 
-        let msg = match rx.recv_timeout(Duration::from_millis(50)) {
-            Ok(m) => m,
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                check_quiet(&mut mode, &s);
-                if s.stay && !muted && out.is_none() && matches!(mode, Mode::Idle) {
-                    // Keep listening: back to listening whenever it is not talking or thinking.
-                    vad.reset();
-                    mode = listening("stay");
-                }
-                if matches!(mode, Mode::Idle) {
-                    ears.rest(warm);
-                    mouth.rest(warm);
-                    if !ears.is_loaded() {
-                        prints = None;
-                        stopper = None;
-                    }
-                }
-                continue;
-            }
+        let msg = match rx.recv_timeout(TICK) {
+            Ok(m) => Some(m),
+            Err(mpsc::RecvTimeoutError::Timeout) => None,
             Err(_) => return Ok(()),
+        };
+        // Every tick, also while sound keeps coming: a Mac headset sends ~10 ms pieces with no gap, so waiting for a
+        // quiet queue never came (2026-12-05: keep listening never listened again after an answer there).
+        if msg.is_none() || ticked.elapsed() >= TICK {
+            ticked = Instant::now();
+            check_quiet(&mut mode, &s);
+            if s.stay && !muted && out.is_none() && matches!(mode, Mode::Idle) {
+                // Keep listening: back to listening whenever it is not talking or thinking.
+                vad.reset();
+                mode = listening("stay");
+            }
+            if matches!(mode, Mode::Idle) {
+                ears.rest(warm);
+                mouth.rest(warm);
+                if !ears.is_loaded() {
+                    prints = None;
+                    stopper = None;
+                }
+            }
+        }
+        let Some(msg) = msg else {
+            continue;
         };
         match msg {
             Msg::Eof => return Ok(()),
@@ -866,6 +881,8 @@ fn new_out(s: &Settings, no_speaker: bool, rate: i32) -> Out {
 
 /// S3: how long a spoken answer waits for its next sentences before it ends anyway.
 const MORE_WAIT: Duration = Duration::from_secs(20);
+/// How often the loop looks at the clock-driven things, with or without sound coming in.
+const TICK: Duration = Duration::from_millis(50);
 
 const CHIME_RATE: i32 = 24000;
 
