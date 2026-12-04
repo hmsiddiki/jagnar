@@ -27,16 +27,51 @@ pub fn default_names() -> (String, String) {
 
 pub fn input_names() -> Vec<String> {
     let host = cpal::default_host();
-    host.input_devices().map(|ds| ds.map(|d| name_of(&d)).collect()).unwrap_or_default()
+    host.input_devices().map(|ds| listed(ds).into_iter().map(|(_, n)| n).collect()).unwrap_or_default()
 }
 
 pub fn output_names() -> Vec<String> {
     let host = cpal::default_host();
-    host.output_devices().map(|ds| ds.map(|d| name_of(&d)).collect()).unwrap_or_default()
+    host.output_devices().map(|ds| listed(ds).into_iter().map(|(_, n)| n).collect()).unwrap_or_default()
+}
+
+/// The devices worth choosing, each once, with the device's own name: what Settings lists and what a chosen name
+/// opens.
+fn listed(devices: impl Iterator<Item = cpal::Device>) -> Vec<(cpal::Device, String)> {
+    let all: Vec<(cpal::Device, String, String)> = devices
+        .map(|d| {
+            let id = d.id().map(|i| i.id().to_string()).unwrap_or_default();
+            let name = name_of(&d);
+            (d, id, name)
+        })
+        .collect();
+    let keep = keep_listed(cfg!(target_os = "linux"), all.iter().map(|(_, i, n)| (i.clone(), n.clone())).collect());
+    keep.into_iter()
+        .filter_map(|(id, name)| {
+            all.iter().find(|(_, i, n)| *i == id && *n == name).map(|(d, _, _)| (d.clone(), name))
+        })
+        .collect()
+}
+
+/// Linux (ALSA) gives every route to a card (hw, plughw, dmix, surround51, …) under the same name, so one laptop
+/// listed 10 microphones and 34 speakers (2026-12-05). Kept: the sound server (PipeWire or Pulse, which also reaches
+/// Bluetooth headsets), each card's own route (sysdefault, which converts formats and shares the card) and the HDMI
+/// outputs; each name once. "default" is left out: no choice already follows the system's default. Other systems
+/// list their devices as given.
+fn keep_listed(linux: bool, devices: Vec<(String, String)>) -> Vec<(String, String)> {
+    if !linux {
+        return devices;
+    }
+    let mut seen = std::collections::HashSet::new();
+    devices
+        .into_iter()
+        .filter(|(id, _)| matches!(id.split(':').next().unwrap_or(""), "pipewire" | "pulse" | "sysdefault" | "hdmi"))
+        .filter(|(_, name)| seen.insert(name.clone()))
+        .collect()
 }
 
 fn pick(devices: impl Iterator<Item = cpal::Device>, wanted: &str) -> Option<cpal::Device> {
-    devices.into_iter().find(|d| name_of(d) == wanted)
+    listed(devices).into_iter().find(|(_, n)| n == wanted).map(|(d, _)| d)
 }
 
 /// A sound stream kept on a thread of its own; dropping this ends the stream and the thread. Each device is opened
@@ -396,5 +431,59 @@ impl Playing {
 
     pub fn done(&self) -> bool {
         self.finished.load(Ordering::SeqCst) && self.queue.lock().unwrap().is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The laptop's routes (Zorin 18.1, PipeWire, 2026-12-05): `arecord -L` / `aplay -L` with cpal's descriptions.
+    fn laptop(out: bool) -> Vec<(String, String)> {
+        let card = "HDA Intel PCH, ALC257 Analog";
+        let mut v = vec![
+            ("null", "Discard all samples (playback) or generate zero samples (capture)"),
+            ("pipewire", "PipeWire Sound Server"),
+            ("default", "Default ALSA Output (currently PipeWire Media Server)"),
+            ("hw:CARD=PCH,DEV=0", card),
+            ("plughw:CARD=PCH,DEV=0", card),
+            ("sysdefault:CARD=PCH", card),
+            ("front:CARD=PCH,DEV=0", card),
+        ];
+        if out {
+            v.extend([
+                ("surround51:CARD=PCH,DEV=0", card),
+                ("hdmi:CARD=PCH,DEV=0", "HDA Intel PCH, HDMI 0"),
+                ("hdmi:CARD=PCH,DEV=1", "HDA Intel PCH, HDMI 1"),
+                ("hw:CARD=PCH,DEV=3", "HDA Intel PCH, HDMI 0"),
+                ("dmix:CARD=PCH,DEV=0", card),
+            ]);
+        } else {
+            v.push(("dsnoop:CARD=PCH,DEV=0", card));
+        }
+        v.into_iter().map(|(i, n)| (i.to_string(), n.to_string())).collect()
+    }
+
+    #[test]
+    fn linux_lists_each_real_device_once_through_its_own_route() {
+        let ins = keep_listed(true, laptop(false));
+        assert_eq!(
+            ins,
+            vec![
+                ("pipewire".to_string(), "PipeWire Sound Server".to_string()),
+                ("sysdefault:CARD=PCH".to_string(), "HDA Intel PCH, ALC257 Analog".to_string()),
+            ]
+        );
+        let outs: Vec<String> = keep_listed(true, laptop(true)).into_iter().map(|(_, n)| n).collect();
+        assert_eq!(
+            outs,
+            ["PipeWire Sound Server", "HDA Intel PCH, ALC257 Analog", "HDA Intel PCH, HDMI 0", "HDA Intel PCH, HDMI 1"]
+        );
+    }
+
+    #[test]
+    fn other_systems_list_every_device_as_given() {
+        let all = vec![("a".to_string(), "Mic".to_string()), ("b".to_string(), "Headset".to_string())];
+        assert_eq!(keep_listed(false, all.clone()), all);
     }
 }
