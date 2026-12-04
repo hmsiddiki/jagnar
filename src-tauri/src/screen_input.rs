@@ -335,7 +335,7 @@ mod imp {
     all(target_os = "linux", feature = "desktop")
 )))]
 mod imp {
-    use super::*;
+    use super::Value;
 
     pub fn poll() -> Result<Value, String> {
         Err("This machine has no screen to watch.".into())
