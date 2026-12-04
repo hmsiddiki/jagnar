@@ -86,7 +86,11 @@
     if (!lesson) return;
     const t = setInterval(() => {
       void call<typeof lesson>("skills_watch_status")
-        .then((w) => (lesson = w))
+        .then((w) => {
+          // Ended elsewhere (the voice's "I'm done"): its skill is being written; look for it.
+          if (!w && lesson && !writing) writing = { known: skills.map((x) => x.id), tries: 0 };
+          lesson = w;
+        })
         .catch(() => {});
     }, 2000);
     return () => clearInterval(t);
@@ -130,10 +134,43 @@
   }
 
   function practise(s: Skill): Promise<void> {
-    return act(
-      () => call("skills_practice", { id: s.id, language: voice.languageName() }),
-      `Practising "${s.name}" on ${place}: hands off the mouse; moving it stops the job. When it is done, check what it did and press "That run went right" if it did.`,
-    );
+    return act(async () => {
+      const st = await call<Job>("skills_practice", { id: s.id, language: voice.languageName() });
+      practice = { ...st, name: s.name };
+    }, `Practising "${s.name}" on ${place}: hands off the mouse; moving it stops the job. When it is done, check what it did and press "That run went right" if it did.`);
+  }
+
+  // A practice run is followed every 2 seconds: its step, its question (answered here), then how it ended. Without
+  // this the panel kept "Practising" and the old run count, so "That run went right" never showed.
+  type Job = { id: string; state?: string; steps?: number; asking?: string; say?: string };
+  let practice = $state<(Job & { name: string }) | null>(null);
+  $effect(() => {
+    const p = practice;
+    if (!p) return;
+    const t = setInterval(() => {
+      void call<Job | null>("voice_do_status")
+        .then(async (st) => {
+          if (practice?.id !== p.id) return;
+          if (st?.id === p.id) {
+            practice = { ...st, name: p.name };
+            return;
+          }
+          const end = await call<Job | null>("voice_do_last").catch(() => null);
+          if (practice?.id !== p.id) return;
+          practice = null;
+          note =
+            end?.id === p.id
+              ? `"${p.name}" ${end.state === "done" ? "is done" : end.state === "stopped" ? "was stopped" : "did not finish"}: ${end.say || "(it said nothing)"}${end.state === "done" ? ' If it went right, press "That run went right".' : ""}`
+              : `"${p.name}" ended.`;
+          await load();
+        })
+        .catch(() => {});
+    }, 2000);
+    return () => clearInterval(t);
+  });
+
+  function answerPractice(yes: boolean): Promise<void> {
+    return act(() => call("voice_do_answer", { yes }));
   }
 
   function startLesson(): Promise<void> {
@@ -142,9 +179,36 @@
     }, `Watching ${place}: do the job the way you always do. Talk Jagnar through it if you like ("Hey Jagnar, …"). Then press Done.`);
   }
 
+  // After Done the steps are written on the machine (seconds to a minute or two); the panel looks for the new
+  // suggestion every 2.5 seconds for up to 3 minutes and opens it. Without this it only showed after a reload.
+  let writing = $state<{ known: string[]; tries: number } | null>(null);
+  $effect(() => {
+    const w = writing;
+    if (!w) return;
+    const t = setInterval(() => {
+      void call<Skill[]>("skills_list", { suggested: true })
+        .then((all) => {
+          if (writing !== w) return;
+          const fresh = all.find((x) => x.status === "suggested" && !w.known.includes(x.id));
+          if (fresh || ++w.tries > 72) {
+            writing = null;
+            skills = all;
+            if (fresh) {
+              open = fresh.id;
+              note = `Jagnar wrote "${fresh.name}": read the steps, correct them if needed, then press Approve.`;
+            }
+          }
+        })
+        .catch(() => {});
+    }, 2500);
+    return () => clearInterval(t);
+  });
+
   function endLesson(): Promise<void> {
     return act(async () => {
+      const known = skills.map((x) => x.id);
       await call("skills_watch_stop", { name: lessonName.trim(), language: voice.languageName() });
+      writing = { known, tries: 0 };
       lesson = null;
       lessonName = "";
     }, "Jagnar is writing the steps; the skill arrives here as a suggestion, and in the Inbox.");
@@ -197,7 +261,23 @@
       >
     {/if}
   </div>
-  {#if note}<p class="muted small">{note}</p>{/if}
+  {#if practice}
+    <div class="bar">
+      <span class="live"
+        >Practising "{practice.name}" on {place}{practice.steps ? `: step ${practice.steps}` : ""}. Hands off the mouse.</span
+      >
+      <button type="button" class="btn" disabled={busy} onclick={() => void act(() => call("voice_do_stop"))}
+        >Stop</button
+      >
+    </div>
+    {#if practice.asking}
+      <div class="bar">
+        <span>{practice.asking}</span>
+        <button type="button" class="btn primary" disabled={busy} onclick={() => void answerPractice(true)}>Yes</button>
+        <button type="button" class="btn" disabled={busy} onclick={() => void answerPractice(false)}>No</button>
+      </div>
+    {/if}
+  {:else if note}<p class="muted small">{note}</p>{/if}
   {#if error}<p class="error">{error}</p>{/if}
 
   {#if draft && !draft.id}

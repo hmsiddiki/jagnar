@@ -14,15 +14,22 @@ impl Master {
         let id = s(args, "id");
         match cmd {
             "skills_list" => to(skills::list(db, b(args, "suggested"))),
-            "skills_save" => to(skills::save(
-                db,
-                &id,
-                &s(args, "name"),
-                &s(args, "steps"),
-                false,
-            )),
-            "skills_remove" => to(skills::remove(db, &id)),
-            "skills_approve" => to(skills::approve(db, &id)),
+            "skills_save" => {
+                let saved = skills::save(db, &id, &s(args, "name"), &s(args, "steps"), false)?;
+                // Saving a suggestion approves it: its "read and approve" note is done.
+                self.written_note_done(&saved.id);
+                to(Ok(saved))
+            }
+            "skills_remove" => {
+                skills::remove(db, &id)?;
+                self.written_note_done(&id);
+                to(Ok(()))
+            }
+            "skills_approve" => {
+                let out = skills::approve(db, &id)?;
+                self.written_note_done(&id);
+                to(Ok(out))
+            }
             "skills_allow" => {
                 let allow: Vec<String> = args["allow"]
                     .as_array()
@@ -183,7 +190,7 @@ impl Master {
             kind: "skill".into(),
             title,
             text,
-            key: None,
+            key: result.as_ref().ok().map(|(sk, _)| written_key(&sk.id)),
             open: Some(json!({"label": "Open Skills", "view": "tasks", "tab": "skills"})),
             form: None,
             source: Some(json!({"kind": "skill"})),
@@ -193,4 +200,16 @@ impl Master {
         }
         self.voice.tell(&ev);
     }
+
+    /// The Inbox note "Jagnar wrote a skill ... approve it" goes once that skill is approved, saved or deleted (it
+    /// stayed open after both on the laptop, 0.1.79).
+    fn written_note_done(&self, id: &str) {
+        if !id.is_empty() && crate::inbox::resolve(&self.db, &written_key(id)).unwrap_or(false) {
+            self.inbox_teller()(&json!({"change": "remove", "item": null}));
+        }
+    }
+}
+
+fn written_key(id: &str) -> String {
+    format!("skill-written:{id}")
 }

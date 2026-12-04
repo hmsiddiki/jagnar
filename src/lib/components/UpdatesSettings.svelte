@@ -37,6 +37,8 @@
           ? `${up.version} is ready. Restart to update: once no agent or plan run works here, Jagnar closes (unsaved text is kept), installs it and opens again.`
           : `${up.version} is ready. Restart to use it; the restart waits for work running there.`;
       case "waiting":
+        // For a moment nothing is named yet (the running work is still being looked at).
+        if (!up.waitingFor.trim()) return pc ? `Closing to install ${up.version}…` : `Restarting with ${up.version}…`;
         return `Update to ${up.version} waits: ${up.waitingFor} working. It goes in as soon as that ends; nothing is cut off.`;
       case "restarting":
         return pc ? `Closing to install ${up.version}…` : `Restarting with ${up.version}…`;

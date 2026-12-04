@@ -978,6 +978,32 @@ mod tests {
                 .contains("Asked you first")
                 || runs[0].to_string().contains("Asked you first")
         );
+
+        // A written lesson's "read and approve" note goes once its skill is approved, or deleted.
+        for how in ["skills_approve", "skills_remove"] {
+            let sk =
+                crate::skills::save(&m.db, "", &format!("Lesson {how}"), "1. Look.", true).unwrap();
+            let note = crate::inbox::NewItem {
+                kind_of: "info".into(),
+                kind: "skill".into(),
+                title: "Jagnar wrote a skill from your lesson".into(),
+                text: "read it".into(),
+                key: Some(format!("skill-written:{}", sk.id)),
+                open: None,
+                form: None,
+                source: None,
+            };
+            crate::inbox::add_new(&m.db, &note).unwrap();
+            let open = || {
+                call(&m, "inbox_list", json!({}))
+                    .unwrap()
+                    .to_string()
+                    .contains("Jagnar wrote a skill")
+            };
+            assert!(open());
+            call(&m, how, json!({"id": sk.id})).unwrap();
+            assert!(!open(), "{how} left the note open");
+        }
     }
 
     /// T1 + T2 on a real master: a due reminder asks in the Inbox and a snooze brings it back; a command task runs in

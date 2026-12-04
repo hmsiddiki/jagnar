@@ -750,10 +750,15 @@ pub fn install_line(install: &Value) -> Option<String> {
         "checking" => {
             Some("Checking its signature, and that it starts on this machine.".to_string())
         }
-        "waiting" => Some(format!(
-            "Waiting: {} working. The update goes in as soon as it ends; nothing is cut off. (Ctrl+C leaves; the master still puts it in then, and its Inbox has a note.)",
-            is_or_are(install["waitingFor"].as_str().unwrap_or("work"))
-        )),
+        "waiting" => {
+            // A build already "ready" is set to waiting before running work is looked at, so for a moment nothing is
+            // named (0.1.77 -> 0.1.78 on Linux printed "Waiting:  are working"): say nothing until it is.
+            let what = install["waitingFor"].as_str().unwrap_or("").trim();
+            (!what.is_empty()).then(|| format!(
+                "Waiting: {} working. The update goes in as soon as it ends; nothing is cut off. (Ctrl+C leaves; the master still puts it in then, and its Inbox has a note.)",
+                is_or_are(what)
+            ))
+        }
         "restarting" => Some("Swapping it in and restarting the service.".to_string()),
         _ => None,
     }
@@ -1272,6 +1277,7 @@ mod tests {
                 .unwrap()
                 .starts_with("Waiting: 2 agent sessions and 1 plan run are working.")
         );
+        assert_eq!(install_line(&i("waiting", "")), None);
         assert_eq!(install_line(&i("failed", "")), None);
         assert_eq!(progress_text(5 << 20, 10 << 20), "50% of 10.0 MB");
         assert_eq!(progress_text(3 << 19, 0), "1.5 MB");

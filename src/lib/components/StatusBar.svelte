@@ -302,7 +302,9 @@
     {:else if masterUpdate.state === "waiting"}
       <span
         class="item static"
-        title="Update to {masterUpdate.version} waits: {masterUpdate.waitingFor} on {where}. It goes in as soon as that ends; nothing is cut off."
+        title={masterUpdate.waitingFor.trim()
+          ? `Update to ${masterUpdate.version} waits: ${masterUpdate.waitingFor} on ${where}. It goes in as soon as that ends; nothing is cut off.`
+          : `Update to ${masterUpdate.version} goes in on ${where} now.`}
       >
         <LoaderCircle size={12} class="spin" />
         <span>Update waits for running work</span>
