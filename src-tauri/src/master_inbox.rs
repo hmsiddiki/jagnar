@@ -134,6 +134,7 @@ impl Master {
         if self.home_install_answered(item)
             || self.reminder_answered(item)
             || self.agent_job_answered(item)
+            || self.task_start_answered(item)
         {
             return;
         }

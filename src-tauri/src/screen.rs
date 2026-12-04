@@ -201,6 +201,8 @@ pub fn here(op: &str, args: &serde_json::Value) -> Result<serde_json::Value, Str
             see(&look).and_then(|s| serde_json::to_value(s).map_err(|e| e.to_string()))
         }
         "act" => crate::screen_act::act(args),
+        // K4: the owner's hands now, for a lesson (screen_input.rs).
+        "input" => crate::screen_input::poll(),
         other => Err(format!("The screen cannot \"{other}\".")),
     }
 }

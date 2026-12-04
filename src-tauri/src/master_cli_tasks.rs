@@ -18,6 +18,7 @@ const USAGE: &str = "Usage: jagnar-master task list
        jagnar-master task add --plan <file> [--steps 2-4] [--budget <$>] [--no-check] [--plan <next> …]
                               --project <name or id> [time options as above]
        jagnar-master task add --agent \"<what to do>\" [--budget <$>] [--project <name or id>] [time options]
+       jagnar-master task add --screen \"<what to do on the screen>\" [--skill <skill name>] [time options]
        jagnar-master task run | stop | pause | resume | rm | history <number or id>
        jagnar-master task snooze <number or id> <time>
 A time is 18:30, 45m, 2h, 1d or 2026-12-04 09:00. A task with no time runs only when asked (task run).
@@ -30,8 +31,10 @@ type Flags = Vec<(String, String)>;
 
 /// The value after each `--flag` (a flag may repeat), the words that are not flags, and refused unknown flags.
 fn flags(args: &[String]) -> Result<(Flags, Vec<String>), String> {
-    const VALUED: [&str; 16] = [
+    const VALUED: [&str; 18] = [
         "--data",
+        "--screen",
+        "--skill",
         "--remind",
         "--command",
         "--plan",
@@ -159,6 +162,14 @@ fn typed_jobs(set: &[(String, String)]) -> Result<Vec<Value>, String> {
                 jobs.push(json!({"kind": "plan", "projectId": "", "file": v, "check": true}))
             }
             "--agent" => jobs.push(json!({"kind": "agent", "projectId": "", "prompt": v})),
+            "--screen" => jobs.push(json!({"kind": "screen", "goal": v})),
+            "--skill" => {
+                let j = jobs
+                    .last_mut()
+                    .filter(|j| j["kind"] == "screen")
+                    .ok_or("--skill goes after the --screen it belongs to.")?;
+                j["skill"] = json!(v);
+            }
             "--steps" => {
                 let j = last
                     .filter(|j| j["kind"] == "plan")
@@ -219,7 +230,7 @@ pub fn new_task(set: &[(String, String)], now: i64, zone: &TimeZone) -> Result<V
         (None, false) => ("task", Value::Array(jobs)),
         (None, true) => {
             return Err(format!(
-                "What should it do? --remind <text>, or --command, --plan or --agent.\n{USAGE}"
+                "What should it do? --remind <text>, or --command, --plan, --agent or --screen.\n{USAGE}"
             ));
         }
     };
@@ -621,6 +632,33 @@ mod tests {
         assert!(!needs_project(
             &new_task(&set(&[("--command", "x")]), NOW, &z).unwrap()
         ));
+    }
+
+    #[test]
+    fn a_screen_job_takes_its_skill() {
+        let z = TimeZone::UTC;
+        let t = new_task(
+            &set(&[
+                ("--screen", "order the weekly list"),
+                ("--skill", "Weekly order"),
+                ("--daily", "09:00"),
+            ]),
+            NOW,
+            &z,
+        )
+        .unwrap();
+        assert_eq!(
+            t["jobs"],
+            json!([{"kind": "screen", "goal": "order the weekly list", "skill": "Weekly order"}])
+        );
+        assert!(!needs_project(&t));
+        // The job it is checked against: a screen job reads back, with no project.
+        let task: crate::tasks::NewTask = serde_json::from_value(t).unwrap();
+        assert!(
+            matches!(&task.jobs[0], crate::tasks::Job::Screen { skill, .. } if skill == "Weekly order")
+        );
+        assert!(new_task(&set(&[("--skill", "x"), ("--screen", "g")]), NOW, &z).is_err());
+        assert!(new_task(&set(&[("--command", "x"), ("--skill", "y")]), NOW, &z).is_err());
     }
 
     #[test]

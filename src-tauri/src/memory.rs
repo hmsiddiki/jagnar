@@ -14,7 +14,11 @@ use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
-pub const KINDS: [&str; 6] = ["rule", "style", "fact", "decision", "solution", "example"];
+/// "skill" (Stage K): a workflow the owner taught Jagnar (skills.rs); kept here so it follows the account, but never
+/// given to agents as a note.
+pub const KINDS: [&str; 7] = [
+    "rule", "style", "fact", "decision", "solution", "example", "skill",
+];
 /// The parts of the memory: "me" (About me), "project" (This project), "tools" (Tools and models).
 pub const PARTS: [&str; 3] = ["me", "project", "tools"];
 const MAX_TITLE: usize = 200;
@@ -370,7 +374,8 @@ pub fn slice(
     budget: usize,
     count: bool,
 ) -> Result<Slice, String> {
-    let all = list(db, project, false)?;
+    let mut all = list(db, project, false)?;
+    all.retain(|e| e.kind != "skill");
     let mut chosen: Vec<&Entry> = Vec::new();
     let mut always: Vec<&Entry> = all
         .iter()
@@ -592,6 +597,7 @@ pub fn approve(db: &Db, ids: &[String]) -> usize {
 /// write the owner's questions: This project's entries first, then the account's, within `budget` characters.
 pub fn project_lines(db: &Db, project: &str, budget: usize) -> Vec<String> {
     let mut all = list(db, Some(project), false).unwrap_or_default();
+    all.retain(|e| e.kind != "skill");
     all.sort_by_key(|e| e.is_account());
     let mut used = 0;
     let mut out = vec![];

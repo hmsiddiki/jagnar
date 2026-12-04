@@ -69,6 +69,17 @@ pub enum Job {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         budget: Option<f64>,
     },
+    /// K5: a job on this machine's screen (V3), said in words. `skill`: a skill the owner taught (by name);
+    /// `steps`: this task's own training (task-bound: not a voice skill). When it is due and the owner is at the
+    /// computer, Jagnar asks first (start now, in 10 minutes, or skip this time).
+    #[serde(rename = "screen")]
+    Screen {
+        goal: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        skill: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        steps: String,
+    },
 }
 
 fn yes() -> bool {
@@ -230,6 +241,17 @@ fn checked(t: &NewTask, now: i64) -> Result<NewTask, String> {
                     return Err(bad("A budget is an amount of dollars."));
                 }
             }
+            Job::Screen { goal, skill, steps } => {
+                *goal = goal.trim().to_string();
+                *skill = skill.trim().to_string();
+                *steps = steps.trim().to_string();
+                if goal.is_empty() || goal.len() > MAX_TEXT {
+                    return Err(bad("Say what to do on the screen (up to 8000 characters)."));
+                }
+                if steps.chars().count() > crate::skills::MAX_STEPS {
+                    return Err(bad("The task's own steps are too long."));
+                }
+            }
             Job::Agent {
                 project_id,
                 prompt,
@@ -256,7 +278,7 @@ fn checked(t: &NewTask, now: i64) -> Result<NewTask, String> {
     }
     if t.kind == "task" && reminds > 0 {
         return Err(bad(
-            "A task's jobs are commands, plans and agent work; a message at a time is a reminder.",
+            "A task's jobs are commands, plans, agent work and screen jobs; a message at a time is a reminder.",
         ));
     }
     if t.title.trim().is_empty() {
@@ -264,6 +286,9 @@ fn checked(t: &NewTask, now: i64) -> Result<NewTask, String> {
             Job::Remind { text } => text.clone(),
             Job::Command { command, .. } => command.clone(),
             Job::Plan { file, .. } => format!("Run {file}"),
+            Job::Screen { goal, .. } => {
+                goal.lines().next().unwrap_or("").chars().take(80).collect()
+            }
             Job::Agent { prompt, .. } => prompt
                 .lines()
                 .next()

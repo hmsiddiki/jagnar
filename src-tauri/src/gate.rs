@@ -105,6 +105,7 @@ pub fn feature_of(cmd: &str, args: &Value) -> Option<Feature> {
             Some(Feature::Voice)
         }
         "voice_admin" if args["on"] == true => Some(Feature::Voice),
+        "skills_practice" | "skills_watch_start" | "skills_watch_stop" => Some(Feature::Voice),
         "voice_set" if args["values"]["on"] == true => Some(Feature::Voice),
         "tasks_add" | "tasks_update" | "tasks_run_now" | "tasks_resume" | "tasks_snooze"
         | "tasks_sending_test" | "tasks_restart" => Some(Feature::Tasks),

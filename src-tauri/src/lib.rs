@@ -72,6 +72,7 @@ pub mod runs;
 pub mod screen;
 pub mod screen_act;
 pub mod screen_helper;
+pub mod screen_input;
 #[cfg(all(target_os = "linux", feature = "desktop"))]
 pub mod screen_linux;
 pub mod screen_loop;
@@ -83,6 +84,8 @@ pub mod settings;
 pub mod setup_copy;
 pub mod sign_in_start;
 pub mod sink;
+pub mod skill_watch;
+pub mod skills;
 pub mod snapshots;
 pub mod startup;
 pub mod store;

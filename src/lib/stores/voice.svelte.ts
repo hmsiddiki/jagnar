@@ -74,7 +74,15 @@ export function loggedSaid(r: VoiceReply): string {
     case "fail":
       return r.say;
     case "screen":
-      return `screen job: ${r.goal}`;
+      return `screen job: ${r.goal}${r.skill ? ` (skill: ${r.skill})` : ""}`;
+    case "lesson":
+      return "lesson started";
+    case "note":
+      return "lesson note";
+    case "lesson_end":
+      return `lesson ended${r.name ? `: ${r.name}` : ""}`;
+    case "lesson_cancel":
+      return "lesson dropped";
     case "pc":
       return `${r.act} ${r.target}`;
     case "app":
@@ -142,7 +150,12 @@ export type ScreenJob = {
   asking: string;
   secs: number;
   say?: string;
+  /** Stage K: the skill the job follows. */
+  skill?: { id: string; name: string } | null;
 };
+
+/** K4: a lesson ("watch me") going on, as skill_watch.rs tells it. */
+export type Lesson = { id: string; secs: number; lines: number };
 
 export type OpenWindow = { title: string; app: string; minimized?: boolean };
 
@@ -376,6 +389,15 @@ class Voice {
         this.state = "off";
         void this.refresh();
         break;
+      case "lesson": {
+        // K4: a lesson started, is being written, or ended; the written skill is said once.
+        const st = String(e.state ?? "");
+        if (st === "watching") this.lesson = (e.lesson as Lesson) ?? { id: "", secs: 0, lines: 0 };
+        else this.lesson = null;
+        if ((st === "written" || st === "failed") && typeof e.say === "string" && e.say)
+          void this.speak(e.say, false).catch(() => {});
+        break;
+      }
       case "do": {
         // V3: a job on the screen told a step; a question waits for the user's yes or no in words.
         const job = e as unknown as ScreenJob;
@@ -491,16 +513,63 @@ class Voice {
   pending: { act: PcAct | "screen"; target: string; question: string } | null = null;
   /** V3: the job on the screen now, or null. */
   doing = $state<ScreenJob | null>(null);
+  /** K4: the lesson going on now ("watch me"), or null. */
+  lesson = $state<Lesson | null>(null);
+
+  /** The user's speaking language as a name ("English"). */
+  languageName(): string {
+    const code = this.status?.settings.speak_lang || "en";
+    return SPEAK_LANGS.find(([c]) => c === code)?.[1] ?? "English";
+  }
 
   /** V3: starts a job on the screen (look, act, look until the goal is met), in the user's speaking language. */
-  doOnScreen(goal: string): Promise<ScreenJob> {
-    const code = this.status?.settings.speak_lang || "en";
-    const language = SPEAK_LANGS.find(([c]) => c === code)?.[1] ?? "English";
+  doOnScreen(goal: string, skill = ""): Promise<ScreenJob> {
     return callThisPc<ScreenJob>("voice_do", {
       goal,
-      language,
+      skill,
+      language: this.languageName(),
       ...screenReaderArgs(this.status?.settings.screen_reader ?? ""),
     }).then((j) => (this.doing = j));
+  }
+
+  /** K4: starts a lesson on This PC: Jagnar notes what the user does until they say they are done. */
+  startLesson(): Promise<Lesson> {
+    return callThisPc<Lesson>("skills_watch_start", {}).then((l) => (this.lesson = l));
+  }
+
+  /** K4: the user's words during a lesson, kept as a note for the steps. */
+  noteLesson(text: string): Promise<unknown> {
+    return callThisPc("skills_watch_note", { text });
+  }
+
+  /** K4: ends the lesson; the steps are written on This PC and arrive as a suggested skill. */
+  endLesson(name = ""): Promise<{ writing: boolean; lines: number }> {
+    this.lesson = null;
+    return callThisPc<{ writing: boolean; lines: number }>("skills_watch_stop", {
+      name,
+      language: this.languageName(),
+      ...screenReaderArgs(this.status?.settings.screen_reader ?? ""),
+    });
+  }
+
+  /** K4: ends the lesson without writing anything. */
+  cancelLesson(): Promise<unknown> {
+    this.lesson = null;
+    return callThisPc("skills_watch_cancel", {});
+  }
+
+  #skills = { at: 0, text: "" };
+
+  /** The skills the user taught, as lines for the model (fetched at most once a minute). */
+  async skillsForVoice(): Promise<string> {
+    if (Date.now() - this.#skills.at < 60_000) return this.#skills.text;
+    try {
+      const lines = await callThisPc<string[]>("skills_voice", {});
+      this.#skills = { at: Date.now(), text: lines.map((l) => `- ${l}`).join("\n") };
+    } catch {
+      this.#skills = { at: Date.now(), text: "" };
+    }
+    return this.#skills.text;
   }
 
   /**
@@ -661,10 +730,10 @@ class Voice {
     const stay = this.status?.settings.stay
       ? `Keep listening is on: you hear everything said near the computer, without "Hey Jagnar". If these words are not meant for you (talk with someone else, a call, reading aloud, the TV, a half word or noise), reply {"do":"ignore"}.\n`
       : "";
-    const [windows, aboutMe] = await Promise.all([this.openWindows(), this.aboutMe()]);
+    const [windows, aboutMe, skills] = await Promise.all([this.openWindows(), this.aboutMe(), this.skillsForVoice()]);
     const prompt = `${stay}${past ? `The talk so far:\n${past}\n\n` : ""}The user is working in: ${place || "no project"}.${chat ? `\nThe chat open on the screen, newest last (what the user and the coding agent said):\n${chat}\n` : ""}\nThe user's language: ${language}.${this.unsaid ? `\nYou were saying this out loud when the user cut in; not said yet: ${this.unsaid}` : ""}\n
 What you can open in the app (id: what it opens):
-${actionsForVoice()}${now ? `\nRunning now: ${now}` : ""}${this.found.length ? `\nFiles found just now (newest first):\n${this.found.map((f, i) => `${i + 1}. ${f}`).join("\n")}` : ""}${this.pending ? `\nYou asked the user (yes/no): ${this.pending.question}` : ""}${this.doing ? `\nWorking on the screen now (a job): ${this.doing.goal}` : ""}${windows ? `\nOpen windows on this computer now, front first (title, program):\n${windows}` : ""}${this.status?.settings.search && !facts ? "\nWeb search: set up (ask for one when fresh facts are needed)." : ""}${facts ? `\nFresh facts from a web search for this question (answer from them; do not search again):\n${facts}` : ""}${aboutMe ? `\nAbout the user (their memory):\n${aboutMe}` : ""}${recalled ? `\nEarlier talks from the voice's log (oldest first; answer from them, do not look back again):\n${recalled}` : ""}
+${actionsForVoice()}${now ? `\nRunning now: ${now}` : ""}${this.found.length ? `\nFiles found just now (newest first):\n${this.found.map((f, i) => `${i + 1}. ${f}`).join("\n")}` : ""}${this.pending ? `\nYou asked the user (yes/no): ${this.pending.question}` : ""}${this.doing ? `\nWorking on the screen now (a job): ${this.doing.goal}` : ""}${windows ? `\nOpen windows on this computer now, front first (title, program):\n${windows}` : ""}${this.status?.settings.search && !facts ? "\nWeb search: set up (ask for one when fresh facts are needed)." : ""}${facts ? `\nFresh facts from a web search for this question (answer from them; do not search again):\n${facts}` : ""}${aboutMe ? `\nAbout the user (their memory):\n${aboutMe}` : ""}${skills ? `\nSkills the user taught you (name: first step):\n${skills}` : ""}${this.lesson ? "\nA lesson is on now: the user is showing you how they do a job, and you are watching." : ""}${recalled ? `\nEarlier talks from the voice's log (oldest first; answer from them, do not look back again):\n${recalled}` : ""}
 The user says now: ${text}${
       recalled
         ? `
@@ -672,7 +741,7 @@ The user says now: ${text}${
         : ""
     }`;
     // S5: decided here when sure, with no model call.
-    const here = facts || recalled ? null : await this.decideHere(text);
+    const here = facts || recalled || this.lesson ? null : await this.decideHere(text);
     if (here) {
       if (here.do === "answer") this.history.push({ user: text, said: here.say });
       if (here.do === "end") this.unsaid = "";
@@ -824,7 +893,11 @@ export type VoiceReply =
   | { do: "chat"; message: string }
   | { do: "app"; action: string; say: string }
   | { do: "pc"; act: PcAct; target: string; say: string }
-  | { do: "screen"; goal: string; say: string }
+  | { do: "screen"; goal: string; say: string; skill?: string }
+  | { do: "lesson"; say: string }
+  | { do: "note" }
+  | { do: "lesson_end"; name: string; say: string }
+  | { do: "lesson_cancel"; say: string }
   | { do: "confirm"; yes: boolean }
   | { do: "search"; query: string }
   | { do: "recall"; query: string }
@@ -859,6 +932,9 @@ If they cut in with something new, answer that; when something is still not said
 {"do":"screen","goal":"...","say":"..."} for anything the user wants done on the computer that needs looking at the screen, clicking, typing or reading: using an app or a website, filling a form, writing or reading an email or message, changing a setting, reading out what is on the screen, anything a person could do at this computer with the mouse and keyboard. Also use "screen" whenever the user names the app to do it in ("in Vivaldi", "in Chrome", "in Excel"), and whenever the thing may already be open (a window below shows that app or that site): switching to an open tab or window, reading it, or opening it in a named app; the screen job first checks what is open and uses an open tab or window instead of opening another. goal is the whole task in plain words with every detail the user gave (names, text to type, where, which app); say is a very short line in the user's language that you start and that they should keep hands off the mouse for a moment. Never say you cannot do something a person could do on screen: give it to the screen as a job. Use "pc" only for a plain open or find with no app named and nothing related open.
 You can see the screen: "Open windows" below lists every window open now, and a screen job looks at and uses everything on the screen. Never say you cannot see the user's screen.
 While a job on the screen is running (below), "stop" or the like is {"do":"end"}; a new task for the screen replaces it.
+When one of "Skills the user taught you" (below) is the way to do what they ask, add "skill":"<its exact name>" to the screen reply; the goal still carries every detail they gave this time.
+{"do":"lesson","say":"..."} when the user wants to show you how they do something so that you learn it (watch me, let me show you how I do this, learn this); say is a short line that you are watching and they can talk you through it.
+While a lesson is on (below), the user's words are notes for it: reply {"do":"note"}; when they say they have finished showing you, {"do":"lesson_end","name":"a short name for the job if they gave one, else empty","say":"..."}; to drop the lesson, {"do":"lesson_cancel","say":"..."}.
 {"do":"confirm","yes":true} or {"do":"confirm","yes":false} only when you asked the user a yes/no question (below) and this is their answer, by its meaning in any language.
 For "what is running", answer from "Running now" below.
 {"do":"search","query":"..."} only when "Web search" below says it is set up and the question needs fresh facts you cannot know (news, weather, prices, scores, today's events, anything recent); query is a short web search. Never when "Fresh facts" are given below: answer from those, naming the source in a few words.
@@ -888,7 +964,18 @@ export function parseReply(raw: string): VoiceReply {
       if (v.do === "pc" && PC_ACTS.includes(v.act as PcAct) && target)
         return { do: "pc", act: v.act as PcAct, target, say };
       const goal = typeof v.goal === "string" ? v.goal.trim() : "";
-      if (v.do === "screen" && goal) return { do: "screen", goal, say };
+      if (v.do === "screen" && goal)
+        return {
+          do: "screen",
+          goal,
+          say,
+          ...(typeof v.skill === "string" && v.skill.trim() ? { skill: v.skill.trim() } : {}),
+        };
+      if (v.do === "lesson") return { do: "lesson", say };
+      if (v.do === "note") return { do: "note" };
+      if (v.do === "lesson_end")
+        return { do: "lesson_end", name: typeof v.name === "string" ? v.name.trim() : "", say };
+      if (v.do === "lesson_cancel") return { do: "lesson_cancel", say };
       if (v.do === "confirm" && typeof v.yes === "boolean") return { do: "confirm", yes: v.yes };
       const query = typeof v.query === "string" ? v.query.trim() : "";
       if (v.do === "search" && query) return { do: "search", query };

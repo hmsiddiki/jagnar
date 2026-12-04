@@ -36,6 +36,7 @@
     type Schedule,
   } from "$lib/stores/tasks.svelte";
   import IconButton from "./IconButton.svelte";
+  import SkillsPanel from "./SkillsPanel.svelte";
   import ArrowUp from "@lucide/svelte/icons/arrow-up";
   import X from "@lucide/svelte/icons/x";
   import { api, errorText } from "$lib/api";
@@ -44,6 +45,8 @@
   let { mode }: { mode: "tasks" | "reminders" } = $props();
 
   const reminders = $derived(mode === "reminders");
+  /** K5: the active skills' names, for a screen job (from the Skills panel below). */
+  let skillNames = $state<string[]>([]);
   const place = $derived((void settings.machine, shownPlace()));
   const shown = $derived(reminders ? tasks.reminders : tasks.tasks);
   /** Reminders that came and wait for Done or Snooze, on the shown machine. */
@@ -60,8 +63,11 @@
 
   /** One job in the editor; only the fields of its kind are sent. */
   interface JobRow {
-    kind: "command" | "plan" | "agent";
+    kind: "command" | "plan" | "agent" | "screen";
     command: string;
+    goal: string;
+    skill: string;
+    ownSteps: string;
     minutes: number;
     projectId: string;
     file: string;
@@ -147,7 +153,20 @@
   const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
   function blankJob(kind: JobRow["kind"] = "command", projectId = ""): JobRow {
-    return { kind, command: "", minutes: 10, projectId, file: "", steps: "", budget: "", check: true, prompt: "" };
+    return {
+      kind,
+      command: "",
+      goal: "",
+      skill: "",
+      ownSteps: "",
+      minutes: 10,
+      projectId,
+      file: "",
+      steps: "",
+      budget: "",
+      check: true,
+      prompt: "",
+    };
   }
 
   function rowOf(j: Job): JobRow | null {
@@ -162,6 +181,8 @@
           budget: j.budget != null ? String(j.budget) : "",
           check: j.check ?? true,
         };
+      case "screen":
+        return { ...blankJob("screen"), goal: j.goal, skill: j.skill ?? "", ownSteps: j.steps ?? "" };
       case "agent":
         return {
           ...blankJob("agent", j.projectId),
@@ -191,6 +212,14 @@
           ...(r.steps.trim() ? { steps: r.steps.trim() } : {}),
           ...(budget !== undefined ? { budget } : {}),
           check: r.check,
+        };
+      case "screen":
+        if (!r.goal.trim()) return `Job ${n}: say what to do on the screen.`;
+        return {
+          kind: "screen",
+          goal: r.goal.trim(),
+          ...(r.skill ? { skill: r.skill } : {}),
+          ...(!r.skill && r.ownSteps.trim() ? { steps: r.ownSteps.trim() } : {}),
         };
       default:
         if (!r.prompt.trim()) return `Job ${n}: say what the agent should do.`;
@@ -541,8 +570,9 @@
                 <option value="command">Command</option>
                 <option value="plan">Plan</option>
                 <option value="agent">Agent work</option>
+                <option value="screen">On the screen</option>
               </select>
-              {#if r.kind !== "command"}
+              {#if r.kind === "plan" || r.kind === "agent"}
                 <select bind:value={r.projectId} aria-label="Job {i + 1} project">
                   {#if r.kind === "agent"}
                     <option value="">no project (its own folder)</option>
@@ -614,6 +644,34 @@
                 on
                 {place}.</span
               >
+            {:else if r.kind === "screen"}
+              <textarea
+                bind:value={r.goal}
+                rows="2"
+                maxlength="8000"
+                placeholder="What to do on the screen, in your words (for example: open the shop's orders page and read me the new ones)"
+              ></textarea>
+              <div class="row">
+                <label class="check"
+                  >Skill <select bind:value={r.skill} aria-label="Job {i + 1} skill">
+                    <option value="">none</option>
+                    {#if r.skill && !skillNames.includes(r.skill)}<option value={r.skill}>{r.skill}</option>{/if}
+                    {#each skillNames as s (s)}<option value={s}>{s}</option>{/each}
+                  </select></label
+                >
+              </div>
+              {#if !r.skill}
+                <textarea
+                  bind:value={r.ownSteps}
+                  rows="3"
+                  maxlength="3600"
+                  placeholder="This task's own steps (optional; only this task uses them, the voice does not)"
+                ></textarea>
+              {/if}
+              <span class="muted small"
+                >When it is due and you are using the computer, it asks first in the Inbox: start now, in 10 minutes, or
+                skip this time. Payments are always left to you.</span
+              >
             {:else}
               <textarea
                 bind:value={r.prompt}
@@ -628,14 +686,16 @@
           </div>
         {/each}
         <div class="row">
-          {#each [["command", "Command"], ["plan", "Plan"], ["agent", "Agent work"]] as [k, label] (k)}
+          {#each [["command", "Command"], ["plan", "Plan"], ["agent", "Agent work"], ["screen", "On the screen"]] as [k, label] (k)}
             <button
               type="button"
               class="btn"
               onclick={() =>
                 form &&
-                (form.jobs = [...form.jobs, blankJob(k as JobRow["kind"], k === "command" ? "" : form.projectId)])}
-              ><Plus size={13} /> {label}</button
+                (form.jobs = [
+                  ...form.jobs,
+                  blankJob(k as JobRow["kind"], k === "command" || k === "screen" ? "" : form.projectId),
+                ])}><Plus size={13} /> {label}</button
             >
           {/each}
         </div>
@@ -788,6 +848,7 @@
       </p>
     {/if}
   {/each}
+  {#if !reminders}<SkillsPanel onnames={(n) => (skillNames = n)} />{/if}
 </div>
 
 <style>

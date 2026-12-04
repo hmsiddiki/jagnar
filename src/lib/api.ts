@@ -384,7 +384,7 @@ export interface PickedElement {
 /** An entry of the user's memory (Milestone 17). */
 export interface MemoryEntry {
   id: string;
-  kind: "rule" | "style" | "fact" | "decision" | "solution" | "example";
+  kind: "rule" | "style" | "fact" | "decision" | "solution" | "example" | "skill";
   /**
    * About me ("me") and Tools and models ("tools") are account memory and travel through the memory disk; This project
    * ("project") stays on the machine that has the project (24z3 D8).

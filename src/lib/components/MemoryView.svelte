@@ -28,6 +28,7 @@
     { id: "decision", label: "Decision", hint: "A choice made, and why" },
     { id: "solution", label: "Solution", hint: "How a problem was solved" },
     { id: "example", label: "Example", hint: "An approved example to follow" },
+    { id: "skill", label: "Skill", hint: "A job you taught Jagnar (Tasks, Skills); never sent to agents" },
   ];
 
   const PARTS: { id: MemoryEntry["part"]; label: string; hint: string }[] = [

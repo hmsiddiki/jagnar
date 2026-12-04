@@ -15,7 +15,9 @@ export type Job =
   /** T3: a project's plan, run as the terminal starts it (several in a row are a plan list). */
   | { kind: "plan"; projectId: string; file: string; steps?: string; budget?: number; check?: boolean }
   /** T3: agent work said in words, done by the agent alone under the run rules (no plan); projectId "" = no project. */
-  | { kind: "agent"; projectId: string; prompt: string; budget?: number };
+  | { kind: "agent"; projectId: string; prompt: string; budget?: number }
+  /** K5: a job on the machine's screen; `skill`: a skill's name; `steps`: this task's own training. */
+  | { kind: "screen"; goal: string; skill?: string; steps?: string };
 
 /** One line for a job in the list: the command, "plan PLAN.md 2-4", or the agent words' first line. */
 export function jobText(j: Job): string {
@@ -24,6 +26,11 @@ export function jobText(j: Job): string {
       return j.command;
     case "plan":
       return `plan ${j.file}${j.steps ? ` (steps ${j.steps})` : ""}`;
+    case "screen": {
+      const line = j.goal.split(/\r?\n/)[0] ?? "";
+      const how = j.skill ? ` (skill: ${j.skill})` : j.steps ? " (own steps)" : "";
+      return `screen${how}: ${line.length > 80 ? `${line.slice(0, 79)}…` : line}`;
+    }
     case "agent": {
       const line = j.prompt.split("\n")[0] ?? "";
       return `agent: ${line.length > 80 ? `${line.slice(0, 79)}…` : line}`;

@@ -267,6 +267,14 @@ impl Master {
 
     /// The jobs in order, stopping at the first that fails; the run's report goes to the history and the Inbox.
     fn task_work(&self, t: &Task, late: bool, by: &str) {
+        // K5: a task with a screen job, due while the owner is at the computer, asks first (the screen is theirs).
+        if by == "timer"
+            && t.jobs.iter().any(|j| matches!(j, Job::Screen { .. }))
+            && owner_at_computer()
+        {
+            self.ask_to_start(t, late);
+            return;
+        }
         let started = tasks::now_ms();
         let Ok(run) = tasks::start_run(&self.db, &t.id, started, late, by) else {
             return;
@@ -332,6 +340,13 @@ impl Master {
                 } => {
                     let label = format!("plan {file}");
                     match self.task_plan(t, project_id, file, steps.as_deref(), *budget, *check) {
+                        Ok((good, text)) => (good, label, text),
+                        Err(e) => (false, label, e),
+                    }
+                }
+                Job::Screen { goal, skill, steps } => {
+                    let label = "screen job".to_string();
+                    match self.task_screen(t, goal, skill, steps) {
                         Ok((good, text)) => (good, label, text),
                         Err(e) => (false, label, e),
                     }
@@ -436,6 +451,180 @@ impl Master {
             }
         }
         true
+    }
+}
+
+/// K5: the owner used the mouse or keys in the last 2 minutes (a screen task asks before it takes the screen).
+fn owner_at_computer() -> bool {
+    crate::screen::run("input", &json!({}))
+        .ok()
+        .and_then(|v| v["idleMs"].as_i64())
+        .is_some_and(|ms| ms < 120_000)
+}
+
+impl Master {
+    /// K5: the Inbox question a due screen task asks while the owner is at the computer.
+    fn ask_to_start(&self, t: &Task, late: bool) {
+        let item = crate::inbox::NewItem {
+            kind_of: "answer".into(),
+            kind: "task".into(),
+            title: format!("Time for: {}", t.title),
+            text: format!(
+                "{}This task works on the screen, and you are using the computer. Start it now (hands off the mouse while it works), in 10 minutes, or skip it this time.",
+                if late {
+                    "Late (the machine was off at its time). "
+                } else {
+                    ""
+                }
+            ),
+            key: Some(format!("task-start:{}", t.id)),
+            open: Some(json!({"label": "Open Tasks", "view": "tasks"})),
+            form: Some(json!({"choices": [
+                {"id": "start", "label": "Start now"},
+                {"id": "snooze10", "label": "In 10 minutes"},
+                {"id": "skip", "label": "Skip this time"},
+            ]})),
+            source: Some(json!({"kind": "task-start", "taskId": t.id})),
+        };
+        if let Ok((added, new)) = crate::inbox::add_new(&self.db, &item) {
+            self.inbox_teller()(&json!({"change": "add", "item": added, "new": new}));
+        }
+        if let Ok(run) = tasks::start_run(&self.db, &t.id, tasks::now_ms(), late, "timer") {
+            let note = "Asked you first: you were using the computer.";
+            let _ = tasks::end_run(
+                &self.db,
+                &run,
+                None,
+                &json!([{"job": "", "ok": true, "text": note}]),
+                note,
+            );
+        }
+    }
+
+    /// The owner's answer to "Time for ...": start now, in 10 minutes, or skip. True when the item was one.
+    pub(super) fn task_start_answered(&self, item: &crate::inbox::InboxItem) -> bool {
+        let Some(src) = item.source.as_ref().filter(|s| s["kind"] == "task-start") else {
+            return false;
+        };
+        let Some(id) = src["taskId"].as_str() else {
+            return true;
+        };
+        let Ok(Some(t)) = tasks::get(&self.db, id) else {
+            return true;
+        };
+        let choice = item
+            .answer
+            .as_ref()
+            .and_then(|a| a["choice"].as_str())
+            .unwrap_or("");
+        match choice {
+            "start" => {
+                if let Some(me) = self.me.get().and_then(std::sync::Weak::upgrade) {
+                    me.task_run(t, false, "owner");
+                }
+            }
+            "snooze10" if tasks::snooze(&self.db, id, tasks::now_ms() + 10 * 60_000).is_ok() => {
+                self.tasks_changed();
+            }
+            _ => {}
+        }
+        true
+    }
+
+    /// K5: a screen job of a task: the screen loop with the skill (or the task's own steps), waited for to its end.
+    fn task_screen(
+        &self,
+        t: &Task,
+        goal: &str,
+        skill: &str,
+        steps: &str,
+    ) -> Result<(bool, String), String> {
+        let skill = if !skill.trim().is_empty() {
+            Some(crate::skills::find(&self.db, skill)?.ok_or_else(|| {
+                format!(
+                    "There is no active skill named \"{}\" any more.",
+                    skill.trim()
+                )
+            })?)
+        } else if !steps.trim().is_empty() {
+            // Task-bound training: used for this task only, never offered to the voice.
+            Some(crate::skills::Skill {
+                id: String::new(),
+                name: t.title.clone(),
+                steps: steps.to_string(),
+                allow: vec![],
+                runs: 0,
+                proven: 0,
+                status: "active".into(),
+                source: "user".into(),
+                updated_at: 0,
+            })
+        } else {
+            None
+        };
+        let thinker = crate::screen_loop::Thinker::from_args(&self.screen_reader_args())?;
+        let (tx, rx) = std::sync::mpsc::channel::<Value>();
+        let tx = std::sync::Mutex::new(tx);
+        let language = self.voice_settings()["speak_lang"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
+        self.screen_job(
+            goal,
+            &language,
+            thinker,
+            skill,
+            Box::new(move |st| {
+                let _ = tx
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .send(st.clone());
+            }),
+        )?;
+        let end = loop {
+            match rx.recv_timeout(Duration::from_secs(2)) {
+                Ok(v) => break v,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    if self.task_stopped(&t.id) {
+                        crate::screen_loop::stop();
+                    }
+                }
+                Err(_) => return Err("The screen job ended without a word.".into()),
+            }
+        };
+        let say = end["say"].as_str().unwrap_or("").to_string();
+        let story: Vec<String> = end["story"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|s| s.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let text = if story.is_empty() {
+            say.clone()
+        } else {
+            format!("{say}\n\nWhat it did:\n{}", story.join("\n"))
+        };
+        Ok((end["state"] == "done", text))
+    }
+
+    /// Who reads the screen for jobs started with no window (Settings, Voice, "Who reads the screen").
+    pub(super) fn screen_reader_args(&self) -> Value {
+        let choice = self.voice_settings()["screen_reader"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
+        if let Some(m) = choice.strip_prefix("claude:") {
+            json!({"via": "claude", "model": m})
+        } else if let Some(m) = choice.strip_prefix("local:") {
+            json!({"via": "local", "model": m})
+        } else if choice.starts_with("online:") {
+            // An online model's address lives with the window's settings: a task started with no window cannot reach it.
+            json!({"via": "online-without-window"})
+        } else {
+            json!({"via": "claude"})
+        }
     }
 }
 
@@ -720,6 +909,75 @@ mod tests {
         wait_for(|| last()["running"] == true || last()["lastOk"] != Value::Null);
         call(&m, "tasks_stop", json!({"id": t["id"]})).unwrap();
         wait_for(|| last()["running"] == false);
+    }
+
+    /// Stage K on a real master: a skill is kept and told to the voice, earns nothing before a proven run; a screen
+    /// task due while the owner is at the computer asks first, and "In 10 minutes" moves its time.
+    #[test]
+    fn skills_and_a_screen_tasks_question() {
+        let data = tempfile::tempdir().unwrap();
+        let m = Master::open(data.path()).unwrap().shared();
+        signed_in(&m);
+        let s = call(
+            &m,
+            "skills_save",
+            json!({"name": "Weekly order", "steps": "1. Open the shop."}),
+        )
+        .unwrap();
+        assert_eq!(s["status"], "active");
+        assert_eq!(
+            call(&m, "skills_voice", json!({})).unwrap(),
+            json!(["\"Weekly order\": 1. Open the shop."])
+        );
+        assert!(
+            call(
+                &m,
+                "skills_allow",
+                json!({"id": s["id"], "allow": ["send"]})
+            )
+            .unwrap_err()
+            .contains("proven")
+        );
+        let t = call(
+            &m,
+            "tasks_add",
+            json!({"task": {"title": "weekly order",
+            "jobs": [{"kind": "screen", "goal": "order the list", "skill": "Weekly order"}],
+            "schedule": {"kind": "manual"}}}),
+        )
+        .unwrap();
+        let task = crate::tasks::get(&m.db, t["id"].as_str().unwrap())
+            .unwrap()
+            .unwrap();
+        m.ask_to_start(&task, false);
+        let item = call(&m, "inbox_list", json!({}))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["title"] == "Time for: weekly order")
+            .cloned()
+            .unwrap();
+        assert_eq!(item["type"], "answer");
+        let before = crate::tasks::now_ms();
+        call(
+            &m,
+            "inbox_answer",
+            json!({"id": item["id"], "answer": {"choice": "snooze10"}}),
+        )
+        .unwrap();
+        let back = crate::tasks::get(&m.db, t["id"].as_str().unwrap())
+            .unwrap()
+            .unwrap();
+        assert!(back.next_at.unwrap() >= before + 9 * 60_000);
+        let runs = call(&m, "tasks_runs", json!({"id": t["id"]})).unwrap();
+        assert!(
+            runs[0]["summary"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Asked you first")
+                || runs[0].to_string().contains("Asked you first")
+        );
     }
 
     /// T1 + T2 on a real master: a due reminder asks in the Inbox and a snooze brings it back; a command task runs in

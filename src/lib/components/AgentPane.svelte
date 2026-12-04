@@ -435,6 +435,8 @@
 
   async function spoken(text: string, facts = "") {
     const turn = voice.turn;
+    // K4: during a lesson every word is a note for its steps (the model only decides whether it ends).
+    if (voice.lesson && !facts) void voice.noteLesson(text).catch(() => {});
     const r = await voice.respond(
       text,
       project && !project.missing ? project.name : "",
@@ -485,10 +487,46 @@
       // V3: a job on the screen (look, act, look); it tells its steps and asks in words before sending or closing.
       void voice.speak(r.say || "On it. Hands off the mouse for a moment.", false).catch(() => {});
       try {
-        await voice.doOnScreen(r.goal);
+        await voice.doOnScreen(r.goal, r.skill ?? "");
       } catch (e) {
         void voice.speak(e instanceof Error ? e.message : String(e), false).catch(() => {});
       }
+      return;
+    }
+    if (r.do === "lesson") {
+      // K4: Jagnar watches the user do a job; their words become notes, "done" ends it and the steps are written.
+      try {
+        await voice.startLesson();
+        void voice
+          .speak(
+            r.say ||
+              "I am watching. Do it the way you always do, and tell me what you do if you like. Say done when you have finished.",
+            false,
+          )
+          .catch(() => {});
+      } catch (e) {
+        void voice.speak(e instanceof Error ? e.message : String(e), false).catch(() => {});
+      }
+      return;
+    }
+    if (r.do === "note") return;
+    if (r.do === "lesson_end") {
+      try {
+        const res = await voice.endLesson(r.name);
+        void voice
+          .speak(
+            r.say || `Got it: ${res.lines} things noted. I will write the steps and show you the skill to check.`,
+            false,
+          )
+          .catch(() => {});
+      } catch (e) {
+        void voice.speak(e instanceof Error ? e.message : String(e), false).catch(() => {});
+      }
+      return;
+    }
+    if (r.do === "lesson_cancel") {
+      await voice.cancelLesson().catch(() => {});
+      void voice.speak(r.say || "OK, I dropped that lesson.", false).catch(() => {});
       return;
     }
     if (r.do === "end") {

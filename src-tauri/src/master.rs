@@ -30,6 +30,8 @@ mod cli;
 mod cli_inbox;
 #[path = "master_cli_plan.rs"]
 mod cli_plan;
+#[path = "master_cli_skills.rs"]
+mod cli_skills;
 #[path = "master_cli_status.rs"]
 mod cli_status;
 #[path = "master_cli_tasks.rs"]
@@ -45,6 +47,8 @@ mod plan_runs;
 mod server_cmds;
 #[path = "master_service.rs"]
 pub mod service;
+#[path = "master_skills.rs"]
+mod skill_cmds;
 #[path = "master_tasks.rs"]
 mod task_cmds;
 #[path = "master_watch.rs"]
@@ -52,6 +56,7 @@ pub mod watch;
 pub use cli::{pair_cli, servers_cli};
 pub use cli_inbox::inbox_cli;
 pub use cli_plan::plan_cli;
+pub use cli_skills::skills_cli;
 pub use cli_status::{projects_cli, see_cli, status_cli, update_cli, update_notice};
 pub use cli_tasks::{
     list_lines as task_list_lines, new_task as task_from_flags, tasks_cli,
@@ -1490,6 +1495,7 @@ impl Master {
             c if c.starts_with("plan_run_") => self.plan_run(c, args, stream),
             c if c.starts_with("inbox_") => self.inbox(c, args, stream),
             c if c.starts_with("tasks_") => self.tasks(c, args, stream),
+            c if c.starts_with("skills_") => self.skills_cmd(c, args),
             c if c.starts_with("voice_") => self.voice_cmd(c, args, stream),
             // Stage V: the screen helper in the signed-in session links here (screen_helper.rs).
             "screen_helper_attach" => {
@@ -2015,21 +2021,11 @@ impl Master {
             "voice_admin" => service::screen_admin(&self.dir, args.get("on").and_then(Value::as_bool)),
             // V3 Loop: a job on the screen ("goal", "language"; who reads the screen: "via" claude|local|online with
             // "model", "url", "endpoint"). Runs on its own thread; its steps come as {"ev":"do"} voice events.
+            // Stage K: "skill" names a skill the owner taught (its steps go with the job; what it earned is not asked).
             "voice_do" => {
                 let thinker = crate::screen_loop::Thinker::from_args(args)?;
-                let (speak_to, tell_to, dir) = (self.voice.clone(), self.voice.clone(), self.dir.clone());
-                let hands = crate::screen_loop::Hands {
-                    screen: Box::new(crate::screen::run),
-                    speak: Box::new(move |text, listen| {
-                        let _ = speak_to.send(&json!({"cmd": "speak", "id": format!("do{}", crate::llm::short_id()),
-                            "text": crate::voice::speakable(text), "then_listen": listen}));
-                    }),
-                    tell: Box::new(move |v| {
-                        tell_to.tell(&v);
-                    }),
-                    admin_on: Box::new(move || service::screen_admin(&dir, Some(true))),
-                };
-                crate::screen_loop::start(self.dir.clone(), &s(args, "goal"), &s(args, "language"), thinker, hands)
+                let skill = crate::skills::find(&self.db, &s(args, "skill"))?;
+                self.screen_job(&s(args, "goal"), &s(args, "language"), thinker, skill, Box::new(|_| {}))
             }
             "voice_do_stop" => Ok(json!({"stopped": crate::screen_loop::stop()})),
             "voice_do_answer" => Ok(json!({"taken": crate::screen_loop::answer(b(args, "yes"))})),
@@ -2151,7 +2147,7 @@ impl Master {
             "voice_about_me" => {
                 let lines: Vec<String> = crate::memory::list(&self.db, None, false)?
                     .into_iter()
-                    .filter(|e| e.part() == "me")
+                    .filter(|e| e.part() == "me" && e.kind != "skill")
                     .map(|e| if e.body.is_empty() { e.title } else { format!("{}: {}", e.title, e.body) })
                     .map(|l| l.chars().take(300).collect())
                     .take(40)
@@ -2160,6 +2156,58 @@ impl Master {
             }
             _ => Err(format!("This master does not know the command {cmd}.")),
         }
+    }
+
+    /// Starts a job on the screen (V3) with the voice's mouth and the windows' events; a skill's done run is counted
+    /// (Stage K). `ended` also gets the job's last status (task reports).
+    pub(crate) fn screen_job(
+        &self,
+        goal: &str,
+        language: &str,
+        thinker: crate::screen_loop::Thinker,
+        skill: Option<crate::skills::Skill>,
+        ended: Box<dyn Fn(&Value) + Send + Sync>,
+    ) -> Result<Value, String> {
+        let (speak_to, tell_to, dir, db) = (
+            self.voice.clone(),
+            self.voice.clone(),
+            self.dir.clone(),
+            self.db.clone(),
+        );
+        let hands = crate::screen_loop::Hands {
+            screen: Box::new(crate::screen::run),
+            speak: Box::new(move |text, listen| {
+                let _ = speak_to.send(
+                    &json!({"cmd": "speak", "id": format!("do{}", crate::llm::short_id()),
+                    "text": crate::voice::speakable(text), "then_listen": listen}),
+                );
+            }),
+            tell: Box::new(move |v| {
+                tell_to.tell(&v);
+            }),
+            admin_on: Box::new(move || service::screen_admin(&dir, Some(true))),
+            ended: Box::new(move |st| {
+                if st["state"] == "done"
+                    && let Some(id) = st["skill"]["id"].as_str()
+                {
+                    let _ = crate::skills::ran(&db, id);
+                }
+                ended(st);
+            }),
+        };
+        let sign_ins: Vec<String> = crate::skills::logins()
+            .iter()
+            .filter_map(|l| l["site"].as_str().map(str::to_string))
+            .collect();
+        crate::screen_loop::start(
+            self.dir.clone(),
+            goal,
+            language,
+            thinker,
+            hands,
+            skill,
+            sign_ins,
+        )
     }
 
     /// Opens Jagnar; started for a notification's item (M5a), it opens its Inbox there.
