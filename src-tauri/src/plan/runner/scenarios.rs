@@ -689,10 +689,12 @@ fn a_blocked_step_goes_to_the_inbox_the_run_waits_and_an_answer_lets_it_go_on() 
         stop_button(),
     );
     let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    while running.waiting_answers() == 0 {
+    // Step 2 goes on beside the wait and may still be finishing when the question comes.
+    while running.waiting_answers() == 0 || step(&running.now(), "2").status != RunStepStatus::Done
+    {
         assert!(
             std::time::Instant::now() < until,
-            "the run never waited for an answer"
+            "the run never waited for an answer with step 2 done"
         );
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
