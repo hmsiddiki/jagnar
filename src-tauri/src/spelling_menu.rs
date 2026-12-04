@@ -19,6 +19,8 @@ pub struct Item {
     pub enabled: bool,
 }
 
+/// The menu handed to the window (built only where WebView2 hands it over: Windows).
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Asked {
