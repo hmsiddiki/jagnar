@@ -18,7 +18,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [features]
 # The desktop app with its window. Without it, only the master without a window is built (for a Linux server).
 default = ["desktop"]
-desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-opener", "dep:tauri-plugin-dialog", "dep:keyring", "dep:tauri-plugin-process", "dep:tauri-plugin-single-instance", "dep:tauri-plugin-deep-link", "dep:tauri-plugin-window-state", "dep:windows", "dep:webview2-com", "dep:notify-rust", "dep:tray-icon", "dep:tao", "dep:png", "dep:arboard", "dep:security-framework", "dep:dbus-secret-service", "dep:objc2-app-kit", "dep:objc2-foundation", "dep:core-graphics", "dep:core-foundation", "dep:webkit2gtk", "dep:spellbook"]
+desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-opener", "dep:tauri-plugin-dialog", "dep:keyring", "dep:tauri-plugin-process", "dep:tauri-plugin-single-instance", "dep:tauri-plugin-deep-link", "dep:tauri-plugin-window-state", "dep:windows", "dep:webview2-com", "dep:notify-rust", "dep:tray-icon", "dep:tao", "dep:png", "dep:arboard", "dep:security-framework", "dep:dbus-secret-service", "dep:objc2-app-kit", "dep:objc2-foundation", "dep:core-graphics", "dep:core-foundation", "dep:dbus", "dep:x11rb", "dep:webkit2gtk", "dep:spellbook"]
 
 [[bin]]
 name = "jagnar"
@@ -144,3 +144,6 @@ dbus-secret-service = { version = "4.1", features = ["crypto-rust"], optional = 
 # Spelling: WebKitGTK underlines misspelled words once asked (same version as Tauri's); fixes from the Hunspell dictionaries.
 webkit2gtk = { version = "2.0", optional = true }
 spellbook = { version = "0.4", optional = true }
+# Stage V on Linux: the screen, mouse and keys through X11 (RandR monitors, XTest) and the parts through AT-SPI.
+x11rb = { version = "0.13", features = ["randr", "xtest"], optional = true }
+dbus = { version = "0.9", optional = true }

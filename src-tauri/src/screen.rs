@@ -9,7 +9,7 @@
 //! can be negative for a screen left of or above the main one).
 //!
 //! Windows: GDI for the pictures, UI Automation for the parts. macOS: screencapture and Accessibility (AX), in
-//! screen_mac.rs. Linux (AT-SPI) follows in Stage V's order and says so meanwhile.
+//! screen_mac.rs. Linux (X11): the X server's image and AT-SPI, in screen_linux.rs.
 
 use serde::{Deserialize, Serialize};
 
@@ -800,19 +800,21 @@ mod imp {
     pub use crate::screen_mac::see;
 }
 
+#[cfg(all(target_os = "linux", feature = "desktop"))]
+mod imp {
+    pub use crate::screen_linux::see;
+}
+
 #[cfg(not(any(
     all(windows, feature = "desktop"),
-    all(target_os = "macos", feature = "desktop")
+    all(target_os = "macos", feature = "desktop"),
+    all(target_os = "linux", feature = "desktop")
 )))]
 mod imp {
     use super::{Look, Seen};
 
     pub fn see(_: &Look) -> Result<Seen, String> {
-        Err(if cfg!(target_os = "linux") && cfg!(feature = "desktop") {
-            "Seeing the screen works on Windows so far; this system comes next.".into()
-        } else {
-            "This Jagnar has no screen to see (a server without a desktop).".into()
-        })
+        Err("This Jagnar has no screen to see (a server without a desktop).".into())
     }
 }
 

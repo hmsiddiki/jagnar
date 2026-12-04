@@ -9,7 +9,7 @@
 //! - a locked screen, and a program run as administrator (Windows keeps it out of reach), are said plainly;
 //! - closing a window comes here only after the user said yes (the voice asks in words first, as for closing an app).
 //!
-//! This PC (Windows) first; macOS and Linux follow in Stage V's order and say so meanwhile.
+//! Windows here; macOS in screen_mac.rs, Linux (X11) in screen_linux.rs.
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -736,20 +736,22 @@ mod imp {
     pub use crate::screen_mac::act;
 }
 
+#[cfg(all(target_os = "linux", feature = "desktop"))]
+mod imp {
+    pub use crate::screen_linux::act;
+}
+
 #[cfg(not(any(
     all(windows, feature = "desktop"),
-    all(target_os = "macos", feature = "desktop")
+    all(target_os = "macos", feature = "desktop"),
+    all(target_os = "linux", feature = "desktop")
 )))]
 mod imp {
     use super::Act;
     use serde_json::Value;
 
     pub fn act(_: &Act) -> Result<Value, String> {
-        Err(if cfg!(feature = "desktop") {
-            "Using the screen works on Windows so far; this system comes next.".into()
-        } else {
-            "This Jagnar has no screen to use (a server without a desktop).".into()
-        })
+        Err("This Jagnar has no screen to use (a server without a desktop).".into())
     }
 }
 

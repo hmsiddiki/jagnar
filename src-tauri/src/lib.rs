@@ -72,6 +72,8 @@ pub mod runs;
 pub mod screen;
 pub mod screen_act;
 pub mod screen_helper;
+#[cfg(all(target_os = "linux", feature = "desktop"))]
+pub mod screen_linux;
 pub mod screen_loop;
 #[cfg(all(target_os = "macos", feature = "desktop"))]
 pub mod screen_mac;
