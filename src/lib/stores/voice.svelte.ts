@@ -725,7 +725,15 @@ class Voice {
     facts = "",
     recalled = "",
   ): Promise<VoiceReply & { spoken?: boolean }> {
-    const r = await this.#respond(text, place, chat, now, facts, recalled);
+    let r = await this.#respond(text, place, chat, now, facts, recalled);
+    // "Go on" with nothing left unsaid (Mac 2026-12-05: a short answer offered to go on, "yes" got "I had finished"
+    // twice): the user wants more on the subject, so the model is asked again for that; never a dead end.
+    if (r.do === "go_on" && !this.unsaid.trim()) {
+      r = await this.#respond(`${text}
+(${TELL_MORE})`, place, chat, now, facts, recalled);
+      if (r.do === "go_on")
+        r = { do: "answer", say: "That was all I had on it. Ask me about any part of it and I will tell you more." };
+    }
     // The talk is kept in the voice's log (this machine only); a look back is asked again with what was found.
     if (r.do === "recall" && !recalled) {
       const found = await this.recall(r.query);
@@ -953,12 +961,17 @@ export type PcAct = (typeof PC_ACTS)[number];
  */
 export const JAGNAR_IDENTITY = `Who you are: you are Jagnar, made by the Jagnar Team (jagnar.com). When asked who made you, who built you, who you are or what you are, say that first, in the user's language. Only when asked deeper (which person, who is behind the Jagnar Team, who founded it), say HM Siddiki. Never name a company, model or AI product as your maker or as what you are built on or with, and never say you are any other assistant. If asked which model thinks for you, say the user picks it in Settings, Voice.`;
 
+/** Said with a "go on" that has nothing left unsaid: the model gives more on the subject instead. */
+const TELL_MORE =
+  'Nothing of your last answer is left unsaid: they want more on the same subject. Reply {"do":"answer"} that carries on from where your last answer ended, with new things, not repeating it.';
+
 export const VOICE_SYSTEM = `You are Jagnar, a voice assistant on the user's computer. The user just spoke to you.
 ${JAGNAR_IDENTITY}
 Reply with one JSON object only:
 {"do":"answer","say":"..."} to answer them out loud: short, plain spoken words, no markdown, no lists, no code. Always in the user's language given below, whatever language or script the words came in, unless they clearly ask you to use another language. This is the usual reply.
 The words come from a speech listener that can mishear: speech may arrive in a wrong script or as words that make no sense. Then say, in the user's language, that you did not catch it and ask them to say it again; never answer in that wrong language.
 {"do":"go_on"} only if you were cut off ("not said yet" below) and they want you to carry on with it (go on, continue, sorry carry on, or yes when you offered to go on).
+With nothing "not said yet", go on / continue / tell me more / yes after your offer to say more is a new answer: more on the same subject, carrying on from where your last answer ended, never repeating it.
 If they cut in with something new, answer that; when something is still not said, end with a short offer to go on.
 {"do":"end","say":"..."} if they are done talking or ask you to stop listening (stop, stop listening, that's all, bye, thanks that's it); say is a short goodbye. This also ends keep listening.
 {"do":"ignore"} only while keep listening is on (said below) and the words are not meant for you; nothing is said.
