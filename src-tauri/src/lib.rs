@@ -41,6 +41,7 @@ pub mod local_servers;
 pub mod local_trust;
 pub mod login_path;
 pub mod lsp;
+pub mod mac_permissions;
 pub mod machine;
 pub mod master;
 pub mod master_update;

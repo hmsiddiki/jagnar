@@ -88,12 +88,12 @@ const AX_TIMEOUT: f32 = 1.0;
 /// Said when the Mac's Accessibility allow is missing (macOS shows its own question at the same time).
 pub const NEEDS_ACCESSIBILITY: &str = "Jagnar needs the Mac's Accessibility allow to use the mouse, keys and \
 windows. macOS shows its question now: in System Settings, Privacy & Security, Accessibility, turn on Jagnar Master \
-(once); then ask again.";
+(once); then ask again. Jagnar's Settings, Mac permissions shows the steps.";
 
 /// Said when the Mac's Screen Recording allow is missing.
 const NEEDS_SCREEN_RECORDING: &str = "The Mac's Screen Recording allow is missing, so the pictures show only the \
 desktop and window titles are empty. In System Settings, Privacy & Security, Screen & System Audio Recording, turn on \
-Jagnar Master (once; macOS may ask to reopen it).";
+Jagnar Master (once; macOS may ask to reopen it). Jagnar's Settings, Mac permissions shows the steps.";
 
 pub const LOCKED: &str = "The screen is locked. macOS lets no program onto the lock screen, so unlock it and Jagnar \
 goes on (while Jagnar works, it keeps the Mac awake).";
@@ -350,6 +350,12 @@ pub fn trusted() -> bool {
         unsafe { AXIsProcessTrustedWithOptions(opts.as_concrete_TypeRef()) };
     }
     false
+}
+
+/// Whether the two allows are on now (Screen Recording, Accessibility), asking macOS nothing.
+pub fn allows_now() -> (bool, bool) {
+    // SAFETY: plain queries.
+    unsafe { (CGPreflightScreenCaptureAccess(), AXIsProcessTrusted()) }
 }
 
 fn may_record() -> bool {

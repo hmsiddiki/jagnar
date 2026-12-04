@@ -39,6 +39,9 @@
   import Bell from "@lucide/svelte/icons/bell";
   import Mic from "@lucide/svelte/icons/mic";
   import VoiceSettings from "./VoiceSettings.svelte";
+  import MacPermissions from "./MacPermissions.svelte";
+  import ShieldCheck from "@lucide/svelte/icons/shield-check";
+  import { callOn, shownMachine } from "$lib/remote";
   import { firstMatch } from "$lib/settingsFind";
 
   const TABS: { id: SettingsTab; label: string; icon: typeof Bot; words: string }[] = [
@@ -135,18 +138,38 @@
       icon: RefreshCw,
       words: "update version channel check restart reload window new release",
     },
+    {
+      id: "mac",
+      label: "Mac permissions",
+      icon: ShieldCheck,
+      words: "mac macos permission allow screen recording accessibility privacy security jagnar master",
+    },
   ];
 
+  // "Mac permissions" shows only while the shown machine is a Mac.
+  let isMac = $state(false);
+  $effect(() => {
+    void settings.machine;
+    const asked = shownMachine();
+    void callOn<{ mac: boolean }>(asked, "mac_permissions", {})
+      .then((r) => {
+        if (shownMachine() === asked) isMac = !!r?.mac;
+      })
+      .catch(() => (isMac = false));
+  });
+
   let query = $state("");
+  // The open page stays listed (a link from the Inbox) even before the Mac check has answered.
+  let tabs = $derived(TABS.filter((t) => t.id !== "mac" || isMac || ui.settings === "mac"));
   let shown = $derived(
     query.trim()
-      ? TABS.filter((t) =>
+      ? tabs.filter((t) =>
           query
             .toLowerCase()
             .split(/\s+/)
             .every((q) => `${t.label} ${t.words}`.toLowerCase().includes(q)),
         )
-      : TABS,
+      : tabs,
   );
   let tab = $derived(ui.settings ?? "agents");
 
@@ -278,6 +301,8 @@
         <VoiceSettings />
       {:else if tab === "updates"}
         <UpdatesSettings />
+      {:else if tab === "mac"}
+        <MacPermissions />
       {/if}
     </div>
   </section>

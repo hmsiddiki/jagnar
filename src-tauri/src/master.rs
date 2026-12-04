@@ -1034,6 +1034,13 @@ impl Master {
             }
             // This machine and its setup (24z3 D2): the guide, the setup wizard and the status bar while it is shown.
             "machine_info" => to(Ok(crate::machine::detect())),
+            // The Mac's Screen Recording and Accessibility allows (Settings, Mac permissions); a look also settles
+            // the Inbox item about them.
+            "mac_permissions" => Ok(self.check_mac_permissions()),
+            "mac_permissions_open" => {
+                crate::mac_permissions::open_page(&s(args, "which")).map(|()| Value::Null)
+            }
+            "mac_permissions_reveal" => crate::mac_permissions::reveal().map(|()| Value::Null),
             "machine_room" => to(Ok(
                 crate::machine::room().map(|r| (r.free_ram_gb, r.free_vram_gb))
             )),
@@ -1866,6 +1873,42 @@ impl Master {
     /// M4c, the tray's "Open Jagnar": a running app shows its window; with none, the app beside this master starts.
     pub fn open_app(&self) {
         self.open_app_at(None);
+    }
+
+    /// The Mac's allows now; a missing one puts (or keeps) an Inbox item that opens Settings, Mac permissions, and it
+    /// goes once both are on. Only for the app's own master on a Mac (elsewhere: `{"mac": false}`).
+    pub(crate) fn check_mac_permissions(&self) -> Value {
+        let st = crate::mac_permissions::status();
+        if !self.app_data || st["mac"] != true {
+            return st;
+        }
+        match crate::mac_permissions::inbox_text(&st) {
+            Some((title, text)) => {
+                let item = crate::inbox::NewItem {
+                    kind_of: "problem".into(),
+                    kind: "mac".into(),
+                    title,
+                    text,
+                    key: Some(crate::mac_permissions::INBOX_KEY.into()),
+                    open: Some(json!({"label": "Open Mac permissions", "view": "mac"})),
+                    form: None,
+                    source: None,
+                };
+                if let Ok((added, new)) = crate::inbox::add_new(&self.db, &item)
+                    && new
+                {
+                    (self.inbox_teller())(&json!({"change": "add", "item": added, "new": new}));
+                }
+            }
+            None => {
+                if crate::inbox::resolve(&self.db, crate::mac_permissions::INBOX_KEY)
+                    .unwrap_or(false)
+                {
+                    (self.inbox_teller())(&json!({"change": "remove", "item": null}));
+                }
+            }
+        }
+        st
     }
 
     /// O4: the voice settings (defaults filled in).
@@ -3301,6 +3344,8 @@ pub fn serve_core(dir: &Path) -> Result<(), String> {
     note_state(&master);
     master.start_own();
     master.voice_start_if_on();
+    // A Mac may have forgotten its allows after an update: the Inbox says so.
+    master.check_mac_permissions();
     // Stage V: a master started at boot has no screen; its helper starts with the user's sign-in (set here too for a
     // start at boot turned on before the helper existed).
     #[cfg(windows)]

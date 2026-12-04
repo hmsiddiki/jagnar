@@ -660,7 +660,9 @@
                 bind:value={r.goal}
                 rows="2"
                 maxlength="8000"
-                placeholder="What to do on the screen, in your words (for example: open the shop's orders page and read me the new ones)"
+                placeholder={r.offscreen
+                  ? "What to do on web pages, in your words (for example: open the shop's orders page and tell me the new ones)"
+                  : "What to do on the screen, in your words (for example: open the shop's orders page and read me the new ones)"}
               ></textarea>
               <div class="row">
                 <label class="check"
