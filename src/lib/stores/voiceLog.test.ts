@@ -1,0 +1,35 @@
+import { describe, expect, it } from "vitest";
+import { loggedSaid, parseReply, recallLines, LEARN_SYSTEM, VOICE_SYSTEM } from "./voice.svelte";
+
+describe("the voice's log", () => {
+  it("keeps what each reply did in a few words", () => {
+    expect(loggedSaid({ do: "answer", say: "It is noon." })).toBe("It is noon.");
+    expect(loggedSaid({ do: "screen", goal: "open PageSpeed in Vivaldi", say: "On it" })).toBe(
+      "screen job: open PageSpeed in Vivaldi",
+    );
+    expect(loggedSaid({ do: "pc", act: "open_app", target: "Spotify", say: "ok" })).toBe("open_app Spotify");
+    expect(loggedSaid({ do: "ignore" })).toBe("");
+  });
+
+  it("reads a look back at earlier talks", () => {
+    expect(parseReply('{"do":"recall","query":"vivaldi"}')).toEqual({ do: "recall", query: "vivaldi" });
+    expect(parseReply('{"do":"recall"}')).toEqual({ do: "recall", query: "" });
+    expect(VOICE_SYSTEM).toContain('"do":"recall"');
+    expect(VOICE_SYSTEM).toContain("About the user");
+  });
+
+  it("gives earlier talks to the model as lines", () => {
+    const lines = recallLines([
+      { t: 1764806400, heard: "open page speed", listener: "simple", route: "screen", said: "screen job: x" },
+      { t: 1764806460, heard: "", listener: "", route: "job done", said: "x, 3 steps" },
+    ]);
+    expect(lines).toContain('the user said "open page speed"; you: screen, screen job: x');
+    expect(lines.split("\n")[1]).toContain("job done: x, 3 steps");
+  });
+
+  it("learns lasting things about the user only, never secrets or other people", () => {
+    expect(LEARN_SYSTEM).toContain('{"learned":[');
+    expect(LEARN_SYSTEM).toMatch(/never one-off requests, passwords/);
+    expect(LEARN_SYSTEM).toContain("never anything about other people");
+  });
+});

@@ -57,7 +57,57 @@ export type VoiceSettings = {
   noise: "off" | "light" | "strong" | "";
   /** How long a pause ends what the user says (ms). */
   pause_ms: number;
+  /** The voice's log on this machine (part of the user's memory; on by default). */
+  log?: boolean;
+  /** How many days the log keeps (30 by default). */
+  log_days?: number;
 };
+
+/** One turn kept in the voice's log (voice_log.rs). */
+export type LoggedTurn = { t: number; heard: string; listener: string; route: string; said: string };
+
+/** What a reply did, in a few words for the log. */
+export function loggedSaid(r: VoiceReply): string {
+  switch (r.do) {
+    case "answer":
+    case "end":
+    case "fail":
+      return r.say;
+    case "screen":
+      return `screen job: ${r.goal}`;
+    case "pc":
+      return `${r.act} ${r.target}`;
+    case "app":
+      return `app: ${r.action}`;
+    case "chat":
+      return `to the chat: ${r.message}`;
+    case "search":
+      return `web search: ${r.query}`;
+    case "recall":
+      return `looked back: ${r.query}`;
+    case "confirm":
+      return r.yes ? "yes" : "no";
+    case "read":
+      return `read reply ${r.back}`;
+    default:
+      return "";
+  }
+}
+
+/** Earlier talks found in the log, as lines for the model (local times). */
+export function recallLines(turns: LoggedTurn[]): string {
+  return turns
+    .map((t) => {
+      const when = new Date(t.t * 1000).toLocaleString();
+      return t.heard
+        ? `${when}: the user said "${t.heard}"; you: ${t.route}, ${t.said}`
+        : `${when}: ${t.route}: ${t.said}`;
+    })
+    .join("\n");
+}
+
+/** What the learning asks: facts about the user and how they work, for About me. */
+export const LEARN_SYSTEM = `You read a log of a user's talks with Jagnar, their voice assistant, and note lasting things about the user that help Jagnar work for them: how they work, their habits, which apps, browsers and sites they use, names they use for things, words the speech listener often mishears for them and what they meant, and their preferences. Only what the log clearly shows, and only things that stay true; never one-off requests, passwords, keys, account numbers or other secrets, never anything about other people. Skip anything already in "Already known". Reply with one JSON object only: {"learned":[{"title":"short title","body":"one or two plain sentences"}]}, at most 5 items, or {"learned":[]} when there is nothing new.`;
 
 export type VoiceStatus = {
   /** Why voice cannot be on this computer, or null. */
@@ -305,6 +355,7 @@ class Voice {
         if (e.interrupted && typeof e.unsaid === "string" && e.unsaid.trim()) this.unsaid = e.unsaid.trim();
         break;
       case "nothing":
+        if (this.history.length) void this.learn();
         this.history = [];
         this.unsaid = "";
         this.found = [];
@@ -329,6 +380,9 @@ class Voice {
         // V3: a job on the screen told a step; a question waits for the user's yes or no in words.
         const job = e as unknown as ScreenJob;
         const ended = job.state === "done" || job.state === "stopped" || job.state === "failed";
+        if (ended && this.#jobLogged !== job.id)
+          this.logTurn("", `job ${job.state}`, `${job.goal}${job.say ? ` (${job.say})` : ""}, ${job.steps} steps`);
+        if (ended) this.#jobLogged = job.id;
         this.doing = ended ? null : job;
         if (job.state === "asking") this.pending = { act: "screen", target: job.goal, question: String(job.say ?? "") };
         else if (this.pending?.act === "screen") this.pending = null;
@@ -571,6 +625,27 @@ class Voice {
     chat = "",
     now = "",
     facts = "",
+    recalled = "",
+  ): Promise<VoiceReply & { spoken?: boolean }> {
+    const r = await this.#respond(text, place, chat, now, facts, recalled);
+    // The talk is kept in the voice's log (this machine only); a look back is asked again with what was found.
+    if (r.do === "recall" && !recalled) {
+      const found = await this.recall(r.query);
+      return this.respond(text, place, chat, now, facts, found || "Nothing was found in the log.");
+    }
+    if (r.do === "recall") return { do: "answer", say: "I could not find that in what I kept of our talks." };
+    this.logTurn(text, r.do, loggedSaid(r));
+    if (r.do === "end") void this.learn();
+    return r;
+  }
+
+  async #respond(
+    text: string,
+    place: string,
+    chat: string,
+    now: string,
+    facts: string,
+    recalled: string,
   ): Promise<VoiceReply & { spoken?: boolean }> {
     // The talk this answers: the helper does not speak it if the user went on talking meanwhile.
     const turn = this.turn;
@@ -586,13 +661,18 @@ class Voice {
     const stay = this.status?.settings.stay
       ? `Keep listening is on: you hear everything said near the computer, without "Hey Jagnar". If these words are not meant for you (talk with someone else, a call, reading aloud, the TV, a half word or noise), reply {"do":"ignore"}.\n`
       : "";
-    const windows = await this.openWindows();
+    const [windows, aboutMe] = await Promise.all([this.openWindows(), this.aboutMe()]);
     const prompt = `${stay}${past ? `The talk so far:\n${past}\n\n` : ""}The user is working in: ${place || "no project"}.${chat ? `\nThe chat open on the screen, newest last (what the user and the coding agent said):\n${chat}\n` : ""}\nThe user's language: ${language}.${this.unsaid ? `\nYou were saying this out loud when the user cut in; not said yet: ${this.unsaid}` : ""}\n
 What you can open in the app (id: what it opens):
-${actionsForVoice()}${now ? `\nRunning now: ${now}` : ""}${this.found.length ? `\nFiles found just now (newest first):\n${this.found.map((f, i) => `${i + 1}. ${f}`).join("\n")}` : ""}${this.pending ? `\nYou asked the user (yes/no): ${this.pending.question}` : ""}${this.doing ? `\nWorking on the screen now (a job): ${this.doing.goal}` : ""}${windows ? `\nOpen windows on this computer now, front first (title, program):\n${windows}` : ""}${this.status?.settings.search && !facts ? "\nWeb search: set up (ask for one when fresh facts are needed)." : ""}${facts ? `\nFresh facts from a web search for this question (answer from them; do not search again):\n${facts}` : ""}
-The user says now: ${text}`;
+${actionsForVoice()}${now ? `\nRunning now: ${now}` : ""}${this.found.length ? `\nFiles found just now (newest first):\n${this.found.map((f, i) => `${i + 1}. ${f}`).join("\n")}` : ""}${this.pending ? `\nYou asked the user (yes/no): ${this.pending.question}` : ""}${this.doing ? `\nWorking on the screen now (a job): ${this.doing.goal}` : ""}${windows ? `\nOpen windows on this computer now, front first (title, program):\n${windows}` : ""}${this.status?.settings.search && !facts ? "\nWeb search: set up (ask for one when fresh facts are needed)." : ""}${facts ? `\nFresh facts from a web search for this question (answer from them; do not search again):\n${facts}` : ""}${aboutMe ? `\nAbout the user (their memory):\n${aboutMe}` : ""}${recalled ? `\nEarlier talks from the voice's log (oldest first; answer from them, do not look back again):\n${recalled}` : ""}
+The user says now: ${text}${
+      recalled
+        ? `
+(You looked back already: answer now from the earlier talks above.)`
+        : ""
+    }`;
     // S5: decided here when sure, with no model call.
-    const here = facts ? null : await this.decideHere(text);
+    const here = facts || recalled ? null : await this.decideHere(text);
     if (here) {
       if (here.do === "answer") this.history.push({ user: text, said: here.say });
       if (here.do === "end") this.unsaid = "";
@@ -641,6 +721,79 @@ The user says now: ${text}`;
     return r;
   }
 
+  /** Keeps a turn in the voice's log on This PC (nothing when the log is off; a failure is never in the way). */
+  logTurn(heard: string, route: string, said: string): void {
+    const st = this.status?.settings;
+    const listener = st?.online || st?.listener || "";
+    void callThisPc("voice_log_add", { turn: { heard, listener, route, said } }).catch(() => {});
+  }
+
+  /** Removes the whole voice log on This PC. */
+  clearLog(): Promise<void> {
+    return callThisPc<void>("voice_log_clear", {});
+  }
+
+  /** Earlier talks matching `query` (the latest ones for ""), as lines for the model. */
+  async recall(query: string): Promise<string> {
+    try {
+      const turns = await callThisPc<LoggedTurn[]>("voice_log_find", { query, limit: 20 });
+      return recallLines(turns);
+    } catch {
+      return "";
+    }
+  }
+
+  #aboutMe = { at: 0, text: "" };
+
+  /** What About me says, as lines (fetched at most once a minute). */
+  async aboutMe(): Promise<string> {
+    if (Date.now() - this.#aboutMe.at < 60_000) return this.#aboutMe.text;
+    try {
+      const lines = await callThisPc<string[]>("voice_about_me", {});
+      this.#aboutMe = { at: Date.now(), text: lines.map((l) => `- ${l}`).join("\n") };
+    } catch {
+      this.#aboutMe = { at: Date.now(), text: "" };
+    }
+    return this.#aboutMe.text;
+  }
+
+  #learning = false;
+  /** The last screen job whose end went into the log (its end may be told more than once). */
+  #jobLogged = "";
+
+  /**
+   * After a talk: when the log has enough new turns, the model that thinks for the voice notes lasting things about
+   * the user; they arrive in About me as suggestions the user keeps or deletes in Memory (owner 2026-12-04).
+   */
+  async learn(): Promise<void> {
+    if (this.#learning) return;
+    this.#learning = true;
+    try {
+      const input = await callThisPc<{ lines: string; last: number; known: string[] } | null>("voice_log_to_learn", {});
+      if (!input) return;
+      const prompt = `Already known:\n${input.known.map((k) => `- ${k}`).join("\n") || "(nothing)"}\n\nThe log, oldest first:\n${input.lines}`;
+      let raw: string;
+      try {
+        if (this.status?.settings.thinker === "free") throw new Error("the free models were chosen");
+        const a = await callThisPc<{ raw: string }>("voice_answer", {
+          system: LEARN_SYSTEM,
+          prompt,
+          id: `learn-${Date.now()}`,
+          thenListen: false,
+          ...this.#thinker(),
+        });
+        raw = a.raw;
+      } catch {
+        raw = (await freeDecide(LEARN_SYSTEM, prompt)).text;
+      }
+      await callThisPc("voice_log_learned", { raw, last: input.last });
+    } catch {
+      // Nothing learned this time; the same turns are read again after the next talk.
+    } finally {
+      this.#learning = false;
+    }
+  }
+
   tryVoice(): Promise<void> {
     return callThisPc<void>("voice_try", {});
   }
@@ -674,6 +827,7 @@ export type VoiceReply =
   | { do: "screen"; goal: string; say: string }
   | { do: "confirm"; yes: boolean }
   | { do: "search"; query: string }
+  | { do: "recall"; query: string }
   | { do: "end"; say: string }
   | { do: "fail"; say: string };
 
@@ -707,7 +861,9 @@ You can see the screen: "Open windows" below lists every window open now, and a 
 While a job on the screen is running (below), "stop" or the like is {"do":"end"}; a new task for the screen replaces it.
 {"do":"confirm","yes":true} or {"do":"confirm","yes":false} only when you asked the user a yes/no question (below) and this is their answer, by its meaning in any language.
 For "what is running", answer from "Running now" below.
-{"do":"search","query":"..."} only when "Web search" below says it is set up and the question needs fresh facts you cannot know (news, weather, prices, scores, today's events, anything recent); query is a short web search. Never when "Fresh facts" are given below: answer from those, naming the source in a few words.`;
+{"do":"search","query":"..."} only when "Web search" below says it is set up and the question needs fresh facts you cannot know (news, weather, prices, scores, today's events, anything recent); query is a short web search. Never when "Fresh facts" are given below: answer from those, naming the source in a few words.
+{"do":"recall","query":"..."} when the user asks about anything earlier than this talk: what they asked or said before, what you did or why you did it (earlier, before, yesterday, last week, last time); query is a few words to look for, or "" for the latest talks. You keep a log of your talks, so never say you have no record before looking back. When "Earlier talks" are given below, you have already looked back: answer from them with "answer", never "recall" again; if they do not show it, say so.
+"About the user" below is what the user's own memory says about them and how they work: use it.`;
 
 /** The model's reply, read leniently: anything that is not one of the JSON forms is an answer to say. */
 export function parseReply(raw: string): VoiceReply {
@@ -736,6 +892,7 @@ export function parseReply(raw: string): VoiceReply {
       if (v.do === "confirm" && typeof v.yes === "boolean") return { do: "confirm", yes: v.yes };
       const query = typeof v.query === "string" ? v.query.trim() : "";
       if (v.do === "search" && query) return { do: "search", query };
+      if (v.do === "recall") return { do: "recall", query };
       if (say) return { do: "answer", say };
     } catch {
       /* not JSON: said as it is */

@@ -1,0 +1,328 @@
+//! The voice's log (owner 2026-12-04): every talk with the voice, kept on this machine as part of the user's own
+//! memory, never the app's. It lets the voice answer "what did I ask yesterday" and "why did you do that", shows what
+//! the listener misheard, and is what Jagnar learns about the user from: what it learns arrives in About me as a
+//! suggestion (which follows the user's account to their other devices once they keep it). The log itself never
+//! leaves the machine.
+//!
+//! One file of JSON lines per day in the data folder's `voice-log`; days older than the user's choice (Settings,
+//! Voice; 30 by default) are removed. No pictures are kept, and text that looks like a password or key is hidden.
+
+use serde::{Deserialize, Serialize};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+const FOLDER: &str = "voice-log";
+/// When the learning last read the log (seconds), so each turn is read once.
+const LEARNED_AT: &str = "learned-at";
+/// How many new turns make learning worth a model call.
+pub const LEARN_AFTER: usize = 8;
+const MAX_TEXT: usize = 2000;
+const HIDDEN: &str = "[hidden: looked like a password or key]";
+
+/// One turn of a talk, or the end of a job on the screen.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct Turn {
+    /// When (seconds since 1970).
+    #[serde(default)]
+    pub t: i64,
+    /// What the listener heard, word for word ("" for a job's end).
+    #[serde(default)]
+    pub heard: String,
+    /// Which listener heard it ("simple", "extended", "groq", "deepgram", "typed").
+    #[serde(default)]
+    pub listener: String,
+    /// Where it went: answer, screen, pc, app, chat, search, end, ignore, fail, job…
+    #[serde(default)]
+    pub route: String,
+    /// What Jagnar said or did (the answer, the screen job's goal, the opened target, how a job ended).
+    #[serde(default)]
+    pub said: String,
+}
+
+fn folder(dir: &Path) -> PathBuf {
+    dir.join(FOLDER)
+}
+
+/// The date (year, month, day) of a day number counted from 1970-01-01.
+fn civil(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (yoe + era * 400 + i64::from(m <= 2), m, d)
+}
+
+/// The day file's name for a time (UTC days).
+pub fn day_file(t: i64) -> String {
+    let (y, m, d) = civil(t.div_euclid(86_400));
+    format!("{y:04}-{m:02}-{d:02}.jsonl")
+}
+
+fn clean(text: &str) -> String {
+    let t = text.trim();
+    if crate::plan::guidance::looks_secret(t) {
+        return HIDDEN.into();
+    }
+    t.chars().take(MAX_TEXT).collect()
+}
+
+/// Whether the log is on (Settings, Voice; on by default).
+pub fn is_on(settings: &serde_json::Value) -> bool {
+    settings["log"].as_bool().unwrap_or(true)
+}
+
+/// How many days are kept (at least 1).
+pub fn days_kept(settings: &serde_json::Value) -> i64 {
+    settings["log_days"].as_i64().unwrap_or(30).max(1)
+}
+
+/// Adds a turn (its time set now when missing); days older than `keep_days` are removed.
+pub fn add(dir: &Path, turn: &Turn, keep_days: i64) -> Result<(), String> {
+    let mut turn = turn.clone();
+    if turn.t == 0 {
+        turn.t = crate::store::now();
+    }
+    turn.heard = clean(&turn.heard);
+    turn.said = clean(&turn.said);
+    turn.route = turn.route.chars().take(40).collect();
+    turn.listener = turn.listener.chars().take(40).collect();
+    let f = folder(dir);
+    std::fs::create_dir_all(&f).map_err(|e| e.to_string())?;
+    let line = serde_json::to_string(&turn).map_err(|e| e.to_string())?;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(f.join(day_file(turn.t)))
+        .map_err(|e| e.to_string())?;
+    writeln!(file, "{line}").map_err(|e| e.to_string())?;
+    prune(dir, turn.t, keep_days);
+    Ok(())
+}
+
+/// Removes day files older than `keep_days` before `now`.
+pub fn prune(dir: &Path, now: i64, keep_days: i64) {
+    let oldest = day_file(now - (keep_days.max(1) - 1) * 86_400);
+    let Ok(list) = std::fs::read_dir(folder(dir)) else {
+        return;
+    };
+    for e in list.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if name.ends_with(".jsonl") && name < oldest {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+/// Every turn kept, oldest first.
+pub fn all(dir: &Path) -> Vec<Turn> {
+    let mut names: Vec<PathBuf> = std::fs::read_dir(folder(dir))
+        .map(|l| {
+            l.flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+        .iter()
+        .filter_map(|p| std::fs::read_to_string(p).ok())
+        .flat_map(|text| {
+            text.lines()
+                .filter_map(|l| serde_json::from_str::<Turn>(l).ok())
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// The turns matching `query` (any of its words, in what was heard or said; empty: all), within `since` seconds of
+/// now when given, newest last, at most `limit`.
+pub fn find(dir: &Path, query: &str, since: Option<i64>, limit: usize) -> Vec<Turn> {
+    let words = crate::memory::words(query);
+    let from = since.map(|s| crate::store::now() - s).unwrap_or(0);
+    let hits: Vec<Turn> = all(dir)
+        .into_iter()
+        .filter(|t| t.t >= from)
+        .filter(|t| {
+            if words.is_empty() {
+                return true;
+            }
+            let text = format!("{} {}", t.heard, t.said).to_lowercase();
+            words.iter().any(|w| text.contains(w.as_str()))
+        })
+        .collect();
+    let skip = hits.len().saturating_sub(limit);
+    hits.into_iter().skip(skip).collect()
+}
+
+/// Removes the whole log (Settings, Voice: Clear the log).
+pub fn clear(dir: &Path) -> Result<(), String> {
+    match std::fs::remove_dir_all(folder(dir)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn learned_at(dir: &Path) -> i64 {
+    std::fs::read_to_string(folder(dir).join(LEARNED_AT))
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// The talk turns not read by the learning yet (jobs' ends left out), when there are enough of them.
+pub fn to_learn(dir: &Path) -> Vec<Turn> {
+    let after = learned_at(dir);
+    let new: Vec<Turn> = all(dir)
+        .into_iter()
+        .filter(|t| t.t > after && !t.heard.is_empty() && t.heard != HIDDEN)
+        .collect();
+    if new.len() < LEARN_AFTER {
+        return Vec::new();
+    }
+    let skip = new.len().saturating_sub(60);
+    new.into_iter().skip(skip).collect()
+}
+
+/// Marks the log read by the learning up to `t`.
+pub fn mark_learned(dir: &Path, t: i64) -> Result<(), String> {
+    std::fs::create_dir_all(folder(dir)).map_err(|e| e.to_string())?;
+    std::fs::write(folder(dir).join(LEARNED_AT), t.to_string()).map_err(|e| e.to_string())
+}
+
+/// What the learning reads: the talk turns as plain lines.
+pub fn lines(turns: &[Turn]) -> String {
+    turns
+        .iter()
+        .map(|t| {
+            if t.heard.is_empty() {
+                format!("[{}] {}: {}", t.t, t.route, t.said)
+            } else {
+                format!(
+                    "[{}] heard: {} | went to: {} | Jagnar: {}",
+                    t.t, t.heard, t.route, t.said
+                )
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// What the model found about the user: `{"learned":[{"title":"…","body":"…"}]}`, read leniently.
+pub fn parse_learned(raw: &str) -> Vec<(String, String)> {
+    let (Some(from), Some(to)) = (raw.find('{'), raw.rfind('}')) else {
+        return Vec::new();
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw[from..=to]) else {
+        return Vec::new();
+    };
+    v["learned"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|e| {
+                    let title = e["title"].as_str()?.trim().to_string();
+                    let body = e["body"].as_str().unwrap_or("").trim().to_string();
+                    (!title.is_empty()).then_some((title, body))
+                })
+                .take(5)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d =
+            std::env::temp_dir().join(format!("jagnar-voice-log-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    #[test]
+    fn day_files_are_named_by_date() {
+        assert_eq!(day_file(0), "1970-01-01.jsonl");
+        assert_eq!(day_file(1_764_806_400), "2025-12-04.jsonl");
+        assert_eq!(day_file(951_782_400), "2000-02-29.jsonl");
+    }
+
+    #[test]
+    fn turns_are_kept_found_hidden_and_old_days_removed() {
+        let d = tmp("keep");
+        let day = 86_400;
+        let now = crate::store::now();
+        let t = |t: i64, heard: &str, said: &str| Turn {
+            t,
+            heard: heard.into(),
+            listener: "simple".into(),
+            route: "answer".into(),
+            said: said.into(),
+        };
+        add(&d, &t(now - 40 * day, "old talk", "old"), 365).unwrap();
+        add(
+            &d,
+            &t(now - day, "open page speed in vivaldi", "screen job"),
+            365,
+        )
+        .unwrap();
+        add(
+            &d,
+            &t(now, "my key is sk-abcdefghijklmnopqrstuvwx", "ok"),
+            30,
+        )
+        .unwrap();
+        // The 30-day keep removed the 40-day-old file.
+        let kept = all(&d);
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[1].heard, HIDDEN);
+        let found = find(&d, "Vivaldi speed", None, 10);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].said, "screen job");
+        assert_eq!(find(&d, "", Some(3600), 10).len(), 1);
+        clear(&d).unwrap();
+        assert!(all(&d).is_empty());
+    }
+
+    #[test]
+    fn learning_waits_for_enough_new_turns_and_reads_each_once() {
+        let d = tmp("learn");
+        let now = crate::store::now();
+        for i in 0..LEARN_AFTER as i64 {
+            assert!(to_learn(&d).is_empty());
+            let turn = Turn {
+                t: now - 100 + i,
+                heard: format!("question {i}"),
+                route: "answer".into(),
+                ..Turn::default()
+            };
+            add(&d, &turn, 30).unwrap();
+        }
+        let new = to_learn(&d);
+        assert_eq!(new.len(), LEARN_AFTER);
+        mark_learned(&d, new.last().unwrap().t).unwrap();
+        assert!(to_learn(&d).is_empty());
+        let _ = clear(&d);
+    }
+
+    #[test]
+    fn learned_items_are_read_leniently() {
+        let raw = "Here: {\"learned\":[{\"title\":\"Uses Vivaldi\",\"body\":\"Opens sites in Vivaldi.\"},{\"title\":\"\"}]}";
+        assert_eq!(
+            parse_learned(raw),
+            vec![(
+                "Uses Vivaldi".to_string(),
+                "Opens sites in Vivaldi.".to_string()
+            )]
+        );
+        assert!(parse_learned("nothing").is_empty());
+        assert!(parse_learned("{\"learned\":[]}").is_empty());
+    }
+}

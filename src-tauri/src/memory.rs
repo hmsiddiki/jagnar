@@ -528,6 +528,50 @@ pub fn suggest_fact(
     .map(Some)
 }
 
+/// The voice's learning (owner 2026-12-04): something about the user learned from the voice log, offered in About me
+/// as a suggestion (it follows the account to the user's other devices once kept). None when About me has it already,
+/// active, suggested or deleted by the user (the same title or the same text), or when it looks like a secret.
+pub fn suggest_about_me(db: &Db, title: &str, body: &str) -> Result<Option<Entry>, String> {
+    let (title, body) = (title.trim(), body.trim());
+    if title.is_empty() || crate::plan::guidance::looks_secret(&format!("{title} {body}")) {
+        return Ok(None);
+    }
+    let flat = |s: &str| {
+        s.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
+    };
+    // Deleted ones too: what the user threw away is never suggested again.
+    let conn = db.conn();
+    let mut st = conn
+        .prepare("SELECT title, body FROM memory WHERE part = 'me' OR (part = '' AND scope = '')")
+        .map_err(|e| e.to_string())?;
+    let known: Vec<(String, String)> = st
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .collect();
+    drop(st);
+    drop(conn);
+    let (t, b) = (flat(title), flat(body));
+    if known
+        .iter()
+        .any(|(kt, kb)| flat(kt) == t || (!b.is_empty() && flat(kb) == b))
+    {
+        return Ok(None);
+    }
+    suggest(
+        db,
+        "fact",
+        "me",
+        "",
+        &js_cut(title, MAX_TITLE),
+        &js_cut(body, MAX_BODY),
+    )
+    .map(Some)
+}
+
 /// PM b: the owner kept a run's suggestions with one click (the Inbox's "Keep all"); answers how many became active.
 pub fn approve(db: &Db, ids: &[String]) -> usize {
     let conn = db.conn();
@@ -618,6 +662,41 @@ mod tests {
         assert_eq!(deleted, 1, "kept as a mark for merging");
         assert!(save(&db, &entry("wish", "", "x", "")).is_err());
         assert!(save(&db, &entry("fact", "", " ", "")).is_err());
+    }
+
+    #[test]
+    fn the_voice_suggests_about_me_once_and_never_again_after_a_delete() {
+        let db = Db::open_in_memory().unwrap();
+        let e = suggest_about_me(&db, "Uses Vivaldi", "Opens sites in Vivaldi.")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (e.part(), e.status.as_str(), e.source.as_str()),
+            ("me", "suggested", "agent")
+        );
+        assert!(e.is_account());
+        assert!(
+            suggest_about_me(&db, " uses  vivaldi ", "other")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            suggest_about_me(&db, "Browser", "opens sites in  Vivaldi.")
+                .unwrap()
+                .is_none()
+        );
+        delete(&db, &e.id).unwrap();
+        assert!(
+            suggest_about_me(&db, "Uses Vivaldi", "x")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            suggest_about_me(&db, "Key", "sk-abcdefghijklmnopqrstuvwx")
+                .unwrap()
+                .is_none()
+        );
+        assert!(list(&db, None, false).unwrap().is_empty());
     }
 
     #[test]

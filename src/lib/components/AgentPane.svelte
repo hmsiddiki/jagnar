@@ -540,6 +540,8 @@
       void voice.speak(reply ?? "There is no reply in the chat to read.", false).catch(() => {});
       return;
     }
+    // A look back at earlier talks is answered inside voice.respond (never reaches here).
+    if (r.do === "recall") return;
     if (!project || project.missing) {
       void voice.speak("Open a project first, then ask me again.", false);
       return;

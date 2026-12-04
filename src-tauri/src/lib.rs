@@ -87,6 +87,7 @@ pub mod terminal;
 pub mod test_build;
 pub mod usage;
 pub mod voice;
+pub mod voice_log;
 pub mod voice_pc;
 pub mod voice_search;
 pub mod voice_think;

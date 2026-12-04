@@ -701,6 +701,8 @@ pub fn settings_of(all: &serde_json::Map<String, Value>) -> Value {
         "noise": "light",
         "pause_ms": 1500,
         "listen_lang": "en",
+        "log": true,
+        "log_days": 30,
     });
     if let Some(Value::Object(saved)) = all.get(SETTINGS_KEY) {
         for (k, val) in saved {

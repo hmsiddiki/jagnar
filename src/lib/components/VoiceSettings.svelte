@@ -26,6 +26,17 @@
   let keyText = $state("");
   /** S6: the web search key being typed (its own box, so it never goes to a listener). */
   let searchKeyText = $state("");
+  /** The voice's log: "ask" while Clear waits for a second click, "done" once cleared. */
+  let logClear = $state<"" | "ask" | "done">("");
+
+  async function clearLog() {
+    if (logClear !== "ask") {
+      logClear = "ask";
+      return;
+    }
+    await voice.clearLog();
+    logClear = "done";
+  }
   async function loadKeys() {
     const [groq, deepgram, brave, tavily] = await Promise.all(
       (["groq", "deepgram", "brave", "tavily"] as const).map((p) => voice.hasKey(p)),
@@ -374,6 +385,40 @@
           {/if}
         </select>
       </div>
+      <label class="row check">
+        <span>
+          <strong>Keep a log of our talks</strong>
+          <span class="muted"
+            >What it heard, what it did and what it said, kept on this computer only, as part of your memory (never sent
+            anywhere, no pictures, anything like a password hidden). It lets you ask "what did I ask yesterday?", and
+            Jagnar learns how you work from it: what it learns appears in Memory, About me, as suggestions you keep or
+            delete.</span
+          >
+        </span>
+        <input type="checkbox" checked={s.log !== false} onchange={(e) => set({ log: e.currentTarget.checked })} />
+      </label>
+      {#if s.log !== false}
+        <div class="row">
+          <span>
+            <strong>Keep the log for</strong>
+            <span class="muted"
+              >Older days are removed.
+              <button type="button" class="link" onclick={() => void clearLog()}
+                >{logClear === "ask"
+                  ? "Click again to clear the whole log"
+                  : logClear === "done"
+                    ? "Cleared"
+                    : "Clear the log now"}</button
+              ></span
+            >
+          </span>
+          <select value={String(s.log_days ?? 30)} onchange={(e) => set({ log_days: Number(e.currentTarget.value) })}>
+            {#each [7, 30, 90, 365] as d (d)}
+              <option value={String(d)}>{d} days</option>
+            {/each}
+          </select>
+        </div>
+      {/if}
       <div class="row">
         <span>
           <strong>While it listens, show</strong>

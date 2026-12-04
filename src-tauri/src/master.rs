@@ -2096,6 +2096,62 @@ impl Master {
                 Ok(json!({"raw": raw, "spoken": started, "firstWordsMs": first_words_ms, "totalMs": started_at.elapsed().as_millis()}))
             }
             "voice_mute" => self.voice.set_muted(b(args, "on")).map(|()| Value::Null),
+            // The voice's log (owner 2026-12-04): part of the user's memory on this machine; never leaves it.
+            "voice_log_add" => {
+                let st = self.voice_settings();
+                if !crate::voice_log::is_on(&st) {
+                    return Ok(json!({"kept": false}));
+                }
+                let turn: crate::voice_log::Turn =
+                    serde_json::from_value(args["turn"].clone()).map_err(|e| e.to_string())?;
+                crate::voice_log::add(&self.dir, &turn, crate::voice_log::days_kept(&st))?;
+                Ok(json!({"kept": true}))
+            }
+            "voice_log_find" => {
+                let since = args["since"].as_i64();
+                let limit = args["limit"].as_u64().unwrap_or(20).min(200) as usize;
+                to(Ok(crate::voice_log::find(&self.dir, &s(args, "query"), since, limit)))
+            }
+            "voice_log_clear" => crate::voice_log::clear(&self.dir).map(|()| Value::Null),
+            // What the learning reads (enough new turns, else none) and what About me has already.
+            "voice_log_to_learn" => {
+                let turns = crate::voice_log::to_learn(&self.dir);
+                if turns.is_empty() || !crate::voice_log::is_on(&self.voice_settings()) {
+                    return Ok(Value::Null);
+                }
+                let known: Vec<String> = crate::memory::list(&self.db, None, true)?
+                    .into_iter()
+                    .filter(|e| e.part() == "me")
+                    .map(|e| e.title)
+                    .collect();
+                Ok(json!({
+                    "lines": crate::voice_log::lines(&turns),
+                    "last": turns.last().map(|t| t.t).unwrap_or(0),
+                    "known": known,
+                }))
+            }
+            // The learning's findings: suggestions in About me (the user keeps or deletes them in Memory).
+            "voice_log_learned" => {
+                let mut added = 0;
+                for (title, body) in crate::voice_log::parse_learned(&s(args, "raw")) {
+                    if crate::memory::suggest_about_me(&self.db, &title, &body)?.is_some() {
+                        added += 1;
+                    }
+                }
+                crate::voice_log::mark_learned(&self.dir, args["last"].as_i64().unwrap_or_else(crate::store::now))?;
+                Ok(json!({"added": added}))
+            }
+            // What About me says (kept entries only), as short lines for the voice.
+            "voice_about_me" => {
+                let lines: Vec<String> = crate::memory::list(&self.db, None, false)?
+                    .into_iter()
+                    .filter(|e| e.part() == "me")
+                    .map(|e| if e.body.is_empty() { e.title } else { format!("{}: {}", e.title, e.body) })
+                    .map(|l| l.chars().take(300).collect())
+                    .take(40)
+                    .collect();
+                Ok(json!(lines))
+            }
             _ => Err(format!("This master does not know the command {cmd}.")),
         }
     }
