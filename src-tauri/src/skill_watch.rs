@@ -281,11 +281,13 @@ fn front(seen: &Seen) -> Option<&crate::screen::Window> {
         .or_else(|| seen.windows.first())
 }
 
-/// The smallest part under a point (the most specific: a button inside a toolbar).
+/// The smallest part under a point (the most specific: a button inside a toolbar); of parts the same size, a named
+/// one, then the deeper one (live on Linux: an unnamed list item exactly around the "Home" button).
 pub fn part_at(seen: &Seen, x: i32, y: i32) -> Option<&Element> {
     seen.elements
         .iter()
-        .filter(|e| {
+        .enumerate()
+        .filter(|(_, e)| {
             e.rect.width > 0
                 && e.rect.height > 0
                 && x >= e.rect.x
@@ -293,7 +295,14 @@ pub fn part_at(seen: &Seen, x: i32, y: i32) -> Option<&Element> {
                 && x < e.rect.x + e.rect.width
                 && y < e.rect.y + e.rect.height
         })
-        .min_by_key(|e| i64::from(e.rect.width) * i64::from(e.rect.height))
+        .min_by_key(|(i, e)| {
+            (
+                i64::from(e.rect.width) * i64::from(e.rect.height),
+                e.name.trim().is_empty(),
+                std::cmp::Reverse(*i),
+            )
+        })
+        .map(|(_, e)| e)
 }
 
 /// A click in words: the part's role and name, and the window.
@@ -543,6 +552,18 @@ mod tests {
             "clicked at 900,700 in \"Mail\""
         );
         assert_eq!(click_line(None, 5, 6, false), "clicked at 5,6");
+        // The same size: the named part inside wins over an unnamed one around it.
+        let s2 = seen(
+            vec![win(1, "App", true)],
+            vec![
+                el(1, "list item", "", "", (0, 0, 40, 20)),
+                el(1, "button", "Home", "", (0, 0, 40, 20)),
+            ],
+        );
+        assert_eq!(
+            click_line(Some(&s2), 5, 5, false),
+            "clicked the button \"Home\" in \"App\""
+        );
         // A password field is named only by its name, never its text.
         let mut pw = el(1, "edit", "", "secret", (0, 100, 100, 20));
         pw.password = true;
