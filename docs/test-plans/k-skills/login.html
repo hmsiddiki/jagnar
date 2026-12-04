@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Test site: sign in</title>
+    <style>
+      body { font: 16px system-ui, sans-serif; margin: 40px; }
+      label { display: block; margin-top: 14px; }
+      input { font: inherit; padding: 6px; width: 320px; }
+      button { font: inherit; margin-top: 18px; padding: 8px 18px; }
+    </style>
+  </head>
+  <body>
+    <!-- Stage K sign-in check: the expected test values come in the address (?u=..&h=..: the password's length and
+         first letter only), the page says in its title whether the typed ones match; the password never shows. -->
+    <h1>Test site: sign in</h1>
+    <form id="f">
+      <label for="user">Email or user name</label>
+      <input id="user" name="user" autocomplete="off" />
+      <label for="pw">Password</label>
+      <input id="pw" name="pw" type="password" autocomplete="off" />
+      <br />
+      <button type="submit">Sign in</button>
+    </form>
+    <script>
+      const q = new URLSearchParams(location.search);
+      document.getElementById("f").addEventListener("submit", (e) => {
+        e.preventDefault();
+        const u = document.getElementById("user").value;
+        const p = document.getElementById("pw").value;
+        const ok = u === q.get("u") && String(p.length) === q.get("n") && p[0] === q.get("f");
+        document.title = ok ? "SIGNED IN ok as " + u : "SIGN IN WRONG (user " + u + ", " + p.length + " chars)";
+      });
+    </script>
+  </body>
+</html>

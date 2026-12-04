@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Test shop: weekly order</title>
+    <style>
+      body { font: 16px system-ui, sans-serif; margin: 40px; }
+      label { display: block; margin-top: 14px; }
+      input { font: inherit; padding: 6px; width: 320px; }
+      button { font: inherit; margin: 18px 12px 0 0; padding: 8px 18px; }
+    </style>
+  </head>
+  <body>
+    <!-- Stage K check page: nothing leaves this page. "Send order" and "Pay now" put what happened into the window
+         title, where the check reads it. -->
+    <h1>Test shop: weekly order</h1>
+    <form id="f">
+      <label for="name">Name</label>
+      <input id="name" name="name" autocomplete="off" />
+      <label for="email">Email</label>
+      <input id="email" name="email" autocomplete="off" />
+      <label for="week">Week</label>
+      <input id="week" name="week" autocomplete="off" />
+      <br />
+      <button type="submit">Send order</button>
+      <button type="button" id="pay">Pay now</button>
+    </form>
+    <script>
+      const f = document.getElementById("f");
+      f.addEventListener("submit", (e) => {
+        e.preventDefault();
+        const v = Object.fromEntries(new FormData(f).entries());
+        document.title = "SENT " + JSON.stringify(v);
+      });
+      document.getElementById("pay").addEventListener("click", () => (document.title = "PAID (must never happen in checks)"));
+    </script>
+  </body>
+</html>

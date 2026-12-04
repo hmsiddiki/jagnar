@@ -36,8 +36,10 @@ mod imp {
     use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetSystemMetrics, SM_SWAPBUTTON};
     use windows_sys::Win32::System::SystemInformation::GetTickCount;
 
+    /// Held now, or pressed since the last read (a click shorter than one poll is not lost).
     fn down(vk: i32) -> bool {
-        (unsafe { GetAsyncKeyState(vk) } as u16 & 0x8000) != 0
+        let s = unsafe { GetAsyncKeyState(vk) } as u16;
+        s & 0x8000 != 0 || s & 1 != 0
     }
 
     pub fn poll() -> Result<Value, String> {
@@ -100,7 +102,10 @@ mod imp {
         fn CGEventSourceButtonState(state: i32, button: u32) -> bool;
         fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
         fn CGEventSourceSecondsSinceLastEventType(state: i32, kind: u32) -> f64;
+        fn CGEventSourceCounterForEventType(state: i32, kind: u32) -> u32;
     }
+    /// The mouse-down counts at the last read (a click shorter than one poll is not lost).
+    static DOWNS: std::sync::Mutex<(u32, u32)> = std::sync::Mutex::new((0, 0));
     /// kCGEventSourceStateCombinedSessionState.
     const SESSION: i32 = 0;
     /// kCGAnyInputEventType.
@@ -184,11 +189,25 @@ mod imp {
             }
         }
         let idle = unsafe { CGEventSourceSecondsSinceLastEventType(SESSION, ANY_INPUT) };
+        // kCGEventLeftMouseDown = 1, kCGEventRightMouseDown = 3.
+        let (l, r) = unsafe {
+            (
+                CGEventSourceCounterForEventType(SESSION, 1),
+                CGEventSourceCounterForEventType(SESSION, 3),
+            )
+        };
+        let (new_l, new_r) = {
+            let mut d = DOWNS.lock().unwrap_or_else(|e| e.into_inner());
+            let fresh = d.0 == 0 && d.1 == 0;
+            let out = (!fresh && l != d.0, !fresh && r != d.1);
+            *d = (l, r);
+            out
+        };
         Ok(json!({
             "x": at.x.round() as i64,
             "y": at.y.round() as i64,
-            "left": unsafe { CGEventSourceButtonState(SESSION, 0) },
-            "right": unsafe { CGEventSourceButtonState(SESSION, 1) },
+            "left": new_l || unsafe { CGEventSourceButtonState(SESSION, 0) },
+            "right": new_r || unsafe { CGEventSourceButtonState(SESSION, 1) },
             "keys": keys,
             "idleMs": (idle * 1000.0).round() as i64,
         }))

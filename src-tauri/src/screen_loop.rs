@@ -1010,9 +1010,7 @@ fn run(
                     story.push(format!(
                         "{step}. reached a payment (\"{q}\"): left to the user"
                     ));
-                    return Ok(format!(
-                        "I stopped at the payment: that press is yours. Everything before it is done. ({q})"
-                    ));
+                    return Ok(payment_stop(act.as_ref(), &seen));
                 }
                 // What the skill earned goes ahead without asking (said aloud and kept in the story).
                 if let (Some(s), Some(a)) = (job.skill.as_ref(), act.as_ref())
@@ -1070,7 +1068,7 @@ fn run(
                     }
                     if pays(one, &seen) {
                         story.push(format!("{step}. reached a payment: left to the user"));
-                        return Ok("I stopped at the payment: that press is yours. Everything before it is done.".into());
+                        return Ok(payment_stop(Some(one), &seen));
                     }
                     let r = do_act(one, &seen, false, hands);
                     stopped_by_owner(&r)?;
@@ -1178,6 +1176,21 @@ pub fn pays(act: &Value, seen: &Seen) -> bool {
         || phrase("confirm", "order")
         || phrase("complete", "order")
         || phrase("confirm", "payment")
+}
+
+/// What the job says when it reached a payment (never the model's own question, which may offer to press it).
+fn payment_stop(act: Option<&Value>, seen: &Seen) -> String {
+    let button = act
+        .and_then(|a| a["part"].as_u64())
+        .and_then(|n| seen.elements.get(n as usize))
+        .map(|e| e.name.trim().to_string())
+        .filter(|n| !n.is_empty());
+    match button {
+        Some(b) => format!(
+            "Everything before the payment is done. I stopped at \"{b}\": a payment is always your own press."
+        ),
+        None => "Everything before the payment is done. I stopped there: a payment is always your own press.".into(),
+    }
 }
 
 /// What goes with the goal in each prompt: the skill's steps and the sites with a saved sign-in.
@@ -1869,7 +1882,12 @@ mod skill_runs {
         );
         assert_eq!(end["state"], "done");
         assert!(acts.is_empty());
-        assert!(end["say"].as_str().unwrap().contains("that press is yours"));
+        assert!(
+            end["say"]
+                .as_str()
+                .unwrap()
+                .contains("I stopped at \"Pay now\": a payment is always your own press")
+        );
 
         // 4. A pay button pressed without asking (wrong why, or a plain act): caught by its name, not pressed.
         let (end, acts, _, _) = job(

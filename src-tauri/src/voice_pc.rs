@@ -16,10 +16,43 @@ fn quiet(cmd: &mut Command) -> &mut Command {
 }
 
 /// The system's own opener: a website in the browser, a folder in the file manager, a file in its program.
+/// Windows: ShellExecute, as a double-click does (live 2026-12-04, Windows 11 26200: "explorer <web address>" opened a
+/// Documents window instead of the browser, for every address).
+#[cfg(windows)]
 fn system_open(what: &str) -> Result<(), String> {
-    let opener = if cfg!(windows) {
-        "explorer"
-    } else if cfg!(target_os = "macos") {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let wide = |s: &str| {
+        s.encode_utf16()
+            .chain(std::iter::once(0))
+            .collect::<Vec<u16>>()
+    };
+    let (verb, file) = (wide("open"), wide(what));
+    // SAFETY: both strings end in a 0 and live until the call returns; no window owns the call.
+    let r = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    // A value above 32 is success (the documented old-style result).
+    if r as isize > 32 {
+        Ok(())
+    } else {
+        Err(format!(
+            "It could not be opened (Windows said {}).",
+            r as isize
+        ))
+    }
+}
+
+#[cfg(not(windows))]
+fn system_open(what: &str) -> Result<(), String> {
+    let opener = if cfg!(target_os = "macos") {
         "open"
     } else {
         "xdg-open"
