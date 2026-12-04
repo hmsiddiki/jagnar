@@ -68,6 +68,8 @@
     goal: string;
     skill: string;
     ownSteps: string;
+    /** A screen job in Jagnar's own browser (off-screen) instead of on the owner's screen. */
+    offscreen: boolean;
     minutes: number;
     projectId: string;
     file: string;
@@ -159,6 +161,8 @@
       goal: "",
       skill: "",
       ownSteps: "",
+      // Owner 2026-12-04: most tasks run off-screen; the owner's screen is chosen when a job needs it.
+      offscreen: true,
       minutes: 10,
       projectId,
       file: "",
@@ -182,7 +186,13 @@
           check: j.check ?? true,
         };
       case "screen":
-        return { ...blankJob("screen"), goal: j.goal, skill: j.skill ?? "", ownSteps: j.steps ?? "" };
+        return {
+          ...blankJob("screen"),
+          goal: j.goal,
+          skill: j.skill ?? "",
+          ownSteps: j.steps ?? "",
+          offscreen: !!j.offscreen,
+        };
       case "agent":
         return {
           ...blankJob("agent", j.projectId),
@@ -220,6 +230,7 @@
           goal: r.goal.trim(),
           ...(r.skill ? { skill: r.skill } : {}),
           ...(!r.skill && r.ownSteps.trim() ? { steps: r.ownSteps.trim() } : {}),
+          ...(r.offscreen ? { offscreen: true } : {}),
         };
       default:
         if (!r.prompt.trim()) return `Job ${n}: say what the agent should do.`;
@@ -653,6 +664,12 @@
               ></textarea>
               <div class="row">
                 <label class="check"
+                  >Where <select bind:value={r.offscreen} aria-label="Job {i + 1} where">
+                    <option value={true}>In Jagnar's own browser (off-screen)</option>
+                    <option value={false}>On my screen</option>
+                  </select></label
+                >
+                <label class="check"
                   >Skill <select bind:value={r.skill} aria-label="Job {i + 1} skill">
                     <option value="">none</option>
                     {#if r.skill && !skillNames.includes(r.skill)}<option value={r.skill}>{r.skill}</option>{/if}
@@ -669,8 +686,10 @@
                 ></textarea>
               {/if}
               <span class="muted small"
-                >When it is due and you are using the computer, it asks first in the Inbox: start now, in 10 minutes, or
-                skip this time. Payments are always left to you.</span
+                >{#if r.offscreen}Off-screen it works on web pages in Jagnar's own browser, which keeps its own
+                  sign-ins; it never waits for you: where it would ask (send, delete…), it stops and the report says
+                  what it needs, unless the skill earned it.{:else}When it is due and you are using the computer, it
+                  asks first in the Inbox: start now, in 10 minutes, or skip this time.{/if} Payments are always left to you.</span
               >
             {:else}
               <textarea

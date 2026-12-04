@@ -16,8 +16,11 @@ export type Job =
   | { kind: "plan"; projectId: string; file: string; steps?: string; budget?: number; check?: boolean }
   /** T3: agent work said in words, done by the agent alone under the run rules (no plan); projectId "" = no project. */
   | { kind: "agent"; projectId: string; prompt: string; budget?: number }
-  /** K5: a job on the machine's screen; `skill`: a skill's name; `steps`: this task's own training. */
-  | { kind: "screen"; goal: string; skill?: string; steps?: string };
+  /**
+   * K5: a job on the machine's screen; `skill`: a skill's name; `steps`: this task's own training. `offscreen`: in
+   * Jagnar's own headless browser instead (web pages only, its own kept sign-ins; never asks first, never waits).
+   */
+  | { kind: "screen"; goal: string; skill?: string; steps?: string; offscreen?: boolean };
 
 /** One line for a job in the list: the command, "plan PLAN.md 2-4", or the agent words' first line. */
 export function jobText(j: Job): string {
@@ -29,7 +32,7 @@ export function jobText(j: Job): string {
     case "screen": {
       const line = j.goal.split(/\r?\n/)[0] ?? "";
       const how = j.skill ? ` (skill: ${j.skill})` : j.steps ? " (own steps)" : "";
-      return `screen${how}: ${line.length > 80 ? `${line.slice(0, 79)}…` : line}`;
+      return `${j.offscreen ? "off-screen" : "screen"}${how}: ${line.length > 80 ? `${line.slice(0, 79)}…` : line}`;
     }
     case "agent": {
       const line = j.prompt.split("\n")[0] ?? "";

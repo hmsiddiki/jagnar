@@ -22,8 +22,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 /// What a question step can be for (the model names it as "why").
-pub const WHYS: [&str; 9] = [
-    "send", "post", "add", "delete", "submit", "close", "sign_up", "pay", "other",
+/// "sign_in": the press that completes a saved sign-in Jagnar typed in this job (it goes ahead on that site only).
+pub const WHYS: [&str; 10] = [
+    "send", "post", "add", "delete", "submit", "close", "sign_up", "sign_in", "pay", "other",
 ];
 /// What a skill can earn: everything but a payment and "other" (a question Jagnar cannot name is always asked).
 pub const EARNABLE: [&str; 7] = [

@@ -71,7 +71,8 @@ pub enum Job {
     },
     /// K5: a job on this machine's screen (V3), said in words. `skill`: a skill the owner taught (by name);
     /// `steps`: this task's own training (task-bound: not a voice skill). When it is due and the owner is at the
-    /// computer, Jagnar asks first (start now, in 10 minutes, or skip this time).
+    /// computer, Jagnar asks first (start now, in 10 minutes, or skip this time). `offscreen`: in Jagnar's own
+    /// headless browser instead (web pages only, its own kept sign-ins): never asks first, never waits.
     #[serde(rename = "screen")]
     Screen {
         goal: String,
@@ -79,6 +80,8 @@ pub enum Job {
         skill: String,
         #[serde(default, skip_serializing_if = "String::is_empty")]
         steps: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        offscreen: bool,
     },
 }
 
@@ -241,7 +244,9 @@ fn checked(t: &NewTask, now: i64) -> Result<NewTask, String> {
                     return Err(bad("A budget is an amount of dollars."));
                 }
             }
-            Job::Screen { goal, skill, steps } => {
+            Job::Screen {
+                goal, skill, steps, ..
+            } => {
                 *goal = goal.trim().to_string();
                 *skill = skill.trim().to_string();
                 *steps = steps.trim().to_string();

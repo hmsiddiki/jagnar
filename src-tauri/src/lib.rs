@@ -11,6 +11,7 @@ pub mod backups;
 pub mod brain;
 pub mod brief;
 pub mod browser;
+pub mod browser_hands;
 pub mod browser_mcp;
 pub mod checks;
 pub mod claude_update;

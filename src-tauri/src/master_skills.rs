@@ -23,6 +23,8 @@ impl Master {
             "skills_remove" => {
                 skills::remove(db, &id)?;
                 self.written_note_done(&id);
+                // Its off-screen browser profile (kept sign-ins) goes with it.
+                crate::browser_hands::forget(&self.dir, &format!("skill-{id}"));
                 to(Ok(()))
             }
             "skills_approve" => {

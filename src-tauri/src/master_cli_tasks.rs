@@ -19,6 +19,7 @@ const USAGE: &str = "Usage: jagnar-master task list
                               --project <name or id> [time options as above]
        jagnar-master task add --agent \"<what to do>\" [--budget <$>] [--project <name or id>] [time options]
        jagnar-master task add --screen \"<what to do on the screen>\" [--skill <skill name>] [time options]
+       jagnar-master task add --offscreen \"<what to do on web pages>\" [--skill <skill name>] [time options]
        jagnar-master task run | stop | pause | resume | rm | history <number or id>
        jagnar-master task snooze <number or id> <time>
 A time is 18:30, 45m, 2h, 1d or 2026-12-04 09:00. A task with no time runs only when asked (task run).
@@ -31,9 +32,10 @@ type Flags = Vec<(String, String)>;
 
 /// The value after each `--flag` (a flag may repeat), the words that are not flags, and refused unknown flags.
 fn flags(args: &[String]) -> Result<(Flags, Vec<String>), String> {
-    const VALUED: [&str; 18] = [
+    const VALUED: [&str; 19] = [
         "--data",
         "--screen",
+        "--offscreen",
         "--skill",
         "--remind",
         "--command",
@@ -163,11 +165,13 @@ fn typed_jobs(set: &[(String, String)]) -> Result<Vec<Value>, String> {
             }
             "--agent" => jobs.push(json!({"kind": "agent", "projectId": "", "prompt": v})),
             "--screen" => jobs.push(json!({"kind": "screen", "goal": v})),
+            // In Jagnar's own headless browser: web pages only, never asks first, never waits.
+            "--offscreen" => jobs.push(json!({"kind": "screen", "goal": v, "offscreen": true})),
             "--skill" => {
                 let j = jobs
                     .last_mut()
                     .filter(|j| j["kind"] == "screen")
-                    .ok_or("--skill goes after the --screen it belongs to.")?;
+                    .ok_or("--skill goes after the --screen or --offscreen it belongs to.")?;
                 j["skill"] = json!(v);
             }
             "--steps" => {
@@ -230,7 +234,7 @@ pub fn new_task(set: &[(String, String)], now: i64, zone: &TimeZone) -> Result<V
         (None, false) => ("task", Value::Array(jobs)),
         (None, true) => {
             return Err(format!(
-                "What should it do? --remind <text>, or --command, --plan, --agent or --screen.\n{USAGE}"
+                "What should it do? --remind <text>, or --command, --plan, --agent, --screen or --offscreen.\n{USAGE}"
             ));
         }
     };
@@ -659,6 +663,27 @@ mod tests {
         );
         assert!(new_task(&set(&[("--skill", "x"), ("--screen", "g")]), NOW, &z).is_err());
         assert!(new_task(&set(&[("--command", "x"), ("--skill", "y")]), NOW, &z).is_err());
+        let t = new_task(
+            &set(&[
+                ("--offscreen", "check the shop's orders"),
+                ("--skill", "Orders"),
+            ]),
+            NOW,
+            &z,
+        )
+        .unwrap();
+        assert_eq!(
+            t["jobs"],
+            json!([{"kind": "screen", "goal": "check the shop's orders", "offscreen": true, "skill": "Orders"}])
+        );
+        let task: crate::tasks::NewTask = serde_json::from_value(t).unwrap();
+        assert!(matches!(
+            &task.jobs[0],
+            crate::tasks::Job::Screen {
+                offscreen: true,
+                ..
+            }
+        ));
     }
 
     #[test]

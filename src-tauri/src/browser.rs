@@ -148,6 +148,8 @@ pub struct Browser {
     /// Ends the browser with this process, however it ends (Windows).
     _job: Job,
     profile: PathBuf,
+    /// A kept profile (an off-screen task's own: its sign-ins stay) is never removed.
+    keep_profile: bool,
     ws: WebSocket<TcpStream>,
     next_id: u64,
     main_frame: String,
@@ -393,15 +395,27 @@ fn sweep_updater_in(temp: &Path, older_than: Duration) -> usize {
 impl Browser {
     /// Starts a headless browser with a new empty profile and connects to its page.
     pub fn launch() -> Result<Self, String> {
+        Self::launch_in(None)
+    }
+
+    /// Starts a headless browser in a kept profile folder (its cookies and sign-ins stay for the next start), or with
+    /// a new empty one removed again at the end (None).
+    pub fn launch_in(kept: Option<&Path>) -> Result<Self, String> {
         let exe = find_browser().ok_or(
             "No Chrome, Edge, Chromium or Brave browser was found on this machine. Install one, or set JAGNAR_BROWSER to its program file.",
         )?;
-        let profile = std::env::temp_dir().join(format!(
-            "jagnar-browser-{}-{}",
-            std::process::id(),
-            uuid::Uuid::new_v4().simple()
-        ));
+        let keep_profile = kept.is_some();
+        let profile = match kept {
+            Some(dir) => dir.to_path_buf(),
+            None => std::env::temp_dir().join(format!(
+                "jagnar-browser-{}-{}",
+                std::process::id(),
+                uuid::Uuid::new_v4().simple()
+            )),
+        };
         std::fs::create_dir_all(&profile).map_err(|e| e.to_string())?;
+        // A kept profile still has the last start's port file: never read that one.
+        let _ = std::fs::remove_file(profile.join("DevToolsActivePort"));
         let exe = if cfg!(target_os = "linux") {
             real_program(&exe)
         } else {
@@ -449,6 +463,7 @@ impl Browser {
         let mut guard = Guard {
             child: Some(child),
             profile: profile.clone(),
+            keep_profile,
         };
 
         let port_file = profile.join("DevToolsActivePort");
@@ -494,6 +509,7 @@ impl Browser {
             child,
             _job: job,
             profile,
+            keep_profile,
             ws,
             next_id: 0,
             main_frame: String::new(),
@@ -889,12 +905,13 @@ impl Drop for Job {
 struct Guard {
     child: Option<Child>,
     profile: PathBuf,
+    keep_profile: bool,
 }
 
 impl Drop for Guard {
     fn drop(&mut self) {
         if let Some(mut c) = self.child.take() {
-            stop(&mut c, &self.profile);
+            stop(&mut c, &self.profile, self.keep_profile);
         }
     }
 }
@@ -902,12 +919,12 @@ impl Drop for Guard {
 impl Drop for Browser {
     fn drop(&mut self) {
         let _ = self.send("Browser.close", json!({}));
-        stop(&mut self.child, &self.profile);
+        stop(&mut self.child, &self.profile, self.keep_profile);
     }
 }
 
-/// Stops the browser and everything it started, then removes its profile.
-fn stop(child: &mut Child, profile: &Path) {
+/// Stops the browser and everything it started, then removes its profile (unless it is kept).
+fn stop(child: &mut Child, profile: &Path, keep_profile: bool) {
     let deadline = Instant::now() + Duration::from_secs(2);
     while Instant::now() < deadline {
         if let Ok(Some(_)) = child.try_wait() {
@@ -932,6 +949,9 @@ fn stop(child: &mut Child, profile: &Path) {
         }
         let _ = child.kill();
         let _ = child.wait();
+    }
+    if keep_profile {
+        return;
     }
     // The browser can hold files in its profile for a moment after it ends.
     for _ in 0..10 {
@@ -1034,7 +1054,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(300));
         let pg = child.id() as i32;
         assert!(group_size(pg) >= 2, "the script and the program it started");
-        stop(&mut child, temp.path());
+        stop(&mut child, temp.path(), false);
         assert_eq!(group_size(pg), 0);
     }
 

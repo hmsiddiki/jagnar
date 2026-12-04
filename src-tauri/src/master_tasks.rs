@@ -67,6 +67,8 @@ impl Master {
             "tasks_remove" => {
                 let id = s(args, "id");
                 let gone = tasks::remove(db, &id)?;
+                // Its off-screen browser profile (kept sign-ins) goes with it.
+                crate::browser_hands::forget(&self.dir, &format!("task-{id}"));
                 // Its waiting reminder or last report goes with it.
                 let a = crate::inbox::resolve(db, &format!("reminder:{id}"))?;
                 let b = crate::inbox::resolve(db, &format!("task:{id}"))?;
@@ -268,8 +270,17 @@ impl Master {
     /// The jobs in order, stopping at the first that fails; the run's report goes to the history and the Inbox.
     fn task_work(&self, t: &Task, late: bool, by: &str) {
         // K5: a task with a screen job, due while the owner is at the computer, asks first (the screen is theirs).
+        // Off-screen jobs never ask: they are in Jagnar's own browser.
         if by == "timer"
-            && t.jobs.iter().any(|j| matches!(j, Job::Screen { .. }))
+            && t.jobs.iter().any(|j| {
+                matches!(
+                    j,
+                    Job::Screen {
+                        offscreen: false,
+                        ..
+                    }
+                )
+            })
             && owner_at_computer()
         {
             self.ask_to_start(t, late);
@@ -344,9 +355,19 @@ impl Master {
                         Err(e) => (false, label, e),
                     }
                 }
-                Job::Screen { goal, skill, steps } => {
-                    let label = "screen job".to_string();
-                    match self.task_screen(t, goal, skill, steps) {
+                Job::Screen {
+                    goal,
+                    skill,
+                    steps,
+                    offscreen,
+                } => {
+                    let label = if *offscreen {
+                        "off-screen job"
+                    } else {
+                        "screen job"
+                    }
+                    .to_string();
+                    match self.task_screen(t, goal, skill, steps, *offscreen) {
                         Ok((good, text)) => (good, label, text),
                         Err(e) => (false, label, e),
                     }
@@ -538,6 +559,7 @@ impl Master {
         goal: &str,
         skill: &str,
         steps: &str,
+        offscreen: bool,
     ) -> Result<(bool, String), String> {
         let skill = if !skill.trim().is_empty() {
             Some(crate::skills::find(&self.db, skill)?.ok_or_else(|| {
@@ -563,15 +585,46 @@ impl Master {
             None
         };
         let thinker = crate::screen_loop::Thinker::from_args(&self.screen_reader_args())?;
-        let (tx, rx) = std::sync::mpsc::channel::<Value>();
-        let tx = std::sync::Mutex::new(tx);
         let language = self.voice_settings()["speak_lang"]
             .as_str()
             .unwrap_or("")
             .to_string();
+        let end = if offscreen {
+            self.offscreen_job(t, goal, &language, &thinker, skill)
+        } else {
+            self.onscreen_job(t, goal, &language, thinker, skill)?
+        };
+        let say = end["say"].as_str().unwrap_or("").to_string();
+        let story: Vec<String> = end["story"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|s| s.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let text = if story.is_empty() {
+            say.clone()
+        } else {
+            format!("{say}\n\nWhat it did:\n{}", story.join("\n"))
+        };
+        Ok((end["state"] == "done", text))
+    }
+
+    /// A screen job on the owner's screen (the voice's one job at a time), waited for; how it ended.
+    fn onscreen_job(
+        &self,
+        t: &Task,
+        goal: &str,
+        language: &str,
+        thinker: crate::screen_loop::Thinker,
+        skill: Option<crate::skills::Skill>,
+    ) -> Result<Value, String> {
+        let (tx, rx) = std::sync::mpsc::channel::<Value>();
+        let tx = std::sync::Mutex::new(tx);
         self.screen_job(
             goal,
-            &language,
+            language,
             thinker,
             skill,
             Box::new(move |st| {
@@ -592,21 +645,59 @@ impl Master {
                 Err(_) => return Err("The screen job ended without a word.".into()),
             }
         };
-        let say = end["say"].as_str().unwrap_or("").to_string();
-        let story: Vec<String> = end["story"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(|s| s.as_str().map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let text = if story.is_empty() {
-            say.clone()
-        } else {
-            format!("{say}\n\nWhat it did:\n{}", story.join("\n"))
+        Ok(end)
+    }
+
+    /// An off-screen job in Jagnar's own headless browser (owner 2026-12-04: most tasks run off-screen and never
+    /// wait), in this task's thread: never the voice's job, never a question (it ends and says what it needs). Its
+    /// browser profile is kept per skill (or per task), so sign-ins stay between runs.
+    fn offscreen_job(
+        &self,
+        t: &Task,
+        goal: &str,
+        language: &str,
+        thinker: &crate::screen_loop::Thinker,
+        skill: Option<crate::skills::Skill>,
+    ) -> Value {
+        let key = match skill.as_ref().filter(|s| !s.id.is_empty()) {
+            Some(s) => format!("skill-{}", s.id),
+            None => format!("task-{}", t.id),
         };
-        Ok((end["state"] == "done", text))
+        let hands = crate::screen_loop::Hands {
+            screen: crate::browser_hands::screen(crate::browser_hands::profile_for(
+                &self.dir, &key,
+            )),
+            speak: Box::new(|_, _| {}),
+            tell: Box::new(|_| {}),
+            admin_on: Box::new(|| Err("Off-screen jobs use no windows.".into())),
+            ended: Box::new(|_| {}),
+        };
+        let sign_ins: Vec<String> = crate::skills::logins()
+            .iter()
+            .filter_map(|l| l["site"].as_str().map(str::to_string))
+            .collect();
+        let me = self.me.get().cloned();
+        let id = t.id.clone();
+        let end = crate::screen_loop::run_alone(
+            &self.dir,
+            goal,
+            language,
+            thinker,
+            &hands,
+            skill.clone(),
+            sign_ins,
+            Box::new(move || {
+                me.as_ref()
+                    .and_then(|w| w.upgrade())
+                    .is_some_and(|m| m.task_stopped(&id))
+            }),
+        );
+        if end["state"] == "done"
+            && let Some(s) = skill.filter(|s| !s.id.is_empty())
+        {
+            let _ = crate::skills::ran(&self.db, &s.id);
+        }
+        end
     }
 
     /// Who reads the screen for jobs started with no window (Settings, Voice, "Who reads the screen").
