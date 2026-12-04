@@ -126,7 +126,7 @@ fn memory_tools() -> Vec<Value> {
         }),
         json!({
             "name": "task_add",
-            "description": "Make a task this machine runs by itself, once, on a timer or when the user presses Run, with no window open; each run is reported in the Inbox and the task's history (and by email or SMS when asked). Use it when the user wants a job done later or again and again. Before calling: ask the user only what you cannot find yourself (which mailbox, which template, how often); never put passwords or keys in the task: tell the user to add them as project secrets, which every run gets as environment variables. Jobs run in order and stop at the first that fails. Job kinds: agent (work said in words, run as a one-step plan in this project with its run rules; say exactly what to do and what to report), plan (a plan file of this project, path from its root; several in a row are a plan list), command (a shell command). No time given: it runs only when asked.",
+            "description": "Make a task this machine runs by itself, once, on a timer or when the user presses Run, with no window open; each run is reported in the Inbox and the task's history (and by email or SMS when asked). Use it when the user wants a job done later or again and again. Before calling: ask the user only what you cannot find yourself (which mailbox, which template, how often); never put passwords or keys in the task: tell the user to add them as project secrets, which every run gets as environment variables. Jobs run in order and stop at the first that fails. Job kinds: agent (work said in words, done by an agent working alone in this project, or in the task's own folder when the chat has no project, under the run rules; say exactly what to do and what to report), plan (a plan file of this project, path from its root; several in a row are a plan list), command (a shell command). No time given: it runs only when asked.",
             "inputSchema": {"type": "object", "properties": {
                 "title": {"type": "string", "description": "A short name the user will recognise."},
                 "jobs": {"type": "array", "items": {"type": "object", "properties": {
@@ -386,7 +386,8 @@ impl Server {
         }
     }
 
-    /// T3: the task a chat agent asks for; agent and plan jobs run in this chat's project (its scope).
+    /// T3: the task a chat agent asks for; agent and plan jobs run in this chat's project (its scope); agent work in a
+    /// chat with no project works in the task's own folder.
     fn task_from_tool(args: &Value, scope: &str) -> Result<crate::tasks::NewTask, String> {
         let s = |k: &str| args[k].as_str().unwrap_or("").trim().to_string();
         let mut set = vec![("--command".to_string(), "x".to_string())];
@@ -420,7 +421,7 @@ impl Server {
             let text = |k: &str| j[k].as_str().unwrap_or("").to_string();
             let budget = j["budget"].as_f64();
             jobs.push(match j["kind"].as_str().unwrap_or("") {
-            "agent" => json!({"kind": "agent", "projectId": needs_project("agent")?, "prompt": text("prompt"), "budget": budget}),
+            "agent" => json!({"kind": "agent", "projectId": scope, "prompt": text("prompt"), "budget": budget}),
             "plan" => json!({"kind": "plan", "projectId": needs_project("plan")?, "file": text("file"),
                 "steps": j["steps"].as_str(), "budget": budget}),
             "command" => json!({"kind": "command", "command": text("command")}),
@@ -747,6 +748,12 @@ mod tests {
             &mut none,
             "task_add",
             json!({"title": "x", "jobs": [{"kind": "agent", "prompt": "do it"}]}),
+        );
+        assert!(!err, "agent work needs no project: {text}");
+        let (text, err) = call(
+            &mut none,
+            "task_add",
+            json!({"title": "x", "jobs": [{"kind": "plan", "file": "PLAN.md"}]}),
         );
         assert!(err && text.contains("this chat has none"), "{text}");
         let (text, err) = call(

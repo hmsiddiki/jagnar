@@ -51,7 +51,7 @@ impl Tell for Watchers {
     }
 }
 
-fn start_of(args: &Value) -> Result<RunStart, String> {
+pub(super) fn start_of(args: &Value) -> Result<RunStart, String> {
     let mut start: RunStart = serde_json::from_value(args["start"].clone())
         .map_err(|e| format!("The run's start is not valid: {e}"))?;
     // The master's own keys (its credential store or JAGNAR_KEY_…): the desktop's are never sent to it.

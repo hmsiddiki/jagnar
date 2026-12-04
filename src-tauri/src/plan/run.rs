@@ -34,6 +34,7 @@ use super::routing::{
     choose_model, job_type, learn,
 };
 use super::runner::*;
+pub use crate::run_rules::refused_reason;
 
 /// What Jagnar core says in a session when the free models are out for today (`crate::llm::DAILY_LIMIT`).
 const LIMIT_MARK: &str = "free daily limit is used up";
@@ -284,14 +285,6 @@ impl Shared {
 
 /// How long a waiting run gives a question left open in the check before Jagnar decides it (0: no limit).
 pub const ANSWER_WAIT_DEFAULT_MINUTES: f64 = 60.0;
-
-/// The task's name in a task plan's "# Task: <title>" heading (master_tasks.rs `agent_plan_text`).
-pub fn task_title(text: &str) -> Option<String> {
-    text.lines()
-        .find_map(|l| l.trim().strip_prefix("# Task:"))
-        .map(|t| t.trim().to_string())
-        .filter(|t| !t.is_empty())
-}
 
 fn answer_wait_ms(o: &RunOptions) -> i64 {
     let m = o.answer_wait_minutes.unwrap_or(ANSWER_WAIT_DEFAULT_MINUTES);
@@ -1284,16 +1277,6 @@ impl<'a> Loop<'a> {
     }
 
     fn plan_name(&self) -> String {
-        // A task's agent job runs a one-step plan Jagnar wrote (.jagnar/tasks/<id>.md): named by its task, not the id.
-        if self.s.file.starts_with(".jagnar/tasks/")
-            && let Some(title) = self
-                .env
-                .read(&self.s.file)
-                .ok()
-                .and_then(|f| task_title(&f.text))
-        {
-            return format!("task \"{title}\"");
-        }
         self.s
             .file
             .rsplit('/')
@@ -5102,34 +5085,6 @@ fn waits_only_for_review(reason: &str) -> bool {
     .iter()
     .any(|w| r.contains(w));
     about_review && !needs_else
-}
-
-pub fn refused_reason(refused: &[crate::run_rules::Refusal]) -> String {
-    let mut seen: Vec<&str> = Vec::new();
-    let mut parts: Vec<String> = Vec::new();
-    let mut never = false;
-    for r in refused {
-        if seen.contains(&r.what.as_str()) || seen.len() >= 3 {
-            continue;
-        }
-        seen.push(&r.what);
-        never |= !r.never.is_empty();
-        parts.push(if r.never.is_empty() {
-            format!("`{}`", r.what)
-        } else {
-            format!("`{}` ({})", r.what, r.never)
-        });
-    }
-    let what = parts.join(", ");
-    if never {
-        format!(
-            "it needed {what}, which a run never does by itself. Do it yourself, or answer how the step can go on without it"
-        )
-    } else {
-        format!(
-            "it needed {what}, which this project's run rules do not allow. Allow it under Run rules (Details) for next time, or answer how to go on"
-        )
-    }
 }
 
 fn plan_choice(c: holdask::AnswerChoice) -> planstate::AnswerChoice {

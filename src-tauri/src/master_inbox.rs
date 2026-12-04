@@ -131,7 +131,10 @@ impl Master {
     /// An answered question that changes how its project works (where reviews get changes from) is applied here, as
     /// on the desktop. A held step's answer needs nothing more: the run reads it from the Inbox.
     fn answered(&self, item: &inbox::InboxItem) {
-        if self.home_install_answered(item) || self.reminder_answered(item) {
+        if self.home_install_answered(item)
+            || self.reminder_answered(item)
+            || self.agent_job_answered(item)
+        {
             return;
         }
         // O1-M: a Yes or No to a device asking for the memory key (a call to the site: not on the answering thread).

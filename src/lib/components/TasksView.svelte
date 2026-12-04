@@ -193,7 +193,6 @@
           check: r.check,
         };
       default:
-        if (!r.projectId) return `Job ${n}: agent work runs in a project: pick one.`;
         if (!r.prompt.trim()) return `Job ${n}: say what the agent should do.`;
         return {
           kind: "agent",
@@ -545,7 +544,11 @@
               </select>
               {#if r.kind !== "command"}
                 <select bind:value={r.projectId} aria-label="Job {i + 1} project">
-                  <option value="" disabled>pick a project</option>
+                  {#if r.kind === "agent"}
+                    <option value="">no project (its own folder)</option>
+                  {:else}
+                    <option value="" disabled>pick a project</option>
+                  {/if}
                   {#if r.projectId && !projects.list.some((p) => p.id === r.projectId)}
                     <option value={r.projectId}>{projectName(r.projectId)}</option>
                   {/if}
@@ -616,7 +619,7 @@
                 bind:value={r.prompt}
                 rows="3"
                 maxlength="8000"
-                placeholder="What the agent should do, in your words (it runs alone with the project's run rules; real questions come to the Inbox)"
+                placeholder="What the agent should do, in your words (it works alone under the run rules; real questions come to the Inbox, and your answer there lets it go on)"
               ></textarea>
               <label class="check"
                 >Budget $<input bind:value={r.budget} placeholder="none" inputmode="decimal" class="num" /></label

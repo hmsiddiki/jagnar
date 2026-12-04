@@ -972,6 +972,36 @@ fn inside(root: &Path, file: &str) -> bool {
     !r.is_empty() && f.len() > r.len() && f[..r.len()] == r[..]
 }
 
+/// What the run rules refused, for the owner: up to three commands, and what to do (the plan runner sets the step
+/// aside with it; an agent job names it in its report).
+pub fn refused_reason(refused: &[Refusal]) -> String {
+    let mut seen: Vec<&str> = Vec::new();
+    let mut parts: Vec<String> = Vec::new();
+    let mut never = false;
+    for r in refused {
+        if seen.contains(&r.what.as_str()) || seen.len() >= 3 {
+            continue;
+        }
+        seen.push(&r.what);
+        never |= !r.never.is_empty();
+        parts.push(if r.never.is_empty() {
+            format!("`{}`", r.what)
+        } else {
+            format!("`{}` ({})", r.what, r.never)
+        });
+    }
+    let what = parts.join(", ");
+    if never {
+        format!(
+            "it needed {what}, which a run never does by itself. Do it yourself, or answer how the step can go on without it"
+        )
+    } else {
+        format!(
+            "it needed {what}, which this project's run rules do not allow. Allow it under Run rules (Details) for next time, or answer how to go on"
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

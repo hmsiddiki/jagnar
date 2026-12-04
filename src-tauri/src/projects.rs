@@ -251,13 +251,17 @@ fn from_row(row: &Row) -> rusqlite::Result<Project> {
     })
 }
 
+/// The project row agent jobs with no project of their own work under (sessions belong to a project). Never in the
+/// project list; each task works in its own folder in Jagnar's data (`tasks/<task id>`).
+pub const TASKS_PROJECT: &str = "jagnar-tasks";
+
 pub fn list(db: &Db) -> Result<Vec<Project>, String> {
     let conn = db.conn();
     let mut stmt = conn
-        .prepare("SELECT * FROM projects ORDER BY last_opened_at DESC, name")
+        .prepare("SELECT * FROM projects WHERE id <> ?1 ORDER BY last_opened_at DESC, name")
         .map_err(|e| e.to_string())?;
 
-    stmt.query_map([], from_row)
+    stmt.query_map([TASKS_PROJECT], from_row)
         .map_err(|e| e.to_string())?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())
@@ -269,6 +273,21 @@ pub fn get(db: &Db, id: &str) -> Result<Project, String> {
         .optional()
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "That project is no longer in the list.".to_string())
+}
+
+/// The tasks' own project row (TASKS_PROJECT), made when first needed. Its folder follows the data folder: after a
+/// move the row is set to the new place.
+pub fn tasks_project(db: &Db, dir: &Path) -> Result<Project, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    db.conn()
+        .execute(
+            "INSERT INTO projects (id, name, path, kind, tags, settings, added_at, last_opened_at)
+             VALUES (?1, 'Tasks', ?2, 'folder', '[]', '{}', ?3, ?3)
+             ON CONFLICT(id) DO UPDATE SET path = excluded.path",
+            params![TASKS_PROJECT, display_path(dir), now()],
+        )
+        .map_err(|e| e.to_string())?;
+    get(db, TASKS_PROJECT)
 }
 
 /// Adds a folder, or returns the existing project if the folder is already in the list.

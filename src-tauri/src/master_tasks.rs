@@ -153,6 +153,7 @@ impl Master {
     /// Starts the timer: due tasks are looked for every few seconds for as long as the master runs. Runs a restart
     /// cut off are closed first.
     pub(super) fn start_task_timer(self: &Arc<Self>) {
+        self.remove_old_task_plans();
         if let Ok(n) = tasks::end_cut_off(&self.db)
             && n > 0
         {
@@ -257,7 +258,7 @@ impl Master {
     }
 
     /// Whether the owner asked this task to stop (T4).
-    fn task_stopped(&self, id: &str) -> bool {
+    pub(super) fn task_stopped(&self, id: &str) -> bool {
         self.task_stops
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -276,7 +277,10 @@ impl Master {
         // Email and SMS sent for this run: their own lines in the report; a failed one does not fail the task.
         let mut sent: Vec<Value> = Vec::new();
         let stopped = || self.task_stopped(&t.id);
-        for job in &t.jobs {
+        // An answered agent-job question: the run goes on from that job, in its session (the jobs before it ran).
+        let mut resume = self.take_resume(t);
+        let first = resume.as_ref().map_or(0, |r| r.job);
+        for (i, job) in t.jobs.iter().enumerate().skip(first) {
             if stopped() {
                 break;
             }
@@ -338,7 +342,8 @@ impl Master {
                     budget,
                 } => {
                     let label = "agent work".to_string();
-                    match self.task_agent(t, project_id, prompt, *budget) {
+                    let resume = resume.take().filter(|r| r.job == i);
+                    match self.task_agent(t, i, project_id, prompt, *budget, resume) {
                         Ok((good, text)) => (good, label, text),
                         Err(e) => (false, label, e),
                     }
@@ -439,29 +444,6 @@ const WAIT_FOR_RUN: Duration = Duration::from_secs(24 * 3600);
 /// How often a plan job looks whether its run (or the one before it) is still going.
 const RUN_LOOK: Duration = Duration::from_secs(5);
 
-/// The one-step plan an agent job runs (T3): written fresh before each run, so a repeat starts with the step open.
-pub fn agent_plan_text(title: &str, prompt: &str) -> String {
-    let head: String = prompt
-        .lines()
-        .find(|l| !l.trim().is_empty())
-        .unwrap_or("Agent work")
-        .trim()
-        .trim_start_matches(['#', '-', '*', ' '])
-        .chars()
-        .take(80)
-        .collect();
-    let body: String = prompt
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .map(|l| format!("  - {}\n", l.trim()))
-        .collect();
-    format!(
-        "# Task: {title}\n\nWritten by Jagnar for this task and written again before each run; change the task, not \
-         this file.\n\n## Steps\n\n- [ ] **1. {}**\n{body}",
-        head.replace("**", "")
-    )
-}
-
 impl Master {
     /// T3: runs a project's plan as `jagnar-master plan run` does and waits for it to end: (finished, what it said).
     fn task_plan(
@@ -536,29 +518,6 @@ impl Master {
             done,
             format!("{rel} in {shown}: {}", super::cli_plan::end_line(&view)),
         ))
-    }
-
-    /// T3: agent work said in words, run as a one-step plan in its project (`.jagnar/tasks/<task>.md`).
-    fn task_agent(
-        &self,
-        t: &Task,
-        project_id: &str,
-        prompt: &str,
-        budget: Option<f64>,
-    ) -> Result<(bool, String), String> {
-        let project = crate::projects::get(&self.db, project_id)
-            .map_err(|_| "Its project is not on this machine any more.".to_string())?;
-        let rel = format!(".jagnar/tasks/{}.md", t.id);
-        let path = std::path::Path::new(&project.path).join(&rel);
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        }
-        std::fs::write(&path, agent_plan_text(&t.title, prompt))
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        // The step is the whole job: no read-only check before it.
-        let (ok, text) = self.task_plan(t, project_id, &rel, None, budget, false)?;
-        // The history names the work, not the file Jagnar wrote for it.
-        Ok((ok, text.replacen(&rel, "Agent work", 1)))
     }
 }
 
@@ -859,34 +818,69 @@ mod tests {
         assert!(!inbox().iter().any(|i| i["kind"] == "task"));
     }
 
-    /// T3: an agent job's one-step plan is read by the runner as one open step holding the whole request.
+    /// An agent job is no plan (owner, 2026-12-04): with no project it works in the task's own folder, writes no
+    /// plan file, and the project row it works under never shows in the project list. With no agent setup on this
+    /// master yet it fails with a plain reason.
     #[test]
-    fn an_agent_job_is_one_open_step() {
-        let text = super::agent_plan_text(
-            "Weekly tidy",
-            "## Find old logs
-Delete *.log older than 30 days in logs/.
-
-Say how many.",
-        );
-        let plan = crate::plan::tasklist::parse_plan(&text);
-        assert_eq!(plan.steps.len(), 1, "{text}");
-        // The run's Inbox note names the task, not the written file.
-        assert_eq!(
-            crate::plan::run::task_title(&text).as_deref(),
-            Some("Weekly tidy")
-        );
-        let step = &plan.steps[0];
-        assert_eq!(step.number.as_deref(), Some("1"));
-        assert_eq!(step.title, "Find old logs");
+    fn an_agent_job_needs_no_project_and_writes_no_plan() {
+        let data = tempfile::tempdir().unwrap();
+        let m = Master::open(data.path()).unwrap().shared();
+        signed_in(&m);
+        let t = call(
+            &m,
+            "tasks_add",
+            json!({"task": {"jobs": [
+            {"kind": "agent", "prompt": "Say hello"}
+        ], "schedule": {"kind": "manual"}}}),
+        )
+        .unwrap();
+        assert_eq!(t["jobs"][0]["projectId"], "");
+        call(&m, "tasks_run_now", json!({"id": t["id"]})).unwrap();
+        let last = || call(&m, "tasks_list", json!({})).unwrap()[0].clone();
+        wait_for(|| last()["lastOk"] == false && last()["running"] == false);
         assert!(
-            step.details
-                .iter()
-                .any(|d| d.contains("older than 30 days"))
-                && step.details.iter().any(|d| d.contains("Say how many")),
-            "{:?}",
-            step.details
+            last()["lastText"]
+                .as_str()
+                .unwrap()
+                .contains("has not run a plan yet"),
+            "{}",
+            last()["lastText"]
         );
+        let own = data.path().join("tasks").join(t["id"].as_str().unwrap());
+        assert!(own.is_dir(), "the task's own folder");
+        assert_eq!(std::fs::read_dir(&own).unwrap().count(), 0, "no plan file");
+        assert!(crate::projects::list(&m.db).unwrap().is_empty());
+    }
+
+    /// Plan files the old agent jobs wrote into projects are removed once; the owner's own files stay.
+    #[test]
+    fn old_task_plan_files_are_removed_once() {
+        let data = tempfile::tempdir().unwrap();
+        let proj = tempfile::tempdir().unwrap();
+        let m = Master::open(data.path()).unwrap().shared();
+        let p = crate::projects::add(&m.db, &proj.path().to_string_lossy()).unwrap();
+        let dir = std::path::Path::new(&p.path).join(".jagnar").join("tasks");
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = "# Task: Tidy
+
+Written by Jagnar for this task and written again before each run; change the task, not this file.
+";
+        std::fs::write(dir.join("a.md"), old).unwrap();
+        m.remove_old_task_plans();
+        assert!(!dir.exists(), "the emptied folder goes too");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("b.md"), old).unwrap();
+        std::fs::write(
+            dir.join("mine.md"),
+            "# Task: my notes
+",
+        )
+        .unwrap();
+        m.remove_old_task_plans();
+        assert!(dir.join("b.md").exists(), "once only");
+        std::fs::remove_file(data.path().join("tasks").join(".old-task-plans-removed")).unwrap();
+        m.remove_old_task_plans();
+        assert!(!dir.join("b.md").exists() && dir.join("mine.md").exists());
     }
 
     /// T3: plan and agent jobs are checked like the others; a plan job in a project this master does not have fails
@@ -911,7 +905,6 @@ Say how many.",
         assert!(
             bad(json!({"kind": "agent", "projectId": "p", "prompt": " "})).contains("Say what")
         );
-        assert!(bad(json!({"kind": "agent", "projectId": "", "prompt": "x"})).contains("pick one"));
         assert!(
             bad(json!({"kind": "plan", "projectId": "p", "file": "A.md", "budget": -1}))
                 .contains("dollars")
@@ -944,6 +937,93 @@ Say how many.",
                 .unwrap()
                 .starts_with("0 of 2 jobs done")
         );
+    }
+
+    /// Live, with this machine's real agent (a few cents): a project-less agent job does its work in the task's own
+    /// folder and reports; one that asks gets its question into the Inbox, and the answer carries the same session
+    /// on. Needs a kept plan-run start: JAGNAR_LIVE_STARTS=<a data folder's run-starts>
+    /// `cargo test --lib live_agent_job -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_agent_job() {
+        let from = std::path::PathBuf::from(std::env::var("JAGNAR_LIVE_STARTS").unwrap());
+        let data = tempfile::tempdir().unwrap();
+        let starts = data.path().join("run-starts");
+        std::fs::create_dir_all(&starts).unwrap();
+        for e in std::fs::read_dir(&from).unwrap().flatten() {
+            std::fs::copy(e.path(), starts.join(e.file_name())).unwrap();
+        }
+        let m = Master::open(data.path()).unwrap().shared();
+        signed_in(&m);
+        let list = || call(&m, "tasks_list", json!({})).unwrap();
+        let task = |id: &Value| {
+            list()
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["id"] == *id)
+                .cloned()
+                .unwrap()
+        };
+        let ended = |id: &Value, runs: usize| {
+            for _ in 0..600 {
+                let h = call(&m, "tasks_runs", json!({"id": id})).unwrap();
+                let done = h
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|r| !r["endedAt"].is_null())
+                    .count();
+                if done >= runs && task(id)["running"] == false {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+            panic!("waited 10 minutes");
+        };
+
+        let a = call(&m, "tasks_add", json!({"task": {"title": "Live hello", "jobs": [{"kind": "agent", "budget": 0.5,
+            "prompt": "Make a file named hello.txt in your folder holding the words: live test. Then list the files in the folder and report them."}],
+            "schedule": {"kind": "manual"}}}))
+        .unwrap();
+        call(&m, "tasks_run_now", json!({"id": a["id"]})).unwrap();
+        ended(&a["id"], 1);
+        println!("hello job: {}", task(&a["id"])["lastText"]);
+        assert_eq!(task(&a["id"])["lastOk"], true);
+        let own = data.path().join("tasks").join(a["id"].as_str().unwrap());
+        let hello = std::fs::read_to_string(own.join("hello.txt")).unwrap();
+        assert!(hello.contains("live test"), "{hello}");
+
+        let b = call(&m, "tasks_add", json!({"task": {"title": "Live colour", "jobs": [{"kind": "agent", "budget": 0.5,
+            "prompt": "Before doing anything else, ask the owner which colour to write. Then write that colour into colour.txt in your folder and report."}],
+            "schedule": {"kind": "manual"}}}))
+        .unwrap();
+        call(&m, "tasks_run_now", json!({"id": b["id"]})).unwrap();
+        ended(&b["id"], 1);
+        println!("colour job, first run: {}", task(&b["id"])["lastText"]);
+        assert!(
+            task(&b["id"])["lastText"]
+                .as_str()
+                .unwrap()
+                .starts_with("Waiting for you")
+        );
+        let key = format!("task-question:{}", b["id"].as_str().unwrap());
+        call(
+            &m,
+            "inbox_answer",
+            json!({"key": key, "answer": {"text": "green"}}),
+        )
+        .unwrap();
+        ended(&b["id"], 2);
+        println!(
+            "colour job, after the answer: {}",
+            task(&b["id"])["lastText"]
+        );
+        assert_eq!(task(&b["id"])["lastOk"], true);
+        let own = data.path().join("tasks").join(b["id"].as_str().unwrap());
+        let colour = std::fs::read_to_string(own.join("colour.txt")).unwrap();
+        assert!(colour.to_lowercase().contains("green"), "{colour}");
+        assert!(crate::projects::list(&m.db).unwrap().is_empty());
     }
 
     #[test]

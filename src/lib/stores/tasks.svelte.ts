@@ -14,7 +14,7 @@ export type Job =
   | { kind: "command"; command: string; minutes?: number }
   /** T3: a project's plan, run as the terminal starts it (several in a row are a plan list). */
   | { kind: "plan"; projectId: string; file: string; steps?: string; budget?: number; check?: boolean }
-  /** T3: agent work said in words, run as a one-step plan with the project's run rules. */
+  /** T3: agent work said in words, done by the agent alone under the run rules (no plan); projectId "" = no project. */
   | { kind: "agent"; projectId: string; prompt: string; budget?: number };
 
 /** One line for a job in the list: the command, "plan PLAN.md 2-4", or the agent words' first line. */

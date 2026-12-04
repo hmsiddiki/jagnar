@@ -57,11 +57,13 @@ pub enum Job {
         #[serde(default = "yes")]
         check: bool,
     },
-    /// T3: one piece of agent work in a project, said in words: run unattended as a one-step plan (the project's run
-    /// rules decide what it may do with nobody there; what truly needs the owner asks in the Inbox).
+    /// T3: one piece of agent work said in words, done by the working agent itself, unattended (no plan, no runner):
+    /// in its project when it names one, else in the task's own folder. The run rules decide what it may do with
+    /// nobody there; what truly needs the owner asks in the Inbox.
     #[serde(rename = "agent")]
     Agent {
-        #[serde(rename = "projectId")]
+        /// Empty: no project.
+        #[serde(rename = "projectId", default)]
         project_id: String,
         prompt: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -234,9 +236,7 @@ fn checked(t: &NewTask, now: i64) -> Result<NewTask, String> {
                 budget,
             } => {
                 *prompt = prompt.trim().to_string();
-                if project_id.trim().is_empty() {
-                    return Err(bad("Agent work runs in a project: pick one."));
-                }
+                *project_id = project_id.trim().to_string();
                 if prompt.is_empty() || prompt.len() > MAX_TEXT {
                     return Err(bad("Say what the agent should do (up to 8000 characters)."));
                 }

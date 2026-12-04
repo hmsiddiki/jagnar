@@ -22,6 +22,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+#[path = "master_agent_job.rs"]
+mod agent_job;
 #[path = "master_cli.rs"]
 mod cli;
 #[path = "master_cli_inbox.rs"]
@@ -83,6 +85,8 @@ pub struct Master {
     task_slots: Mutex<HashSet<String>>,
     /// Running tasks the owner asked to stop (T4): their current job ends and the rest do not run.
     task_stops: Mutex<HashSet<String>>,
+    /// Agent jobs to carry on with the owner's Inbox answer, by task: taken by the task's next run.
+    agent_resumes: Mutex<std::collections::HashMap<String, agent_job::Resume>>,
     task_watchers: inbox_cmds::InboxWatchers,
     /// The connections that follow what plans keep between runs (migration M5a: every window of This PC sees a
     /// change made in another, or by a run).
@@ -273,6 +277,7 @@ impl Master {
             inbox_watchers: Arc::default(),
             task_slots: Mutex::default(),
             task_stops: Mutex::default(),
+            agent_resumes: Mutex::default(),
             task_watchers: inbox_cmds::InboxWatchers::default(),
             plan_data_watchers: Arc::default(),
             remotes,

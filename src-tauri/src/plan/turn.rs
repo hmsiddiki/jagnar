@@ -357,7 +357,7 @@ pub struct TurnSetup {
 impl TurnSetup {
     /// The agent and model a turn goes to: a free model ("jagnar:...") goes to Jagnar's own agent, which lets
     /// Jagnar core pick the model.
-    fn route(&self, model: &str) -> (String, String) {
+    pub(crate) fn route(&self, model: &str) -> (String, String) {
         if is_free(model) {
             return ("jagnar".into(), model["jagnar:".len()..].to_string());
         }

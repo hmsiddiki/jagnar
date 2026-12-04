@@ -17,12 +17,13 @@ const USAGE: &str = "Usage: jagnar-master task list
                               [--minutes <time limit per command>]
        jagnar-master task add --plan <file> [--steps 2-4] [--budget <$>] [--no-check] [--plan <next> …]
                               --project <name or id> [time options as above]
-       jagnar-master task add --agent \"<what to do>\" [--budget <$>] --project <name or id> [time options]
+       jagnar-master task add --agent \"<what to do>\" [--budget <$>] [--project <name or id>] [time options]
        jagnar-master task run | stop | pause | resume | rm | history <number or id>
        jagnar-master task snooze <number or id> <time>
 A time is 18:30, 45m, 2h, 1d or 2026-12-04 09:00. A task with no time runs only when asked (task run).
 Jobs run in the order typed (--command, --plan and --agent may mix); --steps, --budget and --no-check belong to
-the --plan or --agent just before them. A plan job starts as `plan run` does (the project's last start).";
+the --plan or --agent just before them. A plan job starts as `plan run` does (the project's last start). Agent
+work with no --project works in the task's own folder.";
 
 /// Each `--flag` with its value, in order (a flag may repeat).
 type Flags = Vec<(String, String)>;
@@ -187,13 +188,13 @@ fn typed_jobs(set: &[(String, String)]) -> Result<Vec<Value>, String> {
     Ok(jobs)
 }
 
-/// Whether a task's jobs need a project (plan and agent work run in one).
+/// Whether a task's jobs need a project (a plan is a project's file; agent work may run without one).
 fn needs_project(task: &Value) -> bool {
     task["jobs"]
         .as_array()
         .into_iter()
         .flatten()
-        .any(|j| j["kind"] == "plan" || j["kind"] == "agent")
+        .any(|j| j["kind"] == "plan")
 }
 
 /// Puts the task's project on it and on its plan and agent jobs.
@@ -400,9 +401,7 @@ pub fn tasks_cli(dir: &Path, args: &[String]) -> Result<(), String> {
                     })?;
                 set_project(&mut task, &found["id"]);
             } else if needs_project(&task) {
-                return Err(
-                    "Plan and agent jobs run in a project: add --project <name or id>.".into(),
-                );
+                return Err("A plan job runs in a project: add --project <name or id>.".into());
             }
             let added = call(dir, "tasks_add", json!({"task": task}))?;
             let next = added["nextAt"].as_i64().map(|at| tasks::clock(at, &zone));
