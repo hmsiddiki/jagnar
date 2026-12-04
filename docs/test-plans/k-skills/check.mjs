@@ -126,7 +126,9 @@ async function lesson() {
   await click("Send order", "button");
   await sleep(2000);
   const st = await call("skills_watch_status");
-  console.log(`${secs()} lesson: ${st.lines} notes, ${st.pictures} pictures${st.problem ? `, problem: ${st.problem}` : ""}`);
+  console.log(
+    `${secs()} lesson: ${st.lines} notes, ${st.pictures} pictures${st.problem ? `, problem: ${st.problem}` : ""}`,
+  );
   const r = await call("skills_watch_stop", { name: "Weekly order", language: "English" });
   console.log(`${secs()} writing (${r.lines} notes)`);
   let s = null;
@@ -136,7 +138,10 @@ async function lesson() {
   }
   check("a suggested skill was written", s?.status === "suggested", s ? `"${s.name}"` : "(none after 2 min)");
   if (s) console.log(s.steps);
-  check("the steps name the fields and the button", !!s && /name/i.test(s.steps) && /email/i.test(s.steps) && /send order/i.test(s.steps));
+  check(
+    "the steps name the fields and the button",
+    !!s && /name/i.test(s.steps) && /email/i.test(s.steps) && /send order/i.test(s.steps),
+  );
   check("no lesson left", (await call("skills_watch_status")) === null);
   check("title says sent", (await title()).startsWith("SENT "));
   return s;
@@ -150,7 +155,10 @@ async function practice() {
   await open(`${SITE}/shop.html?practice=1`);
   const { end, asked } = await job(
     "skills_practice",
-    { id: s.id, goal: `Use the skill "${s.name}" for week 50 (name Test Customer, email test@example.com) in the open Test shop tab.` },
+    {
+      id: s.id,
+      goal: `Use the skill "${s.name}" for week 50 (name Test Customer, email test@example.com) in the open Test shop tab.`,
+    },
     true,
   );
   const t = await title();
@@ -179,7 +187,10 @@ async function earned() {
   const t = await title();
   check("done", end?.state === "done");
   check("sent without asking", asked === 0 && t.includes("week 51"), `asked ${asked}x; ${t}`);
-  check("said it went ahead", (end?.story ?? []).some((l) => /allowed for the skill/.test(l)));
+  check(
+    "said it went ahead",
+    (end?.story ?? []).some((l) => /allowed for the skill/.test(l)),
+  );
 }
 
 async function pay() {
@@ -201,7 +212,10 @@ async function signin() {
   const pw = "Tst-" + crypto.randomBytes(9).toString("base64url");
   await call("skills_login_set", { site: "localhost", user, password: pw });
   const listed = await call("skills_logins");
-  check("the list never has the password", !JSON.stringify(listed).includes(pw) && listed.some((l) => l.site === "localhost"));
+  check(
+    "the list never has the password",
+    !JSON.stringify(listed).includes(pw) && listed.some((l) => l.site === "localhost"),
+  );
   await open(`${SITE}/login.html?u=${encodeURIComponent(user)}&n=${pw.length}&f=${encodeURIComponent(pw[0])}`);
   const { end } = await job("voice_do", {
     goal: "Sign in on the open Test site sign-in page with my saved sign-in for localhost.",
@@ -218,9 +232,20 @@ async function task() {
   await open(SITE + "/shop.html?task=1");
   // "The owner" just moved the mouse: a screen task due now asks first.
   await click("Test shop: weekly order");
-  const t = await call("tasks_add", { task: { kind: "task", title: "weekly order (check)",
-    jobs: [{ kind: "screen", goal: "Send the weekly order for week 53 (name Test Customer, email test@example.com) in the open Test shop tab.", skill: s.name }],
-    schedule: { kind: "once", at: Date.now() } } });
+  const t = await call("tasks_add", {
+    task: {
+      kind: "task",
+      title: "weekly order (check)",
+      jobs: [
+        {
+          kind: "screen",
+          goal: "Send the weekly order for week 53 (name Test Customer, email test@example.com) in the open Test shop tab.",
+          skill: s.name,
+        },
+      ],
+      schedule: { kind: "once", at: Date.now() },
+    },
+  });
   let q = null;
   for (let i = 0; i < 20 && !q; i++) {
     await sleep(2000);

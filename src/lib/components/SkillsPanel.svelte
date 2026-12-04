@@ -47,7 +47,7 @@
   let error = $state("");
   let note = $state("");
   let busy = $state(false);
-  let lesson = $state<{ id: string; secs: number; lines: number; problem?: string } | null>(null);
+  let lesson = $state<{ id: string; secs: number; lines: number; problem?: string; last?: string[] } | null>(null);
   let lessonName = $state("");
   let login = $state({ site: "", user: "", password: "" });
 
@@ -187,6 +187,7 @@
           }, "Lesson dropped; nothing was written.")}>Cancel</button
       >
       {#if lesson.problem}<span class="error small">{lesson.problem}</span>{/if}
+      {#if lesson.last?.length}<span class="muted small">Last noted: {lesson.last[lesson.last.length - 1]}</span>{/if}
     {:else}
       <button type="button" class="btn primary" disabled={busy} onclick={() => void startLesson()}
         ><GraduationCap size={13} /> Watch me</button

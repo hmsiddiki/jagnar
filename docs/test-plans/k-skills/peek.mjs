@@ -13,8 +13,16 @@ sock.on("data", (d) => {
   if (!m.ok) return;
   if (m.id !== 1) return;
   const s = m.ok;
-  console.log(s.windows.slice(0, 4).map((w) => `${w.focused ? "*" : " "} ${w.title} (${w.app})`).join("\n"));
-  for (const e of s.elements.slice(0, 80)) console.log(`  ${e.role} | ${e.name} | ${String(e.value ?? "").slice(0, 60)}${e.focused ? " [focus]" : ""}${e.password ? " [pw]" : ""}`);
+  console.log(
+    s.windows
+      .slice(0, 4)
+      .map((w) => `${w.focused ? "*" : " "} ${w.title} (${w.app})`)
+      .join("\n"),
+  );
+  for (const e of s.elements.slice(0, 80))
+    console.log(
+      `  ${e.role} | ${e.name} | ${String(e.value ?? "").slice(0, 60)}${e.focused ? " [focus]" : ""}${e.password ? " [pw]" : ""}`,
+    );
   sock.end();
 });
 sock.write(JSON.stringify({ token: info.token }) + "\n");

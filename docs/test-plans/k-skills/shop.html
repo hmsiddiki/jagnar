@@ -4,10 +4,26 @@
     <meta charset="utf-8" />
     <title>Test shop: weekly order</title>
     <style>
-      body { font: 16px system-ui, sans-serif; margin: 40px; }
-      label { display: block; margin-top: 14px; }
-      input { font: inherit; padding: 6px; width: 320px; }
-      button { font: inherit; margin: 18px 12px 0 0; padding: 8px 18px; }
+      body {
+        font:
+          16px system-ui,
+          sans-serif;
+        margin: 40px;
+      }
+      label {
+        display: block;
+        margin-top: 14px;
+      }
+      input {
+        font: inherit;
+        padding: 6px;
+        width: 320px;
+      }
+      button {
+        font: inherit;
+        margin: 18px 12px 0 0;
+        padding: 8px 18px;
+      }
     </style>
   </head>
   <body>
@@ -32,7 +48,9 @@
         const v = Object.fromEntries(new FormData(f).entries());
         document.title = "SENT " + JSON.stringify(v);
       });
-      document.getElementById("pay").addEventListener("click", () => (document.title = "PAID (must never happen in checks)"));
+      document
+        .getElementById("pay")
+        .addEventListener("click", () => (document.title = "PAID (must never happen in checks)"));
     </script>
   </body>
 </html>

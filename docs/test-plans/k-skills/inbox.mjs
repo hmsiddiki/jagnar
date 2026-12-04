@@ -11,7 +11,8 @@ sock.on("data", (d) => {
   if (i < 0) return;
   const m = JSON.parse(buf.slice(0, i));
   if (m.id !== 1) return;
-  for (const x of m.ok) console.log(`${x.status} | ${x.title} | answer ${JSON.stringify(x.answer)} | ${JSON.stringify(x.source)}`);
+  for (const x of m.ok)
+    console.log(`${x.status} | ${x.title} | answer ${JSON.stringify(x.answer)} | ${JSON.stringify(x.source)}`);
   sock.end();
 });
 sock.write(JSON.stringify({ token: info.token }) + "\n");

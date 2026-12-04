@@ -52,7 +52,12 @@ impl Lesson {
     }
 
     pub fn status(&self) -> Value {
+        let last: Vec<String> = {
+            let l = self.lines.lock().unwrap_or_else(|e| e.into_inner());
+            l[l.len().saturating_sub(3)..].to_vec()
+        };
         json!({
+            "last": last,
             "id": self.id,
             "secs": self.started.elapsed().as_secs(),
             "lines": self.lines.lock().unwrap_or_else(|e| e.into_inner()).len(),
