@@ -146,7 +146,7 @@ impl Model {
         let mut first = voice.cond.1.clone();
         first.extend(emb);
         let first_seq = voice.cond.0[1] + eshape[1];
-        let mut embeds = Tensor::from_array(([1usize, seq, dim], first))
+        let mut embeds = Tensor::from_array(([1usize, first_seq, dim], first))
             .unwrap()
             .into_dyn();
         let mut past: Vec<DynValue> = (0..LAYERS * 2)
