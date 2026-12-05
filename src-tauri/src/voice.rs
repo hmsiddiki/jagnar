@@ -779,10 +779,26 @@ const LOOK_TOOLS: &str = "Read,Glob,Grep";
 const LOOK_SYSTEM: &str = "You answer the user's question about the files, folders and projects on this computer by reading them. \
 You can only read, search file names and search file contents; you cannot change anything, and you never need the \
 screen. Never open keys, passwords, credential, wallet or browser-profile files (.ssh, .env, *.key, *.pem, password \
-stores, cookies); if the answer is in one, say so instead. Look only as far as the question needs. Answer in the \
-user's language given below. Your whole reply is said aloud to the user, so it is the full answer in plain spoken \
-sentences: no markdown, no lists or symbols, no code; give every detail that matters to the question, and name a \
-folder or file only where it helps.";
+stores, cookies); if the answer is in one, say so instead.
+
+Where to look, in this order, stopping as soon as you know where the answer is:
+1. Jagnar's memory, given below: the user's projects with their folders, and what the user's memory notes say. \
+Names came through speech recognition and may be misheard (\"Jugner\" can be Jagnar): match a name by how it \
+sounds. When the question names a project or place found here, go straight to its folder.
+2. The agents' memory files listed below: read the index files (they point to topic files) for where the thing is.
+3. The likely folders listed below: their top levels first, then narrow down.
+Never search a whole drive unless the user's own words ask you to search the whole computer.
+
+The user's own words are given as well as the question: when they differ, the user's words win (the question may \
+have been worded by someone who guessed).
+
+If you cannot find it, reply with the first line exactly NOT FOUND, then one short, gentle question asking whether the \
+user can recall where it is or name a folder, and saying you can search the whole computer if they want. Never list \
+the places you looked.
+
+Answer only what was asked, in the user's language given below. Your whole reply is said aloud to the user, so it is \
+plain spoken sentences: no markdown, no lists or symbols, no code; give the details that matter to the question and \
+nothing else, and name a folder or file only where it helps.";
 
 /// A step of the look as a short line for the voice bar ("Reading E:\\Projects\\jagnar\\README.md"), from one line of
 /// Claude Code's stream; `None` for lines that are not a step.
@@ -847,10 +863,71 @@ fn look_places() -> Vec<String> {
     }
 }
 
-/// The agent's answer as it is said: the whole text, with any markdown marks taken out (the voice reads it aloud).
+/// What the look starts from (owner 2026-12-06: Jagnar's memory first, then the agents' memory, then the likely
+/// folders; the whole computer only when the user asks).
+#[derive(Default)]
+pub struct LookFrom {
+    /// The user's projects as "name: folder".
+    pub projects: Vec<String>,
+    /// The user's memory notes, as lines.
+    pub notes: Vec<String>,
+}
+
+/// The agents' own memory files that are there (Claude Code's global and per-project memory indexes, Codex's and
+/// Gemini's), for the look's second place.
+pub fn agent_memory_files(home: &Path) -> Vec<String> {
+    let mut v: Vec<PathBuf> = [".claude/CLAUDE.md", ".codex/AGENTS.md", ".gemini/GEMINI.md"]
+        .iter()
+        .map(|f| home.join(f))
+        .filter(|p| p.is_file())
+        .collect();
+    if let Ok(rd) = std::fs::read_dir(home.join(".claude").join("projects")) {
+        let mut idx: Vec<PathBuf> = rd
+            .flatten()
+            .map(|e| e.path().join("memory").join("MEMORY.md"))
+            .filter(|p| p.is_file())
+            .collect();
+        idx.sort();
+        v.extend(idx);
+    }
+    v.into_iter().map(|p| p.display().to_string()).collect()
+}
+
+/// The likely folders: the user's own folders, and the folders the known projects sit in.
+pub fn likely_folders(home: &Path, project_folders: &[String]) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    let mut add = |p: PathBuf| {
+        let s = p.display().to_string();
+        if p.is_dir() && !v.contains(&s) {
+            v.push(s);
+        }
+    };
+    for f in project_folders {
+        if let Some(parent) = Path::new(f).parent() {
+            add(parent.to_path_buf());
+        }
+    }
+    for d in [
+        "Projects",
+        "projects",
+        "Documents",
+        "Desktop",
+        "source",
+        "src",
+        "code",
+        "dev",
+    ] {
+        add(home.join(d));
+    }
+    v
+}
+
+/// The agent's answer as it is said: the whole text, with any markdown marks taken out (the voice reads it aloud); a
+/// look that found nothing says only its question.
 pub fn look_answer(out: &str) -> String {
     let out = out.trim();
     let out = out.strip_prefix("SAY:").unwrap_or(out);
+    let out = out.strip_prefix("NOT FOUND").unwrap_or(out);
     out.lines()
         .map(|l| {
             let l = l.trim().trim_start_matches(['#', '>']).trim();
@@ -869,7 +946,9 @@ pub fn look_answer(out: &str) -> String {
 pub fn look_with_agent(
     data: &Path,
     question: &str,
+    words: &str,
     language: &str,
+    from: &LookFrom,
     step: &(dyn Fn(&str) + Send + Sync),
 ) -> Result<String, String> {
     let program = crate::agent::find_claude()
@@ -900,8 +979,31 @@ pub fn look_with_agent(
     let mut child = c
         .spawn()
         .map_err(|e| format!("Claude Code did not start: {e}"))?;
+    let home = crate::agent_config::home_dir().unwrap_or_default();
+    let folders: Vec<String> = from
+        .projects
+        .iter()
+        .filter_map(|p| p.split_once(": ").map(|(_, f)| f.to_string()))
+        .collect();
+    let list = |v: &[String]| {
+        if v.is_empty() {
+            "(none)".to_string()
+        } else {
+            v.iter()
+                .map(|l| format!("- {l}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
+    };
     let prompt = format!(
-        "Places on this computer: {}.\nThe user's language: {language}.\nThe question: {question}",
+        "The user's own words: {words}\nThe question: {question}\nThe user's language: {language}\n\n\
+1. Jagnar's memory.\nThe user's projects (name: folder):\n{}\nThe user's memory notes:\n{}\n\n\
+2. The agents' memory files:\n{}\n\n3. The likely folders:\n{}\n\n\
+The drives (only when the user asks to search the whole computer): {}",
+        list(&from.projects),
+        list(&from.notes),
+        list(&agent_memory_files(&home)),
+        list(&likely_folders(&home, &folders)),
         look_places().join(", ")
     );
     if let Some(mut stdin) = child.stdin.take() {
@@ -1204,6 +1306,33 @@ mod tests {
     }
 
     #[test]
+    fn a_look_starts_from_memory_then_agents_memory_then_likely_folders() {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        std::fs::create_dir_all(h.join(".claude/projects/e--p-one/memory")).unwrap();
+        std::fs::write(h.join(".claude/projects/e--p-one/memory/MEMORY.md"), "- x").unwrap();
+        std::fs::create_dir_all(h.join(".claude/projects/e--p-two")).unwrap();
+        std::fs::write(h.join(".claude/CLAUDE.md"), "rules").unwrap();
+        let files = agent_memory_files(h);
+        assert_eq!(files.len(), 2, "{files:?}");
+        assert!(files[0].ends_with("CLAUDE.md") && files[1].ends_with("MEMORY.md"));
+        std::fs::create_dir_all(h.join("work/jagnar")).unwrap();
+        std::fs::create_dir_all(h.join("Documents")).unwrap();
+        let f = likely_folders(h, &[h.join("work/jagnar").display().to_string()]);
+        assert_eq!(
+            f,
+            vec![
+                h.join("work").display().to_string(),
+                h.join("Documents").display().to_string()
+            ]
+        );
+        // The whole computer is searched only when the user asks; nothing found is a gentle question.
+        assert!(LOOK_SYSTEM.contains("Never search a whole drive unless the user's own words ask"));
+        assert!(LOOK_SYSTEM.contains("NOT FOUND"));
+        assert!(LOOK_SYSTEM.contains("the places you looked"));
+    }
+
+    #[test]
     fn a_look_answer_is_said_whole_and_its_steps_are_told() {
         // Owner 2026-12-06: the voice tells the whole answer itself (no Inbox), so all of it is said, marks taken out.
         assert_eq!(
@@ -1213,6 +1342,11 @@ mod tests {
             "Yes Jagnar has an extension system. It is in src/ext (3 files)."
         );
         assert_eq!(look_answer("SAY: Only this."), "Only this.");
+        // Nothing found: only the gentle question is said.
+        assert_eq!(
+            look_answer("NOT FOUND\nI couldn't find it. Can you recall where it is?"),
+            "I couldn't find it. Can you recall where it is?"
+        );
         let step = |name: &str, input: Value| {
             look_step(
                 &json!({"type":"assistant","message":{"content":[{"type":"tool_use","name":name,"input":input}]}}),

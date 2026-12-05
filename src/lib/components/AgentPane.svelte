@@ -487,7 +487,7 @@
       // Read-only, no screen (owner 2026-12-05/06): the bar glows with what it is doing, and the whole answer is said.
       void voice.speak(r.say || "Let me look.", false).catch(() => {});
       try {
-        const a = await voice.look(r.goal);
+        const a = await voice.look(r.goal, text);
         void voice.speak(a.say, true).catch(() => {});
         voice.history.push({ user: r.goal, said: a.say });
       } catch (e) {

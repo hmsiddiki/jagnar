@@ -147,5 +147,7 @@ describe("Look into it: files without the screen (owner 2026-12-05)", () => {
     expect(VOICE_SYSTEM).toContain('{"do":"look"');
     expect(VOICE_SYSTEM).toContain("whatever can be done without the screen is done without it");
     expect(VOICE_SYSTEM).toContain("Never say you cannot read files.");
+    // A question about "my Jagnar project" went out as qpfixbase, the project open then (2026-12-06).
+    expect(VOICE_SYSTEM).toContain("never put the open project or another name in place of what they named");
   });
 });

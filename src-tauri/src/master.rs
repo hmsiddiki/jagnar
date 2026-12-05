@@ -2037,8 +2037,29 @@ impl Master {
                 let tell = move |t: &str| {
                     voice.tell(&json!({"ev": "look", "text": t}));
                 };
-                let say =
-                    crate::voice::look_with_agent(&self.dir, &question, &s(args, "language"), &tell)?;
+                // Jagnar's memory first: the projects with their folders, and the memory notes.
+                let from = crate::voice::LookFrom {
+                    projects: crate::projects::list(&self.db)?
+                        .into_iter()
+                        .filter(|p| !p.missing)
+                        .map(|p| format!("{}: {}", p.name, p.path))
+                        .collect(),
+                    notes: crate::memory::list(&self.db, None, false)?
+                        .into_iter()
+                        .filter(|e| e.kind != "skill")
+                        .map(|e| if e.body.is_empty() { e.title } else { format!("{}: {}", e.title, e.body) })
+                        .map(|l| l.replace('\n', " ").chars().take(300).collect())
+                        .take(60)
+                        .collect(),
+                };
+                let say = crate::voice::look_with_agent(
+                    &self.dir,
+                    &question,
+                    &s(args, "words"),
+                    &s(args, "language"),
+                    &from,
+                    &tell,
+                )?;
                 Ok(json!({"say": say}))
             }
             // The voice check (docs/PLAN-VOICE-CHECK.md): a step, "advise" or "reset"; answers come as "check" events.
