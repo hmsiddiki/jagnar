@@ -169,28 +169,55 @@ mod imp {
         if db == "-inf" { Some(-96.0) } else { db.parse().ok() }
     }
 
+    /// wpctl's "Volume: 0.23" (or "Volume: 0.23 [MUTED]"): the cubic volume both tools use, as dB (60 log10 v).
+    pub(super) fn parse_wpctl(out: &str) -> Option<f32> {
+        let v: f32 = out.trim().strip_prefix("Volume:")?.split_whitespace().next()?.parse().ok()?;
+        Some(if v <= 0.0 { -96.0 } else { 60.0 * v.log10() })
+    }
+
+    pub(super) fn wpctl_volume(db: f32) -> f32 {
+        10f32.powf(db / 60.0)
+    }
+
+    fn run(tool: &str, args: &[&str]) -> Option<String> {
+        let out = Command::new(tool).args(args).output().ok()?;
+        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).to_string())
+    }
+
+    // PipeWire's own tool (WirePlumber, on every PipeWire system) first; pactl on PulseAudio systems.
     pub fn get() -> Result<Level, String> {
-        let out = Command::new("pactl")
-            .args(["get-source-volume", "@DEFAULT_SOURCE@"])
-            .output()
-            .map_err(|_| "the sound server's tool (pactl) is not installed".to_string())?;
-        let text = String::from_utf8_lossy(&out.stdout);
-        let db = parse_db(&text).ok_or_else(|| format!("microphone level not readable: {}", text.trim()))?;
-        // 100% is 0 dB; above it the sound server raises it in software (kept to a safe +12 dB).
-        Ok(Level { db, min_db: -60.0, max_db: 12.0 })
+        let db = if let Some(t) = run("wpctl", &["get-volume", "@DEFAULT_AUDIO_SOURCE@"]) {
+            parse_wpctl(&t).ok_or_else(|| format!("microphone level not readable: {}", t.trim()))?
+        } else if let Some(t) = run("pactl", &["get-source-volume", "@DEFAULT_SOURCE@"]) {
+            parse_db(&t).ok_or_else(|| format!("microphone level not readable: {}", t.trim()))?
+        } else {
+            return Err("the sound server's tools (wpctl, pactl) are not here".into());
+        };
+        // 100% is 0 dB; above it the sound server only raises it in software, so it stays at most there.
+        Ok(Level { db, min_db: -60.0, max_db: 0.0 })
     }
 
     pub fn set(db: f32) -> Result<(), String> {
-        let ok = Command::new("pactl")
-            .args(["set-source-volume", "@DEFAULT_SOURCE@", &format!("{db:.1}dB")])
-            .status()
-            .map_err(|_| "the sound server's tool (pactl) is not installed".to_string())?
-            .success();
+        let ok = if run("wpctl", &["get-volume", "@DEFAULT_AUDIO_SOURCE@"]).is_some() {
+            run("wpctl", &["set-volume", "@DEFAULT_AUDIO_SOURCE@", &format!("{:.4}", wpctl_volume(db))]).is_some()
+        } else {
+            run("pactl", &["set-source-volume", "@DEFAULT_SOURCE@", &format!("{db:.1}dB")]).is_some()
+        };
         if ok { Ok(()) } else { Err("the sound server did not take the microphone level".into()) }
     }
 
     #[cfg(test)]
     mod tests {
+        #[test]
+        fn wpctl_volumes_are_read_as_db_and_back() {
+            // The laptop (Zorin 18.1, 2026-12-05), and pactl's 60% = -13.31 dB on the same scale.
+            assert!((super::parse_wpctl("Volume: 0.23\n").unwrap() + 38.29).abs() < 0.05);
+            assert!((super::parse_wpctl("Volume: 0.60 [MUTED]\n").unwrap() + 13.31).abs() < 0.01);
+            assert_eq!(super::parse_wpctl("Volume: 0.00\n"), Some(-96.0));
+            assert_eq!(super::parse_wpctl("nothing"), None);
+            assert!((super::wpctl_volume(-13.31) - 0.6).abs() < 0.001);
+        }
+
         #[test]
         fn pactl_volume_lines_are_read() {
             let out = "Volume: front-left: 39321 /  60% / -13.31 dB,   front-right: 39321 /  60% / -13.31 dB\n        balance 0.00\n";
