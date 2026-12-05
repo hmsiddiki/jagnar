@@ -174,36 +174,8 @@ pub fn apps() -> Vec<App> {
             }
         })
     };
-    if cfg!(windows) {
-        for base in [
-            std::env::var("ProgramData").ok(),
-            std::env::var("APPDATA").ok(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            add_dir(
-                Path::new(&base).join("Microsoft/Windows/Start Menu/Programs"),
-                "lnk",
-                4,
-            );
-        }
-    } else if cfg!(target_os = "macos") {
-        add_dir(PathBuf::from("/Applications"), "app", 1);
-        add_dir(PathBuf::from("/System/Applications"), "app", 1);
-        if let Some(h) = home() {
-            add_dir(h.join("Applications"), "app", 1);
-        }
-    } else {
-        add_dir(PathBuf::from("/usr/share/applications"), "desktop", 1);
-        add_dir(
-            PathBuf::from("/var/lib/flatpak/exports/share/applications"),
-            "desktop",
-            1,
-        );
-        if let Some(h) = home() {
-            add_dir(h.join(".local/share/applications"), "desktop", 1);
-        }
+    for (dir, ext, depth) in app_dirs(std::env::consts::OS, home().as_deref()) {
+        add_dir(dir, ext, depth);
     }
     // Uninstallers and help pages are not what anyone asks to open.
     out.retain(|a| {
@@ -211,6 +183,76 @@ pub fn apps() -> Vec<App> {
         !n.contains("uninstall") && !n.contains("readme") && !n.contains("help")
     });
     out
+}
+
+/// Where a system keeps its apps: (folder, the app files' extension, how deep to look).
+fn app_dirs(os: &str, home: Option<&Path>) -> Vec<(PathBuf, &'static str, usize)> {
+    let mut v = Vec::new();
+    match os {
+        "windows" => {
+            for base in [std::env::var("ProgramData").ok(), std::env::var("APPDATA").ok()]
+                .into_iter()
+                .flatten()
+            {
+                v.push((Path::new(&base).join("Microsoft/Windows/Start Menu/Programs"), "lnk", 4));
+            }
+        }
+        "macos" => {
+            v.push((PathBuf::from("/Applications"), "app", 1));
+            v.push((PathBuf::from("/System/Applications"), "app", 1));
+            if let Some(h) = home {
+                v.push((h.join("Applications"), "app", 1));
+            }
+        }
+        _ => {
+            // The menu's entries: the system's, Flatpak's and Snap's, and the user's own (a Flatpak installed for
+            // the user only, as Deskflow on the laptop, 2026-12-05).
+            for d in [
+                "/usr/share/applications",
+                "/usr/local/share/applications",
+                "/var/lib/flatpak/exports/share/applications",
+                "/var/lib/snapd/desktop/applications",
+            ] {
+                v.push((PathBuf::from(d), "desktop", 1));
+            }
+            if let Some(h) = home {
+                v.push((h.join(".local/share/applications"), "desktop", 1));
+                v.push((h.join(".local/share/flatpak/exports/share/applications"), "desktop", 1));
+            }
+        }
+    }
+    v
+}
+
+/// How a Linux menu entry is started, in order: gio with the entry's own file (any folder), then gtk-launch by its id
+/// (the folders the desktop knows).
+fn linux_launchers(entry: &Path) -> Vec<(&'static str, Vec<String>)> {
+    let id = entry.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    vec![
+        ("gio", vec!["launch".into(), entry.to_string_lossy().into_owned()]),
+        ("gtk-launch", vec![id]),
+    ]
+}
+
+/// The user's own folders as Linux names them (~/.config/user-dirs.dirs: "Schreibtisch", "Téléchargements"…): only
+/// the six a file is looked for in, never the home folder itself (a folder turned off points there).
+fn user_dirs_from(text: &str, home: &Path) -> Vec<PathBuf> {
+    const KEYS: [&str; 6] = ["DESKTOP", "DOWNLOAD", "DOCUMENTS", "PICTURES", "MUSIC", "VIDEOS"];
+    text.lines()
+        .filter_map(|l| {
+            let (k, v) = l.trim().split_once('=')?;
+            let key = k.strip_prefix("XDG_")?.strip_suffix("_DIR")?;
+            if !KEYS.contains(&key) {
+                return None;
+            }
+            let v = v.trim().trim_matches('"');
+            let p = match v.strip_prefix("$HOME") {
+                Some(rest) => home.join(rest.trim_start_matches('/')),
+                None => PathBuf::from(v),
+            };
+            (p.has_root() && p.components().ne(home.components())).then_some(p)
+        })
+        .collect()
 }
 
 fn desktop_name(p: &Path) -> Option<String> {
@@ -246,15 +288,25 @@ pub fn open_app(asked: &str) -> Result<String, String> {
             .arg("-a")
             .arg(&app.start)
             .spawn()
+            .map(|_| ())
     } else if cfg!(windows) {
-        quiet(&mut Command::new("explorer")).arg(&app.start).spawn()
+        quiet(&mut Command::new("explorer")).arg(&app.start).spawn().map(|_| ())
     } else {
-        let id = app
-            .start
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        quiet(&mut Command::new("gtk-launch")).arg(id).spawn()
+        let mut last = Err(std::io::Error::other("no launcher"));
+        for (prog, args) in linux_launchers(&app.start) {
+            // Each tried in turn until one runs and says it started the app.
+            last = quiet(&mut Command::new(prog)).args(&args).status().and_then(|st| {
+                if st.success() {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::other(format!("{prog} said {st}")))
+                }
+            });
+            if last.is_ok() {
+                break;
+            }
+        }
+        last
     };
     started.map_err(|e| format!("{} could not be started: {e}", app.name))?;
     Ok(app.name.clone())
@@ -339,6 +391,15 @@ fn walk(dir: &Path, depth: usize, f: &mut dyn FnMut(&Path)) {
 
 /// The user's own folders a file is looked for in (the projects' folders are added by the caller).
 pub fn user_folders() -> Vec<PathBuf> {
+    if cfg!(target_os = "linux")
+        && let Some(h) = home()
+        && let Ok(text) = std::fs::read_to_string(h.join(".config/user-dirs.dirs"))
+    {
+        let named = user_dirs_from(&text, &h);
+        if !named.is_empty() {
+            return named;
+        }
+    }
     home()
         .map(|h| {
             [
@@ -391,6 +452,27 @@ pub fn find(asked: &str, roots: &[PathBuf], limit: usize) -> Vec<PathBuf> {
     found.into_iter().take(limit).map(|(_, p)| p).collect()
 }
 
+/// The program a Linux menu entry starts: its Exec= line's program, past "env NAME=value"; for a Flatpak, the
+/// program inside it (--command=).
+fn menu_program(entry: &str) -> Option<String> {
+    let exec = entry.lines().find_map(|l| l.trim().strip_prefix("Exec="))?;
+    let mut parts = exec.split_whitespace().filter(|w| *w != "env" && !w.contains('='));
+    let program = parts.next()?.rsplit('/').next()?.to_string();
+    if program == "flatpak" {
+        return exec
+            .split_whitespace()
+            .find_map(|w| w.strip_prefix("--command="))
+            .map(|c| c.rsplit('/').next().unwrap_or(c).to_string());
+    }
+    Some(program)
+}
+
+/// The running name a program has: its own, or its first 15 letters (all the system keeps on Linux).
+fn running_as(program: &str, running: &[String]) -> Option<String> {
+    let short: String = program.chars().take(15).collect();
+    running.iter().find(|r| **r == program || **r == short).cloned()
+}
+
 /// The programs running now, by name (Windows: "spotify.exe"; elsewhere the process name).
 fn running() -> Vec<String> {
     let out = if cfg!(windows) {
@@ -426,9 +508,18 @@ pub fn close_app(asked: &str) -> Result<String, String> {
     let all = running();
     let stem = |n: &String| n.strip_suffix(".exe").unwrap_or(n).to_string();
     let stems: Vec<String> = all.iter().map(stem).collect();
-    let name = best(asked, &stems, |s| s)
-        .ok_or_else(|| format!("{asked} is not running."))?
-        .clone();
+    let name = best(asked, &stems, |s| s).cloned().or_else(|| {
+        // Linux: the menu's name ("Text Editor") is not the process's ("gnome-text-edit"): the program the
+        // fitting menu entry starts, found running.
+        if cfg!(windows) || cfg!(target_os = "macos") {
+            return None;
+        }
+        let apps = apps();
+        let app = best(asked, &apps, |a| &a.name)?;
+        let program = menu_program(&std::fs::read_to_string(&app.start).ok()?)?;
+        running_as(&program, &stems)
+    });
+    let name = name.ok_or_else(|| format!("{asked} is not running."))?;
     // Jagnar itself is never closed this way.
     if name.to_lowercase().starts_with("jagnar") {
         return Err("I do not close Jagnar itself.".into());
@@ -494,6 +585,70 @@ mod tests {
     }
 
     #[test]
+    fn linux_apps_come_from_every_menu_folder() {
+        let h = Path::new("/home/u");
+        let dirs: Vec<PathBuf> = app_dirs("linux", Some(h)).into_iter().map(|(d, _, _)| d).collect();
+        for want in [
+            "/usr/share/applications",
+            "/var/lib/flatpak/exports/share/applications",
+            "/var/lib/snapd/desktop/applications",
+            "/home/u/.local/share/applications",
+            "/home/u/.local/share/flatpak/exports/share/applications",
+        ] {
+            assert!(dirs.contains(&PathBuf::from(want)), "{want} missing");
+        }
+        assert!(app_dirs("linux", Some(h)).iter().all(|(_, ext, _)| *ext == "desktop"));
+        let mac: Vec<PathBuf> = app_dirs("macos", Some(h)).into_iter().map(|(d, _, _)| d).collect();
+        assert!(mac.contains(&PathBuf::from("/Applications")) && mac.contains(&PathBuf::from("/home/u/Applications")));
+    }
+
+    #[test]
+    fn a_linux_app_starts_from_its_own_menu_file() {
+        let p = Path::new("/home/u/.local/share/flatpak/exports/share/applications/org.deskflow.deskflow.desktop");
+        let tries = linux_launchers(p);
+        assert_eq!(tries[0].0, "gio");
+        assert_eq!(tries[0].1, vec!["launch".to_string(), p.to_string_lossy().into_owned()]);
+        assert_eq!(tries[1], ("gtk-launch", vec!["org.deskflow.deskflow".to_string()]));
+    }
+
+    #[test]
+    fn a_linux_app_is_known_by_the_program_its_menu_entry_starts() {
+        let entry = "[Desktop Entry]\nName=Text Editor\nExec=gnome-text-editor %U\n";
+        assert_eq!(menu_program(entry).as_deref(), Some("gnome-text-editor"));
+        let entry = "[Desktop Entry]\nExec=env GDK_BACKEND=x11 /opt/google/chrome/google-chrome --new\n";
+        assert_eq!(menu_program(entry).as_deref(), Some("google-chrome"));
+        let entry = "Exec=/usr/bin/flatpak run --branch=stable --command=warp --file-forwarding app.drey.Warp @@u %u @@\n";
+        assert_eq!(menu_program(entry).as_deref(), Some("warp"));
+        assert_eq!(menu_program("Name=Nothing\n"), None);
+    }
+
+    #[test]
+    fn a_linux_program_is_found_running_under_its_shortened_name() {
+        // The system keeps only a process name's first 15 letters.
+        let running = vec!["bash".to_string(), "gnome-text-edit".to_string(), "warp".to_string()];
+        assert_eq!(running_as("gnome-text-editor", &running).as_deref(), Some("gnome-text-edit"));
+        assert_eq!(running_as("warp", &running).as_deref(), Some("warp"));
+        assert_eq!(running_as("gnome-text", &running), None);
+        assert_eq!(running_as("firefox", &running), None);
+    }
+
+    #[test]
+    fn linux_user_folders_follow_their_own_names() {
+        let h = Path::new("/home/u");
+        let text = "# written by xdg-user-dirs-update
+XDG_DESKTOP_DIR=\"$HOME/Schreibtisch\"
+XDG_DOWNLOAD_DIR=\"$HOME/Downloads\"
+XDG_DOCUMENTS_DIR=\"/data/docs\"
+XDG_TEMPLATES_DIR=\"$HOME/Vorlagen\"
+XDG_PUBLICSHARE_DIR=\"$HOME/\"
+";
+        assert_eq!(
+            user_dirs_from(text, h),
+            vec![PathBuf::from("/home/u/Schreibtisch"), PathBuf::from("/home/u/Downloads"), PathBuf::from("/data/docs")]
+        );
+    }
+
+    #[test]
     fn files_are_found_by_every_word_newest_first() {
         let dir = std::env::temp_dir().join(format!("jagnar-voice-find-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -532,5 +687,24 @@ mod live {
             );
         }
         assert!(!all.is_empty());
+    }
+
+    /// The voice's actions done for real on this computer: opens the Downloads folder and a website, finds files,
+    /// starts the app JAGNAR_LIVE_APP names (e.g. "text editor") and closes it again.
+    /// JAGNAR_LIVE_APP="text editor" cargo test --lib voice_pc::live::the_voice_acts -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn the_voice_acts_on_this_computer() {
+        let folders = super::user_folders();
+        println!("user folders: {folders:?}");
+        let downloads = folders.iter().find(|p| p.ends_with("Downloads")).expect("a Downloads folder");
+        println!("open folder -> {:?}", super::open_path(&downloads.to_string_lossy()));
+        println!("open website -> {:?}", super::open_url("example.com"));
+        println!("find 'jagnar' -> {:?}", super::find("jagnar", &folders, 3));
+        if let Ok(app) = std::env::var("JAGNAR_LIVE_APP") {
+            println!("open app -> {:?}", super::open_app(&app));
+            std::thread::sleep(std::time::Duration::from_secs(4));
+            println!("close app -> {:?}", super::close_app(&app));
+        }
     }
 }
