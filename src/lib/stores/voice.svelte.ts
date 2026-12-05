@@ -9,6 +9,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { callThisPc, onThisPcLinkEnd } from "$lib/remote";
 import { plainGate } from "$lib/gate";
 import { freeDecide } from "./brain.svelte";
+import { personalityLines, type Personality } from "$lib/voiceMood";
 import { settings as appSettings } from "./settings.svelte";
 
 export type VoiceSettings = {
@@ -41,8 +42,10 @@ export type VoiceSettings = {
   search?: "" | "brave" | "tavily";
   /** S5: simple things (stop, go on, open a part of the app, the time) decided on this computer, no model call. */
   decide_here?: boolean;
-  /** What it calls the user when woken ("Yes, boss?"). */
+  /** What it calls the user when woken ("Yes, boss?"); also given to the thinking model (M1). */
   user_name: string;
+  /** How it talks (docs/PLAN-MOOD.md M1): warm friend (default), calm colleague, or plain. */
+  personality?: Personality;
   /** How the listener writes the user's own "Hey Jagnar" (taught in Settings, Voice). */
   wake_words: string[];
   /** The user's own calling name besides "Jagnar" (one; empty = none), heard by its sounds. */
@@ -842,7 +845,13 @@ class Voice {
       ? `Keep listening is on: you hear everything said near the computer, without "Hey Jagnar". If these words are not meant for you (talk with someone else, a call, reading aloud, the TV, a half word or noise), reply {"do":"ignore"}.\n`
       : "";
     const [windows, aboutMe, skills] = await Promise.all([this.openWindows(), this.aboutMe(), this.skillsForVoice()]);
-    const prompt = `${stay}${past ? `The talk so far:\n${past}\n\n` : ""}The user is working in: ${place || "no project"}.${chat ? `\nThe chat open on the screen, newest last (what the user and the coding agent said):\n${chat}\n` : ""}\nThe user's language: ${language}.${this.unsaid ? `\nYou were saying this out loud when the user cut in; not said yet: ${this.unsaid}` : ""}\n
+    // M1: how it talks, the user's name, and (at the start of a talk) how long since the last one.
+    const manner = personalityLines(
+      this.status?.settings.personality,
+      this.status?.settings.user_name ?? "",
+      this.history.length === 0 ? sinceLastTalk() : null,
+    );
+    const prompt = `${manner}${stay}${past ? `The talk so far:\n${past}\n\n` : ""}The user is working in: ${place || "no project"}.${chat ? `\nThe chat open on the screen, newest last (what the user and the coding agent said):\n${chat}\n` : ""}\nThe user's language: ${language}.${this.unsaid ? `\nYou were saying this out loud when the user cut in; not said yet: ${this.unsaid}` : ""}\n
 What you can open in the app (id: what it opens):
 ${actionsForVoice()}${now ? `\nRunning now: ${now}` : ""}${this.found.length ? `\nFiles found just now (newest first):\n${this.found.map((f, i) => `${i + 1}. ${f}`).join("\n")}` : ""}${this.pending ? `\nYou asked the user (yes/no): ${this.pending.question}` : ""}${this.doing ? `\nWorking on the screen now (a job): ${this.doing.goal}` : ""}${windows ? `\nOpen windows on this computer now, front first (title, program):\n${windows}` : ""}${this.status?.settings.search && !facts ? "\nWeb search: set up (ask for one when fresh facts are needed)." : ""}${facts ? `\nFresh facts from a web search for this question (answer from them; do not search again):\n${facts}` : ""}${aboutMe ? `\nAbout the user (their memory):\n${aboutMe}` : ""}${misheardForVoice(this.status?.settings)}${skills ? `\nSkills the user taught you (name: first step):\n${skills}` : ""}${this.lesson ? "\nA lesson is on now: the user is showing you how they do a job, and you are watching." : ""}${recalled ? `\nEarlier talks from the voice's log (oldest first; answer from them, do not look back again):\n${recalled}` : ""}
 The user says now: ${text}${
@@ -1066,6 +1075,19 @@ For "what is running", answer from "Running now" below.
 {"do":"search","query":"..."} only when "Web search" below says it is set up and the question needs fresh facts you cannot know (news, weather, prices, scores, today's events, anything recent); query is a short web search. Never when "Fresh facts" are given below: answer from those, naming the source in a few words.
 {"do":"recall","query":"..."} when the user asks about anything earlier than this talk: what they asked or said before, what you did or why you did it (earlier, before, yesterday, last week, last time); query is a few words to look for, or "" for the latest talks. You keep a log of your talks, so never say you have no record before looking back. When "Earlier talks" are given below, you have already looked back: answer from them with "answer", never "recall" again; if they do not show it, say so.
 "About the user" below is what the user's own memory says about them and how they work: use it.`;
+
+/** How long since the last talk with the voice on this computer (ms), and now noted as the last one; null the first
+ * time. */
+function sinceLastTalk(): number | null {
+  const key = "jagnar.voice.lastTalk";
+  try {
+    const last = Number(localStorage.getItem(key) ?? "");
+    localStorage.setItem(key, String(Date.now()));
+    return last > 0 ? Date.now() - last : null;
+  } catch {
+    return null;
+  }
+}
 
 /** The model's reply, read leniently: anything that is not one of the JSON forms is an answer to say. */
 export function parseReply(raw: string): VoiceReply {

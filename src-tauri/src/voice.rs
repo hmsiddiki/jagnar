@@ -731,6 +731,8 @@ pub fn settings_of(all: &serde_json::Map<String, Value>) -> Value {
         "search": "",
         "decide_here": true,
         "user_name": "",
+        // How it talks (docs/PLAN-MOOD.md M1): warm, calm or plain.
+        "personality": "warm",
         "wake_words": [],
         "wake_name": "",
         "online": "",

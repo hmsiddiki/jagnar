@@ -18,6 +18,7 @@
     type VoiceThinkers,
     type VoiceKey,
   } from "$lib/stores/voice.svelte";
+  import { PERSONALITIES, type Personality } from "$lib/voiceMood";
 
   // Teach it my voice: the user says "Hey Jagnar" five times (close, and from where they sit); how the listener writes
   // each one is kept, so their own way of saying the name wakes it.
@@ -535,6 +536,20 @@
           placeholder="Your name, or boss"
           onchange={(e) => set({ user_name: e.currentTarget.value.trim() })}
         />
+      </div>
+      <div class="row">
+        <span>
+          <strong>Personality</strong>
+          <span class="muted">How it talks with you: a warm friend, a calm colleague, or just the answer.</span>
+        </span>
+        <select
+          value={s.personality ?? "warm"}
+          onchange={(e) => set({ personality: e.currentTarget.value as Personality })}
+        >
+          {#each PERSONALITIES as [id, label] (id)}
+            <option value={id}>{label}</option>
+          {/each}
+        </select>
       </div>
       <div class="row">
         <span><strong>Voice</strong></span>
