@@ -2051,8 +2051,12 @@ impl Master {
                         .map(|l| l.replace('\n', " ").chars().take(300).collect())
                         .take(60)
                         .collect(),
+                    places: crate::places::find(&self.db, &format!("{question} {}", s(args, "words")), 30)?
+                        .into_iter()
+                        .map(|p| p.path)
+                        .collect(),
                 };
-                let say = crate::voice::look_with_agent(
+                let (say, seen) = crate::voice::look_with_agent(
                     &self.dir,
                     &question,
                     &s(args, "words"),
@@ -2060,6 +2064,8 @@ impl Master {
                     &from,
                     &tell,
                 )?;
+                // Bit by bit: every place the look touched goes into the index for the next look.
+                let _ = crate::places::note(&self.db, &seen);
                 Ok(json!({"say": say}))
             }
             // The voice check (docs/PLAN-VOICE-CHECK.md): a step, "advise" or "reset"; answers come as "check" events.

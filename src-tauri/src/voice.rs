@@ -782,7 +782,8 @@ screen. Never open keys, passwords, credential, wallet or browser-profile files 
 stores, cookies); if the answer is in one, say so instead.
 
 Where to look, in this order, stopping as soon as you know where the answer is:
-1. Jagnar's memory, given below: the user's projects with their folders, and what the user's memory notes say. \
+1. Jagnar's memory, given below: the user's projects with their folders, the places Jagnar has looked at before (its \
+index, best fit first), and what the user's memory notes say. \
 Names came through speech recognition and may be misheard (\"Jugner\" can be Jagnar): match a name by how it \
 sounds. When the question names a project or place found here, go straight to its folder.
 2. The agents' memory files listed below: read the index files (they point to topic files) for where the thing is.
@@ -795,6 +796,9 @@ have been worded by someone who guessed).
 If you cannot find it, reply with the first line exactly NOT FOUND, then one short, gentle question asking whether the \
 user can recall where it is or name a folder, and saying you can search the whole computer if they want. Never list \
 the places you looked.
+
+When the question is whether something exists or is built yet, also read the project's plans, task lists and docs \
+(and the agents' memory) so you can say whether it is planned, briefly.
 
 Answer only what was asked, in the user's language given below. Your whole reply is said aloud to the user, so it is \
 plain spoken sentences: no markdown, no lists or symbols, no code; give the details that matter to the question and \
@@ -871,6 +875,8 @@ pub struct LookFrom {
     pub projects: Vec<String>,
     /// The user's memory notes, as lines.
     pub notes: Vec<String>,
+    /// The places index's best fits for the question (places.rs).
+    pub places: Vec<String>,
 }
 
 /// The agents' own memory files that are there (Claude Code's global and per-project memory indexes, Codex's and
@@ -950,7 +956,7 @@ pub fn look_with_agent(
     language: &str,
     from: &LookFrom,
     step: &(dyn Fn(&str) + Send + Sync),
-) -> Result<String, String> {
+) -> Result<(String, crate::places::Seen), String> {
     let program = crate::agent::find_claude()
         .ok_or("Looking into files needs Claude Code on this computer (Settings, Agents).")?;
     let dir = home(data).join("look");
@@ -997,10 +1003,12 @@ pub fn look_with_agent(
     };
     let prompt = format!(
         "The user's own words: {words}\nThe question: {question}\nThe user's language: {language}\n\n\
-1. Jagnar's memory.\nThe user's projects (name: folder):\n{}\nThe user's memory notes:\n{}\n\n\
+1. Jagnar's memory.\nThe user's projects (name: folder):\n{}\nPlaces looked at before (best fit first):\n{}\n\
+The user's memory notes:\n{}\n\n\
 2. The agents' memory files:\n{}\n\n3. The likely folders:\n{}\n\n\
 The drives (only when the user asks to search the whole computer): {}",
         list(&from.projects),
+        list(&from.places),
         list(&from.notes),
         list(&agent_memory_files(&home)),
         list(&likely_folders(&home, &folders)),
@@ -1010,11 +1018,13 @@ The drives (only when the user asks to search the whole computer): {}",
         let _ = stdin.write_all(prompt.as_bytes());
     }
     let mut out = String::new();
+    let mut seen = Vec::new();
     if let Some(o) = child.stdout.take() {
         // The stream: each step is told at once; the last "result" line is the answer.
         let (tx, rx) = std::sync::mpsc::channel::<String>();
         let reader = std::thread::spawn(move || {
             let mut answer = String::new();
+            let mut seen = Vec::new();
             for line in BufReader::new(o).lines().map_while(Result::ok) {
                 let Ok(v) = serde_json::from_str::<Value>(&line) else {
                     continue;
@@ -1022,13 +1032,14 @@ The drives (only when the user asks to search the whole computer): {}",
                 if let Some(s) = look_step(&v) {
                     let _ = tx.send(s);
                 }
+                seen.extend(crate::places::seen_in_step(&v));
                 if v["type"] == "result"
                     && let Some(r) = v["result"].as_str()
                 {
                     answer = r.to_string();
                 }
             }
-            answer
+            (answer, seen)
         });
         let deadline = Instant::now() + Duration::from_secs(240);
         loop {
@@ -1045,12 +1056,12 @@ The drives (only when the user asks to search the whole computer): {}",
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        out = reader.join().unwrap_or_default();
+        (out, seen) = reader.join().unwrap_or_default();
     }
     if out.trim().is_empty() {
         return Err("The look came back empty.".into());
     }
-    Ok(look_answer(&out))
+    Ok((look_answer(&out), seen))
 }
 
 /// The settings a voice check may change for a microphone + speaker pair (Jagnar's own; the system's microphone level

@@ -321,6 +321,20 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              COMMIT;",
         )?;
     }
+    if version < 15 {
+        // The places index (places.rs): folders and files this machine's looks have touched; this machine only.
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE places (
+                 path TEXT PRIMARY KEY,
+                 kind TEXT NOT NULL,
+                 uses INTEGER NOT NULL,
+                 seen_at INTEGER NOT NULL
+             );
+             PRAGMA user_version = 15;
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -343,7 +357,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 14);
+        assert_eq!(version, 15);
         migrate(&conn).unwrap();
         let tables: i64 = conn
             .query_row(

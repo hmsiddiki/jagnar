@@ -114,6 +114,11 @@ fn memory_tools() -> Vec<Value> {
             "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}
         }),
         json!({
+            "name": "places_search",
+            "description": "Search the index of places on this computer (folders and files Jagnar has looked at before) by name, to find where a project, folder or file is without searching whole drives. Names may be misheard or misspelt: they are matched by how they sound too. Answers paths, best fit first.",
+            "inputSchema": {"type": "object", "properties": {"query": {"type": "string", "description": "The name or words to find, like \"jagnar project\"."}}, "required": ["query"]}
+        }),
+        json!({
             "name": "memory_suggest",
             "description": "Suggest a lasting entry for the user's memory: a decision made, a fact learned, a solution worth reusing. The user approves it first. Keep it short and specific. Part: \"project\" (this project only, the default), \"me\" (about the user, for every project) or \"tools\" (the user's tools and models).",
             "inputSchema": {"type": "object", "properties": {
@@ -289,6 +294,23 @@ impl Server {
                 let depth = args["depth"].as_u64().unwrap_or(2).clamp(1, 4) as usize;
                 let start = s("path").replace('\\', "/").trim_matches('/').to_string();
                 Ok(self.map(&start, depth))
+            }
+            "places_search" => {
+                let (db, _) = self
+                    .memory
+                    .as_ref()
+                    .ok_or("The places index is not available here.")?;
+                let found = crate::places::find(db, &s("query"), 15)?;
+                if found.is_empty() {
+                    return Ok(
+                        "No place in the index fits; it fills as places are looked at.".into(),
+                    );
+                }
+                Ok(found
+                    .iter()
+                    .map(|p| format!("- {} ({})", p.path, p.kind))
+                    .collect::<Vec<_>>()
+                    .join("\n"))
             }
             "memory_search" => {
                 let (db, scope) = self

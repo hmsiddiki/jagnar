@@ -60,6 +60,7 @@ pub mod own_process;
 pub mod pairing_keys;
 pub mod paths;
 pub mod pipes;
+pub mod places;
 pub mod plan;
 pub mod plan_data;
 pub mod preview;
