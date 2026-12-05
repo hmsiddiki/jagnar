@@ -1337,9 +1337,9 @@ mod tests {
         // Owner 2026-12-06: the voice tells the whole answer itself (no Inbox), so all of it is said, marks taken out.
         assert_eq!(
             look_answer(
-                "## Yes\n\nJagnar has an **extension** system.\n- It is in `src/ext` (3 files).\n"
+                "## Yes\n\nThe garden app has a **seed** list.\n- It is in `garden/seeds` (3 files).\n"
             ),
-            "Yes Jagnar has an extension system. It is in src/ext (3 files)."
+            "Yes The garden app has a seed list. It is in garden/seeds (3 files)."
         );
         assert_eq!(look_answer("SAY: Only this."), "Only this.");
         // Nothing found: only the gentle question is said.
