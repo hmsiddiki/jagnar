@@ -35,3 +35,7 @@ strip = true
 # The system's microphone level (syslevel.rs): the same windows crate version cpal uses.
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Com", "Win32_Foundation"] }
+
+# SenseVoice's emotion and sound events in recognition results (patches/README.md).
+[patch.crates-io]
+sherpa-onnx = { path = "patches/sherpa-onnx" }
