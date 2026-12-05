@@ -2029,6 +2029,30 @@ impl Master {
                 }
                 self.voice_save(now)
             }
+            // "Look into it": a read-only agent answers about files and folders without the screen; a long answer is
+            // also kept in the Inbox.
+            "voice_look" => {
+                let question = s(args, "question");
+                let (say, detail) =
+                    crate::voice::look_with_agent(&self.dir, &question, &s(args, "language"))?;
+                if detail.len() > 280 {
+                    let title: String = question.chars().take(80).collect();
+                    let _ = crate::inbox::add(
+                        &self.db,
+                        &crate::inbox::NewItem {
+                            kind_of: "info".into(),
+                            kind: "voice-look".into(),
+                            title: format!("You asked: {title}"),
+                            text: detail.clone(),
+                            key: None,
+                            open: None,
+                            form: None,
+                            source: None,
+                        },
+                    );
+                }
+                Ok(json!({"say": say, "detail": detail}))
+            }
             // The voice check (docs/PLAN-VOICE-CHECK.md): a step, "advise" or "reset"; answers come as "check" events.
             "voice_check" => self
                 .voice

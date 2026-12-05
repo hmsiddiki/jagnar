@@ -125,3 +125,19 @@ describe("the routing guard (a second PageSpeed tab in Vivaldi, 2026-12-04)", ()
     expect(siteName("pagespeed.web.dev")).toBe("pagespeed");
   });
 });
+
+describe("Look into it: files without the screen (owner 2026-12-05)", () => {
+  it("hands a question about files to the read-only helper with its whole question", () => {
+    expect(
+      parseReply('{"do":"look","goal":"does E:/Projects/jagnar have an extension system?","say":"Let me look."}'),
+    ).toEqual({ do: "look", goal: "does E:/Projects/jagnar have an extension system?", say: "Let me look." });
+    // No question: nothing to look into, so the words are said.
+    expect(parseReply('{"do":"look","goal":"","say":"Which folder?"}')).toEqual({ do: "answer", say: "Which folder?" });
+  });
+
+  it("tells the voice to do without the screen whatever can be done without it", () => {
+    expect(VOICE_SYSTEM).toContain('{"do":"look"');
+    expect(VOICE_SYSTEM).toContain("whatever can be done without the screen is done without it");
+    expect(VOICE_SYSTEM).toContain("Never say you cannot read files.");
+  });
+});

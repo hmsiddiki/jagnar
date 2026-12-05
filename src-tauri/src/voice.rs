@@ -771,6 +771,126 @@ pub fn settings_of(all: &serde_json::Map<String, Value>) -> Value {
     v
 }
 
+/// "Look into it" (docs/PLAN-MOOD.md, owner 2026-12-05: what can be done without the screen is done without it): the
+/// agent may only read, search file names and search file contents; no tool that writes, runs or clicks exists in its
+/// session, so it cannot change anything.
+const LOOK_TOOLS: &str = "Read,Glob,Grep";
+
+const LOOK_SYSTEM: &str = "You answer the user's question about the files, folders and projects on this computer by reading them. \
+You can only read, search file names and search file contents; you cannot change anything, and you never need the \
+screen. Never open keys, passwords, credential, wallet or browser-profile files (.ssh, .env, *.key, *.pem, password \
+stores, cookies); if the answer is in one, say so instead. Look only as far as the question needs. Answer in the \
+user's language given below. Reply in this shape: the first line starts with \"SAY: \" and is one or two short spoken \
+sentences with the answer (no markdown, no paths unless asked); then a blank line; then the full answer in plain text \
+with the paths you looked at.";
+
+/// The drives (Windows) or top folders (Mac, Linux) the look may read, for the agent to know where to start.
+fn look_places() -> Vec<String> {
+    if cfg!(windows) {
+        (b'A'..=b'Z')
+            .map(|c| format!("{}:\\", c as char))
+            .filter(|d| Path::new(d).exists())
+            .collect()
+    } else {
+        let mut v = vec!["/".to_string()];
+        if let Some(h) = std::env::var_os("HOME") {
+            v.push(h.to_string_lossy().to_string());
+        }
+        v
+    }
+}
+
+/// The agent's answer as what is said and the full text: the "SAY:" line, else its first sentence.
+pub fn look_answer(out: &str) -> (String, String) {
+    let out = out.trim();
+    if let Some(i) = out.find("SAY:") {
+        let rest = &out[i + 4..];
+        let (say, detail) = rest.split_once('\n').unwrap_or((rest, ""));
+        let detail = detail.trim();
+        return (
+            say.trim().to_string(),
+            if detail.is_empty() {
+                say.trim().to_string()
+            } else {
+                detail.to_string()
+            },
+        );
+    }
+    let first = out
+        .split_inclusive(['.', '!', '?'])
+        .next()
+        .unwrap_or(out)
+        .trim()
+        .to_string();
+    (first, out.to_string())
+}
+
+/// Runs the read-only look for a question; gives (what to say, the full answer).
+pub fn look_with_agent(
+    data: &Path,
+    question: &str,
+    language: &str,
+) -> Result<(String, String), String> {
+    let program = crate::agent::find_claude()
+        .ok_or("Looking into files needs Claude Code on this computer (Settings, Agents).")?;
+    let dir = home(data).join("look");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let mut c = Command::new(program);
+    c.current_dir(&dir)
+        .args([
+            "-p",
+            "--model",
+            "haiku",
+            "--output-format",
+            "text",
+            "--tools",
+            LOOK_TOOLS,
+            "--permission-mode",
+            "bypassPermissions",
+            "--strict-mcp-config",
+        ])
+        .arg("--system-prompt")
+        .arg(LOOK_SYSTEM)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    no_window(&mut c);
+    let mut child = c
+        .spawn()
+        .map_err(|e| format!("Claude Code did not start: {e}"))?;
+    let prompt = format!(
+        "Places on this computer: {}.\nThe user's language: {language}.\nThe question: {question}",
+        look_places().join(", ")
+    );
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(prompt.as_bytes());
+    }
+    let mut out = String::new();
+    if let Some(mut o) = child.stdout.take() {
+        let reader = std::thread::spawn(move || {
+            let _ = o.read_to_string(&mut out);
+            out
+        });
+        let deadline = Instant::now() + Duration::from_secs(240);
+        loop {
+            if let Ok(Some(_)) = child.try_wait() {
+                break;
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("Looking took too long.".into());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        out = reader.join().unwrap_or_default();
+    }
+    if out.trim().is_empty() {
+        return Err("The look came back empty.".into());
+    }
+    Ok(look_answer(&out))
+}
+
 /// The settings a voice check may change for a microphone + speaker pair (Jagnar's own; the system's microphone level
 /// is never kept here, it lives in the system).
 pub const PAIR_SETTINGS: &[&str] = &["noise", "barge_in"];
@@ -1021,6 +1141,24 @@ mod tests {
         // A pair never checked changes nothing.
         assert!(pair_settings(&b, "Other mic", "").is_none());
         assert_eq!(pair_key(" Mic ", ""), "Mic | default");
+    }
+
+    #[test]
+    fn a_look_answer_is_split_into_what_is_said_and_the_full_text() {
+        let (say, detail) =
+            look_answer("SAY: Yes, Jagnar has an extension system.\n\nIt is in src/ext (3 files).");
+        assert_eq!(say, "Yes, Jagnar has an extension system.");
+        assert_eq!(detail, "It is in src/ext (3 files).");
+        let (say, detail) = look_answer("No extension system. I checked docs and src.");
+        assert_eq!(say, "No extension system.");
+        assert_eq!(detail, "No extension system. I checked docs and src.");
+        assert_eq!(look_answer("SAY: Only this.").1, "Only this.");
+        assert!(
+            LOOK_TOOLS
+                .split(',')
+                .all(|t| ["Read", "Glob", "Grep"].contains(&t)),
+            "read-only tools only"
+        );
     }
 
     #[test]

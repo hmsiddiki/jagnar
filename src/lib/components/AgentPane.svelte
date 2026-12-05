@@ -483,6 +483,19 @@
       return;
     }
     if (r.do === "pc") return onPc(r);
+    if (r.do === "look") {
+      // Read-only, no screen (owner 2026-12-05): the answer is said; a long one is also kept in the Inbox.
+      void voice.speak(r.say || "Let me look.", false).catch(() => {});
+      try {
+        const a = await voice.look(r.goal);
+        const more = a.detail.length > 280 ? " The full answer is in your Inbox." : "";
+        void voice.speak(`${a.say}${more}`, true).catch(() => {});
+        voice.history.push({ user: r.goal, said: a.say });
+      } catch (e) {
+        void voice.speak(e instanceof Error ? e.message : String(e), false).catch(() => {});
+      }
+      return;
+    }
     if (r.do === "screen") {
       // V3: a job on the screen (look, act, look); it tells its steps and asks in words before sending or closing.
       void voice.speak(r.say || "On it. Hands off the mouse for a moment.", false).catch(() => {});
