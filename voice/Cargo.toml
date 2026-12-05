@@ -1,6 +1,6 @@
 [package]
 name = "jagnar-voice"
-version = "0.1.2"
+version = "0.1.3"
 edition = "2024"
 description = "Jagnar's voice helper: wake word, listening and speaking on this computer (sherpa-onnx)"
 publish = false
