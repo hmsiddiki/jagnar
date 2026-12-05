@@ -65,6 +65,8 @@ export type VoiceSettings = {
   learn_misheard?: boolean;
   /** The misheard words learned so far (the user sees and deletes them in Settings, Voice). */
   misheard?: Misheard[];
+  /** Per microphone + speaker pair ("mic | speaker"): the voice check's settings, numbers and when (V5). */
+  profiles?: Record<string, { values?: Record<string, unknown>; numbers?: Record<string, unknown>; checked?: string }>;
 };
 
 /** A word the listener wrote wrongly for the user, and what they meant. */
@@ -311,6 +313,10 @@ class Voice {
   progress = $state<{ done: number; total: number; file: string } | null>(null);
   error = $state("");
   heard = $state("");
+  /** A microphone + speaker pair never checked is in use: the voice check is offered (docs/PLAN-VOICE-CHECK.md). */
+  checkOffer = $state<{ mic: string; speaker: string } | null>(null);
+  /** The live watch: something it fixed by itself, or something to ask about (the microphone set too loud). */
+  watchNote = $state<{ issue: string; say: string; changeDb?: number } | null>(null);
   private following = false;
   private handlers = new Set<(e: VoiceEvent) => void>();
 
@@ -459,6 +465,25 @@ class Voice {
         }
         break;
       }
+      case "check_offer":
+        this.checkOffer = { mic: String(e.mic ?? ""), speaker: String(e.speaker ?? "") };
+        break;
+      case "watch_fixed":
+        this.watchNote = { issue: String(e.issue ?? ""), say: String(e.say ?? "") };
+        break;
+      case "watch":
+        // Jagnar's own settings are fixed in the core ("watch_fixed"); the microphone's level is the system's: asked.
+        if (e.issue === "clipping") {
+          this.watchNote = {
+            issue: "clipping",
+            say: "Your microphone keeps cutting off your voice: it is set too loud. Shall I turn it down by 6 dB?",
+            changeDb: -6,
+          };
+          void invoke("voice_notice", {
+            text: "Your microphone is set too loud. Open Settings, Voice to turn it down.",
+          }).catch(() => {});
+        }
+        break;
       case "error":
         this.error = String(e.msg ?? "");
         if (e.fatal) {
@@ -528,6 +553,48 @@ class Voice {
 
   mute(on: boolean): Promise<void> {
     return callThisPc<void>("voice_mute", { on });
+  }
+
+  /** The first event that matches, or an error after `ms`. */
+  private waitFor(match: (e: VoiceEvent) => boolean, ms: number): Promise<VoiceEvent> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        stop();
+        reject(new Error("The voice did not answer. Is it on?"));
+      }, ms);
+      const stop = this.onEvent((e) => {
+        if (match(e)) {
+          clearTimeout(timer);
+          stop();
+          resolve(e);
+        }
+      });
+    });
+  }
+
+  /** One step of the voice check ("quiet", "voice", "echo", "talk_over", "advise", "reset"): its answer. */
+  async check(step: string): Promise<VoiceEvent> {
+    const done = this.waitFor((e) => e.ev === "check" && e.step === step && e.state !== "started", 60_000);
+    await callThisPc<void>("voice_check", { step });
+    return done;
+  }
+
+  /** The system's microphone level (only after the user said yes): changed by changeDb, or set to setDb (undo). */
+  async micLevel(a: { changeDb?: number; setDb?: number }): Promise<VoiceEvent> {
+    const done = this.waitFor((e) => e.ev === "mic_level", 15_000);
+    await callThisPc<void>("voice_mic_level", a);
+    return done;
+  }
+
+  /** A finished check applied: its settings now and kept for this microphone + speaker pair. */
+  async checkApply(a: {
+    mic: string;
+    speaker: string;
+    values: Record<string, unknown>;
+    numbers: Record<string, unknown>;
+  }): Promise<void> {
+    this.status = await callThisPc<VoiceStatus>("voice_check_apply", { ...a, when: new Date().toISOString() });
+    this.checkOffer = null;
   }
 
   /** The talk so far ("Hey Jagnar" and its follow-ups), so a follow-up question is understood; cleared when quiet. */
@@ -729,8 +796,15 @@ class Voice {
     // "Go on" with nothing left unsaid (Mac 2026-12-05: a short answer offered to go on, "yes" got "I had finished"
     // twice): the user wants more on the subject, so the model is asked again for that; never a dead end.
     if (r.do === "go_on" && !this.unsaid.trim()) {
-      r = await this.#respond(`${text}
-(${TELL_MORE})`, place, chat, now, facts, recalled);
+      r = await this.#respond(
+        `${text}
+(${TELL_MORE})`,
+        place,
+        chat,
+        now,
+        facts,
+        recalled,
+      );
       if (r.do === "go_on")
         r = { do: "answer", say: "That was all I had on it. Ask me about any part of it and I will tell you more." };
     }

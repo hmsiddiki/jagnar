@@ -888,6 +888,7 @@ dependencies = [
  "tar",
  "tokenizers",
  "ureq 3.5.2",
+ "windows",
 ]
 
 [[package]]

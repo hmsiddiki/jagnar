@@ -7,6 +7,7 @@
    */
   import { settings } from "$lib/stores/settings.svelte";
   import { onMount } from "svelte";
+  import VoiceCheck from "./VoiceCheck.svelte";
   import {
     voice,
     spellingOf,
@@ -80,6 +81,28 @@
   );
 
   let teaching = $state(false);
+  // The voice check (docs/PLAN-VOICE-CHECK.md): open now; it opens by itself for a microphone + speaker never checked.
+  let checking = $state(false);
+  let watchBusy = $state(false);
+  let watchDone = $state("");
+  $effect(() => {
+    if (voice.checkOffer && voice.status?.settings.on) checking = true;
+  });
+
+  async function turnDown(changeDb: number) {
+    watchBusy = true;
+    try {
+      const r = await voice.micLevel({ changeDb });
+      watchDone = r.ok
+        ? `Microphone level: ${Math.round(Number(r.before_db))} dB → ${Math.round(Number(r.after_db))} dB.`
+        : `The microphone level could not be changed: ${String(r.msg ?? "")}`;
+      voice.watchNote = null;
+    } catch (e) {
+      watchDone = String(e instanceof Error ? e.message : e);
+    } finally {
+      watchBusy = false;
+    }
+  }
   let taught = $state<string[]>([]);
   let teachNote = $state("");
   let stopTeach: (() => void) | null = null;
@@ -204,6 +227,43 @@
   {/if}
 
   {#if s}
+    {#if s.on}
+      {#if checking}
+        <VoiceCheck settings={s} onclose={() => (checking = false)} />
+      {:else}
+        <div class="card">
+          <div class="row">
+            <span>
+              <strong>Check my voice setup</strong>
+              <span class="muted">
+                About a minute: it listens to your room, your voice and its own voice from your speakers, then sets
+                itself up for this microphone and speaker.
+              </span>
+            </span>
+            <button type="button" class="btn" disabled={!voice.ready} onclick={() => (checking = true)}>Check</button>
+          </div>
+        </div>
+      {/if}
+      {#if voice.watchNote}
+        {@const note = voice.watchNote}
+        <div class="card">
+          <div class="row">
+            <span>{note.say}</span>
+            <span class="pair">
+              {#if note.changeDb !== undefined}
+                <button type="button" class="btn" disabled={watchBusy} onclick={() => turnDown(note.changeDb ?? -6)}
+                  >Turn it down</button
+                >
+                <button type="button" class="btn" onclick={() => (voice.watchNote = null)}>Not now</button>
+              {:else}
+                <button type="button" class="btn" onclick={() => (voice.watchNote = null)}>OK</button>
+              {/if}
+            </span>
+          </div>
+        </div>
+      {/if}
+      {#if watchDone}<p class="intro muted">{watchDone}</p>{/if}
+    {/if}
     <div class="card" class:off={!s.on}>
       <label class="row check">
         <span>

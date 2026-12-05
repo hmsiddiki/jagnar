@@ -7,3 +7,6 @@ package-lock.json
 *.md
 # Written by src/lib/plan/compare.test.ts (the Rust port comparison check)
 src-tauri/src/plan/compare.json
+# The echo canceller's C++ source as it came (voice/aec/vendor.sh); never reformatted
+voice/aec/third_party
+voice/aec/target

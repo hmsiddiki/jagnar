@@ -10,15 +10,19 @@
 //!   jagnar-voice say    --models DIR [--settings JSON] [--out FILE] TEXT
 //!   jagnar-voice hear   --models DIR [--settings JSON] FILE
 //!   jagnar-voice devices
+//!   jagnar-voice mic-level [CHANGE_DB | set DB]   the system level of the default microphone (V4): read, changed by
+//!                       CHANGE_DB, or set to DB; says the level before and after
 //!   jagnar-voice match  --models DIR --choices FILE TEXT   S5 scores for each choice (development: thresholds)
 
 mod audio;
+mod check;
 mod cloud;
 mod engine;
 mod meaning;
 mod models;
 mod run;
 mod spot;
+mod syslevel;
 mod voxlock;
 mod warm;
 
@@ -120,12 +124,31 @@ fn main() {
         "say" => run::say(&need_models(), &rest.join(" "), &settings, out_file.as_deref()),
         "hear" if rest.is_empty() => Err("a sound file is needed".into()),
         "hear" => run::hear(&need_models(), &rest.iter().map(PathBuf::from).collect::<Vec<_>>(), &settings),
+        "mic-level" => mic_level_cmd(&rest),
         "match" => match_cmd(&need_models(), choices.as_deref(), &rest.join(" ")),
-        _ => Err(format!("unknown command {cmd:?} (version, devices, status, setup, run, say, hear, match)")),
+        _ => Err(format!("unknown command {cmd:?} (version, devices, status, setup, run, say, hear, mic-level, match)")),
     };
     if let Err(e) = result {
         fail(&e);
     }
+}
+
+fn mic_level_cmd(rest: &[String]) -> Result<(), String> {
+    let level = |l: syslevel::Level| json!({"db": l.db, "min_db": l.min_db, "max_db": l.max_db});
+    let (before, after) = match rest {
+        [] => {
+            let now = syslevel::get()?;
+            (now, now)
+        }
+        [s, db] if s == "set" => {
+            let before = syslevel::get()?;
+            (before, syslevel::set(db.parse().map_err(|_| "set needs a number of dB")?)?)
+        }
+        [change] => syslevel::change(change.parse().map_err(|_| "the change must be a number of dB")?)?,
+        _ => return Err("mic-level [CHANGE_DB | set DB]".into()),
+    };
+    run::emit(json!({"ev": "mic_level", "before": level(before), "after": level(after)}));
+    Ok(())
 }
 
 fn fail(msg: &str) -> ! {

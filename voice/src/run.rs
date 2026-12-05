@@ -12,6 +12,7 @@
 use crate::audio::{self, Mic, Playing, RATE};
 use crate::engine::{self, Mouth, Vad};
 use crate::spot::Spotter;
+use crate::check;
 use crate::voxlock::{PRINT_SECS, Prints};
 use crate::warm::{WarmEars, WarmMouth, warm_for};
 use serde::Deserialize;
@@ -153,6 +154,19 @@ enum Cmd {
     /// S5: the choices made ready while the user is still talking.
     MeaningWarm {
         choices: Vec<crate::meaning::Choice>,
+    },
+    /// The voice check (docs/PLAN-VOICE-CHECK.md): one step ("quiet", "voice", "echo", "talk_over"), "advise" (what
+    /// to change from the steps so far) or "reset" (a new check).
+    Check {
+        step: String,
+    },
+    /// The system's microphone level, after the user said yes (V4): changed by change_db, or set to set_db (undo);
+    /// neither: only read.
+    MicLevel {
+        #[serde(default)]
+        change_db: Option<f32>,
+        #[serde(default)]
+        set_db: Option<f32>,
     },
     Quit,
 }
@@ -336,6 +350,8 @@ pub fn run(opts: Options) -> Result<(), String> {
             std::thread::sleep(Duration::from_millis(300));
             let step = (RATE as u64 * piece_ms / 1000) as usize;
             for chunk in samples.chunks(step) {
+                audio::meters().raw.feed(chunk, RATE);
+                audio::meters().watch.feed(chunk, RATE);
                 if atx.send(clean.take(chunk.to_vec())).is_err() {
                     return;
                 }
@@ -389,6 +405,12 @@ pub fn run(opts: Options) -> Result<(), String> {
     let mut more_since: Option<Instant> = None;
     // When the loop last looked at the clock-driven things (quiet, keep listening, resting the models).
     let mut ticked = Instant::now();
+    // The voice check's numbers so far, and the live watch (V7): its own voice heard while it spoke this minute,
+    // when the watch last looked, and when each issue was last told.
+    let mut check_numbers = check::Numbers::default();
+    let mut self_heard = 0u32;
+    let mut watch_at = Instant::now();
+    let mut watch_told: std::collections::HashMap<&'static str, Instant> = Default::default();
 
     emit(json!({
         "ev": "ready",
@@ -405,7 +427,7 @@ pub fn run(opts: Options) -> Result<(), String> {
             if need_mic && mic.is_none() {
                 match audio::start_mic(&s.mic, noise_of(&s, &models), atx.clone()) {
                     Ok(m) => {
-                        emit(json!({"ev": "mic", "on": true, "name": m.name}));
+                        emit(json!({"ev": "mic", "on": true, "name": m.name, "speaker": speaker_name(&s)}));
                         mic_error.clear();
                         mic = Some(m);
                     }
@@ -511,6 +533,19 @@ pub fn run(opts: Options) -> Result<(), String> {
         // quiet queue never came (2026-12-05: keep listening never listened again after an answer there).
         if msg.is_none() || ticked.elapsed() >= TICK {
             ticked = Instant::now();
+            if watch_at.elapsed() >= WATCH_EVERY {
+                watch_at = Instant::now();
+                let lv = audio::meters().watch.take();
+                for (issue, numbers) in check::watch_issues(&lv, self_heard) {
+                    // Told at most once in ten minutes; the core decides what to do (and asks for system changes).
+                    if watch_told.get(issue).is_none_or(|t| t.elapsed() >= WATCH_RETELL) {
+                        watch_told.insert(issue, Instant::now());
+                        let name = mic.as_ref().map(|m| m.name.clone()).unwrap_or_default();
+                        emit(json!({"ev": "watch", "issue": issue, "numbers": numbers, "mic": name, "speaker": speaker_name(&s)}));
+                    }
+                }
+                self_heard = 0;
+            }
             check_quiet(&mut mode, &s);
             if s.stay && !muted && out.is_none() && matches!(mode, Mode::Idle) {
                 // Keep listening: back to listening whenever it is not talking or thinking.
@@ -533,6 +568,70 @@ pub fn run(opts: Options) -> Result<(), String> {
             Msg::Eof => return Ok(()),
             Msg::Bad(e) => emit(json!({"ev": "error", "msg": format!("bad command: {e}")})),
             Msg::Cmd(Cmd::Quit) => return Ok(()),
+            Msg::Cmd(Cmd::MicLevel { change_db, set_db }) => {
+                let r = match (set_db, change_db) {
+                    (Some(db), _) => crate::syslevel::get().and_then(|b| crate::syslevel::set(db).map(|a| (b, a))),
+                    (None, Some(c)) => crate::syslevel::change(c),
+                    (None, None) => crate::syslevel::get().map(|l| (l, l)),
+                };
+                match r {
+                    Ok((b, a)) => emit(json!({"ev": "mic_level", "ok": true, "before_db": b.db, "after_db": a.db, "min_db": a.min_db, "max_db": a.max_db})),
+                    Err(e) => emit(json!({"ev": "mic_level", "ok": false, "msg": e})),
+                }
+            }
+            Msg::Cmd(Cmd::Check { step }) => {
+                // The check has the microphone and the speaker to itself.
+                if let Some(o) = out.as_mut() {
+                    o.stop();
+                }
+                out = None;
+                mode = idle();
+                match step.as_str() {
+                    "reset" => {
+                        check_numbers = check::Numbers::default();
+                        emit(json!({"ev": "check", "step": "reset", "ok": true}));
+                    }
+                    "advise" => {
+                        let strong = Path::new(&crate::models::path(&models, crate::models::DPDFNET.dir, crate::models::DPDFNET.file)).exists();
+                        let now = check::Now { noise: &s.noise, barge_in: &s.barge_in, strong_noise_ready: strong };
+                        let advice = check::advise(&check_numbers, &now);
+                        emit(json!({"ev": "check", "step": "advise", "ok": true, "advice": advice, "numbers": check_numbers}));
+                    }
+                    _ => {
+                        if mic.is_none() && !fake_mic {
+                            match audio::start_mic(&s.mic, noise_of(&s, &models), atx.clone()) {
+                                Ok(m) => {
+                                    emit(json!({"ev": "mic", "on": true, "name": m.name, "speaker": speaker_name(&s)}));
+                                    mic = Some(m);
+                                }
+                                Err(e) => {
+                                    emit(json!({"ev": "check", "step": step, "ok": false, "msg": e}));
+                                    continue;
+                                }
+                            }
+                        }
+                        emit(json!({"ev": "check", "step": step, "state": "started"}));
+                        let mut deferred = Vec::new();
+                        let mut c = CheckParts { rx: &rx, deferred: &mut deferred, s: &s, mouth: &mut mouth, ears: &mut ears, vad: &mut vad, spot: spot.as_ref(), no_speaker: opts.no_speaker };
+                        let r = check_step(&step, &mut c);
+                        // Commands that came during the step are taken now, in their order.
+                        for m in deferred {
+                            let _ = tx.send(m);
+                        }
+                        let name = mic.as_ref().map(|m| m.name.clone()).unwrap_or_default();
+                        match r {
+                            Ok((n, heard)) => {
+                                check_numbers.merge(&n);
+                                emit(json!({"ev": "check", "step": step, "ok": true, "numbers": n, "heard": heard, "mic": name, "speaker": speaker_name(&s)}));
+                            }
+                            Err(e) => emit(json!({"ev": "check", "step": step, "ok": false, "msg": e})),
+                        }
+                        vad.reset();
+                        // What the check played is not the user's room: the live watch starts again.
+                        audio::meters().watch.take();
+                    }
+                }
+            }
             Msg::Cmd(Cmd::Keys { deepgram, groq }) => crate::cloud::set_keys(&deepgram, &groq),
             Msg::Cmd(Cmd::Mute { on }) => {
                 muted = on;
@@ -777,6 +876,12 @@ pub fn run(opts: Options) -> Result<(), String> {
                             if !by_word && talk_buf.len() >= need && talk_checked == talk_buf.len() {
                                 if let Some(p) = prints.as_ref() {
                                     let c = p.closeness(s.voice, &talk_buf[talk_buf.len() - need..]);
+                                    if let Some((me, bot)) = c
+                                        && bot > me
+                                        && bot > 0.5
+                                    {
+                                        self_heard += 1;
+                                    }
                                     if s.debug {
                                         emit(json!({"ev": "talk_check", "secs": talk_buf.len() as f32 / RATE as f32, "me_bot": c}));
                                     }
@@ -863,6 +968,130 @@ pub fn run(opts: Options) -> Result<(), String> {
                 check_quiet(&mut mode, &s);
             }
         }
+    }
+}
+
+/// The speaker in use: the chosen one, or the system's default.
+fn speaker_name(s: &Settings) -> String {
+    if s.speaker.is_empty() { audio::default_names().1 } else { s.speaker.clone() }
+}
+
+/// How often the live watch looks at the last minute, and how soon an issue may be told again.
+const WATCH_EVERY: Duration = Duration::from_secs(60);
+const WATCH_RETELL: Duration = Duration::from_secs(600);
+
+/// What a check step works with (the run loop's own parts).
+struct CheckParts<'a> {
+    rx: &'a Receiver<Msg>,
+    deferred: &'a mut Vec<Msg>,
+    s: &'a Settings,
+    mouth: &'a mut WarmMouth,
+    ears: &'a mut WarmEars,
+    vad: &'a mut Vad,
+    spot: Option<&'a Spotter>,
+    no_speaker: bool,
+}
+
+impl CheckParts<'_> {
+    /// The next piece of (cleaned) microphone sound within `wait`; commands are kept for after the step.
+    fn next_audio(&mut self, wait: Duration) -> Option<Vec<f32>> {
+        match self.rx.recv_timeout(wait) {
+            Ok(Msg::Audio(a)) => Some(a),
+            Ok(m) => {
+                self.deferred.push(m);
+                None
+            }
+            Err(_) => None,
+        }
+    }
+
+    fn ended(&self) -> bool {
+        self.deferred.iter().any(|m| matches!(m, Msg::Eof))
+    }
+
+    /// Plays `text` and gives the microphone's sound meanwhile (and 0.6 s after, the room's tail), with how long
+    /// speech detection fired.
+    fn speak_and_listen(&mut self, text: &str, after: Duration) -> Result<(Vec<Vec<f32>>, u64), String> {
+        let samples = self.mouth.get().map(|m| m.say(text, self.s.voice, self.s.speed, &self.s.speak_lang)).unwrap_or_default();
+        if samples.is_empty() {
+            return Err("the voice could not speak".into());
+        }
+        let rate = self.mouth.rate;
+        let secs = Duration::from_secs_f32(samples.len() as f32 / rate as f32);
+        self.vad.reset();
+        let mut o = new_out(self.s, self.no_speaker, rate);
+        o.push(&samples, rate);
+        let hard_end = Instant::now() + secs + Duration::from_secs(5);
+        let mut tail: Option<Instant> = None;
+        let (mut pieces, mut speech_ms) = (Vec::new(), 0u64);
+        while Instant::now() < hard_end && !self.ended() {
+            if o.done() && tail.get_or_insert_with(Instant::now).elapsed() >= after {
+                break;
+            }
+            if let Some(a) = self.next_audio(Duration::from_millis(50)) {
+                pieces.extend(self.vad.feed(&a));
+                if self.vad.speaking() {
+                    speech_ms += a.len() as u64 * 1000 / RATE as u64;
+                }
+            }
+        }
+        o.stop();
+        Ok((pieces, speech_ms))
+    }
+}
+
+/// One step of the voice check: its numbers and, for the talking steps, what was heard.
+fn check_step(step: &str, c: &mut CheckParts) -> Result<(check::Numbers, String), String> {
+    let m = audio::meters();
+    match step {
+        "quiet" => {
+            m.raw.take();
+            let end = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < end && !c.ended() {
+                c.next_audio(Duration::from_millis(50));
+            }
+            Ok((check::quiet_numbers(&m.raw.take()), String::new()))
+        }
+        "voice" => {
+            // The listener in memory first, so the wake check can read the name.
+            let _ = c.ears.get();
+            m.raw.take();
+            c.vad.reset();
+            let end = Instant::now() + Duration::from_secs(15);
+            let mut pieces: Vec<Vec<f32>> = Vec::new();
+            while Instant::now() < end && !c.ended() {
+                if let Some(a) = c.next_audio(Duration::from_millis(50)) {
+                    pieces.extend(c.vad.feed(&a));
+                    // One sentence of at least 0.6 s, finished.
+                    if pieces.iter().map(Vec::len).sum::<usize>() >= RATE as usize * 6 / 10 && !c.vad.speaking() {
+                        break;
+                    }
+                }
+            }
+            let raw = m.raw.take();
+            if pieces.is_empty() {
+                return Err("I did not hear anything. Say the sentence a little louder, then try this step again.".into());
+            }
+            let all = pieces.concat();
+            let hearer = Hearer::from(c.s);
+            let wake = wake_in(c.ears, c.spot, &all, &c.s.wake_words, &hearer).is_some();
+            let heard = hear_pieces(c.ears, pieces, &hearer).map(|h| h.text).unwrap_or_default();
+            Ok((check::voice_numbers(&raw, wake, &heard), heard))
+        }
+        "echo" => {
+            m.raw.take();
+            m.left.take();
+            let (_, speech_ms) = c.speak_and_listen(check::ECHO_LINE, Duration::from_millis(600))?;
+            let (raw, left) = (m.raw.take(), m.left.take());
+            Ok((check::echo_numbers(&raw, &left, speech_ms >= 400), String::new()))
+        }
+        "talk_over" => {
+            let _ = c.ears.get();
+            let (pieces, _) = c.speak_and_listen(check::TALK_LINE, Duration::from_millis(1500))?;
+            let heard = hear_pieces(c.ears, pieces, &Hearer::from(c.s)).map(|h| h.text).unwrap_or_default();
+            Ok((check::over_numbers(&heard), heard))
+        }
+        other => Err(format!("unknown check step {other:?}")),
     }
 }
 

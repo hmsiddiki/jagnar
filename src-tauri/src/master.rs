@@ -1928,6 +1928,13 @@ impl Master {
     }
 
     fn voice_turn_on(&self) {
+        // The core's own part of some helper events (V5, V7 of docs/PLAN-VOICE-CHECK.md).
+        let me2 = self.me.get().cloned();
+        self.voice.set_on_event(Arc::new(move |v: &Value| {
+            if let Some(m) = me2.as_ref().and_then(|w| w.upgrade()) {
+                m.voice_event(v);
+            }
+        }));
         let me = self.me.get().cloned();
         let open: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
             if let Some(m) = me.as_ref().and_then(|w| w.upgrade()) {
@@ -1935,6 +1942,66 @@ impl Master {
             }
         });
         self.voice.turn_on(&self.dir, self.voice_settings(), open);
+    }
+
+    /// The voice's devices and live watch (docs/PLAN-VOICE-CHECK.md): a microphone + speaker pair's own settings
+    /// come in when that pair is in use (a pair never checked gets the check offered in the window); a watch issue
+    /// that is Jagnar's own setting is fixed and told.
+    fn voice_event(&self, v: &Value) {
+        let now = self.voice_settings();
+        let str_of = |k: &str| v[k].as_str().unwrap_or("").to_string();
+        match v["ev"].as_str().unwrap_or("") {
+            "mic" => {
+                let (mic, speaker) = (str_of("name"), str_of("speaker"));
+                if let Some(n) = crate::voice::pair_settings(&now, &mic, &speaker) {
+                    let _ = self.voice_save(n);
+                } else if !crate::voice::pair_checked(&now, &mic, &speaker) {
+                    self.voice
+                        .tell(&json!({"ev": "check_offer", "mic": mic, "speaker": speaker}));
+                }
+            }
+            "watch" => {
+                let issue = str_of("issue");
+                let strong = crate::voice::strong_noise_ready(&self.dir);
+                if let Some((n, say)) = crate::voice::watch_fix(
+                    &now,
+                    &issue,
+                    &str_of("mic"),
+                    &str_of("speaker"),
+                    strong,
+                ) && self.voice_save(n).is_ok()
+                {
+                    self.voice
+                        .tell(&json!({"ev": "watch_fixed", "issue": issue, "say": say}));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Keeps the voice settings and brings the running voice in line with them.
+    fn voice_save(&self, now: Value) -> Result<Value, String> {
+        let mut keep = serde_json::Map::new();
+        keep.insert(crate::voice::SETTINGS_KEY.into(), now.clone());
+        crate::settings::set_many(&self.db, &keep)?;
+        if now["on"] == true {
+            self.voice.keep_running();
+            // A model the settings need is not fetched yet (the extended listener for this language, the strong
+            // noise cleaner): the voice stops, fetches it, and starts again.
+            if self.voice.running() && !crate::voice::all_fetched(&self.dir, &now) {
+                self.voice.stop();
+                self.voice_turn_on();
+            } else if self.voice.running() {
+                let mut c = now.clone();
+                c["cmd"] = json!("config");
+                self.voice.send(&c)?;
+            } else {
+                self.voice_turn_on();
+            }
+        } else if self.voice.running() {
+            self.voice.stop();
+        }
+        Ok(self.voice.status(&self.dir, &now))
     }
 
     /// O4: the voice_* commands (This PC's own Jagnar only).
@@ -1960,27 +2027,35 @@ impl Master {
                         now[k] = v.clone();
                     }
                 }
-                let mut keep = serde_json::Map::new();
-                keep.insert(crate::voice::SETTINGS_KEY.into(), now.clone());
-                crate::settings::set_many(&self.db, &keep)?;
-                if now["on"] == true {
-                    self.voice.keep_running();
-                    // A model the settings need is not fetched yet (the extended listener for this language, the strong
-                    // noise cleaner): the voice stops, fetches it, and starts again.
-                    if self.voice.running() && !crate::voice::all_fetched(&self.dir, &now) {
-                        self.voice.stop();
-                        self.voice_turn_on();
-                    } else if self.voice.running() {
-                        let mut c = now.clone();
-                        c["cmd"] = json!("config");
-                        self.voice.send(&c)?;
-                    } else {
-                        self.voice_turn_on();
-                    }
-                } else if self.voice.running() {
-                    self.voice.stop();
+                self.voice_save(now)
+            }
+            // The voice check (docs/PLAN-VOICE-CHECK.md): a step, "advise" or "reset"; answers come as "check" events.
+            "voice_check" => self
+                .voice
+                .send(&json!({"cmd": "check", "step": s(args, "step")}))
+                .map(|()| Value::Null),
+            // The system's microphone level, after the user said yes in the window: changeDb, or setDb (undo).
+            "voice_mic_level" => {
+                let mut c = json!({"cmd": "mic_level"});
+                if let Some(x) = args.get("changeDb").and_then(Value::as_f64) {
+                    c["change_db"] = json!(x);
                 }
-                Ok(self.voice.status(&self.dir, &now))
+                if let Some(x) = args.get("setDb").and_then(Value::as_f64) {
+                    c["set_db"] = json!(x);
+                }
+                self.voice.send(&c).map(|()| Value::Null)
+            }
+            // A finished check applied: its pair settings now and kept for the microphone + speaker pair.
+            "voice_check_apply" => {
+                let now = crate::voice::with_check(
+                    &self.voice_settings(),
+                    &s(args, "mic"),
+                    &s(args, "speaker"),
+                    args.get("values").unwrap_or(&Value::Null),
+                    args.get("numbers").unwrap_or(&Value::Null),
+                    &s(args, "when"),
+                );
+                self.voice_save(now)
             }
             "voice_listen" => self
                 .voice

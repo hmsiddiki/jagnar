@@ -136,7 +136,7 @@ fn meaning_ready(data: &Path) -> bool {
         .all(|d| models_dir(data).join(d).join(".done").is_file())
 }
 
-fn strong_noise_ready(data: &Path) -> bool {
+pub fn strong_noise_ready(data: &Path) -> bool {
     models_dir(data).join("dpdfnet").join(".done").is_file()
 }
 
@@ -193,11 +193,16 @@ struct Inner {
     dictate_only: bool,
 }
 
+/// The core's handler for some helper events.
+pub type EventHook = Arc<dyn Fn(&Value) + Send + Sync>;
+
 /// This PC's voice: the helper process and the windows that follow it.
 #[derive(Default)]
 pub struct Voice {
     inner: Mutex<Inner>,
     followers: Mutex<Vec<Sink<Value>>>,
+    /// The core's own handling of some helper events (the device pair's settings, the live watch); set once.
+    on_event: Mutex<Option<EventHook>>,
 }
 
 impl Voice {
@@ -210,6 +215,11 @@ impl Voice {
         let mut all = self.followers.lock().unwrap_or_else(|e| e.into_inner());
         all.retain(|s| s.send(v.clone()).is_ok());
         all.len()
+    }
+
+    /// The core's handler for "mic" and "watch" events (docs/PLAN-VOICE-CHECK.md V5, V7).
+    pub fn set_on_event(&self, f: EventHook) {
+        *self.on_event.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
     }
 
     pub fn follow(&self, sink: Sink<Value>) -> Value {
@@ -496,6 +506,16 @@ impl Voice {
             }
         }
         let reached = self.tell(&v);
+        if ev == "mic" || ev == "watch" {
+            let hook = self
+                .on_event
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if let Some(h) = hook {
+                h(&v);
+            }
+        }
         if ev == "ready" {
             self.send_keys();
             let next = self.lock().after_ready.take();
@@ -711,6 +731,8 @@ pub fn settings_of(all: &serde_json::Map<String, Value>) -> Value {
         "log_days": 30,
         "learn_misheard": false,
         "misheard": [],
+        // Per microphone + speaker pair: the voice check's settings and numbers (docs/PLAN-VOICE-CHECK.md V5).
+        "profiles": {},
     });
     if let Some(Value::Object(saved)) = all.get(SETTINGS_KEY) {
         for (k, val) in saved {
@@ -718,6 +740,127 @@ pub fn settings_of(all: &serde_json::Map<String, Value>) -> Value {
         }
     }
     v
+}
+
+/// The settings a voice check may change for a microphone + speaker pair (Jagnar's own; the system's microphone level
+/// is never kept here, it lives in the system).
+pub const PAIR_SETTINGS: &[&str] = &["noise", "barge_in"];
+
+/// The key a microphone + speaker pair's settings are kept under (empty names: the system's defaults).
+pub fn pair_key(mic: &str, speaker: &str) -> String {
+    let n = |x: &str| {
+        if x.trim().is_empty() {
+            "default".to_string()
+        } else {
+            x.trim().to_string()
+        }
+    };
+    format!("{} | {}", n(mic), n(speaker))
+}
+
+/// The pair's saved settings put in, when they differ from the settings now: the new settings, else None.
+pub fn pair_settings(settings: &Value, mic: &str, speaker: &str) -> Option<Value> {
+    let saved = settings["profiles"][pair_key(mic, speaker)]["values"].as_object()?;
+    let mut now = settings.clone();
+    let mut changed = false;
+    for (k, v) in saved {
+        if PAIR_SETTINGS.contains(&k.as_str()) && now[k] != *v {
+            now[k] = v.clone();
+            changed = true;
+        }
+    }
+    changed.then_some(now)
+}
+
+/// Whether this pair was ever checked.
+pub fn pair_checked(settings: &Value, mic: &str, speaker: &str) -> bool {
+    settings["profiles"][pair_key(mic, speaker)]["checked"].is_string()
+}
+
+/// A finished check kept for the pair: `values` (only the pair settings among them) go into the settings now and
+/// into the pair's entry, with the check's numbers and when.
+pub fn with_check(
+    settings: &Value,
+    mic: &str,
+    speaker: &str,
+    values: &Value,
+    numbers: &Value,
+    when: &str,
+) -> Value {
+    let mut now = settings.clone();
+    let key = pair_key(mic, speaker);
+    let mut entry = now["profiles"][&key].clone();
+    if !entry.is_object() {
+        entry = json!({});
+    }
+    if !entry["values"].is_object() {
+        entry["values"] = json!({});
+    }
+    if let Some(vals) = values.as_object() {
+        for (k, v) in vals {
+            if PAIR_SETTINGS.contains(&k.as_str()) {
+                now[k] = v.clone();
+                entry["values"][k] = v.clone();
+            }
+        }
+    }
+    entry["numbers"] = numbers.clone();
+    entry["checked"] = json!(when);
+    if !now["profiles"].is_object() {
+        now["profiles"] = json!({});
+    }
+    now["profiles"][key] = entry;
+    now
+}
+
+/// The live watch's issue fixed in Jagnar's own settings, if it can be (V7): the new settings (also kept for the
+/// pair) and a sentence for the user. Clipping is the system's level: never here (the window asks).
+pub fn watch_fix(
+    settings: &Value,
+    issue: &str,
+    mic: &str,
+    speaker: &str,
+    strong_ready: bool,
+) -> Option<(Value, String)> {
+    let (k, to, say) = match issue {
+        "noisy" => {
+            let now = settings["noise"].as_str().unwrap_or("light");
+            let to = if strong_ready { "strong" } else { "light" };
+            if now == to || now == "strong" {
+                return None;
+            }
+            (
+                "noise",
+                to,
+                "The room got noisy, so I now clean more of the noise out of what I hear.",
+            )
+        }
+        "echo" => {
+            if settings["barge_in"] == "wake" {
+                return None;
+            }
+            (
+                "barge_in",
+                "wake",
+                "I was hearing myself from the speakers, so now only my name stops me while I talk.",
+            )
+        }
+        _ => return None,
+    };
+    let mut now = settings.clone();
+    now[k] = json!(to);
+    let key = pair_key(mic, speaker);
+    if !now["profiles"].is_object() {
+        now["profiles"] = json!({});
+    }
+    if !now["profiles"][&key].is_object() {
+        now["profiles"][&key] = json!({"values": {}});
+    }
+    if !now["profiles"][&key]["values"].is_object() {
+        now["profiles"][&key]["values"] = json!({});
+    }
+    now["profiles"][&key]["values"][k] = json!(to);
+    Some((now, say.to_string()))
 }
 
 /// Text made fit to be spoken: code, links and markdown marks are left out. Never cut short: speaking is this
@@ -808,6 +951,70 @@ mod tests {
         let s = speakable(&long);
         assert_eq!(s, long.trim());
         assert!(!s.contains("The rest is in the chat"));
+    }
+
+    #[test]
+    fn each_microphone_and_speaker_pair_keeps_its_own_settings() {
+        let base = json!({"noise": "light", "barge_in": "wake", "on": true});
+        // A check on the laptop's own speakers, then one with a headset.
+        let a = with_check(
+            &base,
+            "",
+            "",
+            &json!({"noise": "strong", "barge_in": "any", "mic_level": -15}),
+            &json!({"room_db": -45}),
+            "2026-12-05",
+        );
+        assert_eq!(a["noise"], "strong");
+        assert_eq!(
+            a["profiles"]["default | default"]["values"],
+            json!({"noise": "strong", "barge_in": "any"}),
+            "only pair settings kept"
+        );
+        assert!(pair_checked(&a, "", ""));
+        let b = with_check(
+            &a,
+            "AWEI T80",
+            "AWEI T80",
+            &json!({"noise": "light", "barge_in": "wake"}),
+            &json!({}),
+            "2026-12-05",
+        );
+        assert!(pair_checked(&b, "AWEI T80", "AWEI T80"));
+        assert!(!pair_checked(&b, "Other mic", ""));
+        // Back on the laptop's own: its settings come back; again on it: nothing to change.
+        let back = pair_settings(&b, "", "").expect("settings change");
+        assert_eq!(
+            (back["noise"].clone(), back["barge_in"].clone()),
+            (json!("strong"), json!("any"))
+        );
+        assert!(pair_settings(&back, "", "").is_none());
+        // A pair never checked changes nothing.
+        assert!(pair_settings(&b, "Other mic", "").is_none());
+        assert_eq!(pair_key(" Mic ", ""), "Mic | default");
+    }
+
+    #[test]
+    fn the_live_watch_fixes_only_jagnars_own_settings() {
+        let s = json!({"noise": "light", "barge_in": "any"});
+        let (n, say) = watch_fix(&s, "noisy", "Mic", "Spk", true).unwrap();
+        assert_eq!(n["noise"], "strong");
+        assert_eq!(n["profiles"]["Mic | Spk"]["values"]["noise"], "strong");
+        assert!(say.contains("noisy"));
+        assert!(
+            watch_fix(&s, "noisy", "Mic", "Spk", false).is_none(),
+            "light already, no strong model"
+        );
+        let (e, _) = watch_fix(&s, "echo", "Mic", "Spk", false).unwrap();
+        assert_eq!(e["barge_in"], "wake");
+        assert!(
+            watch_fix(&e, "echo", "Mic", "Spk", false).is_none(),
+            "already only the name"
+        );
+        assert!(
+            watch_fix(&s, "clipping", "Mic", "Spk", true).is_none(),
+            "the system level is asked in the window"
+        );
     }
 
     #[test]

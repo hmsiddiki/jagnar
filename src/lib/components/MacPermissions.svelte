@@ -202,12 +202,11 @@
       {:else if st.microphone === "denied"}
         <ol>
           <li>
-            Press <strong>Open the macOS page</strong> below (or: Apple menu, System Settings, Privacy & Security,
-            Microphone).
+            Press <strong>Open the macOS page</strong> below (or: Apple menu, System Settings, Privacy & Security, Microphone).
           </li>
           <li>
-            Turn on the switch next to <strong>Jagnar</strong> (and <strong>{name}</strong> if it is listed too: that is
-            Jagnar's background part, which listens while no window is open).
+            Turn on the switch next to <strong>Jagnar</strong> (and <strong>{name}</strong> if it is listed too: that is Jagnar's
+            background part, which listens while no window is open).
           </li>
           <li>Turn the voice off and on again in Settings, Voice, then press <strong>Check again</strong> here.</li>
         </ol>

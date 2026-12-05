@@ -161,6 +161,107 @@ impl FarEnd {
     }
 }
 
+/// Sound levels kept in 10 ms blocks (docs/PLAN-VOICE-CHECK.md V1): the loudest sample, samples cut off at full
+/// scale, and each block's loudness in dBFS.
+#[derive(Default, Clone, Debug)]
+pub struct Levels {
+    pub peak: f32,
+    pub clipped: u64,
+    pub samples: u64,
+    pub blocks_db: Vec<f32>,
+}
+
+/// Below this a block counts as silence: the room's own hiss is louder on any open microphone, so long stretches
+/// of it mean the driver gates the sound itself (This PC's AMD array, 2026-12-05: -94 dBFS between words).
+pub const SILENT_DB: f32 = -80.0;
+/// At or above this a sample counts as cut off.
+pub const CLIP: f32 = 0.985;
+
+pub fn to_db(v: f32) -> f32 {
+    20.0 * (v.max(1e-9)).log10()
+}
+
+impl Levels {
+    pub fn peak_db(&self) -> f32 {
+        to_db(self.peak)
+    }
+
+    /// The block loudness below which `p` (0..1) of the blocks lie; -120 with no blocks.
+    pub fn percentile_db(&self, p: f32) -> f32 {
+        if self.blocks_db.is_empty() {
+            return -120.0;
+        }
+        let mut b = self.blocks_db.clone();
+        b.sort_by(|a, c| a.total_cmp(c));
+        b[((b.len() - 1) as f32 * p.clamp(0.0, 1.0)).round() as usize]
+    }
+
+    pub fn clipped_share(&self) -> f32 {
+        self.clipped as f32 / self.samples.max(1) as f32
+    }
+
+    pub fn silent_share(&self) -> f32 {
+        if self.blocks_db.is_empty() {
+            return 0.0;
+        }
+        self.blocks_db.iter().filter(|d| **d < SILENT_DB).count() as f32 / self.blocks_db.len() as f32
+    }
+}
+
+/// Feeds Levels from sound pieces of any size; `take` hands them over and starts again. At most a minute of blocks
+/// is kept.
+#[derive(Default)]
+pub struct Meter(Mutex<(Levels, f64, usize)>);
+
+const KEEP_BLOCKS: usize = 6000;
+
+impl Meter {
+    pub fn feed(&self, x: &[f32], rate: i32) {
+        let block = (rate / 100).max(1) as usize;
+        let mut g = self.0.lock().unwrap();
+        let (lv, sum, n) = &mut *g;
+        for s in x {
+            let a = s.abs();
+            lv.peak = lv.peak.max(a);
+            if a >= CLIP {
+                lv.clipped += 1;
+            }
+            lv.samples += 1;
+            *sum += (*s as f64) * (*s as f64);
+            *n += 1;
+            if *n >= block {
+                lv.blocks_db.push(to_db((*sum / *n as f64).sqrt() as f32));
+                if lv.blocks_db.len() > KEEP_BLOCKS {
+                    lv.blocks_db.drain(..lv.blocks_db.len() - KEEP_BLOCKS);
+                }
+                *sum = 0.0;
+                *n = 0;
+            }
+        }
+    }
+
+    pub fn take(&self) -> Levels {
+        let mut g = self.0.lock().unwrap();
+        g.1 = 0.0;
+        g.2 = 0;
+        std::mem::take(&mut g.0)
+    }
+}
+
+/// `raw`: the microphone before cleaning (the voice check); `watch`: the same for the live watch (read on its own
+/// clock); `left`: after the echo canceller, before the gain.
+#[derive(Default)]
+pub struct Meters {
+    pub raw: Meter,
+    pub watch: Meter,
+    pub left: Meter,
+}
+
+pub fn meters() -> &'static Meters {
+    static M: std::sync::OnceLock<Meters> = std::sync::OnceLock::new();
+    M.get_or_init(Meters::default)
+}
+
 /// The one far end every speaker writes into and every microphone reads from.
 pub fn far_end() -> FarEnd {
     static FAR: std::sync::OnceLock<FarEnd> = std::sync::OnceLock::new();
@@ -191,6 +292,9 @@ fn open_mic(wanted: &str, noise: Noise, out: Sender<Vec<f32>>) -> Result<(Stream
     let far = std::env::var_os("JAGNAR_VOICE_NO_ECHO").is_none().then(far_end);
     let clean = Arc::new(Mutex::new(Clean::new(rate, &noise, far)?));
     let push = move |mono: Vec<f32>| {
+        // The microphone as it comes, before any cleaning: for the voice check and the live watch.
+        meters().raw.feed(&mono, rate);
+        meters().watch.feed(&mono, rate);
         let piece = clean.lock().unwrap().take(mono);
         if !piece.is_empty() {
             let _ = out.send(piece);
@@ -397,6 +501,8 @@ impl Echo {
             frame.copy_from_slice(&self.capture[..n]);
             self.capture.drain(..n);
             self.aec.capture(&mut frame);
+            // What is left after the canceller, before the gain: the voice check's "echo left".
+            meters().left.feed(&frame, rate);
             out.extend_from_slice(&frame);
         }
         out
@@ -689,6 +795,35 @@ mod tests {
         let kept = jagnar_aec::energy_db(&over[from..]) - jagnar_aec::energy_db(&alone[from..]);
         eprintln!("the user over its voice: {kept:.1} dB against the user alone");
         assert!(kept > -8.0, "the user lost {kept:.1} dB under its voice");
+    }
+
+    #[test]
+    fn the_meter_gives_peak_loudness_clipping_and_silence() {
+        let m = Meter::default();
+        let rate = 48000;
+        // 1 s of a sine peaking at half scale (-6 dBFS; loudness -9 dBFS), fed in odd-sized pieces.
+        let sine: Vec<f32> =
+            (0..rate).map(|i| 0.5 * (2.0 * std::f32::consts::PI * 440.0 * i as f32 / rate as f32).sin()).collect();
+        for c in sine.chunks(333) {
+            m.feed(c, rate);
+        }
+        let lv = m.take();
+        assert!((lv.peak_db() + 6.0).abs() < 0.1, "peak {}", lv.peak_db());
+        assert!((lv.percentile_db(0.5) + 9.0).abs() < 0.3, "loudness {}", lv.percentile_db(0.5));
+        assert_eq!(lv.blocks_db.len(), 100);
+        assert_eq!(lv.clipped, 0);
+        // Taken: it starts again.
+        assert_eq!(m.take().samples, 0);
+        // The same sine made four times louder is cut off at full scale.
+        let loud: Vec<f32> = sine.iter().map(|s| (s * 4.0).clamp(-1.0, 1.0)).collect();
+        m.feed(&loud, rate);
+        let lv = m.take();
+        assert!(lv.clipped_share() > 0.5, "clipped {}", lv.clipped_share());
+        // A gated driver: digital near-silence between words.
+        m.feed(&vec![1e-6; rate as usize / 2], rate);
+        m.feed(&sine[..rate as usize / 2], rate);
+        let lv = m.take();
+        assert!((lv.silent_share() - 0.5).abs() < 0.02, "silent {}", lv.silent_share());
     }
 
     #[test]
