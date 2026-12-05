@@ -72,6 +72,8 @@ pub struct Settings {
     /// Keep listening (a long conversation, owner 2026-12-02): no wake word needed and quiet never ends the talk; it
     /// stays on until the user says stop (the window switches it off).
     pub stay: bool,
+    /// M2 (docs/PLAN-MOOD.md): hear the user's mood from the sound of their voice (only a mood word goes on).
+    pub hear_mood: bool,
 }
 
 impl Default for Settings {
@@ -98,6 +100,7 @@ impl Default for Settings {
             end_silence: 0.9,
             debug: false,
             stay: false,
+            hear_mood: true,
         }
     }
 }
@@ -262,8 +265,8 @@ pub fn noise_of(s: &Settings, models: &Path) -> audio::Noise {
 
 /// The models the settings need.
 pub fn want_of(s: &Settings) -> crate::models::Want {
-    // The meaning model (S5) is never needed to start: without it every sentence goes to the model.
-    crate::models::Want { extended: s.listener == "extended", lang: s.listen_lang.clone(), strong_noise: s.noise == "strong", meaning: false }
+    // The meaning (S5) and mood (M2) models are never needed to start: without them it works as before.
+    crate::models::Want { extended: s.listener == "extended", lang: s.listen_lang.clone(), strong_noise: s.noise == "strong", meaning: false, mood: false }
 }
 
 /// Tests (`keep_heard`): a piece of speech kept as a sound file; its name is said, with what was heard when known.
@@ -405,6 +408,9 @@ pub fn run(opts: Options) -> Result<(), String> {
     let mut more_since: Option<Instant> = None;
     // When the loop last looked at the clock-driven things (quiet, keep listening, resting the models).
     let mut ticked = Instant::now();
+    // M2: the mood model (held with the listener) and the moods of this talk's pieces.
+    let mut warm_mood = crate::mood::WarmMood::default();
+    let mut talk_moods: Vec<Option<&'static str>> = Vec::new();
     // The voice check's numbers so far, and the live watch (V7): its own voice heard while it spoke this minute,
     // when the watch last looked, and when each issue was last told.
     let mut check_numbers = check::Numbers::default();
@@ -462,6 +468,9 @@ pub fn run(opts: Options) -> Result<(), String> {
 
         // A soft chime each time it starts listening for the user, so they hear that it does.
         let now_listening = matches!(mode, Mode::Listening { .. });
+        if now_listening && !was_listening {
+            talk_moods.clear();
+        }
         // No chime in the middle of what the user is already saying.
         // No chime when the user cut in: they are talking already.
         // No chime when it keeps listening by itself (keep listening): only after its own answers.
@@ -554,6 +563,7 @@ pub fn run(opts: Options) -> Result<(), String> {
             }
             if matches!(mode, Mode::Idle) {
                 ears.rest(warm);
+                warm_mood.rest(warm);
                 mouth.rest(warm);
                 if !ears.is_loaded() {
                     prints = None;
@@ -937,6 +947,14 @@ pub fn run(opts: Options) -> Result<(), String> {
                         for p in &pieces {
                             keep(&models, p, &s);
                         }
+                        // M2: each finished piece's mood, while the pause before the answer runs (the model loads on
+                        // its own thread; a piece before it is ready simply has none).
+                        if s.hear_mood {
+                            warm_mood.warm(&models);
+                            for p in &pieces {
+                                talk_moods.push(warm_mood.hear(p));
+                            }
+                        }
                         if vad.speaking() && !*spoke {
                             *spoke = true;
                             emit(json!({"ev": "speech"}));
@@ -958,7 +976,9 @@ pub fn run(opts: Options) -> Result<(), String> {
                         let wait = Duration::from_millis(if finished { (unfinished_ms / 2).max(400) } else { unfinished_ms });
                         if !parts.is_empty() && !vad.speaking() && last_end.is_some_and(|t| t.elapsed() >= wait) {
                             turn += 1;
-                            emit(json!({"ev": "heard", "text": parts.join(" "), "lang": lang.clone(), "turn": turn}));
+                            let mood = crate::mood::talk_mood(&talk_moods);
+                            talk_moods.clear();
+                            emit(json!({"ev": "heard", "text": parts.join(" "), "lang": lang.clone(), "turn": turn, "mood": mood}));
                             heard_parts = (parts.clone(), lang.clone());
                             more_since = None;
                             mode = Mode::Waiting { since: Instant::now() };

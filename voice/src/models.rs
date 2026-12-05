@@ -155,6 +155,19 @@ pub const DPDFNET: Item = Item {
     keep: &[],
 };
 
+/// M2, hearing the user's mood (docs/PLAN-MOOD.md): SenseVoice-Small int8 2024-07-17 (picked in R1; the 2025 build
+/// hears every mood as neutral). Fetched when "Hear my mood" is on; never needed for the voice to start.
+pub const MOOD: Item = Item {
+    dir: "mood",
+    file: "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2",
+    tag: "asr-models",
+    sha256: "7d1efa2138a65b0b488df37f8b89e3d91a60676e416f515b952358d83dfd347e",
+    size: 163_002_883,
+    upstream: "",
+    save_as: "",
+    keep: &[("model.int8.onnx", "model.int8.onnx"), ("tokens.txt", "tokens.txt"), ("LICENSE", "LICENSE")],
+};
+
 /// S5, deciding simple things on this computer: multilingual-e5-small (MIT; about 100 languages, Bangla too), int8.
 /// Optional: without it every sentence goes to the model as before. Upstream is pinned to one revision.
 pub const MEANING: Item = Item {
@@ -192,6 +205,8 @@ pub struct Want {
     pub strong_noise: bool,
     /// S5 (fetched by "setup --meaning"; never needed for the voice to start).
     pub meaning: bool,
+    /// M2, hearing the mood (fetched by "setup --mood"; never needed for the voice to start).
+    pub mood: bool,
 }
 
 pub fn is_parakeet_lang(lang: &str) -> bool {
@@ -220,6 +235,9 @@ pub fn items(w: &Want) -> Vec<&'static Item> {
     if w.meaning {
         v.push(&MEANING);
         v.push(&MEANING_WORDS);
+    }
+    if w.mood {
+        v.push(&MOOD);
     }
     v
 }

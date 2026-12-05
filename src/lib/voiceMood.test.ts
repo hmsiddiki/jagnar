@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { awayText, personalityLines } from "./voiceMood";
+import { awayText, CARE, moodLine, personalityLines } from "./voiceMood";
 
 const DAY = 24 * 3600_000;
 
@@ -11,9 +11,23 @@ describe("voice personality (M1)", () => {
     expect(l).toContain("never pretend to be a person");
   });
 
-  it("calm is short and kind; plain adds nothing", () => {
+  it("calm is short and kind; plain adds only the care rule", () => {
     expect(personalityLines("calm", "", null)).toContain("calm, friendly colleague");
-    expect(personalityLines("plain", "Neel", 5 * DAY)).toBe("");
+    expect(personalityLines("plain", "Neel", 5 * DAY)).toBe(`${CARE}\n`);
+  });
+
+  it("the care rule is there with every personality", () => {
+    for (const p of ["warm", "calm", "plain", undefined]) expect(personalityLines(p, "", null)).toContain(CARE);
+    expect(CARE).toContain("never contact anyone by yourself");
+  });
+
+  it("puts a heard mood to the model lightly, and nothing when unsure", () => {
+    expect(moodLine("happy")).toContain("sounded just now (from its sound, not their words): happy.");
+    expect(moodLine("low")).toContain("maybe tired (not sure)");
+    expect(moodLine("sad")).toContain("at most once in this talk");
+    expect(moodLine("sad")).toContain("never as a diagnosis");
+    expect(moodLine("sad")).toContain("their words win");
+    for (const none of [null, undefined, "", "neutral", 3]) expect(moodLine(none)).toBe("");
   });
 
   it("uses the name the user picked, now and then", () => {

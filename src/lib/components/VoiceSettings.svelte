@@ -551,6 +551,21 @@
           {/each}
         </select>
       </div>
+      <label class="row check">
+        <span>
+          <strong>Hear my mood</strong>
+          <span class="muted">
+            It hears from your voice when you sound happy, sad, upset or tired, and answers kindly. It listens on this
+            computer; only a word like "tired" goes on with what you said, never your voice.
+            {#if !st.moodReady}Turning it on fetches about {st.moodMb ?? 163} MB once.{/if}
+          </span>
+        </span>
+        <input
+          type="checkbox"
+          checked={s.hear_mood !== false}
+          onchange={(e) => set({ hear_mood: e.currentTarget.checked })}
+        />
+      </label>
       <div class="row">
         <span><strong>Voice</strong></span>
         <span class="pair">

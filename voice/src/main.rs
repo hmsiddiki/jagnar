@@ -5,7 +5,8 @@
 //!   jagnar-voice version
 //!   jagnar-voice setup  --models DIR [--mirror URL] [--extended] [--lang L] [--noise strong] [--meaning]
 //!                       fetch the models (JSON progress lines); the extended listener's models depend on the
-//!                       language; --meaning adds the model for deciding simple things on this computer (S5)
+//!                       language; --meaning adds the model for deciding simple things on this computer (S5);
+//!                       --mood the one that hears the user's mood (M2)
 //!   jagnar-voice run    --models DIR [--settings JSON] [--input-wav FILE] [--no-speaker]
 //!   jagnar-voice say    --models DIR [--settings JSON] [--out FILE] TEXT
 //!   jagnar-voice hear   --models DIR [--settings JSON] FILE
@@ -20,6 +21,7 @@ mod cloud;
 mod engine;
 mod meaning;
 mod models;
+mod mood;
 mod run;
 mod spot;
 mod syslevel;
@@ -41,6 +43,7 @@ fn main() {
     let mut lang: Option<String> = None;
     let mut noise = String::new();
     let mut meaning = false;
+    let mut mood = false;
     let mut choices: Option<PathBuf> = None;
     let mut out_file = None;
     let mut rest: Vec<String> = Vec::new();
@@ -75,6 +78,7 @@ fn main() {
             "--no-speaker" => no_speaker = true,
             "--extended" => extended = true,
             "--meaning" => meaning = true,
+            "--mood" => mood = true,
             "--choices" => {
                 choices = next.map(PathBuf::from);
                 i += 1;
@@ -96,6 +100,7 @@ fn main() {
         lang: lang.clone().unwrap_or_else(|| settings.listen_lang.clone()),
         strong_noise: noise == "strong",
         meaning,
+        mood,
     };
     let need_models = || models.clone().unwrap_or_else(|| fail("--models DIR is needed"));
     let result = match cmd.as_str() {

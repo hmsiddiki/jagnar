@@ -25,11 +25,32 @@ export function awayText(ms: number | null): string | null {
   return days === 1 ? "about a day" : `about ${days} days`;
 }
 
-/** The lines put at the top of a turn's prompt. Plain: nothing (the voice as it was before M1). */
+/** Said with every personality, Plain too: safety does not depend on a style (docs/PLAN-MOOD.md M2). */
+export const CARE =
+  "If the user says anything about hurting themselves, wanting to die, or being in danger: answer with care and warmth, encourage them to reach someone they trust or their local emergency number or crisis line now, and offer to help contact someone only if they say yes; never contact anyone by yourself.";
+
+/** How a mood word from the helper is put to the model (M2). */
+const MOODS: Record<string, string> = {
+  happy: "happy",
+  laughing: "laughing",
+  sad: "sad",
+  angry: "angry or upset",
+  crying: "crying",
+  low: "low on energy, maybe tired (not sure)",
+};
+
+/** The line for the mood the voice heard in this talk; nothing for none or an unknown word. */
+export function moodLine(mood: unknown): string {
+  const desc = typeof mood === "string" ? MOODS[mood] : undefined;
+  if (!desc) return "";
+  return `How their voice sounded just now (from its sound, not their words): ${desc}. Use it lightly: react to it at most once in this talk and only if it fits (be glad with them when happy or laughing; a short, gentle question when sad, upset, tired or crying); never as a diagnosis; their words win when they say otherwise; if you already reacted to their mood in the talk so far, do not again.\n`;
+}
+
+/** The lines put at the top of a turn's prompt. Plain: only the care rule (the voice as it was before M1 otherwise). */
 export function personalityLines(p: string | undefined, userName: string, awayMs: number | null): string {
   const kind: Personality = p === "calm" || p === "plain" ? p : "warm";
-  if (kind === "plain") return "";
-  const lines = [kind === "warm" ? WARM : CALM];
+  if (kind === "plain") return `${CARE}\n`;
+  const lines = [kind === "warm" ? WARM : CALM, CARE];
   const name = userName.trim();
   if (name) lines.push(`The user likes to be called: ${name}. Use it now and then, not in every answer.`);
   const away = awayText(awayMs);

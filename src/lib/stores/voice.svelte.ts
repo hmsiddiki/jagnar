@@ -9,7 +9,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { callThisPc, onThisPcLinkEnd } from "$lib/remote";
 import { plainGate } from "$lib/gate";
 import { freeDecide } from "./brain.svelte";
-import { personalityLines, type Personality } from "$lib/voiceMood";
+import { moodLine, personalityLines, type Personality } from "$lib/voiceMood";
 import { settings as appSettings } from "./settings.svelte";
 
 export type VoiceSettings = {
@@ -46,6 +46,8 @@ export type VoiceSettings = {
   user_name: string;
   /** How it talks (docs/PLAN-MOOD.md M1): warm friend (default), calm colleague, or plain. */
   personality?: Personality;
+  /** M2: hear the mood from the sound of the voice (on by default; only a mood word goes to the model). */
+  hear_mood?: boolean;
   /** How the listener writes the user's own "Hey Jagnar" (taught in Settings, Voice). */
   wake_words: string[];
   /** The user's own calling name besides "Jagnar" (one; empty = none), heard by its sounds. */
@@ -170,6 +172,9 @@ export type VoiceStatus = {
   extendedToFetchMb?: number;
   strongNoiseReady?: boolean;
   strongNoiseMb?: number;
+  /** M2: the mood model is fetched; its size. */
+  moodReady?: boolean;
+  moodMb?: number;
 };
 
 export type VoiceEvent = { ev: string; [k: string]: unknown };
@@ -316,6 +321,8 @@ class Voice {
   progress = $state<{ done: number; total: number; file: string } | null>(null);
   error = $state("");
   heard = $state("");
+  /** M2: the mood the voice heard in the last talk ("" when none or unsure). */
+  heardMood = "";
   /** A microphone + speaker pair never checked is in use: the voice check is offered (docs/PLAN-VOICE-CHECK.md). */
   checkOffer = $state<{ mic: string; speaker: string } | null>(null);
   /** The live watch: something it fixed by itself, or something to ask about (the microphone set too loud). */
@@ -383,6 +390,8 @@ class Voice {
       case "heard":
         this.state = "waiting";
         this.heard = String(e.text ?? "");
+        // M2: how the voice sounded in this talk (a word, or nothing when the helper was not sure).
+        this.heardMood = typeof e.mood === "string" ? e.mood : "";
         this.level = 0;
         if (typeof e.turn === "number") this.turn = e.turn;
         break;
@@ -851,7 +860,8 @@ class Voice {
       this.status?.settings.user_name ?? "",
       this.history.length === 0 ? sinceLastTalk() : null,
     );
-    const prompt = `${manner}${stay}${past ? `The talk so far:\n${past}\n\n` : ""}The user is working in: ${place || "no project"}.${chat ? `\nThe chat open on the screen, newest last (what the user and the coding agent said):\n${chat}\n` : ""}\nThe user's language: ${language}.${this.unsaid ? `\nYou were saying this out loud when the user cut in; not said yet: ${this.unsaid}` : ""}\n
+    const mood = this.status?.settings.hear_mood === false ? "" : moodLine(this.heardMood);
+    const prompt = `${manner}${mood}${stay}${past ? `The talk so far:\n${past}\n\n` : ""}The user is working in: ${place || "no project"}.${chat ? `\nThe chat open on the screen, newest last (what the user and the coding agent said):\n${chat}\n` : ""}\nThe user's language: ${language}.${this.unsaid ? `\nYou were saying this out loud when the user cut in; not said yet: ${this.unsaid}` : ""}\n
 What you can open in the app (id: what it opens):
 ${actionsForVoice()}${now ? `\nRunning now: ${now}` : ""}${this.found.length ? `\nFiles found just now (newest first):\n${this.found.map((f, i) => `${i + 1}. ${f}`).join("\n")}` : ""}${this.pending ? `\nYou asked the user (yes/no): ${this.pending.question}` : ""}${this.doing ? `\nWorking on the screen now (a job): ${this.doing.goal}` : ""}${windows ? `\nOpen windows on this computer now, front first (title, program):\n${windows}` : ""}${this.status?.settings.search && !facts ? "\nWeb search: set up (ask for one when fresh facts are needed)." : ""}${facts ? `\nFresh facts from a web search for this question (answer from them; do not search again):\n${facts}` : ""}${aboutMe ? `\nAbout the user (their memory):\n${aboutMe}` : ""}${misheardForVoice(this.status?.settings)}${skills ? `\nSkills the user taught you (name: first step):\n${skills}` : ""}${this.lesson ? "\nA lesson is on now: the user is showing you how they do a job, and you are watching." : ""}${recalled ? `\nEarlier talks from the voice's log (oldest first; answer from them, do not look back again):\n${recalled}` : ""}
 The user says now: ${text}${

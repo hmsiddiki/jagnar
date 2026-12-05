@@ -142,6 +142,13 @@ fn wants_meaning(settings: &Value) -> bool {
     settings["decide_here"] != false
 }
 
+/// M2 (docs/PLAN-MOOD.md): "Hear my mood", on unless turned off.
+fn wants_mood(settings: &Value) -> bool {
+    settings["hear_mood"] != false
+}
+pub fn mood_ready(data: &Path) -> bool {
+    models_dir(data).join("mood").join(".done").is_file()
+}
 fn meaning_ready(data: &Path) -> bool {
     ["meaning", "meaning-words"]
         .iter()
@@ -157,6 +164,7 @@ pub fn all_fetched(data: &Path, settings: &Value) -> bool {
     models_ready(data)
         && (!wants_extended(settings) || extended_ready(data, settings))
         && (!wants_strong_noise(settings) || strong_noise_ready(data))
+        && (!wants_mood(settings) || mood_ready(data))
 }
 
 /// Whether this computer can have a voice at all: a desktop with a build of the helper for it.
@@ -266,6 +274,8 @@ impl Voice {
             "extendedToFetchMb": extended_mb(data, settings),
             "strongNoiseReady": strong_noise_ready(data),
             "strongNoiseMb": 10,
+            "moodReady": mood_ready(data),
+            "moodMb": 163,
         })
     }
 
@@ -367,6 +377,9 @@ impl Voice {
             }
             if wants_meaning(settings) {
                 c.arg("--meaning");
+            }
+            if wants_mood(settings) {
+                c.arg("--mood");
             }
             if let Ok(m) = std::env::var("JAGNAR_VOICE_MIRROR") {
                 c.arg("--mirror").arg(m);
@@ -733,6 +746,8 @@ pub fn settings_of(all: &serde_json::Map<String, Value>) -> Value {
         "user_name": "",
         // How it talks (docs/PLAN-MOOD.md M1): warm, calm or plain.
         "personality": "warm",
+        // M2: hear the mood from the sound of the voice (owner 2026-12-05: on by default).
+        "hear_mood": true,
         "wake_words": [],
         "wake_name": "",
         "online": "",
