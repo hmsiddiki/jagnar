@@ -560,9 +560,10 @@ class Voice {
     return callThisPc<void>("voice_listen", { why });
   }
 
-  speak(text: string, thenListen: boolean, id = String(Date.now())): Promise<void> {
+  /** M3: `tone` is how it is said (one of TONES; "" = plain). */
+  speak(text: string, thenListen: boolean, id = String(Date.now()), tone: Tone | "" = ""): Promise<void> {
     this.said = text.replace(/[*_#`>]/g, "").trim();
-    return callThisPc<void>("voice_speak", { text, thenListen, id });
+    return callThisPc<void>("voice_speak", { text, thenListen, id, ...(tone ? { tone } : {}) });
   }
 
   stop(): Promise<void> {
@@ -1052,8 +1053,18 @@ export function spellingOf(text: string): string | null {
   return words.slice(1).join("");
 }
 
+/** M3: how an answer is said (voice/src/mood.rs tone: speed and the pause after each sentence). */
+export const TONES = ["warm", "cheerful", "calm", "serious", "gentle"] as const;
+export type Tone = (typeof TONES)[number];
+
+/** The tone the model gave, when it is one of TONES. */
+export function toneOf(v: unknown): Tone | undefined {
+  const t = typeof v === "string" ? v.trim().toLowerCase() : "";
+  return (TONES as readonly string[]).includes(t) ? (t as Tone) : undefined;
+}
+
 export type VoiceReply =
-  | { do: "answer"; say: string }
+  | { do: "answer"; say: string; tone?: Tone }
   | { do: "go_on" }
   | { do: "ignore" }
   | { do: "read_on" }
@@ -1071,7 +1082,7 @@ export type VoiceReply =
   | { do: "confirm"; yes: boolean }
   | { do: "search"; query: string }
   | { do: "recall"; query: string }
-  | { do: "end"; say: string }
+  | { do: "end"; say: string; tone?: Tone }
   | { do: "fail"; say: string };
 
 /** A2: what the voice can do on the computer. Only close_app changes something, and it is asked first. */
@@ -1091,7 +1102,8 @@ const TELL_MORE =
 export const VOICE_SYSTEM = `You are Jagnar, a voice assistant on the user's computer. The user just spoke to you.
 ${JAGNAR_IDENTITY}
 Reply with one JSON object only:
-{"do":"answer","say":"..."} to answer them out loud: short, plain spoken words, no markdown, no lists, no code. Always in the user's language given below, whatever language or script the words came in, unless they clearly ask you to use another language. This is the usual reply.
+{"do":"answer","tone":"...","say":"..."} to answer them out loud: short, plain spoken words, no markdown, no lists, no code. Always in the user's language given below, whatever language or script the words came in, unless they clearly ask you to use another language. This is the usual reply.
+"tone" is how the answer is said, always written before "say": "cheerful" for good news, jokes and when they sound happy; "warm" for everyday friendly talk; "calm" when they sound angry, stressed or in a hurry; "serious" for problems, errors, money, health or anything important; "gentle" when they sound sad, tired or low. Pick it from what they say first, then from how they sound (their mood, when given), then from the subject. A goodbye ({"do":"end"}) may carry a tone too.
 The words come from a speech listener that can mishear: speech may arrive in a wrong script or as words that make no sense. Then say, in the user's language, that you did not catch it and ask them to say it again; never answer in that wrong language.
 {"do":"go_on"} only if you were cut off ("not said yet" below) and they want you to carry on with it (go on, continue, sorry carry on, or yes when you offered to go on).
 With nothing "not said yet", go on / continue / tell me more / yes after your offer to say more is a new answer: more on the same subject, carrying on from where your last answer ended, never repeating it.
@@ -1145,7 +1157,9 @@ export function parseReply(raw: string): VoiceReply {
       if (v.do === "read_off") return { do: "read_off" };
       if (v.do === "read")
         return { do: "read", back: Math.max(1, Math.round(typeof v.back === "number" ? v.back : 1)) };
-      if (v.do === "end") return { do: "end", say: say || "OK." };
+      const tone = toneOf(v.tone);
+      const toned = tone ? { tone } : {};
+      if (v.do === "end") return { do: "end", say: say || "OK.", ...toned };
       if (v.do === "chat" && message) return { do: "chat", message };
       if (v.do === "app" && typeof v.action === "string" && v.action.trim())
         return { do: "app", action: v.action.trim(), say };
@@ -1170,7 +1184,7 @@ export function parseReply(raw: string): VoiceReply {
       const query = typeof v.query === "string" ? v.query.trim() : "";
       if (v.do === "search" && query) return { do: "search", query };
       if (v.do === "recall") return { do: "recall", query };
-      if (say) return { do: "answer", say };
+      if (say) return { do: "answer", say, ...toned };
     } catch {
       /* not JSON: said as it is */
     }

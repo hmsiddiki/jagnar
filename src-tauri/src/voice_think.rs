@@ -330,6 +330,31 @@ fn answer_with(
     }
 }
 
+/// M3: the "tone" of an answer being written, when it came before "say" and is complete (`{"do":"answer",
+/// "tone":"warm","say":...`); "" otherwise (spoken plain).
+pub fn tone_so_far(text: &str) -> String {
+    let Some(at) = text.find("\"tone\"") else {
+        return String::new();
+    };
+    if text.find("\"say\"").is_some_and(|say| say < at) {
+        return String::new();
+    }
+    let after = text[at + 6..].trim_start();
+    let Some(body) = after
+        .strip_prefix(':')
+        .map(str::trim_start)
+        .and_then(|a| a.strip_prefix('"'))
+    else {
+        return String::new();
+    };
+    match body.find('"') {
+        Some(end) if body[..end].chars().all(|c| c.is_ascii_alphabetic()) => {
+            body[..end].to_ascii_lowercase()
+        }
+        _ => String::new(),
+    }
+}
+
 /// The "say" of an answer that is still being written (`{"do":"answer","say":"..."}`): what is there so far, and
 /// whether it is complete. None while it is not (or not yet seen to be) an answer to say.
 pub fn say_so_far(text: &str) -> Option<(String, bool)> {
@@ -585,6 +610,25 @@ mod tests {
         );
         assert_eq!(say_so_far(r#"{"do":"chat","message":"x"}"#), None);
         assert_eq!(say_so_far(r#"{"do":"end","say":"Bye."}"#), None);
+        assert_eq!(
+            say_so_far(r#"{"do":"answer","tone":"warm","say":"Hi. "#),
+            Some(("Hi. ".into(), false))
+        );
+    }
+
+    #[test]
+    fn the_tone_is_read_before_the_say() {
+        assert_eq!(
+            tone_so_far(r#"{"do":"answer","tone":"Gentle","say":"Oh"#),
+            "gentle"
+        );
+        assert_eq!(tone_so_far(r#"{"do": "answer", "tone" : "calm""#), "calm");
+        assert_eq!(tone_so_far(r#"{"do":"answer","tone":"cal"#), "");
+        assert_eq!(
+            tone_so_far(r#"{"do":"answer","say":"It is \"tone\" now","tone":"warm"}"#),
+            ""
+        );
+        assert_eq!(tone_so_far(r#"{"do":"answer","say":"Hi."}"#), "");
     }
 
     #[test]

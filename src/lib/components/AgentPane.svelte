@@ -547,7 +547,7 @@
       // The user is done: a short goodbye, then it waits for "Hey Jagnar" again (keep listening ends here too).
       voice.history = [];
       if (voice.status?.settings.stay) await voice.set({ stay: false });
-      void voice.speak(r.say, false).catch(() => {});
+      void voice.speak(r.say, false, undefined, r.tone).catch(() => {});
       return;
     }
     if (r.do === "ignore") {
@@ -565,7 +565,8 @@
     }
     if (r.do === "answer" || r.do === "fail") {
       // An answer from the warm session was already spoken while it was written (S3).
-      if (!(r.do === "answer" && r.spoken)) void voice.speak(r.say, r.do === "answer").catch(() => {});
+      if (!(r.do === "answer" && r.spoken))
+        void voice.speak(r.say, r.do === "answer", undefined, r.do === "answer" ? r.tone : "").catch(() => {});
       return;
     }
     if (r.do === "app") {

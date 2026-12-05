@@ -2113,7 +2113,8 @@ impl Master {
             "voice_speak" => {
                 let text = if b(args, "raw") { s(args, "text") } else { crate::voice::speakable(&s(args, "text")) };
                 self.voice
-                    .send(&json!({"cmd": "speak", "id": s(args, "id"), "text": text, "then_listen": b(args, "thenListen")}))
+                    .send(&json!({"cmd": "speak", "id": s(args, "id"), "text": text, "then_listen": b(args, "thenListen"),
+                        "tone": s(args, "tone")}))
                     .map(|()| Value::Null)
             }
             "voice_try" => self
@@ -2239,7 +2240,10 @@ impl Master {
                         json!({"cmd": "more", "id": id, "text": part, "last": done})
                     } else {
                         first_words_ms = started_at.elapsed().as_millis();
-                        json!({"cmd": "speak", "id": id, "text": part, "then_listen": then_listen, "more": !done})
+                        // M3: the tone is written before "say", so it is known by the first sentence; the "more"
+                        // parts keep it (the helper's Speaking carries it).
+                        json!({"cmd": "speak", "id": id, "text": part, "then_listen": then_listen, "more": !done,
+                            "tone": crate::voice_think::tone_so_far(text)})
                     };
                     started = self.voice.send(&cmd).is_ok() || started;
                 };
