@@ -324,7 +324,7 @@ pub fn run(opts: Options) -> Result<(), String> {
         };
         let atx = atx.clone();
         // The same cleaning as the microphone (gain, room noise), so it can be tested with a sound file.
-        let mut clean = audio::Clean::new(RATE, &noise_of(&s, &models))?;
+        let mut clean = audio::Clean::new(RATE, &noise_of(&s, &models), None)?;
         // Pieces of 100 ms, or what JAGNAR_VOICE_TEST_PIECE_MS says: a Mac headset gives ~10 ms pieces with no gap
         // between them (2026-12-05: keep listening never came back after a turn there).
         let piece_ms = std::env::var("JAGNAR_VOICE_TEST_PIECE_MS")

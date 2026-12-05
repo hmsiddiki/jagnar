@@ -15,6 +15,7 @@ src-tauri/gen/schemas
 *.key
 *.key.pub
 voice/target
+voice/aec/target
 voice/target-next
 
 # Notes, plans and task lists: kept on disk only, never on GitHub

@@ -127,6 +127,46 @@ pub enum Noise {
     Strong(String),
 }
 
+/// What the speakers played, as they played it (mono, at the speaker's rate): the echo canceller takes it out of
+/// the microphone, so it does not hear itself on loud speakers (2026-12-05, the laptop stopped itself).
+#[derive(Clone, Default)]
+pub struct FarEnd(Arc<Mutex<Played>>);
+
+#[derive(Default)]
+struct Played {
+    rate: i32,
+    samples: VecDeque<f32>,
+}
+
+impl FarEnd {
+    /// Samples just handed to the speaker.
+    pub fn played(&self, rate: i32, mono: &[f32]) {
+        let mut p = self.0.lock().unwrap();
+        if p.rate != rate {
+            p.samples.clear();
+            p.rate = rate;
+        }
+        p.samples.extend(mono);
+        // Nobody listening (microphone closed): only the last half second is worth keeping.
+        let keep = (rate / 2) as usize;
+        let len = p.samples.len();
+        if len > keep {
+            p.samples.drain(..len - keep);
+        }
+    }
+
+    fn take(&self) -> (i32, Vec<f32>) {
+        let mut p = self.0.lock().unwrap();
+        (p.rate, p.samples.drain(..).collect())
+    }
+}
+
+/// The one far end every speaker writes into and every microphone reads from.
+pub fn far_end() -> FarEnd {
+    static FAR: std::sync::OnceLock<FarEnd> = std::sync::OnceLock::new();
+    FAR.get_or_init(FarEnd::default).clone()
+}
+
 pub fn start_mic(wanted: &str, noise: Noise, out: Sender<Vec<f32>>) -> Result<Mic, String> {
     let wanted = wanted.to_string();
     let (held, name) = on_own_thread(move || open_mic(&wanted, noise, out))?;
@@ -147,7 +187,9 @@ fn open_mic(wanted: &str, noise: Noise, out: Sender<Vec<f32>>) -> Result<(Stream
     let config: StreamConfig = supported.into();
     let channels = config.channels as usize;
     let rate = config.sample_rate as i32;
-    let clean = Arc::new(Mutex::new(Clean::new(rate, &noise)?));
+    // JAGNAR_VOICE_NO_ECHO=1 leaves the echo canceller out (to compare, or if it ever misbehaves on some computer).
+    let far = std::env::var_os("JAGNAR_VOICE_NO_ECHO").is_none().then(far_end);
+    let clean = Arc::new(Mutex::new(Clean::new(rate, &noise, far)?));
     let push = move |mono: Vec<f32>| {
         let piece = clean.lock().unwrap().take(mono);
         if !piece.is_empty() {
@@ -201,10 +243,13 @@ pub struct Clean {
     strong: Option<sherpa_onnx::OnlineSpeechDenoiser>,
     /// From the strong cleaner's rate to 16 kHz, when they differ.
     strong_back: Option<LinearResampler>,
+    /// Its own voice taken out (first, before gain and noise cleaning change the sound).
+    echo: Option<Echo>,
 }
 
 impl Clean {
-    pub fn new(rate: i32, noise: &Noise) -> Result<Clean, String> {
+    /// `far`: what the speakers play, taken out of the microphone (None: no echo cancelling).
+    pub fn new(rate: i32, noise: &Noise, far: Option<FarEnd>) -> Result<Clean, String> {
         let den = matches!(noise, Noise::Light).then(nnnoiseless::DenoiseState::new);
         let strong = match noise {
             Noise::Strong(model) => Some(
@@ -222,6 +267,7 @@ impl Clean {
             ),
             _ => None,
         };
+        let den_rate48 = den.is_some();
         let strong_back = strong
             .as_ref()
             .filter(|d| d.sample_rate() != RATE)
@@ -236,17 +282,23 @@ impl Clean {
             gain: Gain::default(),
             strong,
             strong_back,
+            // At the rate the rest of the cleaning works at: 48 kHz for RNNoise, 16 kHz otherwise.
+            echo: far.and_then(|f| Echo::new(f, if den_rate48 { 48000 } else { RATE })),
         })
     }
 
     /// Sound at the microphone's rate in, cleaned 16 kHz out.
     pub fn take(&mut self, mono: Vec<f32>) -> Vec<f32> {
         let Some(den) = self.denoise.as_mut() else {
-            let mut piece = match self.direct.as_ref() {
+            let piece = match self.direct.as_ref() {
                 Some(r) => r.resample(&mono, false),
                 None => mono,
             };
-            self.gain.apply(&mut piece, RATE);
+            let (mut piece, hold) = match self.echo.as_mut() {
+                Some(e) => (e.cancel(piece), e.speaking()),
+                None => (piece, false),
+            };
+            self.gain.apply(&mut piece, RATE, hold);
             if let Some(strong) = self.strong.as_ref() {
                 let out = strong.run(&piece, RATE).samples;
                 return match self.strong_back.as_ref() {
@@ -256,12 +308,16 @@ impl Clean {
             }
             return piece;
         };
-        let mut x = match self.to48.as_ref() {
+        let x = match self.to48.as_ref() {
             Some(r) => r.resample(&mono, false),
             None => mono,
         };
+        let (mut x, hold) = match self.echo.as_mut() {
+            Some(e) => (e.cancel(x), e.speaking()),
+            None => (x, false),
+        };
         // Raised first: the noise remover works on speech at a normal level.
-        self.gain.apply(&mut x, 48000);
+        self.gain.apply(&mut x, 48000, hold);
         self.pending.extend(x);
         let frame = nnnoiseless::DenoiseState::FRAME_SIZE;
         let mut cleaned = Vec::with_capacity(self.pending.len());
@@ -282,6 +338,76 @@ impl Clean {
     }
 }
 
+/// The echo canceller in the microphone's path: what the speakers played (FarEnd) goes in as the far end, frame by
+/// frame before the microphone's frames, which come out with it taken away. AEC3 finds the delay between the two
+/// itself (the speaker's and the microphone's own buffering, the room).
+struct Echo {
+    aec: jagnar_aec::Aec,
+    far: FarEnd,
+    /// From the speaker's rate to the canceller's (made again when the speaker changes).
+    to_rate: Option<(i32, LinearResampler)>,
+    render: Vec<f32>,
+    capture: Vec<f32>,
+    /// Samples since the speakers last played something louder than a whisper.
+    quiet: usize,
+}
+
+impl Echo {
+    fn new(far: FarEnd, rate: i32) -> Option<Echo> {
+        let aec = jagnar_aec::Aec::new(rate);
+        if aec.is_none() {
+            eprintln!("echo canceller did not start at {rate} Hz");
+        }
+        Some(Echo { aec: aec?, far, to_rate: None, render: Vec::new(), capture: Vec::new(), quiet: usize::MAX / 2 })
+    }
+
+    fn cancel(&mut self, x: Vec<f32>) -> Vec<f32> {
+        let rate = self.aec.rate();
+        let n = self.aec.frame_len();
+        let (far_rate, played) = self.far.take();
+        if !played.is_empty() {
+            if far_rate == rate {
+                self.render.extend(played);
+            } else {
+                if self.to_rate.as_ref().map(|(r, _)| *r) != Some(far_rate) {
+                    self.to_rate = LinearResampler::create(far_rate, rate).map(|r| (far_rate, r));
+                }
+                if let Some((_, r)) = self.to_rate.as_ref() {
+                    self.render.extend(r.resample(&played, false));
+                }
+            }
+        }
+        self.capture.extend(x);
+        let mut out = Vec::with_capacity(self.capture.len());
+        let mut frame = vec![0.0f32; n];
+        while self.capture.len() >= n {
+            // What the speaker played up to now goes in before the microphone's next frame.
+            let mut fed = false;
+            while self.render.len() >= n {
+                let far: Vec<f32> = self.render.drain(..n).collect();
+                if far.iter().any(|s| s.abs() > 0.003) {
+                    self.quiet = 0;
+                }
+                self.aec.render(&far);
+                fed = true;
+            }
+            if !fed {
+                self.quiet = self.quiet.saturating_add(n);
+            }
+            frame.copy_from_slice(&self.capture[..n]);
+            self.capture.drain(..n);
+            self.aec.capture(&mut frame);
+            out.extend_from_slice(&frame);
+        }
+        out
+    }
+
+    /// Whether it is speaking, or was within the last second (the room still rings with it).
+    fn speaking(&self) -> bool {
+        self.quiet < self.aec.rate() as usize
+    }
+}
+
 /// Raises a quiet microphone (some laptop microphone arrays give speech at a hundredth of the usual level) so the
 /// loudest recent sound reaches about a third of full scale; never more than 60 times, never lowers a loud one.
 /// It follows the loudest sound of the last few seconds, so a pause does not raise the room's hiss.
@@ -292,7 +418,9 @@ pub struct Gain {
 }
 
 impl Gain {
-    pub fn apply(&mut self, piece: &mut [f32], rate: i32) {
+    /// `hold`: it is speaking; the gain is not raised then, or it would bring what is left of its own voice after
+    /// the echo canceller (and the room's hiss) back up.
+    pub fn apply(&mut self, piece: &mut [f32], rate: i32, hold: bool) {
         if piece.is_empty() {
             return;
         }
@@ -306,6 +434,8 @@ impl Gain {
             self.now = want;
         }
         // Changes gently, so speech is not pumped.
+        // While it speaks the gain may fall (the user talking over it is loud) but never rise.
+        let want = if hold { want.min(self.now) } else { want };
         self.now += (want - self.now) * (1.0 - 0.8f32.powf(tenths));
         // Down at once when this piece would clip: after a quiet while the gain is high, and the first loud words
         // (most often the wake word) were cut flat (2026-12-01: 1095 clipped samples in a 1.4 s "Hey Jagnar").
@@ -367,10 +497,15 @@ fn open_speaker(
         let config: StreamConfig = supported.into();
         let channels = config.channels as usize;
         let rate = config.sample_rate as i32;
-        let fill = move |frames: usize, put: &mut dyn FnMut(usize, f32)| {
+        // What is handed to the speaker is also told to the echo canceller, at the moment it goes out.
+        let far = far_end();
+        let mut played: Vec<f32> = Vec::with_capacity(8192);
+        let mut fill = move |frames: usize, put: &mut dyn FnMut(usize, f32)| {
             let mut q = q.lock().unwrap();
+            played.clear();
             for i in 0..frames {
                 let s = q.pop_front().unwrap_or(0.0);
+                played.push(s);
                 for c in 0..channels {
                     put(i * channels + c, s);
                 }
@@ -378,6 +513,8 @@ fn open_speaker(
             if q.is_empty() {
                 fin.store(true, Ordering::SeqCst);
             }
+            drop(q);
+            far.played(rate, &played);
         };
         let err = |e: cpal::Error| eprintln!("speaker error: {e}");
         let stream = match format {
@@ -479,6 +616,79 @@ mod tests {
             outs,
             ["PipeWire Sound Server", "HDA Intel PCH, ALC257 Analog", "HDA Intel PCH, HDMI 0", "HDA Intel PCH, HDMI 1"]
         );
+    }
+
+    fn peak(x: &mut [f32], to: f32) {
+        let max = x.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        for s in x.iter_mut() {
+            *s *= to / max;
+        }
+    }
+
+    /// The microphone's whole cleaning, fed as a sound card would: 10 ms of what the speaker plays, then 10 ms of
+    /// what the microphone heard, both at 48 kHz. Out: 16 kHz, as the listener gets it.
+    fn through_clean(noise: &Noise, echo: bool, far: &[f32], mic: &[f32]) -> Vec<f32> {
+        let rate = 48000;
+        let fe = FarEnd::default();
+        let mut clean = Clean::new(rate, noise, echo.then(|| fe.clone())).unwrap();
+        let n = rate as usize / 100;
+        let mut out = Vec::new();
+        for (f, m) in far.chunks(n).zip(mic.chunks(n)) {
+            fe.played(rate, f);
+            out.extend(clean.take(m.to_vec()));
+        }
+        out
+    }
+
+    #[test]
+    fn its_own_voice_from_the_speaker_is_taken_out_of_the_microphone() {
+        // As in use: the user speaks first (2 s, the wake word and a question), then it answers for 10 s.
+        let mut far = jagnar_aec::test_voice(1, 48000, 12.0, 3.5);
+        peak(&mut far, 0.5);
+        for s in far[..48000 * 2].iter_mut() {
+            *s = 0.0;
+        }
+        let mut user = jagnar_aec::test_voice(5, 48000, 12.0, 2.7);
+        peak(&mut user, 0.3);
+        for s in user[48000 * 2..].iter_mut() {
+            *s = 0.0;
+        }
+        let mic: Vec<f32> =
+            jagnar_aec::test_room(&far, 48000, 60, 0.7).iter().zip(&user).map(|(e, u)| e + u).collect();
+        for noise in [Noise::Off, Noise::Light] {
+            let heard = through_clean(&noise, false, &far, &mic);
+            let cleaned = through_clean(&noise, true, &far, &mic);
+            // After it has settled (3 s into the answer); the gain must not raise what is left of the echo again.
+            let from = RATE as usize * 5;
+            let less = jagnar_aec::energy_db(&heard[from..]) - jagnar_aec::energy_db(&cleaned[from..]);
+            // The user's own words before it answers are left as they were.
+            let user_part = RATE as usize * 2;
+            let user_change =
+                jagnar_aec::energy_db(&cleaned[..user_part]) - jagnar_aec::energy_db(&heard[..user_part]);
+            eprintln!("{noise:?}: its own voice {less:.1} dB less; the user before it {user_change:.1} dB");
+            assert!(less >= 20.0, "{noise:?}: its own voice only {less:.1} dB less");
+            assert!(user_change.abs() < 2.0, "{noise:?}: the user's own words changed {user_change:.1} dB");
+        }
+    }
+
+    #[test]
+    fn the_user_talking_over_its_voice_stays_heard() {
+        let mut far = jagnar_aec::test_voice(1, 48000, 12.0, 3.5);
+        peak(&mut far, 0.5);
+        let echo = jagnar_aec::test_room(&far, 48000, 60, 0.7);
+        let mut user = jagnar_aec::test_voice(5, 48000, 12.0, 2.7);
+        peak(&mut user, 0.4);
+        for s in user[..48000 * 6].iter_mut() {
+            *s = 0.0;
+        }
+        let mic: Vec<f32> = echo.iter().zip(&user).map(|(e, u)| e + u).collect();
+        let silence = vec![0.0f32; far.len()];
+        let alone = through_clean(&Noise::Off, true, &silence, &user);
+        let over = through_clean(&Noise::Off, true, &far, &mic);
+        let from = RATE as usize * 6;
+        let kept = jagnar_aec::energy_db(&over[from..]) - jagnar_aec::energy_db(&alone[from..]);
+        eprintln!("the user over its voice: {kept:.1} dB against the user alone");
+        assert!(kept > -8.0, "the user lost {kept:.1} dB under its voice");
     }
 
     #[test]

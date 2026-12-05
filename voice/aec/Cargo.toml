@@ -1,0 +1,14 @@
+[package]
+name = "jagnar-aec"
+version = "0.1.0"
+edition = "2024"
+description = "Echo cancelling for Jagnar's voice helper: WebRTC's AEC3 built from source with cc (no meson, no system library)"
+publish = false
+build = "build.rs"
+links = "jagnar_aec"
+
+[lib]
+path = "src/lib.rs"
+
+[build-dependencies]
+cc = { version = "1", features = ["parallel"] }
