@@ -102,19 +102,29 @@ fn main() {
         meaning,
         mood,
     };
-    let need_models = || models.clone().unwrap_or_else(|| fail("--models DIR is needed"));
+    let need_models = || {
+        models
+            .clone()
+            .unwrap_or_else(|| fail("--models DIR is needed"))
+    };
     let result = match cmd.as_str() {
         "version" => {
-            run::emit(json!({"ev": "version", "version": env!("CARGO_PKG_VERSION"), "models_total": models::total_size()}));
+            run::emit(
+                json!({"ev": "version", "version": env!("CARGO_PKG_VERSION"), "models_total": models::total_size()}),
+            );
             Ok(())
         }
         "devices" => {
-            run::emit(json!({"ev": "devices", "inputs": audio::input_names(), "outputs": audio::output_names()}));
+            run::emit(
+                json!({"ev": "devices", "inputs": audio::input_names(), "outputs": audio::output_names()}),
+            );
             Ok(())
         }
         "status" => {
             let m = need_models();
-            run::emit(json!({"ev": "status", "ready": models::all_ready(&m, &want), "total": models::total_size()}));
+            run::emit(
+                json!({"ev": "status", "ready": models::all_ready(&m, &want), "total": models::total_size()}),
+            );
             Ok(())
         }
         "setup" => models::setup(&need_models(), &mirror, &want, &run::emit),
@@ -123,15 +133,31 @@ fn main() {
             if !models::all_ready(&m, &run::want_of(&settings)) {
                 Err("the voice models are not set up yet".into())
             } else {
-                run::run(run::Options { models: m, settings, input_wav, no_speaker })
+                run::run(run::Options {
+                    models: m,
+                    settings,
+                    input_wav,
+                    no_speaker,
+                })
             }
         }
-        "say" => run::say(&need_models(), &rest.join(" "), &settings, out_file.as_deref()),
+        "say" => run::say(
+            &need_models(),
+            &rest.join(" "),
+            &settings,
+            out_file.as_deref(),
+        ),
         "hear" if rest.is_empty() => Err("a sound file is needed".into()),
-        "hear" => run::hear(&need_models(), &rest.iter().map(PathBuf::from).collect::<Vec<_>>(), &settings),
+        "hear" => run::hear(
+            &need_models(),
+            &rest.iter().map(PathBuf::from).collect::<Vec<_>>(),
+            &settings,
+        ),
         "mic-level" => mic_level_cmd(&rest),
         "match" => match_cmd(&need_models(), choices.as_deref(), &rest.join(" ")),
-        _ => Err(format!("unknown command {cmd:?} (version, devices, status, setup, run, say, hear, mic-level, match)")),
+        _ => Err(format!(
+            "unknown command {cmd:?} (version, devices, status, setup, run, say, hear, mic-level, match)"
+        )),
     };
     if let Err(e) = result {
         fail(&e);
@@ -147,9 +173,16 @@ fn mic_level_cmd(rest: &[String]) -> Result<(), String> {
         }
         [s, db] if s == "set" => {
             let before = syslevel::get()?;
-            (before, syslevel::set(db.parse().map_err(|_| "set needs a number of dB")?)?)
+            (
+                before,
+                syslevel::set(db.parse().map_err(|_| "set needs a number of dB")?)?,
+            )
         }
-        [change] => syslevel::change(change.parse().map_err(|_| "the change must be a number of dB")?)?,
+        [change] => syslevel::change(
+            change
+                .parse()
+                .map_err(|_| "the change must be a number of dB")?,
+        )?,
         _ => return Err("mic-level [CHANGE_DB | set DB]".into()),
     };
     run::emit(json!({"ev": "mic_level", "before": level(before), "after": level(after)}));
@@ -162,10 +195,15 @@ fn fail(msg: &str) -> ! {
 }
 
 /// S5 thresholds by hand: every choice's score for one sentence, best first, and the decision with the usual numbers.
-fn match_cmd(models: &std::path::Path, choices: Option<&std::path::Path>, text: &str) -> Result<(), String> {
+fn match_cmd(
+    models: &std::path::Path,
+    choices: Option<&std::path::Path>,
+    text: &str,
+) -> Result<(), String> {
     let file = choices.ok_or("--choices FILE is needed")?;
     let list: Vec<meaning::Choice> =
-        serde_json::from_str(&std::fs::read_to_string(file).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        serde_json::from_str(&std::fs::read_to_string(file).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
     let mut m = meaning::Meaning::load(models)?;
     let started = std::time::Instant::now();
     let mut scores = m.scores(text, &list)?;
@@ -175,6 +213,8 @@ fn match_cmd(models: &std::path::Path, choices: Option<&std::path::Path>, text: 
     let warm_ms = again.elapsed().as_millis() as u64;
     let pick = meaning::decide(scores.clone(), meaning::MIN, meaning::GAP);
     scores.sort_by(|a, b| b.1.total_cmp(&a.1));
-    run::emit(json!({"ev": "match", "text": text, "pick": pick.id, "scores": scores, "first_ms": first_ms, "warm_ms": warm_ms}));
+    run::emit(
+        json!({"ev": "match", "text": text, "pick": pick.id, "scores": scores, "first_ms": first_ms, "warm_ms": warm_ms}),
+    );
     Ok(())
 }

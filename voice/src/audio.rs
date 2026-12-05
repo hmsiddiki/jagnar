@@ -13,26 +13,36 @@ use std::sync::{Arc, Mutex};
 pub const RATE: i32 = 16000;
 
 fn name_of(d: &cpal::Device) -> String {
-    d.description().map(|x| x.name().to_string()).unwrap_or_else(|_| "unknown".into())
+    d.description()
+        .map(|x| x.name().to_string())
+        .unwrap_or_else(|_| "unknown".into())
 }
 
 /// The system's default microphone and speaker now (a Bluetooth headset connecting changes them).
 pub fn default_names() -> (String, String) {
     let host = cpal::default_host();
     (
-        host.default_input_device().map(|d| name_of(&d)).unwrap_or_default(),
-        host.default_output_device().map(|d| name_of(&d)).unwrap_or_default(),
+        host.default_input_device()
+            .map(|d| name_of(&d))
+            .unwrap_or_default(),
+        host.default_output_device()
+            .map(|d| name_of(&d))
+            .unwrap_or_default(),
     )
 }
 
 pub fn input_names() -> Vec<String> {
     let host = cpal::default_host();
-    host.input_devices().map(|ds| listed(ds).into_iter().map(|(_, n)| n).collect()).unwrap_or_default()
+    host.input_devices()
+        .map(|ds| listed(ds).into_iter().map(|(_, n)| n).collect())
+        .unwrap_or_default()
 }
 
 pub fn output_names() -> Vec<String> {
     let host = cpal::default_host();
-    host.output_devices().map(|ds| listed(ds).into_iter().map(|(_, n)| n).collect()).unwrap_or_default()
+    host.output_devices()
+        .map(|ds| listed(ds).into_iter().map(|(_, n)| n).collect())
+        .unwrap_or_default()
 }
 
 /// The devices worth choosing, each once, with the device's own name: what Settings lists and what a chosen name
@@ -45,10 +55,15 @@ fn listed(devices: impl Iterator<Item = cpal::Device>) -> Vec<(cpal::Device, Str
             (d, id, name)
         })
         .collect();
-    let keep = keep_listed(cfg!(target_os = "linux"), all.iter().map(|(_, i, n)| (i.clone(), n.clone())).collect());
+    let keep = keep_listed(
+        cfg!(target_os = "linux"),
+        all.iter().map(|(_, i, n)| (i.clone(), n.clone())).collect(),
+    );
     keep.into_iter()
         .filter_map(|(id, name)| {
-            all.iter().find(|(_, i, n)| *i == id && *n == name).map(|(d, _, _)| (d.clone(), name))
+            all.iter()
+                .find(|(_, i, n)| *i == id && *n == name)
+                .map(|(d, _, _)| (d.clone(), name))
         })
         .collect()
 }
@@ -65,13 +80,21 @@ fn keep_listed(linux: bool, devices: Vec<(String, String)>) -> Vec<(String, Stri
     let mut seen = std::collections::HashSet::new();
     devices
         .into_iter()
-        .filter(|(id, _)| matches!(id.split(':').next().unwrap_or(""), "pipewire" | "pulse" | "sysdefault" | "hdmi"))
+        .filter(|(id, _)| {
+            matches!(
+                id.split(':').next().unwrap_or(""),
+                "pipewire" | "pulse" | "sysdefault" | "hdmi"
+            )
+        })
         .filter(|(_, name)| seen.insert(name.clone()))
         .collect()
 }
 
 fn pick(devices: impl Iterator<Item = cpal::Device>, wanted: &str) -> Option<cpal::Device> {
-    listed(devices).into_iter().find(|(_, n)| n == wanted).map(|(d, _)| d)
+    listed(devices)
+        .into_iter()
+        .find(|(_, n)| n == wanted)
+        .map(|(d, _)| d)
 }
 
 /// A sound stream kept on a thread of its own; dropping this ends the stream and the thread. Each device is opened
@@ -107,7 +130,12 @@ fn on_own_thread<R: Send + 'static>(
     let r = ready_rx
         .recv_timeout(std::time::Duration::from_secs(10))
         .map_err(|_| "the sound device did not answer".to_string())??;
-    Ok((Held { stop: Some(stop_tx) }, r))
+    Ok((
+        Held {
+            stop: Some(stop_tx),
+        },
+        r,
+    ))
 }
 
 /// A running microphone. Dropping it stops it.
@@ -204,7 +232,8 @@ impl Levels {
         if self.blocks_db.is_empty() {
             return 0.0;
         }
-        self.blocks_db.iter().filter(|d| **d < SILENT_DB).count() as f32 / self.blocks_db.len() as f32
+        self.blocks_db.iter().filter(|d| **d < SILENT_DB).count() as f32
+            / self.blocks_db.len() as f32
     }
 }
 
@@ -279,17 +308,24 @@ fn open_mic(wanted: &str, noise: Noise, out: Sender<Vec<f32>>) -> Result<(Stream
     let device = if wanted.is_empty() {
         host.default_input_device()
     } else {
-        host.input_devices().ok().and_then(|ds| pick(ds, wanted)).or_else(|| host.default_input_device())
+        host.input_devices()
+            .ok()
+            .and_then(|ds| pick(ds, wanted))
+            .or_else(|| host.default_input_device())
     }
     .ok_or("no microphone found")?;
     let name = name_of(&device);
-    let supported = device.default_input_config().map_err(|e| format!("microphone: {e}"))?;
+    let supported = device
+        .default_input_config()
+        .map_err(|e| format!("microphone: {e}"))?;
     let format = supported.sample_format();
     let config: StreamConfig = supported.into();
     let channels = config.channels as usize;
     let rate = config.sample_rate as i32;
     // JAGNAR_VOICE_NO_ECHO=1 leaves the echo canceller out (to compare, or if it ever misbehaves on some computer).
-    let far = std::env::var_os("JAGNAR_VOICE_NO_ECHO").is_none().then(far_end);
+    let far = std::env::var_os("JAGNAR_VOICE_NO_ECHO")
+        .is_none()
+        .then(far_end);
     let clean = Arc::new(Mutex::new(Clean::new(rate, &noise, far)?));
     let push = move |mono: Vec<f32>| {
         // The microphone as it comes, before any cleaning: for the voice check and the live watch.
@@ -322,7 +358,9 @@ fn open_mic(wanted: &str, noise: Noise, out: Sender<Vec<f32>>) -> Result<(Stream
         ),
         SampleFormat::U16 => device.build_input_stream(
             config,
-            move |data: &[u16], _: &_| push(to_mono(data, channels, |s| (s as f32 - 32768.0) / 32768.0)),
+            move |data: &[u16], _: &_| {
+                push(to_mono(data, channels, |s| (s as f32 - 32768.0) / 32768.0))
+            },
             err,
             None,
         ),
@@ -357,16 +395,18 @@ impl Clean {
         let den = matches!(noise, Noise::Light).then(nnnoiseless::DenoiseState::new);
         let strong = match noise {
             Noise::Strong(model) => Some(
-                sherpa_onnx::OnlineSpeechDenoiser::create(&sherpa_onnx::OnlineSpeechDenoiserConfig {
-                    model: sherpa_onnx::OfflineSpeechDenoiserModelConfig {
-                        dpdfnet: sherpa_onnx::OfflineSpeechDenoiserDpdfNetModelConfig {
-                            model: Some(model.clone()),
-                            attenuation_limit_db: 0.0,
+                sherpa_onnx::OnlineSpeechDenoiser::create(
+                    &sherpa_onnx::OnlineSpeechDenoiserConfig {
+                        model: sherpa_onnx::OfflineSpeechDenoiserModelConfig {
+                            dpdfnet: sherpa_onnx::OfflineSpeechDenoiserDpdfNetModelConfig {
+                                model: Some(model.clone()),
+                                attenuation_limit_db: 0.0,
+                            },
+                            num_threads: 1,
+                            ..Default::default()
                         },
-                        num_threads: 1,
-                        ..Default::default()
                     },
-                })
+                )
                 .ok_or("the strong noise cleaner (DPDFNet) did not load")?,
             ),
             _ => None,
@@ -378,9 +418,16 @@ impl Clean {
             .and_then(|d| LinearResampler::create(d.sample_rate(), RATE));
         Ok(Clean {
             rate,
-            to48: (den.is_some() && rate != 48000).then(|| LinearResampler::create(rate, 48000)).flatten(),
-            from48: den.is_some().then(|| LinearResampler::create(48000, RATE)).flatten(),
-            direct: (den.is_none() && rate != RATE).then(|| LinearResampler::create(rate, RATE)).flatten(),
+            to48: (den.is_some() && rate != 48000)
+                .then(|| LinearResampler::create(rate, 48000))
+                .flatten(),
+            from48: den
+                .is_some()
+                .then(|| LinearResampler::create(48000, RATE))
+                .flatten(),
+            direct: (den.is_none() && rate != RATE)
+                .then(|| LinearResampler::create(rate, RATE))
+                .flatten(),
             denoise: den,
             pending: Vec::new(),
             gain: Gain::default(),
@@ -462,7 +509,14 @@ impl Echo {
         if aec.is_none() {
             eprintln!("echo canceller did not start at {rate} Hz");
         }
-        Some(Echo { aec: aec?, far, to_rate: None, render: Vec::new(), capture: Vec::new(), quiet: usize::MAX / 2 })
+        Some(Echo {
+            aec: aec?,
+            far,
+            to_rate: None,
+            render: Vec::new(),
+            capture: Vec::new(),
+            quiet: usize::MAX / 2,
+        })
     }
 
     fn cancel(&mut self, x: Vec<f32>) -> Vec<f32> {
@@ -535,7 +589,11 @@ impl Gain {
         let tenths = piece.len() as f32 / (rate as f32 * 0.1);
         // The recent peak falls slowly (about 3 seconds to halve) and rises at once.
         self.peak = (self.peak * 0.977f32.powf(tenths)).max(loudest);
-        let want = if self.peak > 1e-6 { (0.33 / self.peak).clamp(1.0, 60.0) } else { 1.0 };
+        let want = if self.peak > 1e-6 {
+            (0.33 / self.peak).clamp(1.0, 60.0)
+        } else {
+            1.0
+        };
         if self.now == 0.0 {
             self.now = want;
         }
@@ -560,7 +618,9 @@ fn to_mono<T: Copy>(data: &[T], channels: usize, f: impl Fn(T) -> f32) -> Vec<f3
     if channels <= 1 {
         return data.iter().map(|&s| f(s)).collect();
     }
-    data.chunks(channels).map(|c| c.iter().map(|&s| f(s)).sum::<f32>() / channels as f32).collect()
+    data.chunks(channels)
+        .map(|c| c.iter().map(|&s| f(s)).sum::<f32>() / channels as f32)
+        .collect()
 }
 
 /// Speech being played. `stop` ends it at once; `done` turns true when every sample was played.
@@ -580,8 +640,20 @@ impl Playing {
         let finished = Arc::new(AtomicBool::new(false));
         let (q, fin, wanted) = (queue.clone(), finished.clone(), wanted.to_string());
         let (held, (rate, channels)) = on_own_thread(move || open_speaker(&wanted, q, fin))?;
-        let resampler = if src_rate != rate { LinearResampler::create(src_rate, rate) } else { None };
-        Ok(Playing { _held: held, queue, finished, rate, channels, resampler, src_rate })
+        let resampler = if src_rate != rate {
+            LinearResampler::create(src_rate, rate)
+        } else {
+            None
+        };
+        Ok(Playing {
+            _held: held,
+            queue,
+            finished,
+            rate,
+            channels,
+            resampler,
+            src_rate,
+        })
     }
 }
 
@@ -595,10 +667,15 @@ fn open_speaker(
         let device = if wanted.is_empty() {
             host.default_output_device()
         } else {
-            host.output_devices().ok().and_then(|ds| pick(ds, wanted)).or_else(|| host.default_output_device())
+            host.output_devices()
+                .ok()
+                .and_then(|ds| pick(ds, wanted))
+                .or_else(|| host.default_output_device())
         }
         .ok_or("no speaker found")?;
-        let supported = device.default_output_config().map_err(|e| format!("speaker: {e}"))?;
+        let supported = device
+            .default_output_config()
+            .map_err(|e| format!("speaker: {e}"))?;
         let format = supported.sample_format();
         let config: StreamConfig = supported.into();
         let channels = config.channels as usize;
@@ -633,7 +710,9 @@ fn open_speaker(
             SampleFormat::I16 => device.build_output_stream(
                 config,
                 move |data: &mut [i16], _: &_| {
-                    fill(data.len() / channels, &mut |i, s| data[i] = (s.clamp(-1.0, 1.0) * 32767.0) as i16)
+                    fill(data.len() / channels, &mut |i, s| {
+                        data[i] = (s.clamp(-1.0, 1.0) * 32767.0) as i16
+                    })
                 },
                 err,
                 None,
@@ -641,7 +720,9 @@ fn open_speaker(
             SampleFormat::I32 => device.build_output_stream(
                 config,
                 move |data: &mut [i32], _: &_| {
-                    fill(data.len() / channels, &mut |i, s| data[i] = (s.clamp(-1.0, 1.0) as f64 * 2147483647.0) as i32)
+                    fill(data.len() / channels, &mut |i, s| {
+                        data[i] = (s.clamp(-1.0, 1.0) as f64 * 2147483647.0) as i32
+                    })
                 },
                 err,
                 None,
@@ -655,7 +736,6 @@ fn open_speaker(
 }
 
 impl Playing {
-
     /// Add speech (at the voice's own rate) to the end of what is playing.
     pub fn push(&mut self, samples: &[f32]) {
         let _ = (self.rate, self.channels, self.src_rate);
@@ -685,9 +765,15 @@ mod tests {
     fn laptop(out: bool) -> Vec<(String, String)> {
         let card = "HDA Intel PCH, ALC257 Analog";
         let mut v = vec![
-            ("null", "Discard all samples (playback) or generate zero samples (capture)"),
+            (
+                "null",
+                "Discard all samples (playback) or generate zero samples (capture)",
+            ),
             ("pipewire", "PipeWire Sound Server"),
-            ("default", "Default ALSA Output (currently PipeWire Media Server)"),
+            (
+                "default",
+                "Default ALSA Output (currently PipeWire Media Server)",
+            ),
             ("hw:CARD=PCH,DEV=0", card),
             ("plughw:CARD=PCH,DEV=0", card),
             ("sysdefault:CARD=PCH", card),
@@ -704,7 +790,9 @@ mod tests {
         } else {
             v.push(("dsnoop:CARD=PCH,DEV=0", card));
         }
-        v.into_iter().map(|(i, n)| (i.to_string(), n.to_string())).collect()
+        v.into_iter()
+            .map(|(i, n)| (i.to_string(), n.to_string()))
+            .collect()
     }
 
     #[test]
@@ -714,13 +802,24 @@ mod tests {
             ins,
             vec![
                 ("pipewire".to_string(), "PipeWire Sound Server".to_string()),
-                ("sysdefault:CARD=PCH".to_string(), "HDA Intel PCH, ALC257 Analog".to_string()),
+                (
+                    "sysdefault:CARD=PCH".to_string(),
+                    "HDA Intel PCH, ALC257 Analog".to_string()
+                ),
             ]
         );
-        let outs: Vec<String> = keep_listed(true, laptop(true)).into_iter().map(|(_, n)| n).collect();
+        let outs: Vec<String> = keep_listed(true, laptop(true))
+            .into_iter()
+            .map(|(_, n)| n)
+            .collect();
         assert_eq!(
             outs,
-            ["PipeWire Sound Server", "HDA Intel PCH, ALC257 Analog", "HDA Intel PCH, HDMI 0", "HDA Intel PCH, HDMI 1"]
+            [
+                "PipeWire Sound Server",
+                "HDA Intel PCH, ALC257 Analog",
+                "HDA Intel PCH, HDMI 0",
+                "HDA Intel PCH, HDMI 1"
+            ]
         );
     }
 
@@ -759,21 +858,33 @@ mod tests {
         for s in user[48000 * 2..].iter_mut() {
             *s = 0.0;
         }
-        let mic: Vec<f32> =
-            jagnar_aec::test_room(&far, 48000, 60, 0.7).iter().zip(&user).map(|(e, u)| e + u).collect();
+        let mic: Vec<f32> = jagnar_aec::test_room(&far, 48000, 60, 0.7)
+            .iter()
+            .zip(&user)
+            .map(|(e, u)| e + u)
+            .collect();
         for noise in [Noise::Off, Noise::Light] {
             let heard = through_clean(&noise, false, &far, &mic);
             let cleaned = through_clean(&noise, true, &far, &mic);
             // After it has settled (3 s into the answer); the gain must not raise what is left of the echo again.
             let from = RATE as usize * 5;
-            let less = jagnar_aec::energy_db(&heard[from..]) - jagnar_aec::energy_db(&cleaned[from..]);
+            let less =
+                jagnar_aec::energy_db(&heard[from..]) - jagnar_aec::energy_db(&cleaned[from..]);
             // The user's own words before it answers are left as they were.
             let user_part = RATE as usize * 2;
-            let user_change =
-                jagnar_aec::energy_db(&cleaned[..user_part]) - jagnar_aec::energy_db(&heard[..user_part]);
-            eprintln!("{noise:?}: its own voice {less:.1} dB less; the user before it {user_change:.1} dB");
-            assert!(less >= 20.0, "{noise:?}: its own voice only {less:.1} dB less");
-            assert!(user_change.abs() < 2.0, "{noise:?}: the user's own words changed {user_change:.1} dB");
+            let user_change = jagnar_aec::energy_db(&cleaned[..user_part])
+                - jagnar_aec::energy_db(&heard[..user_part]);
+            eprintln!(
+                "{noise:?}: its own voice {less:.1} dB less; the user before it {user_change:.1} dB"
+            );
+            assert!(
+                less >= 20.0,
+                "{noise:?}: its own voice only {less:.1} dB less"
+            );
+            assert!(
+                user_change.abs() < 2.0,
+                "{noise:?}: the user's own words changed {user_change:.1} dB"
+            );
         }
     }
 
@@ -802,14 +913,19 @@ mod tests {
         let m = Meter::default();
         let rate = 48000;
         // 1 s of a sine peaking at half scale (-6 dBFS; loudness -9 dBFS), fed in odd-sized pieces.
-        let sine: Vec<f32> =
-            (0..rate).map(|i| 0.5 * (2.0 * std::f32::consts::PI * 440.0 * i as f32 / rate as f32).sin()).collect();
+        let sine: Vec<f32> = (0..rate)
+            .map(|i| 0.5 * (2.0 * std::f32::consts::PI * 440.0 * i as f32 / rate as f32).sin())
+            .collect();
         for c in sine.chunks(333) {
             m.feed(c, rate);
         }
         let lv = m.take();
         assert!((lv.peak_db() + 6.0).abs() < 0.1, "peak {}", lv.peak_db());
-        assert!((lv.percentile_db(0.5) + 9.0).abs() < 0.3, "loudness {}", lv.percentile_db(0.5));
+        assert!(
+            (lv.percentile_db(0.5) + 9.0).abs() < 0.3,
+            "loudness {}",
+            lv.percentile_db(0.5)
+        );
         assert_eq!(lv.blocks_db.len(), 100);
         assert_eq!(lv.clipped, 0);
         // Taken: it starts again.
@@ -823,12 +939,19 @@ mod tests {
         m.feed(&vec![1e-6; rate as usize / 2], rate);
         m.feed(&sine[..rate as usize / 2], rate);
         let lv = m.take();
-        assert!((lv.silent_share() - 0.5).abs() < 0.02, "silent {}", lv.silent_share());
+        assert!(
+            (lv.silent_share() - 0.5).abs() < 0.02,
+            "silent {}",
+            lv.silent_share()
+        );
     }
 
     #[test]
     fn other_systems_list_every_device_as_given() {
-        let all = vec![("a".to_string(), "Mic".to_string()), ("b".to_string(), "Headset".to_string())];
+        let all = vec![
+            ("a".to_string(), "Mic".to_string()),
+            ("b".to_string(), "Headset".to_string()),
+        ];
         assert_eq!(keep_listed(false, all.clone()), all);
     }
 }

@@ -15,7 +15,11 @@ const RATE: i32 = 16000;
 
 /// SenseVoice's emotion and sound event as a mood word, or None when it is not sure.
 pub fn mood_of(emotion: &str, event: &str) -> Option<&'static str> {
-    let tag = |s: &str| s.trim().trim_matches(|c| c == '<' || c == '>' || c == '|').to_ascii_uppercase();
+    let tag = |s: &str| {
+        s.trim()
+            .trim_matches(|c| c == '<' || c == '>' || c == '|')
+            .to_ascii_uppercase()
+    };
     match tag(event).as_str() {
         "LAUGHTER" => return Some("laughing"),
         "CRY" => return Some("crying"),
@@ -90,7 +94,9 @@ impl WarmMood {
             match OfflineRecognizer::create(&config) {
                 Some(r) => {
                     *slot.lock().unwrap() = Some(r);
-                    emit(json!({"ev": "loaded", "what": "mood", "ms": t.elapsed().as_millis() as u64}));
+                    emit(
+                        json!({"ev": "loaded", "what": "mood", "ms": t.elapsed().as_millis() as u64}),
+                    );
                 }
                 None => emit(json!({"ev": "error", "msg": "the mood model did not load"})),
             }
@@ -125,6 +131,29 @@ impl WarmMood {
     }
 }
 
+/// M3 (docs/PLAN-MOOD.md): how an answer is said, picked by the thinking model for each answer. With today's voice a
+/// tone is the pace and the pause after each sentence (the words themselves carry the rest).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tone {
+    /// Times the user's own speed.
+    pub speed: f32,
+    /// Quiet after each sentence, in milliseconds.
+    pub pause_ms: u32,
+}
+
+/// The tone for a name ("warm", "cheerful", "calm", "serious", "gentle"); anything else is the plain voice.
+pub fn tone(name: &str) -> Tone {
+    let (speed, pause_ms) = match name.trim().to_ascii_lowercase().as_str() {
+        "cheerful" => (1.06, 60),
+        "warm" => (1.0, 140),
+        "calm" => (0.94, 260),
+        "serious" => (0.97, 220),
+        "gentle" => (0.91, 340),
+        _ => (1.0, 100),
+    };
+    Tone { speed, pause_ms }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -135,7 +164,13 @@ mod tests {
         assert_eq!(mood_of("<|SAD|>", "<|Speech|>"), Some("sad"));
         assert_eq!(mood_of("<|ANGRY|>", ""), Some("angry"));
         assert_eq!(mood_of("<|OTHER|>", "<|Speech|>"), Some("low"));
-        for unsure in ["<|NEUTRAL|>", "<|EMO_UNKNOWN|>", "<|SURPRISED|>", "<|FEARFUL|>", ""] {
+        for unsure in [
+            "<|NEUTRAL|>",
+            "<|EMO_UNKNOWN|>",
+            "<|SURPRISED|>",
+            "<|FEARFUL|>",
+            "",
+        ] {
             assert_eq!(mood_of(unsure, "<|Speech|>"), None, "{unsure}");
         }
         // Laughing and crying are heard as sounds, whatever the emotion said.
@@ -146,10 +181,34 @@ mod tests {
     #[test]
     fn a_talk_has_a_mood_only_when_its_pieces_agree() {
         assert_eq!(talk_mood(&[None, None]), None);
-        assert_eq!(talk_mood(&[Some("happy"), None, Some("happy")]), Some("happy"));
-        assert_eq!(talk_mood(&[Some("happy"), Some("sad")]), None, "they disagree");
-        assert_eq!(talk_mood(&[Some("sad"), Some("sad"), Some("low")]), Some("sad"));
-        assert_eq!(talk_mood(&[Some("happy"), Some("laughing"), Some("sad")]), Some("laughing"));
-        assert_eq!(talk_mood(&[Some("crying"), Some("laughing")]), Some("crying"));
+        assert_eq!(
+            talk_mood(&[Some("happy"), None, Some("happy")]),
+            Some("happy")
+        );
+        assert_eq!(
+            talk_mood(&[Some("happy"), Some("sad")]),
+            None,
+            "they disagree"
+        );
+        assert_eq!(
+            talk_mood(&[Some("sad"), Some("sad"), Some("low")]),
+            Some("sad")
+        );
+        assert_eq!(
+            talk_mood(&[Some("happy"), Some("laughing"), Some("sad")]),
+            Some("laughing")
+        );
+        assert_eq!(
+            talk_mood(&[Some("crying"), Some("laughing")]),
+            Some("crying")
+        );
+    }
+
+    #[test]
+    fn a_gentle_answer_is_slower_with_longer_pauses_and_a_cheerful_one_livelier() {
+        let (g, c, plain) = (tone("gentle"), tone("Cheerful"), tone(""));
+        assert!(g.speed < plain.speed && g.pause_ms > plain.pause_ms);
+        assert!(c.speed > plain.speed && c.pause_ms < plain.pause_ms);
+        assert_eq!(tone("shouty"), plain);
     }
 }

@@ -5,14 +5,26 @@
 //! ordinary speech it woke on was nearly all the owner saying the name.
 
 use crate::audio::RATE;
-use sherpa_onnx::{KeywordSpotter, KeywordSpotterConfig, OnlineModelConfig, OnlineTransducerModelConfig};
+use sherpa_onnx::{
+    KeywordSpotter, KeywordSpotterConfig, OnlineModelConfig, OnlineTransducerModelConfig,
+};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 /// "Hey Jagnar" as the owner's voice was written by the listeners (2026-12-01); each is a way the name can sound.
 const JAGNAR: &[&str] = &[
-    "HEY JAGNAR", "HEY JAGNER", "HEY JAGLER", "HEY JACKNAR", "HEY JACKNER", "HEY JAGNA", "A JAGNER", "JAGNAR", "JAGNER",
-    "JAGLER", "JACKNER", "JAGNA",
+    "HEY JAGNAR",
+    "HEY JAGNER",
+    "HEY JAGLER",
+    "HEY JACKNAR",
+    "HEY JACKNER",
+    "HEY JAGNA",
+    "A JAGNER",
+    "JAGNAR",
+    "JAGNER",
+    "JAGLER",
+    "JACKNER",
+    "JAGNA",
 ];
 
 /// How strongly the names are favoured and how sure it must be (tried on the owner's tries and ordinary speech).
@@ -20,7 +32,15 @@ const SCORE: f32 = 4.0;
 const THRESHOLD: f32 = 0.1;
 
 /// Short words that stop it while it speaks.
-const STOP_WORDS: &[&str] = &["STOP", "WAIT", "HOLD ON", "HANG ON", "ENOUGH", "OKAY STOP", "JAGNAR STOP"];
+const STOP_WORDS: &[&str] = &[
+    "STOP",
+    "WAIT",
+    "HOLD ON",
+    "HANG ON",
+    "ENOUGH",
+    "OKAY STOP",
+    "JAGNAR STOP",
+];
 
 pub struct Spotter {
     kws: KeywordSpotter,
@@ -40,29 +60,57 @@ impl Spotter {
         Spotter::build(models, own_name, STOP_WORDS).map(|(s, _)| s)
     }
 
-    fn build(models: &Path, own_name: &str, extra: &[&str]) -> Result<(Spotter, Option<String>), String> {
+    fn build(
+        models: &Path,
+        own_name: &str,
+        extra: &[&str],
+    ) -> Result<(Spotter, Option<String>), String> {
         let dir = models.join("kws");
         let p = |f: &str| Some(dir.join(f).to_string_lossy().into_owned());
-        let tokens = std::fs::read_to_string(dir.join("tokens.txt")).map_err(|e| format!("kws tokens: {e}"))?;
-        let vocab: HashSet<String> = tokens.lines().filter_map(|l| l.split_whitespace().next().map(String::from)).collect();
-        let scores = scores(&std::fs::read(dir.join("bpe.model")).map_err(|e| format!("kws bpe.model: {e}"))?);
+        let tokens = std::fs::read_to_string(dir.join("tokens.txt"))
+            .map_err(|e| format!("kws tokens: {e}"))?;
+        let vocab: HashSet<String> = tokens
+            .lines()
+            .filter_map(|l| l.split_whitespace().next().map(String::from))
+            .collect();
+        let scores = scores(
+            &std::fs::read(dir.join("bpe.model")).map_err(|e| format!("kws bpe.model: {e}"))?,
+        );
         let mut lines: Vec<String> = JAGNAR
             .iter()
             .filter_map(|k| pieces(k, &vocab, &scores).map(|p| format!("{p} @jagnar")))
             .collect();
-        lines.extend(extra.iter().filter_map(|k| pieces(k, &vocab, &scores).map(|p| format!("{p} @stop"))));
+        lines.extend(
+            extra
+                .iter()
+                .filter_map(|k| pieces(k, &vocab, &scores).map(|p| format!("{p} @stop"))),
+        );
         let mut problem = None;
-        let name: String = own_name.trim().to_uppercase().chars().filter(|c| c.is_ascii_alphabetic() || *c == ' ').collect();
+        let name: String = own_name
+            .trim()
+            .to_uppercase()
+            .chars()
+            .filter(|c| c.is_ascii_alphabetic() || *c == ' ')
+            .collect();
         if !name.trim().is_empty() {
-            match (pieces(&format!("HEY {name}"), &vocab, &scores), pieces(&name, &vocab, &scores)) {
+            match (
+                pieces(&format!("HEY {name}"), &vocab, &scores),
+                pieces(&name, &vocab, &scores),
+            ) {
                 (Some(a), Some(b)) => {
                     lines.push(format!("{a} @own"));
                     lines.push(format!("{b} @own"));
                 }
-                _ => problem = Some(format!("The name {own_name:?} cannot be listened for; use English letters.")),
+                _ => {
+                    problem = Some(format!(
+                        "The name {own_name:?} cannot be listened for; use English letters."
+                    ))
+                }
             }
         } else if !own_name.trim().is_empty() {
-            problem = Some(format!("The name {own_name:?} cannot be listened for; use English letters."));
+            problem = Some(format!(
+                "The name {own_name:?} cannot be listened for; use English letters."
+            ));
         }
         let c = KeywordSpotterConfig {
             model_config: OnlineModelConfig {
@@ -147,14 +195,18 @@ fn scores(b: &[u8]) -> HashMap<String, f32> {
         let Some(tag) = varint(b, &mut i) else { break };
         if tag >> 3 == 1 && tag & 7 == 2 {
             let Some(len) = varint(b, &mut i) else { break };
-            let Some(m) = b.get(i..i + len as usize) else { break };
+            let Some(m) = b.get(i..i + len as usize) else {
+                break;
+            };
             let (mut j, mut text, mut score) = (0, String::new(), 0f32);
             while j < m.len() {
                 let Some(t) = varint(m, &mut j) else { break };
                 match (t >> 3, t & 7) {
                     (1, 2) => {
                         let Some(l) = varint(m, &mut j) else { break };
-                        let Some(s) = m.get(j..j + l as usize) else { break };
+                        let Some(s) = m.get(j..j + l as usize) else {
+                            break;
+                        };
                         text = String::from_utf8_lossy(s).into_owned();
                         j += l as usize;
                     }
@@ -232,11 +284,26 @@ mod tests {
             .filter_map(|l| l.split_whitespace().next().map(String::from))
             .collect();
         let sc = scores(&std::fs::read(dir.join("bpe.model")).unwrap());
-        assert_eq!(pieces("LIGHT UP", &vocab, &sc).as_deref(), Some("▁ L IGHT ▁UP"));
-        assert_eq!(pieces("LOVELY CHILD", &vocab, &sc).as_deref(), Some("▁LOVE LY ▁CHI L D"));
-        assert_eq!(pieces("FOREVER", &vocab, &sc).as_deref(), Some("▁FOR E VER"));
-        assert_eq!(pieces("HEY SIRI", &vocab, &sc).as_deref(), Some("▁HE Y ▁S I RI"));
-        assert_eq!(pieces("HEY JAGNAR", &vocab, &sc).as_deref(), Some("▁HE Y ▁JA G N AR"));
+        assert_eq!(
+            pieces("LIGHT UP", &vocab, &sc).as_deref(),
+            Some("▁ L IGHT ▁UP")
+        );
+        assert_eq!(
+            pieces("LOVELY CHILD", &vocab, &sc).as_deref(),
+            Some("▁LOVE LY ▁CHI L D")
+        );
+        assert_eq!(
+            pieces("FOREVER", &vocab, &sc).as_deref(),
+            Some("▁FOR E VER")
+        );
+        assert_eq!(
+            pieces("HEY SIRI", &vocab, &sc).as_deref(),
+            Some("▁HE Y ▁S I RI")
+        );
+        assert_eq!(
+            pieces("HEY JAGNAR", &vocab, &sc).as_deref(),
+            Some("▁HE Y ▁JA G N AR")
+        );
     }
 }
 
@@ -247,7 +314,12 @@ mod stop_tests {
     /// A short stop word said while it speaks (a kept piece, JAGNAR_STOP_WAV) is found by the stop spotter.
     #[test]
     fn a_short_stop_word_is_found() {
-        let (Ok(models), Ok(wav)) = (std::env::var("JAGNAR_MODELS"), std::env::var("JAGNAR_STOP_WAV")) else { return };
+        let (Ok(models), Ok(wav)) = (
+            std::env::var("JAGNAR_MODELS"),
+            std::env::var("JAGNAR_STOP_WAV"),
+        ) else {
+            return;
+        };
         let st = Spotter::stopper(Path::new(&models), "").unwrap();
         let w = sherpa_onnx::Wave::read(&wav).unwrap();
         assert!(st.find(w.samples()).is_some());

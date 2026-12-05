@@ -55,8 +55,12 @@ impl Meaning {
             return Err("the model for deciding on this computer is not fetched".into());
         }
         let dir = models.join(crate::models::MEANING.dir);
-        let tok = Tokenizer::from_file(models.join(crate::models::MEANING_WORDS.dir).join(TOKENIZER))
-            .map_err(|e| format!("meaning tokenizer: {e}"))?;
+        let tok = Tokenizer::from_file(
+            models
+                .join(crate::models::MEANING_WORDS.dir)
+                .join(TOKENIZER),
+        )
+        .map_err(|e| format!("meaning tokenizer: {e}"))?;
         let env = ort::environment::init()
             .with_name("jagnar-meaning")
             .build()
@@ -65,8 +69,16 @@ impl Meaning {
             .and_then(|b| b.with_intra_threads(2).map_err(Into::into))
             .and_then(|mut b| b.commit_from_file(dir.join(MODEL)))
             .map_err(|e| format!("meaning model: {e}"))?;
-        let type_ids = session.inputs().iter().any(|i| i.name() == "token_type_ids");
-        Ok(Meaning { tok, session, cache: HashMap::new(), type_ids })
+        let type_ids = session
+            .inputs()
+            .iter()
+            .any(|i| i.name() == "token_type_ids");
+        Ok(Meaning {
+            tok,
+            session,
+            cache: HashMap::new(),
+            type_ids,
+        })
     }
 
     /// The sentence as a vector of length one (e5: "query: " in front, the mean of the last layer).
@@ -75,7 +87,10 @@ impl Meaning {
         if let Some(v) = self.cache.get(&key) {
             return Ok(v.clone());
         }
-        let enc = self.tok.encode(format!("query: {key}"), true).map_err(|e| format!("meaning: {e}"))?;
+        let enc = self
+            .tok
+            .encode(format!("query: {key}"), true)
+            .map_err(|e| format!("meaning: {e}"))?;
         let mut ids: Vec<i64> = enc.get_ids().iter().map(|&i| i as i64).collect();
         if ids.len() > MAX_TOKENS {
             // Keep the end marker.
@@ -94,7 +109,9 @@ impl Meaning {
             self.session.run(ort::inputs!["input_ids" => ids_t, "attention_mask" => mask_t])
         }
         .map_err(|e| format!("meaning run: {e}"))?;
-        let (shape, data) = out[0].try_extract_tensor::<f32>().map_err(|e| e.to_string())?;
+        let (shape, data) = out[0]
+            .try_extract_tensor::<f32>()
+            .map_err(|e| e.to_string())?;
         let dim = *shape.last().ok_or("meaning: empty output")? as usize;
         let mut v = vec![0f32; dim];
         for t in 0..n {
@@ -112,7 +129,13 @@ impl Meaning {
 
     /// The closest choice to what was said. `min` is how close it must be, `gap` how much closer than the next one
     /// (a choice with the id "none" holds examples of other talk: questions, work for the agent; it never wins).
-    pub fn best(&mut self, text: &str, choices: &[Choice], min: f32, gap: f32) -> Result<Matched, String> {
+    pub fn best(
+        &mut self,
+        text: &str,
+        choices: &[Choice],
+        min: f32,
+        gap: f32,
+    ) -> Result<Matched, String> {
         Ok(decide(self.scores(text, choices)?, min, gap))
     }
 
@@ -140,7 +163,13 @@ impl Meaning {
 pub enum Ask {
     /// Turn the choices into vectors now (while the user is still talking), so the match itself is quick.
     Warm(Vec<Choice>),
-    Match { id: String, text: String, choices: Vec<Choice>, min: f32, gap: f32 },
+    Match {
+        id: String,
+        text: String,
+        choices: Vec<Choice>,
+        min: f32,
+        gap: f32,
+    },
 }
 
 /// The worker: its own thread, so the sound loop never waits for it. Answers {"ev":"meaning","id",...} lines.
@@ -177,16 +206,26 @@ pub fn spawn(models: std::path::PathBuf) -> std::sync::mpsc::Sender<Ask> {
                         }
                     }
                 }
-                Ask::Match { id, text, choices, min, gap } => {
+                Ask::Match {
+                    id,
+                    text,
+                    choices,
+                    min,
+                    gap,
+                } => {
                     let r = match m.as_mut() {
                         Some(m) => m.best(&text, &choices, min, gap),
                         None => Err(failed.clone()),
                     };
                     let ms = started.elapsed().as_millis() as u64;
                     crate::run::emit(match r {
-                        Ok(x) => serde_json::json!({"ev": "meaning", "id": id, "pick": x.id, "score": x.score,
-                            "next": x.next, "next_score": x.next_score, "ms": ms}),
-                        Err(e) => serde_json::json!({"ev": "meaning", "id": id, "pick": "", "error": e, "ms": ms}),
+                        Ok(x) => {
+                            serde_json::json!({"ev": "meaning", "id": id, "pick": x.id, "score": x.score,
+                            "next": x.next, "next_score": x.next_score, "ms": ms})
+                        }
+                        Err(e) => {
+                            serde_json::json!({"ev": "meaning", "id": id, "pick": "", "error": e, "ms": ms})
+                        }
                     });
                 }
             }
@@ -205,7 +244,12 @@ pub fn decide(mut scored: Vec<(String, f32)>, min: f32, gap: f32) -> Matched {
     let (id, score) = scored.first().cloned().unwrap_or_default();
     let (next, next_score) = scored.get(1).cloned().unwrap_or_default();
     let sure = id != "none" && !id.is_empty() && score >= min && score - next_score >= gap;
-    Matched { id: if sure { id } else { String::new() }, score, next, next_score }
+    Matched {
+        id: if sure { id } else { String::new() },
+        score,
+        next,
+        next_score,
+    }
 }
 
 #[cfg(test)]
@@ -218,15 +262,28 @@ mod tests {
 
     #[test]
     fn a_clear_close_win_is_sure() {
-        let m = decide(s(&[("end", 0.93), ("go_on", 0.84), ("none", 0.85)]), 0.88, 0.04);
+        let m = decide(
+            s(&[("end", 0.93), ("go_on", 0.84), ("none", 0.85)]),
+            0.88,
+            0.04,
+        );
         assert_eq!(m.id, "end");
     }
 
     #[test]
     fn other_talk_or_a_near_tie_is_not_sure() {
-        assert_eq!(decide(s(&[("none", 0.95), ("end", 0.90)]), 0.88, 0.04).id, "");
-        assert_eq!(decide(s(&[("end", 0.92), ("go_on", 0.90)]), 0.88, 0.04).id, "");
-        assert_eq!(decide(s(&[("end", 0.85), ("go_on", 0.70)]), 0.88, 0.04).id, "");
+        assert_eq!(
+            decide(s(&[("none", 0.95), ("end", 0.90)]), 0.88, 0.04).id,
+            ""
+        );
+        assert_eq!(
+            decide(s(&[("end", 0.92), ("go_on", 0.90)]), 0.88, 0.04).id,
+            ""
+        );
+        assert_eq!(
+            decide(s(&[("end", 0.85), ("go_on", 0.70)]), 0.88, 0.04).id,
+            ""
+        );
         assert_eq!(decide(vec![], 0.88, 0.04).id, "");
     }
 }

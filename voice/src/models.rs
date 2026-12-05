@@ -84,9 +84,18 @@ pub const ITEMS: &[Item] = &[
         upstream: "",
         save_as: "",
         keep: &[
-            ("encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx", "encoder.onnx"),
-            ("decoder-epoch-12-avg-2-chunk-16-left-64.onnx", "decoder.onnx"),
-            ("joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx", "joiner.onnx"),
+            (
+                "encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
+                "encoder.onnx",
+            ),
+            (
+                "decoder-epoch-12-avg-2-chunk-16-left-64.onnx",
+                "decoder.onnx",
+            ),
+            (
+                "joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
+                "joiner.onnx",
+            ),
             ("tokens.txt", "tokens.txt"),
             ("bpe.model", "bpe.model"),
         ],
@@ -107,8 +116,8 @@ pub const ITEMS: &[Item] = &[
 
 /// Languages the Parakeet listener knows (NVIDIA parakeet-tdt-0.6b-v3): English and 24 European languages.
 pub const PARAKEET_LANGS: &[&str] = &[
-    "en", "bg", "hr", "cs", "da", "nl", "et", "fi", "fr", "de", "el", "hu", "it", "lv", "lt", "mt", "pl", "pt",
-    "ro", "sk", "sl", "es", "sv", "ru", "uk",
+    "en", "bg", "hr", "cs", "da", "nl", "et", "fi", "fr", "de", "el", "hu", "it", "lv", "lt", "mt",
+    "pl", "pt", "ro", "sk", "sl", "es", "sv", "ru", "uk",
 ];
 
 /// The extended listener for English and the European languages: Parakeet TDT 0.6B v3 (measured 2026-12-01: the
@@ -140,7 +149,11 @@ pub const OMNI: Item = Item {
     size: 292_313_120,
     upstream: "",
     save_as: "",
-    keep: &[("model.int8.onnx", "model.onnx"), ("tokens.txt", "tokens.txt"), ("LICENSE", "LICENSE")],
+    keep: &[
+        ("model.int8.onnx", "model.onnx"),
+        ("tokens.txt", "tokens.txt"),
+        ("LICENSE", "LICENSE"),
+    ],
 };
 
 /// Strong room-noise cleaning (Settings, Voice, Clean room noise: Strong): DPDFNet, 16 kHz.
@@ -165,7 +178,11 @@ pub const MOOD: Item = Item {
     size: 163_002_883,
     upstream: "",
     save_as: "",
-    keep: &[("model.int8.onnx", "model.int8.onnx"), ("tokens.txt", "tokens.txt"), ("LICENSE", "LICENSE")],
+    keep: &[
+        ("model.int8.onnx", "model.int8.onnx"),
+        ("tokens.txt", "tokens.txt"),
+        ("LICENSE", "LICENSE"),
+    ],
 };
 
 /// S5, deciding simple things on this computer: multilingual-e5-small (MIT; about 100 languages, Bangla too), int8.
@@ -263,12 +280,21 @@ pub fn path(models: &Path, dir: &str, name: &str) -> String {
 }
 
 /// Fetch and put in place every model that is not there yet, saying progress as JSON lines.
-pub fn setup(models: &Path, mirror: &str, w: &Want, emit: &dyn Fn(serde_json::Value)) -> Result<(), String> {
+pub fn setup(
+    models: &Path,
+    mirror: &str,
+    w: &Want,
+    emit: &dyn Fn(serde_json::Value),
+) -> Result<(), String> {
     fs::create_dir_all(models).map_err(|e| format!("cannot make {}: {e}", models.display()))?;
     // The extended listener before 2026-12-01 (Whisper small, 640 MB) is not used any more.
     let _ = fs::remove_dir_all(models.join("whisper-small"));
     let total: u64 = items(w).iter().map(|i| i.size).sum();
-    let mut before: u64 = items(w).iter().filter(|i| is_ready(models, i)).map(|i| i.size).sum();
+    let mut before: u64 = items(w)
+        .iter()
+        .filter(|i| is_ready(models, i))
+        .map(|i| i.size)
+        .sum();
     for item in items(w) {
         if is_ready(models, item) {
             continue;
@@ -277,12 +303,21 @@ pub fn setup(models: &Path, mirror: &str, w: &Want, emit: &dyn Fn(serde_json::Va
         // "+" in a file name ("CAM++") is written %2B in the address, as the release pages write it.
         let name = item.file.replace('+', "%2B");
         let mirror_url = format!("{}{}", mirror.trim_end_matches('/').to_string() + "/", name);
-        let upstream_url = if item.upstream.is_empty() { format!("{UPSTREAM}{}/{}", item.tag, name) } else { item.upstream.to_string() };
+        let upstream_url = if item.upstream.is_empty() {
+            format!("{UPSTREAM}{}/{}", item.tag, name)
+        } else {
+            item.upstream.to_string()
+        };
         let mut last_err = String::new();
         let mut got = false;
-        for (from, url) in [("jagnar.com", mirror_url.as_str()), ("upstream", upstream_url.as_str())] {
+        for (from, url) in [
+            ("jagnar.com", mirror_url.as_str()),
+            ("upstream", upstream_url.as_str()),
+        ] {
             match download(url, &part, item, |done| {
-                emit(json!({"ev": "setup", "file": item.dir, "from": from, "done": before + done, "total": total}))
+                emit(
+                    json!({"ev": "setup", "file": item.dir, "from": from, "done": before + done, "total": total}),
+                )
             }) {
                 Ok(()) => {
                     got = true;
@@ -298,16 +333,24 @@ pub fn setup(models: &Path, mirror: &str, w: &Want, emit: &dyn Fn(serde_json::Va
         if !got {
             // S5's model is optional: without it every sentence goes to the model, so the rest goes on.
             if item.dir == MEANING.dir || item.dir == MEANING_WORDS.dir {
-                emit(json!({"ev": "setup_note", "file": item.dir, "msg": format!("optional, skipped: {last_err}")}));
+                emit(
+                    json!({"ev": "setup_note", "file": item.dir, "msg": format!("optional, skipped: {last_err}")}),
+                );
                 continue;
             }
-            return Err(format!("could not fetch a part of the voice; check the internet connection and try again ({last_err})"));
+            return Err(format!(
+                "could not fetch a part of the voice; check the internet connection and try again ({last_err})"
+            ));
         }
         let dest = models.join(item.dir);
         let _ = fs::remove_dir_all(&dest);
         fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
         if item.keep.is_empty() {
-            let keep_as = if item.save_as.is_empty() { item.file } else { item.save_as };
+            let keep_as = if item.save_as.is_empty() {
+                item.file
+            } else {
+                item.save_as
+            };
             fs::rename(&part, dest.join(keep_as)).map_err(|e| e.to_string())?;
         } else {
             unpack(&part, &dest, item)?;
@@ -371,7 +414,10 @@ fn unpack(archive: &Path, dest: &Path, item: &Item) -> Result<(), String> {
         }
     }
     if kept != item.keep.len() {
-        return Err(format!("a part of the voice arrived incomplete ({kept} of {} files); try again", item.keep.len()));
+        return Err(format!(
+            "a part of the voice arrived incomplete ({kept} of {} files); try again",
+            item.keep.len()
+        ));
     }
     Ok(())
 }

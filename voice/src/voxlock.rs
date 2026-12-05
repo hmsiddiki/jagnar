@@ -25,15 +25,28 @@ pub struct Prints {
 impl Prints {
     pub fn new(models: &Path) -> Result<Prints, String> {
         let ex = SpeakerEmbeddingExtractor::create(&SpeakerEmbeddingExtractorConfig {
-            model: Some(models.join("spk").join("wespeaker_en_voxceleb_CAM++_LM.onnx").to_string_lossy().into_owned()),
+            model: Some(
+                models
+                    .join("spk")
+                    .join("wespeaker_en_voxceleb_CAM++_LM.onnx")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
             num_threads: 1,
             ..Default::default()
         })
         .ok_or("the voice fingerprint model did not load")?;
         let file = models.parent().unwrap_or(models).join("my-voice.json");
-        let me: Vec<Vec<f32>> =
-            std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-        Ok(Prints { ex, me, bot: HashMap::new(), file })
+        let me: Vec<Vec<f32>> = std::fs::read_to_string(&file)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        Ok(Prints {
+            ex,
+            me,
+            bot: HashMap::new(),
+            file,
+        })
     }
 
     fn embed(&self, s: &[f32]) -> Option<Vec<f32>> {
@@ -80,7 +93,8 @@ impl Prints {
     /// Whether this speech is the user's rather than the assistant's own voice; None while a print is missing (it
     /// has not been woken by name yet, or has not spoken yet).
     pub fn is_user(&self, voice: i32, speech: &[f32]) -> Option<bool> {
-        self.closeness(voice, speech).map(|(to_me, to_bot)| to_me > 0.3 && to_me > to_bot + 0.05)
+        self.closeness(voice, speech)
+            .map(|(to_me, to_bot)| to_me > 0.3 && to_me > to_bot + 0.05)
     }
 
     /// How close this speech is to the user's print and to the assistant's.

@@ -4,15 +4,17 @@
 use crate::audio::RATE;
 use crate::models::path;
 use sherpa_onnx::{
-    GenerationConfig, OfflineRecognizer, OfflineRecognizerConfig, OfflineTts,
-    OfflineTtsConfig, OfflineTtsModelConfig, OfflineTtsSupertonicModelConfig, SileroVadModelConfig,
-    VadModelConfig, VoiceActivityDetector,
+    GenerationConfig, OfflineRecognizer, OfflineRecognizerConfig, OfflineTts, OfflineTtsConfig,
+    OfflineTtsModelConfig, OfflineTtsSupertonicModelConfig, SileroVadModelConfig, VadModelConfig,
+    VoiceActivityDetector,
 };
 use std::collections::HashMap;
 use std::path::Path;
 
 fn threads() -> i32 {
-    std::thread::available_parallelism().map(|n| (n.get() / 2).clamp(1, 4) as i32).unwrap_or(2)
+    std::thread::available_parallelism()
+        .map(|n| (n.get() / 2).clamp(1, 4) as i32)
+        .unwrap_or(2)
 }
 
 /// The name, Jagnar, said "JAG-nar", as the listeners write it (measured 2026-12-01 with Whisper, Parakeet and
@@ -46,19 +48,66 @@ fn latin_of(w: &str) -> String {
                 continue;
             }
             // Bengali.
-            'জ' => "j", 'ঝ' => "jh", 'গ' => "g", 'ঘ' => "gh", 'ক' => "k", 'খ' => "kh", 'ন' | 'ণ' => "n",
-            'র' | 'ড়' => "r", 'ল' => "l", 'ম' => "m", 'ড' | 'দ' => "d", 'হ' => "h", 'স' | 'শ' | 'ষ' => "s",
-            'অ' | 'আ' | 'া' => "a", 'ই' | 'ঈ' | 'ি' | 'ী' => "i", 'উ' | 'ঊ' | 'ু' | 'ূ' => "u", 'এ' | 'ে' => "e",
-            'ঐ' | 'ৈ' => "oi", 'ও' | 'ো' => "o", 'ং' => "ng",
+            'জ' => "j",
+            'ঝ' => "jh",
+            'গ' => "g",
+            'ঘ' => "gh",
+            'ক' => "k",
+            'খ' => "kh",
+            'ন' | 'ণ' => "n",
+            'র' | 'ড়' => "r",
+            'ল' => "l",
+            'ম' => "m",
+            'ড' | 'দ' => "d",
+            'হ' => "h",
+            'স' | 'শ' | 'ষ' => "s",
+            'অ' | 'আ' | 'া' => "a",
+            'ই' | 'ঈ' | 'ি' | 'ী' => "i",
+            'উ' | 'ঊ' | 'ু' | 'ূ' => "u",
+            'এ' | 'ে' => "e",
+            'ঐ' | 'ৈ' => "oi",
+            'ও' | 'ো' => "o",
+            'ং' => "ng",
             // Devanagari.
-            'ज' => "j", 'झ' => "jh", 'ग' => "g", 'घ' => "gh", 'क' => "k", 'ख' => "kh", 'न' | 'ण' => "n", 'र' => "r",
-            'ल' => "l", 'म' => "m", 'ड' | 'द' => "d", 'ह' => "h", 'स' | 'श' => "s", 'व' => "v",
-            'अ' | 'आ' | 'ा' => "a", 'इ' | 'ई' | 'ि' | 'ी' => "i", 'उ' | 'ऊ' | 'ु' | 'ू' => "u", 'ए' | 'े' => "e",
-            'ऐ' | 'ै' => "ai", 'ओ' | 'ो' => "o", 'ं' => "n",
+            'ज' => "j",
+            'झ' => "jh",
+            'ग' => "g",
+            'घ' => "gh",
+            'क' => "k",
+            'ख' => "kh",
+            'न' | 'ण' => "n",
+            'र' => "r",
+            'ल' => "l",
+            'म' => "m",
+            'ड' | 'द' => "d",
+            'ह' => "h",
+            'स' | 'श' => "s",
+            'व' => "v",
+            'अ' | 'आ' | 'ा' => "a",
+            'इ' | 'ई' | 'ि' | 'ी' => "i",
+            'उ' | 'ऊ' | 'ु' | 'ू' => "u",
+            'ए' | 'े' => "e",
+            'ऐ' | 'ै' => "ai",
+            'ओ' | 'ो' => "o",
+            'ं' => "n",
             // Arabic and Urdu.
-            'ج' => "j", 'چ' => "ch", 'ک' | 'ك' | 'ق' => "k", 'گ' => "g", 'ن' => "n", 'ر' => "r", 'ل' => "l", 'م' => "m",
-            'ا' | 'آ' | 'ع' => "a", 'ی' | 'ي' | 'ى' => "i", 'ے' => "e", 'ه' | 'ہ' | 'ح' => "h", 'د' | 'ڈ' => "d",
-            'و' => "o", 'ب' => "b", 'س' => "s", 'ش' => "sh",
+            'ج' => "j",
+            'چ' => "ch",
+            'ک' | 'ك' | 'ق' => "k",
+            'گ' => "g",
+            'ن' => "n",
+            'ر' => "r",
+            'ل' => "l",
+            'م' => "m",
+            'ا' | 'آ' | 'ع' => "a",
+            'ی' | 'ي' | 'ى' => "i",
+            'ے' => "e",
+            'ه' | 'ہ' | 'ح' => "h",
+            'د' | 'ڈ' => "d",
+            'و' => "o",
+            'ب' => "b",
+            'س' => "s",
+            'ش' => "sh",
             _ => "",
         };
         out.push_str(s);
@@ -69,9 +118,11 @@ fn latin_of(w: &str) -> String {
 /// A greeting written together with what follows ("hayjagnar", "hejagnar", "HJNAR", "rejegnar", "mijagna":
 /// Omnilingual and Whisper leave no space there): what follows it.
 fn after_glued_greeting(w: &str) -> Option<&str> {
-    ["hey", "hay", "hai", "hei", "he", "ha", "hi", "re", "mi", "h"]
-        .iter()
-        .find_map(|g| w.strip_prefix(g).filter(|r| r.chars().count() >= 2))
+    [
+        "hey", "hay", "hai", "hei", "he", "ha", "hi", "re", "mi", "h",
+    ]
+    .iter()
+    .find_map(|g| w.strip_prefix(g).filter(|r| r.chars().count() >= 2))
 }
 
 fn distance(a: &str, b: &str) -> usize {
@@ -109,16 +160,43 @@ fn is_greeting(w: &str) -> bool {
     matches!(
         w,
         // "the", "re", "mi", "e", "we", "vey": how the listeners wrote the owner's "Hey" from the chair.
-        "hey" | "hi" | "hay" | "heh" | "hai" | "hei" | "he" | "ha" | "h" | "hik" | "hick" | "pay" | "ok" | "okay"
-            | "hello" | "a" | "eh" | "e" | "the" | "re" | "mi" | "we" | "vey" | "ei" | "oke"
+        "hey"
+            | "hi"
+            | "hay"
+            | "heh"
+            | "hai"
+            | "hei"
+            | "he"
+            | "ha"
+            | "h"
+            | "hik"
+            | "hick"
+            | "pay"
+            | "ok"
+            | "okay"
+            | "hello"
+            | "a"
+            | "eh"
+            | "e"
+            | "the"
+            | "re"
+            | "mi"
+            | "we"
+            | "vey"
+            | "ei"
+            | "oke"
     )
 }
 
 /// The user's taught spellings: a greeting and then only one of them (or one letter off for a longer one). Said
 /// alone only, so "hey, can you see this?" in ordinary talk does not wake it.
 pub fn taught_wake(text: &str, taught: &[String]) -> bool {
-    let Some(said) = spelling_of(text) else { return false };
-    taught.iter().any(|t| *t == said || (t.len() >= 6 && distance(t, &said) <= 1))
+    let Some(said) = spelling_of(text) else {
+        return false;
+    };
+    taught
+        .iter()
+        .any(|t| *t == said || (t.len() >= 6 && distance(t, &said) <= 1))
 }
 
 /// The wake word, found in what the listener heard: the name by its shape (see `name_word`) over one to three words
@@ -161,10 +239,14 @@ pub fn wake_split(text: &str) -> Option<String> {
         if start + n > words.len() {
             continue;
         }
-        let joined: String = words[start..start + n].iter().map(|(w, _)| w.as_str()).collect();
+        let joined: String = words[start..start + n]
+            .iter()
+            .map(|(w, _)| w.as_str())
+            .collect();
         if name_word(&joined) {
             let end = words[start + n - 1].1;
-            let rest = text[end..].trim_start_matches(|c: char| c.is_whitespace() || ",.!?;:-।".contains(c));
+            let rest = text[end..]
+                .trim_start_matches(|c: char| c.is_whitespace() || ",.!?;:-।".contains(c));
             return Some(rest.trim().to_string());
         }
     }
@@ -190,7 +272,8 @@ impl Vad {
             num_threads: 1,
             ..Default::default()
         };
-        let vad = VoiceActivityDetector::create(&c, 60.0).ok_or("the speech detection model did not load")?;
+        let vad = VoiceActivityDetector::create(&c, 60.0)
+            .ok_or("the speech detection model did not load")?;
         Ok(Vad { vad })
     }
 
@@ -215,7 +298,6 @@ impl Vad {
     pub fn reset(&mut self) {
         self.vad.reset();
     }
-
 }
 
 /// The listener. Simple: Whisper (in the first download). Extended (measured 2026-12-01): Parakeet for English and
@@ -257,7 +339,8 @@ fn parakeet(models: &Path) -> Result<OfflineRecognizer, String> {
     c.model_config.model_type = Some("nemo_transducer".into());
     c.model_config.num_threads = threads();
     c.decoding_method = Some("greedy_search".into());
-    OfflineRecognizer::create(&c).ok_or_else(|| "the extended listener (Parakeet) did not load".into())
+    OfflineRecognizer::create(&c)
+        .ok_or_else(|| "the extended listener (Parakeet) did not load".into())
 }
 
 fn omni(models: &Path) -> Result<OfflineRecognizer, String> {
@@ -267,7 +350,8 @@ fn omni(models: &Path) -> Result<OfflineRecognizer, String> {
     c.model_config.tokens = Some(path(models, d, "tokens.txt"));
     c.model_config.num_threads = threads();
     c.decoding_method = Some("greedy_search".into());
-    OfflineRecognizer::create(&c).ok_or_else(|| "the extended listener (Omnilingual) did not load".into())
+    OfflineRecognizer::create(&c)
+        .ok_or_else(|| "the extended listener (Omnilingual) did not load".into())
 }
 
 fn decode(r: &OfflineRecognizer, samples: &[f32]) -> (String, String) {
@@ -276,8 +360,15 @@ fn decode(r: &OfflineRecognizer, samples: &[f32]) -> (String, String) {
     r.decode(&s);
     let res = s.get_result();
     (
-        res.as_ref().map(|r| r.text.trim().to_string()).unwrap_or_default(),
-        res.map(|r| r.lang.trim_matches(|c| c == '<' || c == '>' || c == '|').to_string()).unwrap_or_default(),
+        res.as_ref()
+            .map(|r| r.text.trim().to_string())
+            .unwrap_or_default(),
+        res.map(|r| {
+            r.lang
+                .trim_matches(|c| c == '<' || c == '>' || c == '|')
+                .to_string()
+        })
+        .unwrap_or_default(),
     )
 }
 
@@ -308,7 +399,12 @@ pub fn script_of(text: &str) -> &'static str {
 impl Ears {
     /// `lang` is a language code ("en", "bn", ...) or empty to let it find the language.
     pub fn new(models: &Path, lang: &str, extended: bool) -> Result<Ears, String> {
-        let mut e = Ears { whisper: None, parakeet: None, omni: None, lang: lang.to_string() };
+        let mut e = Ears {
+            whisper: None,
+            parakeet: None,
+            omni: None,
+            lang: lang.to_string(),
+        };
         if !extended {
             e.whisper = Some(whisper(models, lang)?);
             return Ok(e);
@@ -329,21 +425,40 @@ impl Ears {
             return Heard { text, lang };
         }
         match (&self.parakeet, &self.omni) {
-            (Some(p), None) => Heard { text: decode(p, samples).0, lang: self.lang.clone() },
-            (None, Some(o)) => Heard { text: decode(o, samples).0, lang: self.lang.clone() },
+            (Some(p), None) => Heard {
+                text: decode(p, samples).0,
+                lang: self.lang.clone(),
+            },
+            (None, Some(o)) => Heard {
+                text: decode(o, samples).0,
+                lang: self.lang.clone(),
+            },
             (Some(p), Some(o)) => {
                 let (text, _) = decode(o, samples);
                 let script = script_of(&text);
                 if matches!(script, "latin" | "cyrillic" | "greek") {
                     let (better, _) = decode(p, samples);
                     if !better.is_empty() {
-                        return Heard { text: better, lang: String::new() };
+                        return Heard {
+                            text: better,
+                            lang: String::new(),
+                        };
                     }
                 }
-                let lang = if matches!(script, "latin" | "cyrillic" | "greek") { "" } else { script };
-                Heard { text, lang: lang.to_string() }
+                let lang = if matches!(script, "latin" | "cyrillic" | "greek") {
+                    ""
+                } else {
+                    script
+                };
+                Heard {
+                    text,
+                    lang: lang.to_string(),
+                }
             }
-            (None, None) => Heard { text: String::new(), lang: String::new() },
+            (None, None) => Heard {
+                text: String::new(),
+                lang: String::new(),
+            },
         }
     }
 
@@ -352,9 +467,19 @@ impl Ears {
     /// 2026-12-01) while Parakeet wrote "Hey Jagner".
     pub fn hear_each(&self, samples: &[f32]) -> Vec<Heard> {
         let mut all = Vec::new();
-        for r in [&self.parakeet, &self.omni, &self.whisper].into_iter().flatten() {
+        for r in [&self.parakeet, &self.omni, &self.whisper]
+            .into_iter()
+            .flatten()
+        {
             let (text, lang) = decode(r, samples);
-            all.push(Heard { text, lang: if lang.is_empty() { self.lang.clone() } else { lang } });
+            all.push(Heard {
+                text,
+                lang: if lang.is_empty() {
+                    self.lang.clone()
+                } else {
+                    lang
+                },
+            });
         }
         all
     }
@@ -379,13 +504,28 @@ pub fn without_tags(text: &str) -> String {
 }
 
 pub fn is_noise(text: &str) -> bool {
-    let t: String = text.to_lowercase().chars().filter(|c| c.is_alphanumeric() || c.is_whitespace()).collect();
+    let t: String = text
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric() || c.is_whitespace())
+        .collect();
     let t = t.trim();
     t.is_empty()
         || matches!(
             t,
-            "thank you" | "thanks for watching" | "thank you for watching" | "you" | "bye" | "the end" | "so" | "um"
-                | "uh" | "hmm" | "music" | "applause" | "silence"
+            "thank you"
+                | "thanks for watching"
+                | "thank you for watching"
+                | "you"
+                | "bye"
+                | "the end"
+                | "so"
+                | "um"
+                | "uh"
+                | "hmm"
+                | "music"
+                | "applause"
+                | "silence"
         )
         || text.trim().starts_with('[') && text.trim().ends_with(']')
         || text.trim().starts_with('(') && text.trim().ends_with(')')
@@ -428,8 +568,17 @@ impl Mouth {
 
     pub fn say(&self, text: &str, voice: i32, speed: f32, lang: &str) -> Vec<f32> {
         let mut extra = HashMap::new();
-        extra.insert("lang".to_string(), serde_json::json!(if lang.is_empty() { "en" } else { lang }));
-        let g = GenerationConfig { sid: voice, num_steps: 6, speed, extra: Some(extra), ..Default::default() };
+        extra.insert(
+            "lang".to_string(),
+            serde_json::json!(if lang.is_empty() { "en" } else { lang }),
+        );
+        let g = GenerationConfig {
+            sid: voice,
+            num_steps: 6,
+            speed,
+            extra: Some(extra),
+            ..Default::default()
+        };
         self.tts
             .generate_with_config(text, &g, None::<fn(&[f32], f32) -> bool>)
             .map(|a| a.samples().to_vec())
@@ -471,7 +620,15 @@ mod tests {
     #[test]
     fn sentences_are_cut_at_ends_and_lines() {
         let s = sentences("Hello there. This is a test!\nNew line here and short. Ok");
-        assert_eq!(s, vec!["Hello there.", "This is a test!", "New line here and short.", "Ok"]);
+        assert_eq!(
+            s,
+            vec![
+                "Hello there.",
+                "This is a test!",
+                "New line here and short.",
+                "Ok"
+            ]
+        );
     }
 
     #[test]
@@ -509,24 +666,64 @@ mod tests {
             "Jaguar how many files are in this project",
         ];
         for h in heard {
-            assert_eq!(wake_split(h).as_deref().map(|r| r.trim_end_matches('?')), Some("how many files are in this project"), "{h}");
+            assert_eq!(
+                wake_split(h).as_deref().map(|r| r.trim_end_matches('?')),
+                Some("how many files are in this project"),
+                "{h}"
+            );
         }
         // The owner's own voice from the chair (2026-12-01), as Parakeet, Whisper and Omnilingual wrote it; Omnilingual
         // mixes scripts inside the name.
         let owner = [
-            "The Jackner.", "A Jagler.", "The Jaggler.", "A Jagner.", "Hey, Jagna.", "Diagnos?", "Gagner?", "Daglan.",
-            "Jagler?", "Dagner.", "Hey, Dangler.", "Hey Jagner?", "A Jagna.", "We Jadna", "a Jagdna", "rejegnar",
-            "he jacgner", "mijagna", "e جagna", "hey jackna", "hey جack la", "जakनa", "e jackmer", "mi جagna",
-            "جاجنار", "heজiagnar", "hejeagna", "hey jaglar", "हey جakनa", "e جek nar", "جیکنر", "है जैग ना",
-            "hey jacknar", "he jag nak", "vey jagd na",
+            "The Jackner.",
+            "A Jagler.",
+            "The Jaggler.",
+            "A Jagner.",
+            "Hey, Jagna.",
+            "Diagnos?",
+            "Gagner?",
+            "Daglan.",
+            "Jagler?",
+            "Dagner.",
+            "Hey, Dangler.",
+            "Hey Jagner?",
+            "A Jagna.",
+            "We Jadna",
+            "a Jagdna",
+            "rejegnar",
+            "he jacgner",
+            "mijagna",
+            "e جagna",
+            "hey jackna",
+            "hey جack la",
+            "जakनa",
+            "e jackmer",
+            "mi جagna",
+            "جاجنار",
+            "heজiagnar",
+            "hejeagna",
+            "hey jaglar",
+            "हey جakनa",
+            "e جek nar",
+            "جیکنر",
+            "है जैग ना",
+            "hey jacknar",
+            "he jag nak",
+            "vey jagd na",
         ];
         for h in owner {
             assert_eq!(wake_split(h).as_deref(), Some(""), "{h}");
         }
         assert_eq!(wake_split("Hey Jagnar.").as_deref(), Some(""));
-        assert_eq!(wake_split("Hey Jagnar. I want to brief you.").as_deref(), Some("I want to brief you."));
+        assert_eq!(
+            wake_split("Hey Jagnar. I want to brief you.").as_deref(),
+            Some("I want to brief you.")
+        );
         // Bangla, written in Bengali script.
-        assert_eq!(wake_split("হেই জাগনার, কয়টা ফাইল আছে").as_deref(), Some("কয়টা ফাইল আছে"));
+        assert_eq!(
+            wake_split("হেই জাগনার, কয়টা ফাইল আছে").as_deref(),
+            Some("কয়টা ফাইল আছে")
+        );
         assert_eq!(wake_split("হে জ্যাগনার").as_deref(), Some(""));
         assert_eq!(wake_split("এই জগনার").as_deref(), Some(""));
     }
@@ -583,8 +780,14 @@ mod tests {
 
     #[test]
     fn sound_tags_are_taken_out() {
-        assert_eq!(without_tags("You are not listening to me. [BLANK_AUDIO"), "You are not listening to me.");
-        assert_eq!(without_tags("[MUSIC] Play it again (laughs) now"), "Play it again now");
+        assert_eq!(
+            without_tags("You are not listening to me. [BLANK_AUDIO"),
+            "You are not listening to me."
+        );
+        assert_eq!(
+            without_tags("[MUSIC] Play it again (laughs) now"),
+            "Play it again now"
+        );
         assert_eq!(without_tags("(speaking in foreign language)"), "");
         assert_eq!(without_tags("Plain words."), "Plain words.");
     }

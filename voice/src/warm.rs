@@ -11,7 +11,10 @@ use std::time::{Duration, Instant};
 
 /// How long the big models stay after their last use, so a follow-up is answered at once.
 pub fn warm_for() -> Duration {
-    let secs = std::env::var("JAGNAR_VOICE_WARM_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(600);
+    let secs = std::env::var("JAGNAR_VOICE_WARM_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(600);
     Duration::from_secs(secs)
 }
 
@@ -51,7 +54,9 @@ impl WarmEars {
             let t = Instant::now();
             match Ears::new(&self.models, &self.lang, self.extended) {
                 Ok(e) => {
-                    emit(json!({"ev": "loaded", "what": "listener", "ms": t.elapsed().as_millis() as u64}));
+                    emit(
+                        json!({"ev": "loaded", "what": "listener", "ms": t.elapsed().as_millis() as u64}),
+                    );
                     self.failed.clear();
                     self.ears = Some(e);
                 }
@@ -104,7 +109,13 @@ impl WarmMouth {
     /// Loads the voice once to learn its rate and voices, then lets it go until something is said.
     pub fn new(models: &Path) -> Result<WarmMouth, String> {
         let m = Mouth::new(models)?;
-        Ok(WarmMouth { models: models.to_path_buf(), rate: m.rate(), voices: m.voices(), mouth: None, used: Instant::now() })
+        Ok(WarmMouth {
+            models: models.to_path_buf(),
+            rate: m.rate(),
+            voices: m.voices(),
+            mouth: None,
+            used: Instant::now(),
+        })
     }
 
     pub fn get(&mut self) -> Option<&Mouth> {

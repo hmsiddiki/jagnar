@@ -12,7 +12,8 @@ static KEYS: Mutex<(String, String)> = Mutex::new((String::new(), String::new())
 
 /// The keys Jagnar gave (an empty one: that provider is not set up).
 pub fn set_keys(deepgram: &str, groq: &str) {
-    *KEYS.lock().unwrap_or_else(|e| e.into_inner()) = (deepgram.trim().to_string(), groq.trim().to_string());
+    *KEYS.lock().unwrap_or_else(|e| e.into_inner()) =
+        (deepgram.trim().to_string(), groq.trim().to_string());
 }
 
 /// The key for a listener setting, None when it is a local listener or has no key.
@@ -58,7 +59,14 @@ fn agent() -> ureq::Agent {
 
 /// What was said in `samples`, heard by `listener` ("deepgram" or "groq") with `key`. `lang`: the listening language
 /// ("auto" or a code); `names`: the wake names, given as hints so they are spelt right.
-pub fn hear(listener: &str, key: &str, samples: &[f32], rate: u32, lang: &str, names: &[String]) -> Result<String, String> {
+pub fn hear(
+    listener: &str,
+    key: &str,
+    samples: &[f32],
+    rate: u32,
+    lang: &str,
+    names: &[String],
+) -> Result<String, String> {
     let body = wav(samples, rate);
     match listener {
         "deepgram" => deepgram(key, body, lang, names),
@@ -68,8 +76,14 @@ pub fn hear(listener: &str, key: &str, samples: &[f32], rate: u32, lang: &str, n
 }
 
 fn deepgram(key: &str, body: Vec<u8>, lang: &str, names: &[String]) -> Result<String, String> {
-    let language = if lang.is_empty() || lang == "auto" { "multi" } else { lang };
-    let mut url = format!("https://api.deepgram.com/v1/listen?model=nova-3&smart_format=true&language={language}");
+    let language = if lang.is_empty() || lang == "auto" {
+        "multi"
+    } else {
+        lang
+    };
+    let mut url = format!(
+        "https://api.deepgram.com/v1/listen?model=nova-3&smart_format=true&language={language}"
+    );
     for n in names.iter().filter(|n| !n.trim().is_empty()) {
         url.push_str("&keyterm=");
         url.push_str(&enc(n.trim()));
@@ -86,14 +100,23 @@ fn deepgram(key: &str, body: Vec<u8>, lang: &str, names: &[String]) -> Result<St
         return Err(format!("Deepgram said {status}: {}", short(&text)));
     }
     let v: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    Ok(v["results"]["channels"][0]["alternatives"][0]["transcript"].as_str().unwrap_or("").trim().to_string())
+    Ok(v["results"]["channels"][0]["alternatives"][0]["transcript"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .to_string())
 }
 
 fn groq(key: &str, body: Vec<u8>, lang: &str, names: &[String]) -> Result<String, String> {
     let boundary = "jagnar-voice-7f3a9c1e";
     let mut form: Vec<u8> = Vec::new();
     let mut field = |name: &str, value: &str| {
-        form.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").as_bytes());
+        form.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+            )
+            .as_bytes(),
+        );
     };
     field("model", "whisper-large-v3-turbo");
     field("response_format", "json");
@@ -101,7 +124,11 @@ fn groq(key: &str, body: Vec<u8>, lang: &str, names: &[String]) -> Result<String
     if !lang.is_empty() && lang != "auto" {
         field("language", lang);
     }
-    let hint: Vec<&str> = names.iter().map(|n| n.trim()).filter(|n| !n.is_empty()).collect();
+    let hint: Vec<&str> = names
+        .iter()
+        .map(|n| n.trim())
+        .filter(|n| !n.is_empty())
+        .collect();
     if !hint.is_empty() {
         field("prompt", &hint.join(", "));
     }
@@ -114,7 +141,10 @@ fn groq(key: &str, body: Vec<u8>, lang: &str, names: &[String]) -> Result<String
     let mut r = agent()
         .post("https://api.groq.com/openai/v1/audio/transcriptions")
         .header("Authorization", &format!("Bearer {key}"))
-        .header("Content-Type", &format!("multipart/form-data; boundary={boundary}"))
+        .header(
+            "Content-Type",
+            &format!("multipart/form-data; boundary={boundary}"),
+        )
         .send(&form[..])
         .map_err(|e| format!("Groq did not answer: {e}"))?;
     let status = r.status().as_u16();
@@ -133,7 +163,9 @@ fn short(t: &str) -> String {
 fn enc(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
             _ => format!("%{b:02X}"),
         })
         .collect()

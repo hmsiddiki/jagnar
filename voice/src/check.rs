@@ -63,8 +63,19 @@ impl Numbers {
             ($($f:ident),*) => { $( if o.$f.is_some() { self.$f = o.$f; } )* };
         }
         take!(
-            room_db, room_peak_db, gated, voice_peak_db, voice_db, clipped, wake, heard_match, echo_db, echo_left_db,
-            echo_fired, over_heard, over_match
+            room_db,
+            room_peak_db,
+            gated,
+            voice_peak_db,
+            voice_db,
+            clipped,
+            wake,
+            heard_match,
+            echo_db,
+            echo_left_db,
+            echo_fired,
+            over_heard,
+            over_match
         );
     }
 }
@@ -81,7 +92,13 @@ pub struct Advice {
 }
 
 fn advice(what: &'static str, value: Value, say: String) -> Advice {
-    Advice { what, value, system: false, optional: false, say }
+    Advice {
+        what,
+        value,
+        system: false,
+        optional: false,
+        say,
+    }
 }
 
 /// The current settings the advice is measured against.
@@ -136,7 +153,11 @@ pub fn advise(n: &Numbers, now: &Now) -> Vec<Advice> {
     if let Some(room) = n.room_db {
         let gated = n.gated.unwrap_or(0.0) > 0.5;
         if room > -50.0 && !gated && now.noise != "strong" {
-            let to = if now.strong_noise_ready { "strong" } else { "light" };
+            let to = if now.strong_noise_ready {
+                "strong"
+            } else {
+                "light"
+            };
             if to != now.noise {
                 out.push(advice(
                     "noise",
@@ -149,7 +170,11 @@ pub fn advise(n: &Numbers, now: &Now) -> Vec<Advice> {
                 ));
             }
         } else if room > -65.0 && now.noise == "off" {
-            out.push(advice("noise", json!("light"), "There is some room noise. I'll clean it out of what I hear.".into()));
+            out.push(advice(
+                "noise",
+                json!("light"),
+                "There is some room noise. I'll clean it out of what I hear.".into(),
+            ));
         }
     }
 
@@ -201,7 +226,14 @@ pub fn advise(n: &Numbers, now: &Now) -> Vec<Advice> {
 
     let measured = *n != Numbers::default();
     if measured && out.iter().all(|a| a.optional) {
-        out.insert(0, advice("ok", Value::Null, "Everything sounds good here. Nothing needs changing.".into()));
+        out.insert(
+            0,
+            advice(
+                "ok",
+                Value::Null,
+                "Everything sounds good here. Nothing needs changing.".into(),
+            ),
+        );
     }
     out
 }
@@ -222,7 +254,10 @@ pub fn word_match(heard: &str, want: &str) -> f32 {
     let mut heard = words(heard);
     let mut found = 0;
     for w in &want {
-        if let Some(i) = heard.iter().position(|h| h == w || (w == "jagnar" && h.starts_with("jag"))) {
+        if let Some(i) = heard
+            .iter()
+            .position(|h| h == w || (w == "jagnar" && h.starts_with("jag")))
+        {
             heard.remove(i);
             found += 1;
         }
@@ -251,7 +286,11 @@ pub fn voice_numbers(raw: &crate::audio::Levels, wake: bool, heard: &str) -> Num
     }
 }
 
-pub fn echo_numbers(raw: &crate::audio::Levels, left: &crate::audio::Levels, fired: bool) -> Numbers {
+pub fn echo_numbers(
+    raw: &crate::audio::Levels,
+    left: &crate::audio::Levels,
+    fired: bool,
+) -> Numbers {
     // No echo canceller (JAGNAR_VOICE_NO_ECHO): what is left is what came in.
     let left = if left.blocks_db.is_empty() { raw } else { left };
     Numbers {
@@ -264,7 +303,11 @@ pub fn echo_numbers(raw: &crate::audio::Levels, left: &crate::audio::Levels, fir
 
 pub fn over_numbers(heard: &str) -> Numbers {
     let m = word_match(heard, OVER_THIS);
-    Numbers { over_heard: Some(m >= 0.5), over_match: Some(m), ..Default::default() }
+    Numbers {
+        over_heard: Some(m >= 0.5),
+        over_match: Some(m),
+        ..Default::default()
+    }
 }
 
 /// The live watch (V7): what a minute of use says about this microphone and room. `self_heard`: times speech
@@ -276,7 +319,10 @@ pub fn watch_issues(lv: &crate::audio::Levels, self_heard: u32) -> Vec<(&'static
         return out;
     }
     if lv.clipped >= 200 && lv.clipped_share() > 0.0005 {
-        out.push(("clipping", json!({"clipped": lv.clipped_share(), "peak_db": lv.peak_db()})));
+        out.push((
+            "clipping",
+            json!({"clipped": lv.clipped_share(), "peak_db": lv.peak_db()}),
+        ));
     }
     let room = lv.percentile_db(0.2);
     if room > -45.0 && lv.silent_share() < 0.3 {
@@ -292,7 +338,11 @@ pub fn watch_issues(lv: &crate::audio::Levels, self_heard: u32) -> Vec<(&'static
 mod tests {
     use super::*;
 
-    const NOW: Now = Now { noise: "light", barge_in: "wake", strong_noise_ready: false };
+    const NOW: Now = Now {
+        noise: "light",
+        barge_in: "wake",
+        strong_noise_ready: false,
+    };
 
     fn whats(a: &[Advice]) -> Vec<(&'static str, Value)> {
         a.iter().map(|x| (x.what, x.value.clone())).collect()
@@ -346,54 +396,129 @@ mod tests {
 
     #[test]
     fn a_very_quiet_microphone_is_turned_up_a_safe_step() {
-        let n = Numbers { voice_peak_db: Some(-30.0), voice_db: Some(-50.0), clipped: Some(0.0), ..this_pc() };
-        assert_eq!(whats(&advise(&n, &NOW)), vec![("mic_level", json!({"change_db": 12.0}))]);
-        let n = Numbers { voice_peak_db: Some(-25.0), voice_db: Some(-44.0), clipped: Some(0.0), ..this_pc() };
-        assert_eq!(whats(&advise(&n, &NOW)), vec![("mic_level", json!({"change_db": 12.0}))]);
+        let n = Numbers {
+            voice_peak_db: Some(-30.0),
+            voice_db: Some(-50.0),
+            clipped: Some(0.0),
+            ..this_pc()
+        };
+        assert_eq!(
+            whats(&advise(&n, &NOW)),
+            vec![("mic_level", json!({"change_db": 12.0}))]
+        );
+        let n = Numbers {
+            voice_peak_db: Some(-25.0),
+            voice_db: Some(-44.0),
+            clipped: Some(0.0),
+            ..this_pc()
+        };
+        assert_eq!(
+            whats(&advise(&n, &NOW)),
+            vec![("mic_level", json!({"change_db": 12.0}))]
+        );
     }
 
     #[test]
     fn a_noisy_room_gets_more_cleaning_a_gated_one_does_not() {
-        let noisy = Numbers { room_db: Some(-45.0), gated: Some(0.0), ..this_pc() };
-        assert_eq!(whats(&advise(&noisy, &NOW)), vec![("ok", Value::Null)], "light is all there is without the model");
-        let strong = Now { strong_noise_ready: true, ..NOW };
-        assert_eq!(whats(&advise(&noisy, &strong)), vec![("noise", json!("strong"))]);
-        let off = Now { noise: "off", ..NOW };
-        assert_eq!(whats(&advise(&noisy, &off)), vec![("noise", json!("light"))]);
+        let noisy = Numbers {
+            room_db: Some(-45.0),
+            gated: Some(0.0),
+            ..this_pc()
+        };
+        assert_eq!(
+            whats(&advise(&noisy, &NOW)),
+            vec![("ok", Value::Null)],
+            "light is all there is without the model"
+        );
+        let strong = Now {
+            strong_noise_ready: true,
+            ..NOW
+        };
+        assert_eq!(
+            whats(&advise(&noisy, &strong)),
+            vec![("noise", json!("strong"))]
+        );
+        let off = Now {
+            noise: "off",
+            ..NOW
+        };
+        assert_eq!(
+            whats(&advise(&noisy, &off)),
+            vec![("noise", json!("light"))]
+        );
         // The same loudness with most of it digital silence: the driver cleans already.
-        let gated = Numbers { room_db: Some(-45.0), gated: Some(0.9), ..this_pc() };
+        let gated = Numbers {
+            room_db: Some(-45.0),
+            gated: Some(0.9),
+            ..this_pc()
+        };
         assert_eq!(whats(&advise(&gated, &strong)), vec![("ok", Value::Null)]);
     }
 
     #[test]
     fn its_own_voice_decides_what_may_stop_it() {
         // Heard itself: only the name stops it.
-        let heard = Numbers { echo_db: Some(-30.0), echo_left_db: Some(-50.0), echo_fired: Some(true), ..this_pc() };
-        let any = Now { barge_in: "any", ..NOW };
-        assert_eq!(whats(&advise(&heard, &any)), vec![("barge_in", json!("wake"))]);
-        assert_eq!(whats(&advise(&heard, &NOW)), vec![("ok", Value::Null)], "already only the name");
+        let heard = Numbers {
+            echo_db: Some(-30.0),
+            echo_left_db: Some(-50.0),
+            echo_fired: Some(true),
+            ..this_pc()
+        };
+        let any = Now {
+            barge_in: "any",
+            ..NOW
+        };
+        assert_eq!(
+            whats(&advise(&heard, &any)),
+            vec![("barge_in", json!("wake"))]
+        );
+        assert_eq!(
+            whats(&advise(&heard, &NOW)),
+            vec![("ok", Value::Null)],
+            "already only the name"
+        );
         // Clean (the laptop with echo cancelling): any word may stop it, offered, not applied.
-        let clean = Numbers { echo_db: Some(-30.0), echo_left_db: Some(-92.0), echo_fired: Some(false), ..this_pc() };
+        let clean = Numbers {
+            echo_db: Some(-30.0),
+            echo_left_db: Some(-92.0),
+            echo_fired: Some(false),
+            ..this_pc()
+        };
         let a = advise(&clean, &NOW);
-        assert_eq!(whats(&a), vec![("ok", Value::Null), ("barge_in", json!("any"))]);
+        assert_eq!(
+            whats(&a),
+            vec![("ok", Value::Null), ("barge_in", json!("any"))]
+        );
         assert!(a[1].optional);
     }
 
     #[test]
     fn a_missed_wake_word_or_talk_over_is_told() {
-        let n = Numbers { wake: Some(false), over_heard: Some(false), ..this_pc() };
+        let n = Numbers {
+            wake: Some(false),
+            over_heard: Some(false),
+            ..this_pc()
+        };
         let a = advise(&n, &NOW);
         assert_eq!(a.iter().filter(|x| x.what == "tell").count(), 2);
         assert!(a.iter().all(|x| x.what != "ok"));
     }
 
     fn minute(level: f32, clipped: u64) -> crate::audio::Levels {
-        crate::audio::Levels { peak: 1.0, clipped, samples: 48000 * 60, blocks_db: vec![level; 6000] }
+        crate::audio::Levels {
+            peak: 1.0,
+            clipped,
+            samples: 48000 * 60,
+            blocks_db: vec![level; 6000],
+        }
     }
 
     #[test]
     fn a_minute_of_use_tells_clipping_noise_and_hearing_itself() {
-        assert!(watch_issues(&minute(-70.0, 0), 0).is_empty(), "a quiet room, nothing cut off");
+        assert!(
+            watch_issues(&minute(-70.0, 0), 0).is_empty(),
+            "a quiet room, nothing cut off"
+        );
         let names = |w: Vec<(&'static str, Value)>| w.into_iter().map(|x| x.0).collect::<Vec<_>>();
         assert_eq!(names(watch_issues(&minute(-70.0, 30_000), 0)), ["clipping"]);
         assert_eq!(names(watch_issues(&minute(-40.0, 0), 0)), ["noisy"]);
@@ -401,13 +526,20 @@ mod tests {
         // A few cut-off samples (a knock on the desk) are not clipping.
         assert!(watch_issues(&minute(-70.0, 50), 0).is_empty());
         // Too little sound this minute: no judgement.
-        let short = crate::audio::Levels { blocks_db: vec![-40.0; 500], ..minute(-40.0, 30_000) };
+        let short = crate::audio::Levels {
+            blocks_db: vec![-40.0; 500],
+            ..minute(-40.0, 30_000)
+        };
         assert!(watch_issues(&short, 5).is_empty());
     }
 
     #[test]
     fn the_talk_over_line_never_has_the_users_words() {
-        assert!(word_match(TALK_LINE, OVER_THIS) < 0.5, "{}", word_match(TALK_LINE, OVER_THIS));
+        assert!(
+            word_match(TALK_LINE, OVER_THIS) < 0.5,
+            "{}",
+            word_match(TALK_LINE, OVER_THIS)
+        );
     }
 
     #[test]
@@ -417,8 +549,14 @@ mod tests {
 
     #[test]
     fn heard_words_are_matched_in_any_order_and_spelling_of_the_name() {
-        assert_eq!(word_match("Hey Jagnar, what's the weather like today?", SAY_THIS), 1.0);
-        assert_eq!(word_match("hey jagner what's the weather like today", SAY_THIS), 1.0);
+        assert_eq!(
+            word_match("Hey Jagnar, what's the weather like today?", SAY_THIS),
+            1.0
+        );
+        assert_eq!(
+            word_match("hey jagner what's the weather like today", SAY_THIS),
+            1.0
+        );
         assert!((word_match("what's the weather", SAY_THIS) - 3.0 / 7.0).abs() < 1e-6);
         assert_eq!(word_match("", SAY_THIS), 0.0);
         assert_eq!(word_match("Wait. What time is it?", OVER_THIS), 1.0);
@@ -427,8 +565,14 @@ mod tests {
     #[test]
     fn steps_merge_into_one_set_of_numbers() {
         let mut n = Numbers::default();
-        n.merge(&Numbers { room_db: Some(-60.0), ..Default::default() });
-        n.merge(&Numbers { voice_peak_db: Some(-10.0), ..Default::default() });
+        n.merge(&Numbers {
+            room_db: Some(-60.0),
+            ..Default::default()
+        });
+        n.merge(&Numbers {
+            voice_peak_db: Some(-10.0),
+            ..Default::default()
+        });
         assert_eq!(n.room_db, Some(-60.0));
         assert_eq!(n.voice_peak_db, Some(-10.0));
     }
