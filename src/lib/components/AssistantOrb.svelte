@@ -9,7 +9,16 @@
 
   let { collapsed = false }: { collapsed?: boolean } = $props();
 
-  let mode = $derived(!voice.on ? "off" : voice.state === "muted" ? "muted" : voice.state);
+  // Working without the screen ("look into it") glows like speaking, with what it is doing under the name.
+  let mode = $derived(
+    !voice.on
+      ? "off"
+      : voice.state === "muted"
+        ? "muted"
+        : voice.working && voice.state !== "speaking" && voice.state !== "listening"
+          ? "working"
+          : voice.state,
+  );
   /** How strongly the orb moves now: the user's voice while listening, its own while speaking. */
   let level = $derived(mode === "listening" ? voice.level : mode === "speaking" ? voice.outLevel : 0);
   // Five bars, each a little different, so it looks like a voice and not a meter.
@@ -34,17 +43,20 @@
     listening: "Listening…",
     waiting: "Thinking…",
     speaking: "Speaking…",
+    working: "Looking into it…",
   };
   /** Keep listening (a long conversation): it listens until the user says stop. */
   let stay = $derived(!!voice.status?.settings.stay && mode !== "off" && mode !== "muted");
   let line = $derived(
     mode === "speaking" && voice.said
       ? voice.said
-      : (mode === "waiting" || mode === "listening") && voice.heard
-        ? `“${voice.heard}”`
-        : stay && (mode === "listening" || mode === "idle")
-          ? "Keeping listening: say stop to end"
-          : (WORDS[mode] ?? mode),
+      : mode === "working"
+        ? voice.working
+        : (mode === "waiting" || mode === "listening") && voice.heard
+          ? `“${voice.heard}”`
+          : stay && (mode === "listening" || mode === "idle")
+            ? "Keeping listening: say stop to end"
+            : (WORDS[mode] ?? mode),
   );
 
   function click() {
@@ -78,7 +90,7 @@
     <span class="core">
       {#if mode === "listening" || mode === "speaking"}
         {#each SHAPE as _, i (i)}<span class="bar" style:height="{bar(i) * 100}%"></span>{/each}
-      {:else if mode === "waiting"}
+      {:else if mode === "waiting" || mode === "working"}
         <span class="ring"></span>
       {:else}
         <span class="dot"></span>
@@ -140,7 +152,8 @@
     --c2: #f97316;
   }
 
-  [data-state="speaking"] .orb {
+  [data-state="speaking"] .orb,
+  [data-state="working"] .orb {
     --c1: #10b981;
     --c2: #3b82f6;
   }
@@ -160,7 +173,8 @@
   }
 
   [data-state="listening"] .glow,
-  [data-state="speaking"] .glow {
+  [data-state="speaking"] .glow,
+  [data-state="working"] .glow {
     animation-duration: 1.1s;
   }
 

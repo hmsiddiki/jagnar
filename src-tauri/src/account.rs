@@ -257,6 +257,35 @@ impl Keep {
         std::fs::rename(&tmp, file).map_err(|e| e.to_string())
     }
 
+    /// rn2: the file every process that renews this sign-in locks first. The app, its core, its connection server and
+    /// a test build beside it all keep one sign-in (one credential store item); the in-process lock alone let two of
+    /// them renew with the same one-use token, and the site ended the sign-in as a stolen copy (owner, 2026-12-06).
+    fn renew_lock_file(&self) -> PathBuf {
+        match self {
+            #[cfg(feature = "desktop")]
+            Keep::Store(_) => {
+                let who = std::env::var("USERNAME")
+                    .or_else(|_| std::env::var("USER"))
+                    .unwrap_or_default();
+                std::env::temp_dir().join(format!("jagnar-account-renew-{who}.lock"))
+            }
+            Keep::File(file) => file.with_extension("renew.lock"),
+        }
+    }
+
+    /// Holds the renewal lock across processes until dropped; `None` when the lock file cannot be made (the
+    /// in-process lock still holds).
+    fn renew_lock(&self) -> Option<std::fs::File> {
+        let f = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.renew_lock_file())
+            .ok()?;
+        f.lock().ok()?;
+        Some(f)
+    }
+
     fn read(&self, site: &str) -> Option<Kept> {
         match self {
             #[cfg(feature = "desktop")]
@@ -617,6 +646,7 @@ impl Accounts {
         // was not the site's, and its next renewal looked like a stolen copy: the site ended the sign-in. Under the
         // lock the kept token is read again: a call that waited uses what the one before it got.
         let _one = REFRESHING.lock().unwrap_or_else(|e| e.into_inner());
+        let _all = self.keep.renew_lock();
         let refresh = match self.keep.read(site) {
             Some(Kept::Browser { refresh }) => refresh,
             _ => refresh.to_string(),
@@ -634,6 +664,15 @@ impl Accounts {
             ],
         )?;
         if status != 200 {
+            // Another process renewed it meanwhile (it keeps the newer token): the sign-in is still good, so it is
+            // never forgotten for that; this call asks again with the newer token.
+            if let Some(Kept::Browser { refresh: newer }) = self.keep.read(site)
+                && newer != refresh
+            {
+                drop(_all);
+                drop(_one);
+                return self.access(site, client_id, &newer);
+            }
             // The site no longer accepts this sign-in (revoked, password changed, expired).
             let _ = self.keep.forget(site);
             return Err(format!("Signed out by the site: {}", token_error(&v)));
@@ -1339,6 +1378,30 @@ mod tests {
             }
         });
         (base, log)
+    }
+
+    /// rn2: renewing a sign-in is one at a time across processes too (the app's parts and a test build beside it keep
+    /// one sign-in): the lock file is held while one renews, and a second holder waits.
+    #[test]
+    fn renewing_a_sign_in_locks_across_processes() {
+        let dir = tempfile::tempdir().unwrap();
+        let keep = Keep::File(dir.path().join(KEPT_FILE));
+        assert_eq!(
+            keep.renew_lock_file(),
+            dir.path().join(KEPT_FILE).with_extension("renew.lock")
+        );
+        let held = keep.renew_lock().expect("the lock is taken");
+        // Another process opens the same file: it cannot take the lock while this one holds it.
+        let other = std::fs::OpenOptions::new()
+            .write(true)
+            .open(keep.renew_lock_file())
+            .unwrap();
+        assert!(matches!(
+            other.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+        drop(held);
+        assert!(other.try_lock().is_ok(), "free again once the renewal ends");
     }
 
     fn challenge_ok(verifier: &str, expected: &str) -> bool {

@@ -318,6 +318,8 @@ class Voice {
   outLevel = $state(0);
   /** What it is saying now. */
   said = $state("");
+  /** Working without the screen ("look into it"): what it is doing now, shown on the voice bar while it glows. */
+  working = $state("");
   progress = $state<{ done: number; total: number; file: string } | null>(null);
   error = $state("");
   heard = $state("");
@@ -386,6 +388,10 @@ class Voice {
         break;
       case "partial":
         this.heard = String(e.text ?? "");
+        break;
+      case "look":
+        // A step of "look into it", while the look is still on.
+        if (this.working) this.working = String(e.text ?? "");
         break;
       case "heard":
         this.state = "waiting";
@@ -585,10 +591,26 @@ class Voice {
   }
 
   /** "Look into it": a read-only helper answers a question about files and folders, without the screen. */
-  look(question: string): Promise<{ say: string; detail: string }> {
+  async look(question: string): Promise<{ say: string }> {
     const code = this.status?.settings.speak_lang || "en";
     const language = SPEAK_LANGS.find(([c]) => c === code)?.[1] ?? "English";
-    return callThisPc<{ say: string; detail: string }>("voice_look", { question, language });
+    this.working = "Looking into it…";
+    // Quiet while it works; only a long wait is said, first at about 30 s, then every 30 to 50 s (owner 2026-12-06).
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const later = (first: boolean) => {
+      timer = setTimeout(() => {
+        if (!this.working) return;
+        void this.speak(first ? "I'm still looking into it." : "Still looking, almost there.", false).catch(() => {});
+        later(false);
+      }, stillLookingAfter(first));
+    };
+    later(true);
+    try {
+      return await callThisPc<{ say: string }>("voice_look", { question, language });
+    } finally {
+      clearTimeout(timer);
+      this.working = "";
+    }
   }
 
   /** One step of the voice check ("quiet", "voice", "echo", "talk_over", "advise", "reset"): its answer. */
@@ -1186,4 +1208,9 @@ export function startListeningSign(isFront: () => boolean): () => void {
       void invoke("voice_notice", { text: null }).catch(() => {});
     }
   });
+}
+
+/** "Look into it": when a long wait is said; about 30 s the first time, then somewhere from 30 to 50 s, never exact. */
+export function stillLookingAfter(first: boolean, random = Math.random): number {
+  return first ? 27_000 + random() * 6_000 : 30_000 + random() * 20_000;
 }

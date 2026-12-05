@@ -780,9 +780,56 @@ const LOOK_SYSTEM: &str = "You answer the user's question about the files, folde
 You can only read, search file names and search file contents; you cannot change anything, and you never need the \
 screen. Never open keys, passwords, credential, wallet or browser-profile files (.ssh, .env, *.key, *.pem, password \
 stores, cookies); if the answer is in one, say so instead. Look only as far as the question needs. Answer in the \
-user's language given below. Reply in this shape: the first line starts with \"SAY: \" and is one or two short spoken \
-sentences with the answer (no markdown, no paths unless asked); then a blank line; then the full answer in plain text \
-with the paths you looked at.";
+user's language given below. Your whole reply is said aloud to the user, so it is the full answer in plain spoken \
+sentences: no markdown, no lists or symbols, no code; give every detail that matters to the question, and name a \
+folder or file only where it helps.";
+
+/// A step of the look as a short line for the voice bar ("Reading E:\\Projects\\jagnar\\README.md"), from one line of
+/// Claude Code's stream; `None` for lines that are not a step.
+pub fn look_step(line: &Value) -> Option<String> {
+    if line["type"] != "assistant" {
+        return None;
+    }
+    line["message"]["content"]
+        .as_array()?
+        .iter()
+        .rev()
+        .find_map(|c| {
+            if c["type"] != "tool_use" {
+                return None;
+            }
+            let i = &c["input"];
+            let at = |k: &str| i[k].as_str().unwrap_or("").to_string();
+            Some(match c["name"].as_str()? {
+                "Read" => format!("Reading {}", at("file_path")),
+                "Glob" => {
+                    let p = at("path");
+                    format!(
+                        "Looking for {}{}",
+                        at("pattern"),
+                        if p.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" in {p}")
+                        }
+                    )
+                }
+                "Grep" => {
+                    let p = at("path");
+                    format!(
+                        "Searching for \"{}\"{}",
+                        at("pattern"),
+                        if p.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" in {p}")
+                        }
+                    )
+                }
+                _ => return None,
+            })
+        })
+}
 
 /// The drives (Windows) or top folders (Mac, Linux) the look may read, for the agent to know where to start.
 fn look_places() -> Vec<String> {
@@ -800,37 +847,31 @@ fn look_places() -> Vec<String> {
     }
 }
 
-/// The agent's answer as what is said and the full text: the "SAY:" line, else its first sentence.
-pub fn look_answer(out: &str) -> (String, String) {
+/// The agent's answer as it is said: the whole text, with any markdown marks taken out (the voice reads it aloud).
+pub fn look_answer(out: &str) -> String {
     let out = out.trim();
-    if let Some(i) = out.find("SAY:") {
-        let rest = &out[i + 4..];
-        let (say, detail) = rest.split_once('\n').unwrap_or((rest, ""));
-        let detail = detail.trim();
-        return (
-            say.trim().to_string(),
-            if detail.is_empty() {
-                say.trim().to_string()
-            } else {
-                detail.to_string()
-            },
-        );
-    }
-    let first = out
-        .split_inclusive(['.', '!', '?'])
-        .next()
-        .unwrap_or(out)
-        .trim()
-        .to_string();
-    (first, out.to_string())
+    let out = out.strip_prefix("SAY:").unwrap_or(out);
+    out.lines()
+        .map(|l| {
+            let l = l.trim().trim_start_matches(['#', '>']).trim();
+            let l = l
+                .strip_prefix("- ")
+                .or_else(|| l.strip_prefix("* "))
+                .unwrap_or(l);
+            l.replace("**", "").replace('`', "")
+        })
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
-/// Runs the read-only look for a question; gives (what to say, the full answer).
+/// Runs the read-only look for a question; tells each step as it goes; gives the answer to say.
 pub fn look_with_agent(
     data: &Path,
     question: &str,
     language: &str,
-) -> Result<(String, String), String> {
+    step: &(dyn Fn(&str) + Send + Sync),
+) -> Result<String, String> {
     let program = crate::agent::find_claude()
         .ok_or("Looking into files needs Claude Code on this computer (Settings, Agents).")?;
     let dir = home(data).join("look");
@@ -842,7 +883,8 @@ pub fn look_with_agent(
             "--model",
             "haiku",
             "--output-format",
-            "text",
+            "stream-json",
+            "--verbose",
             "--tools",
             LOOK_TOOLS,
             "--permission-mode",
@@ -866,15 +908,33 @@ pub fn look_with_agent(
         let _ = stdin.write_all(prompt.as_bytes());
     }
     let mut out = String::new();
-    if let Some(mut o) = child.stdout.take() {
+    if let Some(o) = child.stdout.take() {
+        // The stream: each step is told at once; the last "result" line is the answer.
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
         let reader = std::thread::spawn(move || {
-            let _ = o.read_to_string(&mut out);
-            out
+            let mut answer = String::new();
+            for line in BufReader::new(o).lines().map_while(Result::ok) {
+                let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                if let Some(s) = look_step(&v) {
+                    let _ = tx.send(s);
+                }
+                if v["type"] == "result"
+                    && let Some(r) = v["result"].as_str()
+                {
+                    answer = r.to_string();
+                }
+            }
+            answer
         });
         let deadline = Instant::now() + Duration::from_secs(240);
         loop {
             if let Ok(Some(_)) = child.try_wait() {
                 break;
+            }
+            while let Ok(s) = rx.try_recv() {
+                step(&s);
             }
             if Instant::now() >= deadline {
                 let _ = child.kill();
@@ -1144,15 +1204,33 @@ mod tests {
     }
 
     #[test]
-    fn a_look_answer_is_split_into_what_is_said_and_the_full_text() {
-        let (say, detail) =
-            look_answer("SAY: Yes, Jagnar has an extension system.\n\nIt is in src/ext (3 files).");
-        assert_eq!(say, "Yes, Jagnar has an extension system.");
-        assert_eq!(detail, "It is in src/ext (3 files).");
-        let (say, detail) = look_answer("No extension system. I checked docs and src.");
-        assert_eq!(say, "No extension system.");
-        assert_eq!(detail, "No extension system. I checked docs and src.");
-        assert_eq!(look_answer("SAY: Only this.").1, "Only this.");
+    fn a_look_answer_is_said_whole_and_its_steps_are_told() {
+        // Owner 2026-12-06: the voice tells the whole answer itself (no Inbox), so all of it is said, marks taken out.
+        assert_eq!(
+            look_answer(
+                "## Yes\n\nJagnar has an **extension** system.\n- It is in `src/ext` (3 files).\n"
+            ),
+            "Yes Jagnar has an extension system. It is in src/ext (3 files)."
+        );
+        assert_eq!(look_answer("SAY: Only this."), "Only this.");
+        let step = |name: &str, input: Value| {
+            look_step(
+                &json!({"type":"assistant","message":{"content":[{"type":"tool_use","name":name,"input":input}]}}),
+            )
+        };
+        assert_eq!(
+            step("Read", json!({"file_path":"E:/p/README.md"})).as_deref(),
+            Some("Reading E:/p/README.md")
+        );
+        assert_eq!(
+            step("Glob", json!({"pattern":"**/*.rs","path":"E:/p"})).as_deref(),
+            Some("Looking for **/*.rs in E:/p")
+        );
+        assert_eq!(
+            step("Grep", json!({"pattern":"extension"})).as_deref(),
+            Some("Searching for \"extension\"")
+        );
+        assert_eq!(look_step(&json!({"type":"result","result":"x"})), None);
         assert!(
             LOOK_TOOLS
                 .split(',')

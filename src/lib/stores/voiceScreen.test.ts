@@ -135,6 +135,14 @@ describe("Look into it: files without the screen (owner 2026-12-05)", () => {
     expect(parseReply('{"do":"look","goal":"","say":"Which folder?"}')).toEqual({ do: "answer", say: "Which folder?" });
   });
 
+  it("says a long wait only after about 30 s, then every 30 to 50 s, never at an exact beat", async () => {
+    const { stillLookingAfter } = await import("./voice.svelte");
+    expect(stillLookingAfter(true, () => 0)).toBe(27_000);
+    expect(stillLookingAfter(true, () => 1)).toBe(33_000);
+    expect(stillLookingAfter(false, () => 0)).toBe(30_000);
+    expect(stillLookingAfter(false, () => 1)).toBe(50_000);
+  });
+
   it("tells the voice to do without the screen whatever can be done without it", () => {
     expect(VOICE_SYSTEM).toContain('{"do":"look"');
     expect(VOICE_SYSTEM).toContain("whatever can be done without the screen is done without it");
