@@ -77,7 +77,8 @@ pub fn microphone() -> &'static str {
             return "unknown";
         };
         // SAFETY: a class method that only reads the state; AVMediaTypeAudio is AVFoundation's own constant.
-        let state: isize = unsafe { msg_send![class, authorizationStatusForMediaType: AVMediaTypeAudio] };
+        let state: isize =
+            unsafe { msg_send![class, authorizationStatusForMediaType: AVMediaTypeAudio] };
         return microphone_word(state);
     }
     #[allow(unreachable_code)]

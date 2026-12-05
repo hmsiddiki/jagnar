@@ -714,7 +714,10 @@ mod test_build_tests {
         assert!(test.webview.as_ref().unwrap().join("Local State").exists());
         for f in RUNNING_MASTER {
             assert!(!test.base.join(f).exists(), "{f} was copied");
-            assert!(installed.base.join(f).exists(), "{f} left the installed copy");
+            assert!(
+                installed.base.join(f).exists(),
+                "{f} left the installed copy"
+            );
         }
         // Never again: the test build's data is its own from now on.
         std::fs::write(installed.base.join("jagnar.db"), b"newer").unwrap();
