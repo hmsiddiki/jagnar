@@ -507,8 +507,12 @@ fn plan_logs_skip(plan_file: &str) -> impl Fn(&str) -> bool {
     move |p: &str| p.replace('\\', "/").starts_with(&format!("{logs}/"))
 }
 
-/// Keeps the last KEEP_PER_PROJECT points of `root`'s project and pins their snapshots.
+/// Keeps the last KEEP_PER_PROJECT points of `root`'s project and pins their snapshots. One at a time: the pin list
+/// is the whole list, so two runs closing together could otherwise write back a pin the other had just let go (a
+/// baseline test failed that way under load, 2026-12-05).
 fn prune(root: &Path) {
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let mut all: Vec<Point> = std::fs::read_dir(dir())
         .into_iter()
         .flatten()
