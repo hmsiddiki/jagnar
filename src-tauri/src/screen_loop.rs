@@ -1225,10 +1225,14 @@ pub(crate) fn sign_in_text(
         return Err("A sign_in names its field: \"user\" or \"password\".".into());
     }
     crate::skills::front_page_is(seen, site)?;
-    let focused =
-        seen.elements.iter().find(|e| e.focused).ok_or(
-            "No field has the focus: click the field first, then sign_in in the next reply.",
-        )?;
+    // The focused field, not the page around it: Safari marks its page (document) focused too.
+    let field_kind = |e: &&crate::screen::Element| e.focused && e.role != "document";
+    let focused = seen
+        .elements
+        .iter()
+        .find(field_kind)
+        .or_else(|| seen.elements.iter().find(|e| e.focused))
+        .ok_or("No field has the focus: click the field first, then sign_in in the next reply.")?;
     if field == "password" && !focused.password {
         return Err(
             "The field with the focus is not a password field, so the password was not typed."
@@ -2172,6 +2176,13 @@ mod skill_runs {
                 .unwrap_err()
                 .contains("not a password field")
         );
+        // Live run on the Mac 2026-12-07: Safari marks the page (document) focused too, listed before the field.
+        let mut page = part("Test Shop sign in", "document", true, false);
+        page.rect = Rect { x: 0, y: 500, width: 1000, height: 500 };
+        let s = look(vec![bar.clone(), page.clone(), pw.clone()]);
+        assert_eq!(sign_in_text(&a("password"), &s, &saved).unwrap(), "password-value");
+        let s = look(vec![bar.clone(), page.clone(), user.clone()]);
+        assert!(sign_in_text(&a("password"), &s, &saved).is_err());
         // Another site in the address bar: nothing typed.
         let mut other = bar.clone();
         other.value = "https://shop.test.evil.example/login".into();
