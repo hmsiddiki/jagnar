@@ -5,6 +5,8 @@ import { reduce, reduceAll, type Item } from "$lib/agent/events";
 import { HOLD_MS, withdrawnNote } from "$lib/agent/waiting";
 
 const nowSeconds = () => Math.floor(Date.now() / 1000);
+/** A session status the core gives while a turn goes on. */
+const working = (status: string) => status === "running" || status === "waiting";
 import { gate } from "./gate.svelte";
 import { settings } from "./settings.svelte";
 import { workspace } from "./workspace.svelte";
@@ -398,20 +400,81 @@ ${text}`
     }
     // A session the core stopped or ended without an event reaching this window (a run's step, a handover) would
     // stay "working" here: while any shows so, its status is read again from the core now and then.
+    // "Working" kept on screen by a turn whose events this window lost (closed, reopened, reconnected) counts too.
     if (this.#statusTimer === null)
       this.#statusTimer = setInterval(() => {
-        if (this.sessions.some((s) => ["running", "waiting"].includes(s.status))) void this.refreshSessions();
+        if (this.busy || this.sessions.some((s) => working(s.status))) void this.refreshSessions();
       }, 20_000);
+    // A window shown again reads the chats' state at once, not up to 20 s later.
+    if (!this.#watchingShow && typeof document !== "undefined") {
+      this.#watchingShow = true;
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") void this.refreshSessions();
+      });
+    }
   }
 
   #statusTimer: ReturnType<typeof setInterval> | null = null;
+  #watchingShow = false;
+  /** Messages on their way to the core: until it has them, a session it shows idle is still about to work. */
+  #starting = 0;
 
-  /** Reads the shown project's sessions again from the core (their status as the core has it now). */
+  /**
+   * Reads the shown project's sessions again from the core (their status as the core has it now). The open chat's
+   * turn that ended unseen here (its end event missed while the window was closed or its link was down) ends here
+   * too: "working" goes, kept-back messages go out and the chat is read again, so the final answer shows.
+   */
   async refreshSessions(): Promise<void> {
     const projectId = this.#projectId;
     if (!projectId) return;
+    const id = this.selectedId;
+    const shownBefore = this.selected?.status;
     const list = await api.agent.sessions(projectId).catch(() => null);
-    if (list && this.#projectId === projectId) this.sessions = list;
+    if (!list || this.#projectId !== projectId) return;
+    this.sessions = list;
+    if (!id || this.selectedId !== id || this.#starting || this.handover) return;
+    const now = this.selected?.status;
+    if (!now || working(now)) return;
+    const missedEnd = this.busy || (shownBefore !== undefined && working(shownBefore));
+    if (!missedEnd) return;
+    const ended = this.busy;
+    if (ended) {
+      this.busy = false;
+      this.turnsEnded++;
+    }
+    await this.#readChatAgain(id);
+    // A message kept back for the turn's end goes now, after the answer it waited for.
+    if (ended && now !== "failed" && this.selectedId === id) this.#flushHeld();
+  }
+
+  /** Reads an open chat's lines again from the core (lines its lost event stream did not bring). */
+  async #readChatAgain(id: string): Promise<void> {
+    const chain = chainOf(this.sessions, id);
+    const parts = await Promise.all(
+      (chain.length ? chain : [{ id }]).map((c) =>
+        Promise.all([api.agent.events(c.id), api.agent.times(c.id).catch(() => [] as number[])]),
+      ),
+    ).catch(() => null);
+    if (!parts || this.selectedId !== id || this.busy) return;
+    const [lines, times] = parts[parts.length - 1];
+    const older = parts
+      .slice(0, -1)
+      .flatMap(([l, t], k) => reduceAll(l, t).map((i) => ({ ...i, id: `p${k}:${i.id}`, older: true })));
+    // Messages kept back for the turn's end stay on screen under it, under new ids past the lines read (ids are
+    // line numbers, so the old ones could repeat one of them).
+    this.#seq = lines.length;
+    const held = this.items
+      .filter((i) => this.#held.has(i.id))
+      .map((i) => {
+        const fresh = `held${++this.#seq}`;
+        const h = this.#held.get(i.id)!;
+        this.#held.delete(i.id);
+        clearTimeout(h.timer);
+        this.#held.set(fresh, { ...h, timer: setTimeout(() => void this.sendHeld(fresh), HOLD_MS) });
+        return { ...i, id: fresh };
+      });
+    this.items = [...older, ...reduceAll(lines, times), ...held];
+    this.context = contextSize(lines);
   }
 
   /**
@@ -627,7 +690,12 @@ ${text}`
       if (from && r.note !== null) {
         forgetNote(localStorage, r.id);
         this.busy = true;
-        await this.#goOnFresh(from, r.note, "", r.was, [text], this.items.length, true);
+        this.#starting++;
+        try {
+          await this.#goOnFresh(from, r.note, "", r.was, [text], this.items.length, true);
+        } finally {
+          this.#starting--;
+        }
         return true;
       }
       if (from) await this.handOver(true);
@@ -683,6 +751,7 @@ ${text}`
       nowSeconds(),
     );
     try {
+      this.#starting++;
       // A new session gets the relevant part of the user's memory with its first message.
       const context = target ? null : await memoryContext(projectId, text);
       // Free decides, paid works: a free model picks the paid agent's model for this message.
@@ -748,6 +817,8 @@ ${text}`
       this.error = errorText(e);
       this.busy = false;
       return false;
+    } finally {
+      this.#starting--;
     }
   }
 
