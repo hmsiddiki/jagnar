@@ -53,7 +53,7 @@ mod skill_cmds;
 mod task_cmds;
 #[path = "master_watch.rs"]
 pub mod watch;
-pub use cli::{pair_cli, servers_cli};
+pub use cli::{call as service_call, pair_cli, servers_cli};
 pub use cli_inbox::inbox_cli;
 pub use cli_plan::plan_cli;
 pub use cli_skills::skills_cli;

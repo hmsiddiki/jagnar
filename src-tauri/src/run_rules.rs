@@ -366,7 +366,10 @@ impl Policy {
                 Verdict::Never("it changes a file outside the project".into())
             };
         }
-        if READ_TOOLS.contains(&tool) || tool.starts_with("mcp__jagnar") {
+        // Acting on the user's screen is never a plan run's own call: it is judged like any unlisted tool.
+        if READ_TOOLS.contains(&tool)
+            || (tool.starts_with("mcp__jagnar") && tool != "mcp__jagnar__screen_act")
+        {
             return Verdict::Allow;
         }
         Verdict::Unlisted
@@ -1429,6 +1432,10 @@ curl -s -c $J -b $J -o /dev/null -w "login %{http_code}\n" --data-urlencode "use
         assert_eq!(
             p.decide("mcp__jagnar__find_symbol", &json!({})),
             Verdict::Allow
+        );
+        assert_eq!(
+            p.decide("mcp__jagnar__screen_act", &json!({})),
+            Verdict::Unlisted
         );
         assert_eq!(p.decide("mcp__other__thing", &json!({})), Verdict::Unlisted);
     }

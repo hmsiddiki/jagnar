@@ -128,10 +128,14 @@ pub fn run_mcp(folder: &str, memory: Option<(&str, &str)>) {
         .canonicalize()
         .unwrap_or_else(|_| PathBuf::from(folder));
     let mut server = mcp::Server::new(&root);
-    if let Some((db, scope)) = memory
-        && let Ok(db) = store::Db::open(std::path::Path::new(db))
+    if let Some((db_file, scope)) = memory
+        && let Ok(db) = store::Db::open(std::path::Path::new(db_file))
     {
         server = server.with_memory(db, scope);
+        // The memory database sits in the master's data folder: the chat reaches the screen through that master.
+        if let Some(dir) = std::path::Path::new(db_file).parent() {
+            server = server.with_master(dir);
+        }
     }
     // O3: a Claude Code session through Jagnar's compression gets `jagnar_retrieve` (its MCP config sets this).
     if let Some(dir) = std::env::var_os("JAGNAR_RETRIEVE_DIR") {
