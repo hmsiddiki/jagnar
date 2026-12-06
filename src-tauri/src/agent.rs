@@ -288,6 +288,9 @@ type Policies = Arc<Mutex<HashMap<String, Arc<crate::run_rules::Policy>>>>;
 /// What the run rules refused in a session since the runner last asked.
 type Refused = Arc<Mutex<HashMap<String, Vec<crate::run_rules::Refusal>>>>;
 
+/// A chat's agent process closes after this long idle; the next message opens it again.
+pub const IDLE_CLOSE_SECS: i64 = 600;
+
 /// Who else follows a session's events, by session id (PLAN-MOBILE step 10: a phone reading a chat while the window
 /// runs it). They hear everything its sender hears, and also the messages and answers given elsewhere.
 type Watchers = Arc<Mutex<HashMap<String, Vec<Sink<AgentEvent>>>>>;
@@ -2530,6 +2533,61 @@ mod tests {
             AgentEvent::Line { line: "b".into() },
         );
         assert_eq!(got.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn only_agents_idle_past_the_limit_are_closed() {
+        let db = Db::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let project = crate::projects::add(&db, &dir.path().to_string_lossy()).unwrap();
+        let old = now() - IDLE_CLOSE_SECS - 5;
+        for (id, status, at) in [
+            ("old", "idle", old),
+            ("new", "idle", now()),
+            ("busy", "running", old),
+        ] {
+            db.conn()
+                .execute(
+                    "INSERT INTO sessions (id, project_id, title, agent, model, mode, status, created_at, updated_at)
+                     VALUES (?1, ?2, 'T', 'claude-code', 'm', 'default', ?3, ?4, ?4)",
+                    rusqlite::params![id, project.id, status, at],
+                )
+                .unwrap();
+        }
+        let agents = Agents::default();
+        for id in ["old", "new", "busy"] {
+            let mut cmd = if cfg!(windows) {
+                let mut c = Command::new("cmd");
+                c.args(["/c", "ping -n 30 127.0.0.1 >NUL"]);
+                c
+            } else {
+                let mut c = Command::new("sleep");
+                c.arg("30");
+                c
+            };
+            let mut child = cmd.stdin(Stdio::piped()).spawn().unwrap();
+            let stdin = child.stdin.take().unwrap();
+            agents.map.lock().unwrap().insert(
+                id.to_string(),
+                Running {
+                    stdin,
+                    child,
+                    project_id: project.id.clone(),
+                    pending: Arc::default(),
+                    channel: Arc::new(Mutex::new(Sink::new(|_: AgentEvent| true))),
+                    interrupted: Arc::default(),
+                },
+            );
+        }
+        assert_eq!(agents.close_idle(&db, IDLE_CLOSE_SECS), 1);
+        let mut left: Vec<String> = agents.map.lock().unwrap().keys().cloned().collect();
+        left.sort();
+        assert_eq!(left, vec!["busy", "new"]);
+        // The closed chat stays a chat: its next message opens it again.
+        assert_eq!(get(&db, "old").unwrap().status, "idle");
+        for id in ["new", "busy"] {
+            agents.stop(id);
+        }
     }
 
     #[test]

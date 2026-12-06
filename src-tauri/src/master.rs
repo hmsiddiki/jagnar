@@ -1823,6 +1823,21 @@ impl Master {
                 }
             });
         }
+        // Agent processes of chats idle for 10 minutes are closed (each holds a few hundred MB with its MCP servers);
+        // the next message opens the session again with its whole history. Lost in M5a with the window's own core,
+        // so a master kept every chat's agent until it quit.
+        let me = Arc::downgrade(self);
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_secs(60));
+                let Some(m) = me.upgrade() else { return };
+                let closed = m.agents.close_idle(&m.db, crate::agent::IDLE_CLOSE_SECS);
+                if closed > 0 {
+                    eprintln!("Closed {closed} idle agent process(es).");
+                }
+                drop(m);
+            }
+        });
         // The OmniRoute watch (24z3 D5): a minute after start, then every 30 minutes, with no window needed.
         let me = Arc::downgrade(self);
         std::thread::spawn(move || {
