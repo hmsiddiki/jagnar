@@ -4,6 +4,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:jagnar/app.dart';
+import 'package:jagnar/src/links.dart';
 import 'package:jagnar/src/machines.dart';
 import 'package:jagnar/src/secrets.dart';
 import 'package:jagnar/src/signin.dart';
@@ -29,5 +30,27 @@ void main() {
     await tester.tap(find.byTooltip('About Jagnar'));
     await tester.pumpAndSettle();
     expect(find.text('Core ${coreVersion()}'), findsOneWidget);
+  });
+
+  // A streaming call the core cannot start ends its stream with the core's words; before, the error was lost and a
+  // removed phone stayed on "Connecting…" for good.
+  test('a link that cannot open ends its stream with the reason', () async {
+    Future<Object?> errorOf(Stream<String> s) async {
+      try {
+        await s.first.timeout(const Duration(seconds: 20));
+        return null;
+      } catch (e) {
+        return e;
+      }
+    }
+
+    expect(await errorOf(openWithCore('not a pairing')), 'This kept pairing could not be read.');
+    const nowhere =
+        '{"relay":"ws://127.0.0.1:9","master_id":"m-test","master_name":"Test","pairing":"p-test",'
+        '"key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}';
+    final unreachable = await errorOf(openWithCore(nowhere));
+    expect(unreachable, isA<String>());
+    expect(unreachable as String, contains('relay'));
+    expect(await errorOf(watchWithCore('m-none', 'plan_run_watch', '{}')), 'Not connected to this computer.');
   });
 }

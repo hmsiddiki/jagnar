@@ -47,6 +47,9 @@ class MemoryBackend implements SecretBackend {
 const machinePrefix = 'machine:';
 const accountPrefix = 'account:';
 
+/// The app lock's settings: kept here, so they cannot be turned off by changing the app's files.
+const lockPrefix = 'lock:';
+
 /// The kept secrets by kind. Names are checked, so nothing else lands in the store by mistake.
 class Secrets {
   Secrets(this._b);
@@ -55,7 +58,8 @@ class Secrets {
   static void _check(String name) {
     final ok =
         (name.startsWith(machinePrefix) && name.length > machinePrefix.length) ||
-        (name.startsWith(accountPrefix) && name.length > accountPrefix.length);
+        (name.startsWith(accountPrefix) && name.length > accountPrefix.length) ||
+        (name.startsWith(lockPrefix) && name.length > lockPrefix.length);
     if (!ok || name.length > 400) {
       throw ArgumentError.value(name, 'name', 'not a name the secret store keeps');
     }

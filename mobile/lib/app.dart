@@ -1,11 +1,15 @@
 // The app's shell: four tabs at the bottom (Machines, Runs, Inbox, Chat), the Account sheet (jagnar.com sign-in) and
 // the About sheet. Machines lists the kept pairings with how each is reached; picking one shows its projects, and the
-// project picked is what Runs works on: its plans and its run, live. The other screens come with PLAN-MOBILE steps 8
-// to 10, and until then each tab says what it will show.
+// project picked is what Runs works on: its plans and its run, live. Inbox gathers every paired computer's Inbox, with
+// the questions waiting counted on its tab. Chat comes with PLAN-MOBILE step 10, and until then its tab says what it
+// will show.
 
 import 'package:material_ui/material_ui.dart';
 
+import 'src/inbox.dart';
+import 'src/inbox_screen.dart';
 import 'src/links.dart';
+import 'src/lock.dart';
 import 'src/machines.dart';
 import 'src/pairing.dart';
 import 'src/projects.dart';
@@ -22,6 +26,7 @@ class JagnarApp extends StatelessWidget {
     required this.machines,
     this.links,
     this.scanner,
+    this.lock,
   });
 
   /// The Rust core's answer to "which version are you" (the app's first proof the core is there).
@@ -35,15 +40,27 @@ class JagnarApp extends StatelessWidget {
   /// The camera view for pairing (tests give their own; null: the camera).
   final ScannerView? scanner;
 
+  /// The app lock (null: none, and no Settings).
+  final AppLock? lock;
+
   @override
   Widget build(BuildContext context) {
+    final lock = this.lock;
     return MaterialApp(
       title: 'Jagnar',
       debugShowCheckedModeBanner: false,
       theme: jagnarTheme(Brightness.light),
       darkTheme: jagnarTheme(Brightness.dark),
       themeMode: ThemeMode.system,
-      home: Shell(coreVersion: coreVersion, account: account, machines: machines, links: links, scanner: scanner),
+      builder: lock == null ? null : (context, child) => LockGate(lock: lock, child: child!),
+      home: Shell(
+        coreVersion: coreVersion,
+        account: account,
+        machines: machines,
+        links: links,
+        scanner: scanner,
+        lock: lock,
+      ),
     );
   }
 }
@@ -97,12 +114,14 @@ class Shell extends StatefulWidget {
     required this.machines,
     this.links,
     this.scanner,
+    this.lock,
   });
   final String coreVersion;
   final Account account;
   final Machines machines;
   final Links? links;
   final ScannerView? scanner;
+  final AppLock? lock;
 
   @override
   State<Shell> createState() => _ShellState();
@@ -111,6 +130,7 @@ class Shell extends StatefulWidget {
 class _ShellState extends State<Shell> with WidgetsBindingObserver {
   int _tab = 0;
   late final Links _links = widget.links ?? Links();
+  late final Inbox _inbox = Inbox(_links);
   Picked? _picked;
 
   @override
@@ -125,6 +145,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     widget.machines.removeListener(_machinesChanged);
+    _inbox.dispose();
     if (widget.links == null) _links.dispose();
     super.dispose();
   }
@@ -133,6 +154,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   void _machinesChanged() {
     final list = widget.machines.value;
     _links.keepUp(list);
+    _inbox.keep(list);
     if (_picked != null && !list.any((m) => m.id == _picked!.machine.id)) setState(() => _picked = null);
   }
 
@@ -156,6 +178,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
 
   Future<void> _open(PairedMachine m) async {
     final s = _links.stateOf(m.id);
+    if (s.unpaired) return _forget(m);
     if (s.road == Road.offline) _links.connect(m);
     final picked = _picked?.machine.id == m.id ? _picked!.project.id : null;
     final p = await openProjects(context, m, _links, picked: picked);
@@ -164,6 +187,27 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
       _picked = Picked(m, p);
       _tab = 1;
     });
+  }
+
+  /// A computer that removed this phone: forgotten here, so it can be paired anew.
+  Future<void> _forget(PairedMachine m) async {
+    final name = m.name.isEmpty ? 'This computer' : m.name;
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Forget $name?'),
+        content: Text('$name removed this phone from its paired devices. Forget it here, then pair again to reach it.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(context).pop(false), child: const Text('Keep')),
+          FilledButton(
+            key: const Key('forget-machine'),
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Forget'),
+          ),
+        ],
+      ),
+    );
+    if (yes == true) await widget.machines.forget(m);
   }
 
   Widget _runs() {
@@ -196,6 +240,13 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
               onPressed: () => showAccount(context, widget.account),
             ),
           ),
+          if (widget.lock != null)
+            IconButton(
+              key: const Key('settings-button'),
+              tooltip: 'Settings',
+              icon: const Icon(Icons.settings_outlined),
+              onPressed: () => showSettings(context, widget.lock!),
+            ),
           IconButton(
             tooltip: 'About Jagnar',
             icon: const Icon(Icons.info_outline),
@@ -213,16 +264,32 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
             empty: EmptyState(title: _tabs[0].emptyTitle, text: _tabs[0].emptyText),
           ),
           _runs(),
-          for (final t in _tabs.skip(2)) EmptyState(title: t.emptyTitle, text: t.emptyText),
+          InboxScreen(
+            inbox: _inbox,
+            empty: EmptyState(title: _tabs[2].emptyTitle, text: _tabs[2].emptyText),
+          ),
+          for (final t in _tabs.skip(3)) EmptyState(title: t.emptyTitle, text: t.emptyText),
         ],
       ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _tab,
-        onDestinationSelected: (i) => setState(() => _tab = i),
-        destinations: [
-          for (final t in _tabs)
-            NavigationDestination(icon: Icon(t.icon), selectedIcon: Icon(t.selectedIcon), label: t.label),
-        ],
+      bottomNavigationBar: ListenableBuilder(
+        listenable: _inbox,
+        builder: (context, _) {
+          final waiting = _inbox.waiting;
+          Widget badged(int n, Widget icon) =>
+              n == 2 && waiting > 0 ? Badge(key: const Key('inbox-badge'), label: Text('$waiting'), child: icon) : icon;
+          return NavigationBar(
+            selectedIndex: _tab,
+            onDestinationSelected: (i) => setState(() => _tab = i),
+            destinations: [
+              for (final (n, t) in _tabs.indexed)
+                NavigationDestination(
+                  icon: badged(n, Icon(t.icon)),
+                  selectedIcon: badged(n, Icon(t.selectedIcon)),
+                  label: t.label,
+                ),
+            ],
+          );
+        },
       ),
     );
   }

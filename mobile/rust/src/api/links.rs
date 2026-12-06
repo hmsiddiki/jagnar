@@ -23,13 +23,28 @@ fn shown(r: Road) -> String {
 
 /// Opens the link to the master in `kept` (an open one is closed first); its road comes on `changes`, first at once.
 /// An error says why it could not be opened (no network, the relay or the master not there, this phone removed).
+/// The error goes on the stream, and only there: the bridge runs a streaming function without awaiting it, so a
+/// returned error never reached the app (it stayed on "Connecting…" when this phone was removed) and only showed up
+/// as an uncaught error. The id given back is empty then.
 pub fn link_open(kept: String, changes: StreamSink<LinkChange>) -> Result<String, String> {
-    let id = links::paired(&kept)?.master_id;
+    let id = match links::paired(&kept) {
+        Ok(p) => p.master_id,
+        Err(e) => return Ok(told(&changes, e)),
+    };
     let who = id.clone();
-    links::open(&kept, move |r| {
-        let _ = changes.add(LinkChange { id: who.clone(), road: shown(r) });
-    })?;
+    let sink = changes.clone();
+    if let Err(e) = links::open(&kept, move |r| {
+        let _ = sink.add(LinkChange { id: who.clone(), road: shown(r) });
+    }) {
+        return Ok(told(&changes, e));
+    }
     Ok(id)
+}
+
+/// Puts `why` on `sink` as its error; gives back what a streaming function then returns.
+fn told<T: crate::frb_generated::SseEncode, R: Default>(sink: &StreamSink<T>, why: String) -> R {
+    let _ = sink.add_error(flutter_rust_bridge::for_generated::anyhow::Error::msg(why));
+    R::default()
 }
 
 /// The road of the link to `id`: "direct", "relay" or "closed".
@@ -55,10 +70,17 @@ pub fn link_watch(id: String, cmd: String, args: String, events: StreamSink<Stri
     let args = if args.trim().is_empty() {
         serde_json::json!({})
     } else {
-        serde_json::from_str(&args).map_err(|e| format!("Bad arguments: {e}"))?
+        match serde_json::from_str(&args) {
+            Ok(a) => a,
+            Err(e) => return Ok(told(&events, format!("Bad arguments: {e}"))),
+        }
     };
     let (tx, rx) = std::sync::mpsc::channel::<String>();
-    let answer = links::watch(&id, &cmd, args, move |event| tx.send(serde_json::json!({ "event": event }).to_string()).is_ok())?;
+    let answer =
+        match links::watch(&id, &cmd, args, move |event| tx.send(serde_json::json!({ "event": event }).to_string()).is_ok()) {
+            Ok(a) => a,
+            Err(e) => return Ok(told(&events, e)),
+        };
     if events.add(serde_json::json!({ "answer": answer }).to_string()).is_err() {
         return Ok(());
     }

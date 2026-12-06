@@ -12,6 +12,7 @@ String roadText(LinkState s) => switch (s.road) {
   Road.direct => 'On this network',
   Road.relay => 'Through the relay',
   Road.connecting => 'Connecting…',
+  Road.offline when s.unpaired => 'This computer removed this phone. Forget it here and pair again.',
   Road.offline => s.why == null ? 'Not reachable' : 'Not reachable: ${s.why}',
 };
 

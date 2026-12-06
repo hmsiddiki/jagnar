@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:jagnar/app.dart';
 import 'package:jagnar/src/links.dart';
 import 'package:jagnar/src/machines.dart';
+import 'package:jagnar/src/rust/api/machines.dart' show PairedMachine;
 import 'package:jagnar/src/secrets.dart';
 import 'package:jagnar/src/signin.dart';
 import 'package:material_ui/material_ui.dart';
@@ -36,6 +37,13 @@ class FakeCore {
   Object? runView = const {'run': null, 'running': false};
   final watches = <StreamController<String>>[];
 
+  /// inbox_watch and inbox_list: the Inbox's items by machine id, and the Inbox watches handed out.
+  final inboxItems = <String, List<Map<String, Object?>>>{};
+  final inboxWatches = <String, StreamController<String>>{};
+
+  /// inbox_answer: what the master answers (null: it was answered elsewhere first); unset: the item answered.
+  Object? Function(Map<String, dynamic> args)? inboxAnswer;
+
   Links links() => Links(
     open: (kept) {
       final id = (jsonDecode(kept) as Map<String, dynamic>)['master_id'] as String;
@@ -58,6 +66,9 @@ class FakeCore {
         'files_markdown' => jsonEncode(files.keys.toList()),
         'files_read' => jsonEncode({'text': files[(jsonDecode(args) as Map)['path']] ?? ''}),
         'plan_run_start_kept' || 'plan_run_pause' || 'plan_run_stop' => 'null',
+        'inbox_list' => jsonEncode(inboxItems[id] ?? const []),
+        'inbox_mark_read' || 'inbox_remove' => 'null',
+        'inbox_answer' => jsonEncode(_answer(id, jsonDecode(args) as Map<String, dynamic>)),
         _ => throw 'Unknown command',
       };
     },
@@ -65,10 +76,33 @@ class FakeCore {
     watch: (id, cmd, args) {
       calls.add('$id $cmd');
       final c = StreamController<String>(sync: true);
-      watches.add(c);
-      c.add(jsonEncode({'answer': runView}));
+      if (cmd == 'inbox_watch') {
+        inboxWatches[id] = c;
+        c.add(jsonEncode({'answer': inboxItems[id] ?? const []}));
+      } else {
+        watches.add(c);
+        c.add(jsonEncode({'answer': runView}));
+      }
       return c.stream;
     },
+  );
+
+  Object? _answer(String id, Map<String, dynamic> args) {
+    final given = inboxAnswer;
+    if (given != null) return given(args);
+    final item = (inboxItems[id] ?? const []).where((i) => i['id'] == args['id']).firstOrNull;
+    if (item == null || item['status'] != 'open') return null;
+    final answer = args['answer'] as Map<String, dynamic>;
+    final done = {...item, 'status': 'answered', 'answer': answer, 'answeredBy': args['by'], 'read': true};
+    inboxItems[id] = [for (final i in inboxItems[id]!) i['id'] == args['id'] ? done : i];
+    return done;
+  }
+
+  /// The master tells an Inbox change (null item: read the list again).
+  void inboxChange(String id, Map<String, Object?>? item) => inboxWatches[id]!.add(
+    jsonEncode({
+      'event': {'change': item == null ? 'list' : 'item', 'item': item},
+    }),
   );
 
   void road(String id, String road) => roads[id]!.add(road);
@@ -136,6 +170,37 @@ void main() {
       links.dispose();
     });
 
+    testWidgets('a computer that removed this phone is never tried again, until a new pairing', (tester) async {
+      const removed = 'This device is no longer paired with that computer.';
+      final core = FakeCore()..refuse['m1'] = removed;
+      final links = core.links();
+      final m = fakeMachine('m1', 'Office Mac');
+      links.keepUp([m]);
+      await tester.pump();
+      expect(links.stateOf('m1').unpaired, isTrue);
+      await tester.pump(const Duration(minutes: 5));
+      expect(core.opened.length, 1, reason: 'no tries');
+      links.toBackground();
+      links.toFront([m]);
+      await tester.pump(const Duration(minutes: 1));
+      expect(core.opened.length, 1, reason: 'not even back in front');
+      // Paired anew with the same computer: the new pairing is tried.
+      core.refuse.clear();
+      final again = PairedMachine(
+        id: m.id,
+        name: m.name,
+        relay: m.relay,
+        keptName: m.keptName,
+        kept: m.kept.replaceFirst('p-m1', 'p-m1-new'),
+      );
+      links.keepUp([again]);
+      expect(core.opened.length, 2);
+      core.road('m1', 'relay');
+      await tester.pump();
+      expect(links.stateOf('m1').up, isTrue);
+      links.dispose();
+    });
+
     testWidgets('no tries in the background; back in front every machine without a link is tried at once', (
       tester,
     ) async {
@@ -194,6 +259,24 @@ void main() {
       );
       return (core, machines);
     }
+
+    testWidgets('a computer that removed this phone says so, and tapping it offers to forget it', (tester) async {
+      final (core, machines) = await start(tester);
+      core.road('m1', 'closed');
+      core.refuse['m1'] = 'This device is no longer paired with that computer.';
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pump();
+      expect(find.text('This computer removed this phone. Forget it here and pair again.'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('machine-m1')));
+      await tester.pumpAndSettle();
+      expect(find.text('Forget Office Mac?'), findsOneWidget);
+      expect(core.calls, isNot(contains('m1 projects_list')));
+      await tester.tap(find.byKey(const Key('forget-machine')));
+      await tester.pumpAndSettle();
+      expect(machines.value, isEmpty);
+      expect(core.closed, ['m1']);
+      expect(find.text('No computers yet'), findsOneWidget);
+    });
 
     testWidgets('shows how each machine is reached, and picking a project takes it to Runs', (tester) async {
       final (core, _) = await start(tester);

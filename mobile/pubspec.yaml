@@ -19,6 +19,7 @@ dependencies:
   flutter_secure_storage: ^11.2.0
   flutter_web_auth_2: ^6.1.0
   mobile_scanner: ^7.5.0
+  local_auth: ^3.0.2
 
 dev_dependencies:
   flutter_test:

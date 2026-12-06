@@ -145,6 +145,13 @@ pub fn try_send(slot: &Slot, line: &[u8]) -> bool {
     }
 }
 
+/// Ends the session's direct link, if one is up: its reader stops, so nothing more comes in on it.
+pub fn close_slot(slot: &Slot) {
+    if let Some(o) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        o.close();
+    }
+}
+
 pub fn is_up(slot: &Slot) -> bool {
     slot.lock().unwrap_or_else(|e| e.into_inner()).is_some()
 }

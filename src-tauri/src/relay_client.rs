@@ -1130,6 +1130,16 @@ struct LiveSession {
 }
 
 #[cfg(not(phone_core))]
+impl LiveSession {
+    /// The session is over: its direct link ends too (its reader holds the session's input, so a link left up would
+    /// still hand lines in). Gives the device's name for the log.
+    fn end(self) -> String {
+        crate::direct::close_slot(&self.direct);
+        self.device
+    }
+}
+
+#[cfg(not(phone_core))]
 #[derive(Default)]
 struct Inner {
     config: Config,
@@ -1509,7 +1519,7 @@ impl RelayMaster {
                         }
                         i.connected = false;
                         i.error = e;
-                        i.sessions.drain().map(|(_, l)| l.device).collect()
+                        i.sessions.drain().map(|(_, l)| l.end()).collect()
                     };
                     for device in ended {
                         self.log(&device, "disconnected");
@@ -1828,7 +1838,9 @@ impl RelayMaster {
                     }
                     Err(_) => {
                         // A message that does not open: end the session.
-                        i.sessions.remove(&session);
+                        if let Some(l) = i.sessions.remove(&session) {
+                            l.end();
+                        }
                         let _ = tx.send(Msg::Close { session });
                     }
                 }
@@ -1841,7 +1853,7 @@ impl RelayMaster {
                     .sessions
                     .remove(&session);
                 if let Some(s) = ended {
-                    self.log(&s.device, "disconnected");
+                    self.log(&s.end(), "disconnected");
                 }
             }
             _ => {}
@@ -1882,12 +1894,28 @@ impl RelayMaster {
             .map_err(|_| "Not connected to the relay.".into())
     }
 
+    /// Removes a paired device (a lost phone): it can never open a session again, and the sessions it has open now
+    /// end at once, over the relay and on a direct link alike.
     pub fn remove_device(&self, pairing: &str) {
         let mut i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         i.config.devices.retain(|d| d.pairing != pairing);
         let c = i.config.clone();
+        let open: Vec<u64> = i
+            .sessions
+            .iter()
+            .filter(|(_, l)| l.pairing == pairing)
+            .map(|(s, _)| *s)
+            .collect();
+        let ended: Vec<(u64, String)> = open
+            .into_iter()
+            .filter_map(|s| i.sessions.remove(&s).map(|l| (s, l.end())))
+            .collect();
         drop(i);
         self.save(&c);
+        for (s, device) in ended {
+            let _ = self.send(Msg::Close { session: s });
+            self.log(&device, "removed from this computer");
+        }
     }
 
     /// Gives a paired device the name the owner picked (a phone pairs as its model; "Kitchen phone" may read better).
@@ -1918,7 +1946,7 @@ impl RelayMaster {
     pub fn stop_sessions(&self) {
         let ended: Vec<(u64, String)> = {
             let mut i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            i.sessions.drain().map(|(s, l)| (s, l.device)).collect()
+            i.sessions.drain().map(|(s, l)| (s, l.end())).collect()
         };
         for (s, device) in ended {
             let _ = self.send(Msg::Close { session: s });
@@ -2707,6 +2735,117 @@ mod tests {
                 }
             }
         }
+        rm.configure(&relay, "Home PC", false, master).unwrap();
+    }
+
+    /// A lost phone: removing it from the paired devices ends its open session at once, over the relay and on its
+    /// direct link (whose reader held the session's input, so before this it could still send calls), and it can
+    /// never open one again; another paired device keeps working.
+    #[test]
+    fn a_removed_device_is_cut_off_at_once_on_both_roads() {
+        let relay = crate::relay_server::start_local().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let master = crate::master::Master::open(data.path()).unwrap().shared();
+        let rm = RelayMaster::open(data.path());
+        rm.configure(&relay, "Home PC", true, master.clone())
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !rm.status().connected {
+            assert!(
+                Instant::now() < deadline,
+                "the master did not reach the relay"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let pair_one = |name: &str| {
+            let code = rm.pair_start().unwrap();
+            std::thread::sleep(Duration::from_millis(200));
+            pair(&relay, &code, name).unwrap()
+        };
+        let phone = pair_one("Lost phone");
+        let laptop = pair_one("Laptop");
+        let answered = |c: &mut Conversation, id: u64| {
+            c.send_line(&format!(r#"{{"id":{id},"cmd":"projects_list","args":{{}}}}"#))
+                .unwrap();
+            let until = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < until {
+                if let Some(line) = c.poll_line().unwrap() {
+                    let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+                    if v["id"] == id {
+                        return;
+                    }
+                }
+            }
+            panic!("no answer to {id}");
+        };
+
+        // The phone's session, moved onto a direct link.
+        let mut c = open_session(&phone).unwrap();
+        c.send_line(crate::direct::ASK).unwrap();
+        let offer = loop {
+            assert!(Instant::now() < deadline + Duration::from_secs(10), "no offer");
+            if let Some(line) = c.poll_line().unwrap()
+                && let Some(o) = line.strip_prefix(crate::direct::OFFER)
+            {
+                break serde_json::from_str::<crate::direct::Offer>(o).unwrap();
+            }
+        };
+        let key: [u8; 32] = unb64(&phone.key).unwrap().try_into().unwrap();
+        let slot = crate::direct::Slot::default();
+        let (heard_tx, heard) = channel::<Vec<u8>>();
+        let (end_tx, ended) = channel::<()>();
+        crate::direct::connect(
+            &offer,
+            &key,
+            &phone.pairing,
+            c.session(),
+            &slot,
+            move |l| {
+                let _ = heard_tx.send(l);
+            },
+            move || {
+                let _ = end_tx.send(());
+            },
+        )
+        .unwrap();
+        assert!(crate::direct::try_send(
+            &slot,
+            br#"{"id":1,"cmd":"projects_list","args":{}}"#
+        ));
+        heard.recv_timeout(Duration::from_secs(10)).unwrap();
+        let mut other = open_session(&laptop).unwrap();
+        answered(&mut other, 1);
+        assert_eq!(rm.status().sessions.len(), 2);
+
+        rm.remove_device(&phone.pairing);
+
+        // Both roads end for the phone, at once.
+        ended
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the direct link stayed up");
+        let until = Instant::now() + Duration::from_secs(10);
+        let relay_ended = loop {
+            match c.poll_line() {
+                Err(_) => break true,
+                Ok(_) if Instant::now() > until => break false,
+                Ok(_) => {}
+            }
+        };
+        assert!(relay_ended, "the relay session stayed open");
+        // A call on the old direct link gets nowhere (the link is gone from the slot or the send fails).
+        let _ = crate::direct::try_send(&slot, br#"{"id":2,"cmd":"projects_list","args":{}}"#);
+        assert!(heard.recv_timeout(Duration::from_millis(500)).is_err());
+        // It cannot come back with its old pairing.
+        assert!(open_session(&phone).is_err());
+        assert!(rm.status().devices.iter().all(|d| d.0 != phone.pairing));
+        assert!(
+            rm.activity()
+                .iter()
+                .any(|a| a.device == "Lost phone" && a.what == "removed from this computer")
+        );
+        // The laptop goes on.
+        assert_eq!(rm.status().sessions.len(), 1);
+        answered(&mut other, 2);
         rm.configure(&relay, "Home PC", false, master).unwrap();
     }
 

@@ -6,6 +6,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter_rust_bridge/flutter_rust_bridge.dart' show AnyhowException;
 import 'package:material_ui/material_ui.dart';
 
 import 'rust/api/links.dart' as core;
@@ -22,6 +23,10 @@ class LinkState {
   final String? why;
 
   bool get up => road == Road.direct || road == Road.relay;
+
+  /// The computer removed this phone from its paired devices (a lost phone): it is never tried again, only a new
+  /// pairing reaches it. The master's own words, which every Jagnar master sends for a pairing it does not know.
+  bool get unpaired => road == Road.offline && (why?.contains('no longer paired') ?? false);
 }
 
 /// A project on a machine, as its master lists it.
@@ -68,13 +73,20 @@ typedef CloseLink = void Function(String id);
 /// Calls a streaming command on a machine's link: JSON text items, first `{"answer": …}`, then `{"event": …}` each.
 typedef WatchLink = Stream<String> Function(String id, String cmd, String args);
 
-Stream<String> openWithCore(String kept) => core.linkOpen(kept: kept).map((c) => c.road);
+/// The core's errors on a stream come wrapped (and may carry a backtrace); the app shows only their words.
+final _plainErrors = StreamTransformer<String, String>.fromHandlers(
+  handleError: (e, st, sink) =>
+      sink.addError(e is AnyhowException ? e.message.split('\n\nStack backtrace').first.trim() : e, st),
+);
+
+Stream<String> openWithCore(String kept) => core.linkOpen(kept: kept).map((c) => c.road).transform(_plainErrors);
 
 Future<String> callWithCore(String id, String cmd, String args) => core.linkCall(id: id, cmd: cmd, args: args);
 
 void closeWithCore(String id) => core.linkClose(id: id);
 
-Stream<String> watchWithCore(String id, String cmd, String args) => core.linkWatch(id: id, cmd: cmd, args: args);
+Stream<String> watchWithCore(String id, String cmd, String args) =>
+    core.linkWatch(id: id, cmd: cmd, args: args).transform(_plainErrors);
 
 /// The waits before trying a lost machine again: 5 s, 15 s, 30 s, then every minute.
 Duration retryWait(int tries) => Duration(seconds: const [5, 15, 30, 60][tries.clamp(0, 3)]);
@@ -148,7 +160,7 @@ class Links extends ChangeNotifier {
   /// Offline, and tried again later while the app is in front.
   void _lost(String id, String why) {
     _set(id, LinkState(Road.offline, why));
-    if (!_front || _gone) return;
+    if (!_front || _gone || stateOf(id).unpaired) return;
     final tries = _tries[id] ?? 0;
     _tries[id] = tries + 1;
     _retries.remove(id)?.cancel();
@@ -168,7 +180,9 @@ class Links extends ChangeNotifier {
     }
     for (final m in machines) {
       final s = stateOf(m.id);
-      if (!s.up && s.road != Road.connecting) connect(m);
+      // A removed phone paired anew with the same computer has a new pairing: that one is tried.
+      final repaired = s.unpaired && _kept[m.id]?.kept != m.kept;
+      if (!s.up && s.road != Road.connecting && (!s.unpaired || repaired)) connect(m);
       _kept[m.id] = m;
     }
   }
