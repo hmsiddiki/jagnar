@@ -154,6 +154,12 @@ fn main() {
             &settings,
         ),
         "mic-level" => mic_level_cmd(&rest),
+        // RAM: the memory the helper keeps after its big models are let go (measuring only).
+        "memtest" => memtest(
+            &need_models(),
+            &lang.clone().unwrap_or_else(|| "en".into()),
+            extended,
+        ),
         "match" => match_cmd(&need_models(), choices.as_deref(), &rest.join(" ")),
         _ => Err(format!(
             "unknown command {cmd:?} (version, devices, status, setup, run, say, hear, mic-level, match)"
@@ -162,6 +168,45 @@ fn main() {
     if let Err(e) = result {
         fail(&e);
     }
+}
+
+/// The process's private memory in MB (Windows; 0 elsewhere).
+fn private_mb() -> u64 {
+    #[cfg(windows)]
+    if let Ok(o) = std::process::Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-Command",
+            &format!(
+                "[math]::Round((Get-Process -Id {}).PrivateMemorySize64/1MB)",
+                std::process::id()
+            ),
+        ])
+        .output()
+    {
+        return String::from_utf8_lossy(&o.stdout)
+            .trim()
+            .parse()
+            .unwrap_or(0);
+    }
+    0
+}
+
+/// Loads the listener and the voice, lets them go, twice, and says the memory at each step.
+fn memtest(models: &std::path::Path, lang: &str, extended: bool) -> Result<(), String> {
+    let step = |what: &str| run::emit(json!({"ev": "mem", "at": what, "mb": private_mb()}));
+    step("start");
+    for round in 1..=2 {
+        let ears = engine::Ears::new(models, lang, extended)?;
+        let mouth = engine::Mouth::new(models)?;
+        let _ = mouth.say("Hello there, this is a memory test.", 0, 1.0, "en");
+        step(&format!("round {round}: loaded"));
+        drop(ears);
+        drop(mouth);
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        step(&format!("round {round}: let go"));
+    }
+    Ok(())
 }
 
 fn mic_level_cmd(rest: &[String]) -> Result<(), String> {

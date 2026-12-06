@@ -40,11 +40,10 @@ impl WarmEars {
         }
     }
 
-    /// The listener when it is in memory (not loaded for this).
-    pub fn loaded(&mut self) -> Option<&Ears> {
-        if self.ears.is_some() {
-            self.used = Instant::now();
-        }
+    /// The listener when it is in memory (not loaded for this). Not counted as use: the wake check runs on every bit
+    /// of speech in the room, and counting it kept the listener (~650-930 MB) in memory forever wherever people talk
+    /// (RAM, 2026-12-06: 1.6 GB held after hours of waiting). Only a talk (`get`) keeps it warm.
+    pub fn loaded(&self) -> Option<&Ears> {
         self.ears.as_ref()
     }
 
