@@ -11,7 +11,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// At start: the kept items the app read from its secret store (those named `account:…`), and the stream on which
-/// every change comes back to be written there.
+/// every change comes back to be written there. Its first item has an empty name: the core is ready (the app waits
+/// for it before asking anything, so a renewed sign-in always has somewhere to go).
 Stream<KeptChange> accountKeep({required List<KeptItem> kept}) =>
     RustLib.instance.api.crateApiAccountAccountKeep(kept: kept);
 

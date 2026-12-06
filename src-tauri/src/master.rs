@@ -425,6 +425,10 @@ impl Master {
                 self.relay.remove_device(&s(args, "pairing"));
                 Ok(Value::Null)
             }
+            "relay_device_rename" => self
+                .relay
+                .rename_device(&s(args, "pairing"), &s(args, "name"))
+                .map(|_| Value::Null),
             "relay_stop" => {
                 self.relay.stop_sessions();
                 Ok(Value::Null)

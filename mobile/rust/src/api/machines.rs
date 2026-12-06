@@ -18,11 +18,20 @@ pub struct PairedMachine {
     pub kept: String,
 }
 
+/// A relay address as the app shows and passes it: empty for Jagnar's own relay.
+fn shown_relay(relay: &str) -> String {
+    if relay.trim().trim_end_matches('/') == crate::relay_client::DEFAULT_RELAY {
+        String::new()
+    } else {
+        relay.to_string()
+    }
+}
+
 fn machine(p: &Paired) -> Result<PairedMachine, String> {
     Ok(PairedMachine {
         id: p.master_id.clone(),
         name: p.master_name.clone(),
-        relay: p.relay.clone(),
+        relay: shown_relay(&p.relay),
         kept_name: format!("{KEPT_PREFIX}{}", p.master_id),
         kept: serde_json::to_string(p).map_err(|e| e.to_string())?,
     })
@@ -35,6 +44,20 @@ pub fn pair_machine(
     phone_name: String,
 ) -> Result<PairedMachine, String> {
     machine(&crate::master::pair(&relay, &code, &phone_name)?)
+}
+
+/// What a scanned QR code or a typed code says: the relay to pair through and the code (step 5).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PairLink {
+    pub relay: String,
+    pub code: String,
+}
+
+/// Reads a master's pairing QR code (`jagnar://pair?code=…[&relay=…]`) or a code typed alone (Jagnar's relay).
+#[flutter_rust_bridge::frb(sync)]
+pub fn read_pair_link(text: String) -> Result<PairLink, String> {
+    let (relay, code) = crate::relay_client::read_pair_link(&text)?;
+    Ok(PairLink { relay: shown_relay(&relay), code })
 }
 
 /// A kept pairing read back (at start); an error when the text is not a whole pairing.
@@ -68,5 +91,18 @@ mod tests {
         assert!(read_kept_machine("not json".into()).is_err());
         let half = m.kept.replace("a2V5", "");
         assert!(read_kept_machine(half).is_err());
+    }
+
+    #[test]
+    fn a_scanned_or_typed_code_reads_as_relay_and_code() {
+        let own = crate::relay_client::pair_link("wss://relay.example.org:8443", "K7QF-29MX-T4HD");
+        assert_eq!(
+            read_pair_link(own).unwrap(),
+            PairLink { relay: "wss://relay.example.org:8443".into(), code: "K7QF-29MX-T4HD".into() }
+        );
+        let typed = read_pair_link(" k7qf 29mx t4hd ".into()).unwrap();
+        assert_eq!(typed.code, "K7QF-29MX-T4HD");
+        assert_eq!(typed.relay, "", "Jagnar's own relay is given as no address");
+        assert!(read_pair_link("https://example.com/x".into()).is_err());
     }
 }

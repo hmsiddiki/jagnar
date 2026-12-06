@@ -27,6 +27,8 @@ export interface RelayStatus {
   /** h4: direct = its answers go over a direct link on the home network now (missing from older masters). */
   sessions: { session: number; device: string; since: number; direct?: boolean }[];
   code: [string, number] | null;
+  /** Mobile step 5: the waiting code as a link the phone scans (jagnar://pair?…); missing from older masters. */
+  pair_link?: string;
   error: string;
   /** 24rl R3: the road the link took: "own port" (the relay's own TLS port) or "443"; missing from older masters. */
   road?: string;
@@ -240,6 +242,17 @@ class RemoteAccessStore {
   async removeDevice(pairing: string): Promise<void> {
     await callMaster(target(), "relay_device_remove", { pairing }).catch((e) => (this.error = errorText(e)));
     this.status = await callMaster<RelayStatus>(target(), "relay_status", {}).catch(() => this.status);
+  }
+
+  /** Gives a paired device another name; false (and the reason in `error`) when the master refused it. */
+  async renameDevice(pairing: string, name: string): Promise<boolean> {
+    this.error = "";
+    const ok = await callMaster(target(), "relay_device_rename", { pairing, name }).then(
+      () => true,
+      (e) => ((this.error = errorText(e)), false),
+    );
+    this.status = await callMaster<RelayStatus>(target(), "relay_status", {}).catch(() => this.status);
+    return ok;
   }
 
   /** Ends every remote connection now. */

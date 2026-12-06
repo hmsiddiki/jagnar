@@ -690,6 +690,67 @@ pub fn clean_name(name: &str) -> String {
         .to_string()
 }
 
+/// The pairing link a master's screen shows as a QR code: `jagnar://pair?code=K7QF-29MX-T4HD`, with `&relay=<address>`
+/// when the master uses a relay other than Jagnar's. A phone reads it with `read_pair_link`.
+pub fn pair_link(relay: &str, code: &str) -> String {
+    let mut link = format!("jagnar://pair?code={code}");
+    let relay = relay.trim();
+    if !relay.is_empty() && relay != DEFAULT_RELAY {
+        link.push_str("&relay=");
+        for b in relay.bytes() {
+            match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => link.push(b as char),
+                _ => link.push_str(&format!("%{b:02X}")),
+            }
+        }
+    }
+    link
+}
+
+/// A scanned or typed pairing: a pairing link, or the code alone. Gives the relay address to use (Jagnar's when none
+/// is given) and the code as the master shows it.
+pub fn read_pair_link(text: &str) -> Result<(String, String), String> {
+    let t = text.trim();
+    // Any case: a scheme is case-blind, and a phone keyboard may capitalise a typed or pasted link.
+    const START: &str = "jagnar://pair?";
+    let query = t.get(..START.len()).filter(|s| s.eq_ignore_ascii_case(START)).map(|_| &t[START.len()..]);
+    let Some(query) = query else {
+        if t.contains("://") {
+            return Err("This QR code is not a Jagnar pairing code.".into());
+        }
+        return Ok((DEFAULT_RELAY.to_string(), Code::parse(t)?.shown()));
+    };
+    let (mut code, mut relay) = (None, String::new());
+    for part in query.split('&') {
+        let (k, v) = part.split_once('=').unwrap_or((part, ""));
+        let mut bytes = Vec::with_capacity(v.len());
+        let raw = v.as_bytes();
+        let mut i = 0;
+        while i < raw.len() {
+            if raw[i] == b'%'
+                && i + 2 < raw.len()
+                && raw[i + 1].is_ascii_hexdigit()
+                && raw[i + 2].is_ascii_hexdigit()
+                && let Ok(b) = u8::from_str_radix(&v[i + 1..i + 3], 16)
+            {
+                bytes.push(b);
+                i += 3;
+                continue;
+            }
+            bytes.push(raw[i]);
+            i += 1;
+        }
+        let v = String::from_utf8(bytes).map_err(|_| "The pairing link is garbled.".to_string())?;
+        match k.to_ascii_lowercase().as_str() {
+            "code" => code = Some(Code::parse(&v)?.shown()),
+            "relay" => relay = v,
+            _ => {}
+        }
+    }
+    let code = code.ok_or("The pairing link has no code.")?;
+    Ok((check_relay_url(&relay)?, code))
+}
+
 /// Pairs with the computer showing `code`.
 pub fn pair(relay: &str, code: &str, my_name: &str) -> Result<Paired, String> {
     let code = Code::parse(code)?;
@@ -1024,6 +1085,8 @@ pub struct Status {
     pub sessions: Vec<Live>,
     /// A pairing code waiting, with seconds left.
     pub code: Option<(String, u64)>,
+    /// The waiting code as a pairing link, for the QR code a phone scans (empty when no code waits).
+    pub pair_link: String,
     pub error: String,
     /// 24rl R3: the road the link to the relay took (OWN_PORT or THROUGH_SAVED; empty before the first link).
     pub road: String,
@@ -1284,6 +1347,12 @@ impl RelayMaster {
                 .as_ref()
                 .filter(|p| p.until > now)
                 .map(|p| (p.code.shown(), (p.until - now).as_secs())),
+            pair_link: i
+                .pending
+                .as_ref()
+                .filter(|p| p.until > now)
+                .map(|p| pair_link(&i.config.relay, &p.code.shown()))
+                .unwrap_or_default(),
             error: i.error.clone(),
             road: road_of(&i.config.relay).last,
             // A count from another UTC day is gone (the relay starts each day at nothing).
@@ -1821,6 +1890,30 @@ impl RelayMaster {
         self.save(&c);
     }
 
+    /// Gives a paired device the name the owner picked (a phone pairs as its model; "Kitchen phone" may read better).
+    /// Sessions open from now on show the new name.
+    pub fn rename_device(&self, pairing: &str, name: &str) -> Result<(), String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("A device needs a name.".into());
+        }
+        if name.chars().count() > 60 {
+            return Err("That name is too long (60 letters at most).".into());
+        }
+        let mut i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let d = i
+            .config
+            .devices
+            .iter_mut()
+            .find(|d| d.pairing == pairing)
+            .ok_or("That device is not paired any more.")?;
+        d.name = name.to_string();
+        let c = i.config.clone();
+        drop(i);
+        self.save(&c);
+        Ok(())
+    }
+
     /// Ends every remote session now (the "Stop" button).
     pub fn stop_sessions(&self) {
         let ended: Vec<(u64, String)> = {
@@ -1849,6 +1942,36 @@ const QUIET: [&str; 6] = [
 #[cfg(all(test, not(phone_core)))]
 mod tests {
     use super::*;
+
+    /// The QR code's pairing link: the code alone on Jagnar's relay, the relay written in otherwise; a phone reads
+    /// back the same relay and code, and also takes the code typed alone.
+    #[test]
+    fn a_pairing_link_reads_back_as_the_relay_and_code() {
+        let code = Code::new().unwrap().shown();
+        let plain = pair_link(DEFAULT_RELAY, &code);
+        assert_eq!(plain, format!("jagnar://pair?code={code}"));
+        assert_eq!(pair_link("", &code), plain);
+        assert_eq!(read_pair_link(&plain).unwrap(), (DEFAULT_RELAY.to_string(), code.clone()));
+
+        let own = format!("wss://relay.example.org:8443/x#pin={}", "a".repeat(43));
+        let own = own.as_str();
+        let link = pair_link(own, &code);
+        let query = link.split_once('?').unwrap().1;
+        assert!(!query.contains(':') && !query.contains('#'), "{link}");
+        let (relay, back) = read_pair_link(&link).unwrap();
+        assert_eq!((relay.as_str(), back.as_str()), (check_relay_url(own).unwrap().as_str(), code.as_str()));
+
+        let typed = code.to_lowercase().replace('-', " ");
+        assert_eq!(read_pair_link(&format!("  {typed} ")).unwrap(), (DEFAULT_RELAY.to_string(), code.clone()));
+        // A keyboard that capitalises what is typed or pasted (as a phone's code field may) still gives the link.
+        let shouted = link.replacen("jagnar://pair", "Jagnar://PAIR", 1).replacen("code=", "CODE=", 1);
+        assert_eq!(read_pair_link(&shouted).unwrap(), (relay.clone(), code.clone()));
+        assert!(read_pair_link("https://example.com/?code=x").is_err());
+        assert!(read_pair_link("jagnar://pair?relay=wss%3A%2F%2Fa.b").is_err());
+        assert!(read_pair_link("jagnar://pair?code=K7QF").is_err());
+        assert!(read_pair_link(&format!("jagnar://pair?code={code}&relay=%E2%82")).is_err());
+        assert!(read_pair_link(&format!("jagnar://pair?code={code}&relay=%zz%")).is_err());
+    }
 
     #[test]
     fn a_link_notices_that_this_computer_changed_network() {
@@ -1975,9 +2098,16 @@ mod tests {
         assert!(ended);
         assert!(rm.status().sessions.is_empty());
 
+        // Renaming the device: the list shows the new name; an empty name or a removed device is refused.
+        rm.rename_device(&paired.pairing, "  Owner's phone ").unwrap();
+        assert!(rm.status().devices.iter().any(|d| d.0 == paired.pairing && d.1 == "Owner's phone"));
+        assert!(rm.rename_device(&paired.pairing, " ").is_err());
+        assert!(rm.rename_device(&paired.pairing, &"x".repeat(61)).is_err());
+
         // Removing the device: it can no longer connect.
         rm.remove_device(&paired.pairing);
         assert!(open_session(&paired).is_err());
+        assert!(rm.rename_device(&paired.pairing, "Gone").is_err());
         rm.configure(&relay, "Home PC", false, master).unwrap();
     }
 

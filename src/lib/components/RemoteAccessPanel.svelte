@@ -9,6 +9,7 @@
   import { ago } from "$lib/stores/git.svelte";
   import { placeTitle, shownPlace } from "$lib/remote";
   import { switcher } from "$lib/stores/switcher.svelte";
+  import { qrShape } from "$lib/qr";
 
   let relay = $state(settings.value.remoteAccess.relay);
   let name = $state(settings.value.remoteAccess.name);
@@ -35,6 +36,29 @@
     });
     if (ok) await remoteAccess.removeDevice(pairing);
   }
+
+  /** The device being renamed (its pairing) and the name typed so far. */
+  let renaming = $state<string | null>(null);
+  let newName = $state("");
+
+  function startRename(pairing: string, deviceName: string) {
+    renaming = pairing;
+    newName = deviceName;
+  }
+
+  async function saveRename() {
+    const pairing = renaming;
+    if (!pairing) return;
+    if (await remoteAccess.renameDevice(pairing, newName)) renaming = null;
+  }
+
+  function focusAll(el: HTMLInputElement) {
+    el.focus();
+    el.select();
+  }
+
+  /** The pairing code as a QR code the phone app scans (masters before mobile step 5 give no link). */
+  let qr = $derived(st?.code && st.pair_link ? qrShape(st.pair_link) : null);
 
   async function openLog() {
     showLog = !showLog;
@@ -114,6 +138,15 @@
           >
         {/if}
       </div>
+      {#if qr}
+        <div class="qr">
+          <svg viewBox="0 0 {qr.size} {qr.size}" width="168" height="168" role="img" aria-label="Pairing QR code">
+            <rect width={qr.size} height={qr.size} fill="#fff" />
+            <path d={qr.d} fill="#000" />
+          </svg>
+          <span class="muted">On a phone: open the Jagnar app, Machines, Pair a computer, and scan this.</span>
+        </div>
+      {/if}
 
       {#if st.sessions.length}
         <div class="live">
@@ -128,9 +161,26 @@
       <h4>Paired devices</h4>
       {#each st.devices as [pairing, deviceName, added] (pairing)}
         <div class="device">
-          <span>{deviceName}</span>
-          <span class="muted">paired {ago(added)}</span>
-          <button type="button" class="link" onclick={() => removeDevice(pairing, deviceName)}>Remove</button>
+          {#if renaming === pairing}
+            <input
+              class="rename"
+              aria-label="Device name"
+              maxlength="60"
+              bind:value={newName}
+              use:focusAll
+              onkeydown={(e) => {
+                if (e.key === "Enter") void saveRename();
+                else if (e.key === "Escape") renaming = null;
+              }}
+            />
+            <button type="button" class="link" onclick={saveRename}>Save</button>
+            <button type="button" class="link" onclick={() => (renaming = null)}>Cancel</button>
+          {:else}
+            <span>{deviceName}</span>
+            <span class="muted">paired {ago(added)}</span>
+            <button type="button" class="link" onclick={() => startRename(pairing, deviceName)}>Rename</button>
+            <button type="button" class="link" onclick={() => removeDevice(pairing, deviceName)}>Remove</button>
+          {/if}
         </div>
       {:else}
         <p class="muted">None yet.</p>
@@ -283,6 +333,29 @@
     gap: 10px;
     align-items: baseline;
     padding: 3px 0;
+  }
+
+  .rename {
+    width: 200px;
+    padding: 2px 6px;
+    font: inherit;
+    color: var(--qx-text);
+    background: var(--qx-bg-window);
+    border: 1px solid var(--qx-border);
+    border-radius: 4px;
+  }
+
+  .qr {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+    margin: 6px 0;
+  }
+
+  /* The code keeps its white quiet border in dark themes too: cameras need light around it. */
+  .qr svg {
+    flex: none;
+    border-radius: 4px;
   }
 
   .link {

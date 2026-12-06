@@ -67,7 +67,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => 1136247537;
+  int get rustContentHash => 1910703356;
 
   static const kDefaultExternalLibraryLoaderConfig = ExternalLibraryLoaderConfig(
     stem: 'jagnar_phone',
@@ -111,6 +111,8 @@ abstract class RustLibApi extends BaseApi {
   });
 
   PairedMachine crateApiMachinesReadKeptMachine({required String kept});
+
+  PairLink crateApiMachinesReadPairLink({required String text});
 
   String crateApiCoreReadPairingCode({required String typed});
 }
@@ -426,13 +428,33 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "read_kept_machine", argNames: ["kept"]);
 
   @override
+  PairLink crateApiMachinesReadPairLink({required String text}) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(text, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 16)!;
+        },
+        codec: SseCodec(decodeSuccessData: sse_decode_pair_link, decodeErrorData: sse_decode_String),
+        constMeta: kCrateApiMachinesReadPairLinkConstMeta,
+        argValues: [text],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMachinesReadPairLinkConstMeta =>
+      const TaskConstMeta(debugName: "read_pair_link", argNames: ["text"]);
+
+  @override
   String crateApiCoreReadPairingCode({required String typed}) {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(typed, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 16)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 17)!;
         },
         codec: SseCodec(decodeSuccessData: sse_decode_String, decodeErrorData: sse_decode_String),
         constMeta: kCrateApiCoreReadPairingCodeConstMeta,
@@ -501,6 +523,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   String? dco_decode_opt_String(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_String(raw);
+  }
+
+  @protected
+  PairLink dco_decode_pair_link(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2) throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return PairLink(relay: dco_decode_String(arr[0]), code: dco_decode_String(arr[1]));
   }
 
   @protected
@@ -623,6 +653,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  PairLink sse_decode_pair_link(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_relay = sse_decode_String(deserializer);
+    var var_code = sse_decode_String(deserializer);
+    return PairLink(relay: var_relay, code: var_code);
+  }
+
+  @protected
   PairedMachine sse_decode_paired_machine(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_id = sse_decode_String(deserializer);
@@ -735,6 +773,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     if (self != null) {
       sse_encode_String(self, serializer);
     }
+  }
+
+  @protected
+  void sse_encode_pair_link(PairLink self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.relay, serializer);
+    sse_encode_String(self.code, serializer);
   }
 
   @protected

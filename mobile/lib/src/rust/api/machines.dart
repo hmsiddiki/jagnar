@@ -7,16 +7,35 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `machine`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `eq`, `fmt`
+// These functions are ignored because they are not marked as `pub`: `machine`, `shown_relay`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `eq`, `eq`, `fmt`, `fmt`
 
 /// Pairs this phone with a master by the code it shows (`relay` empty: Jagnar's own relay).
 Future<PairedMachine> pairMachine({required String relay, required String code, required String phoneName}) =>
     RustLib.instance.api.crateApiMachinesPairMachine(relay: relay, code: code, phoneName: phoneName);
 
+/// Reads a master's pairing QR code (`jagnar://pair?code=…[&relay=…]`) or a code typed alone (Jagnar's relay).
+PairLink readPairLink({required String text}) => RustLib.instance.api.crateApiMachinesReadPairLink(text: text);
+
 /// A kept pairing read back (at start); an error when the text is not a whole pairing.
 PairedMachine readKeptMachine({required String kept}) =>
     RustLib.instance.api.crateApiMachinesReadKeptMachine(kept: kept);
+
+/// What a scanned QR code or a typed code says: the relay to pair through and the code (step 5).
+class PairLink {
+  final String relay;
+  final String code;
+
+  const PairLink({required this.relay, required this.code});
+
+  @override
+  int get hashCode => relay.hashCode ^ code.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PairLink && runtimeType == other.runtimeType && relay == other.relay && code == other.code;
+}
 
 /// A paired machine: what the app shows, and `kept`, the whole pairing (key included) for its secret store.
 class PairedMachine {

@@ -53,6 +53,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String? dco_decode_opt_String(dynamic raw);
 
   @protected
+  PairLink dco_decode_pair_link(dynamic raw);
+
+  @protected
   PairedMachine dco_decode_paired_machine(dynamic raw);
 
   @protected
@@ -93,6 +96,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   String? sse_decode_opt_String(SseDeserializer deserializer);
+
+  @protected
+  PairLink sse_decode_pair_link(SseDeserializer deserializer);
 
   @protected
   PairedMachine sse_decode_paired_machine(SseDeserializer deserializer);
@@ -138,6 +144,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_String(String? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_pair_link(PairLink self, SseSerializer serializer);
 
   @protected
   void sse_encode_paired_machine(PairedMachine self, SseSerializer serializer);

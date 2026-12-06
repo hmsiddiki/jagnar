@@ -11,13 +11,40 @@ typedef ReadKept = core.PairedMachine Function(String kept);
 
 core.PairedMachine readKept(String kept) => core.readKeptMachine(kept: kept);
 
+/// Pairs with a master through a relay by the code it shows; tests hand in their own.
+typedef PairWith = Future<core.PairedMachine> Function(String relay, String code, String phoneName);
+
+Future<core.PairedMachine> pairWithCore(String relay, String code, String phoneName) =>
+    core.pairMachine(relay: relay, code: code, phoneName: phoneName);
+
+/// Reads a scanned QR code or a typed code as the relay and the code (an error says why it is not one).
+typedef ReadLink = core.PairLink Function(String text);
+
+core.PairLink readLinkWithCore(String text) => core.readPairLink(text: text);
+
 class Machines extends ValueNotifier<List<core.PairedMachine>> {
-  Machines(this._secrets, {ReadKept? read, List<core.PairedMachine> initial = const []})
-    : _read = read ?? readKept,
-      super(List.unmodifiable(initial));
+  Machines(
+    this._secrets, {
+    ReadKept? read,
+    PairWith? pair,
+    ReadLink? readLink,
+    List<core.PairedMachine> initial = const [],
+  }) : _read = read ?? readKept,
+       _pair = pair ?? pairWithCore,
+       readLink = readLink ?? readLinkWithCore,
+       super(List.unmodifiable(initial));
 
   final Secrets _secrets;
   final ReadKept _read;
+  final PairWith _pair;
+  final ReadLink readLink;
+
+  /// Pairs this phone with a computer and keeps the pairing; gives the machine paired with.
+  Future<core.PairedMachine> pair(core.PairLink link, String phoneName) async {
+    final m = await _pair(link.relay, link.code, phoneName.trim());
+    await keep(m);
+    return m;
+  }
 
   /// The kept pairings, by name. One that cannot be read is left where it is (and not shown).
   Future<void> load() async {

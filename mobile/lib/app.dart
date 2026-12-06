@@ -5,17 +5,21 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'src/machines.dart';
+import 'src/pairing.dart';
 import 'src/rust/api/machines.dart' show PairedMachine;
 import 'src/signin.dart';
 import 'theme.dart';
 
 class JagnarApp extends StatelessWidget {
-  const JagnarApp({super.key, required this.coreVersion, required this.account, required this.machines});
+  const JagnarApp({super.key, required this.coreVersion, required this.account, required this.machines, this.scanner});
 
   /// The Rust core's answer to "which version are you" (the app's first proof the core is there).
   final String coreVersion;
   final Account account;
   final Machines machines;
+
+  /// The camera view for pairing (tests give their own; null: the camera).
+  final ScannerView? scanner;
 
   @override
   Widget build(BuildContext context) {
@@ -25,7 +29,7 @@ class JagnarApp extends StatelessWidget {
       theme: jagnarTheme(Brightness.light),
       darkTheme: jagnarTheme(Brightness.dark),
       themeMode: ThemeMode.system,
-      home: Shell(coreVersion: coreVersion, account: account, machines: machines),
+      home: Shell(coreVersion: coreVersion, account: account, machines: machines, scanner: scanner),
     );
   }
 }
@@ -72,10 +76,11 @@ const _tabs = [
 ];
 
 class Shell extends StatefulWidget {
-  const Shell({super.key, required this.coreVersion, required this.account, required this.machines});
+  const Shell({super.key, required this.coreVersion, required this.account, required this.machines, this.scanner});
   final String coreVersion;
   final Account account;
   final Machines machines;
+  final ScannerView? scanner;
 
   @override
   State<Shell> createState() => _ShellState();
@@ -84,10 +89,25 @@ class Shell extends StatefulWidget {
 class _ShellState extends State<Shell> {
   int _tab = 0;
 
+  Future<void> _pair() async {
+    final m = await openPairing(context, widget.machines, scanner: widget.scanner);
+    if (m == null || !mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text('Paired with ${m.name.isEmpty ? 'the computer' : m.name}.')));
+  }
+
   @override
   Widget build(BuildContext context) {
     final tab = _tabs[_tab];
     return Scaffold(
+      floatingActionButton: _tab == 0
+          ? FloatingActionButton.extended(
+              key: const Key('pair-a-computer'),
+              onPressed: _pair,
+              icon: const Icon(Icons.qr_code_scanner),
+              label: const Text('Pair a computer'),
+            )
+          : null,
       appBar: AppBar(
         title: Text(tab.label),
         actions: [
