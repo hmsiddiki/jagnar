@@ -68,6 +68,7 @@ pub mod projects;
 pub mod relay;
 pub mod relay_client;
 pub mod relay_server;
+pub mod relay_wire;
 pub mod remote;
 pub mod return_points;
 pub mod run_rules;

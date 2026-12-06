@@ -149,3 +149,8 @@ spellbook = { version = "0.4", optional = true }
 # Stage V on Linux: the screen, mouse and keys through X11 (RandR monitors, XTest) and the parts through AT-SPI.
 x11rb = { version = "0.13", features = ["randr", "xtest"], optional = true }
 dbus = { version = "0.9", optional = true }
+
+[lints.rust]
+# phone_core: set by the phone's core (mobile/rust), which compiles relay.rs, relay_wire.rs, relay_client.rs and
+# direct.rs as they are and leaves out their master-only parts. Never set in this crate.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(phone_core)"] }

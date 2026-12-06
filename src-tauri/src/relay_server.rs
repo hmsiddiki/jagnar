@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use tungstenite::{Message, WebSocket};
+use tungstenite::Message;
 
 const SLOT_LIFE: Duration = Duration::from_secs(600);
 const MAX_MESSAGE: usize = 4 << 20;
@@ -27,11 +27,8 @@ const READ_CHUNK: usize = 4 << 10;
 pub const MAX_QUEUED: usize = 64 << 20;
 /// How long a new connection has for its WebSocket handshake.
 const HANDSHAKE: Duration = Duration::from_secs(10);
-/// rl1: every connection is pinged this often, both ways, so a link that died quietly (wifi, sleep, a router that
-/// forgot it) is found.
-pub const PING_EVERY: Duration = Duration::from_secs(30);
-/// rl1: a connection nothing came from for this long is gone; its sessions end on the other side too.
-pub const SILENT: Duration = Duration::from_secs(90);
+/// rl1: ping and silence times, shared with the clients (relay_wire.rs).
+pub use crate::relay_wire::{PING_EVERY, SILENT};
 
 /// A link's outbox: counted in bytes and cut at `limit`.
 #[derive(Clone)]
@@ -784,71 +781,8 @@ fn behind(limit: usize) -> String {
     )
 }
 
-/// Why the other side closed (rl3 words, the same for the relay and its clients).
-fn closed_why(frame: Option<tungstenite::protocol::CloseFrame>) -> String {
-    match frame {
-        Some(f) if f.reason.is_empty() => {
-            format!("closed by the other side ({})", u16::from(f.code))
-        }
-        Some(f) => format!(
-            "closed by the other side ({}: {})",
-            u16::from(f.code),
-            f.reason
-        ),
-        None => "closed by the other side".into(),
-    }
-}
-
-/// The connection ended, and why (rl3: the relay logs it).
-#[derive(Debug)]
-pub struct Gone(pub String);
-
-/// What one read brought.
-pub enum Frame {
-    Text(String),
-    /// A ping, a pong or another frame: the other side is there.
-    Other,
-    /// Nothing within the short wait.
-    Nothing,
-}
-
-/// The next text message, None after a short wait, Err when the connection is gone.
-pub fn read<S: std::io::Read + std::io::Write>(
-    ws: &mut WebSocket<S>,
-) -> Result<Option<String>, Gone> {
-    Ok(match read_frame(ws)? {
-        Frame::Text(t) => Some(t),
-        _ => None,
-    })
-}
-
-/// The next frame of any kind (a ping read here is answered by the WebSocket itself).
-pub fn read_frame<S: std::io::Read + std::io::Write>(ws: &mut WebSocket<S>) -> Result<Frame, Gone> {
-    match ws.read() {
-        Ok(Message::Text(t)) => Ok(Frame::Text(t.as_str().to_string())),
-        Ok(Message::Close(frame)) => Err(Gone(match frame {
-            Some(f) if f.reason.is_empty() => {
-                format!("closed by the other side ({})", u16::from(f.code))
-            }
-            Some(f) => format!(
-                "closed by the other side ({}: {})",
-                u16::from(f.code),
-                f.reason
-            ),
-            None => "closed by the other side".into(),
-        })),
-        Ok(_) => Ok(Frame::Other),
-        Err(tungstenite::Error::Io(e))
-            if matches!(
-                e.kind(),
-                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-            ) =>
-        {
-            Ok(Frame::Nothing)
-        }
-        Err(e) => Err(Gone(format!("read failed: {e}"))),
-    }
-}
+pub use crate::relay_wire::{Frame, Gone, read, read_frame};
+use crate::relay_wire::closed_why;
 
 /// 24rl R2: the relay's own TLS certificate and key (PEM files, as Let's Encrypt and ISPConfig write them).
 #[derive(Clone, Debug)]
@@ -1165,7 +1099,7 @@ fn start_test_relay_with(
 mod tests {
     use super::*;
 
-    type Client = WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>;
+    type Client = tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>;
 
     fn link(relay: &str) -> Client {
         let (ws, _) = tungstenite::connect(relay).unwrap();

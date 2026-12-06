@@ -1,10 +1,12 @@
 //! Both ends of a relay connection (Milestone 20). A handler (the laptop or phone) pairs with a code and opens
-//! encrypted sessions; a master (the computer                     let stuck = link_stuck(i.config.enabled, i.connected, i.beat.map(|b| b.elapsed()));eing reached) stays connected to the relay, answers pairings, and serves
+//! encrypted sessions; a master (the computer being reached) stays connected to the relay, answers pairings, and serves
 //! each session with the same commands as over SSH (master.rs), keeping an activity log and a way to stop everything.
 
+#[cfg(not(phone_core))]
+use crate::relay::new_id;
 use crate::relay::{
-    Code, HandlerCard, MasterCard, Msg, Session, b64, new_id, open_once, pair_finish, pair_start,
-    random_bytes, seal_once, unb64,
+    Code, HandlerCard, MasterCard, Msg, Session, b64, open_once, pair_finish, pair_start, random_bytes,
+    seal_once, unb64,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -12,6 +14,7 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(phone_core))]
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -234,9 +237,12 @@ pub const THROUGH_SAVED: &str = "443";
 /// How long the own port gets before the saved address is tried.
 const DIRECT_TRY: Duration = Duration::from_secs(3);
 /// How often the watchdog looks at the link thread, and how long it may stay quiet while nothing is connected.
+#[cfg(not(phone_core))]
 const WATCH_EVERY: Duration = Duration::from_secs(60);
+#[cfg(not(phone_core))]
 const STUCK_AFTER: Duration = Duration::from_secs(180);
 
+#[cfg(not(phone_core))]
 /// The link thread is stuck: remote access is on, nothing is connected, and it has not come round for a while.
 fn link_stuck(enabled: bool, connected: bool, quiet_for: Option<Duration>) -> bool {
     enabled && !connected && quiet_for.is_none_or(|q| q > STUCK_AFTER)
@@ -515,13 +521,13 @@ impl Link {
             relay,
             heard: Instant::now(),
             pinged: Instant::now(),
-            ping_every: crate::relay_server::PING_EVERY,
-            silent: crate::relay_server::SILENT,
+            ping_every: crate::relay_wire::PING_EVERY,
+            silent: crate::relay_wire::SILENT,
         }
     }
 
     /// Other ping and silence times (rl1 tests).
-    #[cfg(test)]
+    #[cfg(all(test, not(phone_core)))]
     fn timed(mut self, ping_every: Duration, silent: Duration) -> Self {
         self.ping_every = ping_every;
         self.silent = silent;
@@ -561,8 +567,8 @@ impl Link {
     fn read_once(
         &self,
         wait: bool,
-    ) -> Result<crate::relay_server::Frame, crate::relay_server::Gone> {
-        use crate::relay_server::read_frame;
+    ) -> Result<crate::relay_wire::Frame, crate::relay_wire::Gone> {
+        use crate::relay_wire::read_frame;
         if wait && let Some(sock) = &self.sock {
             let _ = sock.peek(&mut [0u8; 1]);
         }
@@ -581,7 +587,7 @@ impl Link {
     /// The next message, or None after a short wait. rl1: the relay is pinged now and then, and a relay that has said
     /// nothing at all (not even a pong) for too long counts as gone, so the caller connects again.
     pub fn poll(&mut self) -> Result<Option<Msg>, String> {
-        use crate::relay_server::{Frame, Gone};
+        use crate::relay_wire::{Frame, Gone};
         const ENDED: &str = "The connection to the relay ended.";
         // d2: this computer moved to another network (Wi-Fi changed): the link is dead, so it ends now and the caller
         // connects again at once instead of waiting for the relay's silence.
@@ -961,6 +967,7 @@ impl Conversation {
 
 // The master's side ----------------------------------------------------------------------------------------------------
 
+#[cfg(not(phone_core))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Device {
     pub pairing: String,
@@ -970,6 +977,7 @@ pub struct Device {
     pub key: String,
 }
 
+#[cfg(not(phone_core))]
 /// What a master keeps about the relay (relay.json in its data folder).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Config {
@@ -987,6 +995,7 @@ pub struct Config {
     pub devices: Vec<Device>,
 }
 
+#[cfg(not(phone_core))]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Activity {
     pub at: i64,
@@ -994,6 +1003,7 @@ pub struct Activity {
     pub what: String,
 }
 
+#[cfg(not(phone_core))]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Live {
     pub session: u64,
@@ -1003,6 +1013,7 @@ pub struct Live {
     pub direct: bool,
 }
 
+#[cfg(not(phone_core))]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Status {
     pub relay: String,
@@ -1020,6 +1031,7 @@ pub struct Status {
     pub usage: Option<Usage>,
 }
 
+#[cfg(not(phone_core))]
 /// 24rl F3: relayed bytes today, the relay's daily cap (0 = none) and when slowing ends (unix seconds, 0 = not slowed).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1029,6 +1041,7 @@ pub struct Usage {
     pub slowed_until: i64,
 }
 
+#[cfg(not(phone_core))]
 struct Pending {
     code: Code,
     until: Instant,
@@ -1036,6 +1049,7 @@ struct Pending {
     joined: Option<(u64, [u8; 32], String)>,
 }
 
+#[cfg(not(phone_core))]
 struct LiveSession {
     device: String,
     since: i64,
@@ -1052,6 +1066,7 @@ struct LiveSession {
     direct: crate::direct::Slot,
 }
 
+#[cfg(not(phone_core))]
 #[derive(Default)]
 struct Inner {
     config: Config,
@@ -1069,6 +1084,7 @@ struct Inner {
     beat: Option<Instant>,
 }
 
+#[cfg(not(phone_core))]
 /// The master's relay side, shared by its link thread, its sessions and the commands that manage it.
 pub struct RelayMaster {
     inner: Mutex<Inner>,
@@ -1080,6 +1096,7 @@ pub struct RelayMaster {
     watching: AtomicBool,
 }
 
+#[cfg(not(phone_core))]
 impl crate::direct::Sessions for RelayMaster {
     fn attach(&self, session: u64, pairing: &str) -> Option<crate::direct::Attach> {
         let i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -1092,6 +1109,7 @@ impl crate::direct::Sessions for RelayMaster {
     }
 }
 
+#[cfg(not(phone_core))]
 /// Reads lines from a channel (a session's decrypted input) as a stream.
 struct ChannelReader {
     rx: Receiver<Vec<u8>>,
@@ -1099,6 +1117,7 @@ struct ChannelReader {
     pos: usize,
 }
 
+#[cfg(not(phone_core))]
 impl Read for ChannelReader {
     fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
         if self.pos >= self.buf.len() {
@@ -1117,6 +1136,7 @@ impl Read for ChannelReader {
     }
 }
 
+#[cfg(not(phone_core))]
 /// Seals each line a session writes and sends it through the link.
 struct SealingWriter {
     session: u64,
@@ -1128,6 +1148,7 @@ struct SealingWriter {
     direct: crate::direct::Slot,
 }
 
+#[cfg(not(phone_core))]
 impl Write for SealingWriter {
     fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
         // rl4: only the new bytes are looked through. An answer arrives in many small writes (JSON is printed piece
@@ -1162,9 +1183,13 @@ impl Write for SealingWriter {
 }
 
 fn now_secs() -> i64 {
-    crate::store::now()
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
+#[cfg(not(phone_core))]
 impl RelayMaster {
     pub fn open(data: &Path) -> Arc<Self> {
         let file = data.join("relay.json");
@@ -1809,6 +1834,7 @@ impl RelayMaster {
     }
 }
 
+#[cfg(not(phone_core))]
 /// Commands that come in all the time and are not worth a line in the activity log.
 const QUIET: [&str; 6] = [
     "hello",
@@ -1819,7 +1845,8 @@ const QUIET: [&str; 6] = [
     "browser_agent_view",
 ];
 
-#[cfg(test)]
+/// The tests run the master end too (phone_core: the phone's core compiles this file without the master).
+#[cfg(all(test, not(phone_core)))]
 mod tests {
     use super::*;
 

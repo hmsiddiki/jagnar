@@ -21,3 +21,5 @@ voice/target-next
 # Notes, plans and task lists: kept on disk only, never on GitHub
 *.md
 !README.md
+
+mobile/rust/target
