@@ -48,6 +48,8 @@ export type VoiceSettings = {
   personality?: Personality;
   /** M2: hear the mood from the sound of the voice (on by default; only a mood word goes to the model). */
   hear_mood?: boolean;
+  /** Only my voice: other voices (a TV, other people) are let go; works once the voice print has 3 wakes. */
+  only_me?: boolean;
   /** How the listener writes the user's own "Hey Jagnar" (taught in Settings, Voice). */
   wake_words: string[];
   /** The user's own calling name besides "Jagnar" (one; empty = none), heard by its sounds. */

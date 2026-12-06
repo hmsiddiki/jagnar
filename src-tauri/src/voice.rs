@@ -748,6 +748,8 @@ pub fn settings_of(all: &serde_json::Map<String, Value>) -> Value {
         "personality": "warm",
         // M2: hear the mood from the sound of the voice (owner 2026-12-05: on by default).
         "hear_mood": true,
+        // Only my voice: other voices (a TV, other people) neither wake it nor go into a talk (off until chosen).
+        "only_me": false,
         "wake_words": [],
         "wake_name": "",
         "online": "",

@@ -553,6 +553,20 @@
       </div>
       <label class="row check">
         <span>
+          <strong>Only my voice</strong>
+          <span class="muted">
+            Other voices, like a TV or people around you, do not wake it and are not taken into a talk. It knows your
+            voice from the times you say "Hey Jagnar" (it needs three) and keeps that on this computer only.
+          </span>
+        </span>
+        <input
+          type="checkbox"
+          checked={s.only_me === true}
+          onchange={(e) => set({ only_me: e.currentTarget.checked })}
+        />
+      </label>
+      <label class="row check">
+        <span>
           <strong>Hear my mood</strong>
           <span class="muted">
             It hears from your voice when you sound happy, sad, upset or tired, and answers kindly. It listens on this

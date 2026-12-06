@@ -11,6 +11,11 @@ use std::path::{Path, PathBuf};
 
 /// How many of the user's pieces the print is made of (the newest kept).
 const KEEP: usize = 20;
+/// "Only my voice" works once the user's print holds this many pieces (wakes).
+pub const READY: usize = 3;
+/// How close (cosine) speech must be to the user's print to be theirs. CAM++ puts one speaker at ~0.5-0.8 and
+/// different speakers at ~0.0-0.3; 0.4 lets a tired or far voice through and keeps a TV out.
+pub const ME_MIN: f32 = 0.4;
 /// Speech needed before a print is taken (s).
 pub const PRINT_SECS: f32 = 0.7;
 
@@ -95,6 +100,16 @@ impl Prints {
     pub fn is_user(&self, voice: i32, speech: &[f32]) -> Option<bool> {
         self.closeness(voice, speech)
             .map(|(to_me, to_bot)| to_me > 0.3 && to_me > to_bot + 0.05)
+    }
+
+    /// "Only my voice": whether this speech is the user's. None while the print is not ready (fewer than READY pieces
+    /// learned) or the speech is too short to tell (under PRINT_SECS): then it is taken as theirs.
+    pub fn is_me(&self, speech: &[f32]) -> Option<bool> {
+        if self.me.len() < READY || (speech.len() as f32) < PRINT_SECS * RATE as f32 {
+            return None;
+        }
+        let e = self.embed(speech)?;
+        Some(cos(&e, &mean(&self.me)) >= ME_MIN)
     }
 
     /// How close this speech is to the user's print and to the assistant's.

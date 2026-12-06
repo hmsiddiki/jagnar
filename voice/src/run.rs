@@ -74,6 +74,9 @@ pub struct Settings {
     pub stay: bool,
     /// M2 (docs/PLAN-MOOD.md): hear the user's mood from the sound of their voice (only a mood word goes on).
     pub hear_mood: bool,
+    /// "Only my voice": once the user's print is ready (voxlock.rs), speech in other voices (a TV, other people) is
+    /// let go: it neither wakes it nor goes into a talk.
+    pub only_me: bool,
 }
 
 impl Default for Settings {
@@ -101,6 +104,7 @@ impl Default for Settings {
             debug: false,
             stay: false,
             hear_mood: true,
+            only_me: false,
         }
     }
 }
@@ -453,6 +457,9 @@ pub fn run(opts: Options) -> Result<(), String> {
     // M2: the mood model (held with the listener) and the moods of this talk's pieces.
     let mut warm_mood = crate::mood::WarmMood::default();
     let mut talk_moods: Vec<Option<&'static str>> = Vec::new();
+    // Only my voice: the last finished speech was another voice (a TV); its ongoing sound then neither keeps the talk
+    // open nor counts as the user speaking.
+    let mut other_voice = false;
     // The voice check's numbers so far, and the live watch (V7): its own voice heard while it spoke this minute,
     // when the watch last looked, and when each issue was last told.
     let mut check_numbers = check::Numbers::default();
@@ -958,7 +965,15 @@ pub fn run(opts: Options) -> Result<(), String> {
                                     json!({"ev": "overheard", "text": head.text, "secs": piece.len() as f32 / RATE as f32}),
                                 );
                             }
+                            // Only my voice: a name said in another voice (a TV) does not wake it.
+                            let found = found.filter(|_| {
+                                !s.only_me
+                                    || load_prints(&mut prints, &mut prints_failed, &models)
+                                        .and_then(|p| p.is_me(&piece))
+                                        != Some(false)
+                            });
                             if let Some(h) = found {
+                                other_voice = false;
                                 emit(json!({"ev": "wake"}));
                                 // The user said the name: their voice, for telling it from the assistant's own.
                                 if let Some(p) =
@@ -1146,9 +1161,26 @@ pub fn run(opts: Options) -> Result<(), String> {
                             level_acc = (0.0, 0);
                             last_level = Instant::now();
                         }
-                        let pieces = vad.feed(&a);
+                        let mut pieces = vad.feed(&a);
                         for p in &pieces {
                             keep(&models, p, &s);
+                        }
+                        // Only my voice: pieces in another voice (a TV, other people) are let go before they are
+                        // heard.
+                        if s.only_me
+                            && !pieces.is_empty()
+                            && let Some(pr) = load_prints(&mut prints, &mut prints_failed, &models)
+                        {
+                            let before = pieces.len();
+                            pieces.retain(|p| pr.is_me(p) != Some(false));
+                            if pieces.len() < before {
+                                emit(json!({"ev": "not_me", "pieces": before - pieces.len()}));
+                            }
+                            other_voice = pieces.is_empty();
+                            // Only the TV talked so far: the user has not spoken (the quiet end still comes).
+                            if other_voice && parts.is_empty() {
+                                *spoke = false;
+                            }
                         }
                         // M2: each finished piece's mood, while the pause before the answer runs (the model loads on
                         // its own thread; a piece before it is ready simply has none).
@@ -1158,7 +1190,7 @@ pub fn run(opts: Options) -> Result<(), String> {
                                 talk_moods.push(warm_mood.hear(p));
                             }
                         }
-                        if vad.speaking() && !*spoke {
+                        if vad.speaking() && !*spoke && !(s.only_me && other_voice) {
                             *spoke = true;
                             emit(json!({"ev": "speech"}));
                         }
@@ -1188,10 +1220,11 @@ pub fn run(opts: Options) -> Result<(), String> {
                             unfinished_ms
                         });
                         if !parts.is_empty()
-                            && !vad.speaking()
+                            && (!vad.speaking() || (s.only_me && other_voice))
                             && last_end.is_some_and(|t| t.elapsed() >= wait)
                         {
                             turn += 1;
+                            other_voice = false;
                             let mood = crate::mood::talk_mood(&talk_moods);
                             talk_moods.clear();
                             emit(
