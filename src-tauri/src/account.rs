@@ -137,12 +137,12 @@ pub fn query_of(request_line: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The authorize page address for a sign-in.
-pub fn authorize_url(site: &str, client_id: &str, state: &str, challenge: &str) -> String {
+/// The authorize page address for a sign-in that comes back to `redirect`.
+pub fn authorize_url(site: &str, client_id: &str, redirect: &str, state: &str, challenge: &str) -> String {
     format!(
         "{site}/api/qlopy/oauth/authorize?response_type=code&client_id={}&redirect_uri={}&scope={}&state={}&code_challenge={}&code_challenge_method=S256",
         enc(client_id),
-        enc(REDIRECT),
+        enc(redirect),
         enc(SCOPES),
         enc(state),
         enc(challenge)
@@ -359,6 +359,8 @@ struct Session {
 struct Pending {
     site: String,
     client_id: String,
+    /// Where the site sends the code (the token trade must name the same address).
+    redirect: String,
     state: String,
     verifier: String,
     at: Instant,
@@ -419,34 +421,33 @@ fn basic(login: &str, password: &str) -> String {
     )
 }
 
-/// Takes this computer's (or phone's) loopback address the site answers on.
-pub fn listen() -> Result<TcpListener, String> {
+/// Takes this computer's loopback address the site answers on.
+fn listen() -> Result<TcpListener, String> {
     TcpListener::bind(("127.0.0.1", REDIRECT_PORT)).map_err(|_| {
         format!("Port {REDIRECT_PORT} on this device is in use; close what uses it and try again.")
     })
 }
 
-/// Waits for the browser to come back to the loopback address with the code (checks the state).
-fn wait_for_code(
-    listener: &TcpListener,
-    state: &str,
-    cancel: &std::sync::atomic::AtomicBool,
-    done: &str,
-) -> Result<String, String> {
-    answer_code(listener, state, cancel, done, None)
+/// The code in the site's answer (the query of the redirect address), checked against the sign-in's state.
+fn code_in(q: &[(String, String)], state: &str) -> Result<String, String> {
+    let get = |k: &str| q.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+    if get("state").as_deref() != Some(state) {
+        Err("The answer did not belong to this sign-in.".into())
+    } else if let Some(err) = get("error") {
+        Err(get("error_description").unwrap_or(err))
+    } else {
+        get("code").filter(|c| !c.is_empty()).ok_or_else(|| "The site sent no code.".into())
+    }
 }
 
-/// The browser's answer as it is shown: a page with `title`, or with `back` (an app's own link, the phone) a redirect
-/// there with `?result=ok` or `?result=no`, so the browser hands the user back to the app.
-fn answer(stream: &mut std::net::TcpStream, title: &str, back: Option<&str>, ok: bool) {
-    if let Some(back) = back {
-        let to = format!("{back}?result={}", if ok { "ok" } else { "no" });
-        let _ = write!(
-            stream,
-            "HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n"
-        );
-        return;
-    }
+/// The code in the app link the site sent the browser to (the phone: Android hands the link to the app, which a
+/// loopback address cannot be, as Android freezes an app behind the browser), checked against the state.
+pub fn code_from_link(link: &str, state: &str) -> Result<String, String> {
+    code_in(&query_of(&format!("GET {}", link.trim())), state)
+}
+
+/// The page the browser shows after the loopback answer.
+fn answer(stream: &mut std::net::TcpStream, title: &str) {
     let body = format!(
         "<!doctype html><meta charset=utf-8><title>{title}</title><body style=\"font:16px system-ui;background:#141416;color:#e6e6e6;display:grid;place-items:center;height:90vh\"><div><h2>{title}</h2><p>You can close this tab and go back to Jagnar.</p></div>"
     );
@@ -457,12 +458,12 @@ fn answer(stream: &mut std::net::TcpStream, title: &str, back: Option<&str>, ok:
     );
 }
 
-fn answer_code(
+/// Waits for the browser to come back to the loopback address with the code (checks the state).
+fn wait_for_code(
     listener: &TcpListener,
     state: &str,
     cancel: &std::sync::atomic::AtomicBool,
     done: &str,
-    back: Option<&str>,
 ) -> Result<String, String> {
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let deadline = Instant::now() + WAIT;
@@ -492,26 +493,13 @@ fn answer_code(
             continue;
         }
         let q = query_of(&line);
-        let get = |k: &str| q.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
-        let (title, outcome) = if get("state").as_deref() != Some(state) {
-            (
-                "Sign-in not accepted",
-                Err("The answer did not belong to this sign-in.".to_string()),
-            )
-        } else if let Some(err) = get("error") {
-            (
-                "Sign-in cancelled",
-                Err(get("error_description").unwrap_or(err)),
-            )
-        } else if let Some(code) = get("code") {
-            (done, Ok(code))
-        } else {
-            (
-                "Sign-in not accepted",
-                Err("The site sent no code.".to_string()),
-            )
+        let outcome = code_in(&q, state);
+        let title = match &outcome {
+            Ok(_) => done,
+            Err(_) if q.iter().any(|(n, _)| n == "error") => "Sign-in cancelled",
+            Err(_) => "Sign-in not accepted",
         };
-        answer(&mut stream, title, back, outcome.is_ok());
+        answer(&mut stream, title);
         return outcome;
     }
 }
@@ -561,6 +549,12 @@ impl Accounts {
 
     /// Begins a browser sign-in on this machine: the verifier stays here; the window opens the address.
     pub fn begin(&self, site: &str, client_id: &str) -> Result<Begun, String> {
+        self.begin_to(site, client_id, REDIRECT)
+    }
+
+    /// Begins a browser sign-in whose answer goes to `redirect` (the phone: its own app link), an address registered
+    /// for the app on the site.
+    pub fn begin_to(&self, site: &str, client_id: &str, redirect: &str) -> Result<Begun, String> {
         let site = site_url(site)?;
         let client_id = client_id.trim();
         if client_id.is_empty() || client_id.len() > 60 {
@@ -568,10 +562,11 @@ impl Accounts {
         }
         let verifier = random(64)?;
         let state = random(24)?;
-        let url = authorize_url(&site, client_id, &state, &challenge(&verifier));
+        let url = authorize_url(&site, client_id, redirect, &state, &challenge(&verifier));
         *self.pending.lock().unwrap_or_else(|e| e.into_inner()) = Some(Pending {
             site,
             client_id: client_id.to_string(),
+            redirect: redirect.to_string(),
             state: state.clone(),
             verifier,
             at: Instant::now(),
@@ -593,23 +588,6 @@ impl Accounts {
             .store(false, std::sync::atomic::Ordering::SeqCst);
         open(url)?;
         wait_for_code(&listener, state, &self.cancel, done)
-    }
-
-    /// The phone's part of a browser sign-in: waits on a loopback address taken with `listen` (before the browser
-    /// opened) for the site's answer, then sends the browser on to the app's own link `back`; gives back the code.
-    pub fn catch_code_on(
-        &self,
-        listener: &TcpListener,
-        state: &str,
-        back: &str,
-    ) -> Result<String, String> {
-        answer_code(
-            listener,
-            state,
-            &self.cancel,
-            "Signed in to Jagnar",
-            Some(back),
-        )
     }
 
     /// A store the app hands in (the phone's Keystore).
@@ -641,7 +619,7 @@ impl Accounts {
             &[
                 ("grant_type", "authorization_code"),
                 ("code", code),
-                ("redirect_uri", REDIRECT),
+                ("redirect_uri", &p.redirect),
                 ("client_id", &p.client_id),
                 ("code_verifier", &p.verifier),
             ],
@@ -797,12 +775,6 @@ impl Accounts {
     /// Stops waiting for a sign-in in the browser.
     pub fn cancel(&self) {
         self.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
-    }
-
-    /// Ready to wait again after a cancelled sign-in (`catch_code` does it itself).
-    pub fn uncancel(&self) {
-        self.cancel
-            .store(false, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Who is signed in at a site (also after a restart, from the kept sign-in).
@@ -1275,7 +1247,7 @@ mod tests {
 
     #[test]
     fn the_authorize_address_and_the_callback_are_read_right() {
-        let u = authorize_url("https://shop.example", "app 1", "st8", "ch");
+        let u = authorize_url("https://shop.example", "app 1", REDIRECT, "st8", "ch");
         assert!(u.starts_with(
             "https://shop.example/api/qlopy/oauth/authorize?response_type=code&client_id=app%201"
         ));
@@ -1321,49 +1293,32 @@ mod tests {
         assert!(wait_for_code(&l, "good", &Default::default(), "Signed in to Jagnar").is_err());
     }
 
-    /// The phone's listener sends the browser on to the app's own link, with the outcome.
+    /// The phone's answer comes in its app link: the code only with the right state, the site's "no" as its words.
     #[test]
-    fn the_phone_listener_sends_the_browser_back_to_the_app() {
-        let browse = |l: &TcpListener, request: &'static [u8]| {
-            use std::io::Read;
-            let port = l.local_addr().unwrap().port();
-            std::thread::spawn(move || {
-                let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-                s.write_all(request).unwrap();
-                let mut answer = String::new();
-                let _ = s.read_to_string(&mut answer);
-                answer
-            })
-        };
-        let a = Accounts::given(Box::new(MemoryStore::default()));
-        let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let browser = browse(&l, b"GET /callback?code=c0de&state=good HTTP/1.1\r\n\r\n");
+    fn the_code_is_read_from_the_app_link() {
+        let link = "dev.jagnar.mobile:/signed-in?code=c0de%2B1&state=good";
+        assert_eq!(code_from_link(link, "good").unwrap(), "c0de+1");
         assert_eq!(
-            a.catch_code_on(&l, "good", "dev.jagnar.mobile:/signed-in")
-                .unwrap(),
-            "c0de"
-        );
-        let answer = browser.join().unwrap();
-        assert!(answer.starts_with("HTTP/1.1 302"), "{answer}");
-        assert!(answer.contains("Location: dev.jagnar.mobile:/signed-in?result=ok\r\n"));
-
-        let browser = browse(
-            &l,
-            b"GET /callback?error=access_denied&state=good HTTP/1.1\r\n\r\n",
+            code_from_link("dev.jagnar.mobile:/signed-in?code=c0de&state=forged", "good").unwrap_err(),
+            "The answer did not belong to this sign-in."
         );
         assert_eq!(
-            a.catch_code_on(&l, "good", "dev.jagnar.mobile:/signed-in")
-                .unwrap_err(),
+            code_from_link(
+                "dev.jagnar.mobile:/signed-in?error=access_denied&error_description=The+user+said+no.&state=good",
+                "good"
+            )
+            .unwrap_err(),
+            "The user said no."
+        );
+        assert_eq!(
+            code_from_link("dev.jagnar.mobile:/signed-in?error=access_denied&state=good", "good").unwrap_err(),
             "access_denied"
         );
-        assert!(browser.join().unwrap().contains("signed-in?result=no"));
-
-        a.cancel();
-        assert!(a.catch_code_on(&l, "good", "x:/y").is_err());
-        a.uncancel();
-        let browser = browse(&l, b"GET /callback?code=c1&state=good HTTP/1.1\r\n\r\n");
-        assert_eq!(a.catch_code_on(&l, "good", "x:/y").unwrap(), "c1");
-        browser.join().unwrap();
+        assert_eq!(
+            code_from_link("dev.jagnar.mobile:/signed-in?state=good", "good").unwrap_err(),
+            "The site sent no code."
+        );
+        assert!(code_from_link("dev.jagnar.mobile:/signed-in", "good").is_err());
     }
 
     /// A store the app hands in, in memory (as the phone's Keystore is, through the app).
@@ -1392,19 +1347,20 @@ mod tests {
         let store = MemoryStore::default();
         let a = Accounts::given(Box::new(store.clone()));
         assert_eq!(a.me_at(&site, "jagnar-test").unwrap_err(), "Not signed in.");
-        let begun = a.begin(&site, "jagnar-test").unwrap();
+        // As the phone does: the answer goes to its app link, which the token trade names too.
+        let link = "dev.jagnar.mobile:/signed-in";
+        let begun = a.begin_to(&site, "jagnar-test", link).unwrap();
         let q = query_of(&format!(
             "GET {} HTTP/1.1",
             &begun.url[begun.url.find("/api").unwrap()..]
         ));
-        let challenge = q
-            .iter()
-            .find(|(n, _)| n == "code_challenge")
-            .unwrap()
-            .1
-            .clone();
+        let get = |k: &str| q.iter().find(|(n, _)| n == k).unwrap().1.clone();
+        assert_eq!(get("redirect_uri"), link);
         let mut s = std::net::TcpStream::connect(site.trim_start_matches("http://")).unwrap();
-        write!(s, "SETCHALLENGE {challenge}\r\n\r\n").unwrap();
+        write!(s, "SETCHALLENGE {}\r\n\r\n", get("code_challenge")).unwrap();
+        drop(s);
+        let mut s = std::net::TcpStream::connect(site.trim_start_matches("http://")).unwrap();
+        write!(s, "SETREDIRECT {link}\r\n\r\n").unwrap();
         drop(s);
         std::thread::sleep(Duration::from_millis(100));
         let who = a.finish(&begun.state, "good-code").unwrap();
@@ -1459,6 +1415,7 @@ mod tests {
         let log2 = log.clone();
         std::thread::spawn(move || {
             let mut challenge = String::new();
+            let mut redirect = REDIRECT.to_string();
             let mut refresh = "r1".to_string();
             let mut signed_out = false;
             for stream in l.incoming().flatten() {
@@ -1501,12 +1458,15 @@ mod tests {
                 let (status, json) = if let Some(c) = line.strip_prefix("SETCHALLENGE ") {
                     challenge = c.trim().to_string();
                     (200, "{}".to_string())
+                } else if let Some(r) = line.strip_prefix("SETREDIRECT ") {
+                    redirect = r.trim().to_string();
+                    (200, "{}".to_string())
                 } else if line.starts_with("POST /api/qlopy/v1/oauth/token") {
                     log2.lock().unwrap().push(f("grant_type"));
                     if f("grant_type") == "authorization_code"
                         && f("code") == "good-code"
                         && challenge_ok(&f("code_verifier"), &challenge)
-                        && f("redirect_uri") == REDIRECT
+                        && f("redirect_uri") == redirect
                     {
                         (200, r#"{"access_token":"a1","token_type":"Bearer","expires_in":1,"refresh_token":"r1"}"#.to_string())
                     } else if f("grant_type") == "refresh_token" && f("refresh_token") == refresh {

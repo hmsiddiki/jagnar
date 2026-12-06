@@ -25,17 +25,13 @@ void accountUseSite({required String site, required String clientId}) => RustLib
 /// The app's own link the sign-in comes back to.
 String accountAppLink() => RustLib.instance.api.crateApiAccountAccountAppLink();
 
-/// Begins a browser sign-in: the address to open in a browser tab. The loopback port is taken first, so the answer
-/// cannot come before anything listens.
+/// Begins a browser sign-in: the address to open in a browser tab.
 Future<SignInStart> accountBegin() =>
     RustLib.instance.api.crateApiAccountAccountBegin();
 
-/// Waits (up to 5 minutes) for the site's answer to the sign-in begun; gives back its one-time code.
-Future<String> accountWait({required String state}) =>
-    RustLib.instance.api.crateApiAccountAccountWait(state: state);
-
-/// Stops waiting (the browser tab was closed).
-void accountCancel() => RustLib.instance.api.crateApiAccountAccountCancel();
+/// The one-time code in the app link the browser tab ended on (checked against the sign-in's state).
+String accountCode({required String link, required String state}) =>
+    RustLib.instance.api.crateApiAccountAccountCode(link: link, state: state);
 
 /// Ends the sign-in: the code traded for tokens, the sign-in kept (it comes back on the change stream).
 Future<SignedIn> accountFinish({required String state, required String code}) =>

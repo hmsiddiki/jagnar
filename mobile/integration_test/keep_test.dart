@@ -19,6 +19,7 @@ import 'package:jagnar/src/signin.dart';
 class FakeSite {
   late HttpServer server;
   String challenge = '';
+  String redirect = '';
   int refreshes = 0;
   String refresh = '';
   String access = '';
@@ -49,6 +50,7 @@ class FakeSite {
         case '/api/qlopy/oauth/authorize':
           final q = r.uri.queryParameters;
           challenge = q['code_challenge']!;
+          redirect = q['redirect_uri']!;
           res.statusCode = 302;
           res.headers.set(
             'Location',
@@ -58,7 +60,8 @@ class FakeSite {
           if (form['grant_type'] == 'authorization_code' &&
               form['code'] == 'good-code' &&
               (form['code_verifier'] ?? '').length >= 43 &&
-              challenge.isNotEmpty) {
+              challenge.isNotEmpty &&
+              form['redirect_uri'] == redirect) {
             tokens();
           } else if (form['grant_type'] == 'refresh_token' && form['refresh_token'] == refresh && !revoked) {
             tokens();
@@ -82,22 +85,16 @@ class FakeSite {
   }
 }
 
-/// The browser tab, as plain requests: the site's answer goes to the core's loopback address, which must send the
-/// tab on to the app's own link.
+/// The browser tab, as a plain request: the site's answer must go straight to the app's own link (which Android hands
+/// to the app), never to a loopback address in the app, which Android freezes behind the browser.
 Future<String> requestsTab(String url, String scheme) async {
-  final c = HttpClient();
-  var next = Uri.parse(url);
-  for (var i = 0; i < 3; i++) {
-    final req = await c.getUrl(next)
-      ..followRedirects = false;
-    final res = await req.close();
-    await res.drain<void>();
-    final to = res.headers.value('location');
-    if (to == null) throw StateError('no redirect from $next');
-    if (to.startsWith('$scheme:')) return to;
-    next = Uri.parse(to);
-  }
-  throw StateError('the tab never came back to the app');
+  final req = await HttpClient().getUrl(Uri.parse(url))
+    ..followRedirects = false;
+  final res = await req.close();
+  await res.drain<void>();
+  final to = res.headers.value('location') ?? '';
+  if (!to.startsWith('$scheme:')) throw StateError('the site did not answer with the app link: $to');
+  return to;
 }
 
 void main() {

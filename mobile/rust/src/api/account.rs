@@ -4,18 +4,18 @@
 //! app hands its kept items in (`account_keep`), and every change the core makes (a sign-in, a renewed one-use refresh
 //! token, a sign-out) comes back on the stream it gets, for the app to write at once. Nothing is kept in plain files.
 //!
-//! The browser sign-in: `account_begin` makes the PKCE verifier and the address and takes the loopback port the site
-//! answers on (the address registered for Jagnar); the app opens the address in a browser tab; `account_wait` catches
-//! the code and sends the tab on to the app's own link (`APP_LINK`), which closes it; `account_finish` trades the code
-//! for tokens here.
+//! The browser sign-in: `account_begin` makes the PKCE verifier and the address, whose answer goes to the app's own
+//! link (`APP_LINK`, registered for Jagnar on the site); the app opens the address in a browser tab, which Android
+//! closes when the site sends it to that link, handing the link to the app; `account_code` reads the code from it and
+//! `account_finish` trades the code for tokens here. (Not a loopback address: Android freezes an app while the browser
+//! is in front, so nothing in the app could answer there.)
 
 use crate::account;
 use crate::frb_generated::StreamSink;
 use crate::kept::{accounts, keep};
-use std::net::TcpListener;
 use std::sync::Mutex;
 
-/// The app's own link the browser tab is sent to once the site has answered (AndroidManifest.xml catches it).
+/// The app's own link the site sends the sign-in's answer to (AndroidManifest.xml catches it).
 pub const APP_LINK: &str = "dev.jagnar.mobile:/signed-in";
 /// The prefix of a kept sign-in's name in the app's secret store (the site follows it).
 pub const KEPT_PREFIX: &str = "account:";
@@ -59,8 +59,6 @@ fn site() -> (String, String) {
 }
 
 static SITE: Mutex<Option<(String, String)>> = Mutex::new(None);
-/// The loopback port taken by `account_begin`, waited on by `account_wait`.
-static LISTENER: Mutex<Option<TcpListener>> = Mutex::new(None);
 
 /// At start: the kept items the app read from its secret store (those named `account:…`), and the stream on which
 /// every change comes back to be written there. Its first item has an empty name: the core is ready (the app waits
@@ -96,34 +94,20 @@ pub fn account_app_link() -> String {
     APP_LINK.to_string()
 }
 
-/// Begins a browser sign-in: the address to open in a browser tab. The loopback port is taken first, so the answer
-/// cannot come before anything listens.
+/// Begins a browser sign-in: the address to open in a browser tab.
 pub fn account_begin() -> Result<SignInStart, String> {
     let (site, client) = site();
-    let listener = account::listen()?;
-    let begun = accounts().begin(&site, &client)?;
-    accounts().uncancel();
-    *LISTENER.lock().unwrap_or_else(|e| e.into_inner()) = Some(listener);
+    let begun = accounts().begin_to(&site, &client, APP_LINK)?;
     Ok(SignInStart {
         url: begun.url,
         state: begun.state,
     })
 }
 
-/// Waits (up to 5 minutes) for the site's answer to the sign-in begun; gives back its one-time code.
-pub fn account_wait(state: String) -> Result<String, String> {
-    let listener = LISTENER
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .take()
-        .ok_or("No sign-in was begun.")?;
-    accounts().catch_code_on(&listener, &state, APP_LINK)
-}
-
-/// Stops waiting (the browser tab was closed).
+/// The one-time code in the app link the browser tab ended on (checked against the sign-in's state).
 #[flutter_rust_bridge::frb(sync)]
-pub fn account_cancel() {
-    accounts().cancel();
+pub fn account_code(link: String, state: String) -> Result<String, String> {
+    account::code_from_link(&link, &state)
 }
 
 /// Ends the sign-in: the code traded for tokens, the sign-in kept (it comes back on the change stream).

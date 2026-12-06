@@ -1,9 +1,9 @@
 // The jagnar.com sign-in on the phone. The Rust core does the OAuth work (PKCE, the token trade, renewals) with the
 // desktop's own code; this side keeps what it hands back in the secret store and opens the browser tab.
 //
-// The tab opens the site's sign-in page. The site answers on the phone's loopback address (the one registered for
-// Jagnar), the core takes the code there and sends the tab on to dev.jagnar.mobile:/signed-in, which brings the app
-// back and closes the tab.
+// The tab opens the site's sign-in page. The site answers with the app's own link dev.jagnar.mobile:/signed-in (the
+// address registered for Jagnar), which closes the tab and brings the app back with the link; the core reads the code
+// from it. Not a loopback address: Android freezes an app while the browser is in front, so nothing could answer.
 
 import 'dart:async';
 
@@ -107,17 +107,16 @@ class Account extends ValueNotifier<SignInState> {
     value = const SigningIn();
     try {
       final start = await core.accountBegin();
-      final code = core.accountWait(state: start.state);
+      final String link;
       try {
-        await _openTab(start.url, Uri.parse(core.accountAppLink()).scheme);
+        link = await _openTab(start.url, Uri.parse(core.accountAppLink()).scheme);
       } on PlatformException {
         // The tab was closed before the site answered.
-        core.accountCancel();
-        await code.catchError((_) => '');
         value = const SignedOut();
         return;
       }
-      value = SignedInAs(await core.accountFinish(state: start.state, code: await code));
+      final code = core.accountCode(link: link, state: start.state);
+      value = SignedInAs(await core.accountFinish(state: start.state, code: code));
       await _reportPhone();
     } catch (e) {
       value = SignedOut(_text(e));
