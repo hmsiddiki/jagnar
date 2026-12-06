@@ -459,14 +459,32 @@ pub fn front_page_is(seen: &crate::screen::Seen, site: &str) -> Result<(), Strin
         .find(|w| w.focused)
         .or_else(|| seen.windows.first())
         .map(|w| w.id);
+    // The page's own area: a field inside it is the page's, whatever it is named.
+    let pages: Vec<&crate::screen::Rect> = seen
+        .elements
+        .iter()
+        .filter(|e| Some(e.window) == front && e.role == "document" && e.rect.width > 0)
+        .map(|e| &e.rect)
+        .collect();
+    let in_page = |r: &crate::screen::Rect| {
+        let (x, y) = (r.x + r.width / 2, r.y + r.height / 2);
+        pages
+            .iter()
+            .any(|p| x >= p.x && x < p.x + p.width && y >= p.y && y < p.y + p.height)
+    };
     let mut shown: Vec<String> = Vec::new();
     for e in &seen.elements {
         if Some(e.window) != front {
             continue;
         }
         let name = e.name.to_lowercase();
+        // Chrome/Edge "Address and search bar", Firefox "Search or enter address", Safari "smart search field".
         let address_bar = (e.role == "edit" || e.role == "combo box")
-            && (name.contains("address") || name.contains("url") || name.contains("location"));
+            && (name.contains("address")
+                || name.contains("url")
+                || name.contains("location")
+                || name.contains("smart search"))
+            && !in_page(&e.rect);
         if address_bar || e.role == "document" {
             let h = host_of(&e.value);
             if !h.is_empty() {
@@ -678,5 +696,26 @@ mod tests {
             "example.com",
         )]);
         assert!(front_page_is(&behind, "example.com").is_err());
+    }
+
+    // Live run on the Mac 2026-12-07: Safari names its address bar "smart search field" and its page (document)
+    // carries no address, so no saved sign-in was ever typed in Safari ("could not read the browser's address bar").
+    #[test]
+    fn safaris_address_bar_is_read_and_a_page_field_never_passes_for_it() {
+        let at = |mut e: Element, x: i32, y: i32, width: i32, height: i32| {
+            e.rect = Rect { x, y, width, height };
+            e
+        };
+        let page = || at(part(1, "document", "Test Shop sign in", ""), 390, 212, 1315, 686);
+        let bar = |v: &str| at(part(1, "edit", "smart search field", v), 805, 140, 478, 22);
+        let safari = seen(vec![page(), bar("localhost:8765")]);
+        assert!(front_page_is(&safari, "localhost").is_ok());
+        assert!(front_page_is(&seen(vec![page(), bar("phish.test")]), "example.com").is_err());
+        // A field inside the page with the browser's own name and the right address does not count.
+        let fake = || at(part(1, "edit", "smart search field", "example.com"), 500, 300, 200, 22);
+        assert!(front_page_is(&seen(vec![page(), fake()]), "example.com")
+            .unwrap_err()
+            .contains("could not read"));
+        assert!(front_page_is(&seen(vec![page(), fake(), bar("phish.test")]), "example.com").is_err());
     }
 }
