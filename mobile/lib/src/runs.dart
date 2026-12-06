@@ -8,7 +8,9 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../theme.dart';
+import 'changes.dart';
 import 'links.dart';
+import 'pictures.dart';
 import 'projects.dart' show RoadDot, roadText;
 
 /// Files in a project that look like plans, the most likely first (the window's `findTaskLists`).
@@ -70,7 +72,15 @@ class PlanFile {
 
 /// A step of a run as the master shows it.
 class RunStep {
-  const RunStep({this.number, required this.title, required this.status, this.costUsd = 0, this.tokens = 0});
+  const RunStep({
+    this.number,
+    required this.title,
+    required this.status,
+    this.costUsd = 0,
+    this.tokens = 0,
+    this.sessions = const [],
+    this.changed = const [],
+  });
   final String? number;
   final String title;
 
@@ -79,7 +89,19 @@ class RunStep {
   final double costUsd;
   final double tokens;
 
+  /// Its tries' agent sessions, oldest first (for their pictures).
+  final List<String> sessions;
+
+  /// The files it changed.
+  final List<String> changed;
+
   String get label => number == null ? title : '$number. $title';
+
+  /// Its sessions named for a list: "3. Runs", or "3. Runs, try 2" when it was tried again.
+  List<StepSession> get named => [
+    for (var i = 0; i < sessions.length; i++)
+      StepSession(sessions.length == 1 ? label : '$label, try ${i + 1}', sessions[i]),
+  ];
 }
 
 /// A project's run as the master shows it (its RunView).
@@ -97,6 +119,8 @@ class RunState {
     this.costUsd = 0,
     this.inputTokens = 0,
     this.outputTokens = 0,
+    this.snapshot,
+    this.snapshotAlso = const [],
   });
 
   /// The run's plan file and status (running, done, stopped, failed, needs-you, paused); null: no run yet.
@@ -113,6 +137,14 @@ class RunState {
   final double inputTokens;
   final double outputTokens;
 
+  /// The master's snapshot of the project when the run started (its changes are read against it), and the folders
+  /// it followed whatever ignore rules say.
+  final String? snapshot;
+  final List<String> snapshotAlso;
+
+  /// Every step's sessions, oldest first.
+  List<StepSession> get sessions => [for (final s in steps) ...s.named];
+
   RunStep? get current => steps.where((s) => s.status == 'running').firstOrNull;
   int get doneSteps => steps.where((s) => s.status == 'done').length;
   bool get paused => !running && status == 'paused';
@@ -127,8 +159,11 @@ class RunState {
     for (final s in (run?['steps'] as List? ?? const [])) {
       if (s is! Map<String, dynamic>) continue;
       var c = 0.0, t = 0.0;
+      final sessions = <String>[];
       for (final a in (s['attempts'] as List? ?? const [])) {
         if (a is! Map<String, dynamic>) continue;
+        final id = a['sessionId'];
+        if (id is String && id.isNotEmpty && !sessions.contains(id)) sessions.add(id);
         c += _n(a['costUsd']);
         input += _n(a['inputTokens']);
         output += _n(a['outputTokens']);
@@ -142,9 +177,12 @@ class RunState {
           status: s['status'] as String? ?? 'waiting',
           costUsd: c,
           tokens: t,
+          sessions: sessions,
+          changed: [for (final f in (s['changed'] as List? ?? const [])) '$f'],
         ),
       );
     }
+    final snap = run?['snapshot'];
     // The decider's calls and the finishing pass count in the run's cost (the window's runTotals).
     for (final d in (run?['deciderCalls'] as List? ?? const [])) {
       if (d is Map<String, dynamic>) cost += _n(d['costUsd']);
@@ -164,6 +202,10 @@ class RunState {
       costUsd: cost,
       inputTokens: input,
       outputTokens: output,
+      snapshot: snap is Map<String, dynamic> ? snap['id'] as String? : null,
+      snapshotAlso: snap is Map<String, dynamic>
+          ? [for (final f in (snap['also'] as List? ?? const [])) '$f']
+          : const [],
     );
   }
 }
@@ -319,6 +361,63 @@ class _RunsScreenState extends State<RunsScreen> {
 
   void _start(String file) => _do('plan_run_start_kept', {'file': file});
 
+  /// The run's changes since it started; `step`: only the files that step changed.
+  void _changes(RunState run, RunStep? step) => Navigator.of(context).push(
+    MaterialPageRoute<void>(
+      builder: (_) => ChangesScreen(
+        links: widget.links,
+        machineId: _id,
+        projectId: _pid,
+        before: run.snapshot!,
+        also: run.snapshotAlso,
+        only: step?.changed,
+        title: step == null ? 'Changes of the run' : 'Changes of step ${step.label}',
+      ),
+    ),
+  );
+
+  void _pictures(List<StepSession> sessions, String title) => Navigator.of(context).push(
+    MaterialPageRoute<void>(
+      builder: (_) => PicturesScreen(links: widget.links, machineId: _id, sessions: sessions, title: title),
+    ),
+  );
+
+  /// A step's changes and pictures, to pick from.
+  void _stepSheet(RunState run, RunStep s) => showModalBottomSheet<void>(
+    context: context,
+    builder: (sheet) => SafeArea(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ListTile(title: Text(s.label, style: Theme.of(sheet).textTheme.titleMedium)),
+          ListTile(
+            key: const Key('step-changes'),
+            leading: const Icon(Icons.difference_outlined),
+            title: const Text('Changes'),
+            subtitle: Text(
+              s.changed.isEmpty ? 'No files changed' : '${s.changed.length} file${s.changed.length == 1 ? '' : 's'}',
+            ),
+            enabled: run.snapshot != null && s.changed.isNotEmpty,
+            onTap: () {
+              Navigator.of(sheet).pop();
+              _changes(run, s);
+            },
+          ),
+          ListTile(
+            key: const Key('step-pictures'),
+            leading: const Icon(Icons.photo_library_outlined),
+            title: const Text('Pictures'),
+            enabled: s.sessions.isNotEmpty,
+            onTap: () {
+              Navigator.of(sheet).pop();
+              _pictures(s.named, 'Pictures of step ${s.label}');
+            },
+          ),
+        ],
+      ),
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
@@ -441,6 +540,20 @@ class _RunsScreenState extends State<RunsScreen> {
                     icon: const Icon(Icons.play_arrow),
                     label: const Text('Resume'),
                   ),
+                if (run.snapshot != null)
+                  OutlinedButton.icon(
+                    key: const Key('run-changes'),
+                    onPressed: up ? () => _changes(run, null) : null,
+                    icon: const Icon(Icons.difference_outlined),
+                    label: const Text('Changes'),
+                  ),
+                if (run.sessions.isNotEmpty)
+                  OutlinedButton.icon(
+                    key: const Key('run-pictures'),
+                    onPressed: up ? () => _pictures(run.sessions, 'Pictures of the run') : null,
+                    icon: const Icon(Icons.photo_library_outlined),
+                    label: const Text('Pictures'),
+                  ),
               ],
             ),
             if (run.steps.isNotEmpty)
@@ -451,6 +564,7 @@ class _RunsScreenState extends State<RunsScreen> {
                 children: [
                   for (final s in run.steps)
                     ListTile(
+                      key: Key('run-step-${s.label}'),
                       dense: true,
                       contentPadding: EdgeInsets.zero,
                       leading: Icon(_stepIcon(s.status), size: 20),
@@ -461,6 +575,12 @@ class _RunsScreenState extends State<RunsScreen> {
                             : s.status.replaceAll('-', ' '),
                         style: t.bodySmall,
                       ),
+                      trailing: (run.snapshot != null && s.changed.isNotEmpty) || s.sessions.isNotEmpty
+                          ? const Icon(Icons.chevron_right, size: 20)
+                          : null,
+                      onTap: (run.snapshot != null && s.changed.isNotEmpty) || s.sessions.isNotEmpty
+                          ? () => _stepSheet(run, s)
+                          : null,
                     ),
                 ],
               ),

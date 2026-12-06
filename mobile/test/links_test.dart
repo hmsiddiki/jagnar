@@ -44,6 +44,14 @@ class FakeCore {
   /// inbox_answer: what the master answers (null: it was answered elsewhere first); unset: the item answered.
   Object? Function(Map<String, dynamic> args)? inboxAnswer;
 
+  /// snapshots_changes: what the master answers.
+  Object? changes = const {'changes': <Object>[], 'unseen': <Object>[], 'after': 'snap2'};
+
+  /// agent_session_pictures by session; agent_session_picture by "session/n"; browser_agent_shot by session.
+  final pictures = <String, List<Map<String, Object?>>>{};
+  final pictureData = <String, String>{};
+  final browserShots = <String, String>{};
+
   Links links() => Links(
     open: (kept) {
       final id = (jsonDecode(kept) as Map<String, dynamic>)['master_id'] as String;
@@ -69,6 +77,13 @@ class FakeCore {
         'inbox_list' => jsonEncode(inboxItems[id] ?? const []),
         'inbox_mark_read' || 'inbox_remove' => 'null',
         'inbox_answer' => jsonEncode(_answer(id, jsonDecode(args) as Map<String, dynamic>)),
+        'snapshots_changes' => jsonEncode(changes),
+        'agent_session_pictures' => jsonEncode(pictures[_arg(args, 'sessionId')] ?? const []),
+        'agent_session_picture' => jsonEncode(
+          pictureData['${_arg(args, 'sessionId')}/${_arg(args, 'n')}'] ??
+              (throw 'That picture is not in the session any more.'),
+        ),
+        'browser_agent_shot' => jsonEncode(browserShots[_arg(args, 'sessionId')] ?? (throw 'No screenshot yet.')),
         _ => throw 'Unknown command',
       };
     },
@@ -86,6 +101,8 @@ class FakeCore {
       return c.stream;
     },
   );
+
+  static Object? _arg(String args, String name) => (jsonDecode(args) as Map<String, dynamic>)[name];
 
   Object? _answer(String id, Map<String, dynamic> args) {
     final given = inboxAnswer;

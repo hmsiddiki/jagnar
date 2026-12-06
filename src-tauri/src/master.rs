@@ -1359,6 +1359,13 @@ impl Master {
             )),
             "agent_session_events" => to(agent::session_events(db, &s(args, "sessionId"))),
             "agent_session_times" => to(agent::session_event_times(db, &s(args, "sessionId"))),
+            // PLAN-MOBILE step 9: the pictures tools gave in a session, listed, then one at a time.
+            "agent_session_pictures" => to(agent::session_pictures(db, &s(args, "sessionId"))),
+            "agent_session_picture" => to(agent::session_picture(
+                db,
+                &s(args, "sessionId"),
+                args["n"].as_u64().unwrap_or(0) as usize,
+            )),
             "agent_start" => {
                 let mut project = projects::get(db, &s(args, "projectId"))?;
                 // The check before a run that goes on in its copy reads the copy (found 2026-12-03: it read the

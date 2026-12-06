@@ -754,6 +754,95 @@ pub fn session_event_times(db: &Db, session_id: &str) -> Result<Vec<i64>, String
         .map_err(|e| e.to_string())
 }
 
+/// A picture a tool gave in a session (a screen look, a test browser's screenshot): its tool, when it came (seconds
+/// since 1970, 0 when not kept) and the picture as a data address.
+struct ToolPicture {
+    tool: String,
+    at: i64,
+    data: String,
+}
+
+/// The pictures in a session's tool answers, oldest first (PLAN-MOBILE step 9: the phone lists them, then fetches
+/// the one opened). Pictures the owner attached are not tool answers and are left out.
+fn tool_pictures(db: &Db, session_id: &str) -> Result<Vec<ToolPicture>, String> {
+    let lines = session_events(db, session_id)?;
+    let times = session_event_times(db, session_id)?;
+    let mut names: HashMap<String, String> = HashMap::new();
+    let mut out = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        let Ok(e) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let Some(blocks) = e["message"]["content"].as_array() else {
+            continue;
+        };
+        for b in blocks {
+            match b["type"].as_str() {
+                Some("tool_use") => {
+                    if let (Some(id), Some(name)) = (b["id"].as_str(), b["name"].as_str()) {
+                        // "mcp__jagnar-browser__browser_screenshot" → "browser_screenshot".
+                        let short = name.rsplit("__").next().unwrap_or(name);
+                        names.insert(id.to_string(), short.to_string());
+                    }
+                }
+                Some("tool_result") => {
+                    let Some(parts) = b["content"].as_array() else {
+                        continue;
+                    };
+                    let tool = b["tool_use_id"]
+                        .as_str()
+                        .and_then(|id| names.get(id))
+                        .cloned()
+                        .unwrap_or_default();
+                    for p in parts.iter().filter(|p| p["type"] == "image") {
+                        let data = p["source"]["data"]
+                            .as_str()
+                            .or(p["data"].as_str())
+                            .unwrap_or("");
+                        let kind = p["source"]["media_type"]
+                            .as_str()
+                            .or(p["mimeType"].as_str())
+                            .unwrap_or("image/png");
+                        if data.is_empty()
+                            || !matches!(
+                                kind,
+                                "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+                            )
+                        {
+                            continue;
+                        }
+                        out.push(ToolPicture {
+                            tool: tool.clone(),
+                            at: times.get(i).copied().unwrap_or(0),
+                            data: format!("data:{kind};base64,{data}"),
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The pictures of a session's tool answers without the pictures themselves: `[{n, tool, at}]`, oldest first.
+pub fn session_pictures(db: &Db, session_id: &str) -> Result<Vec<Value>, String> {
+    Ok(tool_pictures(db, session_id)?
+        .into_iter()
+        .enumerate()
+        .map(|(n, p)| json!({"n": n, "tool": p.tool, "at": p.at}))
+        .collect())
+}
+
+/// Picture `n` of [session_pictures], as a data address.
+pub fn session_picture(db: &Db, session_id: &str, n: usize) -> Result<String, String> {
+    tool_pictures(db, session_id)?
+        .into_iter()
+        .nth(n)
+        .map(|p| p.data)
+        .ok_or_else(|| "That picture is not in the session any more.".to_string())
+}
+
 pub fn rename(db: &Db, id: &str, title: &str) -> Result<(), String> {
     let title = title.trim();
     if title.is_empty() {
@@ -2255,6 +2344,63 @@ mod tests {
         assert!((t.turn_cost_usd - 0.03).abs() < 1e-9);
         assert_eq!(t.duration_ms, 1200);
         assert_eq!(totals_from_result(&json!({}), 0.0), Totals::default());
+    }
+
+    #[test]
+    fn a_sessions_tool_pictures_are_listed_and_fetched_one_by_one() {
+        let db = Db::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let project = crate::projects::add(&db, &dir.path().to_string_lossy()).unwrap();
+        db.conn()
+            .execute(
+                "INSERT INTO sessions (id, project_id, title, agent, model, mode, status, created_at, updated_at)
+                 VALUES ('s1', ?1, 'Look', 'claude-code', 'm', 'default', 'ended', 1, 1)",
+                [&project.id],
+            )
+            .unwrap();
+        let lines = [
+            json!({"type": "jagnar_user", "text": "look", "images": [{"name": "a.png", "file": "ab12.png"}]}),
+            json!({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "t1", "name": "mcp__jagnar__screen_look", "input": {}},
+                {"type": "tool_use", "id": "t2", "name": "mcp__jagnar-browser__browser_screenshot", "input": {}}
+            ]}}),
+            json!({"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "t1", "content": [
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAA"}},
+                    {"type": "text", "text": "Screen 1"}
+                ]},
+                {"type": "tool_result", "tool_use_id": "t2", "content": [
+                    {"type": "image", "data": "BBB", "mimeType": "image/jpeg"},
+                    {"type": "image", "source": {"media_type": "text/html", "data": "x"}}
+                ]},
+                {"type": "tool_result", "tool_use_id": "t3", "content": "only text"}
+            ]}}),
+        ];
+        for (i, l) in lines.iter().enumerate() {
+            db.conn()
+                .execute(
+                    "INSERT INTO session_events (session_id, seq, line, at) VALUES ('s1', ?1, ?2, ?3)",
+                    params![i as i64, l.to_string(), 100 + i as i64],
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            session_pictures(&db, "s1").unwrap(),
+            vec![
+                json!({"n": 0, "tool": "screen_look", "at": 102}),
+                json!({"n": 1, "tool": "browser_screenshot", "at": 102}),
+            ]
+        );
+        assert_eq!(
+            session_picture(&db, "s1", 0).unwrap(),
+            "data:image/png;base64,AAA"
+        );
+        assert_eq!(
+            session_picture(&db, "s1", 1).unwrap(),
+            "data:image/jpeg;base64,BBB"
+        );
+        assert!(session_picture(&db, "s1", 2).is_err());
+        assert!(session_pictures(&db, "none").unwrap().is_empty());
     }
 
     #[test]
