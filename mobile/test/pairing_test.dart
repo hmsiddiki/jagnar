@@ -22,10 +22,10 @@ PairLink readLinkFake(String text) {
 }
 
 /// A pairing attempt the fake core saw.
-typedef Attempt = ({String relay, String code, String name});
+typedef Attempt = ({String relay, String code, String name, String phoneId});
 
 /// The app with a fake core and a fake camera: a button per QR code to "show" it.
-({Widget app, Machines machines, List<Attempt> attempts, List<String> refuse}) pairingApp() {
+({Widget app, Machines machines, List<Attempt> attempts, List<String> refuse, Secrets secrets}) pairingApp() {
   final attempts = <Attempt>[];
   final refuse = <String>[];
   final secrets = Secrets(MemoryBackend());
@@ -33,8 +33,8 @@ typedef Attempt = ({String relay, String code, String name});
     secrets,
     read: readFake,
     readLink: readLinkFake,
-    pair: (relay, code, name) async {
-      attempts.add((relay: relay, code: code, name: name));
+    pair: (relay, code, name, phoneId) async {
+      attempts.add((relay: relay, code: code, name: name, phoneId: phoneId));
       if (refuse.isNotEmpty) throw refuse.removeAt(0);
       return fakeMachine('m-$code', 'Office Mac');
     },
@@ -54,7 +54,7 @@ typedef Attempt = ({String relay, String code, String name});
       ],
     ),
   );
-  return (app: app, machines: machines, attempts: attempts, refuse: refuse);
+  return (app: app, machines: machines, attempts: attempts, refuse: refuse, secrets: secrets);
 }
 
 /// Presses Pair (scrolled into view first: the test window is smaller than a phone).
@@ -79,7 +79,13 @@ void main() {
     await tester.tap(find.text('show own-relay QR'));
     await tester.pumpAndSettle();
 
-    expect(t.attempts, [(relay: 'wss://relay.example.org:8443', code: 'K7QF-29MX-T4HD', name: 'Kitchen phone')]);
+    expect(t.attempts.map((a) => (a.relay, a.code, a.name)), [
+      ('wss://relay.example.org:8443', 'K7QF-29MX-T4HD', 'Kitchen phone'),
+    ]);
+    // The computer is told this phone's lasting account id, and the name is kept for the phone's row on jagnar.com.
+    expect(t.attempts.single.phoneId, matches(RegExp(r'^ph-[0-9a-f]{24}$')));
+    expect(t.attempts.single.phoneId, await tester.runAsync(t.secrets.phoneId));
+    expect(await tester.runAsync(t.secrets.phoneName), 'Kitchen phone');
     expect(find.text('Paired with Office Mac.'), findsOneWidget);
     expect(t.machines.value.map((PairedMachine m) => m.id), ['m-K7QF-29MX-T4HD']);
     expect(find.text('Office Mac'), findsOneWidget, reason: 'back on Machines, listed');
@@ -105,6 +111,7 @@ void main() {
       ('', 'ABCD-EFGH-JKMN', 'Android phone'),
       ('', 'ABCD-EFGH-JKMN', 'Android phone'),
     ]);
+    expect(t.attempts.map((a) => a.phoneId).toSet(), hasLength(1), reason: 'one id for the phone, made once');
     expect(find.text('Paired with Office Mac.'), findsOneWidget);
   });
 

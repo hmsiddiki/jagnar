@@ -10,12 +10,23 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 // These functions are ignored because they are not marked as `pub`: `machine`, `shown_relay`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `eq`, `eq`, `fmt`, `fmt`
 
-/// Pairs this phone with a master by the code it shows (`relay` empty: Jagnar's own relay).
-Future<PairedMachine> pairMachine({required String relay, required String code, required String phoneName}) =>
-    RustLib.instance.api.crateApiMachinesPairMachine(relay: relay, code: code, phoneName: phoneName);
+/// Pairs this phone with a master by the code it shows (`relay` empty: Jagnar's own relay). `phone_id` is this
+/// phone's id on the Jagnar account (`account_report` sends the same): removed on jagnar.com, the master removes it.
+Future<PairedMachine> pairMachine({
+  required String relay,
+  required String code,
+  required String phoneName,
+  required String phoneId,
+}) => RustLib.instance.api.crateApiMachinesPairMachine(
+  relay: relay,
+  code: code,
+  phoneName: phoneName,
+  phoneId: phoneId,
+);
 
 /// Reads a master's pairing QR code (`jagnar://pair?code=…[&relay=…]`) or a code typed alone (Jagnar's relay).
-PairLink readPairLink({required String text}) => RustLib.instance.api.crateApiMachinesReadPairLink(text: text);
+PairLink readPairLink({required String text}) =>
+    RustLib.instance.api.crateApiMachinesReadPairLink(text: text);
 
 /// A kept pairing read back (at start); an error when the text is not a whole pairing.
 PairedMachine readKeptMachine({required String kept}) =>
@@ -34,7 +45,10 @@ class PairLink {
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is PairLink && runtimeType == other.runtimeType && relay == other.relay && code == other.code;
+      other is PairLink &&
+          runtimeType == other.runtimeType &&
+          relay == other.relay &&
+          code == other.code;
 }
 
 /// A paired machine: what the app shows, and `kept`, the whole pairing (key included) for its secret store.
@@ -56,7 +70,12 @@ class PairedMachine {
   });
 
   @override
-  int get hashCode => id.hashCode ^ name.hashCode ^ relay.hashCode ^ keptName.hashCode ^ kept.hashCode;
+  int get hashCode =>
+      id.hashCode ^
+      name.hashCode ^
+      relay.hashCode ^
+      keptName.hashCode ^
+      kept.hashCode;
 
   @override
   bool operator ==(Object other) =>

@@ -34,9 +34,10 @@ const ASK_AGAIN_AFTER_DROP: Duration = Duration::from_secs(60);
 const ASK_AGAIN_AFTER_FAIL: Duration = Duration::from_secs(300);
 
 /// Pairs this phone with the master showing `code` on `relay`. Keep what comes back (the key in the phone's secure
-/// store, step 4): it is all `Master::connect` needs.
-pub fn pair(relay: &str, code: &str, phone_name: &str) -> Result<Paired, String> {
-    crate::relay_client::pair(relay, code, phone_name)
+/// store, step 4): it is all `Master::connect` needs. `phone_id`: this phone's id on the Jagnar account (its row on
+/// jagnar.com), so removing the phone there cuts it off from this master too.
+pub fn pair(relay: &str, code: &str, phone_name: &str, phone_id: &str) -> Result<Paired, String> {
+    crate::relay_client::pair(relay, code, phone_name, phone_id)
 }
 
 struct Inner {

@@ -37,13 +37,15 @@ fn machine(p: &Paired) -> Result<PairedMachine, String> {
     })
 }
 
-/// Pairs this phone with a master by the code it shows (`relay` empty: Jagnar's own relay).
+/// Pairs this phone with a master by the code it shows (`relay` empty: Jagnar's own relay). `phone_id` is this
+/// phone's id on the Jagnar account (`account_report` sends the same): removed on jagnar.com, the master removes it.
 pub fn pair_machine(
     relay: String,
     code: String,
     phone_name: String,
+    phone_id: String,
 ) -> Result<PairedMachine, String> {
-    machine(&crate::master::pair(&relay, &code, &phone_name)?)
+    machine(&crate::master::pair(&relay, &code, &phone_name, &phone_id)?)
 }
 
 /// What a scanned QR code or a typed code says: the relay to pair through and the code (step 5).

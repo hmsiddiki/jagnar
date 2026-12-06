@@ -675,6 +675,16 @@ pub const NAME_MAX: usize = 40;
 
 /// A name as it is kept and sent: characters that cannot be seen dropped (control, zero-width, direction marks),
 /// trimmed, at most `NAME_MAX` characters. The window refuses such names; this keeps any other way in clean.
+/// An account id as a pairing carries it: short plain text only (anything else is dropped).
+fn account_machine(m: &str) -> String {
+    let m = m.trim();
+    if m.len() <= 64 && m.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        m.to_string()
+    } else {
+        String::new()
+    }
+}
+
 pub fn clean_name(name: &str) -> String {
     let invisible = |c: char| {
         c.is_control()
@@ -751,8 +761,8 @@ pub fn read_pair_link(text: &str) -> Result<(String, String), String> {
     Ok((check_relay_url(&relay)?, code))
 }
 
-/// Pairs with the computer showing `code`.
-pub fn pair(relay: &str, code: &str, my_name: &str) -> Result<Paired, String> {
+/// Pairs with the computer showing `code`. `my_machine`: this device's id on the Jagnar account ("" for none).
+pub fn pair(relay: &str, code: &str, my_name: &str, my_machine: &str) -> Result<Paired, String> {
     let code = Code::parse(code)?;
     let mut link = Link::connect(relay)?;
     let start = pair_start(&code);
@@ -774,6 +784,7 @@ pub fn pair(relay: &str, code: &str, my_name: &str) -> Result<Paired, String> {
     let mine = HandlerCard {
         name: clean_name(my_name),
         pairing: card.pairing.clone(),
+        machine: account_machine(my_machine),
     };
     link.send(&Msg::PairConfirm {
         slot: code.slot,
@@ -1036,6 +1047,9 @@ pub struct Device {
     pub added: i64,
     /// The pairing key (base64). The file is readable by this user only.
     pub key: String,
+    /// The device's own id on the Jagnar account, when it told one (a phone does): removed there, it is removed here.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub machine: String,
 }
 
 #[cfg(not(phone_core))]
@@ -1684,6 +1698,7 @@ impl RelayMaster {
                         },
                         added: now_secs(),
                         key: b64(&key),
+                        machine: account_machine(&c.machine),
                     });
                     let cfg = i.config.clone();
                     i.pending = None;
@@ -1918,6 +1933,35 @@ impl RelayMaster {
         }
     }
 
+    /// Whether a paired device carries an account id (only then is the account's removed list worth asking for).
+    pub fn has_account_devices(&self) -> bool {
+        let i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        i.config.devices.iter().any(|d| !d.machine.is_empty())
+    }
+
+    /// Removes the devices the Jagnar account marked lost: `removed` holds (account id, when it was removed there) as
+    /// the site lists them. Only a pairing made before that time goes (one made after is the owner pairing anew), and
+    /// its open sessions end at once like `remove_device`. Gives the names of the devices removed.
+    pub fn remove_lost(&self, removed: &[(String, i64)]) -> Vec<String> {
+        let gone: Vec<(String, String)> = {
+            let i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            i.config
+                .devices
+                .iter()
+                .filter(|d| {
+                    !d.machine.is_empty()
+                        && removed.iter().any(|(m, at)| *m == d.machine && d.added <= *at)
+                })
+                .map(|d| (d.pairing.clone(), d.name.clone()))
+                .collect()
+        };
+        for (pairing, name) in &gone {
+            self.remove_device(pairing);
+            self.log(name, "removed from the Jagnar account, so removed here too");
+        }
+        gone.into_iter().map(|(_, n)| n).collect()
+    }
+
     /// Gives a paired device the name the owner picked (a phone pairs as its model; "Kitchen phone" may read better).
     /// Sessions open from now on show the new name.
     pub fn rename_device(&self, pairing: &str, name: &str) -> Result<(), String> {
@@ -2080,12 +2124,12 @@ mod tests {
             &code[..code.len() - 1],
             if code.ends_with('2') { "3" } else { "2" }
         );
-        assert!(pair(&relay, &wrong, "Laptop").is_err());
+        assert!(pair(&relay, &wrong, "Laptop", "").is_err());
         assert!(rm.status().devices.is_empty());
 
         let code = rm.pair_start().unwrap();
         std::thread::sleep(Duration::from_millis(200));
-        let paired = pair(&relay, &code, "Laptop").unwrap();
+        let paired = pair(&relay, &code, "Laptop", "").unwrap();
         assert_eq!(paired.master_name, "Home PC");
         assert_eq!(rm.status().devices.len(), 1);
 
@@ -2200,7 +2244,7 @@ mod tests {
         assert_eq!(rm.status().usage, None);
         let code = rm.pair_start().unwrap();
         std::thread::sleep(Duration::from_millis(200));
-        let paired = pair(&relay, &code, "Laptop").unwrap();
+        let paired = pair(&relay, &code, "Laptop", "").unwrap();
         let mut c = open_session(&paired).unwrap();
         c.send_line(&serde_json::json!({"id": 1, "cmd": "projects_list", "args": {}}).to_string())
             .unwrap();
@@ -2243,7 +2287,7 @@ mod tests {
         }
         let code = rm.pair_start().unwrap();
         std::thread::sleep(Duration::from_millis(200));
-        let paired = pair(&relay, &code, "Laptop").unwrap();
+        let paired = pair(&relay, &code, "Laptop", "").unwrap();
 
         let mut live = open_session(&paired).unwrap();
         let quiet = open_session(&paired).unwrap();
@@ -2283,7 +2327,7 @@ mod tests {
         wait_for("connected", &|| rm.status().connected);
         let code = rm.pair_start().unwrap();
         std::thread::sleep(Duration::from_millis(200));
-        let paired = pair(&relay, &code, "Laptop").unwrap();
+        let paired = pair(&relay, &code, "Laptop", "").unwrap();
         let _session = open_session(&paired).unwrap();
         assert_eq!(rm.status().sessions.len(), 1);
 
@@ -2475,7 +2519,7 @@ mod tests {
         }
         let code = rm.pair_start().unwrap();
         std::thread::sleep(Duration::from_millis(200));
-        let paired = pair(&relay, &code, "Laptop").unwrap();
+        let paired = pair(&relay, &code, "Laptop", "").unwrap();
         let mut c = open_session(&paired).unwrap();
         let ask = |c: &mut Conversation, id: u64, cmd: &str, args: serde_json::Value| {
             c.send_line(&serde_json::json!({"id": id, "cmd": cmd, "args": args}).to_string())
@@ -2551,7 +2595,7 @@ mod tests {
         }
         let code = rm.pair_start().unwrap();
         std::thread::sleep(Duration::from_millis(200));
-        let paired = pair(&relay, &code, "Laptop").unwrap();
+        let paired = pair(&relay, &code, "Laptop", "").unwrap();
         let mut c = open_session(&paired).unwrap();
         let (tx, rx) = channel::<u64>();
         let out = c.sender();
@@ -2665,7 +2709,7 @@ mod tests {
         }
         let code = rm.pair_start().unwrap();
         std::thread::sleep(Duration::from_millis(200));
-        let paired = pair(&relay, &code, "Laptop").unwrap();
+        let paired = pair(&relay, &code, "Laptop", "").unwrap();
         let mut c = open_session(&paired).unwrap();
         c.send_line(crate::direct::ASK).unwrap();
         let offer = loop {
@@ -2760,7 +2804,7 @@ mod tests {
         let pair_one = |name: &str| {
             let code = rm.pair_start().unwrap();
             std::thread::sleep(Duration::from_millis(200));
-            pair(&relay, &code, name).unwrap()
+            pair(&relay, &code, name, "").unwrap()
         };
         let phone = pair_one("Lost phone");
         let laptop = pair_one("Laptop");
@@ -2846,6 +2890,68 @@ mod tests {
         // The laptop goes on.
         assert_eq!(rm.status().sessions.len(), 1);
         answered(&mut other, 2);
+        rm.configure(&relay, "Home PC", false, master).unwrap();
+    }
+
+    #[test]
+    fn a_phone_removed_on_the_account_loses_only_its_older_pairings() {
+        let relay = crate::relay_server::start_local().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let master = crate::master::Master::open(data.path()).unwrap().shared();
+        let rm = RelayMaster::open(data.path());
+        rm.configure(&relay, "Home PC", true, master.clone())
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !rm.status().connected {
+            assert!(Instant::now() < deadline, "the master did not reach the relay");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let pair_one = |name: &str, machine: &str| {
+            let code = rm.pair_start().unwrap();
+            std::thread::sleep(Duration::from_millis(200));
+            pair(&relay, &code, name, machine).unwrap()
+        };
+        let laptop = pair_one("Laptop", "");
+        assert!(!rm.has_account_devices(), "a pairing without an id asks the site for nothing");
+        let lost = pair_one("Lost phone", "ph-lost");
+        let found = pair_one("Found phone", "ph-found");
+        // Text that is not an id is dropped, not kept.
+        let odd = pair_one("Odd phone", "not an id!");
+        assert!(rm.has_account_devices());
+        let kept = |p: &Paired| {
+            let i = rm.inner.lock().unwrap();
+            i.config.devices.iter().find(|d| d.pairing == p.pairing).map(|d| d.machine.clone())
+        };
+        assert_eq!(kept(&lost).as_deref(), Some("ph-lost"));
+        assert_eq!(kept(&odd).as_deref(), Some(""));
+        let mut c = open_session(&lost).unwrap();
+
+        // "ph-lost" was removed now; "ph-found" was removed before this pairing (the owner paired it anew since).
+        let now = now_secs();
+        let gone = rm.remove_lost(&[
+            ("ph-lost".into(), now + 5),
+            ("ph-found".into(), now - 3600),
+            ("ph-elsewhere".into(), now),
+        ]);
+        assert_eq!(gone, vec!["Lost phone".to_string()]);
+        let until = Instant::now() + Duration::from_secs(10);
+        let ended = loop {
+            match c.poll_line() {
+                Err(_) => break true,
+                Ok(_) if Instant::now() > until => break false,
+                Ok(_) => {}
+            }
+        };
+        assert!(ended, "the lost phone's session stayed open");
+        assert!(open_session(&lost).is_err());
+        assert!(kept(&lost).is_none());
+        for p in [&found, &odd, &laptop] {
+            assert!(kept(p).is_some());
+        }
+        assert!(rm.activity().iter().any(|a| a.device == "Lost phone"
+            && a.what == "removed from the Jagnar account, so removed here too"));
+        // Asked again with the same list: nothing more goes.
+        assert!(rm.remove_lost(&[("ph-lost".into(), now + 5)]).is_empty());
         rm.configure(&relay, "Home PC", false, master).unwrap();
     }
 

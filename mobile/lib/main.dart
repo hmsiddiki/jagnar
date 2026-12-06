@@ -13,7 +13,7 @@ Future<void> main() async {
   await RustLib.init();
   final secrets = Secrets(KeystoreBackend());
   final machines = Machines(secrets);
-  final account = Account(secrets);
+  final account = Account(secrets, version: coreVersion());
   final lock = AppLock(secrets);
   runApp(JagnarApp(coreVersion: coreVersion(), account: account, machines: machines, lock: lock));
   // All read the Keystore; nothing shows until the lock is read, and the screens fill in when they are done.

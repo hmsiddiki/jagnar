@@ -11,11 +11,13 @@ typedef ReadKept = core.PairedMachine Function(String kept);
 
 core.PairedMachine readKept(String kept) => core.readKeptMachine(kept: kept);
 
-/// Pairs with a master through a relay by the code it shows; tests hand in their own.
-typedef PairWith = Future<core.PairedMachine> Function(String relay, String code, String phoneName);
+/// Pairs with a master through a relay by the code it shows, telling it this phone's account id; tests hand in their
+/// own.
+typedef PairWith =
+    Future<core.PairedMachine> Function(String relay, String code, String phoneName, String phoneId);
 
-Future<core.PairedMachine> pairWithCore(String relay, String code, String phoneName) =>
-    core.pairMachine(relay: relay, code: code, phoneName: phoneName);
+Future<core.PairedMachine> pairWithCore(String relay, String code, String phoneName, String phoneId) =>
+    core.pairMachine(relay: relay, code: code, phoneName: phoneName, phoneId: phoneId);
 
 /// Reads a scanned QR code or a typed code as the relay and the code (an error says why it is not one).
 typedef ReadLink = core.PairLink Function(String text);
@@ -39,10 +41,12 @@ class Machines extends ValueNotifier<List<core.PairedMachine>> {
   final PairWith _pair;
   final ReadLink readLink;
 
-  /// Pairs this phone with a computer and keeps the pairing; gives the machine paired with.
+  /// Pairs this phone with a computer and keeps the pairing; gives the machine paired with. The computer is told this
+  /// phone's account id, so removing the phone on jagnar.com removes it there too.
   Future<core.PairedMachine> pair(core.PairLink link, String phoneName) async {
-    final m = await _pair(link.relay, link.code, phoneName.trim());
+    final m = await _pair(link.relay, link.code, phoneName.trim(), await _secrets.phoneId());
     await keep(m);
+    await _secrets.keepPhoneName(phoneName);
     return m;
   }
 

@@ -552,7 +552,7 @@ async fn remote_pair(
 ) -> Res<serde_json::Value> {
     blocking(move || {
         gate_elsewhere(&app, "remote_pair", &serde_json::Value::Null)?;
-        let p = crate::relay_client::pair(&relay, &code, &name)?;
+        let p = crate::relay_client::pair(&relay, &code, &name, "")?;
         crate::pairing_keys::set(&p.pairing, &p.key)?;
         Ok(serde_json::json!({"relay": p.relay, "masterId": p.master_id, "masterName": p.master_name, "pairing": p.pairing}))
     })

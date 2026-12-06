@@ -17,18 +17,22 @@ Stream<KeptChange> accountKeep({required List<KeptItem> kept}) =>
     RustLib.instance.api.crateApiAccountAccountKeep(kept: kept);
 
 /// A test site instead of jagnar.com (empty: jagnar.com again).
-void accountUseSite({required String site, required String clientId}) =>
-    RustLib.instance.api.crateApiAccountAccountUseSite(site: site, clientId: clientId);
+void accountUseSite({required String site, required String clientId}) => RustLib
+    .instance
+    .api
+    .crateApiAccountAccountUseSite(site: site, clientId: clientId);
 
 /// The app's own link the sign-in comes back to.
 String accountAppLink() => RustLib.instance.api.crateApiAccountAccountAppLink();
 
 /// Begins a browser sign-in: the address to open in a browser tab. The loopback port is taken first, so the answer
 /// cannot come before anything listens.
-Future<SignInStart> accountBegin() => RustLib.instance.api.crateApiAccountAccountBegin();
+Future<SignInStart> accountBegin() =>
+    RustLib.instance.api.crateApiAccountAccountBegin();
 
 /// Waits (up to 5 minutes) for the site's answer to the sign-in begun; gives back its one-time code.
-Future<String> accountWait({required String state}) => RustLib.instance.api.crateApiAccountAccountWait(state: state);
+Future<String> accountWait({required String state}) =>
+    RustLib.instance.api.crateApiAccountAccountWait(state: state);
 
 /// Stops waiting (the browser tab was closed).
 void accountCancel() => RustLib.instance.api.crateApiAccountAccountCancel();
@@ -44,7 +48,21 @@ Future<SignedIn> accountMe() => RustLib.instance.api.crateApiAccountAccountMe();
 bool accountIsKept() => RustLib.instance.api.crateApiAccountAccountIsKept();
 
 /// Signs out: revoked at the site when it can be reached, forgotten here in any case.
-Future<void> accountSignOut() => RustLib.instance.api.crateApiAccountAccountSignOut();
+Future<void> accountSignOut() =>
+    RustLib.instance.api.crateApiAccountAccountSignOut();
+
+/// Tells jagnar.com who this phone is (after a sign-in and at start), so the account's device list names it and
+/// shows it as a phone. `phone_id` is the phone's lasting id (kept in the Keystore), the same it sends when it pairs:
+/// removing the phone on the site is how its masters learn to cut it off. Not signed in: nothing is sent.
+Future<void> accountReport({
+  required String name,
+  required String phoneId,
+  required String version,
+}) => RustLib.instance.api.crateApiAccountAccountReport(
+  name: name,
+  phoneId: phoneId,
+  version: version,
+);
 
 /// A kept item that changed: write `value` under `name`, or delete `name` when it is `None`.
 class KeptChange {
@@ -59,7 +77,10 @@ class KeptChange {
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is KeptChange && runtimeType == other.runtimeType && name == other.name && value == other.value;
+      other is KeptChange &&
+          runtimeType == other.runtimeType &&
+          name == other.name &&
+          value == other.value;
 }
 
 /// A kept item as the app hands it in at start.
@@ -75,7 +96,10 @@ class KeptItem {
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is KeptItem && runtimeType == other.runtimeType && name == other.name && value == other.value;
+      other is KeptItem &&
+          runtimeType == other.runtimeType &&
+          name == other.name &&
+          value == other.value;
 }
 
 /// A browser sign-in begun: the address to open, and the state its answer must carry.
@@ -91,7 +115,10 @@ class SignInStart {
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is SignInStart && runtimeType == other.runtimeType && url == other.url && state == other.state;
+      other is SignInStart &&
+          runtimeType == other.runtimeType &&
+          url == other.url &&
+          state == other.state;
 }
 
 /// Who is signed in.
@@ -101,10 +128,16 @@ class SignedIn {
   final String name;
   final String email;
 
-  const SignedIn({required this.site, required this.userId, required this.name, required this.email});
+  const SignedIn({
+    required this.site,
+    required this.userId,
+    required this.name,
+    required this.email,
+  });
 
   @override
-  int get hashCode => site.hashCode ^ userId.hashCode ^ name.hashCode ^ email.hashCode;
+  int get hashCode =>
+      site.hashCode ^ userId.hashCode ^ name.hashCode ^ email.hashCode;
 
   @override
   bool operator ==(Object other) =>

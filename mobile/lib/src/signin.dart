@@ -41,6 +41,12 @@ class SignedInAs extends SignInState {
   final core.SignedIn who;
 }
 
+/// Tells the site who this phone is: its name, its account id and the app's version (tests hand in their own).
+typedef ReportPhone = Future<void> Function(String name, String phoneId, String version);
+
+Future<void> reportWithCore(String name, String phoneId, String version) =>
+    core.accountReport(name: name, phoneId: phoneId, version: version);
+
 /// Opens the sign-in address in a browser tab and waits for the app's link (tests hand in their own).
 typedef OpenTab = Future<String> Function(String url, String scheme);
 
@@ -48,10 +54,17 @@ Future<String> browserTab(String url, String scheme) =>
     FlutterWebAuth2.authenticate(url: url, callbackUrlScheme: scheme);
 
 class Account extends ValueNotifier<SignInState> {
-  Account(this._secrets, {OpenTab? openTab}) : _openTab = openTab ?? browserTab, super(const SignedOut());
+  Account(this._secrets, {OpenTab? openTab, ReportPhone? report, this.version = ''})
+    : _openTab = openTab ?? browserTab,
+      _report = report ?? reportWithCore,
+      super(const SignedOut());
 
   final Secrets _secrets;
   final OpenTab _openTab;
+  final ReportPhone _report;
+
+  /// The app's version, as the phone's row on jagnar.com shows it.
+  final String version;
   StreamSubscription<core.KeptChange>? _changes;
   Future<void> _writing = Future.value();
 
@@ -80,6 +93,7 @@ class Account extends ValueNotifier<SignInState> {
   Future<void> refresh() async {
     try {
       value = SignedInAs(await core.accountMe());
+      await _reportPhone();
     } catch (e) {
       final why = _text(e);
       // Offline: the kept sign-in stays; only the site's own "no" signs the phone out.
@@ -104,9 +118,19 @@ class Account extends ValueNotifier<SignInState> {
         return;
       }
       value = SignedInAs(await core.accountFinish(state: start.state, code: await code));
+      await _reportPhone();
     } catch (e) {
       value = SignedOut(_text(e));
     }
+  }
+
+  /// Lists this phone on the account's devices page as a phone, by its id: how a lost phone is removed from every
+  /// computer at once. A failure here changes nothing on screen (the next start tries again).
+  Future<void> _reportPhone() async {
+    try {
+      final name = await _secrets.phoneName() ?? 'Android phone';
+      await _report(name, await _secrets.phoneId(), version);
+    } catch (_) {}
   }
 
   Future<void> signOut() async {

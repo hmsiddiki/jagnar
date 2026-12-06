@@ -431,7 +431,7 @@ impl Master {
                     .map(|n| n.trim().to_string())
                     .filter(|n| !n.is_empty())
                     .unwrap_or_else(super::hostname);
-                let p = crate::relay_client::pair(&s(args, "relay"), &s(args, "code"), &name)?;
+                let p = crate::relay_client::pair(&s(args, "relay"), &s(args, "code"), &name, "")?;
                 crate::pairing_keys::set(&p.pairing, &p.key)?;
                 Ok(
                     json!({"relay": p.relay, "masterId": p.master_id, "masterName": p.master_name, "pairing": p.pairing}),

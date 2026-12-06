@@ -37,12 +37,12 @@ fn a_phone_pairs_calls_hears_events_goes_direct_and_is_shut_out_when_removed() {
     std::thread::sleep(Duration::from_millis(200));
     let last = if code.ends_with('2') { "3" } else { "2" };
     let wrong = format!("{}{last}", &code[..code.len() - 1]);
-    assert!(pair(&relay, &wrong, "Test Phone").is_err());
+    assert!(pair(&relay, &wrong, "Test Phone", "").is_err());
     assert!(rm.status().devices.is_empty());
 
     let code = rm.pair_start().unwrap();
     std::thread::sleep(Duration::from_millis(200));
-    let paired = pair(&relay, &code, "Test Phone").unwrap();
+    let paired = pair(&relay, &code, "Test Phone", "").unwrap();
     assert_eq!(paired.master_name, "Home PC");
     assert_eq!(rm.status().devices.len(), 1);
 

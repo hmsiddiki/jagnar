@@ -919,6 +919,22 @@ impl Accounts {
         self.call_site(site, client_id, "PUT", "devices/me", Some(&body))
     }
 
+    /// The phones removed from the account on the site (lost), as (their id, when): a master removes their pairings.
+    pub fn removed_devices(&self, site: &str, client_id: &str) -> Result<Vec<(String, i64)>, String> {
+        let v = self.call_site(site, client_id, "GET", "devices/removed", None)?;
+        Ok(v.as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|r| {
+                        let m = r["machine"].as_str().unwrap_or("").trim();
+                        let at = r["at"].as_i64()?;
+                        (!m.is_empty()).then(|| (m.to_string(), at))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
     /// O1-D: the account's signed-in devices (this one has "this": true).
     pub fn devices(&self, site: &str, client_id: &str) -> Result<Value, String> {
         self.call_site(site, client_id, "GET", "devices", None)
@@ -1011,7 +1027,7 @@ pub fn is_signed_out_by_site(e: &str) -> bool {
 pub struct DeviceInfo {
     pub name: String,
     pub system: String,
-    /// "desktop" (the app) or "server" (a master without a window).
+    /// "desktop" (the app), "server" (a master without a window) or "phone".
     pub kind: String,
     pub version: String,
     /// The master's lasting machine id: one machine keeps one row on the site.
@@ -1019,6 +1035,17 @@ pub struct DeviceInfo {
 }
 
 impl DeviceInfo {
+    /// The phone app: its id is kept on the phone (a machine id of its own), its name the one the owner gave it.
+    pub fn phone(name: &str, phone_id: &str, version: &str) -> Self {
+        Self {
+            name: name.trim().to_string(),
+            system: "Android".into(),
+            kind: "phone".into(),
+            version: version.trim().to_string(),
+            machine: phone_id.trim().to_string(),
+        }
+    }
+
     #[cfg(not(phone_core))]
     pub fn this_device(machine_id: &str) -> Self {
         let system = match std::env::consts::OS {
@@ -1548,6 +1575,11 @@ mod tests {
                                 (200, r#"{"id":"s-1","name":"Test PC","this":true}"#.to_string())
                             }
                             "DELETE /api/jagnar/v1/devices/me" => (200, "{}".to_string()),
+                            "GET /api/jagnar/v1/devices/removed" => (
+                                200,
+                                r#"[{"machine":"ph-1","at":1700000000},{"machine":"","at":5},{"machine":"ph-2"}]"#
+                                    .to_string(),
+                            ),
                             "PATCH /api/jagnar/v1/devices/s-9" => (
                                 400,
                                 r#"{"error":{"code":"invalid","message":"That device is not signed in any more.","status":400}}"#
@@ -1816,6 +1848,35 @@ mod tests {
             calls.last().map(String::as_str),
             Some("DELETE /api/jagnar/v1/devices/me"),
             "signing out here takes this device off the list"
+        );
+    }
+
+    /// Mobile step 8: a phone reports itself as one, and a master reads the phones removed on the site (rows without
+    /// an id or a time are left out).
+    #[test]
+    fn a_phone_reports_itself_and_removed_phones_are_read() {
+        let (site, log) = fake_site();
+        let dir = tempfile::tempdir().unwrap();
+        let a = Accounts::in_file(dir.path().join(KEPT_FILE));
+        a.login(&site, "owner", "good-pw").unwrap();
+        a.device_report(&site, "x", &DeviceInfo::phone(" Pixel ", "ph-1", "0.1.0"))
+            .unwrap();
+        let calls = log.lock().unwrap().clone();
+        let put = calls
+            .iter()
+            .find(|c| c.starts_with("PUT /api/jagnar/v1/devices/me"))
+            .unwrap();
+        for part in [
+            r#""name":"Pixel""#,
+            r#""machine":"ph-1""#,
+            r#""kind":"phone""#,
+            r#""system":"Android""#,
+        ] {
+            assert!(put.contains(part), "{put}");
+        }
+        assert_eq!(
+            a.removed_devices(&site, "x").unwrap(),
+            vec![("ph-1".to_string(), 1_700_000_000)]
         );
     }
 

@@ -149,6 +149,18 @@ pub fn account_sign_out() -> Result<(), String> {
     accounts().sign_out(&site, &client)
 }
 
+/// Tells jagnar.com who this phone is (after a sign-in and at start), so the account's device list names it and
+/// shows it as a phone. `phone_id` is the phone's lasting id (kept in the Keystore), the same it sends when it pairs:
+/// removing the phone on the site is how its masters learn to cut it off. Not signed in: nothing is sent.
+pub fn account_report(name: String, phone_id: String, version: String) -> Result<(), String> {
+    let (site, client) = site();
+    if accounts().kept_via(&site).is_empty() {
+        return Ok(());
+    }
+    let info = account::DeviceInfo::phone(&name, &phone_id, &version);
+    accounts().device_report(&site, &client, &info).map(|_| ())
+}
+
 fn signed_in(a: account::Account) -> SignedIn {
     SignedIn {
         site: a.site,

@@ -313,6 +313,10 @@ pub struct MasterCard {
 pub struct HandlerCard {
     pub name: String,
     pub pairing: String,
+    /// A phone's own id on the Jagnar account (the `machine` of its row on jagnar.com), so a master signed in to the
+    /// same account can cut it off when it is removed there. Empty for others (and from older apps).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub machine: String,
 }
 
 pub fn new_id() -> Result<String, String> {

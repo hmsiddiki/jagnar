@@ -2467,6 +2467,21 @@ impl Master {
     /// O1-D: tells the account site who this machine is (name, system, version). Signed in elsewhere or not at all:
     /// nothing is sent. Signed out on the website (or from another device): the sign-in is forgotten and the Inbox
     /// says so once.
+    /// Lost phones: a phone removed from the account on jagnar.com loses its pairings here too (its sessions end at
+    /// once). Asks the site only when this master is signed in and a pairing carries an account id. Gives the names
+    /// of the devices removed.
+    pub fn check_lost_devices(&self) -> Result<Vec<String>, String> {
+        if !self.relay.has_account_devices() {
+            return Ok(Vec::new());
+        }
+        let (site, client) = crate::account::home();
+        if self.accounts.kept_via(&site).is_empty() {
+            return Ok(Vec::new());
+        }
+        let removed = self.accounts.removed_devices(&site, &client)?;
+        Ok(self.relay.remove_lost(&removed))
+    }
+
     pub fn report_device(&self) -> Result<(), String> {
         let (site, client) = crate::account::home();
         if self.accounts.kept_via(&site).is_empty() {
@@ -3356,6 +3371,9 @@ pub fn accounts_at(dir: &Path) -> crate::account::Accounts {
     accounts_for(dir, &crate::machine::lasting_id(dir), on_app_data(dir))
 }
 
+/// How often a master asks the account site for phones removed there.
+const LOST_CHECK_EVERY: Duration = Duration::from_secs(5 * 60);
+
 /// O1-D, after `jagnar-master login`: the server shows on the account's devices list at once. Quiet on failure (the
 /// running master reports again within the hour).
 pub fn report_device_at(dir: &Path) {
@@ -3505,6 +3523,17 @@ pub fn serve_core(dir: &Path) -> Result<(), String> {
             let _ = m.report_device();
             drop(m);
             std::thread::sleep(every);
+        }
+    });
+    // Lost phones (mobile step 8): the account's removed list, a minute after start, then every few minutes.
+    let me = Arc::downgrade(&master);
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(60));
+        loop {
+            let Some(m) = me.upgrade() else { return };
+            let _ = m.check_lost_devices();
+            drop(m);
+            std::thread::sleep(LOST_CHECK_EVERY);
         }
     });
     // The daily backup (24z3 D3), as in the desktop app: checked 2 minutes after start, then every hour. On the app's

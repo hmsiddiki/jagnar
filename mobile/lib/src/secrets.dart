@@ -1,6 +1,9 @@
 // The phone's secret store: the pairing keys and the jagnar.com sign-in, kept in the Android Keystore
 // (flutter_secure_storage) and nowhere else. Names: `machine:<master id>` for a pairing, `account:<site>` for the
-// sign-in. The Rust core gets them from here when it needs them; it keeps nothing in files.
+// sign-in, `lock:` for the app lock, `phone:` for this phone's id and name on the account. The Rust core gets them from
+// here when it needs them; it keeps nothing in files.
+
+import 'dart:math';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
@@ -50,6 +53,9 @@ const accountPrefix = 'account:';
 /// The app lock's settings: kept here, so they cannot be turned off by changing the app's files.
 const lockPrefix = 'lock:';
 
+/// This phone's own id on the Jagnar account and the name it gives itself there (`phone:id`, `phone:name`).
+const phonePrefix = 'phone:';
+
 /// The kept secrets by kind. Names are checked, so nothing else lands in the store by mistake.
 class Secrets {
   Secrets(this._b);
@@ -59,7 +65,8 @@ class Secrets {
     final ok =
         (name.startsWith(machinePrefix) && name.length > machinePrefix.length) ||
         (name.startsWith(accountPrefix) && name.length > accountPrefix.length) ||
-        (name.startsWith(lockPrefix) && name.length > lockPrefix.length);
+        (name.startsWith(lockPrefix) && name.length > lockPrefix.length) ||
+        (name.startsWith(phonePrefix) && name.length > phonePrefix.length);
     if (!ok || name.length > 400) {
       throw ArgumentError.value(name, 'name', 'not a name the secret store keeps');
     }
@@ -89,6 +96,22 @@ class Secrets {
         if (e.key.startsWith(prefix)) e.key: e.value,
     };
   }
+
+  /// This phone's lasting id on the Jagnar account: made once (random), then kept. It goes with every pairing and with
+  /// the phone's row on jagnar.com, so removing the phone there tells its computers to remove it too.
+  Future<String> phoneId() async {
+    final kept = await read('${phonePrefix}id');
+    if (kept != null && kept.isNotEmpty) return kept;
+    final r = Random.secure();
+    final id = 'ph-${List.generate(12, (_) => r.nextInt(256).toRadixString(16).padLeft(2, '0')).join()}';
+    await write('${phonePrefix}id', id);
+    return id;
+  }
+
+  /// The name this phone last gave itself when pairing (how jagnar.com lists it), or null.
+  Future<String?> phoneName() => read('${phonePrefix}name');
+
+  Future<void> keepPhoneName(String name) => name.trim().isEmpty ? Future.value() : write('${phonePrefix}name', name.trim());
 
   /// A change the core made to the sign-in: written, or deleted when [value] is null.
   Future<void> apply(String name, String? value) => value == null ? delete(name) : write(name, value);

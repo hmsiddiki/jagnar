@@ -28,7 +28,7 @@ fn closing_on_purpose_tells_nothing_and_ends_waiting_calls() {
     wait_until("the master reaches the relay", || rm.status().connected);
     let code = rm.pair_start().unwrap();
     std::thread::sleep(Duration::from_millis(200));
-    let paired = pair(&relay, &code, "Test Phone").unwrap();
+    let paired = pair(&relay, &code, "Test Phone", "").unwrap();
 
     let (tx, changes) = mpsc::channel();
     let phone = Master::connect(&paired, move |c| {

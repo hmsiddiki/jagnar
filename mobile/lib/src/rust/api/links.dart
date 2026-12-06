@@ -7,28 +7,40 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `shown`
+// These functions are ignored because they are not marked as `pub`: `shown`, `told`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `eq`, `fmt`
 
 /// Opens the link to the master in `kept` (an open one is closed first); its road comes on `changes`, first at once.
 /// An error says why it could not be opened (no network, the relay or the master not there, this phone removed).
-Stream<LinkChange> linkOpen({required String kept}) => RustLib.instance.api.crateApiLinksLinkOpen(kept: kept);
+/// The error goes on the stream, and only there: the bridge runs a streaming function without awaiting it, so a
+/// returned error never reached the app (it stayed on "Connecting…" when this phone was removed) and only showed up
+/// as an uncaught error. The id given back is empty then.
+Stream<LinkChange> linkOpen({required String kept}) =>
+    RustLib.instance.api.crateApiLinksLinkOpen(kept: kept);
 
 /// The road of the link to `id`: "direct", "relay" or "closed".
-String linkRoad({required String id}) => RustLib.instance.api.crateApiLinksLinkRoad(id: id);
+String linkRoad({required String id}) =>
+    RustLib.instance.api.crateApiLinksLinkRoad(id: id);
 
 /// Calls `cmd` on the master `id`; `args` and the answer are JSON text.
-Future<String> linkCall({required String id, required String cmd, required String args}) =>
-    RustLib.instance.api.crateApiLinksLinkCall(id: id, cmd: cmd, args: args);
+Future<String> linkCall({
+  required String id,
+  required String cmd,
+  required String args,
+}) => RustLib.instance.api.crateApiLinksLinkCall(id: id, cmd: cmd, args: args);
 
 /// Calls a streaming command (`plan_run_watch`, …) on the master `id`. On `events` (JSON text): first
 /// `{"answer": …}`, then `{"event": …}` for each event, until the link ends or the app stops listening. An error comes
 /// on the stream too.
-Stream<String> linkWatch({required String id, required String cmd, required String args}) =>
-    RustLib.instance.api.crateApiLinksLinkWatch(id: id, cmd: cmd, args: args);
+Stream<String> linkWatch({
+  required String id,
+  required String cmd,
+  required String args,
+}) => RustLib.instance.api.crateApiLinksLinkWatch(id: id, cmd: cmd, args: args);
 
 /// Closes the link to `id`.
-void linkClose({required String id}) => RustLib.instance.api.crateApiLinksLinkClose(id: id);
+void linkClose({required String id}) =>
+    RustLib.instance.api.crateApiLinksLinkClose(id: id);
 
 /// Closes every link.
 void linkCloseAll() => RustLib.instance.api.crateApiLinksLinkCloseAll();
@@ -46,5 +58,8 @@ class LinkChange {
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is LinkChange && runtimeType == other.runtimeType && id == other.id && road == other.road;
+      other is LinkChange &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          road == other.road;
 }
