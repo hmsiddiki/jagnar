@@ -1292,6 +1292,7 @@ dependencies = [
  "spake2",
  "tempfile",
  "tungstenite",
+ "ureq",
 ]
 
 [[package]]

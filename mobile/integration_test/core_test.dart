@@ -4,6 +4,9 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:jagnar/app.dart';
+import 'package:jagnar/src/machines.dart';
+import 'package:jagnar/src/secrets.dart';
+import 'package:jagnar/src/signin.dart';
 import 'package:jagnar/src/rust/api/core.dart';
 import 'package:jagnar/src/rust/frb_generated.dart';
 
@@ -19,7 +22,10 @@ void main() {
   });
 
   testWidgets('About shows the core version from Rust', (tester) async {
-    await tester.pumpWidget(JagnarApp(coreVersion: coreVersion()));
+    final secrets = Secrets(MemoryBackend());
+    await tester.pumpWidget(
+      JagnarApp(coreVersion: coreVersion(), account: Account(secrets), machines: Machines(secrets)),
+    );
     await tester.tap(find.byTooltip('About Jagnar'));
     await tester.pumpAndSettle();
     expect(find.text('Core ${coreVersion()}'), findsOneWidget);

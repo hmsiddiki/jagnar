@@ -16,6 +16,8 @@ dependencies:
   # The Rust core (mobile/rust), built for the phone by cargokit.
   rust_lib_jagnar:
     path: rust_builder
+  flutter_secure_storage: ^11.2.0
+  flutter_web_auth_2: ^6.1.0
 
 dev_dependencies:
   flutter_test:

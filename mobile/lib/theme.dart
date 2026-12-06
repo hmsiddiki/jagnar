@@ -97,16 +97,9 @@ ThemeData jagnarTheme(Brightness brightness) {
     bodyLarge: TextStyle(fontSize: 15, color: c.text),
     bodyMedium: TextStyle(fontSize: 15, color: c.text),
     bodySmall: TextStyle(fontSize: 13, color: c.textSecondary),
-    labelSmall: TextStyle(
-      fontSize: 12,
-      letterSpacing: 1.0,
-      fontWeight: FontWeight.w600,
-      color: c.textMuted,
-    ),
+    labelSmall: TextStyle(fontSize: 12, letterSpacing: 1.0, fontWeight: FontWeight.w600, color: c.textMuted),
   );
-  final buttonShape = RoundedRectangleBorder(
-    borderRadius: BorderRadius.circular(Space.buttonRadius),
-  );
+  final buttonShape = RoundedRectangleBorder(borderRadius: BorderRadius.circular(Space.buttonRadius));
   return ThemeData(
     useMaterial3: true,
     brightness: brightness,
@@ -121,11 +114,7 @@ ThemeData jagnarTheme(Brightness brightness) {
       scrolledUnderElevation: 0,
       titleTextStyle: text.titleLarge,
     ),
-    navigationBarTheme: NavigationBarThemeData(
-      backgroundColor: c.panel,
-      indicatorColor: c.raised,
-      height: 64,
-    ),
+    navigationBarTheme: NavigationBarThemeData(backgroundColor: c.panel, indicatorColor: c.raised, height: 64),
     cardTheme: CardThemeData(
       color: c.panel,
       elevation: 0,
@@ -136,10 +125,7 @@ ThemeData jagnarTheme(Brightness brightness) {
       ),
     ),
     filledButtonTheme: FilledButtonThemeData(
-      style: FilledButton.styleFrom(
-        minimumSize: const Size(48, 48),
-        shape: buttonShape,
-      ),
+      style: FilledButton.styleFrom(minimumSize: const Size(48, 48), shape: buttonShape),
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(
@@ -162,9 +148,7 @@ ThemeData jagnarTheme(Brightness brightness) {
     ),
     bottomSheetTheme: BottomSheetThemeData(
       backgroundColor: c.panel,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(Space.sheetRadius)),
-      ),
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(Space.sheetRadius))),
     ),
   );
 }

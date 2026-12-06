@@ -15,5 +15,4 @@ String checkRelayAddress({required String address}) =>
     RustLib.instance.api.crateApiCoreCheckRelayAddress(address: address);
 
 /// A typed pairing code as the master shows it (`K7QF-29MX-T4HD`); an error says what is wrong.
-String readPairingCode({required String typed}) =>
-    RustLib.instance.api.crateApiCoreReadPairingCode(typed: typed);
+String readPairingCode({required String typed}) => RustLib.instance.api.crateApiCoreReadPairingCode(typed: typed);

@@ -187,7 +187,6 @@ enum Kept {
 
 impl Kept {
     /// A kept text: JSON, or a bare refresh token (how This PC kept it before M2).
-    #[cfg_attr(not(any(feature = "desktop", test)), allow(dead_code))]
     fn read(text: &str) -> Option<Kept> {
         let t = text.trim();
         if t.is_empty() {
@@ -208,14 +207,25 @@ impl Kept {
     }
 }
 
+/// A secret store the app hands in (the phone: the Android Keystore through the app), keyed by site. It holds the
+/// kept sign-in as text; it must keep each write before returning, as a renewed refresh token is one-use.
+pub trait KeptStore: Send + Sync {
+    fn read(&self, site: &str) -> Option<String>;
+    fn write(&self, site: &str, text: &str) -> Result<(), String>;
+    fn delete(&self, site: &str) -> Result<(), String>;
+}
+
 /// Where a machine keeps its sign-in.
 enum Keep {
     /// The system's credential store, under `<prefix><site>`.
     #[cfg(feature = "desktop")]
     Store(String),
     /// A file of the machine's own, readable by its user only (a server build; a desktop build only in tests).
-    #[cfg_attr(all(feature = "desktop", not(test)), allow(dead_code))]
+    #[cfg_attr(any(phone_core, all(feature = "desktop", not(test))), allow(dead_code))]
     File(PathBuf),
+    /// A store the app hands in (the phone).
+    #[cfg_attr(not(any(phone_core, test)), allow(dead_code))]
+    Given(Box<dyn KeptStore>),
 }
 
 impl Keep {
@@ -270,12 +280,16 @@ impl Keep {
                 std::env::temp_dir().join(format!("jagnar-account-renew-{who}.lock"))
             }
             Keep::File(file) => file.with_extension("renew.lock"),
+            Keep::Given(_) => PathBuf::new(),
         }
     }
 
     /// Holds the renewal lock across processes until dropped; `None` when the lock file cannot be made (the
-    /// in-process lock still holds).
+    /// in-process lock still holds; a store the app hands in has one process only).
     fn renew_lock(&self) -> Option<std::fs::File> {
+        if matches!(self, Keep::Given(_)) {
+            return None;
+        }
         let f = std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -293,6 +307,7 @@ impl Keep {
                 Kept::read(&crate::secrets::store::read(&Self::entry(prefix, site))?)
             }
             Keep::File(file) => Self::all(file).remove(site),
+            Keep::Given(store) => Kept::read(&store.read(site)?),
         }
     }
 
@@ -308,6 +323,10 @@ impl Keep {
                 all.insert(site.to_string(), kept.clone());
                 Self::save_all(file, &all)
             }
+            Keep::Given(store) => store.write(
+                site,
+                &serde_json::to_string(kept).map_err(|e| e.to_string())?,
+            ),
         }
     }
 
@@ -322,6 +341,7 @@ impl Keep {
                 }
                 Self::save_all(file, &all)
             }
+            Keep::Given(store) => store.delete(site),
         }
     }
 }
@@ -356,15 +376,16 @@ pub struct Accounts {
 }
 
 /// The account site's HTTP client. It trusts what the system trusts (its certificate store), so a site behind a
-/// company's or a developer's own certificate authority works as it does in the browser.
+/// company's or a developer's own certificate authority works as it does in the browser. The phone trusts the public
+/// roots built in (the system's verifier there needs the Android runtime handed in first).
 pub(crate) fn agent() -> ureq::Agent {
+    #[cfg(not(phone_core))]
+    let roots = ureq::tls::RootCerts::PlatformVerifier;
+    #[cfg(phone_core)]
+    let roots = ureq::tls::RootCerts::WebPki;
     ureq::Agent::new_with_config(
         ureq::Agent::config_builder()
-            .tls_config(
-                ureq::tls::TlsConfig::builder()
-                    .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-                    .build(),
-            )
+            .tls_config(ureq::tls::TlsConfig::builder().root_certs(roots).build())
             .http_status_as_error(false)
             .timeout_global(Some(Duration::from_secs(30)))
             .build(),
@@ -398,12 +419,50 @@ fn basic(login: &str, password: &str) -> String {
     )
 }
 
+/// Takes this computer's (or phone's) loopback address the site answers on.
+pub fn listen() -> Result<TcpListener, String> {
+    TcpListener::bind(("127.0.0.1", REDIRECT_PORT)).map_err(|_| {
+        format!("Port {REDIRECT_PORT} on this device is in use; close what uses it and try again.")
+    })
+}
+
 /// Waits for the browser to come back to the loopback address with the code (checks the state).
 fn wait_for_code(
     listener: &TcpListener,
     state: &str,
     cancel: &std::sync::atomic::AtomicBool,
     done: &str,
+) -> Result<String, String> {
+    answer_code(listener, state, cancel, done, None)
+}
+
+/// The browser's answer as it is shown: a page with `title`, or with `back` (an app's own link, the phone) a redirect
+/// there with `?result=ok` or `?result=no`, so the browser hands the user back to the app.
+fn answer(stream: &mut std::net::TcpStream, title: &str, back: Option<&str>, ok: bool) {
+    if let Some(back) = back {
+        let to = format!("{back}?result={}", if ok { "ok" } else { "no" });
+        let _ = write!(
+            stream,
+            "HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n"
+        );
+        return;
+    }
+    let body = format!(
+        "<!doctype html><meta charset=utf-8><title>{title}</title><body style=\"font:16px system-ui;background:#141416;color:#e6e6e6;display:grid;place-items:center;height:90vh\"><div><h2>{title}</h2><p>You can close this tab and go back to Jagnar.</p></div>"
+    );
+    let _ = write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n{body}",
+        body.len()
+    );
+}
+
+fn answer_code(
+    listener: &TcpListener,
+    state: &str,
+    cancel: &std::sync::atomic::AtomicBool,
+    done: &str,
+    back: Option<&str>,
 ) -> Result<String, String> {
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let deadline = Instant::now() + WAIT;
@@ -452,14 +511,7 @@ fn wait_for_code(
                 Err("The site sent no code.".to_string()),
             )
         };
-        let body = format!(
-            "<!doctype html><meta charset=utf-8><title>{title}</title><body style=\"font:16px system-ui;background:#141416;color:#e6e6e6;display:grid;place-items:center;height:90vh\"><div><h2>{title}</h2><p>You can close this tab and go back to Jagnar.</p></div>"
-        );
-        let _ = write!(
-            stream,
-            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n{body}",
-            body.len()
-        );
+        answer(&mut stream, title, back, outcome.is_ok());
         return outcome;
     }
 }
@@ -502,7 +554,7 @@ impl Accounts {
     }
 
     /// An account kept in a given file (tests).
-    #[cfg(test)]
+    #[cfg(all(test, not(phone_core)))]
     fn in_file(file: PathBuf) -> Self {
         Self::with(Keep::File(file))
     }
@@ -536,15 +588,33 @@ impl Accounts {
         open: impl FnOnce(&str) -> Result<(), String>,
         done: &str,
     ) -> Result<String, String> {
-        let listener = TcpListener::bind(("127.0.0.1", REDIRECT_PORT)).map_err(|_| {
-            format!(
-                "Port {REDIRECT_PORT} on this computer is in use; close what uses it and try again."
-            )
-        })?;
+        let listener = listen()?;
         self.cancel
             .store(false, std::sync::atomic::Ordering::SeqCst);
         open(url)?;
         wait_for_code(&listener, state, &self.cancel, done)
+    }
+
+    /// The phone's part of a browser sign-in: waits on a loopback address taken with `listen` (before the browser
+    /// opened) for the site's answer, then sends the browser on to the app's own link `back`; gives back the code.
+    pub fn catch_code_on(
+        &self,
+        listener: &TcpListener,
+        state: &str,
+        back: &str,
+    ) -> Result<String, String> {
+        answer_code(
+            listener,
+            state,
+            &self.cancel,
+            "Signed in to Jagnar",
+            Some(back),
+        )
+    }
+
+    /// A store the app hands in (the phone's Keystore).
+    pub fn given(store: Box<dyn KeptStore>) -> Self {
+        Self::with(Keep::Given(store))
     }
 
     /// Ends a browser sign-in begun here: trades the code for tokens and keeps the sign-in.
@@ -727,6 +797,12 @@ impl Accounts {
     /// Stops waiting for a sign-in in the browser.
     pub fn cancel(&self) {
         self.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Ready to wait again after a cancelled sign-in (`catch_code` does it itself).
+    pub fn uncancel(&self) {
+        self.cancel
+            .store(false, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Who is signed in at a site (also after a restart, from the kept sign-in).
@@ -943,6 +1019,7 @@ pub struct DeviceInfo {
 }
 
 impl DeviceInfo {
+    #[cfg(not(phone_core))]
     pub fn this_device(machine_id: &str) -> Self {
         let system = match std::env::consts::OS {
             "windows" => "Windows",
@@ -1133,7 +1210,7 @@ pub fn cli_logout(accounts: &Accounts, site: Option<&str>) -> Result<(), String>
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(phone_core)))]
 mod tests {
     use super::*;
 
@@ -1215,6 +1292,118 @@ mod tests {
                 .unwrap();
         });
         assert!(wait_for_code(&l, "good", &Default::default(), "Signed in to Jagnar").is_err());
+    }
+
+    /// The phone's listener sends the browser on to the app's own link, with the outcome.
+    #[test]
+    fn the_phone_listener_sends_the_browser_back_to_the_app() {
+        let browse = |l: &TcpListener, request: &'static [u8]| {
+            use std::io::Read;
+            let port = l.local_addr().unwrap().port();
+            std::thread::spawn(move || {
+                let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+                s.write_all(request).unwrap();
+                let mut answer = String::new();
+                let _ = s.read_to_string(&mut answer);
+                answer
+            })
+        };
+        let a = Accounts::given(Box::new(MemoryStore::default()));
+        let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let browser = browse(&l, b"GET /callback?code=c0de&state=good HTTP/1.1\r\n\r\n");
+        assert_eq!(
+            a.catch_code_on(&l, "good", "dev.jagnar.mobile:/signed-in")
+                .unwrap(),
+            "c0de"
+        );
+        let answer = browser.join().unwrap();
+        assert!(answer.starts_with("HTTP/1.1 302"), "{answer}");
+        assert!(answer.contains("Location: dev.jagnar.mobile:/signed-in?result=ok\r\n"));
+
+        let browser = browse(
+            &l,
+            b"GET /callback?error=access_denied&state=good HTTP/1.1\r\n\r\n",
+        );
+        assert_eq!(
+            a.catch_code_on(&l, "good", "dev.jagnar.mobile:/signed-in")
+                .unwrap_err(),
+            "access_denied"
+        );
+        assert!(browser.join().unwrap().contains("signed-in?result=no"));
+
+        a.cancel();
+        assert!(a.catch_code_on(&l, "good", "x:/y").is_err());
+        a.uncancel();
+        let browser = browse(&l, b"GET /callback?code=c1&state=good HTTP/1.1\r\n\r\n");
+        assert_eq!(a.catch_code_on(&l, "good", "x:/y").unwrap(), "c1");
+        browser.join().unwrap();
+    }
+
+    /// A store the app hands in, in memory (as the phone's Keystore is, through the app).
+    #[derive(Default, Clone)]
+    struct MemoryStore(std::sync::Arc<Mutex<BTreeMap<String, String>>>);
+
+    impl KeptStore for MemoryStore {
+        fn read(&self, site: &str) -> Option<String> {
+            self.0.lock().unwrap().get(site).cloned()
+        }
+        fn write(&self, site: &str, text: &str) -> Result<(), String> {
+            self.0.lock().unwrap().insert(site.into(), text.into());
+            Ok(())
+        }
+        fn delete(&self, site: &str) -> Result<(), String> {
+            self.0.lock().unwrap().remove(site);
+            Ok(())
+        }
+    }
+
+    /// A sign-in kept in a store the app hands in: kept there, renewed there (the new one-use token replaces the old)
+    /// and forgotten there on sign-out.
+    #[test]
+    fn a_given_store_keeps_renews_and_forgets_the_sign_in() {
+        let (site, _log) = fake_site();
+        let store = MemoryStore::default();
+        let a = Accounts::given(Box::new(store.clone()));
+        assert_eq!(a.me_at(&site, "jagnar-test").unwrap_err(), "Not signed in.");
+        let begun = a.begin(&site, "jagnar-test").unwrap();
+        let q = query_of(&format!(
+            "GET {} HTTP/1.1",
+            &begun.url[begun.url.find("/api").unwrap()..]
+        ));
+        let challenge = q
+            .iter()
+            .find(|(n, _)| n == "code_challenge")
+            .unwrap()
+            .1
+            .clone();
+        let mut s = std::net::TcpStream::connect(site.trim_start_matches("http://")).unwrap();
+        write!(s, "SETCHALLENGE {challenge}\r\n\r\n").unwrap();
+        drop(s);
+        std::thread::sleep(Duration::from_millis(100));
+        let who = a.finish(&begun.state, "good-code").unwrap();
+        assert_eq!(
+            (who.name.as_str(), who.via.as_str()),
+            ("Test Owner", "browser")
+        );
+        let kept = store.read(&site).unwrap();
+        assert!(kept.contains("\"kind\":\"browser\""), "{kept}");
+        assert_eq!(a.kept_via(&site), "browser");
+
+        // After a restart (a new Accounts on the same store) the sign-in is still there and renews into the store.
+        let again = Accounts::given(Box::new(store.clone()));
+        assert_eq!(
+            again.me_at(&site, "jagnar-test").unwrap().name,
+            "Test Owner"
+        );
+        assert_ne!(
+            store.read(&site).unwrap(),
+            kept,
+            "the renewed one-use token replaced the old one"
+        );
+
+        again.sign_out(&site, "jagnar-test").unwrap();
+        assert_eq!(store.read(&site), None);
+        assert_eq!(again.kept_via(&site), "");
     }
 
     #[test]

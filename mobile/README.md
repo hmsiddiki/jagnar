@@ -2,8 +2,8 @@
 
 The Android app (iPhone later): reach your Jagnar computers, follow and steer their runs, answer what they ask.
 The screens are Flutter (`lib/`); the connection to the computers is the Rust core in `rust/`, which compiles
-`src-tauri/src/relay.rs`, `relay_wire.rs`, `relay_client.rs` and `direct.rs` as they are (one protocol for the
-desktop and the phone). flutter_rust_bridge joins the two: `rust/src/api` is what the app may call.
+`src-tauri/src/relay.rs`, `relay_wire.rs`, `relay_client.rs`, `direct.rs` and `account.rs` as they are (one protocol
+and one sign-in for the desktop and the phone). flutter_rust_bridge joins the two: `rust/src/api` is what the app may call.
 
 ## Build and test
 
@@ -17,5 +17,15 @@ armv7-linux-androideabi x86_64-linux-android`).
 
 After changing `rust/src/api`: `flutter_rust_bridge_codegen generate` (writes `lib/src/rust` and
 `rust/src/frb_generated.rs`).
+
+Secrets: pairing keys (`machine:<id>`) and the jagnar.com sign-in (`account:<site>`) live only in the Android Keystore
+(`lib/src/secrets.dart`, flutter_secure_storage); backups are off. The core holds the sign-in in memory and sends every
+change back on a stream for the app to write (`rust/src/api/account.rs`). The browser sign-in uses the address
+registered for Jagnar on jagnar.com (the loopback port 47213); the core then sends the tab on to
+`dev.jagnar.mobile:/signed-in`, which brings the app back.
+
+Restart check on an emulator: `flutter drive --keep-app-running --driver=test_driver/integration_test.dart
+--target=integration_test/keep_test.dart`, then `flutter build apk --debug` (the drive overwrote the APK), `adb install -r`
+and start the app: Machines shows "Restart check".
 
 Colours, type and spacing: `lib/theme.dart`, from the "Phone" part of the design notes.

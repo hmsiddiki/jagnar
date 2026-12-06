@@ -24,6 +24,8 @@ sha2 = "0.11.1"
 spake2 = "0.4.0"
 hkdf = "0.13.0"
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+# The jagnar.com sign-in (account.rs); public roots built in (rustls + webpki-roots), as the relay client has.
+ureq = "3"
 
 [dev-dependencies]
 # The tests pair with a real master through a local relay (both from the desktop crate, without its window).
@@ -37,4 +39,5 @@ strip = true
 
 [lints.rust]
 # frb_expand: set by flutter_rust_bridge_codegen while it reads the api module.
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(frb_expand)"] }
+# feature "desktop": account.rs (shared with the desktop) asks for it; never set here.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(frb_expand)", "cfg(feature, values(\"desktop\"))"] }
