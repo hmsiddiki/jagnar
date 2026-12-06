@@ -96,7 +96,7 @@ fn innermost<'a>(mut cmd: &'a str, mut args: &'a Value) -> &'a str {
 pub fn feature_of(cmd: &str, args: &Value) -> Option<Feature> {
     match cmd {
         "agent_start" | "core_decide" => Some(Feature::Agent),
-        "plan_run_start" | "plan_run_finish" => Some(Feature::Plans),
+        "plan_run_start" | "plan_run_start_kept" | "plan_run_finish" => Some(Feature::Plans),
         "remote_connect" | "remote_pair" | "relay_pair_start" => Some(Feature::Machines),
         "remote_call" if !stops(innermost(cmd, args)) => Some(Feature::Machines),
         "voice_listen" | "voice_speak" | "voice_try" | "voice_think" | "voice_answer"

@@ -49,6 +49,13 @@ class Picked {
   final Project project;
 }
 
+/// One item of a watch: the command's answer (first) or one of its events.
+class Watched {
+  const Watched(this.isAnswer, this.value);
+  final bool isAnswer;
+  final Object? value;
+}
+
 /// Opens a link with a kept pairing: its roads ("direct", "relay", "closed") come on the stream, an error when it
 /// cannot be opened. Tests hand in their own.
 typedef OpenLink = Stream<String> Function(String kept);
@@ -58,24 +65,31 @@ typedef CallLink = Future<String> Function(String id, String cmd, String args);
 
 typedef CloseLink = void Function(String id);
 
+/// Calls a streaming command on a machine's link: JSON text items, first `{"answer": …}`, then `{"event": …}` each.
+typedef WatchLink = Stream<String> Function(String id, String cmd, String args);
+
 Stream<String> openWithCore(String kept) => core.linkOpen(kept: kept).map((c) => c.road);
 
 Future<String> callWithCore(String id, String cmd, String args) => core.linkCall(id: id, cmd: cmd, args: args);
 
 void closeWithCore(String id) => core.linkClose(id: id);
 
+Stream<String> watchWithCore(String id, String cmd, String args) => core.linkWatch(id: id, cmd: cmd, args: args);
+
 /// The waits before trying a lost machine again: 5 s, 15 s, 30 s, then every minute.
 Duration retryWait(int tries) => Duration(seconds: const [5, 15, 30, 60][tries.clamp(0, 3)]);
 
 class Links extends ChangeNotifier {
-  Links({OpenLink? open, CallLink? call, CloseLink? close, Duration Function(int tries)? wait})
+  Links({OpenLink? open, CallLink? call, CloseLink? close, WatchLink? watch, Duration Function(int tries)? wait})
     : _open = open ?? openWithCore,
       _call = call ?? callWithCore,
+      _watch = watch ?? watchWithCore,
       _close = close ?? closeWithCore,
       _wait = wait ?? retryWait;
 
   final OpenLink _open;
   final CallLink _call;
+  final WatchLink _watch;
   final CloseLink _close;
   final Duration Function(int tries) _wait;
 
@@ -190,6 +204,14 @@ class Links extends ChangeNotifier {
   /// Calls a command on a machine; gives its JSON answer decoded.
   Future<Object?> call(String id, String cmd, [Map<String, Object?> args = const {}]) async =>
       jsonDecode(await _call(id, cmd, jsonEncode(args)));
+
+  /// Calls a streaming command (`plan_run_watch`, …): its answer, then each event, decoded. A watch item is a
+  /// [Watched]; the stream ends with the link.
+  Stream<Watched> watch(String id, String cmd, [Map<String, Object?> args = const {}]) =>
+      _watch(id, cmd, jsonEncode(args)).map((line) {
+        final j = jsonDecode(line) as Map<String, dynamic>;
+        return j.containsKey('answer') ? Watched(true, j['answer']) : Watched(false, j['event']);
+      });
 
   /// The machine's projects, by name (the master's list).
   Future<List<Project>> projects(String id) async {

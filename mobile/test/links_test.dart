@@ -23,6 +23,19 @@ class FakeCore {
   var projects = <Map<String, Object?>>[];
   final calls = <String>[];
 
+  /// Each call's command and arguments.
+  final sent = <(String, Map<String, dynamic>)>[];
+
+  /// The project's files (path → text) for files_markdown and files_read.
+  var files = <String, String>{};
+
+  /// Commands that fail with this text.
+  final fail = <String, String>{};
+
+  /// plan_run_watch: its answer, and the event streams handed out (the test sends events on the latest).
+  Object? runView = const {'run': null, 'running': false};
+  final watches = <StreamController<String>>[];
+
   Links links() => Links(
     open: (kept) {
       final id = (jsonDecode(kept) as Map<String, dynamic>)['master_id'] as String;
@@ -37,13 +50,35 @@ class FakeCore {
     },
     call: (id, cmd, args) async {
       calls.add('$id $cmd');
-      if (cmd == 'projects_list') return jsonEncode(projects);
-      throw 'Unknown command';
+      sent.add((cmd, jsonDecode(args) as Map<String, dynamic>));
+      final why = fail[cmd];
+      if (why != null) throw why;
+      return switch (cmd) {
+        'projects_list' => jsonEncode(projects),
+        'files_markdown' => jsonEncode(files.keys.toList()),
+        'files_read' => jsonEncode({'text': files[(jsonDecode(args) as Map)['path']] ?? ''}),
+        'plan_run_start_kept' || 'plan_run_pause' || 'plan_run_stop' => 'null',
+        _ => throw 'Unknown command',
+      };
     },
     close: closed.add,
+    watch: (id, cmd, args) {
+      calls.add('$id $cmd');
+      final c = StreamController<String>(sync: true);
+      watches.add(c);
+      c.add(jsonEncode({'answer': runView}));
+      return c.stream;
+    },
   );
 
   void road(String id, String road) => roads[id]!.add(road);
+
+  /// The master sends a new run view on the latest watch.
+  void view(Object? v) => watches.last.add(
+    jsonEncode({
+      'event': {'kind': 'view', 'view': v},
+    }),
+  );
 }
 
 Links fakeLinks() => FakeCore().links();
@@ -181,7 +216,7 @@ void main() {
       await tester.tap(find.byKey(const Key('project-p1')));
       await tester.pumpAndSettle();
       expect(find.text('website on Office Mac'), findsOneWidget);
-      expect(find.text('The plans and runs of this project show here.'), findsOneWidget);
+      expect(find.text('No plans yet'), findsOneWidget);
     });
 
     testWidgets('an unreachable machine says why; Try again opens it again and the projects come when it is up', (

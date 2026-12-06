@@ -102,6 +102,31 @@ pub fn call(id: &str, cmd: &str, args: Value) -> Result<Value, String> {
     master.call(cmd, args, None)
 }
 
+/// Calls a command that streams (a `*_watch`), gives its answer, and hands each event it streams to `on_event` on a
+/// thread of its own until `on_event` says false (nobody listens) or the link ends.
+pub fn watch(
+    id: &str,
+    cmd: &str,
+    args: Value,
+    on_event: impl Fn(Value) -> bool + Send + 'static,
+) -> Result<Value, String> {
+    let master = lock().get(id).map(|l| l.master.clone()).ok_or(NOT_OPEN)?;
+    if !master.is_open() {
+        return Err(NOT_OPEN.into());
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let answer = master.call(cmd, args, Some(tx))?;
+    std::thread::spawn(move || {
+        // Ends when the link's streams are dropped (closed or ended), or when nobody listens any more.
+        while let Ok(event) = rx.recv() {
+            if !on_event(event) {
+                break;
+            }
+        }
+    });
+    Ok(answer)
+}
+
 /// Closes the link to `id` (nothing is told).
 pub fn close(id: &str) {
     let gone = lock().remove(id);

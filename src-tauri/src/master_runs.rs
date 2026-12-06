@@ -309,6 +309,56 @@ impl Master {
         let pid = s(args, "projectId");
         let sh = || self.runs.shared(&pid);
         match cmd {
+            // A start from a handler without the window's settings (the phone, PLAN-MOBILE step 7): the project's
+            // kept start (the window's last one: agent, models, Team, rules; else the master's newest without its rules)
+            // on `file`, from its first open step. A run of that plan paused in a step goes on in that step's session.
+            "plan_run_start_kept" => {
+                let file = s(args, "file");
+                if file.is_empty() {
+                    return Err("Which plan? No plan file was given.".into());
+                }
+                if file.contains("..") || std::path::Path::new(&file).is_absolute() {
+                    return Err("Name the plan file inside the project.".into());
+                }
+                // As a terminal's `plan run`: this project's kept start, else the master's newest without its rules;
+                // the last plan's own waits, checks and budget left out; the agent where the settings send it now.
+                let name = projects::get(&self.db, &pid)?.name;
+                let kept = super::cli_plan::kept_start(&self.dir, &pid)
+                    .map_err(|_| "This computer has not run a plan yet, so the phone does not know which agent, models and permission mode to use. Start one plan run from a Jagnar window on it once; then runs can start from the phone.".to_string())?;
+                let settings = Value::Object(crate::settings::get_all(&self.db)?);
+                let mut start = super::cli_plan::with_current_agent(
+                    super::cli_plan::start_from(kept, &name, &file, None, None),
+                    &settings,
+                );
+                start["checkFirst"] = Value::Null;
+                let paused = runs::list(&self.db, &pid)
+                    .ok()
+                    .and_then(|l| last_run(&l, Some(&file)))
+                    .filter(|r| r.status == crate::plan::runner::RunStatus::Paused);
+                if let Some(p) = paused.and_then(|r| r.paused_session) {
+                    let had = crate::agent::list_sessions(&self.db, &pid)
+                        .ok()
+                        .and_then(|l| l.into_iter().find(|x| x.id == p.session_id));
+                    start["resume"] = json!({
+                        "sessionId": p.session_id,
+                        "model": p.model,
+                        "section": p.section,
+                        "base": {
+                            "cost": had.as_ref().map_or(0.0, |x| x.cost_usd),
+                            "input": had.as_ref().map_or(0, |x| x.input_tokens),
+                            "output": had.as_ref().map_or(0, |x| x.output_tokens),
+                            "ms": had.as_ref().map_or(0, |x| x.duration_ms),
+                        },
+                        "text": "You paused this step at the owner's request and the run now resumes: go on from where you stopped (your Progress note is in the step's log).",
+                        "isNote": true,
+                    });
+                }
+                let mut again = json!({"projectId": pid, "start": start});
+                if let Some(name) = args.get("onEvent") {
+                    again["onEvent"] = name.clone();
+                }
+                self.plan_run("plan_run_start", &again, stream)
+            }
             "plan_run_start" => {
                 let project = projects::get(&self.db, &pid)?;
                 // A real start (2026-12-03): a window still showed a plan's old address after the plan was moved
@@ -450,12 +500,15 @@ impl Master {
                     args["force"].as_bool().unwrap_or(false),
                 ))
             }
+            // Every screen following the run hears at once that it is stopping or pausing (the step's turn ends later).
             "plan_run_stop" => {
                 sh().stop();
+                self.watchers.view(&self.runs.view(&pid));
                 Ok(Value::Null)
             }
             "plan_run_pause" => {
                 sh().pause();
+                self.watchers.view(&self.runs.view(&pid));
                 Ok(Value::Null)
             }
             "plan_run_finish_without" => {

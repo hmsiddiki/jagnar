@@ -34,6 +34,12 @@ Links: the app keeps one link per paired computer in the core (`rust/src/links.r
 over the home network when the computer offers it, through the relay elsewhere; `lib/src/links.dart` tries a lost link
 again after 5 s, 15 s, 30 s, then every minute while the app is in front, and at once when it comes back to the front.
 
+Runs: `lib/src/runs.dart` lists the picked project's plans (`files_markdown`, found and read like the window's task
+lists) and follows its run with `plan_run_watch` (`Links.watch`, the core's `link_watch` stream: the answer, then each
+event), watched again whenever the link comes back. Start and Resume send `plan_run_start_kept {projectId, file}`: the
+computer starts it with its kept settings (as `jagnar-master plan run` does), so a computer that never ran a plan from a
+window refuses it plainly. Pause and Stop send `plan_run_pause` and `plan_run_stop`.
+
 For a live check against a test master on the Mac: run `jagnar-relay --listen 127.0.0.1:47300`, set that relay in the
 test build's remote access, and `adb reverse tcp:47300 tcp:47300` (plain `ws://` relays are allowed only on loopback).
 

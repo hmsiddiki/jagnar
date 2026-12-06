@@ -1,7 +1,7 @@
 // The app's shell: four tabs at the bottom (Machines, Runs, Inbox, Chat), the Account sheet (jagnar.com sign-in) and
 // the About sheet. Machines lists the kept pairings with how each is reached; picking one shows its projects, and the
-// project picked is what Runs works on. The other screens come with PLAN-MOBILE steps 7 to 10, and until then each tab
-// says what it will show.
+// project picked is what Runs works on: its plans and its run, live. The other screens come with PLAN-MOBILE steps 8
+// to 10, and until then each tab says what it will show.
 
 import 'package:material_ui/material_ui.dart';
 
@@ -9,6 +9,7 @@ import 'src/links.dart';
 import 'src/machines.dart';
 import 'src/pairing.dart';
 import 'src/projects.dart';
+import 'src/runs.dart';
 import 'src/rust/api/machines.dart' show PairedMachine;
 import 'src/signin.dart';
 import 'theme.dart';
@@ -168,12 +169,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   Widget _runs() {
     final p = _picked;
     if (p == null) return EmptyState(title: _tabs[1].emptyTitle, text: _tabs[1].emptyText);
-    final machine = p.machine.name.isEmpty ? 'Unnamed computer' : p.machine.name;
-    return EmptyState(
-      key: const Key('runs-picked'),
-      title: '${p.project.name.isEmpty ? p.project.path : p.project.name} on $machine',
-      text: 'The plans and runs of this project show here.',
-    );
+    return RunsScreen(key: ValueKey('${p.machine.id}/${p.project.id}'), picked: p, links: _links);
   }
 
   @override

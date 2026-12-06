@@ -1,0 +1,516 @@
+// Runs from the phone (PLAN-MOBILE step 7): the picked project's plans with how far each is, and its run as the
+// master shows it, live: the step at work, every step's state, cost and tokens. Start (or Resume a paused run),
+// Pause and Stop go to the master; a start takes the project's kept start (the window's last settings), so the phone
+// needs no agent settings. The run is watched again whenever the link comes back.
+
+import 'dart:async';
+
+import 'package:material_ui/material_ui.dart';
+
+import '../theme.dart';
+import 'links.dart';
+import 'projects.dart' show RoadDot, roadText;
+
+/// Files in a project that look like plans, the most likely first (the window's `findTaskLists`).
+List<String> findPlans(List<String> paths) {
+  final re = RegExp(r'(^|/)[^/]*(task[-_ ]?list|todo|plan|roadmap)[^/]*\.md$', caseSensitive: false);
+  final notPlans = RegExp(r'(^|/)(node_modules|vendor|backups?|\.history)/', caseSensitive: false);
+  final archive = RegExp(r'\.archive\.md$', caseSensitive: false);
+  final out = [
+    for (final p in paths)
+      if (re.hasMatch(p) && !notPlans.hasMatch(p) && !archive.hasMatch(p)) p,
+  ];
+  out.sort((a, b) {
+    final d = a.split('/').length - b.split('/').length;
+    return d != 0 ? d : a.compareTo(b);
+  });
+  return out;
+}
+
+/// A plan's step as its file has it.
+class PlanStep {
+  const PlanStep(this.mark, this.number, this.title);
+
+  /// ' ' not started, '-' in progress, 'x' done, '!' blocked.
+  final String mark;
+  final String? number;
+  final String title;
+}
+
+final _stepRe = RegExp(r'^( ?)- \[([ xX!-])\] (.*)$');
+final _titleRe = RegExp(r'^\*\*(?:(\d+[a-z]?(?:-\d+)?)\.\s+)?(.+?)\*\*\s*(.*)$');
+final _plainRe = RegExp(r'^(\d+[a-z]?(?:-\d+)?)\.\s+(.+)$');
+
+/// The steps of a plan's text (the window's `parsePlan`, only what the phone shows).
+List<PlanStep> parseSteps(String text) {
+  final out = <PlanStep>[];
+  for (final line in text.split(RegExp(r'\r?\n'))) {
+    final m = _stepRe.firstMatch(line);
+    if (m == null) continue;
+    final mark = m[2] == 'X' ? 'x' : m[2]!;
+    final rest = m[3]!;
+    final t = _titleRe.firstMatch(rest);
+    if (t != null) {
+      out.add(PlanStep(mark, t[1], t[2]!.trim()));
+      continue;
+    }
+    final p = _plainRe.firstMatch(rest.trim());
+    out.add(p != null ? PlanStep(mark, p[1], p[2]!.trim()) : PlanStep(mark, null, rest.trim()));
+  }
+  return out;
+}
+
+/// A plan file of the project, with how far it is.
+class PlanFile {
+  const PlanFile(this.path, this.steps);
+  final String path;
+  final List<PlanStep> steps;
+  int get done => steps.where((s) => s.mark == 'x').length;
+}
+
+/// A step of a run as the master shows it.
+class RunStep {
+  const RunStep({this.number, required this.title, required this.status, this.costUsd = 0, this.tokens = 0});
+  final String? number;
+  final String title;
+
+  /// waiting, running, done, blocked, failed, skipped, held, set-aside.
+  final String status;
+  final double costUsd;
+  final double tokens;
+
+  String get label => number == null ? title : '$number. $title';
+}
+
+/// A project's run as the master shows it (its RunView).
+class RunState {
+  const RunState({
+    this.file,
+    this.status,
+    this.steps = const [],
+    this.running = false,
+    this.pausing = false,
+    this.stopping = false,
+    this.model = '',
+    this.error,
+    this.waitingAnswers = 0,
+    this.costUsd = 0,
+    this.inputTokens = 0,
+    this.outputTokens = 0,
+  });
+
+  /// The run's plan file and status (running, done, stopped, failed, needs-you, paused); null: no run yet.
+  final String? file;
+  final String? status;
+  final List<RunStep> steps;
+  final bool running;
+  final bool pausing;
+  final bool stopping;
+  final String model;
+  final String? error;
+  final int waitingAnswers;
+  final double costUsd;
+  final double inputTokens;
+  final double outputTokens;
+
+  RunStep? get current => steps.where((s) => s.status == 'running').firstOrNull;
+  int get doneSteps => steps.where((s) => s.status == 'done').length;
+  bool get paused => !running && status == 'paused';
+
+  static double _n(Object? v) => v is num ? v.toDouble() : 0;
+
+  static RunState fromJson(Object? json) {
+    final v = json is Map<String, dynamic> ? json : const <String, dynamic>{};
+    final run = v['run'] is Map<String, dynamic> ? v['run'] as Map<String, dynamic> : null;
+    var cost = 0.0, input = 0.0, output = 0.0;
+    final steps = <RunStep>[];
+    for (final s in (run?['steps'] as List? ?? const [])) {
+      if (s is! Map<String, dynamic>) continue;
+      var c = 0.0, t = 0.0;
+      for (final a in (s['attempts'] as List? ?? const [])) {
+        if (a is! Map<String, dynamic>) continue;
+        c += _n(a['costUsd']);
+        input += _n(a['inputTokens']);
+        output += _n(a['outputTokens']);
+        t += _n(a['inputTokens']) + _n(a['outputTokens']);
+      }
+      cost += c;
+      steps.add(
+        RunStep(
+          number: s['number'] as String?,
+          title: s['title'] as String? ?? '',
+          status: s['status'] as String? ?? 'waiting',
+          costUsd: c,
+          tokens: t,
+        ),
+      );
+    }
+    // The decider's calls and the finishing pass count in the run's cost (the window's runTotals).
+    for (final d in (run?['deciderCalls'] as List? ?? const [])) {
+      if (d is Map<String, dynamic>) cost += _n(d['costUsd']);
+    }
+    final finish = run?['finish'];
+    if (finish is Map<String, dynamic>) cost += _n(finish['costUsd']);
+    return RunState(
+      file: run?['file'] as String?,
+      status: run?['status'] as String?,
+      steps: steps,
+      running: v['running'] == true,
+      pausing: v['pausing'] == true,
+      stopping: v['stopping'] == true,
+      model: v['currentModel'] as String? ?? '',
+      error: v['error'] as String?,
+      waitingAnswers: (v['waitingAnswers'] as num?)?.toInt() ?? 0,
+      costUsd: cost,
+      inputTokens: input,
+      outputTokens: output,
+    );
+  }
+}
+
+String statusText(RunState r) {
+  // The master keeps the flags after the run ends; they mean something only while it goes.
+  if (r.running && r.stopping) return 'Stopping…';
+  if (r.running && r.pausing) return 'Pausing…';
+  if (r.running) return r.waitingAnswers > 0 ? 'Running, waiting for your answer' : 'Running';
+  return switch (r.status) {
+    'done' => 'Done',
+    'stopped' => 'Stopped',
+    'failed' => 'Failed',
+    'needs-you' => 'Needs you',
+    'paused' => 'Paused',
+    _ => 'Not running',
+  };
+}
+
+/// 1234 → "1.2k", 2500000 → "2.5M".
+String tokensText(double n) {
+  if (n >= 1e6) return '${(n / 1e6).toStringAsFixed(1)}M';
+  if (n >= 1e3) return '${(n / 1e3).toStringAsFixed(1)}k';
+  return n.round().toString();
+}
+
+String costText(double usd) => '\$${usd.toStringAsFixed(2)}';
+
+IconData _stepIcon(String status) => switch (status) {
+  'done' => Icons.check_circle,
+  'running' => Icons.play_circle,
+  'failed' => Icons.error,
+  'blocked' => Icons.block,
+  'skipped' => Icons.skip_next,
+  'held' || 'set-aside' => Icons.pause_circle_outline,
+  _ => Icons.radio_button_unchecked,
+};
+
+String _planName(String path) => path.split('/').last;
+
+class RunsScreen extends StatefulWidget {
+  const RunsScreen({super.key, required this.picked, required this.links});
+  final Picked picked;
+  final Links links;
+
+  @override
+  State<RunsScreen> createState() => _RunsScreenState();
+}
+
+class _RunsScreenState extends State<RunsScreen> {
+  List<PlanFile>? _plans;
+  String? _plansError;
+  bool _loadingPlans = false;
+  RunState? _run;
+  String? _watchError;
+  StreamSubscription<Watched>? _watching;
+  bool _wasUp = false;
+  bool _busy = false;
+
+  String get _id => widget.picked.machine.id;
+  String get _pid => widget.picked.project.id;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.links.addListener(_changed);
+    _changed();
+  }
+
+  @override
+  void dispose() {
+    widget.links.removeListener(_changed);
+    _watching?.cancel();
+    super.dispose();
+  }
+
+  /// The link came up (again): the run is watched and the plans read.
+  void _changed() {
+    final up = widget.links.stateOf(_id).up;
+    if (up && !_wasUp) {
+      _watch();
+      _loadPlans();
+    }
+    _wasUp = up;
+    if (mounted) setState(() {});
+  }
+
+  void _watch() {
+    _watching?.cancel();
+    _watchError = null;
+    _watching = widget.links
+        .watch(_id, 'plan_run_watch', {'projectId': _pid})
+        .listen(
+          (w) {
+            final Object? view;
+            if (w.isAnswer) {
+              view = w.value;
+            } else {
+              final e = w.value;
+              if (e is! Map<String, dynamic> || e['kind'] != 'view') return;
+              view = e['view'];
+            }
+            final was = _run;
+            final now = RunState.fromJson(view);
+            setState(() => _run = now);
+            // A run that ended changed its plan's marks.
+            if (was != null && was.running && !now.running) _loadPlans();
+          },
+          onError: (Object e) {
+            if (mounted) setState(() => _watchError = '$e');
+          },
+        );
+  }
+
+  Future<void> _loadPlans() async {
+    if (!mounted) return;
+    setState(() {
+      _loadingPlans = true;
+      _plansError = null;
+    });
+    try {
+      final all = await widget.links.call(_id, 'files_markdown', {'projectId': _pid});
+      final paths = findPlans([for (final p in (all as List? ?? const [])) '$p']);
+      final plans = <PlanFile>[];
+      for (final path in paths) {
+        final f = await widget.links.call(_id, 'files_read', {'projectId': _pid, 'path': path});
+        final text = f is Map<String, dynamic> ? f['text'] as String? ?? '' : '';
+        final steps = parseSteps(text);
+        if (steps.isNotEmpty) plans.add(PlanFile(path, steps));
+      }
+      if (!mounted) return;
+      setState(() => _plans = plans);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _plansError = '$e');
+    } finally {
+      if (mounted) setState(() => _loadingPlans = false);
+    }
+  }
+
+  Future<void> _do(String cmd, Map<String, Object?> args) async {
+    setState(() => _busy = true);
+    try {
+      await widget.links.call(_id, cmd, {'projectId': _pid, ...args});
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  void _start(String file) => _do('plan_run_start_kept', {'file': file});
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    final state = widget.links.stateOf(_id);
+    final p = widget.picked;
+    final machine = p.machine.name.isEmpty ? 'Unnamed computer' : p.machine.name;
+    final up = state.up;
+    final run = _run;
+    return RefreshIndicator(
+      onRefresh: up ? _loadPlans : () async {},
+      child: ListView(
+        key: const Key('runs-screen'),
+        children: [
+          ListTile(
+            key: const Key('runs-picked'),
+            title: Text('${p.project.name.isEmpty ? p.project.path : p.project.name} on $machine'),
+            subtitle: Row(
+              children: [
+                RoadDot(state),
+                const SizedBox(width: Space.s2),
+                Expanded(child: Text(roadText(state), style: t.bodySmall)),
+              ],
+            ),
+          ),
+          if (_watchError != null)
+            _note(context, 'The run could not be followed', _watchError!)
+          else if (run != null && run.file != null)
+            _runCard(context, run, up),
+          if (run?.error != null) _note(context, 'The last run said', run!.error!, key: const Key('run-error')),
+          const Divider(height: 1),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(Space.edge, Space.s4, Space.edge, Space.s1),
+            child: Text('Plans', style: t.titleSmall),
+          ),
+          ..._planList(context, run, up),
+        ],
+      ),
+    );
+  }
+
+  Widget _note(BuildContext context, String title, String text, {Key? key}) {
+    final t = Theme.of(context).textTheme;
+    return Padding(
+      key: key,
+      padding: const EdgeInsets.symmetric(horizontal: Space.edge, vertical: Space.s2),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(title, style: t.titleSmall),
+          Text(text, style: t.bodySmall),
+        ],
+      ),
+    );
+  }
+
+  Widget _runCard(BuildContext context, RunState run, bool up) {
+    final t = Theme.of(context).textTheme;
+    final current = run.current;
+    final canAct = up && !_busy;
+    return Card(
+      key: const Key('run-card'),
+      margin: const EdgeInsets.symmetric(horizontal: Space.edge, vertical: Space.s2),
+      child: Padding(
+        padding: const EdgeInsets.all(Space.s4),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(child: Text(_planName(run.file!), style: t.titleMedium)),
+                Text(statusText(run), key: const Key('run-status'), style: t.labelLarge),
+              ],
+            ),
+            const SizedBox(height: Space.s2),
+            if (current != null)
+              Text('Step ${current.label}', key: const Key('run-current'), style: t.bodyMedium)
+            else
+              Text('${run.doneSteps} of ${run.steps.length} steps done', style: t.bodyMedium),
+            const SizedBox(height: Space.s1),
+            Text(
+              [
+                costText(run.costUsd),
+                '${tokensText(run.inputTokens)} in · ${tokensText(run.outputTokens)} out',
+                if (run.running && run.model.isNotEmpty) run.model,
+              ].join(' · '),
+              key: const Key('run-totals'),
+              style: t.bodySmall,
+            ),
+            if (run.steps.isNotEmpty) ...[
+              const SizedBox(height: Space.s2),
+              LinearProgressIndicator(
+                key: const Key('run-progress'),
+                value: run.doneSteps / run.steps.length,
+                // The track plainly lighter than the bar, so an empty bar never reads as a full one.
+                backgroundColor: Theme.of(context).colorScheme.surfaceContainerHighest,
+                color: Theme.of(context).colorScheme.primary,
+              ),
+            ],
+            const SizedBox(height: Space.s3),
+            Wrap(
+              spacing: Space.s2,
+              children: [
+                if (run.running) ...[
+                  OutlinedButton.icon(
+                    key: const Key('run-pause'),
+                    onPressed: canAct && !run.pausing && !run.stopping ? () => _do('plan_run_pause', {}) : null,
+                    icon: const Icon(Icons.pause),
+                    label: const Text('Pause'),
+                  ),
+                  OutlinedButton.icon(
+                    key: const Key('run-stop'),
+                    onPressed: canAct && !run.stopping ? () => _do('plan_run_stop', {}) : null,
+                    icon: const Icon(Icons.stop),
+                    label: const Text('Stop'),
+                  ),
+                ] else if (run.paused)
+                  FilledButton.icon(
+                    key: const Key('run-resume'),
+                    onPressed: canAct ? () => _start(run.file!) : null,
+                    icon: const Icon(Icons.play_arrow),
+                    label: const Text('Resume'),
+                  ),
+              ],
+            ),
+            if (run.steps.isNotEmpty)
+              ExpansionTile(
+                key: const Key('run-steps'),
+                tilePadding: EdgeInsets.zero,
+                title: Text('Steps', style: t.titleSmall),
+                children: [
+                  for (final s in run.steps)
+                    ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(_stepIcon(s.status), size: 20),
+                      title: Text(s.label),
+                      subtitle: Text(
+                        s.tokens > 0
+                            ? '${s.status.replaceAll('-', ' ')} · ${costText(s.costUsd)} · ${tokensText(s.tokens)} tokens'
+                            : s.status.replaceAll('-', ' '),
+                        style: t.bodySmall,
+                      ),
+                    ),
+                ],
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  List<Widget> _planList(BuildContext context, RunState? run, bool up) {
+    final t = Theme.of(context).textTheme;
+    final plans = _plans;
+    if (plans == null) {
+      if (_plansError != null) return [_note(context, 'Plans could not be read', _plansError!)];
+      if (_loadingPlans) {
+        return const [
+          Padding(
+            padding: EdgeInsets.all(Space.s6),
+            child: Center(child: CircularProgressIndicator()),
+          ),
+        ];
+      }
+      return [_note(context, 'Not connected', 'The plans show when this computer can be reached.')];
+    }
+    if (plans.isEmpty) {
+      return [
+        _note(context, 'No plans yet', 'A plan is a Markdown file named like PLAN.md or TODO.md with - [ ] steps.'),
+      ];
+    }
+    final running = run?.running == true;
+    return [
+      for (final plan in plans)
+        ListTile(
+          key: Key('plan-${plan.path}'),
+          leading: const Icon(Icons.checklist),
+          title: Text(_planName(plan.path)),
+          subtitle: Text(
+            [if (plan.path != _planName(plan.path)) plan.path, '${plan.done} of ${plan.steps.length} done'].join(' · '),
+            style: t.bodySmall,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+          ),
+          trailing: running || (run?.paused == true && run?.file == plan.path) || plan.done == plan.steps.length
+              ? null
+              : TextButton(
+                  key: Key('start-${plan.path}'),
+                  onPressed: up && !_busy ? () => _start(plan.path) : null,
+                  child: const Text('Start'),
+                ),
+        ),
+    ];
+  }
+}

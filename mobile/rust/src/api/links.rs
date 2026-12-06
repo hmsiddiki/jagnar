@@ -48,6 +48,31 @@ pub fn link_call(id: String, cmd: String, args: String) -> Result<String, String
     links::call(&id, &cmd, args).map(|v| v.to_string())
 }
 
+/// Calls a streaming command (`plan_run_watch`, …) on the master `id`. On `events` (JSON text): first
+/// `{"answer": …}`, then `{"event": …}` for each event, until the link ends or the app stops listening. An error comes
+/// on the stream too.
+pub fn link_watch(id: String, cmd: String, args: String, events: StreamSink<String>) -> Result<(), String> {
+    let args = if args.trim().is_empty() {
+        serde_json::json!({})
+    } else {
+        serde_json::from_str(&args).map_err(|e| format!("Bad arguments: {e}"))?
+    };
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let answer = links::watch(&id, &cmd, args, move |event| tx.send(serde_json::json!({ "event": event }).to_string()).is_ok())?;
+    if events.add(serde_json::json!({ "answer": answer }).to_string()).is_err() {
+        return Ok(());
+    }
+    // The events, in order after the answer.
+    std::thread::spawn(move || {
+        while let Ok(line) = rx.recv() {
+            if events.add(line).is_err() {
+                break;
+            }
+        }
+    });
+    Ok(())
+}
+
 /// Closes the link to `id`.
 #[flutter_rust_bridge::frb(sync)]
 pub fn link_close(id: String) {

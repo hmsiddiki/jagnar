@@ -64,6 +64,16 @@ fn a_kept_pairing_opens_a_link_that_calls_tells_its_road_and_ends_when_removed()
     let listed = links::call(&id, "projects_list", json!({})).unwrap();
     assert_eq!(listed.as_array().map(Vec::len), Some(1), "{listed}");
 
+    // A watched list: the answer at once, then an event when it changes.
+    let (ev_tx, events) = mpsc::channel();
+    let now = links::watch(&id, "projects_watch", json!({}), move |e| ev_tx.send(e).is_ok()).unwrap();
+    assert_eq!(now.as_array().map(Vec::len), Some(1), "{now}");
+    let second = tempfile::tempdir().unwrap();
+    links::call(&id, "projects_add", json!({"path": second.path().to_string_lossy()})).unwrap();
+    events
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the change came as an event");
+
     // The home network is taken when the master offers it.
     assert_eq!(roads.recv_timeout(Duration::from_secs(15)), Ok(Road::Direct));
     assert_eq!(links::road(&id), Road::Direct);

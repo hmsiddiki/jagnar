@@ -21,6 +21,12 @@ String linkRoad({required String id}) => RustLib.instance.api.crateApiLinksLinkR
 Future<String> linkCall({required String id, required String cmd, required String args}) =>
     RustLib.instance.api.crateApiLinksLinkCall(id: id, cmd: cmd, args: args);
 
+/// Calls a streaming command (`plan_run_watch`, …) on the master `id`. On `events` (JSON text): first
+/// `{"answer": …}`, then `{"event": …}` for each event, until the link ends or the app stops listening. An error comes
+/// on the stream too.
+Stream<String> linkWatch({required String id, required String cmd, required String args}) =>
+    RustLib.instance.api.crateApiLinksLinkWatch(id: id, cmd: cmd, args: args);
+
 /// Closes the link to `id`.
 void linkClose({required String id}) => RustLib.instance.api.crateApiLinksLinkClose(id: id);
 
