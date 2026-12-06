@@ -1275,8 +1275,57 @@ pub fn pays(act: &Value, seen: &Seen) -> bool {
         || phrase("confirm", "payment")
 }
 
+/// What a click presses that is asked first, by the pressed part's name ("Send", "Delete", "Post", "Submit",
+/// "Sign up"): the `why` it should have carried. Like [pays], it only ever stops an act, never allows one.
+pub fn presses_asked(act: &Value, seen: &Seen) -> Option<&'static str> {
+    // Keys that close a window or quit an app, and the mail apps' send keys.
+    if act["act"] == "keys" {
+        let keys = act["keys"].as_str().unwrap_or("").to_lowercase();
+        return keys.split_whitespace().find_map(|chord| {
+            let mut parts: Vec<&str> = chord.split('+').map(str::trim).collect();
+            let key = parts.pop().unwrap_or("");
+            let held = |m: &str| parts.contains(&m);
+            let cmd = held("cmd") || held("command") || held("meta") || held("super") || held("win");
+            let ctrl = held("ctrl") || held("control");
+            if key == "f4" && (held("alt") || ctrl) || matches!(key, "w" | "q") && (cmd || ctrl) {
+                Some("close")
+            } else if matches!(key, "enter" | "return") && (cmd || ctrl) {
+                Some("send")
+            } else {
+                None
+            }
+        });
+    }
+    if act["act"] != "click" {
+        return None;
+    }
+    let e = act["part"]
+        .as_u64()
+        .and_then(|n| seen.elements.get(n as usize))?;
+    let name = e.name.to_lowercase();
+    let words: Vec<&str> = name
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let has = |w: &str| words.contains(&w);
+    let phrase = |a: &str, b: &str| words.windows(2).any(|p| p[0] == a && p[1] == b);
+    if has("send") || (has("reply") && has("all")) {
+        Some("send")
+    } else if has("delete") || has("remove") || has("trash") || phrase("empty", "bin") {
+        Some("delete")
+    } else if has("post") || has("publish") || has("tweet") {
+        Some("post")
+    } else if has("submit") {
+        Some("submit")
+    } else if phrase("sign", "up") || has("register") || phrase("create", "account") {
+        Some("sign_up")
+    } else {
+        None
+    }
+}
+
 /// What the job says when it reached a payment (never the model's own question, which may offer to press it).
-fn payment_stop(act: Option<&Value>, seen: &Seen) -> String {
+pub fn payment_stop(act: Option<&Value>, seen: &Seen) -> String {
     let button = act
         .and_then(|a| a["part"].as_u64())
         .and_then(|n| seen.elements.get(n as usize))

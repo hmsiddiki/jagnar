@@ -288,6 +288,46 @@ type Policies = Arc<Mutex<HashMap<String, Arc<crate::run_rules::Policy>>>>;
 /// What the run rules refused in a session since the runner last asked.
 type Refused = Arc<Mutex<HashMap<String, Vec<crate::run_rules::Refusal>>>>;
 
+/// What a chat's screen act does that the user is asked about every time, as the voice's screen jobs ask (an act's
+/// `why`); a window close counts as "close" without one. Never covered by a standing approval.
+pub const SCREEN_ASKED: &[&str] = &[
+    "send", "post", "add", "delete", "submit", "close", "sign_up", "sign_in", "pay", "other",
+];
+
+/// The screen tool a chat acts with.
+pub const SCREEN_ACT_TOOL: &str = "mcp__jagnar__screen_act";
+
+/// How long the user's Allow for screen acts stays good for the call it was given to.
+const SCREEN_APPROVAL_SECS: u64 = 600;
+
+/// Whether a screen act is one the user is asked about.
+pub fn screen_act_asked(act: &Value) -> bool {
+    let why = act["why"].as_str().unwrap_or("").trim().to_lowercase();
+    SCREEN_ASKED.contains(&why.as_str()) || (act["act"] == "window" && act["do"] == "close")
+}
+
+/// Whether a `screen_act` call holds an act the user is asked about.
+fn screen_call_asked(input: &Value) -> bool {
+    match &input["acts"] {
+        Value::Array(a) => a.iter().any(screen_act_asked),
+        v if v.is_object() => screen_act_asked(v),
+        _ => false,
+    }
+}
+
+/// How a chat's `screen_act` request is met: Some(true) it goes on (the user said yes in words for the job; plain
+/// looks, clicks and typing), Some(false) the user is asked (a send, delete, close ...; nothing standing covers it),
+/// None not a screen act or a plan run's (its run rules answer).
+fn screen_request(request: &Value, run: bool) -> Option<bool> {
+    if request["tool_name"] != SCREEN_ACT_TOOL || run {
+        return None;
+    }
+    Some(!screen_call_asked(&request["input"]))
+}
+
+/// The user's Allow for screen acts, by its one-time id: the acts allowed and when.
+type ScreenApprovals = Arc<Mutex<HashMap<String, (Value, Instant)>>>;
+
 /// A chat's agent process closes after this long idle; the next message opens it again.
 pub const IDLE_CLOSE_SECS: i64 = 600;
 
@@ -327,6 +367,7 @@ pub struct Agents {
     policies: Policies,
     refused: Refused,
     watchers: Watchers,
+    screen_approvals: ScreenApprovals,
 }
 
 fn deny_line(request_id: &str, message: &str) -> String {
@@ -1607,6 +1648,11 @@ impl Agents {
                 }
                 flag_settings["env"] = env;
             }
+            // The screen tool is never pre-allowed with the rest of Jagnar's tools: every call comes to Jagnar, which
+            // lets plain acts go on and asks the user about a send, delete, close ... (an ask rule wins over allow).
+            if index_tools {
+                flag_settings["permissions"] = json!({"ask": [SCREEN_ACT_TOOL]});
+            }
             if flag_settings.as_object().is_some_and(|o| !o.is_empty()) {
                 cmd.arg("--settings").arg(flag_settings.to_string());
             }
@@ -1762,7 +1808,14 @@ impl Agents {
                     }
                     "control_request" if msg["request"]["subtype"] == "can_use_tool" => {
                         if let Some(rid) = msg["request_id"].as_str() {
-                            if granted(&grants, &session_id, &msg["request"]) {
+                            let run = policies
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .contains_key(&session_id);
+                            let screen = screen_request(&msg["request"], run);
+                            if screen == Some(true)
+                                || (screen.is_none() && granted(&grants, &session_id, &msg["request"]))
+                            {
                                 auto = Some((rid.to_string(), msg["request"]["input"].clone()));
                             } else if let Some(answer) =
                                 by_policy(&policies, &refused, &session_id, rid, &msg["request"])
@@ -1908,7 +1961,18 @@ impl Agents {
             .unwrap_or_else(|e| e.into_inner())
             .remove(request_id)
             .ok_or("That request was already answered.")?;
-        let line = if allow {
+        let tool = request["tool_name"].as_str().unwrap_or("");
+        let line = if allow && tool == SCREEN_ACT_TOOL {
+            // The screen tool does an asked act only with this one-time id for exactly these acts.
+            let id = crate::llm::short_id();
+            let mut input = request["input"].clone();
+            self.screen_approvals
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(id.clone(), (input["acts"].clone(), Instant::now()));
+            input["approved"] = json!(id);
+            allow_line(request_id, &input)
+        } else if allow {
             allow_line(request_id, &request["input"])
         } else {
             json!({
@@ -1922,7 +1986,7 @@ impl Agents {
         // "For this session" / "for N minutes" ("minutes:15"; plain "minutes" is the default length): later requests
         // of the same kind are answered without asking.
         let minutes = grant_minutes(remember);
-        if allow && (remember == "session" || minutes.is_some()) {
+        if allow && tool != SCREEN_ACT_TOOL && (remember == "session" || minutes.is_some()) {
             let until = minutes.map(|m| Instant::now() + Duration::from_secs(m * 60));
             self.grants
                 .lock()
@@ -2114,6 +2178,13 @@ impl Agents {
                 "request": {"subtype": "interrupt"}})
             .to_string(),
         )
+    }
+
+    /// Uses up the user's Allow `id` for screen acts: true only for the very acts allowed, within ten minutes.
+    pub fn take_screen_approval(&self, id: &str, acts: &Value) -> bool {
+        let mut all = self.screen_approvals.lock().unwrap_or_else(|e| e.into_inner());
+        all.retain(|_, (_, at)| at.elapsed().as_secs() < SCREEN_APPROVAL_SECS);
+        all.remove(id).is_some_and(|(allowed, _)| &allowed == acts)
     }
 
     /// Closes the agent process of sessions idle for longer than `secs`: they free their memory, and the next message
@@ -2533,6 +2604,74 @@ mod tests {
             AgentEvent::Line { line: "b".into() },
         );
         assert_eq!(got.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn asked_screen_acts_need_the_users_allow_once_for_those_acts() {
+        assert!(screen_act_asked(&json!({"act": "click", "part": 1, "why": "Send"})));
+        assert!(screen_act_asked(&json!({"act": "window", "id": 3, "do": "close"})));
+        assert!(!screen_act_asked(&json!({"act": "click", "part": 1})));
+        assert!(!screen_act_asked(&json!({"act": "click", "part": 1, "why": "look"})));
+        assert!(screen_call_asked(&json!({"acts": [{"act": "keys", "keys": "tab"}, {"act": "click", "part": 2, "why": "delete"}]})));
+        assert!(!screen_call_asked(&json!({"acts": [{"act": "type", "text": "hi"}]})));
+        let req = |acts: Value| json!({"tool_name": SCREEN_ACT_TOOL, "input": {"acts": acts}});
+        assert_eq!(screen_request(&req(json!([{"act": "type", "text": "hi"}])), false), Some(true));
+        assert_eq!(screen_request(&req(json!([{"act": "click", "part": 1, "why": "send"}])), false), Some(false));
+        assert_eq!(screen_request(&req(json!([{"act": "type", "text": "hi"}])), true), None, "a run's rules answer");
+        assert_eq!(screen_request(&json!({"tool_name": "Bash", "input": {}}), false), None);
+
+        let db = Db::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let project = crate::projects::add(&db, &dir.path().to_string_lossy()).unwrap();
+        let agents = Agents::default();
+        let acts = json!([{"act": "click", "part": 1, "why": "send"}]);
+        let mut cmd = if cfg!(windows) {
+            let mut c = Command::new("cmd");
+            c.args(["/c", "ping -n 30 127.0.0.1 >NUL"]);
+            c
+        } else {
+            let mut c = Command::new("sleep");
+            c.arg("30");
+            c
+        };
+        let mut child = cmd.stdin(Stdio::piped()).spawn().unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let pending: Arc<Mutex<HashMap<String, Value>>> = Arc::default();
+        for rid in ["r1", "r2"] {
+            pending.lock().unwrap().insert(
+                rid.into(),
+                json!({"tool_name": SCREEN_ACT_TOOL, "input": {"acts": acts, "say": "Send it?"}}),
+            );
+        }
+        agents.map.lock().unwrap().insert(
+            "s1".into(),
+            Running {
+                stdin,
+                child,
+                project_id: project.id.clone(),
+                pending,
+                channel: Arc::new(Mutex::new(Sink::new(|_: AgentEvent| true))),
+                interrupted: Arc::default(),
+            },
+        );
+        // Deny: no approval is made.
+        agents.respond(&db, "s1", "r2", false, "").unwrap();
+        assert!(agents.screen_approvals.lock().unwrap().is_empty());
+        // Allow, even "for this session": one approval for these acts, never a standing grant.
+        agents.respond(&db, "s1", "r1", true, "session").unwrap();
+        assert!(agents.grants("s1").is_empty(), "screen acts are asked every time");
+        let id = agents.screen_approvals.lock().unwrap().keys().next().cloned().unwrap();
+        assert!(!agents.take_screen_approval(&id, &json!([{"act": "click", "part": 2, "why": "send"}])));
+        // Taken once (the try with other acts above used it up too).
+        let fresh = {
+            let mut a = agents.screen_approvals.lock().unwrap();
+            a.insert("again".into(), (acts.clone(), Instant::now()));
+            "again".to_string()
+        };
+        assert!(agents.take_screen_approval(&fresh, &acts));
+        assert!(!agents.take_screen_approval(&fresh, &acts));
+        assert!(!agents.take_screen_approval("made-up", &acts));
+        agents.stop("s1");
     }
 
     #[test]

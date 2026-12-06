@@ -1433,6 +1433,11 @@ impl Master {
                 b(args, "allow"),
                 &s(args, "remember"),
             )),
+            // A chat's screen tool checks the user's Allow for an asked act (send, delete, close ...).
+            "screen_approval_take" => Ok(json!(
+                self.agents
+                    .take_screen_approval(&s(args, "approved"), &args["acts"])
+            )),
             "agent_grants" => to(Ok::<_, String>(self.agents.grants(&s(args, "sessionId")))),
             "agent_forget_grants" => {
                 self.agents.forget_grants(&s(args, "sessionId"));

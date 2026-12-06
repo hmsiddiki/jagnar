@@ -176,7 +176,9 @@ function firstLine(text: string, max = 160): string {
 
 /** A one-line description of what a tool call does. */
 export function toolSummary(name: string, input: Json): string {
-  const pick = str(input.description) || str(input.command) || str(input.file_path) || str(input.notebook_path);
+  // A screen act the user is asked about carries its question ("Send the mail to Sam?").
+  const pick =
+    str(input.say) || str(input.description) || str(input.command) || str(input.file_path) || str(input.notebook_path);
   if (pick) return firstLine(pick);
   const other = str(input.pattern) || str(input.url) || str(input.query) || str(input.prompt) || str(input.path);
   if (other) return firstLine(other);

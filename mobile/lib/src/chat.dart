@@ -137,7 +137,7 @@ String toolName(String name) => name.startsWith('mcp__') ? name.split('__').last
 
 String toolDetail(Object? input) {
   if (input is! Map) return '';
-  for (final k in ['command', 'file_path', 'path', 'pattern', 'url', 'query', 'description', 'prompt']) {
+  for (final k in ['say', 'command', 'file_path', 'path', 'pattern', 'url', 'query', 'description', 'prompt']) {
     final v = input[k];
     if (v is String && v.trim().isNotEmpty) return v.trim().split('\n').first;
   }
