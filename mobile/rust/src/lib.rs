@@ -15,6 +15,8 @@ pub mod relay_client;
 #[path = "../../../src-tauri/src/relay_wire.rs"]
 pub mod relay_wire;
 
+pub mod api;
+mod frb_generated;
 pub mod master;
 
 pub use master::{Change, Events, Master, pair};

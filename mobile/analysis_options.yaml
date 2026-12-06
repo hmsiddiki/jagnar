@@ -1,0 +1,9 @@
+include: package:flutter_lints/flutter.yaml
+
+analyzer:
+  exclude:
+    # flutter_rust_bridge's build helper (its own package) and the code it writes.
+    - rust_builder/**
+    - lib/src/rust/**
+    - build/**
+    - android/**

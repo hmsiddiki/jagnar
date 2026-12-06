@@ -12,6 +12,7 @@ crate-type = ["lib", "cdylib", "staticlib"]
 
 # The same versions as src-tauri/Cargo.toml: these files are compiled from there as they are.
 [dependencies]
+flutter_rust_bridge = "=2.13.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tungstenite = { version = "0.30.0", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
@@ -33,3 +34,7 @@ tempfile = "3.27.0"
 opt-level = "s"
 lto = true
 strip = true
+
+[lints.rust]
+# frb_expand: set by flutter_rust_bridge_codegen while it reads the api module.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(frb_expand)"] }

@@ -1,0 +1,30 @@
+name: jagnar
+description: "Jagnar for phones: reach your Jagnar computers, follow and steer their runs."
+publish_to: 'none'
+
+# build-name is the Play Store's versionName, build-number its versionCode.
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.14.2
+
+dependencies:
+  flutter:
+    sdk: flutter
+  material_ui: ^1.1.0
+  flutter_rust_bridge: 2.13.0
+  # The Rust core (mobile/rust), built for the phone by cargokit.
+  rust_lib_jagnar:
+    path: rust_builder
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  integration_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/logo.png
