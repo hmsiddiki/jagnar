@@ -4204,7 +4204,12 @@ fn baseline_every_run_keeps_a_return_point_before_its_first_step_and_closes_it_a
 #[test]
 fn a_folder_allowed_in_a_steps_talk_is_the_runs_and_kept_only_with_one_click() {
     let env = world("# Plan\n\n- [ ] **2a. Add the web server rule**\n");
-    let allowed = tempfile::tempdir().unwrap();
+    // In the home folder: a Mac's temp folder is under /var, a system folder no run may be allowed to write in.
+    let home = crate::agent_config::home_dir().expect("a home folder");
+    let allowed = tempfile::Builder::new()
+        .prefix(".jagnar-test-")
+        .tempdir_in(home)
+        .unwrap();
     let dir = allowed.path().to_string_lossy().replace('\\', "/");
     let answer = format!(
         r#"{{"intent": "act", "instruction": "Add the rule there.", "allowWrite": "{dir}/"}}"#

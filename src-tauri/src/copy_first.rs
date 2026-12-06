@@ -125,7 +125,9 @@ pub fn going_on(id: &str, real: &Path) -> Option<CopyState> {
 pub fn unfinished(id: &str, real: &Path) -> Option<CopyState> {
     let st = load(id)?;
     let same = |a: &Path, b: &Path| {
-        let (a, b) = (plain(a), plain(b));
+        // Canonical both: a Mac's /var is /private/var, and the copy's record keeps the canonical form.
+        let canon = |p: &Path| plain(&p.canonicalize().unwrap_or_else(|_| p.to_path_buf()));
+        let (a, b) = (canon(a), canon(b));
         if cfg!(windows) {
             a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
         } else {
