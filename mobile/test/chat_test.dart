@@ -1,0 +1,292 @@
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:jagnar/app.dart';
+import 'package:jagnar/src/chat.dart';
+import 'package:jagnar/src/machines.dart';
+import 'package:jagnar/src/secrets.dart';
+import 'package:jagnar/src/signin.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'links_test.dart' show FakeCore;
+import 'secrets_test.dart' show fakeMachine, readFake;
+
+String line(Map<String, Object?> v) => jsonEncode(v);
+
+final said = line({'type': 'jagnar_user', 'text': 'What does main.rs do?'});
+final answered = line({
+  'type': 'assistant',
+  'message': {
+    'content': [
+      {'type': 'text', 'text': 'It starts the server.'},
+      {
+        'type': 'tool_use',
+        'id': 't1',
+        'name': 'Bash',
+        'input': {'command': 'cargo test\nmore'},
+      },
+      {'type': 'tool_use', 'id': 't2', 'name': 'mcp__jagnar__screen_look', 'input': <String, Object?>{}},
+    ],
+  },
+});
+final t1Failed = line({
+  'type': 'user',
+  'message': {
+    'content': [
+      {'type': 'tool_result', 'tool_use_id': 't1', 'is_error': true, 'content': 'no'},
+    ],
+  },
+});
+final asks = line({
+  'type': 'control_request',
+  'request_id': 'r1',
+  'request': {
+    'subtype': 'can_use_tool',
+    'tool_name': 'Write',
+    'input': {'file_path': 'notes.txt', 'content': 'x'},
+  },
+});
+String delta(String text) => line({
+  'type': 'stream_event',
+  'event': {
+    'type': 'content_block_delta',
+    'delta': {'type': 'text_delta', 'text': text},
+  },
+});
+
+/// A working chat's progress bar never settles: the page's move and the answers are waited for by time.
+Future<void> moving(WidgetTester tester) async {
+  for (var i = 0; i < 6; i++) {
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+}
+
+void main() {
+  group('reading a chat', () {
+    test('messages, answers, tools, asks and their answers, stops and errors', () {
+      final r = ChatReader();
+      for (final l in [said, answered, t1Failed, asks]) {
+        r.add(l);
+      }
+      expect(r.items.length, 5);
+      expect((r.items[0] as Said).text, 'What does main.rs do?');
+      expect((r.items[1] as Answer).text, 'It starts the server.');
+      final bash = r.items[2] as ToolUse;
+      expect((bash.name, bash.detail, bash.failed), ('Bash', 'cargo test', true));
+      expect((r.items[3] as ToolUse).name, 'screen_look');
+      final ask = r.items[4] as Ask;
+      expect((ask.tool, ask.detail, ask.allowed), ('Write', 'notes.txt', null));
+      expect(r.open(ask, const ChatSession(id: 's', status: 'waiting')), isTrue);
+      expect(
+        r.open(ask, const ChatSession(id: 's', status: 'idle')),
+        isFalse,
+        reason: 'answered elsewhere',
+      );
+
+      r.add(line({'type': 'jagnar_permission', 'request_id': 'r1', 'allow': true}));
+      expect((r.items[4] as Ask).allowed, isTrue);
+
+      // A stored line that also came live is shown once.
+      expect(r.add(said), isFalse);
+      expect(r.items.length, 5);
+
+      // Text as it is written, until the whole message comes.
+      r.add(delta('Wor'));
+      r.add(delta('king'));
+      expect(r.live, 'Working');
+      r.add(line({'type': 'jagnar_interrupted'}));
+      expect(r.live, '');
+      expect((r.items.last as Note).text, 'Stopped.');
+      r.add(line({'type': 'result', 'is_error': true, 'result': 'Out of credit.'}));
+      expect((r.items.last as Note).bad, isTrue);
+      expect(r.add('not json'), isFalse);
+      expect(r.add(line({'type': 'system', 'subtype': 'init'})), isFalse);
+    });
+  });
+
+  group('Chat tab', () {
+    Future<FakeCore> open(WidgetTester tester) async {
+      final core = FakeCore()
+        ..projects = [
+          {'id': 'p1', 'name': 'website', 'path': '/home/me/website'},
+        ]
+        ..chats = [
+          {
+            'id': 's1',
+            'title': 'Main file',
+            'agent': 'claude-code',
+            'model': 'claude-opus-5-5',
+            'mode': 'acceptEdits',
+            'status': 'idle',
+            'cost_usd': 0.25,
+            'updated_at': DateTime.now().millisecondsSinceEpoch ~/ 1000,
+          },
+        ]
+        ..chatLines['s1'] = [said, answered];
+      final secrets = Secrets(MemoryBackend());
+      final machines = Machines(secrets, read: readFake);
+      await machines.keep(fakeMachine('m1', 'Office Mac'));
+      await tester.pumpWidget(
+        JagnarApp(coreVersion: '9.9.9', account: Account(secrets), machines: machines, links: core.links()),
+      );
+      core.road('m1', 'relay');
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('machine-m1')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('project-p1')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Chat'));
+      await tester.pumpAndSettle();
+      return core;
+    }
+
+    List<Map<String, dynamic>> starts(FakeCore core) => [
+      for (final (cmd, args) in core.sent)
+        if (cmd == 'agent_start') args,
+    ];
+
+    testWidgets('without a project it says to pick one', (tester) async {
+      final secrets = Secrets(MemoryBackend());
+      await tester.pumpWidget(
+        JagnarApp(
+          coreVersion: '9.9.9',
+          account: Account(secrets),
+          machines: Machines(secrets, read: readFake),
+          links: FakeCore().links(),
+        ),
+      );
+      await tester.tap(find.text('Chat'));
+      await tester.pumpAndSettle();
+      expect(find.text('No chat open'), findsOneWidget);
+    });
+
+    testWidgets('lists the chats; one opens live and a message goes on in it', (tester) async {
+      final core = await open(tester);
+      expect(find.text('Main file'), findsOneWidget);
+      expect(find.textContaining('Ready · Opus 5.5 · just now'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('chat-s1')));
+      await tester.pumpAndSettle();
+      expect(core.calls, contains('m1 agent_watch'));
+      expect(find.text('What does main.rs do?'), findsOneWidget);
+      expect(find.text('It starts the server.'), findsOneWidget);
+      expect(find.text('Bash · cargo test'), findsOneWidget);
+      expect(find.text('Opus 5.5 · Edit automatically'), findsOneWidget, reason: 'the chat keeps its own');
+
+      await tester.enterText(find.byKey(const Key('chat-input')), 'And the tests?');
+      await tester.tap(find.byKey(const Key('chat-send')));
+      await tester.pumpAndSettle();
+      final s = starts(core).single;
+      expect(
+        (s['projectId'], s['sessionId'], s['prompt'], s['model'], s['mode'], s['agent']),
+        ('p1', 's1', 'And the tests?', 'claude-opus-5-5', 'acceptEdits', 'claude-code'),
+      );
+      expect(s.containsKey('onEvent'), isFalse, reason: 'the watch carries the events');
+
+      // The master tells the watchers: the message, the turn working, the text as it comes, the answer.
+      core.chatEvent('s1', {
+        'kind': 'line',
+        'line': line({'type': 'jagnar_user', 'text': 'And the tests?'}),
+      });
+      core.chatEvent('s1', {
+        'kind': 'session',
+        'session': {...core.chats.first, 'status': 'running', 'cost_usd': 0.5},
+      });
+      core.chatEvent('s1', {'kind': 'line', 'line': delta('They pass')});
+      await tester.pump();
+      expect(find.text('And the tests?'), findsOneWidget);
+      expect(find.text('Working'), findsOneWidget);
+      expect(find.text('\$0.50'), findsOneWidget);
+      expect(find.byKey(const Key('chat-live')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('chat-stop')));
+      await tester.pump();
+      expect(core.sent.last.$1, 'agent_interrupt');
+      expect(core.sent.last.$2['sessionId'], 's1');
+    });
+
+    testWidgets('a question for permission is answered from the phone', (tester) async {
+      final core = await open(tester);
+      core.chats = [
+        {...core.chats.first, 'status': 'waiting'},
+      ];
+      core.chatLines['s1'] = [said, asks];
+      await tester.tap(find.byKey(const Key('chat-s1')));
+      await moving(tester);
+      expect(find.text('Waits for your answer'), findsWidgets);
+      expect(find.text('The agent asks to use Write'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('allow-r1')));
+      await tester.pump();
+      expect(core.sent.last.$1, 'agent_respond');
+      expect(core.sent.last.$2, {'sessionId': 's1', 'requestId': 'r1', 'allow': true, 'remember': ''});
+
+      core.chatEvent('s1', {
+        'kind': 'line',
+        'line': line({'type': 'jagnar_permission', 'request_id': 'r1', 'allow': true}),
+      });
+      await tester.pump();
+      expect(find.byKey(const Key('allow-r1')), findsNothing);
+      expect(find.text('Allowed'), findsOneWidget);
+    });
+
+    testWidgets('a new chat starts with the picked model and mode, then is followed', (tester) async {
+      final core = await open(tester);
+      await tester.tap(find.byKey(const Key('new-chat')));
+      await tester.pumpAndSettle();
+      expect(find.text('Opus 5.5 · Edit automatically'), findsOneWidget, reason: 'the latest chat\'s');
+
+      await tester.tap(find.byKey(const Key('chat-pick')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('model-claude-haiku-5-5')));
+      await tester.pumpAndSettle();
+      // The sheet's route builds it again when the screen changes.
+      tester.view.viewInsets = const FakeViewPadding(bottom: 1);
+      addTearDown(tester.view.resetViewInsets);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('mode-plan')));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<ChoiceChip>(find.byKey(const Key('model-claude-haiku-5-5'))).selected,
+        isTrue,
+        reason: 'picking a mode keeps the picked model',
+      );
+      await tester.tap(find.byKey(const Key('pick-done')));
+      await tester.pumpAndSettle();
+      expect(find.text('Haiku 5.5 · Plan'), findsOneWidget);
+
+      core.chatLines['new1'] = [
+        line({'type': 'jagnar_user', 'text': 'Hello there'}),
+      ];
+      await tester.enterText(find.byKey(const Key('chat-input')), 'Hello there');
+      await tester.tap(find.byKey(const Key('chat-send')));
+      await moving(tester);
+      final s = starts(core).single;
+      expect((s['sessionId'], s['model'], s['mode']), (null, 'claude-haiku-5-5', 'plan'));
+      expect(s.containsKey('sessionId'), isFalse);
+      expect(core.chatWatches.keys, contains('new1'));
+      expect(find.text('Hello there'), findsOneWidget);
+      expect(find.text('Hello'), findsOneWidget, reason: 'the title');
+    });
+
+    testWidgets('a refused message says why; a lost link is followed again when it is back', (tester) async {
+      final core = await open(tester);
+      await tester.tap(find.byKey(const Key('chat-s1')));
+      await tester.pumpAndSettle();
+      core.fail['agent_start'] = 'Needs sign-in (agent): Sign in to your Jagnar account to use the agent chat.';
+      await tester.enterText(find.byKey(const Key('chat-input')), 'Hi');
+      await tester.tap(find.byKey(const Key('chat-send')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('chat-error')), findsOneWidget);
+      expect(find.text('Hi'), findsOneWidget, reason: 'the message stays to send again');
+
+      final watches = core.calls.where((c) => c == 'm1 agent_watch').length;
+      core.roads['m1']!.addError('The connection ended.');
+      await tester.pump();
+      expect(tester.widget<IconButton>(find.byKey(const Key('chat-send'))).onPressed, isNull);
+      await tester.pump(const Duration(seconds: 6));
+      core.road('m1', 'direct');
+      await tester.pumpAndSettle();
+      expect(core.calls.where((c) => c == 'm1 agent_watch').length, watches + 1);
+    });
+  });
+}

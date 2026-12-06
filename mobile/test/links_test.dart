@@ -52,6 +52,16 @@ class FakeCore {
   final pictureData = <String, String>{};
   final browserShots = <String, String>{};
 
+  /// agent_sessions: the project's chats; agent_watch: each chat's session and stored lines, and the watches handed
+  /// out by session (the test sends events on them); agent_start: the session it starts.
+  var chats = <Map<String, Object?>>[];
+  final chatLines = <String, List<String>>{};
+  final chatWatches = <String, StreamController<String>>{};
+  Map<String, Object?> started = const {'id': 'new1', 'title': 'Hello', 'status': 'running', 'model': 'm'};
+
+  /// The master sends a chat event (`{"kind": "line", …}` or `{"kind": "session", …}`) to the session's watch.
+  void chatEvent(String session, Map<String, Object?> e) => chatWatches[session]!.add(jsonEncode({'event': e}));
+
   Links links() => Links(
     open: (kept) {
       final id = (jsonDecode(kept) as Map<String, dynamic>)['master_id'] as String;
@@ -84,6 +94,9 @@ class FakeCore {
               (throw 'That picture is not in the session any more.'),
         ),
         'browser_agent_shot' => jsonEncode(browserShots[_arg(args, 'sessionId')] ?? (throw 'No screenshot yet.')),
+        'agent_sessions' => jsonEncode(chats),
+        'agent_start' => jsonEncode(_arg(args, 'sessionId') == null ? started : chats.first),
+        'agent_respond' || 'agent_interrupt' => 'null',
         _ => throw 'Unknown command',
       };
     },
@@ -94,6 +107,15 @@ class FakeCore {
       if (cmd == 'inbox_watch') {
         inboxWatches[id] = c;
         c.add(jsonEncode({'answer': inboxItems[id] ?? const []}));
+      } else if (cmd == 'agent_watch') {
+        final sid = _arg(args, 'sessionId') as String;
+        chatWatches[sid] = c;
+        final session = [...chats, started].firstWhere((s) => s['id'] == sid);
+        c.add(
+          jsonEncode({
+            'answer': {'session': session, 'lines': chatLines[sid] ?? const []},
+          }),
+        );
       } else {
         watches.add(c);
         c.add(jsonEncode({'answer': runView}));

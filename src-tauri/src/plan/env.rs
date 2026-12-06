@@ -620,7 +620,7 @@ impl RunEnv for CoreEnv<'_> {
                 agent,
                 req.setup.as_deref(),
                 policy.clone(),
-                crate::sink::Sink::new(move |e| tx.send(e).is_ok()),
+                Some(crate::sink::Sink::new(move |e| tx.send(e).is_ok())),
             )
         };
         let started = send(

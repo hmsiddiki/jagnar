@@ -1366,6 +1366,17 @@ impl Master {
                 &s(args, "sessionId"),
                 args["n"].as_u64().unwrap_or(0) as usize,
             )),
+            // PLAN-MOBILE step 10: a chat followed live from another device beside the window that runs it; the
+            // session and its stored lines first.
+            "agent_watch" => {
+                let sink = stream(&s(args, "onEvent"));
+                let events = Sink::new(move |e: agent::AgentEvent| {
+                    sink.send(serde_json::to_value(e).unwrap_or(Value::Null))
+                        .is_ok()
+                });
+                let (session, lines) = self.agents.watch(db, &s(args, "sessionId"), events)?;
+                Ok(json!({"session": session, "lines": lines}))
+            }
             "agent_start" => {
                 let mut project = projects::get(db, &s(args, "projectId"))?;
                 // The check before a run that goes on in its copy reads the copy (found 2026-12-03: it read the
@@ -1376,10 +1387,14 @@ impl Master {
                             .ok_or("That copy of the project is not there any more.")?;
                     project.path = st.copy;
                 }
-                let sink = stream(&s(args, "onEvent"));
-                let events = Sink::new(move |e: agent::AgentEvent| {
-                    sink.send(serde_json::to_value(e).unwrap_or(Value::Null))
-                        .is_ok()
+                // No stream named (a phone that follows the chat with agent_watch): the events keep going to
+                // whoever listens now.
+                let events = opt(args, "onEvent").filter(|n| !n.is_empty()).map(|name| {
+                    let sink = stream(&name);
+                    Sink::new(move |e: agent::AgentEvent| {
+                        sink.send(serde_json::to_value(e).unwrap_or(Value::Null))
+                            .is_ok()
+                    })
                 });
                 to(self.agents.start(
                     db,

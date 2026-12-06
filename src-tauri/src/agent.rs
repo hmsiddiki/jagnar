@@ -288,12 +288,42 @@ type Policies = Arc<Mutex<HashMap<String, Arc<crate::run_rules::Policy>>>>;
 /// What the run rules refused in a session since the runner last asked.
 type Refused = Arc<Mutex<HashMap<String, Vec<crate::run_rules::Refusal>>>>;
 
+/// Who else follows a session's events, by session id (PLAN-MOBILE step 10: a phone reading a chat while the window
+/// runs it). They hear everything its sender hears, and also the messages and answers given elsewhere.
+type Watchers = Arc<Mutex<HashMap<String, Vec<Sink<AgentEvent>>>>>;
+
+/// Hands an event to a session's watchers; one whose connection ended is dropped.
+fn tell(watchers: &Watchers, session_id: &str, event: &AgentEvent) {
+    let mut w = watchers.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(list) = w.get_mut(session_id) {
+        list.retain(|s| s.send(event.clone()).is_ok());
+        if list.is_empty() {
+            w.remove(session_id);
+        }
+    }
+}
+
+/// Hands an event to whoever runs the turn and to the session's watchers.
+fn emit(
+    channel: &Mutex<Sink<AgentEvent>>,
+    watchers: &Watchers,
+    session_id: &str,
+    event: AgentEvent,
+) {
+    tell(watchers, session_id, &event);
+    let _ = channel
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .send(event);
+}
+
 #[derive(Default)]
 pub struct Agents {
     map: Arc<Mutex<HashMap<String, Running>>>,
     grants: Grants,
     policies: Policies,
     refused: Refused,
+    watchers: Watchers,
 }
 
 fn deny_line(request_id: &str, message: &str) -> String {
@@ -1271,7 +1301,8 @@ fn send_line(stdin: &mut ChildStdin, line: &str) -> Result<(), String> {
 }
 
 impl Agents {
-    /// Starts a session, or sends the next message to one that is already running.
+    /// Starts a session, or sends the next message to one that is already running. `channel` None: the events keep
+    /// going to whoever listens now (a phone that follows the chat with `watch` and only sends).
     #[allow(clippy::too_many_arguments)]
     pub fn start(
         &self,
@@ -1291,7 +1322,7 @@ impl Agents {
         kind: &str,
         setup: Option<&str>,
         policy: Option<Arc<crate::run_rules::Policy>>,
-        channel: Sink<AgentEvent>,
+        channel: Option<Sink<AgentEvent>>,
     ) -> Result<Session, String> {
         let context = context_with(context, files);
         let context = context.as_deref();
@@ -1356,7 +1387,9 @@ impl Agents {
                 // a message added mid-task only joins it. Between turns the new sender takes over.
                 // A plan run's turn (its rules come with it) always takes the events over: the turn before it has
                 // ended, so nobody else listens (a busy session left by the step before failed the next in 0 s).
-                if !during || policy.is_some() {
+                if let Some(channel) = channel
+                    && (!during || policy.is_some())
+                {
                     *running.channel.lock().unwrap_or_else(|e| e.into_inner()) = channel;
                 }
                 // The user chose another model or permission mode for this session: the running agent hears it first
@@ -1394,6 +1427,14 @@ impl Agents {
                     line["during"] = json!(true);
                 }
                 append_event(db, id, &line.to_string());
+                // Watchers see the message whoever sent it (the sender shows its own).
+                tell(
+                    &self.watchers,
+                    id,
+                    &AgentEvent::Line {
+                        line: line.to_string(),
+                    },
+                );
                 drop(map);
                 set_status(db, id, "running");
                 return get(db, id);
@@ -1596,10 +1637,18 @@ impl Agents {
             &mut stdin,
             &user_message(&with_context(context, prompt), files),
         )?;
-        append_event(db, &session.id, &user_line(prompt, files));
+        let first = user_line(prompt, files);
+        append_event(db, &session.id, &first);
+        tell(
+            &self.watchers,
+            &session.id,
+            &AgentEvent::Line { line: first },
+        );
 
         let pending = Arc::new(Mutex::new(HashMap::new()));
-        let channel = Arc::new(Mutex::new(channel));
+        let channel = Arc::new(Mutex::new(
+            channel.unwrap_or_else(|| Sink::new(|_: AgentEvent| true)),
+        ));
         let interrupted = Arc::new(AtomicBool::new(false));
         self.map.lock().unwrap_or_else(|e| e.into_inner()).insert(
             session.id.clone(),
@@ -1616,13 +1665,11 @@ impl Agents {
         // Error stream: passed on as it comes.
         {
             let channel = channel.clone();
+            let (watchers, id) = (self.watchers.clone(), session.id.clone());
             std::thread::spawn(move || {
                 for line in BufReader::new(stderr).lines().map_while(Result::ok) {
                     if !line.trim().is_empty() {
-                        let _ = channel
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .send(AgentEvent::Error { text: line });
+                        emit(&channel, &watchers, &id, AgentEvent::Error { text: line });
                     }
                 }
             });
@@ -1634,17 +1681,13 @@ impl Agents {
         let grants = self.grants.clone();
         let policies = self.policies.clone();
         let refused = self.refused.clone();
+        let watchers = self.watchers.clone();
         let thread_db = db.clone();
         std::thread::spawn(move || {
             let db = &thread_db;
             let mut cost_in_process = 0.0;
             let mut got_result = false;
-            let send = |event: AgentEvent| {
-                let _ = channel
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .send(event);
-            };
+            let send = |event: AgentEvent| emit(&channel, &watchers, &session_id, event);
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
                 let Ok(msg) = serde_json::from_str::<Value>(&line) else {
                     continue;
@@ -1888,13 +1931,31 @@ impl Agents {
                     until,
                 );
         }
-        append_event(
-            db,
-            session_id,
-            &json!({"type": "jagnar_permission", "request_id": request_id, "allow": allow})
-                .to_string(),
-        );
+        let note = json!({"type": "jagnar_permission", "request_id": request_id, "allow": allow})
+            .to_string();
+        append_event(db, session_id, &note);
+        // Another device that showed the question hears that it was answered.
+        tell(&self.watchers, session_id, &AgentEvent::Line { line: note });
         Ok(())
+    }
+
+    /// Follows a session's events from here on beside whoever runs its turns (PLAN-MOBILE step 10); the watcher is
+    /// dropped when its connection ends. Gives the session and its stored lines, read after the watcher is added, so
+    /// nothing falls between them (a line may come twice: once stored, once live).
+    pub fn watch(
+        &self,
+        db: &Db,
+        session_id: &str,
+        sink: Sink<AgentEvent>,
+    ) -> Result<(Session, Vec<String>), String> {
+        let session = get(db, session_id)?;
+        self.watchers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(session_id.to_string())
+            .or_default()
+            .push(sink);
+        Ok((session, session_events(db, session_id)?))
     }
 
     /// The standing approvals of a session that are still in force.
@@ -1959,11 +2020,12 @@ impl Agents {
                     .unwrap_or_else(|e| e.into_inner())
                     .remove(&rid);
                 append_event(db, session_id, &note);
-                let _ = running
-                    .channel
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .send(AgentEvent::Line { line: note });
+                emit(
+                    &running.channel,
+                    &self.watchers,
+                    session_id,
+                    AgentEvent::Line { line: note },
+                );
             }
         }
     }
@@ -2401,6 +2463,73 @@ mod tests {
         );
         assert!(session_picture(&db, "s1", 2).is_err());
         assert!(session_pictures(&db, "none").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_watcher_gets_the_stored_lines_then_every_event_until_it_goes() {
+        let db = Db::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let project = crate::projects::add(&db, &dir.path().to_string_lossy()).unwrap();
+        db.conn()
+            .execute(
+                "INSERT INTO sessions (id, project_id, title, agent, model, mode, status, created_at, updated_at)
+                 VALUES ('s1', ?1, 'Ask', 'claude-code', 'm', 'default', 'running', 1, 1)",
+                [&project.id],
+            )
+            .unwrap();
+        append_event(&db, "s1", r#"{"type":"jagnar_user","text":"hi"}"#);
+        let agents = Agents::default();
+        assert!(
+            agents
+                .watch(&db, "nope", Sink::new(|_: AgentEvent| true))
+                .is_err()
+        );
+
+        let got = Arc::new(Mutex::new(Vec::<String>::new()));
+        let g = got.clone();
+        let (session, lines) = agents
+            .watch(
+                &db,
+                "s1",
+                Sink::new(move |e: AgentEvent| {
+                    if let AgentEvent::Line { line } = e {
+                        g.lock().unwrap().push(line);
+                    }
+                    true
+                }),
+            )
+            .unwrap();
+        assert_eq!(session.title, "Ask");
+        assert_eq!(lines, vec![r#"{"type":"jagnar_user","text":"hi"}"#]);
+        // A second watcher whose connection has ended.
+        agents
+            .watch(&db, "s1", Sink::new(|_: AgentEvent| false))
+            .unwrap();
+
+        // The turn's sender and the watchers both hear an event; the ended watcher is dropped.
+        let sent = Arc::new(Mutex::new(0));
+        let n = sent.clone();
+        let channel = Mutex::new(Sink::new(move |_: AgentEvent| {
+            *n.lock().unwrap() += 1;
+            true
+        }));
+        emit(
+            &channel,
+            &agents.watchers,
+            "s1",
+            AgentEvent::Line { line: "a".into() },
+        );
+        assert_eq!(*sent.lock().unwrap(), 1);
+        assert_eq!(*got.lock().unwrap(), vec!["a"]);
+        assert_eq!(agents.watchers.lock().unwrap()["s1"].len(), 1);
+        // Another session's events are not its own.
+        emit(
+            &channel,
+            &agents.watchers,
+            "s2",
+            AgentEvent::Line { line: "b".into() },
+        );
+        assert_eq!(got.lock().unwrap().len(), 1);
     }
 
     #[test]

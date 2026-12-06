@@ -1,0 +1,827 @@
+// Chat with a master's agent (PLAN-MOBILE step 10): the picked project's chats, newest first, and one chat read live
+// as the master runs it: what was said, the tools the agent used, the text as it is written, and its questions for
+// permission, answered from the phone. A message goes to the master (a new chat or the next turn of this one) with
+// the model and mode picked here; the master runs everything, and the window keeps showing the chat too. The phone
+// follows a chat with agent_watch, beside whoever runs its turn, and follows it again whenever the link comes back.
+// Voice is the keyboard's own dictation for now.
+
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:material_ui/material_ui.dart';
+
+import '../theme.dart';
+import 'inbox_screen.dart' show agoText;
+import 'links.dart';
+import 'markdown.dart';
+import 'projects.dart' show RoadDot, roadText;
+import 'runs.dart' show costText;
+
+/// A chat as the master keeps it.
+class ChatSession {
+  const ChatSession({
+    required this.id,
+    this.title = '',
+    this.agent = 'claude-code',
+    this.model = '',
+    this.mode = 'default',
+    this.status = 'idle',
+    this.costUsd = 0,
+    this.updatedAt = 0,
+  });
+  final String id;
+  final String title;
+  final String agent;
+  final String model;
+  final String mode;
+
+  /// running, waiting (for an approval), idle, stopped, failed or ended.
+  final String status;
+  final double costUsd;
+
+  /// Seconds since 1970.
+  final int updatedAt;
+
+  bool get working => status == 'running' || status == 'waiting';
+
+  static ChatSession fromJson(Object? v) {
+    final j = v is Map<String, dynamic> ? v : const <String, dynamic>{};
+    return ChatSession(
+      id: j['id'] as String? ?? '',
+      title: j['title'] as String? ?? '',
+      agent: j['agent'] as String? ?? 'claude-code',
+      model: j['model'] as String? ?? '',
+      mode: j['mode'] as String? ?? 'default',
+      status: j['status'] as String? ?? 'idle',
+      costUsd: (j['cost_usd'] as num?)?.toDouble() ?? 0,
+      updatedAt: (j['updated_at'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+/// Claude Code's models, as the window offers them.
+const chatModels = [
+  ('claude-sonnet-5-5', 'Sonnet 5.5'),
+  ('claude-opus-5-5', 'Opus 5.5'),
+  ('claude-haiku-5-5', 'Haiku 5.5'),
+  ('claude-fable-5-2', 'Fable 5.2'),
+];
+
+/// The permission modes, with the window's names.
+const chatModes = [
+  ('default', 'Manual', 'Asks before each edit and command.'),
+  ('acceptEdits', 'Edit automatically', 'Edits files without asking; commands still ask.'),
+  ('auto', 'Auto', 'Approves what passes a safety check; risky actions still ask.'),
+  ('plan', 'Plan', 'Explores and presents a plan; changes nothing.'),
+];
+
+String modelName(String id) => chatModels.where((m) => m.$1 == id).firstOrNull?.$2 ?? id;
+String modeName(String id) => chatModes.where((m) => m.$1 == id).firstOrNull?.$2 ?? id;
+
+String statusName(String s) => switch (s) {
+  'running' => 'Working',
+  'waiting' => 'Waits for your answer',
+  'idle' => 'Ready',
+  'stopped' => 'Stopped',
+  'failed' => 'Failed',
+  _ => 'Ended',
+};
+
+/// One thing shown in a chat.
+sealed class ChatItem {
+  const ChatItem();
+}
+
+/// A message to the agent (from here, the window or a plan run).
+class Said extends ChatItem {
+  const Said(this.text, {this.during = false});
+  final String text;
+
+  /// Sent while the agent worked: it joined the task.
+  final bool during;
+}
+
+class Answer extends ChatItem {
+  const Answer(this.text);
+  final String text;
+}
+
+/// A tool the agent used, with the part of its input that says what (a command, a file).
+class ToolUse extends ChatItem {
+  const ToolUse(this.id, this.name, this.detail, {this.failed = false});
+  final String id;
+  final String name;
+  final String detail;
+  final bool failed;
+}
+
+/// The agent asks to use a tool. [allowed] null: not answered yet.
+class Ask extends ChatItem {
+  const Ask(this.requestId, this.tool, this.detail, {this.allowed});
+  final String requestId;
+  final String tool;
+  final String detail;
+  final bool? allowed;
+}
+
+/// A line of its own: a turn stopped, a refusal by the run rules, a turn's error.
+class Note extends ChatItem {
+  const Note(this.text, {this.bad = false});
+  final String text;
+  final bool bad;
+}
+
+/// `mcp__jagnar__screen_look` → `screen_look`.
+String toolName(String name) => name.startsWith('mcp__') ? name.split('__').last : name;
+
+String toolDetail(Object? input) {
+  if (input is! Map) return '';
+  for (final k in ['command', 'file_path', 'path', 'pattern', 'url', 'query', 'description', 'prompt']) {
+    final v = input[k];
+    if (v is String && v.trim().isNotEmpty) return v.trim().split('\n').first;
+  }
+  return '';
+}
+
+String _text(Object? content) {
+  if (content is String) return content;
+  if (content is List) {
+    return [
+      for (final c in content)
+        if (c is Map && c['type'] == 'text') '${c['text'] ?? ''}',
+    ].join('\n');
+  }
+  return '';
+}
+
+/// A chat's stored lines (and the live ones after them) read as what the phone shows.
+class ChatReader {
+  final items = <ChatItem>[];
+
+  /// The text being written now (stream events), until the whole message comes.
+  String live = '';
+
+  /// Turns that ended with an error say it once.
+  final _seen = <String>{};
+
+  /// Reads one line; false when it changed nothing shown.
+  bool add(String line) {
+    final Object? v;
+    try {
+      v = jsonDecode(line);
+    } catch (_) {
+      return false;
+    }
+    if (v is! Map<String, dynamic>) return false;
+    final type = v['type'];
+    if (type == 'stream_event') {
+      final e = v['event'];
+      final d = e is Map && e['type'] == 'content_block_delta' ? e['delta'] : null;
+      if (d is! Map || d['type'] != 'text_delta') return false;
+      live += '${d['text'] ?? ''}';
+      return true;
+    }
+    // A stored line read again (once stored, once live) is shown once.
+    if (!_seen.add(line)) return false;
+    switch (type) {
+      case 'jagnar_user':
+        items.add(Said('${v['text'] ?? ''}', during: v['during'] == true));
+      case 'assistant':
+        live = '';
+        final content = v['message'] is Map ? v['message']['content'] : null;
+        if (content is! List) return false;
+        for (final c in content) {
+          if (c is! Map) continue;
+          if (c['type'] == 'text' && '${c['text'] ?? ''}'.trim().isNotEmpty) {
+            items.add(Answer('${c['text']}'.trim()));
+          } else if (c['type'] == 'tool_use') {
+            items.add(ToolUse('${c['id'] ?? ''}', toolName('${c['name'] ?? ''}'), toolDetail(c['input'])));
+          }
+        }
+      case 'user':
+        final content = v['message'] is Map ? v['message']['content'] : null;
+        if (content is! List) return false;
+        var changed = false;
+        for (final c in content) {
+          if (c is Map && c['type'] == 'tool_result' && c['is_error'] == true) {
+            final id = c['tool_use_id'];
+            final i = items.lastIndexWhere((t) => t is ToolUse && t.id == id);
+            if (i >= 0) {
+              final t = items[i] as ToolUse;
+              items[i] = ToolUse(t.id, t.name, t.detail, failed: true);
+              changed = true;
+            }
+          }
+        }
+        return changed;
+      case 'control_request':
+        final r = v['request'];
+        if (r is! Map || r['subtype'] != 'can_use_tool') return false;
+        items.add(Ask('${v['request_id'] ?? ''}', toolName('${r['tool_name'] ?? ''}'), toolDetail(r['input'])));
+      case 'jagnar_permission':
+        final rid = v['request_id'];
+        final i = items.lastIndexWhere((t) => t is Ask && t.requestId == rid);
+        if (i < 0) return false;
+        final a = items[i] as Ask;
+        items[i] = Ask(a.requestId, a.tool, a.detail, allowed: v['allow'] == true);
+      case 'jagnar_interrupted':
+        live = '';
+        items.add(const Note('Stopped.'));
+      case 'result':
+        live = '';
+        if (v['is_error'] != true) return false;
+        final why = _text(v['result']).trim();
+        items.add(Note(why.isEmpty ? 'The turn ended with an error.' : why, bad: true));
+      default:
+        return false;
+    }
+    return true;
+  }
+
+  /// Asks still open: the newest only counts while the session waits.
+  bool open(Ask a, ChatSession s) => a.allowed == null && s.status == 'waiting';
+}
+
+/// The Chat tab: the picked project's chats, newest first; a new one with the button.
+class ChatsScreen extends StatefulWidget {
+  const ChatsScreen({super.key, required this.picked, required this.links, this.now});
+  final Picked picked;
+  final Links links;
+
+  /// The clock (tests give their own).
+  final DateTime Function()? now;
+
+  @override
+  State<ChatsScreen> createState() => _ChatsScreenState();
+}
+
+class _ChatsScreenState extends State<ChatsScreen> {
+  List<ChatSession>? _chats;
+  String? _error;
+  bool _wasUp = false;
+
+  String get _id => widget.picked.machine.id;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.links.addListener(_changed);
+    _changed();
+  }
+
+  @override
+  void dispose() {
+    widget.links.removeListener(_changed);
+    super.dispose();
+  }
+
+  void _changed() {
+    final up = widget.links.stateOf(_id).up;
+    if (up && !_wasUp) _load();
+    _wasUp = up;
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _load() async {
+    try {
+      final list = await widget.links.call(_id, 'agent_sessions', {'projectId': widget.picked.project.id});
+      if (!mounted) return;
+      setState(() {
+        _chats = [for (final s in (list as List? ?? const [])) ChatSession.fromJson(s)];
+        _error = null;
+      });
+    } catch (e) {
+      if (mounted) setState(() => _error = '$e');
+    }
+  }
+
+  Future<void> _open(ChatSession? s) async {
+    final chats = _chats ?? const [];
+    // A new chat starts with the model and mode of the project's latest Claude Code chat.
+    final last = chats.where((c) => c.agent == 'claude-code').firstOrNull;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ChatScreen(
+          picked: widget.picked,
+          links: widget.links,
+          session: s,
+          model: s?.model ?? last?.model ?? chatModels.first.$1,
+          mode: s?.mode ?? last?.mode ?? 'default',
+        ),
+      ),
+    );
+    if (mounted && widget.links.stateOf(_id).up) _load();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    final state = widget.links.stateOf(_id);
+    final chats = _chats;
+    final now = (widget.now ?? DateTime.now)();
+    return Scaffold(
+      floatingActionButton: FloatingActionButton.extended(
+        key: const Key('new-chat'),
+        heroTag: 'new-chat',
+        onPressed: state.up ? () => _open(null) : null,
+        icon: const Icon(Icons.add_comment_outlined),
+        label: const Text('New chat'),
+      ),
+      body: RefreshIndicator(
+        onRefresh: _load,
+        child: ListView(
+          padding: const EdgeInsets.only(bottom: 96),
+          children: [
+            ListTile(
+              title: Text('${widget.picked.project.name} on ${widget.picked.machine.name}'),
+              subtitle: Row(
+                children: [
+                  RoadDot(state),
+                  const SizedBox(width: Space.s2),
+                  Expanded(child: Text(roadText(state), style: t.bodySmall)),
+                ],
+              ),
+            ),
+            if (_error != null)
+              Padding(
+                padding: const EdgeInsets.all(Space.edge),
+                child: Text(_error!, key: const Key('chats-error'), style: t.bodySmall),
+              ),
+            if (chats == null && _error == null && state.up) const LinearProgressIndicator(),
+            if (chats != null && chats.isEmpty)
+              Padding(
+                padding: const EdgeInsets.all(Space.s8),
+                child: Text(
+                  'No chats in this project yet. Start one with New chat.',
+                  style: t.bodySmall,
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            for (final c in chats ?? const <ChatSession>[])
+              ListTile(
+                key: Key('chat-${c.id}'),
+                leading: Icon(
+                  c.working ? Icons.pending_outlined : Icons.chat_bubble_outline,
+                  color: c.status == 'waiting'
+                      ? StatusColors.waiting
+                      : c.working
+                      ? StatusColors.running
+                      : null,
+                ),
+                title: Text(c.title.isEmpty ? 'New chat' : c.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                subtitle: Text(
+                  '${statusName(c.status)} · ${modelName(c.model)} · ${agoText(c.updatedAt * 1000, now)}',
+                  style: t.bodySmall,
+                ),
+                onTap: state.up ? () => _open(c) : null,
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// One chat, live; a new one when [session] is null (it starts with the first message).
+class ChatScreen extends StatefulWidget {
+  const ChatScreen({
+    super.key,
+    required this.picked,
+    required this.links,
+    required this.model,
+    required this.mode,
+    this.session,
+  });
+  final Picked picked;
+  final Links links;
+  final ChatSession? session;
+  final String model;
+  final String mode;
+
+  @override
+  State<ChatScreen> createState() => _ChatScreenState();
+}
+
+class _ChatScreenState extends State<ChatScreen> {
+  late ChatSession? _session = widget.session;
+  late String _model = widget.model;
+  late String _mode = widget.mode;
+  ChatReader _reader = ChatReader();
+  StreamSubscription<Watched>? _watching;
+  final _text = TextEditingController();
+  final _scroll = ScrollController();
+  bool _wasUp = false;
+  bool _sending = false;
+  String? _error;
+
+  String get _id => widget.picked.machine.id;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.links.addListener(_changed);
+    _changed();
+  }
+
+  @override
+  void dispose() {
+    widget.links.removeListener(_changed);
+    _watching?.cancel();
+    _text.dispose();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  /// The link came up (again): the chat is followed from its start.
+  void _changed() {
+    final up = widget.links.stateOf(_id).up;
+    if (up && !_wasUp && _session != null) _watch();
+    _wasUp = up;
+    if (mounted) setState(() {});
+  }
+
+  void _watch() {
+    _watching?.cancel();
+    _watching = widget.links
+        .watch(_id, 'agent_watch', {'sessionId': _session!.id})
+        .listen(
+          (w) {
+            final v = w.value;
+            if (w.isAnswer) {
+              final reader = ChatReader();
+              if (v is Map<String, dynamic>) {
+                for (final l in (v['lines'] as List? ?? const [])) {
+                  reader.add('$l');
+                }
+              }
+              setState(() {
+                _reader = reader;
+                if (v is Map<String, dynamic>) _session = ChatSession.fromJson(v['session']);
+                _error = null;
+              });
+              _toEnd();
+              return;
+            }
+            if (v is! Map<String, dynamic>) return;
+            switch (v['kind']) {
+              case 'line':
+                if (_reader.add('${v['line'] ?? ''}')) {
+                  setState(() {});
+                  _toEnd();
+                }
+              case 'session':
+                setState(() => _session = ChatSession.fromJson(v['session']));
+            }
+          },
+          onError: (Object e) {
+            if (mounted) setState(() => _error = '$e');
+          },
+        );
+  }
+
+  void _toEnd() => WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (_scroll.hasClients) _scroll.jumpTo(_scroll.position.maxScrollExtent);
+  });
+
+  Future<void> _send() async {
+    final prompt = _text.text.trim();
+    if (prompt.isEmpty || _sending) return;
+    setState(() {
+      _sending = true;
+      _error = null;
+    });
+    final s = _session;
+    try {
+      final started = await widget.links.call(_id, 'agent_start', {
+        'projectId': widget.picked.project.id,
+        'sessionId': ?s?.id,
+        'prompt': prompt,
+        'model': _model,
+        'mode': _mode,
+        'agent': s?.agent ?? 'claude-code',
+        'indexTools': true,
+        'browserTools': true,
+      });
+      if (!mounted) return;
+      _text.clear();
+      if (s == null) {
+        setState(() => _session = ChatSession.fromJson(started));
+        _watch();
+      }
+    } catch (e) {
+      if (mounted) setState(() => _error = '$e');
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  Future<void> _do(String cmd, Map<String, Object?> args) async {
+    try {
+      await widget.links.call(_id, cmd, {'sessionId': _session!.id, ...args});
+    } catch (e) {
+      if (mounted) setState(() => _error = '$e');
+    }
+  }
+
+  Future<void> _pick() async {
+    // Kept outside the builder: the sheet's route rebuilds it (opening,
+    // insets), which would put the choices back to the old ones.
+    var model = _model;
+    var mode = _mode;
+    final picked = await showModalBottomSheet<(String, String)>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (sheet) {
+        final t = Theme.of(sheet).textTheme;
+        return StatefulBuilder(
+          builder: (sheet, set) => SafeArea(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(Space.edge, 0, Space.edge, Space.s4),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Model', style: t.titleMedium),
+                  const SizedBox(height: Space.s2),
+                  Wrap(
+                    spacing: Space.s2,
+                    children: [
+                      for (final (id, name) in [
+                        ...chatModels,
+                        if (!chatModels.any((m) => m.$1 == model)) (model, model),
+                      ])
+                        ChoiceChip(
+                          key: Key('model-$id'),
+                          label: Text(name),
+                          selected: id == model,
+                          onSelected: (_) => set(() => model = id),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: Space.s4),
+                  Text('Permissions', style: t.titleMedium),
+                  RadioGroup<String>(
+                    groupValue: mode,
+                    onChanged: (v) => set(() => mode = v ?? mode),
+                    child: Column(
+                      children: [
+                        for (final (id, name, about) in chatModes)
+                          RadioListTile<String>(
+                            key: Key('mode-$id'),
+                            contentPadding: EdgeInsets.zero,
+                            value: id,
+                            title: Text(name),
+                            subtitle: Text(about, style: t.bodySmall),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: Space.s2),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: FilledButton(
+                      key: const Key('pick-done'),
+                      onPressed: () => Navigator.of(sheet).pop((model, mode)),
+                      child: const Text('Use these'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+    if (picked != null && mounted) {
+      setState(() {
+        _model = picked.$1;
+        _mode = picked.$2;
+      });
+    }
+  }
+
+  Widget _item(ChatItem item, ChatSession? s) {
+    final t = Theme.of(context).textTheme;
+    final c = Theme.of(context).colorScheme;
+    switch (item) {
+      case Said(:final text, :final during):
+        return Align(
+          alignment: Alignment.centerRight,
+          child: Container(
+            margin: const EdgeInsets.only(left: Space.s8, top: Space.s2, bottom: Space.s2),
+            padding: const EdgeInsets.all(Space.s3),
+            decoration: BoxDecoration(color: c.primaryContainer, borderRadius: BorderRadius.circular(Space.cardRadius)),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                SelectableText(text, style: t.bodyMedium?.copyWith(color: c.onPrimaryContainer)),
+                if (during) Text('Added while it worked', style: t.labelSmall),
+              ],
+            ),
+          ),
+        );
+      case Answer(:final text):
+        return Padding(
+          padding: const EdgeInsets.symmetric(vertical: Space.s2),
+          child: MarkdownText(text, style: t.bodyMedium),
+        );
+      case ToolUse(:final name, :final detail, :final failed):
+        return Padding(
+          padding: const EdgeInsets.symmetric(vertical: Space.s1),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(
+                failed ? Icons.error_outline : Icons.build_outlined,
+                size: 16,
+                color: failed ? StatusColors.failed : c.outline,
+              ),
+              const SizedBox(width: Space.s2),
+              Expanded(
+                child: Text(
+                  detail.isEmpty ? name : '$name · $detail',
+                  style: t.bodySmall?.copyWith(fontFamily: 'monospace'),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
+        );
+      case Ask(:final requestId, :final tool, :final detail, :final allowed):
+        final open = s != null && _reader.open(item, s);
+        return Card(
+          key: Key('ask-$requestId'),
+          margin: const EdgeInsets.symmetric(vertical: Space.s2),
+          child: Padding(
+            padding: const EdgeInsets.all(Space.s3),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('The agent asks to use $tool', style: t.titleSmall),
+                if (detail.isNotEmpty) ...[
+                  const SizedBox(height: Space.s1),
+                  Text(detail, style: t.bodySmall?.copyWith(fontFamily: 'monospace')),
+                ],
+                const SizedBox(height: Space.s2),
+                if (open)
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      OutlinedButton(
+                        key: Key('deny-$requestId'),
+                        onPressed: () => _do('agent_respond', {'requestId': requestId, 'allow': false, 'remember': ''}),
+                        child: const Text('Deny'),
+                      ),
+                      const SizedBox(width: Space.s2),
+                      FilledButton(
+                        key: Key('allow-$requestId'),
+                        onPressed: () => _do('agent_respond', {'requestId': requestId, 'allow': true, 'remember': ''}),
+                        child: const Text('Allow'),
+                      ),
+                    ],
+                  )
+                else
+                  Text(switch (allowed) {
+                    true => 'Allowed',
+                    false => 'Denied',
+                    null => 'Answered elsewhere',
+                  }, style: t.labelMedium),
+              ],
+            ),
+          ),
+        );
+      case Note(:final text, :final bad):
+        return Padding(
+          padding: const EdgeInsets.symmetric(vertical: Space.s2),
+          child: Text(text, style: t.bodySmall?.copyWith(color: bad ? StatusColors.failed : c.outline)),
+        );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    final s = _session;
+    final up = widget.links.stateOf(_id).up;
+    final items = _reader.items;
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(
+          s == null ? 'New chat' : (s.title.isEmpty ? 'Chat' : s.title),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        actions: [
+          if (s != null && s.working)
+            IconButton(
+              key: const Key('chat-stop'),
+              tooltip: 'Stop this turn',
+              icon: const Icon(Icons.stop_circle_outlined),
+              onPressed: up ? () => _do('agent_interrupt', {}) : null,
+            ),
+        ],
+      ),
+      body: SafeArea(
+        child: Column(
+          children: [
+            if (s != null)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: Space.edge),
+                child: Row(
+                  children: [
+                    Text(statusName(s.status), key: const Key('chat-status'), style: t.labelMedium),
+                    const Spacer(),
+                    Text(costText(s.costUsd), style: t.labelSmall),
+                  ],
+                ),
+              ),
+            if (s != null && s.working) const LinearProgressIndicator(minHeight: 2),
+            Expanded(
+              child: items.isEmpty && _reader.live.isEmpty
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(Space.s8),
+                        child: Text(
+                          s == null
+                              ? 'Ask the agent on ${widget.picked.machine.name} about ${widget.picked.project.name}.'
+                              : '',
+                          style: t.bodySmall,
+                          textAlign: TextAlign.center,
+                        ),
+                      ),
+                    )
+                  : ListView(
+                      key: const Key('chat-items'),
+                      controller: _scroll,
+                      padding: const EdgeInsets.symmetric(horizontal: Space.edge, vertical: Space.s2),
+                      children: [
+                        for (final i in items) _item(i, s),
+                        if (_reader.live.isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: Space.s2),
+                            child: Text(_reader.live, key: const Key('chat-live'), style: t.bodyMedium),
+                          ),
+                      ],
+                    ),
+            ),
+            if (_error != null)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: Space.edge),
+                child: Text(
+                  _error!,
+                  key: const Key('chat-error'),
+                  style: t.bodySmall?.copyWith(color: StatusColors.failed),
+                ),
+              ),
+            if (!up)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: Space.edge),
+                child: Text(roadText(widget.links.stateOf(_id)), style: t.bodySmall),
+              ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(Space.s2, Space.s1, Space.s2, Space.s2),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  TextButton.icon(
+                    key: const Key('chat-pick'),
+                    onPressed: _pick,
+                    icon: const Icon(Icons.tune, size: 16),
+                    label: Text('${modelName(_model)} · ${modeName(_mode)}'),
+                  ),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          key: const Key('chat-input'),
+                          controller: _text,
+                          minLines: 1,
+                          maxLines: 6,
+                          textCapitalization: TextCapitalization.sentences,
+                          decoration: InputDecoration(
+                            hintText: s != null && s.working ? 'Add to the task…' : 'Message the agent…',
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: Space.s2),
+                      IconButton.filled(
+                        key: const Key('chat-send'),
+                        tooltip: 'Send',
+                        onPressed: up && !_sending ? _send : null,
+                        icon: _sending
+                            ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                            : const Icon(Icons.send),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

@@ -1,11 +1,12 @@
 // The app's shell: four tabs at the bottom (Machines, Runs, Inbox, Chat), the Account sheet (jagnar.com sign-in) and
 // the About sheet. Machines lists the kept pairings with how each is reached; picking one shows its projects, and the
 // project picked is what Runs works on: its plans and its run, live. Inbox gathers every paired computer's Inbox, with
-// the questions waiting counted on its tab. Chat comes with PLAN-MOBILE step 10, and until then its tab says what it
-// will show.
+// the questions waiting counted on its tab. Chat lists the picked project's chats with the computer's agent and
+// opens one live, or a new one.
 
 import 'package:material_ui/material_ui.dart';
 
+import 'src/chat.dart';
 import 'src/inbox.dart';
 import 'src/inbox_screen.dart';
 import 'src/links.dart';
@@ -102,7 +103,7 @@ const _tabs = [
     Icons.chat_bubble_outline,
     Icons.chat_bubble,
     'No chat open',
-    'Pick a computer in Machines to talk with its agent.',
+    'Pick a computer and a project in Machines to talk with its agent.',
   ),
 ];
 
@@ -216,6 +217,12 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     return RunsScreen(key: ValueKey('${p.machine.id}/${p.project.id}'), picked: p, links: _links);
   }
 
+  Widget _chats() {
+    final p = _picked;
+    if (p == null) return EmptyState(title: _tabs[3].emptyTitle, text: _tabs[3].emptyText);
+    return ChatsScreen(key: ValueKey('chats ${p.machine.id}/${p.project.id}'), picked: p, links: _links);
+  }
+
   @override
   Widget build(BuildContext context) {
     final tab = _tabs[_tab];
@@ -268,7 +275,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
             inbox: _inbox,
             empty: EmptyState(title: _tabs[2].emptyTitle, text: _tabs[2].emptyText),
           ),
-          for (final t in _tabs.skip(3)) EmptyState(title: t.emptyTitle, text: t.emptyText),
+          _chats(),
         ],
       ),
       bottomNavigationBar: ListenableBuilder(
