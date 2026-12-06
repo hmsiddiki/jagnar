@@ -2221,6 +2221,17 @@ impl Master {
             "voice_see" => crate::screen::run("see", args),
             // V2 Act: one act on the screen (screen_act::Act); closing a window comes only after the user's yes.
             "voice_act" => crate::screen::run("act", args),
+            // A chat's sign_in act: a fresh look, then the saved value typed into the focused field of that site's page
+            // (the checks of the voice's sign_in); only that it was typed comes back, never the value.
+            "screen_sign_in" => {
+                let look = json!({"maxSide": 320, "windowsDeep": 1, "maxElements": 250});
+                let seen: crate::screen::Seen = serde_json::from_value(crate::screen::run("see", &look)?)
+                    .map_err(|e| format!("an unreadable look: {e}"))?;
+                let act = json!({"act": "sign_in", "site": args["site"], "field": args["field"]});
+                let text = crate::screen_loop::sign_in_text(&act, &seen, &crate::skills::login_value)?;
+                crate::screen::run("act", &json!({"act": "type", "text": text}))?;
+                Ok(json!({"typed": true}))
+            }
             // Whether the voice may use windows run as administrator: {"on": true} asks Windows' admin question once.
             "voice_admin" => service::screen_admin(&self.dir, args.get("on").and_then(Value::as_bool)),
             // V3 Loop: a job on the screen ("goal", "language"; who reads the screen: "via" claude|local|online with

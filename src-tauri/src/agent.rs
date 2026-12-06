@@ -289,13 +289,17 @@ type Policies = Arc<Mutex<HashMap<String, Arc<crate::run_rules::Policy>>>>;
 type Refused = Arc<Mutex<HashMap<String, Vec<crate::run_rules::Refusal>>>>;
 
 /// What a chat's screen act does that the user is asked about every time, as the voice's screen jobs ask (an act's
-/// `why`); a window close counts as "close" without one. Never covered by a standing approval.
+/// `why`); a window close counts as "close" without one. Never covered by a standing approval. "sign_in" is not here:
+/// the screen tool lets it go only as the press that completes a saved sign-in it typed on that very site.
 pub const SCREEN_ASKED: &[&str] = &[
-    "send", "post", "add", "delete", "submit", "close", "sign_up", "sign_in", "pay", "other",
+    "send", "post", "add", "delete", "submit", "close", "sign_up", "pay", "other",
 ];
 
 /// The screen tool a chat acts with.
 pub const SCREEN_ACT_TOOL: &str = "mcp__jagnar__screen_act";
+
+/// The tool that keeps a sign-in the user gave in a chat: always asked.
+pub const SIGN_IN_SAVE_TOOL: &str = "mcp__jagnar__sign_in_save";
 
 /// How long the user's Allow for screen acts stays good for the call it was given to.
 const SCREEN_APPROVAL_SECS: u64 = 600;
@@ -1651,7 +1655,7 @@ impl Agents {
             // The screen tool is never pre-allowed with the rest of Jagnar's tools: every call comes to Jagnar, which
             // lets plain acts go on and asks the user about a send, delete, close ... (an ask rule wins over allow).
             if index_tools {
-                flag_settings["permissions"] = json!({"ask": [SCREEN_ACT_TOOL]});
+                flag_settings["permissions"] = json!({"ask": [SCREEN_ACT_TOOL, SIGN_IN_SAVE_TOOL]});
             }
             if flag_settings.as_object().is_some_and(|o| !o.is_empty()) {
                 cmd.arg("--settings").arg(flag_settings.to_string());
@@ -1986,7 +1990,7 @@ impl Agents {
         // "For this session" / "for N minutes" ("minutes:15"; plain "minutes" is the default length): later requests
         // of the same kind are answered without asking.
         let minutes = grant_minutes(remember);
-        if allow && tool != SCREEN_ACT_TOOL && (remember == "session" || minutes.is_some()) {
+        if allow && tool != SCREEN_ACT_TOOL && tool != SIGN_IN_SAVE_TOOL && (remember == "session" || minutes.is_some()) {
             let until = minutes.map(|m| Instant::now() + Duration::from_secs(m * 60));
             self.grants
                 .lock()
@@ -2612,6 +2616,7 @@ mod tests {
         assert!(screen_act_asked(&json!({"act": "window", "id": 3, "do": "close"})));
         assert!(!screen_act_asked(&json!({"act": "click", "part": 1})));
         assert!(!screen_act_asked(&json!({"act": "click", "part": 1, "why": "look"})));
+        assert!(!screen_act_asked(&json!({"act": "click", "part": 1, "why": "sign_in"})), "the screen tool checks it");
         assert!(screen_call_asked(&json!({"acts": [{"act": "keys", "keys": "tab"}, {"act": "click", "part": 2, "why": "delete"}]})));
         assert!(!screen_call_asked(&json!({"acts": [{"act": "type", "text": "hi"}]})));
         let req = |acts: Value| json!({"tool_name": SCREEN_ACT_TOOL, "input": {"acts": acts}});

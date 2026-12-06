@@ -1214,7 +1214,7 @@ fn completes_sign_in(job: &Job, seen: &Seen) -> bool {
 
 /// K3: the saved value to type for a sign_in act, after the checks: the front page is that site (its address bar),
 /// a field has the focus, and a password goes only into a password field.
-fn sign_in_text(
+pub(crate) fn sign_in_text(
     act: &Value,
     seen: &Seen,
     saved: &dyn Fn(&str, &str) -> Option<String>,
