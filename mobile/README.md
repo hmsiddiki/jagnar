@@ -28,4 +28,13 @@ Restart check on an emulator: `flutter drive --keep-app-running --driver=test_dr
 --target=integration_test/keep_test.dart`, then `flutter build apk --debug` (the drive overwrote the APK), `adb install -r`
 and start the app: Machines shows "Restart check".
 
+Pairing: on the computer, Settings, Servers, remote access, Pair a device shows a code and its QR code
+(`jagnar://pair?code=…[&relay=…]`); the phone's Pair a computer scans it or takes the code (or the whole link) typed.
+Links: the app keeps one link per paired computer in the core (`rust/src/links.rs`, `rust/src/api/links.rs`), straight
+over the home network when the computer offers it, through the relay elsewhere; `lib/src/links.dart` tries a lost link
+again after 5 s, 15 s, 30 s, then every minute while the app is in front, and at once when it comes back to the front.
+
+For a live check against a test master on the Mac: run `jagnar-relay --listen 127.0.0.1:47300`, set that relay in the
+test build's remote access, and `adb reverse tcp:47300 tcp:47300` (plain `ws://` relays are allowed only on loopback).
+
 Colours, type and spacing: `lib/theme.dart`, from the "Phone" part of the design notes.

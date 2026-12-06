@@ -6,6 +6,7 @@ import 'package:jagnar/src/secrets.dart';
 import 'package:jagnar/src/signin.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'links_test.dart' show fakeLinks;
 import 'secrets_test.dart' show fakeMachine, readFake;
 
 /// Reads a link the way the core does, for tests without it (the core's own reading has Rust tests).
@@ -42,6 +43,7 @@ typedef Attempt = ({String relay, String code, String name});
     coreVersion: '9.9.9',
     account: Account(secrets),
     machines: machines,
+    links: fakeLinks(),
     scanner: (onCode) => Column(
       children: [
         TextButton(

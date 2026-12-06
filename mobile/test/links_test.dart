@@ -1,0 +1,237 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:jagnar/app.dart';
+import 'package:jagnar/src/links.dart';
+import 'package:jagnar/src/machines.dart';
+import 'package:jagnar/src/secrets.dart';
+import 'package:jagnar/src/signin.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'secrets_test.dart' show fakeMachine, readFake;
+
+/// A stand-in for the core's links: each open gives a stream the test drives; calls answer from `projects`.
+class FakeCore {
+  /// The open links' road streams, by machine id (the latest open).
+  final roads = <String, StreamController<String>>{};
+  final opened = <String>[];
+  final closed = <String>[];
+
+  /// Machines whose open fails at once with this reason.
+  final refuse = <String, String>{};
+  var projects = <Map<String, Object?>>[];
+  final calls = <String>[];
+
+  Links links() => Links(
+    open: (kept) {
+      final id = (jsonDecode(kept) as Map<String, dynamic>)['master_id'] as String;
+      opened.add(id);
+      final c = StreamController<String>(sync: true);
+      roads[id] = c;
+      final why = refuse[id];
+      if (why != null) {
+        scheduleMicrotask(() => c.addError(why));
+      }
+      return c.stream;
+    },
+    call: (id, cmd, args) async {
+      calls.add('$id $cmd');
+      if (cmd == 'projects_list') return jsonEncode(projects);
+      throw 'Unknown command';
+    },
+    close: closed.add,
+  );
+
+  void road(String id, String road) => roads[id]!.add(road);
+}
+
+Links fakeLinks() => FakeCore().links();
+
+void main() {
+  group('Links', () {
+    testWidgets('tells the road, and a link that ends is tried again after a wait', (tester) async {
+      final core = FakeCore();
+      final links = core.links();
+      final m = fakeMachine('m1', 'Office Mac');
+      links.keepUp([m]);
+      expect(links.stateOf('m1').road, Road.connecting);
+      core.road('m1', 'relay');
+      await tester.pump();
+      expect(links.stateOf('m1').road, Road.relay);
+      core.road('m1', 'direct');
+      await tester.pump();
+      expect(links.stateOf('m1').road, Road.direct);
+
+      core.road('m1', 'closed');
+      await tester.pump();
+      expect(links.stateOf('m1').road, Road.offline);
+      expect(links.stateOf('m1').why, 'The connection ended.');
+      expect(core.opened, ['m1']);
+      await tester.pump(const Duration(seconds: 4));
+      expect(core.opened, ['m1'], reason: 'not before the first wait (5 s)');
+      await tester.pump(const Duration(seconds: 2));
+      expect(core.opened, ['m1', 'm1']);
+      expect(links.stateOf('m1').road, Road.connecting);
+      links.dispose();
+    });
+
+    testWidgets('a refused open says why; the waits grow; up again starts the waits over', (tester) async {
+      final core = FakeCore()..refuse['m1'] = 'The relay could not be reached.';
+      final links = core.links();
+      links.keepUp([fakeMachine('m1', 'Office Mac')]);
+      await tester.pump();
+      expect(links.stateOf('m1').why, 'The relay could not be reached.');
+      await tester.pump(const Duration(seconds: 5));
+      expect(core.opened.length, 2);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 14));
+      expect(core.opened.length, 2, reason: 'the second wait is 15 s');
+      await tester.pump(const Duration(seconds: 1));
+      expect(core.opened.length, 3);
+      core.refuse.clear();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 30));
+      expect(core.opened.length, 4, reason: 'the third wait is 30 s');
+      core.road('m1', 'relay');
+      await tester.pump();
+      core.road('m1', 'closed');
+      await tester.pump(const Duration(seconds: 5));
+      expect(core.opened.length, 5, reason: 'up again: back to the first wait');
+      links.dispose();
+    });
+
+    testWidgets('no tries in the background; back in front every machine without a link is tried at once', (
+      tester,
+    ) async {
+      final core = FakeCore();
+      final links = core.links();
+      final a = fakeMachine('a', 'Office Mac'), b = fakeMachine('b', 'Laptop');
+      links.keepUp([a, b]);
+      core.road('a', 'relay');
+      core.road('b', 'direct');
+      await tester.pump();
+      links.toBackground();
+      core.road('a', 'closed');
+      await tester.pump(const Duration(minutes: 5));
+      expect(core.opened, ['a', 'b'], reason: 'nothing tried in the background');
+      links.toFront([a, b]);
+      expect(core.opened, ['a', 'b', 'a'], reason: 'only the one without a link');
+      links.dispose();
+    });
+
+    testWidgets('a machine no longer kept is closed and forgotten', (tester) async {
+      final core = FakeCore();
+      final links = core.links();
+      links.keepUp([fakeMachine('a', 'Office Mac'), fakeMachine('b', 'Laptop')]);
+      links.keepUp([fakeMachine('b', 'Laptop')]);
+      expect(core.closed, ['a']);
+      expect(links.stateOf('a').road, Road.offline);
+      links.dispose();
+      expect(core.closed, ['a', 'b']);
+    });
+
+    test('projects come from the master, by name', () async {
+      final core = FakeCore()
+        ..projects = [
+          {'id': 'p2', 'name': 'website', 'path': '/w'},
+          {'id': 'p1', 'name': 'Api', 'path': '/a', 'missing': true},
+        ];
+      final list = await core.links().projects('m1');
+      expect([for (final p in list) p.id], ['p1', 'p2']);
+      expect(list.first.missing, isTrue);
+      expect(core.calls, ['m1 projects_list']);
+    });
+  });
+
+  group('Machines tab', () {
+    Future<(FakeCore, Machines)> start(WidgetTester tester) async {
+      final core = FakeCore()
+        ..projects = [
+          {'id': 'p1', 'name': 'website', 'path': '/home/me/website'},
+          {'id': 'p2', 'name': 'old', 'path': '/home/me/old', 'missing': true},
+        ];
+      final secrets = Secrets(MemoryBackend());
+      final machines = Machines(secrets, read: readFake);
+      await machines.keep(fakeMachine('m1', 'Office Mac'));
+      await tester.pumpWidget(
+        JagnarApp(coreVersion: '9.9.9', account: Account(secrets), machines: machines, links: core.links()),
+      );
+      return (core, machines);
+    }
+
+    testWidgets('shows how each machine is reached, and picking a project takes it to Runs', (tester) async {
+      final (core, _) = await start(tester);
+      expect(find.text('Connecting…'), findsOneWidget);
+      core.road('m1', 'direct');
+      await tester.pump();
+      expect(find.text('On this network'), findsOneWidget);
+      core.road('m1', 'relay');
+      await tester.pump();
+      expect(find.text('Through the relay'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('machine-m1')));
+      await tester.pumpAndSettle();
+      expect(find.text('website'), findsOneWidget);
+      expect(find.text('Folder not found on the computer'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('project-p2')));
+      await tester.pumpAndSettle();
+      expect(find.text('website'), findsOneWidget, reason: 'a missing project cannot be picked');
+
+      await tester.tap(find.byKey(const Key('project-p1')));
+      await tester.pumpAndSettle();
+      expect(find.text('website on Office Mac'), findsOneWidget);
+      expect(find.text('The plans and runs of this project show here.'), findsOneWidget);
+    });
+
+    testWidgets('an unreachable machine says why; Try again opens it again and the projects come when it is up', (
+      tester,
+    ) async {
+      final (core, _) = await start(tester);
+      core.road('m1', 'closed');
+      await tester.pump();
+      expect(find.text('Not reachable: The connection ended.'), findsOneWidget);
+
+      // Opening an offline machine tries it again at once.
+      await tester.tap(find.byKey(const Key('machine-m1')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(core.opened, ['m1', 'm1']);
+      core.road('m1', 'closed');
+      await tester.pump();
+      expect(find.text('Not connected'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('try-again')));
+      await tester.pump();
+      expect(core.opened, ['m1', 'm1', 'm1']);
+      core.road('m1', 'relay');
+      await tester.pumpAndSettle();
+      expect(find.text('website'), findsOneWidget);
+    });
+
+    testWidgets('back in front, a machine whose link Android closed is opened again', (tester) async {
+      final (core, _) = await start(tester);
+      core.road('m1', 'relay');
+      await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      core.road('m1', 'closed');
+      await tester.pump(const Duration(minutes: 2));
+      expect(core.opened, ['m1']);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      expect(core.opened, ['m1', 'm1']);
+      expect(find.text('Connecting…'), findsOneWidget);
+    });
+
+    testWidgets('a forgotten machine is closed', (tester) async {
+      final (core, machines) = await start(tester);
+      await machines.forget(machines.value.single);
+      await tester.pump();
+      expect(core.closed, ['m1']);
+      expect(find.text('No computers yet'), findsOneWidget);
+    });
+  });
+}

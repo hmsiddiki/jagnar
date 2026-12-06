@@ -1,22 +1,35 @@
 // The app's shell: four tabs at the bottom (Machines, Runs, Inbox, Chat), the Account sheet (jagnar.com sign-in) and
-// the About sheet. Machines lists the kept pairings; the other screens come with PLAN-MOBILE steps 5 to 10, and until
-// then each tab says what it will show.
+// the About sheet. Machines lists the kept pairings with how each is reached; picking one shows its projects, and the
+// project picked is what Runs works on. The other screens come with PLAN-MOBILE steps 7 to 10, and until then each tab
+// says what it will show.
 
 import 'package:material_ui/material_ui.dart';
 
+import 'src/links.dart';
 import 'src/machines.dart';
 import 'src/pairing.dart';
+import 'src/projects.dart';
 import 'src/rust/api/machines.dart' show PairedMachine;
 import 'src/signin.dart';
 import 'theme.dart';
 
 class JagnarApp extends StatelessWidget {
-  const JagnarApp({super.key, required this.coreVersion, required this.account, required this.machines, this.scanner});
+  const JagnarApp({
+    super.key,
+    required this.coreVersion,
+    required this.account,
+    required this.machines,
+    this.links,
+    this.scanner,
+  });
 
   /// The Rust core's answer to "which version are you" (the app's first proof the core is there).
   final String coreVersion;
   final Account account;
   final Machines machines;
+
+  /// The links to the machines (tests give their own; null: through the core).
+  final Links? links;
 
   /// The camera view for pairing (tests give their own; null: the camera).
   final ScannerView? scanner;
@@ -29,7 +42,7 @@ class JagnarApp extends StatelessWidget {
       theme: jagnarTheme(Brightness.light),
       darkTheme: jagnarTheme(Brightness.dark),
       themeMode: ThemeMode.system,
-      home: Shell(coreVersion: coreVersion, account: account, machines: machines, scanner: scanner),
+      home: Shell(coreVersion: coreVersion, account: account, machines: machines, links: links, scanner: scanner),
     );
   }
 }
@@ -76,24 +89,91 @@ const _tabs = [
 ];
 
 class Shell extends StatefulWidget {
-  const Shell({super.key, required this.coreVersion, required this.account, required this.machines, this.scanner});
+  const Shell({
+    super.key,
+    required this.coreVersion,
+    required this.account,
+    required this.machines,
+    this.links,
+    this.scanner,
+  });
   final String coreVersion;
   final Account account;
   final Machines machines;
+  final Links? links;
   final ScannerView? scanner;
 
   @override
   State<Shell> createState() => _ShellState();
 }
 
-class _ShellState extends State<Shell> {
+class _ShellState extends State<Shell> with WidgetsBindingObserver {
   int _tab = 0;
+  late final Links _links = widget.links ?? Links();
+  Picked? _picked;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    widget.machines.addListener(_machinesChanged);
+    _machinesChanged();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    widget.machines.removeListener(_machinesChanged);
+    if (widget.links == null) _links.dispose();
+    super.dispose();
+  }
+
+  /// A machine paired or forgotten: its link opened or closed; a forgotten machine's project is no longer picked.
+  void _machinesChanged() {
+    final list = widget.machines.value;
+    _links.keepUp(list);
+    if (_picked != null && !list.any((m) => m.id == _picked!.machine.id)) setState(() => _picked = null);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    switch (state) {
+      case AppLifecycleState.resumed:
+        _links.toFront(widget.machines.value);
+      case AppLifecycleState.paused || AppLifecycleState.hidden:
+        _links.toBackground();
+      default:
+    }
+  }
 
   Future<void> _pair() async {
     final m = await openPairing(context, widget.machines, scanner: widget.scanner);
     if (m == null || !mounted) return;
     ScaffoldMessenger.of(context)
         .showSnackBar(SnackBar(content: Text('Paired with ${m.name.isEmpty ? 'the computer' : m.name}.')));
+  }
+
+  Future<void> _open(PairedMachine m) async {
+    final s = _links.stateOf(m.id);
+    if (s.road == Road.offline) _links.connect(m);
+    final picked = _picked?.machine.id == m.id ? _picked!.project.id : null;
+    final p = await openProjects(context, m, _links, picked: picked);
+    if (p == null || !mounted) return;
+    setState(() {
+      _picked = Picked(m, p);
+      _tab = 1;
+    });
+  }
+
+  Widget _runs() {
+    final p = _picked;
+    if (p == null) return EmptyState(title: _tabs[1].emptyTitle, text: _tabs[1].emptyText);
+    final machine = p.machine.name.isEmpty ? 'Unnamed computer' : p.machine.name;
+    return EmptyState(
+      key: const Key('runs-picked'),
+      title: '${p.project.name.isEmpty ? p.project.path : p.project.name} on $machine',
+      text: 'The plans and runs of this project show here.',
+    );
   }
 
   @override
@@ -132,9 +212,12 @@ class _ShellState extends State<Shell> {
         children: [
           MachineList(
             machines: widget.machines,
+            links: _links,
+            onOpen: _open,
             empty: EmptyState(title: _tabs[0].emptyTitle, text: _tabs[0].emptyText),
           ),
-          for (final t in _tabs.skip(1)) EmptyState(title: t.emptyTitle, text: t.emptyText),
+          _runs(),
+          for (final t in _tabs.skip(2)) EmptyState(title: t.emptyTitle, text: t.emptyText),
         ],
       ),
       bottomNavigationBar: NavigationBar(
@@ -149,17 +232,26 @@ class _ShellState extends State<Shell> {
   }
 }
 
-/// The paired machines kept on this phone (picking one comes with step 6).
+/// The paired machines kept on this phone, with how each is reached now; tapping one opens its projects.
 class MachineList extends StatelessWidget {
-  const MachineList({super.key, required this.machines, required this.empty});
+  const MachineList({
+    super.key,
+    required this.machines,
+    required this.links,
+    required this.onOpen,
+    required this.empty,
+  });
   final Machines machines;
+  final Links links;
+  final void Function(PairedMachine) onOpen;
   final Widget empty;
 
   @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<List<PairedMachine>>(
-      valueListenable: machines,
-      builder: (context, list, _) {
+    return ListenableBuilder(
+      listenable: Listenable.merge([machines, links]),
+      builder: (context, _) {
+        final list = machines.value;
         if (list.isEmpty) return empty;
         return ListView(
           children: [
@@ -168,10 +260,23 @@ class MachineList extends StatelessWidget {
                 key: Key('machine-${m.id}'),
                 leading: const Icon(Icons.computer),
                 title: Text(m.name.isEmpty ? 'Unnamed computer' : m.name),
-                subtitle: Text(
-                  m.relay.isEmpty ? 'Jagnar relay' : m.relay,
-                  style: Theme.of(context).textTheme.bodySmall,
+                subtitle: Row(
+                  children: [
+                    RoadDot(links.stateOf(m.id)),
+                    const SizedBox(width: Space.s2),
+                    Expanded(
+                      child: Text(
+                        roadText(links.stateOf(m.id)),
+                        key: Key('road-${m.id}'),
+                        style: Theme.of(context).textTheme.bodySmall,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
                 ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => onOpen(m),
               ),
           ],
         );

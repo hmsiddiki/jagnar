@@ -5,6 +5,7 @@
 
 import 'api/account.dart';
 import 'api/core.dart';
+import 'api/links.dart';
 import 'api/machines.dart';
 
 import 'dart:async';
@@ -30,6 +31,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   RustStreamSink<KeptChange> dco_decode_StreamSink_kept_change_Sse(dynamic raw);
 
   @protected
+  RustStreamSink<LinkChange> dco_decode_StreamSink_link_change_Sse(dynamic raw);
+
+  @protected
   String dco_decode_String(dynamic raw);
 
   @protected
@@ -40,6 +44,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   KeptItem dco_decode_kept_item(dynamic raw);
+
+  @protected
+  LinkChange dco_decode_link_change(dynamic raw);
 
   @protected
   List<KeptItem> dco_decode_list_kept_item(dynamic raw);
@@ -75,6 +82,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   RustStreamSink<KeptChange> sse_decode_StreamSink_kept_change_Sse(SseDeserializer deserializer);
 
   @protected
+  RustStreamSink<LinkChange> sse_decode_StreamSink_link_change_Sse(SseDeserializer deserializer);
+
+  @protected
   String sse_decode_String(SseDeserializer deserializer);
 
   @protected
@@ -85,6 +95,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   KeptItem sse_decode_kept_item(SseDeserializer deserializer);
+
+  @protected
+  LinkChange sse_decode_link_change(SseDeserializer deserializer);
 
   @protected
   List<KeptItem> sse_decode_list_kept_item(SseDeserializer deserializer);
@@ -123,6 +136,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_StreamSink_kept_change_Sse(RustStreamSink<KeptChange> self, SseSerializer serializer);
 
   @protected
+  void sse_encode_StreamSink_link_change_Sse(RustStreamSink<LinkChange> self, SseSerializer serializer);
+
+  @protected
   void sse_encode_String(String self, SseSerializer serializer);
 
   @protected
@@ -133,6 +149,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_kept_item(KeptItem self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_link_change(LinkChange self, SseSerializer serializer);
 
   @protected
   void sse_encode_list_kept_item(List<KeptItem> self, SseSerializer serializer);

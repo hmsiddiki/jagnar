@@ -7,6 +7,7 @@ import 'package:jagnar/src/signin.dart';
 import 'package:jagnar/theme.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'links_test.dart' show fakeLinks;
 import 'secrets_test.dart' show fakeMachine, readFake;
 
 /// The app without the Rust core: the secrets in memory, kept pairings read by the test's own reader.
@@ -16,6 +17,7 @@ JagnarApp testApp({Account? account, Machines? machines}) {
     coreVersion: '9.9.9',
     account: account ?? Account(secrets),
     machines: machines ?? Machines(secrets, read: readFake),
+    links: fakeLinks(),
   );
 }
 

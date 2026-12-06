@@ -20,6 +20,7 @@ pub mod relay_wire;
 pub mod api;
 mod frb_generated;
 mod kept;
+pub mod links;
 pub mod master;
 
 pub use master::{Change, Events, Master, pair};

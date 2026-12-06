@@ -1,0 +1,213 @@
+// The links to the paired machines (PLAN-MOBILE step 6): one per machine, opened through the core with the kept
+// pairing, straight over the home network when the machine offers it and through the relay elsewhere. A link that
+// ends while the app is in front is tried again after a short wait; when the app comes back to the front (Android
+// closes sockets in the background) every machine without a link is tried again at once.
+
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:material_ui/material_ui.dart';
+
+import 'rust/api/links.dart' as core;
+import 'rust/api/machines.dart' show PairedMachine;
+
+/// How a machine is reached now.
+enum Road { connecting, direct, relay, offline }
+
+class LinkState {
+  const LinkState(this.road, [this.why]);
+  final Road road;
+
+  /// Why it is offline (the core's words), if known.
+  final String? why;
+
+  bool get up => road == Road.direct || road == Road.relay;
+}
+
+/// A project on a machine, as its master lists it.
+class Project {
+  const Project({required this.id, required this.name, required this.path, this.missing = false});
+  final String id;
+  final String name;
+  final String path;
+
+  /// Its folder is not there any more.
+  final bool missing;
+
+  static Project fromJson(Map<String, dynamic> j) => Project(
+    id: j['id'] as String? ?? '',
+    name: j['name'] as String? ?? '',
+    path: j['path'] as String? ?? '',
+    missing: j['missing'] == true,
+  );
+}
+
+/// The machine and project picked on the phone (what Runs and Chat work on).
+class Picked {
+  const Picked(this.machine, this.project);
+  final PairedMachine machine;
+  final Project project;
+}
+
+/// Opens a link with a kept pairing: its roads ("direct", "relay", "closed") come on the stream, an error when it
+/// cannot be opened. Tests hand in their own.
+typedef OpenLink = Stream<String> Function(String kept);
+
+/// Calls a command on a machine's link: arguments and answer as JSON text.
+typedef CallLink = Future<String> Function(String id, String cmd, String args);
+
+typedef CloseLink = void Function(String id);
+
+Stream<String> openWithCore(String kept) => core.linkOpen(kept: kept).map((c) => c.road);
+
+Future<String> callWithCore(String id, String cmd, String args) => core.linkCall(id: id, cmd: cmd, args: args);
+
+void closeWithCore(String id) => core.linkClose(id: id);
+
+/// The waits before trying a lost machine again: 5 s, 15 s, 30 s, then every minute.
+Duration retryWait(int tries) => Duration(seconds: const [5, 15, 30, 60][tries.clamp(0, 3)]);
+
+class Links extends ChangeNotifier {
+  Links({OpenLink? open, CallLink? call, CloseLink? close, Duration Function(int tries)? wait})
+    : _open = open ?? openWithCore,
+      _call = call ?? callWithCore,
+      _close = close ?? closeWithCore,
+      _wait = wait ?? retryWait;
+
+  final OpenLink _open;
+  final CallLink _call;
+  final CloseLink _close;
+  final Duration Function(int tries) _wait;
+
+  final _states = <String, LinkState>{};
+  final _subs = <String, StreamSubscription<String>>{};
+  final _retries = <String, Timer>{};
+  final _tries = <String, int>{};
+  final _kept = <String, PairedMachine>{};
+  bool _front = true;
+  bool _gone = false;
+
+  LinkState stateOf(String id) => _states[id] ?? const LinkState(Road.offline);
+
+  void _set(String id, LinkState s) {
+    if (_gone) return;
+    _states[id] = s;
+    notifyListeners();
+  }
+
+  /// Opens (again) the link to a machine.
+  void connect(PairedMachine m) {
+    if (_gone) return;
+    final id = m.id;
+    _kept[id] = m;
+    _retries.remove(id)?.cancel();
+    _subs.remove(id)?.cancel();
+    _set(id, const LinkState(Road.connecting));
+    Stream<String> roads;
+    try {
+      roads = _open(m.kept);
+    } catch (e) {
+      _lost(id, '$e');
+      return;
+    }
+    _subs[id] = roads.listen(
+      (road) {
+        switch (road) {
+          case 'direct':
+            _tries[id] = 0;
+            _set(id, const LinkState(Road.direct));
+          case 'relay':
+            _tries[id] = 0;
+            _set(id, const LinkState(Road.relay));
+          default:
+            _subs.remove(id)?.cancel();
+            _lost(id, 'The connection ended.');
+        }
+      },
+      onError: (Object e) {
+        _subs.remove(id)?.cancel();
+        _lost(id, '$e');
+      },
+    );
+  }
+
+  /// Offline, and tried again later while the app is in front.
+  void _lost(String id, String why) {
+    _set(id, LinkState(Road.offline, why));
+    if (!_front || _gone) return;
+    final tries = _tries[id] ?? 0;
+    _tries[id] = tries + 1;
+    _retries.remove(id)?.cancel();
+    _retries[id] = Timer(_wait(tries), () {
+      _retries.remove(id);
+      final m = _kept[id];
+      if (m != null && _front && !(stateOf(id).up || stateOf(id).road == Road.connecting)) connect(m);
+    });
+  }
+
+  /// Links the machines kept now: opens those without one, closes those no longer kept.
+  void keepUp(List<PairedMachine> machines) {
+    if (_gone) return;
+    final ids = {for (final m in machines) m.id};
+    for (final id in _kept.keys.toList()) {
+      if (!ids.contains(id)) forget(id);
+    }
+    for (final m in machines) {
+      final s = stateOf(m.id);
+      if (!s.up && s.road != Road.connecting) connect(m);
+      _kept[m.id] = m;
+    }
+  }
+
+  /// The app went to the background: no tries until it comes back.
+  void toBackground() {
+    _front = false;
+    for (final t in _retries.values) {
+      t.cancel();
+    }
+    _retries.clear();
+  }
+
+  /// The app is in front again: every machine without a link is tried at once.
+  void toFront(List<PairedMachine> machines) {
+    _front = true;
+    _tries.clear();
+    keepUp(machines);
+  }
+
+  /// Closes and forgets a machine's link.
+  void forget(String id) {
+    _retries.remove(id)?.cancel();
+    _subs.remove(id)?.cancel();
+    _kept.remove(id);
+    _tries.remove(id);
+    if (_states.remove(id) != null) notifyListeners();
+    try {
+      _close(id);
+    } catch (_) {}
+  }
+
+  /// Calls a command on a machine; gives its JSON answer decoded.
+  Future<Object?> call(String id, String cmd, [Map<String, Object?> args = const {}]) async =>
+      jsonDecode(await _call(id, cmd, jsonEncode(args)));
+
+  /// The machine's projects, by name (the master's list).
+  Future<List<Project>> projects(String id) async {
+    final list = await call(id, 'projects_list');
+    final out = [
+      for (final p in (list as List? ?? const []))
+        if (p is Map<String, dynamic>) Project.fromJson(p),
+    ];
+    out.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    return out;
+  }
+
+  @override
+  void dispose() {
+    for (final id in _kept.keys.toList()) {
+      forget(id);
+    }
+    _gone = true;
+    super.dispose();
+  }
+}
