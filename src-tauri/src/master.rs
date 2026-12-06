@@ -1535,6 +1535,8 @@ impl Master {
             c if c.starts_with("tasks_") => self.tasks(c, args, stream),
             c if c.starts_with("skills_") => self.skills_cmd(c, args),
             c if c.starts_with("voice_") => self.voice_cmd(c, args, stream),
+            // A chat's sign_in act is done by the voice's sign-in code.
+            "screen_sign_in" => self.voice_cmd(cmd, args, stream),
             // Stage V: the screen helper in the signed-in session links here (screen_helper.rs).
             "screen_helper_attach" => {
                 let id =
@@ -2224,6 +2226,9 @@ impl Master {
             // A chat's sign_in act: a fresh look, then the saved value typed into the focused field of that site's page
             // (the checks of the voice's sign_in); only that it was typed comes back, never the value.
             "screen_sign_in" => {
+                if s(args, "site").trim().is_empty() {
+                    return Err("A sign_in needs the site it is for.".into());
+                }
                 let look = json!({"maxSide": 320, "windowsDeep": 1, "maxElements": 250});
                 let seen: crate::screen::Seen = serde_json::from_value(crate::screen::run("see", &look)?)
                     .map_err(|e| format!("an unreadable look: {e}"))?;
@@ -4784,6 +4789,19 @@ mod tests {
                 .unwrap_err()
                 .contains("does not know the command")
         );
+    }
+
+    // Live run 2026-12-07: a chat's sign_in act reached the master as screen_sign_in, which sat in the voice's table
+    // but only voice_ commands were sent there ("does not know the command screen_sign_in"). With no site it stops
+    // before any look at the screen.
+    #[test]
+    fn a_chats_sign_in_reaches_the_voices_table() {
+        let data = tempfile::tempdir().unwrap();
+        let m = Master::open(data.path()).unwrap();
+        let e = call(&m, "screen_sign_in", json!({"site": "", "field": "user"})).unwrap_err();
+        assert!(!e.contains("does not know the command"), "{e}");
+        // A test master is no desktop, so the voice's table answers that; a desktop one wants the site.
+        assert!(e.contains("site") || e.contains("only on a desktop"), "{e}");
     }
 
     // Finding z2: a server disconnected on purpose is not connected again every minute, until a connect asks for it.
