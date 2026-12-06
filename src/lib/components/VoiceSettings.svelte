@@ -14,6 +14,7 @@
     VOICE_NAMES,
     SPEAK_LANGS,
     LISTEN_LANGS,
+    listenerSuggestion,
     type VoiceSettings,
     type VoiceThinkers,
     type VoiceKey,
@@ -714,6 +715,7 @@
             Extended hears you better from a distance and with accents; for the language below it fetches about
             {st.extendedMb} MB once and uses more memory.
           </span>
+          {#if thinkers?.ramGb}<span class="muted">Suggested here: {listenerSuggestion(thinkers.ramGb).why}</span>{/if}
         </span>
         <select
           value={s.listener ?? "simple"}

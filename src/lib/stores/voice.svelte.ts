@@ -1230,3 +1230,25 @@ export function startListeningSign(isFront: () => boolean): () => void {
 export function stillLookingAfter(first: boolean, random = Math.random): number {
   return first ? 27_000 + random() * 6_000 : 30_000 + random() * 20_000;
 }
+
+/**
+ * RAM (measured 2026-12-06, voice helper memtest): what a talk holds here: extended listener ~690 MB, simple ~200 MB,
+ * deciding on this computer ~400 MB, mood ~300 MB, speaking ~260 MB; everything is let go 10 quiet minutes after a
+ * talk (waiting holds ~70-190 MB). The listener suggested for a computer with `ramGb` of memory; only a suggestion.
+ */
+export function listenerSuggestion(ramGb: number): { listener: "simple" | "extended" | "online"; why: string } {
+  if (ramGb > 0 && ramGb < 8)
+    return {
+      listener: "online",
+      why: `${Math.round(ramGb)} GB here: online listening (Groq or Deepgram, below) keeps no listener in memory; or Simple. Turning off "Hear my mood" and "Decide on this computer" saves about 700 MB more while talking.`,
+    };
+  if (ramGb > 0 && ramGb < 16)
+    return {
+      listener: "simple",
+      why: `${Math.round(ramGb)} GB here: Simple (about 200 MB while talking); Extended takes about 700 MB.`,
+    };
+  return {
+    listener: "extended",
+    why: ramGb > 0 ? `${Math.round(ramGb)} GB here: Extended fits easily (about 700 MB while talking).` : "",
+  };
+}

@@ -192,20 +192,59 @@ fn private_mb() -> u64 {
     0
 }
 
-/// Loads the listener and the voice, lets them go, twice, and says the memory at each step.
+/// Each big part loaded alone and let go, with the memory it holds; then all together (RAM, 2026-12-06).
 fn memtest(models: &std::path::Path, lang: &str, extended: bool) -> Result<(), String> {
-    let step = |what: &str| run::emit(json!({"ev": "mem", "at": what, "mb": private_mb()}));
-    step("start");
-    for round in 1..=2 {
-        let ears = engine::Ears::new(models, lang, extended)?;
-        let mouth = engine::Mouth::new(models)?;
-        let _ = mouth.say("Hello there, this is a memory test.", 0, 1.0, "en");
-        step(&format!("round {round}: loaded"));
-        drop(ears);
-        drop(mouth);
-        std::thread::sleep(std::time::Duration::from_secs(2));
-        step(&format!("round {round}: let go"));
+    let base = private_mb();
+    let part = |what: &str, held: u64| {
+        run::emit(
+            json!({"ev": "mem", "part": what, "held_mb": held.saturating_sub(base), "after_mb": private_mb()}),
+        )
+    };
+    {
+        let x = engine::Ears::new(models, lang, false)?;
+        part("listener simple (whisper)", private_mb());
+        drop(x);
     }
+    if extended {
+        let x = engine::Ears::new(models, lang, true)?;
+        part(&format!("listener extended ({lang})"), private_mb());
+        drop(x);
+    }
+    {
+        let x = engine::Mouth::new(models)?;
+        let _ = x.say("Hello there, this is a memory test.", 0, 1.0, "en");
+        part("voice (speaking)", private_mb());
+        drop(x);
+    }
+    {
+        let mut x = crate::mood::WarmMood::default();
+        x.warm(models);
+        std::thread::sleep(std::time::Duration::from_secs(8));
+        part("mood", private_mb());
+        drop(x);
+    }
+    if let Ok(x) = crate::meaning::Meaning::load(models) {
+        part("meaning (decide here)", private_mb());
+        drop(x);
+    }
+    if let Ok(x) = crate::voxlock::Prints::new(models) {
+        part("voice prints", private_mb());
+        drop(x);
+    }
+    let all = (
+        engine::Ears::new(models, lang, extended)?,
+        engine::Mouth::new(models)?,
+        crate::meaning::Meaning::load(models).ok(),
+        crate::voxlock::Prints::new(models).ok(),
+    );
+    let mut mood = crate::mood::WarmMood::default();
+    mood.warm(models);
+    std::thread::sleep(std::time::Duration::from_secs(8));
+    part("all of a talk", private_mb());
+    drop(all);
+    drop(mood);
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    part("all let go", private_mb());
     Ok(())
 }
 
