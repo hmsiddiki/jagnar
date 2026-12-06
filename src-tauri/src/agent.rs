@@ -305,11 +305,16 @@ pub const SIGN_IN_SAVE_TOOL: &str = "mcp__jagnar__sign_in_save";
 pub const APP_CLOSE_TOOL: &str = "mcp__jagnar__app_close";
 
 /// The tools that are asked every time (no standing grant covers them).
-pub const ALWAYS_ASKED: [&str; 3] = [SCREEN_ACT_TOOL, SIGN_IN_SAVE_TOOL, APP_CLOSE_TOOL];
+pub const ALWAYS_ASKED: [&str; 4] = [SCREEN_ACT_TOOL, SIGN_IN_SAVE_TOOL, APP_CLOSE_TOOL, SCREEN_ADMIN_TOOL];
+
+/// The tool that lets a chat's screen tools reach windows run as administrator (Windows): asked every time.
+pub const SCREEN_ADMIN_TOOL: &str = "mcp__jagnar__screen_admin";
 
 /// What an approval of a tool's input covers: a screen act's acts, an app close's app.
 pub fn approval_scope(tool: &str, input: &Value) -> Value {
-    if tool == APP_CLOSE_TOOL {
+    if tool == SCREEN_ADMIN_TOOL {
+        json!({"admin": true})
+    } else if tool == APP_CLOSE_TOOL {
         json!({"close_app": input["name"].as_str().unwrap_or("").trim().to_lowercase()})
     } else {
         input["acts"].clone()
@@ -2049,7 +2054,7 @@ impl Agents {
             .remove(request_id)
             .ok_or("That request was already answered.")?;
         let tool = request["tool_name"].as_str().unwrap_or("");
-        let line = if allow && (tool == SCREEN_ACT_TOOL || tool == APP_CLOSE_TOOL) {
+        let line = if allow && ALWAYS_ASKED.contains(&tool) && tool != SIGN_IN_SAVE_TOOL {
             // The tool does an asked act only with this one-time id for exactly these acts.
             allow_line(request_id, &approve_screen_acts(&self.screen_approvals, tool, &request["input"], None))
         } else if allow {
@@ -2785,7 +2790,7 @@ mod tests {
         assert!(!agents.take_screen_approval(given["approved"].as_str().unwrap(), &acts));
         // An app close is approved for that app only, and never by a standing grant.
         assert_eq!(approval_scope(APP_CLOSE_TOOL, &json!({"name": " Notes ", "say": "Close?"})), json!({"close_app": "notes"}));
-        assert!(ALWAYS_ASKED.contains(&APP_CLOSE_TOOL) && ALWAYS_ASKED.contains(&SIGN_IN_SAVE_TOOL));
+        assert!(ALWAYS_ASKED.contains(&APP_CLOSE_TOOL) && ALWAYS_ASKED.contains(&SIGN_IN_SAVE_TOOL) && ALWAYS_ASKED.contains(&SCREEN_ADMIN_TOOL));
     }
 
     #[test]

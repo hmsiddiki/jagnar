@@ -173,6 +173,13 @@ fn memory_tools() -> Vec<Value> {
             }, "required": ["name"]}
         }),
         json!({
+            "name": "screen_admin",
+            "description": "Windows only: let screen_look and screen_act reach windows run as administrator. Use it when a look's note says a window runs as administrator and the job needs it. Jagnar asks the user Allow / Deny with \"say\" as the question; on Allow, Windows asks its own administrator question once, and it stays on until the user turns it off in Settings. On Deny, leave such windows alone and say so.",
+            "inputSchema": {"type": "object", "properties": {
+                "say": {"type": "string", "description": "The question the user sees, like \"The installer runs as administrator. May I use such windows?\"."}
+            }, "required": ["say"]}
+        }),
+        json!({
             "name": "app_close",
             "description": "Close (quit) an app on the user's computer by its name, the way Jagnar's voice does. Jagnar asks the user Allow / Deny every time, with \"say\" as the question; on Deny leave it open. Unsaved work in it may be lost: say so in the question when it could be.",
             "inputSchema": {"type": "object", "properties": {
@@ -278,6 +285,9 @@ impl Server {
         }
         if name == "screen_act" && self.memory.is_some() {
             return text_result(self.screen_act(args));
+        }
+        if name == "screen_admin" && self.memory.is_some() {
+            return text_result(self.screen_admin(args));
         }
         if name == "app_close" && self.memory.is_some() {
             return text_result(self.app_close(args));
@@ -807,10 +817,7 @@ impl Server {
             }
         }
         if acts.iter().any(crate::agent::screen_act_asked) {
-            let allowed = args["approved"].as_str().is_some_and(|id| {
-                self.master_call("screen_approval_take", json!({"approved": id, "acts": args["acts"]}))
-                    .is_ok_and(|v| v == json!(true))
-            });
+            let allowed = self.approved(crate::agent::SCREEN_ACT_TOOL, args);
             if !allowed {
                 return Err("Nothing was done: this act is asked first and the user's Allow did not come with it. Call screen_act again with that act alone, its \"why\" and \"say\": your question; Jagnar asks the user (Allow / Deny). A Deny means: do not do it.".into());
             }
@@ -860,18 +867,31 @@ impl Server {
         Ok(done.join("\n"))
     }
 
+    /// Whether the user's Allow came with this call of an always-asked tool (used up here).
+    fn approved(&self, tool: &str, args: &Value) -> bool {
+        let scope = crate::agent::approval_scope(tool, args);
+        args["approved"].as_str().is_some_and(|id| {
+            self.master_call("screen_approval_take", json!({"approved": id, "acts": scope}))
+                .is_ok_and(|v| v == json!(true))
+        })
+    }
+
+    /// Turns on the voice's screen helper with administrator rights (Windows asks once), only with the user's Allow.
+    fn screen_admin(&self, args: &Value) -> Result<String, String> {
+        if !self.approved(crate::agent::SCREEN_ADMIN_TOOL, args) {
+            return Err("Nothing was changed: reaching administrator windows is asked first and the user's Allow did not come with it. Call screen_admin again with \"say\": your question; Jagnar asks the user (Allow / Deny). A Deny means: leave such windows alone.".into());
+        }
+        let v = self.master_call("voice_admin", json!({"on": true}))?;
+        Ok(v["note"].as_str().unwrap_or("Done.").to_string())
+    }
+
     /// Closes an app by name through the voice's `voice_pc`, only with the user's Allow for that very app.
     fn app_close(&self, args: &Value) -> Result<String, String> {
         let name = args["name"].as_str().unwrap_or("").trim();
         if name.is_empty() {
             return Err("Name the app to close.".into());
         }
-        let scope = crate::agent::approval_scope(crate::agent::APP_CLOSE_TOOL, args);
-        let allowed = args["approved"].as_str().is_some_and(|id| {
-            self.master_call("screen_approval_take", json!({"approved": id, "acts": scope}))
-                .is_ok_and(|v| v == json!(true))
-        });
-        if !allowed {
+        if !self.approved(crate::agent::APP_CLOSE_TOOL, args) {
             return Err("Nothing was closed: closing an app is asked first and the user's Allow did not come with it. Call app_close again with \"say\": your question; Jagnar asks the user (Allow / Deny). A Deny means: leave it open.".into());
         }
         let v = self.master_call("voice_pc", json!({"act": "close_app", "target": name}))?;
@@ -1162,6 +1182,23 @@ mod tests {
         let mut server = Server::new(dir.path()).with_memory(crate::store::Db::open_in_memory().unwrap(), "p1").with_master(unset.path());
         let (text, err) = call(&mut server, "web_search", json!({"query": "rust"}));
         assert!(!err && text.contains("Use your own web search"), "{text}");
+    }
+
+    #[test]
+    fn administrator_windows_are_reached_only_after_the_users_allow() {
+        let dir = project();
+        let (master, calls) = fake_master(|cmd, args| match cmd {
+            "screen_approval_take" => Ok(json!(args["approved"] == "ok-1" && args["acts"] == json!({"admin": true}))),
+            "voice_admin" => Ok(json!({"on": true, "note": "Jagnar can use windows run as administrator too."})),
+            _ => Err("unknown".into()),
+        });
+        let mut server = Server::new(dir.path()).with_memory(crate::store::Db::open_in_memory().unwrap(), "p1").with_master(master.path());
+        let (text, err) = call(&mut server, "screen_admin", json!({"say": "May I?"}));
+        assert!(err && text.starts_with("Nothing was changed"), "{text}");
+        assert!(!calls.lock().unwrap().iter().any(|(c, _)| c == "voice_admin"));
+        let (text, err) = call(&mut server, "screen_admin", json!({"say": "May I?", "approved": "ok-1"}));
+        assert!(!err && text.contains("run as administrator too"), "{text}");
+        assert_eq!(calls.lock().unwrap().last().unwrap().1, json!({"on": true}));
     }
 
     #[test]
