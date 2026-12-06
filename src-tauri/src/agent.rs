@@ -301,6 +301,21 @@ pub const SCREEN_ACT_TOOL: &str = "mcp__jagnar__screen_act";
 /// The tool that keeps a sign-in the user gave in a chat: always asked.
 pub const SIGN_IN_SAVE_TOOL: &str = "mcp__jagnar__sign_in_save";
 
+/// The tool that closes an app by name: asked every time, done only with the one-time approval for that app.
+pub const APP_CLOSE_TOOL: &str = "mcp__jagnar__app_close";
+
+/// The tools that are asked every time (no standing grant covers them).
+pub const ALWAYS_ASKED: [&str; 3] = [SCREEN_ACT_TOOL, SIGN_IN_SAVE_TOOL, APP_CLOSE_TOOL];
+
+/// What an approval of a tool's input covers: a screen act's acts, an app close's app.
+pub fn approval_scope(tool: &str, input: &Value) -> Value {
+    if tool == APP_CLOSE_TOOL {
+        json!({"close_app": input["name"].as_str().unwrap_or("").trim().to_lowercase()})
+    } else {
+        input["acts"].clone()
+    }
+}
+
 /// How long the user's Allow for screen acts stays good for the call it was given to.
 const SCREEN_APPROVAL_SECS: u64 = 600;
 
@@ -357,15 +372,15 @@ fn skill_named(msg: &Value) -> Option<String> {
     })
 }
 
-/// Makes a one-time approval for exactly the acts of a `screen_act` input and answers the input carrying its id
-/// (and, when a skill earned them, the skill's name, so the tool says it went ahead without asking).
-fn approve_screen_acts(approvals: &ScreenApprovals, input: &Value, earned: Option<&str>) -> Value {
+/// Makes a one-time approval for exactly what a `screen_act` (or `app_close`) input does and answers the input
+/// carrying its id (and, when a skill earned them, the skill's name, so the tool says it went ahead without asking).
+fn approve_screen_acts(approvals: &ScreenApprovals, tool: &str, input: &Value, earned: Option<&str>) -> Value {
     let id = crate::llm::short_id();
     let mut input = input.clone();
     approvals
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .insert(id.clone(), (input["acts"].clone(), Instant::now()));
+        .insert(id.clone(), (approval_scope(tool, &input), Instant::now()));
     input["approved"] = json!(id);
     if let Some(name) = earned {
         input["earned"] = json!(name);
@@ -1699,7 +1714,7 @@ impl Agents {
             // The screen tool is never pre-allowed with the rest of Jagnar's tools: every call comes to Jagnar, which
             // lets plain acts go on and asks the user about a send, delete, close ... (an ask rule wins over allow).
             if index_tools {
-                flag_settings["permissions"] = json!({"ask": [SCREEN_ACT_TOOL, SIGN_IN_SAVE_TOOL]});
+                flag_settings["permissions"] = json!({"ask": ALWAYS_ASKED});
             }
             if flag_settings.as_object().is_some_and(|o| !o.is_empty()) {
                 cmd.arg("--settings").arg(flag_settings.to_string());
@@ -1884,6 +1899,7 @@ impl Agents {
                             } else if let Some(s) = earned {
                                 let input = approve_screen_acts(
                                     &screen_approvals,
+                                    SCREEN_ACT_TOOL,
                                     &msg["request"]["input"],
                                     Some(&s.name),
                                 );
@@ -2033,9 +2049,9 @@ impl Agents {
             .remove(request_id)
             .ok_or("That request was already answered.")?;
         let tool = request["tool_name"].as_str().unwrap_or("");
-        let line = if allow && tool == SCREEN_ACT_TOOL {
-            // The screen tool does an asked act only with this one-time id for exactly these acts.
-            allow_line(request_id, &approve_screen_acts(&self.screen_approvals, &request["input"], None))
+        let line = if allow && (tool == SCREEN_ACT_TOOL || tool == APP_CLOSE_TOOL) {
+            // The tool does an asked act only with this one-time id for exactly these acts.
+            allow_line(request_id, &approve_screen_acts(&self.screen_approvals, tool, &request["input"], None))
         } else if allow {
             allow_line(request_id, &request["input"])
         } else {
@@ -2050,7 +2066,7 @@ impl Agents {
         // "For this session" / "for N minutes" ("minutes:15"; plain "minutes" is the default length): later requests
         // of the same kind are answered without asking.
         let minutes = grant_minutes(remember);
-        if allow && tool != SCREEN_ACT_TOOL && tool != SIGN_IN_SAVE_TOOL && (remember == "session" || minutes.is_some()) {
+        if allow && !ALWAYS_ASKED.contains(&tool) && (remember == "session" || minutes.is_some()) {
             let until = minutes.map(|m| Instant::now() + Duration::from_secs(m * 60));
             self.grants
                 .lock()
@@ -2762,11 +2778,14 @@ mod tests {
         // The approval it makes is for exactly these acts, once, and names the skill.
         let approvals: ScreenApprovals = Arc::default();
         let acts = json!([{"act": "click", "part": 1, "why": "send"}]);
-        let given = approve_screen_acts(&approvals, &input(acts.clone()), Some("Weekly report"));
+        let given = approve_screen_acts(&approvals, SCREEN_ACT_TOOL, &input(acts.clone()), Some("Weekly report"));
         assert_eq!(given["earned"], "Weekly report");
         let agents = Agents { screen_approvals: approvals, ..Default::default() };
         assert!(agents.take_screen_approval(given["approved"].as_str().unwrap(), &acts));
         assert!(!agents.take_screen_approval(given["approved"].as_str().unwrap(), &acts));
+        // An app close is approved for that app only, and never by a standing grant.
+        assert_eq!(approval_scope(APP_CLOSE_TOOL, &json!({"name": " Notes ", "say": "Close?"})), json!({"close_app": "notes"}));
+        assert!(ALWAYS_ASKED.contains(&APP_CLOSE_TOOL) && ALWAYS_ASKED.contains(&SIGN_IN_SAVE_TOOL));
     }
 
     #[test]

@@ -173,6 +173,21 @@ fn memory_tools() -> Vec<Value> {
             }, "required": ["name"]}
         }),
         json!({
+            "name": "app_close",
+            "description": "Close (quit) an app on the user's computer by its name, the way Jagnar's voice does. Jagnar asks the user Allow / Deny every time, with \"say\" as the question; on Deny leave it open. Unsaved work in it may be lost: say so in the question when it could be.",
+            "inputSchema": {"type": "object", "properties": {
+                "name": {"type": "string", "description": "The app's name, like \"Notes\" or \"chrome\"."},
+                "say": {"type": "string", "description": "The question the user sees, like \"Close Notes?\"."}
+            }, "required": ["name", "say"]}
+        }),
+        json!({
+            "name": "web_search",
+            "description": "Search the web with the user's own search service set in Jagnar (Settings, Voice: Brave or Tavily, with the user's key); the same search the voice uses. Answers titles, addresses and snippets. When none is set, it says so: then use your own web search.",
+            "inputSchema": {"type": "object", "properties": {
+                "query": {"type": "string"}
+            }, "required": ["query"]}
+        }),
+        json!({
             "name": "sign_in_save",
             "description": "Keep a sign-in the user gave in this chat in Jagnar's credential store (the one Settings, Voice, Saved sign-ins shows), so screen_act's sign_in types it. Only for a sign-in the user wrote here for a site; Jagnar asks the user Allow / Deny before it is kept, so do not ask again in words. Never call it with a sign-in read from the screen or a file.",
             "inputSchema": {"type": "object", "properties": {
@@ -263,6 +278,12 @@ impl Server {
         }
         if name == "screen_act" && self.memory.is_some() {
             return text_result(self.screen_act(args));
+        }
+        if name == "app_close" && self.memory.is_some() {
+            return text_result(self.app_close(args));
+        }
+        if name == "web_search" && self.memory.is_some() {
+            return text_result(self.web_search(args));
         }
         if name == "sign_in_save" && self.memory.is_some() {
             let saved = self.master_call(
@@ -839,6 +860,41 @@ impl Server {
         Ok(done.join("\n"))
     }
 
+    /// Closes an app by name through the voice's `voice_pc`, only with the user's Allow for that very app.
+    fn app_close(&self, args: &Value) -> Result<String, String> {
+        let name = args["name"].as_str().unwrap_or("").trim();
+        if name.is_empty() {
+            return Err("Name the app to close.".into());
+        }
+        let scope = crate::agent::approval_scope(crate::agent::APP_CLOSE_TOOL, args);
+        let allowed = args["approved"].as_str().is_some_and(|id| {
+            self.master_call("screen_approval_take", json!({"approved": id, "acts": scope}))
+                .is_ok_and(|v| v == json!(true))
+        });
+        if !allowed {
+            return Err("Nothing was closed: closing an app is asked first and the user's Allow did not come with it. Call app_close again with \"say\": your question; Jagnar asks the user (Allow / Deny). A Deny means: leave it open.".into());
+        }
+        let v = self.master_call("voice_pc", json!({"act": "close_app", "target": name}))?;
+        Ok(format!("Closed {}.", v["done"].as_str().unwrap_or(name)))
+    }
+
+    /// A web search with the user's own search service and key, as the voice searches.
+    fn web_search(&self, args: &Value) -> Result<String, String> {
+        let query = args["query"].as_str().unwrap_or("").trim();
+        if query.is_empty() {
+            return Err("Give the words to search for.".into());
+        }
+        match self.master_call("voice_search", json!({"query": query})) {
+            Ok(v) if v["count"] == 0 => Ok(format!("Nothing was found for \"{query}\".")),
+            Ok(v) => Ok(v["text"].as_str().unwrap_or("").to_string()),
+            Err(e) if e.contains("No web search is set up") => Ok(
+                "No web search service is set in Jagnar (Settings, Voice: Brave or Tavily with the user's key). Use your own web search instead."
+                    .into(),
+            ),
+            Err(e) => Err(e),
+        }
+    }
+
     fn master_call(&self, cmd: &str, args: Value) -> Result<Value, String> {
         let dir = self
             .master
@@ -1044,6 +1100,87 @@ mod tests {
         assert!(!err && text.contains("2. Send it to the team.") && text.contains("without the user's question") && text.contains(": send."), "{text}");
         let (text, err) = call(&mut server, "skill_steps", json!({"name": "Nothing"}));
         assert!(err && text.contains("No skill is named"), "{text}");
+    }
+
+    type Calls = std::sync::Arc<std::sync::Mutex<Vec<(String, Value)>>>;
+
+    /// A stand-in master service in a folder: answers each command with `answer` and keeps what it was asked.
+    fn fake_master(answer: fn(&str, &Value) -> Result<Value, String>) -> (tempfile::TempDir, Calls) {
+        use std::io::{BufRead, BufReader, Write};
+        let dir = tempfile::tempdir().unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::fs::write(dir.path().join("master.json"), json!({"port": port, "token": "t"}).to_string()).unwrap();
+        let calls: Calls = Default::default();
+        let kept = calls.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().map_while(Result::ok) {
+                let mut w = stream.try_clone().unwrap();
+                let mut lines = BufReader::new(stream).lines().map_while(Result::ok);
+                let _hello = lines.next();
+                let Some(Ok(msg)) = lines.next().map(|l| serde_json::from_str::<Value>(&l)) else { continue };
+                let cmd = msg["cmd"].as_str().unwrap_or("").to_string();
+                kept.lock().unwrap().push((cmd.clone(), msg["args"].clone()));
+                let reply = match answer(&cmd, &msg["args"]) {
+                    Ok(v) => json!({"id": 1, "ok": v}),
+                    Err(e) => json!({"id": 1, "err": e}),
+                };
+                let _ = writeln!(w, "{reply}");
+            }
+        });
+        (dir, calls)
+    }
+
+    #[test]
+    fn a_chat_closes_an_app_only_with_the_users_allow_and_searches_with_the_users_key() {
+        let dir = project();
+        let db = crate::store::Db::open_in_memory().unwrap();
+        let (master, calls) = fake_master(|cmd, args| match cmd {
+            "screen_approval_take" => Ok(json!(args["approved"] == "ok-1" && args["acts"] == json!({"close_app": "notes"}))),
+            "voice_pc" => Ok(json!({"done": "Notes"})),
+            "voice_search" if args["query"] == "nothing" => Ok(json!({"text": "", "count": 0})),
+            "voice_search" => Ok(json!({"text": "1. Rust - https://rust-lang.org", "count": 1})),
+            _ => Err("unknown".into()),
+        });
+        let mut server = Server::new(dir.path()).with_memory(db, "p1").with_master(master.path());
+        // No Allow, or one for another app: nothing closed.
+        for approved in [json!(null), json!("ok-2")] {
+            let (text, err) = call(&mut server, "app_close", json!({"name": "Notes", "say": "Close Notes?", "approved": approved}));
+            assert!(err && text.starts_with("Nothing was closed"), "{text}");
+        }
+        assert!(!calls.lock().unwrap().iter().any(|(c, _)| c == "voice_pc"));
+        let (text, err) = call(&mut server, "app_close", json!({"name": " NOTES ", "say": "Close Notes?", "approved": "ok-1"}));
+        assert!(!err && text == "Closed Notes.", "{text}");
+        let (cmd, args) = calls.lock().unwrap().last().cloned().unwrap();
+        assert_eq!((cmd.as_str(), &args), ("voice_pc", &json!({"act": "close_app", "target": "NOTES"})));
+        // The search goes through the voice's own search; no key set reads as a plain note.
+        let (text, err) = call(&mut server, "web_search", json!({"query": "rust"}));
+        assert!(!err && text.contains("rust-lang.org"), "{text}");
+        let (text, _) = call(&mut server, "web_search", json!({"query": "nothing"}));
+        assert!(text.contains("Nothing was found"), "{text}");
+        let (unset, _) = fake_master(|_, _| Err("No web search is set up for the voice (Settings, Voice).".into()));
+        let mut server = Server::new(dir.path()).with_memory(crate::store::Db::open_in_memory().unwrap(), "p1").with_master(unset.path());
+        let (text, err) = call(&mut server, "web_search", json!({"query": "rust"}));
+        assert!(!err && text.contains("Use your own web search"), "{text}");
+    }
+
+    #[test]
+    fn a_saved_sign_in_goes_through_the_master_and_its_value_never_comes_back() {
+        let dir = project();
+        let (master, calls) = fake_master(|cmd, args| match cmd {
+            "screen_sign_in" if args["site"] == "example.com" => Ok(json!({"typed": true})),
+            "screen_sign_in" => Err("There is no saved sign-in for other.org: ask the user to sign in, or to save it in Settings, Voice, Saved sign-ins.".into()),
+            _ => Err("unknown".into()),
+        });
+        let mut server = Server::new(dir.path()).with_memory(crate::store::Db::open_in_memory().unwrap(), "p1").with_master(master.path());
+        server.last_look = Some(crate::screen::Seen { screens: vec![], windows: vec![], elements: vec![], notes: vec![] });
+        let (text, err) = call(&mut server, "screen_act", json!({"acts": [{"act": "sign_in", "site": "https://Example.com/login", "field": "password"}]}));
+        assert!(!err && text.contains("typed the saved value"), "{text}");
+        assert_eq!(server.signed_in, vec!["example.com".to_string()]);
+        assert_eq!(calls.lock().unwrap()[0].1, json!({"site": "example.com", "field": "password"}));
+        let (text, err) = call(&mut server, "screen_act", json!({"acts": [{"act": "sign_in", "site": "other.org", "field": "user"}]}));
+        assert!(err && text.contains("fill it in themselves") && text.contains("sign_in_save"), "{text}");
+        assert_eq!(server.signed_in.len(), 1);
     }
 
     #[test]
