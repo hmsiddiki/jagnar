@@ -13,6 +13,7 @@ import 'package:material_ui/material_ui.dart';
 import '../theme.dart';
 import 'inbox_screen.dart' show agoText;
 import 'links.dart';
+import 'lock.dart' show confirmRisky;
 import 'markdown.dart';
 import 'projects.dart' show RoadDot, roadText;
 import 'runs.dart' show costText;
@@ -676,7 +677,12 @@ class _ChatScreenState extends State<ChatScreen> {
                       const SizedBox(width: Space.s2),
                       FilledButton(
                         key: Key('allow-$requestId'),
-                        onPressed: () => _do('agent_respond', {'requestId': requestId, 'allow': true, 'remember': ''}),
+                        onPressed: () async {
+                          // Allowing a tool can run a command, write, delete or push: the lock asks first when
+                          // the owner turned that on.
+                          if (!await confirmRisky(context, 'Allow the agent to use $tool')) return;
+                          await _do('agent_respond', {'requestId': requestId, 'allow': true, 'remember': ''});
+                        },
                         child: const Text('Allow'),
                       ),
                     ],

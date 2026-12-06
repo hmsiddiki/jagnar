@@ -3,12 +3,14 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jagnar/app.dart';
 import 'package:jagnar/src/chat.dart';
+import 'package:jagnar/src/lock.dart';
 import 'package:jagnar/src/machines.dart';
 import 'package:jagnar/src/secrets.dart';
 import 'package:jagnar/src/signin.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'links_test.dart' show FakeCore;
+import 'lock_test.dart' show FakeCheck;
 import 'secrets_test.dart' show fakeMachine, readFake;
 
 String line(Map<String, Object?> v) => jsonEncode(v);
@@ -105,7 +107,7 @@ void main() {
   });
 
   group('Chat tab', () {
-    Future<FakeCore> open(WidgetTester tester) async {
+    Future<FakeCore> open(WidgetTester tester, {AppLock? lock}) async {
       final core = FakeCore()
         ..projects = [
           {'id': 'p1', 'name': 'website', 'path': '/home/me/website'},
@@ -127,7 +129,7 @@ void main() {
       final machines = Machines(secrets, read: readFake);
       await machines.keep(fakeMachine('m1', 'Office Mac'));
       await tester.pumpWidget(
-        JagnarApp(coreVersion: '9.9.9', account: Account(secrets), machines: machines, links: core.links()),
+        JagnarApp(coreVersion: '9.9.9', account: Account(secrets), machines: machines, links: core.links(), lock: lock),
       );
       core.road('m1', 'relay');
       await tester.pump();
@@ -227,6 +229,33 @@ void main() {
       await tester.pump();
       expect(find.byKey(const Key('allow-r1')), findsNothing);
       expect(find.text('Allowed'), findsOneWidget);
+    });
+
+    testWidgets('with the risky check on, Allow asks for the fingerprint or PIN first', (tester) async {
+      final check = FakeCheck();
+      final lock = AppLock(Secrets(MemoryBackend()..items['lock:risky'] = 'on'), check: check);
+      await lock.load();
+      final core = await open(tester, lock: lock);
+      core.chats = [
+        {...core.chats.first, 'status': 'waiting'},
+      ];
+      core.chatLines['s1'] = [said, asks];
+      await tester.tap(find.byKey(const Key('chat-s1')));
+      await moving(tester);
+
+      check.answers.add(false);
+      await tester.tap(find.byKey(const Key('allow-r1')));
+      await moving(tester);
+      expect(check.asked, ['Allow the agent to use Write']);
+      expect(core.sent.where((c) => c.$1 == 'agent_respond'), isEmpty, reason: 'a failed check allows nothing');
+
+      await tester.tap(find.byKey(const Key('allow-r1')));
+      await moving(tester);
+      expect(core.sent.last.$2, {'sessionId': 's1', 'requestId': 'r1', 'allow': true, 'remember': ''});
+
+      await tester.tap(find.byKey(const Key('deny-r1')));
+      await moving(tester);
+      expect(check.asked, hasLength(2), reason: 'Deny needs no check');
     });
 
     testWidgets('a new chat starts with the picked model and mode, then is followed', (tester) async {
