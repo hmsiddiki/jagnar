@@ -105,11 +105,18 @@ impl Prints {
     /// "Only my voice": whether this speech is the user's. None while the print is not ready (fewer than READY pieces
     /// learned) or the speech is too short to tell (under PRINT_SECS): then it is taken as theirs.
     pub fn is_me(&self, speech: &[f32]) -> Option<bool> {
+        let score = self.me_score(speech)?;
+        Some(score >= ME_MIN)
+    }
+
+    /// How close (cosine) this speech is to the user's print; None while the print is not ready or the speech is too
+    /// short to tell.
+    pub fn me_score(&self, speech: &[f32]) -> Option<f32> {
         if self.me.len() < READY || (speech.len() as f32) < PRINT_SECS * RATE as f32 {
             return None;
         }
         let e = self.embed(speech)?;
-        Some(cos(&e, &mean(&self.me)) >= ME_MIN)
+        Some(cos(&e, &mean(&self.me)))
     }
 
     /// How close this speech is to the user's print and to the assistant's.

@@ -965,19 +965,15 @@ pub fn run(opts: Options) -> Result<(), String> {
                                     json!({"ev": "overheard", "text": head.text, "secs": piece.len() as f32 / RATE as f32}),
                                 );
                             }
-                            // Only my voice: a name said in another voice (a TV) does not wake it.
-                            let found = found.filter(|_| {
-                                !s.only_me
-                                    || load_prints(&mut prints, &mut prints_failed, &models)
-                                        .and_then(|p| p.is_me(&piece))
-                                        != Some(false)
-                            });
                             if let Some(h) = found {
                                 other_voice = false;
                                 emit(json!({"ev": "wake"}));
                                 // The user said the name: their voice, for telling it from the assistant's own.
+                                // Only my voice: the name always wakes it (with a TV on, the piece holds both voices and
+                                // never matched); a piece that is not the user's is not learned into their print.
                                 if let Some(p) =
                                     load_prints(&mut prints, &mut prints_failed, &models)
+                                    && !(s.only_me && p.is_me(&piece) == Some(false))
                                 {
                                     p.learn_me(&piece);
                                 }
