@@ -3411,6 +3411,14 @@ pub fn serve(dir: &Path, tray: Option<Tray>) -> Result<(), String> {
         return Ok(());
     };
     let w = Arc::new(Watch::new(dir));
+    // Its own end is told in the log too (its standard error leads nowhere when the app started it), so a watcher
+    // that went is not a mystery: the core lives on without it, and without the tray icon, until it hands over.
+    let log_dir = dir.to_path_buf();
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        watch::note(&log_dir, &format!("Jagnar's watcher stopped: {info}"));
+        before(info);
+    }));
     // The icon needs the main thread, so the watching goes on in another one; its end ends the program.
     if let Some(tray) = tray.filter(|_| w.app_data()) {
         let w2 = w.clone();
@@ -3460,6 +3468,9 @@ pub fn serve_core(dir: &Path) -> Result<(), String> {
     keep_own_stdio_from_children();
     let master = Master::open(dir)?.shared();
     note_state(&master);
+    // Mac and Linux: a core whose watcher went hands over to a new one (the tray icon comes back).
+    #[cfg(unix)]
+    watch::follow_watcher(Arc::downgrade(&master), dir.to_path_buf());
     master.start_own();
     master.voice_start_if_on();
     // A Mac may have forgotten its allows after an update: the Inbox says so.

@@ -42,9 +42,75 @@ const LOG_MAX: u64 = 1 << 20;
 /// Crash records kept.
 const KEEP_CRASHES: usize = 5;
 
-/// This core was started by its watcher (a restart then goes through the watcher).
+/// This core was started by its watcher (a restart then goes through the watcher), and the watcher is still there.
 pub fn watched() -> bool {
-    std::env::var_os(WATCHED).is_some()
+    std::env::var_os(WATCHED).is_some() && !WATCHER_LOST.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Mac and Linux: this core's watcher is gone. Nothing ends a core with its watcher there (Windows' job object does),
+/// so the core counts as unwatched from then on: a restart or an update starts a new service itself.
+static WATCHER_LOST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// How often a watched core looks whether its watcher is still there, and how often, once it is gone, whether nothing
+/// works any more.
+#[cfg(unix)]
+const WATCHER_LOOK: Duration = Duration::from_secs(10);
+#[cfg(unix)]
+const IDLE_LOOK: Duration = Duration::from_secs(30);
+
+/// The watcher that started this core is gone: the core's parent changed (an orphan goes to launchd or init).
+fn parent_gone(first: u32, now: u32) -> bool {
+    now != first
+}
+
+/// A line in the core's log, written straight to the file: with its watcher gone the core's standard error leads
+/// nowhere (writing there fails).
+pub(super) fn note(dir: &Path, line: &str) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_file(dir))
+    {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
+/// Mac and Linux (2026-12-06: a Mac core ran for hours without its watcher, so without the tray icon): a watched core
+/// looks whether its watcher is still there. When it is gone this is noted in the log, and once nothing works (no
+/// agent session, no run) a new service is started that waits for this core to end, then brings back the watcher and
+/// the tray; this core then ends. Work under way is never cut for it.
+#[cfg(unix)]
+pub(super) fn follow_watcher(me: std::sync::Weak<super::Master>, dir: PathBuf) {
+    if !watched() {
+        return;
+    }
+    // SAFETY: getppid has no preconditions.
+    let first = unsafe { libc::getppid() } as u32;
+    std::thread::spawn(move || {
+        // SAFETY: as above.
+        while !parent_gone(first, unsafe { libc::getppid() } as u32) {
+            std::thread::sleep(WATCHER_LOOK);
+            if me.strong_count() == 0 {
+                return;
+            }
+        }
+        WATCHER_LOST.store(true, std::sync::atomic::Ordering::SeqCst);
+        note(
+            &dir,
+            "Jagnar's watcher (the tray icon's process) ended; a new one takes over once nothing is working.",
+        );
+        loop {
+            let Some(m) = me.upgrade() else { return };
+            if m.work() == (0, 0) {
+                match m.restart(&dir) {
+                    Ok(()) => return,
+                    Err(e) => note(&dir, &format!("A new watcher could not start: {e}")),
+                }
+            }
+            drop(m);
+            std::thread::sleep(IDLE_LOOK);
+        }
+    });
 }
 
 /// This core starts without its start-up list (the safe fix after crashes at start).
@@ -1005,4 +1071,18 @@ mod tests {
         assert_eq!(unclean_why(Some(150), None), Some("ended"));
         assert!(boot_time().is_some_and(|b| b <= now_secs()));
     }
+
+    #[test]
+    fn a_core_whose_parent_changed_has_lost_its_watcher_and_notes_it_in_the_log() {
+        assert!(!parent_gone(4242, 4242));
+        assert!(parent_gone(4242, 1));
+        let dir = tempfile::tempdir().unwrap();
+        note(dir.path(), "first");
+        note(dir.path(), "second");
+        assert_eq!(
+            std::fs::read_to_string(log_file(dir.path())).unwrap(),
+            "first\nsecond\n"
+        );
+    }
+
 }
