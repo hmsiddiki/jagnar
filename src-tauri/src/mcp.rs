@@ -119,6 +119,11 @@ fn memory_tools() -> Vec<Value> {
             "inputSchema": {"type": "object", "properties": {"query": {"type": "string", "description": "The name or words to find, like \"jagnar project\"."}}, "required": ["query"]}
         }),
         json!({
+            "name": "screen_look",
+            "description": "Look at the user's screen on this computer: a picture of each screen and the list of open windows (title and program, front first). Use it when seeing the screen would help: an app that does not open or shows an error, a window or dialog the user talks about, checking what is on screen. Ask the user in the chat first (\"Shall I look at your screen?\") and look only after they say yes, unless they already asked you to look; never say you cannot see their screen. It only looks: it never clicks or types.",
+            "inputSchema": {"type": "object", "properties": {}}
+        }),
+        json!({
             "name": "memory_suggest",
             "description": "Suggest a lasting entry for the user's memory: a decision made, a fact learned, a solution worth reusing. The user approves it first. Keep it short and specific. Part: \"project\" (this project only, the default), \"me\" (about the user, for every project) or \"tools\" (the user's tools and models).",
             "inputSchema": {"type": "object", "properties": {
@@ -186,6 +191,9 @@ impl Server {
     }
 
     fn run(&mut self, name: &str, args: &Value) -> Value {
+        if name == "screen_look" && self.memory.is_some() {
+            return screen_look();
+        }
         text_result(self.tool(name, args))
     }
 
@@ -553,6 +561,59 @@ impl Tools for Server {
     }
 }
 
+/// A look at the user's screen for a chat agent (owner 2026-12-06: an agent said it could not see the screen):
+/// each screen as a picture and the open windows as text. Only looks; the agent asks the user first (its description).
+pub fn screen_look() -> Value {
+    let look = json!({"maxSide": 1280, "windowsDeep": 0, "maxElements": 0});
+    let seen = match crate::screen::run("see", &look) {
+        Ok(v) => v,
+        Err(e) => return text_result(Err(format!("Could not look at the screen: {e}"))),
+    };
+    let mut content: Vec<Value> = Vec::new();
+    for sc in seen["screens"].as_array().into_iter().flatten() {
+        if let Some(png) = sc["png"].as_str().filter(|p| !p.is_empty()) {
+            content.push(json!({"type": "image", "data": png, "mimeType": "image/png"}));
+        }
+    }
+    let windows: Vec<String> = seen["windows"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|w| w["minimized"] != true)
+        .map(|w| {
+            format!(
+                "- {} ({})",
+                w["title"].as_str().unwrap_or(""),
+                w["app"].as_str().unwrap_or("")
+            )
+        })
+        .collect();
+    let notes: Vec<&str> = seen["notes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let mut text = format!(
+        "{} screen(s). Open windows, front first:
+{}",
+        content.len(),
+        windows.join(
+            "
+"
+        )
+    );
+    if !notes.is_empty() {
+        text.push_str(&format!(
+            "
+Notes: {}",
+            notes.join("; ")
+        ));
+    }
+    content.push(json!({"type": "text", "text": text}));
+    json!({"content": content})
+}
+
 /// A text answer, or a failed one.
 pub fn text_result(r: Result<String, String>) -> Value {
     match r {
@@ -606,6 +667,16 @@ pub fn serve(tools: &mut impl Tools) {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn chat_agents_can_look_at_the_screen_after_asking() {
+        let tools = memory_tools();
+        let look = tools.iter().find(|t| t["name"] == "screen_look").expect("screen_look offered");
+        let d = look["description"].as_str().unwrap();
+        assert!(d.contains("Ask the user in the chat first"));
+        assert!(d.contains("never say you cannot see their screen"));
+        assert!(d.contains("never clicks or types"));
+    }
     use super::*;
 
     fn project() -> tempfile::TempDir {
