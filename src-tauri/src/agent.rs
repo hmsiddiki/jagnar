@@ -329,6 +329,50 @@ fn screen_request(request: &Value, run: bool) -> Option<bool> {
     Some(!screen_call_asked(&request["input"]))
 }
 
+/// The tool a chat reads a taught skill's steps with; the skill it names is followed for the rest of that turn.
+pub const SKILL_STEPS_TOOL: &str = "mcp__jagnar__skill_steps";
+
+/// Whether every asked act of a `screen_act` call is one `skill` earned (a window close without a why counts as
+/// "close"); a call with no asked act is not "earned".
+fn earned_by(skill: &crate::skills::Skill, input: &Value) -> bool {
+    let acts: Vec<&Value> = match &input["acts"] {
+        Value::Array(a) => a.iter().collect(),
+        v if v.is_object() => vec![v],
+        _ => vec![],
+    };
+    let asked: Vec<&Value> = acts.into_iter().filter(|a| screen_act_asked(a)).collect();
+    !asked.is_empty()
+        && asked.iter().all(|a| {
+            let why = a["why"].as_str().unwrap_or("").trim().to_lowercase();
+            let why = if why.is_empty() { "close".to_string() } else { why };
+            crate::skills::allows(skill, &why)
+        })
+}
+
+/// The skill named in a message's `skill_steps` call, if it has one.
+fn skill_named(msg: &Value) -> Option<String> {
+    msg["message"]["content"].as_array()?.iter().rev().find_map(|b| {
+        (b["type"] == "tool_use" && b["name"] == SKILL_STEPS_TOOL)
+            .then(|| b["input"]["name"].as_str().unwrap_or("").trim().to_string())
+    })
+}
+
+/// Makes a one-time approval for exactly the acts of a `screen_act` input and answers the input carrying its id
+/// (and, when a skill earned them, the skill's name, so the tool says it went ahead without asking).
+fn approve_screen_acts(approvals: &ScreenApprovals, input: &Value, earned: Option<&str>) -> Value {
+    let id = crate::llm::short_id();
+    let mut input = input.clone();
+    approvals
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(id.clone(), (input["acts"].clone(), Instant::now()));
+    input["approved"] = json!(id);
+    if let Some(name) = earned {
+        input["earned"] = json!(name);
+    }
+    input
+}
+
 /// The user's Allow for screen acts, by its one-time id: the acts allowed and when.
 type ScreenApprovals = Arc<Mutex<HashMap<String, (Value, Instant)>>>;
 
@@ -1736,8 +1780,11 @@ impl Agents {
         let refused = self.refused.clone();
         let watchers = self.watchers.clone();
         let thread_db = db.clone();
+        let screen_approvals = self.screen_approvals.clone();
         std::thread::spawn(move || {
             let db = &thread_db;
+            // The skill this turn follows (its earned screen acts go ahead without a question); it ends with the turn.
+            let mut skill: Option<String> = None;
             let mut cost_in_process = 0.0;
             let mut got_result = false;
             let send = |event: AgentEvent| emit(&channel, &watchers, &session_id, event);
@@ -1783,6 +1830,13 @@ impl Agents {
                 // The end of a turn the user interrupted: noted first, so its running steps read as stopped.
                 let interrupted_turn =
                     kind == "result" && interrupted.swap(false, Ordering::SeqCst);
+                if kind == "assistant"
+                    && let Some(name) = skill_named(&msg)
+                {
+                    skill = Some(name);
+                } else if kind == "result" {
+                    skill = None;
+                }
                 if interrupted_turn {
                     append_event(db, &session_id, INTERRUPTED_LINE);
                     send(AgentEvent::Line {
@@ -1817,10 +1871,23 @@ impl Agents {
                                 .unwrap_or_else(|e| e.into_inner())
                                 .contains_key(&session_id);
                             let screen = screen_request(&msg["request"], run);
+                            // A screen act the followed skill earned: no question.
+                            let earned = (screen == Some(false))
+                                .then_some(skill.as_deref())
+                                .flatten()
+                                .and_then(|n| crate::skills::find(db, n).ok().flatten())
+                                .filter(|s| earned_by(s, &msg["request"]["input"]));
                             if screen == Some(true)
                                 || (screen.is_none() && granted(&grants, &session_id, &msg["request"]))
                             {
                                 auto = Some((rid.to_string(), msg["request"]["input"].clone()));
+                            } else if let Some(s) = earned {
+                                let input = approve_screen_acts(
+                                    &screen_approvals,
+                                    &msg["request"]["input"],
+                                    Some(&s.name),
+                                );
+                                auto = Some((rid.to_string(), input));
                             } else if let Some(answer) =
                                 by_policy(&policies, &refused, &session_id, rid, &msg["request"])
                             {
@@ -1968,14 +2035,7 @@ impl Agents {
         let tool = request["tool_name"].as_str().unwrap_or("");
         let line = if allow && tool == SCREEN_ACT_TOOL {
             // The screen tool does an asked act only with this one-time id for exactly these acts.
-            let id = crate::llm::short_id();
-            let mut input = request["input"].clone();
-            self.screen_approvals
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(id.clone(), (input["acts"].clone(), Instant::now()));
-            input["approved"] = json!(id);
-            allow_line(request_id, &input)
+            allow_line(request_id, &approve_screen_acts(&self.screen_approvals, &request["input"], None))
         } else if allow {
             allow_line(request_id, &request["input"])
         } else {
@@ -2677,6 +2737,36 @@ mod tests {
         assert!(!agents.take_screen_approval(&fresh, &acts));
         assert!(!agents.take_screen_approval("made-up", &acts));
         agents.stop("s1");
+    }
+
+    #[test]
+    fn a_followed_skill_lets_only_what_it_earned_go_ahead() {
+        let db = Db::open_in_memory().unwrap();
+        let s = crate::skills::save(&db, "", "Weekly report", "1. Open the mail.\n2. Send it to the team.", false).unwrap();
+        crate::skills::ran(&db, &s.id).unwrap();
+        crate::skills::mark_proven(&db, &s.id).unwrap();
+        let s = crate::skills::set_allow(&db, &s.id, &["send".into(), "close".into()]).unwrap();
+        let unproven = crate::skills::Skill { proven: 0, ..s.clone() };
+        let input = |acts: Value| json!({"acts": acts, "say": "Send it?"});
+        assert!(earned_by(&s, &input(json!([{"act": "click", "part": 1, "why": "send"}]))));
+        assert!(earned_by(&s, &input(json!([{"act": "window", "id": 2, "do": "close"}]))));
+        assert!(!earned_by(&s, &input(json!([{"act": "click", "part": 1, "why": "delete"}]))));
+        assert!(!earned_by(&s, &input(json!([{"act": "click", "part": 1, "why": "send"}, {"act": "click", "part": 2, "why": "post"}]))));
+        assert!(!earned_by(&s, &input(json!([{"act": "type", "text": "hi"}]))), "nothing asked, nothing earned");
+        assert!(!earned_by(&s, &input(json!([{"act": "click", "part": 1, "why": "pay"}]))));
+        assert!(!earned_by(&unproven, &input(json!([{"act": "click", "part": 1, "why": "send"}]))), "never proven");
+        let msg = json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "I'll follow it."},
+            {"type": "tool_use", "name": SKILL_STEPS_TOOL, "input": {"name": " Weekly report "}}]}});
+        assert_eq!(skill_named(&msg).as_deref(), Some("Weekly report"));
+        assert_eq!(skill_named(&json!({"type": "assistant", "message": {"content": []}})), None);
+        // The approval it makes is for exactly these acts, once, and names the skill.
+        let approvals: ScreenApprovals = Arc::default();
+        let acts = json!([{"act": "click", "part": 1, "why": "send"}]);
+        let given = approve_screen_acts(&approvals, &input(acts.clone()), Some("Weekly report"));
+        assert_eq!(given["earned"], "Weekly report");
+        let agents = Agents { screen_approvals: approvals, ..Default::default() };
+        assert!(agents.take_screen_approval(given["approved"].as_str().unwrap(), &acts));
+        assert!(!agents.take_screen_approval(given["approved"].as_str().unwrap(), &acts));
     }
 
     #[test]

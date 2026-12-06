@@ -161,6 +161,18 @@ fn memory_tools() -> Vec<Value> {
             }, "required": ["acts"]}
         }),
         json!({
+            "name": "skills_list",
+            "description": "The jobs the user taught Jagnar on the screen (the same skills the voice uses): each name, its first step and what it may do without asking. Look here when the user asks for a job on the screen that sounds like one.",
+            "inputSchema": {"type": "object", "properties": {}}
+        }),
+        json!({
+            "name": "skill_steps",
+            "description": "One taught skill's steps, to follow in this job with screen_look and screen_act (the screen decides each act; the user's own words for this job win). Call it only when the user's job is that skill's job: for the rest of this turn the acts the skill earned (send, delete ...) go ahead without the user's question.",
+            "inputSchema": {"type": "object", "properties": {
+                "name": {"type": "string", "description": "The skill's name, as skills_list gives it."}
+            }, "required": ["name"]}
+        }),
+        json!({
             "name": "sign_in_save",
             "description": "Keep a sign-in the user gave in this chat in Jagnar's credential store (the one Settings, Voice, Saved sign-ins shows), so screen_act's sign_in types it. Only for a sign-in the user wrote here for a site; Jagnar asks the user Allow / Deny before it is kept, so do not ask again in words. Never call it with a sign-in read from the screen or a file.",
             "inputSchema": {"type": "object", "properties": {
@@ -389,6 +401,60 @@ impl Server {
                     .map(|p| format!("- {} ({})", p.path, p.kind))
                     .collect::<Vec<_>>()
                     .join("\n"))
+            }
+            "skills_list" => {
+                let (db, _) = self.memory.as_ref().ok_or("The memory is not available here.")?;
+                let all = crate::skills::list(db, false)?;
+                if all.is_empty() {
+                    return Ok("The user has taught no skills yet.".into());
+                }
+                Ok(all
+                    .iter()
+                    .take(30)
+                    .map(|s| {
+                        let first: String = s
+                            .steps
+                            .lines()
+                            .find(|l| !l.trim().is_empty())
+                            .unwrap_or("")
+                            .trim()
+                            .chars()
+                            .take(100)
+                            .collect();
+                        let earned: Vec<&str> = crate::skills::EARNABLE
+                            .iter()
+                            .copied()
+                            .filter(|w| crate::skills::allows(s, w))
+                            .collect();
+                        let earned = if earned.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" (may {} without asking)", earned.join(", ").replace('_', " "))
+                        };
+                        format!("- \"{}\": {first}{earned}", s.name)
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n"))
+            }
+            "skill_steps" => {
+                let (db, _) = self.memory.as_ref().ok_or("The memory is not available here.")?;
+                let skill = crate::skills::find(db, &s("name"))?
+                    .ok_or_else(|| format!("No skill is named \"{}\"; see skills_list.", s("name")))?;
+                let earned: Vec<&str> = crate::skills::EARNABLE
+                    .iter()
+                    .copied()
+                    .filter(|w| crate::skills::allows(&skill, w))
+                    .collect();
+                let mut out = crate::skills::for_prompt(&skill);
+                out.push_str(&if earned.is_empty() {
+                    "\n\nIt has earned no go-aheads: every asked act is asked as usual.".to_string()
+                } else {
+                    format!(
+                        "\n\nFor the rest of this turn its asked screen acts of these kinds go ahead without the user's question (still with their why): {}. Everything else is asked as usual.",
+                        earned.join(", ")
+                    )
+                });
+                Ok(out)
             }
             "memory_search" => {
                 let (db, scope) = self
@@ -729,6 +795,9 @@ impl Server {
             }
         }
         let mut done = Vec::new();
+        if let Some(name) = args["earned"].as_str().filter(|_| acts.iter().any(crate::agent::screen_act_asked)) {
+            done.push(format!("Went ahead without asking: the skill \"{name}\" earned it. Tell the user what was done."));
+        }
         for (i, act) in acts.iter().enumerate() {
             let kind = act["act"].as_str().unwrap_or("").to_string();
             let step = if kind == "sign_in" {
@@ -952,6 +1021,29 @@ mod tests {
         server.signed_in = vec!["other.org".into()];
         let (text, err) = call(&mut server, "screen_act", press);
         assert!(err && text.contains("only completes a saved sign-in"), "{text}");
+    }
+
+    #[test]
+    fn a_chat_reads_the_taught_skills_and_what_they_earned() {
+        let dir = project();
+        let db = crate::store::Db::open_in_memory().unwrap();
+        let mut server = Server::new(dir.path()).with_memory(db.clone(), "p1");
+        let (text, _) = call(&mut server, "skills_list", json!({}));
+        assert!(text.contains("no skills yet"), "{text}");
+        let s = crate::skills::save(&db, "", "Weekly report", "1. Open the mail.\n2. Send it to the team.", false).unwrap();
+        crate::skills::save(&db, "", "Tidy downloads", "1. Open Downloads.", false).unwrap();
+        let (text, _) = call(&mut server, "skills_list", json!({}));
+        assert!(text.contains("\"Tidy downloads\": 1. Open Downloads."), "{text}");
+        assert!(!text.contains("may send"), "nothing earned yet: {text}");
+        crate::skills::ran(&db, &s.id).unwrap();
+        crate::skills::mark_proven(&db, &s.id).unwrap();
+        crate::skills::set_allow(&db, &s.id, &["send".into()]).unwrap();
+        let (text, _) = call(&mut server, "skills_list", json!({}));
+        assert!(text.contains("\"Weekly report\": 1. Open the mail. (may send without asking)"), "{text}");
+        let (text, err) = call(&mut server, "skill_steps", json!({"name": "weekly REPORT"}));
+        assert!(!err && text.contains("2. Send it to the team.") && text.contains("without the user's question") && text.contains(": send."), "{text}");
+        let (text, err) = call(&mut server, "skill_steps", json!({"name": "Nothing"}));
+        assert!(err && text.contains("No skill is named"), "{text}");
     }
 
     #[test]
