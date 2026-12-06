@@ -5,12 +5,13 @@
 //
 // The list is {"relays": [{"url": "wss://...", "name": "...", "runBy": "...", "region": "...", "note": "..."}]}.
 // Only relays the owner has checked go in (they run the released jagnar-relay program). The file is signed with the
-// update key (JAGNAR_UPDATER_KEY, else %APPDATA%\Jagnar-publisher\updater.key) and copied with its signature to the
+// update key (JAGNAR_UPDATER_KEY, else the publisher folder's updater.key, scripts/publisher.mjs) and copied with its signature to the
 // channel folder (JAGNAR_UPDATES_DIR, else the dev channel folder). Apps refuse a list that does not match its
 // signature and keep their last good copy.
 import { execSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { channelDir, publisherFile } from "./publisher.mjs";
 
 const [listFile] = process.argv.slice(2);
 if (!listFile || !fs.existsSync(listFile)) {
@@ -18,9 +19,8 @@ if (!listFile || !fs.existsSync(listFile)) {
   process.exit(1);
 }
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Z]:)/i, "$1")), "..");
-const keyFile =
-  process.env.JAGNAR_UPDATER_KEY || path.join(process.env.APPDATA ?? "", "Jagnar-publisher", "updater.key");
-const outDir = process.env.JAGNAR_UPDATES_DIR || "E:/Wnmp/nginx-bins/default/www/jagnar-updates/dev";
+const keyFile = publisherFile("JAGNAR_UPDATER_KEY", "updater.key");
+const outDir = channelDir();
 if (!fs.existsSync(keyFile)) {
   console.error(`The private update key is missing: ${keyFile}`);
   process.exit(1);

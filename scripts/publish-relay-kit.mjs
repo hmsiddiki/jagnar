@@ -3,13 +3,14 @@
 //
 //   node scripts/publish-relay-kit.mjs <jagnar-relay-kit-linux-x86_64.tar.gz>
 //
-// Signed with the update key (JAGNAR_UPDATER_KEY, else %APPDATA%\Jagnar-publisher\updater.key), so anyone can check
+// Signed with the update key (JAGNAR_UPDATER_KEY, else the publisher folder's updater.key, scripts/publisher.mjs), so anyone can check
 // the download with the public update key. Copied with its .sha256 and .sig to JAGNAR_UPDATES_DIR (else the dev
 // channel folder). Publishing it is an owner step: ask first.
 import { execSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { channelDir, publisherFile } from "./publisher.mjs";
 
 const [kit] = process.argv.slice(2);
 if (!kit || !fs.existsSync(kit) || !kit.endsWith(".tar.gz")) {
@@ -17,9 +18,8 @@ if (!kit || !fs.existsSync(kit) || !kit.endsWith(".tar.gz")) {
   process.exit(1);
 }
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Z]:)/i, "$1")), "..");
-const keyFile =
-  process.env.JAGNAR_UPDATER_KEY || path.join(process.env.APPDATA ?? "", "Jagnar-publisher", "updater.key");
-const outDir = process.env.JAGNAR_UPDATES_DIR || "E:/Wnmp/nginx-bins/default/www/jagnar-updates/dev";
+const keyFile = publisherFile("JAGNAR_UPDATER_KEY", "updater.key");
+const outDir = channelDir();
 if (!fs.existsSync(keyFile)) {
   console.error(`The private update key is missing: ${keyFile}`);
   process.exit(1);

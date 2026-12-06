@@ -3,24 +3,27 @@
 //
 //   node scripts/publish-update.mjs <version> "<what is new>"
 //
+// Runs on the Mac (the dev machine since 2026-12-06) or on Windows. Private keys stay in the publisher folder
+// (scripts/publisher.mjs) and never leave this computer, except the Mac signing identity, which goes to a remote Mac
+// build for that build only. Everything is signed here.
+//
 // 1. Sets the version in tauri.conf.json, package.json and Cargo.toml.
-// 2. Builds the installer with update files, signed with the private update key (kept outside the repository:
-//    JAGNAR_UPDATER_KEY, else %APPDATA%\Jagnar-publisher\updater.key).
-// 3. Copies the installer and its signature to the channel's folder on the web server (JAGNAR_UPDATES_DIR, else the
-//    dev channel folder) and writes latest.json there, which installed copies of Jagnar read.
-// 4. M8a: master builds, signed with the same key, listed beside the installer as master-<os>-<arch>: the Windows one
-//    the build above made, and the Linux server build (cargo zigbuild; JAGNAR_SKIP_LINUX_MASTER=1 leaves it out). A
-//    macOS master build is made on a Mac; until then macOS masters say the version has no build for them yet.
-// 6. MU2: the Mac app (darwin-aarch64) the same way from a Mac (JAGNAR_MAC_APP_HOST, JAGNAR_MAC_APP_KEY,
-//    JAGNAR_MAC_APP_DIR); its tarball holds Jagnar.app and is signed here. Without JAGNAR_MAC_APP_HOST it is left out.
-// 5. L2: the Linux app (linux-x86_64): the app and its master, built on a Linux machine over ssh from this very tree
-//    (JAGNAR_LINUX_APP_HOST, user@host; JAGNAR_LINUX_APP_KEY, its ssh key; JAGNAR_LINUX_APP_DIR, the build folder there,
-//    else ~/jagnar-release), packed as a tarball and signed here (the key never leaves this computer). The installed
-//    Linux app puts it into the user's home folder. Without JAGNAR_LINUX_APP_HOST it is left out, with a warning.
+// 2. The Windows installer and the Windows master: built right here on Windows; elsewhere on a Windows machine over ssh
+//    from this very tree (JAGNAR_WINDOWS_APP_HOST, user@host; JAGNAR_WINDOWS_APP_KEY, its ssh key;
+//    JAGNAR_WINDOWS_APP_DIR, the build folder there, else ~/jagnar-release). JAGNAR_SKIP_WINDOWS=1 leaves them out.
+// 3. Copies the builds and their signatures to the channel folder (scripts/publisher.mjs) and writes latest.json there,
+//    which installed copies of Jagnar read once scripts/sync-channel-to-site.mjs has put it online.
+// 4. M8a: the Linux server master (cargo zigbuild, glibc 2.36; JAGNAR_SKIP_LINUX_MASTER=1 leaves it out).
+// 5. L2: the Linux app (linux-x86_64), built on a Linux machine over ssh (JAGNAR_LINUX_APP_HOST, JAGNAR_LINUX_APP_KEY,
+//    JAGNAR_LINUX_APP_DIR). Without JAGNAR_LINUX_APP_HOST it is left out, with a warning.
+// 6. MU2: the Mac app (darwin-aarch64): built right here on a Mac, else on JAGNAR_MAC_APP_HOST over ssh
+//    (JAGNAR_MAC_APP_KEY, JAGNAR_MAC_APP_DIR), signed with the publisher's own certificate (ms1).
 import { execSync, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { channelDir, channelUrl, onWindows, publisherDir, publisherFile } from "./publisher.mjs";
 
 const [version, notes = ""] = process.argv.slice(2);
 if (!/^\d+\.\d+\.\d+$/.test(version ?? "")) {
@@ -28,15 +31,21 @@ if (!/^\d+\.\d+\.\d+$/.test(version ?? "")) {
   process.exit(1);
 }
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Z]:)/i, "$1")), "..");
-const keyFile =
-  process.env.JAGNAR_UPDATER_KEY || path.join(process.env.APPDATA ?? "", "Jagnar-publisher", "updater.key");
-const outDir = process.env.JAGNAR_UPDATES_DIR || "E:/Wnmp/nginx-bins/default/www/jagnar-updates/dev";
-const baseUrl = process.env.JAGNAR_UPDATES_URL || "https://qlopy.top/jagnar-updates/dev";
+const keyFile = publisherFile("JAGNAR_UPDATER_KEY", "updater.key");
+const outDir = channelDir();
+const baseUrl = channelUrl;
 if (!fs.existsSync(keyFile)) {
   console.error(`The private update key is missing: ${keyFile}`);
   process.exit(1);
 }
-
+const windowsHost = process.env.JAGNAR_WINDOWS_APP_HOST;
+if (!onWindows && !windowsHost && !process.env.JAGNAR_SKIP_WINDOWS) {
+  console.error(
+    "The Windows installer is built on a Windows machine from here: set JAGNAR_WINDOWS_APP_HOST (user@host) and " +
+      "JAGNAR_WINDOWS_APP_KEY, or JAGNAR_SKIP_WINDOWS=1 to publish without Windows builds.",
+  );
+  process.exit(1);
+}
 // 0. The release rule: Claude Code and its models are current before a release (JAGNAR_RELEASE_ANYWAY=1 skips it).
 if (!process.env.JAGNAR_RELEASE_ANYWAY) {
   const problems = await releaseCheck(root);
@@ -74,35 +83,49 @@ const cargo = path.join(root, "src-tauri/Cargo.toml");
 fs.writeFileSync(cargo, fs.readFileSync(cargo, "utf8").replace(/^version = "[^"]+"/m, `version = "${version}"`));
 console.log(`Version ${previous} -> ${version}`);
 
-// 2. The signed build.
+// 2. The Windows installer and master, signed with the update key.
 execSync(`npx prettier --write "${conf}"`, { cwd: root, stdio: "ignore" });
-execSync(`npx tauri build --config "{\\"bundle\\":{\\"createUpdaterArtifacts\\":true}}"`, {
-  cwd: root,
-  stdio: "inherit",
-  env: {
-    ...process.env,
-    TAURI_SIGNING_PRIVATE_KEY: fs.readFileSync(keyFile, "utf8").trim(),
-    TAURI_SIGNING_PRIVATE_KEY_PASSWORD: process.env.JAGNAR_UPDATER_KEY_PASSWORD ?? "",
-  },
-});
-
-// 3. The files and latest.json on the channel.
-const name = `Jagnar_${version}_x64-setup.exe`;
-const built = path.join(root, "src-tauri/target/release/bundle/nsis", name);
-const signature = fs.readFileSync(`${built}.sig`, "utf8").trim();
 fs.mkdirSync(outDir, { recursive: true });
-fs.copyFileSync(built, path.join(outDir, name));
-fs.copyFileSync(`${built}.sig`, path.join(outDir, `${name}.sig`));
-const platforms = { "windows-x86_64": { signature, url: `${baseUrl}/${name}` } };
+const platforms = {};
+const masters = [];
+const name = `Jagnar_${version}_x64-setup.exe`;
+if (onWindows) {
+  execSync(`npx tauri build --config "{\\"bundle\\":{\\"createUpdaterArtifacts\\":true}}"`, {
+    cwd: root,
+    stdio: "inherit",
+    env: {
+      ...process.env,
+      TAURI_SIGNING_PRIVATE_KEY: fs.readFileSync(keyFile, "utf8").trim(),
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: process.env.JAGNAR_UPDATER_KEY_PASSWORD ?? "",
+    },
+  });
+  const built = path.join(root, "src-tauri/target/release/bundle/nsis", name);
+  fs.copyFileSync(built, path.join(outDir, name));
+  fs.copyFileSync(`${built}.sig`, path.join(outDir, `${name}.sig`));
+  platforms["windows-x86_64"] = {
+    signature: fs.readFileSync(`${built}.sig`, "utf8").trim(),
+    url: `${baseUrl}/${name}`,
+  };
+  masters.push(["master-windows-x86_64", path.join(root, "src-tauri/target/release/jagnar-master.exe"), ".exe"]);
+} else if (windowsHost) {
+  const { installer, master } = windowsApp(windowsHost, version, name);
+  fs.copyFileSync(installer, path.join(outDir, name));
+  platforms["windows-x86_64"] = { signature: signFile(path.join(outDir, name)), url: `${baseUrl}/${name}` };
+  masters.push(["master-windows-x86_64", master, ".exe"]);
+  console.log(`Windows installer: ${name}`);
+} else {
+  console.warn("(No Windows builds this time: JAGNAR_SKIP_WINDOWS is set.)");
+}
 
 // 4. The master builds (M8a): each copied to the channel with its signature and listed for its kind of machine.
-const masters = [["master-windows-x86_64", path.join(root, "src-tauri/target/release/jagnar-master.exe"), ".exe"]];
 if (process.env.JAGNAR_SKIP_LINUX_MASTER) {
   console.warn("(No Linux master build this time: JAGNAR_SKIP_LINUX_MASTER is set.)");
 } else {
   // glibc 2.36, so the build runs on older servers too; zig from JAGNAR_ZIG_DIR (else where it is installed here).
   const target = "x86_64-unknown-linux-gnu";
-  const zig = process.env.JAGNAR_ZIG_DIR || "E:/DevTools/zig/zig-windows-x86_64-0.13.0";
+  const zig =
+    process.env.JAGNAR_ZIG_DIR ||
+    (onWindows ? "E:/DevTools/zig/zig-windows-x86_64-0.13.0" : path.join(os.homedir(), ".local", "zig"));
   execSync(`cargo zigbuild --release --no-default-features --bin jagnar-master --target ${target}.2.36 -j 2`, {
     cwd: path.join(root, "src-tauri"),
     stdio: "inherit",
@@ -132,10 +155,10 @@ if (!linuxHost) {
   console.log(`Linux app build: ${out}`);
 }
 
-// 6. MU2: the Mac app (darwin-aarch64), built on a Mac over ssh from this very tree like the Linux one: Jagnar.app (its
-//    master in Contents/Helpers) packed as a tarball and signed here. Signed with our own certificate, not by Apple: a first install
-//    needs "Open Anyway" once; updates replace the bundle. Without JAGNAR_MAC_APP_HOST it is left out.
-const macHost = process.env.JAGNAR_MAC_APP_HOST;
+// 6. MU2: the Mac app (darwin-aarch64): Jagnar.app (its master in Contents/Helpers) packed as a tarball and signed
+//    here. Signed with our own certificate, not by Apple: a first install needs "Open Anyway" once; updates replace
+//    the bundle. Built right here on a Mac, else on JAGNAR_MAC_APP_HOST; without either it is left out.
+const macHost = process.env.JAGNAR_MAC_APP_HOST || (process.platform === "darwin" ? "local" : "");
 if (!macHost) {
   console.warn("(No Mac app build this time: JAGNAR_MAC_APP_HOST is not set.)");
 } else {
@@ -152,7 +175,7 @@ const latest = {
   platforms,
 };
 fs.writeFileSync(path.join(outDir, "latest.json"), JSON.stringify(latest, null, 2) + "\n");
-console.log(`Published ${name} and latest.json to ${outDir} (${baseUrl}/latest.json)`);
+console.log(`Published version ${version} and latest.json to ${outDir}`);
 // The update goes live with the next step; the release post on jagnar.com only when the owner wanted it too
 // (docs/PUBLISH-TO-SITE.md).
 console.log(
@@ -160,36 +183,109 @@ console.log(
 );
 
 /**
- * Builds the Linux app on `host` from this tree (its files as they are now, version included) and answers the
- * tarball brought back here (jagnar, jagnar-master and the icon), not yet signed.
+ * A build machine: over ssh (`user@host`, with its key), or this computer itself ("local", its home folder standing
+ * in for the remote one). put/get move files between `work` and the machine's home folder; run runs a command there.
  */
-function linuxApp(host, version, name) {
-  const key = process.env.JAGNAR_LINUX_APP_KEY;
+function machine(host, key, work, what) {
+  const fail = (cmd) => {
+    console.error(`The ${what} build failed (${cmd}).`);
+    process.exit(1);
+  };
+  if (host === "local") {
+    return {
+      put: (file, to = path.basename(file)) => fs.copyFileSync(path.join(work, file), path.join(os.homedir(), to)),
+      get: (file) => fs.copyFileSync(path.join(os.homedir(), file), path.join(work, file)),
+      run: (command, input) => {
+        const r = spawnSync("bash", ["-c", command], {
+          cwd: os.homedir(),
+          stdio: [input === undefined ? "inherit" : "pipe", "inherit", "inherit"],
+          input,
+        });
+        if (r.status !== 0) fail(command);
+      },
+    };
+  }
   const ssh = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", ...(key ? ["-i", key] : [])];
-  const dir = process.env.JAGNAR_LINUX_APP_DIR || "jagnar-release";
-  const work = path.join(root, "src-tauri/target/linux-app");
-  fs.mkdirSync(work, { recursive: true });
-  // Paths relative to the folder they are in: tar and scp read "E:\..." as a host called E.
-  const files = execSync("git ls-files -co --exclude-standard", { cwd: root, encoding: "utf8" })
-    .split(/\r?\n/)
-    .filter((p) => p && fs.existsSync(path.join(root, p)));
-  fs.writeFileSync(path.join(work, "files.txt"), files.join("\n") + "\n");
-  execSync("tar -czf src-tauri/target/linux-app/source.tar.gz -T src-tauri/target/linux-app/files.txt", {
-    cwd: root,
-    stdio: "inherit",
-  });
   const run = (cmd, args, input) => {
     const r = spawnSync(cmd, args, {
       cwd: work,
       stdio: [input === undefined ? "inherit" : "pipe", "inherit", "inherit"],
       input,
     });
-    if (r.status !== 0) {
-      console.error(`The Linux app build failed (${cmd} ${args.at(-1)}).`);
-      process.exit(1);
-    }
+    if (r.status !== 0) fail(`${cmd} ${args.at(-1)}`);
   };
-  run("scp", [...ssh, "source.tar.gz", `${host}:jagnar-release-source.tar.gz`]);
+  return {
+    put: (file, to = path.basename(file)) => run("scp", [...ssh, file, `${host}:${to}`]),
+    get: (file) => run("scp", [...ssh, `${host}:${file}`, file]),
+    run: (command, input) => run("ssh", [...ssh, host, command], input),
+  };
+}
+
+/** This tree as it is now (version included), packed as `<work>/source.tar.gz` for a build machine. */
+function sourceTarball(work) {
+  fs.mkdirSync(work, { recursive: true });
+  // Paths relative to the folder they are in: tar and scp read "E:\..." as a host called E.
+  const files = execSync("git ls-files -co --exclude-standard", { cwd: root, encoding: "utf8" })
+    .split(/\r?\n/)
+    .filter((p) => p && fs.existsSync(path.join(root, p)));
+  fs.writeFileSync(path.join(work, "files.txt"), files.join("\n") + "\n");
+  const rel = path.relative(root, work).split(path.sep).join("/");
+  // COPYFILE_DISABLE: a Mac's tar would add "._" files of extended attributes to the tree.
+  execSync(`tar -czf ${rel}/source.tar.gz -T ${rel}/files.txt`, {
+    cwd: root,
+    stdio: "inherit",
+    env: { ...process.env, COPYFILE_DISABLE: "1" },
+  });
+}
+
+/**
+ * Builds the Windows installer and master on `host` (a Windows machine with OpenSSH) from this tree and answers both
+ * brought back here, not yet signed: the update key never leaves this computer.
+ */
+function windowsApp(host, version, name) {
+  const work = path.join(root, "src-tauri/target/windows-app");
+  sourceTarball(work);
+  const dir = process.env.JAGNAR_WINDOWS_APP_DIR || "jagnar-release";
+  // PowerShell on the build machine: the tree unpacked over the last one (node_modules and target kept), packages
+  // again only when package-lock.json changed, then the installer (its master is built with it).
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    `$d = Join-Path $HOME '${dir}'`,
+    "New-Item -ItemType Directory -Force $d | Out-Null",
+    'tar -xzf "$HOME\\jagnar-release-source.tar.gz" -C $d',
+    "if ($LASTEXITCODE) { exit 1 }",
+    "Set-Location $d",
+    "$lock = (Get-FileHash package-lock.json).Hash",
+    "if (!(Test-Path node_modules) -or ((Get-Content .lock-hash -ErrorAction SilentlyContinue) -ne $lock)) {",
+    "  npm ci; if ($LASTEXITCODE) { exit 1 }; Set-Content .lock-hash $lock",
+    "}",
+    "$env:CARGO_BUILD_JOBS = '4'",
+    "npx tauri build --bundles nsis",
+    "if ($LASTEXITCODE) { exit 1 }",
+    `Copy-Item "src-tauri\\target\\release\\bundle\\nsis\\${name}" "$HOME\\${name}" -Force`,
+    'Copy-Item "src-tauri\\target\\release\\jagnar-master.exe" "$HOME\\jagnar-master-windows.exe" -Force',
+    `if (-not ((& "$HOME\\jagnar-master-windows.exe" version) -match '${version.replaceAll(".", "\\.")}')) { exit 1 }`,
+  ].join("\r\n");
+  fs.writeFileSync(path.join(work, "jagnar-build.ps1"), script + "\r\n");
+  const m = machine(host, process.env.JAGNAR_WINDOWS_APP_KEY, work, "Windows app");
+  m.put("source.tar.gz", "jagnar-release-source.tar.gz");
+  m.put("jagnar-build.ps1");
+  m.run("powershell -NoProfile -ExecutionPolicy Bypass -File jagnar-build.ps1");
+  m.get(name);
+  m.get("jagnar-master-windows.exe");
+  return { installer: path.join(work, name), master: path.join(work, "jagnar-master-windows.exe") };
+}
+
+/**
+ * Builds the Linux app on `host` from this tree (its files as they are now, version included) and answers the
+ * tarball brought back here (jagnar, jagnar-master and the icon), not yet signed.
+ */
+function linuxApp(host, version, name) {
+  const dir = process.env.JAGNAR_LINUX_APP_DIR || "jagnar-release";
+  const work = path.join(root, "src-tauri/target/linux-app");
+  sourceTarball(work);
+  const m = machine(host, process.env.JAGNAR_LINUX_APP_KEY, work, "Linux app");
+  m.put("source.tar.gz", "jagnar-release-source.tar.gz");
   // On the build machine: the tree unpacked over the last one (its node_modules and target kept, so it builds only
   // what changed), packages installed again only when package-lock.json changed, then the app and its master.
   const script = [
@@ -206,44 +302,26 @@ function linuxApp(host, version, name) {
     `tar -czf "$HOME/${name}" -C out jagnar jagnar-master jagnar.png`,
     `out/jagnar-master version | grep -q "${version}"`,
   ].join("\n");
-  run("ssh", [...ssh, host, "bash -s"], script + "\n");
-  run("scp", [...ssh, `${host}:${name}`, name]);
+  m.run("bash -s", script + "\n");
+  m.get(name);
   return path.join(work, name);
 }
 
 /**
- * MU2: builds the Mac app on `host` from this tree and answers the tarball brought back here (Jagnar.app), not yet
- * signed. JAGNAR_MAC_APP_KEY: its ssh key; JAGNAR_MAC_APP_DIR: the build folder there (else ~/jagnar-release).
+ * MU2: builds the Mac app on `host` ("local": this Mac) from this tree and answers the tarball brought back here
+ * (Jagnar.app), not yet signed. JAGNAR_MAC_APP_KEY: its ssh key; JAGNAR_MAC_APP_DIR: the build folder there (else
+ * ~/jagnar-release; a clean copy of the tree, also on this Mac, so a release never builds from a working tree's
+ * leftovers).
  */
 function macApp(host, version, name) {
-  const key = process.env.JAGNAR_MAC_APP_KEY;
-  const ssh = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", ...(key ? ["-i", key] : [])];
   const dir = process.env.JAGNAR_MAC_APP_DIR || "jagnar-release";
   const work = path.join(root, "src-tauri/target/mac-app");
-  fs.mkdirSync(work, { recursive: true });
-  const files = execSync("git ls-files -co --exclude-standard", { cwd: root, encoding: "utf8" })
-    .split(/\r?\n/)
-    .filter((p) => p && fs.existsSync(path.join(root, p)));
-  fs.writeFileSync(path.join(work, "files.txt"), files.join("\n") + "\n");
-  execSync("tar -czf src-tauri/target/mac-app/source.tar.gz -T src-tauri/target/mac-app/files.txt", {
-    cwd: root,
-    stdio: "inherit",
-  });
-  const run = (cmd, args, input) => {
-    const r = spawnSync(cmd, args, {
-      cwd: work,
-      stdio: [input === undefined ? "inherit" : "pipe", "inherit", "inherit"],
-      input,
-    });
-    if (r.status !== 0) {
-      console.error(`The Mac app build failed (${cmd} ${args.at(-1)}).`);
-      process.exit(1);
-    }
-  };
-  // ms1: the publisher's own code-signing identity (JAGNAR_MAC_SIGNING, else %APPDATA%\Jagnar-publisher): the same
+  sourceTarball(work);
+  const m = machine(host, process.env.JAGNAR_MAC_APP_KEY, work, "Mac app");
+  // ms1: the publisher's own code-signing identity (JAGNAR_MAC_SIGNING, else the publisher folder): the same
   // certificate on every build, so macOS keeps "Always Allow" (Keychain) and privacy answers across updates; ad-hoc
-  // signatures change with every build and were asked again each time. Taken to the Mac for the build only.
-  const signing = process.env.JAGNAR_MAC_SIGNING || path.join(process.env.APPDATA ?? "", "Jagnar-publisher");
+  // signatures change with every build and were asked again each time. Taken to the build for the build only.
+  const signing = process.env.JAGNAR_MAC_SIGNING || publisherDir();
   const p12 = path.join(signing, "mac-signing.p12");
   const pass = path.join(signing, "mac-signing.pass");
   const crt = path.join(signing, "mac-signing.crt");
@@ -254,14 +332,15 @@ function macApp(host, version, name) {
   const identity = new crypto.X509Certificate(fs.readFileSync(crt)).fingerprint.replaceAll(":", "");
   fs.copyFileSync(p12, path.join(work, "mac-signing.p12"));
   fs.copyFileSync(pass, path.join(work, "mac-signing.pass"));
-  run("ssh", [...ssh, host, 'rm -rf "$HOME/jagnar-signing" && mkdir -m 700 "$HOME/jagnar-signing"']);
+  m.run('rm -rf "$HOME/jagnar-signing" && mkdir -m 700 "$HOME/jagnar-signing"');
   try {
-    run("scp", [...ssh, "mac-signing.p12", "mac-signing.pass", `${host}:jagnar-signing/`]);
+    m.put("mac-signing.p12", "jagnar-signing/mac-signing.p12");
+    m.put("mac-signing.pass", "jagnar-signing/mac-signing.pass");
   } finally {
     fs.rmSync(path.join(work, "mac-signing.p12"), { force: true });
     fs.rmSync(path.join(work, "mac-signing.pass"), { force: true });
   }
-  run("scp", [...ssh, "source.tar.gz", `${host}:jagnar-release-source.tar.gz`]);
+  m.put("source.tar.gz", "jagnar-release-source.tar.gz");
   // On the Mac: the tree unpacked over the last one (node_modules and target kept), packages again only when
   // package-lock.json changed, then Jagnar.app (the master goes into its helper app by bundle.macOS.files).
   const master = "Contents/Helpers/Jagnar Master.app/Contents/MacOS/jagnar-master";
@@ -291,11 +370,11 @@ function macApp(host, version, name) {
     // A self-signed certificate is its own root: the requirement reads certificate root = H"<its sha1>".
     `codesign -d -r- "$b/Jagnar.app" 2>&1 | grep -qi 'certificate root = H"${identity}"'`,
     `codesign -d -r- "$b/Jagnar.app/Contents/Helpers/Jagnar Master.app" 2>&1 | grep -qi 'certificate root = H"${identity}"'`,
-    `tar -czf "$HOME/${name}" -C "$b" Jagnar.app`,
+    `COPYFILE_DISABLE=1 tar -czf "$HOME/${name}" -C "$b" Jagnar.app`,
     `"$b/Jagnar.app/${master}" version | grep -q "${version}"`,
   ].join("\n");
-  run("ssh", [...ssh, host, "bash -s"], script + "\n");
-  run("scp", [...ssh, `${host}:${name}`, name]);
+  m.run("bash -s", script + "\n");
+  m.get(name);
   return path.join(work, name);
 }
 

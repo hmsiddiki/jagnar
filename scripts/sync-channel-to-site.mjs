@@ -23,10 +23,11 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { channelDir as channelFolder, channelUrl } from "./publisher.mjs";
 
 const dry = process.argv.includes("--dry-run");
-const channelDir = process.env.JAGNAR_UPDATES_DIR || "E:/Wnmp/nginx-bins/default/www/jagnar-updates/dev";
-const oldBase = process.env.JAGNAR_UPDATES_URL || "https://qlopy.top/jagnar-updates/dev";
+const channelDir = channelFolder();
+const oldBase = channelUrl;
 const siteBase = "https://download.jagnar.com/releases";
 const host = process.env.JAGNAR_SITE_HOST || "root@relay.jagnar.com";
 const key = process.env.JAGNAR_SITE_KEY || path.join(os.homedir(), ".ssh", "vps_key");

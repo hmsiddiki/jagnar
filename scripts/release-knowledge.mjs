@@ -8,7 +8,7 @@
 // 3. The baseline with the new knowledge: the run scenarios and knowledge tests run with its smart responses
 //    (JAGNAR_TEST_KNOWLEDGE); a release that makes them fail is refused.
 // 4. Signs it on this computer (the key never leaves it: JAGNAR_KNOWLEDGE_KEY, else
-//    %APPDATA%\Jagnar-publisher\knowledge.key) and checks the signature against the key built into Jagnar.
+//    the publisher folder's knowledge.key, scripts/publisher.mjs) and checks the signature against the key built into Jagnar.
 // 5. Keeps the signed copy in the workspace (released/knowledge-<version>.json + .sig); a dry run keeps nothing.
 // 6. Puts knowledge2.json + .sig on download.jagnar.com (each checked by SHA-256 from outside) and the short
 //    "what's new" post on jagnar.com (category Knowledge). --dry-run stops before this step.
@@ -20,6 +20,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { publisherFile } from "./publisher.mjs";
 
 const args = process.argv.slice(2);
 const dry = args.includes("--dry-run");
@@ -29,8 +30,7 @@ if (!brain || !fs.existsSync(path.join(brain, "release.json"))) {
   process.exit(1);
 }
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Z]:)/i, "$1")), "..");
-const keyFile =
-  process.env.JAGNAR_KNOWLEDGE_KEY || path.join(process.env.APPDATA ?? "", "Jagnar-publisher", "knowledge.key");
+const keyFile = publisherFile("JAGNAR_KNOWLEDGE_KEY", "knowledge.key");
 const host = process.env.JAGNAR_SITE_HOST || "root@relay.jagnar.com";
 const sshKey = process.env.JAGNAR_SITE_KEY || path.join(os.homedir(), ".ssh", "vps_key");
 const downloadDir = "/var/www/download.jagnar.com/web/releases";
