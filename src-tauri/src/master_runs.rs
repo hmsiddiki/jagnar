@@ -649,6 +649,10 @@ impl Master {
                     let env = self.run_env(&pid)?;
                     let _ = crate::plan::v2::start::plan_of(&env.db, &env, &file);
                 }
+                // With runner v2 off the run goes to v1, so no plan is a v2 plan here (even one imported before).
+                if !runner_v2_on(&self.db) {
+                    return Ok(json!({"plan": false, "form": null}));
+                }
                 let Some(plan) =
                     v2db::plan_find(&self.db, &pid, &file).map_err(|e| e.to_string())?
                 else {
@@ -830,7 +834,7 @@ impl Master {
     }
 }
 
-/// Whether this machine's settings send plan runs to runner v2 (`runner_v2`, off by default).
+/// Whether this machine's settings send plan runs to runner v2 (`runner_v2`, on by default; false: the v1 runner).
 pub(super) fn runner_v2_on(db: &crate::store::Db) -> bool {
     crate::settings::get_all(db).is_ok_and(|s| crate::plan::v2::run::on(&s))
 }
@@ -1023,7 +1027,9 @@ mod tests {
     #[test]
     fn with_runner_v2_on_a_plan_run_goes_to_v2_once_imported_and_its_copy_waits_for_the_owner() {
         let (_data, m) = master();
-        assert!(!runner_v2_on(&m.db), "off by default: v1 as before");
+        assert!(runner_v2_on(&m.db), "on by default (step 33)");
+        set_v2(&m, false);
+        assert!(!runner_v2_on(&m.db), "false sends runs to v1");
         set_v2(&m, true);
 
         let holder = tempfile::tempdir().unwrap();

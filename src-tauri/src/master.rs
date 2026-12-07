@@ -5885,6 +5885,8 @@ mod tests {
         )
         .unwrap();
         let m = Master::open(data.path()).unwrap().shared();
+        // The v1 runner's path (kept one release behind the setting since step 33).
+        call(&m, "settings_set", json!({"values": {"runner_v2": false}})).unwrap();
         let p = call(
             &m,
             "projects_add",
@@ -6151,6 +6153,8 @@ mod tests {
         std::fs::create_dir_all(&project).unwrap();
         std::fs::write(project.join("PLAN.md"), "# Plan\n\n- [x] **1. Done**\n").unwrap();
         let m = Master::open(data.path()).unwrap().shared();
+        // The v1 runner's path (kept one release behind the setting since step 33).
+        call(&m, "settings_set", json!({"values": {"runner_v2": false}})).unwrap();
         let p = call(
             &m,
             "projects_add",

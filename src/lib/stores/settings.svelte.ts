@@ -77,6 +77,9 @@ export interface Settings {
   startOfferOff: boolean;
   /** The run questions' chat reads its lines out loud (the speaker button in Before the run and the Inbox). */
   readRunQuestions: boolean;
+  /** Plan runs go to runner v2 (on by default since PLAN-RUNNER-V2 step 33); false: the old runner, kept one release.
+   * The machine's own key, read by its core. */
+  runner_v2: boolean;
   /** Questions in the Inbox read themselves aloud (the one in view), owner 2026-12-03; off by default. */
   readInboxQuestions: boolean;
   /** T2: a reminder that comes is said aloud on This PC (needs the voice assistant on); on by default. */
@@ -277,6 +280,7 @@ const DEFAULTS: Settings = {
   monthlyBudgetUsd: 0,
   startOfferOff: false,
   readRunQuestions: false,
+  runner_v2: true,
   readInboxQuestions: false,
   readReminders: true,
   setupOffer: "",
@@ -440,6 +444,7 @@ export function parseSettings(json: string | null): Settings {
     }
   if (typeof raw.startOfferOff === "boolean") s.startOfferOff = raw.startOfferOff;
   if (typeof raw.readRunQuestions === "boolean") s.readRunQuestions = raw.readRunQuestions;
+  if (typeof raw.runner_v2 === "boolean") s.runner_v2 = raw.runner_v2;
   if (typeof raw.readInboxQuestions === "boolean") s.readInboxQuestions = raw.readInboxQuestions;
   if (typeof raw.readReminders === "boolean") s.readReminders = raw.readReminders;
   if (raw.setupOffer === "no" || raw.setupOffer === "done") s.setupOffer = raw.setupOffer;

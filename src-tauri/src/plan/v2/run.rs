@@ -34,18 +34,19 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// The setting that sends plan runs to runner v2 (off by default; v1 stays the default path).
+/// The setting that sends plan runs to runner v2 (on by default since PLAN-RUNNER-V2 step 33; false sends them to
+/// the v1 runner, kept one release behind this setting).
 pub const SETTING: &str = "runner_v2";
 
 /// The timeline line with the results of the plan's own Done-when checks at the end of a run.
 pub const PLAN_CHECKS_EVENT: &str = "plan_checks";
 
-/// Whether the machine's settings send plan runs to runner v2. Off unless set to true.
+/// Whether the machine's settings send plan runs to runner v2. On unless set to false.
 pub fn on(settings: &Map<String, Value>) -> bool {
     settings
         .get(SETTING)
         .and_then(Value::as_bool)
-        .unwrap_or(false)
+        .unwrap_or(true)
 }
 
 /// How a v2 run works: where, with which agent setup, and the session's server.

@@ -297,6 +297,9 @@ fn with_runner_v2_on_the_start_form_imports_a_new_markdown_plan_so_the_form_show
     let w = world();
     std::fs::write(w._project.path().join("NEW-PLAN.md"), PLAN).unwrap();
     let args = json!({"projectId": w.pid, "file": "NEW-PLAN.md"});
+    let mut off_setting = serde_json::Map::new();
+    off_setting.insert(crate::plan::v2::run::SETTING.into(), json!(false));
+    crate::settings::set_many(&w.m.db, &off_setting).unwrap();
     let off = call(&w, "plan_run_start_form", args.clone()).unwrap();
     assert_eq!(
         off["plan"], false,
@@ -318,7 +321,7 @@ fn with_runner_v2_on_the_start_form_imports_a_new_markdown_plan_so_the_form_show
         .unwrap();
     assert_eq!(v2db::steps(&w.m.db, plan.id).unwrap().len(), 2);
     // Asked again, it is the same plan, not a second import.
-    call(&w, "plan_run_start_form", args).unwrap();
+    call(&w, "plan_run_start_form", args.clone()).unwrap();
     assert_eq!(
         v2db::plan_find(&w.m.db, &w.pid, "NEW-PLAN.md")
             .unwrap()
@@ -326,6 +329,12 @@ fn with_runner_v2_on_the_start_form_imports_a_new_markdown_plan_so_the_form_show
             .id,
         plan.id
     );
+    // Switched off again (the v1 runner, kept one release since step 33): the imported plan is no v2 plan to the
+    // window either, so it offers v1's check and not a form the v1 run would not read.
+    crate::settings::set_many(&w.m.db, &off_setting).unwrap();
+    let back = call(&w, "plan_run_start_form", args.clone()).unwrap();
+    assert_eq!(back["plan"], false, "{back}");
+    crate::settings::set_many(&w.m.db, &on).unwrap();
 
     // A file that is not there is no plan, and no error.
     let none = call(

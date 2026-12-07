@@ -484,6 +484,13 @@
   let checkFirst = $state(true);
   // Runner v2: the plan's start form is its one check before the run, so the v1 check is not offered beside it.
   let v2Plan = $state(false);
+  /** Bumped once the runner switch reached the machine: the start form asks the core again (v2 plan or not). */
+  let runnerSwitched = $state(0);
+  async function setRunnerV2(on: boolean) {
+    settings.set("runner_v2", on);
+    await settings.flushed();
+    runnerSwitched++;
+  }
   const useCheck = $derived(checkFirst && !v2Plan);
   let checking = $state(false);
   let check = $state<Preflight | null>(null);
@@ -1368,8 +1375,19 @@
         </p>
       {/if}
     </div>
+    <!-- Runner v2 (on by default since step 33); the old runner stays one release behind this switch. -->
+    <label class="check">
+      <input
+        type="checkbox"
+        checked={settings.value.runner_v2}
+        onchange={(e) => void setRunnerV2(e.currentTarget.checked)}
+      />
+      Runner v2: one start form, and the runner checks every step itself (untick for the old runner, kept until the next release)
+    </label>
     <!-- Runner v2: the one start form of a v2 plan (shows nothing for any other plan). -->
-    <StartForm {project} {file} agentId={provider.id} model={checkUses} bind:isV2={v2Plan} />
+    {#key runnerSwitched}
+      <StartForm {project} {file} agentId={provider.id} model={checkUses} bind:isV2={v2Plan} />
+    {/key}
     {#if check}
       <div class="check-list">
         <strong>Before the run</strong>

@@ -347,9 +347,11 @@ fn a_secret_in_the_diff_fails_the_step_at_stage_c() {
 }
 
 #[test]
-fn the_setting_is_off_by_default() {
-    assert!(!on(&Map::new()));
+fn the_setting_is_on_by_default() {
+    assert!(on(&Map::new()), "on by default since step 33");
     let mut m = Map::new();
+    m.insert(SETTING.into(), json!(false));
+    assert!(!on(&m), "false sends runs to v1");
     m.insert(SETTING.into(), json!(true));
     assert!(on(&m));
 }
