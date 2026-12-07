@@ -623,8 +623,16 @@ impl Master {
             // signature. A plan with no v2 rows answers {"plan": false} and the window shows nothing.
             "plan_run_start_form" => {
                 use crate::plan::v2::{db as v2db, startform};
+                let file = s(args, "file");
+                // With runner v2 on, a Markdown plan becomes a v2 plan here, so its start form shows before the
+                // first run (it was imported only when the run started, and that run went without a form). A file
+                // that cannot be read stays no plan.
+                if runner_v2_on(&self.db) && !file.is_empty() {
+                    let env = self.run_env(&pid)?;
+                    let _ = crate::plan::v2::start::plan_of(&env.db, &env, &file);
+                }
                 let Some(plan) =
-                    v2db::plan_find(&self.db, &pid, &s(args, "file")).map_err(|e| e.to_string())?
+                    v2db::plan_find(&self.db, &pid, &file).map_err(|e| e.to_string())?
                 else {
                     return Ok(json!({"plan": false, "form": null}));
                 };

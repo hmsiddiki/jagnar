@@ -287,3 +287,52 @@ fn the_chat_keeps_to_its_project_and_never_works_beside_a_run() {
     tx.send(()).unwrap();
     assert_eq!(v2db::blocker_get(&w.m.db, b.id).unwrap().status, "open");
 }
+
+/// Found before the Mac live proof (step 31): with runner v2 on, a Markdown plan was imported only when its run started,
+/// so the window's start form (shown only for a v2 plan) never showed before the first run and that run went without
+/// one. Asking for the start form now imports the plan; with the setting off, nothing is imported.
+#[test]
+fn with_runner_v2_on_the_start_form_imports_a_new_markdown_plan_so_the_form_shows_before_the_first_run()
+ {
+    let w = world();
+    std::fs::write(w._project.path().join("NEW-PLAN.md"), PLAN).unwrap();
+    let args = json!({"projectId": w.pid, "file": "NEW-PLAN.md"});
+    let off = call(&w, "plan_run_start_form", args.clone()).unwrap();
+    assert_eq!(
+        off["plan"], false,
+        "runner v2 off: the plan stays a v1 plan"
+    );
+    assert!(
+        v2db::plan_find(&w.m.db, &w.pid, "NEW-PLAN.md")
+            .unwrap()
+            .is_none()
+    );
+
+    let mut on = serde_json::Map::new();
+    on.insert(crate::plan::v2::run::SETTING.into(), json!(true));
+    crate::settings::set_many(&w.m.db, &on).unwrap();
+    let r = call(&w, "plan_run_start_form", args.clone()).unwrap();
+    assert_eq!(r["plan"], true, "{r}");
+    let plan = v2db::plan_find(&w.m.db, &w.pid, "NEW-PLAN.md")
+        .unwrap()
+        .unwrap();
+    assert_eq!(v2db::steps(&w.m.db, plan.id).unwrap().len(), 2);
+    // Asked again, it is the same plan, not a second import.
+    call(&w, "plan_run_start_form", args).unwrap();
+    assert_eq!(
+        v2db::plan_find(&w.m.db, &w.pid, "NEW-PLAN.md")
+            .unwrap()
+            .unwrap()
+            .id,
+        plan.id
+    );
+
+    // A file that is not there is no plan, and no error.
+    let none = call(
+        &w,
+        "plan_run_start_form",
+        json!({"projectId": w.pid, "file": "GONE.md"}),
+    )
+    .unwrap();
+    assert_eq!(none["plan"], false);
+}
