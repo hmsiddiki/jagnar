@@ -132,14 +132,14 @@ fn render_brief(db: &Db, plan_id: i64, out: &mut Vec<String>) -> db::Res<()> {
 pub fn render(db: &Db, plan_id: i64) -> db::Res<String> {
     enum Item {
         Text(db::TextBlock),
-        Step(Step),
+        Step(Box<Step>),
     }
     let mut items: Vec<(i64, Item)> = db::texts(db, plan_id)?.into_iter().map(|t| (t.ord, Item::Text(t))).collect();
     items.extend(
         db::steps(db, plan_id)?
             .into_iter()
             .filter(|s| !s.archived)
-            .map(|s| (s.ord, Item::Step(s))),
+            .map(|s| (s.ord, Item::Step(Box::new(s)))),
     );
     items.sort_by_key(|(ord, _)| *ord);
 
@@ -226,6 +226,7 @@ mod tests {
 
     const PLAN: &str = "# Release tool\n\nIntro line.\n\n## A. Settings\n\n- [x] **11. Make the table**\n  - Done 2026-12-01: table made\n- [ ] **12. Save the release settings** (settings page)\n  - Goal: the form stores its values\n    1. values saved in qrt_settings\n    2. shown after a reload\n  - Validate: `php vendor/bin/phpunit tests/SettingsTest.php` passes with at least 3 tests\n  - Allowed: host qpfixbase.local (read and write)\n  - Design: PHP under WNMP\n  - Edit settings.php\n  - Needs: 11\n  - Model: claude-sonnet-5-5\n- [!] **12a. Sub step**\n\nA note between steps.\n\n## B. Later\n\n- [ ] **13. Last**\n";
 
+    #[allow(clippy::type_complexity)]
     fn key(text: &str) -> Vec<(Option<String>, String, tasklist::StepStatus, Vec<String>, Option<String>)> {
         tasklist::parse_plan(text)
             .steps

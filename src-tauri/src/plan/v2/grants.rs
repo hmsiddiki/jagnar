@@ -180,14 +180,13 @@ impl Gate {
             }
             "Read" | "Glob" | "Grep" | "LS" | "NotebookRead" | "TodoWrite" | "WebSearch" | "WebFetch" | "ToolSearch"
             | "Task" | "Agent" => {
-                if let Some(f) = input["file_path"].as_str() {
-                    if is_secret(f) && !self.inside_root(f) {
+                if let Some(f) = input["file_path"].as_str()
+                    && is_secret(f) && !self.inside_root(f) {
                         return self.need_or_grant(
                             &Op { kind: Kind::Path, target: f.into(), action: Action::Read, host: None },
                             f,
                         );
                     }
-                }
                 Decision::Allow("reading".into())
             }
             t if t.starts_with("mcp__jagnar") && t != "mcp__jagnar__screen_act" => Decision::Allow("runner tool".into()),
@@ -485,13 +484,11 @@ fn split_host(t: &str) -> (String, Option<String>) {
     if let Some((a, h)) = t.rsplit_once(" on ") {
         return (a.trim().to_string(), Some(h.trim().to_string()));
     }
-    if !t.contains("://") && !t.starts_with('/') {
-        if let Some((a, h)) = t.rsplit_once('@') {
-            if !a.is_empty() && !h.is_empty() && !h.contains('/') {
+    if !t.contains("://") && !t.starts_with('/')
+        && let Some((a, h)) = t.rsplit_once('@')
+            && !a.is_empty() && !h.is_empty() && !h.contains('/') {
                 return (a.to_string(), Some(h.to_string()));
             }
-        }
-    }
     (t.trim().to_string(), None)
 }
 
@@ -610,18 +607,16 @@ pub fn grants_from_words(text: &str) -> Vec<(String, String, String)> {
             rest.truncate(i);
         }
         let mut kind = None;
-        if let Some(first) = rest.first() {
-            if let Some(k) = Kind::parse(first) {
+        if let Some(first) = rest.first()
+            && let Some(k) = Kind::parse(first) {
                 kind = Some(k);
                 rest.remove(0);
             }
-        }
-        if let Some(last) = rest.last() {
-            if let Some(k) = Kind::parse(last) {
+        if let Some(last) = rest.last()
+            && let Some(k) = Kind::parse(last) {
                 kind = kind.or(Some(k));
                 rest.pop();
             }
-        }
         let target = rest.join(" ");
         let target = target.trim_matches(['`', '"', '\'', '.']).to_string();
         let (kind, target, host) = if target.is_empty() {

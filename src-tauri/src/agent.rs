@@ -584,8 +584,8 @@ fn by_hook(
         .to_string();
         return (line, Some(note));
     }
-    if request["callback_id"] == RULES_HOOK && input["hook_event_name"] == "PreToolUse" {
-        if let Some((allow, message)) = v2_answer(refused, session_id, tool, tool_input) {
+    if request["callback_id"] == RULES_HOOK && input["hook_event_name"] == "PreToolUse"
+        && let Some((allow, message)) = v2_answer(refused, session_id, tool, tool_input) {
             let decision = if allow { "allow" } else { "deny" };
             let output = json!({"hookSpecificOutput": {"hookEventName": "PreToolUse",
                 "permissionDecision": decision, "permissionDecisionReason": message}});
@@ -599,7 +599,6 @@ fn by_hook(
             });
             return (line, note);
         }
-    }
     let verdict =
         if request["callback_id"] == RULES_HOOK && input["hook_event_name"] == "PreToolUse" {
             rule_verdict(policies, refused, session_id, tool, tool_input, true)

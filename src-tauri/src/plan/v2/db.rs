@@ -768,6 +768,7 @@ fn event_row(r: &Row) -> Res<Event> {
 const EVENT_COLS: &str = "id, plan_id, run_id, step_id, at, actor, event, reason, data";
 
 /// One line of the timeline: every state change has one, with who did it and why.
+#[allow(clippy::too_many_arguments)]
 pub fn timeline_add(
     db: &Db,
     plan_id: i64,

@@ -149,11 +149,10 @@ impl Parsed {
     pub fn hosts(&self) -> Vec<String> {
         let mut v: Vec<String> = Vec::new();
         for o in &self.ops {
-            if let Some(h) = &o.host {
-                if !v.contains(h) {
+            if let Some(h) = &o.host
+                && !v.contains(h) {
                     v.push(h.clone());
                 }
-            }
         }
         v
     }
@@ -595,11 +594,10 @@ impl Parser {
                 }
                 Tok::Op(">&") => {
                     // `2>&1`, `>&2`: descriptors, not files (a word that is no number is a file).
-                    if let Some(Tok::W(f)) = toks.next() {
-                        if !f.chars().all(|c| c.is_ascii_digit() || c == '-') {
+                    if let Some(Tok::W(f)) = toks.next()
+                        && !f.chars().all(|c| c.is_ascii_digit() || c == '-') {
                             pipeline.last_mut().unwrap().writes.push(f);
                         }
-                    }
                 }
                 Tok::Op("<") => {
                     if let Some(Tok::W(f)) = toks.next() {
@@ -1122,11 +1120,10 @@ impl Parser {
         if urls.is_empty() {
             self.unknown("curl with no address");
         }
-        if let Some(f) = opt_value(args, &["-o", "--output"]) {
-            if f != "-" && f != "/dev/null" {
+        if let Some(f) = opt_value(args, &["-o", "--output"])
+            && f != "-" && f != "/dev/null" {
                 self.op(Op::new(Kind::Path, f, Action::Write));
             }
-        }
         if has(args, &["-O", "--remote-name"]) {
             for u in &urls {
                 let name = u.rsplit('/').next().unwrap_or("download").to_string();
@@ -1610,11 +1607,10 @@ impl Parser {
         let long_create = has(args, &["--create"]);
         let long_extract = has(args, &["--extract", "--get"]);
         if flags.contains('c') || long_create || flags.contains('r') || flags.contains('u') {
-            if let Some(f) = &file {
-                if f != "-" {
+            if let Some(f) = &file
+                && f != "-" {
                     self.op(Op::new(Kind::Path, f.clone(), Action::Write));
                 }
-            }
         } else if flags.contains('x') || long_extract {
             if let Some(f) = &file {
                 self.op(Op::new(Kind::Path, f.clone(), Action::Read));
