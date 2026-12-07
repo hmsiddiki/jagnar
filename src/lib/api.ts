@@ -436,6 +436,8 @@ export const api = {
     listAll: (projectId: string) => invoke<{ files: string[]; truncated: boolean }>("files_list_all", { projectId }),
     /** Every Markdown file, ignore rules or not (task lists can sit in any folder). */
     markdown: (projectId: string) => invoke<string[]>("files_markdown", { projectId }),
+    /** The plans among them, found on the master (PLAN-LIVE-VIEW step 5); older masters do not know it. */
+    plans: (projectId: string) => invoke<string[]>("files_plans", { projectId }),
     /** Files modified since a moment (ms since 1970): what a plan step changed. */
     changedSince: (projectId: string, sinceMs: number) =>
       invoke<string[]>("files_changed_since", { projectId, sinceMs: Math.floor(sinceMs) }),
@@ -448,6 +450,18 @@ export const api = {
     logAppend: (projectId: string, path: string, text: string) =>
       invoke<void>("files_log_append", { projectId, path, text }),
     read: (projectId: string, path: string) => invoke<FileContent>("files_read", { projectId, path }),
+    /**
+     * A file read again (PLAN-LIVE-VIEW step 5): null while it is still the version with `hash`, whose text the
+     * master then does not send again (an older master sends it; the hash says the same).
+     */
+    readIfChanged: async (projectId: string, path: string, hash: string): Promise<FileContent | null> => {
+      const r = await invoke<FileContent | { hash: string; same: true }>("files_read", {
+        projectId,
+        path,
+        unlessHash: hash || null,
+      });
+      return "same" in r || (hash && r.hash === hash) ? null : r;
+    },
     /** s3: changes in the project folder made outside Jagnar, as they happen (older masters refuse it). */
     watch: (projectId: string, onEvent: Channel<FileChanges>) => invoke<void>("files_watch", { projectId, onEvent }),
     readPart: (projectId: string, path: string, offset: number) =>
@@ -780,10 +794,11 @@ export const api = {
       ),
     save: (projectId: string, id: string, file: string, status: string, data: string) =>
       invoke<void>("runs_save", { projectId, id, file, status, data }),
-    list: (projectId: string) =>
+    /** A project's newest runs; `file` and `limit` narrow them (an older master gives its last 50 of all files). */
+    list: (projectId: string, at: { file?: string; limit?: number } = {}) =>
       invoke<{ id: string; file: string; status: string; data: string; created_at: number; updated_at: number }[]>(
         "runs_list",
-        { projectId },
+        { projectId, ...at },
       ),
   },
   /** Plan runs in the core (24z R2d): the window starts them and sends the owner's asks; "jagnar-run" brings the view. */

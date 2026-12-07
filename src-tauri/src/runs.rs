@@ -46,24 +46,38 @@ pub fn save(
 }
 
 pub fn list(db: &Db, project_id: &str) -> Result<Vec<RunRecord>, String> {
+    list_of(db, project_id, None, 50)
+}
+
+/// A project's newest runs, of one plan file when `file` is given (PLAN-LIVE-VIEW step 5: the Plan view of another
+/// machine asks for its plan's last run, not 50 whole records).
+pub fn list_of(
+    db: &Db,
+    project_id: &str,
+    file: Option<&str>,
+    limit: usize,
+) -> Result<Vec<RunRecord>, String> {
     let conn = db.conn();
     let mut stmt = conn
         .prepare(
             "SELECT id, file, status, data, created_at, updated_at FROM plan_runs
-             WHERE project_id = ?1 ORDER BY updated_at DESC LIMIT 50",
+             WHERE project_id = ?1 AND (?2 IS NULL OR file = ?2) ORDER BY updated_at DESC LIMIT ?3",
         )
         .map_err(|e| e.to_string())?;
 
-    stmt.query_map([project_id], |r| {
-        Ok(RunRecord {
-            id: r.get(0)?,
-            file: r.get(1)?,
-            status: r.get(2)?,
-            data: r.get(3)?,
-            created_at: r.get(4)?,
-            updated_at: r.get(5)?,
-        })
-    })
+    stmt.query_map(
+        rusqlite::params![project_id, file, limit.clamp(1, 50) as i64],
+        |r| {
+            Ok(RunRecord {
+                id: r.get(0)?,
+                file: r.get(1)?,
+                status: r.get(2)?,
+                data: r.get(3)?,
+                created_at: r.get(4)?,
+                updated_at: r.get(5)?,
+            })
+        },
+    )
     .map_err(|e| e.to_string())?
     .collect::<Result<Vec<_>, _>>()
     .map_err(|e| e.to_string())

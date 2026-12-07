@@ -33,6 +33,8 @@
   import { monthStart } from "$lib/plan/routing";
   import { remoteAccess, usersText } from "$lib/stores/remoteAccess.svelte";
   import { shownPlace } from "$lib/remote";
+  import { relayRoad } from "$lib/machineNames";
+  import { machineRoad } from "$lib/plan/livePlan";
   import MonitorSmartphone from "@lucide/svelte/icons/monitor-smartphone";
 
   let menu = $state(false);
@@ -91,6 +93,8 @@
   let waiting = $derived(agent.sessions.filter((s) => s.status === "waiting").length);
   /** The paired machine on screen, shown in its colour so it is never mistaken for This PC (which stays plain). */
   let shownMaster = $derived(projects.machine ? masters.find(projects.machine) : undefined);
+  /** PLAN-LIVE-VIEW step 5: how the machine on screen is reached now (a paired one: directly, or by the relay). */
+  let shownRoad = $derived(shownMaster ? machineRoad(!!shownMaster.relay, masters.statusOf(shownMaster.id)) : "");
   let connected = $derived(masters.list.filter((m) => masters.statusOf(m.id).state === "on").length);
   let serverProblem = $derived(masters.list.some((m) => masters.statusOf(m.id).state === "error"));
   let diskOn = $derived(settings.value.memoryDisk.mode !== "off");
@@ -165,11 +169,12 @@
     <button
       type="button"
       class="item machine"
-      title="On screen: {displayName(shownMaster)}"
+      title="On screen: {displayName(shownMaster)}{shownRoad ? `, reached ${relayRoad(shownRoad === 'direct')}` : ''}"
       onclick={() => show("servers")}
     >
       <span class="swatch" style:background={shownMaster.color ?? "var(--qx-text-muted)"}></span>
       <span class="machine-name">{displayName(shownMaster)}</span>
+      {#if shownRoad}<span class="road" data-testid="machine-road">· {shownRoad}</span>{/if}
     </button>
   {/if}
 
@@ -538,5 +543,8 @@
     to {
       transform: rotate(360deg);
     }
+  }
+  .road {
+    color: var(--qx-text-muted);
   }
 </style>

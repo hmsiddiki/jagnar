@@ -54,6 +54,7 @@
   import { chooseModel, jobType, monthStart, type ModelStats } from "$lib/plan/routing";
   import { loadPicks, pickFor } from "$lib/plan/picks";
   import { planData } from "$lib/plan/planData.svelte";
+  import { POLL_MIN_MS, nextPollWait, planFiles } from "$lib/plan/livePlan";
   import { keptModel, loadPlanState, savePlanState, setKeptModel } from "$lib/plan/planstate";
   import BrainCircuit from "@lucide/svelte/icons/brain-circuit";
   import { formatCost } from "$lib/agent/events";
@@ -204,7 +205,7 @@
   async function discover() {
     try {
       // Any folder counts, also one the project's .gitignore leaves out (a plugin's own plan, for example).
-      const found = findTaskLists(await api.files.markdown(project.id));
+      const found = findTaskLists(await planFiles(project.id));
       // Same list: nothing to change (opening the list must not redraw it under the pointer).
       if (found.join("\n") !== candidates.join("\n")) candidates = found;
       // The plan open now stays open while it is still there; a fresh project opens its saved plan.
@@ -326,29 +327,56 @@
     return false;
   }
 
-  // The list follows changes made outside the view (an agent adding steps), so it never shows an old file.
+  // The list follows changes made outside the view (an agent adding steps), so it never shows an old file. It looks
+  // every 4 s after a change, and less often while nothing changes (up to 30 s: PLAN-LIVE-VIEW step 5, another
+  // machine's plan read through the relay); an unchanged file comes back without its text.
   $effect(() => {
     if (!file) return;
-    const timer = setInterval(async () => {
-      if (document.hidden || editing !== null) return;
+    let wait = POLL_MIN_MS;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let stopped = false;
+    const next = (changed: boolean) => {
+      if (stopped) return;
+      // A run of this project at work moves the plan: it is looked at every 8 s at most.
+      const running = runner.run?.projectId === project.id && runner.run.status === "running";
+      wait = nextPollWait(wait, changed, running);
+      timer = setTimeout(look, wait);
+    };
+    const look = async () => {
+      if (document.hidden || editing !== null) return next(false);
       // A run working in a copy: its plan is the one that moves.
       const c = await api.planRun.copyNext(project.id, file).catch(() => null);
       if (c?.plan) {
         copyOf = { copy: c.copy, copyId: c.copyId };
-        if (c.plan !== text) text = c.plan;
-        return;
+        const changed = c.plan !== text;
+        if (changed) text = c.plan;
+        return next(changed);
       }
       if (copyOf) {
         copyOf = null;
         hash = "";
       }
-      const now = await api.files.read(project.id, file).catch(() => null);
-      if (now && now.hash !== hash) {
+      const now = await api.files.readIfChanged(project.id, file, hash).catch(() => null);
+      if (now) {
         text = now.text;
         hash = now.hash;
       }
-    }, 4000);
-    return () => clearInterval(timer);
+      next(!!now);
+    };
+    // Back on the window, or a run working: look again soon.
+    const soon = () => {
+      if (document.hidden || stopped) return;
+      clearTimeout(timer);
+      wait = POLL_MIN_MS;
+      timer = setTimeout(look, 300);
+    };
+    timer = setTimeout(look, wait);
+    document.addEventListener("visibilitychange", soon);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", soon);
+    };
   });
 
   // f8: with no plan found, look again when a chat of this project stops working (the agent may have written one,

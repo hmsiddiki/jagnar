@@ -173,6 +173,25 @@ pub fn markdown_files(root: &Path) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// The plans among a project's Markdown files (PLAN-LIVE-VIEW step 5): names with "plan", "todo", "roadmap" or
+/// "task list" in them, archives left out; the window sends far fewer names over a link than every Markdown file.
+pub fn plan_files(root: &Path) -> Result<Vec<String>, String> {
+    Ok(markdown_files(root)?
+        .into_iter()
+        .filter(|p| {
+            let name = p.rsplit('/').next().unwrap_or(p).to_lowercase();
+            let plain: String = name
+                .chars()
+                .filter(|c| !matches!(c, '-' | '_' | ' '))
+                .collect();
+            !name.ends_with(".archive.md")
+                && ["plan", "todo", "roadmap", "tasklist"]
+                    .iter()
+                    .any(|w| plain.contains(w))
+        })
+        .collect())
+}
+
 /// Every file Jagnar works with: the project's own (by its ignore rules), then those of hidden nested repositories.
 pub(crate) fn walk_files(root: &Path) -> impl Iterator<Item = ignore::DirEntry> {
     std::iter::once(root.to_path_buf())
@@ -1047,6 +1066,37 @@ mod rename_tests {
         let found = search(p, "amirul", false, false, 50).unwrap();
         let paths: Vec<_> = found.matches.iter().map(|m| m.path.as_str()).collect();
         assert_eq!(paths, ["plugins/shop/PLAN-D.md"]);
+    }
+
+    #[test]
+    fn only_plans_are_listed_as_plans() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        std::fs::create_dir_all(p.join("docs")).unwrap();
+        for f in [
+            "PLAN.md",
+            "PLAN.archive.md",
+            "README.md",
+            "docs/PLAN-LIVE-VIEW.md",
+            "docs/DEVELOPMENT-TASKLIST.md",
+            "docs/task_list.md",
+            "docs/Roadmap.md",
+            "TODO.md",
+            "notes.md",
+        ] {
+            std::fs::write(p.join(f), "x").unwrap();
+        }
+        assert_eq!(
+            plan_files(p).unwrap(),
+            [
+                "PLAN.md",
+                "TODO.md",
+                "docs/DEVELOPMENT-TASKLIST.md",
+                "docs/PLAN-LIVE-VIEW.md",
+                "docs/Roadmap.md",
+                "docs/task_list.md"
+            ]
+        );
     }
 
     #[test]

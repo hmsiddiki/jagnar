@@ -251,7 +251,13 @@ fn go_direct(
                     return;
                 }
                 road(false);
-                std::thread::sleep(wait);
+                // Sooner when this computer moved to another network (PLAN-LIVE-VIEW step 5).
+                crate::direct::wait_or_moved(
+                    wait,
+                    crate::relay_client::NET_LOOK,
+                    crate::direct::local_addresses,
+                    || c.closed.load(Ordering::SeqCst) || ended.load(Ordering::SeqCst),
+                );
                 if !c.closed.load(Ordering::SeqCst) && !ended.load(Ordering::SeqCst) {
                     let _ = asker.send_line(crate::direct::ASK);
                 }

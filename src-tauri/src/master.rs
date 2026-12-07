@@ -496,7 +496,14 @@ impl Master {
                 let (list, truncated) = files::list_files(&self.root(args)?)?;
                 Ok(json!({"files": list, "truncated": truncated}))
             }
-            "files_read" => to(files::read_file(&self.root(args)?, &s(args, "path"))),
+            "files_read" => {
+                let content = files::read_file(&self.root(args)?, &s(args, "path"))?;
+                // PLAN-LIVE-VIEW step 5: a reader that has this version already gets no text back again.
+                match opt(args, "unlessHash") {
+                    Some(h) if h == content.hash => Ok(json!({"hash": h, "same": true})),
+                    _ => to(Ok(content)),
+                }
+            }
             // s3: changes in the project folder made outside Jagnar, on the stream as they happen.
             "files_watch" => {
                 let root = self.root(args)?;
@@ -571,6 +578,7 @@ impl Master {
             }
             // The Plan view: the task lists, files changed during a step, and the step logs.
             "files_markdown" => to(files::markdown_files(&self.root(args)?)),
+            "files_plans" => to(files::plan_files(&self.root(args)?)),
             "files_changed_since" => {
                 let since =
                     std::time::UNIX_EPOCH + std::time::Duration::from_millis(n(args, "sinceMs"));
@@ -1566,7 +1574,12 @@ impl Master {
                     &s(args, "data"),
                 ))
             }
-            "runs_list" => to(runs::list(db, &s(args, "projectId"))),
+            "runs_list" => to(runs::list_of(
+                db,
+                &s(args, "projectId"),
+                opt(args, "file").as_deref(),
+                args["limit"].as_u64().map_or(50, |n| n as usize),
+            )),
             "runs_list_all" => to(runs::list_all(db, n(args, "limit").max(1) as usize)),
             c if c.starts_with("plan_run_") => self.plan_run(c, args, stream),
             c if c.starts_with("inbox_") => self.inbox(c, args, stream),
@@ -5093,6 +5106,56 @@ mod tests {
         assert!(
             md.as_array().unwrap().iter().any(|f| f == "PLAN-M.md"),
             "{md}"
+        );
+        // PLAN-LIVE-VIEW step 5: the plans alone, and a plan read again unchanged comes without its text.
+        assert_eq!(
+            call(&m, "files_plans", json!({"projectId": id})).unwrap(),
+            json!(["PLAN-M.md"])
+        );
+        let read = call(
+            &m,
+            "files_read",
+            json!({"projectId": id, "path": "PLAN-M.md"}),
+        )
+        .unwrap();
+        let h = read["hash"].as_str().unwrap();
+        let again = call(
+            &m,
+            "files_read",
+            json!({"projectId": id, "path": "PLAN-M.md", "unlessHash": h}),
+        )
+        .unwrap();
+        assert_eq!(again, json!({"hash": h, "same": true}));
+        let other = call(
+            &m,
+            "files_read",
+            json!({"projectId": id, "path": "PLAN-M.md", "unlessHash": "old"}),
+        )
+        .unwrap();
+        assert!(other["text"].as_str().unwrap().contains("Add cat"));
+        for (n, file) in [(1, "PLAN-M.md"), (2, "PLAN-M.md"), (3, "OTHER.md")] {
+            call(
+                &m,
+                "runs_save",
+                json!({"projectId": id, "id": format!("r{n}"), "file": file, "status": "done", "data": "{}"}),
+            )
+            .unwrap();
+        }
+        let runs = call(
+            &m,
+            "runs_list",
+            json!({"projectId": id, "file": "PLAN-M.md", "limit": 1}),
+        )
+        .unwrap();
+        assert_eq!(runs.as_array().unwrap().len(), 1);
+        assert_eq!(runs[0]["file"], "PLAN-M.md");
+        assert_eq!(
+            call(&m, "runs_list", json!({"projectId": id}))
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            3
         );
         let changed = call(
             &m,

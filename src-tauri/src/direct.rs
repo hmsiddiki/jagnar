@@ -210,6 +210,25 @@ fn read_lines(
     }
 }
 
+/// Waits `wait`, or less (PLAN-LIVE-VIEW step 5): it ends early when `addrs` (this computer's network addresses)
+/// changes, so a failed direct link is tried again soon after moving to another network, and when `stop` says the
+/// link ended. Looks every `step`.
+pub fn wait_or_moved(
+    wait: Duration,
+    step: Duration,
+    addrs: impl Fn() -> Vec<IpAddr>,
+    stop: impl Fn() -> bool,
+) {
+    let start = Instant::now();
+    let was = addrs();
+    while start.elapsed() < wait && !stop() {
+        std::thread::sleep(step.min(wait.saturating_sub(start.elapsed())));
+        if addrs() != was {
+            return;
+        }
+    }
+}
+
 /// ST1 flow 24 nb2: a direct link notices that this computer changed network (Wi-Fi to a hotspot) within a few
 /// seconds, as relay links do since d2. It waited for three quiet times (45 s) instead, and lines sent meanwhile went
 /// into a dead socket. A changed route shuts the socket, so the reader ends and the session goes on over the relay.
@@ -465,6 +484,45 @@ fn prove_master(stream: TcpStream, sessions: &dyn Sessions) -> Result<(), String
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_wait_for_another_try_ends_early_when_the_network_changes() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let looks = AtomicUsize::new(0);
+        let start = Instant::now();
+        // The addresses change at the third look.
+        wait_or_moved(
+            Duration::from_secs(30),
+            Duration::from_millis(5),
+            || {
+                let n = looks.fetch_add(1, Ordering::SeqCst);
+                vec![
+                    if n < 3 { "192.168.0.2" } else { "10.0.0.7" }
+                        .parse()
+                        .unwrap(),
+                ]
+            },
+            || false,
+        );
+        assert!(start.elapsed() < Duration::from_secs(5));
+        // Nothing changes: the whole wait, unless the link ended.
+        let start = Instant::now();
+        wait_or_moved(
+            Duration::from_millis(40),
+            Duration::from_millis(5),
+            Vec::new,
+            || false,
+        );
+        assert!(start.elapsed() >= Duration::from_millis(40));
+        let start = Instant::now();
+        wait_or_moved(
+            Duration::from_secs(30),
+            Duration::from_millis(5),
+            Vec::new,
+            || true,
+        );
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
     use super::*;
     use std::sync::mpsc::channel;
 

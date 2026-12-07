@@ -9,7 +9,7 @@
  * chats in its step sessions, and going on from a step the last run stopped at.
  */
 import { Channel } from "@tauri-apps/api/core";
-import { THIS_PC, callOn, onThisPcLinkEnd, ownerOf } from "$lib/remote";
+import { THIS_PC, callOn, onThisPcLinkEnd, ownerOf, shownMachine } from "$lib/remote";
 import { api, errorText, type AgentEvent, type Project, type RunView, type Session } from "$lib/api";
 import { modelLabel, providerById, type AgentProvider } from "$lib/agents/providers";
 import { freeDecide, ownSetup } from "./brain.svelte";
@@ -27,6 +27,9 @@ import { projects } from "./projects.svelte";
 import { gate } from "./gate.svelte";
 import { settings } from "./settings.svelte";
 import { runSessionInfo, type PlanSessionInfo } from "$lib/agent/handover";
+
+/** How long what earlier runs taught is kept before it is read again. */
+const LEARNED_KEEP_MS = 5 * 60_000;
 
 /** Where the next run goes on in an existing session (a paused step, or a chat the owner said to go on in). */
 interface Resume {
@@ -432,7 +435,7 @@ class RunnerStore {
       this.#keepPaused(this.run);
       return;
     }
-    const records = await api.runs.list(project.id).catch(() => []);
+    const records = await api.runs.list(project.id, { file, limit: 1 }).catch(() => []);
     const last = records.filter((r) => r.file === file).sort((a, b) => b.updated_at - a.updated_at)[0];
     if (!last || this.#running || this.finishing) return;
     let run: PlanRun;
@@ -710,8 +713,24 @@ class RunnerStore {
     return this.#learned();
   }
 
-  async #learned(): Promise<Map<string, ModelStats>> {
-    const records = await api.runs.listAll(300).catch(() => []);
+  /** What was learned, per machine, for a few minutes (PLAN-LIVE-VIEW step 5: 300 run records per Plan view open). */
+  #learnedKept = new Map<string, { at: number; stats: Promise<Map<string, ModelStats>> }>();
+
+  #learned(): Promise<Map<string, ModelStats>> {
+    const key = shownMachine() ?? "";
+    const kept = this.#learnedKept.get(key);
+    if (kept && Date.now() - kept.at < LEARNED_KEEP_MS) return kept.stats;
+    // A failed read (a dropped link) teaches nothing and is not kept: the next look reads again.
+    const stats: Promise<Map<string, ModelStats>> = this.#learnedNow().catch(() => {
+      if (this.#learnedKept.get(key)?.stats === stats) this.#learnedKept.delete(key);
+      return learn([], jobType);
+    });
+    this.#learnedKept.set(key, { at: Date.now(), stats });
+    return stats;
+  }
+
+  async #learnedNow(): Promise<Map<string, ModelStats>> {
+    const records = await api.runs.listAll(300);
     const runs: PlanRun[] = [];
     for (const r of records) {
       try {
