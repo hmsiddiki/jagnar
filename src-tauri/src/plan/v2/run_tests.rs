@@ -63,10 +63,14 @@ fn ready(t: &RunTools) {
         .unwrap();
 }
 
-/// The agent: what it does in each turn, given the step at work and the turn's number in its session.
+/// The agent: what it does in each turn, given the step at work and the turn's number in its session. The claims
+/// audit's small model (a read-only "plan" session) gives no answer here, so the agent's own claims are the list.
 fn agent(w: &World, f: impl Fn(&Step, &AgentCall, &Path, &RunTools) + Send + Sync + 'static) {
     let (db, root, plan) = (w.db.clone(), w.root.clone(), w.plan);
     w.env.set_agent(move |call| {
+        if call.mode == "plan" {
+            return AgentReply { cost: Some(0.0), ..Default::default() };
+        }
         let step = working(&db, plan);
         let t = tools(&db, &root, &step, call);
         f(&step, call, &root, &t);
@@ -78,6 +82,11 @@ fn run(w: &World) -> RunReport {
     let controls = Controls::default();
     let cfg = RunConfig::new(&w.root, &w.root.join("jagnar.db"), Path::new("/bin/jagnar"), RUN, "test-model");
     run_plan(&w.db, w.plan, cfg, &w.env, &controls, &mut |_| {}).unwrap()
+}
+
+/// The step sessions' requests (the claims audit's read-only questions left out).
+fn step_requests(w: &World) -> Vec<crate::plan::env::TurnRequest> {
+    w.env.requests().into_iter().filter(|r| r.mode != "plan").collect()
 }
 
 fn events(w: &World, name: &str) -> Vec<db::Event> {
@@ -120,7 +129,7 @@ fn a_three_step_plan_is_done_in_order_with_its_needs() {
     assert_eq!(events(&w, "clean_start").len(), 1);
     // Each step's session got the runner tools (its id filled in by the agent's start) and was told to start with
     // step_get and finish with step_ready.
-    let reqs = w.env.requests();
+    let reqs = step_requests(&w);
     assert_eq!(reqs.len(), 3);
     for (r, s) in reqs.iter().zip([&s1, &s3, &s2]) {
         assert_eq!(r.session_id, None);
@@ -157,7 +166,7 @@ fn a_failing_check_goes_back_to_the_same_session_and_then_passes() {
     assert_eq!(a[0].session_id, a[1].session_id);
     assert!(!a[0].fingerprint.is_empty());
 
-    let reqs = w.env.requests();
+    let reqs = step_requests(&w);
     assert_eq!(reqs.len(), 2);
     assert_eq!(reqs[1].session_id.as_deref(), Some(a[0].session_id.as_str()), "the follow-up is the same session");
     assert!(reqs[1].prompt.contains("1.txt does not contain \"right\""), "{}", reqs[1].prompt);
@@ -200,7 +209,7 @@ fn a_blocked_step_is_set_aside_and_the_next_independent_step_still_runs() {
     // The blocked step was not checked: no check ran for it.
     assert!(events(&w, "check_failed").is_empty());
     assert_eq!(events(&w, "step_set_aside").len(), 1);
-    assert_eq!(w.env.requests().len(), 2, "step 3 never started");
+    assert_eq!(step_requests(&w).len(), 2, "step 3 never started");
 }
 
 #[test]
@@ -224,7 +233,7 @@ fn a_secret_in_the_diff_fails_the_step_at_stage_c() {
     // Stage c failed, so the whole-project compare (stage d) did not run for that attempt.
     let first_secret = found[0].id;
     assert!(events(&w, "whole_project_passed").iter().all(|e| e.id > first_secret));
-    let reqs = w.env.requests();
+    let reqs = step_requests(&w);
     assert!(reqs[1].prompt.contains("settings.txt:2 (AWS access key)"), "{}", reqs[1].prompt);
     assert!(!reqs[1].prompt.contains("QWERTYUIOPASDFGH"));
     // Taken out in the same session: done.
@@ -256,6 +265,9 @@ fn agent_or(
 ) {
     let (db, root, plan) = (w.db.clone(), w.root.clone(), w.plan);
     w.env.set_agent(move |call| {
+        if call.mode == "plan" {
+            return AgentReply { cost: Some(0.0), ..Default::default() };
+        }
         let step = working(&db, plan);
         if let Some(r) = early(&step, call) {
             return r;
@@ -315,8 +327,9 @@ fn v2_a_usage_limit_waits_for_the_reset_and_the_step_is_tried_again() {
     let report = run(&w);
 
     assert_eq!(report.status, "finished", "{report:?}");
-    assert_eq!(w.env.prompts().len(), 2);
-    assert_eq!(w.env.prompts()[0].1, w.env.prompts()[1].1, "the same prompt goes again");
+    let reqs = step_requests(&w);
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(reqs[0].prompt, reqs[1].prompt, "the same prompt goes again");
     assert!(w.env.now_ms() - started >= 14 * 3_600_000, "waited {} ms", w.env.now_ms() - started);
     // The limit is no failed try: it is a wait, then the step is done.
     assert_eq!(outcomes(&w, &s), vec!["waited", "done"]);

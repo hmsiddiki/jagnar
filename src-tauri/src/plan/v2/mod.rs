@@ -5,6 +5,7 @@
 pub mod baseline;
 pub mod change;
 pub mod checks;
+pub mod claims;
 pub mod commands;
 pub mod db;
 pub mod doctor;

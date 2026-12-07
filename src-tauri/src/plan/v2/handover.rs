@@ -354,11 +354,18 @@ pub fn small_model(setup: &TurnSetup, run_model: &str) -> String {
 }
 
 /// Asks the small model on the run's agent (a read-only session that is closed afterwards); when it cannot answer,
-/// Jagnar core's free models. Answers who answered, the text and its cost.
-fn ask(env: &dyn RunEnv, setup: &TurnSetup, model: &str, title: &str, prompt: &str) -> Result<(String, String, f64), String> {
+/// Jagnar core's free models. Answers who answered, the text and its cost. `system` is the model's role line.
+pub(super) fn ask_small(
+    env: &dyn RunEnv,
+    setup: &TurnSetup,
+    model: &str,
+    system: &str,
+    title: &str,
+    prompt: &str,
+) -> Result<(String, String, f64), String> {
     let (agent, agent_model) = setup.route(model);
     let a = PlannerAsk {
-        prompt: format!("{CHECK_SYSTEM}\n\n{prompt}"),
+        prompt: format!("{system}\n\n{prompt}"),
         model: agent_model.clone(),
         title: title.to_string(),
         agent: agent.clone(),
@@ -372,7 +379,7 @@ fn ask(env: &dyn RunEnv, setup: &TurnSetup, model: &str, title: &str, prompt: &s
         Ok(ans) => Ok((agent_model, ans.text, ans.cost_usd)),
         Err(paid) => {
             let free = setup.setups.get("jagnar").ok_or(format!("{model} could not answer ({paid}) and no free models are set up"))?;
-            env.free_decide(free, CHECK_SYSTEM, prompt)
+            env.free_decide(free, system, prompt)
                 .map(|(who, text)| (format!("{who} (free, {model} could not answer)"), text, 0.0))
                 .map_err(|e| format!("{model} could not answer ({paid}); free models: {e}"))
         }
@@ -397,7 +404,7 @@ pub fn review(
     }
     let prompt = check_prompt(brief, step, body, rec, diff_text);
     let title = format!("Runner: handover check, step {}", step.number);
-    match ask(env, setup, model, &title, &prompt) {
+    match ask_small(env, setup, model, CHECK_SYSTEM, &title, &prompt) {
         Ok((by, text, cost)) => match parse_check(&text) {
             Some((ok, gap)) => Review { ok, gap, by, compared: true, cost },
             None => Review { ok: true, gap: String::new(), by: format!("{by} (its answer could not be read)"), compared: false, cost },

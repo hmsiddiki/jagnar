@@ -7,7 +7,7 @@ use super::checks::{self, Env};
 use super::commands::{Action, Kind, Op};
 use super::db::{self, Res};
 use super::grants::{Decision, Gate};
-use super::{doctor, loopguard};
+use super::{claims, doctor, loopguard};
 use super::view::check_words;
 use crate::mcp::{text_result, Tools};
 use crate::store::Db;
@@ -22,7 +22,8 @@ approach with approach_name (fresh eyes must, before anything else; an approach 
 writes its diagnosis with diagnosis_write, with the evidence the runner checks itself. Write what later steps must \
 know with fact_add. Before using a library's API, check its current docs with docs_lookup. When something is outside the grants, ask with grant_request and go on with other work. Only after looking it up, using \
 what is granted and trying another way within the grants, call step_blocked. When you think the step is done, call \
-step_ready with each claim and its proof: the runner then checks the step itself; you cannot mark it done.";
+step_ready with each claim and its proof (\"check\" or \"check <id>\", a command, a URL, or {kind, ...} for a read-only db \
+query or a file): the runner runs every proof itself and checks the step; you cannot mark it done.";
 
 /// The blocker kinds a step may raise (section 8).
 pub const BLOCKER_KINDS: &[&str] = &["grant", "secret", "decision", "design_change", "owner_action", "money", "stuck"];
@@ -165,20 +166,30 @@ impl RunTools {
                         diagnosis is taken."
                 .into());
         }
-        let claims: Vec<Value> = args["claims"].as_array().cloned().unwrap_or_default();
-        let unproved: Vec<String> = claims
-            .iter()
-            .filter(|c| c["proof"].as_str().unwrap_or("").trim().is_empty())
-            .map(|c| c["claim"].as_str().unwrap_or("").to_string())
+        // A proof the runner could not read is sent back at once, so the agent puts it right in this turn.
+        let problems = claims::problems(&args["claims"]);
+        if !problems.is_empty() {
+            return Err(format!(
+                "Not taken: {}. A proof is \"check\" or \"check <id>\" (this step's checks), a command, a URL, or an \
+                 object such as {{\"kind\": \"db\", \"db\": \"...\", \"query\": \"SELECT ...\"}}; call step_ready again.",
+                problems.join("; ")
+            ));
+        }
+        let given: Vec<Value> = args["claims"].as_array().cloned().unwrap_or_default();
+        let unproved: Vec<String> = claims::given(&args["claims"])
+            .into_iter()
+            .filter(|g| matches!(claims::read_proof(&g.proof), Ok(claims::Proof::None)))
+            .map(|g| g.claim)
             .collect();
-        self.event("agent", "step_ready", &summary, json!({"claims": claims, "session_id": self.session_id}))?;
+        self.event("agent", "step_ready", &summary, json!({"claims": given, "session_id": self.session_id}))?;
         let mut answer = "The runner checks the step now: its checks, the red proof, static checks and the secret \
-                          scan, the whole project's tests, then the reviews. Stop here; any failure comes back to this \
-                          session with what failed."
+                          scan, the whole project's tests, then each claim's proof (it runs them itself). Stop here; \
+                          any failure comes back to this session with what failed."
             .to_string();
         if !unproved.is_empty() {
             answer.push_str(&format!(
-                " Claims with no proof will be checked by the claims audit or reported as not verified: {}.",
+                " These claims have no proof: {}. A claim the runner can check is not done without one; a claim only a \
+                 person can judge is reported as not verified.",
                 unproved.join("; ")
             ));
         }
@@ -474,12 +485,15 @@ pub fn definitions() -> Value {
         tool("step_get", "The brief, this step's contract, the handover so far, the facts, the checks and the grants. Call it first.", json!({}), &[]),
         tool(
             "step_ready",
-            "You think the step is done. Give a summary and every concrete claim with its proof (a check, a command and its output, a file). The runner then checks the step itself; you cannot mark it done.",
+            "You think the step is done. Give a summary and every concrete claim with its proof. The runner runs each proof itself: a checkable claim with no proof, or a failing proof, means the step is not done; a claim only a person can judge is reported as not verified. You cannot mark the step done.",
             json!({
                 "summary": str_prop("What the step did, in a line"),
                 "claims": {"type": "array", "items": {"type": "object", "properties": {
                     "claim": str_prop("One concrete claim (\"settings are saved\")"),
-                    "proof": str_prop("What proves it (check id, command and output, file)"),
+                    "proof": {
+                        "type": ["string", "object"],
+                        "description": "What proves it, run by the runner: \"check\" (this step's checks) or \"check <id>\"; a command (exit 0 passes); a URL (GET, status 200); or an object {\"kind\": \"command\", \"command\", \"contains\"} | {\"kind\": \"url\", \"url\", \"contains\"} | {\"kind\": \"db\", \"db\", \"query\", \"contains\"} (read-only) | {\"kind\": \"file\", \"path\", \"contains\"} | {\"kind\": \"page\", \"url\", \"contains\"}",
+                    },
                 }, "required": ["claim"]}},
             }),
             &["summary"],
@@ -718,7 +732,10 @@ mod tests {
             "step_ready",
             json!({"summary": "settings page done", "claims": [{"claim": "saved", "proof": "check 1"}, {"claim": "fast"}]}),
         );
-        assert!(!e && t.contains("not verified: fast"), "{t}");
+        assert!(!e && t.contains("no proof: fast"), "{t}");
+        // A proof the runner cannot read is sent back at once, and nothing is recorded.
+        let (t, e) = call(&mut st.tools, "step_ready", json!({"summary": "s", "claims": [{"claim": "saved", "proof": {"kind": "telepathy"}}]}));
+        assert!(e && t.contains("telepathy is not a kind of proof"), "{t}");
         call(&mut st.tools, "step_progress", json!({"line": "form written"}));
         let (t, e) = call(&mut st.tools, "fact_add", json!({"kind": "promise", "text": "x"}));
         assert!(e && t.contains("for_step"));

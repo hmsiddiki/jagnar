@@ -4,7 +4,8 @@
 //! ends the runner checks the step itself, stage by stage, and stops at the first that fails:
 //!
 //! a. the step's own checks, b. red proof, c. the secret scan and static checks, d. the whole project against the
-//! clean start.
+//! clean start, e. the claims audit: every claim the agent makes is proved by a proof the runner runs itself
+//! (`claims.rs`); one only a person can judge goes to the report as not verified.
 //!
 //! A failure goes back to the same session, naming exactly what failed, while the work moves; the loop guard
 //! (`loopguard.rs`) brings fresh eyes when it stops, and the doctor (`doctor.rs`) when fresh eyes stop too. A blocked step is set aside and the run goes
@@ -16,7 +17,7 @@ use super::db::{self, Res, Status, Step};
 use super::redproof::Changed;
 use super::kept::{self, Wait, Waited};
 use super::handover::{self, outcome_words};
-use super::{baseline, doctor, grants, loopguard, redproof, static_scan, tools};
+use super::{baseline, claims, doctor, grants, loopguard, redproof, static_scan, tools};
 use crate::agent::AgentEvent;
 use crate::plan::env::RunEnv;
 use crate::plan::runner::PauseMode;
@@ -63,6 +64,8 @@ pub struct RunConfig {
     pub handover_limit: u64,
     /// The small model that checks a handover (empty: the run's agent's smallest, `handover::small_model`).
     pub handover_model: String,
+    /// The small model that lists a step's claims (empty: the run's agent's smallest, `handover::small_model`).
+    pub claims_model: String,
 }
 
 impl RunConfig {
@@ -81,6 +84,7 @@ impl RunConfig {
             copy_id: None,
             handover_limit: handover::LIMIT_DEFAULT,
             handover_model: String::new(),
+            claims_model: String::new(),
         }
     }
 }
@@ -101,13 +105,16 @@ pub struct RunReport {
     pub set_aside: Vec<(String, String)>,
     /// Steps still waiting for a step they need at the end: number and why.
     pub waiting: Vec<(String, String)>,
+    /// Claims of the steps done in this run that no proof could check (only a person can judge them): the step's
+    /// number and the claim with why.
+    pub not_verified: Vec<(String, String)>,
 }
 
 /// What the runner's check of a step found.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Verdict {
     pub ok: bool,
-    /// The stage that failed: `checks`, `red_proof`, `secrets`, `static` or `whole_project`.
+    /// The stage that failed: `checks`, `red_proof`, `secrets`, `static`, `whole_project` or `claims`.
     pub stage: Option<&'static str>,
     /// Exactly what failed, one line each (sent back to the session).
     pub failures: Vec<String>,
@@ -219,6 +226,10 @@ pub struct Runner<'a> {
     outage: kept::Outage,
     /// The session of the step at work, closed when the step ends (a waiting run holds no agent).
     open_session: Option<String>,
+    /// The last check's claims that are not verified (kept for the report when the step is done), and what listing
+    /// them cost (added to the attempt).
+    not_verified: Vec<String>,
+    audit_cost: f64,
 }
 
 /// Runs a plan with runner v2 (called when the `runner_v2` setting is on): clean start, every step it can, the
@@ -249,6 +260,8 @@ impl<'a> Runner<'a> {
             report: RunReport::default(),
             outage: kept::Outage::default(),
             open_session: None,
+            not_verified: Vec::new(),
+            audit_cost: 0.0,
         })
     }
 
@@ -364,7 +377,7 @@ impl<'a> Runner<'a> {
             None,
             "run_ended",
             &reason,
-            json!({"status": status, "message": self.report.message, "cost_usd": self.report.cost_usd, "done": self.report.done, "set_aside": self.report.set_aside, "waiting": self.report.waiting}),
+            json!({"status": status, "message": self.report.message, "cost_usd": self.report.cost_usd, "done": self.report.done, "set_aside": self.report.set_aside, "waiting": self.report.waiting, "not_verified": self.report.not_verified}),
         )?;
         // The return point is closed: the files as the run left them are recorded, so a rewind can tell what changed
         // after it.
@@ -451,6 +464,9 @@ impl<'a> Runner<'a> {
         db::step_set_status(&self.db, step.id, Status::Done)?;
         self.line(Some(step.id), "step_done", &format!("step {} done", step.number), json!({"evidence": evidence}))?;
         self.report.done.push(step.number.clone());
+        for c in std::mem::take(&mut self.not_verified) {
+            self.report.not_verified.push((step.number.clone(), c));
+        }
         self.write_view()
     }
 
@@ -785,7 +801,9 @@ impl<'a> Runner<'a> {
                 }
             }
 
-            let v = self.verify(step, &return_point)?;
+            let last = t.last.as_ref().and_then(|e| e.result.clone()).unwrap_or_default();
+            let v = self.verify(step, &return_point, &last)?;
+            let cost = cost + std::mem::take(&mut self.audit_cost);
             let checks_after = self.checks_passing(step)?;
             if v.ok {
                 db::attempt_finish(&self.db, attempt.id, "done", checks_after, "", cost)?;
@@ -1093,12 +1111,16 @@ impl<'a> Runner<'a> {
         Ok((t, watch.handover))
     }
 
-    /// Stages a-d, stopping at the first that fails.
-    pub fn verify(&mut self, step: &Step, return_point: &str) -> Res<Verdict> {
+    /// Stages a-e, stopping at the first that fails. `last` is the agent's last message (the claims audit reads it).
+    pub fn verify(&mut self, step: &Step, return_point: &str, last: &str) -> Res<Verdict> {
         let mut v = Verdict::default();
+        self.not_verified.clear();
         let (mut env, mut page) = self.check_env();
         env.page = page.as_deref_mut().map(|p| p as &mut dyn PageReader);
-        let r = self.stages(step, return_point, &mut env, &mut v);
+        let r = self.stages(step, return_point, &mut env, &mut v).and_then(|passed| match passed {
+            Some((results, changes)) => self.claims_stage(step, last, &results, &changes, &mut env, &mut v),
+            None => Ok(()),
+        });
         drop(env);
         self.page = page;
         r?;
@@ -1117,7 +1139,15 @@ impl<'a> Runner<'a> {
         Ok(v)
     }
 
-    fn stages(&self, step: &Step, return_point: &str, env: &mut Env<'_>, v: &mut Verdict) -> Res<()> {
+    /// Stages a-d. When all pass, the step's check results and its changes, for stage e.
+    #[allow(clippy::type_complexity)]
+    fn stages(
+        &self,
+        step: &Step,
+        return_point: &str,
+        env: &mut Env<'_>,
+        v: &mut Verdict,
+    ) -> Res<Option<(Vec<(db::Check, checks::Outcome)>, Vec<Changed>)>> {
         let run_id = self.cfg.run_id.as_str();
         // a. The step's own checks.
         let (ok, results) = checks::run_all(&self.db, self.plan_id, Some(step.id), Some(run_id), env)?;
@@ -1130,7 +1160,7 @@ impl<'a> Runner<'a> {
         }
         if !ok {
             v.stage = Some("checks");
-            return Ok(());
+            return Ok(None);
         }
 
         let changes = match self.changes_since(return_point) {
@@ -1138,7 +1168,7 @@ impl<'a> Runner<'a> {
             Err(e) => {
                 v.stage = Some("red_proof");
                 v.failures.push(format!("could not read what the step changed: {e}"));
-                return Ok(());
+                return Ok(None);
             }
         };
 
@@ -1166,7 +1196,7 @@ impl<'a> Runner<'a> {
             } else {
                 format!("red proof ({}): {}", proof.status, proof.reason)
             });
-            return Ok(());
+            return Ok(None);
         }
         v.evidence.push(format!("red proof: {} ({})", proof.status, proof.reason));
 
@@ -1180,14 +1210,14 @@ impl<'a> Runner<'a> {
                     s.file, s.line, s.kind
                 ));
             }
-            return Ok(());
+            return Ok(None);
         }
         v.evidence.push("secret scan: nothing found".into());
         let st = static_scan::check_static(&self.db, self.plan_id, run_id, step.id, env)?;
         if !st.ok {
             v.stage = Some("static");
             v.failures.extend(baseline::failures(&st).into_iter().map(|f| format!("static check: {f}")));
-            return Ok(());
+            return Ok(None);
         }
         v.evidence.push(st.notes.first().cloned().unwrap_or_else(|| "static checks: nothing new".into()));
 
@@ -1196,10 +1226,53 @@ impl<'a> Runner<'a> {
         if !whole.ok {
             v.stage = Some("whole_project");
             v.failures.extend(baseline::failures(&whole));
-            return Ok(());
+            return Ok(None);
         }
         let known = if whole.known.is_empty() { String::new() } else { format!(" ({} known from the clean start)", whole.known.len()) };
         v.evidence.push(format!("whole project: nothing new broken{known}"));
+        Ok(Some((results, changes)))
+    }
+
+    /// e. The claims audit (section 5e, 10b): the small model lists the claims, the runner runs each proof itself. A
+    /// checkable claim with no proof, or a failing proof, fails the stage, naming the claim; one only a person can
+    /// judge is kept as not verified for the report.
+    fn claims_stage(
+        &mut self,
+        step: &Step,
+        last: &str,
+        results: &[(db::Check, checks::Outcome)],
+        changes: &[Changed],
+        env: &mut Env<'_>,
+        v: &mut Verdict,
+    ) -> Res<()> {
+        let (summary, given) = claims::ready_of(&self.db, &self.cfg.run_id, step.id)?.unwrap_or_default();
+        let model = if self.cfg.claims_model.is_empty() {
+            handover::small_model(&self.cfg.setup, &self.cfg.model)
+        } else {
+            self.cfg.claims_model.clone()
+        };
+        let diff_lines: Vec<String> = changes.iter().map(handover::diff_line).collect();
+        let diff_text = checks::hide(&changes.iter().map(|c| c.diff.as_str()).collect::<Vec<_>>().join("\n"), &self.cfg.vars);
+        let last = checks::hide(last, &self.cfg.vars);
+        let listing = claims::list(self.env, &self.cfg.setup, &model, step, &summary, &given, &last, &diff_lines, &diff_text);
+        self.audit_cost += listing.cost;
+        let judged = claims::judge(&self.db, step, &self.cfg.root, results, env, &given, &listing.claims)?;
+        claims::record(&self.db, self.plan_id, &self.cfg.run_id, step, &listing, &judged)?;
+        let held: Vec<String> = judged.iter().filter(|j| j.holds_the_step()).map(claims::Judged::line).collect();
+        if !held.is_empty() {
+            v.stage = Some("claims");
+            v.failures.extend(held);
+            return Ok(());
+        }
+        if judged.is_empty() {
+            v.evidence.push("claims: none made".into());
+        }
+        for j in &judged {
+            v.evidence.push(j.line());
+            if j.found == claims::Found::NotVerified {
+                self.not_verified.push(format!("{} ({})", j.claim, j.why()));
+            }
+        }
         Ok(())
     }
 }

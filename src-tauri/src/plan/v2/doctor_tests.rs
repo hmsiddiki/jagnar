@@ -47,7 +47,7 @@ fn add_step(w: &World, number: &str, want: &str) -> Step {
 }
 
 fn ready(t: &RunTools) -> Result<String, String> {
-    t.run_tool("step_ready", &json!({"summary": "wrote the file", "claims": [{"claim": "the file says done", "proof": "check 1"}]}))
+    t.run_tool("step_ready", &json!({"summary": "wrote the file", "claims": [{"claim": "the file says done", "proof": "check"}]}))
 }
 
 /// The first session and fresh eyes, both stuck: every try writes a wrong text into the same file (the same
