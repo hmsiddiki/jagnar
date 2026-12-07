@@ -6,7 +6,8 @@
 //! a. the step's own checks, b. red proof, c. the secret scan and static checks, d. the whole project against the
 //! clean start.
 //!
-//! A failure goes back to the same session, naming exactly what failed. A blocked step is set aside and the run goes
+//! A failure goes back to the same session, naming exactly what failed, while the work moves; the loop guard
+//! (`loopguard.rs`) brings fresh eyes when it stops. A blocked step is set aside and the run goes
 //! on with everything else. Every move is a line in the run's timeline. Runner v2 is behind the `runner_v2` setting
 //! (off by default); v1 (`plan/run.rs`) stays the default path until the switch-over.
 
@@ -15,7 +16,7 @@ use super::db::{self, Res, Status, Step};
 use super::redproof::Changed;
 use super::kept::{self, Wait, Waited};
 use super::handover::{self, outcome_words};
-use super::{baseline, grants, redproof, static_scan, tools};
+use super::{baseline, grants, loopguard, redproof, static_scan, tools};
 use crate::agent::AgentEvent;
 use crate::plan::env::RunEnv;
 use crate::plan::runner::PauseMode;
@@ -120,6 +121,24 @@ enum Worked {
     Stopped,
     /// The owner paused the run in this step (mid-step or while it waited); its session is kept for Resume.
     Paused,
+}
+
+/// Why a step's session is writing its handover.
+#[derive(Clone)]
+enum Handing {
+    /// Its context passed the run's handover limit (the size, in tokens).
+    Context(u64),
+    /// The loop guard found the step not moving (why): fresh eyes take over from the handover.
+    FreshEyes(String),
+}
+
+/// How far the loop guard has gone in a step (section 6).
+#[derive(Clone, Copy, PartialEq)]
+enum Stage {
+    /// The step's first line of work: failures go back to the same session while it moves.
+    First,
+    /// Fresh eyes work the step with an approach not tried before.
+    FreshEyes,
 }
 
 const OUTPUT_IN_FAILURE: usize = 1500;
@@ -458,8 +477,9 @@ impl<'a> Runner<'a> {
         Ok((c.changes.iter().map(Changed::from).collect(), c.after))
     }
 
-    /// A step's attempts: turns in one session until the runner's check passes, the step is blocked, or it stops
-    /// moving (a follow-up that changes nothing and fails the same way).
+    /// A step's attempts: turns until the runner's check passes or the step is blocked. A failure goes back to the same
+    /// session while the work moves; the loop guard (`loopguard.rs`) brings fresh eyes when it stops moving, and the
+    /// doctor when fresh eyes stop moving too (`not_moving`). Handovers start new sessions as often as needed.
     fn work(&mut self, step: &Step, forward: &mut dyn FnMut(&AgentEvent)) -> Res<Worked> {
         let r = self.work_inner(step, forward);
         // A run that waits (for the owner, a reset or the provider) holds no agent: the step's session is closed when
@@ -473,7 +493,7 @@ impl<'a> Runner<'a> {
     }
 
     fn work_inner(&mut self, step: &Step, forward: &mut dyn FnMut(&AgentEvent)) -> Res<Worked> {
-        let model = if step.model.trim().is_empty() { self.cfg.model.clone() } else { step.model.clone() };
+        let mut model = if step.model.trim().is_empty() { self.cfg.model.clone() } else { step.model.clone() };
         db::step_set_status(&self.db, step.id, Status::Working)?;
         let return_point = match self.snapshot() {
             Ok(id) => id,
@@ -493,30 +513,32 @@ impl<'a> Runner<'a> {
         let (start, mut carry) = self.handover_start(step, &return_point)?;
         let mut prompt = start.unwrap_or_else(|| first_prompt(step, &self.plan_file));
         let mut before_turn = return_point.clone();
-        let mut last_failures: Option<Vec<String>> = None;
         let mut spent = 0.0f64;
-        // The session was asked for its handover and puts it right now (its turns do not ask again), and the gap the
-        // runner named last.
-        let mut handing_over = false;
+        // Why the session is writing its handover (None: it is not), whether it was sent back already (its turns then
+        // do not ask again), and the gap the runner named last.
+        let mut handing: Option<Handing> = None;
+        let mut sent_back = false;
         let mut last_gap: Option<String> = None;
-        let mut handover_at = 0u64;
+        // The loop guard (section 6): how far it has gone in this step, the approach the session named, and, for fresh
+        // eyes, whether they were already told to name one and the refusals seen so far.
+        let mut stage = Stage::First;
+        let mut approach = String::new();
+        let mut naming_asked = false;
+        let mut refused_seen: Vec<String> = Vec::new();
         loop {
-            let checks_before = db::checks(&self.db, self.plan_id, Some(step.id))?
-                .iter()
-                .filter(|c| c.last_ok == Some(true))
-                .count() as i64;
+            let checks_before = self.checks_passing(step)?;
             let attempt = db::attempt_start(
                 &self.db,
                 step.id,
                 &self.cfg.run_id,
                 &model,
                 session.as_deref().unwrap_or(""),
-                "",
+                &approach,
                 checks_before,
             )?;
             let lines_before = session.as_deref().map_or(0, |id| self.env.session_lines(id).len());
             let mark = db::timeline(&self.db, self.plan_id, 0)?.last().map_or(0, |e| e.id);
-            let (t, asked) = self.one_turn(step, session.as_deref(), &prompt, &model, !handing_over, forward)?;
+            let (t, asked) = self.one_turn(step, session.as_deref(), &prompt, &model, handing.is_none(), forward)?;
             if t.session_id.is_some() {
                 session = t.session_id.clone();
             }
@@ -573,6 +595,11 @@ impl<'a> Runner<'a> {
                 self.set_aside(step, &why)?;
                 return Ok(Worked::SetAside);
             }
+            // The approach the session named (and the code accepted) is kept with this try and the ones after it.
+            if let Some(a) = loopguard::named(&events) {
+                approach = a;
+                db::attempt_set_approach(&self.db, attempt.id, &approach)?;
+            }
 
             let (turn_changes, after) = match self.changes_since(&before_turn) {
                 Ok(c) => c,
@@ -584,19 +611,24 @@ impl<'a> Runner<'a> {
             };
             before_turn = after;
 
-            // The context grew too big (or the session is putting its handover right) and the step is not ready: no
-            // try and no failure. The runner checks the handover; a bad one goes back to this session with the gap
-            // named, a good one ends the session and a new one starts from it.
-            if (asked > 0 || handing_over) && !ready {
-                if asked > 0 {
-                    handover_at = asked;
-                    self.line(
-                        Some(step.id),
-                        "handover_asked",
-                        &format!("step {}: the context reached about {}k tokens; the session writes its handover", step.number, asked / 1000),
-                        json!({"session_id": sid, "context": asked}),
-                    )?;
-                }
+            // The context grew too big and the step is not ready: the session writes its handover.
+            if asked > 0 && !ready && handing.is_none() {
+                handing = Some(Handing::Context(asked));
+                self.line(
+                    Some(step.id),
+                    "handover_asked",
+                    &format!("step {}: the context reached about {}k tokens; the session writes its handover", step.number, asked / 1000),
+                    json!({"session_id": sid, "context": asked}),
+                )?;
+            }
+            // Putting a context handover right, the session called the step ready instead: the runner checks it.
+            if matches!(handing, Some(Handing::Context(_))) && ready {
+                (handing, sent_back, last_gap) = (None, false, None);
+            }
+            // A handover is no try and no failure. The runner checks it; a bad one goes back to this session with the
+            // gap named, a good one ends the session and a new one starts from it (fresh eyes when the loop guard
+            // asked for it).
+            if let Some(h) = handing.clone() {
                 let written = events.iter().any(|e| e.event == "handover_written");
                 let (gap, review_cost) = match db::handover_newest(&self.db, step.id)?.filter(|_| written) {
                     None => (Some("no handover was written with handover_write".to_string()), 0.0),
@@ -609,7 +641,7 @@ impl<'a> Runner<'a> {
                 db::attempt_finish(&self.db, attempt.id, "handed_over", passing, "", cost + review_cost)?;
                 // Sent back while the session moves; a turn that wrote nothing new, or left the same gap, does not
                 // hold the step: the new session goes on and is told the gap.
-                let moving = !handing_over || (written && gap != last_gap);
+                let moving = !sent_back || (written && gap != last_gap);
                 if let Some(g) = gap.as_ref().filter(|_| moving) {
                     self.line(
                         Some(step.id),
@@ -619,66 +651,117 @@ impl<'a> Runner<'a> {
                     )?;
                     prompt = handover::send_back(g);
                     last_gap = gap;
-                    handing_over = true;
+                    sent_back = true;
                     continue;
                 }
                 if let Some(id) = session.take() {
                     self.env.agent_stop(&id);
                 }
                 self.open_session = None;
-                let why = format!("its context reached about {}k tokens", handover_at / 1000);
+                let packet = handover::packet(&self.db, step.id)?;
+                match h {
+                    Handing::Context(at) => {
+                        let why = format!("its context reached about {}k tokens", at / 1000);
+                        self.line(
+                            Some(step.id),
+                            "handover_taken",
+                            &format!("step {}: {why}; a new session goes on from its handover", step.number),
+                            json!({"from_session": sid, "gap": gap}),
+                        )?;
+                        prompt = handover::resume_prompt(step, &why, &packet, &self.plan_file, gap.as_deref());
+                    }
+                    Handing::FreshEyes(why) => {
+                        stage = Stage::FreshEyes;
+                        model = loopguard::stronger_model(&self.cfg.setup, &model);
+                        self.line(
+                            Some(step.id),
+                            "handover_taken",
+                            &format!("step {}: not moving; fresh eyes go on from its handover", step.number),
+                            json!({"from_session": sid, "gap": gap}),
+                        )?;
+                        self.line(
+                            Some(step.id),
+                            loopguard::FRESH_EYES_EVENT,
+                            &format!(
+                                "step {}: {why}; a new session ({model}) with the approaches already tried must name a different one",
+                                step.number
+                            ),
+                            json!({"from_session": sid, "model": model, "why": why}),
+                        )?;
+                        prompt = loopguard::fresh_eyes_prompt(&self.db, step, &why, &packet, &self.plan_file, gap.as_deref())?;
+                        (approach, naming_asked) = (String::new(), false);
+                        refused_seen.clear();
+                    }
+                }
+                (handing, sent_back, last_gap, spent) = (None, false, None, 0.0);
+                continue;
+            }
+
+            // Fresh eyes name a different approach before they start: until the code accepts one, nothing is checked.
+            // Told once to name it; after that a turn that brings no new approach is not moving.
+            if stage == Stage::FreshEyes && loopguard::naming_due(&self.db, &self.cfg.run_id, step.id)? {
+                let refused = loopguard::refusals(&events);
+                let new_refusal = refused.iter().any(|(a, _)| !refused_seen.iter().any(|s| loopguard::same_approach(a, s)));
+                let passing = self.checks_passing(step)?;
+                db::attempt_finish(&self.db, attempt.id, "no_approach", passing, "", cost)?;
+                if naming_asked && !new_refusal {
+                    return self.not_moving(step, "fresh eyes named no approach the tried list does not already hold");
+                }
+                refused_seen.extend(refused.iter().map(|(a, _)| a.clone()));
+                naming_asked = true;
                 self.line(
                     Some(step.id),
-                    "handover_taken",
-                    &format!("step {}: {why}; a new session goes on from its handover", step.number),
-                    json!({"from_session": sid, "gap": gap}),
+                    "approach_asked",
+                    &format!("step {}: fresh eyes have no accepted approach yet; nothing is checked until they name one", step.number),
+                    json!({"session_id": sid, "refused": refused.iter().map(|(a, _)| a.clone()).collect::<Vec<_>>()}),
                 )?;
-                let packet = handover::packet(&self.db, step.id)?;
-                prompt = handover::resume_prompt(step, &why, &packet, &self.plan_file, gap.as_deref());
-                (handing_over, last_gap, last_failures, spent) = (false, None, None, 0.0);
+                prompt = loopguard::name_first(&refused);
                 continue;
             }
 
             let v = self.verify(step, &return_point)?;
-            let checks_after = db::checks(&self.db, self.plan_id, Some(step.id))?
-                .iter()
-                .filter(|c| c.last_ok == Some(true))
-                .count() as i64;
-            let fingerprint = if v.ok {
-                String::new()
-            } else {
-                crate::files::fingerprint(v.failures.join("\n").as_bytes())
-            };
-            db::attempt_finish(
-                &self.db,
-                attempt.id,
-                if v.ok { "done" } else { "not_yet" },
-                checks_after,
-                &fingerprint,
-                cost,
-            )?;
+            let checks_after = self.checks_passing(step)?;
             if v.ok {
+                db::attempt_finish(&self.db, attempt.id, "done", checks_after, "", cost)?;
                 self.mark_done(step, &v.evidence)?;
                 return Ok(Worked::Done);
             }
-            // Not moving: a follow-up that changed nothing and failed the same way (the loop guard of step 15 will
-            // take this over).
-            if last_failures.as_ref() == Some(&v.failures) && turn_changes.is_empty() {
-                self.set_aside(
-                    step,
-                    &format!("the fix round changed nothing and the same check still fails ({})", v.stage.unwrap_or("check")),
+            // The loop guard: progress (checks passing), the fingerprint, the earlier tries.
+            let judged = loopguard::judge(&self.db, &self.cfg.run_id, step, &attempt, &v, &turn_changes, checks_after)?;
+            db::attempt_finish(&self.db, attempt.id, "not_yet", checks_after, &judged.fingerprint, cost)?;
+            if !judged.moving {
+                if stage == Stage::FreshEyes {
+                    return self.not_moving(step, &format!("fresh eyes also stopped moving: {}", judged.why));
+                }
+                // Not moving: the session writes its handover, then fresh eyes take over.
+                self.line(
+                    Some(step.id),
+                    "handover_asked",
+                    &format!("step {}: not moving ({}); the session writes its handover for fresh eyes", step.number, judged.why),
+                    json!({"session_id": sid, "fresh_eyes": true}),
                 )?;
-                return Ok(Worked::SetAside);
+                prompt = loopguard::handover_request(step, &judged.why);
+                handing = Some(Handing::FreshEyes(judged.why));
+                continue;
             }
             self.line(
                 Some(step.id),
                 "sent_back",
-                &format!("step {}: {} failed, back to the same session", step.number, v.stage.unwrap_or("a check")),
+                &format!("step {}: {} failed, back to the same session ({})", step.number, v.stage.unwrap_or("a check"), judged.why),
                 json!({"session_id": sid, "failures": v.failures}),
             )?;
             prompt = fix_prompt(step, &v);
-            last_failures = Some(v.failures);
         }
+    }
+
+    /// The loop guard found the step not moving after fresh eyes. This is where the doctor takes over (section 6;
+    /// PLAN-RUNNER-V2 step 16, `doctor.rs`): root cause, then a new approach, sub-steps, a plan change, the owner, or
+    /// set aside with its diagnosis. Until the doctor is built, the step is set aside with the loop guard's finding
+    /// and the run goes on with the other steps.
+    fn not_moving(&mut self, step: &Step, why: &str) -> Res<Worked> {
+        self.line(Some(step.id), "doctor_due", &format!("step {}: {why}", step.number), json!({"why": why}))?;
+        self.set_aside(step, &format!("{why}; the doctor's root-cause search is next for this step"))?;
+        Ok(Worked::SetAside)
     }
 
     fn checks_passing(&self, step: &Step) -> Res<i64> {

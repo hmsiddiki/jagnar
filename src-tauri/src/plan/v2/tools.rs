@@ -7,6 +7,7 @@ use super::checks::{self, Env};
 use super::commands::{Action, Kind, Op};
 use super::db::{self, Res};
 use super::grants::{Decision, Gate};
+use super::loopguard;
 use super::view::check_words;
 use crate::mcp::{text_result, Tools};
 use crate::store::Db;
@@ -16,7 +17,8 @@ use std::path::{Path, PathBuf};
 pub const SERVER_NAME: &str = "jagnar-run";
 
 const INSTRUCTIONS: &str = "The runner's tools for this plan step. Start with step_get: the brief, the step's contract, \
-the handover so far, the facts and the grants. Work towards the step's checks (check_run runs one now). Write what \
+the handover so far, the facts and the grants. Work towards the step's checks (check_run runs one now). Name your \
+approach with approach_name (fresh eyes must, before anything else; an approach already tried is refused). Write what \
 later steps must know with fact_add. Before using a library's API, check its current docs with docs_lookup. When \
 something is outside the grants, ask with grant_request and go on with other work. Only after looking it up, using \
 what is granted and trying another way within the grants, call step_blocked. When you think the step is done, call \
@@ -152,6 +154,11 @@ impl RunTools {
         if summary.is_empty() {
             return Err("Say in a line what the step did (summary), with each claim and its proof (claims).".into());
         }
+        if loopguard::naming_due(&self.db, &self.run_id, self.step_id).map_err(err)? {
+            return Err("Name your approach first with approach_name: fresh eyes must take an approach that is not in \
+                        the tried list, and the runner checks nothing until one is accepted."
+                .into());
+        }
         let claims: Vec<Value> = args["claims"].as_array().cloned().unwrap_or_default();
         let unproved: Vec<String> = claims
             .iter()
@@ -170,6 +177,35 @@ impl RunTools {
             ));
         }
         Ok(answer)
+    }
+
+    /// Names the session's approach. The code compares it with the step's tried list and refuses one it already holds.
+    fn approach_name(&self, args: &Value) -> Result<String, String> {
+        let approach = s(args, "approach");
+        if approach.is_empty() {
+            return Err("Name the approach in a line (approach).".into());
+        }
+        let step = db::step_get(&self.db, self.step_id).map_err(err)?;
+        if let Some((tried, why)) = loopguard::refusal(&self.db, &step, &approach).map_err(err)? {
+            self.event(
+                "runner",
+                loopguard::REFUSED_EVENT,
+                &format!("{approach}: already tried (\"{tried}\")"),
+                loopguard::refused_data(&approach, &tried, &self.session_id),
+            )?;
+            let failed = if why.is_empty() { String::new() } else { format!(" It failed: {why}.") };
+            return Err(format!(
+                "Refused: this approach is already in the tried list as \"{tried}\".{failed} Name a different approach."
+            ));
+        }
+        let why_new = s(args, "why_new");
+        self.event(
+            "agent",
+            loopguard::NAMED_EVENT,
+            &approach,
+            json!({"approach": approach, "why_new": why_new, "session_id": self.session_id}),
+        )?;
+        Ok("Approach accepted and kept with your tries. Go ahead with it.".into())
     }
 
     fn step_progress(&self, args: &Value) -> Result<String, String> {
@@ -368,6 +404,7 @@ impl RunTools {
             "step_get" => self.step_get(),
             "step_ready" => self.step_ready(args),
             "step_progress" => self.step_progress(args),
+            "approach_name" => self.approach_name(args),
             "fact_add" => self.fact_add(args),
             "facts_search" => self.facts_search(args),
             "check_run" => self.check_run(args),
@@ -412,6 +449,12 @@ pub fn definitions() -> Value {
             &["summary"],
         ),
         tool("step_progress", "A short line for the run's timeline. Not required.", json!({"line": str_prop("What is done now, what is next")}), &["line"]),
+        tool(
+            "approach_name",
+            "Name the approach you take in a line. Fresh eyes must do this before anything else; the runner compares it with the step's tried list by code and refuses an approach already tried.",
+            json!({"approach": str_prop("The approach, in a line"), "why_new": str_prop("How it differs from what was tried")}),
+            &["approach"],
+        ),
         tool(
             "fact_add",
             "Keep a finding, a decision within the brief, or a promise to a later step, so later sessions and steps know it.",
@@ -559,14 +602,14 @@ mod tests {
     }
 
     #[test]
-    fn lists_the_ten_tools() {
+    fn lists_the_eleven_tools() {
         let mut st = setup();
         let r = answer(&mut st.tools, &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).unwrap();
         let names: Vec<&str> = r["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
         assert_eq!(
             names,
             vec![
-                "step_get", "step_ready", "step_progress", "fact_add", "facts_search", "check_run", "grant_request",
+                "step_get", "step_ready", "step_progress", "approach_name", "fact_add", "facts_search", "check_run", "grant_request",
                 "step_blocked", "handover_write", "docs_lookup"
             ]
         );

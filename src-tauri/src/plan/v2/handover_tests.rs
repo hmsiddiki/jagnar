@@ -148,24 +148,23 @@ fn the_packet_is_brief_contract_handover_facts_checks_grants_with_the_runners_re
         &NewGrant { step_id: None, target_kind: "host", target: "basevm376", action: "read", granted_by: "owner", why: "" },
     )
     .unwrap();
-    db::timeline_add(
-        &w.db,
-        w.plan,
-        Some(RUN),
-        Some(s.id),
-        "runner",
-        "not_yet",
-        "checks failed",
-        &json!({"stage": "checks", "failures": ["check 1 (1.txt contains \"done\") failed:\nno such file"]}),
-    )
-    .unwrap();
+    // A failed try as the loop guard records it.
+    let a = db::attempt_start(&w.db, s.id, RUN, "m", "s1", "", 0).unwrap();
+    let v = crate::plan::v2::run::Verdict {
+        ok: false,
+        stage: Some("checks"),
+        failures: vec!["check 1 (1.txt contains \"done\") failed:\nno such file".into()],
+        evidence: vec![],
+    };
+    let j = crate::plan::v2::loopguard::judge(&w.db, RUN, &s, &a, &v, &[], 0).unwrap();
+    db::attempt_finish(&w.db, a.id, "not_yet", 0, &j.fingerprint, 0.0).unwrap();
     let changed = vec![Changed { path: "1.txt".into(), kind: "added".into(), diff: "+++ b/1.txt\n+half\n+way\n".into() }];
     let rec = record(&w.db, &s, &[], &changed).unwrap();
     assert_eq!(rec.diff, vec!["added 1.txt (+2 -0)"]);
     assert_eq!(rec.facts, vec!["- decision: the file is plain text"]);
     assert_eq!(rec.grants, vec!["- read host basevm376"]);
     assert_eq!(rec.tried.len(), 1);
-    assert!(rec.tried[0].starts_with("checks failed: check 1 (1.txt contains \"done\") failed: [fingerprint "), "{:?}", rec.tried);
+    assert!(rec.tried[0].starts_with("checks failed: no such file [fingerprint "), "{:?}", rec.tried);
     assert_eq!(Record::from_json(&rec.to_json()), rec);
 
     let mut body = json!({"goal_check": "1.txt must say done", "tried_and_failed": "writing it by hand: typo", "next_action": "write done into 1.txt"});

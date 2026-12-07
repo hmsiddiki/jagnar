@@ -233,29 +233,6 @@ fn a_secret_in_the_diff_fails_the_step_at_stage_c() {
 }
 
 #[test]
-fn a_fix_round_that_changes_nothing_and_fails_the_same_way_sets_the_step_aside() {
-    let w = world();
-    let s1 = add_step(&w, "1", &[], "right");
-    let s2 = add_step(&w, "2", &[], "done");
-    agent(&w, |step, call, root, t| {
-        if step.number == "1" {
-            if call.turn == 1 {
-                std::fs::write(root.join("1.txt"), "wrong\n").unwrap();
-            }
-        } else {
-            std::fs::write(root.join("2.txt"), "done\n").unwrap();
-        }
-        ready(t);
-    });
-    let report = run(&w);
-
-    assert_eq!(db::step_get(&w.db, s1.id).unwrap().status, Status::SetAside);
-    assert_eq!(db::attempts(&w.db, s1.id).unwrap().len(), 2);
-    assert!(report.set_aside[0].1.contains("changed nothing"));
-    assert_eq!(db::step_get(&w.db, s2.id).unwrap().status, Status::Done);
-}
-
-#[test]
 fn the_setting_is_off_by_default() {
     assert!(!on(&Map::new()));
     let mut m = Map::new();

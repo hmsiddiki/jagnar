@@ -718,6 +718,17 @@ pub fn handover_newest(db: &Db, step_id: i64) -> Res<Option<(i64, String, Value)
 }
 
 /// Replaces a handover's body (the runner adds what it knows for certain to the agent's parts).
+/// Every handover of a step, oldest first: (id, session id, body).
+pub fn handovers(db: &Db, step_id: i64) -> Res<Vec<(i64, String, Value)>> {
+    let c = db.conn();
+    let mut q = c.prepare("SELECT id, session_id, body FROM v2_handovers WHERE step_id = ?1 ORDER BY id")?;
+    let rows = q.query_map([step_id], |r| {
+        let body: String = r.get(2)?;
+        Ok((r.get(0)?, r.get(1)?, serde_json::from_str(&body).unwrap_or(Value::Null)))
+    })?;
+    rows.collect()
+}
+
 pub fn handover_set_body(db: &Db, id: i64, body: &Value) -> Res<()> {
     db.conn().execute("UPDATE v2_handovers SET body = ?2 WHERE id = ?1", params![id, body.to_string()])?;
     Ok(())
@@ -877,6 +888,13 @@ pub fn attempt_start(
 pub fn attempt_set_session(db: &Db, id: i64, session_id: &str) -> Res<()> {
     db.conn()
         .execute("UPDATE v2_attempts SET session_id = ?2 WHERE id = ?1", params![id, session_id])?;
+    Ok(())
+}
+
+/// The approach the attempt's session named (`approach_name`).
+pub fn attempt_set_approach(db: &Db, id: i64, approach: &str) -> Res<()> {
+    db.conn()
+        .execute("UPDATE v2_attempts SET approach = ?2 WHERE id = ?1", params![id, approach])?;
     Ok(())
 }
 

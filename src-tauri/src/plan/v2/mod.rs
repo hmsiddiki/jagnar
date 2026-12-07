@@ -10,6 +10,7 @@ pub mod grants;
 pub mod handover;
 pub mod import;
 pub mod kept;
+pub mod loopguard;
 pub mod redproof;
 pub mod run;
 pub mod static_scan;

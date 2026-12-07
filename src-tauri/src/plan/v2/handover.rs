@@ -118,7 +118,7 @@ pub struct Record {
     pub diff: Vec<String>,
     pub grants: Vec<String>,
     pub facts: Vec<String>,
-    /// The step's failed tries as the runner saw them (stage, first failure, fingerprint).
+    /// The step's failed tries as the runner saw them (`loopguard::tried`: approach, stage, first error, fingerprint).
     pub tried: Vec<String>,
 }
 
@@ -177,28 +177,6 @@ fn grants_for(db: &Db, plan_id: i64, step_id: i64) -> Res<Vec<String>> {
         .collect())
 }
 
-/// The step's failed tries from its timeline: the stage, the first failure, and the fingerprint the attempt kept.
-fn tried(db: &Db, plan_id: i64, step_id: i64) -> Res<Vec<String>> {
-    Ok(db::timeline(db, plan_id, 0)?
-        .iter()
-        .filter(|e| e.step_id == Some(step_id) && e.event == "not_yet")
-        .map(|e| {
-            let failures: Vec<String> = e.data["failures"]
-                .as_array()
-                .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
-                .unwrap_or_default();
-            let fp = crate::files::fingerprint(failures.join("\n").as_bytes());
-            let first = failures.first().and_then(|f| f.lines().next()).unwrap_or("").trim();
-            format!(
-                "{} failed: {} [fingerprint {}]",
-                e.data["stage"].as_str().unwrap_or("a check"),
-                crate::plan::js::cut(first, 200),
-                &fp[..fp.len().min(16)]
-            )
-        })
-        .collect())
-}
-
 /// The runner's record at a handover.
 pub fn record(db: &Db, step: &Step, results: &[(Check, Outcome)], changes: &[Changed]) -> Res<Record> {
     Ok(Record {
@@ -206,7 +184,7 @@ pub fn record(db: &Db, step: &Step, results: &[(Check, Outcome)], changes: &[Cha
         diff: changes.iter().map(diff_line).collect(),
         grants: grants_for(db, step.plan_id, step.id)?,
         facts: facts_for(db, step.plan_id, step)?,
-        tried: tried(db, step.plan_id, step.id)?,
+        tried: super::loopguard::tried(db, step)?.iter().map(super::loopguard::Tried::line).collect(),
     })
 }
 
