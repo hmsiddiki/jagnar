@@ -134,6 +134,24 @@ impl Master {
         self.resume_one_because(pid, runs::UPDATE_WAITING);
     }
 
+    /// Runner v2: the start a settled blocker's run goes on with, when no run is going in the project: the project's
+    /// kept start (the window's last one), if it is this plan's, from its first open step. None while a run is going
+    /// (it picks the reopened step up itself) or when the kept start is another plan's.
+    pub(super) fn v2_go_on(&self, project_id: &str, plan_file: &str) -> Option<Value> {
+        if self.runs.busy(project_id) {
+            return None;
+        }
+        let mut start = start_file(&self.dir, project_id)
+            .and_then(|f| std::fs::read_to_string(f).ok())
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())?;
+        let same = |f: &str| f.replace('\\', "/");
+        if start["file"].as_str().map(same) != Some(same(plan_file)) {
+            return None;
+        }
+        start["resume"] = Value::Null;
+        Some(start)
+    }
+
     /// M5b: after a shutdown, with "Start Jagnar when Windows starts" on, This PC's runs that were cut off go on by
     /// themselves (half a minute after start, so its start-up commands answer first), each said in the Inbox. With
     /// the setting off, the window shows the stop with Resume and offers the setting. s10: runs stopped by the Quit

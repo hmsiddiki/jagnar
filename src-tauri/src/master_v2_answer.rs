@@ -116,7 +116,13 @@ impl Master {
             if matches!(reply, Reply::Resolved(_) | Reply::DoHere(_)) {
                 let _ = view::write(&self.db, plan.id, &root.join(&plan.file), run);
             }
-            return Ok(reply_json(&reply));
+            let mut out = reply_json(&reply);
+            // The run this blocker came from ended waiting for it (only set-aside steps were left): settled, the run
+            // starts again from its kept start, so the reopened step runs again as the card said.
+            if matches!(reply, Reply::Resolved(_)) && run.is_some() {
+                self.v2_run_goes_on(project_id, &plan.file, &mut out);
+            }
+            return Ok(out);
         }
 
         if let Some(id) = args["changeId"].as_i64() {
@@ -144,9 +150,36 @@ impl Master {
                 "say" => change::say(&chat, plan.id, Some(id), &s(args, "words"))?,
                 other => return Err(format!("A plan change is not answered with \"{other}\".")),
             };
-            return Ok(answer_json(&answer));
+            let mut out = answer_json(&answer);
+            // As for a blocker: a change of a run that ended waiting for it goes on once it is applied.
+            if matches!(answer, Answer::Applied(_)) && c.run_id.is_some() {
+                self.v2_run_goes_on(project_id, &plan.file, &mut out);
+            }
+            return Ok(out);
         }
         Err("Which card? (blockerId or changeId)".into())
+    }
+
+    /// Runner v2: a settled card of a run that ended waiting for it starts the run again from the project's kept start
+    /// (none while a run is going: it picks the change up itself); the answer says whether it went on.
+    fn v2_run_goes_on(&self, project_id: &str, plan_file: &str, out: &mut Value) {
+        let Some(start) = self.v2_go_on(project_id, plan_file) else {
+            return;
+        };
+        let no_stream = |_: &str| crate::sink::Sink::new(|_: Value| true);
+        let args = json!({"projectId": project_id, "start": start});
+        let (said, on) = match self.plan_run("plan_run_start", &args, &no_stream) {
+            Ok(_) => ("The run goes on.".to_string(), true),
+            Err(e) => (
+                format!(
+                    "The run could not go on by itself ({}); start it again from the plan.",
+                    e.trim_end_matches('.')
+                ),
+                false,
+            ),
+        };
+        out["text"] = json!(format!("{} {said}", s(out, "text")).trim().to_string());
+        out["goesOn"] = json!(on);
     }
 }
 

@@ -950,13 +950,21 @@ pub fn card(db: &Db, b: &Blocker, step: &Step, act: &Act, value: &str) -> Res<St
                 text(&b.detail, "proposal")
             };
             let replaces = text(&b.detail, "replaces");
-            let brief = db::plan_get(db, b.plan_id)?.brief;
-            let gone = if !replaces.is_empty() && brief_has(&brief, &replaces) {
-                format!(" in place of \"{replaces}\"")
+            if let Some(c) = replaced_check(db, step, &replaces)? {
+                format!(
+                    "I'll change step {n}'s check \"{}\" to \"{}\", {again}.",
+                    super::view::check_words(&c),
+                    check_line(&line)
+                )
             } else {
-                String::new()
-            };
-            format!("I'll change the brief: Design \"{line}\"{gone}, {again}.")
+                let brief = db::plan_get(db, b.plan_id)?.brief;
+                let gone = if !replaces.is_empty() && brief_has(&brief, &replaces) {
+                    format!(" in place of \"{replaces}\"")
+                } else {
+                    String::new()
+                };
+                format!("I'll change the brief: Design \"{line}\"{gone}, {again}.")
+            }
         }
         Act::Done => format!("I'll note that you did it ({}), {again}.", b.need),
         Act::OnScreen => format!(
@@ -986,6 +994,48 @@ fn brief_has(brief: &db::Brief, line: &str) -> bool {
     brief.design.iter().any(|d| same_line(&d.text, line))
         || brief.constraints.iter().any(|c| same_line(c, line))
         || brief.not_doing.iter().any(|c| same_line(c, line))
+}
+
+/// A line about a check without its label ("Check 12: ...", "check: ...").
+fn check_line(line: &str) -> &str {
+    let t = line.trim();
+    let Some(rest) = t
+        .get(..5)
+        .filter(|h| h.eq_ignore_ascii_case("check"))
+        .map(|_| &t[5..])
+    else {
+        return t;
+    };
+    // An optional step number ("12", "12a") between the word and the colon.
+    let rest = rest
+        .trim_start()
+        .trim_start_matches(|c: char| c.is_ascii_alphanumeric());
+    match rest.trim_start().strip_prefix(':') {
+        Some(r) => r.trim(),
+        None => t,
+    }
+}
+
+/// The step's check a design change replaces (found in the Windows live proof, step 32: "Check 12: ... works from
+/// there" changed only the brief, so the runner ran the old check and the same question came again): the check whose
+/// words are the replaced line (its label aside), else the one whose command the replaced line names.
+fn replaced_check(db: &Db, step: &Step, replaces: &str) -> Res<Option<db::Check>> {
+    if replaces.trim().is_empty() {
+        return Ok(None);
+    }
+    let words = check_line(replaces);
+    let all = db::checks(db, step.plan_id, Some(step.id))?;
+    if let Some(c) = all
+        .iter()
+        .find(|c| same_line(&super::view::check_words(c), words))
+    {
+        return Ok(Some(c.clone()));
+    }
+    Ok(all.into_iter().find(|c| {
+        c.spec["command"].as_str().is_some_and(|cmd| {
+            !cmd.trim().is_empty() && replaces.contains(&format!("`{}`", cmd.trim()))
+        })
+    }))
 }
 
 /// The owner confirmed the waiting card (a button, or a reply that clearly agrees): the change is applied, the
@@ -1184,6 +1234,26 @@ fn apply(
                 &format!("The owner's change for this step: {value}"),
             )?;
             done.push(format!("your change for step {}: {value}", step.number));
+        }
+        Act::AsProposed | Act::MyWay
+            if replaced_check(db, step, &text(&b.detail, "replaces"))?.is_some() =>
+        {
+            // A change to one of the step's checks: the check itself is replaced, so the runner runs the new one.
+            let line = if *act == Act::MyWay {
+                value.to_string()
+            } else {
+                text(&b.detail, "proposal")
+            };
+            let old = replaced_check(db, step, &text(&b.detail, "replaces"))?.expect("found above");
+            let words = check_line(&line).to_string();
+            let (kind, spec) = super::import::check_from_words(&words);
+            db::check_remove(db, old.id)?;
+            db::check_add(db, b.plan_id, Some(step.id), &kind, &spec)?;
+            done.push(format!(
+                "step {}'s check: {words} (was: {})",
+                step.number,
+                super::view::check_words(&old)
+            ));
         }
         Act::Pick(_) | Act::OwnChoice | Act::AsProposed | Act::MyWay | Act::No => {
             let mut brief = db::plan_get(db, b.plan_id)?.brief;

@@ -336,3 +336,58 @@ fn with_runner_v2_on_the_start_form_imports_a_new_markdown_plan_so_the_form_show
     .unwrap();
     assert_eq!(none["plan"], false);
 }
+
+#[test]
+fn a_settled_blocker_of_a_run_that_ended_waiting_goes_on_with_the_plans_kept_start() {
+    // Found in the Windows live proof (step 32): the run ended waiting with only the blocked step left; the owner's
+    // confirm reopened it, but nothing started the run again, so the card's "and run step 12 again" never happened.
+    let w = world();
+    assert!(
+        w.m.v2_go_on(&w.pid, "PLAN.md").is_none(),
+        "no kept start: nothing to go on with"
+    );
+    let kept = w.m.dir.join("run-starts");
+    std::fs::create_dir_all(&kept).unwrap();
+    let file = kept.join(format!("{}.json", w.pid));
+    std::fs::write(
+        &file,
+        json!({"file": "OTHER-PLAN.md", "resume": {"step": "3"}}).to_string(),
+    )
+    .unwrap();
+    assert!(
+        w.m.v2_go_on(&w.pid, "PLAN.md").is_none(),
+        "the kept start is another plan's"
+    );
+    std::fs::write(
+        &file,
+        json!({"file": "docs/PLAN.md", "resume": {"step": "3"}, "options": {"budgetUsd": 2}})
+            .to_string(),
+    )
+    .unwrap();
+    let start =
+        w.m.v2_go_on(&w.pid, "docs\\PLAN.md")
+            .expect("this plan's kept start, whatever the slashes");
+    assert_eq!(start["resume"], Value::Null, "from its first open step");
+    assert_eq!(
+        start["options"]["budgetUsd"], 2,
+        "with the window's settings"
+    );
+
+    // A confirm without a kept start settles the blocker and says nothing about going on.
+    std::fs::remove_file(&file).unwrap();
+    let b = grant_blocker(&w);
+    call(
+        &w,
+        "plan_run_v2_answer",
+        json!({"projectId": w.pid, "blockerId": b.id, "act": "choose", "index": 0}),
+    )
+    .unwrap();
+    let r = call(
+        &w,
+        "plan_run_v2_answer",
+        json!({"projectId": w.pid, "blockerId": b.id, "act": "confirm"}),
+    )
+    .unwrap();
+    assert_eq!(r["kind"], "resolved", "{r}");
+    assert!(r.get("goesOn").is_none(), "{r}");
+}

@@ -1068,3 +1068,55 @@ fn the_doctors_question_is_a_typed_stuck_blocker() {
         it[0].text
     );
 }
+
+#[test]
+fn a_design_change_to_a_steps_check_replaces_the_check_the_runner_runs() {
+    // Windows live proof (step 32): "Check 12: ... works from there" was confirmed as a brief line only, so the runner
+    // ran the old check and the same question came again.
+    let w = world();
+    let s = add_step(&w, "3");
+    let old = "the backup matches; `php qlopy-auto/tool/release.php list` works from there.";
+    let (kind, spec) = crate::plan::v2::import::check_from_words(old);
+    db::check_add(&w.db, w.plan, Some(s.id), &kind, &spec).unwrap();
+    let new = "the backup matches; `php ../qlopy-auto/tool/release.php list` works from the project folder.";
+    tools(&w, &s)
+        .run_tool(
+            "step_blocked",
+            &json!({"kind": "design_change", "need": "the check's path is wrong where the runner runs it", "tried": "ran it from both folders",
+                    "proposal": format!("Check 3: {new}"), "replaces": format!("Check 3: {old}"), "why": "checks run from the project folder"}),
+        )
+        .unwrap();
+    let b = blocker(&w);
+    set_aside(&w, &s);
+    sync(&w.db, &w.db, w.plan, Some(RUN)).unwrap();
+    let design_before = db::plan_get(&w.db, w.plan).unwrap().brief.design;
+    let Reply::Card(card) = choose(&w.db, &w.db, b.id, 0, "", Some(RUN)).unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        card,
+        format!(
+            "I'll change step 3's check \"{old}\" to \"{new}\", and run step 3 again. Confirm?"
+        )
+    );
+    confirm(&w.db, &w.db, b.id, Some(RUN)).unwrap();
+    let checks = db::checks(&w.db, w.plan, Some(s.id)).unwrap();
+    assert_eq!(
+        checks.len(),
+        2,
+        "replaced, not added (the step's own check stays)"
+    );
+    assert!(
+        !checks
+            .iter()
+            .any(|c| c.spec["command"] == "php qlopy-auto/tool/release.php list")
+    );
+    assert_eq!(
+        checks[1].spec["command"],
+        "php ../qlopy-auto/tool/release.php list"
+    );
+    assert!(
+        db::plan_get(&w.db, w.plan).unwrap().brief.design == design_before,
+        "a check is not a brief line"
+    );
+}

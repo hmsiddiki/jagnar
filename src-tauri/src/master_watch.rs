@@ -59,6 +59,7 @@ const WATCHER_LOOK: Duration = Duration::from_secs(10);
 const IDLE_LOOK: Duration = Duration::from_secs(30);
 
 /// The watcher that started this core is gone: the core's parent changed (an orphan goes to launchd or init).
+#[cfg(unix)]
 fn parent_gone(first: u32, now: u32) -> bool {
     now != first
 }
@@ -1074,8 +1075,11 @@ mod tests {
 
     #[test]
     fn a_core_whose_parent_changed_has_lost_its_watcher_and_notes_it_in_the_log() {
-        assert!(!parent_gone(4242, 4242));
-        assert!(parent_gone(4242, 1));
+        #[cfg(unix)]
+        {
+            assert!(!parent_gone(4242, 4242));
+            assert!(parent_gone(4242, 1));
+        }
         let dir = tempfile::tempdir().unwrap();
         note(dir.path(), "first");
         note(dir.path(), "second");
