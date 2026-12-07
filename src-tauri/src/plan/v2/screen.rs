@@ -1,0 +1,306 @@
+//! The run screen (docs/RUNNER-V2.md section 10, "One timeline per run"; PLAN-RUNNER-V2 step 26). What the window
+//! shows of a v2 plan at any moment, read from the v2 tables and the timeline, never from a second record:
+//!
+//! - **Doing now**: the run at work and each step it is working, with what the step's newest timeline line says.
+//! - **Waiting for**: the unsigned start form, every open blocker (with the confirm it waits for, if any), every plan
+//!   change card waiting for the owner, a usage limit or provider outage the run waits out by itself, and a step set
+//!   aside with no blocker (with the reason it was set aside).
+//! - **Spend**: what each step's attempts cost, in this run and in all runs, shown as information only. It is never a
+//!   question and never a limit.
+//! - **The timeline**: every line, read after an id (the window's newest) and before an id (paging back), with a page
+//!   size only when the caller asks for one. Nothing caps what can be read.
+//!
+//! Read only: nothing here writes a row. No counters anywhere.
+
+use super::blockers;
+use super::change;
+use super::db::{self, Event, Res, Status, Step};
+use super::startform;
+use crate::store::Db;
+use rusqlite::OptionalExtension;
+use serde::Serialize;
+use std::collections::HashMap;
+
+/// The run the screen is about: the plan's newest v2 run.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunLine {
+    pub id: String,
+    /// running / finished / stopped / … as the run wrote it.
+    pub status: String,
+    pub started_at: i64,
+    pub ended_at: Option<i64>,
+}
+
+/// A step the run is working now.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Doing {
+    pub step: String,
+    pub title: String,
+    pub model: String,
+    /// When its current attempt began (None when it has none yet).
+    pub since: Option<i64>,
+    /// The step's newest timeline line in this run: what it is doing.
+    pub now: String,
+    /// Who wrote that line (runner / agent / doctor / owner) and when.
+    pub actor: String,
+    pub at: Option<i64>,
+}
+
+/// One thing the run waits for.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Waiting {
+    /// start_form / blocker / change / limit / outage / set_aside
+    pub kind: String,
+    /// The step it holds ("" for the whole plan).
+    pub step: String,
+    /// What it waits for, in plain words.
+    pub text: String,
+    /// The owner's part: an answer, a confirm, or nothing (the run waits it out by itself).
+    pub yours: String,
+    /// The Inbox item that carries it, if any.
+    pub inbox: Option<String>,
+}
+
+/// What a step has spent: information only.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Spend {
+    pub step: String,
+    pub title: String,
+    /// open / working / done / set_aside / dropped
+    pub status: String,
+    /// In the run on the screen.
+    pub run_usd: f64,
+    /// In every run of the plan.
+    pub usd: f64,
+    pub at_work: bool,
+}
+
+/// The run screen of a v2 plan.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Screen {
+    pub plan_id: i64,
+    pub title: String,
+    pub plan_status: String,
+    pub run: Option<RunLine>,
+    pub doing: Vec<Doing>,
+    pub waiting: Vec<Waiting>,
+    pub spend: Vec<Spend>,
+    pub run_usd: f64,
+    pub usd: f64,
+    /// The newest timeline id, so the window reads only what came after it.
+    pub last_event: i64,
+}
+
+/// A timeline line as the window shows it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Line {
+    pub id: i64,
+    pub at: i64,
+    pub run_id: Option<String>,
+    pub actor: String,
+    pub event: String,
+    /// The step's number ("" for a line about the plan or the run).
+    pub step: String,
+    pub text: String,
+}
+
+/// A part of the timeline.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Page {
+    pub lines: Vec<Line>,
+    /// Older lines exist before the first one here (only when a page size was asked).
+    pub more_before: bool,
+}
+
+/// The event names that mean the run waits something out by itself (while one is a step's newest line), and the
+/// kind the screen shows.
+const WAITS: &[(&str, &str)] = &[("limit_wait", "limit"), ("outage_wait", "outage")];
+
+fn newest_run(db: &Db, plan_id: i64) -> Res<Option<RunLine>> {
+    db.conn()
+        .query_row(
+            "SELECT id, status, started_at, ended_at FROM v2_runs WHERE plan_id = ?1
+             ORDER BY started_at DESC, rowid DESC LIMIT 1",
+            [plan_id],
+            |r| Ok(RunLine { id: r.get(0)?, status: r.get(1)?, started_at: r.get(2)?, ended_at: r.get(3)? }),
+        )
+        .optional()
+}
+
+/// A timeline line in plain words: its reason, or its event name when it has none.
+pub fn words(e: &Event) -> String {
+    let reason = e.reason.trim();
+    if reason.is_empty() { e.event.replace('_', " ") } else { reason.to_string() }
+}
+
+fn line(e: &Event, numbers: &HashMap<i64, String>) -> Line {
+    Line {
+        id: e.id,
+        at: e.at,
+        run_id: e.run_id.clone(),
+        actor: e.actor.clone(),
+        event: e.event.clone(),
+        step: e.step_id.and_then(|id| numbers.get(&id).cloned()).unwrap_or_default(),
+        text: words(e),
+    }
+}
+
+fn numbers(steps: &[Step]) -> HashMap<i64, String> {
+    steps.iter().map(|s| (s.id, s.number.clone())).collect()
+}
+
+/// The timeline lines after `after` (0: from the start) and before `before`, oldest first. With `size`, only the
+/// newest `size` of them and whether older ones are left; without it, every one.
+pub fn page(db: &Db, plan_id: i64, after: i64, before: Option<i64>, size: Option<usize>) -> Res<Page> {
+    let mut events = db::timeline_between(db, plan_id, after, before)?;
+    let mut more_before = false;
+    if let Some(n) = size.filter(|n| *n < events.len()) {
+        events.drain(..events.len() - n);
+        more_before = true;
+    }
+    let numbers = numbers(&db::steps(db, plan_id)?);
+    Ok(Page { lines: events.iter().map(|e| line(e, &numbers)).collect(), more_before })
+}
+
+/// The run screen of the plan: doing now, waiting for, spend.
+pub fn screen(db: &Db, plan_id: i64) -> Res<Screen> {
+    let plan = db::plan_get(db, plan_id)?;
+    let steps = db::steps(db, plan_id)?;
+    let run = newest_run(db, plan_id)?;
+    let running = run.as_ref().filter(|r| r.status == "running");
+    let events = db::timeline(db, plan_id, 0)?;
+    let last_event = events.last().map_or(0, |e| e.id);
+    // The newest line of each step, in the run on the screen (any line when there is no run yet).
+    let mut newest: HashMap<i64, &Event> = HashMap::new();
+    let mut newest_set_aside: HashMap<i64, &Event> = HashMap::new();
+    for e in &events {
+        let Some(id) = e.step_id else { continue };
+        if run.as_ref().is_none_or(|r| e.run_id.as_deref() == Some(r.id.as_str())) {
+            newest.insert(id, e);
+        }
+        if e.event == "step_set_aside" {
+            newest_set_aside.insert(id, e);
+        }
+    }
+
+    let mut doing = Vec::new();
+    let mut waiting = Vec::new();
+    if let Some(why) = startform::waits(db, plan_id)? {
+        waiting.push(Waiting {
+            kind: "start_form".into(),
+            step: String::new(),
+            text: why,
+            yours: "Answer the start form once.".into(),
+            inbox: None,
+        });
+    }
+
+    let mut spend = Vec::new();
+    let (mut run_usd, mut usd) = (0.0, 0.0);
+    for s in steps.iter().filter(|s| !s.archived) {
+        let attempts = db::attempts(db, s.id)?;
+        let at_work = s.status == Status::Working && running.is_some();
+        if at_work {
+            let current = attempts.iter().rev().find(|a| running.is_some_and(|r| r.id == a.run_id));
+            let last = newest.get(&s.id);
+            doing.push(Doing {
+                step: s.number.clone(),
+                title: s.title.clone(),
+                model: current.map(|a| a.model.clone()).filter(|m| !m.is_empty()).unwrap_or_else(|| s.model.clone()),
+                since: current.map(|a| a.started_at),
+                now: last.map(|e| words(e)).unwrap_or_else(|| "starting".into()),
+                actor: last.map(|e| e.actor.clone()).unwrap_or_else(|| "runner".into()),
+                at: last.map(|e| e.at),
+            });
+            if let Some(e) = last
+                && let Some((_, kind)) = WAITS.iter().find(|(ev, _)| *ev == e.event)
+            {
+                waiting.push(Waiting {
+                    kind: (*kind).into(),
+                    step: s.number.clone(),
+                    text: words(e),
+                    yours: String::new(),
+                    inbox: None,
+                });
+            }
+        }
+        let all: f64 = attempts.iter().map(|a| a.cost).sum();
+        let this: f64 = run.as_ref().map_or(0.0, |r| attempts.iter().filter(|a| a.run_id == r.id).map(|a| a.cost).sum());
+        usd += all;
+        run_usd += this;
+        if !attempts.is_empty() || at_work {
+            spend.push(Spend {
+                step: s.number.clone(),
+                title: s.title.clone(),
+                status: s.status.as_str().into(),
+                run_usd: this,
+                usd: all,
+                at_work,
+            });
+        }
+    }
+
+    let by_id: HashMap<i64, &Step> = steps.iter().map(|s| (s.id, s)).collect();
+    let mut blocked: Vec<i64> = Vec::new();
+    for b in db::blockers_open(db, plan_id)? {
+        let step = b.step_id.and_then(|id| by_id.get(&id).copied());
+        if let Some(s) = step {
+            blocked.push(s.id);
+        }
+        let card = b.pending.get("card").and_then(|c| c.as_str()).unwrap_or("").trim().to_string();
+        let yours = if card.is_empty() {
+            "Answer it in the Inbox; the other steps go on.".to_string()
+        } else {
+            format!("Your confirm: {card}")
+        };
+        waiting.push(Waiting {
+            kind: "blocker".into(),
+            step: step.map(|s| s.number.clone()).unwrap_or_default(),
+            text: format!("{}: {}", upper_first(blockers::kind_words(&b.kind)), b.need.trim()),
+            yours,
+            inbox: Some(blockers::key(b.id)),
+        });
+    }
+    for c in change::pending(db, plan_id)? {
+        waiting.push(Waiting {
+            kind: "change".into(),
+            step: c.step_id.and_then(|id| by_id.get(&id)).map(|s| s.number.clone()).unwrap_or_default(),
+            text: c.card.trim().to_string(),
+            yours: "Confirm or leave the plan change; only the steps it touches wait.".into(),
+            inbox: Some(change::key(c.id)),
+        });
+    }
+    for s in steps.iter().filter(|s| !s.archived && s.status == Status::SetAside && !blocked.contains(&s.id)) {
+        let why = newest_set_aside.get(&s.id).map(|e| words(e)).unwrap_or_else(|| "set aside".into());
+        waiting.push(Waiting { kind: "set_aside".into(), step: s.number.clone(), text: why, yours: String::new(), inbox: None });
+    }
+
+    Ok(Screen {
+        plan_id,
+        title: plan.title,
+        plan_status: plan.status,
+        run,
+        doing,
+        waiting,
+        spend,
+        run_usd,
+        usd,
+        last_event,
+    })
+}
+
+fn upper_first(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+}
+
+#[cfg(test)]
+#[path = "screen_tests.rs"]
+mod tests;

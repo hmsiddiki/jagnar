@@ -343,7 +343,8 @@ pub fn raise(db: &Db, step: &Step, run_id: Option<&str>, r: &Raise) -> Res<Block
     db::blocker_get(db, b.id)
 }
 
-fn kind_words(kind: &str) -> &'static str {
+/// What a blocker kind needs from the owner, in plain words (also the run screen's "waiting for").
+pub fn kind_words(kind: &str) -> &'static str {
     match kind {
         "grant" => "a grant",
         "secret" => "a secret",

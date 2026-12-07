@@ -640,6 +640,27 @@ impl Master {
                     crate::secrets::set(project, name, value)
                 }))
             }
+            // Runner v2's run screen (plan/v2/screen.rs): doing now, waiting for and spend per step, and the timeline
+            // after an id (and before one when paging back; a page size only when the window asks for one). A plan
+            // with no v2 rows answers {"plan": false} and the window shows nothing.
+            "plan_run_v2_screen" => {
+                use crate::plan::v2::{db as v2db, screen};
+                let Some(plan) = v2db::plan_find(&self.db, &pid, &s(args, "file")).map_err(|e| e.to_string())? else {
+                    return Ok(json!({"plan": false, "screen": null}));
+                };
+                let screen = screen::screen(&self.db, plan.id).map_err(|e| e.to_string())?;
+                Ok(json!({"plan": true, "screen": screen}))
+            }
+            "plan_run_v2_timeline" => {
+                use crate::plan::v2::{db as v2db, screen};
+                let Some(plan) = v2db::plan_find(&self.db, &pid, &s(args, "file")).map_err(|e| e.to_string())? else {
+                    return Ok(json!({"lines": [], "moreBefore": false}));
+                };
+                let after = args["after"].as_i64().unwrap_or(0);
+                let before = args["before"].as_i64();
+                let size = args["size"].as_u64().map(|n| n as usize);
+                to(screen::page(&self.db, plan.id, after, before, size).map_err(|e| e.to_string()))
+            }
             _ => Err(format!("This master does not know the command {cmd}.")),
         }
     }

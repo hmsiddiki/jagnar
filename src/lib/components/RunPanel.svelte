@@ -88,6 +88,7 @@
   import { jobType, type ModelStats } from "$lib/plan/routing";
   import { planner, defaultPlannerModel } from "$lib/stores/planner.svelte";
   import StartForm from "./StartForm.svelte";
+  import RunScreen from "./RunScreen.svelte";
   import {
     finishEstimate,
     offersFinish,
@@ -1536,6 +1537,9 @@
 {/if}
 
 {#if shownError(error)}<p class="error">{shownError(error)}</p>{/if}
+
+<!-- Runner v2: doing now, waiting for, spend and the timeline of a v2 plan (shows nothing for any other plan). -->
+<RunScreen {project} {file} running={run?.status === "running"} />
 
 {#if run && !setup}
   <div class="panel status {run.status}">

@@ -828,6 +828,21 @@ export const api = {
     /** Signs the form once; a given secret's value goes to the credential store only. */
     startFormSign: (projectId: string, file: string, answers: import("$lib/plan/startForm").StartAnswer[]) =>
       invoke<import("$lib/plan/startForm").StartForm>("plan_run_start_form_sign", { projectId, file, answers }),
+    /** Runner v2's run screen for a plan file: doing now, waiting for, spend per step. `plan` false: not a v2 plan. */
+    v2Screen: (projectId: string, file: string) =>
+      invoke<{ plan: boolean; screen: import("$lib/plan/runScreen").RunScreen | null }>("plan_run_v2_screen", {
+        projectId,
+        file,
+      }),
+    /** Runner v2's timeline lines after `after` (0: from the start) and before `before`; a page size only if given. */
+    v2Timeline: (projectId: string, file: string, after = 0, before?: number, size?: number) =>
+      invoke<import("$lib/plan/runScreen").TimelinePage>("plan_run_v2_timeline", {
+        projectId,
+        file,
+        after,
+        before,
+        size,
+      }),
   },
   agentConfig: {
     list: (provider: string, projectId: string | null) =>

@@ -866,6 +866,16 @@ pub fn timeline(db: &Db, plan_id: i64, after_id: i64) -> Res<Vec<Event>> {
     rows.collect()
 }
 
+/// The plan's timeline after event `after_id` and, with `before_id`, before it, oldest first.
+pub fn timeline_between(db: &Db, plan_id: i64, after_id: i64, before_id: Option<i64>) -> Res<Vec<Event>> {
+    let c = db.conn();
+    let mut q = c.prepare(&format!(
+        "SELECT {EVENT_COLS} FROM v2_timeline WHERE plan_id = ?1 AND id > ?2 AND (?3 IS NULL OR id < ?3) ORDER BY id"
+    ))?;
+    let rows = q.query_map(params![plan_id, after_id, before_id], event_row)?;
+    rows.collect()
+}
+
 pub fn timeline_of_run(db: &Db, run_id: &str) -> Res<Vec<Event>> {
     let c = db.conn();
     let mut q = c.prepare(&format!("SELECT {EVENT_COLS} FROM v2_timeline WHERE run_id = ?1 ORDER BY id"))?;
