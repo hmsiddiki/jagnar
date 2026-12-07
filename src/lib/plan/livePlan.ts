@@ -33,3 +33,72 @@ export function machineRoad(byRelay: boolean, status: MasterStatus): "" | "direc
   if (!byRelay || status.state !== "on") return "";
   return status.direct ? "direct" : "relay";
 }
+
+/** Whether a note of the folder watch is about the open plan file of this project (or too many changes to list). */
+export function touchesPlan(
+  last: { projectId: string; paths: string[]; all: boolean },
+  projectId: string,
+  file: string,
+): boolean {
+  if (last.projectId !== projectId) return false;
+  const path = file.replaceAll("\\", "/");
+  return last.all || last.paths.some((p) => p === path);
+}
+
+/** A "soon" look waits this long (several changes in a row are read once). */
+export const SOON_MS = 300;
+
+/**
+ * Looks at a plan again and again: `look` says whether it changed. The wait follows `nextPollWait`; `soon()` looks
+ * again shortly (a reported change, the window shown again) and, with a look in flight, right after it, so only one
+ * chain of looks ever runs. Nothing is looked at while `hidden()`.
+ */
+export function planPoll(o: { look: () => Promise<boolean>; running: () => boolean; hidden: () => boolean }): {
+  soon: () => void;
+  stop: () => void;
+} {
+  let wait = POLL_MIN_MS;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let stopped = false;
+  let busy = false;
+  let again = false;
+  const at = (ms: number) => {
+    clearTimeout(timer);
+    timer = setTimeout(look, ms);
+  };
+  const look = async () => {
+    busy = true;
+    let changed = false;
+    try {
+      if (!o.hidden()) changed = await o.look();
+    } catch {
+      // A failed look counts as no change.
+    }
+    busy = false;
+    if (stopped) return;
+    if (again) {
+      again = false;
+      wait = POLL_MIN_MS;
+      return at(SOON_MS);
+    }
+    wait = nextPollWait(wait, changed, o.running());
+    at(wait);
+  };
+  const soon = () => {
+    if (stopped || o.hidden()) return;
+    if (busy) {
+      again = true;
+      return;
+    }
+    wait = POLL_MIN_MS;
+    at(SOON_MS);
+  };
+  at(wait);
+  return {
+    soon,
+    stop: () => {
+      stopped = true;
+      clearTimeout(timer);
+    },
+  };
+}
