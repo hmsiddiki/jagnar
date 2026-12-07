@@ -9,7 +9,9 @@ import {
   formatCost,
   formatTokens,
   itemsToMarkdown,
+  reduce,
   reduceAll,
+  type Item,
   resultImage,
   resultImageFile,
   settleTools,
@@ -635,5 +637,34 @@ describe("a step left open when its session ended", () => {
       }),
     ]);
     expect(settleTools(done)).toBe(done);
+  });
+});
+
+describe("reduceAll builds in place (PLAN-LIVE-VIEW step 3)", () => {
+  it("gives the same items as reading the lines one by one", () => {
+    const lines = [
+      JSON.stringify({ type: "system", subtype: "init", model: "sonnet" }),
+      JSON.stringify({ type: "jagnar_user", text: "Go" }),
+      JSON.stringify({
+        type: "assistant",
+        message: {
+          content: [
+            { type: "text", text: "Reading" },
+            { type: "tool_use", id: "t1", name: "Read", input: { file_path: "/a" } },
+          ],
+        },
+      }),
+      JSON.stringify({ type: "jagnar_user", text: "Also this", during: true }),
+      JSON.stringify({
+        type: "user",
+        message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "x" }] },
+      }),
+      JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "Done" }] } }),
+      JSON.stringify({ type: "result", duration_ms: 1000, total_cost_usd: 0.1 }),
+    ];
+    const times = lines.map((_, i) => 100 + i);
+    const oneByOne = lines.reduce<Item[]>((items, line, i) => reduce(items, line, 5 + i, times[i]), []);
+    expect(reduceAll(lines, times, 5)).toEqual(oneByOne);
+    expect(reduceAll(lines, [], 5)).toEqual(lines.reduce<Item[]>((items, line, i) => reduce(items, line, 5 + i), []));
   });
 });

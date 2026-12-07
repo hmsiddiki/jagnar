@@ -625,6 +625,7 @@ impl RunEnv for CoreEnv<'_> {
                 policy.clone(),
                 Some(crate::sink::Sink::new(move |e| tx.send(e).is_ok())),
                 &req.mcp_servers,
+                None,
             )
         };
         let started = send(

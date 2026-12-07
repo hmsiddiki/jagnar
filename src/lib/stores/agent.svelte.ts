@@ -9,7 +9,7 @@ import {
   type Session,
 } from "$lib/api";
 import { untrack } from "svelte";
-import { isLinkError, onCallOk, shownMachine } from "$lib/remote";
+import { callOn, isLinkError, onCallOk, onLinkEnd, shownMachine } from "$lib/remote";
 import { reduce, reduceAll, type Item } from "$lib/agent/events";
 import { HOLD_MS, withdrawnNote } from "$lib/agent/waiting";
 
@@ -51,6 +51,21 @@ import {
 const HANDOVER_WAIT_MS = 180_000;
 
 /** Agent sessions of the current project and the conversation of the selected one. */
+/** The chat followed live: its session, the watch's name there, its machine, events held until its part shows. */
+interface Watch {
+  id: string;
+  key: string;
+  machine: string | null;
+  waiting: AgentEvent[] | null;
+  stop: (() => void) | null;
+}
+
+function newWatchKey(): string {
+  return typeof crypto !== "undefined" && crypto.randomUUID
+    ? crypto.randomUUID()
+    : `w${Date.now()}${Math.random().toString(36).slice(2)}`;
+}
+
 /** A part of a chat's lines (PLAN-LIVE-VIEW step 2); a master from before parts gives all of them (from 0). */
 export async function readPage(
   id: string,
@@ -99,6 +114,12 @@ class AgentStore {
   /** Where the newest session's lines read at the open start, and how many items above them were read later. */
   #newestFrom = 0;
   #headCount = 0;
+  /** The chat this window follows live (PLAN-LIVE-VIEW step 3), whoever runs its turns. */
+  #watch: Watch | null = null;
+  /** Sessions a follow was tried for (a master from before names is not asked again and again). */
+  #followTried = new Set<string>();
+  /** Events lately taken from one stream, for the same event coming on the other (own turn and watch). */
+  #recent: { source: "own" | "watch"; key: string }[] = [];
   /** Messages sent while the agent works, kept back for a few seconds (24r): by their item id. */
   #held = new Map<string, { projectId: string; text: string; timer: ReturnType<typeof setTimeout> }>();
   /** Per session: messages withdrawn after the agent had them; its next message tells it to leave them. */
@@ -438,6 +459,8 @@ ${text}`
     if (this.#statusTimer === null)
       this.#statusTimer = setInterval(() => {
         if (this.busy || this.sessions.some((s) => working(s.status))) void this.refreshSessions();
+        // A follow lost with its link is taken up again (the link may be back now).
+        if (this.selectedId && !this.#watch && this.#followTried.has(this.selectedId)) void this.#resume();
       }, 20_000);
     // A window shown again reads the chats' state at once, not up to 20 s later.
     if (!this.#watchingShow && typeof document !== "undefined") {
@@ -476,7 +499,8 @@ ${text}`
       this.busy = false;
       this.turnsEnded++;
     }
-    await this.#readChatAgain(id);
+    // A followed chat had its lines from the watch (PLAN-LIVE-VIEW step 3): read again only when nothing follows it.
+    if (this.#watch?.id !== id || this.#watch.waiting) await this.#readChatAgain(id);
     // A message kept back for the turn's end goes now, after the answer it waited for.
     if (ended && now !== "failed" && this.selectedId === id) this.#flushHeld();
   }
@@ -485,10 +509,10 @@ ${text}`
    * Reads an open chat's lines again from the core (lines its lost event stream did not bring): the newest session's
    * from where it was first read; earlier parts read since stay as they are.
    */
-  async #readChatAgain(id: string): Promise<void> {
+  async #readChatAgain(id: string, given?: HistoryPage): Promise<void> {
     const same = this.#chainIds[this.#chainIds.length - 1] === id;
-    const page = await readPage(id, { from: same ? this.#newestFrom : 0 }).catch(() => null);
-    if (!page || this.selectedId !== id || this.busy) return;
+    const page = given ?? (await readPage(id, { from: same ? this.#newestFrom : 0 }).catch(() => null));
+    if (!page || this.selectedId !== id || (this.busy && !given)) return;
     const head = same ? this.items.slice(0, this.#headCount) : [];
     // Messages kept back for the turn's end stay on screen under it, under new ids past the lines read (ids are
     // line numbers, so the old ones could repeat one of them).
@@ -516,6 +540,97 @@ ${text}`
     this.#newestFrom = page.from;
     this.#headCount = head;
     this.olderLeft = ids.length > 1 || page.from > 0;
+  }
+
+  /**
+   * Follows chat `id` live (PLAN-LIVE-VIEW step 3) and reads its newest part (or from line `from`) after the watch
+   * began. Its events wait until `release` (after the part is shown), and lines the part already has are left out.
+   * Null when the master cannot follow by name (from before step 3): the caller reads the chat as before.
+   */
+  async #follow(id: string, at: { from?: number } = {}): Promise<{ page: HistoryPage; release: () => void } | null> {
+    this.#unfollow();
+    this.#followTried.add(id);
+    const machine = shownMachine();
+    const w: Watch = { id, key: newWatchKey(), machine, waiting: [], stop: null };
+    this.#watch = w;
+    const h = this.handler(() => id, machine, "watch");
+    const take = (e: AgentEvent) => {
+      if (this.#watch !== w) return;
+      if (w.waiting) w.waiting.push(e);
+      else h(e);
+    };
+    let r: Awaited<ReturnType<typeof api.agent.watch>> | null = null;
+    try {
+      r = await api.agent.watch(id, w.key, at, take);
+    } catch {
+      r = null;
+    }
+    if (this.#watch !== w) return null;
+    if (!r || typeof r.from !== "number" || !Array.isArray(r.lines)) {
+      // No follow by name there: nothing is watched (an old master's unnamed watch only goes with its link).
+      this.#watch = null;
+      return null;
+    }
+    const page: HistoryPage = { lines: r.lines, times: r.times ?? [], from: r.from, total: r.total ?? r.lines.length };
+    void onLinkEnd(machine, () => {
+      if (this.#watch !== w) return;
+      this.#watch = null;
+      setTimeout(() => void this.#resume(), 1500);
+    }).then((stop) => {
+      if (this.#watch === w) w.stop = stop;
+      else stop();
+    });
+    const release = () => {
+      const waiting = w.waiting ?? [];
+      w.waiting = null;
+      if (this.#watch !== w) return;
+      const shown = new Set(page.lines.slice(-200));
+      for (const e of waiting) {
+        // Text as it streams is never stored: a message the part has whole needs none of it.
+        if (e.kind === "line" && (shown.has(e.line) || e.line.includes('"stream_event"'))) continue;
+        h(e);
+      }
+    };
+    return { page, release };
+  }
+
+  /** Stops following the chat followed (left for another, or for none). */
+  #unfollow(): void {
+    const w = this.#watch;
+    this.#watch = null;
+    this.#recent = [];
+    if (!w) return;
+    w.stop?.();
+    callOn(w.machine, "agent_unwatch", { sessionId: w.id, watchId: w.key }).catch(() => {});
+  }
+
+  /** The open chat followed again after its link ended: lines from where it was opened, read again. */
+  async #resume(): Promise<void> {
+    const id = this.selectedId;
+    if (!id || this.#watch?.id === id || this.#chainIds[this.#chainIds.length - 1] !== id) return;
+    const f = await this.#follow(id, { from: this.#newestFrom });
+    if (!f || this.selectedId !== id) return;
+    await this.#readChatAgain(id, f.page);
+    f.release();
+  }
+
+  /**
+   * Whether `event` already came on the other stream (PLAN-LIVE-VIEW step 3): the window's own turn hears its
+   * events on its own stream and, as the followed chat's, on the watch too. Each is taken once, whichever is first.
+   */
+  #twice(source: "own" | "watch", sessionId: string | null, event: AgentEvent): boolean {
+    const w = this.#watch;
+    const about = event.kind === "session" ? event.session.id : sessionId;
+    if (!w || about !== w.id) return false;
+    const key = event.kind === "line" ? `l${event.line}` : JSON.stringify(event);
+    const i = this.#recent.findIndex((r) => r.source !== source && r.key === key);
+    if (i >= 0) {
+      this.#recent.splice(i, 1);
+      return true;
+    }
+    this.#recent.push({ source, key });
+    if (this.#recent.length > 400) this.#recent.shift();
+    return false;
   }
 
   /**
@@ -565,6 +680,7 @@ ${text}`
 
   newSession(): void {
     this.#flushHeld();
+    this.#unfollow();
     this.selectedId = null;
     this.reopened = null;
     this.items = [];
@@ -602,7 +718,8 @@ ${text}`
       // that was handed over (read only, 24s), are read when scrolled up to.
       const chain = chainOf(this.sessions, id);
       const ids = (chain.length ? chain : [{ id }]).map((c) => c.id);
-      const page = await readPage(ids[ids.length - 1]);
+      const followed = await this.#follow(ids[ids.length - 1]);
+      const page = followed?.page ?? (await readPage(ids[ids.length - 1]));
       if (this.selectedId === id) {
         this.#shownFrom(ids, page, 0);
         this.items = reduceAll(page.lines, page.times, page.from);
@@ -615,6 +732,7 @@ ${text}`
             ? { id, was: this.context, note: keptNote(localStorage, id, page.total), lines: page.total }
             : null;
         if (!this.reopened) this.#checkHandover();
+        followed?.release();
         // A session just handed over has little of its own yet: the end of the one before shows above it at once.
         if (page.lines.length < 100 && this.olderLeft) await this.loadOlder();
       }
@@ -665,13 +783,18 @@ ${text}`
    * its events never land in another machine's chat list or "working" state. The machine is the one shown when the
    * handler is made, which is where its turn was started.
    */
-  handler(sessionId: () => string | null, machine: string | null = shownMachine()) {
+  handler(sessionId: () => string | null, machine: string | null = shownMachine(), source: "own" | "watch" = "own") {
     return (event: AgentEvent) => {
       if (shownMachine() !== machine) return;
       const id = sessionId();
+      if (this.#twice(source, id, event)) return;
       if (event.kind === "session") {
         const before = this.sessions.find((s) => s.id === event.session.id);
         this.#upsert(event.session);
+        // A chat started here is followed too once it has its id (turns sent to it from elsewhere show).
+        const sid = event.session.id;
+        if (sid === this.selectedId && !this.#watch && !this.#followTried.has(sid) && !this.handover)
+          void this.#follow(sid, { from: Number.MAX_SAFE_INTEGER }).then((f) => f?.release());
         // The turn's totals are in: the live count of its model calls gives way to them.
         if (
           this.turnUsage?.sessionId === event.session.id &&
@@ -871,6 +994,9 @@ ${text}`
         this.providerId,
         setupFor(this.providerId),
         files,
+        null,
+        // The followed chat's watch does not bring this message back (it shows already).
+        target && this.#watch?.id === target ? this.#watch.key : null,
       );
       // Sent with this message: the next one starts without them.
       if (this.attachments === files) this.attachments = [];

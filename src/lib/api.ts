@@ -607,6 +607,25 @@ export const api = {
      */
     page: (sessionId: string, at: { before?: number; limit?: number; from?: number } = {}) =>
       invoke<HistoryPage>("agent_session_page", { sessionId, ...at }),
+    /**
+     * Follows a chat live (PLAN-LIVE-VIEW step 3) under the window's own name for the watch, with its newest part
+     * (or from line `from`) read after the watch began. A master from before names answers `{session, lines}` (all).
+     */
+    watch: (
+      sessionId: string,
+      watchId: string,
+      at: { limit?: number; from?: number },
+      onEvent: (e: AgentEvent) => void,
+    ) => {
+      const channel = new Channel<AgentEvent>();
+      channel.onmessage = onEvent;
+      return invoke<Partial<HistoryPage> & { session?: Session; lines?: string[] }>("agent_watch", {
+        sessionId,
+        watchId,
+        ...at,
+        onEvent: channel,
+      });
+    },
     /** The sessions that changed a file, newest first (the project panel's Timeline). */
     fileHistory: (projectId: string, path: string) => invoke<FileTouch[]>("agent_file_history", { projectId, path }),
     start: (
@@ -627,6 +646,8 @@ export const api = {
       files: Attachment[] = [],
       /** The id of the project's unfinished copy: the session works in that copy (the check before a run). */
       inCopy: string | null = null,
+      /** The window's watch of this chat (PLAN-LIVE-VIEW step 3): it does not get the message back. */
+      watchId: string | null = null,
     ) => {
       const channel = new Channel<AgentEvent>();
       channel.onmessage = onEvent;
@@ -646,6 +667,7 @@ export const api = {
         context,
         files: files.length ? files : null,
         inCopy,
+        watchId,
         onEvent: channel,
       });
     },

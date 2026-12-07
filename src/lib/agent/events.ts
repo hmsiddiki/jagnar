@@ -293,13 +293,19 @@ function takeIn(items: Item[], type: string, msg: Json): Item[] {
 /** Adds one message to the list of items. Returns a new array. */
 export function reduce(items: Item[], line: string, seq: number, at = 0): Item[] {
   const out = reduceLine(items, line, seq);
-  if (!at || out === items) return out;
+  if (!at || out === items || out.every((x) => x.at)) return out;
   // New items get the time; items updated in place keep the time they started.
   const known = new Set(items.map((x) => x.id));
   return out.map((x) => (known.has(x.id) || x.at ? x : { ...x, at }));
 }
 
-function reduceLine(items: Item[], line: string, seq: number): Item[] {
+const isLive = (x: Item | undefined) => !!x && (x.kind === "text" || x.kind === "thinking") && !!x.live;
+
+/**
+ * One line into the items. `inPlace` (reading stored lines, PLAN-LIVE-VIEW step 3): `items` is changed and given
+ * back instead of copied, so a long chat is not rebuilt once per line.
+ */
+function reduceLine(items: Item[], line: string, seq: number, inPlace = false): Item[] {
   let msg: Json;
   try {
     msg = obj(JSON.parse(line));
@@ -324,7 +330,12 @@ function reduceLine(items: Item[], line: string, seq: number): Item[] {
     return [...items, { kind: "text", id: `live${seq}`, text: str(delta.text), live: true }];
   }
   // Anything else ends the live text: the whole message (or a handover, or the end) takes its place.
-  let out = items.filter((x) => !((x.kind === "text" || x.kind === "thinking") && x.live));
+  let out: Item[];
+  if (inPlace) {
+    // Stored lines: live text only ever comes last (the window adds nothing among them).
+    while (isLive(items[items.length - 1])) items.pop();
+    out = items;
+  } else out = items.filter((x) => !isLive(x));
   out = takeIn(out, type, msg);
   if (type === "jagnar_user" && str(msg.text).startsWith(CHAT_HANDOVER_MARK)) {
     const size = /about (\d+)k tokens/.exec(str(msg.text))?.[1];
@@ -388,7 +399,7 @@ function reduceLine(items: Item[], line: string, seq: number): Item[] {
       tone: "info",
     });
   } else if (type === "jagnar_permission") {
-    const i = out.findIndex((x) => x.kind === "approval" && x.id === str(msg.request_id));
+    const i = out.findLastIndex((x) => x.kind === "approval" && x.id === str(msg.request_id));
     if (i >= 0)
       out[i] = {
         ...(out[i] as Extract<Item, { kind: "approval" }>),
@@ -443,7 +454,7 @@ function reduceLine(items: Item[], line: string, seq: number): Item[] {
     for (const block of Array.isArray(content) ? content : []) {
       const b = obj(block);
       if (b.type !== "tool_result") continue;
-      const i = out.findIndex((x) => x.kind === "tool" && x.id === str(b.tool_use_id));
+      const i = out.findLastIndex((x) => x.kind === "tool" && x.id === str(b.tool_use_id));
       if (i >= 0) {
         const tool = out[i] as Extract<Item, { kind: "tool" }>;
         const image = resultImage(b.content);
@@ -525,7 +536,18 @@ export function settleTools(items: Item[]): Item[] {
 
 /** Items of lines read in order; `start` is the first line's place in the chat (item ids follow it). */
 export function reduceAll(lines: string[], times: number[] = [], start = 0): Item[] {
-  return lines.reduce<Item[]>((items, line, i) => reduce(items, line, start + i, times[i] ?? 0), []);
+  let items: Item[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < lines.length; i++) {
+    items = reduceLine(items, lines[i], start + i, true);
+    // New items come last (a message taken in moves just before them): they get the line's time.
+    const at = times[i] ?? 0;
+    for (let k = items.length - 1; k >= 0 && !seen.has(items[k].id); k--) {
+      seen.add(items[k].id);
+      if (at && !items[k].at) items[k] = { ...items[k], at };
+    }
+  }
+  return items;
 }
 
 type Tool = Extract<Item, { kind: "tool" }>;

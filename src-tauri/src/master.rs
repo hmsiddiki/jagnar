@@ -1383,8 +1383,35 @@ impl Master {
                     sink.send(serde_json::to_value(e).unwrap_or(Value::Null))
                         .is_ok()
                 });
-                let (session, lines) = self.agents.watch(db, &s(args, "sessionId"), events)?;
-                Ok(json!({"session": session, "lines": lines}))
+                let id = s(args, "sessionId");
+                // PLAN-LIVE-VIEW step 3: the window names its watch (to stop it) and reads a part of the chat, as
+                // agent_session_page does; the phone's watch reads the whole chat.
+                match opt(args, "watchId").filter(|n| !n.is_empty()) {
+                    None => self
+                        .agents
+                        .watch(db, &id, events)
+                        .map(|(session, lines)| json!({"session": session, "lines": lines})),
+                    Some(name) => self
+                        .agents
+                        .follow(db, &id, &name, events)
+                        .and_then(|session| {
+                            let mut page = agent::session_page(
+                                db,
+                                &id,
+                                None,
+                                args["limit"].as_u64().map(|n| n as usize),
+                                args["from"].as_u64().map(|n| n as usize),
+                            )?;
+                            page["session"] =
+                                serde_json::to_value(session).map_err(|e| e.to_string())?;
+                            Ok(page)
+                        }),
+                }
+            }
+            "agent_unwatch" => {
+                self.agents
+                    .unfollow(&s(args, "sessionId"), &s(args, "watchId"));
+                Ok(Value::Null)
             }
             "agent_start" => {
                 let mut project = projects::get(db, &s(args, "projectId"))?;
@@ -1433,6 +1460,8 @@ impl Master {
                         .as_deref(),
                     None,
                     events,
+                    // The window's watch of this chat (PLAN-LIVE-VIEW step 3) does not get its own message back.
+                    opt(args, "watchId").as_deref(),
                 ))
             }
             "agent_respond" => to(self.agents.respond(

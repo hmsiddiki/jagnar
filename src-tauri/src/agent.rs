@@ -448,13 +448,21 @@ pub const IDLE_CLOSE_SECS: i64 = 600;
 
 /// Who else follows a session's events, by session id (PLAN-MOBILE step 10: a phone reading a chat while the window
 /// runs it). They hear everything its sender hears, and also the messages and answers given elsewhere.
-type Watchers = Arc<Mutex<HashMap<String, Vec<Sink<AgentEvent>>>>>;
+/// Each has the name it was given (the window's, to stop following a chat it leaves; "" for none).
+type Watchers = Arc<Mutex<HashMap<String, Vec<(String, Sink<AgentEvent>)>>>>;
 
 /// Hands an event to a session's watchers; one whose connection ended is dropped.
 fn tell(watchers: &Watchers, session_id: &str, event: &AgentEvent) {
+    tell_but(watchers, session_id, event, None);
+}
+
+/// `tell`, leaving out the watch named `but` (the window that sent a message shows it already).
+fn tell_but(watchers: &Watchers, session_id: &str, event: &AgentEvent, but: Option<&str>) {
     let mut w = watchers.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(list) = w.get_mut(session_id) {
-        list.retain(|s| s.send(event.clone()).is_ok());
+        list.retain(|(n, s)| {
+            (but.is_some_and(|b| !b.is_empty() && b == n)) || s.send(event.clone()).is_ok()
+        });
         if list.is_empty() {
             w.remove(session_id);
         }
@@ -1763,6 +1771,7 @@ impl Agents {
         setup: Option<&str>,
         policy: Option<Arc<crate::run_rules::Policy>>,
         channel: Option<Sink<AgentEvent>>,
+        sender: Option<&str>,
     ) -> Result<Session, String> {
         self.start_with_servers(
             db,
@@ -1783,6 +1792,7 @@ impl Agents {
             policy,
             channel,
             &[],
+            sender,
         )
     }
 
@@ -1809,6 +1819,7 @@ impl Agents {
         policy: Option<Arc<crate::run_rules::Policy>>,
         channel: Option<Sink<AgentEvent>>,
         servers: &[(String, Value)],
+        sender: Option<&str>,
     ) -> Result<Session, String> {
         let context = context_with(context, files);
         let context = context.as_deref();
@@ -1913,13 +1924,14 @@ impl Agents {
                     line["during"] = json!(true);
                 }
                 append_event(db, id, &line.to_string());
-                // Watchers see the message whoever sent it (the sender shows its own).
-                tell(
+                // Watchers see the message whoever sent it; the sender's own watch does not (it shows its own).
+                tell_but(
                     &self.watchers,
                     id,
                     &AgentEvent::Line {
                         line: line.to_string(),
                     },
+                    sender,
                 );
                 drop(map);
                 set_status(db, id, "running");
@@ -2134,10 +2146,11 @@ impl Agents {
         )?;
         let first = user_line(prompt, files);
         append_event(db, &session.id, &first);
-        tell(
+        tell_but(
             &self.watchers,
             &session.id,
             &AgentEvent::Line { line: first },
+            sender,
         );
 
         let pending = Arc::new(Mutex::new(HashMap::new()));
@@ -2482,14 +2495,38 @@ impl Agents {
         session_id: &str,
         sink: Sink<AgentEvent>,
     ) -> Result<(Session, Vec<String>), String> {
-        let session = get(db, session_id)?;
-        self.watchers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entry(session_id.to_string())
-            .or_default()
-            .push(sink);
+        let session = self.follow(db, session_id, "", sink)?;
         Ok((session, session_events(db, session_id)?))
+    }
+
+    /// Adds a named watcher of a session (PLAN-LIVE-VIEW step 3: the window following the chat it shows); its
+    /// stored lines are read after this, so nothing falls between them. A watcher of the same name is replaced.
+    pub fn follow(
+        &self,
+        db: &Db,
+        session_id: &str,
+        name: &str,
+        sink: Sink<AgentEvent>,
+    ) -> Result<Session, String> {
+        let session = get(db, session_id)?;
+        let mut w = self.watchers.lock().unwrap_or_else(|e| e.into_inner());
+        let list = w.entry(session_id.to_string()).or_default();
+        if !name.is_empty() {
+            list.retain(|(n, _)| n != name);
+        }
+        list.push((name.to_string(), sink));
+        Ok(session)
+    }
+
+    /// Stops a named watcher (the window left the chat).
+    pub fn unfollow(&self, session_id: &str, name: &str) {
+        let mut w = self.watchers.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(list) = w.get_mut(session_id) {
+            list.retain(|(n, _)| n != name);
+            if list.is_empty() {
+                w.remove(session_id);
+            }
+        }
     }
 
     /// The standing approvals of a session that are still in force.
@@ -3007,6 +3044,41 @@ mod tests {
         );
         assert!(session_picture(&db, "s1", 2).is_err());
         assert!(session_pictures(&db, "none").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_named_watch_is_replaced_by_its_name_and_stops_when_the_window_leaves() {
+        let (db, _dir) = db_in_folder();
+        let agents = Agents::default();
+        let count = Arc::new(Mutex::new(0));
+        let sink = || {
+            let c = count.clone();
+            Sink::new(move |_: AgentEvent| {
+                *c.lock().unwrap() += 1;
+                true
+            })
+        };
+        agents.follow(&db, "s1", "w1", sink()).unwrap();
+        // The same window following again (a reconnect) does not hear things twice.
+        agents.follow(&db, "s1", "w1", sink()).unwrap();
+        agents.follow(&db, "s1", "", sink()).unwrap();
+        let line = AgentEvent::Line { line: "x".into() };
+        tell(&agents.watchers, "s1", &line);
+        assert_eq!(*count.lock().unwrap(), 2);
+        // The window that sent a message does not get it back on its watch; the others do.
+        tell_but(&agents.watchers, "s1", &line, Some("w1"));
+        assert_eq!(*count.lock().unwrap(), 3);
+        assert_eq!(
+            agents.watchers.lock().unwrap()["s1"].len(),
+            2,
+            "the left-out watch stays"
+        );
+        agents.unfollow("s1", "w1");
+        tell(&agents.watchers, "s1", &line);
+        assert_eq!(*count.lock().unwrap(), 4, "the unnamed watch goes on");
+        agents.unfollow("s1", "");
+        assert!(agents.watchers.lock().unwrap().get("s1").is_none());
+        assert!(agents.follow(&db, "nope", "w1", sink()).is_err());
     }
 
     #[test]
