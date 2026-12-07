@@ -6,7 +6,7 @@ Wants=network-online.target jagnar-relay-cert.service
 [Service]
 User=jagnar-relay
 Group=jagnar-relay
-ExecStart=/usr/local/bin/jagnar-relay --listen 127.0.0.1:47300 --tls-listen 0.0.0.0:47443 --cert /var/lib/jagnar-relay/tls/fullchain.pem --key /var/lib/jagnar-relay/tls/key.pem --public-direct wss://relay.jagnar.com:47443 --data /var/lib/jagnar-relay --cap-per-day 2048
+ExecStart=/usr/local/bin/jagnar-relay --listen 127.0.0.1:47300 --tls-listen 0.0.0.0:47443 --cert /var/lib/jagnar-relay/tls/fullchain.pem --key /var/lib/jagnar-relay/tls/key.pem --public-direct wss://relay.jagnar.com:47443 --data /var/lib/jagnar-relay --cap-per-day 2048 --fcm /var/lib/jagnar-relay/fcm-service-account.json
 Restart=always
 RestartSec=3
 # 24rl: one open file per link; 100,000 links need about that many.
