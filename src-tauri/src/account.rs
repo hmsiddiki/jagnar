@@ -464,7 +464,11 @@ fn signed_out_line(site: &str, call: &str, status: u16, why: &str) -> String {
     format!(
         "{} Account: the site {site} ended this sign-in at {call} ({status}: {why}); the kept sign-in was removed. \
          Program {program}, process {}.",
-        crate::store::now(),
+        // Not crate::store: the phone's core compiles this file without it.
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
         std::process::id()
     )
 }

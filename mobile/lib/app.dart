@@ -2,7 +2,9 @@
 // the About sheet. Machines lists the kept pairings with how each is reached; picking one shows its projects, and the
 // project picked is what Runs works on: its plans and its run, live. Inbox gathers every paired computer's Inbox, with
 // the questions waiting counted on its tab. Chat lists the picked project's chats with the computer's agent and
-// opens one live, or a new one.
+// opens one live, or a new one. A tapped push opens the Inbox at its item.
+
+import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -14,6 +16,7 @@ import 'src/lock.dart';
 import 'src/machines.dart';
 import 'src/pairing.dart';
 import 'src/projects.dart';
+import 'src/push.dart';
 import 'src/runs.dart';
 import 'src/rust/api/machines.dart' show PairedMachine;
 import 'src/signin.dart';
@@ -28,6 +31,7 @@ class JagnarApp extends StatelessWidget {
     this.links,
     this.scanner,
     this.lock,
+    this.push,
   });
 
   /// The Rust core's answer to "which version are you" (the app's first proof the core is there).
@@ -43,6 +47,9 @@ class JagnarApp extends StatelessWidget {
 
   /// The app lock (null: none, and no Settings).
   final AppLock? lock;
+
+  /// Push notifications (null: none).
+  final Push? push;
 
   @override
   Widget build(BuildContext context) {
@@ -61,6 +68,7 @@ class JagnarApp extends StatelessWidget {
         links: links,
         scanner: scanner,
         lock: lock,
+        push: push,
       ),
     );
   }
@@ -116,6 +124,7 @@ class Shell extends StatefulWidget {
     this.links,
     this.scanner,
     this.lock,
+    this.push,
   });
   final String coreVersion;
   final Account account;
@@ -123,6 +132,7 @@ class Shell extends StatefulWidget {
   final Links? links;
   final ScannerView? scanner;
   final AppLock? lock;
+  final Push? push;
 
   @override
   State<Shell> createState() => _ShellState();
@@ -133,6 +143,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   late final Links _links = widget.links ?? Links();
   late final Inbox _inbox = Inbox(_links);
   Picked? _picked;
+  final _pushSubs = <StreamSubscription<Object?>>[];
 
   @override
   void initState() {
@@ -140,10 +151,42 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     widget.machines.addListener(_machinesChanged);
     _machinesChanged();
+    final push = widget.push;
+    if (push != null) {
+      if (push.token.isNotEmpty) _links.setPushToken(push.token);
+      _pushSubs.add(push.tokens.listen(_links.setPushToken));
+      _pushSubs.add(push.taps.listen(_openTap));
+    }
+  }
+
+  /// A tapped push: the Inbox tab, and the item's page once the item is there (its computer's Inbox may still be
+  /// coming over the link; after 20 s the Inbox alone stays).
+  Future<void> _openTap(PushTap t) async {
+    if (!mounted) return;
+    setState(() => _tab = 2);
+    if (t.item.isEmpty) return;
+    InboxItem? find() => _inbox.items.where((i) => i.id == t.item && i.machineId == t.machine).firstOrNull;
+    var item = find();
+    if (item == null) {
+      final found = Completer<InboxItem?>();
+      void look() {
+        final i = find();
+        if (i != null && !found.isCompleted) found.complete(i);
+      }
+      _inbox.addListener(look);
+      item = await found.future.timeout(const Duration(seconds: 20), onTimeout: () => null);
+      _inbox.removeListener(look);
+    }
+    if (item == null || !mounted) return;
+    final open = item;
+    Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => InboxItemScreen(inbox: _inbox, item: open)));
   }
 
   @override
   void dispose() {
+    for (final s in _pushSubs) {
+      s.cancel();
+    }
     WidgetsBinding.instance.removeObserver(this);
     widget.machines.removeListener(_machinesChanged);
     _inbox.dispose();

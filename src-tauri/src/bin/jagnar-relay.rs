@@ -6,18 +6,21 @@
 //!              [--public-direct wss://relay.example.com:47443] [--data <folder>]
 //!              [--cap-per-day <MB> [--slow-to <KB/s>]]   (24rl F3: a daily share per computer, slowed after it)
 //!              [--tls-self]   (relay kit K1: its own certificate, kept in --data; no domain needed)
+//!              [--fcm <service-account.json>]   (mobile step 11: wakes paired phones through Firebase)
 //! jagnar-relay address --host <IP or name> [--port 47443] --data <folder>   (the address to paste into Jagnar)
 //! jagnar-relay check <address>   (connects as an app would and says OK or why not)
 
 const USAGE: &str = "Usage: jagnar-relay [--listen 127.0.0.1:47300] \
 [--tls-listen 0.0.0.0:47443 --cert <fullchain.pem> --key <key.pem> | --tls-self] \
 [--public-direct wss://relay.example.com:47443] [--data <folder>] [--ping-every 30] \
-[--cap-per-day <MB> [--slow-to <KB/s, default 256>]]\n\
+[--cap-per-day <MB> [--slow-to <KB/s, default 256>]] [--fcm <service-account.json>]\n\
        jagnar-relay address --host <IP or name> [--port 47443] --data <folder>\n\
        jagnar-relay check <address>\n\
 With no --listen and no --tls-listen it listens on 127.0.0.1:47300 (for a TLS proxy in front).\n\
 --tls-self: the relay makes its own certificate (kept in --data) and apps check it by the pin in its address, \
-so a relay needs no domain.";
+so a relay needs no domain.\n\
+--fcm: a Firebase service-account key; the relay then wakes paired phones (a push with no text) when their \
+computer asks.";
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -66,6 +69,7 @@ fn main() {
             .and_then(|v| v.parse::<u64>().ok())
             .filter(|v| *v > 0)
             .map(|kb| kb << 10),
+        fcm: value("--fcm").map(std::path::PathBuf::from),
     };
     for (what, addr) in [("", &options.listen), (" (TLS)", &options.tls_listen)] {
         if let Some(a) = addr {

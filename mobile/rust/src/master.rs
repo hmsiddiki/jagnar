@@ -182,6 +182,20 @@ impl Master {
         self.inner.finish();
     }
 
+    /// Mobile step 11: gives the master this phone's push token (empty: no pushes for this phone). It is a line of
+    /// its own that the master keeps with this pairing; an older master leaves it.
+    pub fn push_token(&self, token: &str) -> Result<(), String> {
+        let token = crate::relay_client::push_token(token).ok_or("This is not a push token.")?;
+        if self.inner.ended.load(Ordering::SeqCst) {
+            return Err(GONE.into());
+        }
+        lock(&self.inner.out)
+            .as_ref()
+            .ok_or(GONE)?
+            .send(format!("{}{token}", crate::relay_client::PUSH_LINE))
+            .map_err(|_| GONE.to_string())
+    }
+
     fn send(&self, msg: &Value) -> Result<(), String> {
         if self.inner.ended.load(Ordering::SeqCst) {
             return Err(GONE.into());

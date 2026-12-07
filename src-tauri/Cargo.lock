@@ -2444,6 +2444,7 @@ dependencies = [
  "portable-pty",
  "rcgen",
  "regex",
+ "ring",
  "rusqlite",
  "rustls",
  "security-framework 3.7.0",

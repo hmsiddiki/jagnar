@@ -63,6 +63,12 @@ pub fn link_call(id: String, cmd: String, args: String) -> Result<String, String
     links::call(&id, &cmd, args).map(|v| v.to_string())
 }
 
+/// Mobile step 11: gives the master `id` this phone's push token, so a new Inbox item there wakes this phone with a
+/// push that says nothing of it (empty: no more pushes from it).
+pub fn link_push_token(id: String, token: String) -> Result<(), String> {
+    links::push_token(&id, &token)
+}
+
 /// Calls a streaming command (`plan_run_watch`, …) on the master `id`. On `events` (JSON text): first
 /// `{"answer": …}`, then `{"event": …}` for each event, until the link ends or the app stops listening. An error comes
 /// on the stream too.

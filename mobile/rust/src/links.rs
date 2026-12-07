@@ -102,6 +102,12 @@ pub fn call(id: &str, cmd: &str, args: Value) -> Result<Value, String> {
     master.call(cmd, args, None)
 }
 
+/// Mobile step 11: gives the master `id` this phone's push token (empty: no pushes for this phone).
+pub fn push_token(id: &str, token: &str) -> Result<(), String> {
+    let master = lock().get(id).map(|l| l.master.clone()).ok_or(NOT_OPEN)?;
+    master.push_token(token)
+}
+
 /// Calls a command that streams (a `*_watch`), gives its answer, and hands each event it streams to `on_event` on a
 /// thread of its own until `on_event` says false (nobody listens) or the link ends.
 pub fn watch(

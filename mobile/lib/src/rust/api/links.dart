@@ -29,6 +29,11 @@ Future<String> linkCall({
   required String args,
 }) => RustLib.instance.api.crateApiLinksLinkCall(id: id, cmd: cmd, args: args);
 
+/// Mobile step 11: gives the master `id` this phone's push token, so a new Inbox item there wakes this phone with a
+/// push that says nothing of it (empty: no more pushes from it).
+Future<void> linkPushToken({required String id, required String token}) =>
+    RustLib.instance.api.crateApiLinksLinkPushToken(id: id, token: token);
+
 /// Calls a streaming command (`plan_run_watch`, …) on the master `id`. On `events` (JSON text): first
 /// `{"answer": …}`, then `{"event": …}` for each event, until the link ends or the app stops listening. An error comes
 /// on the stream too.

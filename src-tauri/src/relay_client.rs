@@ -828,6 +828,18 @@ const PACKED: u8 = 1;
 /// Sent by an app once a session opens: "I can unpack lines". A master that knows it answers the same and from
 /// then on both pack; an older master's core reads it as a line that is not JSON and leaves it.
 const PACK_PROBE: &str = "\u{2}pack";
+/// Mobile step 11: a phone gives its push token on a session with this line and the token after it (nothing after
+/// it: no pushes for this phone). The master keeps it with the session's pairing; an older master leaves the line.
+pub const PUSH_LINE: &str = "\u{2}push ";
+
+/// A phone's push token as it is kept and handed on: plain token characters of a sane length (None: not a token).
+pub fn push_token(t: &str) -> Option<String> {
+    let t = t.trim();
+    (t.len() <= 512
+        && t.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':' | b'.')))
+    .then(|| t.to_string())
+}
 
 /// The line packed, when packing makes it clearly smaller.
 pub(crate) fn pack(line: &[u8]) -> Option<Vec<u8>> {
@@ -1055,6 +1067,9 @@ pub struct Device {
     /// The device's own id on the Jagnar account, when it told one (a phone does): removed there, it is removed here.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub machine: String,
+    /// Mobile step 11: the phone's push token (Firebase), when it gave one; empty = no pushes.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub push: String,
 }
 
 #[cfg(not(phone_core))]
@@ -1186,6 +1201,8 @@ pub struct RelayMaster {
     direct_port: Mutex<Option<Option<u16>>>,
     /// The watchdog thread is running (one per master).
     watching: AtomicBool,
+    /// Itself, for the sessions' readers (a phone's push token is kept by the link that carried it).
+    me: std::sync::Weak<RelayMaster>,
 }
 
 #[cfg(not(phone_core))]
@@ -1202,19 +1219,25 @@ impl crate::direct::Sessions for RelayMaster {
 }
 
 #[cfg(not(phone_core))]
-/// Reads lines from a channel (a session's decrypted input) as a stream.
+/// Reads lines from a channel (a session's decrypted input) as a stream. Both roads (relay and direct link) hand
+/// their lines in here, so a phone's push token line (PUSH_LINE) is taken out here and given to `on_push`.
 struct ChannelReader {
     rx: Receiver<Vec<u8>>,
     buf: Vec<u8>,
     pos: usize,
+    on_push: Box<dyn Fn(&str) + Send>,
 }
 
 #[cfg(not(phone_core))]
 impl Read for ChannelReader {
     fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
-        if self.pos >= self.buf.len() {
+        while self.pos >= self.buf.len() {
             match self.rx.recv() {
                 Ok(b) => {
+                    if let Some(rest) = b.strip_prefix(PUSH_LINE.as_bytes()) {
+                        (self.on_push)(String::from_utf8_lossy(rest).trim());
+                        continue;
+                    }
                     self.buf = b;
                     self.pos = 0;
                 }
@@ -1289,7 +1312,7 @@ impl RelayMaster {
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
-        Arc::new(Self {
+        Arc::new_cyclic(|me| Self {
             inner: Mutex::new(Inner {
                 config,
                 ..Inner::default()
@@ -1298,6 +1321,7 @@ impl RelayMaster {
             file,
             direct_port: Mutex::new(None),
             watching: AtomicBool::new(false),
+            me: me.clone(),
         })
     }
 
@@ -1704,6 +1728,7 @@ impl RelayMaster {
                         added: now_secs(),
                         key: b64(&key),
                         machine: account_machine(&c.machine),
+                        push: String::new(),
                     });
                     let cfg = i.config.clone();
                     i.pending = None;
@@ -1782,11 +1807,18 @@ impl RelayMaster {
                     direct: None,
                 });
                 let master = master.clone();
+                let pairing = device.pairing.clone();
+                let relay = self.me.clone();
                 std::thread::spawn(move || {
                     let reader = std::io::BufReader::new(ChannelReader {
                         rx,
                         buf: Vec::new(),
                         pos: 0,
+                        on_push: Box::new(move |token| {
+                            if let Some(r) = relay.upgrade() {
+                                r.set_push(&pairing, token);
+                            }
+                        }),
                     });
                     crate::master::handle_connection(master, reader, out);
                 });
@@ -1865,6 +1897,21 @@ impl RelayMaster {
                     }
                 }
             }
+            Msg::PushGone { tokens } => {
+                let mut i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                let mut changed = false;
+                for d in i.config.devices.iter_mut() {
+                    if !d.push.is_empty() && tokens.contains(&d.push) {
+                        d.push.clear();
+                        changed = true;
+                    }
+                }
+                if changed {
+                    let c = i.config.clone();
+                    drop(i);
+                    self.save(&c);
+                }
+            }
             Msg::Close { session } => {
                 let ended = self
                     .inner
@@ -1912,6 +1959,74 @@ impl RelayMaster {
             .ok_or("Not connected to the relay.")?
             .send(m)
             .map_err(|_| "Not connected to the relay.".into())
+    }
+
+    /// Mobile step 11: the paired phone `pairing` gave its push token (empty: no more pushes). A token moves: no
+    /// other pairing keeps the same one (the phone paired anew).
+    pub fn set_push(&self, pairing: &str, token: &str) {
+        let Some(token) = push_token(token) else {
+            return;
+        };
+        let mut i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut changed = false;
+        for d in i.config.devices.iter_mut() {
+            let want = if d.pairing == pairing {
+                token.clone()
+            } else if !token.is_empty() && d.push == token {
+                String::new()
+            } else {
+                continue;
+            };
+            if d.push != want {
+                d.push = want;
+                changed = true;
+            }
+        }
+        if changed {
+            let c = i.config.clone();
+            drop(i);
+            self.save(&c);
+            self.note("a paired phone's push setting changed");
+        }
+    }
+
+    /// Mobile step 11: wakes the paired phones that gave a push token about Inbox item `item` (through the relay,
+    /// which sends a push with no text). Answers how many phones were asked for; 0 when none gave a token or this
+    /// computer is not connected to the relay.
+    pub fn push(&self, item: &str) -> usize {
+        let tokens: Vec<String> = {
+            let i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if !i.config.enabled || !i.connected {
+                return 0;
+            }
+            i.config
+                .devices
+                .iter()
+                .filter(|d| !d.push.is_empty())
+                .map(|d| d.push.clone())
+                .collect()
+        };
+        let n = tokens.len();
+        if n == 0 || self.send(Msg::Push {
+            tokens,
+            item: item.to_string(),
+        })
+        .is_err()
+        {
+            return 0;
+        }
+        n
+    }
+
+    /// The push tokens kept (tests).
+    #[cfg(test)]
+    fn push_tokens(&self) -> Vec<(String, String)> {
+        let i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        i.config
+            .devices
+            .iter()
+            .map(|d| (d.pairing.clone(), d.push.clone()))
+            .collect()
     }
 
     /// Removes a paired device (a lost phone): it can never open a session again, and the sessions it has open now
@@ -2207,6 +2322,97 @@ mod tests {
         rm.remove_device(&paired.pairing);
         assert!(open_session(&paired).is_err());
         assert!(rm.rename_device(&paired.pairing, "Gone").is_err());
+        rm.configure(&relay, "Home PC", false, master).unwrap();
+    }
+
+    /// Mobile step 11: a phone gives its push token on its session; the master keeps it with that pairing (in
+    /// relay.json), a push asks the relay to wake it, the relay's sender gets only the token, the master's id and the
+    /// item, and a token Firebase calls gone is forgotten. The token line never reaches the master's commands, a token
+    /// that is not one is ignored, and an empty one turns the phone's pushes off.
+    #[test]
+    fn a_phones_push_token_is_kept_with_its_pairing_and_a_push_wakes_it_through_the_relay() {
+        type Sent = Arc<Mutex<Vec<(String, String, String)>>>;
+        struct Fake(Sent);
+        impl crate::fcm::Pusher for Fake {
+            fn send(&mut self, token: &str, master: &str, item: &str) -> crate::fcm::Sent {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push((token.into(), master.into(), item.into()));
+                if token == "gone-token" {
+                    crate::fcm::Sent::Gone
+                } else {
+                    crate::fcm::Sent::Ok
+                }
+            }
+        }
+        let (relay, server) = crate::relay_server::start_local_relay(
+            crate::relay_server::PING_EVERY,
+            crate::relay_server::SILENT,
+        )
+        .unwrap();
+        let sent: Sent = Arc::default();
+        server.set_pusher(Box::new(Fake(sent.clone())));
+        let data = tempfile::tempdir().unwrap();
+        let master = crate::master::Master::open(data.path()).unwrap().shared();
+        let rm = RelayMaster::open(data.path());
+        rm.configure(&relay, "Home PC", true, master.clone())
+            .unwrap();
+        let until = |what: &str, mut ok: Box<dyn FnMut() -> bool + '_>| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !ok() {
+                assert!(Instant::now() < deadline, "{what}");
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        };
+        until("connected", Box::new(|| rm.status().connected));
+        let code = rm.pair_start().unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        let paired = pair(&relay, &code, "Phone", "").unwrap();
+        assert_eq!(rm.push("item-0"), 0, "no token yet: nobody to wake");
+
+        let mut c = open_session(&paired).unwrap();
+        c.send_line(&format!("{PUSH_LINE}tok-1:AbC_d.e")).unwrap();
+        c.send_line(r#"{"id":1,"cmd":"projects_list","args":{}}"#)
+            .unwrap();
+        let mut answer = None;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while answer.is_none() && Instant::now() < deadline {
+            answer = c.poll_line().unwrap();
+        }
+        // The first answer is the command's: the token line was taken out before the master's commands.
+        let v: serde_json::Value = serde_json::from_str(&answer.unwrap()).unwrap();
+        assert_eq!(v["id"], 1, "{v}");
+        let mine = |t: &str| vec![(paired.pairing.clone(), t.to_string())];
+        assert_eq!(rm.push_tokens(), mine("tok-1:AbC_d.e"));
+        let kept = std::fs::read_to_string(data.path().join("relay.json")).unwrap();
+        assert!(kept.contains("tok-1:AbC_d.e"));
+
+        assert_eq!(rm.push("item-7"), 1);
+        until("the relay sent the push", Box::new(|| !sent.lock().unwrap().is_empty()));
+        assert_eq!(
+            sent.lock().unwrap()[0],
+            (
+                "tok-1:AbC_d.e".to_string(),
+                paired.master_id.clone(),
+                "item-7".to_string()
+            )
+        );
+
+        // Not a token: ignored, the kept one stays.
+        c.send_line(&format!("{PUSH_LINE}bad token<script>")).unwrap();
+        // A token Firebase no longer knows is forgotten after the push.
+        c.send_line(&format!("{PUSH_LINE}gone-token")).unwrap();
+        until("the new token kept", Box::new(|| rm.push_tokens() == mine("gone-token")));
+        assert_eq!(rm.push("item-8"), 1);
+        until("the gone token forgotten", Box::new(|| rm.push_tokens() == mine("")));
+        assert_eq!(rm.push("item-9"), 0);
+
+        // An empty token line turns pushes off.
+        c.send_line(&format!("{PUSH_LINE}tok-2")).unwrap();
+        until("tok-2 kept", Box::new(|| rm.push_tokens() == mine("tok-2")));
+        c.send_line(&format!("{PUSH_LINE} ")).unwrap();
+        until("pushes off", Box::new(|| rm.push_tokens() == mine("")));
         rm.configure(&relay, "Home PC", false, master).unwrap();
     }
 

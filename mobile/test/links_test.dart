@@ -71,7 +71,11 @@ class FakeCore {
   /// The master sends a chat event (`{"kind": "line", …}` or `{"kind": "session", …}`) to the session's watch.
   void chatEvent(String session, Map<String, Object?> e) => chatWatches[session]!.add(jsonEncode({'event': e}));
 
+  /// Push tokens handed to machines (step 11): (machine, token).
+  final tokens = <(String, String)>[];
+
   Links links() => Links(
+    giveToken: (id, token) async => tokens.add((id, token)),
     open: (kept) {
       final id = (jsonDecode(kept) as Map<String, dynamic>)['master_id'] as String;
       opened.add(id);

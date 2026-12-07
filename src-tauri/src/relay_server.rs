@@ -30,6 +30,18 @@ const HANDSHAKE: Duration = Duration::from_secs(10);
 /// rl1: ping and silence times, shared with the clients (relay_wire.rs).
 pub use crate::relay_wire::{PING_EVERY, SILENT};
 
+/// Mobile step 11: at most this many phones are woken by one push, and a master may push this often an hour (more
+/// in the hour are dropped: a phone needs only to learn that something waits).
+pub const PUSH_TOKENS_MAX: usize = 10;
+pub const PUSHES_PER_HOUR: usize = 60;
+
+/// Mobile step 11: one push for the worker that talks to Firebase.
+struct PushJob {
+    master: String,
+    tokens: Vec<String>,
+    item: String,
+}
+
 /// A link's outbox: counted in bytes and cut at `limit`.
 #[derive(Clone)]
 struct Outbox {
@@ -117,6 +129,8 @@ struct State {
     usage: HashMap<String, Use>,
     /// The day `usage` was last cleared of other days.
     pruned: i64,
+    /// Mobile step 11: each master's pushes in the last hour.
+    pushes: HashMap<String, Vec<Instant>>,
 }
 
 /// 24rl F3: one master's use of the relay today.
@@ -160,6 +174,29 @@ pub struct Relay {
     /// 24rl F3: relayed bytes a master may use a day at full speed (None = no cap), and the speed after (bytes/s).
     cap: Option<u64>,
     slow_to: u64,
+    /// Mobile step 11: the Firebase worker (None: this relay has no Firebase key and pushes nothing).
+    pusher: Mutex<Option<std::sync::mpsc::Sender<PushJob>>>,
+}
+
+/// Mobile step 11: a phone's push token as a master hands it on: plain token characters, of a sane length.
+fn push_token_ok(t: &str) -> bool {
+    !t.is_empty()
+        && t.len() <= 512
+        && t.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':' | b'.'))
+}
+
+/// An Inbox item id as a push carries it (anything else goes as none).
+fn push_item(item: &str) -> String {
+    if item.len() <= 64
+        && item
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        item.to_string()
+    } else {
+        String::new()
+    }
 }
 
 fn hash(secret: &str) -> String {
@@ -198,7 +235,39 @@ impl Relay {
             quiet: false,
             cap: None,
             slow_to: SLOW_TO,
+            pusher: Mutex::new(None),
         })
+    }
+
+    /// Mobile step 11: pushes go out through `pusher` (the relay's Firebase sender, or a test's) on a thread of their
+    /// own, one at a time; tokens it finds gone are told to their master when it is online.
+    pub fn set_pusher(self: &Arc<Self>, mut pusher: Box<dyn crate::fcm::Pusher>) {
+        let (tx, rx) = std::sync::mpsc::channel::<PushJob>();
+        let me = Arc::downgrade(self);
+        std::thread::spawn(move || {
+            for job in rx {
+                let mut gone = Vec::new();
+                let mut failed = None;
+                for t in &job.tokens {
+                    match pusher.send(t, &job.master, &job.item) {
+                        crate::fcm::Sent::Ok => {}
+                        crate::fcm::Sent::Gone => gone.push(t.clone()),
+                        crate::fcm::Sent::Failed(e) => failed = Some(e),
+                    }
+                }
+                let Some(relay) = me.upgrade() else { break };
+                if let Some(e) = failed {
+                    relay.note(&format!("push failed: {e}"));
+                }
+                if !gone.is_empty() {
+                    let st = relay.state.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some((_, tx)) = st.masters.get(&job.master) {
+                        tx.send(text(&Msg::PushGone { tokens: gone }));
+                    }
+                }
+            }
+        });
+        *self.pusher.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
     }
 
     /// 24rl F3: counts a Data message against its master's daily share (both ways) and answers when it may pass:
@@ -504,6 +573,36 @@ impl Relay {
                         st.drop_session(session);
                     }
                 }
+            }
+            Msg::Push { tokens, item } => {
+                let Some(id) = master_of.clone() else { return };
+                let pusher = self.pusher.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let Some(pusher) = pusher else { return };
+                let tokens: Vec<String> = tokens
+                    .into_iter()
+                    .filter(|t| push_token_ok(t))
+                    .take(PUSH_TOKENS_MAX)
+                    .collect();
+                if tokens.is_empty() {
+                    return;
+                }
+                let now = Instant::now();
+                let recent = st.pushes.entry(id.clone()).or_default();
+                recent.retain(|t| now.duration_since(*t) < Duration::from_secs(3600));
+                if recent.len() >= PUSHES_PER_HOUR {
+                    return;
+                }
+                recent.push(now);
+                // Masters gone quiet for an hour leave nothing behind.
+                st.pushes.retain(|_, v| {
+                    v.last()
+                        .is_some_and(|t| now.duration_since(*t) < Duration::from_secs(3600))
+                });
+                let _ = pusher.send(PushJob {
+                    master: id,
+                    tokens,
+                    item: push_item(&item),
+                });
             }
             Msg::Data { session, .. } | Msg::Close { session } => {
                 let Some((handler, master, _)) = st.sessions.get(&session).cloned() else {
@@ -937,6 +1036,8 @@ pub struct Options {
     pub cap_per_day: Option<u64>,
     /// 24rl F3: the speed over the cap, bytes a second (--slow-to, in KB/s); None = SLOW_TO.
     pub slow_to: Option<u64>,
+    /// Mobile step 11: the Firebase service-account key (--fcm <file>); None = this relay sends no pushes.
+    pub fcm: Option<PathBuf>,
 }
 
 /// Runs the relay as `options` says until it is stopped.
@@ -963,6 +1064,11 @@ pub fn run_with(options: &Options) -> Result<(), String> {
         }
         None => None,
     };
+    let fcm = options
+        .fcm
+        .as_deref()
+        .map(crate::fcm::ServiceAccount::load)
+        .transpose()?;
     let mut relay = Relay::new(options.data.as_deref());
     if let Some(r) = Arc::get_mut(&mut relay) {
         r.direct = options.direct.clone();
@@ -972,6 +1078,13 @@ pub fn run_with(options: &Options) -> Result<(), String> {
             r.ping_every = p;
             r.silent = p * 3;
         }
+    }
+    if let Some(account) = fcm {
+        relay.note(&format!(
+            "pushes go through Firebase project {}",
+            account.project_id
+        ));
+        relay.set_pusher(Box::new(crate::fcm::Fcm::new(account)));
     }
     runtime()?.block_on(async move {
         let mut tasks = Vec::new();
@@ -1801,5 +1914,59 @@ mod tests {
             let link = crate::relay_client::Link::connect(&addr);
             assert!(link.is_ok(), "{addr}: {:?}", link.err());
         }
+    }
+
+    /// Mobile step 11: only a master's own link can push; a handler's Push is dropped. Tokens that are not tokens
+    /// go, at most PUSH_TOKENS_MAX phones a push, an item id that is not one goes as none, and a master gets
+    /// PUSHES_PER_HOUR pushes an hour. A relay with no sender takes Push and does nothing.
+    #[test]
+    fn only_a_master_pushes_within_its_hourly_share_and_odd_tokens_are_dropped() {
+        type Seen = Arc<Mutex<Vec<(String, String, String)>>>;
+        struct Fake(Seen);
+        impl crate::fcm::Pusher for Fake {
+            fn send(&mut self, token: &str, master: &str, item: &str) -> crate::fcm::Sent {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push((token.into(), master.into(), item.into()));
+                crate::fcm::Sent::Ok
+            }
+        }
+        // No sender: nothing happens and the master's link stays.
+        let (plain, _r) = start_test_relay(PING_EVERY, SILENT, MAX_QUEUED).unwrap();
+        let (mut m0, _h0, _s0) = pair_up(&plain);
+        say(&mut m0, &Msg::Push { tokens: vec!["t".into()], item: "i".into() });
+        assert!(next(&mut m0, 1).is_none());
+
+        let (addr, relay) = start_test_relay(PING_EVERY, SILENT, MAX_QUEUED).unwrap();
+        let seen: Seen = Arc::default();
+        relay.set_pusher(Box::new(Fake(seen.clone())));
+        let (mut master, mut handler, _session) = pair_up(&addr);
+        let settle = || std::thread::sleep(Duration::from_millis(300));
+
+        say(&mut handler, &Msg::Push { tokens: vec!["h".into()], item: "x".into() });
+        settle();
+        assert!(seen.lock().unwrap().is_empty(), "a handler cannot push");
+
+        let mut tokens: Vec<String> = (0..15).map(|n| format!("tok{n}")).collect();
+        tokens.insert(0, "bad token".into());
+        tokens.insert(1, "x".repeat(600));
+        say(&mut master, &Msg::Push { tokens, item: "../etc".into() });
+        settle();
+        {
+            let s = seen.lock().unwrap();
+            assert_eq!(s.len(), PUSH_TOKENS_MAX);
+            assert_eq!(s[0].0, "tok0");
+            assert!(s.iter().all(|(t, _, item)| t.starts_with("tok") && item.is_empty()));
+        }
+        for _ in 1..PUSHES_PER_HOUR + 5 {
+            say(&mut master, &Msg::Push { tokens: vec!["tok0".into()], item: "item-1".into() });
+        }
+        settle();
+        let s = seen.lock().unwrap();
+        assert_eq!(s.len(), PUSH_TOKENS_MAX + PUSHES_PER_HOUR - 1, "the hour's share holds");
+        assert_eq!(s.last().unwrap().2, "item-1");
+        drop(s);
+        let _ = next(&mut master, 0);
     }
 }

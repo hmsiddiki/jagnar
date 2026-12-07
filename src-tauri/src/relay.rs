@@ -294,6 +294,18 @@ pub enum Msg {
         #[serde(default)]
         slowed_until: i64,
     },
+    /// Mobile step 11: master -> relay, wake these paired phones (their Firebase tokens) about an Inbox item. The
+    /// relay sends a push with no text, only the master's id and `item`; a relay with no Firebase key does nothing.
+    Push {
+        tokens: Vec<String>,
+        #[serde(default)]
+        item: String,
+    },
+    /// Mobile step 11: relay -> master, these tokens are no longer valid (the app was removed); the master forgets
+    /// them.
+    PushGone {
+        tokens: Vec<String>,
+    },
     /// Anything the relay wants to say (master not online, slot taken).
     Error {
         message: String,

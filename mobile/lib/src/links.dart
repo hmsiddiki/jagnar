@@ -73,6 +73,9 @@ typedef CloseLink = void Function(String id);
 /// Calls a streaming command on a machine's link: JSON text items, first `{"answer": …}`, then `{"event": …}` each.
 typedef WatchLink = Stream<String> Function(String id, String cmd, String args);
 
+/// Gives a machine this phone's push token (step 11).
+typedef GiveToken = Future<void> Function(String id, String token);
+
 /// The core's errors on a stream come wrapped (and may carry a backtrace); the app shows only their words.
 final _plainErrors = StreamTransformer<String, String>.fromHandlers(
   handleError: (e, st, sink) =>
@@ -85,6 +88,8 @@ Future<String> callWithCore(String id, String cmd, String args) => core.linkCall
 
 void closeWithCore(String id) => core.linkClose(id: id);
 
+Future<void> giveTokenWithCore(String id, String token) => core.linkPushToken(id: id, token: token);
+
 Stream<String> watchWithCore(String id, String cmd, String args) =>
     core.linkWatch(id: id, cmd: cmd, args: args).transform(_plainErrors);
 
@@ -92,18 +97,29 @@ Stream<String> watchWithCore(String id, String cmd, String args) =>
 Duration retryWait(int tries) => Duration(seconds: const [5, 15, 30, 60][tries.clamp(0, 3)]);
 
 class Links extends ChangeNotifier {
-  Links({OpenLink? open, CallLink? call, CloseLink? close, WatchLink? watch, Duration Function(int tries)? wait})
-    : _open = open ?? openWithCore,
-      _call = call ?? callWithCore,
-      _watch = watch ?? watchWithCore,
-      _close = close ?? closeWithCore,
-      _wait = wait ?? retryWait;
+  Links({
+    OpenLink? open,
+    CallLink? call,
+    CloseLink? close,
+    WatchLink? watch,
+    GiveToken? giveToken,
+    Duration Function(int tries)? wait,
+  }) : _open = open ?? openWithCore,
+       _call = call ?? callWithCore,
+       _watch = watch ?? watchWithCore,
+       _close = close ?? closeWithCore,
+       _giveToken = giveToken ?? giveTokenWithCore,
+       _wait = wait ?? retryWait;
 
   final OpenLink _open;
   final CallLink _call;
   final WatchLink _watch;
   final CloseLink _close;
+  final GiveToken _giveToken;
   final Duration Function(int tries) _wait;
+
+  /// This phone's push token (step 11): given to each machine when its link comes up, and to all when it changes.
+  String _pushToken = '';
 
   final _states = <String, LinkState>{};
   final _subs = <String, StreamSubscription<String>>{};
@@ -138,13 +154,16 @@ class Links extends ChangeNotifier {
     }
     _subs[id] = roads.listen(
       (road) {
+        final wasUp = stateOf(id).up;
         switch (road) {
           case 'direct':
             _tries[id] = 0;
             _set(id, const LinkState(Road.direct));
+            if (!wasUp) _give(id);
           case 'relay':
             _tries[id] = 0;
             _set(id, const LinkState(Road.relay));
+            if (!wasUp) _give(id);
           default:
             _subs.remove(id)?.cancel();
             _lost(id, 'The connection ended.');
@@ -155,6 +174,22 @@ class Links extends ChangeNotifier {
         _lost(id, '$e');
       },
     );
+  }
+
+  /// Hands the push token to the machine `id` (nothing while there is none; a failure waits for the next link).
+  void _give(String id) {
+    final t = _pushToken;
+    if (t.isEmpty) return;
+    _giveToken(id, t).catchError((Object _) {});
+  }
+
+  /// The phone's push token is new: every linked machine gets it now, the others when they link.
+  void setPushToken(String token) {
+    if (token == _pushToken) return;
+    _pushToken = token;
+    for (final id in _states.keys.toList()) {
+      if (stateOf(id).up) _give(id);
+    }
   }
 
   /// Offline, and tried again later while the app is in front.

@@ -1596,6 +1596,24 @@ pub(crate) fn hostname() -> String {
 
 /// Answers one connection's messages until it ends, then closes the terminals it opened. Each command runs on its
 /// own thread, so a long one (a test run, a push) does not hold up the others.
+/// Mobile step 11: the item a told Inbox change added, when it is new.
+fn new_inbox_item(change: &Value) -> Option<crate::inbox::InboxItem> {
+    if change["change"] != "add" || change["new"] != true {
+        return None;
+    }
+    serde_json::from_value(change["item"].clone()).ok()
+}
+
+/// Mobile step 11: whether a new Inbox item wakes the phones: the Notifications settings' choice of what is told
+/// and their quiet hours, at local minute `minute`. Desktop notifications turned off do not stop the phone's.
+fn push_wanted(s: &crate::notify::NotifySettings, item: &crate::inbox::InboxItem, minute: u16) -> bool {
+    let phone = crate::notify::NotifySettings {
+        desktop: true,
+        ..s.clone()
+    };
+    crate::notify::wanted(&phone, item) && !crate::notify::held_quiet(&phone, item, minute)
+}
+
 pub fn handle_connection(master: Arc<Master>, input: impl BufRead, out: Out) {
     handle_connection_from(master, input, out, false)
 }
@@ -2637,13 +2655,28 @@ impl Master {
         let me = self.me.get().cloned();
         Arc::new(move |change: &Value| {
             watchers.send(change);
-            #[cfg(feature = "desktop")]
             if let Some(m) = me.as_ref().and_then(std::sync::Weak::upgrade) {
+                m.push_to_phones(change);
+                #[cfg(feature = "desktop")]
                 m.tell_when_alone(change);
             }
-            #[cfg(not(feature = "desktop"))]
-            let _ = &me;
         })
+    }
+
+    /// Mobile step 11: a new Inbox item wakes the paired phones that gave a push token (by this master's
+    /// Notifications settings, as the desktop is told). The push says nothing of the item; the phone fetches it.
+    fn push_to_phones(&self, change: &Value) {
+        let Some(item) = new_inbox_item(change) else {
+            return;
+        };
+        let s: crate::notify::NotifySettings = crate::settings::get_all(&self.db)
+            .ok()
+            .and_then(|all| all.get("notifications").cloned())
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+        if push_wanted(&s, &item, crate::notify::local_minute()) {
+            self.relay.push(&item.id);
+        }
     }
 
     /// A new Inbox item while no window follows This PC's master: told on the desktop by This PC's Notifications
@@ -4063,6 +4096,38 @@ mod tests {
     #[test]
     fn this_machine_has_a_name() {
         assert!(!hostname().is_empty());
+    }
+
+    /// Mobile step 11: only a new item wakes the phones, by the Notifications settings' choice and quiet hours;
+    /// desktop notifications turned off do not stop the phone's, and a reminder passes quiet hours.
+    #[test]
+    fn a_new_inbox_item_wakes_the_phones_by_the_notification_settings() {
+        let change = |kind_of: &str, kind: &str, new: bool| {
+            json!({"change": "add", "new": new, "item": {
+                "id": "it-1", "at": 1, "type": kind_of, "kind": kind, "title": "t", "text": "x",
+                "read": false, "status": "open"}})
+        };
+        assert!(new_inbox_item(&change("answer", "run", false)).is_none());
+        assert!(new_inbox_item(&json!({"change": "update", "new": true, "item": {}})).is_none());
+        let answer = new_inbox_item(&change("answer", "run", true)).unwrap();
+        let news = new_inbox_item(&change("info", "run", true)).unwrap();
+        let reminder = new_inbox_item(&change("info", "reminder", true)).unwrap();
+        assert_eq!(answer.id, "it-1");
+
+        let mut s = crate::notify::NotifySettings {
+            desktop: false,
+            ..Default::default()
+        };
+        let noon = 12 * 60;
+        assert!(push_wanted(&s, &answer, noon));
+        assert!(!push_wanted(&s, &news, noon), "news only with \"all\"");
+        s.what = "all".into();
+        assert!(push_wanted(&s, &news, noon));
+        s.quiet = true;
+        let night = 23 * 60;
+        assert!(!push_wanted(&s, &answer, night));
+        assert!(push_wanted(&s, &reminder, night));
+        assert!(push_wanted(&s, &answer, noon));
     }
 
     /// m1: only a program inside Something.app/Contents/MacOS counts as a Mac app bundle.
