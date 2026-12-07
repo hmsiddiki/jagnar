@@ -20,6 +20,11 @@ fn world() -> World {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     std::fs::write(root.join("README.txt"), "A test project.\n").unwrap();
+    world_in(dir, root)
+}
+
+/// A world that works in `root` (a copy, say); `dir` keeps the temp folders alive.
+fn world_in(dir: tempfile::TempDir, root: PathBuf) -> World {
     let db = Db::open_in_memory().unwrap();
     let plan = db::plan_open(&db, "p1", "PLAN.md", "Test plan").unwrap().id;
     World { _dir: dir, root, db, plan, env: FakeEnv::new() }
@@ -256,4 +261,378 @@ fn the_setting_is_off_by_default() {
     let mut m = Map::new();
     m.insert(SETTING.into(), json!(true));
     assert!(on(&m));
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Step 13a: the kept parts of v1 in the v2 run loop. Twins of the BASELINE-RUNNER.md rows for usage-limit and outage
+// waits, the waiting run that holds no agent, pause after each step, the return point, copy-first and costs.
+// ---------------------------------------------------------------------------------------------------------------
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+/// The agent as `agent()` has it, except that `early` may end a turn first with its own reply (an error end).
+fn agent_or(
+    w: &World,
+    early: impl Fn(&Step, &AgentCall) -> Option<AgentReply> + Send + Sync + 'static,
+    f: impl Fn(&Step, &AgentCall, &Path, &RunTools) + Send + Sync + 'static,
+) {
+    let (db, root, plan) = (w.db.clone(), w.root.clone(), w.plan);
+    w.env.set_agent(move |call| {
+        let step = working(&db, plan);
+        if let Some(r) = early(&step, call) {
+            return r;
+        }
+        let t = tools(&db, &root, &step, call);
+        f(&step, call, &root, &t);
+        AgentReply::default()
+    });
+}
+
+fn work_file(step: &Step, _: &AgentCall, root: &Path, t: &RunTools) {
+    std::fs::write(root.join(format!("{}.txt", step.number)), "done\n").unwrap();
+    ready(t);
+}
+
+fn overloaded() -> AgentReply {
+    AgentReply {
+        result: Some(r#"API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#.into()),
+        is_error: true,
+        ..Default::default()
+    }
+}
+
+fn run_as(w: &World, run_id: &str, controls: &Controls, tune: impl FnOnce(&mut RunConfig)) -> RunReport {
+    let mut cfg = RunConfig::new(&w.root, &w.root.join("jagnar.db"), Path::new("/bin/jagnar"), run_id, "test-model");
+    tune(&mut cfg);
+    run_plan(&w.db, w.plan, cfg, &w.env, controls, &mut |_| {}).unwrap()
+}
+
+fn outcomes(w: &World, step: &Step) -> Vec<String> {
+    db::attempts(&w.db, step.id).unwrap().into_iter().map(|a| a.outcome).collect()
+}
+
+#[test]
+fn v2_a_usage_limit_waits_for_the_reset_and_the_step_is_tried_again() {
+    let w = world();
+    let s = add_step(&w, "1", &[], "done");
+    let started = w.env.now_ms();
+    let closed_while_waiting = Arc::new(AtomicBool::new(false));
+    let seen = closed_while_waiting.clone();
+    agent_or(
+        &w,
+        |_, c| {
+            (c.turn == 1).then(|| AgentReply {
+                result: Some("You've hit your usage limit · resets 11pm (UTC)".into()),
+                is_error: true,
+                cost: Some(0.1),
+                ..Default::default()
+            })
+        },
+        move |step, call, root, t| {
+            // The first turn's session was closed while the run waited, and the clock stands at the reset.
+            seen.store(call.env.stopped().iter().any(|id| id == call.session_id), Ordering::SeqCst);
+            work_file(step, call, root, t);
+        },
+    );
+    let report = run(&w);
+
+    assert_eq!(report.status, "finished", "{report:?}");
+    assert_eq!(w.env.prompts().len(), 2);
+    assert_eq!(w.env.prompts()[0].1, w.env.prompts()[1].1, "the same prompt goes again");
+    assert!(w.env.now_ms() - started >= 14 * 3_600_000, "waited {} ms", w.env.now_ms() - started);
+    // The limit is no failed try: it is a wait, then the step is done.
+    assert_eq!(outcomes(&w, &s), vec!["waited", "done"]);
+    assert_eq!(events(&w, "limit_wait").len(), 1);
+    assert_eq!(events(&w, "limit_over").len(), 1);
+    assert!(events(&w, "step_set_aside").is_empty());
+    assert!(closed_while_waiting.load(Ordering::SeqCst), "no agent stays open while the run waits");
+    // Costs: the wait's cost counts, the sums are right (0.1 for the limit turn, 0.01 for the next).
+    let attempts = db::attempts(&w.db, s.id).unwrap();
+    assert!((attempts[0].cost - 0.1).abs() < 1e-9, "{:?}", attempts[0].cost);
+    assert!((attempts[1].cost - 0.01).abs() < 1e-9, "{:?}", attempts[1].cost);
+    assert!((report.cost_usd - 0.11).abs() < 1e-9, "{}", report.cost_usd);
+}
+
+#[test]
+fn v2_a_provider_outage_is_no_failure_the_run_waits_says_so_once_and_goes_on() {
+    let w = world();
+    let s1 = add_step(&w, "1", &[], "done");
+    let s2 = add_step(&w, "2", &[], "done");
+    let started = w.env.now_ms();
+    // Step 1's first two tries meet the provider down.
+    agent_or(&w, |step, c| (step.number == "1" && c.env.prompts().len() <= 2).then(overloaded), work_file);
+    let report = run(&w);
+
+    assert_eq!(report.status, "finished", "{report:?}");
+    assert_eq!(report.done, vec!["1", "2"]);
+    // The outages are not tries: step 1 was done by its first counted try.
+    assert_eq!(outcomes(&w, &s1), vec!["waited", "waited", "done"]);
+    assert_eq!(outcomes(&w, &s2), vec!["done"]);
+    let said = events(&w, "outage_wait");
+    assert_eq!(said.len(), 1, "said once");
+    assert_eq!(said[0].reason, "The model provider is not answering: the run waits and goes on by itself when it is back.");
+    let waits = events(&w, "outage_waited");
+    assert_eq!(waits.len(), 2, "{waits:?}");
+    assert!(
+        waits[0].reason.starts_with("waited, then went on: the model provider is not answering (API Error: 529"),
+        "{}",
+        waits[0].reason
+    );
+    // 1 minute, then 2 (it waits longer the more outages in a row).
+    assert!(w.env.now_ms() - started >= 3 * 60_000);
+    assert!(events(&w, "step_set_aside").is_empty());
+}
+
+#[test]
+fn v2_a_proxy_that_does_not_answer_holds_the_try_until_it_is_back() {
+    let w = world();
+    let s = add_step(&w, "1", &[], "done");
+    *w.env.proxy.lock().unwrap() = Some("http://127.0.0.1:8787".into());
+    // Down when the outage is read and at the first look, then back.
+    *w.env.up.lock().unwrap() = vec![false, false, true];
+    agent_or(&w, |_, c| (c.env.prompts().len() == 1).then(overloaded), work_file);
+    let report = run(&w);
+
+    assert_eq!(report.status, "finished", "{report:?}");
+    assert_eq!(outcomes(&w, &s), vec!["waited", "done"]);
+    let said = events(&w, "outage_wait");
+    assert_eq!(said.len(), 1);
+    assert!(said[0].reason.starts_with("The proxy at 127.0.0.1:8787 is not answering"), "{}", said[0].reason);
+    assert!(w.env.calls().iter().filter(|c| *c == "health_probe").count() >= 3);
+}
+
+#[test]
+fn v2_an_outage_that_never_goes_away_sets_the_step_aside_and_the_run_goes_on() {
+    let w = world();
+    let s1 = add_step(&w, "1", &[], "done");
+    let s2 = add_step(&w, "2", &[], "done");
+    agent_or(&w, |step, _| (step.number == "1").then(overloaded), work_file);
+    let report = run(&w);
+
+    assert_eq!(db::step_get(&w.db, s1.id).unwrap().status, Status::SetAside);
+    assert!(report.set_aside[0].1.contains("kept failing for 3 hours"), "{:?}", report.set_aside);
+    assert_eq!(db::step_get(&w.db, s2.id).unwrap().status, Status::Done);
+    assert!(outcomes(&w, &s1).iter().all(|o| o == "waited"));
+}
+
+#[test]
+fn v2_a_run_that_only_waits_for_the_owner_keeps_no_agent_open() {
+    let w = world();
+    let s1 = add_step(&w, "1", &[], "done");
+    let s2 = add_step(&w, "2", &[], "done");
+    agent(&w, |step, _, root, t| {
+        if step.number == "1" {
+            t.run_tool("step_blocked", &json!({"kind": "secret", "need": "the mail server password"})).unwrap();
+        } else {
+            std::fs::write(root.join("2.txt"), "done\n").unwrap();
+            ready(t);
+        }
+    });
+    let report = run(&w);
+
+    assert_eq!(report.done, vec!["2"]);
+    assert_eq!(db::step_get(&w.db, s1.id).unwrap().status, Status::SetAside);
+    let stopped = w.env.stopped();
+    let open: Vec<String> = [&s1, &s2]
+        .iter()
+        .flat_map(|s| db::attempts(&w.db, s.id).unwrap())
+        .map(|a| a.session_id)
+        .filter(|id| !id.is_empty() && !stopped.contains(id))
+        .collect();
+    assert!(open.is_empty(), "sessions left open while the run waited: {open:?}");
+    assert!(!stopped.is_empty());
+}
+
+#[test]
+fn v2_pause_after_each_step_stops_after_a_whole_step_and_the_next_run_goes_on_from_the_next_one() {
+    let w = world();
+    let s1 = add_step(&w, "1", &[], "done");
+    let s2 = add_step(&w, "2", &[], "done");
+    agent(&w, work_file_ref);
+    let first = run_as(&w, "run-pause-1", &Controls::default(), |c| c.pause = Some(PauseMode::Step));
+
+    assert_eq!(first.status, "stopped");
+    assert_eq!(first.done, vec!["1"]);
+    assert!(first.message.contains("Paused after step 1"), "{}", first.message);
+    assert_eq!(db::step_get(&w.db, s1.id).unwrap().status, Status::Done);
+    assert_eq!(db::step_get(&w.db, s2.id).unwrap().status, Status::Open);
+    assert!(!w.root.join("2.txt").exists());
+
+    let second = run_as(&w, "run-pause-2", &Controls::default(), |_| {});
+    assert_eq!(second.status, "finished", "{second:?}");
+    assert_eq!(second.done, vec!["2"], "goes on from the next step; step 1 is not done again");
+    assert_eq!(db::step_get(&w.db, s2.id).unwrap().status, Status::Done);
+    assert_eq!(db::attempts(&w.db, s1.id).unwrap().len(), 1);
+}
+
+fn work_file_ref(step: &Step, call: &AgentCall, root: &Path, t: &RunTools) {
+    work_file(step, call, root, t)
+}
+
+#[test]
+fn v2_the_last_step_does_not_pause_the_run_and_an_owner_pause_stops_after_a_whole_step() {
+    let w = world();
+    add_step(&w, "1", &[], "done");
+    agent(&w, work_file_ref);
+    // Set to pause after every step, the one step left is the last: the run ends finished.
+    let r = run_as(&w, "run-pause-last", &Controls::default(), |c| c.pause = Some(PauseMode::Step));
+    assert_eq!(r.status, "finished");
+
+    // The owner's Pause (set before the step ends) is honoured after the whole step, and cleared.
+    let w = world();
+    let s1 = add_step(&w, "1", &[], "done");
+    let s2 = add_step(&w, "2", &[], "done");
+    let controls = Controls::default();
+    let c2 = Arc::new(controls);
+    let during = c2.clone();
+    agent(&w, move |step, call, root, t| {
+        work_file(step, call, root, t);
+        if step.number == "1" {
+            // Pressed after the agent's last move: the turn has already ended when the runner reads it.
+            during.pause();
+        }
+    });
+    let report = run_as(&w, "run-pause-owner", &c2, |_| {});
+    assert_eq!(report.status, "paused", "{report:?}");
+    assert_eq!(db::step_get(&w.db, s1.id).unwrap().status, Status::Done);
+    assert_eq!(db::step_get(&w.db, s2.id).unwrap().status, Status::Open);
+    assert!(!c2.pausing(), "the pause is done with");
+}
+
+#[test]
+fn v2_waits_end_when_the_owner_stops_or_pauses_and_a_wait_without_either_runs_to_its_moment() {
+    let w = world();
+    let setup = TurnSetup { provider: "claude-code".into(), ..Default::default() };
+    let now = w.env.now_ms();
+    let stop = Controls::default();
+    stop.stop();
+    assert_eq!(kept::wait_until(&w.env, &stop, now + 3_600_000), Waited::Stopped);
+    let pause = Controls::default();
+    pause.pause();
+    assert_eq!(kept::wait_until(&w.env, &pause, now + 3_600_000), Waited::Paused);
+    let down = crate::plan::health::Down::Provider("API Error: 529".into());
+    assert_eq!(kept::wait_healthy(&w.env, &pause, &setup, &down, 1).0, Waited::Paused);
+    assert_eq!(kept::wait_healthy(&w.env, &stop, &setup, &down, 1).0, Waited::Stopped);
+    let free = Controls::default();
+    assert_eq!(kept::wait_until(&w.env, &free, w.env.now_ms() + 60_000), Waited::Back);
+    let (how, minutes) = kept::wait_healthy(&w.env, &free, &setup, &down, 2);
+    assert_eq!((how, minutes), (Waited::Back, 2));
+}
+
+#[test]
+fn v2_every_run_keeps_a_return_point_before_its_first_step_and_closes_it_at_the_end() {
+    let w = world();
+    add_step(&w, "1", &[], "done");
+    agent(&w, work_file_ref);
+    let report = run(&w);
+
+    assert_eq!(report.status, "finished");
+    let calls = w.env.calls();
+    let saved = calls.iter().position(|c| c.starts_with("return_point_save ")).unwrap_or_else(|| panic!("{calls:?}"));
+    let first_turn = calls.iter().position(|c| c == "agent_start").unwrap_or(usize::MAX);
+    assert!(saved < first_turn, "saved before any agent works: {calls:?}");
+    let closed = calls.iter().rposition(|c| c == "return_point_close").expect("closed when the run ends");
+    assert!(closed > saved);
+    let line = &events(&w, "return_point")[0];
+    assert!(line.reason.contains("Rewind to before this run"), "{}", line.reason);
+    assert_eq!(line.data["saved"], true);
+    assert!(line.id < events(&w, "clean_start")[0].id, "before the clean start and the first step");
+}
+
+#[test]
+fn v2_a_copy_first_run_works_on_the_copy_and_applies_it_when_every_step_is_done() {
+    let holder = tempfile::tempdir().unwrap();
+    let real = holder.path().join("shop");
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::write(real.join("README.txt"), "A test project.\n").unwrap();
+    let copy_id = format!("c{}", uuid::Uuid::new_v4().simple());
+    let st = crate::copy_first::make(&real, &copy_id, &[]).unwrap();
+    let w = world_in(holder, PathBuf::from(&st.copy));
+    add_step(&w, "1", &[], "done");
+    agent(&w, work_file_ref);
+    let report = run_as(&w, "run-copy-1", &Controls::default(), |c| c.copy_id = Some(copy_id.clone()));
+
+    assert_eq!(report.status, "finished", "{report:?}");
+    // The step worked in the copy; the real project is untouched until the end.
+    assert!(w.root.join("1.txt").exists());
+    assert!(!real.join("1.txt").exists());
+    assert_eq!(events(&w, "copy_first").len(), 0, "the run id differs: events are by run");
+    let said: Vec<_> = db::timeline_of_run(&w.db, "run-copy-1").unwrap().into_iter().filter(|e| e.event == "copy_first").collect();
+    assert_eq!(said.len(), 1);
+    assert!(db::facts(&w.db, w.plan).unwrap().iter().any(|f| f.text.contains("copy")), "every step is told about the copy");
+    // The caller ends it: every step done, so the copy is applied and removed.
+    assert!(kept::every_step_done(&w.db, w.plan).unwrap());
+    let said = kept::copy_first_end(&copy_id, &real, "run-copy-1", true).unwrap();
+    assert!(said.starts_with("Applied"), "{said}");
+    assert!(real.join("1.txt").exists());
+    assert!(!std::path::Path::new(&st.copy).exists(), "the copy is removed");
+}
+
+#[test]
+fn v2_a_copy_first_run_with_steps_left_goes_on_in_the_same_copy() {
+    let holder = tempfile::tempdir().unwrap();
+    let real = holder.path().join("shop");
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::write(real.join("README.txt"), "A test project.\n").unwrap();
+    let copy_id = format!("c{}", uuid::Uuid::new_v4().simple());
+    let st = crate::copy_first::make(&real, &copy_id, &[]).unwrap();
+    let w = world_in(holder, PathBuf::from(&st.copy));
+    add_step(&w, "1", &[], "done");
+    let s2 = add_step(&w, "2", &[], "done");
+    agent(&w, |step, call, root, t| {
+        if step.number == "2" {
+            t.run_tool("step_blocked", &json!({"kind": "secret", "need": "the mail server password"})).unwrap();
+        } else {
+            work_file(step, call, root, t);
+        }
+    });
+    let report = run_as(&w, "run-copy-a", &Controls::default(), |c| c.copy_id = Some(copy_id.clone()));
+    assert_eq!(report.status, "waiting", "{report:?}");
+    // A blocked step is left: the copy is kept, the project is not changed.
+    assert!(!kept::every_step_done(&w.db, w.plan).unwrap());
+    let said = kept::copy_first_end(&copy_id, &real, "run-copy-a", false).unwrap();
+    assert!(said.starts_with("Not every step is done"), "{said}");
+    assert!(!real.join("1.txt").exists());
+
+    // The next run goes on in that same copy (never a new one, never the real project), where step 1 is already done.
+    let going_on = kept::copy_going_on(&copy_id, &real).expect("the unfinished copy is taken again");
+    assert_eq!(going_on.copy, st.copy);
+    assert_eq!(PathBuf::from(&going_on.copy), w.root);
+    db::step_set_status(&w.db, s2.id, Status::Open).unwrap();
+    agent(&w, work_file_ref);
+    let again = run_as(&w, "run-copy-b", &Controls::default(), |c| c.copy_id = Some(copy_id.clone()));
+    assert_eq!(again.status, "finished", "{again:?}");
+    assert_eq!(again.done, vec!["2"]);
+    // The copy's note is in the facts once, not once per run.
+    let notes = db::facts(&w.db, w.plan).unwrap().into_iter().filter(|f| f.text.contains("copy")).count();
+    assert_eq!(notes, 1);
+    let said = kept::copy_first_end(&copy_id, &real, "run-copy-b", kept::every_step_done(&w.db, w.plan).unwrap()).unwrap();
+    assert!(said.starts_with("Applied"), "{said}");
+    assert!(real.join("1.txt").exists() && real.join("2.txt").exists());
+}
+
+#[test]
+fn v2_costs_of_every_try_add_up_in_the_report() {
+    let w = world();
+    let s = add_step(&w, "1", &[], "right");
+    agent_or(
+        &w,
+        |_, _| None,
+        |step, call, root, t| {
+            let text = if call.turn == 1 { "wrong\n" } else { "right\n" };
+            std::fs::write(root.join(format!("{}.txt", step.number)), text).unwrap();
+            ready(t);
+        },
+    );
+    let report = run(&w);
+
+    assert_eq!(report.status, "finished");
+    let a = db::attempts(&w.db, s.id).unwrap();
+    assert_eq!(a.len(), 2);
+    // The session's cost is a running total (0.01 a turn here); each attempt keeps its own share.
+    assert!((a[0].cost - 0.01).abs() < 1e-9 && (a[1].cost - 0.01).abs() < 1e-9, "{a:?}");
+    assert!((report.cost_usd - 0.02).abs() < 1e-9, "{}", report.cost_usd);
+    let ended = &events(&w, "run_ended")[0];
+    assert!((ended.data["cost_usd"].as_f64().unwrap() - 0.02).abs() < 1e-9);
 }

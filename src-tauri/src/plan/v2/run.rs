@@ -14,9 +14,11 @@ use super::checks::{self, Env, Outcome, PageReader};
 use super::db::{self, Check, Res, Status, Step};
 use super::redproof::Changed;
 use super::view::check_words;
+use super::kept::{self, Wait, Waited};
 use super::{baseline, grants, redproof, static_scan, tools};
 use crate::agent::AgentEvent;
 use crate::plan::env::RunEnv;
+use crate::plan::runner::PauseMode;
 use crate::plan::turn::{turn, Controls, StepWatch, TurnOutcome, TurnSetup};
 use crate::store::Db;
 use serde_json::{json, Map, Value};
@@ -51,6 +53,11 @@ pub struct RunConfig {
     pub timeout: Duration,
     /// The agent setup every turn is sent with (the runner tools are added to it).
     pub setup: TurnSetup,
+    /// `Step`: the run stops after every whole step and the next run goes on from the next one.
+    pub pause: Option<PauseMode>,
+    /// The copy a copy-first run works in (`root` is the copy). The run tells every step about it; the caller applies
+    /// or keeps the copy when the run ends (`kept::copy_first_end`).
+    pub copy_id: Option<String>,
 }
 
 impl RunConfig {
@@ -65,6 +72,8 @@ impl RunConfig {
             vars: Vec::new(),
             timeout: Duration::from_secs(30 * 60),
             setup: TurnSetup { provider: "claude-code".into(), ruled: true, ..Default::default() },
+            pause: None,
+            copy_id: None,
         }
     }
 }
@@ -72,8 +81,13 @@ impl RunConfig {
 /// How a run ended.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RunReport {
-    /// `finished` (every step done), `waiting` (steps set aside or waiting for their Needs) or `stopped`.
+    /// `finished` (every step done), `waiting` (steps set aside or waiting for their Needs), `stopped` (the owner
+    /// stopped it, or the run was set to pause after every step) or `paused` (the owner pressed Pause).
     pub status: String,
+    /// One plain sentence when the run stopped or paused (what the owner reads), else empty.
+    pub message: String,
+    /// What the run's agent turns cost, in dollars (every attempt of this run, waits included).
+    pub cost_usd: f64,
     /// Step numbers in the order they were done.
     pub done: Vec<String>,
     /// Steps set aside in this run: number and why.
@@ -98,6 +112,8 @@ enum Worked {
     Done,
     SetAside,
     Stopped,
+    /// The owner paused the run in this step (mid-step or while it waited); its session is kept for Resume.
+    Paused,
 }
 
 const OUTPUT_IN_FAILURE: usize = 1500;
@@ -183,6 +199,9 @@ pub struct Runner<'a> {
     plan_file: String,
     skipped: HashSet<i64>,
     report: RunReport,
+    outage: kept::Outage,
+    /// The session of the step at work, closed when the step ends (a waiting run holds no agent).
+    open_session: Option<String>,
 }
 
 /// Runs a plan with runner v2 (called when the `runner_v2` setting is on): clean start, every step it can, the
@@ -211,6 +230,8 @@ impl<'a> Runner<'a> {
             plan_file: plan.file,
             skipped: HashSet::new(),
             report: RunReport::default(),
+            outage: kept::Outage::default(),
+            open_session: None,
         })
     }
 
@@ -235,11 +256,12 @@ impl<'a> Runner<'a> {
         db::run_start(&self.db, self.plan_id, &self.cfg.run_id)?;
         db::plan_set_status(&self.db, self.plan_id, "running")?;
         self.line(None, "run_started", "runner v2", json!({"root": self.cfg.root}))?;
+        self.open_run()?;
         let (env, page) = self.check_env();
         baseline::clean_start(&self.db, self.plan_id, &self.cfg.run_id, &env)?;
         self.page = page;
 
-        let mut stopped = false;
+        let mut ended: Option<(&'static str, String)> = None;
         // Passes over the plan until one does nothing more: a step skipped for its Needs runs in a later pass once the
         // step it needs is done.
         'passes: loop {
@@ -247,7 +269,7 @@ impl<'a> Runner<'a> {
             let all = db::steps(&self.db, self.plan_id)?;
             for id in work_order(&all) {
                 if self.stop_asked() {
-                    stopped = true;
+                    ended = Some(("stopped", "Stopped by you.".into()));
                     break 'passes;
                 }
                 let all = db::steps(&self.db, self.plan_id)?;
@@ -268,12 +290,29 @@ impl<'a> Runner<'a> {
                 }
                 if !subs.is_empty() && self.parent_done(&step)? {
                     moved = true;
+                    if let Some(e) = self.pause_after(&step, true)? {
+                        ended = Some(e);
+                        break 'passes;
+                    }
                     continue;
                 }
                 moved = true;
-                if let Worked::Stopped = self.work(&step, forward)? {
-                    stopped = true;
-                    break 'passes;
+                let worked = self.work(&step, forward)?;
+                match worked {
+                    Worked::Stopped => {
+                        ended = Some(("stopped", "Stopped by you.".into()));
+                        break 'passes;
+                    }
+                    Worked::Paused => {
+                        ended = Some(("paused", format!("Paused in step {}. Resume to go on.", step.number)));
+                        break 'passes;
+                    }
+                    Worked::Done | Worked::SetAside => {
+                        if let Some(e) = self.pause_after(&step, matches!(worked, Worked::Done))? {
+                            ended = Some(e);
+                            break 'passes;
+                        }
+                    }
                 }
             }
             if !moved {
@@ -289,29 +328,87 @@ impl<'a> Runner<'a> {
             let why = unmet(s, &all).unwrap_or_else(|| "waits for its sub-steps".into());
             self.report.waiting.push((s.number.clone(), why));
         }
-        let status = if stopped {
-            "stopped"
-        } else if all.iter().all(|s| finished(s) || s.status == Status::Dropped) {
-            "finished"
-        } else {
-            "waiting"
+        let status = match &ended {
+            Some((status, _)) => *status,
+            None if all.iter().all(|s| finished(s) || s.status == Status::Dropped) => "finished",
+            None => "waiting",
         };
         self.report.status = status.to_string();
+        self.report.message = ended.map(|(_, m)| m).unwrap_or_default();
+        self.report.cost_usd = self.run_cost()?;
         let reason = format!(
-            "{} done, {} set aside, {} waiting",
+            "{} done, {} set aside, {} waiting, ${:.4} spent",
             self.report.done.len(),
             self.report.set_aside.len(),
-            self.report.waiting.len()
+            self.report.waiting.len(),
+            self.report.cost_usd
         );
         self.line(
             None,
             "run_ended",
             &reason,
-            json!({"status": status, "done": self.report.done, "set_aside": self.report.set_aside, "waiting": self.report.waiting}),
+            json!({"status": status, "message": self.report.message, "cost_usd": self.report.cost_usd, "done": self.report.done, "set_aside": self.report.set_aside, "waiting": self.report.waiting}),
         )?;
+        // The return point is closed: the files as the run left them are recorded, so a rewind can tell what changed
+        // after it.
+        let _ = self.env.return_point_close(&self.cfg.run_id);
         db::run_end(&self.db, &self.cfg.run_id, status)?;
         db::plan_set_status(&self.db, self.plan_id, status)?;
         Ok(self.report)
+    }
+
+    /// Before the first step: the return point (files and database) and, in a copy-first run, the copy's note for
+    /// every step. A return point that cannot be taken is said, and the run goes on (a failed step is still undone
+    /// by its own return point).
+    fn open_run(&self) -> Res<()> {
+        match kept::return_point_open(self.env, &self.cfg.root, &self.cfg.run_id, &self.plan_file) {
+            Ok(said) => self.line(
+                None,
+                "return_point",
+                &format!("{said}; kept before every run, so the whole run can be undone in one action"),
+                json!({"saved": true}),
+            )?,
+            Err(e) => self.line(
+                None,
+                "return_point",
+                &format!("none for this run: {e}; the run goes on, a failed step is still undone by itself"),
+                json!({"saved": false}),
+            )?,
+        }
+        if let Some(id) = &self.cfg.copy_id
+            && let Some((said, note)) = kept::copy_notes(id)
+        {
+            self.line(None, "copy_first", &format!("{said}; you chose to work on a copy first for this run"), json!({"copy": id}))?;
+            kept::copy_fact(&self.db, self.plan_id, &note)?;
+        }
+        Ok(())
+    }
+
+    /// What this run's attempts cost (every try and every wait).
+    fn run_cost(&self) -> Res<f64> {
+        let mut total = 0.0;
+        for s in db::steps(&self.db, self.plan_id)? {
+            total += db::attempts(&self.db, s.id)?.iter().filter(|a| a.run_id == self.cfg.run_id).map(|a| a.cost).sum::<f64>();
+        }
+        Ok(total)
+    }
+
+    /// After a whole step: the run stops here when the owner pressed Pause, or (after a done step) when it was set
+    /// to pause after every step and another step is left. The next run goes on from the next open step.
+    fn pause_after(&mut self, step: &Step, done: bool) -> Res<Option<(&'static str, String)>> {
+        if self.controls.pausing() {
+            self.controls.clear_pause();
+            return Ok(Some(("paused", format!("Paused after step {}. Resume to go on.", step.number))));
+        }
+        if done && self.cfg.pause == Some(PauseMode::Step) {
+            let left = db::steps(&self.db, self.plan_id)?
+                .iter()
+                .any(|s| !finished(s) && !matches!(s.status, Status::Dropped | Status::SetAside));
+            if left {
+                return Ok(Some(("stopped", format!("Paused after step {}, as chosen. Run again to go on.", step.number))));
+            }
+        }
+        Ok(None)
     }
 
     /// A parent whose sub-steps are all done: its own checks (if any) decide. True when it is done now; false when
@@ -368,6 +465,18 @@ impl<'a> Runner<'a> {
     /// A step's attempts: turns in one session until the runner's check passes, the step is blocked, or it stops
     /// moving (a follow-up that changes nothing and fails the same way).
     fn work(&mut self, step: &Step, forward: &mut dyn FnMut(&AgentEvent)) -> Res<Worked> {
+        let r = self.work_inner(step, forward);
+        // A run that waits (for the owner, a reset or the provider) holds no agent: the step's session is closed when
+        // the step ends, however it ends. Only a pause keeps it, for Resume.
+        if !matches!(r, Ok(Worked::Paused))
+            && let Some(id) = self.open_session.take()
+        {
+            self.env.agent_stop(&id);
+        }
+        r
+    }
+
+    fn work_inner(&mut self, step: &Step, forward: &mut dyn FnMut(&AgentEvent)) -> Res<Worked> {
         let model = if step.model.trim().is_empty() { self.cfg.model.clone() } else { step.model.clone() };
         db::step_set_status(&self.db, step.id, Status::Working)?;
         let return_point = match self.snapshot() {
@@ -402,6 +511,7 @@ impl<'a> Runner<'a> {
                 "",
                 checks_before,
             )?;
+            let lines_before = session.as_deref().map_or(0, |id| self.env.session_lines(id).len());
             let mark = db::timeline(&self.db, self.plan_id, 0)?.last().map_or(0, |e| e.id);
             let t = self.one_turn(step, session.as_deref(), &prompt, &model, forward)?;
             if t.session_id.is_some() {
@@ -413,11 +523,28 @@ impl<'a> Runner<'a> {
             let cost = (total - spent).max(0.0);
             spent = spent.max(total);
 
+            self.open_session = session.clone();
             if t.outcome == TurnOutcome::Stopped && self.stop_asked() {
                 db::attempt_finish(&self.db, attempt.id, "stopped", checks_before, "", cost)?;
                 db::step_set_status(&self.db, step.id, Status::Open)?;
                 self.line(Some(step.id), "step_stopped", &format!("step {}: the owner stopped the run", step.number), json!({}))?;
                 return Ok(Worked::Stopped);
+            }
+            if t.outcome == TurnOutcome::Stopped && self.controls.pausing() {
+                db::attempt_finish(&self.db, attempt.id, "paused", checks_before, "", cost)?;
+                return self.paused_in(step);
+            }
+            // A usage limit or a provider outage is no failure and no try: the run waits (saying so once), then the
+            // same prompt goes again.
+            if matches!(t.outcome, TurnOutcome::Error | TurnOutcome::Idle)
+                && let Some(w) = kept::detect(self.env, &self.cfg.setup, &sid, lines_before)
+            {
+                if let Some(worked) = self.wait_out(step, w, attempt.id, checks_before, cost)? {
+                    return Ok(worked);
+                }
+                continue;
+            } else if self.outage.is_on() {
+                self.outage.over();
             }
             if t.outcome == TurnOutcome::Error {
                 db::attempt_finish(&self.db, attempt.id, "error", checks_before, "", cost)?;
@@ -493,6 +620,70 @@ impl<'a> Runner<'a> {
             prompt = fix_prompt(step, &v);
             last_failures = Some(v.failures);
         }
+    }
+
+    fn paused_in(&mut self, step: &Step) -> Res<Worked> {
+        self.controls.clear_pause();
+        db::step_set_status(&self.db, step.id, Status::Open)?;
+        self.line(Some(step.id), "step_paused", &format!("step {}: the owner paused the run; the session is kept", step.number), json!({}))?;
+        Ok(Worked::Paused)
+    }
+
+    /// The agent's own error end named something to wait for. The attempt is closed as a wait (its cost counts, it is no
+    /// failed try), the session is closed while the run waits, the wait is said in the timeline, and the answer is None
+    /// when the step is to be tried again, or how the step ended (the owner stopped or paused, or an outage that never
+    /// goes away set it aside).
+    fn wait_out(&mut self, step: &Step, w: Wait, attempt: i64, checks_before: i64, cost: f64) -> Res<Option<Worked>> {
+        db::attempt_finish(&self.db, attempt, "waited", checks_before, "", cost)?;
+        if let Some(id) = self.open_session.take() {
+            self.env.agent_stop(&id);
+        }
+        let how = match w {
+            Wait::Limit(at) => {
+                self.line(
+                    Some(step.id),
+                    "limit_wait",
+                    &format!("step {}: the agent hit its usage limit; the run waits for the reset and goes on by itself", step.number),
+                    json!({"reset_at": at}),
+                )?;
+                let how = kept::wait_until(self.env, self.controls, at);
+                if how == Waited::Back {
+                    self.line(Some(step.id), "limit_over", &format!("step {}: the usage limit has reset; the step is tried again", step.number), json!({}))?;
+                }
+                how
+            }
+            Wait::Down(down) => {
+                let now = self.env.now_ms();
+                let in_a_row = self.outage.met(step.id, now);
+                if self.outage.too_long(now) {
+                    self.outage.over();
+                    let words = match &down {
+                        crate::plan::health::Down::Provider(notice) => notice.clone(),
+                        other => other.says(),
+                    };
+                    let why = format!("the model provider kept failing for {} hours ({words})", crate::plan::health::GIVE_UP_AFTER.as_secs() / 3600);
+                    self.set_aside(step, &why)?;
+                    return Ok(Some(Worked::SetAside));
+                }
+                if self.outage.say_once() {
+                    self.line(Some(step.id), "outage_wait", &kept::outage_said(&down), json!({}))?;
+                }
+                let (how, minutes) = kept::wait_healthy(self.env, self.controls, &self.cfg.setup, &down, in_a_row);
+                let detail = format!("{}; waited {minutes} min", kept::outage_detail(&down));
+                let verdict = if how == Waited::Back { "waited, then went on" } else { "waited, then stopped" };
+                self.line(Some(step.id), "outage_waited", &format!("{verdict}: {detail}"), json!({"minutes": minutes}))?;
+                how
+            }
+        };
+        Ok(match how {
+            Waited::Back => None,
+            Waited::Stopped => {
+                db::step_set_status(&self.db, step.id, Status::Open)?;
+                self.line(Some(step.id), "step_stopped", &format!("step {}: the owner stopped the run while it waited", step.number), json!({}))?;
+                Some(Worked::Stopped)
+            }
+            Waited::Paused => Some(self.paused_in(step)?),
+        })
     }
 
     /// One agent turn with the runner tools attached and the session under the v2 gate.
