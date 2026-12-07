@@ -10,11 +10,11 @@
 //! on with everything else. Every move is a line in the run's timeline. Runner v2 is behind the `runner_v2` setting
 //! (off by default); v1 (`plan/run.rs`) stays the default path until the switch-over.
 
-use super::checks::{self, Env, Outcome, PageReader};
-use super::db::{self, Check, Res, Status, Step};
+use super::checks::{self, Env, PageReader};
+use super::db::{self, Res, Status, Step};
 use super::redproof::Changed;
-use super::view::check_words;
 use super::kept::{self, Wait, Waited};
+use super::handover::{self, outcome_words};
 use super::{baseline, grants, redproof, static_scan, tools};
 use crate::agent::AgentEvent;
 use crate::plan::env::RunEnv;
@@ -58,6 +58,10 @@ pub struct RunConfig {
     /// The copy a copy-first run works in (`root` is the copy). The run tells every step about it; the caller applies
     /// or keeps the copy when the run ends (`kept::copy_first_end`).
     pub copy_id: Option<String>,
+    /// The context size (tokens) at which a step's session writes its handover and a new session goes on (0: never).
+    pub handover_limit: u64,
+    /// The small model that checks a handover (empty: the run's agent's smallest, `handover::small_model`).
+    pub handover_model: String,
 }
 
 impl RunConfig {
@@ -74,6 +78,8 @@ impl RunConfig {
             setup: TurnSetup { provider: "claude-code".into(), ruled: true, ..Default::default() },
             pause: None,
             copy_id: None,
+            handover_limit: handover::LIMIT_DEFAULT,
+            handover_model: String::new(),
         }
     }
 }
@@ -175,16 +181,6 @@ fn work_order(all: &[Step]) -> Vec<i64> {
         push(s, all, &mut out);
     }
     out
-}
-
-fn outcome_words(c: &Check, o: &Outcome) -> String {
-    let count = o.count.map(|(ran, failed)| format!(", {ran} tests ran, {failed} failed")).unwrap_or_default();
-    let verdict = match o.ok {
-        Some(true) => "passed",
-        Some(false) => "failed",
-        None => "not a pass or fail",
-    };
-    format!("check {} ({}) {verdict}{count}", c.id, check_words(c))
 }
 
 /// One v2 run of a plan.
@@ -493,10 +489,17 @@ impl<'a> Runner<'a> {
             json!({"snapshot": return_point, "model": model}),
         )?;
         let mut session: Option<String> = None;
-        let mut prompt = first_prompt(step, &self.plan_file);
+        // A step that has a handover (an earlier run's session wrote one) starts from it, as after a handover.
+        let (start, mut carry) = self.handover_start(step, &return_point)?;
+        let mut prompt = start.unwrap_or_else(|| first_prompt(step, &self.plan_file));
         let mut before_turn = return_point.clone();
         let mut last_failures: Option<Vec<String>> = None;
         let mut spent = 0.0f64;
+        // The session was asked for its handover and puts it right now (its turns do not ask again), and the gap the
+        // runner named last.
+        let mut handing_over = false;
+        let mut last_gap: Option<String> = None;
+        let mut handover_at = 0u64;
         loop {
             let checks_before = db::checks(&self.db, self.plan_id, Some(step.id))?
                 .iter()
@@ -513,14 +516,14 @@ impl<'a> Runner<'a> {
             )?;
             let lines_before = session.as_deref().map_or(0, |id| self.env.session_lines(id).len());
             let mark = db::timeline(&self.db, self.plan_id, 0)?.last().map_or(0, |e| e.id);
-            let t = self.one_turn(step, session.as_deref(), &prompt, &model, forward)?;
+            let (t, asked) = self.one_turn(step, session.as_deref(), &prompt, &model, !handing_over, forward)?;
             if t.session_id.is_some() {
                 session = t.session_id.clone();
             }
             let sid = session.clone().unwrap_or_default();
             db::attempt_set_session(&self.db, attempt.id, &sid)?;
             let total = t.last.as_ref().map_or(spent, |e| e.cost_usd);
-            let cost = (total - spent).max(0.0);
+            let cost = (total - spent).max(0.0) + std::mem::take(&mut carry);
             spent = spent.max(total);
 
             self.open_session = session.clone();
@@ -580,6 +583,62 @@ impl<'a> Runner<'a> {
                 }
             };
             before_turn = after;
+
+            // The context grew too big (or the session is putting its handover right) and the step is not ready: no
+            // try and no failure. The runner checks the handover; a bad one goes back to this session with the gap
+            // named, a good one ends the session and a new one starts from it.
+            if (asked > 0 || handing_over) && !ready {
+                if asked > 0 {
+                    handover_at = asked;
+                    self.line(
+                        Some(step.id),
+                        "handover_asked",
+                        &format!("step {}: the context reached about {}k tokens; the session writes its handover", step.number, asked / 1000),
+                        json!({"session_id": sid, "context": asked}),
+                    )?;
+                }
+                let written = events.iter().any(|e| e.event == "handover_written");
+                let (gap, review_cost) = match db::handover_newest(&self.db, step.id)?.filter(|_| written) {
+                    None => (Some("no handover was written with handover_write".to_string()), 0.0),
+                    Some((id, _, body)) => {
+                        let r = self.check_handover(step, id, body, &return_point)?;
+                        ((!r.ok).then_some(r.gap), r.cost)
+                    }
+                };
+                let passing = self.checks_passing(step)?;
+                db::attempt_finish(&self.db, attempt.id, "handed_over", passing, "", cost + review_cost)?;
+                // Sent back while the session moves; a turn that wrote nothing new, or left the same gap, does not
+                // hold the step: the new session goes on and is told the gap.
+                let moving = !handing_over || (written && gap != last_gap);
+                if let Some(g) = gap.as_ref().filter(|_| moving) {
+                    self.line(
+                        Some(step.id),
+                        "handover_sent_back",
+                        &format!("step {}: the handover is not right yet: {g}", step.number),
+                        json!({"session_id": sid, "gap": g}),
+                    )?;
+                    prompt = handover::send_back(g);
+                    last_gap = gap;
+                    handing_over = true;
+                    continue;
+                }
+                if let Some(id) = session.take() {
+                    self.env.agent_stop(&id);
+                }
+                self.open_session = None;
+                let why = format!("its context reached about {}k tokens", handover_at / 1000);
+                self.line(
+                    Some(step.id),
+                    "handover_taken",
+                    &format!("step {}: {why}; a new session goes on from its handover", step.number),
+                    json!({"from_session": sid, "gap": gap}),
+                )?;
+                let packet = handover::packet(&self.db, step.id)?;
+                prompt = handover::resume_prompt(step, &why, &packet, &self.plan_file, gap.as_deref());
+                (handing_over, last_gap, last_failures, spent) = (false, None, None, 0.0);
+                continue;
+            }
+
             let v = self.verify(step, &return_point)?;
             let checks_after = db::checks(&self.db, self.plan_id, Some(step.id))?
                 .iter()
@@ -620,6 +679,83 @@ impl<'a> Runner<'a> {
             prompt = fix_prompt(step, &v);
             last_failures = Some(v.failures);
         }
+    }
+
+    fn checks_passing(&self, step: &Step) -> Res<i64> {
+        Ok(db::checks(&self.db, self.plan_id, Some(step.id))?.iter().filter(|c| c.last_ok == Some(true)).count() as i64)
+    }
+
+    /// Where the step's diff counts from: the snapshot its first start took (an earlier run's work is part of it),
+    /// else this start's.
+    fn step_base(&self, step: &Step, return_point: &str) -> Res<String> {
+        Ok(db::timeline(&self.db, self.plan_id, 0)?
+            .iter()
+            .find(|e| e.step_id == Some(step.id) && e.event == "step_started")
+            .and_then(|e| e.data["snapshot"].as_str().map(str::to_string))
+            .unwrap_or_else(|| return_point.to_string()))
+    }
+
+    /// The runner adds what it knows for certain to a handover (the check results now, the diff since the step
+    /// started, the grants, the facts, the failed tries) and a small model compares the two. The record is kept with
+    /// the handover, the check in the timeline.
+    fn check_handover(&mut self, step: &Step, id: i64, mut body: Value, return_point: &str) -> Res<handover::Review> {
+        let base = self.step_base(step, return_point)?;
+        let changes = match self.changes_since(&base) {
+            Ok((c, _)) => c,
+            Err(_) => self.changes_since(return_point).map(|(c, _)| c).unwrap_or_default(),
+        };
+        let (mut env, mut page) = self.check_env();
+        env.page = page.as_deref_mut().map(|p| p as &mut dyn PageReader);
+        let ran = checks::run_all(&self.db, self.plan_id, Some(step.id), Some(&self.cfg.run_id), &mut env);
+        drop(env);
+        self.page = page;
+        let (_, results) = ran?;
+        let rec = handover::record(&self.db, step, &results, &changes)?;
+        body["runner"] = rec.to_json();
+        db::handover_set_body(&self.db, id, &body)?;
+        let diff_text = checks::hide(&changes.iter().map(|c| c.diff.as_str()).collect::<Vec<_>>().join("\n"), &self.cfg.vars);
+        let brief = db::plan_get(&self.db, self.plan_id)?.brief;
+        let model = if self.cfg.handover_model.is_empty() {
+            handover::small_model(&self.cfg.setup, &self.cfg.model)
+        } else {
+            self.cfg.handover_model.clone()
+        };
+        let r = handover::review(self.env, &self.cfg.setup, &model, &brief, step, &body, &rec, &diff_text);
+        let reason = match (r.ok, r.compared) {
+            (true, true) => format!("step {}: the handover matches the diff and the checks ({})", step.number, r.by),
+            (true, false) => format!("step {}: the handover was taken without a model's comparison: {}", step.number, r.by),
+            (false, _) => format!("step {}: the handover has a gap ({}): {}", step.number, r.by, r.gap),
+        };
+        self.line(
+            Some(step.id),
+            "handover_checked",
+            &reason,
+            json!({"handover_id": id, "ok": r.ok, "compared": r.compared, "gap": r.gap, "by": r.by, "cost_usd": r.cost}),
+        )?;
+        Ok(r)
+    }
+
+    /// A step that already has a handover (an earlier run's session wrote it) starts from it: a handover the runner has
+    /// not checked yet is checked now (its session is closed, so a gap is told to the new session). Answers the first
+    /// prompt, None when the step has no handover, and what the check cost.
+    fn handover_start(&mut self, step: &Step, return_point: &str) -> Res<(Option<String>, f64)> {
+        let Some((id, _, body)) = db::handover_newest(&self.db, step.id)? else {
+            return Ok((None, 0.0));
+        };
+        let (mut gap, mut cost) = (None, 0.0);
+        if body.get("runner").is_none_or(Value::is_null) {
+            let r = self.check_handover(step, id, body, return_point)?;
+            cost = r.cost;
+            gap = (!r.ok).then_some(r.gap);
+        }
+        let packet = handover::packet(&self.db, step.id)?;
+        self.line(
+            Some(step.id),
+            "handover_taken",
+            &format!("step {}: a new session goes on from the handover an earlier session wrote", step.number),
+            json!({"handover_id": id, "gap": gap}),
+        )?;
+        Ok((Some(handover::resume_prompt(step, "in an earlier run", &packet, &self.plan_file, gap.as_deref())), cost))
     }
 
     fn paused_in(&mut self, step: &Step) -> Res<Worked> {
@@ -686,15 +822,18 @@ impl<'a> Runner<'a> {
         })
     }
 
-    /// One agent turn with the runner tools attached and the session under the v2 gate.
+    /// One agent turn with the runner tools attached and the session under the v2 gate. With `ask_handover`, a context
+    /// past the run's handover limit asks the agent for its handover; the answer's second part is the context size that
+    /// did (0: none asked).
     fn one_turn(
         &mut self,
         step: &Step,
         session: Option<&str>,
         prompt: &str,
         model: &str,
+        ask_handover: bool,
         forward: &mut dyn FnMut(&AgentEvent),
-    ) -> Res<crate::plan::turn::Turn> {
+    ) -> Res<(crate::plan::turn::Turn, u64)> {
         let mut setup = self.cfg.setup.clone();
         let entry = tools::server_entry(
             &self.cfg.exe,
@@ -715,6 +854,10 @@ impl<'a> Runner<'a> {
         }
         let title = format!("Step {}: {}", step.number, step.title);
         let mut watch = StepWatch::default();
+        if ask_handover {
+            watch.handover_limit = self.cfg.handover_limit;
+            watch.handover_ask = Some(handover::request());
+        }
         let t = {
             let mut outer = |e: &AgentEvent| {
                 if let AgentEvent::Session { session } = e
@@ -733,7 +876,7 @@ impl<'a> Runner<'a> {
             }
             grants::ungate_session(id);
         }
-        Ok(t)
+        Ok((t, watch.handover))
     }
 
     /// Stages a-d, stopping at the first that fails.

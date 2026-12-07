@@ -307,6 +307,9 @@ pub struct StepWatch {
     pub new_steps: Vec<ownermsg::NewStep>,
     /// bg1: the plan file and the step (number, else title) this watch is for, so a turn can see the step is ticked.
     pub plan_step: Option<(String, String)>,
+    /// Runner v2 (step 14): the message sent when the context passes `handover_limit`, in place of the progress-note
+    /// request (`{context}` becomes the size in thousands). With it there is no step log and no cap on handovers.
+    pub handover_ask: Option<String>,
 }
 
 impl StepWatch {
@@ -761,15 +764,23 @@ pub fn turn(
                 // The context of the call just made: too big, and the step hands over (once per attempt).
                 if watch.handover == 0
                     && !watch.pause_now
-                    && !watch.step_log.is_empty()
+                    && (!watch.step_log.is_empty() || watch.handover_ask.is_some())
                     && line.contains("\"usage\"")
                     && line.contains("\"assistant\"")
                 {
                     let size = context_size(std::slice::from_ref(line));
-                    if size > 0 && handover_due(size, watch.handover_limit, watch.handovers) {
+                    // Runner v2's structured handover has no cap on handovers (owner rule: no count limits).
+                    let due = match &watch.handover_ask {
+                        Some(_) => watch.handover_limit > 0 && size >= watch.handover_limit,
+                        None => handover_due(size, watch.handover_limit, watch.handovers),
+                    };
+                    if size > 0 && due {
                         watch.handover = size;
                         late.push(now + LATE_STOP_MS);
-                        return Flow::Send(handover_request(&watch.step_log, size));
+                        return Flow::Send(match &watch.handover_ask {
+                            Some(ask) => ask.replace("{context}", &(size / 1000).to_string()),
+                            None => handover_request(&watch.step_log, size),
+                        });
                     }
                 }
                 Flow::Go

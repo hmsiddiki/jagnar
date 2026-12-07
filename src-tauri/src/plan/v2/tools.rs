@@ -142,82 +142,9 @@ impl RunTools {
             .map_err(err)
     }
 
+    /// Brief, contract, handover, facts, check results, grants: in this order, every time (`handover::packet`).
     fn step_get(&self) -> Result<String, String> {
-        let plan = db::plan_get(&self.db, self.plan_id).map_err(err)?;
-        let step = db::step_get(&self.db, self.step_id).map_err(err)?;
-        let b = &plan.brief;
-        let mut out = String::new();
-        let mut section = |title: &str, lines: Vec<String>| {
-            let lines: Vec<String> = lines.into_iter().filter(|l| !l.trim().is_empty()).collect();
-            if !lines.is_empty() {
-                out.push_str(&format!("## {title}\n"));
-                for l in lines {
-                    out.push_str(&format!("{l}\n"));
-                }
-                out.push('\n');
-            }
-        };
-        // In this order, every time: brief, contract, handover, facts, check results, grants.
-        section("Brief: goal", vec![b.goal.clone()]);
-        section("Brief: done when", b.done_when.iter().map(|d| format!("- {d}")).collect());
-        section("Brief: design (do not route around it)", b.design.iter().map(|d| format!("- {} (why: {})", d.text, d.why)).collect());
-        section("Brief: not doing", b.not_doing.iter().map(|d| format!("- {d}")).collect());
-        section("Brief: constraints", b.constraints.iter().map(|d| format!("- {d}")).collect());
-        let mut contract = vec![format!("Step {}: {}", step.number, step.title)];
-        if !step.goal.is_empty() {
-            contract.push(format!("Goal: {}", step.goal));
-        }
-        for (i, r) in step.requirements.iter().enumerate() {
-            contract.push(format!("Requirement {}: {r}", i + 1));
-        }
-        if !step.design.is_empty() {
-            contract.push(format!("Design: {}", step.design));
-        }
-        contract.extend(step.details.iter().map(|d| format!("- {d}")));
-        section("This step", contract);
-        if let Some((_, h)) = db::handover_latest(&self.db, self.step_id).map_err(err)? {
-            section(
-                "Handover from the last session",
-                HANDOVER_PARTS
-                    .iter()
-                    .map(|(k, label)| format!("{label}: {}", s(&h, k)))
-                    .filter(|l| !l.ends_with(": "))
-                    .collect(),
-            );
-        }
-        let facts = db::facts(&self.db, self.plan_id).map_err(err)?;
-        section(
-            "Facts",
-            facts
-                .iter()
-                .filter(|f| f.kind != "promise" || f.for_step == step.number || f.step_id == Some(self.step_id))
-                .map(|f| match f.kind.as_str() {
-                    "promise" => format!("- promise for step {}: {}", f.for_step, f.text),
-                    k => format!("- {k}: {}", f.text),
-                })
-                .collect(),
-        );
-        let checks = db::checks(&self.db, self.plan_id, Some(self.step_id)).map_err(err)?;
-        section(
-            "Done when (the runner checks these itself; check_run runs one now)",
-            checks
-                .iter()
-                .map(|c| {
-                    let last = match c.last_ok {
-                        Some(true) => "passed last time",
-                        Some(false) => "failed last time",
-                        None => "not run yet",
-                    };
-                    format!("- check {}: {} [{}; {last}]", c.id, check_words(c), c.kind)
-                })
-                .collect(),
-        );
-        let grants = db::grants_for(&self.db, self.plan_id, Some(self.step_id)).map_err(err)?;
-        section(
-            "Grants (beyond the project folder, which is always yours)",
-            grants.iter().map(|g| format!("- {} {} {}", g.action, g.target_kind, g.target)).collect(),
-        );
-        Ok(out.trim_end().to_string())
+        super::handover::packet(&self.db, self.step_id).map_err(err)
     }
 
     fn step_ready(&self, args: &Value) -> Result<String, String> {
@@ -468,7 +395,7 @@ fn str_prop(d: &str) -> Value {
 pub fn definitions() -> Value {
     let mut handover = serde_json::Map::new();
     for (k, label) in HANDOVER_PARTS {
-        handover.insert((*k).to_string(), str_prop(label));
+        handover.insert((*k).to_string(), str_prop(&format!("{label}: {}", super::handover::hint(k))));
     }
     json!([
         tool("step_get", "The brief, this step's contract, the handover so far, the facts, the checks and the grants. Call it first.", json!({}), &[]),

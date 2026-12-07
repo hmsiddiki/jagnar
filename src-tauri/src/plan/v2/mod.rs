@@ -7,6 +7,7 @@ pub mod checks;
 pub mod commands;
 pub mod db;
 pub mod grants;
+pub mod handover;
 pub mod import;
 pub mod kept;
 pub mod redproof;

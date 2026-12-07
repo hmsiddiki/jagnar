@@ -703,6 +703,26 @@ pub fn handover_latest(db: &Db, step_id: i64) -> Res<Option<(String, Value)>> {
         .optional()
 }
 
+/// The newest handover of a step with its id: (id, session id, body).
+pub fn handover_newest(db: &Db, step_id: i64) -> Res<Option<(i64, String, Value)>> {
+    db.conn()
+        .query_row(
+            "SELECT id, session_id, body FROM v2_handovers WHERE step_id = ?1 ORDER BY id DESC LIMIT 1",
+            [step_id],
+            |r| {
+                let body: String = r.get(2)?;
+                Ok((r.get(0)?, r.get(1)?, serde_json::from_str(&body).unwrap_or(Value::Null)))
+            },
+        )
+        .optional()
+}
+
+/// Replaces a handover's body (the runner adds what it knows for certain to the agent's parts).
+pub fn handover_set_body(db: &Db, id: i64, body: &Value) -> Res<()> {
+    db.conn().execute("UPDATE v2_handovers SET body = ?2 WHERE id = ?1", params![id, body.to_string()])?;
+    Ok(())
+}
+
 // --- facts ---------------------------------------------------------------------------------------------------------
 
 fn fact_row(r: &Row) -> Res<Fact> {

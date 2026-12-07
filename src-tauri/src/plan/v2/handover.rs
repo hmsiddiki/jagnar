@@ -1,0 +1,433 @@
+//! The structured handover (docs/RUNNER-V2.md section 7; PLAN-RUNNER-V2 step 14). A step may use any number of
+//! sessions; each new one must pick up exactly where the last one stopped.
+//!
+//! It builds on the chat's existing handover (24s/24p): the same trigger (the context of the session's last model
+//! call passes the run's handover limit, `turn.rs`), the same "finish the edit in hand, start nothing new" request and
+//! the same "check what it calls done" resume. What it adds:
+//!
+//! - the agent writes the eight parts with `handover_write` instead of a free-text note;
+//! - the runner adds what it knows for certain: the check results now, the diff so far, the grants, the facts, and
+//!   the attempts' failure fingerprints under "Tried and failed";
+//! - a small model compares the handover with the diff and the checks; one that claims work the diff doesn't show,
+//!   contradicts the brief or has no "Next action" goes back to the session that wrote it, with the gap named;
+//! - the new session starts with, in order: brief → step contract → handover → facts → check results → grants.
+//!
+//! No count limits: a step hands over as often as its context fills up.
+
+use super::checks::{self, Outcome};
+use super::db::{self, Check, Res, Step};
+use super::redproof::Changed;
+use super::tools::HANDOVER_PARTS;
+use super::view::check_words;
+use crate::plan::env::{ask_planner, MemoryUse, PlannerAsk, RunEnv};
+use crate::plan::turn::TurnSetup;
+use crate::store::Db;
+use serde_json::{json, Value};
+
+/// The context size (tokens) at which a step's session hands over, unless the run sets another.
+pub const LIMIT_DEFAULT: u64 = crate::plan::guidance::HANDOVER_DEFAULT;
+
+/// What each of the eight parts holds (the request to the agent and the tool's descriptions).
+pub const PART_HINTS: &[(&str, &str)] = &[
+    ("goal_check", "the step's goal in your own words, and how the work so far serves it"),
+    ("done_so_far", "what is finished, with the files and the checks that prove it"),
+    ("in_progress", "the exact thing being done when you stopped (file, function, command)"),
+    ("decisions", "choices made and why, so the next session doesn't undo them"),
+    ("tried_and_failed", "each approach that failed and why"),
+    ("traps", "things that look right but are wrong here"),
+    ("next_action", "the very next thing to do"),
+    ("open_questions", "anything not yet clear"),
+];
+
+/// The runner's own line in the step's chat that says a handover is due (sent into the running turn).
+pub const REQUEST_MARK: &str = "(Jagnar: this session's context is now about";
+
+/// The system line for the small model that checks a handover.
+pub const CHECK_SYSTEM: &str = "You check a coding agent's handover against what the runner knows for certain. Answer with JSON only.";
+
+pub fn hint(key: &str) -> &'static str {
+    PART_HINTS.iter().find(|(k, _)| *k == key).map_or("", |(_, h)| h)
+}
+
+fn label(key: &str) -> &'static str {
+    HANDOVER_PARTS.iter().find(|(k, _)| *k == key).map_or("", |(_, l)| l)
+}
+
+/// A part of a handover's body as text (a list is joined line by line).
+pub fn part(body: &Value, key: &str) -> String {
+    match &body[key] {
+        Value::String(t) => t.trim().to_string(),
+        Value::Array(a) => a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join("\n").trim().to_string(),
+        _ => String::new(),
+    }
+}
+
+/// What the step's agent is told when its context passes the limit (`turn.rs` replaces `{context}` with the size in
+/// thousands of tokens). As the chat's handover: finish the edit in hand, start nothing new; then the eight parts.
+pub fn request() -> String {
+    let parts: Vec<String> = HANDOVER_PARTS.iter().map(|(k, l)| format!("{l}: {}", hint(k))).collect();
+    format!(
+        "{REQUEST_MARK} {{context}}k tokens. A new session takes over this step, so the work stays focused and the \
+         cost stays down. Finish the edit you are making so no file is left half-written or broken; do not start \
+         anything new. Then write the handover with handover_write, so the new session can go on without guessing: \
+         {}. The runner adds the check results, the diff, the grants and the facts, and compares your handover with \
+         them. Do not call step_ready unless the step is done. Then stop and answer \"Handed over\".)",
+        parts.join("; ")
+    )
+}
+
+/// A handover that is not right yet goes back to the session that wrote it, with the gap named.
+pub fn send_back(gap: &str) -> String {
+    format!(
+        "(Jagnar: the runner compared your handover with the diff and the check results, and it is not right yet: \
+         {gap}. Write it again with handover_write (all eight parts; Next action is the very next thing to do), then \
+         stop and answer \"Handed over\".)"
+    )
+}
+
+/// The new session's first message: the packet (brief → contract → handover → facts → checks → grants) and how to go
+/// on, as the chat's resume says it: check what the note calls done, then go on from where it stopped.
+pub fn resume_prompt(step: &Step, why: &str, packet: &str, plan_file: &str, gap: Option<&str>) -> String {
+    let warn = gap.map_or(String::new(), |g| {
+        format!(" The runner found a gap in this handover that its session did not put right: {g}. Check that part yourself before relying on it.")
+    });
+    let file = if plan_file.is_empty() {
+        String::new()
+    } else {
+        format!(" Do not edit {plan_file}: it is the plan's view and only the runner writes it.")
+    };
+    format!(
+        "(Jagnar: an earlier session worked on step {} and handed it over to you ({why}). The runner checked \
+         its handover against the diff and the check results.{warn})\n\n{packet}\n\nGo on from \
+         the handover's Next action: it is your first move. Where it depends on what Done so far calls done, check \
+         that it really is (fix it if not); do not redo what is done and correct. Keep its Decisions, do not try again \
+         what Tried and failed lists, mind its Traps. You have the runner's tools ({}); step_get gives this again. \
+         When you think the step is done, finish with step_ready, giving each claim and its proof; if your context \
+         grows too big, you hand over the same way.{file}",
+        step.number,
+        super::tools::SERVER_NAME
+    )
+}
+
+/// What the runner knows for certain at a handover (kept with it as `runner`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Record {
+    /// The step's check results now.
+    pub checks: Vec<String>,
+    /// The diff since the step started: one line per file.
+    pub diff: Vec<String>,
+    pub grants: Vec<String>,
+    pub facts: Vec<String>,
+    /// The step's failed tries as the runner saw them (stage, first failure, fingerprint).
+    pub tried: Vec<String>,
+}
+
+impl Record {
+    pub fn to_json(&self) -> Value {
+        json!({"checks": self.checks, "diff": self.diff, "grants": self.grants, "facts": self.facts, "tried": self.tried})
+    }
+
+    pub fn from_json(v: &Value) -> Record {
+        let list = |k: &str| -> Vec<String> {
+            v[k].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default()
+        };
+        Record { checks: list("checks"), diff: list("diff"), grants: list("grants"), facts: list("facts"), tried: list("tried") }
+    }
+}
+
+/// A check's result in words ("check 3 (1.txt contains done) passed, 12 tests ran, 0 failed").
+pub fn outcome_words(c: &Check, o: &Outcome) -> String {
+    let count = o.count.map(|(ran, failed)| format!(", {ran} tests ran, {failed} failed")).unwrap_or_default();
+    let verdict = match o.ok {
+        Some(true) => "passed",
+        Some(false) => "failed",
+        None => "not a pass or fail",
+    };
+    format!("check {} ({}) {verdict}{count}", c.id, check_words(c))
+}
+
+/// One changed file in a line: "changed src/a.rs (+12 -3)".
+pub fn diff_line(c: &Changed) -> String {
+    let (mut add, mut del) = (0, 0);
+    for l in c.diff.lines() {
+        if l.starts_with('+') && !l.starts_with("+++") {
+            add += 1;
+        } else if l.starts_with('-') && !l.starts_with("---") {
+            del += 1;
+        }
+    }
+    format!("{} {} (+{add} -{del})", c.kind, c.path)
+}
+
+fn facts_for(db: &Db, plan_id: i64, step: &Step) -> Res<Vec<String>> {
+    Ok(db::facts(db, plan_id)?
+        .iter()
+        .filter(|f| f.kind != "promise" || f.for_step == step.number || f.step_id == Some(step.id))
+        .map(|f| match f.kind.as_str() {
+            "promise" => format!("- promise for step {}: {}", f.for_step, f.text),
+            k => format!("- {k}: {}", f.text),
+        })
+        .collect())
+}
+
+fn grants_for(db: &Db, plan_id: i64, step_id: i64) -> Res<Vec<String>> {
+    Ok(db::grants_for(db, plan_id, Some(step_id))?
+        .iter()
+        .map(|g| format!("- {} {} {}", g.action, g.target_kind, g.target))
+        .collect())
+}
+
+/// The step's failed tries from its timeline: the stage, the first failure, and the fingerprint the attempt kept.
+fn tried(db: &Db, plan_id: i64, step_id: i64) -> Res<Vec<String>> {
+    Ok(db::timeline(db, plan_id, 0)?
+        .iter()
+        .filter(|e| e.step_id == Some(step_id) && e.event == "not_yet")
+        .map(|e| {
+            let failures: Vec<String> = e.data["failures"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+                .unwrap_or_default();
+            let fp = crate::files::fingerprint(failures.join("\n").as_bytes());
+            let first = failures.first().and_then(|f| f.lines().next()).unwrap_or("").trim();
+            format!(
+                "{} failed: {} [fingerprint {}]",
+                e.data["stage"].as_str().unwrap_or("a check"),
+                crate::plan::js::cut(first, 200),
+                &fp[..fp.len().min(16)]
+            )
+        })
+        .collect())
+}
+
+/// The runner's record at a handover.
+pub fn record(db: &Db, step: &Step, results: &[(Check, Outcome)], changes: &[Changed]) -> Res<Record> {
+    Ok(Record {
+        checks: results.iter().map(|(c, o)| outcome_words(c, o)).collect(),
+        diff: changes.iter().map(diff_line).collect(),
+        grants: grants_for(db, step.plan_id, step.id)?,
+        facts: facts_for(db, step.plan_id, step)?,
+        tried: tried(db, step.plan_id, step.id)?,
+    })
+}
+
+/// What a session reads first, always in this order: the brief, the step contract, the handover so far (the agent's
+/// eight parts and the runner's record), the facts, the check results, the grants. `step_get` answers it, and a new
+/// session after a handover starts with it.
+pub fn packet(db: &Db, step_id: i64) -> Res<String> {
+    let step = db::step_get(db, step_id)?;
+    let plan = db::plan_get(db, step.plan_id)?;
+    let b = &plan.brief;
+    let mut out = String::new();
+    let mut section = |title: &str, lines: Vec<String>| {
+        let lines: Vec<String> = lines.into_iter().filter(|l| !l.trim().is_empty()).collect();
+        if !lines.is_empty() {
+            out.push_str(&format!("## {title}\n"));
+            for l in lines {
+                out.push_str(&format!("{l}\n"));
+            }
+            out.push('\n');
+        }
+    };
+    section("Brief: goal", vec![b.goal.clone()]);
+    section("Brief: done when", b.done_when.iter().map(|d| format!("- {d}")).collect());
+    section("Brief: design (do not route around it)", b.design.iter().map(|d| format!("- {} (why: {})", d.text, d.why)).collect());
+    section("Brief: not doing", b.not_doing.iter().map(|d| format!("- {d}")).collect());
+    section("Brief: constraints", b.constraints.iter().map(|d| format!("- {d}")).collect());
+    section("This step", contract(&step));
+    if let Some((_, h)) = db::handover_latest(db, step_id)? {
+        let rec = Record::from_json(&h["runner"]);
+        let mut lines = Vec::new();
+        for (k, l) in HANDOVER_PARTS {
+            let v = part(&h, k);
+            if !v.is_empty() {
+                lines.push(format!("{l}: {v}"));
+            }
+            if *k == "tried_and_failed" && !rec.tried.is_empty() {
+                lines.push("Tried and failed (the runner's record):".into());
+                lines.extend(rec.tried.iter().map(|t| format!("- {t}")));
+            }
+        }
+        if !rec.diff.is_empty() {
+            lines.push("Changed so far (the runner's diff since the step started):".into());
+            lines.extend(rec.diff.iter().map(|d| format!("- {d}")));
+        }
+        section("Handover from the last session", lines);
+    }
+    section("Facts", facts_for(db, step.plan_id, &step)?);
+    let checks = db::checks(db, step.plan_id, Some(step_id))?;
+    section(
+        "Done when (the runner checks these itself; check_run runs one now)",
+        checks
+            .iter()
+            .map(|c| {
+                let last = match c.last_ok {
+                    Some(true) => "passed last time",
+                    Some(false) => "failed last time",
+                    None => "not run yet",
+                };
+                format!("- check {}: {} [{}; {last}]", c.id, check_words(c), c.kind)
+            })
+            .collect(),
+    );
+    section("Grants (beyond the project folder, which is always yours)", grants_for(db, step.plan_id, step_id)?);
+    Ok(out.trim_end().to_string())
+}
+
+fn contract(step: &Step) -> Vec<String> {
+    let mut contract = vec![format!("Step {}: {}", step.number, step.title)];
+    if !step.goal.is_empty() {
+        contract.push(format!("Goal: {}", step.goal));
+    }
+    for (i, r) in step.requirements.iter().enumerate() {
+        contract.push(format!("Requirement {}: {r}", i + 1));
+    }
+    if !step.design.is_empty() {
+        contract.push(format!("Design: {}", step.design));
+    }
+    contract.extend(step.details.iter().map(|d| format!("- {d}")));
+    contract
+}
+
+/// What the runner's check of a handover found.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Review {
+    pub ok: bool,
+    /// What is wrong, named so the agent can put it right (empty when ok).
+    pub gap: String,
+    /// Who judged: the model, or "runner" for what the code sees itself.
+    pub by: String,
+    /// False when no model could answer; the handover is then taken with the code's checks only.
+    pub compared: bool,
+    pub cost: f64,
+}
+
+/// What the code sees without a model: a handover with no Goal check or no Next action.
+pub fn missing_parts(body: &Value) -> Option<String> {
+    let missing: Vec<&str> = ["goal_check", "next_action"].into_iter().filter(|k| part(body, k).is_empty()).map(label).collect();
+    (!missing.is_empty()).then(|| format!("it has no {}", missing.join(" and no ")))
+}
+
+/// The question to the small model: the brief, the step, the handover, the check results and the diff.
+pub fn check_prompt(brief: &db::Brief, step: &Step, body: &Value, rec: &Record, diff_text: &str) -> String {
+    let mut p = format!(
+        "A coding agent's session is handing step {} (\"{}\") over to a new session. Compare its handover with what \
+         the runner knows for certain (the diff since the step started and the check results now) and with the \
+         plan's brief. The handover is not right when:\n\
+         1. it claims work the diff doesn't show (a file, a function or a change named as done that is not in the diff);\n\
+         2. it contradicts the brief (its design, what is not being done, its constraints);\n\
+         3. it has no usable Next action (the very next thing to do).\n\
+         Anything else (style, length, wording) is fine. Answer with JSON only: {{\"ok\": true}} or \
+         {{\"ok\": false, \"gap\": \"exactly what is wrong, so the agent can put it right\"}}.\n\n",
+        step.number, step.title
+    );
+    p.push_str(&format!("Brief: goal: {}\n", brief.goal));
+    for d in &brief.design {
+        p.push_str(&format!("Brief: design: {} (why: {})\n", d.text, d.why));
+    }
+    for d in &brief.not_doing {
+        p.push_str(&format!("Brief: not doing: {d}\n"));
+    }
+    for d in &brief.constraints {
+        p.push_str(&format!("Brief: constraint: {d}\n"));
+    }
+    p.push_str(&format!("\nThe step:\n{}\n\nThe handover:\n", contract(step).join("\n")));
+    for (k, l) in HANDOVER_PARTS {
+        p.push_str(&format!("{l}: {}\n", part(body, k)));
+    }
+    p.push_str("\nCheck results now:\n");
+    if rec.checks.is_empty() {
+        p.push_str("(the step has no checks)\n");
+    }
+    for c in &rec.checks {
+        p.push_str(&format!("- {c}\n"));
+    }
+    p.push_str("\nFiles changed since the step started:\n");
+    if rec.diff.is_empty() {
+        p.push_str("(none: the diff is empty)\n");
+    }
+    for d in &rec.diff {
+        p.push_str(&format!("- {d}\n"));
+    }
+    if !diff_text.trim().is_empty() {
+        p.push_str(&format!("\nThe diff:\n{}\n", checks::tail(diff_text, 8000)));
+    }
+    p
+}
+
+/// The model's answer: ok, and the gap when not. None when it cannot be read.
+pub fn parse_check(answer: &str) -> Option<(bool, String)> {
+    let v = crate::plan::js::json_in(answer)?;
+    let ok = v.get("ok")?.as_bool()?;
+    let gap = v.get("gap").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    if ok {
+        return Some((true, String::new()));
+    }
+    Some((false, if gap.is_empty() { "the check named no gap; read it again against the diff and the brief".into() } else { gap }))
+}
+
+/// The small model for the check: the run's agent's smallest model (the claude-code agent's last in its list), else the run's
+/// own model for agents whose models Jagnar does not list.
+pub fn small_model(setup: &TurnSetup, run_model: &str) -> String {
+    let agent = setup.agent_override.as_deref().unwrap_or(&setup.provider);
+    if agent == "claude-code" {
+        return crate::plan::prompts::CLAUDE_CODE_MODELS.last().copied().unwrap_or(run_model).to_string();
+    }
+    run_model.to_string()
+}
+
+/// Asks the small model on the run's agent (a read-only session that is closed afterwards); when it cannot answer,
+/// Jagnar core's free models. Answers who answered, the text and its cost.
+fn ask(env: &dyn RunEnv, setup: &TurnSetup, model: &str, title: &str, prompt: &str) -> Result<(String, String, f64), String> {
+    let (agent, agent_model) = setup.route(model);
+    let a = PlannerAsk {
+        prompt: format!("{CHECK_SYSTEM}\n\n{prompt}"),
+        model: agent_model.clone(),
+        title: title.to_string(),
+        agent: agent.clone(),
+        base_url: setup.base_url.clone(),
+        effort: None,
+        lean: true,
+        index_tools: false,
+        setup: setup.setups.get(&agent).cloned(),
+    };
+    match ask_planner(env, MemoryUse::default(), &a, &mut |_| {}) {
+        Ok(ans) => Ok((agent_model, ans.text, ans.cost_usd)),
+        Err(paid) => {
+            let free = setup.setups.get("jagnar").ok_or(format!("{model} could not answer ({paid}) and no free models are set up"))?;
+            env.free_decide(free, CHECK_SYSTEM, prompt)
+                .map(|(who, text)| (format!("{who} (free, {model} could not answer)"), text, 0.0))
+                .map_err(|e| format!("{model} could not answer ({paid}); free models: {e}"))
+        }
+    }
+}
+
+/// Checks a handover: the code's own look first, then the small model. A model that cannot answer (or whose answer
+/// cannot be read) does not hold the step: the handover is taken and the timeline says it was not compared.
+#[allow(clippy::too_many_arguments)]
+pub fn review(
+    env: &dyn RunEnv,
+    setup: &TurnSetup,
+    model: &str,
+    brief: &db::Brief,
+    step: &Step,
+    body: &Value,
+    rec: &Record,
+    diff_text: &str,
+) -> Review {
+    if let Some(gap) = missing_parts(body) {
+        return Review { ok: false, gap, by: "runner".into(), compared: true, cost: 0.0 };
+    }
+    let prompt = check_prompt(brief, step, body, rec, diff_text);
+    let title = format!("Runner: handover check, step {}", step.number);
+    match ask(env, setup, model, &title, &prompt) {
+        Ok((by, text, cost)) => match parse_check(&text) {
+            Some((ok, gap)) => Review { ok, gap, by, compared: true, cost },
+            None => Review { ok: true, gap: String::new(), by: format!("{by} (its answer could not be read)"), compared: false, cost },
+        },
+        Err(e) => Review { ok: true, gap: String::new(), by: e, compared: false, cost: 0.0 },
+    }
+}
+
+#[cfg(test)]
+#[path = "handover_tests.rs"]
+mod tests;
