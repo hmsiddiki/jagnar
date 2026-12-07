@@ -7,7 +7,7 @@ use super::checks::{self, Env};
 use super::commands::{Action, Kind, Op};
 use super::db::{self, Res};
 use super::grants::{Decision, Gate};
-use super::{claims, doctor, loopguard};
+use super::{blockers, claims, doctor, loopguard};
 use super::view::check_words;
 use crate::mcp::{text_result, Tools};
 use crate::store::Db;
@@ -26,7 +26,7 @@ step_ready with each claim and its proof (\"check\" or \"check <id>\", a command
 query or a file): the runner runs every proof itself and checks the step; you cannot mark it done.";
 
 /// The blocker kinds a step may raise (section 8).
-pub const BLOCKER_KINDS: &[&str] = &["grant", "secret", "decision", "design_change", "owner_action", "money", "stuck"];
+pub const BLOCKER_KINDS: &[&str] = blockers::KINDS;
 
 /// The handover's parts (section 7), as `handover_write` takes them.
 pub const HANDOVER_PARTS: &[(&str, &str)] = &[
@@ -363,9 +363,10 @@ impl RunTools {
                         b.id
                     ));
                 }
-                let answers = vec!["grant for this step".to_string(), "grant for the plan".into(), "skip the step".into()];
-                let b = db::blocker_add(&self.db, self.plan_id, Some(self.step_id), "grant", &need, &why, &answers)
-                    .map_err(err)?;
+                let step = db::step_get(&self.db, self.step_id).map_err(err)?;
+                let detail = json!({"target_kind": n.kind, "target": n.target, "action": n.action, "host": n.host.clone().unwrap_or_default()});
+                let raise = blockers::Raise { kind: "grant".into(), need: need.clone(), tried: why.clone(), detail, by: "agent".into() };
+                let b = blockers::raise(&self.db, &step, Some(&self.run_id), &raise).map_err(err)?;
                 self.event("agent", "grant_requested", &format!("{need}: {why}"), json!({"blocker_id": b.id}))?;
                 Ok(format!(
                     "Asked once in the owner's Inbox (blocker {}); the run goes on. Go on with work that does not \
@@ -401,10 +402,26 @@ impl RunTools {
                     .into());
             }
         }
-        let answers: Vec<String> =
-            args["answers"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
-        let b = db::blocker_add(&self.db, self.plan_id, Some(self.step_id), &kind, &need, &tried, &answers)
-            .map_err(err)?;
+        // What the kind needs, typed (`blockers.rs`): a grant's target and action, a decision's options, a proposal,
+        // the guided steps. A decision's answers are its options; other kinds offer their own answers, and the agent's
+        // are kept as suggestions.
+        let mut detail = serde_json::Map::new();
+        for k in ["target_kind", "target", "action", "host", "name", "proposal", "replaces", "why", "steps"] {
+            if !s(args, k).is_empty() {
+                detail.insert(k.to_string(), args[k].clone());
+            }
+        }
+        let given = if args["options"].is_array() { args["options"].clone() } else { args["answers"].clone() };
+        if given.is_array() {
+            detail.insert(if kind == "decision" { "options" } else { "suggested" }.to_string(), given);
+        }
+        let detail = Value::Object(detail);
+        if let Some(p) = blockers::problems(&kind, &detail) {
+            return Err(p);
+        }
+        let step = db::step_get(&self.db, self.step_id).map_err(err)?;
+        let raise = blockers::Raise { kind: kind.clone(), need: need.clone(), tried: tried.clone(), detail, by: "agent".into() };
+        let b = blockers::raise(&self.db, &step, Some(&self.run_id), &raise).map_err(err)?;
         self.event("agent", "step_blocked", &format!("{kind}: {need}"), json!({"blocker_id": b.id, "tried": tried}))?;
         Ok(format!(
             "Blocker {} is with the owner; this step is set aside and the run goes on with other steps. If work is \
@@ -531,12 +548,22 @@ pub fn definitions() -> Value {
         ),
         tool(
             "step_blocked",
-            "A typed blocker, only after looking it up, using what is granted, trying another way within the grants and grant_request. Name what you tried.",
+            "A typed blocker, only after looking it up, using what is granted, trying another way within the grants and grant_request. Name what you tried. Each kind brings what it needs: grant: target_kind, target, action (host); secret: name (the variable it is kept as); decision: options; design_change: proposal (the brief line), replaces, why; owner_action: steps (exact guided steps). The owner's answer comes back as a grant, a brief line or a note, and the step runs again.",
             json!({
                 "kind": {"type": "string", "enum": BLOCKER_KINDS},
                 "need": str_prop("Exactly what is needed"),
                 "tried": str_prop("What you tried first"),
-                "answers": {"type": "array", "items": {"type": "string"}, "description": "The answers the owner can pick"},
+                "target_kind": {"type": "string", "enum": ["path", "host", "url", "service", "database", "repo", "container", "process", "package", "program"], "description": "grant: what kind of target"},
+                "target": str_prop("grant: the folder, host, service, database…"),
+                "action": {"type": "string", "enum": ["read", "run", "write", "restart", "stop", "deploy", "delete", "rewrite", "send"], "description": "grant: the action"},
+                "host": str_prop("grant: the machine it is on, when not this one"),
+                "name": str_prop("secret: the environment variable it is kept as (DB_PASSWORD)"),
+                "options": {"type": "array", "items": {"type": "string"}, "description": "decision: the choices"},
+                "proposal": str_prop("design_change: the brief line it would become"),
+                "replaces": str_prop("design_change: the brief line it replaces"),
+                "why": str_prop("design_change: why the brief cannot work as it is"),
+                "steps": {"type": "array", "items": {"type": "string"}, "description": "owner_action: exact guided steps (open X, click Y, paste into Z)"},
+                "answers": {"type": "array", "items": {"type": "string"}, "description": "Suggested answers (a decision's options)"},
             }),
             &["kind", "need"],
         ),

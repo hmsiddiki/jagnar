@@ -19,7 +19,7 @@ use super::db::{self, Res, Status, Step};
 use super::redproof::Changed;
 use super::kept::{self, Wait, Waited};
 use super::handover::{self, outcome_words};
-use super::{baseline, claims, doctor, grants, loopguard, redproof, review, static_scan, tools};
+use super::{baseline, blockers, claims, doctor, grants, loopguard, redproof, review, static_scan, tools};
 use crate::agent::AgentEvent;
 use crate::plan::env::RunEnv;
 use crate::plan::runner::PauseMode;
@@ -301,6 +301,8 @@ impl<'a> Runner<'a> {
         db::plan_set_status(&self.db, self.plan_id, "running")?;
         self.line(None, "run_started", "runner v2", json!({"root": self.cfg.root}))?;
         self.open_run()?;
+        // Blockers from earlier runs: an item for each open one, superseded ones dropped with theirs.
+        self.sync_blockers()?;
         let (env, page) = self.check_env();
         baseline::clean_start(&self.db, self.plan_id, &self.cfg.run_id, &env)?;
         self.page = page;
@@ -365,6 +367,8 @@ impl<'a> Runner<'a> {
         }
 
         let all = db::steps(&self.db, self.plan_id)?;
+        // A step done in this run no longer needs what it asked for: its open blockers go, with their items.
+        self.sync_blockers()?;
         for s in &all {
             if finished(s) || matches!(s.status, Status::Dropped | Status::SetAside) {
                 continue;
@@ -492,6 +496,15 @@ impl<'a> Runner<'a> {
         self.line(Some(step.id), "step_set_aside", &format!("step {}: {why}; the run goes on", step.number), json!({}))?;
         self.report.set_aside.push((step.number.clone(), why.to_string()));
         self.write_view()
+    }
+
+    /// One Inbox item per open blocker, none for a closed or superseded one (`blockers::sync`). What the Inbox could
+    /// not take is a timeline line; the run goes on.
+    fn sync_blockers(&self) -> Res<()> {
+        for p in blockers::sync(&self.db, &blockers::EnvInbox(self.env), self.plan_id, Some(&self.cfg.run_id))? {
+            self.line(None, "inbox_failed", &p, json!({}))?;
+        }
+        Ok(())
     }
 
     fn write_view(&self) -> Res<()> {
@@ -625,6 +638,10 @@ impl<'a> Runner<'a> {
                 .collect();
             let blocked = events.iter().any(|e| e.event == "step_blocked");
             let ready = events.iter().any(|e| e.event == "step_ready");
+            // A blocker raised in this turn gets its one Inbox item now.
+            if events.iter().any(|e| e.event == "step_blocked" || e.event == "grant_requested") {
+                self.sync_blockers()?;
+            }
             let open_blocker = db::blockers_open(&self.db, self.plan_id)?.into_iter().find(|b| b.step_id == Some(step.id));
             if blocked || (!ready && open_blocker.is_some()) {
                 db::attempt_finish(&self.db, attempt.id, "blocked", checks_before, "", cost)?;
@@ -921,7 +938,8 @@ impl<'a> Runner<'a> {
                 )
             }
             "owner" => {
-                let b = doctor::ask_owner(&self.db, step, d)?;
+                let b = doctor::ask_owner(&self.db, Some(&self.cfg.run_id), step, d)?;
+                self.sync_blockers()?;
                 format!("needs you (blocker {}, stuck): {}. The doctor's diagnosis: {}", b.id, d.question, d.summary())
             }
             _ => format!("cannot be done in this plan: {}. The doctor's diagnosis: {}", d.reasons, d.summary()),

@@ -517,6 +517,19 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              COMMIT;",
         )?;
     }
+    if version < 19 {
+        // Runner v2 typed blockers (plan/v2/blockers.rs): what each kind needs (a grant's target, a decision's options,
+        // a proposal), the resolution card that waits for the owner's confirm, who raised it and in which run.
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE v2_blockers ADD COLUMN detail TEXT NOT NULL DEFAULT '{}';
+             ALTER TABLE v2_blockers ADD COLUMN pending TEXT NOT NULL DEFAULT '';
+             ALTER TABLE v2_blockers ADD COLUMN raised_by TEXT NOT NULL DEFAULT 'agent';
+             ALTER TABLE v2_blockers ADD COLUMN run_id TEXT;
+             PRAGMA user_version = 19;
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -539,7 +552,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 18);
+        assert_eq!(version, 19);
         migrate(&conn).unwrap();
         let tables: i64 = conn
             .query_row(

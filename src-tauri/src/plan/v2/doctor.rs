@@ -20,7 +20,7 @@ use super::change::{self, Change, NewCheck, PlanChange, SubStep};
 use super::checks::{self, Env};
 use super::db::{self, Blocker, Event, Res, Step};
 use super::grants::{Decision, Gate};
-use super::loopguard;
+use super::{blockers, loopguard};
 use crate::plan::turn::TurnSetup;
 use crate::store::Db;
 use serde::{Deserialize, Serialize};
@@ -477,7 +477,7 @@ pub fn go_on(d: &Diagnosis) -> String {
 
 /// Decision (d): a typed `stuck` question for the owner with what was tried and the doctor's diagnosis. The step is
 /// set aside; the run goes on.
-pub fn ask_owner(db: &Db, step: &Step, d: &Diagnosis) -> Res<Blocker> {
+pub fn ask_owner(db: &Db, run_id: Option<&str>, step: &Step, d: &Diagnosis) -> Res<Blocker> {
     let tried: Vec<String> = loopguard::approaches(db, step)?.into_iter().map(|(a, _)| a).collect();
     let said = format!(
         "Tried: {}. The doctor's diagnosis: {}. Why only you: {}",
@@ -485,9 +485,10 @@ pub fn ask_owner(db: &Db, step: &Step, d: &Diagnosis) -> Res<Blocker> {
         d.summary(),
         d.reasons
     );
-    let answers: Vec<String> =
-        if d.answers.is_empty() { STUCK_ANSWERS.iter().map(|a| a.to_string()).collect() } else { d.answers.clone() };
-    db::blocker_add(db, step.plan_id, Some(step.id), "stuck", &d.question, &said, &answers)
+    // A stuck blocker offers its typed answers (`blockers::answers`); the doctor's own are kept as suggestions.
+    let detail = if d.answers.is_empty() { json!({}) } else { json!({"suggested": d.answers}) };
+    let raise = blockers::Raise { kind: "stuck".into(), need: d.question.clone(), tried: said, detail, by: "doctor".into() };
+    blockers::raise(db, step, run_id, &raise)
 }
 
 /// Decisions (b) and (c): the plan change, proposed for the owner's confirm.

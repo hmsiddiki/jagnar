@@ -160,6 +160,14 @@ pub struct Blocker {
     pub status: String,
     pub resolution: String,
     pub inbox_id: Option<String>,
+    /// What the kind needs, typed (`blockers.rs`): a grant's target and action, a decision's options, a proposal.
+    pub detail: Value,
+    /// The resolution card waiting for the owner's confirm (Null when none).
+    pub pending: Value,
+    /// agent / doctor / runner
+    pub raised_by: String,
+    /// The run it was raised in.
+    pub run_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -625,10 +633,15 @@ fn blocker_row(r: &Row) -> Res<Blocker> {
         status: r.get(7)?,
         resolution: r.get(8)?,
         inbox_id: r.get(9)?,
+        detail: serde_json::from_str(&r.get::<_, String>(10)?).unwrap_or(Value::Null),
+        pending: serde_json::from_str(&r.get::<_, String>(11)?).unwrap_or(Value::Null),
+        raised_by: r.get(12)?,
+        run_id: r.get(13)?,
     })
 }
 
-const BLOCKER_COLS: &str = "id, plan_id, step_id, kind, need, tried, answers, status, resolution, inbox_id";
+const BLOCKER_COLS: &str =
+    "id, plan_id, step_id, kind, need, tried, answers, status, resolution, inbox_id, detail, pending, raised_by, run_id";
 
 pub fn blocker_add(
     db: &Db,
@@ -667,6 +680,30 @@ pub fn blocker_set_inbox(db: &Db, id: i64, inbox_id: &str) -> Res<()> {
     db.conn()
         .execute("UPDATE v2_blockers SET inbox_id = ?2 WHERE id = ?1", params![id, inbox_id])?;
     Ok(())
+}
+
+/// A typed blocker's detail, who raised it and in which run (`blockers::raise`).
+pub fn blocker_set_detail(db: &Db, id: i64, detail: &Value, raised_by: &str, run_id: Option<&str>) -> Res<()> {
+    db.conn().execute(
+        "UPDATE v2_blockers SET detail = ?2, raised_by = ?3, run_id = ?4 WHERE id = ?1",
+        params![id, detail.to_string(), raised_by, run_id],
+    )?;
+    Ok(())
+}
+
+/// The resolution card waiting for the owner's confirm; Null clears it.
+pub fn blocker_set_pending(db: &Db, id: i64, pending: &Value) -> Res<()> {
+    let text = if pending.is_null() { String::new() } else { pending.to_string() };
+    db.conn().execute("UPDATE v2_blockers SET pending = ?2 WHERE id = ?1", params![id, text])?;
+    Ok(())
+}
+
+/// Every blocker of a plan, open or closed, oldest first.
+pub fn blockers(db: &Db, plan_id: i64) -> Res<Vec<Blocker>> {
+    let c = db.conn();
+    let mut q = c.prepare(&format!("SELECT {BLOCKER_COLS} FROM v2_blockers WHERE plan_id = ?1 ORDER BY id"))?;
+    let rows = q.query_map([plan_id], blocker_row)?;
+    rows.collect()
 }
 
 /// Ends a blocker: `resolved` with what the owner's answer changed, or `dropped`.

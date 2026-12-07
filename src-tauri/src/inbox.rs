@@ -8,6 +8,11 @@ use serde::{Deserialize, Serialize};
 
 /// Items kept besides open questions (an open question is never dropped to make room).
 pub const MAX_ITEMS: i64 = 100;
+/// The key of an item that belongs to a runner v2 blocker (`plan/v2/blockers.rs`) starts with this. Such an item is
+/// made and removed only with its blocker: a remove, a clear, a close or making room never takes it away.
+pub const BLOCKER_KEY_PREFIX: &str = "v2-blocker:";
+/// The SQL that leaves a blocker's item alone.
+const NOT_BLOCKER: &str = "(key IS NULL OR key NOT LIKE 'v2-blocker:%')";
 const MAX_FIELD: usize = 16 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -242,8 +247,10 @@ fn insert(conn: &rusqlite::Connection, i: &InboxItem) -> Result<usize, String> {
 /// Keeps the newest MAX_ITEMS items besides open questions.
 fn prune(conn: &rusqlite::Connection) -> Result<(), String> {
     conn.execute(
-        "DELETE FROM inbox WHERE NOT (type = 'answer' AND status = 'open') AND id NOT IN (
-             SELECT id FROM inbox WHERE NOT (type = 'answer' AND status = 'open') ORDER BY at DESC LIMIT ?1)",
+        &format!(
+            "DELETE FROM inbox WHERE NOT (type = 'answer' AND status = 'open') AND {NOT_BLOCKER} AND id NOT IN (
+                 SELECT id FROM inbox WHERE NOT (type = 'answer' AND status = 'open') ORDER BY at DESC LIMIT ?1)"
+        ),
         [MAX_ITEMS],
     )
     .map_err(|e| e.to_string())?;
@@ -303,7 +310,7 @@ pub fn close(db: &Db, id: &str) -> Result<bool, String> {
     let n = db
         .conn()
         .execute(
-            "UPDATE inbox SET status = 'closed', read = 1 WHERE id = ?1 AND status = 'open'",
+            &format!("UPDATE inbox SET status = 'closed', read = 1 WHERE id = ?1 AND status = 'open' AND {NOT_BLOCKER}"),
             [id],
         )
         .map_err(|e| e.to_string())?;
@@ -338,7 +345,7 @@ pub fn remove(db: &Db, id: &str) -> Result<bool, String> {
     let n = db
         .conn()
         .execute(
-            "DELETE FROM inbox WHERE id = ?1 AND NOT (type = 'answer' AND status = 'open')",
+            &format!("DELETE FROM inbox WHERE id = ?1 AND NOT (type = 'answer' AND status = 'open') AND {NOT_BLOCKER}"),
             [id],
         )
         .map_err(|e| e.to_string())?;
@@ -350,7 +357,7 @@ pub fn clear(db: &Db) -> Result<bool, String> {
     let n = db
         .conn()
         .execute(
-            "DELETE FROM inbox WHERE NOT (type = 'answer' AND status = 'open')",
+            &format!("DELETE FROM inbox WHERE NOT (type = 'answer' AND status = 'open') AND {NOT_BLOCKER}"),
             [],
         )
         .map_err(|e| e.to_string())?;
@@ -543,6 +550,26 @@ mod tests {
         assert_eq!(list(&db).unwrap().len(), 1);
         assert!(resolve(&db, "sign-in:x").unwrap());
         assert!(list(&db).unwrap().is_empty());
+    }
+
+    // Runner v2 step 19: a blocker's item goes only with its blocker (`resolve` by its key).
+    #[test]
+    fn a_blockers_item_is_removed_only_with_its_blocker() {
+        let db = Db::open_in_memory().unwrap();
+        let mut q = question("b");
+        q.key = Some(format!("{BLOCKER_KEY_PREFIX}7"));
+        let item = add(&db, &q).unwrap();
+        answer(&db, &item.id, &json!({"choice": "skip"}), "main").unwrap();
+        // Answered, it is still the open blocker's: no remove, clear, close or making room takes it away.
+        assert!(!remove(&db, &item.id).unwrap());
+        assert!(!clear(&db).unwrap());
+        assert!(!close(&db, &item.id).unwrap());
+        for i in 0..(MAX_ITEMS + 5) {
+            add(&db, &note(&format!("note {i}"))).unwrap();
+        }
+        assert!(get(&db, &item.id).unwrap().is_some());
+        assert!(resolve(&db, &format!("{BLOCKER_KEY_PREFIX}7")).unwrap());
+        assert!(get(&db, &item.id).unwrap().is_none());
     }
 
     #[test]

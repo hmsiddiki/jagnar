@@ -1,0 +1,856 @@
+//! Typed blockers and the Inbox (docs/RUNNER-V2.md section 8; PLAN-RUNNER-V2 step 19). A block is a typed question,
+//! and its answer changes something the owner can see:
+//!
+//! - **Typed.** Each kind (`grant`, `secret`, `decision`, `design_change`, `owner_action`, `money`, `stuck`) keeps what
+//!   it needs (`detail`: a grant's target and action, a decision's options, a proposal, the guided steps) and offers
+//!   its own answers, each with a typed effect (`Act`).
+//! - **One Inbox item per open blocker,** made and removed only with it (`sync`, `resolve`, `drop_blocker`): its key starts
+//!   with `inbox::BLOCKER_KEY_PREFIX`, and the Inbox's remove, clear, close and making room leave it alone. A blocker
+//!   that is resolved, dropped or superseded (its step done or dropped another way) takes its item away at once.
+//! - **The resolution card.** The owner's reply becomes a card in plain words with the exact change ("I'll add a grant
+//!   … and run step 12 again. Confirm?"). Only the owner's confirm applies it.
+//! - **Confirm by meaning, in any language.** A model reads the owner's reply (`reply`): which answer it picks, or
+//!   whether it agrees with the card. The code keeps no word list: a reply the model does not read as clear, or no
+//!   model at all, gets a plainer question, never a guess. A form button picks an answer or confirms the card directly
+//!   (`choose`, `confirm`); a secret is entered in the form only (`answer_secret`), never in the chat or the logs.
+//! - **The answer writes** a grant row, a brief line or a fact, and reopens the step (or drops it on "skip"); the
+//!   timeline says "owner granted …: step 12 reopened".
+//!
+//! No counters anywhere: a reply may be unclear any number of times and is asked again each time.
+
+use super::checks;
+use super::db::{self, Blocker, Decision, NewGrant, Res, Status, Step};
+use super::grants;
+use crate::inbox::{InboxItem, NewItem, BLOCKER_KEY_PREFIX};
+use crate::plan::env::RunEnv;
+use crate::plan::turn::TurnSetup;
+use crate::store::Db;
+use serde_json::{json, Value};
+
+/// The blocker kinds (section 8).
+pub const KINDS: &[&str] = &["grant", "secret", "decision", "design_change", "owner_action", "money", "stuck"];
+/// The timeline line when a blocker's Inbox item is made.
+pub const ASKED_EVENT: &str = "blocker_asked";
+/// The timeline line when the owner's confirm resolved a blocker.
+pub const RESOLVED_EVENT: &str = "blocker_resolved";
+/// The timeline line when a blocker is dropped (superseded, or its step dropped another way).
+pub const DROPPED_EVENT: &str = "blocker_dropped";
+/// The timeline line for each owner reply the model read.
+pub const READ_EVENT: &str = "owner_reply_read";
+
+/// The words the model's role starts with (tests find the question by them).
+pub const READER_SYSTEM: &str = "You read the owner's reply to a question about a blocked plan step, by its meaning, in \
+any language. Answer with JSON only: {\"meaning\": \"answer\" | \"confirm\" | \"decline\" | \"unclear\", \"answer\": \
+<the number of the offered answer the reply clearly picks>, \"value\": \"<the owner's own words the answer needs: a \
+note, a choice, a line for the brief>\", \"plainer\": \"<when unclear: one plainer question, in the owner's \
+language>\"}. When a resolution card is waiting, \"confirm\" means the reply clearly agrees to the card, \"decline\" \
+that it clearly says no to it, and \"answer\" that it picks a different offered answer instead. Never guess: when the \
+reply does not clearly say one of these, meaning is \"unclear\".";
+
+const ITEM_TEXT: usize = 8000;
+
+/// Where blocker items go: the Inbox table in the run's database (`Db`), or the core's Inbox through the run's
+/// environment, which also tells the windows (`EnvInbox`).
+pub trait Inbox {
+    fn add(&self, item: &NewItem) -> Result<InboxItem, String>;
+    fn by_key(&self, key: &str) -> Result<Option<InboxItem>, String>;
+    fn resolve(&self, key: &str) -> Result<bool, String>;
+}
+
+impl Inbox for Db {
+    fn add(&self, item: &NewItem) -> Result<InboxItem, String> {
+        crate::inbox::add(self, item)
+    }
+    fn by_key(&self, key: &str) -> Result<Option<InboxItem>, String> {
+        Ok(crate::inbox::list(self)?.into_iter().filter(|i| i.key.as_deref() == Some(key)).max_by_key(|i| i.at))
+    }
+    fn resolve(&self, key: &str) -> Result<bool, String> {
+        crate::inbox::resolve(self, key)
+    }
+}
+
+/// The core's Inbox through the run's environment (the windows hear of each change).
+pub struct EnvInbox<'a>(pub &'a dyn RunEnv);
+
+impl Inbox for EnvInbox<'_> {
+    fn add(&self, item: &NewItem) -> Result<InboxItem, String> {
+        self.0.inbox_add(item)
+    }
+    fn by_key(&self, key: &str) -> Result<Option<InboxItem>, String> {
+        self.0.inbox_by_key(key)
+    }
+    fn resolve(&self, key: &str) -> Result<bool, String> {
+        self.0.inbox_resolve(key)
+    }
+}
+
+/// The Inbox key of a blocker's item.
+pub fn key(blocker_id: i64) -> String {
+    format!("{BLOCKER_KEY_PREFIX}{blocker_id}")
+}
+
+/// What an answer does when the owner confirms its card.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Act {
+    /// grant: a grant row for this step only.
+    GrantStep,
+    /// grant: a grant row for the whole plan.
+    GrantPlan,
+    /// grant / owner_action: the owner does it (or did it) himself; noted, the step runs again.
+    Myself,
+    /// The step is dropped from the plan.
+    Skip,
+    /// secret: entered in the Inbox form, kept in the credential store.
+    EnterSecret,
+    /// decision: this option becomes a brief Design line.
+    Pick(String),
+    /// decision: the owner's own choice becomes a brief Design line (needs his words).
+    OwnChoice,
+    /// decision: the step picks and records it.
+    JagnarPicks,
+    /// design_change: the brief changes as proposed.
+    AsProposed,
+    /// design_change: the brief changes the owner's way (needs his words).
+    MyWay,
+    /// owner_action: the owner did it.
+    Done,
+    /// money: yes (paying stays the owner's own).
+    Yes,
+    /// money: no; it goes to the brief's Not doing.
+    No,
+    /// stuck: the step runs again with the owner's note (needs his words).
+    RetryWithNote,
+    /// stuck: the owner's change for the step (needs his words).
+    ChangeStep,
+}
+
+impl Act {
+    fn id(&self) -> String {
+        match self {
+            Act::GrantStep => "grant_step".into(),
+            Act::GrantPlan => "grant_plan".into(),
+            Act::Myself => "myself".into(),
+            Act::Skip => "skip".into(),
+            Act::EnterSecret => "enter_secret".into(),
+            Act::Pick(o) => format!("pick:{o}"),
+            Act::OwnChoice => "own_choice".into(),
+            Act::JagnarPicks => "jagnar_picks".into(),
+            Act::AsProposed => "as_proposed".into(),
+            Act::MyWay => "my_way".into(),
+            Act::Done => "done".into(),
+            Act::Yes => "yes".into(),
+            Act::No => "no".into(),
+            Act::RetryWithNote => "retry_with_note".into(),
+            Act::ChangeStep => "change_step".into(),
+        }
+    }
+
+    fn from_id(id: &str) -> Option<Act> {
+        if let Some(o) = id.strip_prefix("pick:") {
+            return Some(Act::Pick(o.to_string()));
+        }
+        Some(match id {
+            "grant_step" => Act::GrantStep,
+            "grant_plan" => Act::GrantPlan,
+            "myself" => Act::Myself,
+            "skip" => Act::Skip,
+            "enter_secret" => Act::EnterSecret,
+            "own_choice" => Act::OwnChoice,
+            "jagnar_picks" => Act::JagnarPicks,
+            "as_proposed" => Act::AsProposed,
+            "my_way" => Act::MyWay,
+            "done" => Act::Done,
+            "yes" => Act::Yes,
+            "no" => Act::No,
+            "retry_with_note" => Act::RetryWithNote,
+            "change_step" => Act::ChangeStep,
+            _ => return None,
+        })
+    }
+
+    /// The answer needs the owner's own words.
+    fn needs_words(&self) -> bool {
+        matches!(self, Act::OwnChoice | Act::MyWay | Act::RetryWithNote | Act::ChangeStep)
+    }
+}
+
+fn text(v: &Value, k: &str) -> String {
+    match &v[k] {
+        Value::String(t) => t.trim().to_string(),
+        Value::Array(a) => a.iter().filter_map(|x| x.as_str()).map(str::trim).filter(|x| !x.is_empty()).collect::<Vec<_>>().join("\n"),
+        _ => String::new(),
+    }
+}
+
+fn list(v: &Value, k: &str) -> Vec<String> {
+    match &v[k] {
+        Value::Array(a) => a.iter().filter_map(|x| x.as_str()).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect(),
+        Value::String(t) if !t.trim().is_empty() => t.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The answers a blocker offers, each with what it does (section 8's table).
+pub fn answers(kind: &str, detail: &Value) -> Vec<(Act, String)> {
+    let a = |act: Act, w: &str| (act, w.to_string());
+    match kind {
+        "grant" => vec![
+            a(Act::GrantStep, "grant for this step"),
+            a(Act::GrantPlan, "grant for the plan"),
+            a(Act::Myself, "I'll do it myself"),
+            a(Act::Skip, "skip the step"),
+        ],
+        "secret" => vec![a(Act::EnterSecret, "enter it"), a(Act::Skip, "skip")],
+        "decision" => {
+            let mut out: Vec<(Act, String)> =
+                list(detail, "options").into_iter().map(|o| (Act::Pick(o.clone()), format!("pick: {o}"))).collect();
+            out.push(a(Act::OwnChoice, "my own choice"));
+            out.push(a(Act::JagnarPicks, "let Jagnar pick"));
+            out
+        }
+        "design_change" => vec![
+            a(Act::AsProposed, "change the brief as proposed"),
+            a(Act::MyWay, "change it my way"),
+            a(Act::Skip, "drop the step"),
+        ],
+        "owner_action" => vec![a(Act::Done, "done"), a(Act::Skip, "skip")],
+        "money" => vec![a(Act::Yes, "yes"), a(Act::No, "no")],
+        _ => vec![
+            a(Act::RetryWithNote, "retry with my note"),
+            a(Act::ChangeStep, "change the step"),
+            a(Act::Skip, "skip"),
+        ],
+    }
+}
+
+/// What a kind needs before it can be asked, or None when the blocker is complete.
+pub fn problems(kind: &str, detail: &Value) -> Option<String> {
+    if !KINDS.contains(&kind) {
+        return Some(format!("kind is one of: {}.", KINDS.join(", ")));
+    }
+    match kind {
+        "grant" => {
+            let missing: Vec<&str> = ["target_kind", "target", "action"].into_iter().filter(|k| text(detail, k).is_empty()).collect();
+            if !missing.is_empty() {
+                return Some(format!(
+                    "A grant names exactly what (target_kind, target, action, and host when it is not this machine); \
+                     missing: {}. grant_request asks for one with the same parts.",
+                    missing.join(", ")
+                ));
+            }
+            let kind_ok = super::commands::Kind::parse(&text(detail, "target_kind")).is_some();
+            let action_ok = super::commands::Action::parse(&text(detail, "action")).is_some();
+            if !kind_ok || !action_ok {
+                return Some(
+                    "target_kind is one of path, host, url, service, database, repo, container, process, package, \
+                     program; action one of read, run, write, restart, stop, deploy, delete, rewrite, send."
+                        .into(),
+                );
+            }
+            None
+        }
+        "design_change" if text(detail, "proposal").is_empty() => {
+            Some("A design change brings its proposal (proposal): the brief line it would become.".into())
+        }
+        "owner_action" if list(detail, "steps").is_empty() => Some(
+            "An owner action comes with exact guided steps (steps): \"open X\", \"click Y\", \"paste into Z\".".into(),
+        ),
+        _ => None,
+    }
+}
+
+/// A secret's name in the credential store: the one given, else made from the need's words (letters, digits, `_`).
+pub fn secret_name(detail: &Value, need: &str) -> String {
+    let given = text(detail, "name");
+    if crate::secrets::valid_name(&given) {
+        return given;
+    }
+    let words: Vec<String> = need
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(|w| w.to_uppercase())
+        .collect();
+    let mut name = words.join("_");
+    if name.is_empty() || name.starts_with(|c: char| c.is_ascii_digit()) {
+        name = format!("SECRET_{name}").trim_end_matches('_').to_string();
+    }
+    name.chars().take(100).collect()
+}
+
+/// A typed blocker as it is raised.
+#[derive(Clone, Debug, Default)]
+pub struct Raise {
+    pub kind: String,
+    pub need: String,
+    pub tried: String,
+    /// What the kind needs (`problems` says what is missing). For a decision, `options`.
+    pub detail: Value,
+    /// agent / doctor / runner
+    pub by: String,
+}
+
+/// Raises a typed blocker (check it with `problems` first). The Inbox item is made by `sync` (the runner, which
+/// tells the windows), so a blocker raised in a step session gets its item when the turn ends.
+pub fn raise(db: &Db, step: &Step, run_id: Option<&str>, r: &Raise) -> Res<Blocker> {
+    let mut detail = if r.detail.is_object() { r.detail.clone() } else { json!({}) };
+    if r.kind == "secret" {
+        detail["name"] = json!(secret_name(&detail, &r.need));
+    }
+    let words: Vec<String> = answers(&r.kind, &detail).into_iter().map(|(_, w)| w).collect();
+    let b = db::blocker_add(db, step.plan_id, Some(step.id), &r.kind, &r.need, &r.tried, &words)?;
+    let by = if r.by.is_empty() { "agent" } else { r.by.as_str() };
+    db::blocker_set_detail(db, b.id, &detail, by, run_id)?;
+    db::blocker_get(db, b.id)
+}
+
+fn kind_words(kind: &str) -> &'static str {
+    match kind {
+        "grant" => "a grant",
+        "secret" => "a secret",
+        "decision" => "a decision",
+        "design_change" => "a change to the brief",
+        "owner_action" => "something only you can do",
+        "money" => "a yes on money",
+        _ => "you: it is stuck",
+    }
+}
+
+fn cut(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    format!("{}…", s.chars().take(max).collect::<String>())
+}
+
+fn numbered(b: &Blocker) -> String {
+    answers(&b.kind, &b.detail).iter().enumerate().map(|(i, (_, w))| format!("{}) {w}", i + 1)).collect::<Vec<_>>().join("  ")
+}
+
+/// The blocker's question in plain words: the need, what the kind brings, what was tried and the answers.
+pub fn question(b: &Blocker, step: &Step) -> String {
+    let mut lines = vec![format!("Step {} ({}) needs {}: {}", step.number, step.title, kind_words(&b.kind), b.need)];
+    match b.kind.as_str() {
+        "grant" => lines.push(format!("The grant: {}.", grant_words(&b.detail))),
+        "secret" => lines.push(format!(
+            "Enter it in this item's form as {}: it goes to the credential store, never into the chat or the logs.",
+            text(&b.detail, "name")
+        )),
+        "design_change" => {
+            lines.push(format!("Proposed for the brief: {}", text(&b.detail, "proposal")));
+            let replaces = text(&b.detail, "replaces");
+            if !replaces.is_empty() {
+                lines.push(format!("It replaces: {replaces}"));
+            }
+            let why = text(&b.detail, "why");
+            if !why.is_empty() {
+                lines.push(format!("Why: {why}"));
+            }
+        }
+        "owner_action" => {
+            lines.push("What to do:".into());
+            for (i, s) in list(&b.detail, "steps").iter().enumerate() {
+                lines.push(format!("{}. {s}", i + 1));
+            }
+        }
+        _ => {}
+    }
+    let suggested = list(&b.detail, "suggested");
+    if !suggested.is_empty() {
+        lines.push(format!("Suggested: {}", suggested.join("; ")));
+    }
+    if !b.tried.is_empty() {
+        lines.push(format!("Tried first: {}", b.tried));
+    }
+    lines.push(format!("Answers: {}", numbered(b)));
+    lines.join("\n")
+}
+
+fn grant_target(detail: &Value) -> String {
+    let target = text(detail, "target");
+    let host = text(detail, "host");
+    if host.is_empty() { target } else { format!("{target} on {host}") }
+}
+
+fn grant_words(detail: &Value) -> String {
+    format!("{} {} {}", text(detail, "action"), text(detail, "target_kind"), grant_target(detail))
+}
+
+fn item(db: &Db, b: &Blocker) -> Res<NewItem> {
+    let step = db::step_get(db, b.step_id.unwrap_or_default())?;
+    let plan = db::plan_get(db, b.plan_id)?;
+    let mut body = question(b, &step);
+    let card = text(&b.pending, "card");
+    if !card.is_empty() {
+        body.push_str(&format!("\n\nWaiting for your confirm: {card}"));
+    }
+    let words: Vec<String> = answers(&b.kind, &b.detail).into_iter().map(|(_, w)| w).collect();
+    let mut form = json!({"type": "blocker", "blocker_id": b.id, "kind": b.kind, "answers": words, "chat": true});
+    if b.kind == "secret" {
+        form["secret"] = json!(text(&b.detail, "name"));
+    }
+    if !card.is_empty() {
+        form["card"] = json!(card);
+    }
+    Ok(NewItem {
+        kind_of: "answer".into(),
+        kind: "run".into(),
+        title: format!("Step {} needs {}", step.number, kind_words(&b.kind)),
+        text: cut(&body, ITEM_TEXT),
+        key: Some(key(b.id)),
+        open: Some(json!({"view": "plan", "plan_id": b.plan_id, "step_id": step.id, "blocker_id": b.id})),
+        form: Some(form),
+        source: Some(json!({
+            "project": plan.project_id, "plan": plan.file, "run": b.run_id, "step": step.number, "blocker": b.id,
+        })),
+    })
+}
+
+/// Makes (or refreshes) the blocker's one Inbox item.
+fn put_item(db: &Db, inbox: &dyn Inbox, b: &Blocker) -> Result<InboxItem, String> {
+    let it = item(db, b).map_err(|e| e.to_string())?;
+    let added = inbox.add(&it)?;
+    db::blocker_set_inbox(db, b.id, &added.id).map_err(|e| e.to_string())?;
+    Ok(added)
+}
+
+/// Keeps the Inbox in step with the blockers: one item for each open blocker (made when missing), none for a closed
+/// one, and an open blocker whose step is done or dropped another way is dropped as superseded (its item goes with
+/// it). Answers what could not be done in the Inbox, one line each (the blockers stay as they are).
+pub fn sync(db: &Db, inbox: &dyn Inbox, plan_id: i64, run_id: Option<&str>) -> Res<Vec<String>> {
+    let mut problems = Vec::new();
+    for b in db::blockers(db, plan_id)? {
+        let k = key(b.id);
+        if b.status != "open" {
+            if let Err(e) = inbox.resolve(&k) {
+                problems.push(format!("blocker {}: its Inbox item could not be removed: {e}", b.id));
+            }
+            continue;
+        }
+        let step = match b.step_id {
+            Some(id) => Some(db::step_get(db, id)?),
+            None => None,
+        };
+        if let Some(s) = &step
+            && matches!(s.status, Status::Done | Status::Dropped)
+        {
+            let why = format!("superseded: step {} is {}", s.number, if s.status == Status::Done { "done" } else { "dropped" });
+            if let Err(e) = drop_blocker(db, inbox, b.id, run_id, &why) {
+                problems.push(e);
+            }
+            continue;
+        }
+        let Some(s) = step else { continue };
+        match inbox.by_key(&k) {
+            Ok(Some(_)) => {}
+            Ok(None) => match put_item(db, inbox, &b) {
+                Ok(_) => {
+                    db::timeline_add(
+                        db,
+                        plan_id,
+                        run_id,
+                        Some(s.id),
+                        "runner",
+                        ASKED_EVENT,
+                        &format!("step {}: Inbox item made for blocker {} ({}): {}", s.number, b.id, b.kind, b.need),
+                        &json!({"blocker_id": b.id, "kind": b.kind}),
+                    )?;
+                }
+                Err(e) => problems.push(format!("blocker {}: no Inbox item: {e}", b.id)),
+            },
+            Err(e) => problems.push(format!("blocker {}: the Inbox could not be read: {e}", b.id)),
+        }
+    }
+    Ok(problems)
+}
+
+/// Drops an open blocker (superseded, or no longer asked) and removes its item at once.
+pub fn drop_blocker(db: &Db, inbox: &dyn Inbox, blocker_id: i64, run_id: Option<&str>, why: &str) -> Result<(), String> {
+    let b = db::blocker_get(db, blocker_id).map_err(|e| e.to_string())?;
+    if b.status != "open" {
+        return Ok(());
+    }
+    db::blocker_close(db, b.id, "dropped", why).map_err(|e| e.to_string())?;
+    db::blocker_set_pending(db, b.id, &Value::Null).map_err(|e| e.to_string())?;
+    inbox.resolve(&key(b.id)).map_err(|e| format!("blocker {}: its Inbox item could not be removed: {e}", b.id))?;
+    db::timeline_add(db, b.plan_id, run_id, b.step_id, "runner", DROPPED_EVENT, &format!("blocker {}: {why}", b.id), &json!({"blocker_id": b.id}))
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// What the owner's reply (or a form button) led to.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Reply {
+    /// The resolution card, waiting for the owner's confirm.
+    Card(String),
+    /// Asked again, plainer: the reply was not clear, or no model could read it. Nothing changed.
+    Ask(String),
+    /// The card was declined: nothing changed and the question stands.
+    Declined(String),
+    /// Confirmed and applied: what changed, one line each.
+    Resolved(Vec<String>),
+}
+
+/// The model that reads the owner's replies: the run's agent's small model, Jagnar core's free models when it cannot
+/// answer (`handover::ask_small`).
+pub struct Reader<'a> {
+    pub env: &'a dyn RunEnv,
+    pub setup: &'a TurnSetup,
+    pub model: &'a str,
+}
+
+/// What the model read in a reply.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Meaning {
+    /// answer / confirm / decline / unclear
+    pub meaning: String,
+    /// The offered answer it picks, counted from 1.
+    pub answer: Option<usize>,
+    pub value: String,
+    pub plainer: String,
+}
+
+/// The model's answer, read. None when it cannot be read (then the owner is asked again).
+pub fn parse_meaning(answer: &str) -> Option<Meaning> {
+    let v = crate::plan::js::json_in(answer)?;
+    let meaning = v.get("meaning")?.as_str()?.trim().to_lowercase();
+    if !["answer", "confirm", "decline", "unclear"].contains(&meaning.as_str()) {
+        return None;
+    }
+    let answer = match &v["answer"] {
+        Value::Number(n) => n.as_u64().map(|n| n as usize),
+        Value::String(s) => s.trim().parse().ok(),
+        _ => None,
+    };
+    Some(Meaning { meaning, answer, value: text(&v, "value"), plainer: text(&v, "plainer") })
+}
+
+/// The question the model reads: the blocker, its answers, the card waiting (if any) and the owner's reply.
+pub fn reader_prompt(b: &Blocker, step: &Step, reply: &str) -> String {
+    let mut p = format!("The question:\n{}\n\nThe offered answers:\n", question(b, step));
+    for (i, (act, w)) in answers(&b.kind, &b.detail).iter().enumerate() {
+        let needs = if act.needs_words() { " (needs the owner's own words as value)" } else { "" };
+        p.push_str(&format!("{}. {w}{needs}\n", i + 1));
+    }
+    let card = text(&b.pending, "card");
+    if card.is_empty() {
+        p.push_str("\nNo resolution card is waiting: read which offered answer the reply picks.\n");
+    } else {
+        p.push_str(&format!("\nThe resolution card waiting for the owner's confirm:\n{card}\n"));
+    }
+    p.push_str(&format!("\nThe owner's reply:\n{reply}\n"));
+    p
+}
+
+/// The plainer question when the model could not tell (or no model answered): the answers, numbered.
+fn ask_again(b: &Blocker, plainer: &str, card: bool) -> String {
+    if !plainer.is_empty() {
+        return plainer.to_string();
+    }
+    if card {
+        return format!("Should I do this: {} Please say yes to go ahead, or no to leave it as it is.", text(&b.pending, "card"));
+    }
+    format!("Which do you want? {} You can also say it in your own words.", numbered(b))
+}
+
+fn open_blocker(db: &Db, blocker_id: i64) -> Result<(Blocker, Step), String> {
+    let b = db::blocker_get(db, blocker_id).map_err(|e| format!("no blocker {blocker_id}: {e}"))?;
+    if b.status != "open" {
+        return Err(format!("Blocker {} is already {}: {}", b.id, b.status, b.resolution));
+    }
+    let step = db::step_get(db, b.step_id.unwrap_or_default()).map_err(|e| e.to_string())?;
+    Ok((b, step))
+}
+
+/// The owner's reply in the blocker's chat, read by its meaning. No card waiting: the answer it picks becomes the
+/// resolution card. A card waiting: a clear yes applies it, a clear no clears it, a different answer makes a new card.
+/// Anything unclear, or no model, is asked again plainer; nothing is guessed and nothing changes.
+pub fn reply(db: &Db, inbox: &dyn Inbox, reader: &Reader, blocker_id: i64, owner: &str, run_id: Option<&str>) -> Result<Reply, String> {
+    let (b, step) = open_blocker(db, blocker_id)?;
+    let card = !text(&b.pending, "card").is_empty();
+    let prompt = reader_prompt(&b, &step, owner);
+    let title = format!("Runner: reading your reply, step {}", step.number);
+    let read = super::handover::ask_small(reader.env, reader.setup, reader.model, READER_SYSTEM, &title, &prompt);
+    let (by, m) = match read {
+        Ok((by, t, _)) => (by, parse_meaning(&t)),
+        Err(e) => (format!("no model ({e})"), None),
+    };
+    let said = match &m {
+        Some(m) => format!("{}{}", m.meaning, m.answer.map(|a| format!(" {a}")).unwrap_or_default()),
+        None => "could not be read".into(),
+    };
+    db::timeline_add(
+        db,
+        b.plan_id,
+        run_id,
+        Some(step.id),
+        "runner",
+        READ_EVENT,
+        &format!("blocker {}: the owner's reply read as {said} (by {by})", b.id),
+        &json!({"blocker_id": b.id, "by": by, "meaning": m.as_ref().map(|m| m.meaning.clone())}),
+    )
+    .map_err(|e| e.to_string())?;
+    let Some(m) = m else {
+        return Ok(Reply::Ask(ask_again(&b, "", card)));
+    };
+    match m.meaning.as_str() {
+        "confirm" if card => confirm(db, inbox, blocker_id, run_id),
+        "decline" if card => {
+            db::blocker_set_pending(db, b.id, &Value::Null).map_err(|e| e.to_string())?;
+            let b = db::blocker_get(db, b.id).map_err(|e| e.to_string())?;
+            put_item(db, inbox, &b)?;
+            Ok(Reply::Declined(format!("Left as it is. {}", ask_again(&b, "", false))))
+        }
+        "answer" => match m.answer {
+            Some(n) if n >= 1 => choose(db, inbox, blocker_id, n - 1, &m.value, run_id).or_else(|_| Ok(Reply::Ask(ask_again(&b, &m.plainer, card)))),
+            _ => Ok(Reply::Ask(ask_again(&b, &m.plainer, card))),
+        },
+        _ => Ok(Reply::Ask(ask_again(&b, &m.plainer, card))),
+    }
+}
+
+/// An answer picked (a form button, or the reply's meaning): its resolution card, waiting for the owner's confirm.
+/// `value` is the owner's own words for an answer that needs them; without them he is asked for them.
+pub fn choose(db: &Db, inbox: &dyn Inbox, blocker_id: i64, index: usize, value: &str, _run_id: Option<&str>) -> Result<Reply, String> {
+    let (b, step) = open_blocker(db, blocker_id)?;
+    let offered = answers(&b.kind, &b.detail);
+    let Some((act, words)) = offered.get(index).cloned() else {
+        return Err(format!("Blocker {} offers {} answers.", b.id, offered.len()));
+    };
+    let value = value.trim();
+    if act == Act::EnterSecret {
+        return Ok(Reply::Ask(format!(
+            "Enter {} in this Inbox item's form: it goes straight to the credential store, never into the chat or the \
+             logs.",
+            text(&b.detail, "name")
+        )));
+    }
+    if act.needs_words() && value.is_empty() {
+        let what = match act {
+            Act::OwnChoice => "Which choice should it be? Say it in a line.",
+            Act::MyWay => "How should the brief say it? Give the line.",
+            Act::RetryWithNote => "What should the note to the step say?",
+            _ => "What should change in the step? Say it in a line.",
+        };
+        return Ok(Reply::Ask(what.into()));
+    }
+    let card = card(db, &b, &step, &act, value).map_err(|e| e.to_string())?;
+    db::blocker_set_pending(db, b.id, &json!({"act": act.id(), "answer": words, "value": value, "card": card}))
+        .map_err(|e| e.to_string())?;
+    let b = db::blocker_get(db, b.id).map_err(|e| e.to_string())?;
+    put_item(db, inbox, &b)?;
+    Ok(Reply::Card(card))
+}
+
+/// The resolution card: the exact change in plain words, ending with "Confirm?".
+pub fn card(db: &Db, b: &Blocker, step: &Step, act: &Act, value: &str) -> Res<String> {
+    let n = &step.number;
+    let again = format!("and run step {n} again");
+    let body = match act {
+        Act::GrantStep => format!("I'll add a grant to {} for step {n} only, {again}.", grant_words(&b.detail)),
+        Act::GrantPlan => format!("I'll add a grant to {} for the whole plan, {again}.", grant_words(&b.detail)),
+        Act::Myself => format!("You do this yourself: {}. I'll note that you did it {again}.", b.need),
+        Act::Skip => format!("I'll drop step {n} ({}) from the plan; steps that need it keep waiting.", step.title),
+        Act::EnterSecret => format!("I'll keep {} in the credential store {again}.", text(&b.detail, "name")),
+        Act::Pick(o) => format!("I'll add to the brief's Design: \"{o}\" (why: your pick for step {n}: {}), {again}.", b.need),
+        Act::OwnChoice => format!("I'll add to the brief's Design: \"{value}\" (why: your choice for step {n}: {}), {again}.", b.need),
+        Act::JagnarPicks => format!("Step {n} picks one itself and records the choice and why as a decision, {again}."),
+        Act::AsProposed | Act::MyWay => {
+            let line = if *act == Act::MyWay { value.to_string() } else { text(&b.detail, "proposal") };
+            let replaces = text(&b.detail, "replaces");
+            let brief = db::plan_get(db, b.plan_id)?.brief;
+            let gone = if !replaces.is_empty() && brief_has(&brief, &replaces) {
+                format!(" in place of \"{replaces}\"")
+            } else {
+                String::new()
+            };
+            format!("I'll change the brief: Design \"{line}\"{gone}, {again}.")
+        }
+        Act::Done => format!("I'll note that you did it ({}), {again}.", b.need),
+        Act::Yes => format!("I'll note your yes to: {} (any payment stays yours to make), {again}.", b.need),
+        Act::No => format!("I'll add to the brief's Not doing: \"{}\", {again} to find a way without it.", b.need),
+        Act::RetryWithNote => format!("I'll give step {n} your note: \"{value}\", {again}."),
+        Act::ChangeStep => format!("I'll give step {n} your change: \"{value}\", {again} with it."),
+    };
+    Ok(format!("{body} Confirm?"))
+}
+
+fn same_line(a: &str, b: &str) -> bool {
+    a.trim().eq_ignore_ascii_case(b.trim())
+}
+
+fn brief_has(brief: &db::Brief, line: &str) -> bool {
+    brief.design.iter().any(|d| same_line(&d.text, line))
+        || brief.constraints.iter().any(|c| same_line(c, line))
+        || brief.not_doing.iter().any(|c| same_line(c, line))
+}
+
+/// The owner confirmed the waiting card (a button, or a reply that clearly agrees): the change is applied, the
+/// blocker resolved and its Inbox item removed at once; the timeline says what the owner's answer did. The caller
+/// writes the plan's view again.
+pub fn confirm(db: &Db, inbox: &dyn Inbox, blocker_id: i64, run_id: Option<&str>) -> Result<Reply, String> {
+    let (b, step) = open_blocker(db, blocker_id)?;
+    let Some(act) = b.pending["act"].as_str().and_then(Act::from_id) else {
+        return Ok(Reply::Ask(ask_again(&b, "", false)));
+    };
+    let value = text(&b.pending, "value");
+    let answer = text(&b.pending, "answer");
+    let done = apply(db, &b, &step, &act, &value, run_id).map_err(|e| e.to_string())?;
+    resolve(db, inbox, &b, &step, &answer, &done, run_id)?;
+    Ok(Reply::Resolved(done))
+}
+
+fn note(db: &Db, step: &Step, text: &str) -> Res<()> {
+    db::fact_add(db, step.plan_id, Some(step.id), "promise", text, &step.number).map(|_| ())
+}
+
+/// What the confirmed answer changes: a grant row, a brief line or a fact; the step reopened, or dropped.
+fn apply(db: &Db, b: &Blocker, step: &Step, act: &Act, value: &str, _run_id: Option<&str>) -> Res<Vec<String>> {
+    let mut done = Vec::new();
+    match act {
+        Act::GrantStep | Act::GrantPlan => {
+            let for_step = if *act == Act::GrantStep { Some(step.id) } else { None };
+            let target = grant_target(&b.detail);
+            let g = db::grant_add(
+                db,
+                b.plan_id,
+                &NewGrant {
+                    step_id: for_step,
+                    target_kind: &text(&b.detail, "target_kind"),
+                    target: &target,
+                    action: &text(&b.detail, "action"),
+                    granted_by: "owner",
+                    why: &b.need,
+                },
+            )?;
+            // A session still at work on the step sees the grant at once.
+            if let Some(a) = db::attempts(db, step.id)?.into_iter().rev().find(|a| !a.session_id.is_empty()) {
+                grants::session_add_grant(&a.session_id, g.clone());
+            }
+            let scope = if for_step.is_some() { format!("step {}", step.number) } else { "the plan".into() };
+            done.push(format!("grant {}: {} for {scope}", g.id, grant_words(&b.detail)));
+        }
+        Act::Myself => {
+            note(db, step, &format!("The owner did this himself: {}", b.need))?;
+            done.push(format!("noted that you did it: {}", b.need));
+        }
+        Act::Done => {
+            note(db, step, &format!("The owner did it: {}", b.need))?;
+            done.push(format!("noted that you did it: {}", b.need));
+        }
+        Act::Yes => {
+            note(db, step, &format!("The owner said yes to: {} (any payment is his own to make)", b.need))?;
+            done.push(format!("noted your yes: {}", b.need));
+        }
+        Act::JagnarPicks => {
+            note(db, step, &format!("The owner left this to the step: {}. Pick one, record it with fact_add (kind decision) and why, and go on.", b.need))?;
+            done.push("the step picks and records it".into());
+        }
+        Act::RetryWithNote => {
+            note(db, step, &format!("The owner's note: {value}"))?;
+            done.push(format!("your note for step {}: {value}", step.number));
+        }
+        Act::ChangeStep => {
+            note(db, step, &format!("The owner's change for this step: {value}"))?;
+            done.push(format!("your change for step {}: {value}", step.number));
+        }
+        Act::Pick(_) | Act::OwnChoice | Act::AsProposed | Act::MyWay | Act::No => {
+            let mut brief = db::plan_get(db, b.plan_id)?.brief;
+            match act {
+                Act::No => {
+                    brief.not_doing.push(b.need.clone());
+                    done.push(format!("brief, not doing: {}", b.need));
+                }
+                Act::Pick(o) => {
+                    brief.design.push(Decision { text: o.clone(), why: format!("the owner's pick for step {}: {}", step.number, b.need) });
+                    done.push(format!("brief, design: {o}"));
+                }
+                Act::OwnChoice => {
+                    brief.design.push(Decision { text: value.to_string(), why: format!("the owner's choice for step {}: {}", step.number, b.need) });
+                    done.push(format!("brief, design: {value}"));
+                }
+                _ => {
+                    let line = if *act == Act::MyWay { value.to_string() } else { text(&b.detail, "proposal") };
+                    let replaces = text(&b.detail, "replaces");
+                    if !replaces.is_empty() && brief_has(&brief, &replaces) {
+                        brief.design.retain(|d| !same_line(&d.text, &replaces));
+                        brief.constraints.retain(|c| !same_line(c, &replaces));
+                        brief.not_doing.retain(|c| !same_line(c, &replaces));
+                        done.push(format!("brief, removed: {replaces}"));
+                    }
+                    let why = text(&b.detail, "why");
+                    let why = if why.is_empty() { format!("the owner's change for step {}: {}", step.number, b.need) } else { why };
+                    brief.design.push(Decision { text: line.clone(), why });
+                    done.push(format!("brief, design: {line}"));
+                }
+            }
+            db::plan_set_brief(db, b.plan_id, &brief)?;
+        }
+        Act::Skip => {
+            db::step_set_status(db, step.id, Status::Dropped)?;
+            done.push(format!("step {} dropped", step.number));
+            return Ok(done);
+        }
+        Act::EnterSecret => {
+            done.push(format!("{} kept in the credential store", text(&b.detail, "name")));
+        }
+    }
+    if step.status == Status::SetAside {
+        db::step_set_status(db, step.id, Status::Open)?;
+        done.push(format!("step {} reopened", step.number));
+    }
+    Ok(done)
+}
+
+/// Closes the blocker as resolved, removes its item at once and writes the timeline line.
+fn resolve(db: &Db, inbox: &dyn Inbox, b: &Blocker, step: &Step, answer: &str, done: &[String], run_id: Option<&str>) -> Result<(), String> {
+    let resolution = done.join("; ");
+    db::blocker_close(db, b.id, "resolved", &resolution).map_err(|e| e.to_string())?;
+    db::blocker_set_pending(db, b.id, &Value::Null).map_err(|e| e.to_string())?;
+    let gone = inbox.resolve(&key(b.id));
+    let verb = match b.kind.as_str() {
+        "grant" if answer.starts_with("grant") => "granted".to_string(),
+        _ => format!("answered \"{answer}\""),
+    };
+    let what = if b.kind == "grant" && verb == "granted" { grant_words(&b.detail) } else { checks::tail(&b.need, 200) };
+    db::timeline_add(
+        db,
+        b.plan_id,
+        run_id,
+        Some(step.id),
+        "owner",
+        RESOLVED_EVENT,
+        &format!("owner {verb} {what}: {resolution}"),
+        &json!({"blocker_id": b.id, "kind": b.kind, "answer": answer, "done": done}),
+    )
+    .map_err(|e| e.to_string())?;
+    gone.map(|_| ()).map_err(|e| format!("blocker {} resolved; its Inbox item could not be removed: {e}", b.id))
+}
+
+/// A secret entered in the blocker's Inbox form: `put(project, name, value)` keeps it in the credential store
+/// (`secrets::set`). The value goes nowhere else: not the database, the timeline, the Inbox or a model.
+pub fn answer_secret(
+    db: &Db,
+    inbox: &dyn Inbox,
+    put: &dyn Fn(&str, &str, &str) -> Result<(), String>,
+    blocker_id: i64,
+    value: &str,
+    run_id: Option<&str>,
+) -> Result<Reply, String> {
+    let (b, step) = open_blocker(db, blocker_id)?;
+    if b.kind != "secret" {
+        return Err(format!("Blocker {} asks for {}, not a secret.", b.id, kind_words(&b.kind)));
+    }
+    if value.is_empty() {
+        return Ok(Reply::Ask(format!("Enter {} in the form; it was empty.", text(&b.detail, "name"))));
+    }
+    let plan = db::plan_get(db, b.plan_id).map_err(|e| e.to_string())?;
+    let name = text(&b.detail, "name");
+    put(&plan.project_id, &name, value)?;
+    let done = apply(db, &b, &step, &Act::EnterSecret, "", run_id).map_err(|e| e.to_string())?;
+    resolve(db, inbox, &b, &step, "enter it", &done, run_id)?;
+    Ok(Reply::Resolved(done))
+}
+
+#[cfg(test)]
+#[path = "blockers_tests.rs"]
+mod tests;
