@@ -156,6 +156,15 @@ pub fn mcp_memory_args(args: &[String]) -> Option<(&str, &str)> {
     Some((at("--memory")?, at("--scope")?))
 }
 
+/// `jagnar --mcp-run <folder> --db <database> --run <run id> --step <step id> [--session <id>]`: runner v2's tools
+/// for one step session.
+pub fn run_mcp_run(args: &[String]) {
+    if let Err(e) = plan::v2::tools::serve_from_args(args) {
+        eprintln!("{e}");
+        std::process::exit(2);
+    }
+}
+
 /// `jagnar --mcp-browser <folder> [state file]`: the test browser's tools for an agent.
 pub fn run_mcp_browser(folder: &str, state: Option<&str>) {
     let root = std::path::Path::new(folder)

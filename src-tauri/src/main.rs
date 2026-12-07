@@ -15,6 +15,11 @@ fn main() {
         );
         return;
     }
+    // `jagnar --mcp-run <folder> --db <database> --run <id> --step <id>`: runner v2's tools for a step session.
+    if args.get(1).map(String::as_str) == Some("--mcp-run") {
+        jagnar_lib::run_mcp_run(&args);
+        return;
+    }
     // `jagnar --mcp-browser <folder> [state file]`: the test browser's tools for an agent.
     if args.get(1).map(String::as_str) == Some("--mcp-browser") {
         jagnar_lib::run_mcp_browser(

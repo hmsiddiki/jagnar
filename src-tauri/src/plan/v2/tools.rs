@@ -1,0 +1,777 @@
+//! The runner's tools for a step session (docs/RUNNER-V2.md section 4): the only way a step reports. Served as an MCP
+//! server (`jagnar --mcp-run <project folder> --db <database> --run <run id> --step <step id> [--session <id>]`),
+//! on the same JSON-RPC as Jagnar's other servers (mcp.rs). The agent cannot mark a step done: `step_ready` hands it
+//! to the runner, which checks it itself.
+
+use super::checks::{self, Env};
+use super::commands::{Action, Kind, Op};
+use super::db::{self, Res};
+use super::grants::{Decision, Gate};
+use super::view::check_words;
+use crate::mcp::{text_result, Tools};
+use crate::store::Db;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+
+pub const SERVER_NAME: &str = "jagnar-run";
+
+const INSTRUCTIONS: &str = "The runner's tools for this plan step. Start with step_get: the brief, the step's contract, \
+the handover so far, the facts and the grants. Work towards the step's checks (check_run runs one now). Write what \
+later steps must know with fact_add. Before using a library's API, check its current docs with docs_lookup. When \
+something is outside the grants, ask with grant_request and go on with other work. Only after looking it up, using \
+what is granted and trying another way within the grants, call step_blocked. When you think the step is done, call \
+step_ready with each claim and its proof: the runner then checks the step itself; you cannot mark it done.";
+
+/// The blocker kinds a step may raise (section 8).
+pub const BLOCKER_KINDS: &[&str] = &["grant", "secret", "decision", "design_change", "owner_action", "money", "stuck"];
+
+/// The handover's parts (section 7), as `handover_write` takes them.
+pub const HANDOVER_PARTS: &[(&str, &str)] = &[
+    ("goal_check", "Goal check"),
+    ("done_so_far", "Done so far"),
+    ("in_progress", "In progress"),
+    ("decisions", "Decisions"),
+    ("tried_and_failed", "Tried and failed"),
+    ("traps", "Traps"),
+    ("next_action", "Next action"),
+    ("open_questions", "Open questions"),
+];
+
+/// Where current documentation comes from.
+pub trait DocsSource {
+    /// The docs for `library` (and a topic within it): where they came from, and the text.
+    fn lookup(&self, library: &str, topic: &str) -> Result<(String, String), String>;
+}
+
+/// Context7's public service first; the owner's web search (through the master) when that has nothing.
+pub struct Docs {
+    pub master: Option<PathBuf>,
+}
+
+impl Docs {
+    fn context7(library: &str, topic: &str) -> Result<String, String> {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(std::time::Duration::from_secs(15)))
+            .http_status_as_error(false)
+            .build()
+            .into();
+        let mut r = agent
+            .get("https://context7.com/api/v1/search")
+            .query("query", library)
+            .call()
+            .map_err(|e| e.to_string())?;
+        let body = r.body_mut().read_to_string().map_err(|e| e.to_string())?;
+        let found: Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+        let id = found["results"][0]["id"].as_str().ok_or("Context7 knows no such library")?.to_string();
+        let mut q = agent.get(format!("https://context7.com/api/v1{id}")).query("type", "txt").query("tokens", "4000");
+        if !topic.trim().is_empty() {
+            q = q.query("topic", topic);
+        }
+        let mut r = q.call().map_err(|e| e.to_string())?;
+        let text = r.body_mut().read_to_string().map_err(|e| e.to_string())?;
+        if text.trim().is_empty() {
+            return Err("Context7 gave no text".into());
+        }
+        Ok(text)
+    }
+}
+
+impl DocsSource for Docs {
+    fn lookup(&self, library: &str, topic: &str) -> Result<(String, String), String> {
+        match Docs::context7(library, topic) {
+            Ok(t) => Ok(("Context7".into(), t)),
+            Err(c7) => {
+                let dir = self.master.as_ref().ok_or(format!("no docs found (Context7: {c7}; no web search here)"))?;
+                let query = format!("{library} {topic} documentation");
+                let v = crate::master::service_call(dir, "voice_search", json!({"query": query.trim()}))
+                    .map_err(|e| format!("no docs found (Context7: {c7}; web search: {e})"))?;
+                Ok(("web search".into(), v["text"].as_str().unwrap_or("").to_string()))
+            }
+        }
+    }
+}
+
+/// One step session's runner tools.
+pub struct RunTools {
+    db: Db,
+    root: PathBuf,
+    plan_id: i64,
+    run_id: String,
+    step_id: i64,
+    session_id: String,
+    /// The project's secrets, given to checks and never shown.
+    pub vars: Vec<(String, String)>,
+    docs: Box<dyn DocsSource>,
+}
+
+fn s(args: &Value, k: &str) -> String {
+    match &args[k] {
+        Value::String(t) => t.trim().to_string(),
+        Value::Array(a) => a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join("\n").trim().to_string(),
+        _ => String::new(),
+    }
+}
+
+fn err(e: rusqlite::Error) -> String {
+    format!("the runner's database: {e}")
+}
+
+impl RunTools {
+    pub fn new(db: Db, root: &Path, run_id: &str, step_id: i64, session_id: &str) -> Res<RunTools> {
+        let step = db::step_get(&db, step_id)?;
+        Ok(RunTools {
+            db,
+            root: root.to_path_buf(),
+            plan_id: step.plan_id,
+            run_id: run_id.to_string(),
+            step_id,
+            session_id: session_id.to_string(),
+            vars: Vec::new(),
+            docs: Box::new(Docs { master: None }),
+        })
+    }
+
+    pub fn with_docs(mut self, docs: Box<dyn DocsSource>) -> RunTools {
+        self.docs = docs;
+        self
+    }
+
+    fn event(&self, actor: &str, event: &str, reason: &str, data: Value) -> Result<(), String> {
+        db::timeline_add(&self.db, self.plan_id, Some(&self.run_id), Some(self.step_id), actor, event, reason, &data)
+            .map(|_| ())
+            .map_err(err)
+    }
+
+    fn step_get(&self) -> Result<String, String> {
+        let plan = db::plan_get(&self.db, self.plan_id).map_err(err)?;
+        let step = db::step_get(&self.db, self.step_id).map_err(err)?;
+        let b = &plan.brief;
+        let mut out = String::new();
+        let mut section = |title: &str, lines: Vec<String>| {
+            let lines: Vec<String> = lines.into_iter().filter(|l| !l.trim().is_empty()).collect();
+            if !lines.is_empty() {
+                out.push_str(&format!("## {title}\n"));
+                for l in lines {
+                    out.push_str(&format!("{l}\n"));
+                }
+                out.push('\n');
+            }
+        };
+        // In this order, every time: brief, contract, handover, facts, check results, grants.
+        section("Brief: goal", vec![b.goal.clone()]);
+        section("Brief: done when", b.done_when.iter().map(|d| format!("- {d}")).collect());
+        section("Brief: design (do not route around it)", b.design.iter().map(|d| format!("- {} (why: {})", d.text, d.why)).collect());
+        section("Brief: not doing", b.not_doing.iter().map(|d| format!("- {d}")).collect());
+        section("Brief: constraints", b.constraints.iter().map(|d| format!("- {d}")).collect());
+        let mut contract = vec![format!("Step {}: {}", step.number, step.title)];
+        if !step.goal.is_empty() {
+            contract.push(format!("Goal: {}", step.goal));
+        }
+        for (i, r) in step.requirements.iter().enumerate() {
+            contract.push(format!("Requirement {}: {r}", i + 1));
+        }
+        if !step.design.is_empty() {
+            contract.push(format!("Design: {}", step.design));
+        }
+        contract.extend(step.details.iter().map(|d| format!("- {d}")));
+        section("This step", contract);
+        if let Some((_, h)) = db::handover_latest(&self.db, self.step_id).map_err(err)? {
+            section(
+                "Handover from the last session",
+                HANDOVER_PARTS
+                    .iter()
+                    .map(|(k, label)| format!("{label}: {}", s(&h, k)))
+                    .filter(|l| !l.ends_with(": "))
+                    .collect(),
+            );
+        }
+        let facts = db::facts(&self.db, self.plan_id).map_err(err)?;
+        section(
+            "Facts",
+            facts
+                .iter()
+                .filter(|f| f.kind != "promise" || f.for_step == step.number || f.step_id == Some(self.step_id))
+                .map(|f| match f.kind.as_str() {
+                    "promise" => format!("- promise for step {}: {}", f.for_step, f.text),
+                    k => format!("- {k}: {}", f.text),
+                })
+                .collect(),
+        );
+        let checks = db::checks(&self.db, self.plan_id, Some(self.step_id)).map_err(err)?;
+        section(
+            "Done when (the runner checks these itself; check_run runs one now)",
+            checks
+                .iter()
+                .map(|c| {
+                    let last = match c.last_ok {
+                        Some(true) => "passed last time",
+                        Some(false) => "failed last time",
+                        None => "not run yet",
+                    };
+                    format!("- check {}: {} [{}; {last}]", c.id, check_words(c), c.kind)
+                })
+                .collect(),
+        );
+        let grants = db::grants_for(&self.db, self.plan_id, Some(self.step_id)).map_err(err)?;
+        section(
+            "Grants (beyond the project folder, which is always yours)",
+            grants.iter().map(|g| format!("- {} {} {}", g.action, g.target_kind, g.target)).collect(),
+        );
+        Ok(out.trim_end().to_string())
+    }
+
+    fn step_ready(&self, args: &Value) -> Result<String, String> {
+        let summary = s(args, "summary");
+        if summary.is_empty() {
+            return Err("Say in a line what the step did (summary), with each claim and its proof (claims).".into());
+        }
+        let claims: Vec<Value> = args["claims"].as_array().cloned().unwrap_or_default();
+        let unproved: Vec<String> = claims
+            .iter()
+            .filter(|c| c["proof"].as_str().unwrap_or("").trim().is_empty())
+            .map(|c| c["claim"].as_str().unwrap_or("").to_string())
+            .collect();
+        self.event("agent", "step_ready", &summary, json!({"claims": claims, "session_id": self.session_id}))?;
+        let mut answer = "The runner checks the step now: its checks, the red proof, static checks and the secret \
+                          scan, the whole project's tests, then the reviews. Stop here; any failure comes back to this \
+                          session with what failed."
+            .to_string();
+        if !unproved.is_empty() {
+            answer.push_str(&format!(
+                " Claims with no proof will be checked by the claims audit or reported as not verified: {}.",
+                unproved.join("; ")
+            ));
+        }
+        Ok(answer)
+    }
+
+    fn step_progress(&self, args: &Value) -> Result<String, String> {
+        let line = s(args, "line");
+        if line.is_empty() {
+            return Err("Give a short line (line).".into());
+        }
+        self.event("agent", "progress", &line, json!({}))?;
+        Ok("Noted.".into())
+    }
+
+    fn fact_add(&self, args: &Value) -> Result<String, String> {
+        let kind = s(args, "kind");
+        let kind = if kind.is_empty() { "finding".to_string() } else { kind };
+        if !["finding", "decision", "promise"].contains(&kind.as_str()) {
+            return Err("kind is finding, decision or promise.".into());
+        }
+        let text = s(args, "text");
+        if text.is_empty() {
+            return Err("Give the fact (text).".into());
+        }
+        let for_step = s(args, "for_step");
+        if kind == "promise" && for_step.is_empty() {
+            return Err("A promise names the step it is for (for_step).".into());
+        }
+        let f = db::fact_add(&self.db, self.plan_id, Some(self.step_id), &kind, &text, &for_step).map_err(err)?;
+        self.event("agent", "fact_added", &text, json!({"fact_id": f.id, "kind": kind}))?;
+        Ok(format!("Fact {} kept.", f.id))
+    }
+
+    fn facts_search(&self, args: &Value) -> Result<String, String> {
+        let query = s(args, "query");
+        let found = if query.is_empty() {
+            db::facts(&self.db, self.plan_id)
+        } else {
+            db::facts_search(&self.db, self.plan_id, &query)
+        }
+        .map_err(err)?;
+        if found.is_empty() {
+            return Ok("No facts match.".into());
+        }
+        Ok(found
+            .iter()
+            .map(|f| {
+                let to = if f.for_step.is_empty() { String::new() } else { format!(" (for step {})", f.for_step) };
+                format!("- {} {}{to}: {}", f.kind, f.id, f.text)
+            })
+            .collect::<Vec<_>>()
+            .join("\n"))
+    }
+
+    fn check_run(&self, args: &Value) -> Result<String, String> {
+        let checks = db::checks(&self.db, self.plan_id, Some(self.step_id)).map_err(err)?;
+        let id = args["check_id"].as_i64();
+        let Some(check) = checks.iter().find(|c| Some(c.id) == id).or(if id.is_none() && checks.len() == 1 {
+            checks.first()
+        } else {
+            None
+        }) else {
+            let ids: Vec<String> = checks.iter().map(|c| format!("{} ({})", c.id, check_words(c))).collect();
+            return Err(format!("Name one of this step's checks (check_id): {}", ids.join(", ")));
+        };
+        let mut env = Env::new(&self.root);
+        env.vars = self.vars.clone();
+        let o = checks::run_check(&self.db, check, Some(&self.run_id), &mut env).map_err(err)?;
+        let verdict = match o.ok {
+            Some(true) => "passed",
+            Some(false) => "failed",
+            None => "not a pass or fail",
+        };
+        Ok(format!("Check {} {verdict}.\n{}", check.id, o.output))
+    }
+
+    fn grant_request(&self, args: &Value) -> Result<String, String> {
+        let kind = Kind::parse(&s(args, "kind")).ok_or(
+            "kind is one of path, host, url, service, database, repo, container, process, package, program.",
+        )?;
+        let action = Action::parse(&s(args, "action"))
+            .ok_or("action is one of read, run, write, restart, stop, deploy, delete, rewrite, send.")?;
+        let target = s(args, "target");
+        if target.is_empty() {
+            return Err("Name the target (target).".into());
+        }
+        let why = s(args, "why");
+        if why.is_empty() {
+            return Err("Say why the step needs it (why).".into());
+        }
+        let host = Some(s(args, "host")).filter(|h| !h.is_empty());
+        let plan = db::plan_get(&self.db, self.plan_id).map_err(err)?;
+        let mut gate = Gate::for_step(&self.db, self.plan_id, Some(self.step_id), &self.root, &self.root.join(&plan.file))
+            .map_err(err)?;
+        let op = Op { kind, target: target.clone(), action, host };
+        let words = op.to_string();
+        match gate.ops(std::slice::from_ref(&op), &words) {
+            Decision::Allow(w) => {
+                self.event("runner", "grant_answered", &format!("{words}: already allowed ({w})"), json!({}))?;
+                Ok(format!("Already allowed ({w}). Go ahead."))
+            }
+            Decision::Never(w) => {
+                self.event("runner", "grant_refused", &format!("{words}: {w}"), json!({}))?;
+                Err(format!("Never during a run: {w}. Find another way within the grants."))
+            }
+            Decision::Need(n) => {
+                let need = n.words();
+                let open = db::blockers_open(&self.db, self.plan_id).map_err(err)?;
+                if let Some(b) = open.iter().find(|b| b.kind == "grant" && b.need == need) {
+                    return Ok(format!(
+                        "Already asked (blocker {}). Go on with other work that does not need it.",
+                        b.id
+                    ));
+                }
+                let answers = vec!["grant for this step".to_string(), "grant for the plan".into(), "skip the step".into()];
+                let b = db::blocker_add(&self.db, self.plan_id, Some(self.step_id), "grant", &need, &why, &answers)
+                    .map_err(err)?;
+                self.event("agent", "grant_requested", &format!("{need}: {why}"), json!({"blocker_id": b.id}))?;
+                Ok(format!(
+                    "Asked once in the owner's Inbox (blocker {}); the run goes on. Go on with work that does not \
+                     need it; when nothing else is left, write the handover and end your turn.",
+                    b.id
+                ))
+            }
+        }
+    }
+
+    fn step_blocked(&self, args: &Value) -> Result<String, String> {
+        let kind = s(args, "kind");
+        if !BLOCKER_KINDS.contains(&kind.as_str()) {
+            return Err(format!("kind is one of: {}.", BLOCKER_KINDS.join(", ")));
+        }
+        let need = s(args, "need");
+        if need.is_empty() {
+            return Err("Say exactly what is needed (need).".into());
+        }
+        let tried = s(args, "tried");
+        if tried.is_empty() && kind != "secret" && kind != "money" {
+            let sent_back = db::timeline_of_run(&self.db, &self.run_id)
+                .map_err(err)?
+                .iter()
+                .any(|e| e.event == "blocker_sent_back" && e.step_id == Some(self.step_id));
+            if !sent_back {
+                self.event("runner", "blocker_sent_back", &format!("{kind}: {need} (no tries named)"), json!({}))?;
+                return Err("Look it up first. Before a blocker: (1) look in the project's files, the plan's facts \
+                            (facts_search) and its memory; (2) use what is granted: saved sign-ins, the test login, \
+                            the scratch database; (3) find another way within the grants: a local test instead of \
+                            the live site, a fake clock instead of waiting; (4) ask for a grant with grant_request. \
+                            Then call step_blocked again and name what you tried (tried)."
+                    .into());
+            }
+        }
+        let answers: Vec<String> =
+            args["answers"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
+        let b = db::blocker_add(&self.db, self.plan_id, Some(self.step_id), &kind, &need, &tried, &answers)
+            .map_err(err)?;
+        self.event("agent", "step_blocked", &format!("{kind}: {need}"), json!({"blocker_id": b.id, "tried": tried}))?;
+        Ok(format!(
+            "Blocker {} is with the owner; this step is set aside and the run goes on with other steps. If work is \
+             in progress, write the handover (handover_write) now, then end your turn.",
+            b.id
+        ))
+    }
+
+    fn handover_write(&self, args: &Value) -> Result<String, String> {
+        let missing: Vec<&str> = ["goal_check", "next_action"]
+            .into_iter()
+            .filter(|k| s(args, k).is_empty())
+            .map(|k| HANDOVER_PARTS.iter().find(|(p, _)| *p == k).map(|(_, l)| *l).unwrap_or(k))
+            .collect();
+        if !missing.is_empty() {
+            return Err(format!("A handover needs: {}.", missing.join(" and ")));
+        }
+        let mut body = serde_json::Map::new();
+        for (k, _) in HANDOVER_PARTS {
+            body.insert((*k).to_string(), json!(s(args, k)));
+        }
+        let id = db::handover_add(&self.db, self.step_id, &self.session_id, &Value::Object(body)).map_err(err)?;
+        self.event("agent", "handover_written", &s(args, "next_action"), json!({"handover_id": id}))?;
+        Ok("Handover kept. The next session starts from it.".into())
+    }
+
+    fn docs_lookup(&self, args: &Value) -> Result<String, String> {
+        let library = s(args, "library");
+        if library.is_empty() {
+            return Err("Name the library or API (library).".into());
+        }
+        let topic = s(args, "topic");
+        let (source, text) = self.docs.lookup(&library, &topic)?;
+        let text = checks::tail(&text, 12_000);
+        let first: String = text.lines().filter(|l| !l.trim().is_empty()).take(3).collect::<Vec<_>>().join(" ");
+        let note = format!("docs for {library}{}: looked up ({source}): {}", if topic.is_empty() { String::new() } else { format!(" ({topic})") }, checks::tail(&first, 300));
+        db::fact_add(&self.db, self.plan_id, Some(self.step_id), "finding", &note, "").map_err(err)?;
+        Ok(format!("From {source}:\n{text}"))
+    }
+
+    pub fn run_tool(&self, name: &str, args: &Value) -> Result<String, String> {
+        match name {
+            "step_get" => self.step_get(),
+            "step_ready" => self.step_ready(args),
+            "step_progress" => self.step_progress(args),
+            "fact_add" => self.fact_add(args),
+            "facts_search" => self.facts_search(args),
+            "check_run" => self.check_run(args),
+            "grant_request" => self.grant_request(args),
+            "step_blocked" => self.step_blocked(args),
+            "handover_write" => self.handover_write(args),
+            "docs_lookup" => self.docs_lookup(args),
+            other => Err(format!("No tool {other}.")),
+        }
+    }
+}
+
+fn tool(name: &str, description: &str, props: Value, required: &[&str]) -> Value {
+    json!({
+        "name": name,
+        "description": description,
+        "inputSchema": {"type": "object", "properties": props, "required": required},
+    })
+}
+
+fn str_prop(d: &str) -> Value {
+    json!({"type": "string", "description": d})
+}
+
+pub fn definitions() -> Value {
+    let mut handover = serde_json::Map::new();
+    for (k, label) in HANDOVER_PARTS {
+        handover.insert((*k).to_string(), str_prop(label));
+    }
+    json!([
+        tool("step_get", "The brief, this step's contract, the handover so far, the facts, the checks and the grants. Call it first.", json!({}), &[]),
+        tool(
+            "step_ready",
+            "You think the step is done. Give a summary and every concrete claim with its proof (a check, a command and its output, a file). The runner then checks the step itself; you cannot mark it done.",
+            json!({
+                "summary": str_prop("What the step did, in a line"),
+                "claims": {"type": "array", "items": {"type": "object", "properties": {
+                    "claim": str_prop("One concrete claim (\"settings are saved\")"),
+                    "proof": str_prop("What proves it (check id, command and output, file)"),
+                }, "required": ["claim"]}},
+            }),
+            &["summary"],
+        ),
+        tool("step_progress", "A short line for the run's timeline. Not required.", json!({"line": str_prop("What is done now, what is next")}), &["line"]),
+        tool(
+            "fact_add",
+            "Keep a finding, a decision within the brief, or a promise to a later step, so later sessions and steps know it.",
+            json!({
+                "kind": {"type": "string", "enum": ["finding", "decision", "promise"]},
+                "text": str_prop("The fact"),
+                "for_step": str_prop("For a promise: the step number it is for"),
+            }),
+            &["text"],
+        ),
+        tool("facts_search", "Look through the plan's facts.", json!({"query": str_prop("Words to find; empty lists all")}), &[]),
+        tool("check_run", "Run one of this step's checks now and see its result.", json!({"check_id": {"type": "integer"}}), &[]),
+        tool(
+            "grant_request",
+            "Ask for something outside the grants. Answered at once when a grant or rule covers it; otherwise asked once in the owner's Inbox while the run goes on.",
+            json!({
+                "kind": {"type": "string", "enum": ["path", "host", "url", "service", "database", "repo", "container", "process", "package", "program"]},
+                "target": str_prop("The folder, host, service, database…"),
+                "action": {"type": "string", "enum": ["read", "run", "write", "restart", "stop", "deploy", "delete", "rewrite", "send"]},
+                "host": str_prop("The machine it is on, when not this one"),
+                "why": str_prop("Why the step needs it"),
+            }),
+            &["kind", "target", "action", "why"],
+        ),
+        tool(
+            "step_blocked",
+            "A typed blocker, only after looking it up, using what is granted, trying another way within the grants and grant_request. Name what you tried.",
+            json!({
+                "kind": {"type": "string", "enum": BLOCKER_KINDS},
+                "need": str_prop("Exactly what is needed"),
+                "tried": str_prop("What you tried first"),
+                "answers": {"type": "array", "items": {"type": "string"}, "description": "The answers the owner can pick"},
+            }),
+            &["kind", "need"],
+        ),
+        tool("handover_write", "The structured handover for the next session. Goal check and Next action are required.", Value::Object(handover), &["goal_check", "next_action"]),
+        tool(
+            "docs_lookup",
+            "Current documentation for a library or API. Check a library's current API before using it.",
+            json!({"library": str_prop("The library or API"), "topic": str_prop("The part of it")}),
+            &["library"],
+        ),
+    ])
+}
+
+impl Tools for RunTools {
+    fn name(&self) -> &'static str {
+        SERVER_NAME
+    }
+    fn instructions(&self) -> &'static str {
+        INSTRUCTIONS
+    }
+    fn list(&self) -> Value {
+        definitions()
+    }
+    fn call(&mut self, name: &str, args: &Value) -> Value {
+        text_result(self.run_tool(name, args))
+    }
+}
+
+/// The MCP server entry for a step session's config (`mcpServers`).
+pub fn server_entry(exe: &Path, root: &Path, db_file: &Path, run_id: &str, step_id: i64, session_id: &str) -> Value {
+    json!({
+        "type": "stdio",
+        "command": exe,
+        "args": [
+            "--mcp-run", root, "--db", db_file, "--run", run_id, "--step", step_id.to_string(), "--session", session_id,
+        ],
+    })
+}
+
+/// `jagnar --mcp-run <project folder> --db <database> --run <run id> --step <step id> [--session <id>]`.
+pub fn serve_from_args(args: &[String]) -> Result<(), String> {
+    let at = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
+    let root = args.get(2).filter(|a| !a.starts_with("--")).cloned().ok_or("--mcp-run needs the project folder")?;
+    let db_file = at("--db").ok_or("--mcp-run needs --db")?;
+    let run = at("--run").ok_or("--mcp-run needs --run")?;
+    let step: i64 = at("--step").and_then(|s| s.parse().ok()).ok_or("--mcp-run needs --step")?;
+    let session = at("--session").unwrap_or_default();
+    let db = Db::open(Path::new(&db_file)).map_err(|e| e.to_string())?;
+    let root = Path::new(&root).canonicalize().unwrap_or_else(|_| PathBuf::from(&root));
+    let master = Path::new(&db_file).parent().map(Path::to_path_buf);
+    let mut tools = RunTools::new(db, &root, &run, step, &session)
+        .map_err(|e| format!("step {step} is not in the database {db_file}: {e}"))?
+        .with_docs(Box::new(Docs { master }));
+    crate::mcp::serve(&mut tools);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mcp::answer;
+    use crate::plan::v2::db::{check_add, grant_add, plan_open, step_add, timeline, NewGrant, NewStep};
+
+    struct FakeDocs;
+    impl DocsSource for FakeDocs {
+        fn lookup(&self, library: &str, topic: &str) -> Result<(String, String), String> {
+            Ok(("fake docs".into(), format!("{library} {topic}: use open_v2(path) since 2.0\nmore lines")))
+        }
+    }
+
+    struct Setup {
+        db: Db,
+        dir: tempfile::TempDir,
+        plan_id: i64,
+        step_id: i64,
+        tools: RunTools,
+    }
+
+    fn setup() -> Setup {
+        let db = Db::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let p = plan_open(&db, "proj", "PLAN.md", "Plan").unwrap();
+        let mut brief = db::Brief { goal: "A shop with saved settings".into(), ..Default::default() };
+        brief.not_doing.push("no own web server".into());
+        db::plan_set_brief(&db, p.id, &brief).unwrap();
+        let s = step_add(
+            &db,
+            p.id,
+            &NewStep {
+                number: "3".into(),
+                title: "Settings page".into(),
+                goal: "Settings are saved".into(),
+                requirements: vec!["a form".into(), "saving".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        check_add(&db, p.id, Some(s.id), "command", &json!({"command": "echo saved-ok"})).unwrap();
+        let tools = RunTools::new(db.clone(), dir.path(), "run1", s.id, "sess1").unwrap().with_docs(Box::new(FakeDocs));
+        Setup { db, dir, plan_id: p.id, step_id: s.id, tools }
+    }
+
+    /// Calls a tool through JSON-RPC, as the agent does.
+    fn call(t: &mut RunTools, name: &str, args: Value) -> (String, bool) {
+        let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}});
+        let r = answer(t, &msg).unwrap();
+        let res = &r["result"];
+        (res["content"][0]["text"].as_str().unwrap_or("").to_string(), res["isError"].as_bool().unwrap_or(false))
+    }
+
+    fn events(db: &Db, plan_id: i64) -> Vec<String> {
+        timeline(db, plan_id, 0).unwrap().into_iter().map(|e| e.event).collect()
+    }
+
+    #[test]
+    fn lists_the_ten_tools() {
+        let mut st = setup();
+        let r = answer(&mut st.tools, &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).unwrap();
+        let names: Vec<&str> = r["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "step_get", "step_ready", "step_progress", "fact_add", "facts_search", "check_run", "grant_request",
+                "step_blocked", "handover_write", "docs_lookup"
+            ]
+        );
+        let init = answer(&mut st.tools, &json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}})).unwrap();
+        assert_eq!(init["result"]["serverInfo"]["name"], "jagnar-run");
+    }
+
+    #[test]
+    fn step_get_gives_brief_contract_handover_facts_checks_grants_in_order() {
+        let mut st = setup();
+        db::fact_add(&st.db, st.plan_id, None, "promise", "the settings table is named shop_settings", "3").unwrap();
+        db::fact_add(&st.db, st.plan_id, None, "promise", "for another step", "9").unwrap();
+        grant_add(
+            &st.db,
+            st.plan_id,
+            &NewGrant { step_id: None, target_kind: "service", target: "php-fpm@basevm376", action: "restart", granted_by: "owner", why: "" },
+        )
+        .unwrap();
+        call(&mut st.tools, "handover_write", json!({"goal_check": "saving settings", "next_action": "write the save handler"}));
+        let (text, e) = call(&mut st.tools, "step_get", json!({}));
+        assert!(!e);
+        let order = ["A shop with saved settings", "no own web server", "Step 3: Settings page", "Requirement 2: saving",
+            "Next action: write the save handler", "shop_settings", "echo saved-ok", "restart service php-fpm@basevm376"];
+        let mut at = 0;
+        for o in order {
+            let i = text[at..].find(o).unwrap_or_else(|| panic!("{o} missing or out of order in:\n{text}"));
+            at += i;
+        }
+        assert!(!text.contains("for another step"), "{text}");
+    }
+
+    #[test]
+    fn ready_progress_and_facts() {
+        let mut st = setup();
+        let (t, e) = call(&mut st.tools, "step_ready", json!({}));
+        assert!(e && t.contains("summary"));
+        let (t, e) = call(
+            &mut st.tools,
+            "step_ready",
+            json!({"summary": "settings page done", "claims": [{"claim": "saved", "proof": "check 1"}, {"claim": "fast"}]}),
+        );
+        assert!(!e && t.contains("not verified: fast"), "{t}");
+        call(&mut st.tools, "step_progress", json!({"line": "form written"}));
+        let (t, e) = call(&mut st.tools, "fact_add", json!({"kind": "promise", "text": "x"}));
+        assert!(e && t.contains("for_step"));
+        call(&mut st.tools, "fact_add", json!({"kind": "decision", "text": "settings live in one JSON row"}));
+        let (t, _) = call(&mut st.tools, "facts_search", json!({"query": "JSON"}));
+        assert!(t.contains("settings live in one JSON row"), "{t}");
+        assert_eq!(events(&st.db, st.plan_id), vec!["step_ready", "progress", "fact_added"]);
+        // The step is not done by the agent's word.
+        assert_eq!(db::step_get(&st.db, st.step_id).unwrap().status, db::Status::Open);
+    }
+
+    #[test]
+    fn check_run_runs_the_steps_own_check() {
+        let mut st = setup();
+        let (t, e) = call(&mut st.tools, "check_run", json!({}));
+        assert!(!e && t.contains("passed") && t.contains("saved-ok"), "{t}");
+        let (t, e) = call(&mut st.tools, "check_run", json!({"check_id": 999}));
+        assert!(e && t.contains("check_id"), "{t}");
+        assert!(st.dir.path().exists());
+    }
+
+    #[test]
+    fn grant_requests_are_answered_by_the_rules_or_asked_once() {
+        let mut st = setup();
+        // Inside the project: always allowed, no question.
+        let (t, e) = call(&mut st.tools, "grant_request", json!({"kind": "path", "target": st.dir.path().join("a.txt").to_string_lossy(), "action": "write", "why": "the page"}));
+        assert!(!e && t.contains("Already allowed"), "{t}");
+        // Covered by a grant: restart covers reload and reading.
+        grant_add(&st.db, st.plan_id, &NewGrant { step_id: None, target_kind: "service", target: "php-fpm", action: "restart", granted_by: "owner", why: "" }).unwrap();
+        let (t, e) = call(&mut st.tools, "grant_request", json!({"kind": "service", "target": "php8.3-fpm", "action": "stop", "why": "reload"}));
+        assert!(!e && t.contains("Already allowed"), "{t}");
+        // New: asked once, then never again.
+        let req = json!({"kind": "host", "target": "basevm999", "action": "write", "why": "deploy the page"});
+        let (t, e) = call(&mut st.tools, "grant_request", req.clone());
+        assert!(!e && t.contains("Asked once"), "{t}");
+        let (t, _) = call(&mut st.tools, "grant_request", req);
+        assert!(t.contains("Already asked"), "{t}");
+        assert_eq!(db::blockers_open(&st.db, st.plan_id).unwrap().len(), 1);
+        // Never: force-push.
+        let (t, e) = call(&mut st.tools, "grant_request", json!({"kind": "repo", "target": "origin", "action": "rewrite", "why": "clean history"}));
+        assert!(e && t.contains("Never"), "{t}");
+    }
+
+    #[test]
+    fn v12_a_blocker_with_no_tries_is_sent_back_once() {
+        let mut st = setup();
+        let (t, e) = call(&mut st.tools, "step_blocked", json!({"kind": "decision", "need": "which table"}));
+        assert!(e && t.contains("Look it up first"), "{t}");
+        assert!(db::blockers_open(&st.db, st.plan_id).unwrap().is_empty());
+        // Sent back once only: the second call is taken.
+        let (t, e) = call(&mut st.tools, "step_blocked", json!({"kind": "decision", "need": "which table"}));
+        assert!(!e && t.contains("set aside"), "{t}");
+        // A secret or money is taken at once, tries or not.
+        let mut st = setup();
+        let (_, e) = call(&mut st.tools, "step_blocked", json!({"kind": "secret", "need": "the SMTP password"}));
+        assert!(!e);
+        let (_, e) = call(&mut st.tools, "step_blocked", json!({"kind": "money", "need": "a paid plan"}));
+        assert!(!e);
+        // With tries named: taken at once.
+        let (_, e) = call(&mut st.tools, "step_blocked", json!({"kind": "stuck", "need": "x", "tried": "the docs, a local test"}));
+        assert!(!e);
+        let (t, e) = call(&mut st.tools, "step_blocked", json!({"kind": "whatever", "need": "x", "tried": "y"}));
+        assert!(e && t.contains("kind is one of"), "{t}");
+        assert_eq!(db::blockers_open(&st.db, st.plan_id).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn handover_needs_goal_check_and_next_action() {
+        let mut st = setup();
+        let (t, e) = call(&mut st.tools, "handover_write", json!({"done_so_far": "the form"}));
+        assert!(e && t.contains("Goal check and Next action"), "{t}");
+        let (_, e) = call(&mut st.tools, "handover_write", json!({"goal_check": "g", "next_action": "n", "traps": "port 8080 is old"}));
+        assert!(!e);
+        let (sess, body) = db::handover_latest(&st.db, st.step_id).unwrap().unwrap();
+        assert_eq!(sess, "sess1");
+        assert_eq!(body["traps"], "port 8080 is old");
+    }
+
+    #[test]
+    fn docs_lookup_keeps_a_fact() {
+        let mut st = setup();
+        let (t, e) = call(&mut st.tools, "docs_lookup", json!({"library": "rusqlite", "topic": "open"}));
+        assert!(!e && t.contains("open_v2"), "{t}");
+        let facts = db::facts(&st.db, st.plan_id).unwrap();
+        assert!(facts[0].text.contains("docs for rusqlite (open)") && facts[0].text.contains("open_v2"), "{:?}", facts[0]);
+    }
+
+    #[test]
+    fn the_server_entry_names_the_run_and_step() {
+        let e = server_entry(Path::new("/app/jagnar"), Path::new("/p"), Path::new("/d/jagnar.db"), "r1", 7, "s1");
+        assert_eq!(e["args"], json!(["--mcp-run", "/p", "--db", "/d/jagnar.db", "--run", "r1", "--step", "7", "--session", "s1"]));
+    }
+}

@@ -197,7 +197,7 @@ impl Gate {
         }
     }
 
-    fn ops(&mut self, ops: &[Op], command: &str) -> Decision {
+    pub fn ops(&mut self, ops: &[Op], command: &str) -> Decision {
         let mut whys: Vec<String> = Vec::new();
         // Never first, over every part: one never part refuses the whole command.
         for o in ops {
