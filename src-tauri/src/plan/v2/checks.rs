@@ -330,6 +330,8 @@ pub fn run_check(db: &Db, check: &Check, run_id: Option<&str>, env: &mut Env) ->
     if let Some((ran, failed)) = o.count {
         data["ran"] = json!(ran);
         data["failed"] = json!(failed);
+    } else if check.kind == "tests" && o.ok.is_some() {
+        data["count_not_read"] = json!(true);
     }
     db::timeline_add(db, check.plan_id, run_id, check.step_id, "runner", event, &reason, &data)?;
     Ok(o)
