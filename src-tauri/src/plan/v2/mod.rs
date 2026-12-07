@@ -24,6 +24,7 @@ pub mod review;
 pub mod run;
 pub mod screen;
 pub mod slices;
+pub mod start;
 pub mod startform;
 pub mod static_scan;
 pub mod testcount;

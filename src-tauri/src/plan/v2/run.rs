@@ -19,7 +19,8 @@ use super::db::{self, Res, Status, Step};
 use super::redproof::Changed;
 use super::kept::{self, Wait, Waited};
 use super::handover::{self, outcome_words};
-use super::{baseline, blockers, change, claims, doctor, grants, loopguard, redproof, review, startform, static_scan, tools};
+use super::interview::Interviewer;
+use super::{baseline, blockers, change, claims, doctor, grants, loopguard, redproof, retro, review, startform, static_scan, tools, view};
 use crate::agent::AgentEvent;
 use crate::plan::env::RunEnv;
 use crate::plan::runner::PauseMode;
@@ -32,6 +33,9 @@ use std::time::Duration;
 
 /// The setting that sends plan runs to runner v2 (off by default; v1 stays the default path).
 pub const SETTING: &str = "runner_v2";
+
+/// The timeline line with the results of the plan's own Done-when checks at the end of a run.
+pub const PLAN_CHECKS_EVENT: &str = "plan_checks";
 
 /// Whether the machine's settings send plan runs to runner v2. Off unless set to true.
 pub fn on(settings: &Map<String, Value>) -> bool {
@@ -59,9 +63,12 @@ pub struct RunConfig {
     pub setup: TurnSetup,
     /// `Step`: the run stops after every whole step and the next run goes on from the next one.
     pub pause: Option<PauseMode>,
-    /// The copy a copy-first run works in (`root` is the copy). The run tells every step about it; the caller applies
-    /// or keeps the copy when the run ends (`kept::copy_first_end`).
+    /// The copy a copy-first run works in (`root` is the copy). The run tells every step about it; the copy is never
+    /// applied by itself when the run ends: the owner picks in the end report (`report::choose`).
     pub copy_id: Option<String>,
+    /// The real project folder of a copy-first run (None: `root` is the real project). The retro reads the run's gate
+    /// from it and writes its baseline scenarios into its tasklist, as the report window's retro does.
+    pub real_root: Option<PathBuf>,
     /// The context size (tokens) at which a step's session writes its handover and a new session goes on (0: never).
     pub handover_limit: u64,
     /// The small model that checks a handover (empty: the run's agent's smallest, `handover::small_model`).
@@ -87,6 +94,7 @@ impl RunConfig {
             setup: TurnSetup { provider: "claude-code".into(), ruled: true, ..Default::default() },
             pause: None,
             copy_id: None,
+            real_root: None,
             handover_limit: handover::LIMIT_DEFAULT,
             handover_model: String::new(),
             claims_model: String::new(),
@@ -122,6 +130,9 @@ pub struct RunReport {
     /// 10b, "Decide, record, go on"): the step's number and the decision with its reason, in the order they were made.
     /// A word in the chat changes one (a plan change).
     pub decisions: Vec<(String, String)>,
+    /// The plan's own Done-when checks, run again at the end of a run that went through its steps: whether every
+    /// runnable one passed (None: the plan has none, or the run was stopped or paused).
+    pub plan_checks: Option<bool>,
 }
 
 /// What the runner's check of a step found.
@@ -445,6 +456,11 @@ impl<'a> Runner<'a> {
             None if all.iter().all(|s| finished(s) || s.status == Status::Dropped) => "finished",
             None => "waiting",
         };
+        // The plan's own Done-when checks are run again once the run went through its steps (not when the owner stopped
+        // or paused it): each result is a timeline line, and the report reads their last results.
+        if matches!(status, "finished" | "waiting") {
+            self.report.plan_checks = self.plan_checks()?;
+        }
         self.report.status = status.to_string();
         self.report.message = ended.map(|(_, m)| m).unwrap_or_default();
         self.report.cost_usd = self.run_cost()?;
@@ -460,14 +476,56 @@ impl<'a> Runner<'a> {
             None,
             "run_ended",
             &reason,
-            json!({"status": status, "message": self.report.message, "cost_usd": self.report.cost_usd, "done": self.report.done, "set_aside": self.report.set_aside, "waiting": self.report.waiting, "not_verified": self.report.not_verified, "review_findings": self.report.review_findings, "decisions": self.report.decisions}),
+            json!({"status": status, "message": self.report.message, "cost_usd": self.report.cost_usd, "done": self.report.done, "set_aside": self.report.set_aside, "waiting": self.report.waiting, "not_verified": self.report.not_verified, "review_findings": self.report.review_findings, "decisions": self.report.decisions, "plan_checks": self.report.plan_checks}),
         )?;
         // The return point is closed: the files as the run left them are recorded, so a rewind can tell what changed
         // after it.
         let _ = self.env.return_point_close(&self.cfg.run_id);
         db::run_end(&self.db, &self.cfg.run_id, status)?;
         db::plan_set_status(&self.db, self.plan_id, status)?;
+        self.retro()?;
         Ok(self.report)
+    }
+
+    /// The plan's own Done-when checks (plan level, no step), run again at the end. None when the plan has none.
+    fn plan_checks(&mut self) -> Res<Option<bool>> {
+        if db::checks(&self.db, self.plan_id, None)?.is_empty() {
+            return Ok(None);
+        }
+        let (mut env, mut page) = self.check_env();
+        env.page = page.as_deref_mut().map(|p| p as &mut dyn PageReader);
+        let ran = checks::run_all(&self.db, self.plan_id, None, Some(&self.cfg.run_id), &mut env);
+        drop(env);
+        self.page = page;
+        let (ok, results) = ran?;
+        let failed: Vec<String> =
+            results.iter().filter(|(_, o)| o.ok == Some(false)).map(|(c, _)| view::check_words(c)).collect();
+        let reason = if ok {
+            "the plan's own checks pass at the end of the run".to_string()
+        } else {
+            format!("the plan's own checks fail at the end of the run: {}", failed.join("; "))
+        };
+        self.line(None, PLAN_CHECKS_EVENT, &reason, json!({"ok": ok, "failed": failed}))?;
+        Ok(Some(ok))
+    }
+
+    /// The retro of this run (`retro.rs`), started by the run itself once it ended, with the small model on the run's
+    /// agent (Jagnar core's free models when it cannot answer; no model: only what the code proves is kept). A run has
+    /// one retro: the report window's retro then finds it and asks no model. A retro that cannot run is a timeline
+    /// line; the run's end stands.
+    fn retro(&self) -> Res<()> {
+        let model = if self.cfg.handover_model.is_empty() {
+            handover::small_model(&self.cfg.setup, &self.cfg.model)
+        } else {
+            self.cfg.handover_model.clone()
+        };
+        let iv = Interviewer { db: &self.db, env: self.env, setup: &self.cfg.setup, model: &model, reader: &model };
+        let inbox = blockers::EnvInbox(self.env);
+        let folder = self.cfg.real_root.clone().unwrap_or_else(|| self.cfg.root.clone());
+        if let Err(e) = retro::retro(&iv, &inbox, self.plan_id, &self.cfg.run_id, &folder, &folder.join(retro::TASKLIST)) {
+            self.line(None, "retro_failed", &format!("the retro could not run: {e}"), json!({}))?;
+        }
+        Ok(())
     }
 
     /// Before the first step: the return point (files and database) and, in a copy-first run, the copy's note for

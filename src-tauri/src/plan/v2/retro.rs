@@ -34,6 +34,10 @@ use std::path::{Path, PathBuf};
 
 /// The retro's one line in the run's timeline; its data is the whole retro.
 pub const RETRO_EVENT: &str = "retro";
+
+/// The title of the small model's read-only session for the retro.
+pub const TITLE: &str = "Plan: the retro after the run";
+
 /// The tasklist the scenarios are written into, in the project's folder.
 pub const TASKLIST: &str = "DEVELOPMENT-TASKLIST.md";
 /// The tasklist's section for the scenarios (made when missing).
@@ -807,7 +811,7 @@ pub fn retro(iv: &Interviewer, inbox: &dyn Inbox, plan_id: i64, run_id: &str, ro
     ended(iv.db, plan_id, run_id)?;
     let found = mistakes(iv.db, plan_id, run_id, root).map_err(e)?;
     let p = prompt(iv.db, plan_id, run_id, &found).map_err(e)?;
-    match super::handover::ask_small(iv.env, iv.setup, iv.reader, SYSTEM, "Plan: the retro after the run", &p) {
+    match super::handover::ask_small(iv.env, iv.setup, iv.reader, SYSTEM, TITLE, &p) {
         Ok((by, text, _)) => run(iv.db, inbox, plan_id, run_id, root, tasklist, Some(&text), &by),
         Err(err) => run(iv.db, inbox, plan_id, run_id, root, tasklist, None, &format!("no model: {err}")),
     }

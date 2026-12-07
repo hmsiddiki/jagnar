@@ -168,7 +168,10 @@ fn v7_the_chat_talks_under_the_runs_gate_and_writes_the_timeline() {
     assert!(matches!(&second.3, Some(Decision::Allow(_))), "{:?}", second.3);
     // Read-only, with the runner's tools, as the step's sessions.
     let reqs = w.env.requests();
-    let talks: Vec<_> = reqs.iter().filter(|r| r.mode == TALK_MODE && !r.prompt.starts_with(READER_SYSTEM)).collect();
+    // The run's own retro at its end is a read-only question too: not a chat turn.
+    let retro = Some(super::super::retro::TITLE);
+    let talks: Vec<_> =
+        reqs.iter().filter(|r| r.mode == TALK_MODE && !r.prompt.starts_with(READER_SYSTEM) && r.title.as_deref() != retro).collect();
     assert_eq!(talks.len(), 2);
     assert!(talks.iter().all(|r| r.mcp_servers.iter().any(|(n, _)| n == tools::SERVER_NAME)));
     assert_eq!(talks[1].session_id.as_deref(), Some(first.0.as_str()));

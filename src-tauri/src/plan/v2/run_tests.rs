@@ -626,3 +626,86 @@ fn v2_costs_of_every_try_add_up_in_the_report() {
     let ended = &events(&w, "run_ended")[0];
     assert!((ended.data["cost_usd"].as_f64().unwrap() - 0.02).abs() < 1e-9);
 }
+
+// --- step 29a: the plan's own checks and the retro at the end of a run ----------------------------------------------
+
+struct NoForge;
+impl super::super::report::Forge for NoForge {
+    fn github(&self, _root: &Path) -> Result<String, String> {
+        Err("this test project has no GitHub remote".into())
+    }
+    fn open_pr(&self, _root: &Path, _pr: &super::super::report::PullRequest) -> Result<String, String> {
+        Err("no PR in tests".into())
+    }
+}
+
+#[test]
+fn v2_the_plans_own_checks_run_again_at_the_end_with_their_results_in_the_timeline_and_the_report() {
+    let w = world();
+    add_step(&w, "1", &[], "done");
+    db::check_add(&w.db, w.plan, None, "file", &json!({"text": "file `1.txt` exists", "path": "1.txt", "exists": true})).unwrap();
+    db::check_add(&w.db, w.plan, None, "file", &json!({"text": "file `missing.txt` exists", "path": "missing.txt", "exists": true}))
+        .unwrap();
+    agent(&w, work_file_ref);
+    let report = run(&w);
+
+    assert_eq!(report.status, "finished");
+    assert_eq!(report.plan_checks, Some(false), "one of the plan's own checks fails");
+    let line = &events(&w, PLAN_CHECKS_EVENT)[0];
+    assert_eq!(line.data["ok"], false);
+    assert!(line.reason.contains("missing.txt"), "{}", line.reason);
+    let plan_level: Vec<String> = db::timeline_of_run(&w.db, RUN)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.step_id.is_none() && (e.event == "check_passed" || e.event == "check_failed"))
+        .map(|e| e.event)
+        .collect();
+    assert_eq!(plan_level, vec!["check_passed", "check_failed"]);
+    assert!(line.id < events(&w, "run_ended")[0].id, "run before the run's end line");
+    assert_eq!(events(&w, "run_ended")[0].data["plan_checks"], false);
+
+    let r = super::super::report::report(&w.db, w.plan, Some(RUN), &w.root, &NoForge).unwrap().unwrap();
+    let results: Vec<&str> = r.plan_checks.iter().map(|c| c.result.as_str()).collect();
+    assert_eq!(results, vec!["passed", "failed"]);
+    assert_eq!(r.risk.level, "high", "{:?}", r.risk.reasons);
+}
+
+#[test]
+fn v2_a_plan_with_no_checks_of_its_own_or_a_stopped_run_runs_none_at_the_end() {
+    let w = world();
+    add_step(&w, "1", &[], "done");
+    agent(&w, work_file_ref);
+    let report = run(&w);
+    assert_eq!(report.plan_checks, None);
+    assert!(events(&w, PLAN_CHECKS_EVENT).is_empty());
+
+    let w = world();
+    add_step(&w, "1", &[], "done");
+    db::check_add(&w.db, w.plan, None, "file", &json!({"path": "1.txt"})).unwrap();
+    agent(&w, work_file_ref);
+    let stop = Controls::default();
+    stop.stop();
+    let report = run_as(&w, RUN, &stop, |_| {});
+    assert_eq!(report.status, "stopped");
+    assert_eq!(report.plan_checks, None, "the owner stopped it: nothing more is run");
+    assert!(events(&w, PLAN_CHECKS_EVENT).is_empty());
+}
+
+#[test]
+fn v2_the_retro_starts_when_the_run_ends_and_the_report_window_then_asks_no_model() {
+    let w = world();
+    add_step(&w, "1", &[], "done");
+    agent(&w, work_file_ref);
+    let report = run(&w);
+    assert_eq!(report.status, "finished");
+
+    let retro = super::super::retro::load(&w.db, RUN).unwrap().expect("the run had its retro");
+    assert_eq!(events(&w, super::super::retro::RETRO_EVENT).len(), 1);
+    let asked = w.env.requests().into_iter().filter(|r| r.title.as_deref() == Some(super::super::retro::TITLE)).count();
+    assert_eq!(asked, 1, "the small model was asked once, by the run");
+    // The window's retro finds it done: no prompt, and running it again writes nothing.
+    assert_eq!(super::super::retro::window_prompt(&w.db, w.plan, RUN, &w.root).unwrap(), None);
+    let again = super::super::retro::run(&w.db, &w.db, w.plan, RUN, &w.root, &w.root.join("T.md"), None, "the window").unwrap();
+    assert_eq!(again.event_id, retro.event_id);
+    assert_eq!(events(&w, super::super::retro::RETRO_EVENT).len(), 1);
+}

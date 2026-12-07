@@ -386,11 +386,18 @@ impl Master {
                 // its own in the Run panel and sends what it settled.
                 let check_first = args["start"]["checkFirst"].as_bool() == Some(true);
                 let file = args["start"]["file"].as_str().unwrap_or("").to_string();
+                // PLAN-RUNNER-V2 29a: with the machine's `runner_v2` setting on, the run goes to runner v2 (its start form
+                // stands in for v1's check before the run); off, v1 as before.
+                let v2 = runner_v2_on(&self.db);
                 to(self.runs.start_run(&pid, self.watchers.clone(), move |sh| {
                     let out = (|| {
                         let mut env = me.run_env(&p)?;
                         let mut setup = setup;
                         let copy_id = copy_first_start(&mut env, &mut setup)?;
+                        if v2 {
+                            let place = v2_place(&env, copy_id);
+                            return crate::plan::v2::start::run_v2(&env.db, &env, sh, setup, place);
+                        }
                         if check_first {
                             let c = crate::plan::headless_check::check_before_run(&env, &setup).map_err(|e| {
                                 format!("The check before the run did not answer ({e}). Start it again, or with --no-check.")
@@ -744,6 +751,25 @@ impl Master {
     }
 }
 
+/// Whether this machine's settings send plan runs to runner v2 (`runner_v2`, off by default).
+pub(super) fn runner_v2_on(db: &crate::store::Db) -> bool {
+    crate::settings::get_all(db).is_ok_and(|s| crate::plan::v2::run::on(&s))
+}
+
+/// Where a v2 run works: the project (or its copy, with the real project beside it), the master's database file and
+/// program for the runner tools, and the project's secrets for the checks.
+fn v2_place(env: &CoreEnv<'_>, copy_id: Option<String>) -> crate::plan::v2::start::Place {
+    let db_file = env.db.conn().path().map(std::path::PathBuf::from).unwrap_or_default();
+    crate::plan::v2::start::Place {
+        root: std::path::PathBuf::from(&env.project.path),
+        real_root: env.real_root.clone(),
+        db_file,
+        exe: crate::data_location::current_exe().unwrap_or_default(),
+        copy_id,
+        vars: crate::secrets::env(&env.project.id),
+    }
+}
+
 /// Copy-first (the run's own option, never the default): the copy is made beside the project and the run's world
 /// becomes the copy; the real project keeps the return point. Answers the copy's id.
 fn copy_first_start(
@@ -855,4 +881,139 @@ pub(super) fn copy_next(
     Ok(
         json!({"copyId": st.run_id, "copy": st.copy, "url": st.url_copy, "said": st.said, "plan": plan, "note": crate::copy_first::step_note(&st)}),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    //! PLAN-RUNNER-V2 29a on the master: the machine's `runner_v2` setting sends a plan run start to runner v2 on the
+    //! master's own run handles (the same thread, view stream and Stop/Pause commands as v1). The agent is the scripted
+    //! one of the v1 fake world, so no real agent runs.
+    use super::*;
+    use crate::plan::runner::RunStatus;
+    use crate::plan::runner::fake::FakeEnv;
+    use crate::plan::v2::start::{Place, run_v2, tests as v2t};
+    use crate::plan::v2::{db as v2db, screen};
+    use std::path::{Path, PathBuf};
+
+    fn no_stream(_: &str) -> Sink<Value> {
+        Sink::new(|_: Value| true)
+    }
+
+    fn set_v2(m: &Master, on: bool) {
+        let mut map = serde_json::Map::new();
+        map.insert(crate::plan::v2::run::SETTING.into(), json!(on));
+        crate::settings::set_many(&m.db, &map).unwrap();
+    }
+
+    /// Starts a run of project "p1" (the fake world's project) on the master's run handles, routed as
+    /// `plan_run_start` routes it, and waits for its thread to end.
+    fn start(m: &Arc<Master>, env: &Arc<FakeEnv>, place: Place) {
+        assert!(runner_v2_on(&m.db), "the setting routes the start to runner v2");
+        let (db, env) = (m.db.clone(), env.clone());
+        m.runs
+            .start_run("p1", m.watchers.clone(), move |sh| {
+                run_v2(&db, env.as_ref(), sh, v2t::setup(), place)
+            })
+            .unwrap();
+        let t0 = Instant::now();
+        while m.runs.busy("p1") {
+            assert!(t0.elapsed() < Duration::from_secs(120), "the run ends");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn master() -> (tempfile::TempDir, Arc<Master>) {
+        let data = tempfile::tempdir().unwrap();
+        let m = Master::open(data.path()).unwrap().shared();
+        (data, m)
+    }
+
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn with_runner_v2_on_a_plan_run_goes_to_v2_once_imported_and_its_copy_waits_for_the_owner() {
+        let (_data, m) = master();
+        assert!(!runner_v2_on(&m.db), "off by default: v1 as before");
+        set_v2(&m, true);
+
+        let holder = tempfile::tempdir().unwrap();
+        let real = holder.path().canonicalize().unwrap().join("shop");
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::write(real.join("README.txt"), "A test project.\n").unwrap();
+        let copy_id = format!("c{}", uuid::Uuid::new_v4().simple());
+        let st = crate::copy_first::make(&real, &copy_id, &[]).unwrap();
+        let copy = PathBuf::from(&st.copy);
+        let env = Arc::new(FakeEnv::new());
+        env.put("PLAN.md", v2t::PLAN);
+        v2t::agent(&m.db, &copy, &env, |_| {});
+        let views: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let v = views.clone();
+        m.watchers.add(
+            "p1",
+            Sink::new(move |x: Value| {
+                if x["kind"] == "view" {
+                    v.lock().unwrap().push(x["view"].clone());
+                }
+                true
+            }),
+        );
+        let place = Place {
+            root: copy.clone(),
+            real_root: Some(real.clone()),
+            db_file: m.dir.join("jagnar.db"),
+            exe: PathBuf::from("/bin/jagnar"),
+            copy_id: Some(copy_id.clone()),
+            vars: vec![],
+        };
+        start(&m, &env, place.clone());
+
+        // The window's stream saw the run at work and then its end; plan_run_state reads the end.
+        let views = views.lock().unwrap().clone();
+        assert!(views.iter().any(|v| v["running"] == true && v["run"]["status"] == "running"), "{views:?}");
+        let state = m.plan_run("plan_run_state", &json!({"projectId": "p1"}), &no_stream).unwrap();
+        assert_eq!(state["running"], false);
+        assert_eq!(state["run"]["status"], "done", "{state}");
+        // The v2 rows are in the master's database: the run screen command reads the run.
+        let plan = v2db::plan_find(&m.db, "p1", "PLAN.md").unwrap().expect("imported");
+        let run_id = state["run"]["id"].as_str().unwrap().to_string();
+        assert_eq!(screen::newest_run(&m.db, plan.id).unwrap().unwrap().id, run_id);
+        let scr = m.plan_run("plan_run_v2_screen", &json!({"projectId": "p1", "file": "PLAN.md"}), &no_stream).unwrap();
+        assert_eq!(scr["plan"], true);
+        // The copy is not applied by itself: the project is untouched and the copy stays open for the report's choice.
+        assert!(copy.join("1.txt").exists() && copy.join("2.txt").exists());
+        assert!(!real.join("1.txt").exists());
+        assert_eq!(crate::copy_first::load(&copy_id).unwrap().status, "working");
+
+        // A second start takes the v2 plan as it is: imported once.
+        start(&m, &env, place);
+        let imported = v2db::timeline(&m.db, plan.id, 0)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.event == crate::plan::v2::start::IMPORTED_EVENT)
+            .count();
+        assert_eq!(imported, 1);
+        assert!(!real.join("1.txt").exists());
+        let _ = crate::copy_first::throw_away(&copy_id);
+    }
+
+    #[test]
+    fn the_masters_stop_command_stops_a_v2_run() {
+        let (_data, m) = master();
+        set_v2(&m, true);
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        let env = Arc::new(FakeEnv::new());
+        env.put("PLAN.md", v2t::PLAN);
+        let mm = Arc::downgrade(&m);
+        v2t::agent(&m.db, &root, &env, move |_| {
+            let m = mm.upgrade().unwrap();
+            m.plan_run("plan_run_stop", &json!({"projectId": "p1"}), &no_stream).unwrap();
+            assert!(m.runs.view("p1").stopping, "the view says it is stopping");
+        });
+        let place = Place { root: root.clone(), db_file: m.dir.join("jagnar.db"), ..Default::default() };
+        start(&m, &env, place);
+        let run = m.runs.shared("p1").run().unwrap();
+        assert_eq!(run.status, RunStatus::Stopped, "{}", run.message);
+        assert!(!Path::new(&root.join("2.txt")).exists(), "the step after the stop did not run");
+    }
 }

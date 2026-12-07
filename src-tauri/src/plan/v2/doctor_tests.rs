@@ -426,6 +426,10 @@ fn v9_the_doctors_split_is_a_plan_change_that_waits_for_the_owners_confirm() {
     const RUN2: &str = "run-doctor-2";
     let (db, root, plan) = (w.db.clone(), w.root.clone(), w.plan);
     w.env.set_agent(move |call| {
+        // The run's read-only questions (the claims audit, the retro at its end) get no answer here.
+        if call.mode == "plan" {
+            return AgentReply { cost: Some(0.0), ..Default::default() };
+        }
         let step = db::steps(&db, plan).unwrap().into_iter().find(|s| s.status == Status::Working).unwrap();
         let t = RunTools::new(db.clone(), &root, RUN2, step.id, call.session_id).unwrap();
         std::fs::write(root.join(format!("{}.txt", step.number)), "done\n").unwrap();
