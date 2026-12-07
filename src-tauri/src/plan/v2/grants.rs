@@ -764,6 +764,76 @@ pub fn hosts_in_text(text: &str) -> Vec<String> {
     out
 }
 
+// --- the gate for a running step's session (agent.rs asks here first) ----------------------------------------------
+
+/// A v2 step session's gate, with the model that reads unknown commands and what it refused.
+pub struct SessionGate {
+    gate: std::sync::Mutex<Gate>,
+    judge: Option<Box<dyn Judge + Send + Sync>>,
+    refused: std::sync::Mutex<Vec<(String, Decision)>>,
+}
+
+type Sessions = std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<SessionGate>>>;
+
+fn sessions() -> &'static Sessions {
+    static S: std::sync::OnceLock<Sessions> = std::sync::OnceLock::new();
+    S.get_or_init(Default::default)
+}
+
+/// Puts a step session under the v2 gate: every tool it asks for is answered by `gate` alone (agent.rs).
+pub fn gate_session(session_id: &str, gate: Gate, judge: Option<Box<dyn Judge + Send + Sync>>) {
+    let sg = SessionGate { gate: std::sync::Mutex::new(gate), judge, refused: Default::default() };
+    sessions()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(session_id.to_string(), std::sync::Arc::new(sg));
+}
+
+pub fn ungate_session(session_id: &str) {
+    sessions().lock().unwrap_or_else(|e| e.into_inner()).remove(session_id);
+}
+
+/// The runner tracks a process the step started (its own; it may stop it).
+pub fn session_own_pid(session_id: &str, pid: u32) {
+    if let Some(sg) = sessions().lock().unwrap_or_else(|e| e.into_inner()).get(session_id) {
+        sg.gate.lock().unwrap_or_else(|e| e.into_inner()).own_pid(pid);
+    }
+}
+
+/// A grant given while the step runs (an Inbox answer): the session's gate sees it at once.
+pub fn session_add_grant(session_id: &str, g: Grant) {
+    if let Some(sg) = sessions().lock().unwrap_or_else(|e| e.into_inner()).get(session_id) {
+        sg.gate.lock().unwrap_or_else(|e| e.into_inner()).grants.push(g);
+    }
+}
+
+/// The gate's answer for a session's tool request; None when the session is not a v2 step session.
+pub fn session_decide(session_id: &str, tool: &str, input: &serde_json::Value) -> Option<Decision> {
+    let sg = sessions().lock().unwrap_or_else(|e| e.into_inner()).get(session_id).cloned()?;
+    let d = {
+        let mut g = sg.gate.lock().unwrap_or_else(|e| e.into_inner());
+        g.tool(tool, input, sg.judge.as_deref().map(|j| j as &dyn Judge))
+    };
+    if !d.allowed() {
+        let what = match tool {
+            "Bash" | "PowerShell" => input["command"].as_str().unwrap_or("").to_string(),
+            _ => format!("{tool} {}", input["file_path"].as_str().unwrap_or("")),
+        };
+        sg.refused.lock().unwrap_or_else(|e| e.into_inner()).push((what, d.clone()));
+    }
+    Some(d)
+}
+
+/// What the gate refused in a session since the runner last asked.
+pub fn session_take_refused(session_id: &str) -> Vec<(String, Decision)> {
+    sessions()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(session_id)
+        .map(|sg| std::mem::take(&mut *sg.refused.lock().unwrap_or_else(|e| e.into_inner())))
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

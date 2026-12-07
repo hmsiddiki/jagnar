@@ -496,6 +496,23 @@ fn stops_only_own(policies: &Policies, session_id: &str, tool: &str, input: &Val
         .is_some_and(|p| p.stops_only_own(tool, input))
 }
 
+/// Runner v2: a step session under the v2 gate is answered by it alone (plan/v2/grants.rs): allowed goes ahead,
+/// a refusal names the grant that is missing (or the never rule) and is remembered for the runner. None: not a v2
+/// step session, the run rules answer as before.
+fn v2_answer(refused: &Refused, session_id: &str, tool: &str, input: &Value) -> Option<(bool, String)> {
+    let d = crate::plan::v2::grants::session_decide(session_id, tool, input)?;
+    let allow = d.allowed();
+    if !allow {
+        refused
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(session_id.to_string())
+            .or_default()
+            .push(crate::run_rules::Refusal { what: crate::run_rules::what(tool, input), never: d.message() });
+    }
+    Some((allow, d.message()))
+}
+
 /// A run's answer to a permission request by its rules: the line to send the agent and the note to keep in the
 /// session (shown in the step's chat as answered by the run rules). A refusal is remembered for the runner.
 fn by_policy(
@@ -507,6 +524,13 @@ fn by_policy(
 ) -> Option<(String, String)> {
     let tool = request["tool_name"].as_str().unwrap_or("");
     let input = &request["input"];
+    if let Some((allow, message)) = v2_answer(refused, session_id, tool, input) {
+        let line = if allow { allow_line(request_id, input) } else { deny_line(request_id, &message) };
+        let note = json!({"type": "jagnar_permission", "request_id": request_id, "allow": allow, "auto": true,
+                          "by": "runner gate"})
+        .to_string();
+        return Some((line, note));
+    }
     let verdict = rule_verdict(policies, refused, session_id, tool, input, false)?;
     let allow = verdict == crate::run_rules::Verdict::Allow;
     let line = if allow {
@@ -559,6 +583,22 @@ fn by_hook(
             "by": "never-list", "tool": tool, "input": tool_input})
         .to_string();
         return (line, Some(note));
+    }
+    if request["callback_id"] == RULES_HOOK && input["hook_event_name"] == "PreToolUse" {
+        if let Some((allow, message)) = v2_answer(refused, session_id, tool, tool_input) {
+            let decision = if allow { "allow" } else { "deny" };
+            let output = json!({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                "permissionDecision": decision, "permissionDecisionReason": message}});
+            let line = json!({"type": "control_response",
+                "response": {"subtype": "success", "request_id": request_id, "response": output}})
+            .to_string();
+            let note = (!allow).then(|| {
+                json!({"type": "jagnar_permission", "request_id": request_id, "allow": false, "auto": true,
+                    "by": "runner gate", "tool": tool, "input": tool_input})
+                .to_string()
+            });
+            return (line, note);
+        }
     }
     let verdict =
         if request["callback_id"] == RULES_HOOK && input["hook_event_name"] == "PreToolUse" {
@@ -3313,5 +3353,59 @@ mod file_history_tests {
             !mixed.contains("\"permissionDecision\":\"allow\""),
             "{mixed}"
         );
+    }
+}
+
+#[cfg(test)]
+mod v2_gate_tests {
+    use super::*;
+    use crate::plan::v2::grants::{gate_session, session_take_refused, ungate_session, Gate};
+
+    fn hook(tool: &str, input: Value) -> Value {
+        json!({"callback_id": RULES_HOOK, "input": {"hook_event_name": "PreToolUse", "tool_name": tool,
+            "tool_input": input}})
+    }
+
+    fn decision(line: &str) -> String {
+        let v: Value = serde_json::from_str(line).unwrap();
+        v["response"]["response"]["hookSpecificOutput"]["permissionDecision"].as_str().unwrap_or("").to_string()
+    }
+
+    /// V-8: an agent writing to the plan file is refused, by the hook and by a permission request; the refusal is
+    /// kept for the runner. A refusal names the grant that is missing.
+    #[test]
+    fn v8_the_plan_file_is_refused_and_the_gate_answers_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let plan = root.join("PLAN.md");
+        let policies: Policies = Default::default();
+        let refused: Refused = Default::default();
+        gate_session("v2s", Gate::new(root, &plan), None);
+        let (line, note) = by_hook(&policies, &refused, "v2s", "h1", &hook("Edit", json!({"file_path": plan})));
+        assert_eq!(decision(&line), "deny");
+        assert!(line.contains("plan file"), "{line}");
+        assert!(note.is_some());
+        let (line, _) = by_hook(&policies, &refused, "v2s", "h2", &hook("Bash", json!({"command": "echo x >> PLAN.md"})));
+        assert_eq!(decision(&line), "deny");
+        let (line, _) = by_hook(
+            &policies,
+            &refused,
+            "v2s",
+            "h3",
+            &hook("Edit", json!({"file_path": root.join("src/a.rs")})),
+        );
+        assert_eq!(decision(&line), "allow");
+        // A permission request is answered by the gate too, naming the missing grant.
+        let ask = json!({"tool_name": "Bash", "input": {"command": "ssh othervm9 'systemctl restart nginx'"}});
+        let (line, note) = by_policy(&policies, &refused, "v2s", "r1", &ask).unwrap();
+        assert!(line.contains("\"deny\""), "{line}");
+        assert!(line.contains("restart service nginx on othervm9"), "{line}");
+        assert!(note.contains("runner gate"));
+        assert_eq!(session_take_refused("v2s").len(), 3);
+        assert_eq!(refused.lock().unwrap().get("v2s").map(|v| v.len()), Some(3));
+        // Another session is not under the gate: the run rules answer it as before (none here).
+        assert!(by_policy(&policies, &refused, "other", "r2", &ask).is_none());
+        ungate_session("v2s");
+        assert!(by_policy(&policies, &refused, "v2s", "r3", &ask).is_none());
     }
 }
