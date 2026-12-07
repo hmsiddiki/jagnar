@@ -176,6 +176,36 @@ fn without_line_numbers(text: &str) -> Option<(String, u64, u64)> {
     (total > 0 && numbered * 10 >= total * 9).then(|| (out, first.unwrap_or(1), last))
 }
 
+/// Files an agent reads as source or text it may edit, by extension.
+const SOURCE_EXTS: &[&str] = &[
+    "rs", "ts", "tsx", "js", "jsx", "mjs", "cjs", "py", "php", "go", "java", "kt", "kts", "swift",
+    "dart", "c", "h", "cc", "cpp", "hpp", "cs", "rb", "css", "scss", "html", "htm", "vue",
+    "svelte", "sql", "sh", "zsh", "toml", "yaml", "yml", "json", "md", "xml", "gradle", "ini",
+    "conf",
+];
+
+/// Whether a shell command shows a source file (cat, sed -n, head, tail, nl, bat, less of a file with a source
+/// extension): that is code read through the shell, and it stays whole like a Read (an agent edits by its exact text;
+/// a cut view makes it read the file again).
+pub fn shows_source(command: &str) -> bool {
+    const VIEWERS: [&str; 7] = ["cat", "sed", "head", "tail", "nl", "bat", "less"];
+    command.split(['|', ';', '&', '\n']).any(|segment| {
+        let mut words = segment.split_whitespace();
+        let Some(first) = words.next() else {
+            return false;
+        };
+        let name = first.rsplit('/').next().unwrap_or(first);
+        VIEWERS.contains(&name)
+            && words.any(|w| {
+                let w = w.trim_matches(|c| c == '"' || c == '\'');
+                !w.starts_with('-')
+                    && w.rsplit_once('.').is_some_and(|(stem, ext)| {
+                        !stem.is_empty() && SOURCE_EXTS.contains(&ext.to_ascii_lowercase().as_str())
+                    })
+            })
+    })
+}
+
 /// The router: what kind of text this is.
 pub fn kind_of(text: &str, hint: &Hint) -> Kind {
     let tool = hint.tool.to_ascii_lowercase();
@@ -183,6 +213,9 @@ pub fn kind_of(text: &str, hint: &Hint) -> Kind {
     // Files read for work: code and data an agent may edit stay whole (a .json file read is code here too). A read of
     // an earlier command's saved output is not code: it goes on to be judged by its content.
     if (tool == "read" || tool.ends_with("read_file") || tool == "view") && !is_saved_output(hint) {
+        return Kind::Code;
+    }
+    if shows_source(hint.command) {
         return Kind::Code;
     }
     if tool == "grep" || tool == "search" || tool.contains("search") || tool.contains("find") {
@@ -383,7 +416,9 @@ fn retrieve_note(id: &str) -> String {
 /// start and the end kept, the middle left out.
 fn log(text: &str, id: &str) -> Option<String> {
     let lines: Vec<&str> = text.lines().collect();
-    if lines.len() < 20 {
+    // Output that fits the target is sent whole: cutting it saves little and an agent that misses the middle runs
+    // another call to see it, which costs far more than the lines saved (live 2026-12-08: 60-line outputs cut to 40).
+    if lines.len() < 20 || text.len() <= TARGET_CHARS {
         return None;
     }
     // Repeats: a line equal to the one before once digits are ignored (timestamps, counters, ids).
@@ -399,7 +434,8 @@ fn log(text: &str, id: &str) -> Option<String> {
             _ => runs.push((i, 1)),
         }
     }
-    // Lines that must stay: errors with one line around them, the first 15 and the last 25.
+    // Lines that must stay: errors with one line around them, and the start and the end: at least the first 15 and
+    // the last 25, more while they fit two fifths and three fifths of the target.
     let mut keep = vec![false; lines.len()];
     for (i, l) in lines.iter().enumerate() {
         if is_error_line(l) {
@@ -407,10 +443,21 @@ fn log(text: &str, id: &str) -> Option<String> {
             keep[i.saturating_sub(1)..=end].fill(true);
         }
     }
-    for k in keep.iter_mut().take(15) {
+    let fill = |it: &mut dyn Iterator<Item = &&str>, least: usize, budget: usize| {
+        let mut used = 0;
+        it.enumerate()
+            .take_while(|(i, l)| {
+                used += l.len() + 1;
+                *i < least || used <= budget
+            })
+            .count()
+    };
+    let head = fill(&mut lines.iter(), 15, TARGET_CHARS * 2 / 5);
+    let tail_n = fill(&mut lines.iter().rev(), 25, TARGET_CHARS * 3 / 5);
+    for k in keep.iter_mut().take(head) {
         *k = true;
     }
-    let tail = lines.len().saturating_sub(25);
+    let tail = lines.len().saturating_sub(tail_n);
     for k in keep.iter_mut().skip(tail) {
         *k = true;
     }

@@ -411,3 +411,61 @@ fn an_output_already_cut_by_the_agents_tool_is_not_called_whole() {
     assert!(!c.text.contains("gives the whole output"), "{}", c.text);
     assert_eq!(cut_by_agent("plain output\n"), None);
 }
+
+/// Live 2026-12-08: a 60-line output well under the target was cut to its first 15 and last 25 lines, and source shown
+/// through the shell was cut like a log; each time the agent had to read again, which costs more than the cut saved.
+#[test]
+fn output_under_the_target_and_source_shown_by_the_shell_stay_whole() {
+    let bash = |command| Hint {
+        tool: "Bash",
+        command,
+        ..Default::default()
+    };
+    let mid: String = (0..60)
+        .map(|i| format!("step {i}: copied file number {i} to the build folder\n"))
+        .collect();
+    assert!(mid.len() > MIN_CHARS && mid.len() <= TARGET_CHARS);
+    assert_eq!(compress(&mid, &bash("make copy"), None).text, mid);
+    // Source through cat, sed -n, head or tail (also after a cd, or piped): whole, as a Read.
+    let src: String = (0..400)
+        .map(|i| format!("    let value_{i} = compute({i});\n"))
+        .collect();
+    for cmd in [
+        "sed -n 1,400p src/main.rs",
+        "cd src-tauri/src && cat compress.rs",
+        "head -400 \"lib/app.ts\" | nl",
+        "/usr/bin/tail -n 400 mobile/lib/main.dart",
+    ] {
+        let c = compress(&src, &bash(cmd), None);
+        assert_eq!((c.kind, c.text == src), (Kind::Code, true), "{cmd}");
+    }
+    // A log through the same viewers is still a log, cut when it is long.
+    for cmd in [
+        "tail -n 400 app.log",
+        "cat build-output.txt",
+        "grep -n x src/main.rs",
+    ] {
+        assert!(!shows_source(cmd), "{cmd}");
+    }
+    let log = build_log();
+    let c = compress(&log, &bash("tail -n 500 app.log"), None);
+    assert_eq!(c.kind, Kind::Log);
+    assert!(c.after < c.before / 2, "{} -> {}", c.before, c.after);
+}
+
+/// A long log keeps more of its start and end than 15 and 25 lines when they fit the target.
+#[test]
+fn a_long_log_fills_the_target_with_its_start_and_end() {
+    let log: String = (0..2000)
+        .map(|i| format!("line {i:04} {}\n", ["alpha", "beta", "gamma"][i % 3]))
+        .collect();
+    let c = compress(&log, &Hint::default(), None);
+    assert_eq!(c.kind, Kind::Log);
+    assert!(
+        c.text.contains("line 0030 alpha") && c.text.contains("line 1950 alpha"),
+        "{}",
+        c.text
+    );
+    assert!(!c.text.contains("line 1000 "), "{}", c.text);
+    assert!(c.after <= TARGET_CHARS + 400, "{}", c.after);
+}
