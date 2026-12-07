@@ -94,8 +94,9 @@ fn step_requests(w: &World) -> Vec<crate::plan::env::TurnRequest> {
     w.env.requests().into_iter().filter(|r| r.mode != "plan").collect()
 }
 
+/// The claims audits' questions (the reviews' read-only questions left out).
 fn audits(w: &World) -> Vec<crate::plan::env::TurnRequest> {
-    w.env.requests().into_iter().filter(|r| r.mode == "plan").collect()
+    w.env.requests().into_iter().filter(|r| r.mode == "plan" && r.title.as_deref().unwrap_or("").contains("claims audit")).collect()
 }
 
 // ---------------------------------------------------------------------------------------------------------------

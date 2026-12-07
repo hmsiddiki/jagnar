@@ -5,7 +5,9 @@
 //!
 //! a. the step's own checks, b. red proof, c. the secret scan and static checks, d. the whole project against the
 //! clean start, e. the claims audit: every claim the agent makes is proved by a proof the runner runs itself
-//! (`claims.rs`); one only a person can judge goes to the report as not verified.
+//! (`claims.rs`); one only a person can judge goes to the report as not verified, f. the spec review: each numbered
+//! requirement met and no drift from the brief the diff shows, g. the quality review: a critical finding holds the
+//! step only once the runner reproduced it; the rest goes to the report (`review.rs`).
 //!
 //! A failure goes back to the same session, naming exactly what failed, while the work moves; the loop guard
 //! (`loopguard.rs`) brings fresh eyes when it stops, and the doctor (`doctor.rs`) when fresh eyes stop too. A blocked step is set aside and the run goes
@@ -17,7 +19,7 @@ use super::db::{self, Res, Status, Step};
 use super::redproof::Changed;
 use super::kept::{self, Wait, Waited};
 use super::handover::{self, outcome_words};
-use super::{baseline, claims, doctor, grants, loopguard, redproof, static_scan, tools};
+use super::{baseline, claims, doctor, grants, loopguard, redproof, review, static_scan, tools};
 use crate::agent::AgentEvent;
 use crate::plan::env::RunEnv;
 use crate::plan::runner::PauseMode;
@@ -66,6 +68,9 @@ pub struct RunConfig {
     pub handover_model: String,
     /// The small model that lists a step's claims (empty: the run's agent's smallest, `handover::small_model`).
     pub claims_model: String,
+    /// The model that reviews a step's spec and quality and reproduces critical findings (empty: the step's own
+    /// model, else the run's).
+    pub review_model: String,
 }
 
 impl RunConfig {
@@ -85,6 +90,7 @@ impl RunConfig {
             handover_limit: handover::LIMIT_DEFAULT,
             handover_model: String::new(),
             claims_model: String::new(),
+            review_model: String::new(),
         }
     }
 }
@@ -108,13 +114,18 @@ pub struct RunReport {
     /// Claims of the steps done in this run that no proof could check (only a person can judge them): the step's
     /// number and the claim with why.
     pub not_verified: Vec<(String, String)>,
+    /// What the spec and quality reviews of the steps done in this run found that does not hold a step (non-critical
+    /// findings, critical ones the runner could not reproduce, drift the diff does not show, remarks, a review no
+    /// model answered): the step's number and the finding.
+    pub review_findings: Vec<(String, String)>,
 }
 
 /// What the runner's check of a step found.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Verdict {
     pub ok: bool,
-    /// The stage that failed: `checks`, `red_proof`, `secrets`, `static`, `whole_project` or `claims`.
+    /// The stage that failed: `checks`, `red_proof`, `secrets`, `static`, `whole_project`, `claims`, `spec` or
+    /// `quality`.
     pub stage: Option<&'static str>,
     /// Exactly what failed, one line each (sent back to the session).
     pub failures: Vec<String>,
@@ -230,6 +241,8 @@ pub struct Runner<'a> {
     /// them cost (added to the attempt).
     not_verified: Vec<String>,
     audit_cost: f64,
+    /// The last check's review findings that do not hold the step (kept for the report when the step is done).
+    review_notes: Vec<String>,
 }
 
 /// Runs a plan with runner v2 (called when the `runner_v2` setting is on): clean start, every step it can, the
@@ -262,6 +275,7 @@ impl<'a> Runner<'a> {
             open_session: None,
             not_verified: Vec::new(),
             audit_cost: 0.0,
+            review_notes: Vec::new(),
         })
     }
 
@@ -377,7 +391,7 @@ impl<'a> Runner<'a> {
             None,
             "run_ended",
             &reason,
-            json!({"status": status, "message": self.report.message, "cost_usd": self.report.cost_usd, "done": self.report.done, "set_aside": self.report.set_aside, "waiting": self.report.waiting, "not_verified": self.report.not_verified}),
+            json!({"status": status, "message": self.report.message, "cost_usd": self.report.cost_usd, "done": self.report.done, "set_aside": self.report.set_aside, "waiting": self.report.waiting, "not_verified": self.report.not_verified, "review_findings": self.report.review_findings}),
         )?;
         // The return point is closed: the files as the run left them are recorded, so a rewind can tell what changed
         // after it.
@@ -466,6 +480,9 @@ impl<'a> Runner<'a> {
         self.report.done.push(step.number.clone());
         for c in std::mem::take(&mut self.not_verified) {
             self.report.not_verified.push((step.number.clone(), c));
+        }
+        for f in std::mem::take(&mut self.review_notes) {
+            self.report.review_findings.push((step.number.clone(), f));
         }
         self.write_view()
     }
@@ -1111,14 +1128,21 @@ impl<'a> Runner<'a> {
         Ok((t, watch.handover))
     }
 
-    /// Stages a-e, stopping at the first that fails. `last` is the agent's last message (the claims audit reads it).
+    /// Stages a-g, stopping at the first that fails. `last` is the agent's last message (the claims audit reads it).
     pub fn verify(&mut self, step: &Step, return_point: &str, last: &str) -> Res<Verdict> {
         let mut v = Verdict::default();
         self.not_verified.clear();
+        self.review_notes.clear();
         let (mut env, mut page) = self.check_env();
         env.page = page.as_deref_mut().map(|p| p as &mut dyn PageReader);
         let r = self.stages(step, return_point, &mut env, &mut v).and_then(|passed| match passed {
-            Some((results, changes)) => self.claims_stage(step, last, &results, &changes, &mut env, &mut v),
+            Some((results, changes)) => {
+                self.claims_stage(step, last, &results, &changes, &mut env, &mut v)?;
+                if v.stage.is_some() {
+                    return Ok(());
+                }
+                self.review_stages(step, &changes, &mut env, &mut v)
+            }
             None => Ok(()),
         });
         drop(env);
@@ -1273,6 +1297,50 @@ impl<'a> Runner<'a> {
                 self.not_verified.push(format!("{} ({})", j.claim, j.why()));
             }
         }
+        Ok(())
+    }
+
+    /// f. The spec review, then g. the quality review (sections 5f, 5g, 10b; `review.rs`). A requirement not met or a
+    /// drift the diff shows fails stage f; a critical finding the runner reproduced fails stage g; each names exactly
+    /// what. Everything else they find is kept for the report.
+    fn review_stages(&mut self, step: &Step, changes: &[Changed], env: &mut Env<'_>, v: &mut Verdict) -> Res<()> {
+        let summary = claims::ready_of(&self.db, &self.cfg.run_id, step.id)?.map(|(s, _)| s).unwrap_or_default();
+        let model = if !self.cfg.review_model.is_empty() {
+            self.cfg.review_model.clone()
+        } else if !step.model.is_empty() {
+            step.model.clone()
+        } else {
+            self.cfg.model.clone()
+        };
+        let brief = db::plan_get(&self.db, self.plan_id)?.brief;
+        let diff_text = checks::hide(&changes.iter().map(|c| c.diff.as_str()).collect::<Vec<_>>().join("\n"), &self.cfg.vars);
+        let work = review::Work::of(&checks::hide(&summary, &self.cfg.vars), changes, &diff_text, &v.evidence);
+
+        let spec = review::spec_review(self.env, &self.cfg.setup, &model, &brief, step, &work);
+        self.audit_cost += spec.cost;
+        review::record_spec(&self.db, self.plan_id, &self.cfg.run_id, step, &spec)?;
+        let held = spec.holds();
+        if !held.is_empty() {
+            v.stage = Some("spec");
+            v.failures.extend(held);
+            return Ok(());
+        }
+        v.evidence.push(spec.summary());
+        let mut notes = spec.report();
+
+        let quality =
+            review::quality_review(self.env, &self.cfg.setup, &model, &self.db, &self.cfg.root, &brief, step, env, &work)?;
+        self.audit_cost += quality.cost;
+        review::record_quality(&self.db, self.plan_id, &self.cfg.run_id, step, &quality)?;
+        let held = quality.holds();
+        if !held.is_empty() {
+            v.stage = Some("quality");
+            v.failures.extend(held);
+            return Ok(());
+        }
+        v.evidence.push(quality.summary());
+        notes.extend(quality.report());
+        self.review_notes = notes;
         Ok(())
     }
 }

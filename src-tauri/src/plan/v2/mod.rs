@@ -15,6 +15,7 @@ pub mod import;
 pub mod kept;
 pub mod loopguard;
 pub mod redproof;
+pub mod review;
 pub mod run;
 pub mod static_scan;
 pub mod testcount;
