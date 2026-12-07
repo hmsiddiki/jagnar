@@ -270,10 +270,10 @@ fn database(spec: &Value, env: &mut Env) -> Outcome {
         Err(e) => return Outcome::fail(format!("{query}: {e}")),
     };
     let shown = tail(&rows.join("\n"), 600);
-    if let Some(min) = spec["min_rows"].as_u64() {
-        if (rows.len() as u64) < min {
-            return Outcome::fail(format!("{query}: {} rows, wanted at least {min}\n{shown}", rows.len()));
-        }
+    if let Some(min) = spec["min_rows"].as_u64()
+        && (rows.len() as u64) < min
+    {
+        return Outcome::fail(format!("{query}: {} rows, wanted at least {min}\n{shown}", rows.len()));
     }
     let want = s("contains");
     if !want.is_empty() && !rows.iter().any(|r| r.contains(&want)) {

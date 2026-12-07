@@ -131,31 +131,8 @@ pub fn per_test(output: &str) -> BTreeMap<String, bool> {
     m
 }
 
-/// Static check issues (type check, lint) as keys that survive line moves: file and message, no line number.
-/// Step 11 (static_scan.rs) reads them per tool; this plain reader keeps the error lines it can see.
-pub fn static_issues(output: &str) -> BTreeMap<String, bool> {
-    // rustc/clippy: "error[E0308]: mismatched types" then "  --> src/a.rs:3:5".
-    static RUST: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^(error(?:\[\w+\])?: .+)\n\s*--> ([^:\n]+):\d+"));
-    // tsc: "src/a.ts(3,5): error TS2322: ..." and "src/a.ts:3:5 - error TS2322: ...".
-    static TSC: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^([^\s(:]+)(?:\(\d+,\d+\)|:\d+:\d+ -) ?: ?(error TS\d+: .+)$"));
-    // Generic "file:line:col: error: message" (gcc, phpstan --error-format=raw, eslint unix, mypy, go vet).
-    static GEN: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^([^\s:]+\.\w+):\d+(?::\d+)?:\s*(?:error|Error)[:\s]\s*(.+)$"));
-    let o = plain(output);
-    let mut m = BTreeMap::new();
-    for c in RUST.captures_iter(&o) {
-        m.insert(format!("{}: {}", &c[2], c[1].trim()), false);
-    }
-    for c in TSC.captures_iter(&o) {
-        m.insert(format!("{}: {}", &c[1], c[2].trim()), false);
-    }
-    for c in GEN.captures_iter(&o) {
-        m.insert(format!("{}: {}", &c[1], c[2].trim()), false);
-    }
-    m
-}
-
 /// The commands the clean start runs: the plan's own `tests` checks (plan level), else the project's test
-/// command as detected from its files. Static checks join in step 11.
+/// command as detected from its files; then the project's static checks (static_scan.rs).
 pub fn probes(db: &Db, plan_id: i64, root: &std::path::Path) -> Res<Vec<Probe>> {
     let mut out: Vec<Probe> = Vec::new();
     for c in db::checks(db, plan_id, None)? {
@@ -171,6 +148,9 @@ pub fn probes(db: &Db, plan_id: i64, root: &std::path::Path) -> Res<Vec<Probe>> 
         if !command.is_empty() {
             out.push(Probe { kind: "tests".into(), command });
         }
+    }
+    for command in super::static_scan::commands(root) {
+        out.push(Probe { kind: "static".into(), command });
     }
     Ok(out)
 }
@@ -189,7 +169,7 @@ pub fn take(probe: &Probe, env: &Env) -> Snapshot {
     };
     let output = hide(&output, &env.vars);
     let (count, items) = if probe.kind == "static" {
-        (None, static_issues(&output))
+        (None, super::static_scan::issues(&output, &env.root))
     } else {
         (testcount::count(&probe.command, &output).map(|(_, c)| c), per_test(&output))
     };
@@ -353,10 +333,15 @@ pub fn failures(c: &Compare) -> Vec<String> {
     out
 }
 
-/// After a step: runs the clean start's commands again, compares each with its start, and writes one timeline
-/// line. A run with no clean start (no test command) passes with a note.
+/// After a step (stage d): runs the clean start's test commands again, compares each with its start, and writes
+/// one timeline line. A run with no clean start (no test command) passes with a note.
 pub fn check_step(db: &Db, plan_id: i64, run_id: &str, step_id: i64, env: &Env) -> Res<Compare> {
-    let starts = load(db, run_id)?;
+    check_kind(db, plan_id, run_id, step_id, env, "tests")
+}
+
+/// Runs the clean start's commands of one kind (`tests`, or `static` for stage c) again and compares them.
+pub fn check_kind(db: &Db, plan_id: i64, run_id: &str, step_id: i64, env: &Env, kind: &str) -> Res<Compare> {
+    let starts: Vec<Snapshot> = load(db, run_id)?.into_iter().filter(|s| s.kind == kind).collect();
     let mut all = Compare { ok: true, ..Default::default() };
     for start in &starts {
         let now = take(&Probe { kind: start.kind.clone(), command: start.command.clone() }, env);
@@ -369,23 +354,32 @@ pub fn check_step(db: &Db, plan_id: i64, run_id: &str, step_id: i64, env: &Env) 
         all.gone.extend(c.gone);
         all.notes.extend(c.notes.into_iter().map(|n| format!("`{}`: {n}", start.command)));
     }
+    let (what, prefix) = if kind == "static" {
+        ("static checks", "static")
+    } else {
+        ("whole project", "whole_project")
+    };
     if starts.is_empty() {
-        all.notes.push("no clean start (no test command); judged by the step's own checks".into());
+        all.notes.push(if kind == "static" {
+            "no static checks in this project".to_string()
+        } else {
+            "no clean start (no test command); judged by the step's own checks".to_string()
+        });
     }
     let (event, reason) = if all.ok {
-        let mut r = "whole project: nothing broken".to_string();
+        let mut r = format!("{what}: nothing new broken");
         if !all.known.is_empty() {
             r.push_str(&format!(" ({} known from the clean start)", all.known.len()));
         }
-        ("whole_project_passed", r)
+        (format!("{prefix}_passed"), r)
     } else {
-        ("whole_project_failed", failures(&all).join("; "))
+        (format!("{prefix}_failed"), failures(&all).join("; "))
     };
     let data = json!({
         "broke": all.broke, "new_failing": all.new_failing, "known": all.known,
         "fixed": all.fixed, "gone": all.gone, "notes": all.notes,
     });
-    db::timeline_add(db, plan_id, Some(run_id), Some(step_id), "runner", event, &reason, &data)?;
+    db::timeline_add(db, plan_id, Some(run_id), Some(step_id), "runner", &event, &reason, &data)?;
     Ok(all)
 }
 
@@ -442,19 +436,6 @@ mod tests {
         let m = per_test(flutter);
         assert_eq!((m["adds"], m["subtracts"]), (true, false));
         assert_eq!(m.len(), 2);
-    }
-
-    #[test]
-    fn static_issue_keys_have_no_line_numbers() {
-        let rust = "error[E0308]: mismatched types\n  --> src/a.rs:3:5\n";
-        let tsc = "src/b.ts(4,2): error TS2322: Type 'string' is not assignable to type 'number'.\n";
-        let generic = "app/C.php:12:error: Undefined variable $x\n";
-        let m = static_issues(&format!("{rust}{tsc}{generic}"));
-        assert!(m.contains_key("src/a.rs: error[E0308]: mismatched types"), "{m:?}");
-        assert!(m.contains_key("src/b.ts: error TS2322: Type 'string' is not assignable to type 'number'."), "{m:?}");
-        assert!(m.contains_key("app/C.php: Undefined variable $x"), "{m:?}");
-        // The same error on another line is the same issue.
-        assert_eq!(static_issues(&rust.replace(":3:5", ":9:1")), static_issues(rust));
     }
 
     #[test]
