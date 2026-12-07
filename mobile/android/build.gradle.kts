@@ -18,6 +18,11 @@ subprojects {
 subprojects {
     project.evaluationDependsOn(":app")
 }
+// Lint's release check crashes inside the lint tool on the Firebase plugin's sources (NoSuchMethodError in its Java
+// doc parser), which stops `flutter build appbundle`. The check only lints; the bundle does not need it.
+subprojects {
+    tasks.matching { it.name.startsWith("lintVital") }.configureEach { enabled = false }
+}
 
 tasks.register<Delete>("clean") {
     delete(rootProject.layout.buildDirectory)
