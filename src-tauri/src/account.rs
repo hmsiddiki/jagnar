@@ -179,13 +179,51 @@ pub struct Begun {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 enum Kept {
-    /// From the browser: the one-use refresh token.
-    Browser { refresh: String },
+    /// From the browser: the one-use refresh token, and the access token it last gave with when that runs out (unix
+    /// seconds). Every process of the machine (the app, its window and chat helpers, a test build beside it) reads
+    /// the same kept sign-in; before, each kept its access token only in memory, so one renewal made all the others
+    /// renew in turn (about 215 renewals an hour on the Mac instead of about 8), and every renewal is a chance to
+    /// lose the sign-in.
+    Browser {
+        refresh: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        access: String,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        until: u64,
+    },
     /// An application password made on the site, with the login name it belongs to.
     Password { login: String, password: String },
 }
 
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+/// How long an access token is used: 30 s before the site's end, or half of a very short one.
+fn pass_life(expires_in: u64) -> u64 {
+    if expires_in > 60 {
+        expires_in - 30
+    } else {
+        (expires_in / 2).max(1)
+    }
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
 impl Kept {
+    /// A browser sign-in as the site just gave it, with its access token kept for the machine's other processes.
+    fn browser(tokens: &Tokens) -> Kept {
+        Kept::Browser {
+            refresh: tokens.refresh_token.clone(),
+            access: tokens.access_token.clone(),
+            until: unix_now() + pass_life(tokens.expires_in),
+        }
+    }
+
     /// A kept text: JSON, or a bare refresh token (how This PC kept it before M2).
     fn read(text: &str) -> Option<Kept> {
         let t = text.trim();
@@ -195,6 +233,8 @@ impl Kept {
         serde_json::from_str(t).ok().or_else(|| {
             (!t.starts_with('{')).then(|| Kept::Browser {
                 refresh: t.to_string(),
+                access: String::new(),
+                until: 0,
             })
         })
     }
@@ -402,6 +442,25 @@ fn post_form(url: &str, form: &[(&str, &str)]) -> Result<(u16, Value), String> {
     let status = res.status().as_u16();
     let text = res.body_mut().read_to_string().unwrap_or_default();
     Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)))
+}
+
+/// One line in master.log when the site ends this machine's sign-in, so a sign-out can be traced afterwards: when,
+/// which call, the site's answer, and which program (the installed app and a test build share one kept sign-in).
+/// Never a token.
+fn signed_out_note(site: &str, call: &str, status: u16, why: &str) {
+    eprintln!("{}", signed_out_line(site, call, status, why));
+}
+
+fn signed_out_line(site: &str, call: &str, status: u16, why: &str) -> String {
+    let program = std::env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+    format!(
+        "{} Account: the site {site} ended this sign-in at {call} ({status}: {why}); the kept sign-in was removed. \
+         Program {program}, process {}.",
+        crate::store::now(),
+        std::process::id()
+    )
 }
 
 fn token_error(v: &Value) -> String {
@@ -632,9 +691,7 @@ impl Accounts {
         self.keep
             .write(
                 &p.site,
-                &Kept::Browser {
-                    refresh: tokens.refresh_token.clone(),
-                },
+                &Kept::browser(&tokens),
             )
             .map_err(|e| format!("The sign-in could not be kept: {e}"))?;
         self.set_session(&p.site, &tokens);
@@ -670,8 +727,7 @@ impl Accounts {
             site: site.to_string(),
             refresh: tokens.refresh_token.clone(),
             access: tokens.access_token.clone(),
-            expires: Instant::now()
-                + Duration::from_secs(tokens.expires_in.saturating_sub(30).max(30)),
+            expires: Instant::now() + Duration::from_secs(pass_life(tokens.expires_in)),
         });
     }
 
@@ -696,7 +752,24 @@ impl Accounts {
         let _one = REFRESHING.lock().unwrap_or_else(|e| e.into_inner());
         let _all = self.keep.renew_lock();
         let refresh = match self.keep.read(site) {
-            Some(Kept::Browser { refresh }) => refresh,
+            // Another process of this machine renewed meanwhile and its access token is still good: use that.
+            Some(Kept::Browser {
+                refresh,
+                access,
+                until,
+            }) if !access.is_empty() && until > unix_now() => {
+                self.set_session(
+                    site,
+                    &Tokens {
+                        access_token: access.clone(),
+                        // pass_life takes the 30 s off again.
+                        expires_in: until.saturating_sub(unix_now()) + 30,
+                        refresh_token: refresh,
+                    },
+                );
+                return Ok(access);
+            }
+            Some(Kept::Browser { refresh, .. }) => refresh,
             _ => refresh.to_string(),
         };
         if let Some(a) = self.current(site, &refresh) {
@@ -714,7 +787,7 @@ impl Accounts {
         if status != 200 {
             // Another process renewed it meanwhile (it keeps the newer token): the sign-in is still good, so it is
             // never forgotten for that; this call asks again with the newer token.
-            if let Some(Kept::Browser { refresh: newer }) = self.keep.read(site)
+            if let Some(Kept::Browser { refresh: newer, .. }) = self.keep.read(site)
                 && newer != refresh
             {
                 drop(_all);
@@ -722,6 +795,7 @@ impl Accounts {
                 return self.access(site, client_id, &newer);
             }
             // The site no longer accepts this sign-in (revoked, password changed, expired).
+            signed_out_note(site, "renewal", status, &token_error(&v));
             let _ = self.keep.forget(site);
             return Err(format!("Signed out by the site: {}", token_error(&v)));
         }
@@ -729,9 +803,7 @@ impl Accounts {
             .map_err(|_| "The site's answer was not understood.".to_string())?;
         self.keep.write(
             site,
-            &Kept::Browser {
-                refresh: tokens.refresh_token.clone(),
-            },
+            &Kept::browser(&tokens),
         )?;
         self.set_session(site, &tokens);
         Ok(tokens.access_token)
@@ -782,7 +854,7 @@ impl Accounts {
         let site = site_url(site)?;
         match self.keep.read(&site) {
             None => Err("Not signed in.".into()),
-            Some(Kept::Browser { refresh }) => {
+            Some(Kept::Browser { refresh, .. }) => {
                 let token = self.access(&site, client_id.trim(), &refresh)?;
                 self.ask_me(&site, &format!("Bearer {token}"), "browser")
             }
@@ -790,6 +862,7 @@ impl Accounts {
                 match self.ask_me(&site, &basic(&login, &password), "password") {
                     // The site no longer takes this application password (removed there).
                     Err(e) if e.starts_with("The site did not accept") => {
+                        signed_out_note(&site, "application password", 401, &e);
                         let _ = self.keep.forget(&site);
                         Err(format!("Signed out by the site: {e}"))
                     }
@@ -805,7 +878,7 @@ impl Accounts {
     pub fn sign_out(&self, site: &str, client_id: &str) -> Result<(), String> {
         let site = site_url(site)?;
         let _ = self.call_site(&site, client_id, "DELETE", "devices/me", None);
-        if let Some(Kept::Browser { refresh }) = self.keep.read(&site) {
+        if let Some(Kept::Browser { refresh, .. }) = self.keep.read(&site) {
             let _ = post_form(
                 &format!("{site}/api/qlopy/v1/oauth/revoke"),
                 &[("token", &refresh), ("client_id", client_id.trim())],
@@ -837,7 +910,7 @@ impl Accounts {
         let site = site_url(site)?;
         let auth = match self.keep.read(&site) {
             None => return Err("Not signed in.".into()),
-            Some(Kept::Browser { refresh }) => {
+            Some(Kept::Browser { refresh, .. }) => {
                 format!("Bearer {}", self.access(&site, client_id.trim(), &refresh)?)
             }
             Some(Kept::Password { login, password }) => basic(&login, &password),
@@ -870,6 +943,7 @@ impl Accounts {
         match status {
             200..=299 => Ok(v),
             401 => {
+                signed_out_note(&site, &format!("{method} {path}"), status, &why);
                 *self.session.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 let _ = self.keep.forget(&site);
                 Err(format!("Signed out by the site: {why}"))
@@ -1372,7 +1446,9 @@ mod tests {
         assert!(kept.contains("\"kind\":\"browser\""), "{kept}");
         assert_eq!(a.kept_via(&site), "browser");
 
-        // After a restart (a new Accounts on the same store) the sign-in is still there and renews into the store.
+        // After a restart (a new Accounts on the same store) the sign-in is still there and, its short first access
+        // token run out, renews into the store.
+        std::thread::sleep(Duration::from_millis(1100));
         let again = Accounts::given(Box::new(store.clone()));
         assert_eq!(
             again.me_at(&site, "jagnar-test").unwrap().name,
@@ -1655,15 +1731,14 @@ mod tests {
             "Test Owner",
             "after a restart, from the kept sign-in"
         );
-        // Signing out leaves the devices list (O1-D; its access token had run out, so one more refresh), then revokes
-        // the newest refresh token, read from the file.
+        // Signing out leaves the devices list (O1-D) with the access token the restarted copy kept (no second refresh:
+        // processes sharing a sign-in use one renewal), then revokes the newest refresh token, read from the file.
         master.sign_out(&site, "jagnar-test").unwrap();
         let calls = log.lock().unwrap().clone();
         assert_eq!(
             calls,
             vec![
                 "authorization_code",
-                "refresh_token",
                 "refresh_token",
                 "DELETE /api/jagnar/v1/devices/me",
                 "revoke r2"
@@ -1689,6 +1764,8 @@ mod tests {
                 &site,
                 &Kept::Browser {
                     refresh: "r1".into(),
+                    access: String::new(),
+                    until: 0,
                 },
             )
             .unwrap();
@@ -1709,6 +1786,47 @@ mod tests {
             .count();
         assert_eq!(renewals, 1, "renewed once");
         assert!(file.exists(), "still signed in");
+    }
+
+    /// The Mac 2026-12-07: the installed app, its helpers and a test build share one kept sign-in. Each kept its access
+    /// token only in memory, so a renewal by one made the next call of every other renew too (about 215 renewals an
+    /// hour). The access token is kept with the sign-in now: other processes use it until it runs out.
+    #[test]
+    fn processes_sharing_a_sign_in_use_one_renewal() {
+        let (site, log) = fake_site();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(KEPT_FILE);
+        let app = Accounts::in_file(file.clone());
+        app.keep
+            .write(
+                &site,
+                &Kept::Browser {
+                    refresh: "r1".into(),
+                    access: String::new(),
+                    until: 0,
+                },
+            )
+            .unwrap();
+        let helper = Accounts::in_file(file.clone());
+        let test_build = Accounts::in_file(file.clone());
+        for _ in 0..3 {
+            for a in [&app, &helper, &test_build] {
+                assert_eq!(a.me_at(&site, "jagnar-test").unwrap().name, "Test Owner");
+            }
+        }
+        let renewals = |log: &std::sync::Arc<std::sync::Mutex<Vec<String>>>| {
+            log.lock().unwrap().iter().filter(|c| *c == "refresh_token").count()
+        };
+        assert_eq!(renewals(&log), 1, "renewed once for all three");
+        // A kept access token that has run out is renewed as before.
+        let Some(Kept::Browser { refresh, access, .. }) = app.keep.read(&site) else { panic!() };
+        assert!(!access.is_empty(), "the access token is kept");
+        app.keep
+            .write(&site, &Kept::Browser { refresh, access, until: 1 })
+            .unwrap();
+        let fresh = Accounts::in_file(file.clone());
+        fresh.me_at(&site, "jagnar-test").unwrap();
+        assert_eq!(renewals(&log), 2);
     }
 
     /// `jagnar-master login`: an application password is checked at the site before it is kept, sent as HTTP Basic,
@@ -1921,7 +2039,9 @@ mod tests {
         assert_eq!(
             Kept::read("r-old"),
             Some(Kept::Browser {
-                refresh: "r-old".into()
+                refresh: "r-old".into(),
+                access: String::new(),
+                until: 0,
             })
         );
         let k = Kept::Password {
@@ -1939,6 +2059,8 @@ mod tests {
         let keep = Keep::File(dir.path().join(KEPT_FILE));
         let a = Kept::Browser {
             refresh: "r".into(),
+            access: "a".into(),
+            until: 99,
         };
         let b = Kept::Password {
             login: "o".into(),
@@ -1951,5 +2073,14 @@ mod tests {
         keep.forget("https://a.example").unwrap();
         assert_eq!(keep.read("https://a.example"), None);
         assert_eq!(keep.read("https://b.example"), Some(b));
+    }
+
+    // Owner 2026-12-07: the Mac, its test build and the laptop were all found signed out with nothing in the logs.
+    #[test]
+    fn a_sign_out_by_the_site_leaves_a_line_to_trace_it() {
+        let l = signed_out_line("https://jagnar.com", "renewal", 400, "invalid_grant");
+        assert!(l.contains("https://jagnar.com") && l.contains("renewal") && l.contains("400: invalid_grant"), "{l}");
+        assert!(l.contains(&format!("process {}", std::process::id())), "{l}");
+        assert!(l.contains("Program /"), "{l}");
     }
 }
