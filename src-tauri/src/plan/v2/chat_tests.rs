@@ -678,13 +678,18 @@ fn v7_an_owner_action_is_done_on_the_screen_after_the_owners_confirm() {
     );
     assert_eq!(
         b.answers,
-        vec!["I can do it on your screen now", "done", "skip"]
+        vec![
+            "I can do it on your screen now",
+            "done",
+            "here's my answer",
+            "skip"
+        ]
     );
     assert!(blockers::question(&b, &w.step).contains("Jagnar can do these on your screen now"));
     // Without the screen flag there is no such offer.
     assert_eq!(
         blockers::answers("owner_action", &json!({"steps": ["tap Approve"]})).len(),
-        2
+        3
     );
 
     let seen: SeenScreen = Arc::default();

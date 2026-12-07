@@ -142,6 +142,8 @@ pub enum Act {
     MyWay,
     /// owner_action: the owner did it.
     Done,
+    /// owner_action: the owner gives what was asked (a fact only he knows) in his own words; they go to the step.
+    Answer,
     /// owner_action: the chat's screen hands do the guided steps now, while the owner is there (the screen is granted
     /// for the step and the chat works it as its next attempt).
     OnScreen,
@@ -169,6 +171,7 @@ impl Act {
             Act::AsProposed => "as_proposed".into(),
             Act::MyWay => "my_way".into(),
             Act::Done => "done".into(),
+            Act::Answer => "answer".into(),
             Act::OnScreen => "on_screen".into(),
             Act::Yes => "yes".into(),
             Act::No => "no".into(),
@@ -192,6 +195,7 @@ impl Act {
             "as_proposed" => Act::AsProposed,
             "my_way" => Act::MyWay,
             "done" => Act::Done,
+            "answer" => Act::Answer,
             "on_screen" => Act::OnScreen,
             "yes" => Act::Yes,
             "no" => Act::No,
@@ -205,7 +209,7 @@ impl Act {
     fn needs_words(&self) -> bool {
         matches!(
             self,
-            Act::OwnChoice | Act::MyWay | Act::RetryWithNote | Act::ChangeStep
+            Act::OwnChoice | Act::MyWay | Act::RetryWithNote | Act::ChangeStep | Act::Answer
         )
     }
 }
@@ -272,6 +276,7 @@ pub fn answers(kind: &str, detail: &Value) -> Vec<(Act, String)> {
                 out.push(a(Act::OnScreen, "I can do it on your screen now"));
             }
             out.push(a(Act::Done, "done"));
+            out.push(a(Act::Answer, "here's my answer"));
             out.push(a(Act::Skip, "skip"));
             out
         }
@@ -717,6 +722,15 @@ pub fn reader_prompt(b: &Blocker, step: &Step, reply: &str, chat: &str) -> Strin
     let card = text(&b.pending, "card");
     if card.is_empty() {
         p.push_str("\nNo resolution card is waiting: read which offered answer the reply picks.\n");
+        if answers(&b.kind, &b.detail)
+            .iter()
+            .any(|(a, _)| *a == Act::Answer)
+        {
+            p.push_str(
+                "A reply that gives the thing asked for (a word, a value, a name) picks \"here's my answer\" with those \
+                 words as value; \"done\" is only a reply saying the owner did it.\n",
+            );
+        }
     } else {
         p.push_str(&format!(
             "\nThe resolution card waiting for the owner's confirm:\n{card}\n"
@@ -891,6 +905,7 @@ pub fn choose(
             Act::OwnChoice => "Which choice should it be? Say it in a line.",
             Act::MyWay => "How should the brief say it? Give the line.",
             Act::RetryWithNote => "What should the note to the step say?",
+            Act::Answer => "What is your answer for the step?",
             _ => "What should change in the step? Say it in a line.",
         };
         return Ok(Reply::Ask(what.into()));
@@ -981,6 +996,7 @@ pub fn card(db: &Db, b: &Blocker, step: &Step, act: &Act, value: &str) -> Res<St
             b.need
         ),
         Act::RetryWithNote => format!("I'll give step {n} your note: \"{value}\", {again}."),
+        Act::Answer => format!("I'll give step {n} your answer: \"{value}\", {again}."),
         Act::ChangeStep => format!("I'll give step {n} your change: \"{value}\", {again} with it."),
     };
     Ok(format!("{body} Confirm?"))
@@ -1222,6 +1238,10 @@ fn apply(
                 ),
             )?;
             done.push("the step picks and records it".into());
+        }
+        Act::Answer => {
+            note(db, step, &format!("The owner's answer: {value}"))?;
+            done.push(format!("your answer for step {}: {value}", step.number));
         }
         Act::RetryWithNote => {
             note(db, step, &format!("The owner's note: {value}"))?;

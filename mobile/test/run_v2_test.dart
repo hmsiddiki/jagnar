@@ -338,6 +338,42 @@ void main() {
       await close(tester);
     });
 
+    testWidgets('words that make a card show its confirm at once, though the computer gave the item a new id', (
+      tester,
+    ) async {
+      // Live: "mango" made a card, but the open item kept its old copy (no Confirm) until it was opened again.
+      final core = await open(tester);
+      final first = {
+        ...core.inboxItems['m1']!.first,
+        'form': {...(core.inboxItems['m1']!.first['form'] as Map<String, Object?>)}..remove('card'),
+      };
+      core.inboxItems['m1'] = [first];
+      core.inboxChange('m1', null);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('v2-waiting-0')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('inbox-run-yes')), findsNothing);
+
+      const card = "I'll give step 2 your answer: \"mango\", and run step 2 again. Confirm?";
+      core.v2Chat = (_) {
+        core.inboxItems['m1'] = [
+          {
+            ...first,
+            'id': 'i4b',
+            'form': {...(first['form'] as Map<String, Object?>), 'card': card},
+          },
+        ];
+        return {'kind': 'card', 'text': card};
+      };
+      await tester.enterText(find.byKey(const Key('inbox-run-words')), 'mango');
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('inbox-run-send')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('inbox-run-yes')), findsOneWidget);
+      expect(find.text(card), findsOneWidget, reason: 'the card once, as the confirm it waits for');
+      await close(tester);
+    });
+
     testWidgets('do it here starts the blocker chat, and a granted screen starts it by itself', (tester) async {
       final core = await open(tester);
       await tester.tap(find.byKey(const Key('v2-waiting-0')));

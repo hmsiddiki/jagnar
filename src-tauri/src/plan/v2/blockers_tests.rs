@@ -825,6 +825,49 @@ fn money_owner_action_and_stuck_answers() {
 }
 
 #[test]
+fn an_owner_action_answered_in_words_gives_the_step_those_words() {
+    // Live: "which fruit?" could only be asked as an owner_action; "mango" was read as done and the word was lost.
+    let w = world();
+    let s = add_step(&w, "7");
+    tools(&w, &s)
+        .run_tool("step_blocked", &json!({"kind": "owner_action", "need": "The owner's favourite fruit, as one word", "tried": "searched the facts", "steps": ["reply with your favourite fruit"]}))
+        .unwrap();
+    let b = blocker(&w);
+    set_aside(&w, &s);
+    sync(&w.db, &w.db, w.plan, Some(RUN)).unwrap();
+    model(&w, |p| {
+        assert!(
+            p.contains("here's my answer (needs the owner's own words as value)"),
+            "{p}"
+        );
+        assert!(p.contains("picks \"here's my answer\""), "{p}");
+        Some(r#"{"meaning":"answer","answer":2,"value":"mango"}"#.into())
+    });
+    let r = reply(&w.db, &w.db, &reader(&w), b.id, "mango", Some(RUN)).unwrap();
+    assert_eq!(
+        r,
+        Reply::Card(
+            "I'll give step 7 your answer: \"mango\", and run step 7 again. Confirm?".into()
+        )
+    );
+    // Picked without words, it asks for them.
+    assert_eq!(
+        choose(&w.db, &w.db, b.id, 1, "", Some(RUN)).unwrap(),
+        Reply::Ask("What is your answer for the step?".into())
+    );
+    choose(&w.db, &w.db, b.id, 1, "mango", Some(RUN)).unwrap();
+    confirm(&w.db, &w.db, b.id, Some(RUN)).unwrap();
+    assert!(
+        db::facts(&w.db, w.plan)
+            .unwrap()
+            .iter()
+            .any(|f| f.for_step == "7" && f.text == "The owner's answer: mango")
+    );
+    assert_eq!(db::step_get(&w.db, s.id).unwrap().status, Status::Open);
+    assert!(items(&w.db).is_empty());
+}
+
+#[test]
 fn a_secret_goes_to_the_credential_store_only() {
     let w = world();
     let s = add_step(&w, "3");

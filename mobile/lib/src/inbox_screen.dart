@@ -106,8 +106,15 @@ class _InboxItemScreenState extends State<InboxItemScreen> {
   /// What the computer said to the last answer on a run card (a card to confirm, a plainer question).
   String? _said;
 
-  /// The item as the Inbox has it now (it may have been answered elsewhere meanwhile).
-  InboxItem get _item => widget.inbox.items.where((i) => i.id == widget.item.id).firstOrNull ?? widget.item;
+  /// The item as the Inbox has it now (it may have been answered elsewhere meanwhile). A changed item comes back with a
+  /// new id under the same key (a blocker's card waiting for the confirm), so it is followed by its key too.
+  InboxItem get _item {
+    final w = widget.item;
+    final all = widget.inbox.items.where((i) => i.machineId == w.machineId);
+    return all.where((i) => i.id == w.id).firstOrNull ??
+        (w.key == null ? null : all.where((i) => i.key == w.key).firstOrNull) ??
+        w;
+  }
 
   @override
   void initState() {
@@ -386,7 +393,7 @@ class _InboxItemScreenState extends State<InboxItemScreen> {
             ),
         ],
       ),
-      if (_said != null) ...[
+      if (_said != null && _said != f.toConfirm) ...[
         const SizedBox(height: Space.s3),
         SelectableText(_said!, key: const Key('inbox-run-said'), style: t.bodyMedium),
       ],

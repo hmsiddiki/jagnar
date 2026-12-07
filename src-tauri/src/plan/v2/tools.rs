@@ -581,7 +581,8 @@ impl RunTools {
                  Decide it, record it with fact_add (kind decision: what you chose, and why) and go on; the run's \
                  report lists it, and the owner can change it with a word in the chat. The owner is asked only for a \
                  secret, money, an action outside the plan's world that cannot be undone (grant_request, or \
-                 owner_action for what only the owner's hands can do) or a change to the agreed design \
+                 owner_action for what only the owner's hands can do, or a fact only the owner knows: he can \
+                 answer it in words) or a change to the agreed design \
                  (design_change)."
                     .to_string()
             } else {
@@ -872,7 +873,7 @@ pub fn definitions() -> Value {
         ),
         tool(
             "step_blocked",
-            "A typed blocker, only for what the owner alone can settle: a secret, money, an action outside the plan's world that cannot be undone (a grant, or an owner_action for what only the owner's hands can do) or a change to the agreed design. A choice that can be undone is yours: decide it and record it with fact_add (kind decision); a decision or stuck blocker is refused unless the doctor raises it. Only after looking it up, using what is granted, trying another way within the grants and grant_request. Name what you tried. Each kind brings what it needs: grant: target_kind, target, action (host); secret: name (the variable it is kept as); decision: options; design_change: proposal (the brief line), replaces, why; owner_action: steps (exact guided steps), and screen true when the chat's screen hands could do them while the owner is there. The owner's answer comes back as a grant, a brief line or a note, and the step runs again.",
+            "A typed blocker, only for what the owner alone can settle: a secret, money, an action outside the plan's world that cannot be undone (a grant, or an owner_action for what only the owner's hands can do or a fact only the owner knows) or a change to the agreed design. A choice that can be undone is yours: decide it and record it with fact_add (kind decision); a decision or stuck blocker is refused unless the doctor raises it. Only after looking it up, using what is granted, trying another way within the grants and grant_request. Name what you tried. Each kind brings what it needs: grant: target_kind, target, action (host); secret: name (the variable it is kept as); decision: options; design_change: proposal (the brief line), replaces, why; owner_action: steps (exact guided steps), and screen true when the chat's screen hands could do them while the owner is there. The owner's answer comes back as a grant, a brief line or a note, and the step runs again.",
             json!({
                 "kind": {"type": "string", "enum": BLOCKER_KINDS},
                 "need": str_prop("Exactly what is needed"),

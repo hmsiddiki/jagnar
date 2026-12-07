@@ -347,7 +347,8 @@ class Inbox extends ChangeNotifier {
     });
     final m = r is Map<String, dynamic> ? r : const <String, dynamic>{};
     final reply = V2Reply(m['kind'] as String? ?? 'ask', m['text'] as String? ?? '');
-    if (reply.settled) unawaited(_reload(i.machineId));
+    // A card set or cleared changes the item too: the open item screen shows it at once.
+    unawaited(_reload(i.machineId));
     return reply;
   }
 
@@ -366,7 +367,8 @@ class Inbox extends ChangeNotifier {
     });
     final m = r is Map<String, dynamic> ? r : const <String, dynamic>{};
     final reply = V2Reply(m['kind'] as String? ?? 'started', m['text'] as String? ?? '');
-    if (reply.settled) unawaited(_reload(i.machineId));
+    // A card set or cleared changes the item too: the open item screen shows it at once.
+    unawaited(_reload(i.machineId));
     return reply;
   }
 
