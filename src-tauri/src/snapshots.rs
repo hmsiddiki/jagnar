@@ -662,6 +662,19 @@ pub fn set_pinned(ids: &BTreeSet<String>) -> Result<(), String> {
     write_atomic(&dir().join("pinned"), text.as_bytes())
 }
 
+/// A file as it was in snapshot `id`: Ok(None) when the file was not there, an error when its content was not kept
+/// (not a text file, too large) or the snapshot is gone. Read-only; used by runner v2's red proof.
+pub fn file_at(id: &str, path: &str) -> Result<Option<Vec<u8>>, String> {
+    let snap = load(id)?;
+    let Some(m) = snap.files.get(path) else {
+        return Ok(None);
+    };
+    if !m.text || m.hash.is_empty() {
+        return Err(format!("{path}: its content was not kept in the snapshot"));
+    }
+    std::fs::read(blob_path(&m.hash)).map(Some).map_err(|e| format!("{path}: {e}"))
+}
+
 /// Whether snapshot `id` is still there.
 pub fn exists(id: &str) -> bool {
     load(id).is_ok()
