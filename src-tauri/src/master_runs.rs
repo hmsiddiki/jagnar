@@ -661,6 +661,38 @@ impl Master {
                 let size = args["size"].as_u64().map(|n| n as usize);
                 to(screen::page(&self.db, plan.id, after, before, size).map_err(|e| e.to_string()))
             }
+            // Runner v2's end report (plan/v2/report.rs) of the plan's newest run (or `runId`), and the owner's end
+            // choice: apply the copy, open a PR (only when the project has a GitHub remote and gh works here) or keep.
+            // The choice is written into the run's timeline. A plan with no v2 rows answers {"plan": false}.
+            "plan_run_v2_report" => {
+                use crate::plan::v2::{db as v2db, report};
+                let Some(plan) = v2db::plan_find(&self.db, &pid, &s(args, "file")).map_err(|e| e.to_string())? else {
+                    return Ok(json!({"plan": false, "report": null}));
+                };
+                let root = std::path::PathBuf::from(projects::get(&self.db, &pid)?.path);
+                let run_id = opt(args, "runId");
+                let r = report::report(&self.db, plan.id, run_id.as_deref(), &root, &report::GhForge)
+                    .map_err(|e| e.to_string())?;
+                Ok(json!({"plan": true, "report": r}))
+            }
+            "plan_run_v2_end" => {
+                use crate::plan::v2::{db as v2db, report, screen};
+                if self.runs.active().contains(&pid) {
+                    return Err("A run is going on in this project; wait for it to end.".into());
+                }
+                let plan = v2db::plan_find(&self.db, &pid, &s(args, "file"))
+                    .map_err(|e| e.to_string())?
+                    .ok_or("This plan is not a runner v2 plan here.")?;
+                let run_id = match opt(args, "runId").filter(|r| !r.is_empty()) {
+                    Some(id) => id,
+                    None => screen::newest_run(&self.db, plan.id)
+                        .map_err(|e| e.to_string())?
+                        .ok_or("This plan has no run yet.")?
+                        .id,
+                };
+                let root = std::path::PathBuf::from(projects::get(&self.db, &pid)?.path);
+                to(report::choose(&self.db, plan.id, &run_id, &s(args, "choice"), &root, &report::GhForge))
+            }
             _ => Err(format!("This master does not know the command {cmd}.")),
         }
     }

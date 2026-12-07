@@ -410,8 +410,9 @@ pub fn auto_mode_note(st: &CopyState) -> (String, String) {
     (env, allow)
 }
 
-/// The copy's text of a config file, with the real database name and address back in place.
-fn back_to_real(st: &CopyState, rel: &str, bytes: Vec<u8>) -> Vec<u8> {
+/// The copy's text of a config file, with the real database name and address back in place. Also used by the
+/// runner v2 end report (`plan/v2/report.rs`) for the files of a pull request made from the copy.
+pub(crate) fn back_to_real(st: &CopyState, rel: &str, bytes: Vec<u8>) -> Vec<u8> {
     if !st.configs.iter().any(|c| c == rel) {
         return bytes;
     }

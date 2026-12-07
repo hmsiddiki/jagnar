@@ -89,6 +89,7 @@
   import { planner, defaultPlannerModel } from "$lib/stores/planner.svelte";
   import StartForm from "./StartForm.svelte";
   import RunScreen from "./RunScreen.svelte";
+  import RunReport from "./RunReport.svelte";
   import {
     finishEstimate,
     offersFinish,
@@ -1540,6 +1541,8 @@
 
 <!-- Runner v2: doing now, waiting for, spend and the timeline of a v2 plan (shows nothing for any other plan). -->
 <RunScreen {project} {file} running={run?.status === "running"} />
+<!-- Runner v2: the end report of the last run and the end choice (apply the copy, open a PR, keep). -->
+<RunReport {project} {file} running={run?.status === "running"} />
 
 {#if run && !setup}
   <div class="panel status {run.status}">

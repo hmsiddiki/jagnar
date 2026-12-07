@@ -18,6 +18,7 @@ pub mod interview;
 pub mod kept;
 pub mod loopguard;
 pub mod redproof;
+pub mod report;
 pub mod review;
 pub mod run;
 pub mod screen;

@@ -843,6 +843,16 @@ export const api = {
         before,
         size,
       }),
+    /** Runner v2's end report of the plan's newest run (or `runId`). `plan` false: not a v2 plan; `report` null: no run yet. */
+    v2Report: (projectId: string, file: string, runId?: string) =>
+      invoke<{ plan: boolean; report: import("$lib/plan/runReport").RunReport | null }>("plan_run_v2_report", {
+        projectId,
+        file,
+        runId,
+      }),
+    /** The owner's end choice for the run (apply the copy, open a PR, keep); written into the run's timeline. */
+    v2End: (projectId: string, file: string, choice: "apply" | "pr" | "keep", runId?: string) =>
+      invoke<import("$lib/plan/runReport").Chosen>("plan_run_v2_end", { projectId, file, choice, runId }),
   },
   agentConfig: {
     list: (provider: string, projectId: string | null) =>

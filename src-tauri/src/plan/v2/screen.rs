@@ -21,7 +21,7 @@ use rusqlite::OptionalExtension;
 use serde::Serialize;
 use std::collections::HashMap;
 
-/// The run the screen is about: the plan's newest v2 run.
+/// The run the screen (and the end report) is about: the plan's newest v2 run by default.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunLine {
@@ -123,7 +123,7 @@ pub struct Page {
 /// kind the screen shows.
 const WAITS: &[(&str, &str)] = &[("limit_wait", "limit"), ("outage_wait", "outage")];
 
-fn newest_run(db: &Db, plan_id: i64) -> Res<Option<RunLine>> {
+pub fn newest_run(db: &Db, plan_id: i64) -> Res<Option<RunLine>> {
     db.conn()
         .query_row(
             "SELECT id, status, started_at, ended_at FROM v2_runs WHERE plan_id = ?1
@@ -202,12 +202,10 @@ pub fn screen(db: &Db, plan_id: i64) -> Res<Screen> {
         });
     }
 
-    let mut spend = Vec::new();
-    let (mut run_usd, mut usd) = (0.0, 0.0);
     for s in steps.iter().filter(|s| !s.archived) {
-        let attempts = db::attempts(db, s.id)?;
         let at_work = s.status == Status::Working && running.is_some();
         if at_work {
+            let attempts = db::attempts(db, s.id)?;
             let current = attempts.iter().rev().find(|a| running.is_some_and(|r| r.id == a.run_id));
             let last = newest.get(&s.id);
             doing.push(Doing {
@@ -231,21 +229,8 @@ pub fn screen(db: &Db, plan_id: i64) -> Res<Screen> {
                 });
             }
         }
-        let all: f64 = attempts.iter().map(|a| a.cost).sum();
-        let this: f64 = run.as_ref().map_or(0.0, |r| attempts.iter().filter(|a| a.run_id == r.id).map(|a| a.cost).sum());
-        usd += all;
-        run_usd += this;
-        if !attempts.is_empty() || at_work {
-            spend.push(Spend {
-                step: s.number.clone(),
-                title: s.title.clone(),
-                status: s.status.as_str().into(),
-                run_usd: this,
-                usd: all,
-                at_work,
-            });
-        }
     }
+    let (spend, run_usd, usd) = spend(db, &steps, run.as_ref().map(|r| r.id.as_str()), running.is_some())?;
 
     let by_id: HashMap<i64, &Step> = steps.iter().map(|s| (s.id, s)).collect();
     let mut blocked: Vec<i64> = Vec::new();
@@ -294,6 +279,33 @@ pub fn screen(db: &Db, plan_id: i64) -> Res<Screen> {
         usd,
         last_event,
     })
+}
+
+/// What each step has spent, in the run `run_id` and in every run of the plan, with the totals (run, all): information
+/// only, never a limit. A step is listed when it has attempts or is at work (`running`: the run is at work). The run
+/// screen and the end report (`report.rs`) both read it.
+pub fn spend(db: &Db, steps: &[Step], run_id: Option<&str>, running: bool) -> Res<(Vec<Spend>, f64, f64)> {
+    let mut out = Vec::new();
+    let (mut run_usd, mut usd) = (0.0, 0.0);
+    for s in steps.iter().filter(|s| !s.archived) {
+        let attempts = db::attempts(db, s.id)?;
+        let at_work = s.status == Status::Working && running;
+        let all: f64 = attempts.iter().map(|a| a.cost).sum();
+        let this: f64 = run_id.map_or(0.0, |r| attempts.iter().filter(|a| a.run_id == r).map(|a| a.cost).sum());
+        usd += all;
+        run_usd += this;
+        if !attempts.is_empty() || at_work {
+            out.push(Spend {
+                step: s.number.clone(),
+                title: s.title.clone(),
+                status: s.status.as_str().into(),
+                run_usd: this,
+                usd: all,
+                at_work,
+            });
+        }
+    }
+    Ok((out, run_usd, usd))
 }
 
 fn upper_first(s: &str) -> String {
