@@ -315,13 +315,13 @@ fn the_steps_are_written_within_the_agreed_brief() {
     let w = world();
     agents(&w, OPEN, owner_reader);
     let models = vec![AgentModel { id: MODEL.into(), label: String::new(), price: None }];
-    assert!(steps_prompt(&w.db, w.plan, "PLAN.md", &models).unwrap_err().contains("No brief interview"));
+    assert!(steps_prompt(&w.db, w.plan, &models).unwrap_err().contains("No brief interview"));
     to_the_parts(&w);
-    assert!(steps_prompt(&w.db, w.plan, "PLAN.md", &models).unwrap_err().contains("not agreed yet"));
+    assert!(steps_prompt(&w.db, w.plan, &models).unwrap_err().contains("not agreed yet"));
     for _ in 0..5 {
         say(&iv(&w), w.plan, "ja").unwrap();
     }
-    let p = steps_prompt(&w.db, w.plan, "PLAN.md", &models).unwrap();
+    let p = steps_prompt(&w.db, w.plan, &models).unwrap();
     assert!(p.starts_with("Plan the following work"), "the planner's own prompt: {p}");
     assert!(p.contains(REQUEST) && p.contains("The brief the owner agreed") && p.contains("- PHP under WNMP, no own server Why:"), "{p}");
     assert!(p.contains("Not doing:\n- No new login system"), "{p}");

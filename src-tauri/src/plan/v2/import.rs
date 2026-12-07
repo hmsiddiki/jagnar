@@ -89,17 +89,17 @@ pub fn is_test_command(command: &str) -> bool {
 
 /// The typed parts of a v1 step's detail lines.
 #[derive(Default)]
-struct Parts {
-    goal: String,
-    requirements: Vec<String>,
-    design: Vec<String>,
-    checks: Vec<String>,
-    allowed: Vec<String>,
-    done: Vec<String>,
-    details: Vec<String>,
+pub(super) struct Parts {
+    pub(super) goal: String,
+    pub(super) requirements: Vec<String>,
+    pub(super) design: Vec<String>,
+    pub(super) checks: Vec<String>,
+    pub(super) allowed: Vec<String>,
+    pub(super) done: Vec<String>,
+    pub(super) details: Vec<String>,
 }
 
-fn split_details(details: &[String]) -> Parts {
+pub(super) fn split_details(details: &[String]) -> Parts {
     static KEYED: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)^-\s+(goal|design|done when|validate|checks?|allowed|needs|model)\s*:\s*(.*)$").unwrap()
     });
@@ -149,7 +149,7 @@ fn status_of(s: StepStatus) -> Status {
 }
 
 /// The parent of a sub-step: "12a" belongs to "12" when the plan has a step 12.
-fn parent_number(number: &str) -> Option<&str> {
+pub(super) fn parent_number(number: &str) -> Option<&str> {
     let digits = number.trim_end_matches(|c: char| c.is_ascii_alphabetic());
     (digits.len() < number.len() && !digits.is_empty()).then_some(digits)
 }

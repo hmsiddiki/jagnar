@@ -21,7 +21,8 @@
 //!   part (goal, design, constraints, not doing, done when). The owner agrees each part, or says what to change and
 //!   sees it again; an agreed part is not asked again. When every part is agreed the brief is written to the plan
 //!   (`v2_plans.brief`) and the timeline says so. From then on only a plan change (`change.rs`) changes it.
-//! - **The steps are written within it** (`steps_prompt`): the planner's prompt (`planner.rs`) with the agreed brief.
+//! - **The steps are written within it** (`steps_prompt`): the planner's prompt (`slices.rs`) with the agreed brief;
+//!   `slices::write` asks for the steps, checks them and keeps them.
 //!
 //! No counters anywhere: the owner may talk, be asked again or change a part as often as he likes.
 
@@ -29,7 +30,6 @@ use super::change::BRIEF_PARTS;
 use super::checks;
 use super::db::{self, Brief, Decision, Res};
 use crate::plan::env::{ask_planner, MemoryUse, PlannerAsk, RunEnv};
-use crate::plan::planner;
 use crate::plan::routing::AgentModel;
 use crate::plan::turn::TurnSetup;
 use crate::store::{now, Db};
@@ -360,10 +360,10 @@ fn note(db: &Db, plan_id: i64, actor: &str, event: &str, reason: &str, data: Val
 
 // --- the plan agent -----------------------------------------------------------------------------------------------------
 
-fn ask_plan_agent(iv: &Interviewer, system: &str, title: &str, prompt: &str) -> Result<String, String> {
+pub(super) fn ask_plan_agent(iv: &Interviewer, system: &str, title: &str, prompt: &str) -> Result<String, String> {
     let (agent, model) = iv.setup.route(iv.model);
     let a = PlannerAsk {
-        prompt: format!("{system}\n\n{prompt}"),
+        prompt: if system.is_empty() { prompt.to_string() } else { format!("{system}\n\n{prompt}") },
         model,
         title: title.to_string(),
         agent: agent.clone(),
@@ -780,9 +780,10 @@ fn agree(db: &Db, plan_id: i64, s: &mut State) -> Result<Turn, String> {
     Ok(Turn::Agreed(t))
 }
 
-/// The planner's prompt (`planner.rs`) for the plan's steps, written within the agreed brief. Before the brief is
-/// agreed there is nothing to write steps from.
-pub fn steps_prompt(db: &Db, plan_id: i64, file: &str, models: &[AgentModel]) -> Result<String, String> {
+/// The planner's prompt for the plan's steps (`slices::planner_prompt`: thin end-to-end slices, numbered requirements,
+/// checks the runner runs itself), written within the agreed brief. Before the brief is agreed there is nothing to
+/// write steps from.
+pub fn steps_prompt(db: &Db, plan_id: i64, models: &[AgentModel]) -> Result<String, String> {
     let (request, s) = get(db, plan_id).map_err(e)?.ok_or("No brief interview was started for this plan.")?;
     if s.stage != "agreed" {
         return Err("The brief is not agreed yet; the steps are written after it.".into());
@@ -793,7 +794,7 @@ pub fn steps_prompt(db: &Db, plan_id: i64, file: &str, models: &[AgentModel]) ->
         request.trim(),
         brief_text(&brief)
     );
-    Ok(planner::planner_prompt(&request, file, models))
+    Ok(super::slices::planner_prompt(&request, models))
 }
 
 #[cfg(test)]
