@@ -1300,6 +1300,25 @@ fn pressed<'a>(act: &Value, seen: &'a Seen) -> Option<&'a crate::screen::Element
         .min_by_key(|e| e.rect.width as i64 * e.rect.height as i64)
 }
 
+/// The window an asked act is for, from the look before the question: the window of the part it presses, else the
+/// front window that is not Jagnar's own. Pressing Allow brings Jagnar forward; this one is put back in front first.
+pub fn work_window(acts: &[Value], seen: &Seen) -> Option<u64> {
+    let own = |w: &crate::screen::Window| w.app.to_lowercase().starts_with("jagnar");
+    if let Some(id) = acts
+        .iter()
+        .find_map(|a| pressed(a, seen))
+        .map(|e| e.window)
+        .filter(|id| seen.windows.iter().any(|w| w.id == *id && !own(w)))
+    {
+        return Some(id);
+    }
+    let others = || seen.windows.iter().filter(|w| !own(w) && !w.minimized);
+    others()
+        .find(|w| w.focused)
+        .or_else(|| others().next())
+        .map(|w| w.id)
+}
+
 pub fn pays(act: &Value, seen: &Seen) -> bool {
     if act["act"] != "click" {
         return false;
@@ -2077,6 +2096,29 @@ mod skill_runs {
     use crate::screen::{Element, Rect, Screen};
     use crate::skills::Skill;
     use std::sync::mpsc;
+
+    /// Pressing Allow brings Jagnar's window forward: the window put back in front is the one the asked act is for.
+    #[test]
+    fn the_window_an_asked_act_is_for_is_never_jagnars_own() {
+        let mut seen = look(vec![part("Register app", "button", false, false)]);
+        seen.windows[0].focused = false;
+        let mut own = seen.windows[0].clone();
+        own.id = 9;
+        own.app = "Jagnar".into();
+        own.focused = true;
+        seen.windows.insert(0, own);
+        let click = json!({"act": "click", "part": 0, "why": "sign_up"});
+        // The pressed part's window.
+        assert_eq!(work_window(std::slice::from_ref(&click), &seen), Some(1));
+        // A key press presses no part: the front window that is not Jagnar's.
+        let keys = json!({"act": "keys", "keys": "enter", "why": "send"});
+        assert_eq!(work_window(std::slice::from_ref(&keys), &seen), Some(1));
+        // A part in Jagnar's own window, or only Jagnar's window open: nothing to put back.
+        seen.elements[0].window = 9;
+        assert_eq!(work_window(std::slice::from_ref(&click), &seen), Some(1));
+        seen.windows.truncate(1);
+        assert_eq!(work_window(&[click], &seen), None);
+    }
 
     fn part(name: &str, role: &str, focused: bool, password: bool) -> Element {
         Element {

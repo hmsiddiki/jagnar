@@ -1044,6 +1044,11 @@ fn remember() {
     keep_awake(Duration::from_secs(5 * 60));
 }
 
+/// Forgets where Jagnar's last act left the pointer: the user's Allow for an asked act moved it to press Allow.
+pub fn forget() {
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 static AWAKE_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// Keeps the Mac awake and its screen on until `for_` from now (macOS's own `caffeinate`, which ends by itself).

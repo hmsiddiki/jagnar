@@ -854,6 +854,11 @@ fn remember(x: &X) {
     keep_awake(Duration::from_secs(5 * 60));
 }
 
+/// Forgets where Jagnar's last act left the pointer: the user's Allow for an asked act moved it to press Allow.
+pub fn forget() {
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 static AWAKE_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// Keeps the screen from blanking and locking itself until `for_` from now: the desktop's own inhibitor

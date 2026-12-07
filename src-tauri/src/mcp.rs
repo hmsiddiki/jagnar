@@ -887,6 +887,12 @@ impl Server {
             if !allowed {
                 return Err("Nothing was done: this act is asked first and the user's Allow did not come with it. Call screen_act again with that act alone, its \"why\" and \"say\": your question; Jagnar asks the user (Allow / Deny). A Deny means: do not do it.".into());
             }
+            // Pressing Allow moved the mouse and brought Jagnar forward: that is no taking over of the mouse, and the
+            // act's window goes back in front so the click lands there.
+            let _ = self.master_call(
+                "voice_act",
+                json!({"act": "allowed", "window": crate::screen_loop::work_window(&acts, &seen)}),
+            );
         }
         let mut done = Vec::new();
         if let Some(name) = args["earned"]
@@ -1559,6 +1565,75 @@ mod tests {
         let many = json!({"acts": vec![json!({"act": "keys", "keys": "tab"}); MAX_ACTS + 1]});
         let (text, err) = call(&mut server, "screen_act", many);
         assert!(err && text.contains("At most"), "{text}");
+    }
+
+    /// Live on the Mac (2026-12-08): pressing Allow moved the mouse, so the asked act was stopped as if the user took
+    /// it, and Jagnar's window, now in front, took the click. After the Allow the master forgets the pointer and puts
+    /// the act's window back in front, before the act.
+    #[test]
+    fn an_asked_act_after_the_users_allow_puts_its_window_back_first() {
+        use crate::screen::{Element, Rect, Seen, Window};
+        let dir = project();
+        let (master, calls) = fake_master(|cmd, args| match cmd {
+            "screen_approval_take" => Ok(json!(args["approved"] == "ok-1")),
+            "voice_act" => Ok(json!({"done": "ok"})),
+            _ => Err("unknown".into()),
+        });
+        let mut server = Server::new(dir.path())
+            .with_memory(crate::store::Db::open_in_memory().unwrap(), "p1")
+            .with_master(master.path());
+        let rect = Rect {
+            x: 100,
+            y: 100,
+            width: 80,
+            height: 20,
+        };
+        let win = |id: u64, app: &str, focused: bool| Window {
+            id,
+            title: app.into(),
+            app: app.into(),
+            pid: id as u32,
+            rect: rect.clone(),
+            focused,
+            minimized: false,
+            maximized: false,
+        };
+        server.last_look = Some(Seen {
+            screens: vec![],
+            windows: vec![win(9, "Jagnar", true), win(4, "Orion", false)],
+            elements: vec![Element {
+                window: 4,
+                role: "button".into(),
+                name: "Register app".into(),
+                value: String::new(),
+                state: None,
+                rect: rect.clone(),
+                enabled: true,
+                focused: false,
+                password: false,
+            }],
+            notes: vec![],
+        });
+        let act =
+            json!({"acts": [{"act": "click", "part": 0, "why": "sign_up"}], "say": "Register?"});
+        // No Allow: nothing reaches the screen.
+        let (text, err) = call(&mut server, "screen_act", act.clone());
+        assert!(err && text.starts_with("Nothing was done"), "{text}");
+        assert!(!calls.lock().unwrap().iter().any(|(c, _)| c == "voice_act"));
+        let mut allowed = act;
+        allowed["approved"] = json!("ok-1");
+        let (text, err) = call(&mut server, "screen_act", allowed);
+        assert!(!err, "{text}");
+        let acts: Vec<Value> = calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(c, _)| c == "voice_act")
+            .map(|(_, a)| a.clone())
+            .collect();
+        assert_eq!(acts.len(), 2, "{acts:?}");
+        assert_eq!(acts[0], json!({"act": "allowed", "window": 4}));
+        assert_eq!(acts[1]["act"], "click");
     }
     use super::*;
 

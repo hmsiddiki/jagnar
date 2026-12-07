@@ -272,6 +272,11 @@ pub fn parse_keys(keys: &str) -> Result<Vec<Chord>, String> {
 
 /// Does one act on this computer's screen.
 pub fn act(args: &Value) -> Result<Value, String> {
+    if args["act"] == "allowed" {
+        return allowed(args["window"].as_u64(), &mut imp::forget, &mut |a| {
+            imp::act(a)
+        });
+    }
     let a: Act = serde_json::from_value(args.clone()).map_err(|e| format!("Not an act: {e}"))?;
     if let Act::Open { what, target } = &a {
         return match what.as_str() {
@@ -285,6 +290,34 @@ pub fn act(args: &Value) -> Result<Value, String> {
         .map(|d| json!({"done": d}));
     }
     imp::act(&a)
+}
+
+/// The user just pressed Allow for an asked act (`{"act": "allowed", "window": id}`, sent before that act). Pressing
+/// Allow moved the mouse and brought Jagnar's window forward: the pointer's last place is forgotten, so the act is not
+/// stopped as if the user took the mouse, and the window the act is for (from the last look) is put in front again,
+/// so a click lands on it and not on Jagnar.
+fn allowed(
+    window: Option<u64>,
+    forget: &mut dyn FnMut(),
+    act: &mut dyn FnMut(&Act) -> Result<Value, String>,
+) -> Result<Value, String> {
+    forget();
+    let mut said = "The user's Allow: the pointer's last place is forgotten.".to_string();
+    if let Some(id) = window {
+        let focus = Act::Window {
+            id,
+            action: "focus".into(),
+            x: None,
+            y: None,
+            width: None,
+            height: None,
+        };
+        match act(&focus) {
+            Ok(_) => said.push_str(" The window the act is for is in front again."),
+            Err(e) => said.push_str(&format!(" That window could not be put in front: {e}")),
+        }
+    }
+    Ok(json!({"done": said}))
 }
 
 #[cfg(all(windows, feature = "desktop"))]
@@ -340,6 +373,11 @@ mod imp {
     fn remember() {
         *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((cursor(), Instant::now()));
         keep_awake(AWAKE_AFTER_ACT);
+    }
+
+    /// Forgets where Jagnar's last act left the pointer: the user's Allow for an asked act moved it to press Allow.
+    pub fn forget() {
+        *LAST.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     /// While Jagnar works the screen must not lock itself (Windows keeps every program off the lock screen, so a job
@@ -788,12 +826,12 @@ mod imp {
 
 #[cfg(all(target_os = "macos", feature = "desktop"))]
 mod imp {
-    pub use crate::screen_mac::act;
+    pub use crate::screen_mac::{act, forget};
 }
 
 #[cfg(all(target_os = "linux", feature = "desktop"))]
 mod imp {
-    pub use crate::screen_linux::act;
+    pub use crate::screen_linux::{act, forget};
 }
 
 #[cfg(not(any(
@@ -808,6 +846,8 @@ mod imp {
     pub fn act(_: &Act) -> Result<Value, String> {
         Err("This Jagnar has no screen to use (a server without a desktop).".into())
     }
+
+    pub fn forget() {}
 }
 
 #[cfg(test)]
@@ -817,6 +857,35 @@ mod tests {
 
     fn act_of(v: Value) -> Act {
         serde_json::from_value(v).unwrap()
+    }
+
+    /// The user's Allow moved the mouse: the pointer's last place is forgotten and the act's window put in front.
+    #[test]
+    fn the_users_allow_is_no_taking_of_the_mouse() {
+        let mut forgot = 0;
+        let mut done: Vec<Act> = Vec::new();
+        let v = allowed(Some(7), &mut || forgot += 1, &mut |a| {
+            done.push(a.clone());
+            Ok(json!({"done": "in front"}))
+        })
+        .unwrap();
+        assert_eq!(forgot, 1);
+        assert_eq!(
+            done,
+            vec![act_of(json!({"act": "window", "id": 7, "do": "focus"}))]
+        );
+        assert!(v["done"].as_str().unwrap().contains("in front again"));
+        // No window known: only forgotten. A window that cannot come forward is said, and the act still goes on.
+        let mut forgot = 0;
+        allowed(None, &mut || forgot += 1, &mut |_| panic!("no act")).unwrap();
+        assert_eq!(forgot, 1);
+        let v = allowed(Some(7), &mut || {}, &mut |_| Err("gone".into())).unwrap();
+        assert!(
+            v["done"]
+                .as_str()
+                .unwrap()
+                .contains("could not be put in front: gone")
+        );
     }
 
     /// Step 7 with a fake clock: two tries 30 s apart, each only with a still mouse, then the stop.
