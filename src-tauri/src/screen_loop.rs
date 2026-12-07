@@ -1252,14 +1252,29 @@ pub(crate) fn sign_in_text(
 
 /// Whether an act presses something that pays (a payment is the owner's own press). The model names it ("why":
 /// "pay"); this catches a pay button pressed without asking. It only ever stops an act, never allows one.
+/// The part a click presses: its numbered part, or the smallest part under its place on the picture (screen, x,
+/// y). The checks that stop a press read its name from here, so a press by place is stopped like one by number.
+fn pressed<'a>(act: &Value, seen: &'a Seen) -> Option<&'a crate::screen::Element> {
+    if let Some(n) = act["part"].as_u64() {
+        return seen.elements.get(n as usize);
+    }
+    let (px, py) = (act["x"].as_f64()?, act["y"].as_f64()?);
+    let screen = act["screen"].as_u64().unwrap_or(0) as usize;
+    let (x, y) = to_real(seen, screen, px, py).ok()?;
+    seen.elements
+        .iter()
+        .filter(|e| {
+            let r = &e.rect;
+            x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height
+        })
+        .min_by_key(|e| e.rect.width as i64 * e.rect.height as i64)
+}
+
 pub fn pays(act: &Value, seen: &Seen) -> bool {
     if act["act"] != "click" {
         return false;
     }
-    let Some(e) = act["part"]
-        .as_u64()
-        .and_then(|n| seen.elements.get(n as usize))
-    else {
+    let Some(e) = pressed(act, seen) else {
         return false;
     };
     let name = e.name.to_lowercase();
@@ -1303,9 +1318,7 @@ pub fn presses_asked(act: &Value, seen: &Seen) -> Option<&'static str> {
     if act["act"] != "click" {
         return None;
     }
-    let e = act["part"]
-        .as_u64()
-        .and_then(|n| seen.elements.get(n as usize))?;
+    let e = pressed(act, seen)?;
     let name = e.name.to_lowercase();
     let words: Vec<&str> = name
         .split(|c: char| !c.is_alphanumeric())
@@ -1331,8 +1344,7 @@ pub fn presses_asked(act: &Value, seen: &Seen) -> Option<&'static str> {
 /// What the job says when it reached a payment (never the model's own question, which may offer to press it).
 pub fn payment_stop(act: Option<&Value>, seen: &Seen) -> String {
     let button = act
-        .and_then(|a| a["part"].as_u64())
-        .and_then(|n| seen.elements.get(n as usize))
+        .and_then(|a| pressed(a, seen))
         .map(|e| e.name.trim().to_string())
         .filter(|n| !n.is_empty());
     match button {
@@ -2128,6 +2140,34 @@ mod skill_runs {
         );
         assert_eq!(acts.len(), 1, "only Send list was pressed: {acts:?}");
         assert!(end["say"].as_str().unwrap().contains("payment"));
+    }
+
+    // Live run on the Mac 2026-12-07: a chat pressed "Place order" by its place on the picture (screen, x, y) and
+    // the payment check, which only read numbered parts, let it through to an Allow card.
+    #[test]
+    fn a_press_by_place_is_known_by_the_part_under_it() {
+        let at = |name: &str, x: i32, y: i32, width: i32, height: i32| {
+            let mut e = part(name, "button", false, false);
+            e.rect = Rect { x, y, width, height };
+            e
+        };
+        let mut s = look(vec![
+            at("Test Shop", 0, 0, 1000, 800),
+            at("Place order", 400, 300, 120, 30),
+            at("Send", 600, 300, 60, 30),
+            at("Help", 700, 300, 60, 30),
+        ]);
+        s.elements[0].role = "document".into();
+        // The picture is half size: picture 230,157 is the screen point 460,314, inside Place order.
+        s.screens[0].scale = 0.5;
+        let click = |x: f64, y: f64| json!({"act": "click", "screen": 0, "x": x, "y": y});
+        assert!(pays(&click(230.0, 157.0), &s));
+        assert!(payment_stop(Some(&click(230.0, 157.0)), &s).contains("\"Place order\""));
+        assert_eq!(presses_asked(&click(315.0, 157.0), &s), Some("send"));
+        assert!(!pays(&click(365.0, 157.0), &s));
+        assert_eq!(presses_asked(&click(365.0, 157.0), &s), None);
+        // Outside every button: only the page is under it.
+        assert!(!pays(&click(50.0, 50.0), &s));
     }
 
     #[test]
