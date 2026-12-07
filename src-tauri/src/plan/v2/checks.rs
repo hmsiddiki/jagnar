@@ -98,7 +98,7 @@ pub fn tail(text: &str, max: usize) -> String {
 }
 
 /// Values of the project's secrets are never shown: each is replaced by its name.
-fn hide(text: &str, vars: &[(String, String)]) -> String {
+pub fn hide(text: &str, vars: &[(String, String)]) -> String {
     let mut t = text.to_string();
     for (k, v) in vars {
         if v.len() >= 6 {

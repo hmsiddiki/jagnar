@@ -2,6 +2,7 @@
 //! only a view; each step is a contract the runner checks itself; agents report through runner tools; one grants
 //! table, one timeline per run. Built beside v1 (`run.rs`), which stays the default until the switch-over.
 
+pub mod baseline;
 pub mod checks;
 pub mod commands;
 pub mod db;

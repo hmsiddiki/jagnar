@@ -23,7 +23,7 @@ fn re(s: &str) -> Regex {
 }
 
 /// Output with terminal colours taken out.
-fn plain(output: &str) -> String {
+pub fn plain(output: &str) -> String {
     static ANSI: LazyLock<Regex> = LazyLock::new(|| re(r"\x1b\[[0-9;?]*[A-Za-z]"));
     ANSI.replace_all(output, "").to_string()
 }

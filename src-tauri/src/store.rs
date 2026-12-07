@@ -471,6 +471,29 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              COMMIT;",
         )?;
     }
+    if version < 17 {
+        // Runner v2 clean start (plan/v2/baseline.rs): what the project's tests and static checks showed before
+        // step 1 of a run, per test or per issue, so a later step is blamed only for what it broke.
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE v2_clean_start (
+                 id INTEGER PRIMARY KEY,
+                 plan_id INTEGER NOT NULL REFERENCES v2_plans(id) ON DELETE CASCADE,
+                 run_id TEXT NOT NULL,
+                 kind TEXT NOT NULL,
+                 command TEXT NOT NULL,
+                 exit_ok INTEGER NOT NULL,
+                 ran INTEGER,
+                 failed INTEGER,
+                 items TEXT NOT NULL,
+                 tail TEXT NOT NULL,
+                 created_at INTEGER NOT NULL
+             );
+             CREATE INDEX v2_clean_start_run ON v2_clean_start (run_id);
+             PRAGMA user_version = 17;
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -493,7 +516,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 16);
+        assert_eq!(version, 17);
         migrate(&conn).unwrap();
         let tables: i64 = conn
             .query_row(
