@@ -3,11 +3,22 @@
    * Runner v2's card in the Inbox and on the run screen (PLAN-RUNNER-V2 step 29b): a blocker answered with what it
    * offers (a picked answer becomes its card, the confirm applies it, a secret goes to the credential store only), or
    * a plan change confirmed or left. Typed words are read by their meaning on the master. The first answer anywhere
-   * counts; a settled card leaves the Inbox by itself.
+   * counts; a settled card leaves the Inbox by itself. A blocker's words and "Do it here" go to its chat (step 29c),
+   * and an answer that grants the screen starts the chat's attempt on the screen by itself.
    */
   import PlainText from "./PlainText.svelte";
   import { inbox, type InboxItem } from "$lib/stores/inbox.svelte";
-  import { v2Args, v2Project, v2Settled, v2WordsAct, type V2Act, type V2Form } from "$lib/plan/v2Card";
+  import {
+    v2Args,
+    v2ChatAfter,
+    v2ChatArgs,
+    v2Project,
+    v2Settled,
+    v2WordsAct,
+    type V2Act,
+    type V2ChatAsk,
+    type V2Form,
+  } from "$lib/plan/v2Card";
 
   let { item, form, onopen }: { item: InboxItem; form: V2Form; onopen?: (item: InboxItem) => void } = $props();
 
@@ -31,6 +42,8 @@
         note = r.text;
         if (a === "secret") secret = "";
         if (v2Settled(r) || a === "reply" || a === "say") words = "";
+        const next = v2ChatAfter(r);
+        if (next) await chat(next);
       }
     } catch (e) {
       failed = String(e);
@@ -38,10 +51,40 @@
     busy = false;
   }
 
+  /** The blocker's chat: the owner's words, or the step done here. */
+  async function chat(ask: V2ChatAsk) {
+    if (form.type !== "blocker") return;
+    const r = await inbox.chatV2(item, v2ChatArgs(projectId, form, ask));
+    if (r === null) failed = "Its computer is not connected now.";
+    else {
+      note = note && ask.screen ? `${note}\n${r.text}` : r.text;
+      if (ask.words) words = "";
+    }
+  }
+
+  async function talk(ask: V2ChatAsk) {
+    if (busy) return;
+    busy = true;
+    failed = "";
+    try {
+      await chat(ask);
+    } catch (e) {
+      failed = String(e);
+    }
+    busy = false;
+  }
+
+  function send() {
+    const w = words.trim();
+    if (!w) return;
+    if (form.type === "blocker") void talk({ words: w });
+    else void act(v2WordsAct(form), { words: w });
+  }
+
   function keydown(e: KeyboardEvent) {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing && words.trim()) {
       e.preventDefault();
-      void act(v2WordsAct(form), { words: words.trim() });
+      send();
     }
   }
 </script>
@@ -78,12 +121,7 @@
     title="Enter sends, Shift+Enter starts a new line"></textarea>
   <div class="choices">
     {#if words.trim()}
-      <button
-        type="button"
-        class="primary"
-        disabled={busy}
-        onclick={() => act(v2WordsAct(form), { words: words.trim() })}>Send</button
-      >
+      <button type="button" class="primary" disabled={busy} onclick={send}>Send</button>
     {/if}
     {#if waiting || form.type === "plan_change"}
       <button type="button" class:primary={!words.trim()} disabled={busy} onclick={() => act("confirm")}>Confirm</button
@@ -99,6 +137,12 @@
           >
         {/if}
       {/each}
+      <button
+        type="button"
+        disabled={busy}
+        title="The step's chat works on it here, as the step's next attempt"
+        onclick={() => talk({ doHere: true, words: words.trim() })}>Do it here</button
+      >
     {/if}
     {#if item.open && onopen}
       <button type="button" class="link" onclick={() => onopen?.(item)}>{item.open.label}</button>

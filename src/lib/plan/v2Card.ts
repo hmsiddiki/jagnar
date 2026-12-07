@@ -2,6 +2,8 @@
  * Runner v2's cards in the Inbox (PLAN-RUNNER-V2 step 29b): a blocker's item and a plan change's item carry a form of
  * their own (`type` "blocker" or "plan_change", made by plan/v2/blockers.rs and plan/v2/change.rs). They are answered
  * through the master's `plan_run_v2_answer`, so the answer acts on the run; a plain `inbox_answer` is refused for them.
+ * A blocker's typed words and "do it here" go to its chat (`plan_run_v2_chat`, step 29c), which works as the step's
+ * next attempt on the project's run handle.
  */
 import type { InboxItem } from "$lib/stores/inbox.svelte";
 
@@ -30,7 +32,7 @@ export type V2Act = "choose" | "confirm" | "reply" | "secret" | "leave" | "say";
 
 /** What the master answered. */
 export interface V2Reply {
-  kind: "card" | "ask" | "declined" | "resolved" | "do_here" | "talk" | "applied" | "left";
+  kind: "card" | "ask" | "declined" | "resolved" | "do_here" | "talk" | "applied" | "left" | "started";
   text: string;
 }
 
@@ -76,5 +78,27 @@ export function v2Args(
 /** The card is settled: its item goes away by itself. */
 export const v2Settled = (r: V2Reply) => ["resolved", "applied", "left", "do_here"].includes(r.kind);
 
-/** What the owner's typed words do on this card: a blocker reads them as its answer, a plan change as words about it. */
+/** What the owner's typed words do on a plan change: words about it. (A blocker's words go to its chat.) */
 export const v2WordsAct = (form: V2Form): V2Act => (form.type === "blocker" ? "reply" : "say");
+
+/** What the blocker's chat is asked: the owner's words, or "do it here" (with `screen` when the screen was granted). */
+export interface V2ChatAsk {
+  words?: string;
+  doHere?: boolean;
+  screen?: boolean;
+}
+
+/** The arguments of `plan_run_v2_chat` for a blocker. */
+export function v2ChatArgs(projectId: string, form: V2BlockerForm, ask: V2ChatAsk): Record<string, unknown> {
+  return {
+    projectId,
+    blockerId: form.blockerId,
+    words: ask.words ?? "",
+    doHere: !!ask.doHere,
+    screen: !!ask.screen,
+  };
+}
+
+/** An answer that granted the screen ("do_here"): the chat then does the step here, on the screen, by itself. */
+export const v2ChatAfter = (r: V2Reply): V2ChatAsk | null =>
+  r.kind === "do_here" ? { doHere: true, screen: true } : null;

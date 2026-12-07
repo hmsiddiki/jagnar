@@ -255,7 +255,7 @@ impl Master {
         }
     }
 
-    fn me(&self) -> Result<Arc<Master>, String> {
+    pub(super) fn me(&self) -> Result<Arc<Master>, String> {
         self.me
             .get()
             .and_then(std::sync::Weak::upgrade)
@@ -670,6 +670,9 @@ impl Master {
             }
             // Runner v2's blocker and plan change cards answered so the answer acts on the run (master_v2_answer.rs).
             "plan_run_v2_answer" => self.v2_answer(&pid, args),
+            // A blocker's chat (talk, an answer by meaning, "do it here") on the project's run handle; while a run is
+            // going the words are read as an answer only (master_v2_answer.rs).
+            "plan_run_v2_chat" => self.v2_chat(&pid, args, stream),
             // Runner v2's end report (plan/v2/report.rs) of the plan's newest run (or `runId`), and the owner's end
             // choice: apply the copy, open a PR (only when the project has a GitHub remote and gh works here) or keep.
             // The choice is written into the run's timeline. A plan with no v2 rows answers {"plan": false}.
@@ -760,7 +763,7 @@ pub(super) fn runner_v2_on(db: &crate::store::Db) -> bool {
 
 /// Where a v2 run works: the project (or its copy, with the real project beside it), the master's database file and
 /// program for the runner tools, and the project's secrets for the checks.
-fn v2_place(env: &CoreEnv<'_>, copy_id: Option<String>) -> crate::plan::v2::start::Place {
+pub(super) fn v2_place(env: &CoreEnv<'_>, copy_id: Option<String>) -> crate::plan::v2::start::Place {
     let db_file = env.db.conn().path().map(std::path::PathBuf::from).unwrap_or_default();
     crate::plan::v2::start::Place {
         root: std::path::PathBuf::from(&env.project.path),
@@ -774,7 +777,7 @@ fn v2_place(env: &CoreEnv<'_>, copy_id: Option<String>) -> crate::plan::v2::star
 
 /// Copy-first (the run's own option, never the default): the copy is made beside the project and the run's world
 /// becomes the copy; the real project keeps the return point. Answers the copy's id.
-fn copy_first_start(
+pub(super) fn copy_first_start(
     env: &mut CoreEnv<'_>,
     setup: &mut crate::plan::run::RunSetup,
 ) -> Result<Option<String>, String> {

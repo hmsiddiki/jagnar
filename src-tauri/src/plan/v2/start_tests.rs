@@ -30,7 +30,12 @@ fn world() -> World {
 fn world_in(dir: tempfile::TempDir, root: PathBuf) -> World {
     let env = FakeEnv::new();
     env.put("PLAN.md", PLAN);
-    World { _dir: dir, root, db: Db::open_in_memory().unwrap(), env: Arc::new(env) }
+    World {
+        _dir: dir,
+        root,
+        db: Db::open_in_memory().unwrap(),
+        env: Arc::new(env),
+    }
 }
 
 pub(crate) fn setup() -> RunSetup {
@@ -45,11 +50,21 @@ pub(crate) fn setup() -> RunSetup {
 }
 
 fn place(w: &World) -> Place {
-    Place { root: w.root.clone(), db_file: w.root.join("jagnar.db"), exe: PathBuf::from("/bin/jagnar"), ..Default::default() }
+    Place {
+        root: w.root.clone(),
+        db_file: w.root.join("jagnar.db"),
+        exe: PathBuf::from("/bin/jagnar"),
+        ..Default::default()
+    }
 }
 
 /// The agent writes `<step>.txt` and calls step_ready; `at_work` runs first (the owner acting during the turn).
-pub(crate) fn agent(db: &Db, root: &Path, env: &FakeEnv, at_work: impl Fn(&Step) + Send + Sync + 'static) {
+pub(crate) fn agent(
+    db: &Db,
+    root: &Path,
+    env: &FakeEnv,
+    at_work: impl Fn(&Step) + Send + Sync + 'static,
+) {
     let (db, root) = (db.clone(), root.to_path_buf());
     env.set_agent(move |call| {
         if call.mode == "plan" {
@@ -70,7 +85,11 @@ pub(crate) fn agent(db: &Db, root: &Path, env: &FakeEnv, at_work: impl Fn(&Step)
 
 fn imported_lines(db: &Db) -> usize {
     let plan = db::plan_find(db, "p1", "PLAN.md").unwrap().unwrap();
-    db::timeline(db, plan.id, 0).unwrap().iter().filter(|e| e.event == IMPORTED_EVENT).count()
+    db::timeline(db, plan.id, 0)
+        .unwrap()
+        .iter()
+        .filter(|e| e.event == IMPORTED_EVENT)
+        .count()
 }
 
 #[test]
@@ -82,7 +101,9 @@ fn a_markdown_plan_is_imported_once_and_runs_to_the_end_on_the_run_handle() {
     let sessions: Arc<Mutex<usize>> = Arc::default();
     let (s1, s2) = (seen.clone(), sessions.clone());
     sh.listen(
-        Some(Arc::new(move |r: &PlanRun| s1.lock().unwrap().push(r.status))),
+        Some(Arc::new(move |r: &PlanRun| {
+            s1.lock().unwrap().push(r.status)
+        })),
         Some(Arc::new(move |e: &AgentEvent| {
             if matches!(e, AgentEvent::Session { .. }) {
                 *s2.lock().unwrap() += 1;
@@ -92,26 +113,44 @@ fn a_markdown_plan_is_imported_once_and_runs_to_the_end_on_the_run_handle() {
     let run = run_v2(&w.db, w.env.as_ref(), &sh, setup(), place(&w)).unwrap();
 
     assert_eq!(run.status, RunStatus::Done, "{}", run.message);
-    assert_eq!(run.steps.iter().map(|s| (s.number.clone().unwrap(), s.status)).collect::<Vec<_>>(), vec![
-        ("1".to_string(), RunStepStatus::Done),
-        ("2".to_string(), RunStepStatus::Done)
-    ]);
+    assert_eq!(
+        run.steps
+            .iter()
+            .map(|s| (s.number.clone().unwrap(), s.status))
+            .collect::<Vec<_>>(),
+        vec![
+            ("1".to_string(), RunStepStatus::Done),
+            ("2".to_string(), RunStepStatus::Done)
+        ]
+    );
     assert!(run.ended_at.is_some());
     // The window saw it running first, then how it ended; the handle shows the end.
     let seen = seen.lock().unwrap().clone();
     assert_eq!(seen.first(), Some(&RunStatus::Running));
     assert_eq!(seen.last(), Some(&RunStatus::Done));
     assert_eq!(sh.run().unwrap().status, RunStatus::Done);
-    assert!(*sessions.lock().unwrap() > 0, "the step sessions' events go to the run's forward path");
+    assert!(
+        *sessions.lock().unwrap() > 0,
+        "the step sessions' events go to the run's forward path"
+    );
     // Kept as a run record (the phone and a restarted window read it), under the v2 run's id.
-    let rec = w.env.runs().into_iter().find(|r| r.id == run.id).expect("a run record");
+    let rec = w
+        .env
+        .runs()
+        .into_iter()
+        .find(|r| r.id == run.id)
+        .expect("a run record");
     assert_eq!(rec.status, "done");
     let plan = db::plan_find(&w.db, "p1", "PLAN.md").unwrap().unwrap();
-    assert_eq!(screen::newest_run(&w.db, plan.id).unwrap().unwrap().id, run.id);
+    assert_eq!(
+        screen::newest_run(&w.db, plan.id).unwrap().unwrap().id,
+        run.id
+    );
     assert_eq!(imported_lines(&w.db), 1);
 
     // A second start takes the v2 plan as it is: no second import, even when the Markdown file says otherwise now.
-    w.env.put("PLAN.md", "# Test plan\n\n- [ ] **9. Something else**\n");
+    w.env
+        .put("PLAN.md", "# Test plan\n\n- [ ] **9. Something else**\n");
     let again = run_v2(&w.db, w.env.as_ref(), &sh, setup(), place(&w)).unwrap();
     assert_eq!(again.status, RunStatus::Done);
     assert!(again.steps.is_empty(), "every step was done already");
@@ -128,7 +167,11 @@ fn stop_on_the_run_handle_stops_a_v2_run() {
     let run = run_v2(&w.db, w.env.as_ref(), &sh, setup(), place(&w)).unwrap();
 
     assert_eq!(run.status, RunStatus::Stopped, "{}", run.message);
-    assert!(run.steps.iter().any(|s| s.status != RunStepStatus::Done), "{:?}", run.steps);
+    assert!(
+        run.steps.iter().any(|s| s.status != RunStepStatus::Done),
+        "{:?}",
+        run.steps
+    );
     assert_eq!(sh.run().unwrap().status, RunStatus::Stopped);
 }
 
@@ -153,7 +196,14 @@ fn pause_on_the_run_handle_pauses_a_v2_run() {
 fn an_agent_that_is_not_here_stops_the_start_before_anything_is_imported() {
     let w = world();
     *w.env.missing_agent.lock().unwrap() = Some("Claude Code is not installed here.".into());
-    let e = run_v2(&w.db, w.env.as_ref(), &Shared::default(), setup(), place(&w)).unwrap_err();
+    let e = run_v2(
+        &w.db,
+        w.env.as_ref(),
+        &Shared::default(),
+        setup(),
+        place(&w),
+    )
+    .unwrap_err();
     assert!(e.contains("not installed"), "{e}");
     assert!(db::plan_find(&w.db, "p1", "PLAN.md").unwrap().is_none());
 }
@@ -184,19 +234,34 @@ fn a_copy_first_v2_run_leaves_the_copy_for_the_owners_choice_in_the_report() {
     let run = run_v2(&w.db, w.env.as_ref(), &Shared::default(), setup(), p).unwrap();
 
     assert_eq!(run.status, RunStatus::Done, "{}", run.message);
-    assert_eq!(run.options.copy_id.as_deref(), Some(copy_id.as_str()), "the next start goes on in this copy");
+    assert_eq!(
+        run.options.copy_id.as_deref(),
+        Some(copy_id.as_str()),
+        "the next start goes on in this copy"
+    );
     // Every step is done, and still nothing reached the project: the copy waits for the owner's choice.
     assert!(w.root.join("1.txt").exists() && w.root.join("2.txt").exists());
     assert!(!real.join("1.txt").exists());
     assert_eq!(crate::copy_first::load(&copy_id).unwrap().status, "working");
     let key = format!("copy:{copy_id}");
-    let item = w.env.inbox().into_iter().find(|i| i.key.as_deref() == Some(key.as_str())).expect("an Inbox item");
+    let item = w
+        .env
+        .inbox()
+        .into_iter()
+        .find(|i| i.key.as_deref() == Some(key.as_str()))
+        .expect("an Inbox item");
     assert!(item.text.contains("not applied by itself"), "{}", item.text);
 
     // The end report offers the choice; applying it puts the work into the project.
     let plan = db::plan_find(&w.db, "p1", "PLAN.md").unwrap().unwrap();
-    let r = report::report(&w.db, plan.id, Some(&run.id), &real, &NoForge).unwrap().unwrap();
-    assert!(r.end.choices.iter().any(|c| c.id == "apply"), "{:?}", r.end.choices);
+    let r = report::report(&w.db, plan.id, Some(&run.id), &real, &NoForge)
+        .unwrap()
+        .unwrap();
+    assert!(
+        r.end.choices.iter().any(|c| c.id == "apply"),
+        "{:?}",
+        r.end.choices
+    );
     report::choose(&w.db, plan.id, &run.id, "apply", &real, &NoForge).unwrap();
     assert!(real.join("1.txt").exists() && real.join("2.txt").exists());
 }
@@ -215,7 +280,10 @@ fn the_run_settings_come_from_the_start_and_the_end_reads_as_a_run_status() {
         ..Default::default()
     };
     let cfg = config(&s, &p, "r1", "# Plan\n");
-    assert_eq!((cfg.model.as_str(), cfg.mode.as_str(), cfg.run_id.as_str()), ("chosen-model", "acceptEdits", "r1"));
+    assert_eq!(
+        (cfg.model.as_str(), cfg.mode.as_str(), cfg.run_id.as_str()),
+        ("chosen-model", "acceptEdits", "r1")
+    );
     assert!(cfg.setup.ruled, "the step sessions are under the run rules");
     assert_eq!(cfg.setup.provider, "claude-code");
     assert_eq!(cfg.copy_id.as_deref(), Some("c1"));
@@ -226,9 +294,119 @@ fn the_run_settings_come_from_the_start_and_the_end_reads_as_a_run_status() {
     s.options.model = None;
     assert_eq!(config(&s, &p, "r1", "").model, "test-model");
 
-    let end = |status: &str| status_of(&RunReport { status: status.into(), ..Default::default() });
+    let end = |status: &str| {
+        status_of(&RunReport {
+            status: status.into(),
+            ..Default::default()
+        })
+    };
     assert_eq!(end("finished"), RunStatus::Done);
     assert_eq!(end("waiting"), RunStatus::NeedsYou);
     assert_eq!(end("stopped"), RunStatus::Stopped);
     assert_eq!(end("paused"), RunStatus::Paused);
+}
+
+// --- step 29c: the blocker's chat on the run handle ------------------------------------------------------------------
+
+#[test]
+fn do_it_here_runs_one_attempt_on_the_run_handle_and_the_runners_check_resolves_the_blocker() {
+    let w = world();
+    // The run: step 1 raises a blocker the first time it is at work; later the step is done in its chat.
+    let (db, root) = (w.db.clone(), w.root.clone());
+    let blocked = Arc::new(Mutex::new(false));
+    let b2 = blocked.clone();
+    w.env.set_agent(move |call| {
+        if call.mode == "plan" {
+            return AgentReply { cost: Some(0.0), ..Default::default() };
+        }
+        let plan = db::plan_find(&db, "p1", "PLAN.md").unwrap().unwrap();
+        let step = db::steps(&db, plan.id).unwrap().into_iter().find(|s| s.status == Status::Working).expect("a step at work");
+        let run_id = screen::newest_run(&db, plan.id).unwrap().unwrap().id;
+        let t = RunTools::new(db.clone(), &root, &run_id, step.id, call.session_id).unwrap();
+        let mut once = b2.lock().unwrap();
+        if step.number == "1" && !*once {
+            *once = true;
+            t.run_tool("step_blocked", &json!({"kind": "owner_action", "need": "turn on the test switch", "tried": "the switch is outside the project", "steps": ["open the test panel", "click the switch"]}))
+                .unwrap();
+            return AgentReply { result: Some("Blocked.".into()), ..Default::default() };
+        }
+        std::fs::write(root.join(format!("{}.txt", step.number)), "done\n").unwrap();
+        t.run_tool("step_ready", &json!({"summary": "wrote the file", "claims": [{"claim": "file written", "proof": "check"}]}))
+            .unwrap();
+        AgentReply::default()
+    });
+    let sh = Shared::default();
+    let first = run_v2(&w.db, w.env.as_ref(), &sh, setup(), place(&w)).unwrap();
+    assert_eq!(first.status, RunStatus::NeedsYou, "{}", first.message);
+    let plan = db::plan_find(&w.db, "p1", "PLAN.md").unwrap().unwrap();
+    let b = db::blockers_open(&w.db, plan.id)
+        .unwrap()
+        .pop()
+        .expect("an open blocker");
+    assert_eq!(b.run_id.as_deref(), Some(first.id.as_str()));
+
+    let seen: Arc<Mutex<Vec<RunStatus>>> = Arc::default();
+    let s1 = seen.clone();
+    sh.listen(
+        Some(Arc::new(move |r: &PlanRun| {
+            s1.lock().unwrap().push(r.status)
+        })),
+        None,
+    );
+    let ask = ChatAsk::DoHere {
+        words: "the switch is on now".into(),
+        screen: false,
+    };
+    let chat = chat_v2(&w.db, w.env.as_ref(), &sh, setup(), place(&w), b.id, ask).unwrap();
+
+    assert_eq!(chat.status, RunStatus::Done, "{}", chat.message);
+    assert_eq!(chat.steps.len(), 1, "the chat's record lists its one step");
+    assert!(
+        seen.lock().unwrap().contains(&RunStatus::Running),
+        "the window saw it at work"
+    );
+    assert_eq!(db::blocker_get(&w.db, b.id).unwrap().status, "resolved");
+    let step = db::steps(&w.db, plan.id)
+        .unwrap()
+        .into_iter()
+        .find(|s| s.number == "1")
+        .unwrap();
+    assert_eq!(step.status, Status::Done);
+    // The chat's lines are in the blocker's run, not a run of their own.
+    let lines = db::timeline(&w.db, plan.id, 0).unwrap();
+    let said = lines
+        .iter()
+        .find(|e| e.event == super::super::chat::OWNER_EVENT)
+        .expect("the owner's words are kept");
+    assert_eq!(said.run_id.as_deref(), Some(first.id.as_str()));
+    assert_eq!(
+        screen::newest_run(&w.db, plan.id).unwrap().unwrap().id,
+        first.id
+    );
+    assert!(
+        w.env
+            .runs()
+            .iter()
+            .any(|r| r.id == chat.id && r.status == "done"),
+        "kept as a run record"
+    );
+}
+
+#[test]
+fn the_chat_of_a_closed_blocker_does_not_start() {
+    let w = world();
+    agent(&w.db, &w.root, &w.env, |_| {});
+    let sh = Shared::default();
+    run_v2(&w.db, w.env.as_ref(), &sh, setup(), place(&w)).unwrap();
+    let err = chat_v2(
+        &w.db,
+        w.env.as_ref(),
+        &sh,
+        setup(),
+        place(&w),
+        999,
+        ChatAsk::Say("hello".into()),
+    )
+    .unwrap_err();
+    assert!(err.contains("999"), "{err}");
 }

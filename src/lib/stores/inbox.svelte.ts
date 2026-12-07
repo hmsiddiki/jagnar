@@ -319,6 +319,16 @@ class InboxStore {
     return this.#call<V2Reply>(item.master ?? null, "plan_run_v2_answer", args);
   }
 
+  /**
+   * A runner v2 blocker's chat (PLAN-RUNNER-V2 29c) on the master that has it: the owner's words, or "do it here".
+   * The master runs it on the project's run handle (or reads the words as an answer while a run is going). Null when
+   * its machine is not connected now.
+   */
+  async chatV2(item: InboxItem, args: Record<string, unknown>): Promise<V2Reply | null> {
+    if (!this.#live(item.id)) return null;
+    return this.#call<V2Reply>(item.master ?? null, "plan_run_v2_chat", args);
+  }
+
   /** The run panel answered a question: it closes everywhere (the run panel keeps the answer itself). */
   answerKey(key: string, answer: InboxAnswer): void {
     void callThisPc("inbox_answer", { key, answer }).catch(() => {});

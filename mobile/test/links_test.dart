@@ -46,6 +46,7 @@ class FakeCore {
 
   /// plan_run_v2_answer: what the master answers (unset: a card to confirm).
   Object? Function(Map<String, dynamic> args)? v2Answer;
+  Object? Function(Map<String, dynamic> args)? v2Chat;
 
   /// plan_run_v2_screen by plan file (unset: not a v2 plan), and plan_run_v2_timeline's lines by plan file (the
   /// lines after the asked id are given).
@@ -97,6 +98,10 @@ class FakeCore {
         'inbox_answer' => jsonEncode(_answer(id, jsonDecode(args) as Map<String, dynamic>)),
         'plan_run_v2_answer' => jsonEncode(
           v2Answer?.call(jsonDecode(args) as Map<String, dynamic>) ?? {'kind': 'card', 'text': 'A card. Confirm?'},
+        ),
+        'plan_run_v2_chat' => jsonEncode(
+          v2Chat?.call(jsonDecode(args) as Map<String, dynamic>) ??
+              {'kind': 'started', 'text': "The step's chat is at work; what it says comes in the run's timeline."},
         ),
         'plan_run_v2_screen' => jsonEncode(_v2Screen(_arg(args, 'file') as String? ?? '')),
         'plan_run_v2_timeline' => jsonEncode(_v2Timeline(jsonDecode(args) as Map<String, dynamic>)),

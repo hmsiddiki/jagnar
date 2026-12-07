@@ -15,7 +15,7 @@ use crate::agent::AgentEvent;
 use crate::inbox::NewItem;
 use crate::plan::env::RunEnv;
 use crate::plan::housekeeping::archive_path;
-use crate::plan::run::{status_word, RunSetup, Shared};
+use crate::plan::run::{RunSetup, Shared, status_word};
 use crate::plan::runner::{PlanRun, RunStatus, RunStepStatus, StepRun};
 use crate::plan::tasklist::parse_plan;
 use crate::store::Db;
@@ -54,7 +54,8 @@ pub fn plan_of(db: &Db, env: &dyn RunEnv, file: &str) -> Result<(Plan, bool), St
     }
     let text = env.read(file)?.text;
     let archive = env.read(&archive_path(file)).ok().map(|f| f.text);
-    let plan = import::import_v1(db, env.project_id(), file, &text, archive.as_deref()).map_err(e)?;
+    let plan =
+        import::import_v1(db, env.project_id(), file, &text, archive.as_deref()).map_err(e)?;
     let steps = db::steps(db, plan.id).map_err(e)?.len();
     db::timeline_add(
         db,
@@ -157,15 +158,24 @@ fn save(env: &dyn RunEnv, sh: &Shared, run: &PlanRun) {
 /// Runs the plan of `setup.file` with runner v2 on the handle `sh` (called on the run's own thread). Errors only
 /// when it cannot start (no agent, the plan cannot be read or imported); a run that ends with an error is answered as
 /// a failed run with the error as its message.
-pub fn run_v2(db: &Db, env: &dyn RunEnv, sh: &Shared, setup: RunSetup, place: Place) -> Result<PlanRun, String> {
+pub fn run_v2(
+    db: &Db,
+    env: &dyn RunEnv,
+    sh: &Shared,
+    setup: RunSetup,
+    place: Place,
+) -> Result<PlanRun, String> {
     if let Some(why) = env.agent_missing(&setup.provider) {
         return Err(why);
     }
     let file = setup.file.clone();
     let (plan, _) = plan_of(db, env, &file)?;
     let text = env.read(&file).map(|f| f.text).unwrap_or_default();
-    let lines: HashMap<String, usize> =
-        parse_plan(&text).steps.into_iter().filter_map(|s| Some((s.number?, s.line))).collect();
+    let lines: HashMap<String, usize> = parse_plan(&text)
+        .steps
+        .into_iter()
+        .filter_map(|s| Some((s.number?, s.line)))
+        .collect();
     let ids: Vec<i64> = db::steps(db, plan.id)
         .map_err(|e| e.to_string())?
         .into_iter()
@@ -176,33 +186,13 @@ pub fn run_v2(db: &Db, env: &dyn RunEnv, sh: &Shared, setup: RunSetup, place: Pl
     let run_id = uuid::Uuid::new_v4().to_string();
     let cfg = config(&setup, &place, &run_id, &text);
     let model = cfg.model.clone();
-    let mut options = setup.options.clone();
-    options.copy_id = place.copy_id.clone().or(options.copy_id);
-    let mut run = PlanRun {
-        id: run_id,
-        project_id: env.project_id().to_string(),
-        file: file.clone(),
-        provider: setup.provider.clone(),
-        options,
-        steps: steps_now(db, plan.id, &ids, &lines),
-        status: RunStatus::Running,
-        message: String::new(),
-        budget_reached: None,
-        stopped_by: None,
-        started_at: env.now_ms() as f64,
-        ended_at: None,
-        paused_session: None,
-        decisions: None,
-        notes: None,
-        decider_calls: None,
-        snapshot: None,
-        finish: None,
-        branch: None,
-        commits: None,
-        report: None,
-        review: None,
-        test_hint: None,
-    };
+    let mut run = new_run(
+        env,
+        &setup,
+        &place,
+        run_id,
+        steps_now(db, plan.id, &ids, &lines),
+    );
     save(env, sh, &run);
 
     let out = {
@@ -243,13 +233,148 @@ pub fn run_v2(db: &Db, env: &dyn RunEnv, sh: &Shared, setup: RunSetup, place: Pl
     Ok(run)
 }
 
+/// A run's record as the window and the phone read it, at its start.
+fn new_run(
+    env: &dyn RunEnv,
+    setup: &RunSetup,
+    place: &Place,
+    id: String,
+    steps: Vec<StepRun>,
+) -> PlanRun {
+    let mut options = setup.options.clone();
+    options.copy_id = place.copy_id.clone().or(options.copy_id);
+    PlanRun {
+        id,
+        project_id: env.project_id().to_string(),
+        file: setup.file.clone(),
+        provider: setup.provider.clone(),
+        options,
+        steps,
+        status: RunStatus::Running,
+        message: String::new(),
+        budget_reached: None,
+        stopped_by: None,
+        started_at: env.now_ms() as f64,
+        ended_at: None,
+        paused_session: None,
+        decisions: None,
+        notes: None,
+        decider_calls: None,
+        snapshot: None,
+        finish: None,
+        branch: None,
+        commits: None,
+        report: None,
+        review: None,
+        test_hint: None,
+    }
+}
+
+/// What the owner asks of a blocker's chat (PLAN-RUNNER-V2 29c).
+#[derive(Clone, Debug, PartialEq)]
+pub enum ChatAsk {
+    /// The owner's words, read by their meaning (`chat::say`): an answer, talk, or a go-ahead to work here.
+    Say(String),
+    /// "Do it here" given directly (`chat::do_here`); `screen`: with the screen hands, for an owner action's guided
+    /// steps (the confirmed "on my screen" card).
+    DoHere { words: String, screen: bool },
+}
+
+/// A blocker's chat on the project's run handle `sh` (called on the run's own thread, so Stop and Pause reach an
+/// attempt and its agent events go where a run's go). Kept as a run of its own whose message is what the chat said;
+/// the chat's lines are in the blocker's run's timeline.
+pub fn chat_v2(
+    db: &Db,
+    env: &dyn RunEnv,
+    sh: &Shared,
+    setup: RunSetup,
+    place: Place,
+    blocker_id: i64,
+    ask: ChatAsk,
+) -> Result<PlanRun, String> {
+    if let Some(why) = env.agent_missing(&setup.provider) {
+        return Err(why);
+    }
+    let (b, step) = super::blockers::open_blocker(db, blocker_id)?;
+    let text = env.read(&setup.file).map(|f| f.text).unwrap_or_default();
+    let line = parse_plan(&text)
+        .steps
+        .into_iter()
+        .find(|s| s.number.as_deref() == Some(step.number.as_str()))
+        .map_or(0, |s| s.line);
+    let lines: HashMap<String, usize> = HashMap::from([(step.number.clone(), line)]);
+    sh.begin();
+    // The chat works in the blocker's run (`chat::runner` takes its id); its record here is the chat's own.
+    let cfg = config(
+        &setup,
+        &place,
+        b.run_id.as_deref().unwrap_or_default(),
+        &text,
+    );
+    sh.set_current_model(&cfg.model);
+    let mut run = new_run(
+        env,
+        &setup,
+        &place,
+        uuid::Uuid::new_v4().to_string(),
+        steps_now(db, b.plan_id, &[step.id], &lines),
+    );
+    save(env, sh, &run);
+    let out = {
+        let mut forward = |e: &AgentEvent| sh.forward(e);
+        match ask {
+            ChatAsk::Say(words) => {
+                super::chat::say(db, cfg, env, &sh.controls, blocker_id, &words, &mut forward)
+                    .map(|s| s.words())
+            }
+            ChatAsk::DoHere { words, screen } => super::chat::do_here(
+                db,
+                cfg,
+                env,
+                &sh.controls,
+                blocker_id,
+                &words,
+                screen,
+                &mut forward,
+            )
+            .map(|a| a.message),
+        }
+    };
+    run.steps = steps_now(db, b.plan_id, &[step.id], &lines);
+    match out {
+        Ok(said) => {
+            let done = run.steps.iter().all(|s| s.status == RunStepStatus::Done);
+            run.status = if done {
+                RunStatus::Done
+            } else {
+                RunStatus::NeedsYou
+            };
+            run.message = said;
+        }
+        Err(e) => {
+            run.status = RunStatus::Failed;
+            run.message = format!("The step's chat stopped with an error: {e}");
+        }
+    }
+    run.ended_at = Some(env.now_ms() as f64);
+    sh.set_current_model("");
+    save(env, sh, &run);
+    Ok(run)
+}
+
 /// A copy-first run ended: its copy is not applied by itself. When the copy is still open the Inbox says where the
 /// work is and that the run's end report offers the choice.
 fn copy_left_open(env: &dyn RunEnv, project_name: &str, copy_id: &str) {
-    let Some(st) = crate::copy_first::load(copy_id).filter(|c| matches!(c.status.as_str(), "working" | "kept")) else {
+    let Some(st) = crate::copy_first::load(copy_id)
+        .filter(|c| matches!(c.status.as_str(), "working" | "kept"))
+    else {
         return;
     };
-    let name = if project_name.is_empty() { env.project_id() } else { project_name };
+    let name = if project_name.is_empty() {
+        env.project_id()
+    } else {
+        project_name
+    };
     let _ = env.inbox_add(&NewItem {
         kind_of: "info".into(),
         kind: "run".into(),

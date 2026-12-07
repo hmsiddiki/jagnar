@@ -243,3 +243,47 @@ fn a_card_of_another_project_is_not_answered_here() {
         Value::Null
     );
 }
+
+// --- step 29c: the blocker's chat through the master (its work is covered in plan/v2/start_tests.rs) -----------------
+
+#[test]
+fn the_chat_keeps_to_its_project_and_never_works_beside_a_run() {
+    let w = world();
+    let b = grant_blocker(&w);
+    let other = tempfile::tempdir().unwrap();
+    let o = crate::projects::add(&w.m.db, &other.path().to_string_lossy()).unwrap();
+    let err = call(
+        &w,
+        "plan_run_v2_chat",
+        json!({"projectId": o.id, "blockerId": b.id, "words": "hello"}),
+    )
+    .unwrap_err();
+    assert!(err.contains("not in this project"), "{err}");
+
+    // No plan was ever started on this computer: the chat does not know which agent to use.
+    let err = call(
+        &w,
+        "plan_run_v2_chat",
+        json!({"projectId": w.pid, "blockerId": b.id, "doHere": true}),
+    )
+    .unwrap_err();
+    assert!(err.contains("has not run a plan yet"), "{err}");
+
+    // A run is going on in the project: "do it here" waits for it.
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    w.m.runs
+        .start_run(&w.pid, w.m.watchers.clone(), move |_| {
+            let _ = rx.recv();
+            Err("ended".into())
+        })
+        .unwrap();
+    let err = call(
+        &w,
+        "plan_run_v2_chat",
+        json!({"projectId": w.pid, "blockerId": b.id, "doHere": true}),
+    )
+    .unwrap_err();
+    assert!(err.contains("once it ends"), "{err}");
+    tx.send(()).unwrap();
+    assert_eq!(v2db::blocker_get(&w.m.db, b.id).unwrap().status, "open");
+}

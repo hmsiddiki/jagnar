@@ -190,7 +190,7 @@ class InboxItem {
 }
 
 /// What the master said to an answer on a runner v2 card: card / ask / declined / resolved / do_here for a blocker,
-/// card / ask / talk / applied / left for a plan change.
+/// card / ask / talk / applied / left for a plan change, started when a blocker's chat went to work.
 class V2Reply {
   const V2Reply(this.kind, this.text);
   final String kind;
@@ -347,6 +347,25 @@ class Inbox extends ChangeNotifier {
     });
     final m = r is Map<String, dynamic> ? r : const <String, dynamic>{};
     final reply = V2Reply(m['kind'] as String? ?? 'ask', m['text'] as String? ?? '');
+    if (reply.settled) unawaited(_reload(i.machineId));
+    return reply;
+  }
+
+  /// A runner v2 blocker's chat on its computer (PLAN-RUNNER-V2 29c): the owner's `words`, or `doHere` (with `screen`
+  /// when the screen was granted). The computer runs it on the project's run handle ("started"); while a run is going
+  /// there the words are read as an answer only.
+  Future<V2Reply> chatV2(InboxItem i, {String words = '', bool doHere = false, bool screen = false}) async {
+    final f = i.form;
+    if (f == null || !f.runCard || f.blockerId == null) throw 'This card has no chat.';
+    final r = await links.call(i.machineId, 'plan_run_v2_chat', {
+      'projectId': i.projectId ?? '',
+      'blockerId': f.blockerId,
+      'words': words.trim(),
+      'doHere': doHere,
+      'screen': screen,
+    });
+    final m = r is Map<String, dynamic> ? r : const <String, dynamic>{};
+    final reply = V2Reply(m['kind'] as String? ?? 'started', m['text'] as String? ?? '');
     if (reply.settled) unawaited(_reload(i.machineId));
     return reply;
   }

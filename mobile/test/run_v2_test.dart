@@ -313,17 +313,18 @@ void main() {
       expect(chose, {'projectId': 'p1', 'blockerId': 4, 'act': 'choose', 'index': 1});
       expect(find.text('I will drop step 2 from the plan. Confirm?'), findsOneWidget);
 
-      // Own words are sent to be read there.
-      core.v2Answer = (_) => {'kind': 'ask', 'text': 'Which do you want?'};
+      // Own words go to the blocker's chat on the computer, which reads them there.
+      core.v2Chat = (_) => {'kind': 'ask', 'text': 'Which do you want?'};
       await tester.enterText(find.byKey(const Key('inbox-run-words')), 'just this once');
       await tester.pump();
       await tester.tap(find.byKey(const Key('inbox-run-send')));
       await tester.pumpAndSettle();
-      expect(core.sent.lastWhere((c) => c.$1 == 'plan_run_v2_answer').$2, {
+      expect(core.sent.lastWhere((c) => c.$1 == 'plan_run_v2_chat').$2, {
         'projectId': 'p1',
         'blockerId': 4,
-        'act': 'reply',
         'words': 'just this once',
+        'doHere': false,
+        'screen': false,
       });
       expect(find.text('Which do you want?'), findsOneWidget);
 
@@ -333,6 +334,35 @@ void main() {
       await tester.pumpAndSettle();
       expect(core.sent.lastWhere((c) => c.$1 == 'plan_run_v2_answer').$2['act'], 'confirm');
       expect(find.byKey(const Key('inbox-run-yes')), findsNothing);
+      expect(core.calls.where((c) => c.endsWith('inbox_answer')), isEmpty);
+      await close(tester);
+    });
+
+    testWidgets('do it here starts the blocker chat, and a granted screen starts it by itself', (tester) async {
+      final core = await open(tester);
+      await tester.tap(find.byKey(const Key('v2-waiting-0')));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('inbox-run-here')));
+      await tester.pumpAndSettle();
+      expect(core.sent.lastWhere((c) => c.$1 == 'plan_run_v2_chat').$2, {
+        'projectId': 'p1',
+        'blockerId': 4,
+        'words': '',
+        'doHere': true,
+        'screen': false,
+      });
+      expect(find.text("The step's chat is at work; what it says comes in the run's timeline."), findsOneWidget);
+
+      // A confirm that grants the screen: the chat goes to work on the computer's screen without another tap.
+      final before = core.sent.where((c) => c.$1 == 'plan_run_v2_chat').length;
+      core.v2Answer = (_) => {'kind': 'do_here', 'text': 'The screen is yours to use; the step goes on here now.'};
+      await tester.tap(find.byKey(const Key('inbox-run-yes')));
+      await tester.pumpAndSettle();
+      final chats = core.sent.where((c) => c.$1 == 'plan_run_v2_chat').toList();
+      expect(chats.length, before + 1);
+      expect(chats.last.$2['doHere'], true);
+      expect(chats.last.$2['screen'], true);
       expect(core.calls.where((c) => c.endsWith('inbox_answer')), isEmpty);
       await close(tester);
     });

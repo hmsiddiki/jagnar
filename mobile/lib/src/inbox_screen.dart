@@ -319,7 +319,7 @@ class _InboxItemScreenState extends State<InboxItemScreen> {
 
   /// A runner v2 blocker or plan change card (PLAN-RUNNER-V2 29b): the confirm it waits for and the answers it offers,
   /// answered through the computer's `plan_run_v2_answer` so the answer acts on the run there. Typed words are read
-  /// there by their meaning.
+  /// there by their meaning; a blocker's words and "Do it here" go to its chat (`plan_run_v2_chat`, 29c).
   List<Widget> _runCard(BuildContext context, InboxItem i, AnswerForm f) {
     final t = Theme.of(context).textTheme;
     final change = f.changeId != null;
@@ -356,7 +356,7 @@ class _InboxItemScreenState extends State<InboxItemScreen> {
           if (typed)
             FilledButton(
               key: const Key('inbox-run-send'),
-              onPressed: _busy ? null : () => _v2(i, change ? 'say' : 'reply', words: _text.text),
+              onPressed: _busy ? null : () => change ? _v2(i, 'say', words: _text.text) : _chat(i, words: _text.text),
               child: const Text('Send'),
             ),
           if (f.toConfirm != null || change)
@@ -378,6 +378,12 @@ class _InboxItemScreenState extends State<InboxItemScreen> {
                 onPressed: _busy ? null : () => _v2(i, 'choose', index: n, words: _text.text),
                 child: Text(a),
               ),
+          if (!change)
+            OutlinedButton(
+              key: const Key('inbox-run-here'),
+              onPressed: _busy ? null : () => _chat(i, words: _text.text, doHere: true),
+              child: const Text('Do it here'),
+            ),
         ],
       ),
       if (_said != null) ...[
@@ -387,11 +393,38 @@ class _InboxItemScreenState extends State<InboxItemScreen> {
     ];
   }
 
+  /// The blocker's chat: the owner's words, or the step done here on the computer.
+  Future<void> _chat(InboxItem i, {String words = '', bool doHere = false}) async {
+    setState(() => _busy = true);
+    try {
+      final r = await widget.inbox.chatV2(i, words: words, doHere: doHere);
+      if (!mounted) return;
+      if (r.settled) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(r.text)));
+        Navigator.of(context).pop();
+        return;
+      }
+      setState(() {
+        _said = r.text;
+        _text.clear();
+      });
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   /// One answer on a run card; a settled card closes this screen.
   Future<void> _v2(InboxItem i, String act, {int? index, String words = ''}) async {
     setState(() => _busy = true);
     try {
-      final r = await widget.inbox.answerV2(i, act, index: index, words: words);
+      var r = await widget.inbox.answerV2(i, act, index: index, words: words);
+      // The screen was granted: the step's chat does it there, on the computer's screen, by itself.
+      if (r.kind == 'do_here') {
+        final c = await widget.inbox.chatV2(i, doHere: true, screen: true);
+        r = V2Reply(r.kind, '${r.text}\n${c.text}');
+      }
       if (!mounted) return;
       if (r.settled) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(r.text)));

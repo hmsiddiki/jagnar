@@ -150,6 +150,90 @@ impl Master {
     }
 }
 
+impl Master {
+    /// `plan_run_v2_chat`: the owner's `words` in a blocker's chat, or `doHere` (with `screen` for a confirmed "on my
+    /// screen" card). With no run going in the project, the chat runs on the project's run handle (Stop reaches its
+    /// attempt, its agent events go to the run's watchers, its lines go to the blocker's run's timeline) and this
+    /// answers `{"kind": "started"}` at once. While a run is going, words are read as an answer only (as
+    /// `plan_run_v2_answer`'s `reply`) and "do it here" waits for the run to end: two runners never work the same
+    /// project at once.
+    pub(super) fn v2_chat(
+        &self,
+        project_id: &str,
+        args: &Value,
+        stream: super::Streams,
+    ) -> Result<Value, String> {
+        use crate::plan::v2::start::{self, ChatAsk};
+        let id = args["blockerId"]
+            .as_i64()
+            .ok_or("Which blocker? (blockerId)")?;
+        let b = v2db::blocker_get(&self.db, id).map_err(|e| format!("No blocker {id}: {e}"))?;
+        let plan = v2db::plan_get(&self.db, b.plan_id).map_err(|e| e.to_string())?;
+        if plan.project_id != project_id {
+            return Err(format!("Blocker {id} is not in this project."));
+        }
+        blockers::open_blocker(&self.db, id)?;
+        let words = s(args, "words").trim().to_string();
+        let do_here = args["doHere"].as_bool() == Some(true);
+        if self.runs.busy(project_id) {
+            if do_here {
+                return Err(
+                    "A run is going on in this project; the step can be done here once it ends."
+                        .into(),
+                );
+            }
+            let mut a = args.clone();
+            a["act"] = json!("reply");
+            return self.v2_answer(project_id, &a);
+        }
+        if !do_here && words.is_empty() {
+            return Err("Say something to the step's chat.".into());
+        }
+        let ask = if do_here {
+            ChatAsk::DoHere {
+                words,
+                screen: args["screen"].as_bool() == Some(true),
+            }
+        } else {
+            ChatAsk::Say(words)
+        };
+        // The run's setup: the project's kept start (the window's last one), on the blocker's plan.
+        let name = projects::get(&self.db, project_id)?.name;
+        let kept = super::cli_plan::kept_start(&self.dir, project_id).map_err(|_| {
+            "This computer has not run a plan yet, so the step's chat does not know which agent and models to use. Start \
+             one plan run from a Jagnar window on it once."
+                .to_string()
+        })?;
+        let settings = Value::Object(crate::settings::get_all(&self.db)?);
+        let start = super::cli_plan::with_current_agent(
+            super::cli_plan::start_from(kept, &name, &plan.file, None, None),
+            &settings,
+        );
+        let mut setup = super::plan_runs::start_of(&json!({"start": start}))?.setup();
+        // Never a new copy for a chat: only a copy-first run's copy still being worked on takes it there.
+        setup.options.copy_first = Some(false);
+        if let Some(why) = crate::agent::missing(&setup.provider) {
+            return Err(why);
+        }
+        if let Some(name) = super::opt(args, "onEvent").filter(|n| !n.is_empty()) {
+            self.watchers.add(project_id, stream(&name));
+        }
+        let me = self.me()?;
+        let p = project_id.to_string();
+        self.runs
+            .start_run(project_id, self.watchers.clone(), move |sh| {
+                let mut env = me.run_env(&p)?;
+                // A blocker of a copy-first run is worked on in that run's copy while the copy is open.
+                let copy = super::plan_runs::copy_first_start(&mut env, &mut setup)?;
+                let place = super::plan_runs::v2_place(&env, copy);
+                start::chat_v2(&env.db, &env, sh, setup, place, id, ask)
+            })?;
+        Ok(
+            json!({"kind": "started", "text": "The step's chat is at work; what it says comes in the run's timeline."}),
+        )
+    }
+}
+
 #[cfg(test)]
 #[path = "master_v2_answer_tests.rs"]
 mod tests;
