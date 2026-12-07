@@ -2291,6 +2291,17 @@ impl Parser {
                 || a.starts_with("-pi")
                 || (a.starts_with('-') && !a.starts_with("--") && a.contains('i'))
         });
+        // macOS sed: the word after a bare `-i` is the backup suffix (`-i ''`, `-i .bak`), never a file.
+        let mut args = args.to_vec();
+        if name != "perl"
+            && let Some(i) = args.iter().position(|a| a == "-i")
+            && args
+                .get(i + 1)
+                .is_some_and(|w| w.is_empty() || (w.starts_with('.') && !w.contains('/')))
+        {
+            args.remove(i + 1);
+        }
+        let args = &args[..];
         let has_e = has(args, &["-e", "--expression", "-f"]);
         let p = plain(args, &["-e", "--expression", "-f", "-E", "-0", "-M"]);
         // The script is the first plain word unless given with -e.
@@ -3208,6 +3219,22 @@ mod tests {
         );
         let p = parse("ls &> out.txt");
         assert!(p.ops.contains(&Op::new(Path, "out.txt", Write)));
+    }
+
+    /// Found in the Mac live proof (step 31): macOS sed's in-place suffix (`-i ''`, `-i .bak`) was read as a file to
+    /// write, so an edit inside the project became a grant question for an empty path.
+    #[test]
+    fn the_in_place_suffix_of_sed_is_not_a_file() {
+        for cmd in [
+            "sed -i '' -e 's/a/b/' test/x.js",
+            "sed -i '' 's/a/b/' test/x.js",
+            "sed -i .bak -e 's/a/b/' test/x.js",
+            "sed -i -e 's/a/b/' test/x.js",
+            "sed -i.bak 's/a/b/' test/x.js",
+        ] {
+            let p = parse(cmd);
+            assert_eq!(p.ops, vec![Op::new(Path, "test/x.js", Write)], "{cmd}");
+        }
     }
 
     #[test]

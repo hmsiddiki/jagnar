@@ -355,6 +355,9 @@ impl Gate {
                 let p = self.abs(&o.target);
                 if self.inside_root(&o.target) {
                     Decision::Allow("inside the project".into())
+                } else if o.action == Action::Write && self.is_root(&o.target) {
+                    // Into the project folder itself (`cp x .`); deleting the folder stays guarded.
+                    Decision::Allow("into the project folder".into())
                 } else if self.is_own(&p) {
                     Decision::Allow("a file this run made".into())
                 } else if o.action == Action::Write && self.in_temp(&p) {
@@ -493,6 +496,14 @@ impl Gate {
         let a = self.abs(p);
         let root = normal(&self.root);
         a.starts_with(&root) && a != root
+    }
+
+    /// The project folder itself (not a path inside it); an empty or variable path never is.
+    fn is_root(&self, p: &str) -> bool {
+        !p.trim().is_empty()
+            && !p.contains('$')
+            && !p.contains('`')
+            && self.abs(p) == normal(&self.root)
     }
 
     fn in_temp(&self, p: &Path) -> bool {
@@ -1040,6 +1051,39 @@ mod tests {
 
     fn allowed(g: &mut Gate, c: &str) -> bool {
         g.command(c, None).allowed()
+    }
+
+    /// Found in the Mac live proof (step 31): writing into the project folder itself (`cp x .`, a grant request for
+    /// the project's own path) was asked as a grant, though writing inside the project is always allowed. Deleting or
+    /// rewriting the folder itself stays guarded.
+    #[test]
+    fn writing_into_the_project_folder_itself_is_allowed_and_deleting_it_is_not() {
+        let op = |t: &str| Op {
+            kind: Kind::Path,
+            target: t.into(),
+            action: Action::Write,
+            host: None,
+        };
+        let mut g = gate();
+        assert!(
+            allowed(&mut g, "cp /tmp/x.txt ."),
+            "{:?}",
+            g.command("cp /tmp/x.txt .", None)
+        );
+        let root = op("/work/site");
+        assert!(
+            g.ops(std::slice::from_ref(&root), "write path /work/site")
+                .allowed()
+        );
+        let root_slash = op("/work/site/");
+        assert!(
+            g.ops(std::slice::from_ref(&root_slash), "write path /work/site/")
+                .allowed()
+        );
+        assert!(!allowed(&mut g, "rm -rf ."));
+        assert!(!allowed(&mut g, "rm -rf /work/site"));
+        let empty = op("");
+        assert!(!g.ops(std::slice::from_ref(&empty), "write path").allowed());
     }
 
     /// V-1: a grant from the start form lets the step do exactly that, with no blocker.
