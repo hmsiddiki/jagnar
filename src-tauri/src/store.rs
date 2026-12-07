@@ -494,6 +494,29 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              COMMIT;",
         )?;
     }
+    if version < 18 {
+        // Runner v2 plan changes (plan/v2/change.rs): a change proposed (the doctor's split, a wrong check) waits as a
+        // row until the owner confirms it; only then is the plan changed.
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE v2_changes (
+                 id INTEGER PRIMARY KEY,
+                 plan_id INTEGER NOT NULL REFERENCES v2_plans(id) ON DELETE CASCADE,
+                 step_id INTEGER REFERENCES v2_steps(id) ON DELETE CASCADE,
+                 run_id TEXT,
+                 proposed_by TEXT NOT NULL,
+                 why TEXT NOT NULL,
+                 card TEXT NOT NULL,
+                 body TEXT NOT NULL,
+                 status TEXT NOT NULL,
+                 created_at INTEGER NOT NULL,
+                 decided_at INTEGER
+             );
+             CREATE INDEX v2_changes_plan ON v2_changes (plan_id, status);
+             PRAGMA user_version = 18;
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -516,7 +539,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 17);
+        assert_eq!(version, 18);
         migrate(&conn).unwrap();
         let tables: i64 = conn
             .query_row(

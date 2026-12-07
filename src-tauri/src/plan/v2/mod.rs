@@ -3,9 +3,11 @@
 //! table, one timeline per run. Built beside v1 (`run.rs`), which stays the default until the switch-over.
 
 pub mod baseline;
+pub mod change;
 pub mod checks;
 pub mod commands;
 pub mod db;
+pub mod doctor;
 pub mod grants;
 pub mod handover;
 pub mod import;

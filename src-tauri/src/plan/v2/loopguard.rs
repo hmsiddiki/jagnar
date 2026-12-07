@@ -11,7 +11,7 @@
 //!    names a different approach with `approach_name` before it starts; the code compares it with the tried list and
 //!    refuses one the list already holds, and the runner checks nothing until an approach is accepted.
 //!
-//! When fresh eyes also stop moving, the doctor takes over (step 16, `run.rs` `not_moving`). There is no count of
+//! When fresh eyes also stop moving, the doctor takes over (`doctor.rs`, from `run.rs`). There is no count of
 //! tries, sessions or refusals anywhere: a step goes on for as long as it moves.
 
 use super::db::{self, Res, Step};
@@ -309,14 +309,15 @@ pub fn refusal(db: &Db, step: &Step, approach: &str) -> Res<Option<(String, Stri
     Ok(approaches(db, step)?.into_iter().find(|(a, _)| same_approach(approach, a)))
 }
 
-/// Fresh eyes took the step over in this run and no approach has been accepted since: the runner checks nothing yet.
+/// Fresh eyes took the step over in this run and no approach has been accepted since (nor has the doctor taken over):
+/// the runner checks nothing yet.
 pub fn naming_due(db: &Db, run_id: &str, step_id: i64) -> Res<bool> {
     let events: Vec<db::Event> =
         db::timeline_of_run(db, run_id)?.into_iter().filter(|e| e.step_id == Some(step_id)).collect();
     let Some(at) = events.iter().rposition(|e| e.event == FRESH_EYES_EVENT) else {
         return Ok(false);
     };
-    Ok(!events[at..].iter().any(|e| e.event == NAMED_EVENT))
+    Ok(!events[at..].iter().any(|e| e.event == NAMED_EVENT || e.event == super::doctor::CALLED_EVENT))
 }
 
 /// The model fresh eyes work with: one up from the stuck session's in the agent's list (strongest first), when the

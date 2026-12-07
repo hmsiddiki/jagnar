@@ -7,7 +7,7 @@
 //! clean start.
 //!
 //! A failure goes back to the same session, naming exactly what failed, while the work moves; the loop guard
-//! (`loopguard.rs`) brings fresh eyes when it stops. A blocked step is set aside and the run goes
+//! (`loopguard.rs`) brings fresh eyes when it stops, and the doctor (`doctor.rs`) when fresh eyes stop too. A blocked step is set aside and the run goes
 //! on with everything else. Every move is a line in the run's timeline. Runner v2 is behind the `runner_v2` setting
 //! (off by default); v1 (`plan/run.rs`) stays the default path until the switch-over.
 
@@ -16,7 +16,7 @@ use super::db::{self, Res, Status, Step};
 use super::redproof::Changed;
 use super::kept::{self, Wait, Waited};
 use super::handover::{self, outcome_words};
-use super::{baseline, grants, loopguard, redproof, static_scan, tools};
+use super::{baseline, doctor, grants, loopguard, redproof, static_scan, tools};
 use crate::agent::AgentEvent;
 use crate::plan::env::RunEnv;
 use crate::plan::runner::PauseMode;
@@ -139,6 +139,8 @@ enum Stage {
     First,
     /// Fresh eyes work the step with an approach not tried before.
     FreshEyes,
+    /// The doctor works the step: a diagnosis with evidence first, then its decision.
+    Doctor,
 }
 
 const OUTPUT_IN_FAILURE: usize = 1500;
@@ -479,7 +481,7 @@ impl<'a> Runner<'a> {
 
     /// A step's attempts: turns until the runner's check passes or the step is blocked. A failure goes back to the same
     /// session while the work moves; the loop guard (`loopguard.rs`) brings fresh eyes when it stops moving, and the
-    /// doctor when fresh eyes stop moving too (`not_moving`). Handovers start new sessions as often as needed.
+    /// doctor when fresh eyes stop moving too (`call_doctor`). Handovers start new sessions as often as needed.
     fn work(&mut self, step: &Step, forward: &mut dyn FnMut(&AgentEvent)) -> Res<Worked> {
         let r = self.work_inner(step, forward);
         // A run that waits (for the owner, a reset or the provider) holds no agent: the step's session is closed when
@@ -525,6 +527,11 @@ impl<'a> Runner<'a> {
         let mut approach = String::new();
         let mut naming_asked = false;
         let mut refused_seen: Vec<String> = Vec::new();
+        // The doctor: whether it was already told to write its diagnosis, the rejections seen so far, and the newest
+        // diagnosis acted on.
+        let mut diagnosis_asked = false;
+        let mut rejected_seen: Vec<String> = Vec::new();
+        let mut handled_diagnosis = 0i64;
         loop {
             let checks_before = self.checks_passing(step)?;
             let attempt = db::attempt_start(
@@ -668,7 +675,13 @@ impl<'a> Runner<'a> {
                             &format!("step {}: {why}; a new session goes on from its handover", step.number),
                             json!({"from_session": sid, "gap": gap}),
                         )?;
-                        prompt = handover::resume_prompt(step, &why, &packet, &self.plan_file, gap.as_deref());
+                        prompt = if stage == Stage::Doctor && doctor::diagnosis_due(&self.db, &self.cfg.run_id, step.id)? {
+                            // The doctor's session filled up before its diagnosis was taken: the new one is the doctor.
+                            let why = format!("the doctor's last session handed over ({why}) before its diagnosis was taken");
+                            self.doctor_prompt(step, &why, &return_point)?
+                        } else {
+                            handover::resume_prompt(step, &why, &packet, &self.plan_file, gap.as_deref())
+                        };
                     }
                     Handing::FreshEyes(why) => {
                         stage = Stage::FreshEyes;
@@ -705,7 +718,12 @@ impl<'a> Runner<'a> {
                 let passing = self.checks_passing(step)?;
                 db::attempt_finish(&self.db, attempt.id, "no_approach", passing, "", cost)?;
                 if naming_asked && !new_refusal {
-                    return self.not_moving(step, "fresh eyes named no approach the tried list does not already hold");
+                    let why = "fresh eyes named no approach the tried list does not already hold";
+                    prompt = self.call_doctor(step, why, &return_point, &mut session)?;
+                    (stage, model, spent) = (Stage::Doctor, doctor::strongest_model(&self.cfg.setup, &self.cfg.model), 0.0);
+                    (approach, diagnosis_asked, handled_diagnosis) = (String::new(), false, 0);
+                    rejected_seen.clear();
+                    continue;
                 }
                 refused_seen.extend(refused.iter().map(|(a, _)| a.clone()));
                 naming_asked = true;
@@ -719,6 +737,54 @@ impl<'a> Runner<'a> {
                 continue;
             }
 
+            // The doctor writes its diagnosis with evidence before anything else: until one is taken, nothing is checked.
+            // Told once; after that a turn that brings no new rejection (or no diagnosis at all) ends the step there:
+            // the doctor found no diagnosis it could back with evidence.
+            if stage == Stage::Doctor {
+                if doctor::diagnosis_due(&self.db, &self.cfg.run_id, step.id)? {
+                    let rejected = doctor::rejections(&events);
+                    let new_rejection = rejected.iter().any(|r| !rejected_seen.contains(r));
+                    let passing = self.checks_passing(step)?;
+                    db::attempt_finish(&self.db, attempt.id, "no_diagnosis", passing, "", cost)?;
+                    if diagnosis_asked && !new_rejection {
+                        let last = rejected_seen.last().map_or("none was written".to_string(), |r| format!("the last was rejected: {r}"));
+                        let why = format!("the doctor gave no diagnosis it could back with evidence ({last})");
+                        self.line(Some(step.id), "doctor_ended", &format!("step {}: {why}", step.number), json!({"why": why}))?;
+                        self.set_aside(step, &why)?;
+                        return Ok(Worked::SetAside);
+                    }
+                    rejected_seen.extend(rejected.iter().cloned());
+                    diagnosis_asked = true;
+                    self.line(
+                        Some(step.id),
+                        "diagnosis_asked",
+                        &format!("step {}: the doctor has no diagnosis taken yet; nothing is checked until it has one", step.number),
+                        json!({"session_id": sid, "rejected": rejected}),
+                    )?;
+                    prompt = doctor::send_back(&rejected);
+                    continue;
+                }
+                if let Some((id, d)) = doctor::newest(&self.db, &self.cfg.run_id, step.id)?
+                    && id > handled_diagnosis
+                {
+                    handled_diagnosis = id;
+                    if d.decision != "approach" {
+                        let passing = self.checks_passing(step)?;
+                        db::attempt_finish(&self.db, attempt.id, "diagnosed", passing, "", cost)?;
+                        return self.doctor_decided(step, &d);
+                    }
+                    // (a) The doctor's approach: kept with this try and the ones after it, worked in the doctor's session.
+                    approach = d.approach.clone();
+                    db::attempt_set_approach(&self.db, attempt.id, &approach)?;
+                    if !ready {
+                        let passing = self.checks_passing(step)?;
+                        db::attempt_finish(&self.db, attempt.id, "diagnosed", passing, "", cost)?;
+                        prompt = doctor::go_on(&d);
+                        continue;
+                    }
+                }
+            }
+
             let v = self.verify(step, &return_point)?;
             let checks_after = self.checks_passing(step)?;
             if v.ok {
@@ -730,8 +796,19 @@ impl<'a> Runner<'a> {
             let judged = loopguard::judge(&self.db, &self.cfg.run_id, step, &attempt, &v, &turn_changes, checks_after)?;
             db::attempt_finish(&self.db, attempt.id, "not_yet", checks_after, &judged.fingerprint, cost)?;
             if !judged.moving {
-                if stage == Stage::FreshEyes {
-                    return self.not_moving(step, &format!("fresh eyes also stopped moving: {}", judged.why));
+                if stage != Stage::First {
+                    // Fresh eyes stopped moving too, or the doctor's last approach did: the doctor (again), in a new
+                    // session, with every earlier diagnosis.
+                    let why = if stage == Stage::Doctor {
+                        format!("the doctor's approach stopped moving: {}", judged.why)
+                    } else {
+                        format!("fresh eyes also stopped moving: {}", judged.why)
+                    };
+                    prompt = self.call_doctor(step, &why, &return_point, &mut session)?;
+                    (stage, model, spent) = (Stage::Doctor, doctor::strongest_model(&self.cfg.setup, &self.cfg.model), 0.0);
+                    (approach, diagnosis_asked, handled_diagnosis) = (String::new(), false, 0);
+                    rejected_seen.clear();
+                    continue;
                 }
                 // Not moving: the session writes its handover, then fresh eyes take over.
                 self.line(
@@ -754,13 +831,67 @@ impl<'a> Runner<'a> {
         }
     }
 
-    /// The loop guard found the step not moving after fresh eyes. This is where the doctor takes over (section 6;
-    /// PLAN-RUNNER-V2 step 16, `doctor.rs`): root cause, then a new approach, sub-steps, a plan change, the owner, or
-    /// set aside with its diagnosis. Until the doctor is built, the step is set aside with the loop guard's finding
-    /// and the run goes on with the other steps.
-    fn not_moving(&mut self, step: &Step, why: &str) -> Res<Worked> {
-        self.line(Some(step.id), "doctor_due", &format!("step {}: {why}", step.number), json!({"why": why}))?;
-        self.set_aside(step, &format!("{why}; the doctor's root-cause search is next for this step"))?;
+    /// The loop guard found the step not moving after fresh eyes (or after the doctor's last approach): the doctor takes
+    /// over (section 6). The stuck session is closed; the doctor works in a new session with the strongest model, and
+    /// its first message (answered here) holds the timeline, every attempt, the failures, the diff and every earlier
+    /// diagnosis.
+    fn call_doctor(&mut self, step: &Step, why: &str, return_point: &str, session: &mut Option<String>) -> Res<String> {
+        if let Some(id) = session.take() {
+            self.env.agent_stop(&id);
+        }
+        self.open_session = None;
+        let model = doctor::strongest_model(&self.cfg.setup, &self.cfg.model);
+        let earlier = doctor::diagnoses(&self.db, step)?.len();
+        let seen = if earlier == 0 { "no earlier diagnosis".to_string() } else { "every earlier diagnosis".to_string() };
+        self.line(
+            Some(step.id),
+            doctor::CALLED_EVENT,
+            &format!("step {}: {why}; the doctor ({model}) looks for the root cause, with {seen}", step.number),
+            json!({"why": why, "model": model, "earlier": earlier}),
+        )?;
+        self.doctor_prompt(step, why, return_point)
+    }
+
+    fn doctor_prompt(&mut self, step: &Step, why: &str, return_point: &str) -> Res<String> {
+        let base = self.step_base(step, return_point)?;
+        let changes = match self.changes_since(&base) {
+            Ok((c, _)) => c,
+            Err(_) => self.changes_since(return_point).map(|(c, _)| c).unwrap_or_default(),
+        };
+        let diff = doctor::Diff {
+            lines: changes.iter().map(handover::diff_line).collect(),
+            text: checks::hide(&changes.iter().map(|c| c.diff.as_str()).collect::<Vec<_>>().join("\n"), &self.cfg.vars),
+        };
+        let packet = handover::packet(&self.db, step.id)?;
+        doctor::prompt(&self.db, step, why, &packet, &diff, &self.plan_file)
+    }
+
+    /// The doctor decided (b) to (e): a plan change that waits for the owner's confirm, a question only the owner can
+    /// answer, or the step cannot be done in this plan. Each sets the step aside with the diagnosis; the run goes on.
+    fn doctor_decided(&mut self, step: &Step, d: &doctor::Diagnosis) -> Res<Worked> {
+        self.line(
+            Some(step.id),
+            "doctor_decided",
+            &format!("step {}: {}", step.number, d.decided()),
+            json!({"decision": d.decision, "hypothesis": d.hypothesis}),
+        )?;
+        let why = match d.decision.as_str() {
+            "split" | "check_wrong" => {
+                let c = doctor::propose(&self.db, &self.cfg.run_id, step, d)?;
+                format!(
+                    "the doctor proposes a plan change (change {}), which waits for your confirm: {}. Its diagnosis: {}",
+                    c.id,
+                    c.card.replace('\n', " "),
+                    d.summary()
+                )
+            }
+            "owner" => {
+                let b = doctor::ask_owner(&self.db, step, d)?;
+                format!("needs you (blocker {}, stuck): {}. The doctor's diagnosis: {}", b.id, d.question, d.summary())
+            }
+            _ => format!("cannot be done in this plan: {}. The doctor's diagnosis: {}", d.reasons, d.summary()),
+        };
+        self.set_aside(step, &why)?;
         Ok(Worked::SetAside)
     }
 

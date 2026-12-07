@@ -323,7 +323,7 @@ fn v9_the_same_fingerprint_again_brings_fresh_eyes_which_must_name_a_new_approac
     assert_eq!(events(&w, FRESH_EYES_EVENT).len(), 1);
     assert_eq!(events(&w, REFUSED_EVENT).len(), 1);
     assert_eq!(events(&w, NAMED_EVENT).len(), 1);
-    assert!(events(&w, "doctor_due").is_empty());
+    assert!(events(&w, crate::plan::v2::doctor::CALLED_EVENT).is_empty());
 
     // The stuck session was closed; the new one started with the packet and the tried list, and the rule.
     let reqs: Vec<_> = w.env.requests().into_iter().filter(|r| r.mode != "plan").collect();
@@ -351,7 +351,7 @@ fn v9_the_same_fingerprint_again_brings_fresh_eyes_which_must_name_a_new_approac
 
 /// No progress (the same count and the same failures after a fix round that changed nothing) brings fresh eyes too.
 /// Fresh eyes that never name an approach are told once; nothing is checked meanwhile; then the step is not moving and
-/// goes to the doctor's place (set aside for now) while the run goes on.
+/// the doctor takes over (its diagnosis with evidence, then its approach finishes the step).
 #[test]
 fn v9_no_progress_brings_fresh_eyes_and_nothing_is_checked_before_an_approach_is_named() {
     let w = world();
@@ -360,6 +360,16 @@ fn v9_no_progress_brings_fresh_eyes_and_nothing_is_checked_before_an_approach_is
     script(&w, |step, call, root, t| {
         if step.number == "2" {
             std::fs::write(root.join("2.txt"), "done\n").unwrap();
+            ready(t).unwrap();
+            return AgentReply::default();
+        }
+        if call.prompt.contains(crate::plan::v2::doctor::PROMPT_MARK) {
+            let d = json!({
+                "reproduce": "grep -q 'an approach' README.txt", "narrowed": "the fresh eyes' turns",
+                "hypothesis": "fresh eyes never named an approach, so nothing was checked", "test": "cat README.txt",
+                "expect": "test project", "decision": "approach", "approach": "name the approach first, then write the file",
+            });
+            t.run_tool("diagnosis_write", &d).unwrap();
             ready(t).unwrap();
             return AgentReply::default();
         }
@@ -397,26 +407,35 @@ fn v9_no_progress_brings_fresh_eyes_and_nothing_is_checked_before_an_approach_is
     // Fresh eyes wrote the right file but named no approach: never checked.
     let fresh_at = events(&w, FRESH_EYES_EVENT)[0].id;
     let of_step_1 = |name: &str| events(&w, name).into_iter().filter(|e| e.step_id == Some(s1.id)).collect::<Vec<_>>();
-    assert!(of_step_1("verified").is_empty() && of_step_1("not_yet").iter().all(|e| e.id < fresh_at));
+    let doctor_at = events(&w, crate::plan::v2::doctor::CALLED_EVENT)[0].id;
+    assert!(of_step_1("verified").iter().all(|e| e.id > doctor_at) && of_step_1("not_yet").iter().all(|e| e.id < fresh_at));
     assert_eq!(events(&w, "approach_asked").len(), 1);
-    let due = events(&w, "doctor_due");
+    let due = events(&w, crate::plan::v2::doctor::CALLED_EVENT);
     assert_eq!(due.len(), 1);
     assert!(due[0].reason.contains("named no approach"), "{}", due[0].reason);
-    assert_eq!(db::step_get(&w.db, s1.id).unwrap().status, Status::SetAside);
-    assert!(report.set_aside[0].1.contains("doctor"), "{:?}", report.set_aside);
     let outcomes: Vec<String> = db::attempts(&w.db, s1.id).unwrap().into_iter().map(|a| a.outcome).collect();
-    assert_eq!(outcomes, vec!["not_yet", "not_yet", "handed_over", "handed_over", "no_approach", "no_approach"]);
-    // The run went on with the next step.
+    assert_eq!(outcomes, vec!["not_yet", "not_yet", "handed_over", "handed_over", "no_approach", "no_approach", "done"]);
+    assert_eq!(db::attempts(&w.db, s1.id).unwrap().last().unwrap().approach, "name the approach first, then write the file");
+    assert_eq!(db::step_get(&w.db, s1.id).unwrap().status, Status::Done);
     assert_eq!(db::step_get(&w.db, s2.id).unwrap().status, Status::Done);
-    assert_eq!(report.done, vec!["2"]);
+    assert_eq!(report.done, vec!["1", "2"]);
 }
 
-/// Fresh eyes that stop moving too (their failure is one seen before) are where the doctor takes over (step 16).
+/// Fresh eyes that stop moving too (their failure is one seen before) bring the doctor; here it finds the step cannot be
+/// done in this plan, so the step is set aside with its diagnosis.
 #[test]
 fn fresh_eyes_that_stop_moving_bring_the_doctor() {
     let w = world();
     let s = add_step(&w, "1");
     script(&w, |_, call, root, t| {
+        if call.prompt.contains(crate::plan::v2::doctor::PROMPT_MARK) {
+            let d = json!({
+                "reproduce": "grep -q done 1.txt", "narrowed": "1.txt", "hypothesis": "every session writes wrong",
+                "test": "cat 1.txt", "expect": "wrong", "decision": "cannot", "reasons": "the word is not known to the plan",
+            });
+            t.run_tool("diagnosis_write", &d).unwrap();
+            return AgentReply::default();
+        }
         if is_fresh(call) {
             t.run_tool("approach_name", &json!({"approach": "rewrite the file from the step's goal"})).unwrap();
         } else if call.turn > 2 {
@@ -431,14 +450,17 @@ fn fresh_eyes_that_stop_moving_bring_the_doctor() {
     let report = run(&w);
 
     assert_eq!(db::step_get(&w.db, s.id).unwrap().status, Status::SetAside);
-    let due = events(&w, "doctor_due");
+    let due = events(&w, crate::plan::v2::doctor::CALLED_EVENT);
     assert_eq!(due.len(), 1);
     assert!(due[0].reason.contains("fresh eyes also stopped moving: the same failure as try 1"), "{}", due[0].reason);
-    assert!(report.set_aside[0].1.contains("the doctor's root-cause search is next"), "{:?}", report.set_aside);
+    assert!(report.set_aside[0].1.contains("cannot be done in this plan: the word is not known"), "{:?}", report.set_aside);
     let a = db::attempts(&w.db, s.id).unwrap();
-    assert_eq!(a.last().unwrap().approach, "rewrite the file from the step's goal");
-    assert_eq!(a.last().unwrap().outcome, "not_yet");
-    // The open session was closed when the step was set aside.
+    let fresh = &a[a.len() - 2];
+    assert_eq!(fresh.approach, "rewrite the file from the step's goal");
+    assert_eq!(fresh.outcome, "not_yet");
+    assert_eq!(a.last().unwrap().outcome, "diagnosed");
+    // The fresh eyes' session was closed when the doctor took over, the doctor's when the step was set aside.
+    assert!(w.env.stopped().contains(&fresh.session_id));
     assert!(w.env.stopped().contains(&a.last().unwrap().session_id));
 }
 

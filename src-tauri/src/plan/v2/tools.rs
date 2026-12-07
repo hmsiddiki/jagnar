@@ -7,7 +7,7 @@ use super::checks::{self, Env};
 use super::commands::{Action, Kind, Op};
 use super::db::{self, Res};
 use super::grants::{Decision, Gate};
-use super::loopguard;
+use super::{doctor, loopguard};
 use super::view::check_words;
 use crate::mcp::{text_result, Tools};
 use crate::store::Db;
@@ -18,9 +18,9 @@ pub const SERVER_NAME: &str = "jagnar-run";
 
 const INSTRUCTIONS: &str = "The runner's tools for this plan step. Start with step_get: the brief, the step's contract, \
 the handover so far, the facts and the grants. Work towards the step's checks (check_run runs one now). Name your \
-approach with approach_name (fresh eyes must, before anything else; an approach already tried is refused). Write what \
-later steps must know with fact_add. Before using a library's API, check its current docs with docs_lookup. When \
-something is outside the grants, ask with grant_request and go on with other work. Only after looking it up, using \
+approach with approach_name (fresh eyes must, before anything else; an approach already tried is refused). The doctor \
+writes its diagnosis with diagnosis_write, with the evidence the runner checks itself. Write what later steps must \
+know with fact_add. Before using a library's API, check its current docs with docs_lookup. When something is outside the grants, ask with grant_request and go on with other work. Only after looking it up, using \
 what is granted and trying another way within the grants, call step_blocked. When you think the step is done, call \
 step_ready with each claim and its proof: the runner then checks the step itself; you cannot mark it done.";
 
@@ -159,6 +159,12 @@ impl RunTools {
                         the tried list, and the runner checks nothing until one is accepted."
                 .into());
         }
+        if doctor::diagnosis_due(&self.db, &self.run_id, self.step_id).map_err(err)? {
+            return Err("Write your diagnosis first with diagnosis_write: the runner checks the evidence (the reproduce \
+                        command fails, the hypothesis's test shows what you expected) and checks nothing until a \
+                        diagnosis is taken."
+                .into());
+        }
         let claims: Vec<Value> = args["claims"].as_array().cloned().unwrap_or_default();
         let unproved: Vec<String> = claims
             .iter()
@@ -206,6 +212,35 @@ impl RunTools {
             json!({"approach": approach, "why_new": why_new, "session_id": self.session_id}),
         )?;
         Ok("Approach accepted and kept with your tries. Go ahead with it.".into())
+    }
+
+    /// The doctor's diagnosis. The runner checks it and its evidence itself (`doctor::examine`): rejected without.
+    fn diagnosis_write(&self, args: &Value) -> Result<String, String> {
+        if !doctor::in_stage(&self.db, &self.run_id, self.step_id).map_err(err)? {
+            return Err("diagnosis_write is the doctor's tool; the runner has not called the doctor for this step.".into());
+        }
+        let step = db::step_get(&self.db, self.step_id).map_err(err)?;
+        match doctor::examine(&self.db, &self.root, &self.vars, &step, args).map_err(err)? {
+            Err(problems) => {
+                let said = problems.join("; ");
+                self.event("runner", doctor::REJECTED_EVENT, &said, json!({"problems": problems, "session_id": self.session_id}))?;
+                Err(format!(
+                    "Rejected: a diagnosis needs evidence the runner sees itself. {said}. Write it again with \
+                     diagnosis_write."
+                ))
+            }
+            Ok(mut d) => {
+                d.session_id = self.session_id.clone();
+                let data = serde_json::to_value(&d).unwrap_or(Value::Null);
+                self.event("doctor", doctor::DIAGNOSIS_EVENT, &format!("{}; decided: {}", d.summary(), d.decided()), data)?;
+                Ok(match d.decision.as_str() {
+                    "approach" => "Diagnosis taken. Now fix the root cause with your approach, add a regression test that \
+                                   fails without the fix, and call step_ready with each claim and its proof."
+                        .to_string(),
+                    _ => "Diagnosis taken. The runner acts on your decision when this turn ends; stop here.".to_string(),
+                })
+            }
+        }
     }
 
     fn step_progress(&self, args: &Value) -> Result<String, String> {
@@ -405,6 +440,7 @@ impl RunTools {
             "step_ready" => self.step_ready(args),
             "step_progress" => self.step_progress(args),
             "approach_name" => self.approach_name(args),
+            "diagnosis_write" => self.diagnosis_write(args),
             "fact_add" => self.fact_add(args),
             "facts_search" => self.facts_search(args),
             "check_run" => self.check_run(args),
@@ -489,6 +525,37 @@ pub fn definitions() -> Value {
                 "answers": {"type": "array", "items": {"type": "string"}, "description": "The answers the owner can pick"},
             }),
             &["kind", "need"],
+        ),
+        tool(
+            "diagnosis_write",
+            "The doctor's diagnosis with its evidence: the runner runs the reproduce command (it must fail) and the hypothesis's test (its output must show expect) itself, and rejects a diagnosis without that evidence. Then the decision: approach, split, check_wrong, owner or cannot.",
+            json!({
+                "reproduce": str_prop("The command that shows the failure (run by the runner; it must fail)"),
+                "shows": str_prop("Text the failing output shows (optional)"),
+                "narrowed": str_prop("Where the cause is: file, function, the smallest failing case"),
+                "hypothesis": str_prop("The root cause, in a line"),
+                "test": str_prop("The probe that tests the hypothesis (added logging, a small script)"),
+                "expect": str_prop("The text the probe's output shows when the hypothesis holds"),
+                "decision": {"type": "string", "enum": doctor::DECISIONS},
+                "approach": str_prop("approach: the specific new approach, in a line"),
+                "sub_steps": {"type": "array", "description": "split: the sub-steps, each with its own checks", "items": {"type": "object", "properties": {
+                    "title": str_prop("The sub-step's title"),
+                    "goal": str_prop("Its goal"),
+                    "requirements": {"type": "array", "items": {"type": "string"}},
+                    "needs": {"type": "array", "items": {"type": "string"}},
+                    "checks": {"type": "array", "items": {"type": "object", "properties": {
+                        "kind": {"type": "string", "enum": super::change::CHECK_KINDS},
+                        "spec": {"type": "object", "description": "command: {command}; file: {path, contains}; url/page: {url, contains}"},
+                    }, "required": ["kind", "spec"]}},
+                }, "required": ["title", "checks"]}},
+                "check_id": {"type": "integer", "description": "check_wrong: the step's check that is wrong"},
+                "check_why": str_prop("check_wrong: why the check itself is wrong"),
+                "replace": {"type": "object", "description": "check_wrong: the right check ({kind, spec}); leave out to remove it"},
+                "question": str_prop("owner: the typed question for the owner"),
+                "answers": {"type": "array", "items": {"type": "string"}, "description": "owner: the answers offered"},
+                "reasons": str_prop("owner / cannot: why"),
+            }),
+            &["reproduce", "narrowed", "hypothesis", "test", "expect", "decision"],
         ),
         tool("handover_write", "The structured handover for the next session. Goal check and Next action are required.", Value::Object(handover), &["goal_check", "next_action"]),
         tool(
@@ -602,7 +669,7 @@ mod tests {
     }
 
     #[test]
-    fn lists_the_eleven_tools() {
+    fn lists_the_twelve_tools() {
         let mut st = setup();
         let r = answer(&mut st.tools, &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).unwrap();
         let names: Vec<&str> = r["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
@@ -610,7 +677,7 @@ mod tests {
             names,
             vec![
                 "step_get", "step_ready", "step_progress", "approach_name", "fact_add", "facts_search", "check_run", "grant_request",
-                "step_blocked", "handover_write", "docs_lookup"
+                "step_blocked", "diagnosis_write", "handover_write", "docs_lookup"
             ]
         );
         let init = answer(&mut st.tools, &json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}})).unwrap();
