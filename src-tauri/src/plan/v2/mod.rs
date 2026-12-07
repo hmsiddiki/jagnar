@@ -4,5 +4,6 @@
 
 pub mod commands;
 pub mod db;
+pub mod grants;
 pub mod import;
 pub mod view;
