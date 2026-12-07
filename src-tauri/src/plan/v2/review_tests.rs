@@ -303,9 +303,9 @@ fn a_critical_finding_is_confirmed_only_when_the_runner_reproduces_it() {
 #[test]
 fn the_project_rules_come_from_its_instruction_files() {
     let w = world();
-    assert_eq!(project_rules(&w.root, &TurnSetup { provider: "claude-code".into(), ..Default::default() }), "");
+    assert_eq!(project_rules(&w.root, &TurnSetup::default()), "");
     std::fs::write(w.root.join("AGENTS.md"), "Never log secrets.\n").unwrap();
-    let rules = project_rules(&w.root, &TurnSetup { provider: "claude-code".into(), ..Default::default() });
+    let rules = project_rules(&w.root, &TurnSetup::default());
     assert!(rules.contains("AGENTS.md:\nNever log secrets."), "{rules}");
     let s = add_step(&w, &[]);
     let q = quality_prompt(&Brief { constraints: vec!["plain PHP".into()], ..Default::default() }, &s, &rules, &work_with(&["a.php"], "+echo $key;"));
