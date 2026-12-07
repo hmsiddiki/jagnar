@@ -23,10 +23,26 @@ android {
         versionName = flutter.versionName
     }
 
+    // The Play Store upload key lives in the private publisher folder, never here. scripts/play-store.mjs hands its
+    // place over in JAGNAR_UPLOAD_KEYSTORE and its password in JAGNAR_UPLOAD_KEY_PASS; without them a release build
+    // is signed with the debug key (fine for tests, refused by the Play Store).
+    val uploadStore = System.getenv("JAGNAR_UPLOAD_KEYSTORE")?.takeIf { it.isNotBlank() }
+    val uploadPass = System.getenv("JAGNAR_UPLOAD_KEY_PASS")?.takeIf { it.isNotBlank() }
+    signingConfigs {
+        if (uploadStore != null && uploadPass != null) {
+            create("upload") {
+                storeFile = file(uploadStore)
+                storeType = "pkcs12"
+                storePassword = uploadPass
+                keyAlias = "upload"
+                keyPassword = uploadPass
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // Debug keys until the Play Store upload key is set up (PLAN-MOBILE step 12).
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("upload") ?: signingConfigs.getByName("debug")
         }
     }
 }
