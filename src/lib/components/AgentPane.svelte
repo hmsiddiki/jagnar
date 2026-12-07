@@ -6,6 +6,7 @@
   import AttachMenu from "./AttachMenu.svelte";
   import { clipboardFiles, pasteMayHoldPicture, pastedAttachments, pngFile } from "$lib/agent/paste";
   import ChatImage from "./ChatImage.svelte";
+  import { NEAR_BOTTOM_PX, followAfterScroll } from "$lib/agent/chatScroll";
   import { overruleIn } from "$lib/core/decider";
   import { reviewFreeTurn } from "$lib/stores/chatReview";
   import ArrowUp from "@lucide/svelte/icons/arrow-up";
@@ -713,10 +714,18 @@
   let follow = $state(true);
   let newBelow = $state(false);
   let shownChat: string | null | undefined = undefined;
+  /** Where the chat was at the last scroll: only a move up by the reader stops the following. */
+  let lastTop = 0;
   function onScroll() {
     if (!scroller) return;
-    const atBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 48;
-    follow = atBottom;
+    const atBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < NEAR_BOTTOM_PX;
+    follow = followAfterScroll(follow, {
+      top: scroller.scrollTop,
+      lastTop,
+      height: scroller.scrollHeight,
+      client: scroller.clientHeight,
+    });
+    lastTop = scroller.scrollTop;
     if (atBottom) newBelow = false;
     // Scrolled up to the top: the earlier part comes in above, the place kept.
     if (scroller.scrollTop < 40 && !atBottom && !firstShown && agent.olderLeft && !agent.loadingOlder)
@@ -727,6 +736,16 @@
     newBelow = false;
     if (scroller) scroller.scrollTop = scroller.scrollHeight;
   }
+  // An image in the chat loads after the chat was placed and makes it taller: a following chat stays at the bottom.
+  $effect(() => {
+    const el = scroller;
+    if (!el) return;
+    const loaded = (e: Event) => {
+      if (follow && e.target instanceof HTMLImageElement) el.scrollTop = el.scrollHeight;
+    };
+    el.addEventListener("load", loaded, true);
+    return () => el.removeEventListener("load", loaded, true);
+  });
   /** The last item when the chat was last placed: earlier parts read in above it are no new activity. */
   let lastSeen: string | undefined = undefined;
   $effect(() => {
