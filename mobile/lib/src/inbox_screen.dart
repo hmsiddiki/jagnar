@@ -103,6 +103,9 @@ class _InboxItemScreenState extends State<InboxItemScreen> {
   bool _busy = false;
   bool _late = false;
 
+  /// What the computer said to the last answer on a run card (a card to confirm, a plainer question).
+  String? _said;
+
   /// The item as the Inbox has it now (it may have been answered elsewhere meanwhile).
   InboxItem get _item => widget.inbox.items.where((i) => i.id == widget.item.id).firstOrNull ?? widget.item;
 
@@ -264,7 +267,7 @@ class _InboxItemScreenState extends State<InboxItemScreen> {
   List<Widget> _form(BuildContext context, InboxItem i) {
     final f = i.form;
     final choices = f?.choices ?? const <Choice>[];
-    if (f != null && f.runCard && !f.secret) return _runCard(context, f);
+    if (f != null && f.runCard && !f.secret) return _runCard(context, i, f);
     if (f?.secret == true) {
       return [
         const Text(
@@ -314,9 +317,13 @@ class _InboxItemScreenState extends State<InboxItemScreen> {
     ];
   }
 
-  /// A runner v2 blocker or plan change card: the confirm it waits for and the answers it offers, shown as they are.
-  List<Widget> _runCard(BuildContext context, AnswerForm f) {
+  /// A runner v2 blocker or plan change card (PLAN-RUNNER-V2 29b): the confirm it waits for and the answers it offers,
+  /// answered through the computer's `plan_run_v2_answer` so the answer acts on the run there. Typed words are read
+  /// there by their meaning.
+  List<Widget> _runCard(BuildContext context, InboxItem i, AnswerForm f) {
     final t = Theme.of(context).textTheme;
+    final change = f.changeId != null;
+    final typed = _text.text.trim().isNotEmpty;
     return [
       if (f.toConfirm != null)
         Padding(
@@ -330,21 +337,75 @@ class _InboxItemScreenState extends State<InboxItemScreen> {
             ],
           ),
         ),
-      if (f.offered.isNotEmpty) ...[
-        Text('Answers it offers', style: t.labelLarge),
-        for (final (n, a) in f.offered.indexed)
-          Padding(
-            key: Key('inbox-run-offered-$n'),
-            padding: const EdgeInsets.only(top: Space.s1),
-            child: Text('${n + 1}. $a', style: t.bodyMedium),
-          ),
-        const SizedBox(height: Space.s3),
-      ],
-      Text(
-        'Answer this on the computer: its answer changes the plan there.',
-        key: const Key('inbox-run-card'),
-        style: t.bodyMedium,
+      TextField(
+        key: const Key('inbox-run-words'),
+        controller: _text,
+        enabled: !_busy,
+        minLines: 1,
+        maxLines: 4,
+        decoration: InputDecoration(
+          hintText: change ? 'Or say what to change in it' : 'Or say it in your own words',
+          border: const OutlineInputBorder(),
+        ),
       ),
+      const SizedBox(height: Space.s3),
+      Wrap(
+        spacing: Space.s2,
+        runSpacing: Space.s2,
+        children: [
+          if (typed)
+            FilledButton(
+              key: const Key('inbox-run-send'),
+              onPressed: _busy ? null : () => _v2(i, change ? 'say' : 'reply', words: _text.text),
+              child: const Text('Send'),
+            ),
+          if (f.toConfirm != null || change)
+            (typed ? OutlinedButton.new : FilledButton.new)(
+              key: const Key('inbox-run-yes'),
+              onPressed: _busy ? null : () => _v2(i, 'confirm'),
+              child: const Text('Confirm'),
+            ),
+          if (change)
+            OutlinedButton(
+              key: const Key('inbox-run-leave'),
+              onPressed: _busy ? null : () => _v2(i, 'leave'),
+              child: const Text('Leave the plan as it is'),
+            )
+          else
+            for (final (n, a) in f.offered.indexed)
+              OutlinedButton(
+                key: Key('inbox-run-offered-$n'),
+                onPressed: _busy ? null : () => _v2(i, 'choose', index: n, words: _text.text),
+                child: Text(a),
+              ),
+        ],
+      ),
+      if (_said != null) ...[
+        const SizedBox(height: Space.s3),
+        SelectableText(_said!, key: const Key('inbox-run-said'), style: t.bodyMedium),
+      ],
     ];
+  }
+
+  /// One answer on a run card; a settled card closes this screen.
+  Future<void> _v2(InboxItem i, String act, {int? index, String words = ''}) async {
+    setState(() => _busy = true);
+    try {
+      final r = await widget.inbox.answerV2(i, act, index: index, words: words);
+      if (!mounted) return;
+      if (r.settled) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(r.text)));
+        Navigator.of(context).pop();
+        return;
+      }
+      setState(() {
+        _said = r.text;
+        if (act == 'reply' || act == 'say') _text.clear();
+      });
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 }

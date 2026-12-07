@@ -12,8 +12,13 @@
   import { settings } from "$lib/stores/settings.svelte";
   import { providerById } from "$lib/agents/providers";
   import { defaultPlannerModel } from "$lib/stores/planner.svelte";
+  import V2Card from "./V2Card.svelte";
+  import { v2Form } from "$lib/plan/v2Card";
 
   let { item, onopen }: { item: InboxItem; onopen?: (item: InboxItem) => void } = $props();
+
+  // Runner v2's cards (a blocker, a plan change) are answered with their own answers, so the answer acts on the run.
+  const v2 = $derived(v2Form(item));
 
   let text = $state("");
   let busy = $state(false);
@@ -27,7 +32,7 @@
   // Set at once (not in an effect), so the chat's first line already sees the question.
   // svelte-ignore state_referenced_locally
   let talkQs = $state<AskQuestion[]>([{ id: "q1", text: item.text || item.title }]);
-  const talks = $derived(!!item.form?.text && !item.form?.secret && !!project && !!item.form?.choices[0]);
+  const talks = $derived(!!item.form?.text && !item.form?.secret && !!project && !!item.form?.choices?.[0]);
 
   async function settled(q: AskQuestion) {
     if (!q.verdict || busy) return;
@@ -56,61 +61,69 @@
   }
 </script>
 
-<div class="question">
-  {#if item.form?.card}
-    <HoldCardView
-      card={item.form.card}
-      {projectId}
-      onadmin={(t) => {
-        text = t;
-        if (choices[0]) void send(choices[0].id);
-      }}
-    />
-  {:else if item.text}<p class="why"><PlainText text={item.text} /></p>{/if}
-  {#if item.form?.secret}
-    <p class="secret">
-      This asks for a login or password. Type it in the run panel of the plan, so it is kept as a private detail and
-      never shown here.
-    </p>
-  {:else if talks && project}
-    <AskChat
-      {project}
-      bind:questions={talkQs}
-      context={`A plan run in the project ${project.name} is going on and asks this: ${item.text || item.title}`}
-      model={defaultPlannerModel(provider)}
-      agentId={provider.id}
-      single
-      name={`inbox-${item.id}`}
-      onverdict={(q) => void settled(q)}
-      autoRead={!!settings.value.readInboxQuestions}
-    />
-  {:else if item.form?.text}
-    <textarea
-      rows={typed ? 3 : 2}
-      aria-label="Your answer"
-      placeholder={item.form.text}
-      bind:value={text}
-      disabled={busy}
-      onkeydown={keydown}
-      title="Enter sends, Shift+Enter starts a new line"></textarea>
-  {/if}
-  <div class="choices">
-    {#if typed && choices[0]}
-      <button type="button" class="primary" disabled={busy} onclick={() => send(choices[0].id)}
-        >{item.kind === "reminder" ? "Remind me then" : "Send answer"}</button
-      >
+{#if v2}
+  <V2Card {item} form={v2} {onopen} />
+{:else}
+  <div class="question">
+    {#if item.form?.card}
+      <HoldCardView
+        card={item.form.card}
+        {projectId}
+        onadmin={(t) => {
+          text = t;
+          if (choices[0]) void send(choices[0].id);
+        }}
+      />
+    {:else if item.text}<p class="why"><PlainText text={item.text} /></p>{/if}
+    {#if item.form?.secret}
+      <p class="secret">
+        This asks for a login or password. Type it in the run panel of the plan, so it is kept as a private detail and
+        never shown here.
+      </p>
+    {:else if talks && project}
+      <AskChat
+        {project}
+        bind:questions={talkQs}
+        context={`A plan run in the project ${project.name} is going on and asks this: ${item.text || item.title}`}
+        model={defaultPlannerModel(provider)}
+        agentId={provider.id}
+        single
+        name={`inbox-${item.id}`}
+        onverdict={(q) => void settled(q)}
+        autoRead={!!settings.value.readInboxQuestions}
+      />
+    {:else if item.form?.text}
+      <textarea
+        rows={typed ? 3 : 2}
+        aria-label="Your answer"
+        placeholder={item.form.text}
+        bind:value={text}
+        disabled={busy}
+        onkeydown={keydown}
+        title="Enter sends, Shift+Enter starts a new line"></textarea>
     {/if}
-    {#each shownChoices as c, i (c.id)}
-      <button type="button" class:primary={!typed && i === 0} title={c.hint} disabled={busy} onclick={() => send(c.id)}
-        >{c.label}</button
-      >
-    {/each}
-    {#if item.open && onopen}
-      <button type="button" class="link" onclick={() => onopen?.(item)}>{item.open.label}</button>
-    {/if}
+    <div class="choices">
+      {#if typed && choices[0]}
+        <button type="button" class="primary" disabled={busy} onclick={() => send(choices[0].id)}
+          >{item.kind === "reminder" ? "Remind me then" : "Send answer"}</button
+        >
+      {/if}
+      {#each shownChoices as c, i (c.id)}
+        <button
+          type="button"
+          class:primary={!typed && i === 0}
+          title={c.hint}
+          disabled={busy}
+          onclick={() => send(c.id)}>{c.label}</button
+        >
+      {/each}
+      {#if item.open && onopen}
+        <button type="button" class="link" onclick={() => onopen?.(item)}>{item.open.label}</button>
+      {/if}
+    </div>
+    {#if late}<p class="late">Already answered somewhere else.</p>{/if}
   </div>
-  {#if late}<p class="late">Already answered somewhere else.</p>{/if}
-</div>
+{/if}
 
 <style>
   .question {

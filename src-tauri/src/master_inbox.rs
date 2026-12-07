@@ -66,6 +66,14 @@ impl Master {
                     .filter(|b| !b.is_empty())
                     .unwrap_or_else(|| "desktop".into());
                 let answer = args["answer"].clone();
+                // A runner v2 card (blocker or plan change) is answered through plan_run_v2_answer only.
+                let item_key = match (opt(args, "id"), opt(args, "key")) {
+                    (Some(id), _) => inbox::get(db, &id)?.and_then(|i| i.key),
+                    (None, key) => key,
+                };
+                if super::v2_answer::v2_card_key(item_key.as_deref()) {
+                    return Err(super::v2_answer::V2_CARD_REFUSED.into());
+                }
                 let done = match (opt(args, "id"), opt(args, "key")) {
                     (Some(id), _) => inbox::answer(db, &id, &answer, &by)?,
                     (None, Some(key)) => inbox::answer_key(db, &key, &answer, &by)?,

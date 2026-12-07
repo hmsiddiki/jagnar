@@ -1,0 +1,155 @@
+// Runner v2's cards answered through the master (PLAN-RUNNER-V2 step 29b). A blocker's Inbox item and a plan change's
+// item are answered with what they offer, here, so the answer acts on the blocker or the change: a picked answer
+// becomes its resolution card, a confirm applies it, a secret goes to the credential store only, and the owner's own
+// words are read by their meaning (never by a word list). A plain `inbox_answer` on such an item is refused (it would
+// close the item without acting); see `v2_card_key`.
+//
+// One command, `plan_run_v2_answer`, with `blockerId` or `changeId` and what the owner did (`act`):
+// - blocker: `choose` (`index`, counted from 0, and `value` for an answer that needs the owner's words), `confirm`,
+//   `reply` (`words`) and `secret` (`value`; typed on the computer only, the phone never sends one);
+// - change: `confirm`, `leave` and `say` (`words`).
+// It answers `{"kind": …, "text": …}`: card / ask / declined / resolved / do_here for a blocker, card / ask / talk /
+// applied / left for a change. `do_here` means the step goes on in its chat (the blocker's chat on the computer).
+//
+// "The step was worked in its chat" (`blockers::worked_in_chat`) is never an owner command: it is said by the runner
+// only after its own check passed, so no answer here can close a blocker without that check.
+
+use super::{Master, s};
+use crate::inbox::{BLOCKER_KEY_PREFIX, CHANGE_KEY_PREFIX};
+use crate::plan::turn::TurnSetup;
+use crate::plan::v2::blockers::{self, EnvInbox, Reader, Reply};
+use crate::plan::v2::change::{self, Answer, Chat};
+use crate::plan::v2::{db as v2db, handover, view};
+use crate::projects;
+use serde_json::{Value, json};
+use std::path::PathBuf;
+
+/// Whether an Inbox key is a runner v2 card's (a blocker or a plan change), answered only through
+/// `plan_run_v2_answer`.
+pub(super) fn v2_card_key(key: Option<&str>) -> bool {
+    key.is_some_and(|k| k.starts_with(BLOCKER_KEY_PREFIX) || k.starts_with(CHANGE_KEY_PREFIX))
+}
+
+/// What `inbox_answer` says for a v2 card.
+pub(super) const V2_CARD_REFUSED: &str = "This question is a plan run's card: answer it with its own answers (the \
+     Inbox card's buttons, or plan_run_v2_answer), so the answer acts on the run. A plain answer would close it without \
+     acting.";
+
+fn reply_json(r: &Reply) -> Value {
+    let kind = match r {
+        Reply::Card(_) => "card",
+        Reply::Ask(_) => "ask",
+        Reply::Declined(_) => "declined",
+        Reply::Resolved(_) => "resolved",
+        Reply::DoHere(_) => "do_here",
+    };
+    json!({"kind": kind, "text": r.words()})
+}
+
+fn answer_json(a: &Answer) -> Value {
+    let kind = match a {
+        Answer::Card(_) => "card",
+        Answer::Ask(_) => "ask",
+        Answer::Talk(_) => "talk",
+        Answer::Applied(_) => "applied",
+        Answer::Left(_) => "left",
+    };
+    json!({"kind": kind, "text": a.words()})
+}
+
+impl Master {
+    /// `plan_run_v2_answer` (see the top of this file).
+    pub(super) fn v2_answer(&self, project_id: &str, args: &Value) -> Result<Value, String> {
+        let act = s(args, "act");
+        let env = self.run_env(project_id)?;
+        let inbox = EnvInbox(&env);
+        let root = PathBuf::from(projects::get(&self.db, project_id)?.path);
+        // The reader of the owner's words: the machine's agent's small model (Jagnar core's free models when it
+        // cannot answer), or the model the window names.
+        let agent = Some(s(args, "agent"))
+            .filter(|a| !a.is_empty())
+            .or_else(|| {
+                crate::settings::get_all(&self.db)
+                    .ok()
+                    .and_then(|m| m.get("agent").and_then(Value::as_str).map(str::to_string))
+            })
+            .filter(|a| !a.is_empty())
+            .unwrap_or_else(|| "claude-code".into());
+        let setup = TurnSetup {
+            provider: agent,
+            ruled: true,
+            ..Default::default()
+        };
+        let model = Some(s(args, "model"))
+            .filter(|m| !m.is_empty())
+            .unwrap_or_else(|| handover::small_model(&setup, ""));
+        let reader = Reader {
+            env: &env,
+            setup: &setup,
+            model: &model,
+        };
+
+        if let Some(id) = args["blockerId"].as_i64() {
+            let b = v2db::blocker_get(&self.db, id).map_err(|e| format!("No blocker {id}: {e}"))?;
+            let plan = v2db::plan_get(&self.db, b.plan_id).map_err(|e| e.to_string())?;
+            if plan.project_id != project_id {
+                return Err(format!("Blocker {id} is not in this project."));
+            }
+            let run = b.run_id.as_deref();
+            let reply = match act.as_str() {
+                "choose" => {
+                    let index = args["index"].as_u64().ok_or("Which answer? (index)")? as usize;
+                    blockers::choose(&self.db, &inbox, id, index, &s(args, "value"), run)?
+                }
+                "confirm" => blockers::confirm(&self.db, &inbox, id, run)?,
+                "reply" => {
+                    blockers::reply(&self.db, &inbox, &reader, id, s(args, "words").trim(), run)?
+                }
+                "secret" => {
+                    let put = |project: &str, name: &str, value: &str| {
+                        crate::secrets::set(project, name, value)
+                    };
+                    blockers::answer_secret(&self.db, &inbox, &put, id, &s(args, "value"), run)?
+                }
+                other => return Err(format!("A blocker is not answered with \"{other}\".")),
+            };
+            if matches!(reply, Reply::Resolved(_) | Reply::DoHere(_)) {
+                let _ = view::write(&self.db, plan.id, &root.join(&plan.file), run);
+            }
+            return Ok(reply_json(&reply));
+        }
+
+        if let Some(id) = args["changeId"].as_i64() {
+            let c = change::get(&self.db, id).map_err(|e| format!("No plan change {id}: {e}"))?;
+            let plan = v2db::plan_get(&self.db, c.plan_id).map_err(|e| e.to_string())?;
+            if plan.project_id != project_id {
+                return Err(format!("Plan change {id} is not in this project."));
+            }
+            // A step at work that a new change touches is told to stop at a safe point through the run's controls.
+            let shared = self
+                .runs
+                .busy(project_id)
+                .then(|| self.runs.shared(project_id));
+            let chat = Chat {
+                db: &self.db,
+                inbox: &inbox,
+                reader,
+                controls: shared.as_ref().map(|s| &s.controls),
+                run_id: c.run_id.as_deref(),
+                view: Some(root.join(&plan.file)),
+            };
+            let answer = match act.as_str() {
+                "confirm" => change::confirm(&chat, id)?,
+                "leave" => change::leave(&chat, id)?,
+                "say" => change::say(&chat, plan.id, Some(id), &s(args, "words"))?,
+                other => return Err(format!("A plan change is not answered with \"{other}\".")),
+            };
+            return Ok(answer_json(&answer));
+        }
+        Err("Which card? (blockerId or changeId)".into())
+    }
+}
+
+#[cfg(test)]
+#[path = "master_v2_answer_tests.rs"]
+mod tests;

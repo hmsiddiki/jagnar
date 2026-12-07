@@ -1,0 +1,245 @@
+//! PLAN-RUNNER-V2 29b: runner v2's cards answered through the master. No model runs here: the answers that need one
+//! (the owner's own words) are covered in blockers_tests.rs and change_tests.rs; here the master's command reaches
+//! the same functions, keeps to its project and keeps the Inbox in step.
+
+use super::super::{Master, Streams};
+use crate::inbox::{self, BLOCKER_KEY_PREFIX, CHANGE_KEY_PREFIX};
+use crate::plan::v2::{blockers, change, db as v2db, import};
+use crate::sink::Sink;
+use serde_json::{Value, json};
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
+
+const PLAN: &str = "## Work\n\n- [ ] **1. Make the page**\n  - Write page.txt.\n\n- [ ] **2. Make the form**\n  - Write form.txt.\n";
+
+struct World {
+    _data: tempfile::TempDir,
+    _project: tempfile::TempDir,
+    m: Arc<Master>,
+    pid: String,
+    plan: i64,
+}
+
+fn world() -> World {
+    let data = tempfile::tempdir().unwrap();
+    let m = Master::open(data.path()).unwrap().shared();
+    let project = tempfile::tempdir().unwrap();
+    std::fs::write(project.path().join("PLAN.md"), PLAN).unwrap();
+    let p = crate::projects::add(&m.db, &project.path().to_string_lossy()).unwrap();
+    let plan = import::import_v1(&m.db, &p.id, "PLAN.md", PLAN, None).unwrap();
+    World {
+        _data: data,
+        _project: project,
+        m,
+        pid: p.id,
+        plan: plan.id,
+    }
+}
+
+fn call(w: &World, cmd: &str, args: Value) -> Result<Value, String> {
+    let streams: Streams = &|_: &str| Sink::new(|_: Value| true);
+    w.m.dispatch(cmd, &args, streams, &Mutex::new(HashSet::new()))
+}
+
+fn step(w: &World, n: &str) -> v2db::Step {
+    v2db::steps(&w.m.db, w.plan)
+        .unwrap()
+        .into_iter()
+        .find(|s| s.number == n)
+        .unwrap()
+}
+
+/// A grant blocker on step 1, with its Inbox item.
+fn grant_blocker(w: &World) -> v2db::Blocker {
+    let r = blockers::Raise {
+        kind: "grant".into(),
+        need: "write outside the project".into(),
+        tried: "the gate refused it".into(),
+        detail: json!({"target": "/tmp/out", "action": "write"}),
+        by: "agent".into(),
+    };
+    let b = blockers::raise(&w.m.db, &step(w, "1"), Some("run-1"), &r).unwrap();
+    assert!(
+        blockers::sync(&w.m.db, &w.m.db, w.plan, Some("run-1"))
+            .unwrap()
+            .is_empty()
+    );
+    b
+}
+
+fn item(w: &World, key: &str) -> Option<inbox::InboxItem> {
+    inbox::list(&w.m.db)
+        .unwrap()
+        .into_iter()
+        .find(|i| i.key.as_deref() == Some(key) && i.status == "open")
+}
+
+#[test]
+fn a_blocker_answer_picked_through_the_master_becomes_its_card_and_the_confirm_applies_it() {
+    let w = world();
+    let b = grant_blocker(&w);
+    let key = format!("{BLOCKER_KEY_PREFIX}{}", b.id);
+    assert!(item(&w, &key).is_some(), "the blocker has its Inbox item");
+
+    // "grant for the plan" (the second offered answer): its card, nothing applied yet.
+    let r = call(
+        &w,
+        "plan_run_v2_answer",
+        json!({"projectId": w.pid, "blockerId": b.id, "act": "choose", "index": 1}),
+    )
+    .unwrap();
+    assert_eq!(r["kind"], "card", "{r}");
+    assert!(r["text"].as_str().unwrap().ends_with("Confirm?"));
+    assert_eq!(v2db::blocker_get(&w.m.db, b.id).unwrap().status, "open");
+    let shown = item(&w, &key).expect("the item stays, with the card");
+    assert!(shown.text.contains("Confirm?"), "{}", shown.text);
+
+    // Confirmed: applied, the blocker resolved and its item gone.
+    let r = call(
+        &w,
+        "plan_run_v2_answer",
+        json!({"projectId": w.pid, "blockerId": b.id, "act": "confirm"}),
+    )
+    .unwrap();
+    assert_eq!(r["kind"], "resolved", "{r}");
+    assert_eq!(v2db::blocker_get(&w.m.db, b.id).unwrap().status, "resolved");
+    assert!(item(&w, &key).is_none());
+    // Answered once: a second confirm is refused, nothing more happens.
+    assert!(
+        call(
+            &w,
+            "plan_run_v2_answer",
+            json!({"projectId": w.pid, "blockerId": b.id, "act": "confirm"})
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn an_answer_that_needs_words_asks_for_them_and_an_empty_secret_is_asked_again() {
+    let w = world();
+    let r = blockers::Raise {
+        kind: "stuck".into(),
+        need: "the page will not build".into(),
+        tried: "three attempts".into(),
+        detail: json!({}),
+        by: "runner".into(),
+    };
+    let b = blockers::raise(&w.m.db, &step(&w, "1"), Some("run-1"), &r).unwrap();
+    let offered = blockers::answers("stuck", &json!({}));
+    let note = offered
+        .iter()
+        .position(|(_, words)| words.contains("note"))
+        .expect("stuck offers a note");
+    let r = call(
+        &w,
+        "plan_run_v2_answer",
+        json!({"projectId": w.pid, "blockerId": b.id, "act": "choose", "index": note}),
+    )
+    .unwrap();
+    assert_eq!(r["kind"], "ask", "{r}");
+    assert_eq!(
+        v2db::blocker_get(&w.m.db, b.id).unwrap().pending,
+        Value::Null,
+        "nothing waits for a confirm"
+    );
+
+    let r = blockers::Raise {
+        kind: "secret".into(),
+        need: "the shop's API key".into(),
+        tried: "none in the project".into(),
+        detail: json!({"name": "SHOP_API_KEY"}),
+        by: "agent".into(),
+    };
+    let s = blockers::raise(&w.m.db, &step(&w, "2"), Some("run-1"), &r).unwrap();
+    let r = call(
+        &w,
+        "plan_run_v2_answer",
+        json!({"projectId": w.pid, "blockerId": s.id, "act": "secret", "value": ""}),
+    )
+    .unwrap();
+    assert_eq!(r["kind"], "ask", "{r}");
+    assert_eq!(v2db::blocker_get(&w.m.db, s.id).unwrap().status, "open");
+}
+
+#[test]
+fn a_plan_change_is_confirmed_or_left_through_the_master() {
+    let w = world();
+    let drop = |n: &str| {
+        let c = change::propose_edits(
+            &w.m.db,
+            w.plan,
+            Some("run-1"),
+            "doctor",
+            "not needed",
+            vec![change::Edit::DropStep { step: n.into() }],
+        )
+        .unwrap();
+        assert!(
+            change::sync(&w.m.db, &w.m.db, w.plan, Some("run-1"))
+                .unwrap()
+                .is_empty()
+        );
+        c
+    };
+    let left = drop("2");
+    let key = format!("{CHANGE_KEY_PREFIX}{}", left.id);
+    assert!(item(&w, &key).is_some());
+    let r = call(
+        &w,
+        "plan_run_v2_answer",
+        json!({"projectId": w.pid, "changeId": left.id, "act": "leave"}),
+    )
+    .unwrap();
+    assert_eq!(r["kind"], "left", "{r}");
+    assert_eq!(change::get(&w.m.db, left.id).unwrap().status, "declined");
+    assert!(item(&w, &key).is_none());
+    assert_ne!(step(&w, "2").status, v2db::Status::Dropped);
+
+    let applied = drop("2");
+    let r = call(
+        &w,
+        "plan_run_v2_answer",
+        json!({"projectId": w.pid, "changeId": applied.id, "act": "confirm"}),
+    )
+    .unwrap();
+    assert_eq!(r["kind"], "applied", "{r}");
+    assert_eq!(change::get(&w.m.db, applied.id).unwrap().status, "applied");
+    assert!(item(&w, &format!("{CHANGE_KEY_PREFIX}{}", applied.id)).is_none());
+}
+
+#[test]
+fn a_plain_inbox_answer_on_a_v2_card_is_refused_and_leaves_it_open() {
+    let w = world();
+    let b = grant_blocker(&w);
+    let key = format!("{BLOCKER_KEY_PREFIX}{}", b.id);
+    let it = item(&w, &key).unwrap();
+    for args in [
+        json!({"id": it.id, "answer": {"choice": "yes"}}),
+        json!({"key": key, "answer": {"choice": "yes"}}),
+    ] {
+        let err = call(&w, "inbox_answer", args).unwrap_err();
+        assert!(err.contains("plan run's card"), "{err}");
+    }
+    assert!(item(&w, &key).is_some(), "still open");
+    assert_eq!(v2db::blocker_get(&w.m.db, b.id).unwrap().status, "open");
+}
+
+#[test]
+fn a_card_of_another_project_is_not_answered_here() {
+    let w = world();
+    let b = grant_blocker(&w);
+    let other = tempfile::tempdir().unwrap();
+    let o = crate::projects::add(&w.m.db, &other.path().to_string_lossy()).unwrap();
+    let err = call(
+        &w,
+        "plan_run_v2_answer",
+        json!({"projectId": o.id, "blockerId": b.id, "act": "choose", "index": 0}),
+    )
+    .unwrap_err();
+    assert!(err.contains("not in this project"), "{err}");
+    assert_eq!(
+        v2db::blocker_get(&w.m.db, b.id).unwrap().pending,
+        Value::Null
+    );
+}

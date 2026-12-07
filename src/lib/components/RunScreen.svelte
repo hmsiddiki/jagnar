@@ -22,6 +22,13 @@
     type RunScreen,
     type TimelineLine,
   } from "$lib/plan/runScreen";
+  import { inbox } from "$lib/stores/inbox.svelte";
+  import { v2Form } from "$lib/plan/v2Card";
+  import V2Card from "./V2Card.svelte";
+
+  /** The open Inbox item of a blocker or plan change the run waits for, answered right here (PLAN-RUNNER-V2 29b). */
+  const cardOf = (key: string | null) =>
+    key ? (inbox.items.find((i) => i.key === key && i.status === "open" && !!v2Form(i)) ?? null) : null;
 
   interface Props {
     project: Project;
@@ -107,6 +114,11 @@
           <div class="wait {w.kind}">
             <div><strong>{waitingTitle(w)}</strong>: {w.text}</div>
             {#if waitingYours(w)}<div class="hint">{waitingYours(w)}</div>{/if}
+            {#if w.inbox}
+              {@const card = cardOf(w.inbox)}
+              {@const form = card ? v2Form(card) : null}
+              {#if card && form}<V2Card item={card} {form} />{/if}
+            {/if}
           </div>
         {/each}
       {:else}

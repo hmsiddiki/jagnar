@@ -43,6 +43,8 @@ mod quit_question;
 pub use quit_question::QUESTION_FLAG;
 #[path = "master_runs.rs"]
 mod plan_runs;
+#[path = "master_v2_answer.rs"]
+mod v2_answer;
 #[path = "master_servers.rs"]
 mod server_cmds;
 #[path = "master_service.rs"]

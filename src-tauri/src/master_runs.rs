@@ -668,6 +668,8 @@ impl Master {
                 let size = args["size"].as_u64().map(|n| n as usize);
                 to(screen::page(&self.db, plan.id, after, before, size).map_err(|e| e.to_string()))
             }
+            // Runner v2's blocker and plan change cards answered so the answer acts on the run (master_v2_answer.rs).
+            "plan_run_v2_answer" => self.v2_answer(&pid, args),
             // Runner v2's end report (plan/v2/report.rs) of the plan's newest run (or `runId`), and the owner's end
             // choice: apply the copy, open a PR (only when the project has a GitHub remote and gh works here) or keep.
             // The choice is written into the run's timeline. A plan with no v2 rows answers {"plan": false}.

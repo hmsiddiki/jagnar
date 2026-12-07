@@ -50,7 +50,7 @@
     if (item.status === "closed") return "No longer asked.";
     // T2: a time typed for a reminder snoozes it (the first button only carries the text).
     if (item.kind === "reminder" && item.answer?.text?.trim()) return `Snoozed until: ${item.answer.text.trim()}`;
-    const label = item.form?.choices.find((c) => c.id === item.answer?.choice)?.label ?? item.answer?.choice ?? "";
+    const label = item.form?.choices?.find((c) => c.id === item.answer?.choice)?.label ?? item.answer?.choice ?? "";
     const said = item.answer?.text?.trim();
     const where =
       item.answeredBy === "terminal"

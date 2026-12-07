@@ -148,6 +148,8 @@ void main() {
       })!;
       expect(f.runCard, isTrue);
       expect(f.offered, ['grant it', 'skip the step']);
+      expect(f.blockerId, 4);
+      expect(f.changeId, isNull);
       expect(f.toConfirm, startsWith('I will add a grant'));
       expect(f.secret, isFalse);
       expect(f.card, isNull);
@@ -195,6 +197,7 @@ void main() {
           'read': false,
           'key': 'v2-blocker:4',
           'status': 'open',
+          'source': {'project': 'p1', 'plan': 'docs/PLAN.md', 'run': 'r1', 'blocker': 4},
           'form': {
             'type': 'blocker',
             'blocker_id': 4,
@@ -285,7 +288,7 @@ void main() {
       await close(tester);
     });
 
-    testWidgets('a blocker opens its card from the Inbox; the phone shows it and sends no plain answer', (
+    testWidgets('a blocker opens its card from the Inbox and is answered through the master, never by a plain answer', (
       tester,
     ) async {
       final core = await open(tester);
@@ -299,11 +302,37 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Step 2 needs a grant'), findsOneWidget);
       expect(find.text('I will add a grant and run step 2 again. Confirm?'), findsOneWidget);
-      expect(find.text('1. grant it'), findsOneWidget);
-      expect(find.text('2. skip the step'), findsOneWidget);
-      expect(find.byKey(const Key('inbox-run-card')), findsOneWidget);
-      expect(find.byType(FilledButton), findsNothing);
-      expect(find.byKey(const Key('inbox-text')), findsNothing);
+      expect(find.text('grant it'), findsOneWidget);
+      expect(find.text('skip the step'), findsOneWidget);
+
+      // Another offered answer: its card comes back and is shown; nothing closes.
+      core.v2Answer = (_) => {'kind': 'card', 'text': 'I will drop step 2 from the plan. Confirm?'};
+      await tester.tap(find.byKey(const Key('inbox-run-offered-1')));
+      await tester.pumpAndSettle();
+      final (_, chose) = core.sent.lastWhere((c) => c.$1 == 'plan_run_v2_answer');
+      expect(chose, {'projectId': 'p1', 'blockerId': 4, 'act': 'choose', 'index': 1});
+      expect(find.text('I will drop step 2 from the plan. Confirm?'), findsOneWidget);
+
+      // Own words are sent to be read there.
+      core.v2Answer = (_) => {'kind': 'ask', 'text': 'Which do you want?'};
+      await tester.enterText(find.byKey(const Key('inbox-run-words')), 'just this once');
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('inbox-run-send')));
+      await tester.pumpAndSettle();
+      expect(core.sent.lastWhere((c) => c.$1 == 'plan_run_v2_answer').$2, {
+        'projectId': 'p1',
+        'blockerId': 4,
+        'act': 'reply',
+        'words': 'just this once',
+      });
+      expect(find.text('Which do you want?'), findsOneWidget);
+
+      // The confirm settles it: the screen closes.
+      core.v2Answer = (_) => {'kind': 'resolved', 'text': 'Done: a grant added.'};
+      await tester.tap(find.byKey(const Key('inbox-run-yes')));
+      await tester.pumpAndSettle();
+      expect(core.sent.lastWhere((c) => c.$1 == 'plan_run_v2_answer').$2['act'], 'confirm');
+      expect(find.byKey(const Key('inbox-run-yes')), findsNothing);
       expect(core.calls.where((c) => c.endsWith('inbox_answer')), isEmpty);
       await close(tester);
     });

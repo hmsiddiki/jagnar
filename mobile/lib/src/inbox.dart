@@ -64,6 +64,8 @@ class AnswerForm {
     this.runCard = false,
     this.offered = const [],
     this.toConfirm,
+    this.blockerId,
+    this.changeId,
   });
   final List<Choice> choices;
 
@@ -81,6 +83,10 @@ class AnswerForm {
   final List<String> offered;
   final String? toConfirm;
 
+  /// The blocker or plan change the run card answers (`plan_run_v2_answer`).
+  final int? blockerId;
+  final int? changeId;
+
   static AnswerForm? fromJson(Object? j) {
     if (j is! Map<String, dynamic>) return null;
     if (j['type'] == 'blocker' || j['type'] == 'plan_change') {
@@ -90,6 +96,8 @@ class AnswerForm {
         secret: j['secret'] is String && (j['secret'] as String).isNotEmpty,
         offered: [for (final a in (j['answers'] as List? ?? const [])) '$a'],
         toConfirm: card is String && card.trim().isNotEmpty ? card.trim() : null,
+        blockerId: j['type'] == 'blocker' ? (j['blocker_id'] as num?)?.toInt() : null,
+        changeId: j['type'] == 'plan_change' ? (j['change_id'] as num?)?.toInt() : null,
       );
     }
     return AnswerForm(
@@ -172,12 +180,24 @@ class InboxItem {
       key: j['key'] as String?,
       form: AnswerForm.fromJson(j['form']),
       sourceKind: source is Map<String, dynamic> ? source['kind'] as String? : null,
-      projectId: source is Map<String, dynamic> ? source['projectId'] as String? : null,
+      // A run card's source names its project as "project".
+      projectId: source is Map<String, dynamic> ? (source['projectId'] ?? source['project']) as String? : null,
       status: j['status'] as String? ?? 'open',
       answerText: answer is Map<String, dynamic> ? answer['text'] as String? : null,
       answeredBy: j['answeredBy'] as String?,
     );
   }
+}
+
+/// What the master said to an answer on a runner v2 card: card / ask / declined / resolved / do_here for a blocker,
+/// card / ask / talk / applied / left for a plan change.
+class V2Reply {
+  const V2Reply(this.kind, this.text);
+  final String kind;
+  final String text;
+
+  /// The card is settled: its item leaves the Inbox by itself.
+  bool get settled => const {'resolved', 'applied', 'left', 'do_here'}.contains(kind);
 }
 
 /// The phone's answer to a question: a quick answer, with words (empty: none).
@@ -306,6 +326,29 @@ class Inbox extends ChangeNotifier {
     }
     unawaited(_reload(i.machineId));
     return false;
+  }
+
+  /// Answers a runner v2 card (PLAN-RUNNER-V2 29b) on its computer, so the answer acts on the run: `act` is choose
+  /// (with `index`), confirm or reply (`words`) for a blocker, confirm, leave or say (`words`) for a plan change. A
+  /// secret is never sent from the phone.
+  Future<V2Reply> answerV2(InboxItem i, String act, {int? index, String words = ''}) async {
+    final f = i.form;
+    if (f == null || !f.runCard || f.secret || (f.blockerId == null && f.changeId == null)) {
+      throw 'This card is answered on the computer.';
+    }
+    final r = await links.call(i.machineId, 'plan_run_v2_answer', {
+      'projectId': i.projectId ?? '',
+      'blockerId': ?f.blockerId,
+      'changeId': ?f.changeId,
+      'act': act,
+      'index': ?index,
+      // An offered answer that needs the owner's own words takes them as its value.
+      if (words.trim().isNotEmpty) act == 'choose' ? 'value' : 'words': words.trim(),
+    });
+    final m = r is Map<String, dynamic> ? r : const <String, dynamic>{};
+    final reply = V2Reply(m['kind'] as String? ?? 'ask', m['text'] as String? ?? '');
+    if (reply.settled) unawaited(_reload(i.machineId));
+    return reply;
   }
 
   /// Marks an item read (an open question stays unread: it still needs the owner).

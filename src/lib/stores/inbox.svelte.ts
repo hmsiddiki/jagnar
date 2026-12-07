@@ -11,6 +11,7 @@
  */
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { callMaster, callOn, callThisPc, machineName } from "$lib/remote";
+import type { V2Reply } from "$lib/plan/v2Card";
 import { forgetNotifications, learnNotifications, notifyFor } from "./notify.svelte";
 import { listen } from "@tauri-apps/api/event";
 import type { Place } from "./ui.svelte";
@@ -307,6 +308,15 @@ class InboxStore {
       savePlanState(s.projectId, s.file, keepAnswer(loadPlanState(s.projectId, s.file), s.step, choice, text));
     }
     return !!done;
+  }
+
+  /**
+   * Runner v2's card (a blocker or a plan change, PLAN-RUNNER-V2 29b) answered on the master that has it, so the answer
+   * acts on the run. Null when its machine is not connected now.
+   */
+  async answerV2(item: InboxItem, args: Record<string, unknown>): Promise<V2Reply | null> {
+    if (!this.#live(item.id)) return null;
+    return this.#call<V2Reply>(item.master ?? null, "plan_run_v2_answer", args);
   }
 
   /** The run panel answered a question: it closes everywhere (the run panel keeps the answer itself). */
