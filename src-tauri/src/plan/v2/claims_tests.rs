@@ -282,7 +282,10 @@ fn the_models_list_is_read_and_merged_with_the_agents_claims() {
     let found = parse_list(answer).unwrap();
     assert_eq!(found.len(), 3);
     // Not marked: taken as checkable (proof decides, not the model's silence); a number out of range is no match.
-    assert_eq!(found[2], ("the build was released".into(), true, 9));
+    assert_eq!(
+        found[2],
+        ("the build was released".into(), true, 9, About::Result)
+    );
     assert_eq!(parse_list("all fine"), None);
     assert_eq!(parse_list(r#"{"ok": true}"#), None);
 
@@ -303,25 +306,33 @@ fn the_models_list_is_read_and_merged_with_the_agents_claims() {
             Listed {
                 claim: "1.txt says done".into(),
                 checkable: Some(true),
-                given: Some(0)
+                given: Some(0),
+                about: About::Result,
             },
             // Matched by its words to the agent's own claim.
             Listed {
                 claim: "The text reads well.".into(),
                 checkable: Some(false),
-                given: Some(1)
+                given: Some(1),
+                about: About::Result,
             },
             Listed {
                 claim: "the build was released".into(),
                 checkable: Some(true),
-                given: None
+                given: None,
+                about: About::Result,
             },
         ]
     );
     // The same further claim twice is listed once.
     let twice = vec![
-        ("the build was released".to_string(), true, 0),
-        ("The build was released".to_string(), false, 0),
+        ("the build was released".to_string(), true, 0, About::Result),
+        (
+            "The build was released".to_string(),
+            false,
+            0,
+            About::Result,
+        ),
     ];
     assert_eq!(merge(&[], &twice).len(), 1);
     // With no model, the agent's claims are the list and nothing judged them.
@@ -388,6 +399,7 @@ fn listed(given: &[Given], checkable: Option<bool>) -> Vec<Listed> {
             claim: given[i].claim.clone(),
             checkable,
             given: Some(i),
+            about: About::Result,
         })
         .collect()
 }
@@ -789,4 +801,59 @@ fn a_failing_proof_keeps_going_back_while_it_moves_with_no_count() {
     );
     assert_eq!(events(&w, FAILED_EVENT).len(), 9);
     assert!(events(&w, crate::plan::v2::loopguard::FRESH_EYES_EVENT).is_empty());
+}
+
+/// Mac live proof (step 31): claims about the diff itself ("the test file has 23 lines") or the setup ("the folder is
+/// not a git repository") sent steps back again and again for want of a proof. With no proof they are not verified
+/// and do not hold the step; a claim about the step's result still does, and so does an unmarked claim.
+#[test]
+fn only_a_claim_about_the_result_needs_its_proof() {
+    let answer = r#"{"claims": [
+        {"claim": "the settings page saves the field", "checkable": true, "same_as": 0, "about": "result"},
+        {"claim": "test/slug.test.js has 23 lines", "checkable": true, "same_as": 0, "about": "diff"},
+        {"claim": "the folder is not a git repository", "checkable": true, "same_as": 0, "about": "aside"},
+        {"claim": "all tests pass", "checkable": true, "same_as": 0}
+    ]}"#;
+    let found = parse_list(answer).unwrap();
+    let abouts: Vec<About> = found.iter().map(|f| f.3).collect();
+    assert_eq!(
+        abouts,
+        vec![About::Result, About::Diff, About::Aside, About::Result]
+    );
+    let w = world();
+    let s = add_step(&w);
+    std::fs::write(w.root.join("1.txt"), "done\n").unwrap();
+    let listed = merge(&[], &found);
+    let j = judged(&w, &s, &[], &listed);
+    let holds: Vec<bool> = j.iter().map(|x| x.holds_the_step()).collect();
+    assert_eq!(holds, vec![true, false, false, true], "{j:?}");
+    assert!(
+        j[1].detail.contains("about the diff itself"),
+        "{}",
+        j[1].detail
+    );
+    assert!(
+        j[2].detail.contains("a fact about the setup"),
+        "{}",
+        j[2].detail
+    );
+    // Read twice, once as a result: a result (the strictest reading stands).
+    let twice = vec![
+        ("the page shows the field".to_string(), true, 0, About::Diff),
+        (
+            "The page shows the field".to_string(),
+            true,
+            0,
+            About::Result,
+        ),
+    ];
+    assert_eq!(merge(&[], &twice)[0].about, About::Result);
+    // An agent's claim the model reads as about the diff, with a proof: the proof still runs and decides.
+    let g = vec![Given {
+        claim: "1.txt says done".into(),
+        proof: json!({"kind": "file", "path": "1.txt", "contains": "nope"}),
+    }];
+    let m = merge(&g, &[("1.txt says done".into(), true, 1, About::Diff)]);
+    let j = judged(&w, &s, &g, &m);
+    assert!(j[0].holds_the_step(), "{:?}", j[0]);
 }

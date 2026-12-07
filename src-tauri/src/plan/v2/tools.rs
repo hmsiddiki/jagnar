@@ -27,7 +27,9 @@ with other work. step_blocked is only for a secret, money, an action outside the
 (a grant, or what only the owner's hands can do) or a change to the agreed design, and only after looking it up, using \
 what is granted and trying another way within the grants. When you think the step is done, call \
 step_ready with each claim and its proof (\"check\" or \"check <id>\", a command, a URL, or {kind, ...} for a read-only db \
-query or a file): the runner runs every proof itself and checks the step; you cannot mark it done.";
+query or a file): the runner runs every proof itself and checks the step; you cannot mark it done. Claim what the \
+work does (behaviour, output, tests passing), few and whole, each with a proof, best one of the step's checks; the \
+runner already has the diff, so do not claim what files, lines or names it shows, nor facts about the setup.";
 
 /// The blocker kinds a step may raise (section 8).
 pub const BLOCKER_KINDS: &[&str] = blockers::KINDS;

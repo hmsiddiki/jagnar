@@ -10,7 +10,11 @@
 //! - a claim with a proof: the runner runs the proof itself, under the step's gate (`Gate`), with the check kinds of
 //!   `checks.rs`. It passes or the step is not done;
 //! - a checkable claim with no proof: the step is not done, and the session is told exactly which claim lacks one;
-//! - a claim only a person can judge: kept as **not verified** for the end report; it never holds the step.
+//! - a claim only a person can judge: kept as **not verified** for the end report; it never holds the step;
+//! - a checkable claim with no proof that is not about the step's result (what the diff itself shows, or a fact about
+//!   the setup the step did not make): kept as not verified too, with why; it never holds the step. The model's
+//!   silence counts as a result, so an unmarked claim still needs its proof (tuned after the Mac live proof, where
+//!   claims like "the test file has 23 lines" or "the folder is not a git repository" sent steps back again and again).
 //!
 //! When no model answers, the agent's own list is the list: each proof is still run, and a claim with no proof is
 //! written down as not verified (nothing judged it checkable). No count limits anywhere.
@@ -249,13 +253,38 @@ pub fn ready_of(db: &Db, run_id: &str, step_id: i64) -> Res<Option<(String, Vec<
         .map(|e| (e.reason.clone(), given(&e.data["claims"]))))
 }
 
-/// One claim on the list: its words, whether the model judged it checkable (None: no model judged it), and the
-/// agent's claim it is (index into the given claims).
+/// What a claim is about, as the model read it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum About {
+    /// What the step's work does or makes true ("settings are saved", "all tests pass"): needs its proof.
+    Result,
+    /// What the diff itself shows (a file or function added, a line count, a word in a changed file).
+    Diff,
+    /// A fact about the setup the step did not make ("the folder is not a git repository").
+    Aside,
+}
+
+impl About {
+    fn parse(s: &str) -> About {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "diff" => About::Diff,
+            "aside" => About::Aside,
+            _ => About::Result,
+        }
+    }
+}
+
+/// One model-listed claim: its words, checkable, the agent's claim number it is (0: none), what it is about.
+pub type Found3 = (String, bool, usize, About);
+
+/// One claim on the list: its words, whether the model judged it checkable (None: no model judged it), the agent's
+/// claim it is (index into the given claims), and what it is about (a result unless the model said otherwise).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Listed {
     pub claim: String,
     pub checkable: Option<bool>,
     pub given: Option<usize>,
+    pub about: About,
 }
 
 /// The step's claims as listed.
@@ -287,8 +316,14 @@ pub fn prompt(
          - checkable: true when a runner could check it itself with a command, a URL, a read-only database query, a \
          file or the step's checks; false when only a person can judge it (\"the code is cleaner\", \"the text reads \
          well\");\n\
-         - same_as: the number of the agent's listed claim it is, else 0.\n\
-         Answer with JSON only: {{\"claims\": [{{\"claim\": \"...\", \"checkable\": true, \"same_as\": 1}}]}}.\n\n",
+         - same_as: the number of the agent's listed claim it is, else 0;\n\
+         - about: \"result\" when it says what the step's work does or makes true (behaviour, output, tests passing, \
+         something saved, sent or deployed); \"diff\" when it only says what the diff itself shows (a file or \
+         function was added or changed, how many lines or tests a file has, a word is or is not in a changed file, \
+         a module format); \"aside\" when it is a fact about the setup the step did not make (\"the folder is not a \
+         git repository\", \"node 22 is installed\"). When unsure, \"result\".\n\
+         Answer with JSON only: {{\"claims\": [{{\"claim\": \"...\", \"checkable\": true, \"same_as\": 1, \
+         \"about\": \"result\"}}]}}.\n\n",
         step.number, step.title
     );
     if !step.goal.is_empty() {
@@ -334,8 +369,8 @@ pub fn prompt(
     p
 }
 
-/// The model's list: (claim, checkable, same_as). None when the answer cannot be read.
-pub fn parse_list(answer: &str) -> Option<Vec<(String, bool, usize)>> {
+/// The model's list: (claim, checkable, same_as, about). None when the answer cannot be read.
+pub fn parse_list(answer: &str) -> Option<Vec<Found3>> {
     let v = crate::plan::js::json_in(answer)?;
     let a = v.get("claims")?.as_array()?;
     Some(
@@ -348,7 +383,9 @@ pub fn parse_list(answer: &str) -> Option<Vec<(String, bool, usize)>> {
                 // A claim the model did not mark is taken as checkable: proof decides, not the model's silence.
                 let checkable = c["checkable"].as_bool().unwrap_or(true);
                 let same = c["same_as"].as_u64().unwrap_or(0) as usize;
-                Some((claim, checkable, same))
+                // Not said: a result, so it needs its proof.
+                let about = About::parse(c["about"].as_str().unwrap_or(""));
+                Some((claim, checkable, same, about))
             })
             .collect(),
     )
@@ -357,7 +394,7 @@ pub fn parse_list(answer: &str) -> Option<Vec<(String, bool, usize)>> {
 /// The agent's claims and the model's together: every claim the agent gave, the model's judgment of whether each is
 /// checkable, and every further claim the model found (matched by its number, else by its words, to one the agent
 /// gave).
-pub fn merge(given: &[Given], model: &[(String, bool, usize)]) -> Vec<Listed> {
+pub fn merge(given: &[Given], model: &[Found3]) -> Vec<Listed> {
     let mut out: Vec<Listed> = given
         .iter()
         .enumerate()
@@ -365,27 +402,41 @@ pub fn merge(given: &[Given], model: &[(String, bool, usize)]) -> Vec<Listed> {
             claim: g.claim.clone(),
             checkable: None,
             given: Some(i),
+            about: About::Result,
         })
         .collect();
-    for (claim, checkable, same) in model {
+    // The first model reading of a claim sets what it is about; a later one can only make it a result.
+    let about_of = |l: &Listed, a: About| {
+        if l.checkable.is_none() || a == About::Result {
+            a
+        } else {
+            l.about
+        }
+    };
+    for (claim, checkable, same, about) in model {
         let at = if (1..=given.len()).contains(same) {
             Some(same - 1)
         } else {
             given.iter().position(|g| same_claim(claim, &g.claim))
         };
         match at {
-            Some(i) => out[i].checkable = Some(out[i].checkable.unwrap_or(false) || *checkable),
+            Some(i) => {
+                out[i].about = about_of(&out[i], *about);
+                out[i].checkable = Some(out[i].checkable.unwrap_or(false) || *checkable);
+            }
             None => {
                 if let Some(l) = out
                     .iter_mut()
                     .find(|l| l.given.is_none() && same_claim(claim, &l.claim))
                 {
+                    l.about = about_of(l, *about);
                     l.checkable = Some(l.checkable.unwrap_or(false) || *checkable);
                 } else {
                     out.push(Listed {
                         claim: claim.clone(),
                         checkable: Some(*checkable),
                         given: None,
+                        about: *about,
                     });
                 }
             }
@@ -591,6 +642,16 @@ pub fn judge(
         let words = proof.words();
         out.push(match proof {
             Proof::None => match l.checkable {
+                Some(true) if l.about == About::Diff => j(
+                    words,
+                    Found::NotVerified,
+                    "about the diff itself, which the report shows; it does not hold the step".into(),
+                ),
+                Some(true) if l.about == About::Aside => j(
+                    words,
+                    Found::NotVerified,
+                    "a fact about the setup, not the step's work; it does not hold the step".into(),
+                ),
                 Some(true) => j(words, Found::NoProof, String::new()),
                 Some(false) => j(words, Found::NotVerified, "only a person can judge it; no proof the runner can run".into()),
                 None => j(words, Found::NotVerified, "no proof given, and no model judged whether it can be checked".into()),
