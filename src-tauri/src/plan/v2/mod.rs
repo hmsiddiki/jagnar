@@ -9,6 +9,7 @@ pub mod db;
 pub mod grants;
 pub mod import;
 pub mod redproof;
+pub mod run;
 pub mod static_scan;
 pub mod testcount;
 pub mod tools;

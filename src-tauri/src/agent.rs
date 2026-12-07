@@ -89,6 +89,31 @@ fn with_retrieve_env(file: &std::path::Path) -> Result<std::path::PathBuf, Strin
     Ok(file.to_path_buf())
 }
 
+/// In a server's args given to `start_with_servers`: the session's id (not known before the session is made).
+pub const SESSION_ARG: &str = "{session}";
+
+/// Adds more servers to a session's MCP config file, `SESSION_ARG` in their args replaced by the session's id.
+fn with_servers(file: &std::path::Path, servers: &[(String, Value)], session_id: &str) -> Result<(), String> {
+    let text = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
+    let mut v: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    add_servers(&mut v, servers, session_id);
+    std::fs::write(file, v.to_string()).map_err(|e| e.to_string())
+}
+
+fn add_servers(config: &mut Value, servers: &[(String, Value)], session_id: &str) {
+    for (name, entry) in servers {
+        let mut entry = entry.clone();
+        if let Some(args) = entry["args"].as_array_mut() {
+            for a in args.iter_mut() {
+                if a.as_str() == Some(SESSION_ARG) {
+                    *a = json!(session_id);
+                }
+            }
+        }
+        config["mcpServers"][name] = entry;
+    }
+}
+
 /// The MCP config: the code-index tools and/or the test browser (with the file it notes the page in).
 pub fn mcp_config_json(
     exe: &str,
@@ -1475,6 +1500,36 @@ impl Agents {
         policy: Option<Arc<crate::run_rules::Policy>>,
         channel: Option<Sink<AgentEvent>>,
     ) -> Result<Session, String> {
+        self.start_with_servers(
+            db, project, session_id, prompt, model, mode, base_url, effort, lean, index_tools, browser_tools, context,
+            files, kind, setup, policy, channel, &[],
+        )
+    }
+
+    /// `start` with more MCP servers for the session (runner v2: the step's runner tools). An argument
+    /// `SESSION_ARG` in a server's args becomes the session's id. Claude Code sessions only.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_with_servers(
+        &self,
+        db: &Db,
+        project: &Project,
+        session_id: Option<&str>,
+        prompt: &str,
+        model: &str,
+        mode: &str,
+        base_url: Option<&str>,
+        effort: Option<&str>,
+        lean: bool,
+        index_tools: bool,
+        browser_tools: bool,
+        context: Option<&str>,
+        files: &[Attachment],
+        kind: &str,
+        setup: Option<&str>,
+        policy: Option<Arc<crate::run_rules::Policy>>,
+        channel: Option<Sink<AgentEvent>>,
+        servers: &[(String, Value)],
+    ) -> Result<Session, String> {
         let context = context_with(context, files);
         let context = context.as_deref();
         let own = kind == OWN_AGENT;
@@ -1718,19 +1773,23 @@ impl Agents {
             let index_tools = index_tools || proxied.is_some();
             // Jagnar's own tools: the code index (read-only) and the test browser (its own empty profile, nothing of the
             // user's), so they need no approval.
-            if index_tools || browser_tools {
+            if index_tools || browser_tools || !servers.is_empty() {
                 let mut config = mcp_config(project, &session.id, index_tools, browser_tools)?;
                 if proxied.is_some() {
                     config = with_retrieve_env(&config)?;
                 }
+                if !servers.is_empty() {
+                    with_servers(&config, servers, &session.id)?;
+                }
                 cmd.arg("--mcp-config").arg(config);
-                let mut allowed = Vec::new();
+                let mut allowed: Vec<String> = Vec::new();
                 if index_tools {
-                    allowed.push("mcp__jagnar");
+                    allowed.push("mcp__jagnar".into());
                 }
                 if browser_tools {
-                    allowed.push("mcp__jagnar-browser");
+                    allowed.push("mcp__jagnar-browser".into());
                 }
+                allowed.extend(servers.iter().map(|(name, _)| format!("mcp__{name}")));
                 cmd.arg("--allowedTools").arg(allowed.join(","));
             }
             let mut flag_settings = json!({});
@@ -3108,6 +3167,15 @@ mod tests {
         assert!(check_base_url("file:///etc/passwd").is_err());
         assert!(MODES.contains(&"auto"));
         assert!(!MODES.contains(&"bypassPermissions"));
+    }
+
+    #[test]
+    fn more_servers_join_the_config_with_the_sessions_id() {
+        let mut v: Value = serde_json::from_str(&mcp_config_json("/bin/jagnar", "/p", true, None, None)).unwrap();
+        let entry = json!({"type": "stdio", "command": "/bin/jagnar", "args": ["--mcp-run", "/p", "--session", SESSION_ARG]});
+        add_servers(&mut v, &[("jagnar-run".into(), entry)], "abc");
+        assert_eq!(v["mcpServers"]["jagnar-run"]["args"][3], "abc");
+        assert!(v["mcpServers"]["jagnar"].is_object());
     }
 
     #[test]

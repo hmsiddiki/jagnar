@@ -352,6 +352,8 @@ pub struct TurnSetup {
     pub ruled: bool,
     /// The plan file's own "Run rules" section (it wins for that plan).
     pub plan_rules: Option<crate::run_rules::RunRules>,
+    /// Runner v2: more MCP servers for each turn (the step's runner tools), name and config entry.
+    pub mcp_servers: Vec<(String, serde_json::Value)>,
 }
 
 impl TurnSetup {
@@ -538,6 +540,7 @@ pub fn turn(
         title: (!title.is_empty()).then(|| title.to_string()),
         ruled: setup.ruled,
         plan_rules: setup.plan_rules.clone(),
+        mcp_servers: setup.mcp_servers.clone(),
     };
     let current = watch
         .live_model

@@ -47,6 +47,8 @@ pub struct TurnRequest {
     pub ruled: bool,
     /// The plan file's own "Run rules" section.
     pub plan_rules: Option<crate::run_rules::RunRules>,
+    /// More MCP servers for the session (runner v2: the step's runner tools): name and config entry.
+    pub mcp_servers: Vec<(String, Value)>,
 }
 
 /// How a turn ended.
@@ -395,6 +397,7 @@ pub fn ask_planner(
         title: Some(ask.title.clone()).filter(|t| !t.is_empty()),
         ruled: false,
         plan_rules: None,
+        mcp_servers: Vec::new(),
     };
     let end = env.agent_turn(&req, &mut |e| {
         if let Some(e) = e {
@@ -603,7 +606,7 @@ impl RunEnv for CoreEnv<'_> {
                     session_id: Option<&str>,
                     prompt: &str,
                     context: Option<&str>| {
-            self.agents.start(
+            self.agents.start_with_servers(
                 &self.db,
                 &self.project,
                 session_id,
@@ -621,6 +624,7 @@ impl RunEnv for CoreEnv<'_> {
                 req.setup.as_deref(),
                 policy.clone(),
                 Some(crate::sink::Sink::new(move |e| tx.send(e).is_ok())),
+                &req.mcp_servers,
             )
         };
         let started = send(

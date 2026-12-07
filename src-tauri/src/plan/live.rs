@@ -431,6 +431,7 @@ impl RunStart {
                 message_wait_ms: 0,
                 ruled: false,
                 plan_rules: None,
+                mcp_servers: Vec::new(),
             },
             resume: self.resume.map(|r| ResumeAt {
                 session_id: r.session_id,

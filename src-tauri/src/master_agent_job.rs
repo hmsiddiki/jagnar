@@ -208,6 +208,7 @@ impl Master {
             title: Some(format!("Task: {}", t.title)),
             ruled: true,
             plan_rules: None,
+            mcp_servers: Vec::new(),
         };
 
         // The budget is this run's: what the session cost before it (an answered question's earlier turns) is not
