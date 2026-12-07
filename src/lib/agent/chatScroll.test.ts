@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { READER_MS, ReaderInput, followAfterScroll } from "./chatScroll";
+import { READER_MS, ReaderInput, followAfterScroll, followGrowth } from "./chatScroll";
 
 describe("the chat following new activity", () => {
   it("follows near the bottom", () => {
@@ -29,5 +29,55 @@ describe("the reader's input", () => {
     expect(r.recent(1000 + READER_MS)).toBe(false);
     r.held = true;
     expect(r.recent(10_000)).toBe(true);
+  });
+});
+
+describe("a row growing in place", () => {
+  function setup(following: boolean) {
+    const fire: { resize?: () => void; rows?: () => void } = {};
+    const watched: unknown[] = [];
+    class Resize {
+      constructor(cb: () => void) {
+        fire.resize = cb;
+      }
+      observe(el: unknown) {
+        watched.push(el);
+      }
+      disconnect() {}
+    }
+    class Mutation {
+      constructor(cb: () => void) {
+        fire.rows = cb;
+      }
+      observe() {}
+      disconnect() {}
+    }
+    const children = [{ id: 1 }];
+    const el = { children, scrollTop: 500, scrollHeight: 900, clientHeight: 400 } as unknown as HTMLElement;
+    let f = following;
+    followGrowth(el, () => f, { Resize, Mutation });
+    return { el, fire, watched, children, stop: () => (f = false) };
+  }
+
+  it("a tool card's output coming in keeps a following chat at the bottom", () => {
+    // Seen on Windows: a big tool card (screen look, command output) filled in and the chat stayed above it.
+    const { el, fire } = setup(true);
+    (el as { scrollHeight: number }).scrollHeight = 1400;
+    fire.resize!();
+    expect(el.scrollTop).toBe(1400);
+  });
+
+  it("a chat scrolled up to read keeps its place", () => {
+    const { el, fire } = setup(false);
+    (el as { scrollHeight: number }).scrollHeight = 1400;
+    fire.resize!();
+    expect(el.scrollTop).toBe(500);
+  });
+
+  it("rows added later are watched too", () => {
+    const { fire, watched, children } = setup(true);
+    children.push({ id: 2 });
+    fire.rows!();
+    expect(watched).toContainEqual({ id: 2 });
   });
 });

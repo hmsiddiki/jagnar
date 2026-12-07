@@ -6,7 +6,7 @@
   import AttachMenu from "./AttachMenu.svelte";
   import { clipboardFiles, pasteMayHoldPicture, pastedAttachments, pngFile } from "$lib/agent/paste";
   import ChatImage from "./ChatImage.svelte";
-  import { NEAR_BOTTOM_PX, ReaderInput, followAfterScroll } from "$lib/agent/chatScroll";
+  import { NEAR_BOTTOM_PX, ReaderInput, followAfterScroll, followGrowth } from "$lib/agent/chatScroll";
   import { overruleIn } from "$lib/core/decider";
   import { reviewFreeTurn } from "$lib/stores/chatReview";
   import ArrowUp from "@lucide/svelte/icons/arrow-up";
@@ -734,6 +734,18 @@
     newBelow = false;
     if (scroller) scroller.scrollTop = scroller.scrollHeight;
   }
+  // A row that grows in place (a tool card's output or screenshot coming in, a card opened) keeps a following chat
+  // at the bottom.
+  $effect(() => {
+    const el = scroller;
+    if (!el) return;
+    return followGrowth(el, () => {
+      // Grown by the reader's own doing ("Show all", a card opened): their place stays, so they read it from its top.
+      if (!reader.recent(performance.now())) return follow;
+      if (el.scrollHeight - el.scrollTop - el.clientHeight >= NEAR_BOTTOM_PX) follow = false;
+      return false;
+    });
+  });
   // An image in the chat loads after the chat was placed and makes it taller: a following chat stays at the bottom.
   $effect(() => {
     const el = scroller;
