@@ -77,7 +77,8 @@ impl Said {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Attempted {
     /// `done` (the runner's check passed), `set_aside` (blocked again, or the step could not be done), `stopped` (the
-    /// owner stopped it; the question stands) or `busy` (a run is working the step right now; nothing was done).
+    /// owner stopped it; the question stands), `held` (a plan change touches the step: it stopped at a safe point and
+    /// waits for the change) or `busy` (a run is working the step right now; nothing was done).
     pub status: String,
     /// One plain sentence for the chat.
     pub message: String,
@@ -409,6 +410,10 @@ fn attempt(
             };
             ("set_aside", format!("Step {n} is set aside again: {why}.{next}"))
         }
+        Worked::Held => (
+            "held",
+            format!("Step {n} stopped at a safe point for a plan change; it goes on from its handover once the change is decided. The question stands."),
+        ),
         Worked::Stopped | Worked::Paused => {
             if open {
                 db::step_set_status(&r.db, step.id, Status::SetAside).map_err(e)?;

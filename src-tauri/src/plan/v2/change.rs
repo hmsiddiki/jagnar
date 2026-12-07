@@ -1,19 +1,90 @@
-//! Plan changes (docs/RUNNER-V2.md section 1): a plan changes only through a conversation, and only on the owner's
-//! confirm. This is the record and the apply path: a change is proposed as a row (`v2_changes`) with a plain-words
-//! card and the exact change; nothing in the plan moves until the owner confirms and `apply` runs.
+//! Plan changes (docs/RUNNER-V2.md section 1; PLAN-RUNNER-V2 steps 16 and 21): a plan changes only through a
+//! conversation, and only on the owner's confirm. Nobody edits the plan file; its view is written from the database.
 //!
-//! The doctor's split into sub-steps and its "the check itself is wrong" (section 6, decisions b and c) are proposed
-//! here. PLAN-RUNNER-V2 step 21 puts the card in front of the owner (chat, Inbox), confirms by meaning, pauses only the
-//! steps a chat-asked change touches, and resumes; it calls `apply` / `decline` below.
+//! - **The record.** A change is a row (`v2_changes`) with a plain-words card and the exact change: the doctor's split
+//!   and its "the check itself is wrong" (section 6, decisions b and c), or the owner's edits asked in chat (steps
+//!   added, changed, split or dropped, brief lines changed). Nothing in the plan moves until the owner confirms.
+//! - **Asked in chat, read by meaning** (`say`). The plan agent (a model, Jagnar core's free models when it cannot
+//!   answer) reads what the owner says against the plan as it is, the card waiting and the chat so far: a change (its
+//!   exact edits), a confirm or a decline of the waiting card, talk (a question about what a change would mean), or
+//!   unclear. The code keeps no word list: unclear, unreadable or no model at all is asked again plainer, never guessed.
+//! - **Pauses only what it touches** (`hold`, `touches`, `holding`). From the moment a change is proposed, the steps it
+//!   touches wait: the run skips them and works every other step. A step already at work is told to stop at a safe
+//!   point (through the run's controls, into the running turn): finish the edit in hand, write its handover, stop. The
+//!   runner also stops it at the end of its turn (`touching`) and keeps its handover; its session is closed.
+//! - **The card** (`shown`): the exact change in plain words, what it means for done steps and later steps, and which
+//!   steps are paused. One Inbox item per waiting change (`sync`, key `inbox::CHANGE_KEY_PREFIX`), made and removed only
+//!   with it.
+//! - **Applied on confirm, then resumed** (`confirm`, `leave`). The confirm applies the change (`apply`), removes its
+//!   item at once, writes the timeline and the view again, and the paused steps go on: the run works them again from
+//!   their handovers (`resume_why`). A decline leaves the plan as it is and the steps go on the same way.
+//!
+//! No counters anywhere: the owner may talk, be asked again or change the change as often as he likes.
 
-use super::db::{self, NewStep, Res, Status, Step};
+use super::blockers::{Inbox, Reader};
+use super::checks;
+use super::db::{self, Decision, NewStep, Res, Status, Step};
+use crate::inbox::{InboxItem, NewItem, CHANGE_KEY_PREFIX};
+use crate::plan::turn::Controls;
 use crate::store::{now, Db};
 use rusqlite::{params, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::path::PathBuf;
 
 /// The check kinds a proposed check may have (the runnable ones, `checks.rs`).
 pub const CHECK_KINDS: &[&str] = &["command", "tests", "file", "url", "page", "db"];
+/// The brief's parts a change may edit.
+pub const BRIEF_PARTS: &[&str] = &["goal", "design", "constraints", "not_doing", "done_when"];
+
+/// A change was proposed (it waits for the owner's confirm).
+pub const PROPOSED_EVENT: &str = "plan_change_proposed";
+/// The owner confirmed it and it was applied.
+pub const APPLIED_EVENT: &str = "plan_change_applied";
+/// The owner said no: the plan stays as it is.
+pub const DECLINED_EVENT: &str = "plan_change_declined";
+/// A newer change asked in the same conversation took its place.
+pub const SUPERSEDED_EVENT: &str = "plan_change_superseded";
+/// Which steps a proposed change pauses (and that every other step goes on).
+pub const PAUSED_EVENT: &str = "plan_change_paused";
+/// The step at work was told to stop at a safe point.
+pub const HOLD_ASKED_EVENT: &str = "step_hold_asked";
+/// A step waits for a plan change: stopped at its safe point with its handover, or skipped by the run.
+pub const HELD_EVENT: &str = "step_held";
+/// The change was decided and the steps it paused go on.
+pub const RESUMED_EVENT: &str = "plan_change_resumed";
+/// The change's Inbox item was made.
+pub const ASKED_EVENT: &str = "plan_change_asked";
+/// The owner's words in the plan's chat.
+pub const OWNER_EVENT: &str = "plan_chat_owner";
+/// The plan chat's side: the card, the plan agent's answer, a plainer question, what was applied.
+pub const ANSWER_EVENT: &str = "plan_chat_answered";
+/// How the plan agent read the owner's words.
+pub const READ_EVENT: &str = "plan_chat_read";
+/// The words the message to a step at work starts with (tests find it by them).
+pub const HOLD_MARK: &str = "(Jagnar: the owner is changing the plan";
+
+/// The plan agent's role (tests find its question by these words).
+pub const PLANNER_SYSTEM: &str = "You are the plan agent. You read what the owner says about a plan, by its meaning, in \
+any language. Answer with JSON only: {\"meaning\": \"change\" | \"confirm\" | \"decline\" | \"talk\" | \"unclear\", \
+\"edits\": [<the exact edits, for change>], \"why\": \"<why, in the owner's words, for change>\", \"answer\": \"<for \
+talk: your answer in plain words>\", \"plainer\": \"<when unclear: one plainer question, in the owner's language>\"}. \
+\"change\" means the owner clearly asks to change the plan (with a card waiting: to change that change; give the whole \
+change again as it should be). \"confirm\" means a plan change card is waiting and the reply clearly agrees to it; \
+\"decline\" that it clearly says no to it. \"talk\" is a question or a remark that asks no change: answer it, saying \
+what would change, why, and what it means for done steps, the brief and later steps. Use only step numbers the plan \
+has. Never guess: when the reply does not clearly say one of these, meaning is \"unclear\".";
+
+/// How the plan agent writes edits (part of its question).
+const EDITS_HELP: &str = "Edits, each an object with \"op\":
+- {\"op\": \"add_step\", \"title\": \"...\", \"goal\": \"...\", \"requirements\": [\"...\"], \"needs\": [\"<step number>\"], \"after\": \"<step number, or empty for the end>\", \"checks\": [{\"kind\": \"command|tests|file|url|page|db\", \"spec\": {\"command\" | \"path\" (+ \"contains\") | \"url\" | \"query\": \"...\"}}]}
+- {\"op\": \"change_step\", \"step\": \"<number>\", \"title\"?: \"...\", \"goal\"?: \"...\", \"requirements\"?: [\"...\"], \"needs\"?: [\"...\"], \"add_checks\": [<checks as above>], \"remove_checks\": [<check ids>]}
+- {\"op\": \"split_step\", \"step\": \"<number>\", \"sub_steps\": [{\"title\": \"...\", \"goal\": \"...\", \"requirements\": [], \"needs\": [], \"checks\": [<at least one>]}]}
+- {\"op\": \"drop_step\", \"step\": \"<number>\"}
+- {\"op\": \"brief\", \"part\": \"goal|design|constraints|not_doing|done_when\", \"add\": \"<the new line>\", \"remove\": \"<the line it replaces or removes, exactly as the brief has it>\", \"why\": \"...\", \"steps\": [\"<numbers of the steps the line bears on>\"]}";
+
+const ITEM_TEXT: usize = 8000;
+const CHAT_TEXT: usize = 6000;
 
 /// A check in a proposed change: its kind and spec, as `v2_checks` keeps them.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -70,6 +141,60 @@ pub struct SubStep {
     pub checks: Vec<NewCheck>,
 }
 
+/// One edit of a change asked in chat. Steps are named by their numbers.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Edit {
+    /// A new step, after the one named (else at the end). Its number is given by the runner: the next whole number.
+    AddStep {
+        #[serde(default)]
+        number: String,
+        title: String,
+        #[serde(default)]
+        goal: String,
+        #[serde(default)]
+        requirements: Vec<String>,
+        #[serde(default)]
+        needs: Vec<String>,
+        #[serde(default)]
+        after: String,
+        #[serde(default)]
+        checks: Vec<NewCheck>,
+    },
+    /// A step's contract changes: only the parts given.
+    ChangeStep {
+        step: String,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        goal: Option<String>,
+        #[serde(default)]
+        requirements: Option<Vec<String>>,
+        #[serde(default)]
+        needs: Option<Vec<String>>,
+        #[serde(default)]
+        add_checks: Vec<NewCheck>,
+        #[serde(default)]
+        remove_checks: Vec<i64>,
+    },
+    /// The step becomes a parent with these sub-steps (numbered by the runner); it is done when they are.
+    SplitStep { step: String, sub_steps: Vec<SubStep> },
+    /// The step (and its sub-steps) leave the plan.
+    DropStep { step: String },
+    /// A brief line added, replaced or removed (the goal replaced). `steps`: the steps the line bears on (paused).
+    Brief {
+        part: String,
+        #[serde(default)]
+        add: String,
+        #[serde(default)]
+        remove: String,
+        #[serde(default)]
+        why: String,
+        #[serde(default)]
+        steps: Vec<String>,
+    },
+}
+
 /// The exact change.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -78,6 +203,8 @@ pub enum Change {
     Split { sub_steps: Vec<SubStep> },
     /// The step's check is wrong: replaced by another, or removed.
     Check { check_id: i64, why: String, replace: Option<NewCheck> },
+    /// The owner's change asked in chat: its edits, applied together.
+    Edits { edits: Vec<Edit> },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -92,7 +219,7 @@ pub struct PlanChange {
     /// The change in plain words, as the owner reads it.
     pub card: String,
     pub change: Change,
-    /// proposed / applied / declined
+    /// proposed / applied / declined / superseded
     pub status: String,
 }
 
@@ -139,6 +266,16 @@ pub fn sub_numbers(db: &Db, step: &Step, n: usize) -> Res<Vec<String>> {
     Ok(out)
 }
 
+/// The next whole step number: one past the highest the plan has (archived steps count).
+pub fn next_whole(db: &Db, plan_id: i64) -> Res<i64> {
+    let high = db::steps(db, plan_id)?
+        .iter()
+        .filter_map(|s| s.number.chars().take_while(char::is_ascii_digit).collect::<String>().parse::<i64>().ok())
+        .max()
+        .unwrap_or(0);
+    Ok(high + 1)
+}
+
 /// The card: the exact change in plain words.
 pub fn card(db: &Db, step: &Step, change: &Change) -> Res<String> {
     Ok(match change {
@@ -168,7 +305,333 @@ pub fn card(db: &Db, step: &Step, change: &Change) -> Res<String> {
                 None => format!("Step {}: remove the check \"{old}\", because {why}", step.number),
             }
         }
+        Change::Edits { edits } => edits_card(db, step.plan_id, edits)?,
     })
+}
+
+fn part_words(part: &str) -> &'static str {
+    match part {
+        "goal" => "the brief's goal",
+        "design" => "the brief's Design",
+        "constraints" => "the brief's Constraints",
+        "not_doing" => "the brief's Not doing",
+        _ => "the brief's Done when",
+    }
+}
+
+fn step_named(all: &[Step], number: &str) -> Option<Step> {
+    all.iter().find(|s| s.number == number).cloned()
+}
+
+/// The edits in plain words, one line each.
+pub fn edits_card(db: &Db, plan_id: i64, edits: &[Edit]) -> Res<String> {
+    let all = db::steps(db, plan_id)?;
+    let mut lines = Vec::new();
+    for e in edits {
+        lines.push(match e {
+            Edit::AddStep { number, title, goal, needs, after, checks, .. } => {
+                let place = if after.is_empty() { " at the end".to_string() } else { format!(" after step {after}") };
+                let goal = if goal.is_empty() { String::new() } else { format!(": {goal}") };
+                let needs = if needs.is_empty() { String::new() } else { format!(" (needs {})", needs.join(", ")) };
+                let checks: Vec<String> = checks.iter().map(NewCheck::words).collect();
+                let done = if checks.is_empty() { String::new() } else { format!(" (done when {})", checks.join(" and ")) };
+                format!("Add step {number} {title}{place}{goal}{needs}{done}")
+            }
+            Edit::ChangeStep { step, title, goal, requirements, needs, add_checks, remove_checks } => {
+                let s = step_named(&all, step);
+                let name = s.as_ref().map_or(String::new(), |s| format!(" ({})", s.title));
+                let mut parts = Vec::new();
+                if let Some(t) = title {
+                    parts.push(format!("title \"{t}\""));
+                }
+                if let Some(g) = goal {
+                    parts.push(format!("goal \"{g}\""));
+                }
+                if let Some(r) = requirements {
+                    let items: Vec<String> = r.iter().enumerate().map(|(i, x)| format!("{}. {x}", i + 1)).collect();
+                    parts.push(format!("requirements {}", items.join(" ")));
+                }
+                if let Some(n) = needs {
+                    parts.push(if n.is_empty() { "needs no other step".into() } else { format!("needs {}", n.join(", ")) });
+                }
+                for id in remove_checks {
+                    let old = match &s {
+                        Some(s) => db::checks(db, plan_id, Some(s.id))?.into_iter().find(|c| c.id == *id).map(|c| super::view::check_words(&c)),
+                        None => None,
+                    };
+                    parts.push(format!("remove the check \"{}\"", old.unwrap_or_else(|| format!("check {id}"))));
+                }
+                for c in add_checks {
+                    parts.push(format!("add the check \"{}\"", c.words()));
+                }
+                format!("Change step {step}{name}: {}", parts.join("; "))
+            }
+            Edit::SplitStep { step, sub_steps } => match step_named(&all, step) {
+                Some(s) => card(db, &s, &Change::Split { sub_steps: sub_steps.clone() })?,
+                None => format!("Split step {step}"),
+            },
+            Edit::DropStep { step } => {
+                let s = step_named(&all, step);
+                let name = s.as_ref().map_or(String::new(), |s| format!(" ({})", s.title));
+                let subs: Vec<String> = match &s {
+                    Some(s) => family(&all, s.id).into_iter().filter(|id| *id != s.id).filter_map(|id| all.iter().find(|x| x.id == id)).map(|x| x.number.clone()).collect(),
+                    None => Vec::new(),
+                };
+                let subs = if subs.is_empty() { String::new() } else { format!(" and its sub-steps {}", subs.join(", ")) };
+                format!("Drop step {step}{name}{subs} from the plan")
+            }
+            Edit::Brief { part, add, remove, why, .. } => {
+                let why = if why.is_empty() { String::new() } else { format!(" (why: {why})") };
+                let p = part_words(part);
+                if part == "goal" {
+                    format!("{p} becomes \"{add}\"{why}", p = capital(p))
+                } else if !add.is_empty() && !remove.is_empty() {
+                    format!("In {p}: \"{remove}\" becomes \"{add}\"{why}")
+                } else if !add.is_empty() {
+                    format!("Add to {p}: \"{add}\"{why}")
+                } else {
+                    format!("Remove from {p}: \"{remove}\"{why}")
+                }
+            }
+        });
+    }
+    Ok(lines.join("\n"))
+}
+
+fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => String::new(),
+    }
+}
+
+/// A step and every sub-step under it.
+fn family(all: &[Step], id: i64) -> Vec<i64> {
+    let mut out = vec![id];
+    let mut i = 0;
+    while i < out.len() {
+        let p = out[i];
+        out.extend(all.iter().filter(|s| s.parent_id == Some(p)).map(|s| s.id));
+        i += 1;
+    }
+    out
+}
+
+fn same_line(a: &str, b: &str) -> bool {
+    a.trim().eq_ignore_ascii_case(b.trim())
+}
+
+fn brief_list<'a>(brief: &'a db::Brief, part: &str) -> Vec<&'a str> {
+    match part {
+        "design" => brief.design.iter().map(|d| d.text.as_str()).collect(),
+        "constraints" => brief.constraints.iter().map(String::as_str).collect(),
+        "not_doing" => brief.not_doing.iter().map(String::as_str).collect(),
+        "done_when" => brief.done_when.iter().map(String::as_str).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// What is wrong with the edits (one line each, joined), or None when they can be applied as they are.
+pub fn problems(db: &Db, plan_id: i64, edits: &[Edit]) -> Res<Option<String>> {
+    let all = db::steps(db, plan_id)?;
+    let brief = db::plan_get(db, plan_id)?.brief;
+    let mut out: Vec<String> = Vec::new();
+    if edits.is_empty() {
+        out.push("it names no edit".into());
+    }
+    let known = |n: &str, out: &mut Vec<String>| -> Option<Step> {
+        match step_named(&all, n) {
+            Some(s) if s.archived => {
+                out.push(format!("step {n} is archived and cannot change"));
+                None
+            }
+            Some(s) => Some(s),
+            None => {
+                out.push(format!("the plan has no step {n}"));
+                None
+            }
+        }
+    };
+    let checks_ok = |cs: &[NewCheck], out: &mut Vec<String>| {
+        for c in cs {
+            if let Some(p) = c.problem() {
+                out.push(p);
+            }
+        }
+    };
+    for e in edits {
+        match e {
+            Edit::AddStep { title, needs, after, checks, .. } => {
+                if title.trim().is_empty() {
+                    out.push("a new step needs a title".into());
+                }
+                if !after.is_empty() {
+                    known(after, &mut out);
+                }
+                for n in needs {
+                    known(n, &mut out);
+                }
+                checks_ok(checks, &mut out);
+            }
+            Edit::ChangeStep { step, title, goal, requirements, needs, add_checks, remove_checks } => {
+                let s = known(step, &mut out);
+                if title.is_none() && goal.is_none() && requirements.is_none() && needs.is_none() && add_checks.is_empty() && remove_checks.is_empty() {
+                    out.push(format!("the change to step {step} changes nothing"));
+                }
+                if title.as_deref().is_some_and(|t| t.trim().is_empty()) {
+                    out.push(format!("step {step}'s title cannot be empty"));
+                }
+                for n in needs.iter().flatten() {
+                    if n == step {
+                        out.push(format!("step {step} cannot need itself"));
+                    } else {
+                        known(n, &mut out);
+                    }
+                }
+                if let Some(s) = &s {
+                    let owned: Vec<i64> = db::checks(db, plan_id, Some(s.id))?.iter().map(|c| c.id).collect();
+                    for id in remove_checks.iter().filter(|id| !owned.contains(id)) {
+                        out.push(format!("step {step} has no check {id}"));
+                    }
+                }
+                checks_ok(add_checks, &mut out);
+            }
+            Edit::SplitStep { step, sub_steps } => {
+                known(step, &mut out);
+                if sub_steps.is_empty() {
+                    out.push(format!("a split of step {step} names its sub-steps"));
+                }
+                for s in sub_steps {
+                    if s.title.trim().is_empty() {
+                        out.push(format!("each sub-step of step {step} needs a title"));
+                    }
+                    if s.checks.is_empty() {
+                        out.push(format!("each sub-step of step {step} needs at least one check (\"{}\" has none)", s.title));
+                    }
+                    checks_ok(&s.checks, &mut out);
+                }
+            }
+            Edit::DropStep { step } => {
+                if let Some(s) = known(step, &mut out)
+                    && s.status == Status::Dropped
+                {
+                    out.push(format!("step {step} is dropped already"));
+                }
+            }
+            Edit::Brief { part, add, remove, steps, .. } => {
+                if !BRIEF_PARTS.contains(&part.as_str()) {
+                    out.push(format!("a brief edit's part is one of {} (not \"{part}\")", BRIEF_PARTS.join(", ")));
+                    continue;
+                }
+                if part == "goal" && add.trim().is_empty() {
+                    out.push("a new goal needs its words".into());
+                }
+                if add.trim().is_empty() && remove.trim().is_empty() {
+                    out.push(format!("the edit of {} adds and removes nothing", part_words(part)));
+                }
+                if part != "goal" && !remove.trim().is_empty() && !brief_list(&brief, part).iter().any(|l| same_line(l, remove)) {
+                    out.push(format!("{} has no line \"{remove}\"", part_words(part)));
+                }
+                for n in steps {
+                    known(n, &mut out);
+                }
+            }
+        }
+    }
+    out.dedup();
+    Ok(if out.is_empty() { None } else { Some(out.join("; ")) })
+}
+
+/// Gives the numbers the runner hands out: the next whole numbers for new steps, the next letters for sub-steps.
+fn number_edits(db: &Db, plan_id: i64, edits: &mut [Edit]) -> Res<()> {
+    let mut next = next_whole(db, plan_id)?;
+    let all = db::steps(db, plan_id)?;
+    for e in edits.iter_mut() {
+        match e {
+            Edit::AddStep { number, .. } => {
+                *number = next.to_string();
+                next += 1;
+            }
+            Edit::SplitStep { step, sub_steps } => {
+                if let Some(s) = step_named(&all, step) {
+                    let numbers = sub_numbers(db, &s, sub_steps.len())?;
+                    for (sub, n) in sub_steps.iter_mut().zip(numbers) {
+                        sub.number = n;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// The steps a change touches (each with its sub-steps): the ones it changes, splits or drops, its step for the
+/// doctor's changes, and the steps a brief edit names. A step it adds touches nothing that runs.
+pub fn touches(db: &Db, c: &PlanChange) -> Res<Vec<i64>> {
+    let all = db::steps(db, c.plan_id)?;
+    let mut out: Vec<i64> = Vec::new();
+    let mut add = |ids: Vec<i64>| {
+        for id in ids {
+            if !out.contains(&id) {
+                out.push(id);
+            }
+        }
+    };
+    match &c.change {
+        Change::Split { .. } | Change::Check { .. } => {
+            if let Some(id) = c.step_id {
+                add(family(&all, id));
+            }
+        }
+        Change::Edits { edits } => {
+            for e in edits {
+                match e {
+                    Edit::ChangeStep { step, .. } | Edit::SplitStep { step, .. } | Edit::DropStep { step } => {
+                        if let Some(s) = step_named(&all, step) {
+                            add(family(&all, s.id));
+                        }
+                    }
+                    Edit::Brief { steps, .. } => {
+                        for n in steps {
+                            if let Some(s) = step_named(&all, n) {
+                                add(family(&all, s.id));
+                            }
+                        }
+                    }
+                    Edit::AddStep { .. } => {}
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn insert(db: &Db, plan_id: i64, step_id: Option<i64>, run_id: Option<&str>, by: &str, why: &str, card: &str, change: &Change) -> Res<PlanChange> {
+    let body = serde_json::to_string(change).unwrap_or_else(|_| "{}".into());
+    let c = db.conn();
+    c.execute(
+        "INSERT INTO v2_changes (plan_id, step_id, run_id, proposed_by, why, card, body, status, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'proposed', ?8)",
+        params![plan_id, step_id, run_id, by, why, card, body, now()],
+    )?;
+    let id = c.last_insert_rowid();
+    drop(c);
+    let pc = get(db, id)?;
+    let touched = touches(db, &pc)?;
+    db::timeline_add(
+        db,
+        plan_id,
+        run_id,
+        step_id,
+        by,
+        PROPOSED_EVENT,
+        &format!("plan change {id}: {}; it waits for the owner's confirm", card.replace('\n', "; ")),
+        &json!({"change_id": id, "card": card, "touches": touched}),
+    )?;
+    Ok(pc)
 }
 
 /// Proposes a change to a step. Nothing in the plan changes: the row waits for the owner's confirm. Sub-steps get
@@ -180,31 +643,35 @@ pub fn propose(db: &Db, step: &Step, run_id: Option<&str>, by: &str, why: &str, 
             s.number = n;
         }
     }
+    if let Change::Edits { edits } = &mut change {
+        number_edits(db, step.plan_id, edits)?;
+    }
     let card = card(db, step, &change)?;
-    let body = serde_json::to_string(&change).unwrap_or_else(|_| "{}".into());
-    let c = db.conn();
-    c.execute(
-        "INSERT INTO v2_changes (plan_id, step_id, run_id, proposed_by, why, card, body, status, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'proposed', ?8)",
-        params![step.plan_id, step.id, run_id, by, why, card, body, now()],
-    )?;
-    let id = c.last_insert_rowid();
-    drop(c);
-    db::timeline_add(
-        db,
-        step.plan_id,
-        run_id,
-        Some(step.id),
-        by,
-        "plan_change_proposed",
-        &format!("plan change {id}: {card}; it waits for the owner's confirm"),
-        &json!({"change_id": id, "card": card}),
-    )?;
-    get(db, id)
+    insert(db, step.plan_id, Some(step.id), run_id, by, why, &card, &change)
+}
+
+/// Proposes the owner's edits (check them with `problems` first). The numbers the runner gives are on the card.
+pub fn propose_edits(db: &Db, plan_id: i64, run_id: Option<&str>, by: &str, why: &str, mut edits: Vec<Edit>) -> Res<PlanChange> {
+    number_edits(db, plan_id, &mut edits)?;
+    let card = edits_card(db, plan_id, &edits)?;
+    let all = db::steps(db, plan_id)?;
+    let first = edits.iter().find_map(|e| match e {
+        Edit::ChangeStep { step, .. } | Edit::SplitStep { step, .. } | Edit::DropStep { step } => step_named(&all, step).map(|s| s.id),
+        _ => None,
+    });
+    insert(db, plan_id, first, run_id, by, why, &card, &Change::Edits { edits })
 }
 
 pub fn get(db: &Db, id: i64) -> Res<PlanChange> {
     db.conn().query_row(&format!("SELECT {COLS} FROM v2_changes WHERE id = ?1"), [id], row)
+}
+
+/// Every change of the plan, oldest first.
+pub fn all(db: &Db, plan_id: i64) -> Res<Vec<PlanChange>> {
+    let c = db.conn();
+    let mut q = c.prepare(&format!("SELECT {COLS} FROM v2_changes WHERE plan_id = ?1 ORDER BY id"))?;
+    let rows = q.query_map([plan_id], row)?;
+    rows.collect()
 }
 
 /// The changes that wait for the owner's confirm.
@@ -226,6 +693,16 @@ pub fn pending_for(db: &Db, step_id: i64) -> Res<Option<PlanChange>> {
         .optional()
 }
 
+/// The waiting change that holds a step (it touches it), if any: the run does not work the step until it is decided.
+pub fn holding(db: &Db, step: &Step) -> Res<Option<PlanChange>> {
+    for c in pending(db, step.plan_id)? {
+        if touches(db, &c)?.contains(&step.id) {
+            return Ok(Some(c));
+        }
+    }
+    Ok(None)
+}
+
 fn close(db: &Db, id: i64, status: &str) -> Res<()> {
     db.conn().execute(
         "UPDATE v2_changes SET status = ?2, decided_at = ?3 WHERE id = ?1",
@@ -234,50 +711,210 @@ fn close(db: &Db, id: i64, status: &str) -> Res<()> {
     Ok(())
 }
 
-/// Applies a proposed change on the owner's confirm: the sub-steps are added under the step with their checks, or the
-/// check is replaced or removed; the step is reopened, so the next run works it. Answers what changed, one line each.
-/// The caller writes the plan's view again.
+fn as_new(s: &Step) -> NewStep {
+    NewStep {
+        number: s.number.clone(),
+        title: s.title.clone(),
+        section: s.section.clone(),
+        note: s.note.clone(),
+        status: Some(s.status),
+        goal: s.goal.clone(),
+        requirements: s.requirements.clone(),
+        design: s.design.clone(),
+        details: s.details.clone(),
+        model: s.model.clone(),
+        needs: s.needs.clone(),
+        parent_id: s.parent_id,
+        done_note: s.done_note.clone(),
+        archived: s.archived,
+    }
+}
+
+/// Adds the sub-steps under the step with their checks.
+fn split(db: &Db, step: &Step, sub_steps: &[SubStep], done: &mut Vec<String>) -> Res<()> {
+    let taken: Vec<String> = db::steps(db, step.plan_id)?.into_iter().map(|s| s.number).collect();
+    let mut fresh = sub_numbers(db, step, sub_steps.len())?.into_iter();
+    for s in sub_steps {
+        // A number taken since the proposal (another change) gets the next free one.
+        let number = if s.number.is_empty() || taken.contains(&s.number) { fresh.next().unwrap_or_default() } else { s.number.clone() };
+        let sub = db::step_add_after(
+            db,
+            step.plan_id,
+            step.id,
+            &NewStep {
+                number: number.clone(),
+                title: s.title.clone(),
+                section: step.section.clone(),
+                goal: s.goal.clone(),
+                requirements: s.requirements.clone(),
+                needs: s.needs.clone(),
+                parent_id: Some(step.id),
+                ..Default::default()
+            },
+        )?;
+        for c in &s.checks {
+            db::check_add(db, step.plan_id, Some(sub.id), &c.kind, &c.spec)?;
+        }
+        done.push(format!("added sub-step {number} {}", s.title));
+    }
+    Ok(())
+}
+
+fn reopen_done(db: &Db, step: &Step, done: &mut Vec<String>) -> Res<()> {
+    if step.status == Status::Done {
+        db::step_set_status(db, step.id, Status::Open)?;
+        done.push(format!("step {} reopened", step.number));
+    }
+    Ok(())
+}
+
+/// One edit of the owner's change, applied.
+fn apply_edit(db: &Db, plan_id: i64, e: &Edit, done: &mut Vec<String>) -> Res<()> {
+    let found = |n: &str| db::step_by_number(db, plan_id, n);
+    match e {
+        Edit::AddStep { number, title, goal, requirements, needs, after, checks } => {
+            let taken: Vec<String> = db::steps(db, plan_id)?.into_iter().map(|s| s.number).collect();
+            let number = if number.is_empty() || taken.contains(number) { next_whole(db, plan_id)?.to_string() } else { number.clone() };
+            let after = if after.is_empty() { None } else { found(after)? };
+            let section = match &after {
+                Some(a) => a.section.clone(),
+                None => db::steps(db, plan_id)?.last().map(|s| s.section.clone()).unwrap_or_default(),
+            };
+            let new = NewStep {
+                number,
+                title: title.clone(),
+                section,
+                goal: goal.clone(),
+                requirements: requirements.clone(),
+                needs: needs.clone(),
+                ..Default::default()
+            };
+            let s = match &after {
+                Some(a) => db::step_add_after(db, plan_id, a.id, &new)?,
+                None => db::step_add(db, plan_id, &new)?,
+            };
+            for c in checks {
+                db::check_add(db, plan_id, Some(s.id), &c.kind, &c.spec)?;
+            }
+            done.push(format!("added step {} {}", s.number, s.title));
+        }
+        Edit::ChangeStep { step, title, goal, requirements, needs, add_checks, remove_checks } => {
+            let Some(s) = found(step)? else {
+                done.push(format!("step {step} is no longer in the plan: not changed"));
+                return Ok(());
+            };
+            let mut n = as_new(&s);
+            let mut what = Vec::new();
+            if let Some(t) = title {
+                n.title = t.clone();
+                what.push(format!("title \"{t}\""));
+            }
+            if let Some(g) = goal {
+                n.goal = g.clone();
+                what.push(format!("goal \"{g}\""));
+            }
+            if let Some(r) = requirements {
+                n.requirements = r.clone();
+                what.push(format!("{} requirements", r.len()));
+            }
+            if let Some(x) = needs {
+                n.needs = x.clone();
+                what.push(if x.is_empty() { "needs no other step".into() } else { format!("needs {}", x.join(", ")) });
+            }
+            db::step_update(db, s.id, &n)?;
+            let owned: Vec<i64> = db::checks(db, plan_id, Some(s.id))?.iter().map(|c| c.id).collect();
+            for id in remove_checks.iter().filter(|id| owned.contains(id)) {
+                db::check_remove(db, *id)?;
+                what.push(format!("removed check {id}"));
+            }
+            for c in add_checks {
+                let added = db::check_add(db, plan_id, Some(s.id), &c.kind, &c.spec)?;
+                what.push(format!("added check {} ({})", added.id, c.words()));
+            }
+            done.push(format!("step {} changed: {}", s.number, what.join(", ")));
+            reopen_done(db, &s, done)?;
+        }
+        Edit::SplitStep { step, sub_steps } => {
+            let Some(s) = found(step)? else {
+                done.push(format!("step {step} is no longer in the plan: not split"));
+                return Ok(());
+            };
+            split(db, &s, sub_steps, done)?;
+            reopen_done(db, &s, done)?;
+        }
+        Edit::DropStep { step } => {
+            let Some(s) = found(step)? else {
+                return Ok(());
+            };
+            let all = db::steps(db, plan_id)?;
+            for id in family(&all, s.id) {
+                let x = db::step_get(db, id)?;
+                if x.status != Status::Dropped && !x.archived {
+                    db::step_set_status(db, id, Status::Dropped)?;
+                    done.push(format!("step {} dropped", x.number));
+                }
+            }
+        }
+        Edit::Brief { part, add, remove, why, .. } => {
+            let mut brief = db::plan_get(db, plan_id)?.brief;
+            let (add, remove) = (add.trim(), remove.trim());
+            if part == "goal" {
+                brief.goal = add.to_string();
+                done.push(format!("brief, goal: {add}"));
+            } else {
+                if !remove.is_empty() {
+                    match part.as_str() {
+                        "design" => brief.design.retain(|d| !same_line(&d.text, remove)),
+                        "constraints" => brief.constraints.retain(|c| !same_line(c, remove)),
+                        "not_doing" => brief.not_doing.retain(|c| !same_line(c, remove)),
+                        _ => brief.done_when.retain(|c| !same_line(c, remove)),
+                    }
+                    done.push(format!("brief, {}, removed: {remove}", part.replace('_', " ")));
+                }
+                if !add.is_empty() {
+                    match part.as_str() {
+                        "design" => brief.design.push(Decision {
+                            text: add.to_string(),
+                            why: if why.is_empty() { "the owner's plan change".into() } else { why.clone() },
+                        }),
+                        "constraints" => brief.constraints.push(add.to_string()),
+                        "not_doing" => brief.not_doing.push(add.to_string()),
+                        _ => brief.done_when.push(add.to_string()),
+                    }
+                    done.push(format!("brief, {}: {add}", part.replace('_', " ")));
+                }
+            }
+            db::plan_set_brief(db, plan_id, &brief)?;
+        }
+    }
+    Ok(())
+}
+
+/// Applies a proposed change on the owner's confirm: the sub-steps are added under the step with their checks, the
+/// check is replaced or removed, or the owner's edits are made; every step it touched that was held, set aside or at
+/// work is open again (a changed or split step that was done too), so the run works it. Answers what changed, one line
+/// each. The caller writes the plan's view again (`confirm` does).
 pub fn apply(db: &Db, id: i64, run_id: Option<&str>) -> Res<Vec<String>> {
     let pc = get(db, id)?;
     if pc.status != "proposed" {
         return Ok(Vec::new());
     }
-    let Some(step_id) = pc.step_id else {
-        close(db, id, "applied")?;
-        return Ok(Vec::new());
-    };
-    let step = db::step_get(db, step_id)?;
+    let touched = touches(db, &pc)?;
     let mut done = Vec::new();
     match &pc.change {
         Change::Split { sub_steps } => {
-            let taken: Vec<String> = db::steps(db, step.plan_id)?.into_iter().map(|s| s.number).collect();
-            let fresh = sub_numbers(db, &step, sub_steps.len())?;
-            let mut fresh = fresh.into_iter();
-            for s in sub_steps {
-                // A number taken since the proposal (another change) gets the next free one.
-                let number = if s.number.is_empty() || taken.contains(&s.number) { fresh.next().unwrap_or_default() } else { s.number.clone() };
-                let sub = db::step_add_after(
-                    db,
-                    step.plan_id,
-                    step.id,
-                    &NewStep {
-                        number: number.clone(),
-                        title: s.title.clone(),
-                        section: step.section.clone(),
-                        goal: s.goal.clone(),
-                        requirements: s.requirements.clone(),
-                        needs: s.needs.clone(),
-                        parent_id: Some(step.id),
-                        ..Default::default()
-                    },
-                )?;
-                for c in &s.checks {
-                    db::check_add(db, step.plan_id, Some(sub.id), &c.kind, &c.spec)?;
-                }
-                done.push(format!("added sub-step {number} {}", s.title));
-            }
+            let Some(step_id) = pc.step_id else {
+                close(db, id, "applied")?;
+                return Ok(Vec::new());
+            };
+            split(db, &db::step_get(db, step_id)?, sub_steps, &mut done)?;
         }
         Change::Check { check_id, replace, .. } => {
+            let Some(step_id) = pc.step_id else {
+                close(db, id, "applied")?;
+                return Ok(Vec::new());
+            };
+            let step = db::step_get(db, step_id)?;
             let owned = db::checks(db, step.plan_id, Some(step.id))?.iter().any(|c| c.id == *check_id);
             if owned {
                 db::check_remove(db, *check_id)?;
@@ -288,41 +925,664 @@ pub fn apply(db: &Db, id: i64, run_id: Option<&str>) -> Res<Vec<String>> {
                 done.push(format!("added check {} ({})", c.id, n.words()));
             }
         }
+        Change::Edits { edits } => {
+            for e in edits {
+                apply_edit(db, pc.plan_id, e, &mut done)?;
+            }
+        }
     }
-    if matches!(step.status, Status::SetAside | Status::Working) {
-        db::step_set_status(db, step.id, Status::Open)?;
-        done.push(format!("step {} reopened", step.number));
+    for sid in &touched {
+        let s = db::step_get(db, *sid)?;
+        if matches!(s.status, Status::SetAside | Status::Working) {
+            db::step_set_status(db, s.id, Status::Open)?;
+            done.push(format!("step {} reopened", s.number));
+        }
     }
     close(db, id, "applied")?;
-    db::timeline_add(
-        db,
-        step.plan_id,
-        run_id,
-        Some(step.id),
-        "owner",
-        "plan_change_applied",
-        &format!("plan change {id} confirmed: {}", done.join("; ")),
-        &json!({"change_id": id, "done": done}),
-    )?;
-    Ok(done)
-}
-
-/// The owner said no: the change is closed and the plan stays as it is.
-pub fn decline(db: &Db, id: i64, run_id: Option<&str>) -> Res<()> {
-    let pc = get(db, id)?;
-    if pc.status != "proposed" {
-        return Ok(());
-    }
-    close(db, id, "declined")?;
     db::timeline_add(
         db,
         pc.plan_id,
         run_id,
         pc.step_id,
         "owner",
-        "plan_change_declined",
-        &format!("plan change {id} declined: the plan stays as it is"),
-        &json!({"change_id": id}),
+        APPLIED_EVENT,
+        &format!("plan change {id} confirmed: {}", done.join("; ")),
+        &json!({"change_id": id, "done": done, "touches": touched}),
+    )?;
+    Ok(done)
+}
+
+/// The owner said no: the change is closed and the plan stays as it is.
+pub fn decline(db: &Db, id: i64, run_id: Option<&str>) -> Res<()> {
+    end_unapplied(db, id, run_id, "declined", DECLINED_EVENT, "owner", "declined: the plan stays as it is")
+}
+
+fn end_unapplied(db: &Db, id: i64, run_id: Option<&str>, status: &str, event: &str, actor: &str, said: &str) -> Res<()> {
+    let pc = get(db, id)?;
+    if pc.status != "proposed" {
+        return Ok(());
+    }
+    let touched = touches(db, &pc)?;
+    close(db, id, status)?;
+    db::timeline_add(
+        db,
+        pc.plan_id,
+        run_id,
+        pc.step_id,
+        actor,
+        event,
+        &format!("plan change {id} {said}"),
+        &json!({"change_id": id, "touches": touched}),
     )?;
     Ok(())
 }
+
+// --- pausing and resuming -----------------------------------------------------------------------------------------
+
+/// What the step at work is told when a change touches it (sent into its running turn), and asked at the end of its
+/// turn when it did not stop already.
+pub fn hold_message(step: &Step, c: &PlanChange) -> String {
+    format!(
+        "{HOLD_MARK}, and plan change {} touches step {} ({}), the step you are working on. Stop at a safe point: \
+         finish the edit you are making so no file is left half-written or broken, and start nothing new. Then write \
+         the handover with handover_write (all eight parts; Next action is the very next thing to do), so the step can \
+         go on from it once the owner has decided. Do not call step_ready. Then stop and answer \"Handed over\". If you \
+         are not working on step {}, ignore this.)",
+        c.id, step.number, step.title, step.number
+    )
+}
+
+/// The step was told to stop for a change the owner then left as it was: it goes on in the same session.
+pub fn go_on_message(step: &Step, c: &PlanChange) -> String {
+    format!(
+        "(Jagnar: plan change {} was left as it was; the plan did not change. Go on with step {} from where you \
+         stopped, in this session.)",
+        c.id, step.number
+    )
+}
+
+fn steps_words(numbers: &[String]) -> String {
+    match numbers.len() {
+        0 => "no step".into(),
+        1 => format!("step {}", numbers[0]),
+        _ => format!("steps {}", numbers.join(", ")),
+    }
+}
+
+/// Pauses what a proposed change touches: a step at work is told (through the run's controls) to stop at a safe point
+/// and write its handover; the run skips the others until the change is decided (`holding`). Every other step goes on.
+/// The timeline says which steps wait.
+pub fn hold(db: &Db, controls: Option<&Controls>, c: &PlanChange, run_id: Option<&str>) -> Res<Vec<String>> {
+    let touched = touches(db, c)?;
+    let mut paused = Vec::new();
+    for id in &touched {
+        let s = db::step_get(db, *id)?;
+        if matches!(s.status, Status::Done | Status::Dropped) || s.archived {
+            continue;
+        }
+        if s.status == Status::Working {
+            if let Some(ctl) = controls {
+                ctl.tell_agent(&hold_message(&s, c));
+            }
+            db::timeline_add(
+                db,
+                c.plan_id,
+                run_id,
+                Some(s.id),
+                "runner",
+                HOLD_ASKED_EVENT,
+                &format!("step {}: plan change {} touches it; its session stops at a safe point and writes its handover", s.number, c.id),
+                &json!({"change_id": c.id, "told": controls.is_some()}),
+            )?;
+        }
+        paused.push(s.number.clone());
+    }
+    let reason = if paused.is_empty() {
+        format!("plan change {} pauses no step; every step goes on", c.id)
+    } else {
+        format!("plan change {} pauses {} until you decide; every other step goes on", c.id, steps_words(&paused))
+    };
+    db::timeline_add(db, c.plan_id, run_id, c.step_id, "runner", PAUSED_EVENT, &reason, &json!({"change_id": c.id, "paused": paused}))?;
+    Ok(paused)
+}
+
+/// The newest change event about a step since an event id (the step's start): the change as it is now. The runner
+/// reads it at the end of each of the step's turns, its safe point.
+pub fn touching(db: &Db, plan_id: i64, step_id: i64, since: i64) -> Res<Option<PlanChange>> {
+    let newest = db::timeline(db, plan_id, since)?
+        .into_iter()
+        .rev()
+        .find(|e| {
+            [PROPOSED_EVENT, APPLIED_EVENT, DECLINED_EVENT, SUPERSEDED_EVENT].contains(&e.event.as_str())
+                && e.data["touches"].as_array().is_some_and(|t| t.iter().any(|x| x.as_i64() == Some(step_id)))
+        });
+    match newest.and_then(|e| e.data["change_id"].as_i64()) {
+        Some(id) => get(db, id).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// Whether the step was told to stop for a change since an event id.
+pub fn told(db: &Db, plan_id: i64, step_id: i64, since: i64) -> Res<bool> {
+    Ok(db::timeline(db, plan_id, since)?.iter().any(|e| e.event == HOLD_ASKED_EVENT && e.step_id == Some(step_id)))
+}
+
+/// Why a step starts from its handover when it stopped for a plan change (its newest stop with a handover came after
+/// every start but the one now beginning, which the runner writes just before it reads this): what came of the
+/// change. None when it did not stop for one. A "waits for the change" line written while it was skipped does not
+/// hide the stop.
+pub fn resume_why(db: &Db, step: &Step) -> Res<Option<String>> {
+    let mut starts = 0;
+    let mut stop = None;
+    for e in db::timeline(db, step.plan_id, 0)?.into_iter().rev().filter(|e| e.step_id == Some(step.id)) {
+        if e.event == "step_started" {
+            starts += 1;
+            if starts > 1 {
+                break;
+            }
+        } else if e.event == HELD_EVENT && e.data["handover"].as_bool() == Some(true) {
+            stop = Some(e);
+            break;
+        }
+    }
+    let Some(e) = stop else {
+        return Ok(None);
+    };
+    let Some(id) = e.data["change_id"].as_i64() else { return Ok(None) };
+    let c = get(db, id)?;
+    Ok(Some(match c.status.as_str() {
+        "applied" => {
+            let done = db::timeline(db, step.plan_id, e.id)?
+                .into_iter()
+                .find(|x| x.event == APPLIED_EVENT && x.data["change_id"].as_i64() == Some(id))
+                .and_then(|x| x.data["done"].as_array().map(|d| d.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join("; ")))
+                .unwrap_or_else(|| c.card.replace('\n', "; "));
+            format!(
+                "it stopped at a safe point for plan change {id}, which the owner confirmed: {done}. The step's contract \
+                 below is the changed one"
+            )
+        }
+        "proposed" => format!("it stopped at a safe point for plan change {id}, which still waits"),
+        _ => format!("it stopped at a safe point for plan change {id}, which was left as it was: the plan did not change"),
+    }))
+}
+
+/// The steps a decided change paused go on: the timeline says which (from their handovers when they have one).
+fn resumed(db: &Db, c: &PlanChange, run_id: Option<&str>) -> Res<Vec<String>> {
+    let mut going = Vec::new();
+    for id in touches(db, c)? {
+        let s = db::step_get(db, id)?;
+        if s.status == Status::Open && !s.archived && holding(db, &s)?.is_none() {
+            going.push(s.number.clone());
+        }
+    }
+    let what = if c.status == "applied" { "confirmed" } else { "left as it was" };
+    let reason = if going.is_empty() {
+        format!("plan change {} {what}; no paused step waits for it now", c.id)
+    } else {
+        let (verb, whose) = if going.len() == 1 { ("goes", "its") } else { ("go", "their") };
+        format!("plan change {} {what}; {} {verb} on (from {whose} handover when there is one)", c.id, steps_words(&going))
+    };
+    db::timeline_add(db, c.plan_id, run_id, c.step_id, "runner", RESUMED_EVENT, &reason, &json!({"change_id": c.id, "steps": going}))?;
+    Ok(going)
+}
+
+// --- the card and the Inbox -----------------------------------------------------------------------------------------
+
+/// The Inbox key of a change's item.
+pub fn key(change_id: i64) -> String {
+    format!("{CHANGE_KEY_PREFIX}{change_id}")
+}
+
+/// What the change means beyond its edits: done steps opened again, later steps that wait for a dropped one, and which
+/// steps are paused now (a step at work stops at a safe point); every other step goes on.
+pub fn impacts(db: &Db, c: &PlanChange) -> Res<Vec<String>> {
+    let all = db::steps(db, c.plan_id)?;
+    let mut lines = Vec::new();
+    if let Change::Edits { edits } = &c.change {
+        for e in edits {
+            match e {
+                Edit::ChangeStep { step, .. } | Edit::SplitStep { step, .. } => {
+                    if step_named(&all, step).is_some_and(|s| s.status == Status::Done) {
+                        lines.push(format!("Step {step} is done: it is opened again and checked against the change."));
+                    }
+                }
+                Edit::DropStep { step } => {
+                    for s in all.iter().filter(|s| s.needs.contains(step) && !matches!(s.status, Status::Done | Status::Dropped) && !s.archived) {
+                        lines.push(format!("Step {} needs step {step}, which this drops: it waits until its Needs change.", s.number));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut paused = Vec::new();
+    for id in touches(db, c)? {
+        let Some(s) = all.iter().find(|s| s.id == id) else { continue };
+        if matches!(s.status, Status::Done | Status::Dropped) || s.archived {
+            continue;
+        }
+        paused.push(if s.status == Status::Working {
+            format!("step {} (at work now: it stops at a safe point and writes its handover)", s.number)
+        } else {
+            format!("step {}", s.number)
+        });
+    }
+    if c.status == "proposed" {
+        lines.push(if paused.is_empty() {
+            "No step is paused for it; every step goes on.".into()
+        } else {
+            format!("Paused until you decide: {}. Every other step goes on.", paused.join(", "))
+        });
+    }
+    Ok(lines)
+}
+
+/// The card as the owner sees it: the change, what it means, and the question.
+pub fn shown(db: &Db, c: &PlanChange) -> Res<String> {
+    let mut t = c.card.clone();
+    let more = impacts(db, c)?;
+    if !more.is_empty() {
+        t.push('\n');
+        t.push_str(&more.join("\n"));
+    }
+    t.push_str("\nConfirm?");
+    Ok(t)
+}
+
+fn cut(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    format!("{}…", s.chars().take(max).collect::<String>())
+}
+
+fn item(db: &Db, c: &PlanChange) -> Res<NewItem> {
+    let plan = db::plan_get(db, c.plan_id)?;
+    let by = match c.proposed_by.as_str() {
+        "doctor" => " (the doctor's)",
+        "owner" => "",
+        _ => " (proposed)",
+    };
+    let step = match c.step_id {
+        Some(id) => format!(" for step {}", db::step_get(db, id)?.number),
+        None => String::new(),
+    };
+    let mut body = shown(db, c)?;
+    if !c.why.is_empty() {
+        body.push_str(&format!("\n\nWhy: {}", c.why));
+    }
+    body.push_str("\n\nSay yes to make it, no to leave the plan as it is, or what to change in it.");
+    Ok(NewItem {
+        kind_of: "answer".into(),
+        kind: "run".into(),
+        title: format!("Plan change{step}{by}: confirm?"),
+        text: cut(&body, ITEM_TEXT),
+        key: Some(key(c.id)),
+        open: Some(json!({"view": "plan", "plan_id": c.plan_id, "change_id": c.id})),
+        form: Some(json!({
+            "type": "plan_change", "change_id": c.id, "card": c.card,
+            "answers": ["confirm", "leave the plan as it is"], "chat": true,
+        })),
+        source: Some(json!({"project": plan.project_id, "plan": plan.file, "run": c.run_id, "change": c.id})),
+    })
+}
+
+/// Keeps the Inbox in step with the changes: one item for each waiting change (made when missing), none for a decided
+/// one. Answers what could not be done in the Inbox, one line each.
+pub fn sync(db: &Db, inbox: &dyn Inbox, plan_id: i64, run_id: Option<&str>) -> Res<Vec<String>> {
+    let mut problems = Vec::new();
+    for c in all(db, plan_id)? {
+        let k = key(c.id);
+        if c.status != "proposed" {
+            if let Err(e) = inbox.resolve(&k) {
+                problems.push(format!("plan change {}: its Inbox item could not be removed: {e}", c.id));
+            }
+            continue;
+        }
+        match inbox.by_key(&k) {
+            Ok(Some(_)) => {}
+            Ok(None) => match put_item(db, inbox, &c) {
+                Ok(_) => {
+                    db::timeline_add(
+                        db,
+                        plan_id,
+                        run_id,
+                        c.step_id,
+                        "runner",
+                        ASKED_EVENT,
+                        &format!("Inbox item made for plan change {}", c.id),
+                        &json!({"change_id": c.id}),
+                    )?;
+                }
+                Err(e) => problems.push(format!("plan change {}: no Inbox item: {e}", c.id)),
+            },
+            Err(e) => problems.push(format!("plan change {}: the Inbox could not be read: {e}", c.id)),
+        }
+    }
+    Ok(problems)
+}
+
+fn put_item(db: &Db, inbox: &dyn Inbox, c: &PlanChange) -> Result<InboxItem, String> {
+    let it = item(db, c).map_err(|e| e.to_string())?;
+    inbox.add(&it)
+}
+
+// --- the plan's chat ------------------------------------------------------------------------------------------------
+
+/// Where the plan's chat works: the database, the Inbox (the core's, `blockers::EnvInbox`, in a run), the plan agent's
+/// model (Jagnar core's free models when it cannot answer), the running run's controls (a step at work is told through
+/// them to stop at a safe point; None when no run is going), the run the chat belongs to, and the plan's view file
+/// (written again after a change is applied; None: the caller writes it).
+pub struct Chat<'a> {
+    pub db: &'a Db,
+    pub inbox: &'a dyn Inbox,
+    pub reader: Reader<'a>,
+    pub controls: Option<&'a Controls>,
+    pub run_id: Option<&'a str>,
+    pub view: Option<PathBuf>,
+}
+
+/// What the owner's words in the plan's chat led to.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Answer {
+    /// The card (what changes, what it means, what is paused), waiting for the owner's confirm.
+    Card(String),
+    /// Asked again, plainer: the words were not clear, could not be made an exact change, or no model read them.
+    /// Nothing changed.
+    Ask(String),
+    /// The plan agent answered a question. Nothing changed.
+    Talk(String),
+    /// Confirmed and applied: what changed, one line each.
+    Applied(Vec<String>),
+    /// Left as it was: the plan did not change.
+    Left(String),
+}
+
+impl Answer {
+    /// What the chat shows.
+    pub fn words(&self) -> String {
+        match self {
+            Answer::Card(t) | Answer::Ask(t) | Answer::Talk(t) | Answer::Left(t) => t.clone(),
+            Answer::Applied(done) => format!("Done: {}.", done.join("; ")),
+        }
+    }
+}
+
+/// What the plan agent read in the owner's words.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Reading {
+    /// change / confirm / decline / talk / unclear
+    pub meaning: String,
+    pub edits: Vec<Edit>,
+    /// Edits were given that could not be read: why.
+    pub unreadable: Option<String>,
+    pub why: String,
+    pub answer: String,
+    pub plainer: String,
+}
+
+fn text(v: &Value, k: &str) -> String {
+    v[k].as_str().map(|s| s.trim().to_string()).unwrap_or_default()
+}
+
+/// Step numbers given as numbers are read as their text ("step": 5 is step "5").
+fn numbers_as_text(v: &mut Value) {
+    match v {
+        Value::Object(m) => {
+            for (k, x) in m.iter_mut() {
+                match k.as_str() {
+                    "step" | "after" | "number" if x.is_number() => *x = Value::String(x.to_string()),
+                    "needs" | "steps" => {
+                        if let Value::Array(a) = x {
+                            for n in a.iter_mut().filter(|n| n.is_number()) {
+                                *n = Value::String(n.to_string());
+                            }
+                        }
+                    }
+                    _ => numbers_as_text(x),
+                }
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(numbers_as_text),
+        _ => {}
+    }
+}
+
+/// The plan agent's answer, read. None when it cannot be read (then the owner is asked again).
+pub fn parse_reading(answer: &str) -> Option<Reading> {
+    let v = crate::plan::js::json_in(answer)?;
+    let meaning = v.get("meaning")?.as_str()?.trim().to_lowercase();
+    if !["change", "confirm", "decline", "talk", "unclear"].contains(&meaning.as_str()) {
+        return None;
+    }
+    let (edits, unreadable) = match v.get("edits") {
+        None | Some(Value::Null) => (Vec::new(), None),
+        Some(e) => {
+            let mut e = e.clone();
+            numbers_as_text(&mut e);
+            match serde_json::from_value::<Vec<Edit>>(e) {
+                Ok(edits) => (edits, None),
+                Err(err) => (Vec::new(), Some(err.to_string())),
+            }
+        }
+    };
+    Some(Reading { meaning, edits, unreadable, why: text(&v, "why"), answer: text(&v, "answer"), plainer: text(&v, "plainer") })
+}
+
+/// The plan as the plan agent reads it: the brief and every step with its state, Needs and checks (with their ids).
+pub fn plan_text(db: &Db, plan_id: i64) -> Res<String> {
+    let plan = db::plan_get(db, plan_id)?;
+    let b = &plan.brief;
+    let mut lines = vec![format!("Plan: {}", plan.title), "Brief:".to_string(), format!("- goal: {}", b.goal)];
+    for d in &b.design {
+        lines.push(format!("- design: {}{}", d.text, if d.why.is_empty() { String::new() } else { format!(" (why: {})", d.why) }));
+    }
+    for (part, list) in [("constraints", &b.constraints), ("not_doing", &b.not_doing), ("done_when", &b.done_when)] {
+        for l in list {
+            lines.push(format!("- {part}: {l}"));
+        }
+    }
+    lines.push("Steps:".into());
+    for s in db::steps(db, plan_id)?.iter().filter(|s| !s.archived) {
+        let indent = if s.parent_id.is_some() { "  " } else { "" };
+        let needs = if s.needs.is_empty() { String::new() } else { format!(" (needs {})", s.needs.join(", ")) };
+        lines.push(format!("{indent}- {} {} [{}]{needs}", s.number, s.title, s.status.as_str()));
+        if !s.goal.is_empty() {
+            lines.push(format!("{indent}  goal: {}", s.goal));
+        }
+        for (i, r) in s.requirements.iter().enumerate() {
+            lines.push(format!("{indent}  {}. {r}", i + 1));
+        }
+        for c in db::checks(db, plan_id, Some(s.id))? {
+            lines.push(format!("{indent}  check {}: {}", c.id, super::view::check_words(&c)));
+        }
+    }
+    Ok(lines.join("\n"))
+}
+
+/// The plan agent's question: the plan as it is, the card waiting (if any), how edits are written, the chat so far and
+/// the owner's words.
+pub fn planner_prompt(db: &Db, plan_id: i64, waiting: Option<&PlanChange>, chat: &str, words: &str) -> Res<String> {
+    let mut p = format!("The plan as it is now:\n{}\n\n", plan_text(db, plan_id)?);
+    match waiting {
+        Some(c) => p.push_str(&format!("The plan change card waiting for the owner's confirm (change {}):\n{}\n\n", c.id, c.card)),
+        None => p.push_str("No plan change card is waiting.\n\n"),
+    }
+    p.push_str(EDITS_HELP);
+    p.push('\n');
+    if !chat.trim().is_empty() {
+        p.push_str(&format!("\nThe chat so far:\n{}\n", chat.trim()));
+    }
+    p.push_str(&format!("\nThe owner says:\n{words}\n"));
+    Ok(p)
+}
+
+/// The plan's chat so far, oldest first, the newest part kept when it is long.
+pub fn transcript(db: &Db, plan_id: i64) -> Res<String> {
+    let mut lines = Vec::new();
+    for e in db::timeline(db, plan_id, 0)? {
+        let t = e.data["text"].as_str().unwrap_or(&e.reason).trim().to_string();
+        match e.event.as_str() {
+            OWNER_EVENT => lines.push(format!("Owner: {t}")),
+            ANSWER_EVENT => lines.push(format!("Jagnar: {t}")),
+            _ => {}
+        }
+    }
+    let all = lines.join("\n");
+    let n = all.chars().count();
+    Ok(if n <= CHAT_TEXT { all } else { format!("…{}", all.chars().skip(n - CHAT_TEXT).collect::<String>()) })
+}
+
+fn ask_again(waiting: Option<&PlanChange>, plainer: &str) -> String {
+    if !plainer.is_empty() {
+        return plainer.to_string();
+    }
+    match waiting {
+        Some(c) => format!(
+            "Should I make this change? {} Say yes to make it, no to leave the plan as it is, or what to change in it.",
+            c.card.replace('\n', "; ")
+        ),
+        None => "What should change in the plan? Name the steps or the brief lines, and what they should become.".into(),
+    }
+}
+
+fn e(err: rusqlite::Error) -> String {
+    err.to_string()
+}
+
+/// The owner's words in the plan's chat (the run's chat, the plan's, or a change's Inbox item: `about` names the
+/// change), read by the plan agent by their meaning. A change becomes its card, with the steps it touches paused at
+/// once; with a card waiting, a clear yes applies it, a clear no leaves the plan as it is, and a new change takes its
+/// place. Talk is answered and changes nothing; anything unclear, unreadable or with no model is asked again plainer.
+pub fn say(chat: &Chat, plan_id: i64, about: Option<i64>, words: &str) -> Result<Answer, String> {
+    let db = chat.db;
+    let words = words.trim();
+    let waiting = match about {
+        Some(id) => Some(get(db, id).map_err(e)?).filter(|c| c.status == "proposed" && c.plan_id == plan_id),
+        None => pending(db, plan_id).map_err(e)?.pop(),
+    };
+    let history = transcript(db, plan_id).map_err(e)?;
+    db::timeline_add(
+        db,
+        plan_id,
+        chat.run_id,
+        waiting.as_ref().and_then(|c| c.step_id),
+        "owner",
+        OWNER_EVENT,
+        words,
+        &json!({"text": words, "change_id": waiting.as_ref().map(|c| c.id)}),
+    )
+    .map_err(e)?;
+    let prompt = planner_prompt(db, plan_id, waiting.as_ref(), &history, words).map_err(e)?;
+    let r = &chat.reader;
+    let read = super::handover::ask_small(r.env, r.setup, r.model, PLANNER_SYSTEM, "Runner: reading your words about the plan", &prompt);
+    let (by, reading) = match read {
+        Ok((by, t, _)) => (by, parse_reading(&t)),
+        Err(err) => (format!("no model ({err})"), None),
+    };
+    let said = reading.as_ref().map_or("could not be read".to_string(), |r| r.meaning.clone());
+    db::timeline_add(
+        db,
+        plan_id,
+        chat.run_id,
+        None,
+        "runner",
+        READ_EVENT,
+        &format!("the owner's words about the plan read as {said} (by {by})"),
+        &json!({"by": by, "meaning": reading.as_ref().map(|r| r.meaning.clone())}),
+    )
+    .map_err(e)?;
+    let w = waiting.as_ref();
+    let out = match reading {
+        None => Answer::Ask(ask_again(w, "")),
+        Some(r) => match r.meaning.as_str() {
+            "change" => propose_asked(chat, plan_id, w, r)?,
+            "confirm" if w.is_some() => confirm(chat, w.map(|c| c.id).unwrap_or_default())?,
+            "decline" if w.is_some() => leave(chat, w.map(|c| c.id).unwrap_or_default())?,
+            "talk" if !r.answer.is_empty() => Answer::Talk(checks::tail(&r.answer, 4000)),
+            _ => Answer::Ask(ask_again(w, &r.plainer)),
+        },
+    };
+    let t = out.words();
+    db::timeline_add(db, plan_id, chat.run_id, None, "runner", ANSWER_EVENT, &checks::tail(&t, 400), &json!({"text": t}))
+        .map_err(e)?;
+    Ok(out)
+}
+
+/// A change read in the owner's words: checked, then proposed in place of the one waiting, its steps paused and its
+/// item made. Edits that cannot be read or applied are asked again, with what is wrong.
+fn propose_asked(chat: &Chat, plan_id: i64, waiting: Option<&PlanChange>, r: Reading) -> Result<Answer, String> {
+    let db = chat.db;
+    if let Some(why) = &r.unreadable {
+        let ask = if r.plainer.is_empty() { "Say it again, naming the steps and what they should become.".to_string() } else { r.plainer.clone() };
+        return Ok(Answer::Ask(format!("I could not make that into an exact change ({why}). {ask}")));
+    }
+    if let Some(p) = problems(db, plan_id, &r.edits).map_err(e)? {
+        let ask = if r.plainer.is_empty() { "Say it again, naming the steps and what they should become.".to_string() } else { r.plainer.clone() };
+        return Ok(Answer::Ask(format!("I could not make that into an exact change: {p}. {ask}")));
+    }
+    // The new change takes the waiting one's place (it was said as the whole change again).
+    if let Some(old) = waiting {
+        end_unapplied(db, old.id, chat.run_id, "superseded", SUPERSEDED_EVENT, "owner", "was replaced by the owner's newer change")
+            .map_err(e)?;
+    }
+    let why = if r.why.is_empty() { "asked by the owner in chat".to_string() } else { r.why.clone() };
+    let c = propose_edits(db, plan_id, chat.run_id, "owner", &why, r.edits).map_err(e)?;
+    hold(db, chat.controls, &c, chat.run_id).map_err(e)?;
+    sync_items(chat, plan_id)?;
+    Ok(Answer::Card(shown(db, &c).map_err(e)?))
+}
+
+/// The owner confirmed a waiting change (a button, or words that clearly agree): it is applied, its item removed at
+/// once, the view written again, and the steps it paused go on.
+pub fn confirm(chat: &Chat, change_id: i64) -> Result<Answer, String> {
+    let db = chat.db;
+    let c = get(db, change_id).map_err(|err| format!("no plan change {change_id}: {err}"))?;
+    if c.status != "proposed" {
+        return Err(format!("Plan change {change_id} is already {}.", c.status));
+    }
+    let done = apply(db, change_id, chat.run_id).map_err(e)?;
+    let gone = chat.inbox.resolve(&key(change_id));
+    let c = get(db, change_id).map_err(e)?;
+    resumed(db, &c, chat.run_id).map_err(e)?;
+    write_view(chat, c.plan_id)?;
+    gone.map_err(|err| format!("plan change {change_id} applied; its Inbox item could not be removed: {err}"))?;
+    Ok(Answer::Applied(done))
+}
+
+/// The owner said no to a waiting change: the plan stays as it is, its item goes at once, and the steps it paused go
+/// on as they were.
+pub fn leave(chat: &Chat, change_id: i64) -> Result<Answer, String> {
+    let db = chat.db;
+    let c = get(db, change_id).map_err(|err| format!("no plan change {change_id}: {err}"))?;
+    if c.status != "proposed" {
+        return Err(format!("Plan change {change_id} is already {}.", c.status));
+    }
+    decline(db, change_id, chat.run_id).map_err(e)?;
+    let gone = chat.inbox.resolve(&key(change_id));
+    let c = get(db, change_id).map_err(e)?;
+    let going = resumed(db, &c, chat.run_id).map_err(e)?;
+    gone.map_err(|err| format!("plan change {change_id} left; its Inbox item could not be removed: {err}"))?;
+    let steps = if going.is_empty() { String::new() } else { format!(" {} go{} on as before.", capital(&steps_words(&going)), if going.len() == 1 { "es" } else { "" }) };
+    Ok(Answer::Left(format!("Left the plan as it is.{steps}")))
+}
+
+/// The Inbox made to match the changes; what it could not take is a timeline line (nothing else waits on it).
+fn sync_items(chat: &Chat, plan_id: i64) -> Result<(), String> {
+    for p in sync(chat.db, chat.inbox, plan_id, chat.run_id).map_err(e)? {
+        db::timeline_add(chat.db, plan_id, chat.run_id, None, "runner", "inbox_failed", &p, &json!({})).map_err(e)?;
+    }
+    Ok(())
+}
+
+fn write_view(chat: &Chat, plan_id: i64) -> Result<(), String> {
+    if let Some(path) = &chat.view {
+        super::view::write(chat.db, plan_id, path, chat.run_id).map_err(e)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "change_tests.rs"]
+mod tests;

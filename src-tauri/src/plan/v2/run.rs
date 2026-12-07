@@ -19,7 +19,7 @@ use super::db::{self, Res, Status, Step};
 use super::redproof::Changed;
 use super::kept::{self, Wait, Waited};
 use super::handover::{self, outcome_words};
-use super::{baseline, blockers, claims, doctor, grants, loopguard, redproof, review, static_scan, tools};
+use super::{baseline, blockers, change, claims, doctor, grants, loopguard, redproof, review, static_scan, tools};
 use crate::agent::AgentEvent;
 use crate::plan::env::RunEnv;
 use crate::plan::runner::PauseMode;
@@ -140,6 +140,9 @@ pub(super) enum Worked {
     Stopped,
     /// The owner paused the run in this step (mid-step or while it waited); its session is kept for Resume.
     Paused,
+    /// A plan change touches the step: it stopped at a safe point with its handover and waits for the change to be
+    /// decided; the run goes on with every other step (`change.rs`).
+    Held,
 }
 
 /// The blocked step's chat works the step as its next attempt (`chat.rs`): in the chat's session, from the owner's
@@ -161,6 +164,8 @@ enum Handing {
     Context(u64),
     /// The loop guard found the step not moving (why): fresh eyes take over from the handover.
     FreshEyes(String),
+    /// A plan change touches the step (its id): the step stops here and waits for the change, its handover kept.
+    Change(i64),
 }
 
 /// How far the loop guard has gone in a step (section 6).
@@ -246,6 +251,8 @@ pub struct Runner<'a> {
     pub page: Option<Box<dyn PageReader + Send>>,
     plan_file: String,
     skipped: HashSet<i64>,
+    /// Steps the run skipped for a waiting plan change (step and change), said once each.
+    held: HashSet<(i64, i64)>,
     report: RunReport,
     outage: kept::Outage,
     /// The session of the step at work, closed when the step ends (a waiting run holds no agent).
@@ -283,6 +290,7 @@ impl<'a> Runner<'a> {
             page: None,
             plan_file: plan.file,
             skipped: HashSet::new(),
+            held: HashSet::new(),
             report: RunReport::default(),
             outage: kept::Outage::default(),
             open_session: None,
@@ -336,6 +344,18 @@ impl<'a> Runner<'a> {
                 if finished(&step) || matches!(step.status, Status::Dropped | Status::SetAside) {
                     continue;
                 }
+                // A plan change waiting for the owner's confirm touches it: it waits; every other step goes on.
+                if let Some(c) = change::holding(&self.db, &step)? {
+                    if self.held.insert((step.id, c.id)) {
+                        self.line(
+                            Some(step.id),
+                            change::HELD_EVENT,
+                            &format!("step {}: waits for plan change {} (your confirm); every other step goes on", step.number, c.id),
+                            json!({"change_id": c.id, "handover": false}),
+                        )?;
+                    }
+                    continue;
+                }
                 let subs: Vec<&Step> = all.iter().filter(|c| c.parent_id == Some(step.id)).collect();
                 if !subs.is_empty() && subs.iter().any(|c| !finished(c) && c.status != Status::Dropped) {
                     // The parent is done when its sub-steps are; it waits for them.
@@ -366,7 +386,7 @@ impl<'a> Runner<'a> {
                         ended = Some(("paused", format!("Paused in step {}. Resume to go on.", step.number)));
                         break 'passes;
                     }
-                    Worked::Done | Worked::SetAside => {
+                    Worked::Done | Worked::SetAside | Worked::Held => {
                         if let Some(e) = self.pause_after(&step, matches!(worked, Worked::Done))? {
                             ended = Some(e);
                             break 'passes;
@@ -386,7 +406,10 @@ impl<'a> Runner<'a> {
             if finished(s) || matches!(s.status, Status::Dropped | Status::SetAside) {
                 continue;
             }
-            let why = unmet(s, &all).unwrap_or_else(|| "waits for its sub-steps".into());
+            let why = match change::holding(&self.db, s)? {
+                Some(c) => format!("waits for plan change {} (your confirm)", c.id),
+                None => unmet(s, &all).unwrap_or_else(|| "waits for its sub-steps".into()),
+            };
             self.report.waiting.push((s.number.clone(), why));
         }
         let status = match &ended {
@@ -514,7 +537,12 @@ impl<'a> Runner<'a> {
     /// One Inbox item per open blocker, none for a closed or superseded one (`blockers::sync`). What the Inbox could
     /// not take is a timeline line; the run goes on.
     pub(super) fn sync_blockers(&self) -> Res<()> {
-        for p in blockers::sync(&self.db, &blockers::EnvInbox(self.env), self.plan_id, Some(&self.cfg.run_id))? {
+        let inbox = blockers::EnvInbox(self.env);
+        for p in blockers::sync(&self.db, &inbox, self.plan_id, Some(&self.cfg.run_id))? {
+            self.line(None, "inbox_failed", &p, json!({}))?;
+        }
+        // One item per plan change waiting for the owner's confirm, none for a decided one.
+        for p in change::sync(&self.db, &inbox, self.plan_id, Some(&self.cfg.run_id))? {
             self.line(None, "inbox_failed", &p, json!({}))?;
         }
         Ok(())
@@ -599,6 +627,8 @@ impl<'a> Runner<'a> {
             }
         };
         let from = if chat.is_some() { " in its chat" } else { "" };
+        // Plan changes about this step from here on are read at the end of each turn (its safe point).
+        let mut since = db::timeline(&self.db, self.plan_id, 0)?.last().map_or(0, |e| e.id);
         self.line(
             Some(step.id),
             "step_started",
@@ -728,6 +758,46 @@ impl<'a> Runner<'a> {
             };
             before_turn = after;
 
+            // The end of a turn is the step's safe point: a plan change that touches it (asked while it worked) stops
+            // it here. The session writes its handover (it was told already when the change was asked), the runner
+            // checks it as any other, and the step waits for the change; the run goes on with every other step.
+            if handing.is_none()
+                && let Some(c) = change::touching(&self.db, self.plan_id, step.id, since)?
+            {
+                if matches!(c.status.as_str(), "proposed" | "applied") {
+                    handing = Some(Handing::Change(c.id));
+                    self.line(
+                        Some(step.id),
+                        "handover_asked",
+                        &format!("step {}: plan change {} touches it; at this safe point its session writes its handover and stops", step.number, c.id),
+                        json!({"session_id": sid, "change_id": c.id}),
+                    )?;
+                    if !events.iter().any(|e| e.event == "handover_written") {
+                        let passing = self.checks_passing(step)?;
+                        db::attempt_finish(&self.db, attempt.id, "held", passing, "", cost)?;
+                        prompt = change::hold_message(step, &c);
+                        continue;
+                    }
+                } else {
+                    // Left as it was (or replaced by a change that does not touch it): the step goes on. A session
+                    // that was told to stop and did goes on where it stopped; one that said it is ready is checked.
+                    let was_told = change::told(&self.db, self.plan_id, step.id, since)?;
+                    since = db::timeline(&self.db, self.plan_id, 0)?.last().map_or(since, |e| e.id);
+                    if was_told && !ready {
+                        let passing = self.checks_passing(step)?;
+                        db::attempt_finish(&self.db, attempt.id, "held", passing, "", cost)?;
+                        self.line(
+                            Some(step.id),
+                            change::RESUMED_EVENT,
+                            &format!("step {}: plan change {} was left as it was; it goes on in the same session", step.number, c.id),
+                            json!({"change_id": c.id, "session_id": sid}),
+                        )?;
+                        prompt = change::go_on_message(step, &c);
+                        continue;
+                    }
+                }
+            }
+
             // The context grew too big and the step is not ready: the session writes its handover.
             if asked > 0 && !ready && handing.is_none() {
                 handing = Some(Handing::Context(asked));
@@ -777,6 +847,25 @@ impl<'a> Runner<'a> {
                 self.open_session = None;
                 let packet = handover::packet(&self.db, step.id)?;
                 match h {
+                    Handing::Change(id) => {
+                        // A change applied meanwhile may have dropped or split the step: only a step still marked at
+                        // work goes back to open. The run works it again once the change is decided, from this handover.
+                        if db::step_get(&self.db, step.id)?.status == Status::Working {
+                            db::step_set_status(&self.db, step.id, Status::Open)?;
+                        }
+                        self.line(
+                            Some(step.id),
+                            change::HELD_EVENT,
+                            &format!(
+                                "step {}: stopped at a safe point for plan change {id}; its handover is kept and it goes on from it once the change is decided",
+                                step.number
+                            ),
+                            json!({"change_id": id, "handover": true, "from_session": sid, "gap": gap}),
+                        )?;
+                        self.held.insert((step.id, id));
+                        self.write_view()?;
+                        return Ok(Worked::Held);
+                    }
                     Handing::Context(at) => {
                         let why = format!("its context reached about {}k tokens", at / 1000);
                         self.line(
@@ -989,7 +1078,11 @@ impl<'a> Runner<'a> {
         )?;
         let why = match d.decision.as_str() {
             "split" | "check_wrong" => {
+                // The same path as a change asked in chat: the step waits for it, its card goes to the Inbox, and the
+                // owner's confirm (by meaning, `change::say`) applies it and the step goes on.
                 let c = doctor::propose(&self.db, &self.cfg.run_id, step, d)?;
+                change::hold(&self.db, None, &c, Some(&self.cfg.run_id))?;
+                self.sync_blockers()?;
                 format!(
                     "the doctor proposes a plan change (change {}), which waits for your confirm: {}. Its diagnosis: {}",
                     c.id,
@@ -1076,13 +1169,15 @@ impl<'a> Runner<'a> {
             gap = (!r.ok).then_some(r.gap);
         }
         let packet = handover::packet(&self.db, step.id)?;
-        self.line(
-            Some(step.id),
-            "handover_taken",
-            &format!("step {}: a new session goes on from the handover an earlier session wrote", step.number),
-            json!({"handover_id": id, "gap": gap}),
-        )?;
-        Ok((Some(handover::resume_prompt(step, "in an earlier run", &packet, &self.plan_file, gap.as_deref())), cost))
+        // A step that stopped for a plan change goes on with what came of the change.
+        let why = change::resume_why(&self.db, step)?;
+        let said = match &why {
+            Some(w) => format!("step {}: a new session goes on from its handover; {w}", step.number),
+            None => format!("step {}: a new session goes on from the handover an earlier session wrote", step.number),
+        };
+        self.line(Some(step.id), "handover_taken", &said, json!({"handover_id": id, "gap": gap, "plan_change": why.is_some()}))?;
+        let why = why.unwrap_or_else(|| "in an earlier run".into());
+        Ok((Some(handover::resume_prompt(step, &why, &packet, &self.plan_file, gap.as_deref())), cost))
     }
 
     fn paused_in(&mut self, step: &Step) -> Res<Worked> {

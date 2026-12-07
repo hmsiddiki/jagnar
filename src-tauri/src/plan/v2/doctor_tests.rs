@@ -405,6 +405,11 @@ fn v9_the_doctors_split_is_a_plan_change_that_waits_for_the_owners_confirm() {
     assert!(report.set_aside[0].1.contains("waits for your confirm") && report.set_aside[0].1.contains("Split step 1"), "{:?}", report.set_aside);
     assert_eq!(events(&w, RUN, "plan_change_proposed").len(), 1);
     assert_eq!(outcomes(&w, &s).last().unwrap(), "diagnosed");
+    // The same path as a change asked in chat (step 21): the step waits for it and its card is one Inbox item.
+    assert!(events(&w, RUN, change::PAUSED_EVENT)[0].reason.contains("pauses step 1"));
+    let items: Vec<_> = w.env.inbox().into_iter().filter(|i| i.key.as_deref() == Some(change::key(c.id).as_str())).collect();
+    assert_eq!(items.len(), 1);
+    assert!(items[0].title.contains("the doctor's") && items[0].text.contains("Split step 1"), "{:?}", items[0]);
 
     // The owner confirms (step 21 puts the card in front of the owner; the apply path is this).
     let done = change::apply(&w.db, c.id, None).unwrap();

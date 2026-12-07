@@ -11,8 +11,11 @@ pub const MAX_ITEMS: i64 = 100;
 /// The key of an item that belongs to a runner v2 blocker (`plan/v2/blockers.rs`) starts with this. Such an item is
 /// made and removed only with its blocker: a remove, a clear, a close or making room never takes it away.
 pub const BLOCKER_KEY_PREFIX: &str = "v2-blocker:";
-/// The SQL that leaves a blocker's item alone.
-const NOT_BLOCKER: &str = "(key IS NULL OR key NOT LIKE 'v2-blocker:%')";
+/// The key of an item that belongs to a runner v2 plan change waiting for the owner's confirm (`plan/v2/change.rs`)
+/// starts with this. As a blocker's item, it is made and removed only with its change.
+pub const CHANGE_KEY_PREFIX: &str = "v2-change:";
+/// The SQL that leaves a blocker's or a plan change's item alone.
+const NOT_BLOCKER: &str = "(key IS NULL OR (key NOT LIKE 'v2-blocker:%' AND key NOT LIKE 'v2-change:%'))";
 const MAX_FIELD: usize = 16 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -569,6 +572,25 @@ mod tests {
         }
         assert!(get(&db, &item.id).unwrap().is_some());
         assert!(resolve(&db, &format!("{BLOCKER_KEY_PREFIX}7")).unwrap());
+        assert!(get(&db, &item.id).unwrap().is_none());
+    }
+
+    // Runner v2 step 21: a plan change's item goes only with its change, as a blocker's does.
+    #[test]
+    fn a_plan_changes_item_is_removed_only_with_its_change() {
+        let db = Db::open_in_memory().unwrap();
+        let mut q = question("c");
+        q.key = Some(format!("{CHANGE_KEY_PREFIX}3"));
+        let item = add(&db, &q).unwrap();
+        answer(&db, &item.id, &json!({"choice": "confirm"}), "main").unwrap();
+        assert!(!remove(&db, &item.id).unwrap());
+        assert!(!clear(&db).unwrap());
+        assert!(!close(&db, &item.id).unwrap());
+        for i in 0..(MAX_ITEMS + 5) {
+            add(&db, &note(&format!("note {i}"))).unwrap();
+        }
+        assert!(get(&db, &item.id).unwrap().is_some());
+        assert!(resolve(&db, &format!("{CHANGE_KEY_PREFIX}3")).unwrap());
         assert!(get(&db, &item.id).unwrap().is_none());
     }
 
