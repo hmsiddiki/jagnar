@@ -317,5 +317,100 @@ void main() {
       await tester.pumpAndSettle();
       expect(core.calls.where((c) => c == 'm1 agent_watch').length, watches + 1);
     });
+
+    // PLAN-LIVE-VIEW step 4: a long chat opens with its newest part; the parts above are read when asked for.
+    testWidgets('a long chat opens with its end and reads earlier parts; leaving it stops the watch', (tester) async {
+      final core = await open(tester);
+      core.chatLines['s1'] = [
+        for (var i = 0; i < 700; i++)
+          line({
+            'type': 'assistant',
+            'message': {
+              'content': [
+                {'type': 'text', 'text': 'Part $i'},
+              ],
+            },
+          }),
+      ];
+      await tester.tap(find.byKey(const Key('chat-s1')));
+      await tester.pumpAndSettle();
+      final watch = core.sent.lastWhere((c) => c.$1 == 'agent_watch').$2;
+      expect(watch['limit'], 300);
+      expect(watch['watchId'], isA<String>());
+      expect(find.text('Part 699'), findsOneWidget);
+      expect(core.sent.where((c) => c.$1 == 'agent_session_page'), isEmpty);
+
+      // A line told live goes on the end, and stays there when earlier parts are read.
+      core.chatEvent('s1', {
+        'kind': 'line',
+        'line': line({
+          'type': 'assistant',
+          'message': {
+            'content': [
+              {'type': 'text', 'text': 'Live one'},
+            ],
+          },
+        }),
+      });
+      await tester.pumpAndSettle();
+      expect(find.text('Live one'), findsOneWidget);
+      // Scrolled to the top: the part above is read, then the one above that.
+      Finder list() =>
+          find.descendant(of: find.byKey(const Key('chat-items')), matching: find.byType(Scrollable)).first;
+      Future<void> toTop() async {
+        for (var i = 0; i < 40 && !tester.any(find.byKey(const Key('chat-top'))); i++) {
+          await tester.drag(list(), const Offset(0, 3000));
+          await tester.pump();
+        }
+        await tester.drag(list(), const Offset(0, 3000));
+        await tester.pumpAndSettle();
+      }
+
+      List<Object?> befores() => [
+        for (final c in core.sent)
+          if (c.$1 == 'agent_session_page') c.$2['before'],
+      ];
+      await toTop();
+      expect(befores().first, 400);
+      for (var i = 0; i < 5 && tester.any(find.byKey(const Key('chat-top'))); i++) {
+        await toTop();
+      }
+      expect(befores(), [400, 100], reason: 'each part is read once');
+      await tester.scrollUntilVisible(find.text('Part 0'), 3000, scrollable: list());
+      expect(find.byKey(const Key('chat-top')), findsNothing, reason: 'nothing is left above');
+      await tester.scrollUntilVisible(find.text('Live one'), -3000, scrollable: list());
+      expect(find.text('Part 699'), findsOneWidget);
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      final stop = core.sent.lastWhere((c) => c.$1 == 'agent_unwatch').$2;
+      expect((stop['sessionId'], stop['watchId']), ('s1', watch['watchId']));
+    });
+
+    testWidgets('a chat followed again after a lost link reads from where its part starts', (tester) async {
+      final core = await open(tester);
+      core.chatLines['s1'] = [
+        for (var i = 0; i < 400; i++) line({'type': 'jagnar_user', 'text': 'Line $i'}),
+      ];
+      await tester.tap(find.byKey(const Key('chat-s1')));
+      await tester.pumpAndSettle();
+      core.roads['m1']!.addError('The connection ended.');
+      await tester.pump(const Duration(seconds: 6));
+      core.chatLines['s1']!.add(line({'type': 'jagnar_user', 'text': 'While away'}));
+      core.road('m1', 'direct');
+      await tester.pumpAndSettle();
+      expect(core.sent.lastWhere((c) => c.$1 == 'agent_watch').$2['from'], 100);
+      expect(find.text('While away'), findsOneWidget);
+      expect(find.text('Line 399', skipOffstage: false), findsOneWidget);
+    });
+
+    testWidgets('a master from before parts gives the whole chat', (tester) async {
+      final core = await open(tester);
+      core.wholeChats = true;
+      await tester.tap(find.byKey(const Key('chat-s1')));
+      await tester.pumpAndSettle();
+      expect(find.text('It starts the server.'), findsOneWidget);
+      expect(find.byKey(const Key('chat-earlier'), skipOffstage: false), findsNothing);
+    });
   });
 }

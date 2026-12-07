@@ -3,6 +3,7 @@
 // permission, answered from the phone. A message goes to the master (a new chat or the next turn of this one) with
 // the model and mode picked here; the master runs everything, and the window keeps showing the chat too. The phone
 // follows a chat with agent_watch, beside whoever runs its turn, and follows it again whenever the link comes back.
+// A long chat opens with its newest part and reads the parts above it when scrolled up to (PLAN-LIVE-VIEW step 4).
 // Voice is the keyboard's own dictation for now.
 
 import 'dart:async';
@@ -154,6 +155,9 @@ String _text(Object? content) {
   }
   return '';
 }
+
+/// Lines read at a time: a part of a chat (the master's `agent_session_page`).
+const chatPartLines = 300;
 
 /// A chat's stored lines (and the live ones after them) read as what the phone shows.
 class ChatReader {
@@ -409,6 +413,14 @@ class _ChatScreenState extends State<ChatScreen> {
   late String _mode = widget.mode;
   ChatReader _reader = ChatReader();
   StreamSubscription<Watched>? _watching;
+
+  /// The lines shown, from line [_from] of the chat (stored ones, then the live ones that showed something).
+  List<String> _lines = [];
+  int _from = 0;
+  bool _loadingOlder = false;
+
+  /// This screen's watch on the master, stopped by name when it closes.
+  final _watchId = 'phone-${DateTime.now().microsecondsSinceEpoch}';
   final _text = TextEditingController();
   final _scroll = ScrollController();
   bool _wasUp = false;
@@ -421,6 +433,7 @@ class _ChatScreenState extends State<ChatScreen> {
   void initState() {
     super.initState();
     widget.links.addListener(_changed);
+    _scroll.addListener(_nearTop);
     _changed();
   }
 
@@ -428,12 +441,18 @@ class _ChatScreenState extends State<ChatScreen> {
   void dispose() {
     widget.links.removeListener(_changed);
     _watching?.cancel();
+    final s = _session;
+    if (s != null && widget.links.stateOf(_id).up) {
+      unawaited(
+        widget.links.call(_id, 'agent_unwatch', {'sessionId': s.id, 'watchId': _watchId}).catchError((_) => null),
+      );
+    }
     _text.dispose();
     _scroll.dispose();
     super.dispose();
   }
 
-  /// The link came up (again): the chat is followed from its start.
+  /// The link came up (again): the chat is followed again, read from where the screen's part starts.
   void _changed() {
     final up = widget.links.stateOf(_id).up;
     if (up && !_wasUp && _session != null) _watch();
@@ -443,21 +462,26 @@ class _ChatScreenState extends State<ChatScreen> {
 
   void _watch() {
     _watching?.cancel();
+    // Followed again (the link came back): read from where the shown part starts. A master from before parts
+    // answers the whole chat (no `from`), read from its start.
+    final again = _lines.isNotEmpty;
     _watching = widget.links
-        .watch(_id, 'agent_watch', {'sessionId': _session!.id})
+        .watch(_id, 'agent_watch', {
+          'sessionId': _session!.id,
+          'watchId': _watchId,
+          if (again) 'from': _from else 'limit': chatPartLines,
+        })
         .listen(
           (w) {
             final v = w.value;
             if (w.isAnswer) {
-              final reader = ChatReader();
-              if (v is Map<String, dynamic>) {
-                for (final l in (v['lines'] as List? ?? const [])) {
-                  reader.add('$l');
-                }
-              }
+              final m = v is Map<String, dynamic> ? v : const <String, dynamic>{};
+              final lines = [for (final l in (m['lines'] as List? ?? const [])) '$l'];
               setState(() {
-                _reader = reader;
-                if (v is Map<String, dynamic>) _session = ChatSession.fromJson(v['session']);
+                _from = (m['from'] as num?)?.toInt() ?? 0;
+                _lines = lines;
+                _reader = _read(lines);
+                if (m['session'] != null) _session = ChatSession.fromJson(m['session']);
                 _error = null;
               });
               _toEnd();
@@ -466,7 +490,9 @@ class _ChatScreenState extends State<ChatScreen> {
             if (v is! Map<String, dynamic>) return;
             switch (v['kind']) {
               case 'line':
-                if (_reader.add('${v['line'] ?? ''}')) {
+                final line = '${v['line'] ?? ''}';
+                if (_reader.add(line)) {
+                  if (!line.contains('"stream_event"')) _lines.add(line);
                   setState(() {});
                   _toEnd();
                 }
@@ -480,8 +506,49 @@ class _ChatScreenState extends State<ChatScreen> {
         );
   }
 
+  static ChatReader _read(List<String> lines) {
+    final r = ChatReader();
+    for (final l in lines) {
+      r.add(l);
+    }
+    return r;
+  }
+
+  /// Scrolled up to the top: the part above is read.
+  void _nearTop() {
+    if (_scroll.hasClients && _scroll.position.pixels >= _scroll.position.maxScrollExtent - 40) {
+      unawaited(_loadOlder());
+    }
+  }
+
+  /// Reads the part of the chat above what is shown.
+  Future<void> _loadOlder() async {
+    final s = _session;
+    if (s == null || _from <= 0 || _loadingOlder) return;
+    setState(() => _loadingOlder = true);
+    try {
+      final v = await widget.links.call(_id, 'agent_session_page', {
+        'sessionId': s.id,
+        'before': _from,
+        'limit': chatPartLines,
+      });
+      if (!mounted || v is! Map<String, dynamic>) return;
+      final older = [for (final l in (v['lines'] as List? ?? const [])) '$l'];
+      final live = _reader.live;
+      setState(() {
+        _from = (v['from'] as num?)?.toInt() ?? 0;
+        _lines = [...older, ..._lines];
+        _reader = _read(_lines)..live = live;
+      });
+    } catch (e) {
+      if (mounted) setState(() => _error = '$e');
+    } finally {
+      if (mounted) setState(() => _loadingOlder = false);
+    }
+  }
+
   void _toEnd() => WidgetsBinding.instance.addPostFrameCallback((_) {
-    if (_scroll.hasClients) _scroll.jumpTo(_scroll.position.maxScrollExtent);
+    if (_scroll.hasClients) _scroll.jumpTo(_scroll.position.minScrollExtent);
   });
 
   Future<void> _send() async {
@@ -757,16 +824,36 @@ class _ChatScreenState extends State<ChatScreen> {
                         ),
                       ),
                     )
+                  // Read from the bottom (the newest is first): a part read above leaves the view where it is.
                   : ListView(
                       key: const Key('chat-items'),
                       controller: _scroll,
+                      reverse: true,
                       padding: const EdgeInsets.symmetric(horizontal: Space.edge, vertical: Space.s2),
                       children: [
-                        for (final i in items) _item(i, s),
                         if (_reader.live.isNotEmpty)
                           Padding(
                             padding: const EdgeInsets.symmetric(vertical: Space.s2),
                             child: Text(_reader.live, key: const Key('chat-live'), style: t.bodyMedium),
+                          ),
+                        for (final i in items.reversed) _item(i, s),
+                        if (_from > 0)
+                          Center(
+                            key: const Key('chat-top'),
+                            child: _loadingOlder
+                                ? const Padding(
+                                    padding: EdgeInsets.all(Space.s2),
+                                    child: SizedBox(
+                                      width: 18,
+                                      height: 18,
+                                      child: CircularProgressIndicator(strokeWidth: 2),
+                                    ),
+                                  )
+                                : TextButton(
+                                    key: const Key('chat-earlier'),
+                                    onPressed: up ? _loadOlder : null,
+                                    child: const Text('Show earlier'),
+                                  ),
                           ),
                       ],
                     ),

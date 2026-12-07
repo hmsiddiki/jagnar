@@ -68,6 +68,23 @@ class FakeCore {
   final chatWatches = <String, StreamController<String>>{};
   Map<String, Object?> started = const {'id': 'new1', 'title': 'Hello', 'status': 'running', 'model': 'm'};
 
+  /// A master from before parts: agent_watch answers every line.
+  var wholeChats = false;
+
+  /// agent_session_page over [chatLines]: `from` to the end, or `limit` lines before `before`.
+  Map<String, Object?> _page(Map<String, dynamic> a) {
+    final all = chatLines[a['sessionId']] ?? const <String>[];
+    final from = a['from'] as int?;
+    final end = from != null ? all.length : ((a['before'] as int?) ?? all.length).clamp(0, all.length);
+    final start = from != null ? from.clamp(0, all.length) : (end - ((a['limit'] as int?) ?? 300)).clamp(0, end);
+    return {
+      'lines': all.sublist(start, end),
+      'times': [for (var i = start; i < end; i++) 0],
+      'from': start,
+      'total': all.length,
+    };
+  }
+
   /// The master sends a chat event (`{"kind": "line", …}` or `{"kind": "session", …}`) to the session's watch.
   void chatEvent(String session, Map<String, Object?> e) => chatWatches[session]!.add(jsonEncode({'event': e}));
 
@@ -118,13 +135,15 @@ class FakeCore {
         'browser_agent_shot' => jsonEncode(browserShots[_arg(args, 'sessionId')] ?? (throw 'No screenshot yet.')),
         'agent_sessions' => jsonEncode(chats),
         'agent_start' => jsonEncode(_arg(args, 'sessionId') == null ? started : chats.first),
-        'agent_respond' || 'agent_interrupt' => 'null',
+        'agent_respond' || 'agent_interrupt' || 'agent_unwatch' => 'null',
+        'agent_session_page' => jsonEncode(_page(jsonDecode(args) as Map<String, dynamic>)),
         _ => throw 'Unknown command',
       };
     },
     close: closed.add,
     watch: (id, cmd, args) {
       calls.add('$id $cmd');
+      if (cmd == 'agent_watch') sent.add((cmd, jsonDecode(args) as Map<String, dynamic>));
       final c = StreamController<String>(sync: true);
       if (cmd == 'inbox_watch') {
         inboxWatches[id] = c;
@@ -133,9 +152,13 @@ class FakeCore {
         final sid = _arg(args, 'sessionId') as String;
         chatWatches[sid] = c;
         final session = [...chats, started].firstWhere((s) => s['id'] == sid);
+        final a = jsonDecode(args) as Map<String, dynamic>;
+        // A master from before parts (no watch names) answers the whole chat.
         c.add(
           jsonEncode({
-            'answer': {'session': session, 'lines': chatLines[sid] ?? const []},
+            'answer': a['watchId'] == null || wholeChats
+                ? {'session': session, 'lines': chatLines[sid] ?? const []}
+                : {..._page(a), 'session': session},
           }),
         );
       } else {
