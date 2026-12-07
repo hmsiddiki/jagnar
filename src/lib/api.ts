@@ -853,6 +853,12 @@ export const api = {
     /** The owner's end choice for the run (apply the copy, open a PR, keep); written into the run's timeline. */
     v2End: (projectId: string, file: string, choice: "apply" | "pr" | "keep", runId?: string) =>
       invoke<import("$lib/plan/runReport").Chosen>("plan_run_v2_end", { projectId, file, choice, runId }),
+    /** The small model's question for the run's retro; null when the run has had its retro. */
+    v2RetroPrompt: (projectId: string, file: string, runId?: string) =>
+      invoke<{ prompt: string | null }>("plan_run_v2_retro_prompt", { projectId, file, runId }),
+    /** The run's retro, once per run, with the model's answer (null: no model answered; `by` says who did or why not). */
+    v2Retro: (projectId: string, file: string, answer: string | null, by: string, runId?: string) =>
+      invoke<import("$lib/plan/runReport").Retro>("plan_run_v2_retro", { projectId, file, answer, by, runId }),
   },
   agentConfig: {
     list: (provider: string, projectId: string | null) =>

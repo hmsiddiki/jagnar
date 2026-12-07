@@ -3,17 +3,23 @@
    * Runner v2's end report (docs/RUNNER-V2.md section 10, "The end report"): evidence per step, steps set aside, what
    * is not proved, known failures, findings, decisions, what only a person can check, cost and time, and the merge
    * risk with how it is judged. Then the owner's end choice (apply the copy, open a PR, keep), which the core writes
-   * into the run's timeline. Shown only for a v2 plan with a run; for any other plan file it shows nothing.
+   * into the run's timeline, and the retro after the run (core `plan/v2/retro.rs`): asked once per run when the
+   * report first shows an ended run, with the small model reading the timeline (what the code proves is kept even
+   * when no model answers). Shown only for a v2 plan with a run; for any other plan file it shows nothing.
    */
   import { api, errorText, type Project } from "$lib/api";
+  import { planner } from "$lib/stores/planner.svelte";
   import {
     changedText,
     checkText,
     chosenText,
+    findingText,
     itemText,
     lists,
     reportHeadline,
+    retroHeadline,
     riskTitle,
+    scenarioText,
     stepCost,
     type Choice,
     type RunReport,
@@ -24,13 +30,46 @@
     file: string;
     /** The window knows a run is at work: the report waits for its end. */
     running?: boolean;
+    /** The agent and the small model that read the run's timeline for the retro. */
+    agentId: string;
+    model: string;
   }
 
-  let { project, file, running = false }: Props = $props();
+  let { project, file, running = false, agentId, model }: Props = $props();
 
   let report = $state<RunReport | null>(null);
   let busy = $state(false);
   let error = $state("");
+  let retroBusy = $state(false);
+  /** The runs whose retro was asked from this window (once per run). */
+  const retroAsked = new Set<string>();
+
+  /** The retro of an ended run that has none yet: the core says what to ask, the small model reads the timeline. */
+  async function retro(r: RunReport) {
+    const key = `${project.id}\n${file}\n${r.run.id}`;
+    if (!r.ended || r.retro || retroAsked.has(key)) return;
+    retroAsked.add(key);
+    retroBusy = true;
+    try {
+      const { prompt } = await api.planRun.v2RetroPrompt(project.id, file, r.run.id);
+      if (prompt === null) return;
+      let answer: string | null = null;
+      let by = `${agentId} ${model}`;
+      try {
+        answer = (
+          await planner.ask(project, prompt, model, "After the run: the retro", { agentId, lean: true, quiet: true })
+        ).text;
+      } catch (e) {
+        by = `no model: ${errorText(e)}`;
+      }
+      await api.planRun.v2Retro(project.id, file, answer, by, r.run.id);
+      await load();
+    } catch (e) {
+      error = errorText(e);
+    } finally {
+      retroBusy = false;
+    }
+  }
 
   async function load() {
     const key = `${project.id}\n${file}`;
@@ -38,6 +77,7 @@
       const r = await api.planRun.v2Report(project.id, file);
       if (key !== `${project.id}\n${file}`) return;
       report = r.plan ? r.report : null;
+      if (report && !running) void retro(report);
     } catch {
       report = null;
     }
@@ -118,6 +158,24 @@
         </section>
       {/if}
     {/each}
+
+    <section>
+      <h4>Retro</h4>
+      {#if report.retro}
+        <p class="hint">{retroHeadline(report.retro)}</p>
+        {#each report.retro.project as p (p.kind + p.id)}<p class="row small">{findingText(p)}</p>{/each}
+        {#each report.retro.scenarios as s (s.id)}<p class="row small">{scenarioText(s)}</p>{/each}
+        {#if report.retro.notTaken.length}
+          <details>
+            <summary class="hint">Suggested and not taken</summary>
+            {#each report.retro.notTaken as t, i (i)}<p class="row small">{t}</p>{/each}
+          </details>
+        {/if}
+        <p class="hint">Read by: {report.retro.readBy}</p>
+      {:else if retroBusy}
+        <p class="hint">Reading the run's timeline for what would have saved work…</p>
+      {/if}
+    </section>
 
     <section>
       <h4>Before the run</h4>

@@ -1542,7 +1542,13 @@
 <!-- Runner v2: doing now, waiting for, spend and the timeline of a v2 plan (shows nothing for any other plan). -->
 <RunScreen {project} {file} running={run?.status === "running"} />
 <!-- Runner v2: the end report of the last run and the end choice (apply the copy, open a PR, keep). -->
-<RunReport {project} {file} running={run?.status === "running"} />
+<RunReport
+  {project}
+  {file}
+  running={run?.status === "running"}
+  agentId={provider.id}
+  model={provider.models.at(-1)?.id || checkUses}
+/>
 
 {#if run && !setup}
   <div class="panel status {run.status}">

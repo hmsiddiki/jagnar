@@ -19,7 +19,7 @@
 
 use super::db::{self, Check, Event, Res, Status, Step};
 use super::screen::{self, RunLine, Spend};
-use super::{baseline, blockers, claims, review, run as v2run, view};
+use super::{baseline, blockers, claims, retro, review, run as v2run, view};
 use crate::store::Db;
 use rusqlite::OptionalExtension;
 use serde::Serialize;
@@ -188,6 +188,9 @@ pub struct Report {
     pub secs: i64,
     pub changed: Touched,
     pub risk: Risk,
+    /// The run's retro (`retro.rs`): the project's findings and the runner's mistakes as baseline scenarios. None
+    /// until the retro has run.
+    pub retro: Option<retro::Retro>,
     pub end: End,
 }
 
@@ -493,6 +496,7 @@ pub fn assemble(
     };
     let risk = judge(&changed, &facts);
     let end = end_of(&in_run, ended, copy, github);
+    let retro = retro::load(db, run_id)?;
 
     Ok(Report {
         plan_id,
@@ -517,6 +521,7 @@ pub fn assemble(
         secs,
         changed,
         risk,
+        retro,
         end,
     })
 }
@@ -728,6 +733,16 @@ pub fn pr_text(r: &Report) -> (String, String, String) {
     list("For a person to check", &r.eyes, &mut body);
     list("Decisions made during the run", &r.decisions, &mut body);
     list("Review findings", &r.findings, &mut body);
+    if let Some(retro) = r.retro.as_ref().filter(|x| !x.project.is_empty() || !x.scenarios.is_empty()) {
+        body.push_str("\n## Retro\n\n");
+        for p in &retro.project {
+            let what = if p.kind == "fact" { "fact kept" } else { "brief line proposed" };
+            body.push_str(&format!("- {what}: {}\n", p.text));
+        }
+        for s in &retro.scenarios {
+            body.push_str(&format!("- runner baseline scenario {}: {} Must hold: {}\n", s.id, s.happened, s.must_hold));
+        }
+    }
     if !r.known.is_empty() {
         body.push_str("\n## Already failing before the run\n\n");
         for k in &r.known {

@@ -4,11 +4,15 @@ import {
   checkText,
   chosenText,
   duration,
+  findingText,
   itemText,
   lists,
   reportHeadline,
+  retroHeadline,
   riskTitle,
+  scenarioText,
   stepCost,
+  type Retro,
   type CheckLine,
   type RunReport,
 } from "./runReport";
@@ -49,6 +53,7 @@ function report(over: Partial<RunReport> = {}): RunReport {
     secs: 600,
     changed: { files: [{ path: "a.rs", kind: "changed" }], read: true, from: "the copy" },
     risk: { level: "medium", reasons: ["part of the plan is not done"], how: "Judged by code." },
+    retro: null,
     end: { choices: [], chosen: null, copy: null, git: "No PR is offered: no git." },
     ...over,
   };
@@ -121,5 +126,68 @@ describe("run report helpers", () => {
     expect(chosenText({ choice: "keep", said: "Kept the work on the copy.", url: "", at: 1 })).toBe(
       "Your choice: Kept the work on the copy.",
     );
+  });
+});
+
+describe("the retro in the report", () => {
+  const retro: Retro = {
+    runId: "r1",
+    project: [
+      {
+        kind: "fact",
+        text: "The test database is qc_scratch",
+        part: "",
+        why: "a step looked for it",
+        evidence: [4],
+        id: 9,
+        by: "test-model",
+      },
+      {
+        kind: "plan_change",
+        text: "Migrations only add columns",
+        part: "not_doing",
+        why: "",
+        evidence: [5, 6],
+        id: 3,
+        by: "test-model",
+      },
+    ],
+    scenarios: [
+      {
+        id: "RS-0123456789ab",
+        kind: "asked_twice",
+        step: "3",
+        happened: "The owner was asked for a grant twice.",
+        evidence: [7, 12],
+        mustHold: "The owner is never asked the same thing twice in a plan.",
+        key: "asked_twice|grant",
+        by: "code",
+        written: true,
+      },
+    ],
+    notTaken: [],
+    readBy: "test-model",
+    tasklist: "written to DEVELOPMENT-TASKLIST.md: RS-0123456789ab",
+    eventId: 20,
+  };
+
+  it("shows each finding and scenario with its timeline lines", () => {
+    expect(findingText(retro.project[0])).toBe(
+      "Fact kept (9): The test database is qc_scratch. Why: a step looked for it Timeline 4.",
+    );
+    expect(findingText(retro.project[1])).toBe(
+      "Brief line proposed (not doing, plan change 3, waits for your confirm): Migrations only add columns. Timeline 5, 6.",
+    );
+    expect(scenarioText(retro.scenarios[0])).toBe(
+      "RS-0123456789ab (step 3): The owner was asked for a grant twice. Must hold: The owner is never asked the same thing twice in a plan. Timeline 7, 12.",
+    );
+  });
+
+  it("sums the retro up in one line", () => {
+    expect(retroHeadline(retro)).toBe(
+      "2 for the project, 1 runner mistake; written to DEVELOPMENT-TASKLIST.md: RS-0123456789ab.",
+    );
+    expect(retroHeadline({ ...retro, project: [], scenarios: [] })).toBe("Nothing to learn from this run.");
+    expect(report({ retro }).retro?.scenarios).toHaveLength(1);
   });
 });

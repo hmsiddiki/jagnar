@@ -693,6 +693,29 @@ impl Master {
                 let root = std::path::PathBuf::from(projects::get(&self.db, &pid)?.path);
                 to(report::choose(&self.db, plan.id, &run_id, &s(args, "choice"), &root, &report::GhForge))
             }
+            // Runner v2's retro after a run (plan/v2/retro.rs): the small model's question (null when the run has had
+            // its retro), then the retro with the model's answer (null answer: no model answered; `by` says who did).
+            // The code's own findings are kept either way; runner mistakes go into the project's DEVELOPMENT-TASKLIST.md.
+            "plan_run_v2_retro_prompt" | "plan_run_v2_retro" => {
+                use crate::plan::v2::{db as v2db, retro, screen};
+                let plan = v2db::plan_find(&self.db, &pid, &s(args, "file"))
+                    .map_err(|e| e.to_string())?
+                    .ok_or("This plan is not a runner v2 plan here.")?;
+                let run_id = match opt(args, "runId").filter(|r| !r.is_empty()) {
+                    Some(id) => id,
+                    None => screen::newest_run(&self.db, plan.id)
+                        .map_err(|e| e.to_string())?
+                        .ok_or("This plan has no run yet.")?
+                        .id,
+                };
+                let root = std::path::PathBuf::from(projects::get(&self.db, &pid)?.path);
+                if cmd == "plan_run_v2_retro_prompt" {
+                    return Ok(json!({"prompt": retro::window_prompt(&self.db, plan.id, &run_id, &root)?}));
+                }
+                let answer = args["answer"].as_str();
+                let by = Some(s(args, "by")).filter(|b| !b.is_empty()).unwrap_or_else(|| "the small model".into());
+                to(retro::run(&self.db, &self.db, plan.id, &run_id, &root, &root.join(retro::TASKLIST), answer, &by))
+            }
             _ => Err(format!("This master does not know the command {cmd}.")),
         }
     }

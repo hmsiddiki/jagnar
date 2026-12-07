@@ -1326,7 +1326,13 @@ impl<'a> Runner<'a> {
         };
         if let Some(id) = &gated {
             for (what, d) in grants::session_take_refused(id) {
-                self.line(Some(step.id), "gate_refused", &format!("{what}: {}", d.message()), json!({}))?;
+                // What was asked and why it was refused, for the retro (a refusal the grants allowed is a mistake).
+                let refused = match &d {
+                    grants::Decision::Need(_) => "need",
+                    grants::Decision::Never(_) => "never",
+                    grants::Decision::Allow(_) => "allow",
+                };
+                self.line(Some(step.id), "gate_refused", &format!("{what}: {}", d.message()), json!({"what": what, "refused": refused}))?;
             }
             grants::ungate_session(id);
         }

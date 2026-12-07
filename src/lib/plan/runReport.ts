@@ -64,6 +64,41 @@ export interface End {
   git: string;
 }
 
+/** A project finding the retro kept: a fact added to the plan, or a brief line proposed as a plan change. */
+export interface ProjectFinding {
+  kind: "fact" | "plan_change";
+  text: string;
+  part: string;
+  why: string;
+  evidence: number[];
+  id: number;
+  by: string;
+}
+
+/** A runner mistake the retro found, as a baseline scenario. */
+export interface Scenario {
+  id: string;
+  kind: string;
+  step: string;
+  happened: string;
+  evidence: number[];
+  mustHold: string;
+  key: string;
+  by: string;
+  written: boolean;
+}
+
+/** The retro after the run (core `plan/v2/retro.rs`). */
+export interface Retro {
+  runId: string;
+  project: ProjectFinding[];
+  scenarios: Scenario[];
+  notTaken: string[];
+  readBy: string;
+  tasklist: string;
+  eventId: number;
+}
+
 export interface RunReport {
   planId: number;
   title: string;
@@ -87,6 +122,8 @@ export interface RunReport {
   secs: number;
   changed: Touched;
   risk: Risk;
+  /** The run's retro: null until it has run. */
+  retro: Retro | null;
   end: End;
 }
 
@@ -161,4 +198,29 @@ export function changedText(t: Touched): string {
 /** What the owner chose, in one line. */
 export function chosenText(c: Chosen | null): string {
   return c ? `Your choice: ${c.said}` : "";
+}
+
+/** A project finding of the retro in one line. */
+export function findingText(p: ProjectFinding): string {
+  const what =
+    p.kind === "fact"
+      ? `Fact kept (${p.id})`
+      : `Brief line proposed (${p.part.replace(/_/g, " ")}, plan change ${p.id}, waits for your confirm)`;
+  const why = p.why ? ` Why: ${p.why}` : "";
+  return `${what}: ${p.text}.${why} Timeline ${p.evidence.join(", ")}.`;
+}
+
+/** A baseline scenario of the retro in one line. */
+export function scenarioText(s: Scenario): string {
+  const step = s.step ? ` (step ${s.step})` : "";
+  return `${s.id}${step}: ${s.happened} Must hold: ${s.mustHold} Timeline ${s.evidence.join(", ")}.`;
+}
+
+/** The retro's summary line. */
+export function retroHeadline(r: Retro): string {
+  if (!r.project.length && !r.scenarios.length) return "Nothing to learn from this run.";
+  const parts: string[] = [];
+  if (r.project.length) parts.push(`${r.project.length} for the project`);
+  if (r.scenarios.length) parts.push(`${r.scenarios.length} runner mistake${r.scenarios.length === 1 ? "" : "s"}`);
+  return `${parts.join(", ")}; ${r.tasklist}.`;
 }
