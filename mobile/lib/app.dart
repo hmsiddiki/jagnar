@@ -214,7 +214,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   Widget _runs() {
     final p = _picked;
     if (p == null) return EmptyState(title: _tabs[1].emptyTitle, text: _tabs[1].emptyText);
-    return RunsScreen(key: ValueKey('${p.machine.id}/${p.project.id}'), picked: p, links: _links);
+    return RunsScreen(key: ValueKey('${p.machine.id}/${p.project.id}'), picked: p, links: _links, inbox: _inbox);
   }
 
   Widget _chats() {

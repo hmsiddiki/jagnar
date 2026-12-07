@@ -56,7 +56,15 @@ class HoldCard {
 
 /// A question's answer form.
 class AnswerForm {
-  const AnswerForm({this.choices = const [], this.placeholder, this.secret = false, this.card});
+  const AnswerForm({
+    this.choices = const [],
+    this.placeholder,
+    this.secret = false,
+    this.card,
+    this.runCard = false,
+    this.offered = const [],
+    this.toConfirm,
+  });
   final List<Choice> choices;
 
   /// The text box's placeholder; null: no text box.
@@ -66,8 +74,24 @@ class AnswerForm {
   final bool secret;
   final HoldCard? card;
 
+  /// Runner v2's blocker or plan change card (form type "blocker" or "plan_change"): the answers it offers, and the
+  /// resolution card waiting for the owner's confirm. Its answer has its own effect on the computer (a grant, a brief
+  /// line, a reopened step), so the phone shows it and never sends a plain Inbox answer for it.
+  final bool runCard;
+  final List<String> offered;
+  final String? toConfirm;
+
   static AnswerForm? fromJson(Object? j) {
     if (j is! Map<String, dynamic>) return null;
+    if (j['type'] == 'blocker' || j['type'] == 'plan_change') {
+      final card = j['card'];
+      return AnswerForm(
+        runCard: true,
+        secret: j['secret'] is String && (j['secret'] as String).isNotEmpty,
+        offered: [for (final a in (j['answers'] as List? ?? const [])) '$a'],
+        toConfirm: card is String && card.trim().isNotEmpty ? card.trim() : null,
+      );
+    }
     return AnswerForm(
       choices: [
         for (final c in (j['choices'] as List? ?? const []))

@@ -264,6 +264,7 @@ class _InboxItemScreenState extends State<InboxItemScreen> {
   List<Widget> _form(BuildContext context, InboxItem i) {
     final f = i.form;
     final choices = f?.choices ?? const <Choice>[];
+    if (f != null && f.runCard && !f.secret) return _runCard(context, f);
     if (f?.secret == true) {
       return [
         const Text(
@@ -309,6 +310,40 @@ class _InboxItemScreenState extends State<InboxItemScreen> {
                     child: Text(c.label),
                   ),
         ],
+      ),
+    ];
+  }
+
+  /// A runner v2 blocker or plan change card: the confirm it waits for and the answers it offers, shown as they are.
+  List<Widget> _runCard(BuildContext context, AnswerForm f) {
+    final t = Theme.of(context).textTheme;
+    return [
+      if (f.toConfirm != null)
+        Padding(
+          key: const Key('inbox-run-confirm'),
+          padding: const EdgeInsets.only(bottom: Space.s3),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Waiting for your confirm', style: t.labelLarge),
+              SelectableText(f.toConfirm!, style: t.bodyMedium),
+            ],
+          ),
+        ),
+      if (f.offered.isNotEmpty) ...[
+        Text('Answers it offers', style: t.labelLarge),
+        for (final (n, a) in f.offered.indexed)
+          Padding(
+            key: Key('inbox-run-offered-$n'),
+            padding: const EdgeInsets.only(top: Space.s1),
+            child: Text('${n + 1}. $a', style: t.bodyMedium),
+          ),
+        const SizedBox(height: Space.s3),
+      ],
+      Text(
+        'Answer this on the computer: its answer changes the plan there.',
+        key: const Key('inbox-run-card'),
+        style: t.bodyMedium,
       ),
     ];
   }

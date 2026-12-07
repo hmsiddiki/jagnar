@@ -44,6 +44,11 @@ class FakeCore {
   /// inbox_answer: what the master answers (null: it was answered elsewhere first); unset: the item answered.
   Object? Function(Map<String, dynamic> args)? inboxAnswer;
 
+  /// plan_run_v2_screen by plan file (unset: not a v2 plan), and plan_run_v2_timeline's lines by plan file (the
+  /// lines after the asked id are given).
+  final v2Screens = <String, Map<String, Object?>>{};
+  final v2Lines = <String, List<Map<String, Object?>>>{};
+
   /// snapshots_changes: what the master answers.
   Object? changes = const {'changes': <Object>[], 'unseen': <Object>[], 'after': 'snap2'};
 
@@ -87,6 +92,8 @@ class FakeCore {
         'inbox_list' => jsonEncode(inboxItems[id] ?? const []),
         'inbox_mark_read' || 'inbox_remove' => 'null',
         'inbox_answer' => jsonEncode(_answer(id, jsonDecode(args) as Map<String, dynamic>)),
+        'plan_run_v2_screen' => jsonEncode(_v2Screen(_arg(args, 'file') as String? ?? '')),
+        'plan_run_v2_timeline' => jsonEncode(_v2Timeline(jsonDecode(args) as Map<String, dynamic>)),
         'snapshots_changes' => jsonEncode(changes),
         'agent_session_pictures' => jsonEncode(pictures[_arg(args, 'sessionId')] ?? const []),
         'agent_session_picture' => jsonEncode(
@@ -123,6 +130,23 @@ class FakeCore {
       return c.stream;
     },
   );
+
+  Object? _v2Screen(String file) {
+    final s = v2Screens[file];
+    return {'plan': s != null, 'screen': s};
+  }
+
+  Object? _v2Timeline(Map<String, dynamic> args) {
+    final after = (args['after'] as num?)?.toInt() ?? 0;
+    final all = v2Lines[args['file']] ?? const [];
+    return {
+      'lines': [
+        for (final l in all)
+          if ((l['id'] as int) > after) l,
+      ],
+      'moreBefore': false,
+    };
+  }
 
   static Object? _arg(String args, String name) => (jsonDecode(args) as Map<String, dynamic>)[name];
 

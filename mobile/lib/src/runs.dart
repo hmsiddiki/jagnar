@@ -1,7 +1,8 @@
 // Runs from the phone (PLAN-MOBILE step 7): the picked project's plans with how far each is, and its run as the
 // master shows it, live: the step at work, every step's state, cost and tokens. Start (or Resume a paused run),
 // Pause and Stop go to the master; a start takes the project's kept start (the window's last settings), so the phone
-// needs no agent settings. The run is watched again whenever the link comes back.
+// needs no agent settings. The run is watched again whenever the link comes back. A plan the master keeps as a
+// Runner v2 plan also shows its run screen (run_v2.dart): doing now, waiting for with its cards, spend and timeline.
 
 import 'dart:async';
 
@@ -9,9 +10,11 @@ import 'package:material_ui/material_ui.dart';
 
 import '../theme.dart';
 import 'changes.dart';
+import 'inbox.dart';
 import 'links.dart';
 import 'pictures.dart';
 import 'projects.dart' show RoadDot, roadText;
+import 'run_v2.dart';
 
 /// Files in a project that look like plans, the most likely first (the window's `findTaskLists`).
 List<String> findPlans(List<String> paths) {
@@ -247,9 +250,12 @@ IconData _stepIcon(String status) => switch (status) {
 String _planName(String path) => path.split('/').last;
 
 class RunsScreen extends StatefulWidget {
-  const RunsScreen({super.key, required this.picked, required this.links});
+  const RunsScreen({super.key, required this.picked, required this.links, this.inbox});
   final Picked picked;
   final Links links;
+
+  /// The phone's Inbox, where a v2 plan's blocker and plan change cards open.
+  final Inbox? inbox;
 
   @override
   State<RunsScreen> createState() => _RunsScreenState();
@@ -257,6 +263,9 @@ class RunsScreen extends StatefulWidget {
 
 class _RunsScreenState extends State<RunsScreen> {
   List<PlanFile>? _plans;
+
+  /// Every file that looks like a plan (a v2 plan the master keeps may have no - [ ] steps in its file).
+  List<String> _planPaths = const [];
   String? _plansError;
   bool _loadingPlans = false;
   RunState? _run;
@@ -337,7 +346,10 @@ class _RunsScreenState extends State<RunsScreen> {
         if (steps.isNotEmpty) plans.add(PlanFile(path, steps));
       }
       if (!mounted) return;
-      setState(() => _plans = plans);
+      setState(() {
+        _plans = plans;
+        _planPaths = paths;
+      });
     } catch (e) {
       if (!mounted) return;
       setState(() => _plansError = '$e');
@@ -447,6 +459,17 @@ class _RunsScreenState extends State<RunsScreen> {
           else if (run != null && run.file != null)
             _runCard(context, run, up),
           if (run?.error != null) _note(context, 'The last run said', run!.error!, key: const Key('run-error')),
+          // Runner v2's run screen of each plan the master keeps as a v2 plan (nothing for any other plan).
+          for (final path in _planPaths)
+            V2RunView(
+              key: ValueKey('v2-$_id-$_pid-$path'),
+              links: widget.links,
+              machineId: _id,
+              projectId: _pid,
+              file: path,
+              inbox: widget.inbox,
+              running: run?.running == true && run?.file == path,
+            ),
           const Divider(height: 1),
           Padding(
             padding: const EdgeInsets.fromLTRB(Space.edge, Space.s4, Space.edge, Space.s1),

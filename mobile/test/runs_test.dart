@@ -143,7 +143,8 @@ void main() {
 
     List<String> sent(FakeCore core) => [
       for (final (cmd, args) in core.sent)
-        if (cmd.startsWith('plan_run')) '$cmd ${args['projectId']} ${args['file'] ?? ''}'.trim(),
+        if (cmd.startsWith('plan_run') && !cmd.startsWith('plan_run_v2_'))
+          '$cmd ${args['projectId']} ${args['file'] ?? ''}'.trim(),
     ];
 
     testWidgets('lists the plans with how far each is, and Start starts one with the kept settings', (tester) async {
