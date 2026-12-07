@@ -229,6 +229,18 @@ void main() {
           '$cmd ${args['file']}${args.containsKey('after') ? ' after ${args['after']}' : ''}',
     ];
 
+    /// Taps a part of the question sheet, scrolled into view first (the sheet is shorter than the screen).
+    Future<void> tapIn(WidgetTester tester, Key key) async {
+      await tester.ensureVisible(find.byKey(key));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(key));
+    }
+
+    Future<void> typeIn(WidgetTester tester, String words) async {
+      await tester.ensureVisible(find.byKey(const Key('inbox-run-words')));
+      await tester.enterText(find.byKey(const Key('inbox-run-words')), words);
+    }
+
     /// Ends the test with the view gone, so its reading timer stops.
     Future<void> close(WidgetTester tester) async {
       await tester.pumpWidget(const SizedBox());
@@ -301,13 +313,14 @@ void main() {
       await tester.tap(find.byKey(const Key('v2-waiting-0')));
       await tester.pumpAndSettle();
       expect(find.text('Step 2 needs a grant'), findsOneWidget);
+      expect(find.byKey(const Key('question-sheet')), findsOneWidget, reason: 'it opens in the run screen\'s sheet');
       expect(find.text('I will add a grant and run step 2 again. Confirm?'), findsOneWidget);
       expect(find.text('grant it'), findsOneWidget);
       expect(find.text('skip the step'), findsOneWidget);
 
       // Another offered answer: its card comes back and is shown; nothing closes.
       core.v2Answer = (_) => {'kind': 'card', 'text': 'I will drop step 2 from the plan. Confirm?'};
-      await tester.tap(find.byKey(const Key('inbox-run-offered-1')));
+      await tapIn(tester, const Key('inbox-run-offered-1'));
       await tester.pumpAndSettle();
       final (_, chose) = core.sent.lastWhere((c) => c.$1 == 'plan_run_v2_answer');
       expect(chose, {'projectId': 'p1', 'blockerId': 4, 'act': 'choose', 'index': 1});
@@ -315,9 +328,9 @@ void main() {
 
       // Own words go to the blocker's chat on the computer, which reads them there.
       core.v2Chat = (_) => {'kind': 'ask', 'text': 'Which do you want?'};
-      await tester.enterText(find.byKey(const Key('inbox-run-words')), 'just this once');
+      await typeIn(tester, 'just this once');
       await tester.pump();
-      await tester.tap(find.byKey(const Key('inbox-run-send')));
+      await tapIn(tester, const Key('inbox-run-send'));
       await tester.pumpAndSettle();
       expect(core.sent.lastWhere((c) => c.$1 == 'plan_run_v2_chat').$2, {
         'projectId': 'p1',
@@ -330,7 +343,7 @@ void main() {
 
       // The confirm settles it: the screen closes.
       core.v2Answer = (_) => {'kind': 'resolved', 'text': 'Done: a grant added.'};
-      await tester.tap(find.byKey(const Key('inbox-run-yes')));
+      await tapIn(tester, const Key('inbox-run-yes'));
       await tester.pumpAndSettle();
       expect(core.sent.lastWhere((c) => c.$1 == 'plan_run_v2_answer').$2['act'], 'confirm');
       expect(find.byKey(const Key('inbox-run-yes')), findsNothing);
@@ -365,9 +378,9 @@ void main() {
         ];
         return {'kind': 'card', 'text': card};
       };
-      await tester.enterText(find.byKey(const Key('inbox-run-words')), 'mango');
+      await typeIn(tester, 'mango');
       await tester.pump();
-      await tester.tap(find.byKey(const Key('inbox-run-send')));
+      await tapIn(tester, const Key('inbox-run-send'));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('inbox-run-yes')), findsOneWidget);
       expect(find.text(card), findsOneWidget, reason: 'the card once, as the confirm it waits for');
@@ -379,7 +392,7 @@ void main() {
       await tester.tap(find.byKey(const Key('v2-waiting-0')));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const Key('inbox-run-here')));
+      await tapIn(tester, const Key('inbox-run-here'));
       await tester.pumpAndSettle();
       expect(core.sent.lastWhere((c) => c.$1 == 'plan_run_v2_chat').$2, {
         'projectId': 'p1',
@@ -393,7 +406,7 @@ void main() {
       // A confirm that grants the screen: the chat goes to work on the computer's screen without another tap.
       final before = core.sent.where((c) => c.$1 == 'plan_run_v2_chat').length;
       core.v2Answer = (_) => {'kind': 'do_here', 'text': 'The screen is yours to use; the step goes on here now.'};
-      await tester.tap(find.byKey(const Key('inbox-run-yes')));
+      await tapIn(tester, const Key('inbox-run-yes'));
       await tester.pumpAndSettle();
       final chats = core.sent.where((c) => c.$1 == 'plan_run_v2_chat').toList();
       expect(chats.length, before + 1);

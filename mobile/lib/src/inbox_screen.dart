@@ -98,59 +98,25 @@ class InboxItemScreen extends StatefulWidget {
   State<InboxItemScreen> createState() => _InboxItemScreenState();
 }
 
+/// The item as the Inbox has it now (it may have been answered elsewhere meanwhile); followed by its key too, as an
+/// older computer gives a changed item a new id.
+InboxItem currentItem(Inbox inbox, InboxItem w) {
+  final all = inbox.items.where((i) => i.machineId == w.machineId);
+  return all.where((i) => i.id == w.id).firstOrNull ??
+      (w.key == null ? null : all.where((i) => i.key == w.key).firstOrNull) ??
+      w;
+}
+
 class _InboxItemScreenState extends State<InboxItemScreen> {
-  final _text = TextEditingController();
-  bool _busy = false;
-  bool _late = false;
-
-  /// What the computer said to the last answer on a run card (a card to confirm, a plainer question).
-  String? _said;
-
-  /// The item as the Inbox has it now (it may have been answered elsewhere meanwhile). A changed item comes back with a
-  /// new id under the same key (a blocker's card waiting for the confirm), so it is followed by its key too.
-  InboxItem get _item {
-    final w = widget.item;
-    final all = widget.inbox.items.where((i) => i.machineId == w.machineId);
-    return all.where((i) => i.id == w.id).firstOrNull ??
-        (w.key == null ? null : all.where((i) => i.key == w.key).firstOrNull) ??
-        w;
-  }
-
   @override
   void initState() {
     super.initState();
     widget.inbox.markRead(widget.item).ignore();
-    _text.addListener(() => setState(() {}));
-  }
-
-  @override
-  void dispose() {
-    _text.dispose();
-    super.dispose();
-  }
-
-  Future<void> _send(String choice) async {
-    setState(() => _busy = true);
-    try {
-      final secret = _item.form?.secret == true;
-      final ok = await widget.inbox.answer(_item, InboxAnswer(choice, secret ? '' : _text.text));
-      if (!mounted) return;
-      if (ok) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Answer sent.')));
-        Navigator.of(context).pop();
-      } else {
-        setState(() => _late = true);
-      }
-    } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
   }
 
   Future<void> _remove() async {
     try {
-      await widget.inbox.remove(_item);
+      await widget.inbox.remove(currentItem(widget.inbox, widget.item));
       if (mounted) Navigator.of(context).pop();
     } catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
@@ -162,8 +128,7 @@ class _InboxItemScreenState extends State<InboxItemScreen> {
     return ListenableBuilder(
       listenable: widget.inbox,
       builder: (context, _) {
-        final i = _item;
-        final t = Theme.of(context).textTheme;
+        final i = currentItem(widget.inbox, widget.item);
         final offline = widget.inbox.offline(i);
         final m = widget.inbox.machineOf(i);
         return Scaffold(
@@ -179,45 +144,139 @@ class _InboxItemScreenState extends State<InboxItemScreen> {
                 ),
             ],
           ),
-          body: ListView(
-            padding: const EdgeInsets.all(Space.edge),
-            children: [
-              Text(i.title, style: t.titleMedium),
-              const SizedBox(height: Space.s3),
-              if (i.form?.card != null)
-                ..._card(context, i.form!.card!)
-              else if (i.text.isNotEmpty)
-                SelectableText(i.text),
-              const SizedBox(height: Space.s4),
-              if (i.status == 'answered')
-                Text(
-                  [
-                    switch (i.answeredBy) {
-                      null => 'Answered',
-                      'phone' => 'Answered on a phone',
-                      _ => 'Answered on a computer',
-                    },
-                    if (i.answerText != null && i.answerText!.isNotEmpty) ': ${i.answerText}',
-                  ].join(),
-                  key: const Key('inbox-answered'),
-                  style: t.bodyMedium,
-                )
-              else if (i.status == 'closed')
-                Text('No longer asked.', style: t.bodyMedium)
-              else if (i.type == 'answer' && offline)
-                Text(
-                  'This computer cannot be reached now. Answer when it is back.',
-                  key: const Key('inbox-offline'),
-                  style: t.bodyMedium,
-                )
-              else if (i.type == 'answer')
-                ..._form(context, i),
-              if (_late) ...[
-                const SizedBox(height: Space.s3),
-                Text('Already answered somewhere else.', key: const Key('inbox-late'), style: t.bodyMedium),
-              ],
-            ],
+          body: InboxItemBody(
+            inbox: widget.inbox,
+            item: widget.item,
+            onSettled: (text) {
+              ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+              Navigator.of(context).pop();
+            },
           ),
+        );
+      },
+    );
+  }
+}
+
+/// An item's text and its answer form: on its own page, or in a run screen's question bubble. `words` keeps the typed
+/// words outside it (a bubble collapsed keeps them); `onSettled` is told when the answer settled it.
+class InboxItemBody extends StatefulWidget {
+  const InboxItemBody({super.key, required this.inbox, required this.item, required this.onSettled, this.words});
+  final Inbox inbox;
+  final InboxItem item;
+  final void Function(String text) onSettled;
+  final TextEditingController? words;
+
+  @override
+  State<InboxItemBody> createState() => _InboxItemBodyState();
+}
+
+class _InboxItemBodyState extends State<InboxItemBody> {
+  TextEditingController? _own;
+  TextEditingController get _text => widget.words ?? (_own ??= TextEditingController());
+  bool _busy = false;
+  bool _late = false;
+
+  /// What the computer said to the last answer on a run card (a card to confirm, a plainer question).
+  String? _said;
+
+  InboxItem get _item => currentItem(widget.inbox, widget.item);
+
+  @override
+  void initState() {
+    super.initState();
+    _text.addListener(_typed);
+  }
+
+  @override
+  void didUpdateWidget(InboxItemBody old) {
+    super.didUpdateWidget(old);
+    if (old.words != widget.words) {
+      (old.words ?? _own)?.removeListener(_typed);
+      _text.addListener(_typed);
+    }
+    if (old.item.key != widget.item.key || old.item.id != widget.item.id) {
+      _said = null;
+      _late = false;
+    }
+  }
+
+  void _typed() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    _text.removeListener(_typed);
+    _own?.dispose();
+    super.dispose();
+  }
+
+  Future<void> _send(String choice) async {
+    setState(() => _busy = true);
+    try {
+      final secret = _item.form?.secret == true;
+      final ok = await widget.inbox.answer(_item, InboxAnswer(choice, secret ? '' : _text.text));
+      if (!mounted) return;
+      if (ok) {
+        _text.clear();
+        widget.onSettled('Answer sent.');
+      } else {
+        setState(() => _late = true);
+      }
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: widget.inbox,
+      builder: (context, _) {
+        final i = _item;
+        final t = Theme.of(context).textTheme;
+        final offline = widget.inbox.offline(i);
+        return ListView(
+          padding: const EdgeInsets.all(Space.edge),
+          children: [
+            Text(i.title, style: t.titleMedium),
+            const SizedBox(height: Space.s3),
+            if (i.form?.card != null)
+              ..._card(context, i.form!.card!)
+            else if (i.text.isNotEmpty)
+              SelectableText(i.text),
+            const SizedBox(height: Space.s4),
+            if (i.status == 'answered')
+              Text(
+                [
+                  switch (i.answeredBy) {
+                    null => 'Answered',
+                    'phone' => 'Answered on a phone',
+                    _ => 'Answered on a computer',
+                  },
+                  if (i.answerText != null && i.answerText!.isNotEmpty) ': ${i.answerText}',
+                ].join(),
+                key: const Key('inbox-answered'),
+                style: t.bodyMedium,
+              )
+            else if (i.status == 'closed')
+              Text('No longer asked.', style: t.bodyMedium)
+            else if (i.type == 'answer' && offline)
+              Text(
+                'This computer cannot be reached now. Answer when it is back.',
+                key: const Key('inbox-offline'),
+                style: t.bodyMedium,
+              )
+            else if (i.type == 'answer')
+              ..._form(context, i),
+            if (_late) ...[
+              const SizedBox(height: Space.s3),
+              Text('Already answered somewhere else.', key: const Key('inbox-late'), style: t.bodyMedium),
+            ],
+          ],
         );
       },
     );
@@ -344,6 +403,11 @@ class _InboxItemScreenState extends State<InboxItemScreen> {
             ],
           ),
         ),
+      // What the computer said to the last answer, where it is seen at once (the sheet is short).
+      if (_said != null && _said != f.toConfirm) ...[
+        SelectableText(_said!, key: const Key('inbox-run-said'), style: t.bodyMedium),
+        const SizedBox(height: Space.s3),
+      ],
       TextField(
         key: const Key('inbox-run-words'),
         controller: _text,
@@ -393,10 +457,6 @@ class _InboxItemScreenState extends State<InboxItemScreen> {
             ),
         ],
       ),
-      if (_said != null && _said != f.toConfirm) ...[
-        const SizedBox(height: Space.s3),
-        SelectableText(_said!, key: const Key('inbox-run-said'), style: t.bodyMedium),
-      ],
     ];
   }
 
@@ -407,8 +467,8 @@ class _InboxItemScreenState extends State<InboxItemScreen> {
       final r = await widget.inbox.chatV2(i, words: words, doHere: doHere);
       if (!mounted) return;
       if (r.settled) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(r.text)));
-        Navigator.of(context).pop();
+        _text.clear();
+        widget.onSettled(r.text);
         return;
       }
       setState(() {
@@ -434,8 +494,8 @@ class _InboxItemScreenState extends State<InboxItemScreen> {
       }
       if (!mounted) return;
       if (r.settled) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(r.text)));
-        Navigator.of(context).pop();
+        _text.clear();
+        widget.onSettled(r.text);
         return;
       }
       setState(() {

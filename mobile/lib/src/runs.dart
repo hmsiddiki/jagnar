@@ -14,6 +14,7 @@ import 'inbox.dart';
 import 'links.dart';
 import 'pictures.dart';
 import 'projects.dart' show RoadDot, roadText;
+import 'question_bubble.dart';
 import 'run_v2.dart';
 
 /// Files in a project that look like plans, the most likely first (the window's `findTaskLists`).
@@ -250,12 +251,15 @@ IconData _stepIcon(String status) => switch (status) {
 String _planName(String path) => path.split('/').last;
 
 class RunsScreen extends StatefulWidget {
-  const RunsScreen({super.key, required this.picked, required this.links, this.inbox});
+  const RunsScreen({super.key, required this.picked, required this.links, this.inbox, this.opener});
   final Picked picked;
   final Links links;
 
   /// The phone's Inbox, where a v2 plan's blocker and plan change cards open.
   final Inbox? inbox;
+
+  /// Opens the question bubble at a question (a tapped push); the screen keeps its own when unset.
+  final QuestionOpener? opener;
 
   @override
   State<RunsScreen> createState() => _RunsScreenState();
@@ -277,6 +281,10 @@ class _RunsScreenState extends State<RunsScreen> {
   String get _id => widget.picked.machine.id;
   String get _pid => widget.picked.project.id;
 
+  /// The question bubble's opener: the app's (a tapped push), else this screen's own.
+  late final QuestionOpener _ownOpener = QuestionOpener();
+  QuestionOpener get _opener => widget.opener ?? _ownOpener;
+
   @override
   void initState() {
     super.initState();
@@ -288,6 +296,7 @@ class _RunsScreenState extends State<RunsScreen> {
   void dispose() {
     widget.links.removeListener(_changed);
     _watching?.cancel();
+    _ownOpener.dispose();
     super.dispose();
   }
 
@@ -432,12 +441,32 @@ class _RunsScreenState extends State<RunsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final up = widget.links.stateOf(_id).up;
+    final run = _run;
+    final inbox = widget.inbox;
+    return Stack(
+      children: [
+        _list(context, run, up),
+        // The questions of this project's runs, over the run screen.
+        if (inbox != null)
+          Positioned.fill(
+            child: QuestionBubble(
+              key: ValueKey('questions-$_id-$_pid'),
+              inbox: inbox,
+              machineId: _id,
+              projectId: _pid,
+              opener: _opener,
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _list(BuildContext context, RunState? run, bool up) {
     final t = Theme.of(context).textTheme;
-    final state = widget.links.stateOf(_id);
     final p = widget.picked;
     final machine = p.machine.name.isEmpty ? 'Unnamed computer' : p.machine.name;
-    final up = state.up;
-    final run = _run;
+    final state = widget.links.stateOf(_id);
     return RefreshIndicator(
       onRefresh: up ? _loadPlans : () async {},
       child: ListView(
@@ -468,6 +497,7 @@ class _RunsScreenState extends State<RunsScreen> {
               projectId: _pid,
               file: path,
               inbox: widget.inbox,
+              onOpen: _opener.open,
               running: run?.running == true && run?.file == path,
             ),
           const Divider(height: 1),

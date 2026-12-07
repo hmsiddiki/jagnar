@@ -347,6 +347,7 @@ class V2RunView extends StatefulWidget {
     required this.projectId,
     required this.file,
     this.inbox,
+    this.onOpen,
     this.running = false,
     this.every = const Duration(seconds: 3),
     this.now,
@@ -359,6 +360,9 @@ class V2RunView extends StatefulWidget {
 
   /// The phone's Inbox, where the blocker and plan change cards are opened.
   final Inbox? inbox;
+
+  /// Opens a waiting line's card (the run screen's question bubble); unset: on its own page.
+  final void Function(InboxItem item)? onOpen;
 
   /// The phone knows a run is at work: keep reading.
   final bool running;
@@ -495,11 +499,13 @@ class _V2RunViewState extends State<V2RunView> {
     }
   }
 
-  void _open(InboxItem item) => Navigator.of(context).push(
-    MaterialPageRoute<void>(
-      builder: (_) => InboxItemScreen(inbox: widget.inbox!, item: item),
-    ),
-  );
+  void _open(InboxItem item) => widget.onOpen != null
+      ? widget.onOpen!(item)
+      : Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => InboxItemScreen(inbox: widget.inbox!, item: item),
+          ),
+        );
 
   @override
   Widget build(BuildContext context) {

@@ -17,6 +17,7 @@ import 'src/machines.dart';
 import 'src/pairing.dart';
 import 'src/projects.dart';
 import 'src/push.dart';
+import 'src/question_bubble.dart';
 import 'src/runs.dart';
 import 'src/rust/api/machines.dart' show PairedMachine;
 import 'src/signin.dart';
@@ -143,6 +144,9 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   late final Links _links = widget.links ?? Links();
   late final Inbox _inbox = Inbox(_links);
   Picked? _picked;
+
+  /// Opens a run's question in its run screen's bubble (a tapped push).
+  final _questions = QuestionOpener();
   final _pushSubs = <StreamSubscription<Object?>>[];
 
   @override
@@ -173,13 +177,44 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
         final i = find();
         if (i != null && !found.isCompleted) found.complete(i);
       }
+
       _inbox.addListener(look);
       item = await found.future.timeout(const Duration(seconds: 20), onTimeout: () => null);
       _inbox.removeListener(look);
     }
     if (item == null || !mounted) return;
     final open = item;
-    Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => InboxItemScreen(inbox: _inbox, item: open)));
+    if (await _openInRun(open) || !mounted) return;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => InboxItemScreen(inbox: _inbox, item: open),
+      ),
+    );
+  }
+
+  /// A run's question opens on its run screen, in the question bubble (its project picked); false: not a run's
+  /// question, or its project could not be found.
+  Future<bool> _openInRun(InboxItem i) async {
+    final pid = i.projectId;
+    if (i.form?.runCard != true || pid == null || pid.isEmpty) return false;
+    final m = widget.machines.value.where((m) => m.id == i.machineId).firstOrNull;
+    if (m == null) return false;
+    var project = _picked?.machine.id == m.id && _picked?.project.id == pid ? _picked!.project : null;
+    if (project == null) {
+      try {
+        project = (await _links.projects(m.id)).where((p) => p.id == pid).firstOrNull;
+      } catch (_) {
+        return false;
+      }
+    }
+    if (project == null || !mounted) return false;
+    final picked = project;
+    _questions.open(i);
+    setState(() {
+      _picked = Picked(m, picked);
+      _tab = 1;
+    });
+    return true;
   }
 
   @override
@@ -190,6 +225,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     widget.machines.removeListener(_machinesChanged);
     _inbox.dispose();
+    _questions.dispose();
     if (widget.links == null) _links.dispose();
     super.dispose();
   }
@@ -257,7 +293,13 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   Widget _runs() {
     final p = _picked;
     if (p == null) return EmptyState(title: _tabs[1].emptyTitle, text: _tabs[1].emptyText);
-    return RunsScreen(key: ValueKey('${p.machine.id}/${p.project.id}'), picked: p, links: _links, inbox: _inbox);
+    return RunsScreen(
+      key: ValueKey('${p.machine.id}/${p.project.id}'),
+      picked: p,
+      links: _links,
+      inbox: _inbox,
+      opener: _questions,
+    );
   }
 
   Widget _chats() {

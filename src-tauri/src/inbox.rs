@@ -201,8 +201,14 @@ pub fn add_new(db: &Db, item: &NewItem) -> Result<(InboxItem, bool), String> {
         conn.execute("DELETE FROM inbox WHERE key = ?1", [k])
             .map_err(|e| e.to_string())?;
     }
+    // A question still open keeps its id when it changes (a card to confirm set on it): a screen showing it follows it.
+    let id = same
+        .as_ref()
+        .filter(|s| s.status == "open")
+        .map(|s| s.id.clone())
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let new = InboxItem {
-        id: uuid::Uuid::new_v4().to_string(),
+        id,
         at: now_ms(),
         kind_of: item.kind_of.clone(),
         kind: item.kind.clone(),
@@ -512,6 +518,19 @@ mod tests {
         let anew = add(&db, &question("1d")).unwrap();
         assert_ne!(anew.id, q.id);
         assert_eq!(anew.status, "open");
+    }
+
+    #[test]
+    fn an_open_question_that_changes_keeps_its_id() {
+        // Live: a blocker's card to confirm came back as a new item, and the phone's open item kept the old copy.
+        let db = Db::open_in_memory().unwrap();
+        let mut q = question("1e");
+        let first = add(&db, &q).unwrap();
+        q.text = "The card: I'll give step 7 your answer. Confirm?".into();
+        let changed = add(&db, &q).unwrap();
+        assert_eq!(changed.id, first.id);
+        assert_eq!(changed.text, q.text);
+        assert_eq!(list(&db).unwrap().len(), 1);
     }
 
     #[test]
