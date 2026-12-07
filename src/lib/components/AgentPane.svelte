@@ -6,7 +6,7 @@
   import AttachMenu from "./AttachMenu.svelte";
   import { clipboardFiles, pasteMayHoldPicture, pastedAttachments, pngFile } from "$lib/agent/paste";
   import ChatImage from "./ChatImage.svelte";
-  import { NEAR_BOTTOM_PX, followAfterScroll } from "$lib/agent/chatScroll";
+  import { NEAR_BOTTOM_PX, ReaderInput, followAfterScroll } from "$lib/agent/chatScroll";
   import { overruleIn } from "$lib/core/decider";
   import { reviewFreeTurn } from "$lib/stores/chatReview";
   import ArrowUp from "@lucide/svelte/icons/arrow-up";
@@ -714,18 +714,16 @@
   let follow = $state(true);
   let newBelow = $state(false);
   let shownChat: string | null | undefined = undefined;
-  /** Where the chat was at the last scroll: only a move up by the reader stops the following. */
-  let lastTop = 0;
+  /** The reader's own scrolling: only that stops the following (a scroll the page makes by itself does not). */
+  const reader = new ReaderInput();
+  const readerInput = () => reader.mark(performance.now());
   function onScroll() {
     if (!scroller) return;
-    const atBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < NEAR_BOTTOM_PX;
-    follow = followAfterScroll(follow, {
-      top: scroller.scrollTop,
-      lastTop,
-      height: scroller.scrollHeight,
-      client: scroller.clientHeight,
-    });
-    lastTop = scroller.scrollTop;
+    const gap = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+    const atBottom = gap < NEAR_BOTTOM_PX;
+    follow = followAfterScroll(follow, gap, reader.recent(performance.now()));
+    // Following, and the page moved by itself (another chat pulled in, an image grown): back to the bottom.
+    if (follow && !atBottom) scroller.scrollTop = scroller.scrollHeight;
     if (atBottom) newBelow = false;
     // Scrolled up to the top: the earlier part comes in above, the place kept.
     if (scroller.scrollTop < 40 && !atBottom && !firstShown && agent.olderLeft && !agent.loadingOlder)
@@ -744,7 +742,19 @@
       if (follow && e.target instanceof HTMLImageElement) el.scrollTop = el.scrollHeight;
     };
     el.addEventListener("load", loaded, true);
-    return () => el.removeEventListener("load", loaded, true);
+    // The reader's own scrolling (see onScroll); a scroll bar held down counts until it is let go.
+    const held = () => {
+      reader.held = true;
+      readerInput();
+    };
+    const inputs = ["wheel", "touchmove", "keydown"] as const;
+    for (const k of inputs) el.addEventListener(k, readerInput, { passive: true });
+    el.addEventListener("pointerdown", held);
+    return () => {
+      el.removeEventListener("load", loaded, true);
+      for (const k of inputs) el.removeEventListener(k, readerInput);
+      el.removeEventListener("pointerdown", held);
+    };
   });
   /** The last item when the chat was last placed: earlier parts read in above it are no new activity. */
   let lastSeen: string | undefined = undefined;
@@ -1305,7 +1315,15 @@
   }
 </script>
 
-<svelte:window onkeydown={windowKeys} />
+<svelte:window
+  onkeydown={windowKeys}
+  onpointerup={() => {
+    if (!reader.held) return;
+    reader.held = false;
+    readerInput();
+  }}
+  onpointercancel={() => (reader.held = false)}
+/>
 
 <section class="agent-pane" aria-label="Agent" bind:this={paneEl}>
   {#if searchOpen}

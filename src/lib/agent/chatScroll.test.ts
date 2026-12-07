@@ -1,23 +1,33 @@
 import { describe, expect, it } from "vitest";
-import { followAfterScroll } from "./chatScroll";
+import { READER_MS, ReaderInput, followAfterScroll } from "./chatScroll";
 
 describe("the chat following new activity", () => {
-  const at = (top: number, lastTop: number) => ({ top, lastTop, height: 2000, client: 500 });
-
   it("follows near the bottom", () => {
-    expect(followAfterScroll(false, at(1480, 1000))).toBe(true);
+    expect(followAfterScroll(false, 10, true)).toBe(true);
   });
 
-  it("stops when the reader scrolls up", () => {
-    expect(followAfterScroll(true, at(1200, 1500))).toBe(false);
+  it("stops when the reader scrolls away from the bottom", () => {
+    expect(followAfterScroll(true, 300, true)).toBe(false);
   });
 
-  it("goes on when an image loads and the view is moved down to keep its place", () => {
-    // Following at the bottom (top 1500 of 2000); an image grew the chat by 160 px and the view moved with it.
-    expect(followAfterScroll(true, { top: 1540, lastTop: 1500, height: 2160, client: 500 })).toBe(true);
+  it("goes on when the page moves by itself: another chat pulled in, an image grown 90 px", () => {
+    // Seen live on Windows: the shorter chat clamped the place, the scroll event came with the chat 90 px taller.
+    expect(followAfterScroll(true, 90, false)).toBe(true);
   });
 
-  it("scrolled up to read, a move down short of the bottom does not follow again", () => {
-    expect(followAfterScroll(false, at(900, 800))).toBe(false);
+  it("scrolled up to read, a move by the page does not follow again", () => {
+    expect(followAfterScroll(false, 400, false)).toBe(false);
+  });
+});
+
+describe("the reader's input", () => {
+  it("counts for a moment, and the whole time the scroll bar is held", () => {
+    const r = new ReaderInput();
+    expect(r.recent(0)).toBe(false);
+    r.mark(1000);
+    expect(r.recent(1000 + READER_MS - 1)).toBe(true);
+    expect(r.recent(1000 + READER_MS)).toBe(false);
+    r.held = true;
+    expect(r.recent(10_000)).toBe(true);
   });
 });
