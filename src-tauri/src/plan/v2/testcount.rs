@@ -344,12 +344,22 @@ mod tests {
         assert_eq!(count("dotnet test", dn_old).map(|x| x.1), c(7, 1));
 
         // Node's own runner, spec and TAP reporters (live proof on the laptop: `node --test` was "count not read").
-        let nd = "✔ trims dashes (0.13ms)\nℹ tests 5\nℹ suites 0\nℹ pass 5\nℹ fail 0\nℹ cancelled 0\n";
-        assert_eq!(count("node --test test/slug.test.js", nd).map(|x| x.1), c(5, 0));
-        assert_eq!(count("npm test", nd), Some(("node", Count { ran: 5, failed: 0 })));
+        let nd =
+            "✔ trims dashes (0.13ms)\nℹ tests 5\nℹ suites 0\nℹ pass 5\nℹ fail 0\nℹ cancelled 0\n";
+        assert_eq!(
+            count("node --test test/slug.test.js", nd).map(|x| x.1),
+            c(5, 0)
+        );
+        assert_eq!(
+            count("npm test", nd),
+            Some(("node", Count { ran: 5, failed: 0 }))
+        );
         let nd_tap = "TAP version 13\nnot ok 1 - b\n1..2\n# tests 2\n# pass 1\n# fail 1\n";
         assert_eq!(count("node --test", nd_tap).map(|x| x.1), c(2, 1));
-        assert_eq!(count("node --test", "ℹ tests 0\nℹ pass 0\nℹ fail 0\n").map(|x| x.1), c(0, 0));
+        assert_eq!(
+            count("node --test", "ℹ tests 0\nℹ pass 0\nℹ fail 0\n").map(|x| x.1),
+            c(0, 0)
+        );
         assert_eq!(count("node --test", "ℹ tests 5\n"), None);
 
         // Colours don't hide a count.

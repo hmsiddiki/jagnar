@@ -643,6 +643,8 @@ fn the_same_mistake_in_a_later_run_is_not_written_twice_and_the_section_is_kept_
 fn the_models_findings_are_taken_only_with_real_lines_of_the_run() {
     let w = world();
     let s = step(&w, "1", "Settings");
+    let finished = step(&w, "2", "Old form");
+    db::step_set_status(&w.db, finished.id, crate::plan::v2::db::Status::Done).unwrap();
     db::run_start(&w.db, w.plan, "r0").unwrap();
     let other_run = w.line(
         "r0",
@@ -700,6 +702,7 @@ fn the_models_findings_are_taken_only_with_real_lines_of_the_run() {
   {{"kind": "fact", "text": "Made up", "evidence": [999999]}},
   {{"kind": "brief", "part": "constraints", "text": "Migrations only add columns", "steps": ["1"], "why": "a migration was rewritten", "evidence": ["{looked}"]}},
   {{"kind": "brief", "part": "constraints", "text": "Bad step", "steps": ["9"], "evidence": [{looked}]}},
+  {{"kind": "brief", "part": "constraints", "text": "The old form posts to old.php", "steps": ["2"], "evidence": [{looked}]}},
   {{"kind": "brief", "part": "goal", "text": "A new goal", "evidence": [{looked}]}}
 ],
 "runner": [
@@ -757,6 +760,7 @@ fn the_models_findings_are_taken_only_with_real_lines_of_the_run() {
     for why in [
         "the plan has this fact already",
         "Guessed with no proof: it names no timeline line",
+        "The old form posts to old.php: the steps it is about are done already",
         &format!("From another run: this run's timeline has no line {other_run}"),
         "Made up: this run's timeline has no line 999999",
         "Bad step: the plan has no step 9",

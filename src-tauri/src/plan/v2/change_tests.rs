@@ -1300,3 +1300,91 @@ fn v11_a_change_left_as_it_was_lets_the_working_step_go_on_in_its_session() {
     );
     assert!(events(&w, HELD_EVENT).is_empty());
 }
+
+/// A retro's lesson (a brief line about a step) waits for the owner's confirm but holds no step; it closes by itself,
+/// with its Inbox item, once every step it is about is done. A lesson about the whole plan stays; a change from
+/// anyone else still holds its steps. (Windows live proof, step 32: a retro line about step 12's check paused the
+/// already-fixed step once more.)
+#[test]
+fn a_retro_lesson_holds_no_step_and_closes_once_its_steps_are_done() {
+    let w = world();
+    let s1 = add_step(&w, "1", "Settings form", &[]);
+    let s2 = add_step(&w, "2", "Save the settings", &["1"]);
+    let lesson = |steps: Vec<String>, add: &str| {
+        propose_edits(
+            &w.db,
+            w.plan,
+            Some(RUN),
+            crate::plan::v2::retro::PROPOSED_BY,
+            "the run's retro: it would have saved work",
+            vec![Edit::Brief {
+                part: "constraints".into(),
+                add: add.into(),
+                remove: String::new(),
+                why: "it would have saved work".into(),
+                steps,
+            }],
+        )
+        .unwrap()
+    };
+    let about_1 = lesson(vec!["1".into()], "the form posts to settings.php");
+    let whole = lesson(vec![], "every page loads config.php first");
+    assert!(is_lesson(&about_1) && is_lesson(&whole));
+    assert!(
+        holding(&w.db, &s1).unwrap().is_none(),
+        "a lesson holds no step"
+    );
+    assert!(
+        impacts(&w.db, &about_1)
+            .unwrap()
+            .iter()
+            .any(|l| l.contains("no step waits for it"))
+    );
+    // Anyone else's change still holds what it touches.
+    let owners = propose_edits(
+        &w.db,
+        w.plan,
+        Some(RUN),
+        "owner",
+        "the owner asked",
+        vec![Edit::Brief {
+            part: "constraints".into(),
+            add: "saving is logged".into(),
+            remove: String::new(),
+            why: "the owner asked".into(),
+            steps: vec!["2".into()],
+        }],
+    )
+    .unwrap();
+    assert_eq!(holding(&w.db, &s2).unwrap().map(|c| c.id), Some(owners.id));
+
+    let inbox = EnvInbox(&w.env);
+    assert!(sync(&w.db, &inbox, w.plan, Some(RUN)).unwrap().is_empty());
+    assert_eq!(env_items(&w).len(), 3, "each waits in the Inbox");
+    // Nothing is stale while step 1 is open.
+    assert!(
+        close_stale_lessons(&w.db, w.plan, Some(RUN))
+            .unwrap()
+            .is_empty()
+    );
+
+    db::step_set_status(&w.db, s1.id, Status::Done).unwrap();
+    assert!(sync(&w.db, &inbox, w.plan, Some(RUN)).unwrap().is_empty());
+    assert_eq!(get(&w.db, about_1.id).unwrap().status, "superseded");
+    assert_eq!(
+        get(&w.db, whole.id).unwrap().status,
+        "proposed",
+        "a lesson about the whole plan stays"
+    );
+    assert_eq!(get(&w.db, owners.id).unwrap().status, "proposed");
+    let gone = events(&w, SUPERSEDED_EVENT);
+    assert_eq!(gone.len(), 1);
+    assert!(
+        gone[0].reason.contains("no longer needed"),
+        "{}",
+        gone[0].reason
+    );
+    let left: Vec<_> = env_items(&w).into_iter().filter_map(|i| i.key).collect();
+    assert_eq!(left.len(), 2);
+    assert!(!left.contains(&key(about_1.id)), "its Inbox item went");
+}

@@ -746,6 +746,8 @@ impl<'a> Runner<'a> {
             json!({"evidence": evidence}),
         )?;
         self.report.done.push(step.number.clone());
+        // A retro's lesson about steps that are all done now is no longer needed (its Inbox item goes at the next sync).
+        change::close_stale_lessons(&self.db, self.plan_id, Some(&self.cfg.run_id))?;
         for c in std::mem::take(&mut self.not_verified) {
             self.report.not_verified.push((step.number.clone(), c));
         }

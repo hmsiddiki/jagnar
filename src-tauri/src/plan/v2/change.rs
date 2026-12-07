@@ -43,7 +43,7 @@ pub const PROPOSED_EVENT: &str = "plan_change_proposed";
 pub const APPLIED_EVENT: &str = "plan_change_applied";
 /// The owner said no: the plan stays as it is.
 pub const DECLINED_EVENT: &str = "plan_change_declined";
-/// A newer change asked in the same conversation took its place.
+/// A newer change asked in the same conversation took its place, or a retro's lesson is no longer needed.
 pub const SUPERSEDED_EVENT: &str = "plan_change_superseded";
 /// Which steps a proposed change pauses (and that every other step goes on).
 pub const PAUSED_EVENT: &str = "plan_change_paused";
@@ -913,10 +913,18 @@ pub fn pending_for(db: &Db, step_id: i64) -> Res<Option<PlanChange>> {
         .optional()
 }
 
+/// Whether the change is a lesson of a run's retro (`retro.rs`): it waits for the owner's confirm like any other
+/// change, but holds no step (the step runs on its brief as it is), and it closes by itself once every step it is
+/// about is done (`close_stale_lessons`).
+pub fn is_lesson(c: &PlanChange) -> bool {
+    c.proposed_by == super::retro::PROPOSED_BY
+}
+
 /// The waiting change that holds a step (it touches it), if any: the run does not work the step until it is decided.
+/// A retro's lesson holds no step (`is_lesson`).
 pub fn holding(db: &Db, step: &Step) -> Res<Option<PlanChange>> {
     for c in pending(db, step.plan_id)? {
-        if touches(db, &c)?.contains(&step.id) {
+        if !is_lesson(&c) && touches(db, &c)?.contains(&step.id) {
             return Ok(Some(c));
         }
     }
@@ -1274,6 +1282,40 @@ fn end_unapplied(
     Ok(())
 }
 
+/// Closes the retro's waiting lessons that are no longer needed: every step a lesson is about is done or dropped (a
+/// lesson about the whole plan, naming no step, stays). Each is closed as superseded with a timeline line, so its
+/// Inbox item goes at the next `sync`. Answers the closed changes' ids.
+pub fn close_stale_lessons(db: &Db, plan_id: i64, run_id: Option<&str>) -> Res<Vec<i64>> {
+    let mut closed = Vec::new();
+    for c in pending(db, plan_id)?.iter().filter(|c| is_lesson(c)) {
+        let touched = touches(db, c)?;
+        if touched.is_empty() {
+            continue;
+        }
+        let mut finished = true;
+        for id in &touched {
+            let s = db::step_get(db, *id)?;
+            if !(matches!(s.status, Status::Done | Status::Dropped) || s.archived) {
+                finished = false;
+                break;
+            }
+        }
+        if finished {
+            end_unapplied(
+                db,
+                c.id,
+                run_id,
+                "superseded",
+                SUPERSEDED_EVENT,
+                "runner",
+                "is no longer needed: the steps it is about are done",
+            )?;
+            closed.push(c.id);
+        }
+    }
+    Ok(closed)
+}
+
 // --- pausing and resuming -----------------------------------------------------------------------------------------
 
 /// What the step at work is told when a change touches it (sent into its running turn), and asked at the end of its
@@ -1544,7 +1586,9 @@ pub fn impacts(db: &Db, c: &PlanChange) -> Res<Vec<String>> {
             format!("step {}", s.number)
         });
     }
-    if c.status == "proposed" {
+    if c.status == "proposed" && is_lesson(c) {
+        lines.push("A lesson from a run's retro: no step waits for it; it closes by itself once the steps it is about are done.".into());
+    } else if c.status == "proposed" {
         lines.push(if paused.is_empty() {
             "No step is paused for it; every step goes on.".into()
         } else {
@@ -1615,6 +1659,7 @@ fn item(db: &Db, c: &PlanChange) -> Res<NewItem> {
 /// one. Answers what could not be done in the Inbox, one line each.
 pub fn sync(db: &Db, inbox: &dyn Inbox, plan_id: i64, run_id: Option<&str>) -> Res<Vec<String>> {
     let mut problems = Vec::new();
+    close_stale_lessons(db, plan_id, run_id)?;
     for c in all(db, plan_id)? {
         let k = key(c.id);
         if c.status != "proposed" {

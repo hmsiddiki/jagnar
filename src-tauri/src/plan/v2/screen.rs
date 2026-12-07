@@ -311,7 +311,11 @@ pub fn screen(db: &Db, plan_id: i64) -> Res<Screen> {
                 .map(|s| s.number.clone())
                 .unwrap_or_default(),
             text: c.card.trim().to_string(),
-            yours: "Confirm or leave the plan change; only the steps it touches wait.".into(),
+            yours: if change::is_lesson(&c) {
+                "Confirm or leave the retro's lesson; no step waits for it.".into()
+            } else {
+                "Confirm or leave the plan change; only the steps it touches wait.".into()
+            },
             inbox: Some(change::key(c.id)),
         });
     }
