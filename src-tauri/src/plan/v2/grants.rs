@@ -85,6 +85,16 @@ impl Needed {
     }
 }
 
+/// The op a part the parser cannot read stands for: running those words, here or on the host they name.
+fn unknown_op(part: &str, host: Option<String>) -> Op {
+    Op {
+        kind: Kind::Program,
+        target: part.into(),
+        action: Action::Run,
+        host,
+    }
+}
+
 /// Reads a command the parser does not know into the same shape (a model; tests use a fake). It never decides.
 pub trait Judge {
     /// The ops the command does, or None when it can't tell.
@@ -176,13 +186,23 @@ impl Gate {
             match read {
                 Some(more) if !more.is_empty() => ops.extend(more),
                 _ => {
-                    return Decision::Need(Needed {
-                        kind: "program".into(),
-                        target: parsed.unknown.join("; "),
-                        action: "run".into(),
-                        host: parsed.hosts().first().cloned(),
-                        part: parsed.unknown.join("; "),
-                    });
+                    // A part the owner granted by its words is open; the rest is asked.
+                    let host = parsed.hosts().first().cloned();
+                    let open: Vec<String> = parsed
+                        .unknown
+                        .iter()
+                        .filter(|u| self.grant_for(&unknown_op(u, host.clone())).is_none())
+                        .cloned()
+                        .collect();
+                    if !open.is_empty() {
+                        return Decision::Need(Needed {
+                            kind: "program".into(),
+                            target: open.join("; "),
+                            action: "run".into(),
+                            host,
+                            part: open.join("; "),
+                        });
+                    }
                 }
             }
         }
@@ -395,6 +415,11 @@ impl Gate {
 
     fn need(&self, o: &Op, command: &str) -> Decision {
         Decision::Need(Needed::from_op(o, command))
+    }
+
+    /// A grant question for a part the parser cannot read: open only with a grant for its words, else asked.
+    pub fn unknown_part(&self, part: &str, host: Option<String>) -> Decision {
+        self.need_or_grant(&unknown_op(part, host), part)
     }
 
     fn need_or_grant(&self, o: &Op, command: &str) -> Decision {
@@ -1084,6 +1109,31 @@ mod tests {
         assert!(!allowed(&mut g, "rm -rf /work/site"));
         let empty = op("");
         assert!(!g.ops(std::slice::from_ref(&empty), "write path").allowed());
+    }
+
+    /// Mac live proof (step 31): a proof `node -e "..."` was refused as "node running inline code", yet a grant
+    /// question for those words was answered "already allowed (the project's own command)", so the step looped. A
+    /// part the parser cannot read is now asked the same way both times, and a grant for its words opens it.
+    #[test]
+    fn a_part_the_parser_cannot_read_is_asked_both_ways_and_opened_by_its_grant() {
+        let cmd =
+            "node -e \"import('./src/slug.js').then(m=>process.exit(m.slug('A')==='a'?0:1))\"";
+        let mut g = gate();
+        assert!(!allowed(&mut g, cmd), "{:?}", g.command(cmd, None));
+        assert!(commands::is_unknown_part("node running inline code"));
+        assert!(commands::is_unknown_part("frobnicate --all"));
+        assert!(!commands::is_unknown_part("./scripts/build.sh"));
+        assert!(!commands::is_unknown_part("npm"));
+        assert!(matches!(
+            g.unknown_part("node running inline code", None),
+            Decision::Need(_)
+        ));
+        g.grants
+            .push(grant(7, "program", "node running inline code", "run"));
+        assert!(g.unknown_part("node running inline code", None).allowed());
+        assert!(allowed(&mut g, cmd), "{:?}", g.command(cmd, None));
+        // The grant opens only those words: other inline code stays asked.
+        assert!(!allowed(&mut g, "python3 -c 'print(1)'"));
     }
 
     /// V-1: a grant from the start form lets the step do exactly that, with no blocker.

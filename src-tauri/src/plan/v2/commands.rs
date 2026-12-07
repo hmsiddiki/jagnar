@@ -179,6 +179,30 @@ impl Parsed {
     }
 }
 
+/// Whether words name a part of a command the parser cannot read (`node running inline code`, `interactive php`,
+/// `frobnicate --all`): the gate opens such a part only with a grant for those words, never as the project's own
+/// command, so a grant question for it gets the same answer as the command.
+pub fn is_unknown_part(t: &str) -> bool {
+    let t = t.trim();
+    const ENDS: [&str; 9] = [
+        " running inline code",
+        " running code from its input",
+        " reading commands from its input",
+        " running commands from its input",
+        " with no path",
+        " with no paths",
+        " with no host",
+        " with no address",
+        " with no process",
+    ];
+    !t.is_empty()
+        && (ENDS.iter().any(|e| t.ends_with(e))
+            || t.starts_with("interactive ")
+            || t.starts_with("nested too deep: ")
+            || (t.starts_with("on ") && t.contains(": "))
+            || parse(t).unknown.iter().any(|u| u == t))
+}
+
 /// Parses a command line.
 pub fn parse(cmd: &str) -> Parsed {
     let mut p = Parser::default();

@@ -4,7 +4,7 @@
 //! to the runner, which checks it itself.
 
 use super::checks::{self, Env};
-use super::commands::{Action, Kind, Op};
+use super::commands::{self, Action, Kind, Op};
 use super::db::{self, Res};
 use super::grants::{Decision, Gate};
 use super::view::check_words;
@@ -472,7 +472,15 @@ impl RunTools {
             host,
         };
         let words = op.to_string();
-        match gate.ops(std::slice::from_ref(&op), &words) {
+        // A part the parser cannot read is answered as the command is: open only with a grant for its words.
+        let decided =
+            if kind == Kind::Program && action == Action::Run && commands::is_unknown_part(&target)
+            {
+                gate.unknown_part(&target, op.host.clone())
+            } else {
+                gate.ops(std::slice::from_ref(&op), &words)
+            };
+        match decided {
             Decision::Allow(w) => {
                 self.event(
                     "runner",
@@ -1271,13 +1279,20 @@ mod tests {
             json!({"kind": "service", "target": "php8.3-fpm", "action": "stop", "why": "reload"}),
         );
         assert!(!e && t.contains("Already allowed"), "{t}");
+        // A part the parser cannot read is never "already allowed": it is asked, as the command itself is.
+        let (t, e) = call(
+            &mut st.tools,
+            "grant_request",
+            json!({"kind": "program", "target": "node running inline code", "action": "run", "why": "prove a claim"}),
+        );
+        assert!(!e && t.contains("Asked once"), "{t}");
         // New: asked once, then never again.
         let req = json!({"kind": "host", "target": "basevm999", "action": "write", "why": "deploy the page"});
         let (t, e) = call(&mut st.tools, "grant_request", req.clone());
         assert!(!e && t.contains("Asked once"), "{t}");
         let (t, _) = call(&mut st.tools, "grant_request", req);
         assert!(t.contains("Already asked"), "{t}");
-        assert_eq!(db::blockers_open(&st.db, st.plan_id).unwrap().len(), 1);
+        assert_eq!(db::blockers_open(&st.db, st.plan_id).unwrap().len(), 2);
         // Never: force-push.
         let (t, e) = call(
             &mut st.tools,
