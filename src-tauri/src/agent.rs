@@ -972,34 +972,136 @@ pub fn file_history(db: &Db, project_id: &str, rel: &str) -> Result<Vec<FileTouc
 }
 
 pub fn session_events(db: &Db, session_id: &str) -> Result<Vec<String>, String> {
-    let rows: Vec<(i64, String)> = {
+    Ok(session_rows(db, session_id, 0, i64::MAX)?
+        .into_iter()
+        .map(|(line, _)| line)
+        .collect())
+}
+
+/// Lines `offset..offset + limit` of a session, oldest first, each with the time it arrived. Lines stored before
+/// pictures were kept as files (a chat of 24 MB, 23 of them screenshots) are changed once, here, the first time
+/// they are read.
+fn session_rows(
+    db: &Db,
+    session_id: &str,
+    offset: i64,
+    limit: i64,
+) -> Result<Vec<(String, i64)>, String> {
+    let rows: Vec<(i64, String, i64)> = {
         let conn = db.conn();
         let mut stmt = conn
-            .prepare("SELECT seq, line FROM session_events WHERE session_id = ?1 ORDER BY seq")
+            .prepare(
+                "SELECT seq, line, at FROM session_events WHERE session_id = ?1 ORDER BY seq LIMIT ?2 OFFSET ?3",
+            )
             .map_err(|e| e.to_string())?;
-        stmt.query_map([session_id], |r| Ok((r.get(0)?, r.get(1)?)))
-            .map_err(|e| e.to_string())?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())?
+        stmt.query_map(params![session_id, limit, offset], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?
     };
-    // Lines stored before pictures were kept as files (a chat of 24 MB, 23 of them screenshots) are changed once,
-    // here, the first time they are read.
     let dir = db.dir().map(|d| d.join("attachments"));
     Ok(rows
         .into_iter()
         .map(
-            |(seq, line)| match dir.as_deref().and_then(|d| lift_pictures(d, &line)) {
+            |(seq, line, at)| match dir.as_deref().and_then(|d| lift_pictures(d, &line)) {
                 Some(small) => {
                     let _ = db.conn().execute(
                         "UPDATE session_events SET line = ?1 WHERE session_id = ?2 AND seq = ?3",
                         params![small, session_id, seq],
                     );
-                    small
+                    (small, at)
                 }
-                None => line,
+                None => (line, at),
             },
         )
         .collect())
+}
+
+/// Lines a chat opens with, and each part loaded when scrolled up to (PLAN-LIVE-VIEW step 2).
+pub const PAGE_LINES: usize = 300;
+
+/// A part of a session's history (PLAN-LIVE-VIEW step 2): the `limit` lines before line `before` (0-based; the
+/// newest lines when not given), or with `from` every line from there to the end, with their times.
+/// `{lines, times, from, total}`: `from` is the first line's place, so lines before it are still to load while it is
+/// above 0; `total` is how many lines the session has now. A part starts where an agent message starts (not between
+/// a tool step and its answer), so it reads the same as in the whole chat.
+pub fn session_page(
+    db: &Db,
+    session_id: &str,
+    before: Option<usize>,
+    limit: Option<usize>,
+    from: Option<usize>,
+) -> Result<Value, String> {
+    let total: i64 = db
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM session_events WHERE session_id = ?1",
+            [session_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    let (start, end) = match from {
+        Some(f) => ((f as i64).min(total), total),
+        None => {
+            let end = before.map_or(total, |b| (b as i64).min(total));
+            let limit = limit.unwrap_or(PAGE_LINES).max(1) as i64;
+            let start = (end - limit).max(0);
+            (part_start(db, session_id, start, end)?, end)
+        }
+    };
+    let (lines, times): (Vec<String>, Vec<i64>) = session_rows(db, session_id, start, end - start)?
+        .into_iter()
+        .unzip();
+    Ok(json!({"lines": lines, "times": times, "from": start, "total": total}))
+}
+
+/// How far a part's start may move to start at an agent message.
+const PART_START_REACH: i64 = 40;
+
+/// The place near `at` (within [PART_START_REACH], earlier first, never at or past `end`) where an agent message
+/// starts after a line that is not one: tool steps asked together come in one run of agent messages, their answers
+/// after it, so no step there is cut from its answer. `at` itself when none is near (or at the chat's start).
+fn part_start(db: &Db, session_id: &str, at: i64, end: i64) -> Result<i64, String> {
+    if at == 0 {
+        return Ok(0);
+    }
+    let low = (at - PART_START_REACH).max(1);
+    let high = (at + PART_START_REACH).min(end - 1);
+    if high < low {
+        return Ok(at);
+    }
+    let kinds: Vec<String> = {
+        let conn = db.conn();
+        let mut stmt = conn
+            .prepare(
+                "SELECT line FROM session_events WHERE session_id = ?1 ORDER BY seq LIMIT ?2 OFFSET ?3",
+            )
+            .map_err(|e| e.to_string())?;
+        stmt.query_map(params![session_id, high - low + 2, low - 1], |r| {
+            r.get::<_, String>(0)
+        })
+        .map_err(|e| e.to_string())?
+        .map(|l| {
+            l.ok()
+                .and_then(|l| serde_json::from_str::<Value>(&l).ok())
+                .and_then(|v| v["type"].as_str().map(str::to_string))
+                .unwrap_or_default()
+        })
+        .collect()
+    };
+    // kinds[k] is line low - 1 + k.
+    let starts = |i: i64| {
+        let k = (i - low + 1) as usize;
+        kinds.get(k).is_some_and(|t| t == "assistant")
+            && kinds.get(k - 1).is_some_and(|t| t != "assistant")
+    };
+    Ok((low..=at)
+        .rev()
+        .find(|&i| starts(i))
+        .or_else(|| (at + 1..=high).find(|&i| starts(i)))
+        .unwrap_or(at))
 }
 
 /// When each line of a session arrived (seconds since 1970; 0 for lines stored before times were kept), in the same
@@ -3359,6 +3461,81 @@ mod tests {
         assert_eq!(
             kept["tool_use_result"],
             json!({"filePath": "a.rs", "oldString": "a", "newString": "b"})
+        );
+    }
+
+    #[test]
+    fn a_chat_is_read_in_parts_from_its_end() {
+        let (db, _dir) = db_in_folder();
+        for i in 0..7 {
+            append_event(&db, "s1", &format!("line {i}"));
+        }
+        let page = |before, limit| session_page(&db, "s1", before, limit, None).unwrap();
+        let last = page(None, Some(3));
+        assert_eq!(last["lines"], json!(["line 4", "line 5", "line 6"]));
+        assert_eq!(
+            (last["from"].clone(), last["total"].clone()),
+            (json!(4), json!(7))
+        );
+        assert!(
+            last["times"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|t| t.as_i64().unwrap() > 0)
+        );
+        let earlier = page(Some(4), Some(3));
+        assert_eq!(earlier["lines"], json!(["line 1", "line 2", "line 3"]));
+        assert_eq!(earlier["from"], 1);
+        let first = page(Some(1), Some(3));
+        assert_eq!(first["lines"], json!(["line 0"]));
+        assert_eq!(first["from"], 0, "nothing older is left");
+        // The default part is the chat's end; a short chat comes whole; a place past the end reads as the end.
+        assert_eq!(page(None, None)["from"], 0);
+        assert_eq!(
+            page(Some(99), Some(2))["lines"],
+            json!(["line 5", "line 6"])
+        );
+        assert_eq!(
+            session_page(&db, "none", None, None, None).unwrap(),
+            json!({"lines": [], "times": [], "from": 0, "total": 0})
+        );
+    }
+
+    #[test]
+    fn a_part_of_a_chat_never_starts_between_a_tool_step_and_its_answer() {
+        let (db, _dir) = db_in_folder();
+        let kinds = [
+            "system",
+            "assistant",
+            "user",
+            "assistant",
+            "assistant",
+            "user",
+            "user",
+            "assistant",
+            "result",
+        ];
+        for (i, k) in kinds.iter().enumerate() {
+            append_event(&db, "s1", &json!({"type": k, "n": i}).to_string());
+        }
+        let first = |before, limit| {
+            session_page(&db, "s1", before, Some(limit), None).unwrap()["from"]
+                .as_i64()
+                .unwrap()
+        };
+        // 4 would part the two steps asked together (3 and 4) from their answers (5, 6): the part starts at 3.
+        assert_eq!(first(None, 5), 3);
+        assert_eq!(first(None, 2), 7);
+        assert_eq!(first(Some(3), 2), 1);
+        // From a place to the end, as it is.
+        let rest = session_page(&db, "s1", None, None, Some(6)).unwrap();
+        assert_eq!(
+            (
+                rest["from"].clone(),
+                rest["lines"].as_array().unwrap().len()
+            ),
+            (json!(6), 3)
         );
     }
 

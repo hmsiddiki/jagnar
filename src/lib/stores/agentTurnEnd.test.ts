@@ -4,6 +4,7 @@ vi.mock("@tauri-apps/api/core", () => ({ Channel: class {}, invoke: vi.fn(async 
 
 import { api, type Session } from "$lib/api";
 import { agent } from "./agent.svelte";
+import { pageOf } from "./pageMock";
 
 const session = (status: Session["status"]): Session => ({
   id: "s1",
@@ -34,6 +35,7 @@ beforeEach(() => {
   vi.spyOn(api.agent, "sessions").mockImplementation(async () => [session(core.status)]);
   vi.spyOn(api.agent, "events").mockImplementation(async () => [...core.lines]);
   vi.spyOn(api.agent, "times").mockImplementation(async () => core.lines.map(() => 0));
+  vi.spyOn(api.agent, "page").mockImplementation(async (_id, at) => pageOf(core.lines, at));
 });
 
 afterEach(() => {

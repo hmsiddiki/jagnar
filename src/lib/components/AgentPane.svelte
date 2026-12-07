@@ -693,9 +693,15 @@
   });
   let shownRows = $derived(firstShown && firstShown < rows.length ? rows.slice(firstShown) : rows);
   async function showEarlier(all = false) {
-    if (!firstShown) return;
+    if (!firstShown && !agent.olderLeft) return;
     const before = scroller ? scroller.scrollHeight - scroller.scrollTop : 0;
-    firstShown = all ? 0 : Math.max(0, firstShown - ROWS_SHOWN);
+    if (firstShown) firstShown = all ? 0 : Math.max(0, firstShown - ROWS_SHOWN);
+    // All read rows shown: the part above is read from the core (PLAN-LIVE-VIEW step 2), its last rows shown.
+    if (all || !firstShown) {
+      const had = rows.length;
+      await agent.loadOlder(all);
+      firstShown = all ? 0 : Math.max(0, rows.length - had - ROWS_SHOWN);
+    }
     await tick();
     if (scroller) scroller.scrollTop = scroller.scrollHeight - before;
   }
@@ -712,25 +718,34 @@
     const atBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 48;
     follow = atBottom;
     if (atBottom) newBelow = false;
+    // Scrolled up to the top: the earlier part comes in above, the place kept.
+    if (scroller.scrollTop < 40 && !atBottom && !firstShown && agent.olderLeft && !agent.loadingOlder)
+      void showEarlier();
   }
   function toBottom() {
     follow = true;
     newBelow = false;
     if (scroller) scroller.scrollTop = scroller.scrollHeight;
   }
+  /** The last item when the chat was last placed: earlier parts read in above it are no new activity. */
+  let lastSeen: string | undefined = undefined;
   $effect(() => {
     void agent.items.length;
+    const last = agent.items[agent.items.length - 1] as { id: string; text?: string } | undefined;
     // Text streaming into the last message grows it without a new item.
-    void (agent.items[agent.items.length - 1] as { text?: string } | undefined)?.text?.length;
+    void last?.text?.length;
     if (agent.selectedId !== shownChat) {
       shownChat = agent.selectedId;
       follow = true;
       newBelow = false;
     }
+    const now = `${last?.id}:${last?.text?.length ?? 0}`;
+    const below = now !== lastSeen;
+    lastSeen = now;
     tick().then(() => {
       if (!scroller) return;
       if (follow) scroller.scrollTop = scroller.scrollHeight;
-      else newBelow = true;
+      else if (below) newBelow = true;
     });
   });
 
@@ -1355,8 +1370,12 @@
       {#if firstShown}
         <button type="button" class="link earlier" onclick={() => showEarlier()}
           >Show {Math.min(firstShown, ROWS_SHOWN)} earlier{firstShown > ROWS_SHOWN
-            ? " (" + firstShown + " in all)"
+            ? " (" + firstShown + " read)"
             : ""}</button
+        >
+      {:else if agent.olderLeft}
+        <button type="button" class="link earlier" disabled={agent.loadingOlder} onclick={() => showEarlier()}
+          >{agent.loadingOlder ? "Reading earlier messages…" : "Show earlier"}</button
         >
       {/if}
       {#each shownRows as item (item.id)}{@render row(item)}{/each}

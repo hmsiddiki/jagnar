@@ -523,8 +523,9 @@ export function settleTools(items: Item[]): Item[] {
   );
 }
 
-export function reduceAll(lines: string[], times: number[] = []): Item[] {
-  return lines.reduce<Item[]>((items, line, i) => reduce(items, line, i, times[i] ?? 0), []);
+/** Items of lines read in order; `start` is the first line's place in the chat (item ids follow it). */
+export function reduceAll(lines: string[], times: number[] = [], start = 0): Item[] {
+  return lines.reduce<Item[]>((items, line, i) => reduce(items, line, start + i, times[i] ?? 0), []);
 }
 
 type Tool = Extract<Item, { kind: "tool" }>;

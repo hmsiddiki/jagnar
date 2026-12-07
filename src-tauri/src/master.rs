@@ -1361,6 +1361,13 @@ impl Master {
             )),
             "agent_session_events" => to(agent::session_events(db, &s(args, "sessionId"))),
             "agent_session_times" => to(agent::session_event_times(db, &s(args, "sessionId"))),
+            "agent_session_page" => to(agent::session_page(
+                db,
+                &s(args, "sessionId"),
+                args["before"].as_u64().map(|n| n as usize),
+                args["limit"].as_u64().map(|n| n as usize),
+                args["from"].as_u64().map(|n| n as usize),
+            )),
             // PLAN-MOBILE step 9: the pictures tools gave in a session, listed, then one at a time.
             "agent_session_pictures" => to(agent::session_pictures(db, &s(args, "sessionId"))),
             "agent_session_picture" => to(agent::session_picture(

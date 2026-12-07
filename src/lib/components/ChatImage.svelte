@@ -1,6 +1,10 @@
 <script lang="ts" module>
-  /** Stored images already read, by file name (a conversation shown again does not read them again). */
+  /**
+   * Stored images already read, by file name (a conversation shown again does not read them again); the last ones
+   * only, so a long chat of screenshots does not keep them all in memory.
+   */
   const loaded = new Map<string, Promise<string>>();
+  const KEPT = 40;
 </script>
 
 <script lang="ts">
@@ -16,6 +20,18 @@
   let src = $state("");
   let missing = $state(false);
   let open = $state(false);
+  /** A stored image is read when its place comes into view (PLAN-LIVE-VIEW step 2), not when the chat opens. */
+  let spot = $state<HTMLElement>();
+  let seen = $state(typeof IntersectionObserver === "undefined");
+
+  $effect(() => {
+    if (!spot || seen) return;
+    const watch = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) seen = true;
+    });
+    watch.observe(spot);
+    return () => watch.disconnect();
+  });
 
   $effect(() => {
     const { src: inHand, file } = image;
@@ -23,13 +39,15 @@
       src = inHand;
       return;
     }
-    if (!file) return;
+    if (!file || !seen) return;
     let p = loaded.get(file);
-    if (!p) {
+    if (p) loaded.delete(file);
+    else {
       p = invoke<string>("attachment_image", { file });
-      loaded.set(file, p);
       p.catch(() => loaded.delete(file));
     }
+    loaded.set(file, p);
+    while (loaded.size > KEPT) loaded.delete(loaded.keys().next().value as string);
     p.then((s) => (src = s)).catch(() => (missing = true));
   });
 
@@ -57,6 +75,9 @@
   </button>
 {:else if missing}
   <span class="gone" title="This image is no longer stored">🖼 {image.name}</span>
+{:else if image.file}
+  <span class="spot" bind:this={spot} style:width="{Math.min(size, 120)}px" style:height="{Math.min(size, 80)}px"
+  ></span>
 {/if}
 
 {#if open}
@@ -67,6 +88,12 @@
 {/if}
 
 <style>
+  .spot {
+    display: inline-block;
+    border-radius: 4px;
+    background: rgb(128 128 128 / 12%);
+  }
+
   .thumb {
     display: inline-block;
     padding: 0;

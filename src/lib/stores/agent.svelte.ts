@@ -1,4 +1,13 @@
-import { api, errorText, type AgentEvent, type AgentInfo, type Attachment, type Grant, type Session } from "$lib/api";
+import {
+  api,
+  errorText,
+  type AgentEvent,
+  type AgentInfo,
+  type Attachment,
+  type Grant,
+  type HistoryPage,
+  type Session,
+} from "$lib/api";
 import { untrack } from "svelte";
 import { isLinkError, onCallOk, shownMachine } from "$lib/remote";
 import { reduce, reduceAll, type Item } from "$lib/agent/events";
@@ -42,6 +51,21 @@ import {
 const HANDOVER_WAIT_MS = 180_000;
 
 /** Agent sessions of the current project and the conversation of the selected one. */
+/** A part of a chat's lines (PLAN-LIVE-VIEW step 2); a master from before parts gives all of them (from 0). */
+export async function readPage(
+  id: string,
+  at: { before?: number; limit?: number; from?: number } = {},
+): Promise<HistoryPage> {
+  try {
+    return await api.agent.page(id, at);
+  } catch (e) {
+    if (!/does not know the command/.test(errorText(e))) throw e;
+    const [lines, times] = await Promise.all([api.agent.events(id), api.agent.times(id).catch(() => [] as number[])]);
+    const from = Math.min(at.from ?? 0, lines.length);
+    return { lines: lines.slice(from), times: times.slice(from), from, total: lines.length };
+  }
+}
+
 class AgentStore {
   info = $state<AgentInfo | null>(null);
   sessions = $state<Session[]>([]);
@@ -65,6 +89,16 @@ class AgentStore {
   turnsEnded = $state(0);
   #projectId: string | null = null;
   #seq = 0;
+  /** The open chat has lines above those read (PLAN-LIVE-VIEW step 2): "Show earlier" reads them. */
+  olderLeft = $state(false);
+  loadingOlder = $state(false);
+  /** The open chat's sessions (oldest first) and where its read lines start: session `#partAt`, line `#lineAt`. */
+  #chainIds: string[] = [];
+  #partAt = 0;
+  #lineAt = 0;
+  /** Where the newest session's lines read at the open start, and how many items above them were read later. */
+  #newestFrom = 0;
+  #headCount = 0;
   /** Messages sent while the agent works, kept back for a few seconds (24r): by their item id. */
   #held = new Map<string, { projectId: string; text: string; timer: ReturnType<typeof setTimeout> }>();
   /** Per session: messages withdrawn after the agent had them; its next message tells it to leave them. */
@@ -249,7 +283,7 @@ class AgentStore {
     );
     // Reopening a starred chat, nothing sent yet: the note is kept and shown for reading and editing (24s part 3).
     if (h.noteOnly && !h.queued.length) {
-      const lines = (await api.agent.events(from.id).catch(() => [] as string[])).length;
+      const lines = (await readPage(from.id, { limit: 1 }).catch(() => null))?.total ?? 0;
       keepNote(localStorage, from.id, lines, note);
       this.handover = null;
       this.busy = false;
@@ -447,22 +481,18 @@ ${text}`
     if (ended && now !== "failed" && this.selectedId === id) this.#flushHeld();
   }
 
-  /** Reads an open chat's lines again from the core (lines its lost event stream did not bring). */
+  /**
+   * Reads an open chat's lines again from the core (lines its lost event stream did not bring): the newest session's
+   * from where it was first read; earlier parts read since stay as they are.
+   */
   async #readChatAgain(id: string): Promise<void> {
-    const chain = chainOf(this.sessions, id);
-    const parts = await Promise.all(
-      (chain.length ? chain : [{ id }]).map((c) =>
-        Promise.all([api.agent.events(c.id), api.agent.times(c.id).catch(() => [] as number[])]),
-      ),
-    ).catch(() => null);
-    if (!parts || this.selectedId !== id || this.busy) return;
-    const [lines, times] = parts[parts.length - 1];
-    const older = parts
-      .slice(0, -1)
-      .flatMap(([l, t], k) => reduceAll(l, t).map((i) => ({ ...i, id: `p${k}:${i.id}`, older: true })));
+    const same = this.#chainIds[this.#chainIds.length - 1] === id;
+    const page = await readPage(id, { from: same ? this.#newestFrom : 0 }).catch(() => null);
+    if (!page || this.selectedId !== id || this.busy) return;
+    const head = same ? this.items.slice(0, this.#headCount) : [];
     // Messages kept back for the turn's end stay on screen under it, under new ids past the lines read (ids are
     // line numbers, so the old ones could repeat one of them).
-    this.#seq = lines.length;
+    this.#seq = page.total;
     const held = this.items
       .filter((i) => this.#held.has(i.id))
       .map((i) => {
@@ -473,8 +503,48 @@ ${text}`
         this.#held.set(fresh, { ...h, timer: setTimeout(() => void this.sendHeld(fresh), HOLD_MS) });
         return { ...i, id: fresh };
       });
-    this.items = [...older, ...reduceAll(lines, times), ...held];
-    this.context = contextSize(lines);
+    if (!same) this.#shownFrom([id], page, 0);
+    this.items = [...head, ...reduceAll(page.lines, page.times, page.from), ...held];
+    this.context = contextSize(page.lines);
+  }
+
+  /** The open chat is read from `page` (of the last of `ids`) on, `head` items above it. */
+  #shownFrom(ids: string[], page: HistoryPage, head: number): void {
+    this.#chainIds = ids;
+    this.#partAt = ids.length - 1;
+    this.#lineAt = page.from;
+    this.#newestFrom = page.from;
+    this.#headCount = head;
+    this.olderLeft = ids.length > 1 || page.from > 0;
+  }
+
+  /**
+   * Reads the part of the open chat above what is shown (PLAN-LIVE-VIEW step 2): the lines before the first read,
+   * else the end of the session it went on from; `all` reads up to its start (search looks through all of it).
+   */
+  async loadOlder(all = false): Promise<void> {
+    const id = this.selectedId;
+    if (!id || this.loadingOlder) return;
+    this.loadingOlder = true;
+    try {
+      while (this.olderLeft) {
+        const k = this.#lineAt > 0 ? this.#partAt : this.#partAt - 1;
+        const page = await readPage(this.#chainIds[k], this.#lineAt > 0 ? { before: this.#lineAt } : {});
+        if (this.selectedId !== id) return;
+        let got = reduceAll(page.lines, page.times, page.from);
+        if (k < this.#chainIds.length - 1) got = got.map((i) => ({ ...i, id: `p${k}:${i.id}`, older: true }));
+        this.items = [...got, ...this.items];
+        this.#headCount += got.length;
+        this.#partAt = k;
+        this.#lineAt = page.from;
+        this.olderLeft = k > 0 || page.from > 0;
+        if (!all) break;
+      }
+    } catch (e) {
+      this.error = errorText(e);
+    } finally {
+      this.loadingOlder = false;
+    }
   }
 
   /**
@@ -528,28 +598,25 @@ ${text}`
     }
     this.offer = false;
     try {
-      // A chat that was handed over shows its earlier sessions first, read only (24s).
+      // A chat opens with its newest part (PLAN-LIVE-VIEW step 2); earlier parts, and the earlier sessions of a chat
+      // that was handed over (read only, 24s), are read when scrolled up to.
       const chain = chainOf(this.sessions, id);
-      const parts = await Promise.all(
-        (chain.length ? chain : [{ id }]).map((c) =>
-          Promise.all([api.agent.events(c.id), api.agent.times(c.id).catch(() => [] as number[])]),
-        ),
-      );
+      const ids = (chain.length ? chain : [{ id }]).map((c) => c.id);
+      const page = await readPage(ids[ids.length - 1]);
       if (this.selectedId === id) {
-        const [lines] = parts[parts.length - 1];
-        const older = parts
-          .slice(0, -1)
-          .flatMap(([l, t], k) => reduceAll(l, t).map((i) => ({ ...i, id: `p${k}:${i.id}`, older: true })));
-        this.items = [...older, ...reduceAll(lines, parts[parts.length - 1][1])];
-        this.#seq = lines.length;
-        this.context = contextSize(lines);
+        this.#shownFrom(ids, page, 0);
+        this.items = reduceAll(page.lines, page.times, page.from);
+        this.#seq = page.total;
+        this.context = contextSize(page.lines);
         // A heavy starred chat goes on fresh from a note (24s part 3); otherwise the usual handover check.
         const now = this.selected;
         this.reopened =
           now && reopenFresh(now, this.context, now.id === this.planSessionId, settings.value.chatHandover.when)
-            ? { id, was: this.context, note: keptNote(localStorage, id, lines.length), lines: lines.length }
+            ? { id, was: this.context, note: keptNote(localStorage, id, page.total), lines: page.total }
             : null;
         if (!this.reopened) this.#checkHandover();
+        // A session just handed over has little of its own yet: the end of the one before shows above it at once.
+        if (page.lines.length < 100 && this.olderLeft) await this.loadOlder();
       }
     } catch (e) {
       this.error = errorText(e);

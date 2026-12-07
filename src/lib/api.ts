@@ -277,6 +277,14 @@ export interface Attachment {
   data: string;
 }
 
+/** A part of a chat's lines (see `api.agent.page`). */
+export interface HistoryPage {
+  lines: string[];
+  times: number[];
+  from: number;
+  total: number;
+}
+
 export interface Session {
   id: string;
   project_id: string;
@@ -593,6 +601,12 @@ export const api = {
     events: (sessionId: string) => invoke<string[]>("agent_session_events", { sessionId }),
     /** When each event line arrived (seconds; 0 for old lines), in the order of `events`. */
     times: (sessionId: string) => invoke<number[]>("agent_session_times", { sessionId }),
+    /**
+     * A part of a chat's lines with their times (PLAN-LIVE-VIEW step 2): the newest part, the part before line
+     * `before`, or (`from`) every line from there on. `from` in the answer is the first line's place (0: nothing older).
+     */
+    page: (sessionId: string, at: { before?: number; limit?: number; from?: number } = {}) =>
+      invoke<HistoryPage>("agent_session_page", { sessionId, ...at }),
     /** The sessions that changed a file, newest first (the project panel's Timeline). */
     fileHistory: (projectId: string, path: string) => invoke<FileTouch[]>("agent_file_history", { projectId, path }),
     start: (
