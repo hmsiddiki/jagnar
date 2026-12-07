@@ -611,8 +611,60 @@ impl Master {
                     "said": applied.said,
                 }))
             }
+            // Runner v2's start form (plan/v2/startform.rs): the plan's form, if any; the plan agent's question (the
+            // window asks it as it asks the v1 check); its answer taken as the form's proposals; the owner's one
+            // signature. A plan with no v2 rows answers {"plan": false} and the window shows nothing.
+            "plan_run_start_form" => {
+                use crate::plan::v2::{db as v2db, startform};
+                let Some(plan) = v2db::plan_find(&self.db, &pid, &s(args, "file")).map_err(|e| e.to_string())? else {
+                    return Ok(json!({"plan": false, "form": null}));
+                };
+                let form = startform::form(&self.db, plan.id).map_err(|e| e.to_string())?;
+                Ok(json!({"plan": true, "form": form}))
+            }
+            "plan_run_start_form_prompt" => {
+                let (plan_id, known) = self.start_form_plan(&pid, &s(args, "file"))?;
+                to(crate::plan::v2::startform::prompt(&self.db, plan_id, &known))
+            }
+            "plan_run_start_form_propose" => {
+                let (plan_id, known) = self.start_form_plan(&pid, &s(args, "file"))?;
+                to(crate::plan::v2::startform::take(&self.db, plan_id, &known, &s(args, "answer")))
+            }
+            "plan_run_start_form_sign" => {
+                use crate::plan::v2::startform::{self, Answer};
+                let (plan_id, _) = self.start_form_plan(&pid, &s(args, "file"))?;
+                let answers: Vec<Answer> =
+                    serde_json::from_value(args["answers"].clone()).map_err(|e| format!("The answers could not be read: {e}"))?;
+                // A secret's value goes to the credential store only.
+                to(startform::sign(&self.db, plan_id, &answers, &|project, name, value| {
+                    crate::secrets::set(project, name, value)
+                }))
+            }
             _ => Err(format!("This master does not know the command {cmd}.")),
         }
+    }
+
+    /// The v2 plan of `file` in the project and what the start form knows: the project folder, its secrets' names
+    /// (never their values) and its memory.
+    fn start_form_plan(
+        &self,
+        project_id: &str,
+        file: &str,
+    ) -> Result<(i64, crate::plan::v2::startform::Known), String> {
+        use crate::plan::env::RunEnv;
+        let plan = crate::plan::v2::db::plan_find(&self.db, project_id, file)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("{file} is not a runner v2 plan here."))?;
+        let root = std::path::PathBuf::from(projects::get(&self.db, project_id)?.path);
+        let memory = self.run_env(project_id)?.project_memory();
+        Ok((
+            plan.id,
+            crate::plan::v2::startform::Known {
+                root,
+                secrets: crate::secrets::names(project_id),
+                memory,
+            },
+        ))
     }
 }
 

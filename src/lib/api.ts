@@ -813,6 +813,21 @@ export const api = {
         "plan_run_check_settle",
         { projectId, file, answer, risky, mode, firstStep, apply },
       ),
+    /** Runner v2's start form for a plan file: `plan` false when the file is not a v2 plan (nothing to show). */
+    startForm: (projectId: string, file: string) =>
+      invoke<{ plan: boolean; form: import("$lib/plan/startForm").StartForm | null }>("plan_run_start_form", {
+        projectId,
+        file,
+      }),
+    /** The plan agent's question for the start form (the window asks it as it asks the check before a v1 run). */
+    startFormPrompt: (projectId: string, file: string) =>
+      invoke<string>("plan_run_start_form_prompt", { projectId, file }),
+    /** The plan agent's answer, taken by the core as the form's proposals. */
+    startFormPropose: (projectId: string, file: string, answer: string) =>
+      invoke<import("$lib/plan/startForm").StartForm>("plan_run_start_form_propose", { projectId, file, answer }),
+    /** Signs the form once; a given secret's value goes to the credential store only. */
+    startFormSign: (projectId: string, file: string, answers: import("$lib/plan/startForm").StartAnswer[]) =>
+      invoke<import("$lib/plan/startForm").StartForm>("plan_run_start_form_sign", { projectId, file, answers }),
   },
   agentConfig: {
     list: (provider: string, projectId: string | null) =>

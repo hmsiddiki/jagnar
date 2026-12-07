@@ -546,6 +546,33 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              COMMIT;",
         )?;
     }
+    if version < 21 {
+        // Runner v2 start form (plan/v2/startform.rs): what the check before the run proposes (grants, logins, secret
+        // names, checks) and the owner's one answer to each, signed once; a secret's value is never kept here.
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE v2_start_forms (
+                 plan_id INTEGER PRIMARY KEY REFERENCES v2_plans(id) ON DELETE CASCADE,
+                 status TEXT NOT NULL,
+                 proposed_at INTEGER NOT NULL,
+                 signed_at INTEGER
+             );
+             CREATE TABLE v2_start_items (
+                 id INTEGER PRIMARY KEY,
+                 plan_id INTEGER NOT NULL REFERENCES v2_plans(id) ON DELETE CASCADE,
+                 step_id INTEGER REFERENCES v2_steps(id) ON DELETE CASCADE,
+                 kind TEXT NOT NULL,
+                 body TEXT NOT NULL,
+                 why TEXT NOT NULL,
+                 source TEXT NOT NULL,
+                 answer TEXT NOT NULL DEFAULT '',
+                 answered_at INTEGER
+             );
+             CREATE INDEX v2_start_items_plan ON v2_start_items (plan_id);
+             PRAGMA user_version = 21;
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -568,7 +595,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 20);
+        assert_eq!(version, 21);
         migrate(&conn).unwrap();
         let tables: i64 = conn
             .query_row(

@@ -19,7 +19,7 @@ use super::db::{self, Res, Status, Step};
 use super::redproof::Changed;
 use super::kept::{self, Wait, Waited};
 use super::handover::{self, outcome_words};
-use super::{baseline, blockers, change, claims, doctor, grants, loopguard, redproof, review, static_scan, tools};
+use super::{baseline, blockers, change, claims, doctor, grants, loopguard, redproof, review, startform, static_scan, tools};
 use crate::agent::AgentEvent;
 use crate::plan::env::RunEnv;
 use crate::plan::runner::PauseMode;
@@ -339,6 +339,13 @@ impl<'a> Runner<'a> {
 
     /// The whole run.
     pub fn run(mut self, forward: &mut dyn FnMut(&AgentEvent)) -> Res<RunReport> {
+        // A proposed start form is answered once before the run: until it is signed the run does not start.
+        if let Some(why) = startform::waits(&self.db, self.plan_id)? {
+            self.line(None, startform::WAITS_EVENT, &why, json!({}))?;
+            self.report.status = "waiting".into();
+            self.report.message = why;
+            return Ok(self.report);
+        }
         db::run_start(&self.db, self.plan_id, &self.cfg.run_id)?;
         db::plan_set_status(&self.db, self.plan_id, "running")?;
         self.line(None, "run_started", "runner v2", json!({"root": self.cfg.root}))?;

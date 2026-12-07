@@ -21,6 +21,7 @@ pub mod redproof;
 pub mod review;
 pub mod run;
 pub mod slices;
+pub mod startform;
 pub mod static_scan;
 pub mod testcount;
 pub mod tools;

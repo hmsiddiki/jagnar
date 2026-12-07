@@ -39,6 +39,9 @@ pub const NOT_TAKEN_EVENT: &str = "plan_layer_not_taken";
 pub const SAME_EVENT: &str = "plan_rewrite_same";
 /// The plan's steps were checked and kept.
 pub const WRITTEN_EVENT: &str = "plan_steps_written";
+/// Who an Allowed line the planner wrote comes from: a proposal for the start form (`startform.rs`), never a grant
+/// before the owner signs it.
+pub const PROPOSED_BY: &str = "planner";
 
 /// The model's role when it reads a plan's steps for layers.
 pub const LAYERS_SYSTEM: &str = "You read a plan's steps for one thing, by their meaning: is each step a thin \
@@ -397,7 +400,7 @@ fn keep(db: &Db, plan_id: i64, steps: &[Proposed]) -> Result<Vec<Step>, String> 
                     target_kind: "words",
                     target: words,
                     action: "",
-                    granted_by: "plan",
+                    granted_by: PROPOSED_BY,
                     why: "Allowed line the planner proposed",
                 },
             )

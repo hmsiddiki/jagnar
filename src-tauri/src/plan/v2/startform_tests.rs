@@ -1,0 +1,472 @@
+//! The start form (V-1, V-13): the check before the run proposes structured grants, logins, secret names and checks
+//! (the code takes only what it can: the gate reads every grant, known secrets and steps with checks are not asked);
+//! the owner signs one form once; every answer is a row, a secret only in the credential store; nothing in it is asked
+//! again, and a proposed form holds the run until it is signed.
+
+use super::*;
+use crate::plan::runner::fake::{AgentReply, FakeEnv};
+use crate::plan::turn::{Controls, TurnSetup};
+use crate::plan::v2::db::NewStep;
+use crate::plan::v2::run::{run_plan, RunConfig};
+use crate::plan::v2::tools::RunTools;
+use std::sync::{Arc, Mutex};
+
+const MODEL: &str = "test-model";
+const SECRET: &str = "sk_test_value_never_kept";
+const PASSWORD: &str = "pw-never-kept-9";
+
+struct World {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+    db: Db,
+    plan: i64,
+    env: FakeEnv,
+    setup: TurnSetup,
+}
+
+fn world() -> World {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let db = Db::open_in_memory().unwrap();
+    let plan = db::plan_open(&db, "p1", "PLAN.md", "Theme release").unwrap().id;
+    let brief = db::Brief { goal: "Ship the new theme to the test site".into(), ..Default::default() };
+    db::plan_set_brief(&db, plan, &brief).unwrap();
+    World { _dir: dir, root, db, plan, env: FakeEnv::new(), setup: TurnSetup { provider: "codex".into(), ruled: true, ..Default::default() } }
+}
+
+fn step(w: &World, number: &str, title: &str, goal: &str) -> Step {
+    db::step_add(&w.db, w.plan, &NewStep { number: number.into(), title: title.into(), goal: goal.into(), ..Default::default() }).unwrap()
+}
+
+/// The plan as the planner left it: step 1 with an Allowed line (words, waiting for the form), step 2 that deploys,
+/// step 3 imported with a check no runner can run.
+fn plan(w: &World) -> (Step, Step, Step) {
+    let s1 = step(w, "1", "Restart the site's PHP", "php-fpm picks up the new settings");
+    db::check_add(&w.db, w.plan, Some(s1.id), "file", &json!({"path": "1.txt", "exists": true})).unwrap();
+    db::grant_add(
+        &w.db,
+        w.plan,
+        &NewGrant {
+            step_id: Some(s1.id),
+            target_kind: "words",
+            target: "restart php-fpm on basevm376",
+            action: "",
+            granted_by: slices::PROPOSED_BY,
+            why: "Allowed line the planner proposed",
+        },
+    )
+    .unwrap();
+    let s2 = step(w, "2", "Deploy the theme", "the theme is on basevm376 and the admin settings page shows it");
+    db::check_add(&w.db, w.plan, Some(s2.id), "command", &json!({"text": "`npm run build`", "command": "npm run build"})).unwrap();
+    let s3 = step(w, "3", "Settings page reads well", "the settings page explains every field");
+    db::check_add(&w.db, w.plan, Some(s3.id), "words", &json!({"text": "the page looks right"})).unwrap();
+    (s1, s2, s3)
+}
+
+fn known(w: &World) -> Known {
+    Known { root: w.root.clone(), secrets: vec!["DB_PASSWORD".into()], memory: vec!["The test site is scratch.test".into()] }
+}
+
+const ANSWER: &str = r#"Here is what the run needs:
+```json
+{"grants": [
+  {"step": "1", "kind": "service", "target": "php-fpm", "host": "basevm376", "action": "restart", "why": "the new settings"},
+  {"step": "2", "kind": "path", "target": "/var/www/site", "host": "basevm376", "action": "write", "why": "the theme is deployed there"},
+  {"step": "2", "kind": "path", "target": "src/theme", "action": "write", "why": "inside the project"},
+  {"step": "2", "kind": "repo", "target": "origin", "action": "rewrite", "why": "a clean history"},
+  {"step": "9", "kind": "host", "target": "othervm", "action": "write", "why": "no such step"},
+  {"step": "2", "kind": "spaceship", "target": "x", "action": "write", "why": "no such kind"}
+],
+"logins": [{"name": "shop_admin", "site": "scratch.test admin", "what": "the test admin login", "steps": ["2"], "why": "to see the settings page"}],
+"secrets": [
+  {"name": "STRIPE_TEST_KEY", "what": "the payment test key", "example": "sk_test_123", "steps": ["2"], "why": "payments in test mode"},
+  {"name": "DB_PASSWORD", "what": "the database password", "steps": []},
+  {"name": "bad name!", "what": "x"}
+],
+"checks": [
+  {"step": "3", "check": "`npm test` passes with at least 4 tests", "why": "the page's own tests"},
+  {"step": "1", "check": "`true`", "why": "step 1 has one"},
+  {"step": "3", "check": "it looks right", "why": "nothing to run"}
+]}
+```"#;
+
+/// The plan agent: answers `answer` (None: the model is down); every question is kept.
+fn planner(w: &World, answer: Option<&'static str>) -> Arc<Mutex<Vec<String>>> {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let kept = asked.clone();
+    w.env.set_agent(move |call| {
+        assert_eq!(call.mode, "plan", "the start form's plan agent is read-only");
+        kept.lock().unwrap().push(call.prompt.to_string());
+        match answer {
+            Some(a) => AgentReply { result: Some(a.into()), ..Default::default() },
+            None => AgentReply { result: Some("the model is down".into()), is_error: true, ..Default::default() },
+        }
+    });
+    asked
+}
+
+fn iv(w: &World) -> Interviewer<'_> {
+    Interviewer { db: &w.db, env: &w.env, setup: &w.setup, model: MODEL, reader: MODEL }
+}
+
+fn events(w: &World, name: &str) -> Vec<db::Event> {
+    db::timeline(&w.db, w.plan, 0).unwrap().into_iter().filter(|e| e.event == name).collect()
+}
+
+fn item<'a>(f: &'a Form, kind: &str, words: &str) -> &'a Item {
+    f.items.iter().find(|i| i.kind == kind && i.words.contains(words)).unwrap_or_else(|| panic!("no {kind} item \"{words}\": {:#?}", f.items))
+}
+
+fn yes(i: &Item) -> Answer {
+    Answer { id: i.id, answer: "yes".into(), values: BTreeMap::new() }
+}
+
+fn no(i: &Item) -> Answer {
+    Answer { id: i.id, answer: "no".into(), values: BTreeMap::new() }
+}
+
+fn given(i: &Item, values: &[(&str, &str)]) -> Answer {
+    Answer { id: i.id, answer: "given".into(), values: values.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() }
+}
+
+fn skip(i: &Item) -> Answer {
+    Answer { id: i.id, answer: "skip".into(), values: BTreeMap::new() }
+}
+
+type Store = Arc<Mutex<Vec<(String, String, String)>>>;
+
+fn store() -> (Store, impl Fn(&str, &str, &str) -> Result<(), String>) {
+    let kept: Store = Arc::new(Mutex::new(Vec::new()));
+    let k = kept.clone();
+    (kept, move |p: &str, n: &str, v: &str| {
+        k.lock().unwrap().push((p.into(), n.into(), v.into()));
+        Ok(())
+    })
+}
+
+/// Every text the database keeps, to prove a secret's value is nowhere in it.
+fn all_text(db: &Db) -> String {
+    let c = db.conn();
+    let mut out = String::new();
+    for (table, cols) in [
+        ("v2_grants", "target || ' ' || why"),
+        ("v2_facts", "text"),
+        ("v2_timeline", "reason || ' ' || data"),
+        ("v2_start_items", "body || ' ' || why || ' ' || answer"),
+        ("v2_checks", "spec"),
+    ] {
+        let mut st = c.prepare(&format!("SELECT {cols} FROM {table}")).unwrap();
+        for r in st.query_map([], |r| r.get::<_, String>(0)).unwrap() {
+            out.push_str(&r.unwrap());
+            out.push('\n');
+        }
+    }
+    out
+}
+
+#[test]
+fn the_plan_agent_reads_the_brief_every_open_step_and_what_is_known() {
+    let w = world();
+    plan(&w);
+    let asked = planner(&w, Some(ANSWER));
+    propose(&iv(&w), w.plan, &known(&w)).unwrap();
+    let asked = asked.lock().unwrap().clone();
+    assert_eq!(asked.len(), 1);
+    let p = &asked[0];
+    assert!(p.starts_with(SYSTEM), "{p}");
+    for want in [
+        "Goal: Ship the new theme to the test site",
+        "- 1. Restart the site's PHP",
+        "  Allowed: restart php-fpm on basevm376",
+        "- 2. Deploy the theme",
+        "- 3. Settings page reads well",
+        "Steps with no check the runner can run (propose one real check each): 3.",
+        "already has (names only; never asked again): DB_PASSWORD.",
+        "The test site is scratch.test",
+    ] {
+        assert!(p.contains(want), "{want} not in:\n{p}");
+    }
+}
+
+/// The proposals: structured grants read by the gate first, logins, secret names and checks; nothing is a grant yet.
+#[test]
+fn proposes_structured_grants_logins_secrets_and_checks_and_grants_nothing_yet() {
+    let w = world();
+    let (s1, s2, s3) = plan(&w);
+    planner(&w, Some(ANSWER));
+    let f = propose(&iv(&w), w.plan, &known(&w)).unwrap();
+    assert_eq!(f.status, "proposed");
+
+    // The step's Allowed line, read by code, and the plan agent's same grant are one item.
+    let restart = item(&f, "grant", "restart service php-fpm on basevm376");
+    assert_eq!((restart.source.as_str(), restart.step.as_str(), restart.steps.clone()), ("allowed", "1", vec!["1".to_string()]));
+    assert_eq!(f.items.iter().filter(|i| i.words.contains("php-fpm")).count(), 1, "{:#?}", f.items);
+    let deploy = item(&f, "grant", "write path /var/www/site on basevm376");
+    assert_eq!((deploy.step.as_str(), deploy.body["target_kind"].as_str(), deploy.body["host"].as_str()), ("2", Some("path"), Some("basevm376")));
+    // What no grant can open is shown, never asked.
+    let never = item(&f, "never", "rewrite repo origin");
+    assert!(never.words.contains("never during a run"), "{}", never.words);
+    // Inside the project: always allowed, not asked.
+    assert!(!f.items.iter().any(|i| i.words.contains("src/theme")), "{:#?}", f.items);
+    assert!(events(&w, ALLOWED_EVENT).iter().any(|e| e.reason.contains("src/theme")));
+    // A login: its user and password names; a secret by name; the one the project has is not asked.
+    let login = item(&f, "login", "scratch.test admin");
+    assert_eq!(login.secrets, vec!["SHOP_ADMIN_USER".to_string(), "SHOP_ADMIN_PASSWORD".to_string()]);
+    let secret = item(&f, "secret", "STRIPE_TEST_KEY");
+    assert_eq!((secret.secrets.clone(), secret.step_id), (vec!["STRIPE_TEST_KEY".to_string()], Some(s2.id)));
+    assert!(!f.items.iter().any(|i| i.secrets.contains(&"DB_PASSWORD".to_string())));
+    assert_eq!(events(&w, KNOWN_EVENT).len(), 1);
+    // A real check for the step that had none; not for a step with one, not one the runner cannot run.
+    let check = item(&f, "check", "step 3: Done when `npm test` passes with at least 4 tests");
+    assert_eq!((check.step_id, check.body["check_kind"].as_str()), (Some(s3.id), Some("tests")));
+    assert_eq!(f.items.iter().filter(|i| i.kind == "check").count(), 1);
+    // Each proposal the code did not take is named with why, in the timeline.
+    let not_taken: Vec<String> = events(&w, NOT_TAKEN_EVENT).into_iter().map(|e| e.reason).collect();
+    for why in ["the plan has no open step 9", "its kind is none the gate knows", "cannot be kept as a secret", "step 1 has a check already", "names nothing the runner can run"] {
+        assert!(not_taken.iter().any(|r| r.contains(why)), "{why}: {not_taken:#?}");
+    }
+    assert_eq!(events(&w, PROPOSED_EVENT).len(), 1);
+
+    // The form shows each step's parts.
+    let v3 = f.steps.iter().find(|s| s.number == "3").unwrap();
+    assert!(!v3.runnable);
+    assert_eq!(f.steps.iter().find(|s| s.number == "1").unwrap().allowed, vec!["restart php-fpm on basevm376".to_string()]);
+
+    // Nothing is a grant before the owner signs: the planner's Allowed line is not read as one by the gate.
+    let structured: Vec<Grant> = db::grants_for(&w.db, w.plan, Some(s1.id)).unwrap().into_iter().filter(|g| g.target_kind != "words").collect();
+    assert!(structured.is_empty(), "{structured:?}");
+    let mut gate = Gate::for_step(&w.db, w.plan, Some(s1.id), &w.root, &w.root.join("PLAN.md")).unwrap();
+    assert!(matches!(gate.command("ssh basevm376 'systemctl restart php-fpm'", None), Decision::Need(_)));
+    assert!(db::checks(&w.db, w.plan, Some(s3.id)).unwrap().iter().all(|c| c.kind == "words"));
+
+    // Proposed again before signing: the form is replaced, not added to.
+    let again = propose(&iv(&w), w.plan, &known(&w)).unwrap();
+    assert_eq!(again.items.len(), f.items.len());
+}
+
+#[test]
+fn an_answer_that_cannot_be_read_or_no_model_keeps_nothing() {
+    let w = world();
+    plan(&w);
+    planner(&w, Some("I think the run needs a few things, mostly access to the server."));
+    let err = propose(&iv(&w), w.plan, &known(&w)).unwrap_err();
+    assert!(err.contains("could not be read"), "{err}");
+    assert!(form(&w.db, w.plan).unwrap().is_none());
+    planner(&w, None);
+    let err = propose(&iv(&w), w.plan, &known(&w)).unwrap_err();
+    assert!(err.contains("nothing was kept"), "{err}");
+    assert!(form(&w.db, w.plan).unwrap().is_none());
+    assert_eq!(events(&w, UNREADABLE_EVENT).len(), 2);
+
+    // A form proposed before stays as it was when a later answer cannot be read.
+    planner(&w, Some(ANSWER));
+    let f = propose(&iv(&w), w.plan, &known(&w)).unwrap();
+    planner(&w, Some("no JSON here"));
+    assert!(propose(&iv(&w), w.plan, &known(&w)).is_err());
+    assert_eq!(form(&w.db, w.plan).unwrap().unwrap().items, f.items);
+}
+
+/// V-1 and the signature: every item answered or nothing is written; every answer a row; the secret only in the
+/// credential store; signed once.
+#[test]
+fn v1_signed_once_every_answer_is_a_row_and_a_secret_only_in_the_store() {
+    let w = world();
+    let (s1, _s2, s3) = plan(&w);
+    planner(&w, Some(ANSWER));
+    let f = propose(&iv(&w), w.plan, &known(&w)).unwrap();
+    let (restart, deploy) = (item(&f, "grant", "php-fpm"), item(&f, "grant", "/var/www/site"));
+    let (login, secret, check) = (item(&f, "login", "admin"), item(&f, "secret", "STRIPE"), item(&f, "check", "npm test"));
+    let (kept, put) = store();
+
+    // An item with no answer, or a given login with a part left empty: nothing is written.
+    let err = sign(&w.db, w.plan, &[yes(restart), no(deploy), skip(login), yes(check)], &put).unwrap_err();
+    assert!(err.contains("STRIPE_TEST_KEY") && err.contains("has no answer") && err.contains("nothing was written"), "{err}");
+    let err = sign(
+        &w.db,
+        w.plan,
+        &[yes(restart), no(deploy), given(login, &[("SHOP_ADMIN_USER", "tester")]), given(secret, &[("STRIPE_TEST_KEY", SECRET)]), yes(check)],
+        &put,
+    )
+    .unwrap_err();
+    assert!(err.contains("enter SHOP_ADMIN_PASSWORD"), "{err}");
+    let err = sign(&w.db, w.plan, &[Answer { id: restart.id, answer: "maybe".into(), values: BTreeMap::new() }], &put).unwrap_err();
+    assert!(err.contains("yes or no"), "{err}");
+    assert!(kept.lock().unwrap().is_empty());
+    assert!(!signed(&w.db, w.plan).unwrap());
+    assert!(db::grants_for(&w.db, w.plan, None).unwrap().is_empty());
+
+    let answers = [
+        yes(restart),
+        no(deploy),
+        given(login, &[("SHOP_ADMIN_USER", "tester"), ("SHOP_ADMIN_PASSWORD", PASSWORD)]),
+        given(secret, &[("STRIPE_TEST_KEY", SECRET)]),
+        yes(check),
+    ];
+    let signed_form = sign(&w.db, w.plan, &answers, &put).unwrap();
+    assert_eq!(signed_form.status, "signed");
+    assert!(signed_form.signed_at.is_some());
+    assert_eq!(item(&signed_form, "grant", "php-fpm").answer, "yes");
+    assert_eq!(item(&signed_form, "grant", "/var/www/site").answer, "no");
+
+    // The grant is a row for the whole plan (its whole kind), by the owner; the gate reads exactly it (V-1).
+    let g = db::grants_for(&w.db, w.plan, None).unwrap();
+    assert_eq!(g.len(), 1, "{g:?}");
+    assert_eq!((g[0].target_kind.as_str(), g[0].target.as_str(), g[0].action.as_str(), g[0].granted_by.as_str(), g[0].step_id), ("service", "php-fpm on basevm376", "restart", "owner", None));
+    let mut gate = Gate::for_step(&w.db, w.plan, Some(s1.id), &w.root, &w.root.join("PLAN.md")).unwrap();
+    assert!(gate.command("ssh basevm376 'systemctl restart php-fpm'", None).allowed());
+    assert!(gate.command("ssh basevm376 'sudo systemctl reload php8.3-fpm'", None).allowed(), "the whole kind");
+    let mut gate3 = Gate::for_step(&w.db, w.plan, Some(s3.id), &w.root, &w.root.join("PLAN.md")).unwrap();
+    assert!(gate3.command("ssh basevm376 'systemctl restart php-fpm'", None).allowed(), "for the whole plan");
+    assert!(!gate.command("rsync -az theme/ basevm376:/var/www/site/theme/", None).allowed(), "said no");
+
+    // The check is a row of its step.
+    assert!(db::checks(&w.db, w.plan, Some(s3.id)).unwrap().iter().any(|c| c.kind == "tests" && c.spec["command"] == "npm test" && c.spec["min"] == 4));
+
+    // The secrets went to the credential store only; their names are facts; their values are nowhere else.
+    let kept = kept.lock().unwrap().clone();
+    assert_eq!(
+        kept,
+        vec![
+            ("p1".to_string(), "SHOP_ADMIN_USER".to_string(), "tester".to_string()),
+            ("p1".into(), "SHOP_ADMIN_PASSWORD".into(), PASSWORD.into()),
+            ("p1".into(), "STRIPE_TEST_KEY".into(), SECRET.into()),
+        ]
+    );
+    let refs: Vec<String> = db::facts(&w.db, w.plan).unwrap().into_iter().filter(|f| f.kind == "secret-ref").map(|f| f.text).collect();
+    assert_eq!(refs.len(), 3, "{refs:?}");
+    assert!(refs.iter().any(|r| r.starts_with("STRIPE_TEST_KEY: the payment test key")), "{refs:?}");
+    let text = all_text(&w.db);
+    assert!(!text.contains(SECRET) && !text.contains(PASSWORD), "a secret's value reached the database");
+
+    // The timeline says what the owner signed.
+    let s = events(&w, SIGNED_EVENT);
+    assert_eq!(s.len(), 1);
+    assert_eq!(s[0].actor, "owner");
+    for want in ["granted: grant", "restart service php-fpm on basevm376", "said no to: write path /var/www/site on basevm376", "given: SHOP_ADMIN_USER, SHOP_ADMIN_PASSWORD, STRIPE_TEST_KEY", "checks added"] {
+        assert!(s[0].reason.contains(want), "{want}: {}", s[0].reason);
+    }
+
+    // Signed once: not again, and not proposed again.
+    let (_, put2) = store();
+    assert!(sign(&w.db, w.plan, &answers, &put2).unwrap_err().contains("signed already"));
+    assert!(prompt(&w.db, w.plan, &known(&w)).unwrap_err().contains("nothing in it is asked again"));
+    assert!(take(&w.db, w.plan, &known(&w), ANSWER).is_err());
+    assert_eq!(db::grants_for(&w.db, w.plan, None).unwrap().len(), 1);
+}
+
+#[test]
+fn a_secret_that_cannot_be_kept_signs_nothing() {
+    let w = world();
+    plan(&w);
+    planner(&w, Some(ANSWER));
+    let f = propose(&iv(&w), w.plan, &known(&w)).unwrap();
+    let answers: Vec<Answer> = f
+        .items
+        .iter()
+        .filter(|i| i.kind != "never")
+        .map(|i| match i.kind.as_str() {
+            "secret" => given(i, &[("STRIPE_TEST_KEY", SECRET)]),
+            "login" => skip(i),
+            _ => yes(i),
+        })
+        .collect();
+    let err = sign(&w.db, w.plan, &answers, &|_, _, _| Err("the store is locked".into())).unwrap_err();
+    assert!(err.contains("could not be kept") && err.contains("not signed"), "{err}");
+    assert!(!signed(&w.db, w.plan).unwrap());
+    assert!(db::grants_for(&w.db, w.plan, None).unwrap().is_empty());
+}
+
+fn tools(w: &World, s: &Step) -> RunTools {
+    RunTools::new(w.db.clone(), &w.root, "run-form-1", s.id, "session-form-1").unwrap()
+}
+
+fn blockers(w: &World) -> Vec<db::Blocker> {
+    db::blockers_open(&w.db, w.plan).unwrap()
+}
+
+/// V-13: what the form answered is never asked again; only something truly new is.
+#[test]
+fn v13_nothing_in_the_form_is_asked_again() {
+    let w = world();
+    let (_s1, s2, _s3) = plan(&w);
+    planner(&w, Some(ANSWER));
+    let f = propose(&iv(&w), w.plan, &known(&w)).unwrap();
+    let answers = [
+        yes(item(&f, "grant", "php-fpm")),
+        no(item(&f, "grant", "/var/www/site")),
+        skip(item(&f, "login", "admin")),
+        given(item(&f, "secret", "STRIPE"), &[("STRIPE_TEST_KEY", SECRET)]),
+        yes(item(&f, "check", "npm test")),
+    ];
+    let (_, put) = store();
+    sign(&w.db, w.plan, &answers, &put).unwrap();
+    let t = tools(&w, &s2);
+
+    // Granted: the same kind goes ahead with no question.
+    let r = t.run_tool("grant_request", &json!({"kind": "service", "target": "php-fpm", "host": "basevm376", "action": "restart", "why": "reload the settings"})).unwrap();
+    assert!(r.contains("Already allowed"), "{r}");
+    // Said no to: a folder under it is answered from the form, again and again, never an Inbox question.
+    for _ in 0..3 {
+        let err = t
+            .run_tool("grant_request", &json!({"kind": "path", "target": "/var/www/site/theme", "host": "basevm376", "action": "write", "why": "deploy"}))
+            .unwrap_err();
+        assert!(err.contains("said no to write path /var/www/site on basevm376 in the start form"), "{err}");
+    }
+    let err = t
+        .run_tool("step_blocked", &json!({"kind": "grant", "need": "deploy the theme", "tried": "rsync", "target_kind": "path", "target": "/var/www/site", "host": "basevm376", "action": "write"}))
+        .unwrap_err();
+    assert!(err.contains("not asked again"), "{err}");
+    // A secret given, and a login skipped: answered from the form.
+    let err = t.run_tool("step_blocked", &json!({"kind": "secret", "need": "the payment test key", "name": "STRIPE_TEST_KEY"})).unwrap_err();
+    assert!(err.contains("was given in the start form") && err.contains("$STRIPE_TEST_KEY"), "{err}");
+    let err = t.run_tool("step_blocked", &json!({"kind": "secret", "need": "the admin password", "name": "SHOP_ADMIN_PASSWORD"})).unwrap_err();
+    assert!(err.contains("chose not to give SHOP_ADMIN_PASSWORD"), "{err}");
+    assert!(blockers(&w).is_empty(), "nothing the form answered is asked: {:?}", blockers(&w));
+    assert_eq!(events(&w, ANSWERED_BEFORE_EVENT).len(), 6);
+
+    // Something truly new (a host the plan never named) is asked once, in the Inbox.
+    let r = t.run_tool("grant_request", &json!({"kind": "path", "target": "/srv/app", "host": "othervm", "action": "write", "why": "a new server"})).unwrap();
+    assert!(r.contains("Asked once"), "{r}");
+    assert_eq!(blockers(&w).len(), 1);
+}
+
+#[test]
+fn an_unsigned_form_holds_the_run_and_a_signed_one_lets_it_go() {
+    let w = world();
+    let s = step(&w, "1", "Write the file", "write 1.txt");
+    db::check_add(&w.db, w.plan, Some(s.id), "file", &json!({"path": "1.txt", "exists": true})).unwrap();
+    planner(&w, Some(r#"{"grants": [], "logins": [], "secrets": [], "checks": []}"#));
+    let f = propose(&iv(&w), w.plan, &known(&w)).unwrap();
+    assert!(f.items.is_empty());
+    assert!(waits(&w.db, w.plan).unwrap().is_some());
+
+    let worked = Arc::new(Mutex::new(0usize));
+    let (db, root, n, plan) = (w.db.clone(), w.root.clone(), worked.clone(), w.plan);
+    w.env.set_agent(move |call| {
+        if call.mode == "plan" {
+            return AgentReply { cost: Some(0.0), ..Default::default() };
+        }
+        *n.lock().unwrap() += 1;
+        let step = db::steps(&db, plan).unwrap().into_iter().find(|s| s.status == Status::Working).unwrap();
+        std::fs::write(root.join("1.txt"), "done").unwrap();
+        let t = RunTools::new(db.clone(), &root, "run-form-go", step.id, call.session_id).unwrap();
+        let _ = t.run_tool("step_ready", &json!({"summary": "wrote the file", "claims": [{"claim": "file written", "proof": "check"}]}));
+        AgentReply::default()
+    });
+    let run = |id: &str| {
+        let cfg = RunConfig::new(&w.root, &w.root.join("jagnar.db"), Path::new("/bin/jagnar"), id, MODEL);
+        run_plan(&w.db, w.plan, cfg, &w.env, &Controls::default(), &mut |_| {}).unwrap()
+    };
+    let r = run("run-form-wait");
+    assert_eq!(r.status, "waiting");
+    assert!(r.message.contains("start form is not signed"), "{}", r.message);
+    assert_eq!(*worked.lock().unwrap(), 0, "no step was worked");
+    assert_eq!(events(&w, WAITS_EVENT).len(), 1);
+    assert!(events(&w, "run_started").is_empty());
+
+    let (_, put) = store();
+    sign(&w.db, w.plan, &[], &put).unwrap();
+    assert!(waits(&w.db, w.plan).unwrap().is_none());
+    let r = run("run-form-go");
+    assert_eq!(r.done, vec!["1".to_string()], "{r:?}");
+}

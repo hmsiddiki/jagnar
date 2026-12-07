@@ -647,7 +647,8 @@ pub fn grants_from_words(text: &str) -> Vec<(String, String, String)> {
     out
 }
 
-/// Turns the plan's word grants (kept by the import) into structured ones, once each.
+/// Turns the plan's word grants (kept by the import) into structured ones, once each. An Allowed line the planner
+/// proposed is not a grant: only the start form makes it one, when the owner signs it.
 pub fn upgrade_word_grants(db: &Db, plan_id: i64) -> Res<usize> {
     let all = db::grants_for(db, plan_id, None)?;
     let mut steps_grants = Vec::new();
@@ -657,7 +658,7 @@ pub fn upgrade_word_grants(db: &Db, plan_id: i64) -> Res<usize> {
     let mut every: Vec<Grant> = all;
     every.extend(steps_grants);
     let mut added = 0;
-    for w in every.iter().filter(|g| g.target_kind == "words") {
+    for w in every.iter().filter(|g| g.target_kind == "words" && g.granted_by != super::slices::PROPOSED_BY) {
         for (kind, target, action) in grants_from_words(&w.target) {
             let exists = every.iter().any(|g| {
                 g.step_id == w.step_id && g.target_kind == kind && g.target == target && g.action == action

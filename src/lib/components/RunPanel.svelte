@@ -87,6 +87,7 @@
   import { budgetBelowFirstStep, finishedCost, planHistory, usualStepCost } from "$lib/plan/costs";
   import { jobType, type ModelStats } from "$lib/plan/routing";
   import { planner, defaultPlannerModel } from "$lib/stores/planner.svelte";
+  import StartForm from "./StartForm.svelte";
   import {
     finishEstimate,
     offersFinish,
@@ -1362,6 +1363,8 @@
         </p>
       {/if}
     </div>
+    <!-- Runner v2: the one start form of a v2 plan (shows nothing for any other plan). -->
+    <StartForm {project} {file} agentId={provider.id} model={checkUses} />
     {#if check}
       <div class="check-list">
         <strong>Before the run</strong>

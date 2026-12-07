@@ -1,0 +1,922 @@
+//! The start form (docs/RUNNER-V2.md section 9, "Granted (asked once, in the start form)", and section 3; PLAN-RUNNER-V2
+//! step 25). The check before the run (`preflight.rs`, kept for v1) for a v2 plan: it reads the brief and every open
+//! step and proposes what the run will need from the owner, so the owner answers **one form, once**, and the run then
+//! goes on alone.
+//!
+//! - **Proposed** (`propose`, or `prompt` + `take` when the window asks the agent itself). The plan agent (a read-only
+//!   planner session) proposes structured grants (target + action: paths outside the project, hosts with write access,
+//!   services to restart, databases, deploys), logins and secrets the steps cannot run without, and a real check for
+//!   each step that has none the runner can run (a v1 `Validate:` line that could not be read). The steps' own Allowed
+//!   lines (kept as the planner's words by `slices.rs`) are read into structured grants by code too. The code decides
+//!   what is shown: the gate reads every proposed grant first, and what it already allows is not asked (reading,
+//!   writing inside the project, read-only checks to the plan's hosts); what no grant can open during a run is shown
+//!   as such, never as a question; a secret or login the project already has is not asked; a check must be one the
+//!   runner can run, for a step that has none. An answer that cannot be read, or no model, keeps nothing (never
+//!   guessed). The proposals are rows in `v2_start_items`, never grants before the owner signs.
+//! - **Signed once** (`sign`). Every item has the owner's answer (yes or no; a login or secret given or skipped) or
+//!   nothing is written. Then every answer is a row: a grant in `v2_grants` (for the whole plan: an answer covers its
+//!   whole kind for the whole plan), a check in `v2_checks`, a secret's name as a `secret-ref` fact. A secret's value
+//!   goes to the credential store only (`put`), never the database, the timeline or a model. The form is signed once:
+//!   a change after that goes through the plan's chat.
+//! - **Nothing in it is asked again** (`answered_before`). A grant the owner said no to, or a secret given or skipped
+//!   in the form, is answered from the form when a step asks for it again (`grant_request`, `step_blocked`): no
+//!   Inbox question, the timeline says so. A proposed form that is not signed yet holds the run (`waits`).
+//!
+//! No counters anywhere.
+
+use super::change::CHECK_KINDS;
+use super::commands::{Action, Kind, Op};
+use super::db::{self, Grant, NewGrant, Res, Status, Step};
+use super::grants::{grants_from_words, Decision, Gate};
+use super::interview::{self, Interviewer};
+use super::slices;
+use super::view;
+use crate::store::{now, Db};
+use rusqlite::{params, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// The form was proposed (its items written, waiting for the owner).
+pub const PROPOSED_EVENT: &str = "start_form_proposed";
+/// A proposal the code did not take (an unknown step, a check the runner cannot run, a bad name), with why.
+pub const NOT_TAKEN_EVENT: &str = "start_form_not_taken";
+/// A proposed grant the gate already allows: not asked.
+pub const ALLOWED_EVENT: &str = "start_form_already_allowed";
+/// A secret or login the project already has: not asked.
+pub const KNOWN_EVENT: &str = "start_form_known";
+/// The plan agent's answer could not be read (or no model answered): nothing kept.
+pub const UNREADABLE_EVENT: &str = "start_form_unreadable";
+/// The owner signed the form.
+pub const SIGNED_EVENT: &str = "start_form_signed";
+/// A step asked again for something the form answered: answered from the form, no question.
+pub const ANSWERED_BEFORE_EVENT: &str = "start_form_answered_before";
+/// The run waits until the proposed form is signed.
+pub const WAITS_EVENT: &str = "run_waits_for_start_form";
+
+/// The kinds of item in the form. `never` is shown, never asked: no grant can open it during a run.
+pub const KINDS: &[&str] = &["grant", "login", "secret", "check", "never"];
+
+/// The plan agent's role when it proposes the start form (tests find its question by these words).
+pub const SYSTEM: &str = "You are the plan agent. Before an unattended run of a plan, read its brief and every open \
+step below (and the files they will change, read-only; change nothing) and propose what the run will need from the \
+owner, so the owner answers one start form once and is never asked again during the run. Propose: grants for what the \
+steps must do beyond the project folder (a path outside the project, a host they write to or deploy to, a service they \
+restart, a database they change, a program outside the project they run), each as a target and an action; logins and \
+secrets the steps cannot run without; and one real check for each step listed as having no check the runner can run. \
+Not a grant (always allowed): reading anything, writing inside the project, the project's own tests, builds and \
+scripts, read-only checks to hosts the plan names. A secret or login the project already has (listed below) is not \
+asked. Never guess: name only what a step clearly needs, and say why in plain words. Answer with JSON only: \
+{\"grants\": [{\"step\": \"<the step number, or empty for the whole plan>\", \"kind\": \"path | host | url | service | \
+database | repo | container | process | package | program\", \"target\": \"<the path, host, service, ...>\", \"host\": \
+\"<the machine it is on, when not this one>\", \"action\": \"read | run | write | restart | stop | deploy | delete\", \
+\"why\": \"...\"}], \"logins\": [{\"name\": \"<an environment name, for example SHOP_ADMIN>\", \"site\": \"<where it \
+signs in>\", \"what\": \"<what it is, in plain words>\", \"steps\": [\"<step number>\"], \"why\": \"...\"}], \"secrets\": \
+[{\"name\": \"<ENV_NAME>\", \"what\": \"<what it is, in plain words>\", \"example\": \"<an example, never a real value>\", \
+\"steps\": [\"<step number>\"], \"why\": \"...\"}], \"checks\": [{\"step\": \"<step number>\", \"check\": \"<one Done when \
+line: a command in backticks (a test command with at least <n> tests), GET <url> contains \\\"<text>\\\", or file \
+`<path>` exists>\", \"why\": \"...\"}]}, with empty lists when nothing is needed.";
+
+const MEMORY_TEXT: usize = 6000;
+
+fn e(err: rusqlite::Error) -> String {
+    err.to_string()
+}
+
+/// What is known when the form is proposed.
+#[derive(Clone, Debug, Default)]
+pub struct Known {
+    /// The project folder (or the copy): the gate reads every proposed grant against it.
+    pub root: PathBuf,
+    /// The names of the project's secrets (never their values).
+    pub secrets: Vec<String>,
+    /// The project memory, one line per entry.
+    pub memory: Vec<String>,
+}
+
+/// One item of the form, as the window shows it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Item {
+    pub id: i64,
+    /// grant / login / secret / check / never
+    pub kind: String,
+    /// The step it was proposed for ("" for the whole plan).
+    pub step: String,
+    /// Every step that needs it.
+    pub steps: Vec<String>,
+    /// What it is, in plain words.
+    pub words: String,
+    pub why: String,
+    /// allowed (the step's Allowed line) / planner
+    pub source: String,
+    pub body: Value,
+    /// The secret names the form asks a value for (a login: its user and password).
+    pub secrets: Vec<String>,
+    /// The owner's answer once signed: yes / no, given / skip ("" before; a never item has none).
+    pub answer: String,
+    #[serde(skip)]
+    pub step_id: Option<i64>,
+}
+
+/// A step as the form shows it: the parts the planner proposed (section 3).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepView {
+    pub number: String,
+    pub title: String,
+    pub goal: String,
+    pub requirements: Vec<String>,
+    pub design: String,
+    pub checks: Vec<String>,
+    pub allowed: Vec<String>,
+    /// Whether the step has a check the runner runs itself (else only eyes, or none yet).
+    pub runnable: bool,
+}
+
+/// The plan's start form.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Form {
+    pub plan_id: i64,
+    /// proposed / signed
+    pub status: String,
+    pub signed_at: Option<i64>,
+    pub items: Vec<Item>,
+    pub steps: Vec<StepView>,
+}
+
+/// The owner's answer to one item. `values` holds a given secret's value by its name, only on its way to the
+/// credential store (no Debug, so it is never printed).
+#[derive(Clone, Default, Deserialize)]
+pub struct Answer {
+    pub id: i64,
+    pub answer: String,
+    #[serde(default)]
+    pub values: BTreeMap<String, String>,
+}
+
+// --- reading the plan ------------------------------------------------------------------------------------------------
+
+/// The steps the run may still work (not done, dropped or archived), in the plan's order.
+fn open_steps(db: &Db, plan_id: i64) -> Res<Vec<Step>> {
+    Ok(db::steps(db, plan_id)?
+        .into_iter()
+        .filter(|s| !s.archived && !matches!(s.status, Status::Done | Status::Dropped))
+        .collect())
+}
+
+/// The step's Allowed lines the planner proposed (words, waiting for the form).
+fn allowed_words(db: &Db, plan_id: i64, step: &Step) -> Res<Vec<String>> {
+    Ok(db::grants_for(db, plan_id, Some(step.id))?
+        .into_iter()
+        .filter(|g| g.step_id == Some(step.id) && g.target_kind == "words")
+        .map(|g| g.target)
+        .collect())
+}
+
+/// Whether a step has a check the runner runs itself, or eyes only (the review list): either needs no new check.
+fn has_check(db: &Db, plan_id: i64, step: &Step) -> Res<(bool, bool)> {
+    let checks = db::checks(db, plan_id, Some(step.id))?;
+    let runnable = checks.iter().any(|c| CHECK_KINDS.contains(&c.kind.as_str()));
+    let eyes = checks.iter().any(|c| c.kind == "eyes");
+    Ok((runnable, eyes))
+}
+
+fn step_views(db: &Db, plan_id: i64) -> Res<Vec<StepView>> {
+    let mut out = Vec::new();
+    for s in open_steps(db, plan_id)? {
+        let checks = db::checks(db, plan_id, Some(s.id))?;
+        out.push(StepView {
+            number: s.number.clone(),
+            title: s.title.clone(),
+            goal: s.goal.clone(),
+            requirements: s.requirements.clone(),
+            design: s.design.clone(),
+            checks: checks.iter().map(view::check_words).collect(),
+            allowed: allowed_words(db, plan_id, &s)?,
+            runnable: checks.iter().any(|c| CHECK_KINDS.contains(&c.kind.as_str())),
+        });
+    }
+    Ok(out)
+}
+
+// --- the form's rows -------------------------------------------------------------------------------------------------
+
+fn status(db: &Db, plan_id: i64) -> Res<Option<(String, Option<i64>)>> {
+    db.conn()
+        .query_row("SELECT status, signed_at FROM v2_start_forms WHERE plan_id = ?1", [plan_id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .optional()
+}
+
+/// Whether the plan's start form was signed.
+pub fn signed(db: &Db, plan_id: i64) -> Res<bool> {
+    Ok(status(db, plan_id)?.is_some_and(|(s, _)| s == "signed"))
+}
+
+fn names_of(body: &Value) -> Vec<String> {
+    body["names"].as_array().map(|a| a.iter().filter_map(|n| n.as_str().map(str::to_string)).collect()).unwrap_or_default()
+}
+
+/// One row of `v2_start_items`: id, step id, kind, body, why, source, answer.
+type ItemRow = (i64, Option<i64>, String, String, String, String, String);
+
+fn items(db: &Db, plan_id: i64) -> Res<Vec<Item>> {
+    let rows: Vec<ItemRow> = {
+        let c = db.conn();
+        let mut st = c.prepare(
+            "SELECT id, step_id, kind, body, why, source, answer FROM v2_start_items WHERE plan_id = ?1 ORDER BY id",
+        )?;
+        st.query_map([plan_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))?
+            .collect::<Res<Vec<_>>>()?
+    };
+    let steps = db::steps(db, plan_id)?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, step_id, kind, body, why, source, answer)| {
+            let body: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+            let number = |sid: Option<i64>| steps.iter().find(|s| Some(s.id) == sid).map(|s| s.number.clone()).unwrap_or_default();
+            let all: Vec<String> =
+                body["steps"].as_array().map(|a| a.iter().filter_map(|n| n.as_str().map(str::to_string)).collect()).unwrap_or_default();
+            Item {
+                id,
+                step: number(step_id),
+                steps: all,
+                words: body["words"].as_str().unwrap_or_default().to_string(),
+                why,
+                source,
+                secrets: names_of(&body),
+                kind,
+                body,
+                answer,
+                step_id,
+            }
+        })
+        .collect())
+}
+
+/// The plan's start form, when one was proposed.
+pub fn form(db: &Db, plan_id: i64) -> Res<Option<Form>> {
+    let Some((status, signed_at)) = status(db, plan_id)? else { return Ok(None) };
+    Ok(Some(Form { plan_id, status, signed_at, items: items(db, plan_id)?, steps: step_views(db, plan_id)? }))
+}
+
+fn note(db: &Db, plan_id: i64, actor: &str, event: &str, reason: &str, data: Value) -> Result<(), String> {
+    db::timeline_add(db, plan_id, None, None, actor, event, reason, &data).map(|_| ()).map_err(e)
+}
+
+// --- proposing -------------------------------------------------------------------------------------------------------
+
+/// The plan agent's question: the brief, every open step with its parts, the steps that need a check, the secrets the
+/// project has (names only) and its memory. A signed form is not proposed again.
+pub fn prompt(db: &Db, plan_id: i64, known: &Known) -> Result<String, String> {
+    if signed(db, plan_id).map_err(e)? {
+        return Err("The start form was signed; nothing in it is asked again. A change goes through the plan's chat.".into());
+    }
+    let plan = db::plan_get(db, plan_id).map_err(e)?;
+    let steps = open_steps(db, plan_id).map_err(e)?;
+    if steps.is_empty() {
+        return Err("The plan has no open steps, so there is nothing for a start form.".into());
+    }
+    let brief = if plan.brief == db::Brief::default() {
+        "(none was agreed: the plan was imported)".to_string()
+    } else {
+        interview::brief_text(&plan.brief)
+    };
+    let mut lines = vec![format!("The plan: {} ({})", plan.title, plan.file), String::new(), "The brief:".into(), brief];
+    lines.extend([String::new(), "The open steps:".into()]);
+    let mut no_check = Vec::new();
+    for s in &steps {
+        lines.push(format!("- {}. {}", s.number, s.title));
+        if !s.goal.is_empty() {
+            lines.push(format!("  Goal: {}", s.goal));
+        }
+        for (i, r) in s.requirements.iter().enumerate() {
+            lines.push(format!("    {}. {r}", i + 1));
+        }
+        if !s.design.is_empty() {
+            lines.push(format!("  Design: {}", s.design));
+        }
+        for c in db::checks(db, plan_id, Some(s.id)).map_err(e)? {
+            lines.push(format!("  Done when: {}", view::check_words(&c)));
+        }
+        for a in allowed_words(db, plan_id, s).map_err(e)? {
+            lines.push(format!("  Allowed: {a}"));
+        }
+        lines.extend(s.details.iter().map(|d| format!("  {d}")));
+        if !s.needs.is_empty() {
+            lines.push(format!("  Needs: {}", s.needs.join(", ")));
+        }
+        let (runnable, eyes) = has_check(db, plan_id, s).map_err(e)?;
+        if !runnable && !eyes {
+            no_check.push(s.number.clone());
+        }
+    }
+    lines.push(String::new());
+    lines.push(if no_check.is_empty() {
+        "Steps with no check the runner can run: none.".to_string()
+    } else {
+        format!("Steps with no check the runner can run (propose one real check each): {}.", no_check.join(", "))
+    });
+    lines.push(if known.secrets.is_empty() {
+        "Secrets and logins the project already has: none.".to_string()
+    } else {
+        format!("Secrets and logins the project already has (names only; never asked again): {}.", known.secrets.join(", "))
+    });
+    if known.memory.is_empty() {
+        lines.push("The project memory is empty.".into());
+    } else {
+        let all = known.memory.iter().map(|l| format!("- {}", l.trim())).collect::<Vec<_>>().join("\n");
+        lines.push(format!("The project memory:\n{}", super::checks::tail(&all, MEMORY_TEXT)));
+    }
+    Ok(format!("{SYSTEM}\n\n{}", lines.join("\n")))
+}
+
+fn text(v: &Value, k: &str) -> String {
+    match &v[k] {
+        Value::String(s) => s.trim().to_string(),
+        Value::Number(n) => n.to_string(),
+        _ => String::new(),
+    }
+}
+
+fn list(v: &Value, k: &str) -> Vec<String> {
+    match &v[k] {
+        Value::Array(a) => a
+            .iter()
+            .filter_map(|n| match n {
+                Value::String(s) => Some(s.trim().to_string()),
+                Value::Number(n) => Some(n.to_string()),
+                _ => None,
+            })
+            .filter(|n| !n.is_empty())
+            .collect(),
+        Value::String(s) if !s.trim().is_empty() => vec![s.trim().to_string()],
+        _ => Vec::new(),
+    }
+}
+
+/// The plan agent's answer as its four lists. None when it cannot be read (no JSON object, or none of the lists).
+pub fn parse(answer: &str) -> Option<Value> {
+    let v = crate::plan::js::json_in(answer)?;
+    let lists = ["grants", "logins", "secrets", "checks"];
+    if !v.is_object() || !lists.iter().any(|k| v[*k].is_array()) {
+        return None;
+    }
+    Some(v)
+}
+
+/// One proposal the code took, before it is written.
+struct New {
+    kind: &'static str,
+    step_id: Option<i64>,
+    body: Value,
+    why: String,
+    source: &'static str,
+}
+
+/// "target on host" as the target and the host.
+fn split_on(t: &str) -> (String, Option<String>) {
+    match t.rsplit_once(" on ") {
+        Some((a, h)) if !a.trim().is_empty() && !h.trim().is_empty() => (a.trim().to_string(), Some(h.trim().to_string())),
+        _ => (t.trim().to_string(), None),
+    }
+}
+
+fn op_words(o: &Op) -> String {
+    o.to_string()
+}
+
+/// Adds a proposal, or the step to one that is already there (the same grant, login or secret).
+fn add(out: &mut Vec<New>, n: New, number: &str) {
+    let same = |a: &Value, b: &Value| a["key"] == b["key"];
+    if let Some(x) = out.iter_mut().find(|x| x.kind == n.kind && same(&x.body, &n.body)) {
+        if !number.is_empty() {
+            let steps = x.body["steps"].as_array_mut();
+            if let Some(steps) = steps
+                && !steps.iter().any(|s| s == number)
+            {
+                steps.push(json!(number));
+            }
+        }
+        return;
+    }
+    out.push(n);
+}
+
+struct Taking<'a> {
+    db: &'a Db,
+    plan_id: i64,
+    known: &'a Known,
+    plan_file: PathBuf,
+    steps: Vec<Step>,
+    out: Vec<New>,
+}
+
+impl Taking<'_> {
+    fn step(&self, number: &str) -> Option<&Step> {
+        self.steps.iter().find(|s| s.number == number)
+    }
+
+    fn not_taken(&self, what: &str, why: &str, data: Value) -> Result<(), String> {
+        note(self.db, self.plan_id, "runner", NOT_TAKEN_EVENT, &format!("{what} was not taken: {why}"), data)
+    }
+
+    /// A grant read from the step's Allowed words or proposed by the plan agent: the gate reads it first.
+    fn grant(&mut self, op: Op, number: &str, why: &str, source: &'static str) -> Result<(), String> {
+        let step_id = if number.is_empty() { None } else { self.step(number).map(|s| s.id) };
+        let words = op_words(&op);
+        let mut gate =
+            Gate::for_step(self.db, self.plan_id, step_id, &self.known.root, &self.plan_file).map_err(e)?;
+        let steps = if number.is_empty() { json!([]) } else { json!([number]) };
+        match gate.ops(std::slice::from_ref(&op), &words) {
+            Decision::Allow(w) => note(
+                self.db,
+                self.plan_id,
+                "runner",
+                ALLOWED_EVENT,
+                &format!("{words}: already allowed ({w}); not asked"),
+                json!({"words": words, "step": number}),
+            ),
+            Decision::Never(w) => {
+                let body = json!({"key": format!("never:{words}"), "words": format!("{words}: never during a run ({w}); you do it yourself"), "steps": steps});
+                add(&mut self.out, New { kind: "never", step_id, body, why: why.to_string(), source }, number);
+                Ok(())
+            }
+            Decision::Need(n) => {
+                let host = n.host.clone().unwrap_or_default();
+                let key = format!("{}|{}|{}|{}", n.kind, n.target, n.action, host.to_lowercase());
+                let body = json!({
+                    "key": key, "words": n.words(), "steps": steps,
+                    "target_kind": n.kind, "target": n.target, "action": n.action, "host": host,
+                });
+                add(&mut self.out, New { kind: "grant", step_id, body, why: why.to_string(), source }, number);
+                Ok(())
+            }
+        }
+    }
+
+    /// The step numbers a login or secret names: those in the plan. Err (with the unknown ones) when it names steps
+    /// and none of them is open.
+    fn numbers(&self, given: &[String]) -> Result<Vec<String>, String> {
+        let known: Vec<String> = given.iter().filter(|n| self.step(n).is_some()).cloned().collect();
+        if !given.is_empty() && known.is_empty() {
+            return Err(format!("the plan has no open step {}", given.join(", ")));
+        }
+        Ok(known)
+    }
+
+    fn secret_item(&mut self, kind: &'static str, names: Vec<String>, words: String, extra: Value, steps: Vec<String>, why: &str) {
+        let missing: Vec<String> = names.iter().filter(|n| !self.known.secrets.contains(n)).cloned().collect();
+        let step_id = steps.first().and_then(|n| self.step(n)).map(|s| s.id);
+        let mut body = json!({"key": format!("{kind}:{}", names.join(",")), "words": words, "steps": steps, "names": missing});
+        if let (Some(b), Some(x)) = (body.as_object_mut(), extra.as_object()) {
+            for (k, v) in x {
+                b.insert(k.clone(), v.clone());
+            }
+        }
+        let first = steps.first().cloned().unwrap_or_default();
+        add(&mut self.out, New { kind, step_id, body, why: why.to_string(), source: "planner" }, &first);
+    }
+}
+
+/// Reads the plan agent's answer and writes the form's proposals (the steps' own Allowed lines read by code too),
+/// replacing a form not yet signed. An answer that cannot be read keeps nothing.
+pub fn take(db: &Db, plan_id: i64, known: &Known, answer: &str) -> Result<Form, String> {
+    if signed(db, plan_id).map_err(e)? {
+        return Err("The start form was signed; nothing in it is asked again. A change goes through the plan's chat.".into());
+    }
+    let Some(raw) = parse(answer) else {
+        note(
+            db,
+            plan_id,
+            "runner",
+            UNREADABLE_EVENT,
+            "the plan agent's answer for the start form could not be read; nothing was kept",
+            json!({}),
+        )?;
+        return Err("The plan agent's answer for the start form could not be read, so nothing was kept or shown. Ask \
+                    for the start form again."
+            .into());
+    };
+    let plan = db::plan_get(db, plan_id).map_err(e)?;
+    let mut t = Taking {
+        db,
+        plan_id,
+        known,
+        plan_file: known.root.join(&plan.file),
+        steps: open_steps(db, plan_id).map_err(e)?,
+        out: Vec::new(),
+    };
+
+    // The steps' own Allowed lines, read by code; what it cannot read the plan agent was shown and proposes.
+    for s in t.steps.clone() {
+        for words in allowed_words(db, plan_id, &s).map_err(e)? {
+            for (kind, target, action) in grants_from_words(&words) {
+                let (target, host) = split_on(&target);
+                let (Some(kind), Some(action)) = (Kind::parse(&kind), Action::parse(&action)) else { continue };
+                t.grant(Op { kind, target, action, host }, &s.number, &format!("step {} Allowed: {words}", s.number), "allowed")?;
+            }
+        }
+    }
+
+    for g in raw["grants"].as_array().into_iter().flatten() {
+        let number = text(g, "step");
+        let what = format!("the grant \"{} {} {}\"", text(g, "action"), text(g, "kind"), text(g, "target"));
+        let kind = Kind::parse(&text(g, "kind"));
+        let action = Action::parse(&text(g, "action"));
+        let target = text(g, "target");
+        let why = text(g, "why");
+        let problem = if kind.is_none() {
+            Some("its kind is none the gate knows".to_string())
+        } else if action.is_none() {
+            Some("its action is none the gate knows".to_string())
+        } else if target.is_empty() {
+            Some("it names no target".to_string())
+        } else if !number.is_empty() && t.step(&number).is_none() {
+            Some(format!("the plan has no open step {number}"))
+        } else {
+            None
+        };
+        if let Some(p) = problem {
+            t.not_taken(&what, &p, g.clone())?;
+            continue;
+        }
+        let host = Some(text(g, "host")).filter(|h| !h.is_empty());
+        let (target, host) = match host {
+            Some(h) => (target, Some(h)),
+            None => split_on(&target),
+        };
+        t.grant(Op { kind: kind.unwrap(), target, action: action.unwrap(), host }, &number, &why, "planner")?;
+    }
+
+    for l in raw["logins"].as_array().into_iter().flatten() {
+        let name = text(l, "name").to_uppercase();
+        let what = format!("the login {name}");
+        let names = vec![format!("{name}_USER"), format!("{name}_PASSWORD")];
+        if name.is_empty() || !names.iter().all(|n| crate::secrets::valid_name(n)) {
+            t.not_taken(&what, "it has no name that can be kept as a secret", l.clone())?;
+            continue;
+        }
+        let steps = match t.numbers(&list(l, "steps")) {
+            Ok(s) => s,
+            Err(p) => {
+                t.not_taken(&what, &p, l.clone())?;
+                continue;
+            }
+        };
+        if names.iter().all(|n| known.secrets.contains(n)) {
+            note(db, plan_id, "runner", KNOWN_EVENT, &format!("{what}: the project has it already; not asked"), json!({"names": names}))?;
+            continue;
+        }
+        let site = text(l, "site");
+        let words = if site.is_empty() { format!("a login ({})", text(l, "what")) } else { format!("a login for {site}") };
+        t.secret_item("login", names, words, json!({"name": name, "site": site, "what": text(l, "what")}), steps, &text(l, "why"));
+    }
+
+    for s in raw["secrets"].as_array().into_iter().flatten() {
+        let name = text(s, "name");
+        let what = format!("the secret {name}");
+        if !crate::secrets::valid_name(&name) {
+            t.not_taken(&what, "its name cannot be kept as a secret", s.clone())?;
+            continue;
+        }
+        let steps = match t.numbers(&list(s, "steps")) {
+            Ok(x) => x,
+            Err(p) => {
+                t.not_taken(&what, &p, s.clone())?;
+                continue;
+            }
+        };
+        if known.secrets.contains(&name) {
+            note(db, plan_id, "runner", KNOWN_EVENT, &format!("{what}: the project has it already; not asked"), json!({"names": [name]}))?;
+            continue;
+        }
+        let about = text(s, "what");
+        let words = if about.is_empty() { name.clone() } else { format!("{name}: {about}") };
+        t.secret_item("secret", vec![name.clone()], words, json!({"name": name, "what": about, "example": text(s, "example")}), steps, &text(s, "why"));
+    }
+
+    for c in raw["checks"].as_array().into_iter().flatten() {
+        let number = text(c, "step");
+        let words = text(c, "check");
+        let what = format!("the check \"{words}\" for step {number}");
+        let Some(step) = t.step(&number).cloned() else {
+            t.not_taken(&what, &format!("the plan has no open step {number}"), c.clone())?;
+            continue;
+        };
+        let (runnable, eyes) = has_check(db, plan_id, &step).map_err(e)?;
+        if runnable || eyes {
+            t.not_taken(&what, &format!("step {number} has a check already"), c.clone())?;
+            continue;
+        }
+        let (kind, spec) = slices::check_of(&words);
+        if !CHECK_KINDS.contains(&kind.as_str()) {
+            t.not_taken(&what, "it names nothing the runner can run", c.clone())?;
+            continue;
+        }
+        let body = json!({"key": format!("check:{number}:{words}"), "words": format!("step {number}: Done when {words}"), "steps": [number], "check_kind": kind, "spec": spec});
+        add(&mut t.out, New { kind: "check", step_id: Some(step.id), body, why: text(c, "why"), source: "planner" }, &number);
+    }
+
+    // Written in one go, in place of a form not yet signed.
+    let out = t.out;
+    {
+        let c = db.conn();
+        c.execute("DELETE FROM v2_start_items WHERE plan_id = ?1", [plan_id]).map_err(e)?;
+        let at = now();
+        for n in &out {
+            c.execute(
+                "INSERT INTO v2_start_items (plan_id, step_id, kind, body, why, source) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![plan_id, n.step_id, n.kind, n.body.to_string(), n.why, n.source],
+            )
+            .map_err(e)?;
+        }
+        c.execute(
+            "INSERT INTO v2_start_forms (plan_id, status, proposed_at, signed_at) VALUES (?1, 'proposed', ?2, NULL)
+             ON CONFLICT (plan_id) DO UPDATE SET status = 'proposed', proposed_at = ?2, signed_at = NULL",
+            params![plan_id, at],
+        )
+        .map_err(e)?;
+    }
+    let said: Vec<String> = out.iter().map(|n| format!("{}: {}", n.kind, n.body["words"].as_str().unwrap_or(""))).collect();
+    note(
+        db,
+        plan_id,
+        "runner",
+        PROPOSED_EVENT,
+        &if said.is_empty() {
+            "the start form was proposed: nothing to ask; sign it to start".to_string()
+        } else {
+            format!("the start form was proposed: {}", said.join("; "))
+        },
+        json!({"items": said}),
+    )?;
+    form(db, plan_id).map_err(e)?.ok_or_else(|| "The start form was not kept.".to_string())
+}
+
+/// Proposes the start form: the plan agent (read-only) reads the brief and every open step; `take` keeps what the code
+/// can take. No model, or an answer that cannot be read, keeps nothing.
+pub fn propose(iv: &Interviewer, plan_id: i64, known: &Known) -> Result<Form, String> {
+    let p = prompt(iv.db, plan_id, known)?;
+    match interview::ask_plan_agent(iv, "", "Plan: the start form", &p) {
+        Ok(answer) => take(iv.db, plan_id, known, &answer),
+        Err(err) => {
+            note(
+                iv.db,
+                plan_id,
+                "runner",
+                UNREADABLE_EVENT,
+                &format!("no model answered for the start form ({err}); nothing was kept"),
+                json!({}),
+            )?;
+            Err(format!("The plan agent could not propose the start form: {err}; nothing was kept."))
+        }
+    }
+}
+
+// --- signing ---------------------------------------------------------------------------------------------------------
+
+fn answer_words(kind: &str) -> &'static str {
+    match kind {
+        "login" | "secret" => "given or skip",
+        _ => "yes or no",
+    }
+}
+
+/// Signs the form, once: every item has the owner's answer, or nothing is written. A given secret's value goes to
+/// `put(project, name, value)` (the credential store) and nowhere else. Then every answer is a row: a grant for the
+/// whole plan, a check for its step, a secret's name as a `secret-ref` fact; the timeline says what the owner signed.
+pub fn sign(
+    db: &Db,
+    plan_id: i64,
+    answers: &[Answer],
+    put: &dyn Fn(&str, &str, &str) -> Result<(), String>,
+) -> Result<Form, String> {
+    match status(db, plan_id).map_err(e)? {
+        None => return Err("No start form was proposed for this plan.".into()),
+        Some((s, _)) if s == "signed" => {
+            return Err("The start form was signed already; nothing in it is asked again. A change goes through the \
+                        plan's chat."
+                .into());
+        }
+        _ => {}
+    }
+    let all = items(db, plan_id).map_err(e)?;
+    let mut problems = Vec::new();
+    for a in answers {
+        if !all.iter().any(|i| i.id == a.id) {
+            problems.push(format!("item {} is not in this form", a.id));
+        }
+    }
+    let mut chosen: Vec<(&Item, String, Option<&Answer>)> = Vec::new();
+    for i in all.iter().filter(|i| i.kind != "never") {
+        let a = answers.iter().find(|a| a.id == i.id);
+        let given = a.map(|a| a.answer.trim().to_lowercase()).unwrap_or_default();
+        let ok = match i.kind.as_str() {
+            "login" | "secret" => given == "given" || given == "skip",
+            _ => given == "yes" || given == "no",
+        };
+        if !ok {
+            problems.push(format!("\"{}\" has no answer ({})", i.words, answer_words(&i.kind)));
+            continue;
+        }
+        if given == "given" {
+            let empty: Vec<&String> =
+                i.secrets.iter().filter(|n| a.and_then(|a| a.values.get(*n)).is_none_or(|v| v.is_empty())).collect();
+            if !empty.is_empty() {
+                problems.push(format!(
+                    "\"{}\": enter {}",
+                    i.words,
+                    empty.iter().map(|n| n.as_str()).collect::<Vec<_>>().join(" and ")
+                ));
+                continue;
+            }
+        }
+        chosen.push((i, given, a));
+    }
+    if !problems.is_empty() {
+        return Err(format!("The start form is not signed; nothing was written: {}.", problems.join("; ")));
+    }
+
+    // The secrets first, to the credential store only: when one cannot be kept, nothing else is written.
+    let plan = db::plan_get(db, plan_id).map_err(e)?;
+    for (i, given, a) in &chosen {
+        if given == "given"
+            && let Some(a) = a
+        {
+            for n in &i.secrets {
+                put(&plan.project_id, n, &a.values[n])
+                    .map_err(|err| format!("{n} could not be kept in the credential store ({err}); the form is not signed."))?;
+            }
+        }
+    }
+
+    let (mut granted, mut declined, mut given_names, mut skipped, mut checks) = (vec![], vec![], vec![], vec![], vec![]);
+    for (i, given, _) in &chosen {
+        let steps = if i.steps.is_empty() { String::new() } else { format!(" (step {})", i.steps.join(", ")) };
+        match (i.kind.as_str(), given.as_str()) {
+            ("grant", "yes") => {
+                let host = i.body["host"].as_str().unwrap_or_default();
+                let target = i.body["target"].as_str().unwrap_or_default();
+                let target = if host.is_empty() { target.to_string() } else { format!("{target} on {host}") };
+                let why = if i.why.is_empty() { format!("start form{steps}") } else { format!("start form{steps}: {}", i.why) };
+                let g = db::grant_add(
+                    db,
+                    plan_id,
+                    &NewGrant {
+                        step_id: None,
+                        target_kind: i.body["target_kind"].as_str().unwrap_or_default(),
+                        target: &target,
+                        action: i.body["action"].as_str().unwrap_or_default(),
+                        granted_by: "owner",
+                        why: &why,
+                    },
+                )
+                .map_err(e)?;
+                granted.push(format!("grant {}: {}", g.id, i.words));
+            }
+            ("grant", _) => declined.push(i.words.clone()),
+            ("check", "yes") => {
+                let kind = i.body["check_kind"].as_str().unwrap_or_default();
+                let c = db::check_add(db, plan_id, i.step_id, kind, &i.body["spec"]).map_err(e)?;
+                checks.push(format!("check {}: {}", c.id, i.words));
+            }
+            ("check", _) => declined.push(i.words.clone()),
+            (_, "given") => {
+                for n in &i.secrets {
+                    let about = i.body["what"].as_str().unwrap_or_default();
+                    let text = format!("{n}: {} (kept in the credential store; given in the start form)", if about.is_empty() { &i.words } else { about });
+                    db::fact_add(db, plan_id, i.step_id, "secret-ref", &text, "").map_err(e)?;
+                    given_names.push(n.clone());
+                }
+            }
+            _ => skipped.push(i.words.clone()),
+        }
+        db.conn()
+            .execute("UPDATE v2_start_items SET answer = ?2, answered_at = ?3 WHERE id = ?1", params![i.id, given, now()])
+            .map_err(e)?;
+    }
+    db.conn()
+        .execute("UPDATE v2_start_forms SET status = 'signed', signed_at = ?2 WHERE plan_id = ?1", params![plan_id, now()])
+        .map_err(e)?;
+    let mut said = Vec::new();
+    for (label, l) in [("granted", &granted), ("said no to", &declined), ("given", &given_names), ("skipped", &skipped), ("checks added", &checks)] {
+        if !l.is_empty() {
+            said.push(format!("{label}: {}", l.join(", ")));
+        }
+    }
+    note(
+        db,
+        plan_id,
+        "owner",
+        SIGNED_EVENT,
+        &if said.is_empty() { "the owner signed the start form".to_string() } else { format!("the owner signed the start form: {}", said.join("; ")) },
+        json!({"granted": granted, "declined": declined, "given": given_names, "skipped": skipped, "checks": checks}),
+    )?;
+    form(db, plan_id).map_err(e)?.ok_or_else(|| "The start form was not kept.".to_string())
+}
+
+// --- nothing in it is asked again --------------------------------------------------------------------------------------
+
+/// The run waits while a proposed form is not signed: what the owner reads. None when it is signed or there is none.
+pub fn waits(db: &Db, plan_id: i64) -> Res<Option<String>> {
+    Ok(status(db, plan_id)?.filter(|(s, _)| s == "proposed").map(|_| {
+        "The start form is not signed yet: answer it once in the window and the run goes on alone; nothing in it is \
+         asked again."
+            .to_string()
+    }))
+}
+
+/// A grant the owner said no to in the form that covers `op`: the words the asking step is answered with.
+pub fn declined_grant(db: &Db, plan_id: i64, root: &Path, plan_file: &Path, op: &Op) -> Res<Option<String>> {
+    if !signed(db, plan_id)? {
+        return Ok(None);
+    }
+    let no: Vec<Item> = items(db, plan_id)?.into_iter().filter(|i| i.kind == "grant" && i.answer == "no").collect();
+    let mut gate = Gate::new(root, plan_file);
+    gate.grants = no
+        .iter()
+        .map(|i| {
+            let host = i.body["host"].as_str().unwrap_or_default();
+            let target = i.body["target"].as_str().unwrap_or_default();
+            Grant {
+                id: i.id,
+                plan_id,
+                step_id: None,
+                target_kind: i.body["target_kind"].as_str().unwrap_or_default().to_string(),
+                target: if host.is_empty() { target.to_string() } else { format!("{target} on {host}") },
+                action: i.body["action"].as_str().unwrap_or_default().to_string(),
+                granted_by: "owner".into(),
+                why: String::new(),
+            }
+        })
+        .collect();
+    Ok(gate.grant_for(op).and_then(|g| no.iter().find(|i| i.id == g.id)).map(|i| {
+        format!(
+            "The owner said no to {} in the start form; it is not asked again. Do the step without it; when it cannot \
+             be done without it, write the handover with what is left and end your turn.",
+            i.words
+        )
+    }))
+}
+
+/// A secret (or a login's part) the form answered: given (it is in every step's environment) or skipped.
+pub fn secret_answered(db: &Db, plan_id: i64, name: &str) -> Res<Option<String>> {
+    if !signed(db, plan_id)? || name.is_empty() {
+        return Ok(None);
+    }
+    let found = items(db, plan_id)?
+        .into_iter()
+        .find(|i| matches!(i.kind.as_str(), "login" | "secret") && i.secrets.iter().any(|n| n == name));
+    Ok(found.map(|i| {
+        if i.answer == "given" {
+            format!(
+                "{name} was given in the start form: every step has it in its environment as ${name}. Use it; it is \
+                 not asked again."
+            )
+        } else {
+            format!(
+                "The owner chose not to give {name} in the start form; it is not asked again. Do the step without it; \
+                 when it cannot be done without it, write the handover with what is left and end your turn."
+            )
+        }
+    }))
+}
+
+/// What a blocker or grant request asks, when the form answered it already: the words the asking step is answered
+/// with, written to the timeline. None when the form did not answer it (then it is asked, as something new).
+pub fn answered_before(
+    db: &Db,
+    plan_id: i64,
+    step_id: Option<i64>,
+    run_id: Option<&str>,
+    root: &Path,
+    kind: &str,
+    detail: &Value,
+) -> Res<Option<String>> {
+    let found = match kind {
+        "grant" => {
+            let (Some(k), Some(a)) = (Kind::parse(&text(detail, "target_kind")), Action::parse(&text(detail, "action"))) else {
+                return Ok(None);
+            };
+            let host = Some(text(detail, "host")).filter(|h| !h.is_empty());
+            let op = Op { kind: k, target: text(detail, "target"), action: a, host };
+            let plan = db::plan_get(db, plan_id)?;
+            declined_grant(db, plan_id, root, &root.join(&plan.file), &op)?
+        }
+        "secret" => secret_answered(db, plan_id, &text(detail, "name"))?,
+        _ => None,
+    };
+    if let Some(w) = &found {
+        db::timeline_add(db, plan_id, run_id, step_id, "runner", ANSWERED_BEFORE_EVENT, w, &json!({"kind": kind, "detail": detail}))?;
+    }
+    Ok(found)
+}
+
+#[cfg(test)]
+#[path = "startform_tests.rs"]
+mod tests;

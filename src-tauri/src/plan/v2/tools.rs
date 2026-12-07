@@ -7,7 +7,7 @@ use super::checks::{self, Env};
 use super::commands::{Action, Kind, Op};
 use super::db::{self, Res};
 use super::grants::{Decision, Gate};
-use super::{blockers, claims, doctor, loopguard};
+use super::{blockers, claims, doctor, loopguard, startform};
 use super::view::check_words;
 use crate::mcp::{text_result, Tools};
 use crate::store::Db;
@@ -388,6 +388,13 @@ impl RunTools {
             }
             Decision::Need(n) => {
                 let need = n.words();
+                // Answered in the start form (the owner said no): answered from it, never asked again.
+                let asked = json!({"target_kind": n.kind, "target": n.target, "action": n.action, "host": n.host.clone().unwrap_or_default()});
+                if let Some(w) = startform::answered_before(&self.db, self.plan_id, Some(self.step_id), Some(&self.run_id), &self.root, "grant", &asked)
+                    .map_err(err)?
+                {
+                    return Err(w);
+                }
                 let open = db::blockers_open(&self.db, self.plan_id).map_err(err)?;
                 if let Some(b) = open.iter().find(|b| b.kind == "grant" && b.need == need) {
                     return Ok(format!(
@@ -480,6 +487,12 @@ impl RunTools {
         let detail = Value::Object(detail);
         if let Some(p) = blockers::problems(&kind, &detail) {
             return Err(p);
+        }
+        // A grant said no to, or a secret given or skipped, in the start form is answered from it: never asked again.
+        if let Some(w) = startform::answered_before(&self.db, self.plan_id, Some(self.step_id), Some(&self.run_id), &self.root, &kind, &detail)
+            .map_err(err)?
+        {
+            return Err(w);
         }
         let step = db::step_get(&self.db, self.step_id).map_err(err)?;
         let raise = blockers::Raise { kind: kind.clone(), need: need.clone(), tried: tried.clone(), detail, by: "agent".into() };

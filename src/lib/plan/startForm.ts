@@ -1,0 +1,190 @@
+/**
+ * Runner v2's start form (docs/RUNNER-V2.md section 9, "Granted (asked once, in the start form)"): what the check
+ * before the run proposes (grants, logins, secrets, checks), answered by the owner in one form and signed once. The
+ * core keeps the form (`plan/v2/startform.rs`); this file only shapes the owner's answers. A secret's value travels
+ * once to the core, which puts it in the credential store; nothing here keeps it.
+ */
+
+export type StartKind = "grant" | "login" | "secret" | "check" | "never";
+
+/** One item of the form, as the core sends it. */
+export interface StartItem {
+  id: number;
+  kind: StartKind;
+  /** The step it was proposed for ("" for the whole plan). */
+  step: string;
+  /** Every step that needs it. */
+  steps: string[];
+  /** What it is, in plain words. */
+  words: string;
+  why: string;
+  /** "allowed" (the step's Allowed line) or "planner". */
+  source: string;
+  body: Record<string, unknown>;
+  /** The secret names a value is asked for (a login: its user and password). */
+  secrets: string[];
+  /** The owner's answer once signed ("" before). */
+  answer: string;
+}
+
+/** A step as the form shows it: the parts the planner proposed. */
+export interface StartStep {
+  number: string;
+  title: string;
+  goal: string;
+  requirements: string[];
+  design: string;
+  checks: string[];
+  allowed: string[];
+  /** Whether the step has a check the runner runs itself. */
+  runnable: boolean;
+}
+
+export interface StartForm {
+  planId: number;
+  status: "proposed" | "signed";
+  signedAt: number | null;
+  items: StartItem[];
+  steps: StartStep[];
+}
+
+/** One answer for the core: yes / no for a grant or check, given / skip for a login or secret. */
+export interface StartAnswer {
+  id: number;
+  answer: Choice;
+  values: Record<string, string>;
+}
+
+export type Choice = "yes" | "no" | "given" | "skip";
+
+/** The owner's answers while the form is open: a choice per item and the values typed for a given secret. */
+export interface Draft {
+  choices: Record<number, Choice | undefined>;
+  values: Record<number, Record<string, string> | undefined>;
+}
+
+export const emptyDraft = (): Draft => ({ choices: {}, values: {} });
+
+/** The form's parts, in the order they are shown. */
+export const SECTIONS: { kind: StartKind; title: string; hint: string }[] = [
+  {
+    kind: "grant",
+    title: "What the run may do",
+    hint: "Each one covers its whole kind for the whole plan, so the run never asks about it again.",
+  },
+  { kind: "login", title: "Logins", hint: "Kept in this computer's credential store only; every step gets them." },
+  { kind: "secret", title: "Secrets", hint: "Kept in this computer's credential store only; every step gets them." },
+  { kind: "check", title: "Checks", hint: "A step had no check the runner can run; this is the one proposed." },
+  { kind: "never", title: "Never during a run", hint: "No answer can open these; the step leaves them to you." },
+];
+
+/** Whether the owner answers the item (a "never" item is only shown). */
+export function askable(item: StartItem): boolean {
+  return item.kind !== "never";
+}
+
+/** The answers an item offers, with their words. */
+export function choicesFor(kind: StartKind): [Choice, string][] {
+  switch (kind) {
+    case "grant":
+      return [
+        ["yes", "Allow"],
+        ["no", "No"],
+      ];
+    case "check":
+      return [
+        ["yes", "Use this check"],
+        ["no", "No"],
+      ];
+    case "login":
+    case "secret":
+      return [
+        ["given", "Enter it now"],
+        ["skip", "Do without it"],
+      ];
+    default:
+      return [];
+  }
+}
+
+/** The form's non-empty parts, each with its items. */
+export function sections(form: StartForm): { kind: StartKind; title: string; hint: string; items: StartItem[] }[] {
+  return SECTIONS.map((s) => ({ ...s, items: form.items.filter((i) => i.kind === s.kind) })).filter(
+    (s) => s.items.length > 0,
+  );
+}
+
+/** What is still left before the form can be signed, in plain words (empty: it can be signed). */
+export function missing(form: StartForm, draft: Draft): string[] {
+  const out: string[] = [];
+  for (const item of form.items.filter(askable)) {
+    const choice = draft.choices[item.id];
+    const offered = choicesFor(item.kind).map(([c]) => c);
+    if (!choice || !offered.includes(choice)) {
+      out.push(`"${item.words}": choose an answer`);
+      continue;
+    }
+    if (choice === "given") {
+      const empty = item.secrets.filter((n) => !draft.values[item.id]?.[n]);
+      if (empty.length) out.push(`"${item.words}": enter ${empty.join(" and ")}`);
+    }
+  }
+  return out;
+}
+
+/** The answers the core signs with: a value only for a given secret, and only the names it asks for. */
+export function toAnswers(form: StartForm, draft: Draft): StartAnswer[] {
+  return form.items.filter(askable).flatMap((item) => {
+    const answer = draft.choices[item.id];
+    if (!answer) return [];
+    const values: Record<string, string> = {};
+    if (answer === "given")
+      for (const n of item.secrets) {
+        const v = draft.values[item.id]?.[n];
+        if (v) values[n] = v;
+      }
+    return [{ id: item.id, answer, values }];
+  });
+}
+
+/** "Allow all": every grant and check not answered yet gets yes (logins and secrets stay the owner's). */
+export function allowAll(form: StartForm, draft: Draft): Draft {
+  const choices = { ...draft.choices };
+  for (const item of form.items)
+    if ((item.kind === "grant" || item.kind === "check") && !choices[item.id]) choices[item.id] = "yes";
+  return { ...draft, choices };
+}
+
+/** A draft with a typed value set (a new object, so the form sees the change). */
+export function withValue(draft: Draft, id: number, name: string, value: string): Draft {
+  return { ...draft, values: { ...draft.values, [id]: { ...draft.values[id], [name]: value } } };
+}
+
+/** A draft with a choice made; leaving "given" forgets the values typed for it. */
+export function withChoice(draft: Draft, id: number, choice: Choice): Draft {
+  const values = { ...draft.values };
+  if (choice !== "given") delete values[id];
+  return { choices: { ...draft.choices, [id]: choice }, values };
+}
+
+/** Steps the form shows as having no check the runner runs (they go to the owner's review list). */
+export function stepsWithoutCheck(form: StartForm): StartStep[] {
+  const proposed = new Set(form.items.filter((i) => i.kind === "check").flatMap((i) => i.steps));
+  return form.steps.filter((s) => !s.runnable && !proposed.has(s.number));
+}
+
+/** What a signed form says, in plain words. */
+export function signedLine(form: StartForm): string {
+  if (form.status !== "signed") return "";
+  const by = (a: string) => form.items.filter((i) => i.answer === a);
+  const parts: string[] = [];
+  const allowed = by("yes").filter((i) => i.kind === "grant");
+  const checks = by("yes").filter((i) => i.kind === "check");
+  if (allowed.length) parts.push(`allowed: ${allowed.map((i) => i.words).join("; ")}`);
+  if (by("no").length) parts.push(`not allowed: ${by("no").map((i) => i.words).join("; ")}`);
+  if (by("given").length) parts.push(`given: ${by("given").flatMap((i) => i.secrets).join(", ")}`);
+  if (by("skip").length) parts.push(`done without: ${by("skip").map((i) => i.words).join("; ")}`);
+  if (checks.length) parts.push(`checks added: ${checks.map((i) => i.words).join("; ")}`);
+  const head = "Start form signed; nothing in it is asked again";
+  return parts.length ? `${head}. ${parts.join(" · ")}` : `${head}.`;
+}

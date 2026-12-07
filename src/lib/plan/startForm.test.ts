@@ -1,0 +1,143 @@
+import { describe, expect, it } from "vitest";
+import {
+  allowAll,
+  askable,
+  choicesFor,
+  emptyDraft,
+  missing,
+  sections,
+  signedLine,
+  stepsWithoutCheck,
+  toAnswers,
+  withChoice,
+  withValue,
+  type StartForm,
+  type StartItem,
+} from "./startForm";
+
+function item(id: number, kind: StartItem["kind"], words: string, secrets: string[] = []): StartItem {
+  return { id, kind, step: "2", steps: ["2"], words, why: "", source: "planner", body: {}, secrets, answer: "" };
+}
+
+function form(): StartForm {
+  return {
+    planId: 1,
+    status: "proposed",
+    signedAt: null,
+    items: [
+      item(1, "grant", "restart service php-fpm on basevm376"),
+      item(2, "grant", "write path /var/www/site on basevm376"),
+      item(3, "login", "a login for scratch.test admin", ["SHOP_ADMIN_USER", "SHOP_ADMIN_PASSWORD"]),
+      item(4, "secret", "STRIPE_TEST_KEY: the payment test key", ["STRIPE_TEST_KEY"]),
+      { ...item(5, "check", "step 3: Done when `npm test` passes with at least 4 tests"), step: "3", steps: ["3"] },
+      item(6, "never", "rewrite repo origin: never during a run"),
+    ],
+    steps: [
+      {
+        number: "3",
+        title: "Settings page",
+        goal: "",
+        requirements: [],
+        design: "",
+        checks: ["the page looks right"],
+        allowed: [],
+        runnable: false,
+      },
+      {
+        number: "4",
+        title: "Help text",
+        goal: "",
+        requirements: [],
+        design: "",
+        checks: ["eyes: plain"],
+        allowed: [],
+        runnable: false,
+      },
+      {
+        number: "1",
+        title: "Restart",
+        goal: "",
+        requirements: [],
+        design: "",
+        checks: ["`true`"],
+        allowed: [],
+        runnable: true,
+      },
+    ],
+  };
+}
+
+describe("the start form", () => {
+  it("shows its parts in order and only the parts it has", () => {
+    const f = form();
+    expect(sections(f).map((s) => s.kind)).toEqual(["grant", "login", "secret", "check", "never"]);
+    f.items = f.items.filter((i) => i.kind === "grant");
+    expect(sections(f).map((s) => [s.kind, s.items.length])).toEqual([["grant", 2]]);
+  });
+
+  it("asks every item but a never item, with its own answers", () => {
+    expect(form().items.filter(askable).map((i) => i.id)).toEqual([1, 2, 3, 4, 5]);
+    expect(choicesFor("grant").map(([c]) => c)).toEqual(["yes", "no"]);
+    expect(choicesFor("secret").map(([c]) => c)).toEqual(["given", "skip"]);
+    expect(choicesFor("never")).toEqual([]);
+  });
+
+  it("names what is left before it can be signed", () => {
+    const f = form();
+    let d = emptyDraft();
+    expect(missing(f, d)).toHaveLength(5);
+    d = allowAll(f, d);
+    expect(d.choices).toEqual({ 1: "yes", 2: "yes", 5: "yes" });
+    d = withChoice(d, 2, "no");
+    d = withChoice(d, 3, "given");
+    d = withValue(d, 3, "SHOP_ADMIN_USER", "tester");
+    d = withChoice(d, 4, "skip");
+    expect(missing(f, d)).toEqual(['"a login for scratch.test admin": enter SHOP_ADMIN_PASSWORD']);
+    d = withValue(d, 3, "SHOP_ADMIN_PASSWORD", "pw");
+    expect(missing(f, d)).toEqual([]);
+    // "Allow all" never overrides an answer given.
+    expect(allowAll(f, d).choices[2]).toBe("no");
+    // An answer an item does not offer is no answer.
+    expect(missing(f, withChoice(d, 1, "given"))).toEqual(['"restart service php-fpm on basevm376": choose an answer']);
+  });
+
+  it("sends a value only for a given secret and only the names it asks for", () => {
+    const f = form();
+    let d = allowAll(f, emptyDraft());
+    d = withChoice(d, 3, "given");
+    d = withValue(d, 3, "SHOP_ADMIN_USER", "tester");
+    d = withValue(d, 3, "SHOP_ADMIN_PASSWORD", "pw");
+    d = withValue(d, 3, "OTHER", "not asked");
+    d = withChoice(d, 4, "given");
+    d = withValue(d, 4, "STRIPE_TEST_KEY", "sk");
+    d = withChoice(d, 4, "skip");
+    expect(toAnswers(f, d)).toEqual([
+      { id: 1, answer: "yes", values: {} },
+      { id: 2, answer: "yes", values: {} },
+      { id: 3, answer: "given", values: { SHOP_ADMIN_USER: "tester", SHOP_ADMIN_PASSWORD: "pw" } },
+      { id: 4, answer: "skip", values: {} },
+      { id: 5, answer: "yes", values: {} },
+    ]);
+    // Leaving "given" forgets what was typed.
+    expect(d.values[4]).toBeUndefined();
+  });
+
+  it("lists steps with no check the runner runs and none proposed", () => {
+    expect(stepsWithoutCheck(form()).map((s) => s.number)).toEqual(["4"]);
+  });
+
+  it("says what a signed form holds, never a secret's value", () => {
+    const f = form();
+    expect(signedLine(f)).toBe("");
+    f.status = "signed";
+    const answers: Record<number, string> = { 1: "yes", 2: "no", 3: "given", 4: "skip", 5: "yes" };
+    f.items = f.items.map((i) => ({ ...i, answer: answers[i.id] ?? "" }));
+    const line = signedLine(f);
+    expect(line).toContain("nothing in it is asked again");
+    expect(line).toContain("allowed: restart service php-fpm on basevm376");
+    expect(line).toContain("not allowed: write path /var/www/site on basevm376");
+    expect(line).toContain("given: SHOP_ADMIN_USER, SHOP_ADMIN_PASSWORD");
+    expect(line).toContain("done without: STRIPE_TEST_KEY");
+    expect(line).toContain("checks added: step 3");
+  });
+});
