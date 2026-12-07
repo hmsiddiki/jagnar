@@ -576,7 +576,11 @@ impl Relay {
             }
             Msg::Push { tokens, item } => {
                 let Some(id) = master_of.clone() else { return };
-                let pusher = self.pusher.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let pusher = self
+                    .pusher
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
                 let Some(pusher) = pusher else { return };
                 let tokens: Vec<String> = tokens
                     .into_iter()
@@ -1935,7 +1939,13 @@ mod tests {
         // No sender: nothing happens and the master's link stays.
         let (plain, _r) = start_test_relay(PING_EVERY, SILENT, MAX_QUEUED).unwrap();
         let (mut m0, _h0, _s0) = pair_up(&plain);
-        say(&mut m0, &Msg::Push { tokens: vec!["t".into()], item: "i".into() });
+        say(
+            &mut m0,
+            &Msg::Push {
+                tokens: vec!["t".into()],
+                item: "i".into(),
+            },
+        );
         assert!(next(&mut m0, 1).is_none());
 
         let (addr, relay) = start_test_relay(PING_EVERY, SILENT, MAX_QUEUED).unwrap();
@@ -1944,27 +1954,52 @@ mod tests {
         let (mut master, mut handler, _session) = pair_up(&addr);
         let settle = || std::thread::sleep(Duration::from_millis(300));
 
-        say(&mut handler, &Msg::Push { tokens: vec!["h".into()], item: "x".into() });
+        say(
+            &mut handler,
+            &Msg::Push {
+                tokens: vec!["h".into()],
+                item: "x".into(),
+            },
+        );
         settle();
         assert!(seen.lock().unwrap().is_empty(), "a handler cannot push");
 
         let mut tokens: Vec<String> = (0..15).map(|n| format!("tok{n}")).collect();
         tokens.insert(0, "bad token".into());
         tokens.insert(1, "x".repeat(600));
-        say(&mut master, &Msg::Push { tokens, item: "../etc".into() });
+        say(
+            &mut master,
+            &Msg::Push {
+                tokens,
+                item: "../etc".into(),
+            },
+        );
         settle();
         {
             let s = seen.lock().unwrap();
             assert_eq!(s.len(), PUSH_TOKENS_MAX);
             assert_eq!(s[0].0, "tok0");
-            assert!(s.iter().all(|(t, _, item)| t.starts_with("tok") && item.is_empty()));
+            assert!(
+                s.iter()
+                    .all(|(t, _, item)| t.starts_with("tok") && item.is_empty())
+            );
         }
         for _ in 1..PUSHES_PER_HOUR + 5 {
-            say(&mut master, &Msg::Push { tokens: vec!["tok0".into()], item: "item-1".into() });
+            say(
+                &mut master,
+                &Msg::Push {
+                    tokens: vec!["tok0".into()],
+                    item: "item-1".into(),
+                },
+            );
         }
         settle();
         let s = seen.lock().unwrap();
-        assert_eq!(s.len(), PUSH_TOKENS_MAX + PUSHES_PER_HOUR - 1, "the hour's share holds");
+        assert_eq!(
+            s.len(),
+            PUSH_TOKENS_MAX + PUSHES_PER_HOUR - 1,
+            "the hour's share holds"
+        );
         assert_eq!(s.last().unwrap().2, "item-1");
         drop(s);
         let _ = next(&mut master, 0);

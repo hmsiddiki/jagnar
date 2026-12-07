@@ -1606,7 +1606,11 @@ fn new_inbox_item(change: &Value) -> Option<crate::inbox::InboxItem> {
 
 /// Mobile step 11: whether a new Inbox item wakes the phones: the Notifications settings' choice of what is told
 /// and their quiet hours, at local minute `minute`. Desktop notifications turned off do not stop the phone's.
-fn push_wanted(s: &crate::notify::NotifySettings, item: &crate::inbox::InboxItem, minute: u16) -> bool {
+fn push_wanted(
+    s: &crate::notify::NotifySettings,
+    item: &crate::inbox::InboxItem,
+    minute: u16,
+) -> bool {
     let phone = crate::notify::NotifySettings {
         desktop: true,
         ..s.clone()

@@ -2007,11 +2007,13 @@ impl RelayMaster {
                 .collect()
         };
         let n = tokens.len();
-        if n == 0 || self.send(Msg::Push {
-            tokens,
-            item: item.to_string(),
-        })
-        .is_err()
+        if n == 0
+            || self
+                .send(Msg::Push {
+                    tokens,
+                    item: item.to_string(),
+                })
+                .is_err()
         {
             return 0;
         }
@@ -2389,7 +2391,10 @@ mod tests {
         assert!(kept.contains("tok-1:AbC_d.e"));
 
         assert_eq!(rm.push("item-7"), 1);
-        until("the relay sent the push", Box::new(|| !sent.lock().unwrap().is_empty()));
+        until(
+            "the relay sent the push",
+            Box::new(|| !sent.lock().unwrap().is_empty()),
+        );
         assert_eq!(
             sent.lock().unwrap()[0],
             (
@@ -2400,12 +2405,19 @@ mod tests {
         );
 
         // Not a token: ignored, the kept one stays.
-        c.send_line(&format!("{PUSH_LINE}bad token<script>")).unwrap();
+        c.send_line(&format!("{PUSH_LINE}bad token<script>"))
+            .unwrap();
         // A token Firebase no longer knows is forgotten after the push.
         c.send_line(&format!("{PUSH_LINE}gone-token")).unwrap();
-        until("the new token kept", Box::new(|| rm.push_tokens() == mine("gone-token")));
+        until(
+            "the new token kept",
+            Box::new(|| rm.push_tokens() == mine("gone-token")),
+        );
         assert_eq!(rm.push("item-8"), 1);
-        until("the gone token forgotten", Box::new(|| rm.push_tokens() == mine("")));
+        until(
+            "the gone token forgotten",
+            Box::new(|| rm.push_tokens() == mine("")),
+        );
         assert_eq!(rm.push("item-9"), 0);
 
         // An empty token line turns pushes off.

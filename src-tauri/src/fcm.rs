@@ -44,7 +44,9 @@ impl ServiceAccount {
         let a: Self = serde_json::from_str(text)
             .map_err(|_| "This is not a Firebase service-account key file.".to_string())?;
         if a.project_id.is_empty() || a.client_email.is_empty() || a.private_key.is_empty() {
-            return Err("The Firebase key file lacks project_id, client_email or private_key.".into());
+            return Err(
+                "The Firebase key file lacks project_id, client_email or private_key.".into(),
+            );
         }
         // Checked now, so a bad key stops the relay at its start and not at the first push.
         key_pair(&a.private_key)?;
@@ -139,7 +141,8 @@ pub fn read_answer(status: u16, body: &str) -> Sent {
     }
     let gone = status == 404
         || body.contains("UNREGISTERED")
-        || (status == 400 && body.contains("registration token is not a valid FCM registration token"));
+        || (status == 400
+            && body.contains("registration token is not a valid FCM registration token"));
     if gone {
         Sent::Gone
     } else {
@@ -267,7 +270,10 @@ mod tests {
         assert_eq!(read_answer(200, "{}"), Sent::Ok);
         assert_eq!(read_answer(404, ""), Sent::Gone);
         assert_eq!(
-            read_answer(400, r#"{"error":{"details":[{"errorCode":"UNREGISTERED"}]}}"#),
+            read_answer(
+                400,
+                r#"{"error":{"details":[{"errorCode":"UNREGISTERED"}]}}"#
+            ),
             Sent::Gone
         );
         assert_eq!(
@@ -300,7 +306,14 @@ mod tests {
         let _ = std::fs::create_dir_all(&dir);
         let key = dir.join("k.pem");
         let made = std::process::Command::new("openssl")
-            .args(["genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out"])
+            .args([
+                "genpkey",
+                "-algorithm",
+                "RSA",
+                "-pkeyopt",
+                "rsa_keygen_bits:2048",
+                "-out",
+            ])
             .arg(&key)
             .output();
         let Ok(out) = made else {
@@ -321,7 +334,11 @@ mod tests {
         let jwt = assertion(&a, 1_000).unwrap();
         let parts: Vec<&str> = jwt.split('.').collect();
         assert_eq!(parts.len(), 3);
-        let dec = |s: &str| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(s).unwrap();
+        let dec = |s: &str| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(s)
+                .unwrap()
+        };
         let claims: serde_json::Value = serde_json::from_slice(&dec(parts[1])).unwrap();
         assert_eq!(claims["iss"], "relay@p.iam");
         assert_eq!(claims["scope"], SCOPE);
