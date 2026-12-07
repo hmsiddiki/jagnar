@@ -335,6 +335,133 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              COMMIT;",
         )?;
     }
+    if version < 16 {
+        // Runner v2 (docs/RUNNER-V2.md): the plan lives here and its Markdown file is only a view. No reference to
+        // projects, as plan_data: a master's projects are not in this computer's list.
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE v2_plans (
+                 id INTEGER PRIMARY KEY,
+                 project_id TEXT NOT NULL,
+                 file TEXT NOT NULL,
+                 title TEXT NOT NULL,
+                 brief TEXT NOT NULL,
+                 status TEXT NOT NULL,
+                 md_hash TEXT NOT NULL DEFAULT '',
+                 created_at INTEGER NOT NULL,
+                 updated_at INTEGER NOT NULL,
+                 UNIQUE (project_id, file)
+             );
+             CREATE TABLE v2_steps (
+                 id INTEGER PRIMARY KEY,
+                 plan_id INTEGER NOT NULL REFERENCES v2_plans(id) ON DELETE CASCADE,
+                 number TEXT NOT NULL,
+                 title TEXT NOT NULL,
+                 section TEXT NOT NULL,
+                 note TEXT NOT NULL,
+                 status TEXT NOT NULL,
+                 goal TEXT NOT NULL,
+                 requirements TEXT NOT NULL,
+                 design TEXT NOT NULL,
+                 details TEXT NOT NULL,
+                 model TEXT NOT NULL,
+                 needs TEXT NOT NULL,
+                 parent_id INTEGER REFERENCES v2_steps(id) ON DELETE CASCADE,
+                 ord INTEGER NOT NULL,
+                 done_note TEXT NOT NULL,
+                 updated_at INTEGER NOT NULL,
+                 UNIQUE (plan_id, number)
+             );
+             CREATE TABLE v2_checks (
+                 id INTEGER PRIMARY KEY,
+                 plan_id INTEGER NOT NULL REFERENCES v2_plans(id) ON DELETE CASCADE,
+                 step_id INTEGER REFERENCES v2_steps(id) ON DELETE CASCADE,
+                 kind TEXT NOT NULL,
+                 spec TEXT NOT NULL,
+                 last_ok INTEGER,
+                 last_output TEXT NOT NULL DEFAULT '',
+                 last_run_at INTEGER
+             );
+             CREATE TABLE v2_grants (
+                 id INTEGER PRIMARY KEY,
+                 plan_id INTEGER NOT NULL REFERENCES v2_plans(id) ON DELETE CASCADE,
+                 step_id INTEGER REFERENCES v2_steps(id) ON DELETE CASCADE,
+                 target_kind TEXT NOT NULL,
+                 target TEXT NOT NULL,
+                 action TEXT NOT NULL,
+                 granted_by TEXT NOT NULL,
+                 why TEXT NOT NULL,
+                 created_at INTEGER NOT NULL
+             );
+             CREATE TABLE v2_runs (
+                 id TEXT PRIMARY KEY,
+                 plan_id INTEGER NOT NULL REFERENCES v2_plans(id) ON DELETE CASCADE,
+                 status TEXT NOT NULL,
+                 started_at INTEGER NOT NULL,
+                 ended_at INTEGER
+             );
+             CREATE TABLE v2_blockers (
+                 id INTEGER PRIMARY KEY,
+                 plan_id INTEGER NOT NULL REFERENCES v2_plans(id) ON DELETE CASCADE,
+                 step_id INTEGER REFERENCES v2_steps(id) ON DELETE CASCADE,
+                 kind TEXT NOT NULL,
+                 need TEXT NOT NULL,
+                 tried TEXT NOT NULL,
+                 answers TEXT NOT NULL,
+                 status TEXT NOT NULL,
+                 resolution TEXT NOT NULL DEFAULT '',
+                 inbox_id TEXT,
+                 created_at INTEGER NOT NULL,
+                 resolved_at INTEGER
+             );
+             CREATE TABLE v2_handovers (
+                 id INTEGER PRIMARY KEY,
+                 step_id INTEGER NOT NULL REFERENCES v2_steps(id) ON DELETE CASCADE,
+                 session_id TEXT NOT NULL,
+                 body TEXT NOT NULL,
+                 created_at INTEGER NOT NULL
+             );
+             CREATE TABLE v2_facts (
+                 id INTEGER PRIMARY KEY,
+                 plan_id INTEGER NOT NULL REFERENCES v2_plans(id) ON DELETE CASCADE,
+                 step_id INTEGER REFERENCES v2_steps(id) ON DELETE SET NULL,
+                 kind TEXT NOT NULL,
+                 text TEXT NOT NULL,
+                 for_step TEXT NOT NULL DEFAULT '',
+                 created_at INTEGER NOT NULL
+             );
+             CREATE TABLE v2_timeline (
+                 id INTEGER PRIMARY KEY,
+                 plan_id INTEGER NOT NULL REFERENCES v2_plans(id) ON DELETE CASCADE,
+                 run_id TEXT,
+                 step_id INTEGER REFERENCES v2_steps(id) ON DELETE SET NULL,
+                 at INTEGER NOT NULL,
+                 actor TEXT NOT NULL,
+                 event TEXT NOT NULL,
+                 reason TEXT NOT NULL,
+                 data TEXT NOT NULL
+             );
+             CREATE INDEX v2_timeline_plan ON v2_timeline (plan_id, id);
+             CREATE TABLE v2_attempts (
+                 id INTEGER PRIMARY KEY,
+                 step_id INTEGER NOT NULL REFERENCES v2_steps(id) ON DELETE CASCADE,
+                 run_id TEXT NOT NULL,
+                 try_no INTEGER NOT NULL,
+                 model TEXT NOT NULL,
+                 session_id TEXT NOT NULL,
+                 approach TEXT NOT NULL,
+                 fingerprint TEXT NOT NULL DEFAULT '',
+                 checks_before INTEGER NOT NULL,
+                 checks_after INTEGER,
+                 cost REAL NOT NULL DEFAULT 0,
+                 started_at INTEGER NOT NULL,
+                 ended_at INTEGER,
+                 outcome TEXT NOT NULL DEFAULT ''
+             );
+             PRAGMA user_version = 16;
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -357,7 +484,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 15);
+        assert_eq!(version, 16);
         migrate(&conn).unwrap();
         let tables: i64 = conn
             .query_row(

@@ -1,0 +1,953 @@
+//! The v2 tables (store.rs migration 16) as typed rows: plans with their brief, steps and sub-steps, checks, grants,
+//! runs, blockers, handovers, facts, the timeline and attempts. Everything the runner knows lives here; the plan's
+//! Markdown file is written from it (`view.rs`) and never read back during a run.
+
+use crate::store::{now, Db};
+use rusqlite::{params, Connection, OptionalExtension, Row};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub type Res<T> = rusqlite::Result<T>;
+
+/// The plan's fixed direction (docs/RUNNER-V2.md section 2). Only the owner changes it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Brief {
+    #[serde(default)]
+    pub goal: String,
+    /// Plan-level checks, in words as the owner agreed them; the runnable ones are `v2_checks` rows with no step.
+    #[serde(default)]
+    pub done_when: Vec<String>,
+    #[serde(default)]
+    pub design: Vec<Decision>,
+    #[serde(default)]
+    pub not_doing: Vec<String>,
+    #[serde(default)]
+    pub constraints: Vec<String>,
+}
+
+/// One agreed design decision and the reason for it, so later agents don't argue with it or route around it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Decision {
+    pub text: String,
+    #[serde(default)]
+    pub why: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Plan {
+    pub id: i64,
+    pub project_id: String,
+    pub file: String,
+    pub title: String,
+    pub brief: Brief,
+    pub status: String,
+    pub md_hash: String,
+}
+
+/// Step states. `SetAside` waits for something (a blocker, a step it needs); `Dropped` was removed by a plan change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Open,
+    Working,
+    Done,
+    SetAside,
+    Dropped,
+}
+
+impl Status {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Status::Open => "open",
+            Status::Working => "working",
+            Status::Done => "done",
+            Status::SetAside => "set_aside",
+            Status::Dropped => "dropped",
+        }
+    }
+
+    pub fn parse(s: &str) -> Status {
+        match s {
+            "working" => Status::Working,
+            "done" => Status::Done,
+            "set_aside" => Status::SetAside,
+            "dropped" => Status::Dropped,
+            _ => Status::Open,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Step {
+    pub id: i64,
+    pub plan_id: i64,
+    /// "12", "12a"; unique in the plan.
+    pub number: String,
+    pub title: String,
+    pub section: String,
+    /// The short note after the title, "(settings page)".
+    pub note: String,
+    pub status: Status,
+    pub goal: String,
+    /// The goal as numbered requirements, checked item by item by the spec review.
+    pub requirements: Vec<String>,
+    pub design: String,
+    /// Detail lines that are none of the typed parts (what to do, files), kept in order.
+    pub details: Vec<String>,
+    pub model: String,
+    pub needs: Vec<String>,
+    pub parent_id: Option<i64>,
+    pub ord: i64,
+    pub done_note: String,
+}
+
+/// What a new step is made from.
+#[derive(Clone, Debug, Default)]
+pub struct NewStep {
+    pub number: String,
+    pub title: String,
+    pub section: String,
+    pub note: String,
+    pub status: Option<Status>,
+    pub goal: String,
+    pub requirements: Vec<String>,
+    pub design: String,
+    pub details: Vec<String>,
+    pub model: String,
+    pub needs: Vec<String>,
+    pub parent_id: Option<i64>,
+    pub done_note: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Check {
+    pub id: i64,
+    pub plan_id: i64,
+    /// None: a plan-level Done-when check.
+    pub step_id: Option<i64>,
+    pub kind: String,
+    pub spec: Value,
+    pub last_ok: Option<bool>,
+    pub last_output: String,
+    pub last_run_at: Option<i64>,
+}
+
+/// One grant: a target (host, path, database, service, command) and an action (read, write, restart, deploy, …).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Grant {
+    pub id: i64,
+    pub plan_id: i64,
+    /// None: the whole plan.
+    pub step_id: Option<i64>,
+    pub target_kind: String,
+    pub target: String,
+    pub action: String,
+    pub granted_by: String,
+    pub why: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Blocker {
+    pub id: i64,
+    pub plan_id: i64,
+    pub step_id: Option<i64>,
+    pub kind: String,
+    pub need: String,
+    pub tried: String,
+    pub answers: Vec<String>,
+    pub status: String,
+    pub resolution: String,
+    pub inbox_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fact {
+    pub id: i64,
+    pub plan_id: i64,
+    pub step_id: Option<i64>,
+    /// finding / decision / promise / secret-ref
+    pub kind: String,
+    pub text: String,
+    /// For a promise: the step number it is aimed at.
+    pub for_step: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Event {
+    pub id: i64,
+    pub plan_id: i64,
+    pub run_id: Option<String>,
+    pub step_id: Option<i64>,
+    pub at: i64,
+    /// runner / agent / owner / doctor
+    pub actor: String,
+    pub event: String,
+    pub reason: String,
+    pub data: Value,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Attempt {
+    pub id: i64,
+    pub step_id: i64,
+    pub run_id: String,
+    pub try_no: i64,
+    pub model: String,
+    pub session_id: String,
+    pub approach: String,
+    pub fingerprint: String,
+    pub checks_before: i64,
+    pub checks_after: Option<i64>,
+    pub cost: f64,
+    pub started_at: i64,
+    pub ended_at: Option<i64>,
+    pub outcome: String,
+}
+
+fn json_list(v: &[String]) -> String {
+    serde_json::to_string(v).unwrap_or_else(|_| "[]".into())
+}
+
+fn list_from(s: String) -> Vec<String> {
+    serde_json::from_str(&s).unwrap_or_default()
+}
+
+// --- plans ---------------------------------------------------------------------------------------------------------
+
+fn plan_row(r: &Row) -> Res<Plan> {
+    let brief: String = r.get(4)?;
+    Ok(Plan {
+        id: r.get(0)?,
+        project_id: r.get(1)?,
+        file: r.get(2)?,
+        title: r.get(3)?,
+        brief: serde_json::from_str(&brief).unwrap_or_default(),
+        status: r.get(5)?,
+        md_hash: r.get(6)?,
+    })
+}
+
+const PLAN_COLS: &str = "id, project_id, file, title, brief, status, md_hash";
+
+/// The plan for this project and file, made when it doesn't exist yet. The title is kept when it does.
+pub fn plan_open(db: &Db, project_id: &str, file: &str, title: &str) -> Res<Plan> {
+    let c = db.conn();
+    let t = now();
+    c.execute(
+        "INSERT INTO v2_plans (project_id, file, title, brief, status, created_at, updated_at)
+         VALUES (?1, ?2, ?3, '{}', 'new', ?4, ?4)
+         ON CONFLICT (project_id, file) DO NOTHING",
+        params![project_id, file, title, t],
+    )?;
+    c.query_row(
+        &format!("SELECT {PLAN_COLS} FROM v2_plans WHERE project_id = ?1 AND file = ?2"),
+        params![project_id, file],
+        plan_row,
+    )
+}
+
+pub fn plan_find(db: &Db, project_id: &str, file: &str) -> Res<Option<Plan>> {
+    db.conn()
+        .query_row(
+            &format!("SELECT {PLAN_COLS} FROM v2_plans WHERE project_id = ?1 AND file = ?2"),
+            params![project_id, file],
+            plan_row,
+        )
+        .optional()
+}
+
+pub fn plan_get(db: &Db, id: i64) -> Res<Plan> {
+    db.conn()
+        .query_row(&format!("SELECT {PLAN_COLS} FROM v2_plans WHERE id = ?1"), [id], plan_row)
+}
+
+pub fn plan_set_brief(db: &Db, id: i64, brief: &Brief) -> Res<()> {
+    let s = serde_json::to_string(brief).unwrap_or_else(|_| "{}".into());
+    db.conn().execute(
+        "UPDATE v2_plans SET brief = ?2, updated_at = ?3 WHERE id = ?1",
+        params![id, s, now()],
+    )?;
+    Ok(())
+}
+
+pub fn plan_set_title(db: &Db, id: i64, title: &str) -> Res<()> {
+    db.conn().execute(
+        "UPDATE v2_plans SET title = ?2, updated_at = ?3 WHERE id = ?1",
+        params![id, title, now()],
+    )?;
+    Ok(())
+}
+
+pub fn plan_set_status(db: &Db, id: i64, status: &str) -> Res<()> {
+    db.conn().execute(
+        "UPDATE v2_plans SET status = ?2, updated_at = ?3 WHERE id = ?1",
+        params![id, status, now()],
+    )?;
+    Ok(())
+}
+
+/// The hash of the Markdown the runner last wrote, so an edit from outside is seen.
+pub fn plan_set_md_hash(db: &Db, id: i64, hash: &str) -> Res<()> {
+    db.conn()
+        .execute("UPDATE v2_plans SET md_hash = ?2 WHERE id = ?1", params![id, hash])?;
+    Ok(())
+}
+
+// --- steps ---------------------------------------------------------------------------------------------------------
+
+const STEP_COLS: &str = "id, plan_id, number, title, section, note, status, goal, requirements, design, details, \
+                         model, needs, parent_id, ord, done_note";
+
+fn step_row(r: &Row) -> Res<Step> {
+    Ok(Step {
+        id: r.get(0)?,
+        plan_id: r.get(1)?,
+        number: r.get(2)?,
+        title: r.get(3)?,
+        section: r.get(4)?,
+        note: r.get(5)?,
+        status: Status::parse(&r.get::<_, String>(6)?),
+        goal: r.get(7)?,
+        requirements: list_from(r.get(8)?),
+        design: r.get(9)?,
+        details: list_from(r.get(10)?),
+        model: r.get(11)?,
+        needs: list_from(r.get(12)?),
+        parent_id: r.get(13)?,
+        ord: r.get(14)?,
+        done_note: r.get(15)?,
+    })
+}
+
+/// Adds a step at the end of the plan (or of its section when `after` is given, right after that step).
+pub fn step_add(db: &Db, plan_id: i64, s: &NewStep) -> Res<Step> {
+    let c = db.conn();
+    let ord: i64 = c.query_row(
+        "SELECT COALESCE(MAX(ord), 0) + 10 FROM v2_steps WHERE plan_id = ?1",
+        [plan_id],
+        |r| r.get(0),
+    )?;
+    insert_step(&c, plan_id, s, ord)
+}
+
+/// Adds a step right after another one (sub-steps, steps added by a plan change). Later steps move down.
+pub fn step_add_after(db: &Db, plan_id: i64, after: i64, s: &NewStep) -> Res<Step> {
+    let c = db.conn();
+    let after_ord: i64 = c.query_row("SELECT ord FROM v2_steps WHERE id = ?1", [after], |r| r.get(0))?;
+    // Past every sub-step already under `after`, so 12a, 12b stay in order.
+    let last: i64 = c.query_row(
+        "SELECT COALESCE(MAX(ord), ?2) FROM v2_steps WHERE plan_id = ?1 AND (parent_id = ?3 OR id = ?3)",
+        params![plan_id, after_ord, after],
+        |r| r.get(0),
+    )?;
+    c.execute(
+        "UPDATE v2_steps SET ord = ord + 10 WHERE plan_id = ?1 AND ord > ?2",
+        params![plan_id, last],
+    )?;
+    insert_step(&c, plan_id, s, last + 10)
+}
+
+fn insert_step(c: &Connection, plan_id: i64, s: &NewStep, ord: i64) -> Res<Step> {
+    c.execute(
+        "INSERT INTO v2_steps (plan_id, number, title, section, note, status, goal, requirements, design, details,
+                               model, needs, parent_id, ord, done_note, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+        params![
+            plan_id,
+            s.number,
+            s.title,
+            s.section,
+            s.note,
+            s.status.unwrap_or(Status::Open).as_str(),
+            s.goal,
+            json_list(&s.requirements),
+            s.design,
+            json_list(&s.details),
+            s.model,
+            json_list(&s.needs),
+            s.parent_id,
+            ord,
+            s.done_note,
+            now()
+        ],
+    )?;
+    let id = c.last_insert_rowid();
+    c.query_row(&format!("SELECT {STEP_COLS} FROM v2_steps WHERE id = ?1"), [id], step_row)
+}
+
+/// Every step of the plan in plan order (sub-steps right after their parent).
+pub fn steps(db: &Db, plan_id: i64) -> Res<Vec<Step>> {
+    let c = db.conn();
+    let mut q = c.prepare(&format!("SELECT {STEP_COLS} FROM v2_steps WHERE plan_id = ?1 ORDER BY ord, id"))?;
+    let rows = q.query_map([plan_id], step_row)?;
+    rows.collect()
+}
+
+pub fn step_get(db: &Db, id: i64) -> Res<Step> {
+    db.conn()
+        .query_row(&format!("SELECT {STEP_COLS} FROM v2_steps WHERE id = ?1"), [id], step_row)
+}
+
+pub fn step_by_number(db: &Db, plan_id: i64, number: &str) -> Res<Option<Step>> {
+    db.conn()
+        .query_row(
+            &format!("SELECT {STEP_COLS} FROM v2_steps WHERE plan_id = ?1 AND number = ?2"),
+            params![plan_id, number],
+            step_row,
+        )
+        .optional()
+}
+
+pub fn step_set_status(db: &Db, id: i64, status: Status) -> Res<()> {
+    db.conn().execute(
+        "UPDATE v2_steps SET status = ?2, updated_at = ?3 WHERE id = ?1",
+        params![id, status.as_str(), now()],
+    )?;
+    Ok(())
+}
+
+pub fn step_set_done_note(db: &Db, id: i64, note: &str) -> Res<()> {
+    db.conn().execute(
+        "UPDATE v2_steps SET done_note = ?2, updated_at = ?3 WHERE id = ?1",
+        params![id, note, now()],
+    )?;
+    Ok(())
+}
+
+/// Replaces a step's contract parts (a plan change the owner confirmed). Number, place and status stay.
+pub fn step_update(db: &Db, id: i64, s: &NewStep) -> Res<()> {
+    db.conn().execute(
+        "UPDATE v2_steps SET title = ?2, section = ?3, note = ?4, goal = ?5, requirements = ?6, design = ?7,
+                             details = ?8, model = ?9, needs = ?10, updated_at = ?11
+         WHERE id = ?1",
+        params![
+            id,
+            s.title,
+            s.section,
+            s.note,
+            s.goal,
+            json_list(&s.requirements),
+            s.design,
+            json_list(&s.details),
+            s.model,
+            json_list(&s.needs),
+            now()
+        ],
+    )?;
+    Ok(())
+}
+
+// --- checks --------------------------------------------------------------------------------------------------------
+
+fn check_row(r: &Row) -> Res<Check> {
+    let spec: String = r.get(4)?;
+    Ok(Check {
+        id: r.get(0)?,
+        plan_id: r.get(1)?,
+        step_id: r.get(2)?,
+        kind: r.get(3)?,
+        spec: serde_json::from_str(&spec).unwrap_or(Value::Null),
+        last_ok: r.get::<_, Option<i64>>(5)?.map(|v| v != 0),
+        last_output: r.get(6)?,
+        last_run_at: r.get(7)?,
+    })
+}
+
+const CHECK_COLS: &str = "id, plan_id, step_id, kind, spec, last_ok, last_output, last_run_at";
+
+pub fn check_add(db: &Db, plan_id: i64, step_id: Option<i64>, kind: &str, spec: &Value) -> Res<Check> {
+    let c = db.conn();
+    c.execute(
+        "INSERT INTO v2_checks (plan_id, step_id, kind, spec) VALUES (?1, ?2, ?3, ?4)",
+        params![plan_id, step_id, kind, spec.to_string()],
+    )?;
+    let id = c.last_insert_rowid();
+    c.query_row(&format!("SELECT {CHECK_COLS} FROM v2_checks WHERE id = ?1"), [id], check_row)
+}
+
+/// A step's checks, or the plan-level ones with `None`.
+pub fn checks(db: &Db, plan_id: i64, step_id: Option<i64>) -> Res<Vec<Check>> {
+    let c = db.conn();
+    let mut q = c.prepare(&format!(
+        "SELECT {CHECK_COLS} FROM v2_checks WHERE plan_id = ?1 AND step_id IS ?2 ORDER BY id"
+    ))?;
+    let rows = q.query_map(params![plan_id, step_id], check_row)?;
+    rows.collect()
+}
+
+pub fn check_set_result(db: &Db, id: i64, ok: bool, output: &str) -> Res<()> {
+    db.conn().execute(
+        "UPDATE v2_checks SET last_ok = ?2, last_output = ?3, last_run_at = ?4 WHERE id = ?1",
+        params![id, ok as i64, output, now()],
+    )?;
+    Ok(())
+}
+
+pub fn check_remove(db: &Db, id: i64) -> Res<()> {
+    db.conn().execute("DELETE FROM v2_checks WHERE id = ?1", [id])?;
+    Ok(())
+}
+
+// --- grants --------------------------------------------------------------------------------------------------------
+
+fn grant_row(r: &Row) -> Res<Grant> {
+    Ok(Grant {
+        id: r.get(0)?,
+        plan_id: r.get(1)?,
+        step_id: r.get(2)?,
+        target_kind: r.get(3)?,
+        target: r.get(4)?,
+        action: r.get(5)?,
+        granted_by: r.get(6)?,
+        why: r.get(7)?,
+    })
+}
+
+pub struct NewGrant<'a> {
+    pub step_id: Option<i64>,
+    pub target_kind: &'a str,
+    pub target: &'a str,
+    pub action: &'a str,
+    pub granted_by: &'a str,
+    pub why: &'a str,
+}
+
+pub fn grant_add(db: &Db, plan_id: i64, g: &NewGrant) -> Res<Grant> {
+    let c = db.conn();
+    c.execute(
+        "INSERT INTO v2_grants (plan_id, step_id, target_kind, target, action, granted_by, why, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![plan_id, g.step_id, g.target_kind, g.target, g.action, g.granted_by, g.why, now()],
+    )?;
+    let id = c.last_insert_rowid();
+    c.query_row(
+        "SELECT id, plan_id, step_id, target_kind, target, action, granted_by, why FROM v2_grants WHERE id = ?1",
+        [id],
+        grant_row,
+    )
+}
+
+/// The grants that apply to a step: the plan's and the step's own. With `None`, the plan's only.
+pub fn grants_for(db: &Db, plan_id: i64, step_id: Option<i64>) -> Res<Vec<Grant>> {
+    let c = db.conn();
+    let mut q = c.prepare(
+        "SELECT id, plan_id, step_id, target_kind, target, action, granted_by, why FROM v2_grants
+         WHERE plan_id = ?1 AND (step_id IS NULL OR step_id IS ?2) ORDER BY id",
+    )?;
+    let rows = q.query_map(params![plan_id, step_id], grant_row)?;
+    rows.collect()
+}
+
+// --- runs ----------------------------------------------------------------------------------------------------------
+
+pub fn run_start(db: &Db, plan_id: i64, run_id: &str) -> Res<()> {
+    db.conn().execute(
+        "INSERT INTO v2_runs (id, plan_id, status, started_at) VALUES (?1, ?2, 'running', ?3)",
+        params![run_id, plan_id, now()],
+    )?;
+    Ok(())
+}
+
+pub fn run_end(db: &Db, run_id: &str, status: &str) -> Res<()> {
+    db.conn().execute(
+        "UPDATE v2_runs SET status = ?2, ended_at = ?3 WHERE id = ?1",
+        params![run_id, status, now()],
+    )?;
+    Ok(())
+}
+
+pub fn run_status(db: &Db, run_id: &str) -> Res<Option<String>> {
+    db.conn()
+        .query_row("SELECT status FROM v2_runs WHERE id = ?1", [run_id], |r| r.get(0))
+        .optional()
+}
+
+// --- blockers ------------------------------------------------------------------------------------------------------
+
+fn blocker_row(r: &Row) -> Res<Blocker> {
+    Ok(Blocker {
+        id: r.get(0)?,
+        plan_id: r.get(1)?,
+        step_id: r.get(2)?,
+        kind: r.get(3)?,
+        need: r.get(4)?,
+        tried: r.get(5)?,
+        answers: list_from(r.get(6)?),
+        status: r.get(7)?,
+        resolution: r.get(8)?,
+        inbox_id: r.get(9)?,
+    })
+}
+
+const BLOCKER_COLS: &str = "id, plan_id, step_id, kind, need, tried, answers, status, resolution, inbox_id";
+
+pub fn blocker_add(
+    db: &Db,
+    plan_id: i64,
+    step_id: Option<i64>,
+    kind: &str,
+    need: &str,
+    tried: &str,
+    answers: &[String],
+) -> Res<Blocker> {
+    let c = db.conn();
+    c.execute(
+        "INSERT INTO v2_blockers (plan_id, step_id, kind, need, tried, answers, status, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'open', ?7)",
+        params![plan_id, step_id, kind, need, tried, json_list(answers), now()],
+    )?;
+    let id = c.last_insert_rowid();
+    c.query_row(&format!("SELECT {BLOCKER_COLS} FROM v2_blockers WHERE id = ?1"), [id], blocker_row)
+}
+
+pub fn blocker_get(db: &Db, id: i64) -> Res<Blocker> {
+    db.conn()
+        .query_row(&format!("SELECT {BLOCKER_COLS} FROM v2_blockers WHERE id = ?1"), [id], blocker_row)
+}
+
+pub fn blockers_open(db: &Db, plan_id: i64) -> Res<Vec<Blocker>> {
+    let c = db.conn();
+    let mut q = c.prepare(&format!(
+        "SELECT {BLOCKER_COLS} FROM v2_blockers WHERE plan_id = ?1 AND status = 'open' ORDER BY id"
+    ))?;
+    let rows = q.query_map([plan_id], blocker_row)?;
+    rows.collect()
+}
+
+pub fn blocker_set_inbox(db: &Db, id: i64, inbox_id: &str) -> Res<()> {
+    db.conn()
+        .execute("UPDATE v2_blockers SET inbox_id = ?2 WHERE id = ?1", params![id, inbox_id])?;
+    Ok(())
+}
+
+/// Ends a blocker: `resolved` with what the owner's answer changed, or `dropped`.
+pub fn blocker_close(db: &Db, id: i64, status: &str, resolution: &str) -> Res<()> {
+    db.conn().execute(
+        "UPDATE v2_blockers SET status = ?2, resolution = ?3, resolved_at = ?4 WHERE id = ?1",
+        params![id, status, resolution, now()],
+    )?;
+    Ok(())
+}
+
+// --- handovers -----------------------------------------------------------------------------------------------------
+
+pub fn handover_add(db: &Db, step_id: i64, session_id: &str, body: &Value) -> Res<i64> {
+    let c = db.conn();
+    c.execute(
+        "INSERT INTO v2_handovers (step_id, session_id, body, created_at) VALUES (?1, ?2, ?3, ?4)",
+        params![step_id, session_id, body.to_string(), now()],
+    )?;
+    Ok(c.last_insert_rowid())
+}
+
+/// The newest handover of a step: (session id, body).
+pub fn handover_latest(db: &Db, step_id: i64) -> Res<Option<(String, Value)>> {
+    db.conn()
+        .query_row(
+            "SELECT session_id, body FROM v2_handovers WHERE step_id = ?1 ORDER BY id DESC LIMIT 1",
+            [step_id],
+            |r| {
+                let body: String = r.get(1)?;
+                Ok((r.get(0)?, serde_json::from_str(&body).unwrap_or(Value::Null)))
+            },
+        )
+        .optional()
+}
+
+// --- facts ---------------------------------------------------------------------------------------------------------
+
+fn fact_row(r: &Row) -> Res<Fact> {
+    Ok(Fact {
+        id: r.get(0)?,
+        plan_id: r.get(1)?,
+        step_id: r.get(2)?,
+        kind: r.get(3)?,
+        text: r.get(4)?,
+        for_step: r.get(5)?,
+        created_at: r.get(6)?,
+    })
+}
+
+const FACT_COLS: &str = "id, plan_id, step_id, kind, text, for_step, created_at";
+
+pub fn fact_add(db: &Db, plan_id: i64, step_id: Option<i64>, kind: &str, text: &str, for_step: &str) -> Res<Fact> {
+    let c = db.conn();
+    c.execute(
+        "INSERT INTO v2_facts (plan_id, step_id, kind, text, for_step, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![plan_id, step_id, kind, text, for_step, now()],
+    )?;
+    let id = c.last_insert_rowid();
+    c.query_row(&format!("SELECT {FACT_COLS} FROM v2_facts WHERE id = ?1"), [id], fact_row)
+}
+
+pub fn facts(db: &Db, plan_id: i64) -> Res<Vec<Fact>> {
+    let c = db.conn();
+    let mut q = c.prepare(&format!("SELECT {FACT_COLS} FROM v2_facts WHERE plan_id = ?1 ORDER BY id"))?;
+    let rows = q.query_map([plan_id], fact_row)?;
+    rows.collect()
+}
+
+/// Facts whose text holds every word of the query (case-insensitive), newest first.
+pub fn facts_search(db: &Db, plan_id: i64, query: &str) -> Res<Vec<Fact>> {
+    let words: Vec<String> = query.split_whitespace().map(|w| w.to_lowercase()).collect();
+    let mut all = facts(db, plan_id)?;
+    all.retain(|f| {
+        let t = f.text.to_lowercase();
+        words.iter().all(|w| t.contains(w.as_str()))
+    });
+    all.reverse();
+    Ok(all)
+}
+
+// --- timeline ------------------------------------------------------------------------------------------------------
+
+fn event_row(r: &Row) -> Res<Event> {
+    let data: String = r.get(8)?;
+    Ok(Event {
+        id: r.get(0)?,
+        plan_id: r.get(1)?,
+        run_id: r.get(2)?,
+        step_id: r.get(3)?,
+        at: r.get(4)?,
+        actor: r.get(5)?,
+        event: r.get(6)?,
+        reason: r.get(7)?,
+        data: serde_json::from_str(&data).unwrap_or(Value::Null),
+    })
+}
+
+const EVENT_COLS: &str = "id, plan_id, run_id, step_id, at, actor, event, reason, data";
+
+/// One line of the timeline: every state change has one, with who did it and why.
+pub fn timeline_add(
+    db: &Db,
+    plan_id: i64,
+    run_id: Option<&str>,
+    step_id: Option<i64>,
+    actor: &str,
+    event: &str,
+    reason: &str,
+    data: &Value,
+) -> Res<i64> {
+    let c = db.conn();
+    c.execute(
+        "INSERT INTO v2_timeline (plan_id, run_id, step_id, at, actor, event, reason, data)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![plan_id, run_id, step_id, now(), actor, event, reason, data.to_string()],
+    )?;
+    Ok(c.last_insert_rowid())
+}
+
+/// The plan's timeline after event `after_id` (0 = from the start), oldest first.
+pub fn timeline(db: &Db, plan_id: i64, after_id: i64) -> Res<Vec<Event>> {
+    let c = db.conn();
+    let mut q = c.prepare(&format!(
+        "SELECT {EVENT_COLS} FROM v2_timeline WHERE plan_id = ?1 AND id > ?2 ORDER BY id"
+    ))?;
+    let rows = q.query_map(params![plan_id, after_id], event_row)?;
+    rows.collect()
+}
+
+pub fn timeline_of_run(db: &Db, run_id: &str) -> Res<Vec<Event>> {
+    let c = db.conn();
+    let mut q = c.prepare(&format!("SELECT {EVENT_COLS} FROM v2_timeline WHERE run_id = ?1 ORDER BY id"))?;
+    let rows = q.query_map([run_id], event_row)?;
+    rows.collect()
+}
+
+// --- attempts ------------------------------------------------------------------------------------------------------
+
+fn attempt_row(r: &Row) -> Res<Attempt> {
+    Ok(Attempt {
+        id: r.get(0)?,
+        step_id: r.get(1)?,
+        run_id: r.get(2)?,
+        try_no: r.get(3)?,
+        model: r.get(4)?,
+        session_id: r.get(5)?,
+        approach: r.get(6)?,
+        fingerprint: r.get(7)?,
+        checks_before: r.get(8)?,
+        checks_after: r.get(9)?,
+        cost: r.get(10)?,
+        started_at: r.get(11)?,
+        ended_at: r.get(12)?,
+        outcome: r.get(13)?,
+    })
+}
+
+const ATTEMPT_COLS: &str = "id, step_id, run_id, try_no, model, session_id, approach, fingerprint, checks_before, \
+                            checks_after, cost, started_at, ended_at, outcome";
+
+/// Starts an attempt; its try number follows the step's earlier attempts (a record, never a limit).
+pub fn attempt_start(
+    db: &Db,
+    step_id: i64,
+    run_id: &str,
+    model: &str,
+    session_id: &str,
+    approach: &str,
+    checks_before: i64,
+) -> Res<Attempt> {
+    let c = db.conn();
+    let try_no: i64 = c.query_row(
+        "SELECT COUNT(*) + 1 FROM v2_attempts WHERE step_id = ?1",
+        [step_id],
+        |r| r.get(0),
+    )?;
+    c.execute(
+        "INSERT INTO v2_attempts (step_id, run_id, try_no, model, session_id, approach, checks_before, started_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![step_id, run_id, try_no, model, session_id, approach, checks_before, now()],
+    )?;
+    let id = c.last_insert_rowid();
+    c.query_row(&format!("SELECT {ATTEMPT_COLS} FROM v2_attempts WHERE id = ?1"), [id], attempt_row)
+}
+
+pub fn attempt_set_session(db: &Db, id: i64, session_id: &str) -> Res<()> {
+    db.conn()
+        .execute("UPDATE v2_attempts SET session_id = ?2 WHERE id = ?1", params![id, session_id])?;
+    Ok(())
+}
+
+pub fn attempt_finish(
+    db: &Db,
+    id: i64,
+    outcome: &str,
+    checks_after: i64,
+    fingerprint: &str,
+    cost: f64,
+) -> Res<()> {
+    db.conn().execute(
+        "UPDATE v2_attempts SET outcome = ?2, checks_after = ?3, fingerprint = ?4, cost = ?5, ended_at = ?6
+         WHERE id = ?1",
+        params![id, outcome, checks_after, fingerprint, cost, now()],
+    )?;
+    Ok(())
+}
+
+pub fn attempts(db: &Db, step_id: i64) -> Res<Vec<Attempt>> {
+    let c = db.conn();
+    let mut q = c.prepare(&format!("SELECT {ATTEMPT_COLS} FROM v2_attempts WHERE step_id = ?1 ORDER BY id"))?;
+    let rows = q.query_map([step_id], attempt_row)?;
+    rows.collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn step(number: &str, title: &str) -> NewStep {
+        NewStep {
+            number: number.into(),
+            title: title.into(),
+            section: "A".into(),
+            goal: format!("goal of {title}"),
+            requirements: vec!["one".into(), "two".into()],
+            needs: vec!["1".into()],
+            model: "claude-sonnet-5-5".into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_plan_is_made_once_per_project_and_file_and_keeps_its_brief() {
+        let db = Db::open_in_memory().unwrap();
+        let p = plan_open(&db, "proj", "PLAN.md", "Plan").unwrap();
+        let again = plan_open(&db, "proj", "PLAN.md", "Other title").unwrap();
+        assert_eq!(p.id, again.id);
+        assert_eq!(again.title, "Plan");
+        let brief = Brief {
+            goal: "Release tool".into(),
+            design: vec![Decision { text: "PHP under WNMP, no own server".into(), why: "owner tests PHP there".into() }],
+            ..Default::default()
+        };
+        plan_set_brief(&db, p.id, &brief).unwrap();
+        assert_eq!(plan_get(&db, p.id).unwrap().brief, brief);
+        assert!(plan_find(&db, "proj", "OTHER.md").unwrap().is_none());
+    }
+
+    #[test]
+    fn steps_keep_plan_order_and_sub_steps_go_right_after_their_parent() {
+        let db = Db::open_in_memory().unwrap();
+        let p = plan_open(&db, "proj", "PLAN.md", "Plan").unwrap();
+        let s1 = step_add(&db, p.id, &step("1", "first")).unwrap();
+        let s2 = step_add(&db, p.id, &step("2", "second")).unwrap();
+        let a = step_add_after(&db, p.id, s1.id, &NewStep { parent_id: Some(s1.id), ..step("1a", "sub a") }).unwrap();
+        step_add_after(&db, p.id, s1.id, &NewStep { parent_id: Some(s1.id), ..step("1b", "sub b") }).unwrap();
+        let order: Vec<String> = steps(&db, p.id).unwrap().into_iter().map(|s| s.number).collect();
+        assert_eq!(order, vec!["1", "1a", "1b", "2"]);
+        assert_eq!(a.parent_id, Some(s1.id));
+        assert_eq!(a.requirements, vec!["one", "two"]);
+        step_set_status(&db, s2.id, Status::SetAside).unwrap();
+        assert_eq!(step_by_number(&db, p.id, "2").unwrap().unwrap().status, Status::SetAside);
+    }
+
+    #[test]
+    fn checks_grants_blockers_facts_timeline_and_attempts_round_trip() {
+        let db = Db::open_in_memory().unwrap();
+        let p = plan_open(&db, "proj", "PLAN.md", "Plan").unwrap();
+        let s = step_add(&db, p.id, &step("1", "first")).unwrap();
+
+        let c = check_add(&db, p.id, Some(s.id), "tests", &json!({"command": "cargo test", "min": 3})).unwrap();
+        check_add(&db, p.id, None, "url", &json!({"url": "http://x.local"})).unwrap();
+        check_set_result(&db, c.id, true, "3 passed").unwrap();
+        let got = checks(&db, p.id, Some(s.id)).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].last_ok, Some(true));
+        assert_eq!(checks(&db, p.id, None).unwrap().len(), 1);
+
+        let g = NewGrant {
+            step_id: None,
+            target_kind: "host",
+            target: "basevm376",
+            action: "restart",
+            granted_by: "owner",
+            why: "start form",
+        };
+        grant_add(&db, p.id, &g).unwrap();
+        grant_add(&db, p.id, &NewGrant { step_id: Some(s.id), action: "write", ..g }).unwrap();
+        assert_eq!(grants_for(&db, p.id, Some(s.id)).unwrap().len(), 2);
+        assert_eq!(grants_for(&db, p.id, None).unwrap().len(), 1);
+
+        let b = blocker_add(&db, p.id, Some(s.id), "secret", "SMTP password", "", &["enter it".into()]).unwrap();
+        assert_eq!(blockers_open(&db, p.id).unwrap().len(), 1);
+        blocker_close(&db, b.id, "resolved", "stored in the credential store").unwrap();
+        assert!(blockers_open(&db, p.id).unwrap().is_empty());
+
+        fact_add(&db, p.id, Some(s.id), "finding", "The site admin is at /qadmin", "").unwrap();
+        fact_add(&db, p.id, None, "promise", "Wire the button", "3").unwrap();
+        assert_eq!(facts_search(&db, p.id, "ADMIN qadmin").unwrap().len(), 1);
+
+        run_start(&db, p.id, "run1").unwrap();
+        timeline_add(&db, p.id, Some("run1"), Some(s.id), "runner", "started", "first open step", &json!({})).unwrap();
+        let last = timeline_add(&db, p.id, Some("run1"), None, "owner", "granted", "", &json!({"g": 1})).unwrap();
+        assert_eq!(timeline_of_run(&db, "run1").unwrap().len(), 2);
+        assert_eq!(timeline(&db, p.id, last - 1).unwrap()[0].data, json!({"g": 1}));
+        run_end(&db, "run1", "finished").unwrap();
+        assert_eq!(run_status(&db, "run1").unwrap().as_deref(), Some("finished"));
+
+        let a1 = attempt_start(&db, s.id, "run1", "m", "", "first way", 0).unwrap();
+        attempt_finish(&db, a1.id, "not_yet", 1, "fp", 0.2).unwrap();
+        let a2 = attempt_start(&db, s.id, "run1", "m", "sess", "second way", 1).unwrap();
+        assert_eq!(a2.try_no, 2);
+        assert_eq!(attempts(&db, s.id).unwrap()[0].fingerprint, "fp");
+
+        handover_add(&db, s.id, "sess", &json!({"next_action": "write the form"})).unwrap();
+        let (sess, body) = handover_latest(&db, s.id).unwrap().unwrap();
+        assert_eq!(sess, "sess");
+        assert_eq!(body["next_action"], "write the form");
+    }
+
+    #[test]
+    fn deleting_a_plan_removes_its_rows() {
+        let db = Db::open_in_memory().unwrap();
+        let p = plan_open(&db, "proj", "PLAN.md", "Plan").unwrap();
+        let s = step_add(&db, p.id, &step("1", "first")).unwrap();
+        check_add(&db, p.id, Some(s.id), "file", &json!({"path": "a"})).unwrap();
+        db.conn().execute("DELETE FROM v2_plans WHERE id = ?1", [p.id]).unwrap();
+        let n: i64 = db.conn().query_row("SELECT COUNT(*) FROM v2_checks", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0);
+    }
+}

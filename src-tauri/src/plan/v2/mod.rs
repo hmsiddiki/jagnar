@@ -1,0 +1,5 @@
+//! Runner v2 (docs/RUNNER-V2.md, docs/PLAN-RUNNER-V2.md): the plan lives in the database and its Markdown file is
+//! only a view; each step is a contract the runner checks itself; agents report through runner tools; one grants
+//! table, one timeline per run. Built beside v1 (`run.rs`), which stays the default until the switch-over.
+
+pub mod db;
