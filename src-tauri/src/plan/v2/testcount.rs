@@ -29,7 +29,8 @@ pub fn plain(output: &str) -> String {
 }
 
 fn cargo(o: &str) -> Option<Count> {
-    static R: LazyLock<Regex> = LazyLock::new(|| re(r"test result: \w+\. (\d+) passed; (\d+) failed"));
+    static R: LazyLock<Regex> =
+        LazyLock::new(|| re(r"test result: \w+\. (\d+) passed; (\d+) failed"));
     let mut c = Count { ran: 0, failed: 0 };
     let mut any = false;
     for m in R.captures_iter(o) {
@@ -45,11 +46,18 @@ fn jest(o: &str) -> Option<Count> {
     let m = R.captures_iter(o).last()?;
     let parts = m.get(1).map(|x| x.as_str()).unwrap_or("");
     let get = |w: &str| -> u64 {
-        Regex::new(&format!(r"(\d+) {w}")).unwrap().captures(parts).map(|c| n(&c, 1)).unwrap_or(0)
+        Regex::new(&format!(r"(\d+) {w}"))
+            .unwrap()
+            .captures(parts)
+            .map(|c| n(&c, 1))
+            .unwrap_or(0)
     };
     let failed = get("failed");
     let passed = get("passed");
-    Some(Count { ran: passed + failed, failed })
+    Some(Count {
+        ran: passed + failed,
+        failed,
+    })
 }
 
 fn vitest(o: &str) -> Option<Count> {
@@ -57,11 +65,18 @@ fn vitest(o: &str) -> Option<Count> {
     let m = R.captures_iter(o).last()?;
     let parts = m.get(1).map(|x| x.as_str()).unwrap_or("");
     let get = |w: &str| -> u64 {
-        Regex::new(&format!(r"(\d+) {w}")).unwrap().captures(parts).map(|c| n(&c, 1)).unwrap_or(0)
+        Regex::new(&format!(r"(\d+) {w}"))
+            .unwrap()
+            .captures(parts)
+            .map(|c| n(&c, 1))
+            .unwrap_or(0)
     };
     let failed = get("failed");
     let passed = get("passed");
-    Some(Count { ran: passed + failed, failed })
+    Some(Count {
+        ran: passed + failed,
+        failed,
+    })
 }
 
 fn phpunit(o: &str) -> Option<Count> {
@@ -69,16 +84,26 @@ fn phpunit(o: &str) -> Option<Count> {
     static BAD: LazyLock<Regex> = LazyLock::new(|| re(r"Tests: (\d+), Assertions: \d+([^\n]*)"));
     static NONE: LazyLock<Regex> = LazyLock::new(|| re(r"No tests executed"));
     if let Some(m) = OK.captures_iter(o).last() {
-        return Some(Count { ran: n(&m, 1), failed: 0 });
+        return Some(Count {
+            ran: n(&m, 1),
+            failed: 0,
+        });
     }
     if let Some(m) = BAD.captures_iter(o).last() {
         let rest = m.get(2).map(|x| x.as_str()).unwrap_or("");
         let get = |w: &str| -> u64 {
-            Regex::new(&format!(r"{w}: (\d+)")).unwrap().captures(rest).map(|c| n(&c, 1)).unwrap_or(0)
+            Regex::new(&format!(r"{w}: (\d+)"))
+                .unwrap()
+                .captures(rest)
+                .map(|c| n(&c, 1))
+                .unwrap_or(0)
         };
         let skipped = get("Skipped") + get("Incomplete");
         let total = n(&m, 1);
-        return Some(Count { ran: total.saturating_sub(skipped), failed: get("Failures") + get("Errors") });
+        return Some(Count {
+            ran: total.saturating_sub(skipped),
+            failed: get("Failures") + get("Errors"),
+        });
     }
     NONE.is_match(o).then_some(Count { ran: 0, failed: 0 })
 }
@@ -90,21 +115,32 @@ fn pytest(o: &str) -> Option<Count> {
     if let Some(m) = SUM.captures_iter(o).last() {
         let parts = m.get(1).map(|x| x.as_str()).unwrap_or("");
         let get = |w: &str| -> u64 {
-            Regex::new(&format!(r"(\d+) {w}\b")).unwrap().captures(parts).map(|c| n(&c, 1)).unwrap_or(0)
+            Regex::new(&format!(r"(\d+) {w}\b"))
+                .unwrap()
+                .captures(parts)
+                .map(|c| n(&c, 1))
+                .unwrap_or(0)
         };
         let failed = get("failed") + get("errors?");
         let passed = get("passed") + get("xfailed") + get("xpassed");
-        return Some(Count { ran: passed + failed, failed });
+        return Some(Count {
+            ran: passed + failed,
+            failed,
+        });
     }
     NONE.is_match(o).then_some(Count { ran: 0, failed: 0 })
 }
 
 fn flutter(o: &str) -> Option<Count> {
     static R: LazyLock<Regex> = LazyLock::new(|| re(r"\d\d:\d\d \+(\d+)(?: ~\d+)?(?: -(\d+))?: "));
-    static NONE: LazyLock<Regex> = LazyLock::new(|| re(r"No tests? (?:ran|were found)|Test directory .* not found"));
+    static NONE: LazyLock<Regex> =
+        LazyLock::new(|| re(r"No tests? (?:ran|were found)|Test directory .* not found"));
     if let Some(m) = R.captures_iter(o).last() {
         let failed = n(&m, 2);
-        return Some(Count { ran: n(&m, 1) + failed, failed });
+        return Some(Count {
+            ran: n(&m, 1) + failed,
+            failed,
+        });
     }
     NONE.is_match(o).then_some(Count { ran: 0, failed: 0 })
 }
@@ -112,12 +148,16 @@ fn flutter(o: &str) -> Option<Count> {
 fn go(o: &str) -> Option<Count> {
     static PASS: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^\s*--- PASS: "));
     static FAIL: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^\s*--- FAIL: "));
-    static NOFILES: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^(?:ok|\?)\s+\S+\s+\[no test files\]"));
+    static NOFILES: LazyLock<Regex> =
+        LazyLock::new(|| re(r"(?m)^(?:ok|\?)\s+\S+\s+\[no test files\]"));
     static OKPKG: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^ok\s+\S+\s+[\d.]+s"));
     let pass = PASS.find_iter(o).count() as u64;
     let fail = FAIL.find_iter(o).count() as u64;
     if pass + fail > 0 {
-        return Some(Count { ran: pass + fail, failed: fail });
+        return Some(Count {
+            ran: pass + fail,
+            failed: fail,
+        });
     }
     // Without -v only packages show; "no test files" everywhere is 0 ran.
     if NOFILES.is_match(o) && !OKPKG.is_match(o) {
@@ -127,7 +167,8 @@ fn go(o: &str) -> Option<Count> {
 }
 
 fn dotnet(o: &str) -> Option<Count> {
-    static NEW: LazyLock<Regex> = LazyLock::new(|| re(r"Failed:\s+(\d+), Passed:\s+(\d+), Skipped:\s+\d+, Total:\s+(\d+)"));
+    static NEW: LazyLock<Regex> =
+        LazyLock::new(|| re(r"Failed:\s+(\d+), Passed:\s+(\d+), Skipped:\s+\d+, Total:\s+(\d+)"));
     static OLD: LazyLock<Regex> = LazyLock::new(|| re(r"Total tests: (\d+)"));
     static OLDF: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^\s*Failed: (\d+)"));
     static OLDP: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^\s*Passed: (\d+)"));
@@ -144,7 +185,10 @@ fn dotnet(o: &str) -> Option<Count> {
     if OLD.is_match(o) {
         let f = OLDF.captures(o).map(|m| n(&m, 1)).unwrap_or(0);
         let p = OLDP.captures(o).map(|m| n(&m, 1)).unwrap_or(0);
-        return Some(Count { ran: f + p, failed: f });
+        return Some(Count {
+            ran: f + p,
+            failed: f,
+        });
     }
     None
 }
@@ -157,7 +201,11 @@ fn parsers_for(command: &str) -> Vec<(&'static str, Parser)> {
         ("cargo", cargo, &["cargo"]),
         ("vitest", vitest, &["vitest"]),
         ("jest", jest, &["jest"]),
-        ("phpunit", phpunit, &["phpunit", "artisan test", "pest", "composer test"]),
+        (
+            "phpunit",
+            phpunit,
+            &["phpunit", "artisan test", "pest", "composer test"],
+        ),
         ("pytest", pytest, &["pytest", "py.test", "tox"]),
         ("flutter", flutter, &["flutter", "dart test"]),
         ("go", go, &["go test"]),
@@ -180,7 +228,9 @@ fn parsers_for(command: &str) -> Vec<(&'static str, Parser)> {
 /// The count a test run's output shows, and the runner it came from.
 pub fn count(command: &str, output: &str) -> Option<(&'static str, Count)> {
     let o = plain(output);
-    parsers_for(command).into_iter().find_map(|(name, p)| p(&o).map(|c| (name, c)))
+    parsers_for(command)
+        .into_iter()
+        .find_map(|(name, p)| p(&o).map(|c| (name, c)))
 }
 
 /// Judges a `tests` check: 0 ran fails, a failed test fails, fewer than `min` fails. No count read: the exit code
@@ -232,11 +282,15 @@ mod tests {
 
         let vitest_out = " ✓ src/a.test.ts (3 tests) 4ms\n\n Test Files  2 passed (2)\n      Tests  12 passed (12)\n   Start at  14:02:11\n";
         assert_eq!(count("npx vitest run", vitest_out).map(|x| x.1), c(12, 0));
-        let vitest_bad = " Test Files  1 failed | 1 passed (2)\n      Tests  1 failed | 11 passed (12)\n";
+        let vitest_bad =
+            " Test Files  1 failed | 1 passed (2)\n      Tests  1 failed | 11 passed (12)\n";
         assert_eq!(count("npm test", vitest_bad).map(|x| x.1), c(12, 1));
 
         let php_ok = "PHPUnit 10.5.2 by Sebastian Bergmann and contributors.\n\n....                                                                4 / 4 (100%)\n\nTime: 00:00.012, Memory: 8.00 MB\n\nOK (4 tests, 10 assertions)\n";
-        assert_eq!(count("php vendor/bin/phpunit", php_ok).map(|x| x.1), c(4, 0));
+        assert_eq!(
+            count("php vendor/bin/phpunit", php_ok).map(|x| x.1),
+            c(4, 0)
+        );
         let php_bad = "FAILURES!\nTests: 5, Assertions: 9, Errors: 1, Failures: 2, Skipped: 1.\n";
         assert_eq!(count("vendor/bin/phpunit", php_bad).map(|x| x.1), c(4, 3));
         let php_none = "PHPUnit 9.6.0\n\nNo tests executed!\n";
@@ -244,8 +298,14 @@ mod tests {
 
         let py = "============================= test session starts ==============================\ncollected 6 items\n\ntests/test_a.py ....F.\n\n========================= 1 failed, 5 passed, 2 skipped in 0.12s =========================\n";
         assert_eq!(count("pytest -q", py).map(|x| x.1), c(6, 1));
-        assert_eq!(count("python -m pytest -q", "5 passed in 0.30s\n").map(|x| x.1), c(5, 0));
-        assert_eq!(count("pytest", "=== no tests ran in 0.01s ===").map(|x| x.1), c(0, 0));
+        assert_eq!(
+            count("python -m pytest -q", "5 passed in 0.30s\n").map(|x| x.1),
+            c(5, 0)
+        );
+        assert_eq!(
+            count("pytest", "=== no tests ran in 0.01s ===").map(|x| x.1),
+            c(0, 0)
+        );
 
         let fl = "00:01 +3: loading test/a_test.dart\n00:02 +12: All tests passed!\n";
         assert_eq!(count("flutter test", fl).map(|x| x.1), c(12, 0));
@@ -254,8 +314,14 @@ mod tests {
 
         let go_v = "=== RUN   TestA\n--- PASS: TestA (0.00s)\n=== RUN   TestB\n--- FAIL: TestB (0.00s)\nFAIL\nFAIL\texample.com/x\t0.01s\n";
         assert_eq!(count("go test -v ./...", go_v).map(|x| x.1), c(2, 1));
-        assert_eq!(count("go test ./...", "?   \texample.com/x\t[no test files]\n").map(|x| x.1), c(0, 0));
-        assert_eq!(count("go test ./...", "ok  \texample.com/x\t0.012s\n"), None);
+        assert_eq!(
+            count("go test ./...", "?   \texample.com/x\t[no test files]\n").map(|x| x.1),
+            c(0, 0)
+        );
+        assert_eq!(
+            count("go test ./...", "ok  \texample.com/x\t0.012s\n"),
+            None
+        );
 
         let dn = "Passed!  - Failed:     0, Passed:    12, Skipped:     0, Total:    12, Duration: 1 s - App.Tests.dll (net8.0)";
         assert_eq!(count("dotnet test", dn).map(|x| x.1), c(12, 0));
@@ -271,16 +337,35 @@ mod tests {
     #[test]
     fn v3_zero_ran_fails_and_minimums_hold() {
         let judge_it = |cmd: &str, spec: Value, out: &str, exit_ok: bool| {
-            let mut o = Outcome { ok: Some(exit_ok), output: out.to_string(), count: None };
+            let mut o = Outcome {
+                ok: Some(exit_ok),
+                output: out.to_string(),
+                count: None,
+            };
             judge(cmd, &spec, out, &mut o);
             o
         };
-        let o = judge_it("cargo test nothing", json!({"min": 1}), "test result: ok. 0 passed; 0 failed; 0 ignored", true);
+        let o = judge_it(
+            "cargo test nothing",
+            json!({"min": 1}),
+            "test result: ok. 0 passed; 0 failed; 0 ignored",
+            true,
+        );
         assert_eq!(o.ok, Some(false));
         assert!(o.output.contains("0 tests ran"));
-        let o = judge_it("php vendor/bin/phpunit tests/SettingsTest.php", json!({"min": 3}), "OK (4 tests, 10 assertions)", true);
+        let o = judge_it(
+            "php vendor/bin/phpunit tests/SettingsTest.php",
+            json!({"min": 3}),
+            "OK (4 tests, 10 assertions)",
+            true,
+        );
         assert_eq!((o.ok, o.count), (Some(true), Some((4, 0))));
-        let o = judge_it("php vendor/bin/phpunit", json!({"min": 5}), "OK (4 tests, 10 assertions)", true);
+        let o = judge_it(
+            "php vendor/bin/phpunit",
+            json!({"min": 5}),
+            "OK (4 tests, 10 assertions)",
+            true,
+        );
         assert_eq!(o.ok, Some(false));
         let o = judge_it("make check", json!({}), "all good", true);
         assert_eq!(o.ok, Some(true));
@@ -294,7 +379,8 @@ mod tests {
     fn the_tests_check_kind_counts() {
         let dir = tempfile::tempdir().unwrap();
         let mut env = crate::plan::v2::checks::Env::new(dir.path());
-        let spec = json!({"command": "echo 'test result: ok. 0 passed; 0 failed; 0 ignored'", "min": 1});
+        let spec =
+            json!({"command": "echo 'test result: ok. 0 passed; 0 failed; 0 ignored'", "min": 1});
         let o = crate::plan::v2::checks::run_spec("tests", &spec, &mut env);
         assert_eq!(o.ok, Some(false), "{}", o.output);
         let spec = json!({"command": "echo 'OK (4 tests, 10 assertions)'", "min": 3});

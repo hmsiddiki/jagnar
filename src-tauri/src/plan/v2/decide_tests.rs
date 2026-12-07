@@ -7,7 +7,7 @@
 use super::*;
 use crate::plan::runner::fake::{AgentReply, FakeEnv};
 use crate::plan::v2::db::{Brief, NewStep, Status};
-use crate::plan::v2::tools::{RunTools, BLOCKER_REFUSED_EVENT, DECIDE_RULE};
+use crate::plan::v2::tools::{BLOCKER_REFUSED_EVENT, DECIDE_RULE, RunTools};
 use std::sync::{Arc, Mutex};
 
 const RUN: &str = "run-decide-1";
@@ -27,8 +27,22 @@ fn world() -> World {
     std::fs::write(root.join("README.txt"), "A test project.\n").unwrap();
     let db = Db::open_in_memory().unwrap();
     let plan = db::plan_open(&db, "p1", "PLAN.md", "Test plan").unwrap().id;
-    db::plan_set_brief(&db, plan, &Brief { goal: "A settings page for the shop".into(), ..Default::default() }).unwrap();
-    World { _dir: dir, root, db, plan, env: FakeEnv::new() }
+    db::plan_set_brief(
+        &db,
+        plan,
+        &Brief {
+            goal: "A settings page for the shop".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    World {
+        _dir: dir,
+        root,
+        db,
+        plan,
+        env: FakeEnv::new(),
+    }
 }
 
 /// A step whose check is "<number>.txt says done".
@@ -45,7 +59,14 @@ fn add_step(w: &World, number: &str, needs: &[&str]) -> Step {
         },
     )
     .unwrap();
-    db::check_add(&w.db, w.plan, Some(s.id), "file", &json!({"path": format!("{number}.txt"), "contains": "done"})).unwrap();
+    db::check_add(
+        &w.db,
+        w.plan,
+        Some(s.id),
+        "file",
+        &json!({"path": format!("{number}.txt"), "contains": "done"}),
+    )
+    .unwrap();
     s
 }
 
@@ -54,7 +75,11 @@ fn tools(w: &World, s: &Step) -> RunTools {
 }
 
 fn events(w: &World, name: &str) -> Vec<db::Event> {
-    db::timeline(&w.db, w.plan, 0).unwrap().into_iter().filter(|e| e.event == name).collect()
+    db::timeline(&w.db, w.plan, 0)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.event == name)
+        .collect()
 }
 
 /// What each tool call answered, by what the agent meant to do.
@@ -70,7 +95,13 @@ fn v23_an_undoable_choice_is_decided_recorded_and_reported_with_no_question() {
     add_step(&w, "2", &["1"]);
     let said: Said = Arc::default();
     let packets: Arc<Mutex<Vec<String>>> = Arc::default();
-    let (db, root, plan, said_in, packets_in) = (w.db.clone(), w.root.clone(), w.plan, said.clone(), packets.clone());
+    let (db, root, plan, said_in, packets_in) = (
+        w.db.clone(),
+        w.root.clone(),
+        w.plan,
+        said.clone(),
+        packets.clone(),
+    );
     w.env.set_agent(move |call| {
         if call.mode == "plan" {
             return AgentReply { cost: Some(0.0), ..Default::default() };
@@ -96,8 +127,22 @@ fn v23_an_undoable_choice_is_decided_recorded_and_reported_with_no_question() {
             .unwrap();
         AgentReply::default()
     });
-    let cfg = RunConfig::new(&w.root, &w.root.join("jagnar.db"), Path::new("/bin/jagnar"), RUN, "test-model");
-    let report = run_plan(&w.db, w.plan, cfg, &w.env, &Controls::default(), &mut |_| {}).unwrap();
+    let cfg = RunConfig::new(
+        &w.root,
+        &w.root.join("jagnar.db"),
+        Path::new("/bin/jagnar"),
+        RUN,
+        "test-model",
+    );
+    let report = run_plan(
+        &w.db,
+        w.plan,
+        cfg,
+        &w.env,
+        &Controls::default(),
+        &mut |_| {},
+    )
+    .unwrap();
 
     // The run went on: both steps done, nothing set aside.
     assert_eq!(report.status, "finished", "{report:?}");
@@ -111,15 +156,26 @@ fn v23_an_undoable_choice_is_decided_recorded_and_reported_with_no_question() {
         matches!(ask, Err(e) if e.starts_with("Not a question for the owner") && e.contains("fact_add (kind decision")),
         "{ask:?}"
     );
-    assert!(matches!(&said[1].1, Err(e) if e.contains("why")), "{:?}", said[1]);
-    assert!(matches!(&said[2].1, Ok(t) if t.contains("report lists it")), "{:?}", said[2]);
+    assert!(
+        matches!(&said[1].1, Err(e) if e.contains("why")),
+        "{:?}",
+        said[1]
+    );
+    assert!(
+        matches!(&said[2].1, Ok(t) if t.contains("report lists it")),
+        "{:?}",
+        said[2]
+    );
 
     // Recorded with its reason.
     let decided = format!("decided for you: {CHOICE}, because {WHY}");
     let facts = db::facts(&w.db, w.plan).unwrap();
     let f: Vec<_> = facts.iter().filter(|f| f.kind == "decision").collect();
     assert_eq!(f.len(), 1, "{facts:?}");
-    assert_eq!((f[0].text.as_str(), f[0].step_id), (decided.as_str(), Some(s1.id)));
+    assert_eq!(
+        (f[0].text.as_str(), f[0].step_id),
+        (decided.as_str(), Some(s1.id))
+    );
     let added = events(&w, "fact_added");
     assert_eq!(added[0].data["why"], WHY);
 
@@ -138,16 +194,39 @@ fn v23_an_undoable_choice_is_decided_recorded_and_reported_with_no_question() {
     assert_eq!(refused[0].data["kind"], "decision");
 
     // Every step session is told the rule, and a later step finds the decision in its packet.
-    let first: Vec<String> =
-        w.env.requests().into_iter().filter(|r| r.mode != "plan" && r.prompt.starts_with("Step ")).map(|r| r.prompt).collect();
+    let first: Vec<String> = w
+        .env
+        .requests()
+        .into_iter()
+        .filter(|r| r.mode != "plan" && r.prompt.starts_with("Step "))
+        .map(|r| r.prompt)
+        .collect();
     assert_eq!(first.len(), 2);
     assert!(first.iter().all(|p| p.contains(DECIDE_RULE)), "{first:?}");
     let packets = packets.lock().unwrap().clone();
-    assert!(packets[1].contains(&format!("- decision: {decided}")), "{}", packets[1]);
+    assert!(
+        packets[1].contains(&format!("- decision: {decided}")),
+        "{}",
+        packets[1]
+    );
 
     // A later run reports only its own decisions.
-    let cfg = RunConfig::new(&w.root, &w.root.join("jagnar.db"), Path::new("/bin/jagnar"), "run-decide-2", "test-model");
-    let again = run_plan(&w.db, w.plan, cfg, &w.env, &Controls::default(), &mut |_| {}).unwrap();
+    let cfg = RunConfig::new(
+        &w.root,
+        &w.root.join("jagnar.db"),
+        Path::new("/bin/jagnar"),
+        "run-decide-2",
+        "test-model",
+    );
+    let again = run_plan(
+        &w.db,
+        w.plan,
+        cfg,
+        &w.env,
+        &Controls::default(),
+        &mut |_| {},
+    )
+    .unwrap();
     assert!(again.decisions.is_empty(), "{again:?}");
 }
 
@@ -163,7 +242,12 @@ fn step_blocked_takes_only_what_the_owner_alone_can_settle() {
             .unwrap_err();
         assert!(e.starts_with("Not a question for the owner"), "{e}");
     }
-    let e = t.run_tool("step_blocked", &json!({"kind": "stuck", "need": "the test keeps failing", "tried": "two fixes"})).unwrap_err();
+    let e = t
+        .run_tool(
+            "step_blocked",
+            &json!({"kind": "stuck", "need": "the test keeps failing", "tried": "two fixes"}),
+        )
+        .unwrap_err();
     assert!(e.contains("only the doctor asks the owner"), "{e}");
     assert_eq!(events(&w, BLOCKER_REFUSED_EVENT).len(), 31);
     assert!(db::blockers(&w.db, w.plan).unwrap().is_empty());
@@ -180,8 +264,15 @@ fn step_blocked_takes_only_what_the_owner_alone_can_settle() {
         let r = t.run_tool("step_blocked", a);
         assert!(matches!(&r, Ok(m) if m.contains("set aside")), "{a}: {r:?}");
     }
-    let kinds: Vec<String> = db::blockers(&w.db, w.plan).unwrap().into_iter().map(|b| b.kind).collect();
-    assert_eq!(kinds, vec!["secret", "money", "grant", "owner_action", "design_change"]);
+    let kinds: Vec<String> = db::blockers(&w.db, w.plan)
+        .unwrap()
+        .into_iter()
+        .map(|b| b.kind)
+        .collect();
+    assert_eq!(
+        kinds,
+        vec!["secret", "money", "grant", "owner_action", "design_change"]
+    );
     assert_eq!(events(&w, BLOCKER_REFUSED_EVENT).len(), 31);
 }
 
@@ -190,16 +281,51 @@ fn the_doctor_may_raise_a_decision_or_a_stuck_step() {
     let w = world();
     let s = add_step(&w, "1", &[]);
     let other = add_step(&w, "2", &[]);
-    db::timeline_add(&w.db, w.plan, Some(RUN), Some(s.id), "runner", doctor::CALLED_EVENT, "the doctor", &json!({})).unwrap();
+    db::timeline_add(
+        &w.db,
+        w.plan,
+        Some(RUN),
+        Some(s.id),
+        "runner",
+        doctor::CALLED_EVENT,
+        "the doctor",
+        &json!({}),
+    )
+    .unwrap();
     let t = tools(&w, &s);
     t.run_tool("step_blocked", &json!({"kind": "decision", "need": "keep the old data or start clean", "tried": "both on a copy", "options": ["keep", "start clean"]}))
         .unwrap();
-    t.run_tool("step_blocked", &json!({"kind": "stuck", "need": "the test host is down", "tried": "three approaches"})).unwrap();
+    t.run_tool(
+        "step_blocked",
+        &json!({"kind": "stuck", "need": "the test host is down", "tried": "three approaches"}),
+    )
+    .unwrap();
     assert_eq!(db::blockers(&w.db, w.plan).unwrap().len(), 2);
     // The doctor was called for step 1 only: step 2's session still decides itself.
-    assert!(tools(&w, &other).run_tool("step_blocked", &json!({"kind": "decision", "need": "x", "tried": "y"})).is_err());
+    assert!(
+        tools(&w, &other)
+            .run_tool(
+                "step_blocked",
+                &json!({"kind": "decision", "need": "x", "tried": "y"})
+            )
+            .is_err()
+    );
     // ... and only in the run that called it.
-    let later = RunTools::new(w.db.clone(), &w.root, "run-decide-later", s.id, "sess-later").unwrap();
-    assert!(later.run_tool("step_blocked", &json!({"kind": "stuck", "need": "x", "tried": "y"})).is_err());
+    let later = RunTools::new(
+        w.db.clone(),
+        &w.root,
+        "run-decide-later",
+        s.id,
+        "sess-later",
+    )
+    .unwrap();
+    assert!(
+        later
+            .run_tool(
+                "step_blocked",
+                &json!({"kind": "stuck", "need": "x", "tried": "y"})
+            )
+            .is_err()
+    );
     assert_eq!(events(&w, BLOCKER_REFUSED_EVENT).len(), 2);
 }

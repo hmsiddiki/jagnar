@@ -66,7 +66,10 @@ pub fn wait_for_still_mouse(
 
 /// The pointer's place from a `{"act": "cursor"}` answer.
 pub fn cursor_of(v: &Value) -> Option<(i64, i64)> {
-    Some((v["x"].as_f64()?.round() as i64, v["y"].as_f64()?.round() as i64))
+    Some((
+        v["x"].as_f64()?.round() as i64,
+        v["y"].as_f64()?.round() as i64,
+    ))
 }
 
 /// Said for a locked screen. Windows keeps every program off its lock screen (only a person signs in there), so Jagnar

@@ -781,8 +781,8 @@ fn behind(limit: usize) -> String {
     )
 }
 
-pub use crate::relay_wire::{Frame, Gone, read, read_frame};
 use crate::relay_wire::closed_why;
+pub use crate::relay_wire::{Frame, Gone, read, read_frame};
 
 /// 24rl R2: the relay's own TLS certificate and key (PEM files, as Let's Encrypt and ISPConfig write them).
 #[derive(Clone, Debug)]

@@ -32,7 +32,7 @@ use super::redproof::Changed;
 use crate::plan::env::RunEnv;
 use crate::plan::turn::TurnSetup;
 use crate::store::Db;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::Path;
 
 /// The spec review's verdict, item by item (who reviewed, whether a model's answer was read).
@@ -49,14 +49,11 @@ pub const CONFIRMED_EVENT: &str = "finding_confirmed";
 pub const NOT_CONFIRMED_EVENT: &str = "finding_not_confirmed";
 
 /// The system line for the spec reviewer.
-pub const SPEC_SYSTEM: &str =
-    "You review a coding agent's step against its numbered requirements and the plan's brief. Answer with JSON only.";
+pub const SPEC_SYSTEM: &str = "You review a coding agent's step against its numbered requirements and the plan's brief. Answer with JSON only.";
 /// The system line for the quality reviewer.
-pub const QUALITY_SYSTEM: &str =
-    "You review a coding agent's diff for bugs, unsafe code, smells and the project's own rules. Answer with JSON only.";
+pub const QUALITY_SYSTEM: &str = "You review a coding agent's diff for bugs, unsafe code, smells and the project's own rules. Answer with JSON only.";
 /// The system line for the pass that reproduces a critical finding.
-pub const CONFIRM_SYSTEM: &str =
-    "You reproduce one reported bug with a single command a runner will run itself. Answer with JSON only.";
+pub const CONFIRM_SYSTEM: &str = "You reproduce one reported bug with a single command a runner will run itself. Answer with JSON only.";
 
 /// The severities a quality finding may have. Only `critical` can hold a step, and only once reproduced.
 pub const SEVERITIES: &[&str] = &["critical", "major", "minor"];
@@ -67,7 +64,10 @@ const DIFF_IN_PROMPT: usize = 8000;
 const RULES_IN_PROMPT: usize = 4000;
 
 fn first_line(t: &str) -> &str {
-    t.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("")
+    t.lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("")
 }
 
 fn text(v: &Value, k: &str) -> String {
@@ -80,7 +80,11 @@ fn texts(v: &Value) -> Vec<String> {
             a.iter()
                 .filter_map(|x| match x {
                     Value::String(s) => Some(s.trim().to_string()),
-                    Value::Object(_) => Some(first_nonempty(&[text(x, "text"), text(x, "what"), text(x, "remark")])),
+                    Value::Object(_) => Some(first_nonempty(&[
+                        text(x, "text"),
+                        text(x, "what"),
+                        text(x, "remark"),
+                    ])),
                     _ => None,
                 })
                 .filter(|s| !s.is_empty())
@@ -90,7 +94,11 @@ fn texts(v: &Value) -> Vec<String> {
 }
 
 fn first_nonempty(options: &[String]) -> String {
-    options.iter().find(|s| !s.is_empty()).cloned().unwrap_or_default()
+    options
+        .iter()
+        .find(|s| !s.is_empty())
+        .cloned()
+        .unwrap_or_default()
 }
 
 /// What a review was given to read: the diff (a line per file and the text) and the agent's summary.
@@ -124,11 +132,20 @@ impl Work {
 
 /// The items the spec review checks one by one: the step's numbered requirements, or its goal when it has none.
 pub fn items(step: &Step) -> Vec<String> {
-    let reqs: Vec<String> = step.requirements.iter().map(|r| r.trim().to_string()).filter(|r| !r.is_empty()).collect();
+    let reqs: Vec<String> = step
+        .requirements
+        .iter()
+        .map(|r| r.trim().to_string())
+        .filter(|r| !r.is_empty())
+        .collect();
     if !reqs.is_empty() {
         return reqs;
     }
-    if step.goal.trim().is_empty() { Vec::new() } else { vec![step.goal.trim().to_string()] }
+    if step.goal.trim().is_empty() {
+        Vec::new()
+    } else {
+        vec![step.goal.trim().to_string()]
+    }
 }
 
 fn brief_has_direction(b: &Brief) -> bool {
@@ -162,8 +179,16 @@ pub struct Drift {
 
 impl Drift {
     pub fn line(&self) -> String {
-        let brief = if self.brief.is_empty() { String::new() } else { format!("; the brief: {}", self.brief) };
-        let file = if self.file.is_empty() { String::new() } else { format!(" ({})", self.file) };
+        let brief = if self.brief.is_empty() {
+            String::new()
+        } else {
+            format!("; the brief: {}", self.brief)
+        };
+        let file = if self.file.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", self.file)
+        };
         format!("drift: {}{file}{brief}", self.clash)
     }
 }
@@ -194,7 +219,12 @@ impl Spec {
             .items
             .iter()
             .filter(|i| i.met == Some(false) && !i.why.is_empty())
-            .map(|i| format!("requirement {} (\"{}\") is not done: {}", i.n, i.text, i.why))
+            .map(|i| {
+                format!(
+                    "requirement {} (\"{}\") is not done: {}",
+                    i.n, i.text, i.why
+                )
+            })
             .collect();
         out.extend(self.drift.iter().filter(|d| d.shown).map(|d| {
             format!("{}. Keep to the brief; if the design cannot work, raise it with step_blocked instead", d.line())
@@ -218,9 +248,22 @@ impl Spec {
                 _ => {}
             }
         }
-        out.extend(self.drift.iter().filter(|d| !d.shown).map(|d| format!("{} (not confirmed: the diff does not show it)", d.line())));
-        out.extend(self.outside.iter().map(|o| format!("spec review: outside the step's goal: {o}")));
-        out.extend(self.remarks.iter().map(|r| format!("spec review remark: {r}")));
+        out.extend(
+            self.drift
+                .iter()
+                .filter(|d| !d.shown)
+                .map(|d| format!("{} (not confirmed: the diff does not show it)", d.line())),
+        );
+        out.extend(
+            self.outside
+                .iter()
+                .map(|o| format!("spec review: outside the step's goal: {o}")),
+        );
+        out.extend(
+            self.remarks
+                .iter()
+                .map(|r| format!("spec review remark: {r}")),
+        );
         out
     }
 
@@ -234,8 +277,16 @@ impl Spec {
         }
         let met = self.items.iter().filter(|i| i.met == Some(true)).count();
         let shown = self.drift.iter().filter(|d| d.shown).count();
-        let drift = if shown == 0 { "no drift".to_string() } else { format!("{shown} drift") };
-        format!("spec review: {met} of {} requirements met, {drift} (by {})", self.items.len(), self.by)
+        let drift = if shown == 0 {
+            "no drift".to_string()
+        } else {
+            format!("{shown} drift")
+        };
+        format!(
+            "spec review: {met} of {} requirements met, {drift} (by {})",
+            self.items.len(),
+            self.by
+        )
     }
 }
 
@@ -280,7 +331,14 @@ pub fn spec_prompt(brief: &Brief, step: &Step, its: &[String], work: &Work) -> S
 }
 
 fn push_work(p: &mut String, work: &Work) {
-    p.push_str(&format!("\nThe agent's summary: {}\n", if work.summary.trim().is_empty() { "(none)" } else { work.summary.trim() }));
+    p.push_str(&format!(
+        "\nThe agent's summary: {}\n",
+        if work.summary.trim().is_empty() {
+            "(none)"
+        } else {
+            work.summary.trim()
+        }
+    ));
     if !work.checked.is_empty() {
         p.push_str("\nWhat the runner has checked itself:\n");
         for c in &work.checked {
@@ -295,14 +353,24 @@ fn push_work(p: &mut String, work: &Work) {
         p.push_str(&format!("- {d}\n"));
     }
     if !work.diff_text.trim().is_empty() {
-        p.push_str(&format!("\nThe diff:\n{}\n", checks::tail(&work.diff_text, DIFF_IN_PROMPT)));
+        p.push_str(&format!(
+            "\nThe diff:\n{}\n",
+            checks::tail(&work.diff_text, DIFF_IN_PROMPT)
+        ));
     }
 }
 
 /// The spec reviewer's answer: (n, met, why/missing) per requirement, the drift (clash, brief, file, evidence), work
 /// outside the goal, remarks. None when it cannot be read as a spec review.
 #[allow(clippy::type_complexity)]
-pub fn parse_spec(answer: &str) -> Option<(Vec<(usize, bool, String)>, Vec<(String, String, String, String)>, Vec<String>, Vec<String>)> {
+pub fn parse_spec(
+    answer: &str,
+) -> Option<(
+    Vec<(usize, bool, String)>,
+    Vec<(String, String, String, String)>,
+    Vec<String>,
+    Vec<String>,
+)> {
     let v = crate::plan::js::json_in(answer)?;
     if !v.is_object() || (v.get("requirements").is_none() && v.get("drift").is_none()) {
         return None;
@@ -329,10 +397,22 @@ pub fn parse_spec(answer: &str) -> Option<(Vec<(usize, bool, String)>, Vec<(Stri
         .map(|a| {
             a.iter()
                 .filter_map(|d| match d {
-                    Value::String(s) if !s.trim().is_empty() => Some((s.trim().to_string(), String::new(), String::new(), String::new())),
+                    Value::String(s) if !s.trim().is_empty() => Some((
+                        s.trim().to_string(),
+                        String::new(),
+                        String::new(),
+                        String::new(),
+                    )),
                     Value::Object(_) => {
                         let clash = first_nonempty(&[text(d, "clash"), text(d, "what")]);
-                        (!clash.is_empty()).then(|| (clash, text(d, "brief"), text(d, "file"), text(d, "evidence")))
+                        (!clash.is_empty()).then(|| {
+                            (
+                                clash,
+                                text(d, "brief"),
+                                text(d, "file"),
+                                text(d, "evidence"),
+                            )
+                        })
                     }
                     _ => None,
                 })
@@ -350,10 +430,12 @@ fn norm_path(p: &str) -> String {
 /// (as written, or without the diff's leading +/-).
 pub fn diff_shows(work: &Work, file: &str, evidence: &str) -> bool {
     let file = norm_path(file);
-    if !file.is_empty() && work.paths.iter().any(|p| {
-        let p = norm_path(p);
-        p == file || p.ends_with(&format!("/{file}")) || file.ends_with(&format!("/{p}"))
-    }) {
+    if !file.is_empty()
+        && work.paths.iter().any(|p| {
+            let p = norm_path(p);
+            p == file || p.ends_with(&format!("/{file}")) || file.ends_with(&format!("/{p}"))
+        })
+    {
         return true;
     }
     let ev = evidence.trim();
@@ -364,7 +446,11 @@ pub fn diff_shows(work: &Work, file: &str, evidence: &str) -> bool {
         return true;
     }
     // A quote over several lines: each of its lines is in the diff, with or without the diff's mark.
-    let body: Vec<&str> = work.diff_text.lines().map(|l| l.strip_prefix(['+', '-']).unwrap_or(l).trim()).collect();
+    let body: Vec<&str> = work
+        .diff_text
+        .lines()
+        .map(|l| l.strip_prefix(['+', '-']).unwrap_or(l).trim())
+        .collect();
     ev.lines()
         .map(|l| l.trim().strip_prefix(['+', '-']).unwrap_or(l.trim()).trim())
         .filter(|l| !l.is_empty())
@@ -376,7 +462,12 @@ pub fn diff_shows(work: &Work, file: &str, evidence: &str) -> bool {
 pub fn judge_spec(
     its: &[String],
     work: &Work,
-    parsed: &(Vec<(usize, bool, String)>, Vec<(String, String, String, String)>, Vec<String>, Vec<String>),
+    parsed: &(
+        Vec<(usize, bool, String)>,
+        Vec<(String, String, String, String)>,
+        Vec<String>,
+        Vec<String>,
+    ),
 ) -> (Vec<Item>, Vec<Drift>) {
     let (reqs, drift, _, _) = parsed;
     let items = its
@@ -386,10 +477,23 @@ pub fn judge_spec(
             let n = i + 1;
             // The same item answered twice: "not met" stands (a missing part named is not undone by a second "met").
             let answers: Vec<&(usize, bool, String)> = reqs.iter().filter(|r| r.0 == n).collect();
-            let not_met = answers.iter().find(|r| !r.1 && !r.2.is_empty()).or_else(|| answers.iter().find(|r| !r.1));
+            let not_met = answers
+                .iter()
+                .find(|r| !r.1 && !r.2.is_empty())
+                .or_else(|| answers.iter().find(|r| !r.1));
             match not_met.or_else(|| answers.first()) {
-                Some((_, met, why)) => Item { n, text: t.clone(), met: Some(*met), why: why.clone() },
-                None => Item { n, text: t.clone(), met: None, why: String::new() },
+                Some((_, met, why)) => Item {
+                    n,
+                    text: t.clone(),
+                    met: Some(*met),
+                    why: why.clone(),
+                },
+                None => Item {
+                    n,
+                    text: t.clone(),
+                    met: None,
+                    why: String::new(),
+                },
             }
         })
         .collect();
@@ -408,16 +512,36 @@ pub fn judge_spec(
 
 /// The spec review: the reviewer model on the run's agent (Jagnar core's free models when it cannot answer), judged
 /// mechanically. With nothing to review against, no model is asked.
-pub fn spec_review(env: &dyn RunEnv, setup: &TurnSetup, model: &str, brief: &Brief, step: &Step, work: &Work) -> Spec {
+pub fn spec_review(
+    env: &dyn RunEnv,
+    setup: &TurnSetup,
+    model: &str,
+    brief: &Brief,
+    step: &Step,
+    work: &Work,
+) -> Spec {
     let its = items(step);
     let unanswered = |by: String, cost: f64| Spec {
-        items: its.iter().enumerate().map(|(i, t)| Item { n: i + 1, text: t.clone(), met: None, why: String::new() }).collect(),
+        items: its
+            .iter()
+            .enumerate()
+            .map(|(i, t)| Item {
+                n: i + 1,
+                text: t.clone(),
+                met: None,
+                why: String::new(),
+            })
+            .collect(),
         by,
         cost,
         ..Default::default()
     };
     if its.is_empty() && !brief_has_direction(brief) {
-        return Spec { by: "runner".into(), skipped: true, ..Default::default() };
+        return Spec {
+            by: "runner".into(),
+            skipped: true,
+            ..Default::default()
+        };
     }
     let q = spec_prompt(brief, step, &its, work);
     let title = format!("Runner: spec review, step {}", step.number);
@@ -425,7 +549,16 @@ pub fn spec_review(env: &dyn RunEnv, setup: &TurnSetup, model: &str, brief: &Bri
         Ok((by, answer, cost)) => match parse_spec(&answer) {
             Some(parsed) => {
                 let (items, drift) = judge_spec(&its, work, &parsed);
-                Spec { items, drift, outside: parsed.2, remarks: parsed.3, by, compared: true, cost, skipped: false }
+                Spec {
+                    items,
+                    drift,
+                    outside: parsed.2,
+                    remarks: parsed.3,
+                    by,
+                    compared: true,
+                    cost,
+                    skipped: false,
+                }
             }
             None => unanswered(format!("{by} (its answer could not be read)"), cost),
         },
@@ -472,7 +605,11 @@ impl Finding {
 
     fn named(&self) -> String {
         let at = self.place();
-        if at.is_empty() { self.finding.clone() } else { format!("{at}: {}", self.finding) }
+        if at.is_empty() {
+            self.finding.clone()
+        } else {
+            format!("{at}: {}", self.finding)
+        }
     }
 
     /// The line sent back to the session for a confirmed critical finding: what the reproducing command showed opens
@@ -490,7 +627,11 @@ impl Finding {
     /// The line for the end report.
     pub fn report_line(&self) -> String {
         if self.critical() {
-            format!("critical, not confirmed ({}): {}", self.why_not, self.named())
+            format!(
+                "critical, not confirmed ({}): {}",
+                self.why_not,
+                self.named()
+            )
         } else {
             format!("{}: {}", self.severity, self.named())
         }
@@ -511,7 +652,11 @@ pub struct Quality {
 
 impl Quality {
     pub fn holds(&self) -> Vec<String> {
-        self.findings.iter().filter(|f| f.critical() && f.confirmed).map(Finding::hold_line).collect()
+        self.findings
+            .iter()
+            .filter(|f| f.critical() && f.confirmed)
+            .map(Finding::hold_line)
+            .collect()
     }
 
     pub fn report(&self) -> Vec<String> {
@@ -519,7 +664,12 @@ impl Quality {
         if !self.compared && !self.skipped {
             out.push(format!("quality review not done: {}", self.by));
         }
-        out.extend(self.findings.iter().filter(|f| !(f.critical() && f.confirmed)).map(|f| format!("quality review: {}", f.report_line())));
+        out.extend(
+            self.findings
+                .iter()
+                .filter(|f| !(f.critical() && f.confirmed))
+                .map(|f| format!("quality review: {}", f.report_line())),
+        );
         out
     }
 
@@ -530,19 +680,30 @@ impl Quality {
         if !self.compared {
             return format!("quality review: not done ({})", self.by);
         }
-        let held = self.findings.iter().filter(|f| f.critical() && f.confirmed).count();
+        let held = self
+            .findings
+            .iter()
+            .filter(|f| f.critical() && f.confirmed)
+            .count();
         let reported = self.findings.len() - held;
-        format!("quality review: {held} confirmed critical, {reported} for the report (by {})", self.by)
+        format!(
+            "quality review: {held} confirmed critical, {reported} for the report (by {})",
+            self.by
+        )
     }
 }
 
 /// The project's own rules: its instruction files for Jagnar's agent and for the run's agent, as they read them.
 pub fn project_rules(root: &Path, setup: &TurnSetup) -> String {
-    let agent = setup.agent_override.clone().unwrap_or_else(|| setup.provider.clone());
+    let agent = setup
+        .agent_override
+        .clone()
+        .unwrap_or_else(|| setup.provider.clone());
     let mut seen: Vec<String> = Vec::new();
     let mut out = String::new();
     for provider in ["jagnar", agent.as_str()] {
-        let Ok(f) = crate::agent_config::read(provider, "project-instructions", root, Some(root)) else {
+        let Ok(f) = crate::agent_config::read(provider, "project-instructions", root, Some(root))
+        else {
             continue;
         };
         let t = f.text.trim();
@@ -575,7 +736,10 @@ pub fn quality_prompt(brief: &Brief, step: &Step, rules: &str, work: &Work) -> S
         p.push_str(&format!("The step's design: {}\n", step.design));
     }
     if !rules.is_empty() {
-        p.push_str(&format!("\nThe project's own rules:\n{}\n", checks::tail(rules, RULES_IN_PROMPT)));
+        p.push_str(&format!(
+            "\nThe project's own rules:\n{}\n",
+            checks::tail(rules, RULES_IN_PROMPT)
+        ));
     }
     push_work(&mut p, work);
     p
@@ -588,13 +752,20 @@ pub fn parse_quality(answer: &str) -> Option<Vec<Finding>> {
     Some(
         a.iter()
             .filter_map(|f| {
-                let finding = first_nonempty(&[text(f, "finding"), text(f, "what"), text(f, "issue")]);
+                let finding =
+                    first_nonempty(&[text(f, "finding"), text(f, "what"), text(f, "issue")]);
                 if finding.is_empty() {
                     return None;
                 }
                 let severity = text(f, "severity").to_lowercase();
-                let severity = if SEVERITIES.contains(&severity.as_str()) { severity } else { "minor".into() };
-                let line = f["line"].as_u64().or_else(|| f["line"].as_str().and_then(|s| s.trim().parse().ok()));
+                let severity = if SEVERITIES.contains(&severity.as_str()) {
+                    severity
+                } else {
+                    "minor".into()
+                };
+                let line = f["line"]
+                    .as_u64()
+                    .or_else(|| f["line"].as_str().and_then(|s| s.trim().parse().ok()));
                 Some(Finding {
                     severity,
                     file: norm_path(&text(f, "file")),
@@ -619,7 +790,11 @@ pub fn confirm_prompt(step: &Step, f: &Finding, work: &Work) -> String {
         step.number,
         step.title,
         f.named(),
-        if f.fails.is_empty() { "(not named)" } else { &f.fails }
+        if f.fails.is_empty() {
+            "(not named)"
+        } else {
+            &f.fails
+        }
     );
     push_work(&mut p, work);
     p
@@ -633,7 +808,13 @@ pub fn parse_confirm(answer: &str) -> Option<Result<(String, String), String>> {
         return Some(Ok((cmd, text(&v, "shows"))));
     }
     let cannot = text(&v, "cannot");
-    (!cannot.is_empty() || v.get("cannot").is_some()).then(|| Err(if cannot.is_empty() { "the pass could not reproduce it".into() } else { cannot }))
+    (!cannot.is_empty() || v.get("cannot").is_some()).then(|| {
+        Err(if cannot.is_empty() {
+            "the pass could not reproduce it".into()
+        } else {
+            cannot
+        })
+    })
 }
 
 /// Confirms one critical finding: a separate pass gives the reproducing command, the runner runs it itself under the
@@ -654,7 +835,14 @@ pub fn confirm(
         return 0.0;
     }
     let title = format!("Runner: reproduce a finding, step {}", step.number);
-    let (by, answer, cost) = match handover::ask_small(env, setup, model, CONFIRM_SYSTEM, &title, &confirm_prompt(step, f, work)) {
+    let (by, answer, cost) = match handover::ask_small(
+        env,
+        setup,
+        model,
+        CONFIRM_SYSTEM,
+        &title,
+        &confirm_prompt(step, f, work),
+    ) {
         Ok(a) => a,
         Err(e) => {
             f.why_not = format!("no reproducing pass answered: {e}");
@@ -709,27 +897,53 @@ pub fn quality_review(
     work: &Work,
 ) -> Res<Quality> {
     if work.paths.is_empty() {
-        return Ok(Quality { by: "runner".into(), skipped: true, ..Default::default() });
+        return Ok(Quality {
+            by: "runner".into(),
+            skipped: true,
+            ..Default::default()
+        });
     }
     let rules = project_rules(root, setup);
     let q = quality_prompt(brief, step, &rules, work);
     let title = format!("Runner: quality review, step {}", step.number);
-    let (by, answer, cost) = match handover::ask_small(env, setup, model, QUALITY_SYSTEM, &title, &q) {
-        Ok(a) => a,
-        Err(e) => return Ok(Quality { by: e, ..Default::default() }),
-    };
+    let (by, answer, cost) =
+        match handover::ask_small(env, setup, model, QUALITY_SYSTEM, &title, &q) {
+            Ok(a) => a,
+            Err(e) => {
+                return Ok(Quality {
+                    by: e,
+                    ..Default::default()
+                });
+            }
+        };
     let Some(mut findings) = parse_quality(&answer) else {
-        return Ok(Quality { by: format!("{by} (its answer could not be read)"), cost, ..Default::default() });
+        return Ok(Quality {
+            by: format!("{by} (its answer could not be read)"),
+            cost,
+            ..Default::default()
+        });
     };
     let mut total = cost;
     if findings.iter().any(Finding::critical) {
         let plan = db::plan_get(db, step.plan_id)?;
-        let mut gate = Gate::for_step(db, step.plan_id, Some(step.id), root, &root.join(&plan.file))?;
+        let mut gate = Gate::for_step(
+            db,
+            step.plan_id,
+            Some(step.id),
+            root,
+            &root.join(&plan.file),
+        )?;
         for f in findings.iter_mut().filter(|f| f.critical()) {
             total += confirm(env, setup, model, step, &mut gate, check_env, work, f);
         }
     }
-    Ok(Quality { findings, by, compared: true, cost: total, skipped: false })
+    Ok(Quality {
+        findings,
+        by,
+        compared: true,
+        cost: total,
+        skipped: false,
+    })
 }
 
 // -------------------------------------------------------------------------------------------------------------------
@@ -740,9 +954,23 @@ pub fn quality_review(
 /// per drift the diff shows.
 pub fn record_spec(db: &Db, plan_id: i64, run_id: &str, step: &Step, s: &Spec) -> Res<()> {
     let add = |event: &str, reason: &str, data: Value| {
-        db::timeline_add(db, plan_id, Some(run_id), Some(step.id), "runner", event, reason, &data).map(|_| ())
+        db::timeline_add(
+            db,
+            plan_id,
+            Some(run_id),
+            Some(step.id),
+            "runner",
+            event,
+            reason,
+            &data,
+        )
+        .map(|_| ())
     };
-    let items: Vec<Value> = s.items.iter().map(|i| json!({"n": i.n, "requirement": i.text, "met": i.met, "why": i.why})).collect();
+    let items: Vec<Value> = s
+        .items
+        .iter()
+        .map(|i| json!({"n": i.n, "requirement": i.text, "met": i.met, "why": i.why}))
+        .collect();
     let drift: Vec<Value> = s
         .drift
         .iter()
@@ -753,7 +981,11 @@ pub fn record_spec(db: &Db, plan_id: i64, run_id: &str, step: &Step, s: &Spec) -
         &format!("step {}: {}", step.number, s.summary()),
         json!({"by": s.by, "compared": s.compared, "cost_usd": s.cost, "requirements": items, "drift": drift, "outside": s.outside, "remarks": s.remarks}),
     )?;
-    for i in s.items.iter().filter(|i| i.met == Some(false) && !i.why.is_empty()) {
+    for i in s
+        .items
+        .iter()
+        .filter(|i| i.met == Some(false) && !i.why.is_empty())
+    {
         add(
             MISSING_EVENT,
             &format!("requirement {} is not done: {}", i.n, i.why),
@@ -761,7 +993,11 @@ pub fn record_spec(db: &Db, plan_id: i64, run_id: &str, step: &Step, s: &Spec) -
         )?;
     }
     for d in s.drift.iter().filter(|d| d.shown) {
-        add(DRIFT_EVENT, &d.line(), json!({"clash": d.clash, "brief": d.brief, "file": d.file, "evidence": d.evidence}))?;
+        add(
+            DRIFT_EVENT,
+            &d.line(),
+            json!({"clash": d.clash, "brief": d.brief, "file": d.file, "evidence": d.evidence}),
+        )?;
     }
     Ok(())
 }
@@ -770,7 +1006,17 @@ pub fn record_spec(db: &Db, plan_id: i64, run_id: &str, step: &Step, s: &Spec) -
 /// finding, confirmed or not, with its reproducing command and output.
 pub fn record_quality(db: &Db, plan_id: i64, run_id: &str, step: &Step, q: &Quality) -> Res<()> {
     let add = |event: &str, reason: &str, data: Value| {
-        db::timeline_add(db, plan_id, Some(run_id), Some(step.id), "runner", event, reason, &data).map(|_| ())
+        db::timeline_add(
+            db,
+            plan_id,
+            Some(run_id),
+            Some(step.id),
+            "runner",
+            event,
+            reason,
+            &data,
+        )
+        .map(|_| ())
     };
     let findings: Vec<Value> = q
         .findings

@@ -138,7 +138,13 @@ pub fn query_of(request_line: &str) -> Vec<(String, String)> {
 }
 
 /// The authorize page address for a sign-in that comes back to `redirect`.
-pub fn authorize_url(site: &str, client_id: &str, redirect: &str, state: &str, challenge: &str) -> String {
+pub fn authorize_url(
+    site: &str,
+    client_id: &str,
+    redirect: &str,
+    state: &str,
+    challenge: &str,
+) -> String {
     format!(
         "{site}/api/qlopy/oauth/authorize?response_type=code&client_id={}&redirect_uri={}&scope={}&state={}&code_challenge={}&code_challenge_method=S256",
         enc(client_id),
@@ -495,7 +501,9 @@ fn code_in(q: &[(String, String)], state: &str) -> Result<String, String> {
     } else if let Some(err) = get("error") {
         Err(get("error_description").unwrap_or(err))
     } else {
-        get("code").filter(|c| !c.is_empty()).ok_or_else(|| "The site sent no code.".into())
+        get("code")
+            .filter(|c| !c.is_empty())
+            .ok_or_else(|| "The site sent no code.".into())
     }
 }
 
@@ -689,10 +697,7 @@ impl Accounts {
         let tokens: Tokens = serde_json::from_value(v)
             .map_err(|_| "The site's answer was not understood.".to_string())?;
         self.keep
-            .write(
-                &p.site,
-                &Kept::browser(&tokens),
-            )
+            .write(&p.site, &Kept::browser(&tokens))
             .map_err(|e| format!("The sign-in could not be kept: {e}"))?;
         self.set_session(&p.site, &tokens);
         self.me_at(&p.site, &p.client_id)
@@ -801,10 +806,7 @@ impl Accounts {
         }
         let tokens: Tokens = serde_json::from_value(v)
             .map_err(|_| "The site's answer was not understood.".to_string())?;
-        self.keep.write(
-            site,
-            &Kept::browser(&tokens),
-        )?;
+        self.keep.write(site, &Kept::browser(&tokens))?;
         self.set_session(site, &tokens);
         Ok(tokens.access_token)
     }
@@ -966,7 +968,11 @@ impl Accounts {
     }
 
     /// The phones removed from the account on the site (lost), as (their id, when): a master removes their pairings.
-    pub fn removed_devices(&self, site: &str, client_id: &str) -> Result<Vec<(String, i64)>, String> {
+    pub fn removed_devices(
+        &self,
+        site: &str,
+        client_id: &str,
+    ) -> Result<Vec<(String, i64)>, String> {
         let v = self.call_site(site, client_id, "GET", "devices/removed", None)?;
         Ok(v.as_array()
             .map(|a| {
@@ -1373,7 +1379,11 @@ mod tests {
         let link = "dev.jagnar.mobile:/signed-in?code=c0de%2B1&state=good";
         assert_eq!(code_from_link(link, "good").unwrap(), "c0de+1");
         assert_eq!(
-            code_from_link("dev.jagnar.mobile:/signed-in?code=c0de&state=forged", "good").unwrap_err(),
+            code_from_link(
+                "dev.jagnar.mobile:/signed-in?code=c0de&state=forged",
+                "good"
+            )
+            .unwrap_err(),
             "The answer did not belong to this sign-in."
         );
         assert_eq!(
@@ -1385,7 +1395,11 @@ mod tests {
             "The user said no."
         );
         assert_eq!(
-            code_from_link("dev.jagnar.mobile:/signed-in?error=access_denied&state=good", "good").unwrap_err(),
+            code_from_link(
+                "dev.jagnar.mobile:/signed-in?error=access_denied&state=good",
+                "good"
+            )
+            .unwrap_err(),
             "access_denied"
         );
         assert_eq!(
@@ -1815,14 +1829,30 @@ mod tests {
             }
         }
         let renewals = |log: &std::sync::Arc<std::sync::Mutex<Vec<String>>>| {
-            log.lock().unwrap().iter().filter(|c| *c == "refresh_token").count()
+            log.lock()
+                .unwrap()
+                .iter()
+                .filter(|c| *c == "refresh_token")
+                .count()
         };
         assert_eq!(renewals(&log), 1, "renewed once for all three");
         // A kept access token that has run out is renewed as before.
-        let Some(Kept::Browser { refresh, access, .. }) = app.keep.read(&site) else { panic!() };
+        let Some(Kept::Browser {
+            refresh, access, ..
+        }) = app.keep.read(&site)
+        else {
+            panic!()
+        };
         assert!(!access.is_empty(), "the access token is kept");
         app.keep
-            .write(&site, &Kept::Browser { refresh, access, until: 1 })
+            .write(
+                &site,
+                &Kept::Browser {
+                    refresh,
+                    access,
+                    until: 1,
+                },
+            )
             .unwrap();
         let fresh = Accounts::in_file(file.clone());
         fresh.me_at(&site, "jagnar-test").unwrap();
@@ -2079,8 +2109,16 @@ mod tests {
     #[test]
     fn a_sign_out_by_the_site_leaves_a_line_to_trace_it() {
         let l = signed_out_line("https://jagnar.com", "renewal", 400, "invalid_grant");
-        assert!(l.contains("https://jagnar.com") && l.contains("renewal") && l.contains("400: invalid_grant"), "{l}");
-        assert!(l.contains(&format!("process {}", std::process::id())), "{l}");
+        assert!(
+            l.contains("https://jagnar.com")
+                && l.contains("renewal")
+                && l.contains("400: invalid_grant"),
+            "{l}"
+        );
+        assert!(
+            l.contains(&format!("process {}", std::process::id())),
+            "{l}"
+        );
         assert!(l.contains("Program /"), "{l}");
     }
 }

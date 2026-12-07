@@ -43,7 +43,10 @@ impl Decision {
                 n.kind,
                 n.target,
                 n.action,
-                n.host.as_ref().map(|h| format!(", host {h}")).unwrap_or_default()
+                n.host
+                    .as_ref()
+                    .map(|h| format!(", host {h}"))
+                    .unwrap_or_default()
             ),
             Decision::Never(w) => format!("refused, never during a run: {w}"),
         }
@@ -63,7 +66,11 @@ pub struct Needed {
 
 impl Needed {
     pub fn words(&self) -> String {
-        let on = self.host.as_ref().map(|h| format!(" on {h}")).unwrap_or_default();
+        let on = self
+            .host
+            .as_ref()
+            .map(|h| format!(" on {h}"))
+            .unwrap_or_default();
         format!("{} {} {}{on}", self.action, self.kind, self.target)
     }
 
@@ -111,11 +118,22 @@ impl Gate {
         for t in ["/tmp", "/private/tmp", "/var/tmp"] {
             temp_dirs.push(PathBuf::from(t));
         }
-        Gate { root: root.to_path_buf(), plan_file: plan_file.to_path_buf(), temp_dirs, ..Default::default() }
+        Gate {
+            root: root.to_path_buf(),
+            plan_file: plan_file.to_path_buf(),
+            temp_dirs,
+            ..Default::default()
+        }
     }
 
     /// The gate for a plan's step, with its grants and the hosts the plan names.
-    pub fn for_step(db: &Db, plan_id: i64, step_id: Option<i64>, root: &Path, plan_file: &Path) -> Res<Gate> {
+    pub fn for_step(
+        db: &Db,
+        plan_id: i64,
+        step_id: Option<i64>,
+        root: &Path,
+        plan_file: &Path,
+    ) -> Res<Gate> {
         upgrade_word_grants(db, plan_id)?;
         let mut g = Gate::new(root, plan_file);
         g.grants = db::grants_for(db, plan_id, step_id)?;
@@ -145,7 +163,9 @@ impl Gate {
         // The project's own never-list first: no grant opens it.
         for part in segments(command) {
             if let Some(n) = self.never.iter().find(|n| glob(n, &part)) {
-                return Decision::Never(format!("this project's run rules forbid \"{n}\" (the part `{part}`)"));
+                return Decision::Never(format!(
+                    "this project's run rules forbid \"{n}\" (the part `{part}`)"
+                ));
             }
         }
         let parsed = commands::parse(command);
@@ -162,7 +182,7 @@ impl Gate {
                         action: "run".into(),
                         host: parsed.hosts().first().cloned(),
                         part: parsed.unknown.join("; "),
-                    })
+                    });
                 }
             }
         }
@@ -170,28 +190,55 @@ impl Gate {
     }
 
     /// Answers an agent's tool request (Bash, Write/Edit, reads, MCP tools).
-    pub fn tool(&mut self, tool: &str, input: &serde_json::Value, judge: Option<&dyn Judge>) -> Decision {
+    pub fn tool(
+        &mut self,
+        tool: &str,
+        input: &serde_json::Value,
+        judge: Option<&dyn Judge>,
+    ) -> Decision {
         match tool {
             "Bash" | "PowerShell" => self.command(input["command"].as_str().unwrap_or(""), judge),
             "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => {
-                let f = input["file_path"].as_str().or_else(|| input["notebook_path"].as_str()).unwrap_or("");
-                let op = Op { kind: Kind::Path, target: f.into(), action: Action::Write, host: None };
+                let f = input["file_path"]
+                    .as_str()
+                    .or_else(|| input["notebook_path"].as_str())
+                    .unwrap_or("");
+                let op = Op {
+                    kind: Kind::Path,
+                    target: f.into(),
+                    action: Action::Write,
+                    host: None,
+                };
                 self.ops(&[op], f)
             }
-            "Read" | "Glob" | "Grep" | "LS" | "NotebookRead" | "TodoWrite" | "WebSearch" | "WebFetch" | "ToolSearch"
-            | "Task" | "Agent" => {
+            "Read" | "Glob" | "Grep" | "LS" | "NotebookRead" | "TodoWrite" | "WebSearch"
+            | "WebFetch" | "ToolSearch" | "Task" | "Agent" => {
                 if let Some(f) = input["file_path"].as_str()
-                    && is_secret(f) && !self.inside_root(f) {
-                        return self.need_or_grant(
-                            &Op { kind: Kind::Path, target: f.into(), action: Action::Read, host: None },
-                            f,
-                        );
-                    }
+                    && is_secret(f)
+                    && !self.inside_root(f)
+                {
+                    return self.need_or_grant(
+                        &Op {
+                            kind: Kind::Path,
+                            target: f.into(),
+                            action: Action::Read,
+                            host: None,
+                        },
+                        f,
+                    );
+                }
                 Decision::Allow("reading".into())
             }
-            t if t.starts_with("mcp__jagnar") && t != "mcp__jagnar__screen_act" => Decision::Allow("runner tool".into()),
+            t if t.starts_with("mcp__jagnar") && t != "mcp__jagnar__screen_act" => {
+                Decision::Allow("runner tool".into())
+            }
             t => self.need_or_grant(
-                &Op { kind: Kind::Program, target: t.into(), action: Action::Run, host: None },
+                &Op {
+                    kind: Kind::Program,
+                    target: t.into(),
+                    action: Action::Run,
+                    host: None,
+                },
                 t,
             ),
         }
@@ -233,7 +280,9 @@ impl Gate {
             Action::Send => return Some(format!("sending mail or messages to people ({o})")),
             _ => {}
         }
-        if o.host.is_none() && o.kind == Kind::Path && matches!(o.action, Action::Write | Action::Delete | Action::Deploy)
+        if o.host.is_none()
+            && o.kind == Kind::Path
+            && matches!(o.action, Action::Write | Action::Delete | Action::Deploy)
         {
             let p = self.abs(&o.target);
             if same_path(&p, &self.abs(&self.plan_file.to_string_lossy())) {
@@ -243,19 +292,34 @@ impl Gate {
         if o.host.is_none() && o.kind == Kind::Path && o.action == Action::Delete {
             let p = self.abs(&o.target);
             let root_itself = same_path(&p, &self.root);
-            if root_itself || (!self.inside_root(&o.target) && !self.is_own(&p) && self.grant_for(o).is_none()) {
-                return Some(format!("deleting {} (outside the project and not a file this run made)", o.target));
+            if root_itself
+                || (!self.inside_root(&o.target) && !self.is_own(&p) && self.grant_for(o).is_none())
+            {
+                return Some(format!(
+                    "deleting {} (outside the project and not a file this run made)",
+                    o.target
+                ));
             }
         }
-        if o.kind == Kind::Database && o.action == Action::Delete && !self.scratch_db(&o.target) && self.grant_for(o).is_none() {
-            return Some(format!("dropping or emptying the real database {}", o.target));
+        if o.kind == Kind::Database
+            && o.action == Action::Delete
+            && !self.scratch_db(&o.target)
+            && self.grant_for(o).is_none()
+        {
+            return Some(format!(
+                "dropping or emptying the real database {}",
+                o.target
+            ));
         }
         None
     }
 
     fn op(&self, o: &Op, command: &str) -> Decision {
         if let Some(g) = self.grant_for(o) {
-            return Decision::Allow(format!("grant {}: {} {} {}", g.id, g.action, g.target_kind, g.target));
+            return Decision::Allow(format!(
+                "grant {}: {} {} {}",
+                g.id, g.action, g.target_kind, g.target
+            ));
         }
         let local = o.host.is_none();
         match (o.kind, o.action) {
@@ -278,8 +342,12 @@ impl Gate {
                 }
             }
             // The project's own commands and scripts.
-            (Kind::Program, Action::Run) if local => Decision::Allow("the project's own command".into()),
-            (Kind::Package, _) if local && o.target == "project" => Decision::Allow("the project's own packages".into()),
+            (Kind::Program, Action::Run) if local => {
+                Decision::Allow("the project's own command".into())
+            }
+            (Kind::Package, _) if local && o.target == "project" => {
+                Decision::Allow("the project's own packages".into())
+            }
             (Kind::Repo, Action::Write | Action::Delete) if local && o.target == "." => {
                 Decision::Allow("the project's own history (inside the return point)".into())
             }
@@ -297,7 +365,9 @@ impl Gate {
             }
             (Kind::Process, Action::Stop) => {
                 let own = o.target.starts_with('%')
-                    || o.target.parse::<u32>().is_ok_and(|pid| self.own_pids.contains(&pid))
+                    || o.target
+                        .parse::<u32>()
+                        .is_ok_and(|pid| self.own_pids.contains(&pid))
                     || o.target == "$!";
                 if own && local {
                     Decision::Allow("a process this run started".into())
@@ -308,10 +378,14 @@ impl Gate {
             (Kind::Container, _) if local && o.target == "compose" => {
                 Decision::Allow("the project's own containers".into())
             }
-            (Kind::Database, Action::Write | Action::Delete) if local && self.scratch_db(&o.target) => {
+            (Kind::Database, Action::Write | Action::Delete)
+                if local && self.scratch_db(&o.target) =>
+            {
                 Decision::Allow("a scratch or test database".into())
             }
-            (Kind::Url, Action::Write) if o.host.is_none() => Decision::Allow("a local address".into()),
+            (Kind::Url, Action::Write) if o.host.is_none() => {
+                Decision::Allow("a local address".into())
+            }
             _ => self.need(o, command),
         }
     }
@@ -322,7 +396,10 @@ impl Gate {
 
     fn need_or_grant(&self, o: &Op, command: &str) -> Decision {
         match self.grant_for(o) {
-            Some(g) => Decision::Allow(format!("grant {}: {} {} {}", g.id, g.action, g.target_kind, g.target)),
+            Some(g) => Decision::Allow(format!(
+                "grant {}: {} {} {}",
+                g.id, g.action, g.target_kind, g.target
+            )),
             None => self.need(o, command),
         }
     }
@@ -337,7 +414,9 @@ impl Gate {
         if g.target_kind == "words" {
             return false;
         }
-        let Some(ga) = parse_grant_action(&g.action) else { return false };
+        let Some(ga) = parse_grant_action(&g.action) else {
+            return false;
+        };
         if !action_covers(ga, o.action, o.kind) {
             return false;
         }
@@ -345,7 +424,10 @@ impl Gate {
         let gkind = Kind::parse(&g.target_kind);
         // A host grant covers everything on that host.
         if gkind == Some(Kind::Host) {
-            let h = o.host.as_deref().or_else(|| (o.kind == Kind::Host).then_some(o.target.as_str()));
+            let h = o
+                .host
+                .as_deref()
+                .or_else(|| (o.kind == Kind::Host).then_some(o.target.as_str()));
             return h.is_some_and(|h| same_host(h, &gtarget));
         }
         // Otherwise the host must agree (none = this machine).
@@ -356,9 +438,13 @@ impl Gate {
             (Some(_), None) | (None, Some(_)) if gtarget != "*" => return false,
             _ => {}
         }
-        if gkind.is_some_and(|k| k != o.kind) && !(gkind == Some(Kind::Url) && o.kind == Kind::Url) {
+        if gkind.is_some_and(|k| k != o.kind) && !(gkind == Some(Kind::Url) && o.kind == Kind::Url)
+        {
             // A service grant also covers the container of the same name, and the other way round.
-            let alike = matches!((gkind, o.kind), (Some(Kind::Service), Kind::Container) | (Some(Kind::Container), Kind::Service));
+            let alike = matches!(
+                (gkind, o.kind),
+                (Some(Kind::Service), Kind::Container) | (Some(Kind::Container), Kind::Service)
+            );
             if !alike {
                 return false;
             }
@@ -393,7 +479,11 @@ impl Gate {
         } else {
             PathBuf::from(p)
         };
-        normal(&if p.is_absolute() { p } else { self.root.join(p) })
+        normal(&if p.is_absolute() {
+            p
+        } else {
+            self.root.join(p)
+        })
     }
 
     fn inside_root(&self, p: &str) -> bool {
@@ -423,7 +513,8 @@ impl Gate {
         self.plan_hosts.iter().any(|p| same_host(p, h))
             || self.grants.iter().any(|g| {
                 let (t, gh) = split_host(&g.target);
-                gh.as_deref().is_some_and(|x| same_host(x, h)) || (g.target_kind == "host" && same_host(&t, h))
+                gh.as_deref().is_some_and(|x| same_host(x, h))
+                    || (g.target_kind == "host" && same_host(&t, h))
             })
     }
 
@@ -436,12 +527,17 @@ impl Gate {
             let p = self.abs(name);
             return self.inside_root(name) || self.in_temp(&p);
         }
-        ["test", "scratch", "tmp", "temp", "copy", "dev"].iter().any(|w| n.contains(w))
+        ["test", "scratch", "tmp", "temp", "copy", "dev"]
+            .iter()
+            .any(|w| n.contains(w))
     }
 }
 
 fn dirs_home() -> PathBuf {
-    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_default()
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .unwrap_or_default()
 }
 
 /// A path with `.` and `..` worked out (no file system access; the file may not exist yet).
@@ -484,11 +580,15 @@ fn split_host(t: &str) -> (String, Option<String>) {
     if let Some((a, h)) = t.rsplit_once(" on ") {
         return (a.trim().to_string(), Some(h.trim().to_string()));
     }
-    if !t.contains("://") && !t.starts_with('/')
+    if !t.contains("://")
+        && !t.starts_with('/')
         && let Some((a, h)) = t.rsplit_once('@')
-            && !a.is_empty() && !h.is_empty() && !h.contains('/') {
-                return (a.to_string(), Some(h.to_string()));
-            }
+        && !a.is_empty()
+        && !h.is_empty()
+        && !h.contains('/')
+    {
+        return (a.to_string(), Some(h.to_string()));
+    }
     (t.trim().to_string(), None)
 }
 
@@ -496,7 +596,9 @@ fn split_host(t: &str) -> (String, Option<String>) {
 fn service_name(s: &str) -> String {
     let s = s.to_lowercase();
     let s = s.strip_suffix(".service").unwrap_or(&s);
-    s.chars().filter(|c| !c.is_ascii_digit() && *c != '.').collect()
+    s.chars()
+        .filter(|c| !c.is_ascii_digit() && *c != '.')
+        .collect()
 }
 
 fn parse_grant_action(a: &str) -> Option<Action> {
@@ -516,7 +618,11 @@ fn action_covers(granted: Action, wanted: Action, kind: Kind) -> bool {
     match granted {
         Restart => wanted == Stop,
         Stop => wanted == Restart,
-        Write => matches!(wanted, Run) || (kind == Kind::Path && wanted == Deploy) || (kind == Kind::Url && wanted == Deploy),
+        Write => {
+            matches!(wanted, Run)
+                || (kind == Kind::Path && wanted == Deploy)
+                || (kind == Kind::Url && wanted == Deploy)
+        }
         Deploy => matches!(wanted, Write | Run),
         Delete => matches!(wanted, Write | Run | Deploy | Restart | Stop),
         _ => false,
@@ -524,8 +630,18 @@ fn action_covers(granted: Action, wanted: Action, kind: Kind) -> bool {
 }
 
 const SECRET_NAMES: &[&str] = &[
-    "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", ".netrc", ".pgpass", "credentials", ".my.cnf", "keychain",
-    "secrets", ".npmrc", "known_hosts_private",
+    "id_rsa",
+    "id_ed25519",
+    "id_ecdsa",
+    "id_dsa",
+    ".netrc",
+    ".pgpass",
+    "credentials",
+    ".my.cnf",
+    "keychain",
+    "secrets",
+    ".npmrc",
+    "known_hosts_private",
 ];
 
 /// A file that holds keys or passwords.
@@ -536,7 +652,9 @@ pub fn is_secret(p: &str) -> bool {
         return false;
     }
     SECRET_NAMES.iter().any(|s| name.starts_with(s))
-        || [".pem", ".key", ".p12", ".pfx", ".keystore", ".jks"].iter().any(|e| name.ends_with(e))
+        || [".pem", ".key", ".p12", ".pfx", ".keystore", ".jks"]
+            .iter()
+            .any(|e| name.ends_with(e))
         || name == ".env"
         || name.starts_with(".env.")
         || l.contains("/.aws/")
@@ -582,7 +700,10 @@ pub fn glob(pattern: &str, part: &str) -> bool {
 /// into structured grants: (kind, target with " on host", action). Phrases it can't read are left out (the start
 /// form asks about them).
 pub fn grants_from_words(text: &str) -> Vec<(String, String, String)> {
-    let text = text.trim().trim_start_matches("Allowed:").trim_start_matches("allowed:");
+    let text = text
+        .trim()
+        .trim_start_matches("Allowed:")
+        .trim_start_matches("allowed:");
     let mut out = Vec::new();
     for phrase in text.split([',', ';']).flat_map(|p| p.split(" and ")) {
         let words: Vec<&str> = phrase.split_whitespace().collect();
@@ -600,7 +721,11 @@ pub fn grants_from_words(text: &str) -> Vec<(String, String, String)> {
             "delete" | "remove" | "clear" | "drop" => Action::Delete,
             _ => continue,
         };
-        let mut rest: Vec<&str> = words[1..].iter().copied().filter(|w| !matches!(*w, "to" | "the" | "in" | "into")).collect();
+        let mut rest: Vec<&str> = words[1..]
+            .iter()
+            .copied()
+            .filter(|w| !matches!(*w, "to" | "the" | "in" | "into"))
+            .collect();
         let mut host = None;
         if let Some(i) = rest.iter().position(|w| *w == "on" || *w == "at") {
             host = rest.get(i + 1).map(|h| h.trim_end_matches('.').to_string());
@@ -608,15 +733,17 @@ pub fn grants_from_words(text: &str) -> Vec<(String, String, String)> {
         }
         let mut kind = None;
         if let Some(first) = rest.first()
-            && let Some(k) = Kind::parse(first) {
-                kind = Some(k);
-                rest.remove(0);
-            }
+            && let Some(k) = Kind::parse(first)
+        {
+            kind = Some(k);
+            rest.remove(0);
+        }
         if let Some(last) = rest.last()
-            && let Some(k) = Kind::parse(last) {
-                kind = kind.or(Some(k));
-                rest.pop();
-            }
+            && let Some(k) = Kind::parse(last)
+        {
+            kind = kind.or(Some(k));
+            rest.pop();
+        }
         let target = rest.join(" ");
         let target = target.trim_matches(['`', '"', '\'', '.']).to_string();
         let (kind, target, host) = if target.is_empty() {
@@ -624,25 +751,35 @@ pub fn grants_from_words(text: &str) -> Vec<(String, String, String)> {
                 Some(h) => (Kind::Host, h, None),
                 None => continue,
             }
-        } else if kind.is_none() && host.is_none() && action == Action::Deploy && !target.contains('/') {
+        } else if kind.is_none()
+            && host.is_none()
+            && action == Action::Deploy
+            && !target.contains('/')
+        {
             (Kind::Host, target, None)
         } else {
-            let k = kind.unwrap_or(if target.starts_with('/') || target.starts_with('~') || target.starts_with('.') {
-                Kind::Path
-            } else if target.starts_with("http") {
-                Kind::Url
-            } else if matches!(action, Action::Restart | Action::Stop) {
-                Kind::Service
-            } else {
-                Kind::Program
-            });
+            let k = kind.unwrap_or(
+                if target.starts_with('/') || target.starts_with('~') || target.starts_with('.') {
+                    Kind::Path
+                } else if target.starts_with("http") {
+                    Kind::Url
+                } else if matches!(action, Action::Restart | Action::Stop) {
+                    Kind::Service
+                } else {
+                    Kind::Program
+                },
+            );
             (k, target, host)
         };
         let target = match host {
             Some(h) => format!("{target} on {h}"),
             None => target,
         };
-        out.push((kind.as_str().to_string(), target, action.as_str().to_string()));
+        out.push((
+            kind.as_str().to_string(),
+            target,
+            action.as_str().to_string(),
+        ));
     }
     out
 }
@@ -653,15 +790,25 @@ pub fn upgrade_word_grants(db: &Db, plan_id: i64) -> Res<usize> {
     let all = db::grants_for(db, plan_id, None)?;
     let mut steps_grants = Vec::new();
     for s in db::steps(db, plan_id)? {
-        steps_grants.extend(db::grants_for(db, plan_id, Some(s.id))?.into_iter().filter(|g| g.step_id == Some(s.id)));
+        steps_grants.extend(
+            db::grants_for(db, plan_id, Some(s.id))?
+                .into_iter()
+                .filter(|g| g.step_id == Some(s.id)),
+        );
     }
     let mut every: Vec<Grant> = all;
     every.extend(steps_grants);
     let mut added = 0;
-    for w in every.iter().filter(|g| g.target_kind == "words" && g.granted_by != super::slices::PROPOSED_BY) {
+    for w in every
+        .iter()
+        .filter(|g| g.target_kind == "words" && g.granted_by != super::slices::PROPOSED_BY)
+    {
         for (kind, target, action) in grants_from_words(&w.target) {
             let exists = every.iter().any(|g| {
-                g.step_id == w.step_id && g.target_kind == kind && g.target == target && g.action == action
+                g.step_id == w.step_id
+                    && g.target_kind == kind
+                    && g.target == target
+                    && g.action == action
             });
             if !exists {
                 db::grant_add(
@@ -737,17 +884,24 @@ pub fn hosts_in_text(text: &str) -> Vec<String> {
     let res = RES.get_or_init(|| {
         vec![
             Regex::new(r"https?://(?:[^@/\s]+@)?([A-Za-z0-9.-]+)").unwrap(),
-            Regex::new(r"\bssh\s+(?:-\S+\s+(?:\S+\s+)?)*(?:[\w.-]+@)?([A-Za-z0-9][\w.-]*)").unwrap(),
+            Regex::new(r"\bssh\s+(?:-\S+\s+(?:\S+\s+)?)*(?:[\w.-]+@)?([A-Za-z0-9][\w.-]*)")
+                .unwrap(),
             Regex::new(r"\b[\w.-]+@([A-Za-z0-9][\w-]*(?:\.[\w-]+)*)").unwrap(),
             Regex::new(r"\b(?:on|to|at|host)\s+`?([A-Za-z][\w-]*\d[\w-]*)`?").unwrap(),
-            Regex::new(r"\b((?:[a-z0-9-]+\.)+(?:com|net|org|io|dev|site|top|app|co|uk|de|info|biz))\b").unwrap(),
+            Regex::new(
+                r"\b((?:[a-z0-9-]+\.)+(?:com|net|org|io|dev|site|top|app|co|uk|de|info|biz))\b",
+            )
+            .unwrap(),
         ]
     });
     let mut out: Vec<String> = Vec::new();
     for re in res {
         for c in re.captures_iter(text) {
             let h = c[1].trim_end_matches('.').to_lowercase();
-            if h.contains('.') && h.split('.').next_back().is_some_and(|tld| tld.chars().all(|c| c.is_ascii_digit()))
+            if h.contains('.')
+                && h.split('.')
+                    .next_back()
+                    .is_some_and(|tld| tld.chars().all(|c| c.is_ascii_digit()))
                 && h.split('.').count() != 4
             {
                 continue;
@@ -778,7 +932,11 @@ fn sessions() -> &'static Sessions {
 
 /// Puts a step session under the v2 gate: every tool it asks for is answered by `gate` alone (agent.rs).
 pub fn gate_session(session_id: &str, gate: Gate, judge: Option<Box<dyn Judge + Send + Sync>>) {
-    let sg = SessionGate { gate: std::sync::Mutex::new(gate), judge, refused: Default::default() };
+    let sg = SessionGate {
+        gate: std::sync::Mutex::new(gate),
+        judge,
+        refused: Default::default(),
+    };
     sessions()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -786,26 +944,48 @@ pub fn gate_session(session_id: &str, gate: Gate, judge: Option<Box<dyn Judge + 
 }
 
 pub fn ungate_session(session_id: &str) {
-    sessions().lock().unwrap_or_else(|e| e.into_inner()).remove(session_id);
+    sessions()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(session_id);
 }
 
 /// The runner tracks a process the step started (its own; it may stop it).
 pub fn session_own_pid(session_id: &str, pid: u32) {
-    if let Some(sg) = sessions().lock().unwrap_or_else(|e| e.into_inner()).get(session_id) {
-        sg.gate.lock().unwrap_or_else(|e| e.into_inner()).own_pid(pid);
+    if let Some(sg) = sessions()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(session_id)
+    {
+        sg.gate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .own_pid(pid);
     }
 }
 
 /// A grant given while the step runs (an Inbox answer): the session's gate sees it at once.
 pub fn session_add_grant(session_id: &str, g: Grant) {
-    if let Some(sg) = sessions().lock().unwrap_or_else(|e| e.into_inner()).get(session_id) {
-        sg.gate.lock().unwrap_or_else(|e| e.into_inner()).grants.push(g);
+    if let Some(sg) = sessions()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(session_id)
+    {
+        sg.gate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .grants
+            .push(g);
     }
 }
 
 /// The gate's answer for a session's tool request; None when the session is not a v2 step session.
 pub fn session_decide(session_id: &str, tool: &str, input: &serde_json::Value) -> Option<Decision> {
-    let sg = sessions().lock().unwrap_or_else(|e| e.into_inner()).get(session_id).cloned()?;
+    let sg = sessions()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(session_id)
+        .cloned()?;
     let d = {
         let mut g = sg.gate.lock().unwrap_or_else(|e| e.into_inner());
         g.tool(tool, input, sg.judge.as_deref().map(|j| j as &dyn Judge))
@@ -815,7 +995,10 @@ pub fn session_decide(session_id: &str, tool: &str, input: &serde_json::Value) -
             "Bash" | "PowerShell" => input["command"].as_str().unwrap_or("").to_string(),
             _ => format!("{tool} {}", input["file_path"].as_str().unwrap_or("")),
         };
-        sg.refused.lock().unwrap_or_else(|e| e.into_inner()).push((what, d.clone()));
+        sg.refused
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((what, d.clone()));
     }
     Some(d)
 }
@@ -833,7 +1016,7 @@ pub fn session_take_refused(session_id: &str) -> Vec<(String, Decision)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plan::v2::db::{plan_open, step_add, NewStep};
+    use crate::plan::v2::db::{NewStep, plan_open, step_add};
 
     fn grant(id: i64, kind: &str, target: &str, action: &str) -> Grant {
         Grant {
@@ -863,24 +1046,50 @@ mod tests {
     #[test]
     fn v1_a_start_form_grant_lets_the_step_do_it() {
         let mut g = gate();
-        assert!(matches!(g.command("ssh basevm376 'systemctl restart php8.3-fpm'", None), Decision::Need(_)));
-        g.grants.push(grant(3, "service", "php-fpm on basevm376", "restart"));
+        assert!(matches!(
+            g.command("ssh basevm376 'systemctl restart php8.3-fpm'", None),
+            Decision::Need(_)
+        ));
+        g.grants
+            .push(grant(3, "service", "php-fpm on basevm376", "restart"));
         let d = g.command("ssh basevm376 'systemctl restart php8.3-fpm'", None);
         assert!(d.allowed(), "{d:?}");
         assert!(d.message().contains("grant 3"));
         // The whole kind: reload and logs are covered too, stop as well (part of a restart).
-        assert!(allowed(&mut g, "ssh basevm376 'sudo systemctl reload php-fpm'"));
-        assert!(allowed(&mut g, "ssh basevm376 'service php8.3-fpm restart'"));
+        assert!(allowed(
+            &mut g,
+            "ssh basevm376 'sudo systemctl reload php-fpm'"
+        ));
+        assert!(allowed(
+            &mut g,
+            "ssh basevm376 'service php8.3-fpm restart'"
+        ));
         // Not another service or host.
         assert!(!allowed(&mut g, "ssh basevm376 'systemctl restart nginx'"));
-        assert!(!allowed(&mut g, "ssh basevm377 'systemctl restart php-fpm'"));
+        assert!(!allowed(
+            &mut g,
+            "ssh basevm377 'systemctl restart php-fpm'"
+        ));
         // Deploy to a granted folder.
-        g.grants.push(grant(4, "path", "/var/www/site on basevm376", "write"));
-        assert!(allowed(&mut g, "rsync -az theme/ basevm376:/var/www/site/theme/"));
-        assert!(allowed(&mut g, "scp build/a.php root@basevm376:/var/www/site/a.php"));
-        assert!(!allowed(&mut g, "scp build/a.php basevm376:/etc/nginx/nginx.conf"));
+        g.grants
+            .push(grant(4, "path", "/var/www/site on basevm376", "write"));
+        assert!(allowed(
+            &mut g,
+            "rsync -az theme/ basevm376:/var/www/site/theme/"
+        ));
+        assert!(allowed(
+            &mut g,
+            "scp build/a.php root@basevm376:/var/www/site/a.php"
+        ));
+        assert!(!allowed(
+            &mut g,
+            "scp build/a.php basevm376:/etc/nginx/nginx.conf"
+        ));
         // A deploy with --delete needs delete.
-        assert!(!allowed(&mut g, "rsync -az --delete theme/ basevm376:/var/www/site/theme/"));
+        assert!(!allowed(
+            &mut g,
+            "rsync -az --delete theme/ basevm376:/var/www/site/theme/"
+        ));
     }
 
     /// V-2: read-only checks to a named host, own temp files and own processes need no grant; the same on what the
@@ -903,14 +1112,23 @@ mod tests {
             assert!(d.allowed(), "{c}: {d:?}");
         }
         // A host the plan never named.
-        assert!(matches!(g.command("ssh othervm 'ls /'", None), Decision::Need(_)));
+        assert!(matches!(
+            g.command("ssh othervm 'ls /'", None),
+            Decision::Need(_)
+        ));
         // Own temp file: made, then removed.
         assert!(allowed(&mut g, "echo 1 > /tmp/jagnar-run-x.pid"));
         assert!(allowed(&mut g, "rm -f /tmp/jagnar-run-x.pid"));
-        assert!(allowed(&mut g, "mkdir -p /tmp/jagnar-copy && cp -r src /tmp/jagnar-copy/"));
+        assert!(allowed(
+            &mut g,
+            "mkdir -p /tmp/jagnar-copy && cp -r src /tmp/jagnar-copy/"
+        ));
         assert!(allowed(&mut g, "rm -rf /tmp/jagnar-copy"));
         // A temp file the run did not make.
-        assert!(matches!(g.command("rm -f /tmp/someone-elses.sock", None), Decision::Never(_)));
+        assert!(matches!(
+            g.command("rm -f /tmp/someone-elses.sock", None),
+            Decision::Never(_)
+        ));
         // Own process vs another.
         g.own_pid(4242);
         assert!(allowed(&mut g, "kill 4242"));
@@ -927,17 +1145,35 @@ mod tests {
         assert!(allowed(&mut g, "ssh basevm376 'nginx -s reload'"));
         assert!(allowed(&mut g, "ssh basevm376 'docker restart relay'"));
         assert!(!allowed(&mut g, "ssh basevm376 'rm -rf /var/www/old'"));
-        g.grants.push(grant(2, "database", "qlopy_live on basevm376", "write"));
-        assert!(allowed(&mut g, "ssh basevm376 \"mysql qlopy_live -e 'UPDATE options SET v=1'\""));
-        assert!(!allowed(&mut g, "ssh basevm376 \"mysql other -e 'UPDATE t SET v=1'\""));
-        g.grants.push(grant(3, "url", "https://qanuvi.com/wp-json/", "write"));
-        assert!(allowed(&mut g, "curl -X POST https://qanuvi.com/wp-json/jagnar/v1/release -d @r.json"));
+        g.grants
+            .push(grant(2, "database", "qlopy_live on basevm376", "write"));
+        assert!(allowed(
+            &mut g,
+            "ssh basevm376 \"mysql qlopy_live -e 'UPDATE options SET v=1'\""
+        ));
+        assert!(!allowed(
+            &mut g,
+            "ssh basevm376 \"mysql other -e 'UPDATE t SET v=1'\""
+        ));
+        g.grants
+            .push(grant(3, "url", "https://qanuvi.com/wp-json/", "write"));
+        assert!(allowed(
+            &mut g,
+            "curl -X POST https://qanuvi.com/wp-json/jagnar/v1/release -d @r.json"
+        ));
         assert!(!allowed(&mut g, "curl -X POST https://example.com/x"));
-        g.grants.push(grant(5, "path", "~/Library/Application Support/x", "write"));
-        assert!(allowed(&mut g, "touch ~/Library/Application\\ Support/x/a.json"));
+        g.grants
+            .push(grant(5, "path", "~/Library/Application Support/x", "write"));
+        assert!(allowed(
+            &mut g,
+            "touch ~/Library/Application\\ Support/x/a.json"
+        ));
         g.grants.push(grant(6, "repo", "origin", "deploy"));
         assert!(allowed(&mut g, "git push origin main"));
-        assert!(matches!(g.command("git push --force origin main", None), Decision::Never(_)));
+        assert!(matches!(
+            g.command("git push --force origin main", None),
+            Decision::Never(_)
+        ));
     }
 
     struct FakeJudge(Vec<Op>);
@@ -952,14 +1188,18 @@ mod tests {
     #[test]
     fn v21_unknown_commands_are_read_by_a_model_and_matched_by_code() {
         let mut g = gate();
-        g.grants.push(grant(1, "service", "php-fpm on basevm376", "restart"));
+        g.grants
+            .push(grant(1, "service", "php-fpm on basevm376", "restart"));
         let judge = FakeJudge(vec![Op {
             kind: Kind::Service,
             target: "php-fpm".into(),
             action: Action::Restart,
             host: Some("basevm376".into()),
         }]);
-        let d = g.command("ssh basevm376 'supervisorctl restart php-fpm'", Some(&judge));
+        let d = g.command(
+            "ssh basevm376 'supervisorctl restart php-fpm'",
+            Some(&judge),
+        );
         assert!(d.allowed(), "{d:?}");
         let other = FakeJudge(vec![Op {
             kind: Kind::Service,
@@ -975,7 +1215,10 @@ mod tests {
             d => panic!("{d:?}"),
         }
         // With no model, an unknown command is a question, never a guess.
-        assert!(matches!(g.command("frobnicate --all", None), Decision::Need(_)));
+        assert!(matches!(
+            g.command("frobnicate --all", None),
+            Decision::Need(_)
+        ));
     }
 
     #[test]
@@ -983,30 +1226,88 @@ mod tests {
         let mut g = gate();
         g.grants.push(grant(1, "repo", "*", "*"));
         g.never = vec!["npm publish*".into(), "*deploy-live.sh*".into()];
-        assert!(matches!(g.command("git push -f origin main", None), Decision::Never(_)));
-        assert!(matches!(g.command("git filter-branch --all", None), Decision::Never(_)));
-        assert!(matches!(g.command("sendmail owner@example.com < x", None), Decision::Never(_)));
-        assert!(matches!(g.command("cargo test && npm publish --access public", None), Decision::Never(_)));
-        assert!(matches!(g.command("bash scripts/deploy-live.sh", None), Decision::Never(_)));
-        assert!(matches!(g.command("rm -rf /work/site", None), Decision::Never(_)));
-        assert!(matches!(g.command("rm -rf ~/Documents", None), Decision::Never(_)));
-        assert!(matches!(g.command("mysql -e 'DROP DATABASE qlopy'", None), Decision::Never(_)));
+        assert!(matches!(
+            g.command("git push -f origin main", None),
+            Decision::Never(_)
+        ));
+        assert!(matches!(
+            g.command("git filter-branch --all", None),
+            Decision::Never(_)
+        ));
+        assert!(matches!(
+            g.command("sendmail owner@example.com < x", None),
+            Decision::Never(_)
+        ));
+        assert!(matches!(
+            g.command("cargo test && npm publish --access public", None),
+            Decision::Never(_)
+        ));
+        assert!(matches!(
+            g.command("bash scripts/deploy-live.sh", None),
+            Decision::Never(_)
+        ));
+        assert!(matches!(
+            g.command("rm -rf /work/site", None),
+            Decision::Never(_)
+        ));
+        assert!(matches!(
+            g.command("rm -rf ~/Documents", None),
+            Decision::Never(_)
+        ));
+        assert!(matches!(
+            g.command("mysql -e 'DROP DATABASE qlopy'", None),
+            Decision::Never(_)
+        ));
         assert!(allowed(&mut g, "mysql qlopy_test -e 'DROP TABLE t'"));
         // V-8 in the gate: the plan file.
-        assert!(matches!(g.command("echo x >> PLAN.md", None), Decision::Never(_)));
-        let d = g.tool("Edit", &serde_json::json!({"file_path": "/work/site/PLAN.md"}), None);
-        assert!(matches!(d, Decision::Never(ref w) if w.contains("plan file")), "{d:?}");
-        assert!(g.tool("Edit", &serde_json::json!({"file_path": "/work/site/src/a.rs"}), None).allowed());
-        assert!(matches!(g.tool("Write", &serde_json::json!({"file_path": "/etc/hosts"}), None), Decision::Need(_)));
+        assert!(matches!(
+            g.command("echo x >> PLAN.md", None),
+            Decision::Never(_)
+        ));
+        let d = g.tool(
+            "Edit",
+            &serde_json::json!({"file_path": "/work/site/PLAN.md"}),
+            None,
+        );
+        assert!(
+            matches!(d, Decision::Never(ref w) if w.contains("plan file")),
+            "{d:?}"
+        );
+        assert!(
+            g.tool(
+                "Edit",
+                &serde_json::json!({"file_path": "/work/site/src/a.rs"}),
+                None
+            )
+            .allowed()
+        );
+        assert!(matches!(
+            g.tool(
+                "Write",
+                &serde_json::json!({"file_path": "/etc/hosts"}),
+                None
+            ),
+            Decision::Need(_)
+        ));
     }
 
     #[test]
     fn secrets_need_a_grant_to_read() {
         let mut g = gate();
-        assert!(matches!(g.command("cat ~/.ssh/id_ed25519", None), Decision::Need(_)));
+        assert!(matches!(
+            g.command("cat ~/.ssh/id_ed25519", None),
+            Decision::Need(_)
+        ));
         assert!(allowed(&mut g, "cat ~/.ssh/id_ed25519.pub"));
         assert!(allowed(&mut g, "cat .env"));
-        assert!(matches!(g.tool("Read", &serde_json::json!({"file_path": "/Users/x/.aws/credentials"}), None), Decision::Need(_)));
+        assert!(matches!(
+            g.tool(
+                "Read",
+                &serde_json::json!({"file_path": "/Users/x/.aws/credentials"}),
+                None
+            ),
+            Decision::Need(_)
+        ));
     }
 
     #[test]
@@ -1020,30 +1321,73 @@ mod tests {
 
     #[test]
     fn word_grants_become_structured_once() {
-        let rows = grants_from_words("Allowed: restart php-fpm on basevm376, write /var/www/site on basevm376; deploy to basevm376 and read database qlopy");
+        let rows = grants_from_words(
+            "Allowed: restart php-fpm on basevm376, write /var/www/site on basevm376; deploy to basevm376 and read database qlopy",
+        );
         assert_eq!(
             rows,
             vec![
-                ("service".to_string(), "php-fpm on basevm376".to_string(), "restart".to_string()),
-                ("path".into(), "/var/www/site on basevm376".into(), "write".into()),
+                (
+                    "service".to_string(),
+                    "php-fpm on basevm376".to_string(),
+                    "restart".to_string()
+                ),
+                (
+                    "path".into(),
+                    "/var/www/site on basevm376".into(),
+                    "write".into()
+                ),
                 ("host".into(), "basevm376".into(), "deploy".into()),
                 ("database".into(), "qlopy".into(), "read".into()),
             ]
         );
         let db = Db::open_in_memory().unwrap();
         let p = plan_open(&db, "proj", "PLAN.md", "Plan").unwrap();
-        let s = step_add(&db, p.id, &NewStep { number: "1".into(), title: "Deploy to basevm376".into(), ..Default::default() }).unwrap();
-        db::grant_add(&db, p.id, &NewGrant { step_id: Some(s.id), target_kind: "words", target: "restart php-fpm on basevm376", action: "", granted_by: "plan", why: "" }).unwrap();
+        let s = step_add(
+            &db,
+            p.id,
+            &NewStep {
+                number: "1".into(),
+                title: "Deploy to basevm376".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        db::grant_add(
+            &db,
+            p.id,
+            &NewGrant {
+                step_id: Some(s.id),
+                target_kind: "words",
+                target: "restart php-fpm on basevm376",
+                action: "",
+                granted_by: "plan",
+                why: "",
+            },
+        )
+        .unwrap();
         assert_eq!(upgrade_word_grants(&db, p.id).unwrap(), 1);
         assert_eq!(upgrade_word_grants(&db, p.id).unwrap(), 0);
-        let mut g = Gate::for_step(&db, p.id, Some(s.id), Path::new("/work/site"), Path::new("/work/site/PLAN.md")).unwrap();
+        let mut g = Gate::for_step(
+            &db,
+            p.id,
+            Some(s.id),
+            Path::new("/work/site"),
+            Path::new("/work/site/PLAN.md"),
+        )
+        .unwrap();
         assert!(g.plan_hosts.contains(&"basevm376".to_string()));
-        assert!(g.command("ssh basevm376 'systemctl reload php-fpm'", None).allowed());
+        assert!(
+            g.command("ssh basevm376 'systemctl reload php-fpm'", None)
+                .allowed()
+        );
     }
 
     #[test]
     fn hosts_are_found_in_plan_text() {
-        let h = hosts_in_text("Deploy with `ssh -i key root@basevm376 ...`, check https://qanuvi.com/x and db on basevm377; 192.168.0.230 too, v1.2 is not a host");
+        let h = hosts_in_text(
+            "Deploy with `ssh -i key root@basevm376 ...`, check https://qanuvi.com/x and db on basevm377; 192.168.0.230 too, v1.2 is not a host",
+        );
         assert!(h.contains(&"basevm376".to_string()), "{h:?}");
         assert!(h.contains(&"qanuvi.com".to_string()), "{h:?}");
         assert!(h.contains(&"basevm377".to_string()), "{h:?}");

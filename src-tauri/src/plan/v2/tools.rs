@@ -7,11 +7,11 @@ use super::checks::{self, Env};
 use super::commands::{Action, Kind, Op};
 use super::db::{self, Res};
 use super::grants::{Decision, Gate};
-use super::{blockers, claims, doctor, loopguard, startform};
 use super::view::check_words;
-use crate::mcp::{text_result, Tools};
+use super::{blockers, claims, doctor, loopguard, startform};
+use crate::mcp::{Tools, text_result};
 use crate::store::Db;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 pub const SERVER_NAME: &str = "jagnar-run";
@@ -83,8 +83,14 @@ impl Docs {
             .map_err(|e| e.to_string())?;
         let body = r.body_mut().read_to_string().map_err(|e| e.to_string())?;
         let found: Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-        let id = found["results"][0]["id"].as_str().ok_or("Context7 knows no such library")?.to_string();
-        let mut q = agent.get(format!("https://context7.com/api/v1{id}")).query("type", "txt").query("tokens", "4000");
+        let id = found["results"][0]["id"]
+            .as_str()
+            .ok_or("Context7 knows no such library")?
+            .to_string();
+        let mut q = agent
+            .get(format!("https://context7.com/api/v1{id}"))
+            .query("type", "txt")
+            .query("tokens", "4000");
         if !topic.trim().is_empty() {
             q = q.query("topic", topic);
         }
@@ -102,11 +108,20 @@ impl DocsSource for Docs {
         match Docs::context7(library, topic) {
             Ok(t) => Ok(("Context7".into(), t)),
             Err(c7) => {
-                let dir = self.master.as_ref().ok_or(format!("no docs found (Context7: {c7}; no web search here)"))?;
+                let dir = self.master.as_ref().ok_or(format!(
+                    "no docs found (Context7: {c7}; no web search here)"
+                ))?;
                 let query = format!("{library} {topic} documentation");
-                let v = crate::master::service_call(dir, "voice_search", json!({"query": query.trim()}))
-                    .map_err(|e| format!("no docs found (Context7: {c7}; web search: {e})"))?;
-                Ok(("web search".into(), v["text"].as_str().unwrap_or("").to_string()))
+                let v = crate::master::service_call(
+                    dir,
+                    "voice_search",
+                    json!({"query": query.trim()}),
+                )
+                .map_err(|e| format!("no docs found (Context7: {c7}; web search: {e})"))?;
+                Ok((
+                    "web search".into(),
+                    v["text"].as_str().unwrap_or("").to_string(),
+                ))
             }
         }
     }
@@ -128,7 +143,13 @@ pub struct RunTools {
 fn s(args: &Value, k: &str) -> String {
     match &args[k] {
         Value::String(t) => t.trim().to_string(),
-        Value::Array(a) => a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join("\n").trim().to_string(),
+        Value::Array(a) => a
+            .iter()
+            .filter_map(|x| x.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+            .trim()
+            .to_string(),
         _ => String::new(),
     }
 }
@@ -158,9 +179,18 @@ impl RunTools {
     }
 
     fn event(&self, actor: &str, event: &str, reason: &str, data: Value) -> Result<(), String> {
-        db::timeline_add(&self.db, self.plan_id, Some(&self.run_id), Some(self.step_id), actor, event, reason, &data)
-            .map(|_| ())
-            .map_err(err)
+        db::timeline_add(
+            &self.db,
+            self.plan_id,
+            Some(&self.run_id),
+            Some(self.step_id),
+            actor,
+            event,
+            reason,
+            &data,
+        )
+        .map(|_| ())
+        .map_err(err)
     }
 
     /// Brief, contract, handover, facts, check results, grants: in this order, every time (`handover::packet`).
@@ -199,7 +229,12 @@ impl RunTools {
             .filter(|g| matches!(claims::read_proof(&g.proof), Ok(claims::Proof::None)))
             .map(|g| g.claim)
             .collect();
-        self.event("agent", "step_ready", &summary, json!({"claims": given, "session_id": self.session_id}))?;
+        self.event(
+            "agent",
+            "step_ready",
+            &summary,
+            json!({"claims": given, "session_id": self.session_id}),
+        )?;
         let mut answer = "The runner checks the step now: its checks, the red proof, static checks and the secret \
                           scan, the whole project's tests, then each claim's proof (it runs them itself). Stop here; \
                           any failure comes back to this session with what failed."
@@ -228,7 +263,11 @@ impl RunTools {
                 &format!("{approach}: already tried (\"{tried}\")"),
                 loopguard::refused_data(&approach, &tried, &self.session_id),
             )?;
-            let failed = if why.is_empty() { String::new() } else { format!(" It failed: {why}.") };
+            let failed = if why.is_empty() {
+                String::new()
+            } else {
+                format!(" It failed: {why}.")
+            };
             return Err(format!(
                 "Refused: this approach is already in the tried list as \"{tried}\".{failed} Name a different approach."
             ));
@@ -252,7 +291,12 @@ impl RunTools {
         match doctor::examine(&self.db, &self.root, &self.vars, &step, args).map_err(err)? {
             Err(problems) => {
                 let said = problems.join("; ");
-                self.event("runner", doctor::REJECTED_EVENT, &said, json!({"problems": problems, "session_id": self.session_id}))?;
+                self.event(
+                    "runner",
+                    doctor::REJECTED_EVENT,
+                    &said,
+                    json!({"problems": problems, "session_id": self.session_id}),
+                )?;
                 Err(format!(
                     "Rejected: a diagnosis needs evidence the runner sees itself. {said}. Write it again with \
                      diagnosis_write."
@@ -261,7 +305,12 @@ impl RunTools {
             Ok(mut d) => {
                 d.session_id = self.session_id.clone();
                 let data = serde_json::to_value(&d).unwrap_or(Value::Null);
-                self.event("doctor", doctor::DIAGNOSIS_EVENT, &format!("{}; decided: {}", d.summary(), d.decided()), data)?;
+                self.event(
+                    "doctor",
+                    doctor::DIAGNOSIS_EVENT,
+                    &format!("{}; decided: {}", d.summary(), d.decided()),
+                    data,
+                )?;
                 Ok(match d.decision.as_str() {
                     "approach" => "Diagnosis taken. Now fix the root cause with your approach, add a regression test that \
                                    fails without the fix, and call step_ready with each claim and its proof."
@@ -283,7 +332,11 @@ impl RunTools {
 
     fn fact_add(&self, args: &Value) -> Result<String, String> {
         let kind = s(args, "kind");
-        let kind = if kind.is_empty() { "finding".to_string() } else { kind };
+        let kind = if kind.is_empty() {
+            "finding".to_string()
+        } else {
+            kind
+        };
         if !["finding", "decision", "promise"].contains(&kind.as_str()) {
             return Err("kind is finding, decision or promise.".into());
         }
@@ -300,8 +353,20 @@ impl RunTools {
         if kind == DECISION_KIND && why.is_empty() {
             return Err("A decision keeps its reason (why): what made you choose it.".into());
         }
-        let text = if kind == DECISION_KIND { decision_text(&text, &why) } else { text };
-        let f = db::fact_add(&self.db, self.plan_id, Some(self.step_id), &kind, &text, &for_step).map_err(err)?;
+        let text = if kind == DECISION_KIND {
+            decision_text(&text, &why)
+        } else {
+            text
+        };
+        let f = db::fact_add(
+            &self.db,
+            self.plan_id,
+            Some(self.step_id),
+            &kind,
+            &text,
+            &for_step,
+        )
+        .map_err(err)?;
         let mut data = json!({"fact_id": f.id, "kind": kind});
         if kind == DECISION_KIND {
             data["why"] = json!(why);
@@ -309,7 +374,10 @@ impl RunTools {
         }
         self.event("agent", "fact_added", &text, data)?;
         if kind == DECISION_KIND {
-            return Ok(format!("Decision {} kept; the run's report lists it for the owner. Go on.", f.id));
+            return Ok(format!(
+                "Decision {} kept; the run's report lists it for the owner. Go on.",
+                f.id
+            ));
         }
         Ok(format!("Fact {} kept.", f.id))
     }
@@ -328,7 +396,11 @@ impl RunTools {
         Ok(found
             .iter()
             .map(|f| {
-                let to = if f.for_step.is_empty() { String::new() } else { format!(" (for step {})", f.for_step) };
+                let to = if f.for_step.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (for step {})", f.for_step)
+                };
                 format!("- {} {}{to}: {}", f.kind, f.id, f.text)
             })
             .collect::<Vec<_>>()
@@ -338,13 +410,24 @@ impl RunTools {
     fn check_run(&self, args: &Value) -> Result<String, String> {
         let checks = db::checks(&self.db, self.plan_id, Some(self.step_id)).map_err(err)?;
         let id = args["check_id"].as_i64();
-        let Some(check) = checks.iter().find(|c| Some(c.id) == id).or(if id.is_none() && checks.len() == 1 {
-            checks.first()
-        } else {
-            None
-        }) else {
-            let ids: Vec<String> = checks.iter().map(|c| format!("{} ({})", c.id, check_words(c))).collect();
-            return Err(format!("Name one of this step's checks (check_id): {}", ids.join(", ")));
+        let Some(check) =
+            checks
+                .iter()
+                .find(|c| Some(c.id) == id)
+                .or(if id.is_none() && checks.len() == 1 {
+                    checks.first()
+                } else {
+                    None
+                })
+        else {
+            let ids: Vec<String> = checks
+                .iter()
+                .map(|c| format!("{} ({})", c.id, check_words(c)))
+                .collect();
+            return Err(format!(
+                "Name one of this step's checks (check_id): {}",
+                ids.join(", ")
+            ));
         };
         let mut env = Env::new(&self.root);
         env.vars = self.vars.clone();
@@ -361,8 +444,9 @@ impl RunTools {
         let kind = Kind::parse(&s(args, "kind")).ok_or(
             "kind is one of path, host, url, service, database, repo, container, process, package, program.",
         )?;
-        let action = Action::parse(&s(args, "action"))
-            .ok_or("action is one of read, run, write, restart, stop, deploy, delete, rewrite, send.")?;
+        let action = Action::parse(&s(args, "action")).ok_or(
+            "action is one of read, run, write, restart, stop, deploy, delete, rewrite, send.",
+        )?;
         let target = s(args, "target");
         if target.is_empty() {
             return Err("Name the target (target).".into());
@@ -373,25 +457,56 @@ impl RunTools {
         }
         let host = Some(s(args, "host")).filter(|h| !h.is_empty());
         let plan = db::plan_get(&self.db, self.plan_id).map_err(err)?;
-        let mut gate = Gate::for_step(&self.db, self.plan_id, Some(self.step_id), &self.root, &self.root.join(&plan.file))
-            .map_err(err)?;
-        let op = Op { kind, target: target.clone(), action, host };
+        let mut gate = Gate::for_step(
+            &self.db,
+            self.plan_id,
+            Some(self.step_id),
+            &self.root,
+            &self.root.join(&plan.file),
+        )
+        .map_err(err)?;
+        let op = Op {
+            kind,
+            target: target.clone(),
+            action,
+            host,
+        };
         let words = op.to_string();
         match gate.ops(std::slice::from_ref(&op), &words) {
             Decision::Allow(w) => {
-                self.event("runner", "grant_answered", &format!("{words}: already allowed ({w})"), json!({}))?;
+                self.event(
+                    "runner",
+                    "grant_answered",
+                    &format!("{words}: already allowed ({w})"),
+                    json!({}),
+                )?;
                 Ok(format!("Already allowed ({w}). Go ahead."))
             }
             Decision::Never(w) => {
-                self.event("runner", "grant_refused", &format!("{words}: {w}"), json!({}))?;
-                Err(format!("Never during a run: {w}. Find another way within the grants."))
+                self.event(
+                    "runner",
+                    "grant_refused",
+                    &format!("{words}: {w}"),
+                    json!({}),
+                )?;
+                Err(format!(
+                    "Never during a run: {w}. Find another way within the grants."
+                ))
             }
             Decision::Need(n) => {
                 let need = n.words();
                 // Answered in the start form (the owner said no): answered from it, never asked again.
                 let asked = json!({"target_kind": n.kind, "target": n.target, "action": n.action, "host": n.host.clone().unwrap_or_default()});
-                if let Some(w) = startform::answered_before(&self.db, self.plan_id, Some(self.step_id), Some(&self.run_id), &self.root, "grant", &asked)
-                    .map_err(err)?
+                if let Some(w) = startform::answered_before(
+                    &self.db,
+                    self.plan_id,
+                    Some(self.step_id),
+                    Some(&self.run_id),
+                    &self.root,
+                    "grant",
+                    &asked,
+                )
+                .map_err(err)?
                 {
                     return Err(w);
                 }
@@ -404,9 +519,21 @@ impl RunTools {
                 }
                 let step = db::step_get(&self.db, self.step_id).map_err(err)?;
                 let detail = json!({"target_kind": n.kind, "target": n.target, "action": n.action, "host": n.host.clone().unwrap_or_default()});
-                let raise = blockers::Raise { kind: "grant".into(), need: need.clone(), tried: why.clone(), detail, by: "agent".into() };
-                let b = blockers::raise(&self.db, &step, Some(&self.run_id), &raise).map_err(err)?;
-                self.event("agent", "grant_requested", &format!("{need}: {why}"), json!({"blocker_id": b.id}))?;
+                let raise = blockers::Raise {
+                    kind: "grant".into(),
+                    need: need.clone(),
+                    tried: why.clone(),
+                    detail,
+                    by: "agent".into(),
+                };
+                let b =
+                    blockers::raise(&self.db, &step, Some(&self.run_id), &raise).map_err(err)?;
+                self.event(
+                    "agent",
+                    "grant_requested",
+                    &format!("{need}: {why}"),
+                    json!({"blocker_id": b.id}),
+                )?;
                 Ok(format!(
                     "Asked once in the owner's Inbox (blocker {}); the run goes on. Go on with work that does not \
                      need it; when nothing else is left, write the handover and end your turn.",
@@ -428,7 +555,9 @@ impl RunTools {
         // Decide, record, go on (section 10b): the owner is asked only for a secret, money, an action outside the
         // plan's world that cannot be undone or a change to the agreed design. A decision or a stuck step is the
         // doctor's to raise; every time another session asks one, it is refused, with no count.
-        if !blockers::OWNER_KINDS.contains(&kind.as_str()) && !doctor::in_stage(&self.db, &self.run_id, self.step_id).map_err(err)? {
+        if !blockers::OWNER_KINDS.contains(&kind.as_str())
+            && !doctor::in_stage(&self.db, &self.run_id, self.step_id).map_err(err)?
+        {
             self.event(
                 "runner",
                 BLOCKER_REFUSED_EVENT,
@@ -458,7 +587,12 @@ impl RunTools {
                 .iter()
                 .any(|e| e.event == "blocker_sent_back" && e.step_id == Some(self.step_id));
             if !sent_back {
-                self.event("runner", "blocker_sent_back", &format!("{kind}: {need} (no tries named)"), json!({}))?;
+                self.event(
+                    "runner",
+                    "blocker_sent_back",
+                    &format!("{kind}: {need} (no tries named)"),
+                    json!({}),
+                )?;
                 return Err("Look it up first. Before a blocker: (1) look in the project's files, the plan's facts \
                             (facts_search) and its memory; (2) use what is granted: saved sign-ins, the test login, \
                             the scratch database; (3) find another way within the grants: a local test instead of \
@@ -471,14 +605,36 @@ impl RunTools {
         // the guided steps. A decision's answers are its options; other kinds offer their own answers, and the agent's
         // are kept as suggestions.
         let mut detail = serde_json::Map::new();
-        for k in ["target_kind", "target", "action", "host", "name", "proposal", "replaces", "why", "steps"] {
+        for k in [
+            "target_kind",
+            "target",
+            "action",
+            "host",
+            "name",
+            "proposal",
+            "replaces",
+            "why",
+            "steps",
+        ] {
             if !s(args, k).is_empty() {
                 detail.insert(k.to_string(), args[k].clone());
             }
         }
-        let given = if args["options"].is_array() { args["options"].clone() } else { args["answers"].clone() };
+        let given = if args["options"].is_array() {
+            args["options"].clone()
+        } else {
+            args["answers"].clone()
+        };
         if given.is_array() {
-            detail.insert(if kind == "decision" { "options" } else { "suggested" }.to_string(), given);
+            detail.insert(
+                if kind == "decision" {
+                    "options"
+                } else {
+                    "suggested"
+                }
+                .to_string(),
+                given,
+            );
         }
         // An owner action the chat's screen hands could do while the owner is there offers to do it (step 20).
         if kind == "owner_action" && args["screen"].as_bool() == Some(true) {
@@ -489,15 +645,34 @@ impl RunTools {
             return Err(p);
         }
         // A grant said no to, or a secret given or skipped, in the start form is answered from it: never asked again.
-        if let Some(w) = startform::answered_before(&self.db, self.plan_id, Some(self.step_id), Some(&self.run_id), &self.root, &kind, &detail)
-            .map_err(err)?
+        if let Some(w) = startform::answered_before(
+            &self.db,
+            self.plan_id,
+            Some(self.step_id),
+            Some(&self.run_id),
+            &self.root,
+            &kind,
+            &detail,
+        )
+        .map_err(err)?
         {
             return Err(w);
         }
         let step = db::step_get(&self.db, self.step_id).map_err(err)?;
-        let raise = blockers::Raise { kind: kind.clone(), need: need.clone(), tried: tried.clone(), detail, by: "agent".into() };
+        let raise = blockers::Raise {
+            kind: kind.clone(),
+            need: need.clone(),
+            tried: tried.clone(),
+            detail,
+            by: "agent".into(),
+        };
         let b = blockers::raise(&self.db, &step, Some(&self.run_id), &raise).map_err(err)?;
-        self.event("agent", "step_blocked", &format!("{kind}: {need}"), json!({"blocker_id": b.id, "tried": tried}))?;
+        self.event(
+            "agent",
+            "step_blocked",
+            &format!("{kind}: {need}"),
+            json!({"blocker_id": b.id, "tried": tried}),
+        )?;
         Ok(format!(
             "Blocker {} is with the owner; this step is set aside and the run goes on with other steps. If work is \
              in progress, write the handover (handover_write) now, then end your turn.",
@@ -509,7 +684,13 @@ impl RunTools {
         let missing: Vec<&str> = ["goal_check", "next_action"]
             .into_iter()
             .filter(|k| s(args, k).is_empty())
-            .map(|k| HANDOVER_PARTS.iter().find(|(p, _)| *p == k).map(|(_, l)| *l).unwrap_or(k))
+            .map(|k| {
+                HANDOVER_PARTS
+                    .iter()
+                    .find(|(p, _)| *p == k)
+                    .map(|(_, l)| *l)
+                    .unwrap_or(k)
+            })
             .collect();
         if !missing.is_empty() {
             return Err(format!("A handover needs: {}.", missing.join(" and ")));
@@ -518,8 +699,19 @@ impl RunTools {
         for (k, _) in HANDOVER_PARTS {
             body.insert((*k).to_string(), json!(s(args, k)));
         }
-        let id = db::handover_add(&self.db, self.step_id, &self.session_id, &Value::Object(body)).map_err(err)?;
-        self.event("agent", "handover_written", &s(args, "next_action"), json!({"handover_id": id}))?;
+        let id = db::handover_add(
+            &self.db,
+            self.step_id,
+            &self.session_id,
+            &Value::Object(body),
+        )
+        .map_err(err)?;
+        self.event(
+            "agent",
+            "handover_written",
+            &s(args, "next_action"),
+            json!({"handover_id": id}),
+        )?;
         Ok("Handover kept. The next session starts from it.".into())
     }
 
@@ -531,9 +723,30 @@ impl RunTools {
         let topic = s(args, "topic");
         let (source, text) = self.docs.lookup(&library, &topic)?;
         let text = checks::tail(&text, 12_000);
-        let first: String = text.lines().filter(|l| !l.trim().is_empty()).take(3).collect::<Vec<_>>().join(" ");
-        let note = format!("docs for {library}{}: looked up ({source}): {}", if topic.is_empty() { String::new() } else { format!(" ({topic})") }, checks::tail(&first, 300));
-        db::fact_add(&self.db, self.plan_id, Some(self.step_id), "finding", &note, "").map_err(err)?;
+        let first: String = text
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .take(3)
+            .collect::<Vec<_>>()
+            .join(" ");
+        let note = format!(
+            "docs for {library}{}: looked up ({source}): {}",
+            if topic.is_empty() {
+                String::new()
+            } else {
+                format!(" ({topic})")
+            },
+            checks::tail(&first, 300)
+        );
+        db::fact_add(
+            &self.db,
+            self.plan_id,
+            Some(self.step_id),
+            "finding",
+            &note,
+            "",
+        )
+        .map_err(err)?;
         Ok(format!("From {source}:\n{text}"))
     }
 
@@ -571,10 +784,18 @@ fn str_prop(d: &str) -> Value {
 pub fn definitions() -> Value {
     let mut handover = serde_json::Map::new();
     for (k, label) in HANDOVER_PARTS {
-        handover.insert((*k).to_string(), str_prop(&format!("{label}: {}", super::handover::hint(k))));
+        handover.insert(
+            (*k).to_string(),
+            str_prop(&format!("{label}: {}", super::handover::hint(k))),
+        );
     }
     json!([
-        tool("step_get", "The brief, this step's contract, the handover so far, the facts, the checks and the grants. Call it first.", json!({}), &[]),
+        tool(
+            "step_get",
+            "The brief, this step's contract, the handover so far, the facts, the checks and the grants. Call it first.",
+            json!({}),
+            &[]
+        ),
         tool(
             "step_ready",
             "You think the step is done. Give a summary and every concrete claim with its proof. The runner runs each proof itself: a checkable claim with no proof, or a failing proof, means the step is not done; a claim only a person can judge is reported as not verified. You cannot mark the step done.",
@@ -590,7 +811,12 @@ pub fn definitions() -> Value {
             }),
             &["summary"],
         ),
-        tool("step_progress", "A short line for the run's timeline. Not required.", json!({"line": str_prop("What is done now, what is next")}), &["line"]),
+        tool(
+            "step_progress",
+            "A short line for the run's timeline. Not required.",
+            json!({"line": str_prop("What is done now, what is next")}),
+            &["line"]
+        ),
         tool(
             "approach_name",
             "Name the approach you take in a line. Fresh eyes must do this before anything else; the runner compares it with the step's tried list by code and refuses an approach already tried.",
@@ -608,8 +834,18 @@ pub fn definitions() -> Value {
             }),
             &["text"],
         ),
-        tool("facts_search", "Look through the plan's facts.", json!({"query": str_prop("Words to find; empty lists all")}), &[]),
-        tool("check_run", "Run one of this step's checks now and see its result.", json!({"check_id": {"type": "integer"}}), &[]),
+        tool(
+            "facts_search",
+            "Look through the plan's facts.",
+            json!({"query": str_prop("Words to find; empty lists all")}),
+            &[]
+        ),
+        tool(
+            "check_run",
+            "Run one of this step's checks now and see its result.",
+            json!({"check_id": {"type": "integer"}}),
+            &[]
+        ),
         tool(
             "grant_request",
             "Ask for something outside the grants. Answered at once when a grant or rule covers it; otherwise asked once in the owner's Inbox while the run goes on.",
@@ -673,9 +909,21 @@ pub fn definitions() -> Value {
                 "answers": {"type": "array", "items": {"type": "string"}, "description": "owner: the answers offered"},
                 "reasons": str_prop("owner / cannot: why"),
             }),
-            &["reproduce", "narrowed", "hypothesis", "test", "expect", "decision"],
+            &[
+                "reproduce",
+                "narrowed",
+                "hypothesis",
+                "test",
+                "expect",
+                "decision"
+            ],
         ),
-        tool("handover_write", "The structured handover for the next session. Goal check and Next action are required.", Value::Object(handover), &["goal_check", "next_action"]),
+        tool(
+            "handover_write",
+            "The structured handover for the next session. Goal check and Next action are required.",
+            Value::Object(handover),
+            &["goal_check", "next_action"]
+        ),
         tool(
             "docs_lookup",
             "Current documentation for a library or API. Check a library's current API before using it.",
@@ -701,7 +949,14 @@ impl Tools for RunTools {
 }
 
 /// The MCP server entry for a step session's config (`mcpServers`).
-pub fn server_entry(exe: &Path, root: &Path, db_file: &Path, run_id: &str, step_id: i64, session_id: &str) -> Value {
+pub fn server_entry(
+    exe: &Path,
+    root: &Path,
+    db_file: &Path,
+    run_id: &str,
+    step_id: i64,
+    session_id: &str,
+) -> Value {
     json!({
         "type": "stdio",
         "command": exe,
@@ -713,14 +968,27 @@ pub fn server_entry(exe: &Path, root: &Path, db_file: &Path, run_id: &str, step_
 
 /// `jagnar --mcp-run <project folder> --db <database> --run <run id> --step <step id> [--session <id>]`.
 pub fn serve_from_args(args: &[String]) -> Result<(), String> {
-    let at = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
-    let root = args.get(2).filter(|a| !a.starts_with("--")).cloned().ok_or("--mcp-run needs the project folder")?;
+    let at = |flag: &str| {
+        args.iter()
+            .position(|a| a == flag)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+    };
+    let root = args
+        .get(2)
+        .filter(|a| !a.starts_with("--"))
+        .cloned()
+        .ok_or("--mcp-run needs the project folder")?;
     let db_file = at("--db").ok_or("--mcp-run needs --db")?;
     let run = at("--run").ok_or("--mcp-run needs --run")?;
-    let step: i64 = at("--step").and_then(|s| s.parse().ok()).ok_or("--mcp-run needs --step")?;
+    let step: i64 = at("--step")
+        .and_then(|s| s.parse().ok())
+        .ok_or("--mcp-run needs --step")?;
     let session = at("--session").unwrap_or_default();
     let db = Db::open(Path::new(&db_file)).map_err(|e| e.to_string())?;
-    let root = Path::new(&root).canonicalize().unwrap_or_else(|_| PathBuf::from(&root));
+    let root = Path::new(&root)
+        .canonicalize()
+        .unwrap_or_else(|_| PathBuf::from(&root));
     let master = Path::new(&db_file).parent().map(Path::to_path_buf);
     let mut tools = RunTools::new(db, &root, &run, step, &session)
         .map_err(|e| format!("step {step} is not in the database {db_file}: {e}"))?
@@ -733,12 +1001,17 @@ pub fn serve_from_args(args: &[String]) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::mcp::answer;
-    use crate::plan::v2::db::{check_add, grant_add, plan_open, step_add, timeline, NewGrant, NewStep};
+    use crate::plan::v2::db::{
+        NewGrant, NewStep, check_add, grant_add, plan_open, step_add, timeline,
+    };
 
     struct FakeDocs;
     impl DocsSource for FakeDocs {
         fn lookup(&self, library: &str, topic: &str) -> Result<(String, String), String> {
-            Ok(("fake docs".into(), format!("{library} {topic}: use open_v2(path) since 2.0\nmore lines")))
+            Ok((
+                "fake docs".into(),
+                format!("{library} {topic}: use open_v2(path) since 2.0\nmore lines"),
+            ))
         }
     }
 
@@ -754,7 +1027,10 @@ mod tests {
         let db = Db::open_in_memory().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let p = plan_open(&db, "proj", "PLAN.md", "Plan").unwrap();
-        let mut brief = db::Brief { goal: "A shop with saved settings".into(), ..Default::default() };
+        let mut brief = db::Brief {
+            goal: "A shop with saved settings".into(),
+            ..Default::default()
+        };
         brief.not_doing.push("no own web server".into());
         db::plan_set_brief(&db, p.id, &brief).unwrap();
         let s = step_add(
@@ -769,9 +1045,24 @@ mod tests {
             },
         )
         .unwrap();
-        check_add(&db, p.id, Some(s.id), "command", &json!({"command": "echo saved-ok"})).unwrap();
-        let tools = RunTools::new(db.clone(), dir.path(), "run1", s.id, "sess1").unwrap().with_docs(Box::new(FakeDocs));
-        Setup { db, dir, plan_id: p.id, step_id: s.id, tools }
+        check_add(
+            &db,
+            p.id,
+            Some(s.id),
+            "command",
+            &json!({"command": "echo saved-ok"}),
+        )
+        .unwrap();
+        let tools = RunTools::new(db.clone(), dir.path(), "run1", s.id, "sess1")
+            .unwrap()
+            .with_docs(Box::new(FakeDocs));
+        Setup {
+            db,
+            dir,
+            plan_id: p.id,
+            step_id: s.id,
+            tools,
+        }
     }
 
     /// Calls a tool through JSON-RPC, as the agent does.
@@ -779,48 +1070,107 @@ mod tests {
         let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}});
         let r = answer(t, &msg).unwrap();
         let res = &r["result"];
-        (res["content"][0]["text"].as_str().unwrap_or("").to_string(), res["isError"].as_bool().unwrap_or(false))
+        (
+            res["content"][0]["text"].as_str().unwrap_or("").to_string(),
+            res["isError"].as_bool().unwrap_or(false),
+        )
     }
 
     fn events(db: &Db, plan_id: i64) -> Vec<String> {
-        timeline(db, plan_id, 0).unwrap().into_iter().map(|e| e.event).collect()
+        timeline(db, plan_id, 0)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.event)
+            .collect()
     }
 
     #[test]
     fn lists_the_twelve_tools() {
         let mut st = setup();
-        let r = answer(&mut st.tools, &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).unwrap();
-        let names: Vec<&str> = r["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+        let r = answer(
+            &mut st.tools,
+            &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+        )
+        .unwrap();
+        let names: Vec<&str> = r["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
         assert_eq!(
             names,
             vec![
-                "step_get", "step_ready", "step_progress", "approach_name", "fact_add", "facts_search", "check_run", "grant_request",
-                "step_blocked", "diagnosis_write", "handover_write", "docs_lookup"
+                "step_get",
+                "step_ready",
+                "step_progress",
+                "approach_name",
+                "fact_add",
+                "facts_search",
+                "check_run",
+                "grant_request",
+                "step_blocked",
+                "diagnosis_write",
+                "handover_write",
+                "docs_lookup"
             ]
         );
-        let init = answer(&mut st.tools, &json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}})).unwrap();
+        let init = answer(
+            &mut st.tools,
+            &json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}}),
+        )
+        .unwrap();
         assert_eq!(init["result"]["serverInfo"]["name"], "jagnar-run");
     }
 
     #[test]
     fn step_get_gives_brief_contract_handover_facts_checks_grants_in_order() {
         let mut st = setup();
-        db::fact_add(&st.db, st.plan_id, None, "promise", "the settings table is named shop_settings", "3").unwrap();
+        db::fact_add(
+            &st.db,
+            st.plan_id,
+            None,
+            "promise",
+            "the settings table is named shop_settings",
+            "3",
+        )
+        .unwrap();
         db::fact_add(&st.db, st.plan_id, None, "promise", "for another step", "9").unwrap();
         grant_add(
             &st.db,
             st.plan_id,
-            &NewGrant { step_id: None, target_kind: "service", target: "php-fpm@basevm376", action: "restart", granted_by: "owner", why: "" },
+            &NewGrant {
+                step_id: None,
+                target_kind: "service",
+                target: "php-fpm@basevm376",
+                action: "restart",
+                granted_by: "owner",
+                why: "",
+            },
         )
         .unwrap();
-        call(&mut st.tools, "handover_write", json!({"goal_check": "saving settings", "next_action": "write the save handler"}));
+        call(
+            &mut st.tools,
+            "handover_write",
+            json!({"goal_check": "saving settings", "next_action": "write the save handler"}),
+        );
         let (text, e) = call(&mut st.tools, "step_get", json!({}));
         assert!(!e);
-        let order = ["A shop with saved settings", "no own web server", "Step 3: Settings page", "Requirement 2: saving",
-            "Next action: write the save handler", "shop_settings", "echo saved-ok", "restart service php-fpm@basevm376"];
+        let order = [
+            "A shop with saved settings",
+            "no own web server",
+            "Step 3: Settings page",
+            "Requirement 2: saving",
+            "Next action: write the save handler",
+            "shop_settings",
+            "echo saved-ok",
+            "restart service php-fpm@basevm376",
+        ];
         let mut at = 0;
         for o in order {
-            let i = text[at..].find(o).unwrap_or_else(|| panic!("{o} missing or out of order in:\n{text}"));
+            let i = text[at..]
+                .find(o)
+                .unwrap_or_else(|| panic!("{o} missing or out of order in:\n{text}"));
             at += i;
         }
         assert!(!text.contains("for another step"), "{text}");
@@ -838,21 +1188,47 @@ mod tests {
         );
         assert!(!e && t.contains("no proof: fast"), "{t}");
         // A proof the runner cannot read is sent back at once, and nothing is recorded.
-        let (t, e) = call(&mut st.tools, "step_ready", json!({"summary": "s", "claims": [{"claim": "saved", "proof": {"kind": "telepathy"}}]}));
+        let (t, e) = call(
+            &mut st.tools,
+            "step_ready",
+            json!({"summary": "s", "claims": [{"claim": "saved", "proof": {"kind": "telepathy"}}]}),
+        );
         assert!(e && t.contains("telepathy is not a kind of proof"), "{t}");
-        call(&mut st.tools, "step_progress", json!({"line": "form written"}));
-        let (t, e) = call(&mut st.tools, "fact_add", json!({"kind": "promise", "text": "x"}));
+        call(
+            &mut st.tools,
+            "step_progress",
+            json!({"line": "form written"}),
+        );
+        let (t, e) = call(
+            &mut st.tools,
+            "fact_add",
+            json!({"kind": "promise", "text": "x"}),
+        );
         assert!(e && t.contains("for_step"));
         // A decision keeps its reason.
-        let (t, e) = call(&mut st.tools, "fact_add", json!({"kind": "decision", "text": "settings live in one JSON row"}));
+        let (t, e) = call(
+            &mut st.tools,
+            "fact_add",
+            json!({"kind": "decision", "text": "settings live in one JSON row"}),
+        );
         assert!(e && t.contains("why"), "{t}");
-        let (t, e) = call(&mut st.tools, "fact_add", json!({"kind": "decision", "text": "settings live in one JSON row", "why": "the page saves them together"}));
+        let (t, e) = call(
+            &mut st.tools,
+            "fact_add",
+            json!({"kind": "decision", "text": "settings live in one JSON row", "why": "the page saves them together"}),
+        );
         assert!(!e && t.contains("report lists it"), "{t}");
         let (t, _) = call(&mut st.tools, "facts_search", json!({"query": "JSON"}));
         assert!(t.contains("decided for you: settings live in one JSON row, because the page saves them together"), "{t}");
-        assert_eq!(events(&st.db, st.plan_id), vec!["step_ready", "progress", "fact_added"]);
+        assert_eq!(
+            events(&st.db, st.plan_id),
+            vec!["step_ready", "progress", "fact_added"]
+        );
         // The step is not done by the agent's word.
-        assert_eq!(db::step_get(&st.db, st.step_id).unwrap().status, db::Status::Open);
+        assert_eq!(
+            db::step_get(&st.db, st.step_id).unwrap().status,
+            db::Status::Open
+        );
     }
 
     #[test]
@@ -869,11 +1245,31 @@ mod tests {
     fn grant_requests_are_answered_by_the_rules_or_asked_once() {
         let mut st = setup();
         // Inside the project: always allowed, no question.
-        let (t, e) = call(&mut st.tools, "grant_request", json!({"kind": "path", "target": st.dir.path().join("a.txt").to_string_lossy(), "action": "write", "why": "the page"}));
+        let (t, e) = call(
+            &mut st.tools,
+            "grant_request",
+            json!({"kind": "path", "target": st.dir.path().join("a.txt").to_string_lossy(), "action": "write", "why": "the page"}),
+        );
         assert!(!e && t.contains("Already allowed"), "{t}");
         // Covered by a grant: restart covers reload and reading.
-        grant_add(&st.db, st.plan_id, &NewGrant { step_id: None, target_kind: "service", target: "php-fpm", action: "restart", granted_by: "owner", why: "" }).unwrap();
-        let (t, e) = call(&mut st.tools, "grant_request", json!({"kind": "service", "target": "php8.3-fpm", "action": "stop", "why": "reload"}));
+        grant_add(
+            &st.db,
+            st.plan_id,
+            &NewGrant {
+                step_id: None,
+                target_kind: "service",
+                target: "php-fpm",
+                action: "restart",
+                granted_by: "owner",
+                why: "",
+            },
+        )
+        .unwrap();
+        let (t, e) = call(
+            &mut st.tools,
+            "grant_request",
+            json!({"kind": "service", "target": "php8.3-fpm", "action": "stop", "why": "reload"}),
+        );
         assert!(!e && t.contains("Already allowed"), "{t}");
         // New: asked once, then never again.
         let req = json!({"kind": "host", "target": "basevm999", "action": "write", "why": "deploy the page"});
@@ -883,7 +1279,11 @@ mod tests {
         assert!(t.contains("Already asked"), "{t}");
         assert_eq!(db::blockers_open(&st.db, st.plan_id).unwrap().len(), 1);
         // Never: force-push.
-        let (t, e) = call(&mut st.tools, "grant_request", json!({"kind": "repo", "target": "origin", "action": "rewrite", "why": "clean history"}));
+        let (t, e) = call(
+            &mut st.tools,
+            "grant_request",
+            json!({"kind": "repo", "target": "origin", "action": "rewrite", "why": "clean history"}),
+        );
         assert!(e && t.contains("Never"), "{t}");
     }
 
@@ -899,14 +1299,30 @@ mod tests {
         assert!(!e && t.contains("set aside"), "{t}");
         // A secret or money is taken at once, tries or not.
         let mut st = setup();
-        let (_, e) = call(&mut st.tools, "step_blocked", json!({"kind": "secret", "need": "the SMTP password"}));
+        let (_, e) = call(
+            &mut st.tools,
+            "step_blocked",
+            json!({"kind": "secret", "need": "the SMTP password"}),
+        );
         assert!(!e);
-        let (_, e) = call(&mut st.tools, "step_blocked", json!({"kind": "money", "need": "a paid plan"}));
+        let (_, e) = call(
+            &mut st.tools,
+            "step_blocked",
+            json!({"kind": "money", "need": "a paid plan"}),
+        );
         assert!(!e);
         // With tries named: taken at once.
-        let (_, e) = call(&mut st.tools, "step_blocked", json!({"kind": "design_change", "need": "x", "tried": "the docs, a local test", "proposal": "Laragon serves the site"}));
+        let (_, e) = call(
+            &mut st.tools,
+            "step_blocked",
+            json!({"kind": "design_change", "need": "x", "tried": "the docs, a local test", "proposal": "Laragon serves the site"}),
+        );
         assert!(!e);
-        let (t, e) = call(&mut st.tools, "step_blocked", json!({"kind": "whatever", "need": "x", "tried": "y"}));
+        let (t, e) = call(
+            &mut st.tools,
+            "step_blocked",
+            json!({"kind": "whatever", "need": "x", "tried": "y"}),
+        );
         assert!(e && t.contains("kind is one of"), "{t}");
         assert_eq!(db::blockers_open(&st.db, st.plan_id).unwrap().len(), 3);
     }
@@ -914,9 +1330,17 @@ mod tests {
     #[test]
     fn handover_needs_goal_check_and_next_action() {
         let mut st = setup();
-        let (t, e) = call(&mut st.tools, "handover_write", json!({"done_so_far": "the form"}));
+        let (t, e) = call(
+            &mut st.tools,
+            "handover_write",
+            json!({"done_so_far": "the form"}),
+        );
         assert!(e && t.contains("Goal check and Next action"), "{t}");
-        let (_, e) = call(&mut st.tools, "handover_write", json!({"goal_check": "g", "next_action": "n", "traps": "port 8080 is old"}));
+        let (_, e) = call(
+            &mut st.tools,
+            "handover_write",
+            json!({"goal_check": "g", "next_action": "n", "traps": "port 8080 is old"}),
+        );
         assert!(!e);
         let (sess, body) = db::handover_latest(&st.db, st.step_id).unwrap().unwrap();
         assert_eq!(sess, "sess1");
@@ -926,15 +1350,44 @@ mod tests {
     #[test]
     fn docs_lookup_keeps_a_fact() {
         let mut st = setup();
-        let (t, e) = call(&mut st.tools, "docs_lookup", json!({"library": "rusqlite", "topic": "open"}));
+        let (t, e) = call(
+            &mut st.tools,
+            "docs_lookup",
+            json!({"library": "rusqlite", "topic": "open"}),
+        );
         assert!(!e && t.contains("open_v2"), "{t}");
         let facts = db::facts(&st.db, st.plan_id).unwrap();
-        assert!(facts[0].text.contains("docs for rusqlite (open)") && facts[0].text.contains("open_v2"), "{:?}", facts[0]);
+        assert!(
+            facts[0].text.contains("docs for rusqlite (open)") && facts[0].text.contains("open_v2"),
+            "{:?}",
+            facts[0]
+        );
     }
 
     #[test]
     fn the_server_entry_names_the_run_and_step() {
-        let e = server_entry(Path::new("/app/jagnar"), Path::new("/p"), Path::new("/d/jagnar.db"), "r1", 7, "s1");
-        assert_eq!(e["args"], json!(["--mcp-run", "/p", "--db", "/d/jagnar.db", "--run", "r1", "--step", "7", "--session", "s1"]));
+        let e = server_entry(
+            Path::new("/app/jagnar"),
+            Path::new("/p"),
+            Path::new("/d/jagnar.db"),
+            "r1",
+            7,
+            "s1",
+        );
+        assert_eq!(
+            e["args"],
+            json!([
+                "--mcp-run",
+                "/p",
+                "--db",
+                "/d/jagnar.db",
+                "--run",
+                "r1",
+                "--step",
+                "7",
+                "--session",
+                "s1"
+            ])
+        );
     }
 }

@@ -27,7 +27,7 @@ use super::interview::{self, Interviewer};
 use crate::plan::planner;
 use crate::plan::routing::AgentModel;
 use crate::store::Db;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// The planner's plan was not taken; it is asked to write it again, with every problem named.
 pub const REWRITE_EVENT: &str = "plan_rewrite_asked";
@@ -57,7 +57,11 @@ const PLAN_TEXT: usize = 12000;
 /// The planner's prompt for a plan's steps: the step contract, as thin end-to-end slices. `request` carries the
 /// owner's request and the agreed brief (`interview::steps_prompt`).
 pub fn planner_prompt(request: &str, models: &[AgentModel]) -> String {
-    let ids = models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>().join(", ");
+    let ids = models
+        .iter()
+        .map(|m| m.id.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
     [
         "Plan the following work for this project. You are the planner: read the code as much as you need (read-only),".to_string(),
         "then answer with the plan only, as steps inside one ```tasklist block. Do not change any file.".into(),
@@ -148,7 +152,11 @@ pub fn parse(answer: &str) -> (String, Vec<Proposed>) {
                 goal: parts.goal,
                 requirements: parts.requirements,
                 design: parts.design,
-                details: parts.details.into_iter().filter(|d| !d.trim().is_empty()).collect(),
+                details: parts
+                    .details
+                    .into_iter()
+                    .filter(|d| !d.trim().is_empty())
+                    .collect(),
                 checks: parts.checks.iter().map(|c| check_of(c)).collect(),
                 allowed: parts.allowed,
                 needs: s.needs.clone(),
@@ -172,7 +180,11 @@ pub fn problems(steps: &[Proposed]) -> Vec<String> {
     }
     let mut seen: Vec<&str> = Vec::new();
     for (i, s) in steps.iter().enumerate() {
-        let name = if s.number.is_empty() { format!("step \"{}\"", s.title) } else { format!("step {}", s.number) };
+        let name = if s.number.is_empty() {
+            format!("step \"{}\"", s.title)
+        } else {
+            format!("step {}", s.number)
+        };
         if s.number.is_empty() {
             out.push(format!("{name} has no number"));
         } else if seen.contains(&s.number.as_str()) {
@@ -182,7 +194,9 @@ pub fn problems(steps: &[Proposed]) -> Vec<String> {
             out.push(format!("{name} has no Goal line"));
         }
         if s.requirements.is_empty() {
-            out.push(format!("{name} has no numbered requirements (lines \"1. ...\", \"2. ...\" under its Goal)"));
+            out.push(format!(
+                "{name} has no numbered requirements (lines \"1. ...\", \"2. ...\" under its Goal)"
+            ));
         }
         let kinds: Vec<&str> = s.checks.iter().map(|(k, _)| k.as_str()).collect();
         if !kinds.iter().any(|k| runnable(k) || *k == "eyes") {
@@ -204,7 +218,9 @@ pub fn problems(steps: &[Proposed]) -> Vec<String> {
             if n == s.number {
                 out.push(format!("{name} needs itself"));
             } else if !steps[..i].iter().any(|e| e.number == n) {
-                out.push(format!("{name} needs {n}, which is not an earlier step of the plan"));
+                out.push(format!(
+                    "{name} needs {n}, which is not an earlier step of the plan"
+                ));
             }
         }
         seen.push(&s.number);
@@ -225,7 +241,11 @@ pub struct Layer {
 pub fn parse_layers(answer: &str) -> Option<Vec<Layer>> {
     let v = crate::plan::js::json_in(answer)?;
     let list = v.get("layers")?.as_array()?;
-    let text = |l: &Value, k: &str| l[k].as_str().map(|s| s.trim().to_string()).unwrap_or_default();
+    let text = |l: &Value, k: &str| {
+        l[k].as_str()
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default()
+    };
     let mut out = Vec::new();
     for l in list {
         let steps = match &l["steps"] {
@@ -240,21 +260,43 @@ pub fn parse_layers(answer: &str) -> Option<Vec<Layer>> {
                 .collect(),
             _ => Vec::new(),
         };
-        out.push(Layer { steps, layer: text(l, "layer"), why: text(l, "why"), slices: text(l, "slices") });
+        out.push(Layer {
+            steps,
+            layer: text(l, "layer"),
+            why: text(l, "why"),
+            slices: text(l, "slices"),
+        });
     }
     Some(out)
 }
 
 fn note(db: &Db, plan_id: i64, event: &str, reason: &str, data: Value) -> Result<(), String> {
-    db::timeline_add(db, plan_id, None, None, "runner", event, reason, &data).map(|_| ()).map_err(|e| e.to_string())
+    db::timeline_add(db, plan_id, None, None, "runner", event, reason, &data)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 /// Reads the steps for layers by meaning: each finding the code can tie to steps of the plan is a problem to fix;
 /// one that names no step of the plan, or no layer and reason, is not taken. Err when no model could read them or its
 /// answer cannot be read: never guessed.
-pub fn read_layers(iv: &Interviewer, plan_id: i64, block: &str, steps: &[Proposed]) -> Result<Vec<String>, String> {
-    let prompt = format!("The plan's steps:\n```tasklist\n{}\n```\n", checks::tail(block, PLAN_TEXT));
-    let (by, read) = match super::handover::ask_small(iv.env, iv.setup, iv.reader, LAYERS_SYSTEM, "Plan: reading the steps for slices", &prompt) {
+pub fn read_layers(
+    iv: &Interviewer,
+    plan_id: i64,
+    block: &str,
+    steps: &[Proposed],
+) -> Result<Vec<String>, String> {
+    let prompt = format!(
+        "The plan's steps:\n```tasklist\n{}\n```\n",
+        checks::tail(block, PLAN_TEXT)
+    );
+    let (by, read) = match super::handover::ask_small(
+        iv.env,
+        iv.setup,
+        iv.reader,
+        LAYERS_SYSTEM,
+        "Plan: reading the steps for slices",
+        &prompt,
+    ) {
         Ok((by, t, _)) => (by, parse_layers(&t)),
         Err(err) => (format!("no model ({err})"), None),
     };
@@ -266,12 +308,23 @@ pub fn read_layers(iv: &Interviewer, plan_id: i64, block: &str, steps: &[Propose
     };
     let mut out = Vec::new();
     for l in found {
-        let unknown: Vec<&String> = l.steps.iter().filter(|n| !steps.iter().any(|s| s.number == **n)).collect();
+        let unknown: Vec<&String> = l
+            .steps
+            .iter()
+            .filter(|n| !steps.iter().any(|s| s.number == **n))
+            .collect();
         if l.steps.is_empty() || !unknown.is_empty() || l.layer.is_empty() || l.why.is_empty() {
             let why = if l.steps.is_empty() {
                 "it names no step".to_string()
             } else if !unknown.is_empty() {
-                format!("the plan has no step {}", unknown.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "))
+                format!(
+                    "the plan has no step {}",
+                    unknown
+                        .iter()
+                        .map(|s| s.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
             } else {
                 "it names no layer or no reason".to_string()
             };
@@ -284,12 +337,29 @@ pub fn read_layers(iv: &Interviewer, plan_id: i64, block: &str, steps: &[Propose
             )?;
             continue;
         }
-        let which = if l.steps.len() == 1 { format!("step {} builds", l.steps[0]) } else { format!("steps {} build", l.steps.join(", ")) };
-        let mut p = format!("{which} a layer ({}), not a slice: {}", l.layer, l.why.trim_end_matches('.'));
+        let which = if l.steps.len() == 1 {
+            format!("step {} builds", l.steps[0])
+        } else {
+            format!("steps {} build", l.steps.join(", "))
+        };
+        let mut p = format!(
+            "{which} a layer ({}), not a slice: {}",
+            l.layer,
+            l.why.trim_end_matches('.')
+        );
         if !l.slices.is_empty() {
-            p.push_str(&format!("; write them as thin end-to-end slices instead: {}", l.slices));
+            p.push_str(&format!(
+                "; write them as thin end-to-end slices instead: {}",
+                l.slices
+            ));
         }
-        note(iv.db, plan_id, LAYER_EVENT, &p, json!({"steps": l.steps, "layer": l.layer, "why": l.why, "slices": l.slices, "by": by}))?;
+        note(
+            iv.db,
+            plan_id,
+            LAYER_EVENT,
+            &p,
+            json!({"steps": l.steps, "layer": l.layer, "why": l.why, "slices": l.slices, "by": by}),
+        )?;
         out.push(p);
     }
     Ok(out)
@@ -297,7 +367,11 @@ pub fn read_layers(iv: &Interviewer, plan_id: i64, block: &str, steps: &[Propose
 
 /// The prompt for writing the plan again: the planner's prompt, the plan not taken and every point to fix.
 pub fn rewrite_prompt(base: &str, block: &str, problems: &[String]) -> String {
-    let list = problems.iter().map(|p| format!("- {p}")).collect::<Vec<_>>().join("\n");
+    let list = problems
+        .iter()
+        .map(|p| format!("- {p}"))
+        .collect::<Vec<_>>()
+        .join("\n");
     format!(
         "{base}\n\nYour plan before was not taken:\n```tasklist\n{}\n```\nWhy it was not taken:\n{list}\n\nWrite the whole \
          plan again in the same format, fixing every point: thin end-to-end slices, a numbered list of requirements per \
@@ -307,7 +381,13 @@ pub fn rewrite_prompt(base: &str, block: &str, problems: &[String]) -> String {
 }
 
 fn fingerprint(block: &str) -> String {
-    text_hash(&block.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase())
+    text_hash(
+        &block
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase(),
+    )
 }
 
 /// Writes the plan's steps within its agreed brief: asks the planner (read-only), checks the steps (the code's
@@ -317,15 +397,21 @@ fn fingerprint(block: &str) -> String {
 pub fn write(iv: &Interviewer, plan_id: i64, models: &[AgentModel]) -> Result<Vec<Step>, String> {
     let db = iv.db;
     let base = interview::steps_prompt(db, plan_id, models)?;
-    if !db::steps(db, plan_id).map_err(|e| e.to_string())?.is_empty() {
-        return Err("The plan has steps already; a change to them goes through the plan's chat.".into());
+    if !db::steps(db, plan_id)
+        .map_err(|e| e.to_string())?
+        .is_empty()
+    {
+        return Err(
+            "The plan has steps already; a change to them goes through the plan's chat.".into(),
+        );
     }
     let mut refused: Vec<String> = Vec::new();
     let mut prompt = base.clone();
     let mut title = "Plan: writing the steps";
     loop {
-        let answer = interview::ask_plan_agent(iv, "", title, &prompt)
-            .map_err(|err| format!("The planner could not write the steps: {err}; nothing was kept."))?;
+        let answer = interview::ask_plan_agent(iv, "", title, &prompt).map_err(|err| {
+            format!("The planner could not write the steps: {err}; nothing was kept.")
+        })?;
         let (block, steps) = parse(&answer);
         let fp = fingerprint(&block);
         if refused.contains(&fp) {
@@ -351,7 +437,10 @@ pub fn write(iv: &Interviewer, plan_id: i64, models: &[AgentModel]) -> Result<Ve
             db,
             plan_id,
             REWRITE_EVENT,
-            &format!("the plan was not taken and is written again: {}", found.join("; ")),
+            &format!(
+                "the plan was not taken and is written again: {}",
+                found.join("; ")
+            ),
             json!({"problems": found, "block": block}),
         )?;
         refused.push(fp);
@@ -413,7 +502,10 @@ fn keep(db: &Db, plan_id: i64, steps: &[Proposed]) -> Result<Vec<Step>, String> 
         db,
         plan_id,
         WRITTEN_EVENT,
-        &format!("the plan's steps were checked and kept: {}", numbers.join(", ")),
+        &format!(
+            "the plan's steps were checked and kept: {}",
+            numbers.join(", ")
+        ),
         json!({"steps": numbers}),
     )?;
     db::steps(db, plan_id).map_err(e)

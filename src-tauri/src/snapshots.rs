@@ -672,7 +672,9 @@ pub fn file_at(id: &str, path: &str) -> Result<Option<Vec<u8>>, String> {
     if !m.text || m.hash.is_empty() {
         return Err(format!("{path}: its content was not kept in the snapshot"));
     }
-    std::fs::read(blob_path(&m.hash)).map(Some).map_err(|e| format!("{path}: {e}"))
+    std::fs::read(blob_path(&m.hash))
+        .map(Some)
+        .map_err(|e| format!("{path}: {e}"))
 }
 
 /// Whether snapshot `id` is still there.

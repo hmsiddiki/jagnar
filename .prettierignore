@@ -10,3 +10,7 @@ src-tauri/src/plan/compare.json
 # The echo canceller's C++ source as it came (voice/aec/vendor.sh); never reformatted
 voice/aec/third_party
 voice/aec/target
+# Flutter app: formatted by dart format, its build output and generated bridge are not ours
+mobile
+# Vendored crate patches, kept as they came
+voice/patches

@@ -29,7 +29,7 @@ use super::{checks, report, screen, startform};
 use crate::store::Db;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 /// The retro's one line in the run's timeline; its data is the whole retro.
@@ -127,19 +127,25 @@ fn e(err: rusqlite::Error) -> String {
 
 /// The retro of the run, when it has had one.
 pub fn load(db: &Db, run_id: &str) -> Res<Option<Retro>> {
-    Ok(db::timeline_of_run(db, run_id)?.into_iter().rev().find(|e| e.event == RETRO_EVENT).and_then(|ev| {
-        let mut r: Retro = serde_json::from_value(ev.data.clone()).ok()?;
-        r.event_id = ev.id;
-        Some(r)
-    }))
+    Ok(db::timeline_of_run(db, run_id)?
+        .into_iter()
+        .rev()
+        .find(|e| e.event == RETRO_EVENT)
+        .and_then(|ev| {
+            let mut r: Retro = serde_json::from_value(ev.data.clone()).ok()?;
+            r.event_id = ev.id;
+            Some(r)
+        }))
 }
 
 fn ended(db: &Db, plan_id: i64, run_id: &str) -> Result<(), String> {
     let row: Option<(String, Option<i64>)> = db
         .conn()
-        .query_row("SELECT status, ended_at FROM v2_runs WHERE plan_id = ?1 AND id = ?2", params![plan_id, run_id], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })
+        .query_row(
+            "SELECT status, ended_at FROM v2_runs WHERE plan_id = ?1 AND id = ?2",
+            params![plan_id, run_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
         .ok();
     match row {
         None => Err("This plan has no such run.".into()),
@@ -153,7 +159,11 @@ fn ended(db: &Db, plan_id: i64, run_id: &str) -> Result<(), String> {
 // --- what the code proves ----------------------------------------------------------------------------------------
 
 fn norm(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ").trim_end_matches('.').to_lowercase()
+    s.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim_end_matches('.')
+        .to_lowercase()
 }
 
 fn text(v: &Value, k: &str) -> String {
@@ -171,7 +181,9 @@ pub fn question_key(b: &Blocker) -> String {
             norm(&text(&b.detail, "action")),
             norm(&text(&b.detail, "host"))
         ),
-        "secret" if !text(&b.detail, "name").is_empty() => format!("secret|{}", norm(&text(&b.detail, "name"))),
+        "secret" if !text(&b.detail, "name").is_empty() => {
+            format!("secret|{}", norm(&text(&b.detail, "name")))
+        }
         k => format!("{k}|{}", norm(&b.need)),
     }
 }
@@ -193,7 +205,12 @@ fn asked_line(events: &[Event], blocker_id: i64) -> Option<&Event> {
         .iter()
         .filter(of)
         .find(|e| matches!(e.event.as_str(), "grant_requested" | "step_blocked"))
-        .or_else(|| events.iter().filter(of).find(|e| e.event == blockers::ASKED_EVENT))
+        .or_else(|| {
+            events
+                .iter()
+                .filter(of)
+                .find(|e| e.event == blockers::ASKED_EVENT)
+        })
         .or_else(|| events.iter().find(of))
 }
 
@@ -201,11 +218,23 @@ fn op_of(detail: &Value) -> Option<Op> {
     let kind = Kind::parse(&text(detail, "target_kind"))?;
     let action = Action::parse(&text(detail, "action"))?;
     let host = Some(text(detail, "host")).filter(|h| !h.is_empty());
-    Some(Op { kind, target: text(detail, "target"), action, host })
+    Some(Op {
+        kind,
+        target: text(detail, "target"),
+        action,
+        host,
+    })
 }
 
 /// The gate of a step as it was at a moment: only the grants given before it.
-fn gate_at(db: &Db, plan_id: i64, step_id: Option<i64>, root: &Path, plan_file: &Path, at: i64) -> Res<Gate> {
+fn gate_at(
+    db: &Db,
+    plan_id: i64,
+    step_id: Option<i64>,
+    root: &Path,
+    plan_file: &Path,
+    at: i64,
+) -> Res<Gate> {
     let before: Vec<i64> = {
         let c = db.conn();
         let mut q = c.prepare("SELECT id FROM v2_grants WHERE plan_id = ?1 AND created_at < ?2")?;
@@ -213,7 +242,10 @@ fn gate_at(db: &Db, plan_id: i64, step_id: Option<i64>, root: &Path, plan_file: 
         rows.collect::<Res<Vec<i64>>>()?
     };
     let mut g = Gate::new(root, plan_file);
-    g.grants = db::grants_for(db, plan_id, step_id)?.into_iter().filter(|x| before.contains(&x.id)).collect();
+    g.grants = db::grants_for(db, plan_id, step_id)?
+        .into_iter()
+        .filter(|x| before.contains(&x.id))
+        .collect();
     g.plan_hosts = grants::plan_hosts(db, plan_id)?;
     Ok(g)
 }
@@ -237,15 +269,36 @@ fn refused_request(e: &Event) -> Option<String> {
     Some(e.reason[..at].to_string())
 }
 
-fn mistake(kind: &str, step: &str, happened: String, evidence: Vec<i64>, must_hold: String, key: String) -> Scenario {
-    Scenario { id: scenario_id(&key), kind: kind.into(), step: step.into(), happened, evidence, must_hold, key, by: "code".into(), written: false }
+fn mistake(
+    kind: &str,
+    step: &str,
+    happened: String,
+    evidence: Vec<i64>,
+    must_hold: String,
+    key: String,
+) -> Scenario {
+    Scenario {
+        id: scenario_id(&key),
+        kind: kind.into(),
+        step: step.into(),
+        happened,
+        evidence,
+        must_hold,
+        key,
+        by: "code".into(),
+        written: false,
+    }
 }
 
 /// The runner's mistakes the run's timeline proves, oldest first. `root` is the project folder.
 pub fn mistakes(db: &Db, plan_id: i64, run_id: &str, root: &Path) -> Res<Vec<Scenario>> {
     let plan = db::plan_get(db, plan_id)?;
     let steps = db::steps(db, plan_id)?;
-    let number = |id: Option<i64>| id.and_then(|id| steps.iter().find(|s| s.id == id)).map(|s| s.number.clone()).unwrap_or_default();
+    let number = |id: Option<i64>| {
+        id.and_then(|id| steps.iter().find(|s| s.id == id))
+            .map(|s| s.number.clone())
+            .unwrap_or_default()
+    };
     let events = db::timeline(db, plan_id, 0)?;
     let groot = gate_root(db, run_id, root)?;
     let plan_file = groot.join(&plan.file);
@@ -254,7 +307,9 @@ pub fn mistakes(db: &Db, plan_id: i64, run_id: &str, root: &Path) -> Res<Vec<Sce
     // The questions: every blocker of the plan, in the order raised; those of this run are judged.
     let all = db::blockers(db, plan_id)?;
     for b in all.iter().filter(|b| b.run_id.as_deref() == Some(run_id)) {
-        let Some(asked) = asked_line(&events, b.id) else { continue };
+        let Some(asked) = asked_line(&events, b.id) else {
+            continue;
+        };
         let step = number(b.step_id);
         let qkey = question_key(b);
         let words = format!("{} \"{}\"", blockers::kind_words(&b.kind), b.need.trim());
@@ -263,7 +318,11 @@ pub fn mistakes(db: &Db, plan_id: i64, run_id: &str, root: &Path) -> Res<Vec<Sce
         if let Some(first) = all.iter().find(|x| x.id < b.id && question_key(x) == qkey)
             && let Some(first_line) = asked_line(&events, first.id)
         {
-            let answered = if first.status == "open" { "still open".to_string() } else { format!("{}: {}", first.status, first.resolution.trim()) };
+            let answered = if first.status == "open" {
+                "still open".to_string()
+            } else {
+                format!("{}: {}", first.status, first.resolution.trim())
+            };
             out.push(mistake(
                 "asked_twice",
                 &step,
@@ -341,8 +400,13 @@ pub fn mistakes(db: &Db, plan_id: i64, run_id: &str, root: &Path) -> Res<Vec<Sce
     }
 
     // Refusals the grants of that moment allowed.
-    for ev in events.iter().filter(|x| x.run_id.as_deref() == Some(run_id) && x.event == "gate_refused") {
-        let Some(what) = refused_request(ev) else { continue };
+    for ev in events
+        .iter()
+        .filter(|x| x.run_id.as_deref() == Some(run_id) && x.event == "gate_refused")
+    {
+        let Some(what) = refused_request(ev) else {
+            continue;
+        };
         let mut gate = gate_at(db, plan_id, ev.step_id, &groot, &plan_file, ev.at)?;
         let first = what.split_whitespace().next().unwrap_or("");
         let d = if FILE_TOOLS.contains(&first) {
@@ -364,11 +428,19 @@ pub fn mistakes(db: &Db, plan_id: i64, run_id: &str, root: &Path) -> Res<Vec<Sce
     }
 
     // Checks that had to be replaced: a check change proposed in this run and confirmed.
-    for pc in change::all(db, plan_id)?.into_iter().filter(|c| c.run_id.as_deref() == Some(run_id) && c.status == "applied") {
-        let Change::Check { check_id, why, .. } = &pc.change else { continue };
+    for pc in change::all(db, plan_id)?
+        .into_iter()
+        .filter(|c| c.run_id.as_deref() == Some(run_id) && c.status == "applied")
+    {
+        let Change::Check { check_id, why, .. } = &pc.change else {
+            continue;
+        };
         let lines: Vec<i64> = events
             .iter()
-            .filter(|x| x.data["change_id"].as_i64() == Some(pc.id) && (x.event == change::PROPOSED_EVENT || x.event == change::APPLIED_EVENT))
+            .filter(|x| {
+                x.data["change_id"].as_i64() == Some(pc.id)
+                    && (x.event == change::PROPOSED_EVENT || x.event == change::APPLIED_EVENT)
+            })
             .map(|x| x.id)
             .collect();
         if lines.is_empty() {
@@ -410,10 +482,24 @@ fn merged(found: Vec<Scenario>) -> Vec<Scenario> {
 // --- what the model suggests -------------------------------------------------------------------------------------
 
 fn line_words(e: &Event, steps: &[db::Step]) -> String {
-    let step = e.step_id.and_then(|id| steps.iter().find(|s| s.id == id)).map(|s| format!(" step {}", s.number)).unwrap_or_default();
+    let step = e
+        .step_id
+        .and_then(|id| steps.iter().find(|s| s.id == id))
+        .map(|s| format!(" step {}", s.number))
+        .unwrap_or_default();
     let reason = screen::words(e);
-    let reason = if reason.chars().count() > LINE_TEXT { format!("{}…", reason.chars().take(LINE_TEXT).collect::<String>()) } else { reason };
-    format!("[{}]{step} {} {}: {}", e.id, e.actor, e.event, reason.replace('\n', " "))
+    let reason = if reason.chars().count() > LINE_TEXT {
+        format!("{}…", reason.chars().take(LINE_TEXT).collect::<String>())
+    } else {
+        reason
+    };
+    format!(
+        "[{}]{step} {} {}: {}",
+        e.id,
+        e.actor,
+        e.event,
+        reason.replace('\n', " ")
+    )
 }
 
 /// The small model's prompt: the plan, its facts, the run's timeline with line numbers and what the code found.
@@ -442,7 +528,10 @@ pub fn prompt(db: &Db, plan_id: i64, run_id: &str, found: &[Scenario]) -> Res<St
         }
     }
     p.push_str(&format!("\nThe run's timeline (run {run_id}):\n"));
-    for ev in db::timeline_of_run(db, run_id)?.iter().filter(|x| x.event != RETRO_EVENT) {
+    for ev in db::timeline_of_run(db, run_id)?
+        .iter()
+        .filter(|x| x.event != RETRO_EVENT)
+    {
         p.push_str(&line_words(ev, &steps));
         p.push('\n');
     }
@@ -489,7 +578,12 @@ fn ids<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<i64>, D::Error> {
     Ok(v.as_array()
         .map(|a| {
             a.iter()
-                .filter_map(|x| x.as_i64().or_else(|| x.as_str().and_then(|s| s.trim().trim_matches(['[', ']']).parse().ok())))
+                .filter_map(|x| {
+                    x.as_i64().or_else(|| {
+                        x.as_str()
+                            .and_then(|s| s.trim().trim_matches(['[', ']']).parse().ok())
+                    })
+                })
                 .collect()
         })
         .unwrap_or_default())
@@ -521,7 +615,11 @@ pub fn parse(answer: &str) -> Option<Suggested> {
 }
 
 fn brief_lines(b: &db::Brief) -> Vec<(&'static str, String)> {
-    let mut out: Vec<(&'static str, String)> = b.design.iter().map(|d| ("design", d.text.clone())).collect();
+    let mut out: Vec<(&'static str, String)> = b
+        .design
+        .iter()
+        .map(|d| ("design", d.text.clone()))
+        .collect();
     out.extend(b.constraints.iter().map(|l| ("constraints", l.clone())));
     out.extend(b.not_doing.iter().map(|l| ("not_doing", l.clone())));
     out.extend(b.done_when.iter().map(|l| ("done_when", l.clone())));
@@ -542,16 +640,35 @@ fn take(
     project: &mut Vec<ProjectFinding>,
     not_taken: &mut Vec<String>,
 ) -> Res<()> {
-    let run_ids: Vec<i64> = db::timeline_of_run(db, run_id)?.iter().filter(|x| x.event != RETRO_EVENT).map(|x| x.id).collect();
+    let run_ids: Vec<i64> = db::timeline_of_run(db, run_id)?
+        .iter()
+        .filter(|x| x.event != RETRO_EVENT)
+        .map(|x| x.id)
+        .collect();
     let proved = |ev: &[i64]| -> Result<(), String> {
         if ev.is_empty() {
             return Err("it names no timeline line".into());
         }
-        let unknown: Vec<String> = ev.iter().filter(|i| !run_ids.contains(i)).map(i64::to_string).collect();
-        if unknown.is_empty() { Ok(()) } else { Err(format!("this run's timeline has no line {}", unknown.join(", "))) }
+        let unknown: Vec<String> = ev
+            .iter()
+            .filter(|i| !run_ids.contains(i))
+            .map(i64::to_string)
+            .collect();
+        if unknown.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "this run's timeline has no line {}",
+                unknown.join(", ")
+            ))
+        }
     };
     for p in s.project {
-        let what = if p.text.trim().is_empty() { "(no words)".to_string() } else { p.text.trim().to_string() };
+        let what = if p.text.trim().is_empty() {
+            "(no words)".to_string()
+        } else {
+            p.text.trim().to_string()
+        };
         if let Err(why) = proved(&p.evidence) {
             not_taken.push(format!("{what}: {why} (by {by})"));
             continue;
@@ -562,7 +679,10 @@ fn take(
         }
         match p.kind.as_str() {
             "fact" => {
-                if db::facts(db, plan_id)?.iter().any(|f| norm(&f.text) == norm(&p.text)) {
+                if db::facts(db, plan_id)?
+                    .iter()
+                    .any(|f| norm(&f.text) == norm(&p.text))
+                {
                     not_taken.push(format!("{what}: the plan has this fact already (by {by})"));
                     continue;
                 }
@@ -580,21 +700,43 @@ fn take(
             "brief" => {
                 let part = p.part.trim().to_string();
                 if part == "goal" {
-                    not_taken.push(format!("{what}: the retro does not change the plan's goal (by {by})"));
+                    not_taken.push(format!(
+                        "{what}: the retro does not change the plan's goal (by {by})"
+                    ));
                     continue;
                 }
                 let brief = db::plan_get(db, plan_id)?.brief;
-                if brief_lines(&brief).iter().any(|(pt, l)| *pt == part && norm(l) == norm(&p.text)) {
+                if brief_lines(&brief)
+                    .iter()
+                    .any(|(pt, l)| *pt == part && norm(l) == norm(&p.text))
+                {
                     not_taken.push(format!("{what}: the brief has this line already (by {by})"));
                     continue;
                 }
-                let why = if p.why.trim().is_empty() { "the run's retro found it would have saved work".to_string() } else { p.why.trim().to_string() };
-                let edits = vec![Edit::Brief { part: part.clone(), add: p.text.trim().into(), remove: String::new(), why: why.clone(), steps: p.steps.clone() }];
+                let why = if p.why.trim().is_empty() {
+                    "the run's retro found it would have saved work".to_string()
+                } else {
+                    p.why.trim().to_string()
+                };
+                let edits = vec![Edit::Brief {
+                    part: part.clone(),
+                    add: p.text.trim().into(),
+                    remove: String::new(),
+                    why: why.clone(),
+                    steps: p.steps.clone(),
+                }];
                 if let Some(problem) = change::problems(db, plan_id, &edits)? {
                     not_taken.push(format!("{what}: {problem} (by {by})"));
                     continue;
                 }
-                let pc = change::propose_edits(db, plan_id, Some(run_id), PROPOSED_BY, &format!("the run's retro: {why}"), edits)?;
+                let pc = change::propose_edits(
+                    db,
+                    plan_id,
+                    Some(run_id),
+                    PROPOSED_BY,
+                    &format!("the run's retro: {why}"),
+                    edits,
+                )?;
                 project.push(ProjectFinding {
                     kind: "plan_change".into(),
                     text: p.text.trim().into(),
@@ -605,21 +747,34 @@ fn take(
                     by: by.into(),
                 });
             }
-            k => not_taken.push(format!("{what}: a project finding is a fact or a brief line (not \"{k}\") (by {by})")),
+            k => not_taken.push(format!(
+                "{what}: a project finding is a fact or a brief line (not \"{k}\") (by {by})"
+            )),
         }
     }
     for m in s.runner {
-        let what = if m.what.trim().is_empty() { "(no words)".to_string() } else { m.what.trim().to_string() };
+        let what = if m.what.trim().is_empty() {
+            "(no words)".to_string()
+        } else {
+            m.what.trim().to_string()
+        };
         if let Err(why) = proved(&m.evidence) {
             not_taken.push(format!("{what}: {why} (by {by})"));
             continue;
         }
         if m.what.trim().is_empty() || m.must_hold.trim().is_empty() {
-            not_taken.push(format!("{what}: a runner mistake names what happened and what must hold instead (by {by})"));
+            not_taken.push(format!(
+                "{what}: a runner mistake names what happened and what must hold instead (by {by})"
+            ));
             continue;
         }
-        if found.iter().any(|f| m.evidence.iter().all(|i| f.evidence.contains(i))) {
-            not_taken.push(format!("{what}: the code found this mistake already (by {by})"));
+        if found
+            .iter()
+            .any(|f| m.evidence.iter().all(|i| f.evidence.contains(i)))
+        {
+            not_taken.push(format!(
+                "{what}: the code found this mistake already (by {by})"
+            ));
             continue;
         }
         let key = format!("model|{}", norm(&m.what));
@@ -629,12 +784,24 @@ fn take(
         let step = m
             .evidence
             .first()
-            .and_then(|id| db::timeline_of_run(db, run_id).ok()?.into_iter().find(|x| x.id == *id))
+            .and_then(|id| {
+                db::timeline_of_run(db, run_id)
+                    .ok()?
+                    .into_iter()
+                    .find(|x| x.id == *id)
+            })
             .and_then(|x| x.step_id)
             .and_then(|sid| db::step_get(db, sid).ok())
             .map(|s| s.number)
             .unwrap_or_default();
-        let mut sc = mistake("model", &step, format!("{}.", m.what.trim().trim_end_matches('.')), m.evidence, m.must_hold.trim().into(), key);
+        let mut sc = mistake(
+            "model",
+            &step,
+            format!("{}.", m.what.trim().trim_end_matches('.')),
+            m.evidence,
+            m.must_hold.trim().into(),
+            key,
+        );
         sc.by = by.into();
         found.push(sc);
     }
@@ -658,7 +825,11 @@ fn kind_label(kind: &str) -> &'static str {
 /// One scenario as a tasklist line.
 pub fn scenario_line(s: &Scenario, run_id: &str, plan_title: &str) -> String {
     let ids: Vec<String> = s.evidence.iter().map(i64::to_string).collect();
-    let step = if s.step.is_empty() { String::new() } else { format!(", step {}", s.step) };
+    let step = if s.step.is_empty() {
+        String::new()
+    } else {
+        format!(", step {}", s.step)
+    };
     format!(
         "- [ ] **{}** ({}; plan \"{}\", run {run_id}{step}): {} Evidence: timeline {}. Must hold: {}",
         s.id,
@@ -672,11 +843,19 @@ pub fn scenario_line(s: &Scenario, run_id: &str, plan_title: &str) -> String {
 
 /// Writes the scenarios not in the tasklist yet into its section (made when missing); a scenario whose id is there
 /// already is not written again. Marks each written one; answers what happened, in plain words.
-pub fn write_scenarios(path: &Path, scenarios: &mut [Scenario], run_id: &str, plan_title: &str) -> String {
+pub fn write_scenarios(
+    path: &Path,
+    scenarios: &mut [Scenario],
+    run_id: &str,
+    plan_title: &str,
+) -> String {
     if scenarios.is_empty() {
         return "no runner mistake was found, so nothing was written to the tasklist".into();
     }
-    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| TASKLIST.into());
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| TASKLIST.into());
     let old = match std::fs::read_to_string(path) {
         Ok(t) => t,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -685,20 +864,33 @@ pub fn write_scenarios(path: &Path, scenarios: &mut [Scenario], run_id: &str, pl
     let mut new_lines = Vec::new();
     let mut there = Vec::new();
     for s in scenarios.iter() {
-        if old.contains(&format!("**{}**", s.id)) || new_lines.iter().any(|l: &String| l.contains(&format!("**{}**", s.id))) {
+        if old.contains(&format!("**{}**", s.id))
+            || new_lines
+                .iter()
+                .any(|l: &String| l.contains(&format!("**{}**", s.id)))
+        {
             there.push(s.id.clone());
         } else {
             new_lines.push(scenario_line(s, run_id, plan_title));
         }
     }
     if new_lines.is_empty() {
-        return format!("every scenario is in {name} already ({}); nothing was written", there.join(", "));
+        return format!(
+            "every scenario is in {name} already ({}); nothing was written",
+            there.join(", ")
+        );
     }
     let lines: Vec<&str> = old.lines().collect();
     let text = match lines.iter().position(|l| l.trim() == SECTION) {
         Some(head) => {
             // The end of the section: the next heading of the same or a higher level, else the end of the file.
-            let end = lines.iter().enumerate().skip(head + 1).find(|(_, l)| l.starts_with("## ") || l.starts_with("# ")).map(|(i, _)| i).unwrap_or(lines.len());
+            let end = lines
+                .iter()
+                .enumerate()
+                .skip(head + 1)
+                .find(|(_, l)| l.starts_with("## ") || l.starts_with("# "))
+                .map(|(i, _)| i)
+                .unwrap_or(lines.len());
             let mut at = end;
             while at > head + 1 && lines[at - 1].trim().is_empty() {
                 at -= 1;
@@ -774,7 +966,17 @@ pub fn run(
     let mut not_taken = Vec::new();
     let read_by = match answer.map(|a| (a, parse(a))) {
         Some((_, Some(s))) => {
-            take(db, plan_id, run_id, s, by, &mut scenarios, &mut project, &mut not_taken).map_err(e)?;
+            take(
+                db,
+                plan_id,
+                run_id,
+                s,
+                by,
+                &mut scenarios,
+                &mut project,
+                &mut not_taken,
+            )
+            .map_err(e)?;
             by.to_string()
         }
         Some((a, None)) => format!(
@@ -787,10 +989,28 @@ pub fn run(
     let tasklist_said = write_scenarios(tasklist, &mut scenarios, run_id, &plan.title);
     if project.iter().any(|p| p.kind == "plan_change") {
         for p in change::sync(db, inbox, plan_id, Some(run_id)).map_err(e)? {
-            db::timeline_add(db, plan_id, Some(run_id), None, "runner", "inbox_failed", &p, &json!({})).map_err(e)?;
+            db::timeline_add(
+                db,
+                plan_id,
+                Some(run_id),
+                None,
+                "runner",
+                "inbox_failed",
+                &p,
+                &json!({}),
+            )
+            .map_err(e)?;
         }
     }
-    let mut retro = Retro { run_id: run_id.into(), project, scenarios, not_taken, read_by, tasklist: tasklist_said, event_id: 0 };
+    let mut retro = Retro {
+        run_id: run_id.into(),
+        project,
+        scenarios,
+        not_taken,
+        read_by,
+        tasklist: tasklist_said,
+        event_id: 0,
+    };
     let reason = format!(
         "retro: {} project finding(s), {} runner mistake(s) as baseline scenarios; {}",
         retro.project.len(),
@@ -798,13 +1018,30 @@ pub fn run(
         retro.tasklist
     );
     let data = serde_json::to_value(&retro).unwrap_or(Value::Null);
-    retro.event_id = db::timeline_add(db, plan_id, Some(run_id), None, "runner", RETRO_EVENT, &reason, &data).map_err(e)?;
+    retro.event_id = db::timeline_add(
+        db,
+        plan_id,
+        Some(run_id),
+        None,
+        "runner",
+        RETRO_EVENT,
+        &reason,
+        &data,
+    )
+    .map_err(e)?;
     Ok(retro)
 }
 
 /// The retro with the small model on the run's agent (Jagnar core's free models when it cannot answer). A model that
 /// cannot answer keeps nothing of its own; what the code proves is kept all the same.
-pub fn retro(iv: &Interviewer, inbox: &dyn Inbox, plan_id: i64, run_id: &str, root: &Path, tasklist: &Path) -> Result<Retro, String> {
+pub fn retro(
+    iv: &Interviewer,
+    inbox: &dyn Inbox,
+    plan_id: i64,
+    run_id: &str,
+    root: &Path,
+    tasklist: &Path,
+) -> Result<Retro, String> {
     if let Some(r) = load(iv.db, run_id).map_err(e)? {
         return Ok(r);
     }
@@ -812,20 +1049,46 @@ pub fn retro(iv: &Interviewer, inbox: &dyn Inbox, plan_id: i64, run_id: &str, ro
     let found = mistakes(iv.db, plan_id, run_id, root).map_err(e)?;
     let p = prompt(iv.db, plan_id, run_id, &found).map_err(e)?;
     match super::handover::ask_small(iv.env, iv.setup, iv.reader, SYSTEM, TITLE, &p) {
-        Ok((by, text, _)) => run(iv.db, inbox, plan_id, run_id, root, tasklist, Some(&text), &by),
-        Err(err) => run(iv.db, inbox, plan_id, run_id, root, tasklist, None, &format!("no model: {err}")),
+        Ok((by, text, _)) => run(
+            iv.db,
+            inbox,
+            plan_id,
+            run_id,
+            root,
+            tasklist,
+            Some(&text),
+            &by,
+        ),
+        Err(err) => run(
+            iv.db,
+            inbox,
+            plan_id,
+            run_id,
+            root,
+            tasklist,
+            None,
+            &format!("no model: {err}"),
+        ),
     }
 }
 
 /// The prompt the window asks the small model with (as it asks for the start form), or None when the run has had its
 /// retro already.
-pub fn window_prompt(db: &Db, plan_id: i64, run_id: &str, root: &Path) -> Result<Option<String>, String> {
+pub fn window_prompt(
+    db: &Db,
+    plan_id: i64,
+    run_id: &str,
+    root: &Path,
+) -> Result<Option<String>, String> {
     if load(db, run_id).map_err(e)?.is_some() {
         return Ok(None);
     }
     ended(db, plan_id, run_id)?;
     let found = mistakes(db, plan_id, run_id, root).map_err(e)?;
-    Ok(Some(format!("{SYSTEM}\n\n{}", prompt(db, plan_id, run_id, &found).map_err(e)?)))
+    Ok(Some(format!(
+        "{SYSTEM}\n\n{}",
+        prompt(db, plan_id, run_id, &found).map_err(e)?
+    )))
 }
 
 #[cfg(test)]

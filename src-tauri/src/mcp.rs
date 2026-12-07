@@ -66,7 +66,10 @@ fn after_mouse_stop(
 ) -> String {
     use crate::screen_act::{MOUSE_TRIES, MOUSE_WAIT, MouseWait};
     let now = std::time::Instant::now();
-    if stops.1.is_none_or(|t| now.duration_since(t) > MOUSE_STOPS_FORGOTTEN) {
+    if stops
+        .1
+        .is_none_or(|t| now.duration_since(t) > MOUSE_STOPS_FORGOTTEN)
+    {
         stops.0 = 0;
     }
     stops.1 = Some(now);
@@ -471,7 +474,10 @@ impl Server {
                     .join("\n"))
             }
             "skills_list" => {
-                let (db, _) = self.memory.as_ref().ok_or("The memory is not available here.")?;
+                let (db, _) = self
+                    .memory
+                    .as_ref()
+                    .ok_or("The memory is not available here.")?;
                 let all = crate::skills::list(db, false)?;
                 if all.is_empty() {
                     return Ok("The user has taught no skills yet.".into());
@@ -497,7 +503,10 @@ impl Server {
                         let earned = if earned.is_empty() {
                             String::new()
                         } else {
-                            format!(" (may {} without asking)", earned.join(", ").replace('_', " "))
+                            format!(
+                                " (may {} without asking)",
+                                earned.join(", ").replace('_', " ")
+                            )
                         };
                         format!("- \"{}\": {first}{earned}", s.name)
                     })
@@ -505,9 +514,13 @@ impl Server {
                     .join("\n"))
             }
             "skill_steps" => {
-                let (db, _) = self.memory.as_ref().ok_or("The memory is not available here.")?;
-                let skill = crate::skills::find(db, &s("name"))?
-                    .ok_or_else(|| format!("No skill is named \"{}\"; see skills_list.", s("name")))?;
+                let (db, _) = self
+                    .memory
+                    .as_ref()
+                    .ok_or("The memory is not available here.")?;
+                let skill = crate::skills::find(db, &s("name"))?.ok_or_else(|| {
+                    format!("No skill is named \"{}\"; see skills_list.", s("name"))
+                })?;
                 let earned: Vec<&str> = crate::skills::EARNABLE
                     .iter()
                     .copied()
@@ -804,7 +817,9 @@ impl Server {
             return Err("No acts were given.".into());
         }
         if acts.len() > MAX_ACTS {
-            return Err(format!("At most {MAX_ACTS} acts at a time; look again in between."));
+            return Err(format!(
+                "At most {MAX_ACTS} acts at a time; look again in between."
+            ));
         }
         let seen = self
             .last_look
@@ -813,7 +828,9 @@ impl Server {
         // The voice's screen rules, in code (nothing is done when one stops the call): a payment is the user's own
         // press; a send, post, delete, submit, sign-up or close is done only with the user's Allow for these acts.
         if let Some(act) = acts.iter().find(|a| {
-            a["why"].as_str().is_some_and(|w| w.trim().eq_ignore_ascii_case("pay"))
+            a["why"]
+                .as_str()
+                .is_some_and(|w| w.trim().eq_ignore_ascii_case("pay"))
                 || crate::screen_loop::pays(a, &seen)
         }) {
             return Err(crate::screen_loop::payment_stop(Some(act), &seen));
@@ -821,12 +838,24 @@ impl Server {
         // The press that completes a saved sign-in goes ahead only on a site whose sign-in this chat typed, and only
         // when it is no send, delete or post in disguise.
         let completes = |act: &Value| {
-            act["why"].as_str().is_some_and(|w| w.trim().eq_ignore_ascii_case("sign_in"))
-                && matches!(crate::screen_loop::presses_asked(act, &seen), None | Some("submit"))
-                && self.signed_in.iter().any(|site| crate::skills::front_page_is(&seen, site).is_ok())
+            act["why"]
+                .as_str()
+                .is_some_and(|w| w.trim().eq_ignore_ascii_case("sign_in"))
+                && matches!(
+                    crate::screen_loop::presses_asked(act, &seen),
+                    None | Some("submit")
+                )
+                && self
+                    .signed_in
+                    .iter()
+                    .any(|site| crate::skills::front_page_is(&seen, site).is_ok())
         };
         for (i, act) in acts.iter().enumerate() {
-            if act["why"].as_str().is_some_and(|w| w.trim().eq_ignore_ascii_case("sign_in")) && !completes(act) {
+            if act["why"]
+                .as_str()
+                .is_some_and(|w| w.trim().eq_ignore_ascii_case("sign_in"))
+                && !completes(act)
+            {
                 return Err(format!(
                     "Nothing was done: act {} carries \"why\":\"sign_in\", which only completes a saved sign-in typed with sign_in on the site the browser shows now. Type it with sign_in first, or ask with the why it really is.",
                     i + 1
@@ -860,7 +889,10 @@ impl Server {
             }
         }
         let mut done = Vec::new();
-        if let Some(name) = args["earned"].as_str().filter(|_| acts.iter().any(crate::agent::screen_act_asked)) {
+        if let Some(name) = args["earned"]
+            .as_str()
+            .filter(|_| acts.iter().any(crate::agent::screen_act_asked))
+        {
             done.push(format!("Went ahead without asking: the skill \"{name}\" earned it. Tell the user what was done."));
         }
         for (i, act) in acts.iter().enumerate() {
@@ -868,7 +900,10 @@ impl Server {
             let step = if kind == "sign_in" {
                 // The master looks again and types the saved value itself: it never comes back here.
                 let site = crate::skills::host_of(act["site"].as_str().unwrap_or(""));
-                let r = self.master_call("screen_sign_in", json!({"site": site, "field": act["field"]}));
+                let r = self.master_call(
+                    "screen_sign_in",
+                    json!({"site": site, "field": act["field"]}),
+                );
                 if r.is_ok() && !self.signed_in.contains(&site) {
                     self.signed_in.push(site);
                 }
@@ -885,13 +920,19 @@ impl Server {
             };
             match step {
                 Ok(v) => {
-                    let said = v["done"].as_str().map(|d| format!(": {d}")).unwrap_or_default();
+                    let said = v["done"]
+                        .as_str()
+                        .map(|d| format!(": {d}"))
+                        .unwrap_or_default();
                     done.push(format!("{}. {kind} done{said}", i + 1));
                 }
                 Err(e) => {
                     done.push(format!("{}. {kind} failed: {e}", i + 1));
                     if i + 1 < acts.len() {
-                        done.push(format!("The other {} act(s) were not done.", acts.len() - i - 1));
+                        done.push(format!(
+                            "The other {} act(s) were not done.",
+                            acts.len() - i - 1
+                        ));
                     }
                     if e.starts_with(crate::screen_act::STOPPED) {
                         let mut stops = self.mouse_stops;
@@ -918,8 +959,11 @@ impl Server {
     fn approved(&self, tool: &str, args: &Value) -> bool {
         let scope = crate::agent::approval_scope(tool, args);
         args["approved"].as_str().is_some_and(|id| {
-            self.master_call("screen_approval_take", json!({"approved": id, "acts": scope}))
-                .is_ok_and(|v| v == json!(true))
+            self.master_call(
+                "screen_approval_take",
+                json!({"approved": id, "acts": scope}),
+            )
+            .is_ok_and(|v| v == json!(true))
         })
     }
 
@@ -1028,12 +1072,18 @@ mod tests {
     #[test]
     fn chat_agents_look_and_act_on_the_screen_after_one_yes() {
         let tools = memory_tools();
-        let look = tools.iter().find(|t| t["name"] == "screen_look").expect("screen_look offered");
+        let look = tools
+            .iter()
+            .find(|t| t["name"] == "screen_look")
+            .expect("screen_look offered");
         let d = look["description"].as_str().unwrap();
         assert!(d.contains("Ask the user in the chat once first"));
         assert!(d.contains("without asking again"));
         assert!(d.contains("Never say you cannot see their screen"));
-        let act = tools.iter().find(|t| t["name"] == "screen_act").expect("screen_act offered");
+        let act = tools
+            .iter()
+            .find(|t| t["name"] == "screen_act")
+            .expect("screen_act offered");
         let d = act["description"].as_str().unwrap();
         assert!(d.contains("the same hands Jagnar's voice uses"));
         assert!(d.contains("asked once, in words"));
@@ -1047,8 +1097,10 @@ mod tests {
         let db = crate::store::Db::open_in_memory().unwrap();
         let mut server = Server::new(dir.path()).with_memory(db, "p1");
         let part = |name: &str| {
-            serde_json::from_value::<crate::screen::Element>(json!({"window": 1, "role": "button", "name": name,
-                "x": 0, "y": 0, "width": 10, "height": 10, "enabled": true, "focused": false}))
+            serde_json::from_value::<crate::screen::Element>(
+                json!({"window": 1, "role": "button", "name": name,
+                "x": 0, "y": 0, "width": 10, "height": 10, "enabled": true, "focused": false}),
+            )
             .unwrap()
         };
         server.last_look = Some(crate::screen::Seen {
@@ -1063,8 +1115,15 @@ mod tests {
             json!([{"act": "click", "part": 0, "why": "submit"}]),
             json!([{"act": "click", "part": 2, "why": "pay"}]),
         ] {
-            let (text, err) = call(&mut server, "screen_act", json!({"acts": acts, "approved": "x"}));
-            assert!(err && text.contains("a payment is always your own press"), "{text}");
+            let (text, err) = call(
+                &mut server,
+                "screen_act",
+                json!({"acts": acts, "approved": "x"}),
+            );
+            assert!(
+                err && text.contains("a payment is always your own press"),
+                "{text}"
+            );
         }
         // A Send press without its why: refused, nothing done.
         let (text, err) = call(
@@ -1072,13 +1131,29 @@ mod tests {
             "screen_act",
             json!({"acts": [{"act": "keys", "keys": "tab"}, {"act": "click", "part": 1}]}),
         );
-        assert!(err && text.starts_with("Nothing was done") && text.contains("(send)"), "{text}");
+        assert!(
+            err && text.starts_with("Nothing was done") && text.contains("(send)"),
+            "{text}"
+        );
         // Keys that close a window or send a mail: asked the same way.
-        for (keys, why) in [("cmd+w", "close"), ("alt+f4", "close"), ("ctrl+q", "close"), ("cmd+enter", "send")] {
-            let (text, err) = call(&mut server, "screen_act", json!({"acts": [{"act": "keys", "keys": keys}]}));
+        for (keys, why) in [
+            ("cmd+w", "close"),
+            ("alt+f4", "close"),
+            ("ctrl+q", "close"),
+            ("cmd+enter", "send"),
+        ] {
+            let (text, err) = call(
+                &mut server,
+                "screen_act",
+                json!({"acts": [{"act": "keys", "keys": keys}]}),
+            );
             assert!(err && text.contains(&format!("({why})")), "{keys}: {text}");
         }
-        let (text, _) = call(&mut server, "screen_act", json!({"acts": [{"act": "keys", "keys": "ctrl+a delete"}]}));
+        let (text, _) = call(
+            &mut server,
+            "screen_act",
+            json!({"acts": [{"act": "keys", "keys": "ctrl+a delete"}]}),
+        );
         assert!(!text.starts_with("Nothing was done"), "{text}");
         // An asked act (a why, or a window close) without the user's Allow: refused, nothing done.
         for acts in [
@@ -1086,10 +1161,20 @@ mod tests {
             json!([{"act": "window", "id": 4, "do": "close"}]),
         ] {
             let (text, err) = call(&mut server, "screen_act", json!({"acts": acts}));
-            assert!(err && text.contains("the user's Allow did not come with it"), "{text}");
+            assert!(
+                err && text.contains("the user's Allow did not come with it"),
+                "{text}"
+            );
             // An Allow that this master cannot confirm counts as none.
-            let (text, err) = call(&mut server, "screen_act", json!({"acts": acts, "approved": "made-up"}));
-            assert!(err && text.contains("the user's Allow did not come with it"), "{text}");
+            let (text, err) = call(
+                &mut server,
+                "screen_act",
+                json!({"acts": acts, "approved": "made-up"}),
+            );
+            assert!(
+                err && text.contains("the user's Allow did not come with it"),
+                "{text}"
+            );
         }
     }
 
@@ -1099,10 +1184,25 @@ mod tests {
         let db = crate::store::Db::open_in_memory().unwrap();
         let mut server = Server::new(dir.path()).with_memory(db, "p1");
         let tools = memory_tools();
-        let save = tools.iter().find(|t| t["name"] == "sign_in_save").expect("sign_in_save offered");
-        assert!(save["description"].as_str().unwrap().contains("Allow / Deny"));
-        let act = tools.iter().find(|t| t["name"] == "screen_act").unwrap()["description"].as_str().unwrap().to_string();
-        assert!(act.contains("already signed in") && act.contains("fill it in themselves") && act.contains("sent to the AI model"));
+        let save = tools
+            .iter()
+            .find(|t| t["name"] == "sign_in_save")
+            .expect("sign_in_save offered");
+        assert!(
+            save["description"]
+                .as_str()
+                .unwrap()
+                .contains("Allow / Deny")
+        );
+        let act = tools.iter().find(|t| t["name"] == "screen_act").unwrap()["description"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(
+            act.contains("already signed in")
+                && act.contains("fill it in themselves")
+                && act.contains("sent to the AI model")
+        );
         let el = |name: &str, role: &str, value: &str, focused: bool, password: bool| {
             serde_json::from_value::<crate::screen::Element>(json!({"window": 1, "role": role, "name": name,
                 "value": value, "x": 0, "y": 0, "width": 10, "height": 10, "enabled": true, "focused": focused,
@@ -1116,7 +1216,13 @@ mod tests {
             screens: vec![],
             windows: vec![window],
             elements: vec![
-                el("Address and search bar", "edit", "https://example.com/login", false, false),
+                el(
+                    "Address and search bar",
+                    "edit",
+                    "https://example.com/login",
+                    false,
+                    false,
+                ),
                 el("Password", "edit", "", true, true),
                 el("Sign in", "button", "", false, false),
                 el("Send", "button", "", false, false),
@@ -1124,14 +1230,28 @@ mod tests {
             notes: vec![],
         });
         // A password is never typed as text.
-        let (text, err) = call(&mut server, "screen_act", json!({"acts": [{"act": "type", "text": "hunter2"}]}));
-        assert!(err && text.contains("types into a password field"), "{text}");
+        let (text, err) = call(
+            &mut server,
+            "screen_act",
+            json!({"acts": [{"act": "type", "text": "hunter2"}]}),
+        );
+        assert!(
+            err && text.contains("types into a password field"),
+            "{text}"
+        );
         // The completing press before any sign-in was typed here: refused.
         let press = json!({"acts": [{"act": "click", "part": 2, "why": "sign_in"}]});
         let (text, err) = call(&mut server, "screen_act", press.clone());
-        assert!(err && text.contains("only completes a saved sign-in"), "{text}");
+        assert!(
+            err && text.contains("only completes a saved sign-in"),
+            "{text}"
+        );
         // A sign_in act with no master: nothing typed, nothing remembered.
-        let (text, err) = call(&mut server, "screen_act", json!({"acts": [{"act": "sign_in", "site": "example.com", "field": "password"}]}));
+        let (text, err) = call(
+            &mut server,
+            "screen_act",
+            json!({"acts": [{"act": "sign_in", "site": "example.com", "field": "password"}]}),
+        );
         assert!(err && text.contains("no Jagnar master"), "{text}");
         assert!(server.signed_in.is_empty());
         // After a typed sign-in on that site: the completing press passes the checks (it then needs the master), but a
@@ -1139,11 +1259,21 @@ mod tests {
         server.signed_in.push("example.com".into());
         let (text, _) = call(&mut server, "screen_act", press.clone());
         assert!(text.contains("no Jagnar master"), "{text}");
-        let (text, err) = call(&mut server, "screen_act", json!({"acts": [{"act": "click", "part": 3, "why": "sign_in"}]}));
-        assert!(err && text.contains("only completes a saved sign-in"), "{text}");
+        let (text, err) = call(
+            &mut server,
+            "screen_act",
+            json!({"acts": [{"act": "click", "part": 3, "why": "sign_in"}]}),
+        );
+        assert!(
+            err && text.contains("only completes a saved sign-in"),
+            "{text}"
+        );
         server.signed_in = vec!["other.org".into()];
         let (text, err) = call(&mut server, "screen_act", press);
-        assert!(err && text.contains("only completes a saved sign-in"), "{text}");
+        assert!(
+            err && text.contains("only completes a saved sign-in"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -1153,18 +1283,36 @@ mod tests {
         let mut server = Server::new(dir.path()).with_memory(db.clone(), "p1");
         let (text, _) = call(&mut server, "skills_list", json!({}));
         assert!(text.contains("no skills yet"), "{text}");
-        let s = crate::skills::save(&db, "", "Weekly report", "1. Open the mail.\n2. Send it to the team.", false).unwrap();
+        let s = crate::skills::save(
+            &db,
+            "",
+            "Weekly report",
+            "1. Open the mail.\n2. Send it to the team.",
+            false,
+        )
+        .unwrap();
         crate::skills::save(&db, "", "Tidy downloads", "1. Open Downloads.", false).unwrap();
         let (text, _) = call(&mut server, "skills_list", json!({}));
-        assert!(text.contains("\"Tidy downloads\": 1. Open Downloads."), "{text}");
+        assert!(
+            text.contains("\"Tidy downloads\": 1. Open Downloads."),
+            "{text}"
+        );
         assert!(!text.contains("may send"), "nothing earned yet: {text}");
         crate::skills::ran(&db, &s.id).unwrap();
         crate::skills::mark_proven(&db, &s.id).unwrap();
         crate::skills::set_allow(&db, &s.id, &["send".into()]).unwrap();
         let (text, _) = call(&mut server, "skills_list", json!({}));
-        assert!(text.contains("\"Weekly report\": 1. Open the mail. (may send without asking)"), "{text}");
+        assert!(
+            text.contains("\"Weekly report\": 1. Open the mail. (may send without asking)"),
+            "{text}"
+        );
         let (text, err) = call(&mut server, "skill_steps", json!({"name": "weekly REPORT"}));
-        assert!(!err && text.contains("2. Send it to the team.") && text.contains("without the user's question") && text.contains(": send."), "{text}");
+        assert!(
+            !err && text.contains("2. Send it to the team.")
+                && text.contains("without the user's question")
+                && text.contains(": send."),
+            "{text}"
+        );
         let (text, err) = call(&mut server, "skill_steps", json!({"name": "Nothing"}));
         assert!(err && text.contains("No skill is named"), "{text}");
     }
@@ -1172,12 +1320,18 @@ mod tests {
     type Calls = std::sync::Arc<std::sync::Mutex<Vec<(String, Value)>>>;
 
     /// A stand-in master service in a folder: answers each command with `answer` and keeps what it was asked.
-    fn fake_master(answer: fn(&str, &Value) -> Result<Value, String>) -> (tempfile::TempDir, Calls) {
+    fn fake_master(
+        answer: fn(&str, &Value) -> Result<Value, String>,
+    ) -> (tempfile::TempDir, Calls) {
         use std::io::{BufRead, BufReader, Write};
         let dir = tempfile::tempdir().unwrap();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        std::fs::write(dir.path().join("master.json"), json!({"port": port, "token": "t"}).to_string()).unwrap();
+        std::fs::write(
+            dir.path().join("master.json"),
+            json!({"port": port, "token": "t"}).to_string(),
+        )
+        .unwrap();
         let calls: Calls = Default::default();
         let kept = calls.clone();
         std::thread::spawn(move || {
@@ -1185,9 +1339,13 @@ mod tests {
                 let mut w = stream.try_clone().unwrap();
                 let mut lines = BufReader::new(stream).lines().map_while(Result::ok);
                 let _hello = lines.next();
-                let Some(Ok(msg)) = lines.next().map(|l| serde_json::from_str::<Value>(&l)) else { continue };
+                let Some(Ok(msg)) = lines.next().map(|l| serde_json::from_str::<Value>(&l)) else {
+                    continue;
+                };
                 let cmd = msg["cmd"].as_str().unwrap_or("").to_string();
-                kept.lock().unwrap().push((cmd.clone(), msg["args"].clone()));
+                kept.lock()
+                    .unwrap()
+                    .push((cmd.clone(), msg["args"].clone()));
                 let reply = match answer(&cmd, &msg["args"]) {
                     Ok(v) => json!({"id": 1, "ok": v}),
                     Err(e) => json!({"id": 1, "err": e}),
@@ -1203,30 +1361,49 @@ mod tests {
         let dir = project();
         let db = crate::store::Db::open_in_memory().unwrap();
         let (master, calls) = fake_master(|cmd, args| match cmd {
-            "screen_approval_take" => Ok(json!(args["approved"] == "ok-1" && args["acts"] == json!({"close_app": "notes"}))),
+            "screen_approval_take" => Ok(json!(
+                args["approved"] == "ok-1" && args["acts"] == json!({"close_app": "notes"})
+            )),
             "voice_pc" => Ok(json!({"done": "Notes"})),
             "voice_search" if args["query"] == "nothing" => Ok(json!({"text": "", "count": 0})),
             "voice_search" => Ok(json!({"text": "1. Rust - https://rust-lang.org", "count": 1})),
             _ => Err("unknown".into()),
         });
-        let mut server = Server::new(dir.path()).with_memory(db, "p1").with_master(master.path());
+        let mut server = Server::new(dir.path())
+            .with_memory(db, "p1")
+            .with_master(master.path());
         // No Allow, or one for another app: nothing closed.
         for approved in [json!(null), json!("ok-2")] {
-            let (text, err) = call(&mut server, "app_close", json!({"name": "Notes", "say": "Close Notes?", "approved": approved}));
+            let (text, err) = call(
+                &mut server,
+                "app_close",
+                json!({"name": "Notes", "say": "Close Notes?", "approved": approved}),
+            );
             assert!(err && text.starts_with("Nothing was closed"), "{text}");
         }
         assert!(!calls.lock().unwrap().iter().any(|(c, _)| c == "voice_pc"));
-        let (text, err) = call(&mut server, "app_close", json!({"name": " NOTES ", "say": "Close Notes?", "approved": "ok-1"}));
+        let (text, err) = call(
+            &mut server,
+            "app_close",
+            json!({"name": " NOTES ", "say": "Close Notes?", "approved": "ok-1"}),
+        );
         assert!(!err && text == "Closed Notes.", "{text}");
         let (cmd, args) = calls.lock().unwrap().last().cloned().unwrap();
-        assert_eq!((cmd.as_str(), &args), ("voice_pc", &json!({"act": "close_app", "target": "NOTES"})));
+        assert_eq!(
+            (cmd.as_str(), &args),
+            ("voice_pc", &json!({"act": "close_app", "target": "NOTES"}))
+        );
         // The search goes through the voice's own search; no key set reads as a plain note.
         let (text, err) = call(&mut server, "web_search", json!({"query": "rust"}));
         assert!(!err && text.contains("rust-lang.org"), "{text}");
         let (text, _) = call(&mut server, "web_search", json!({"query": "nothing"}));
         assert!(text.contains("Nothing was found"), "{text}");
-        let (unset, _) = fake_master(|_, _| Err("No web search is set up for the voice (Settings, Voice).".into()));
-        let mut server = Server::new(dir.path()).with_memory(crate::store::Db::open_in_memory().unwrap(), "p1").with_master(unset.path());
+        let (unset, _) = fake_master(|_, _| {
+            Err("No web search is set up for the voice (Settings, Voice).".into())
+        });
+        let mut server = Server::new(dir.path())
+            .with_memory(crate::store::Db::open_in_memory().unwrap(), "p1")
+            .with_master(unset.path());
         let (text, err) = call(&mut server, "web_search", json!({"query": "rust"}));
         assert!(!err && text.contains("Use your own web search"), "{text}");
     }
@@ -1235,15 +1412,31 @@ mod tests {
     fn administrator_windows_are_reached_only_after_the_users_allow() {
         let dir = project();
         let (master, calls) = fake_master(|cmd, args| match cmd {
-            "screen_approval_take" => Ok(json!(args["approved"] == "ok-1" && args["acts"] == json!({"admin": true}))),
-            "voice_admin" => Ok(json!({"on": true, "note": "Jagnar can use windows run as administrator too."})),
+            "screen_approval_take" => Ok(json!(
+                args["approved"] == "ok-1" && args["acts"] == json!({"admin": true})
+            )),
+            "voice_admin" => {
+                Ok(json!({"on": true, "note": "Jagnar can use windows run as administrator too."}))
+            }
             _ => Err("unknown".into()),
         });
-        let mut server = Server::new(dir.path()).with_memory(crate::store::Db::open_in_memory().unwrap(), "p1").with_master(master.path());
+        let mut server = Server::new(dir.path())
+            .with_memory(crate::store::Db::open_in_memory().unwrap(), "p1")
+            .with_master(master.path());
         let (text, err) = call(&mut server, "screen_admin", json!({"say": "May I?"}));
         assert!(err && text.starts_with("Nothing was changed"), "{text}");
-        assert!(!calls.lock().unwrap().iter().any(|(c, _)| c == "voice_admin"));
-        let (text, err) = call(&mut server, "screen_admin", json!({"say": "May I?", "approved": "ok-1"}));
+        assert!(
+            !calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(c, _)| c == "voice_admin")
+        );
+        let (text, err) = call(
+            &mut server,
+            "screen_admin",
+            json!({"say": "May I?", "approved": "ok-1"}),
+        );
         assert!(!err && text.contains("run as administrator too"), "{text}");
         assert_eq!(calls.lock().unwrap().last().unwrap().1, json!({"on": true}));
     }
@@ -1251,19 +1444,42 @@ mod tests {
     #[test]
     fn a_saved_sign_in_goes_through_the_master_and_its_value_never_comes_back() {
         let dir = project();
-        let (master, calls) = fake_master(|cmd, args| match cmd {
+        let (master, calls) = fake_master(|cmd, args| {
+            match cmd {
             "screen_sign_in" if args["site"] == "example.com" => Ok(json!({"typed": true})),
             "screen_sign_in" => Err("There is no saved sign-in for other.org: ask the user to sign in, or to save it in Settings, Voice, Saved sign-ins.".into()),
             _ => Err("unknown".into()),
+        }
         });
-        let mut server = Server::new(dir.path()).with_memory(crate::store::Db::open_in_memory().unwrap(), "p1").with_master(master.path());
-        server.last_look = Some(crate::screen::Seen { screens: vec![], windows: vec![], elements: vec![], notes: vec![] });
-        let (text, err) = call(&mut server, "screen_act", json!({"acts": [{"act": "sign_in", "site": "https://Example.com/login", "field": "password"}]}));
+        let mut server = Server::new(dir.path())
+            .with_memory(crate::store::Db::open_in_memory().unwrap(), "p1")
+            .with_master(master.path());
+        server.last_look = Some(crate::screen::Seen {
+            screens: vec![],
+            windows: vec![],
+            elements: vec![],
+            notes: vec![],
+        });
+        let (text, err) = call(
+            &mut server,
+            "screen_act",
+            json!({"acts": [{"act": "sign_in", "site": "https://Example.com/login", "field": "password"}]}),
+        );
         assert!(!err && text.contains("typed the saved value"), "{text}");
         assert_eq!(server.signed_in, vec!["example.com".to_string()]);
-        assert_eq!(calls.lock().unwrap()[0].1, json!({"site": "example.com", "field": "password"}));
-        let (text, err) = call(&mut server, "screen_act", json!({"acts": [{"act": "sign_in", "site": "other.org", "field": "user"}]}));
-        assert!(err && text.contains("fill it in themselves") && text.contains("sign_in_save"), "{text}");
+        assert_eq!(
+            calls.lock().unwrap()[0].1,
+            json!({"site": "example.com", "field": "password"})
+        );
+        let (text, err) = call(
+            &mut server,
+            "screen_act",
+            json!({"acts": [{"act": "sign_in", "site": "other.org", "field": "user"}]}),
+        );
+        assert!(
+            err && text.contains("fill it in themselves") && text.contains("sign_in_save"),
+            "{text}"
+        );
         assert_eq!(server.signed_in.len(), 1);
     }
 
@@ -1281,12 +1497,24 @@ mod tests {
         let mut stops = (0, None);
         let still = || Some((10, 10));
         let first = after_mouse_stop(&mut stops, fake, &mut { still });
-        assert!(first.contains("waited 30 s") && first.contains("try 1 of 2") && first.contains("screen_look"), "{first}");
+        assert!(
+            first.contains("waited 30 s")
+                && first.contains("try 1 of 2")
+                && first.contains("screen_look"),
+            "{first}"
+        );
         assert_eq!(SLEPT.load(Ordering::Relaxed), 32);
         assert!(after_mouse_stop(&mut stops, fake, &mut { still }).contains("try 2 of 2"));
         let last = after_mouse_stop(&mut stops, fake, &mut { still });
-        assert!(last.contains("Stop the screen job now and tell the user"), "{last}");
-        assert_eq!(SLEPT.load(Ordering::Relaxed), 64, "no wait once the tries are used up");
+        assert!(
+            last.contains("Stop the screen job now and tell the user"),
+            "{last}"
+        );
+        assert_eq!(
+            SLEPT.load(Ordering::Relaxed),
+            64,
+            "no wait once the tries are used up"
+        );
         // Five minutes with no stop: the tries start again.
         stops.1 = Some(Instant::now() - Duration::from_secs(6 * 60));
         assert!(after_mouse_stop(&mut stops, fake, &mut { still }).contains("try 1 of 2"));
@@ -1300,7 +1528,12 @@ mod tests {
         assert!(moving.contains("Stop the screen job now"), "{moving}");
         let tools = memory_tools();
         let act = tools.iter().find(|t| t["name"] == "screen_act").unwrap();
-        assert!(act["description"].as_str().unwrap().contains("waits 30 s for a still mouse"));
+        assert!(
+            act["description"]
+                .as_str()
+                .unwrap()
+                .contains("waits 30 s for a still mouse")
+        );
     }
 
     #[test]

@@ -76,7 +76,11 @@ describe("the start form", () => {
   });
 
   it("asks every item but a never item, with its own answers", () => {
-    expect(form().items.filter(askable).map((i) => i.id)).toEqual([1, 2, 3, 4, 5]);
+    expect(
+      form()
+        .items.filter(askable)
+        .map((i) => i.id),
+    ).toEqual([1, 2, 3, 4, 5]);
     expect(choicesFor("grant").map(([c]) => c)).toEqual(["yes", "no"]);
     expect(choicesFor("secret").map(([c]) => c)).toEqual(["given", "skip"]);
     expect(choicesFor("never")).toEqual([]);

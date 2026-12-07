@@ -27,14 +27,14 @@
 use super::change::CHECK_KINDS;
 use super::commands::{Action, Kind, Op};
 use super::db::{self, Grant, NewGrant, Res, Status, Step};
-use super::grants::{grants_from_words, Decision, Gate};
+use super::grants::{Decision, Gate, grants_from_words};
 use super::interview::{self, Interviewer};
 use super::slices;
 use super::view;
-use crate::store::{now, Db};
-use rusqlite::{params, OptionalExtension};
+use crate::store::{Db, now};
+use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -179,7 +179,9 @@ fn allowed_words(db: &Db, plan_id: i64, step: &Step) -> Res<Vec<String>> {
 /// Whether a step has a check the runner runs itself, or eyes only (the review list): either needs no new check.
 fn has_check(db: &Db, plan_id: i64, step: &Step) -> Res<(bool, bool)> {
     let checks = db::checks(db, plan_id, Some(step.id))?;
-    let runnable = checks.iter().any(|c| CHECK_KINDS.contains(&c.kind.as_str()));
+    let runnable = checks
+        .iter()
+        .any(|c| CHECK_KINDS.contains(&c.kind.as_str()));
     let eyes = checks.iter().any(|c| c.kind == "eyes");
     Ok((runnable, eyes))
 }
@@ -196,7 +198,9 @@ fn step_views(db: &Db, plan_id: i64) -> Res<Vec<StepView>> {
             design: s.design.clone(),
             checks: checks.iter().map(view::check_words).collect(),
             allowed: allowed_words(db, plan_id, &s)?,
-            runnable: checks.iter().any(|c| CHECK_KINDS.contains(&c.kind.as_str())),
+            runnable: checks
+                .iter()
+                .any(|c| CHECK_KINDS.contains(&c.kind.as_str())),
         });
     }
     Ok(out)
@@ -206,9 +210,11 @@ fn step_views(db: &Db, plan_id: i64) -> Res<Vec<StepView>> {
 
 fn status(db: &Db, plan_id: i64) -> Res<Option<(String, Option<i64>)>> {
     db.conn()
-        .query_row("SELECT status, signed_at FROM v2_start_forms WHERE plan_id = ?1", [plan_id], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })
+        .query_row(
+            "SELECT status, signed_at FROM v2_start_forms WHERE plan_id = ?1",
+            [plan_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
         .optional()
 }
 
@@ -218,7 +224,14 @@ pub fn signed(db: &Db, plan_id: i64) -> Res<bool> {
 }
 
 fn names_of(body: &Value) -> Vec<String> {
-    body["names"].as_array().map(|a| a.iter().filter_map(|n| n.as_str().map(str::to_string)).collect()).unwrap_or_default()
+    body["names"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|n| n.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// One row of `v2_start_items`: id, step id, kind, body, why, source, answer.
@@ -230,17 +243,39 @@ fn items(db: &Db, plan_id: i64) -> Res<Vec<Item>> {
         let mut st = c.prepare(
             "SELECT id, step_id, kind, body, why, source, answer FROM v2_start_items WHERE plan_id = ?1 ORDER BY id",
         )?;
-        st.query_map([plan_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))?
-            .collect::<Res<Vec<_>>>()?
+        st.query_map([plan_id], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+            ))
+        })?
+        .collect::<Res<Vec<_>>>()?
     };
     let steps = db::steps(db, plan_id)?;
     Ok(rows
         .into_iter()
         .map(|(id, step_id, kind, body, why, source, answer)| {
             let body: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
-            let number = |sid: Option<i64>| steps.iter().find(|s| Some(s.id) == sid).map(|s| s.number.clone()).unwrap_or_default();
-            let all: Vec<String> =
-                body["steps"].as_array().map(|a| a.iter().filter_map(|n| n.as_str().map(str::to_string)).collect()).unwrap_or_default();
+            let number = |sid: Option<i64>| {
+                steps
+                    .iter()
+                    .find(|s| Some(s.id) == sid)
+                    .map(|s| s.number.clone())
+                    .unwrap_or_default()
+            };
+            let all: Vec<String> = body["steps"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|n| n.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
             Item {
                 id,
                 step: number(step_id),
@@ -260,12 +295,29 @@ fn items(db: &Db, plan_id: i64) -> Res<Vec<Item>> {
 
 /// The plan's start form, when one was proposed.
 pub fn form(db: &Db, plan_id: i64) -> Res<Option<Form>> {
-    let Some((status, signed_at)) = status(db, plan_id)? else { return Ok(None) };
-    Ok(Some(Form { plan_id, status, signed_at, items: items(db, plan_id)?, steps: step_views(db, plan_id)? }))
+    let Some((status, signed_at)) = status(db, plan_id)? else {
+        return Ok(None);
+    };
+    Ok(Some(Form {
+        plan_id,
+        status,
+        signed_at,
+        items: items(db, plan_id)?,
+        steps: step_views(db, plan_id)?,
+    }))
 }
 
-fn note(db: &Db, plan_id: i64, actor: &str, event: &str, reason: &str, data: Value) -> Result<(), String> {
-    db::timeline_add(db, plan_id, None, None, actor, event, reason, &data).map(|_| ()).map_err(e)
+fn note(
+    db: &Db,
+    plan_id: i64,
+    actor: &str,
+    event: &str,
+    reason: &str,
+    data: Value,
+) -> Result<(), String> {
+    db::timeline_add(db, plan_id, None, None, actor, event, reason, &data)
+        .map(|_| ())
+        .map_err(e)
 }
 
 // --- proposing -------------------------------------------------------------------------------------------------------
@@ -286,7 +338,12 @@ pub fn prompt(db: &Db, plan_id: i64, known: &Known) -> Result<String, String> {
     } else {
         interview::brief_text(&plan.brief)
     };
-    let mut lines = vec![format!("The plan: {} ({})", plan.title, plan.file), String::new(), "The brief:".into(), brief];
+    let mut lines = vec![
+        format!("The plan: {} ({})", plan.title, plan.file),
+        String::new(),
+        "The brief:".into(),
+        brief,
+    ];
     lines.extend([String::new(), "The open steps:".into()]);
     let mut no_check = Vec::new();
     for s in &steps {
@@ -319,18 +376,32 @@ pub fn prompt(db: &Db, plan_id: i64, known: &Known) -> Result<String, String> {
     lines.push(if no_check.is_empty() {
         "Steps with no check the runner can run: none.".to_string()
     } else {
-        format!("Steps with no check the runner can run (propose one real check each): {}.", no_check.join(", "))
+        format!(
+            "Steps with no check the runner can run (propose one real check each): {}.",
+            no_check.join(", ")
+        )
     });
     lines.push(if known.secrets.is_empty() {
         "Secrets and logins the project already has: none.".to_string()
     } else {
-        format!("Secrets and logins the project already has (names only; never asked again): {}.", known.secrets.join(", "))
+        format!(
+            "Secrets and logins the project already has (names only; never asked again): {}.",
+            known.secrets.join(", ")
+        )
     });
     if known.memory.is_empty() {
         lines.push("The project memory is empty.".into());
     } else {
-        let all = known.memory.iter().map(|l| format!("- {}", l.trim())).collect::<Vec<_>>().join("\n");
-        lines.push(format!("The project memory:\n{}", super::checks::tail(&all, MEMORY_TEXT)));
+        let all = known
+            .memory
+            .iter()
+            .map(|l| format!("- {}", l.trim()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        lines.push(format!(
+            "The project memory:\n{}",
+            super::checks::tail(&all, MEMORY_TEXT)
+        ));
     }
     Ok(format!("{SYSTEM}\n\n{}", lines.join("\n")))
 }
@@ -381,7 +452,9 @@ struct New {
 /// "target on host" as the target and the host.
 fn split_on(t: &str) -> (String, Option<String>) {
     match t.rsplit_once(" on ") {
-        Some((a, h)) if !a.trim().is_empty() && !h.trim().is_empty() => (a.trim().to_string(), Some(h.trim().to_string())),
+        Some((a, h)) if !a.trim().is_empty() && !h.trim().is_empty() => {
+            (a.trim().to_string(), Some(h.trim().to_string()))
+        }
         _ => (t.trim().to_string(), None),
     }
 }
@@ -393,7 +466,10 @@ fn op_words(o: &Op) -> String {
 /// Adds a proposal, or the step to one that is already there (the same grant, login or secret).
 fn add(out: &mut Vec<New>, n: New, number: &str) {
     let same = |a: &Value, b: &Value| a["key"] == b["key"];
-    if let Some(x) = out.iter_mut().find(|x| x.kind == n.kind && same(&x.body, &n.body)) {
+    if let Some(x) = out
+        .iter_mut()
+        .find(|x| x.kind == n.kind && same(&x.body, &n.body))
+    {
         if !number.is_empty() {
             let steps = x.body["steps"].as_array_mut();
             if let Some(steps) = steps
@@ -422,16 +498,43 @@ impl Taking<'_> {
     }
 
     fn not_taken(&self, what: &str, why: &str, data: Value) -> Result<(), String> {
-        note(self.db, self.plan_id, "runner", NOT_TAKEN_EVENT, &format!("{what} was not taken: {why}"), data)
+        note(
+            self.db,
+            self.plan_id,
+            "runner",
+            NOT_TAKEN_EVENT,
+            &format!("{what} was not taken: {why}"),
+            data,
+        )
     }
 
     /// A grant read from the step's Allowed words or proposed by the plan agent: the gate reads it first.
-    fn grant(&mut self, op: Op, number: &str, why: &str, source: &'static str) -> Result<(), String> {
-        let step_id = if number.is_empty() { None } else { self.step(number).map(|s| s.id) };
+    fn grant(
+        &mut self,
+        op: Op,
+        number: &str,
+        why: &str,
+        source: &'static str,
+    ) -> Result<(), String> {
+        let step_id = if number.is_empty() {
+            None
+        } else {
+            self.step(number).map(|s| s.id)
+        };
         let words = op_words(&op);
-        let mut gate =
-            Gate::for_step(self.db, self.plan_id, step_id, &self.known.root, &self.plan_file).map_err(e)?;
-        let steps = if number.is_empty() { json!([]) } else { json!([number]) };
+        let mut gate = Gate::for_step(
+            self.db,
+            self.plan_id,
+            step_id,
+            &self.known.root,
+            &self.plan_file,
+        )
+        .map_err(e)?;
+        let steps = if number.is_empty() {
+            json!([])
+        } else {
+            json!([number])
+        };
         match gate.ops(std::slice::from_ref(&op), &words) {
             Decision::Allow(w) => note(
                 self.db,
@@ -443,17 +546,43 @@ impl Taking<'_> {
             ),
             Decision::Never(w) => {
                 let body = json!({"key": format!("never:{words}"), "words": format!("{words}: never during a run ({w}); you do it yourself"), "steps": steps});
-                add(&mut self.out, New { kind: "never", step_id, body, why: why.to_string(), source }, number);
+                add(
+                    &mut self.out,
+                    New {
+                        kind: "never",
+                        step_id,
+                        body,
+                        why: why.to_string(),
+                        source,
+                    },
+                    number,
+                );
                 Ok(())
             }
             Decision::Need(n) => {
                 let host = n.host.clone().unwrap_or_default();
-                let key = format!("{}|{}|{}|{}", n.kind, n.target, n.action, host.to_lowercase());
+                let key = format!(
+                    "{}|{}|{}|{}",
+                    n.kind,
+                    n.target,
+                    n.action,
+                    host.to_lowercase()
+                );
                 let body = json!({
                     "key": key, "words": n.words(), "steps": steps,
                     "target_kind": n.kind, "target": n.target, "action": n.action, "host": host,
                 });
-                add(&mut self.out, New { kind: "grant", step_id, body, why: why.to_string(), source }, number);
+                add(
+                    &mut self.out,
+                    New {
+                        kind: "grant",
+                        step_id,
+                        body,
+                        why: why.to_string(),
+                        source,
+                    },
+                    number,
+                );
                 Ok(())
             }
         }
@@ -462,15 +591,31 @@ impl Taking<'_> {
     /// The step numbers a login or secret names: those in the plan. Err (with the unknown ones) when it names steps
     /// and none of them is open.
     fn numbers(&self, given: &[String]) -> Result<Vec<String>, String> {
-        let known: Vec<String> = given.iter().filter(|n| self.step(n).is_some()).cloned().collect();
+        let known: Vec<String> = given
+            .iter()
+            .filter(|n| self.step(n).is_some())
+            .cloned()
+            .collect();
         if !given.is_empty() && known.is_empty() {
             return Err(format!("the plan has no open step {}", given.join(", ")));
         }
         Ok(known)
     }
 
-    fn secret_item(&mut self, kind: &'static str, names: Vec<String>, words: String, extra: Value, steps: Vec<String>, why: &str) {
-        let missing: Vec<String> = names.iter().filter(|n| !self.known.secrets.contains(n)).cloned().collect();
+    fn secret_item(
+        &mut self,
+        kind: &'static str,
+        names: Vec<String>,
+        words: String,
+        extra: Value,
+        steps: Vec<String>,
+        why: &str,
+    ) {
+        let missing: Vec<String> = names
+            .iter()
+            .filter(|n| !self.known.secrets.contains(n))
+            .cloned()
+            .collect();
         let step_id = steps.first().and_then(|n| self.step(n)).map(|s| s.id);
         let mut body = json!({"key": format!("{kind}:{}", names.join(",")), "words": words, "steps": steps, "names": missing});
         if let (Some(b), Some(x)) = (body.as_object_mut(), extra.as_object()) {
@@ -479,7 +624,17 @@ impl Taking<'_> {
             }
         }
         let first = steps.first().cloned().unwrap_or_default();
-        add(&mut self.out, New { kind, step_id, body, why: why.to_string(), source: "planner" }, &first);
+        add(
+            &mut self.out,
+            New {
+                kind,
+                step_id,
+                body,
+                why: why.to_string(),
+                source: "planner",
+            },
+            &first,
+        );
     }
 }
 
@@ -517,15 +672,33 @@ pub fn take(db: &Db, plan_id: i64, known: &Known, answer: &str) -> Result<Form, 
         for words in allowed_words(db, plan_id, &s).map_err(e)? {
             for (kind, target, action) in grants_from_words(&words) {
                 let (target, host) = split_on(&target);
-                let (Some(kind), Some(action)) = (Kind::parse(&kind), Action::parse(&action)) else { continue };
-                t.grant(Op { kind, target, action, host }, &s.number, &format!("step {} Allowed: {words}", s.number), "allowed")?;
+                let (Some(kind), Some(action)) = (Kind::parse(&kind), Action::parse(&action))
+                else {
+                    continue;
+                };
+                t.grant(
+                    Op {
+                        kind,
+                        target,
+                        action,
+                        host,
+                    },
+                    &s.number,
+                    &format!("step {} Allowed: {words}", s.number),
+                    "allowed",
+                )?;
             }
         }
     }
 
     for g in raw["grants"].as_array().into_iter().flatten() {
         let number = text(g, "step");
-        let what = format!("the grant \"{} {} {}\"", text(g, "action"), text(g, "kind"), text(g, "target"));
+        let what = format!(
+            "the grant \"{} {} {}\"",
+            text(g, "action"),
+            text(g, "kind"),
+            text(g, "target")
+        );
         let kind = Kind::parse(&text(g, "kind"));
         let action = Action::parse(&text(g, "action"));
         let target = text(g, "target");
@@ -550,7 +723,17 @@ pub fn take(db: &Db, plan_id: i64, known: &Known, answer: &str) -> Result<Form, 
             Some(h) => (target, Some(h)),
             None => split_on(&target),
         };
-        t.grant(Op { kind: kind.unwrap(), target, action: action.unwrap(), host }, &number, &why, "planner")?;
+        t.grant(
+            Op {
+                kind: kind.unwrap(),
+                target,
+                action: action.unwrap(),
+                host,
+            },
+            &number,
+            &why,
+            "planner",
+        )?;
     }
 
     for l in raw["logins"].as_array().into_iter().flatten() {
@@ -558,7 +741,11 @@ pub fn take(db: &Db, plan_id: i64, known: &Known, answer: &str) -> Result<Form, 
         let what = format!("the login {name}");
         let names = vec![format!("{name}_USER"), format!("{name}_PASSWORD")];
         if name.is_empty() || !names.iter().all(|n| crate::secrets::valid_name(n)) {
-            t.not_taken(&what, "it has no name that can be kept as a secret", l.clone())?;
+            t.not_taken(
+                &what,
+                "it has no name that can be kept as a secret",
+                l.clone(),
+            )?;
             continue;
         }
         let steps = match t.numbers(&list(l, "steps")) {
@@ -569,12 +756,30 @@ pub fn take(db: &Db, plan_id: i64, known: &Known, answer: &str) -> Result<Form, 
             }
         };
         if names.iter().all(|n| known.secrets.contains(n)) {
-            note(db, plan_id, "runner", KNOWN_EVENT, &format!("{what}: the project has it already; not asked"), json!({"names": names}))?;
+            note(
+                db,
+                plan_id,
+                "runner",
+                KNOWN_EVENT,
+                &format!("{what}: the project has it already; not asked"),
+                json!({"names": names}),
+            )?;
             continue;
         }
         let site = text(l, "site");
-        let words = if site.is_empty() { format!("a login ({})", text(l, "what")) } else { format!("a login for {site}") };
-        t.secret_item("login", names, words, json!({"name": name, "site": site, "what": text(l, "what")}), steps, &text(l, "why"));
+        let words = if site.is_empty() {
+            format!("a login ({})", text(l, "what"))
+        } else {
+            format!("a login for {site}")
+        };
+        t.secret_item(
+            "login",
+            names,
+            words,
+            json!({"name": name, "site": site, "what": text(l, "what")}),
+            steps,
+            &text(l, "why"),
+        );
     }
 
     for s in raw["secrets"].as_array().into_iter().flatten() {
@@ -592,12 +797,30 @@ pub fn take(db: &Db, plan_id: i64, known: &Known, answer: &str) -> Result<Form, 
             }
         };
         if known.secrets.contains(&name) {
-            note(db, plan_id, "runner", KNOWN_EVENT, &format!("{what}: the project has it already; not asked"), json!({"names": [name]}))?;
+            note(
+                db,
+                plan_id,
+                "runner",
+                KNOWN_EVENT,
+                &format!("{what}: the project has it already; not asked"),
+                json!({"names": [name]}),
+            )?;
             continue;
         }
         let about = text(s, "what");
-        let words = if about.is_empty() { name.clone() } else { format!("{name}: {about}") };
-        t.secret_item("secret", vec![name.clone()], words, json!({"name": name, "what": about, "example": text(s, "example")}), steps, &text(s, "why"));
+        let words = if about.is_empty() {
+            name.clone()
+        } else {
+            format!("{name}: {about}")
+        };
+        t.secret_item(
+            "secret",
+            vec![name.clone()],
+            words,
+            json!({"name": name, "what": about, "example": text(s, "example")}),
+            steps,
+            &text(s, "why"),
+        );
     }
 
     for c in raw["checks"].as_array().into_iter().flatten() {
@@ -605,12 +828,20 @@ pub fn take(db: &Db, plan_id: i64, known: &Known, answer: &str) -> Result<Form, 
         let words = text(c, "check");
         let what = format!("the check \"{words}\" for step {number}");
         let Some(step) = t.step(&number).cloned() else {
-            t.not_taken(&what, &format!("the plan has no open step {number}"), c.clone())?;
+            t.not_taken(
+                &what,
+                &format!("the plan has no open step {number}"),
+                c.clone(),
+            )?;
             continue;
         };
         let (runnable, eyes) = has_check(db, plan_id, &step).map_err(e)?;
         if runnable || eyes {
-            t.not_taken(&what, &format!("step {number} has a check already"), c.clone())?;
+            t.not_taken(
+                &what,
+                &format!("step {number} has a check already"),
+                c.clone(),
+            )?;
             continue;
         }
         let (kind, spec) = slices::check_of(&words);
@@ -619,14 +850,25 @@ pub fn take(db: &Db, plan_id: i64, known: &Known, answer: &str) -> Result<Form, 
             continue;
         }
         let body = json!({"key": format!("check:{number}:{words}"), "words": format!("step {number}: Done when {words}"), "steps": [number], "check_kind": kind, "spec": spec});
-        add(&mut t.out, New { kind: "check", step_id: Some(step.id), body, why: text(c, "why"), source: "planner" }, &number);
+        add(
+            &mut t.out,
+            New {
+                kind: "check",
+                step_id: Some(step.id),
+                body,
+                why: text(c, "why"),
+                source: "planner",
+            },
+            &number,
+        );
     }
 
     // Written in one go, in place of a form not yet signed.
     let out = t.out;
     {
         let c = db.conn();
-        c.execute("DELETE FROM v2_start_items WHERE plan_id = ?1", [plan_id]).map_err(e)?;
+        c.execute("DELETE FROM v2_start_items WHERE plan_id = ?1", [plan_id])
+            .map_err(e)?;
         let at = now();
         for n in &out {
             c.execute(
@@ -642,7 +884,10 @@ pub fn take(db: &Db, plan_id: i64, known: &Known, answer: &str) -> Result<Form, 
         )
         .map_err(e)?;
     }
-    let said: Vec<String> = out.iter().map(|n| format!("{}: {}", n.kind, n.body["words"].as_str().unwrap_or(""))).collect();
+    let said: Vec<String> = out
+        .iter()
+        .map(|n| format!("{}: {}", n.kind, n.body["words"].as_str().unwrap_or("")))
+        .collect();
     note(
         db,
         plan_id,
@@ -655,7 +900,9 @@ pub fn take(db: &Db, plan_id: i64, known: &Known, answer: &str) -> Result<Form, 
         },
         json!({"items": said}),
     )?;
-    form(db, plan_id).map_err(e)?.ok_or_else(|| "The start form was not kept.".to_string())
+    form(db, plan_id)
+        .map_err(e)?
+        .ok_or_else(|| "The start form was not kept.".to_string())
 }
 
 /// Proposes the start form: the plan agent (read-only) reads the brief and every open step; `take` keeps what the code
@@ -673,7 +920,9 @@ pub fn propose(iv: &Interviewer, plan_id: i64, known: &Known) -> Result<Form, St
                 &format!("no model answered for the start form ({err}); nothing was kept"),
                 json!({}),
             )?;
-            Err(format!("The plan agent could not propose the start form: {err}; nothing was kept."))
+            Err(format!(
+                "The plan agent could not propose the start form: {err}; nothing was kept."
+            ))
         }
     }
 }
@@ -715,23 +964,39 @@ pub fn sign(
     let mut chosen: Vec<(&Item, String, Option<&Answer>)> = Vec::new();
     for i in all.iter().filter(|i| i.kind != "never") {
         let a = answers.iter().find(|a| a.id == i.id);
-        let given = a.map(|a| a.answer.trim().to_lowercase()).unwrap_or_default();
+        let given = a
+            .map(|a| a.answer.trim().to_lowercase())
+            .unwrap_or_default();
         let ok = match i.kind.as_str() {
             "login" | "secret" => given == "given" || given == "skip",
             _ => given == "yes" || given == "no",
         };
         if !ok {
-            problems.push(format!("\"{}\" has no answer ({})", i.words, answer_words(&i.kind)));
+            problems.push(format!(
+                "\"{}\" has no answer ({})",
+                i.words,
+                answer_words(&i.kind)
+            ));
             continue;
         }
         if given == "given" {
-            let empty: Vec<&String> =
-                i.secrets.iter().filter(|n| a.and_then(|a| a.values.get(*n)).is_none_or(|v| v.is_empty())).collect();
+            let empty: Vec<&String> = i
+                .secrets
+                .iter()
+                .filter(|n| {
+                    a.and_then(|a| a.values.get(*n))
+                        .is_none_or(|v| v.is_empty())
+                })
+                .collect();
             if !empty.is_empty() {
                 problems.push(format!(
                     "\"{}\": enter {}",
                     i.words,
-                    empty.iter().map(|n| n.as_str()).collect::<Vec<_>>().join(" and ")
+                    empty
+                        .iter()
+                        .map(|n| n.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" and ")
                 ));
                 continue;
             }
@@ -739,7 +1004,10 @@ pub fn sign(
         chosen.push((i, given, a));
     }
     if !problems.is_empty() {
-        return Err(format!("The start form is not signed; nothing was written: {}.", problems.join("; ")));
+        return Err(format!(
+            "The start form is not signed; nothing was written: {}.",
+            problems.join("; ")
+        ));
     }
 
     // The secrets first, to the credential store only: when one cannot be kept, nothing else is written.
@@ -755,15 +1023,28 @@ pub fn sign(
         }
     }
 
-    let (mut granted, mut declined, mut given_names, mut skipped, mut checks) = (vec![], vec![], vec![], vec![], vec![]);
+    let (mut granted, mut declined, mut given_names, mut skipped, mut checks) =
+        (vec![], vec![], vec![], vec![], vec![]);
     for (i, given, _) in &chosen {
-        let steps = if i.steps.is_empty() { String::new() } else { format!(" (step {})", i.steps.join(", ")) };
+        let steps = if i.steps.is_empty() {
+            String::new()
+        } else {
+            format!(" (step {})", i.steps.join(", "))
+        };
         match (i.kind.as_str(), given.as_str()) {
             ("grant", "yes") => {
                 let host = i.body["host"].as_str().unwrap_or_default();
                 let target = i.body["target"].as_str().unwrap_or_default();
-                let target = if host.is_empty() { target.to_string() } else { format!("{target} on {host}") };
-                let why = if i.why.is_empty() { format!("start form{steps}") } else { format!("start form{steps}: {}", i.why) };
+                let target = if host.is_empty() {
+                    target.to_string()
+                } else {
+                    format!("{target} on {host}")
+                };
+                let why = if i.why.is_empty() {
+                    format!("start form{steps}")
+                } else {
+                    format!("start form{steps}: {}", i.why)
+                };
                 let g = db::grant_add(
                     db,
                     plan_id,
@@ -789,7 +1070,10 @@ pub fn sign(
             (_, "given") => {
                 for n in &i.secrets {
                     let about = i.body["what"].as_str().unwrap_or_default();
-                    let text = format!("{n}: {} (kept in the credential store; given in the start form)", if about.is_empty() { &i.words } else { about });
+                    let text = format!(
+                        "{n}: {} (kept in the credential store; given in the start form)",
+                        if about.is_empty() { &i.words } else { about }
+                    );
                     db::fact_add(db, plan_id, i.step_id, "secret-ref", &text, "").map_err(e)?;
                     given_names.push(n.clone());
                 }
@@ -797,14 +1081,26 @@ pub fn sign(
             _ => skipped.push(i.words.clone()),
         }
         db.conn()
-            .execute("UPDATE v2_start_items SET answer = ?2, answered_at = ?3 WHERE id = ?1", params![i.id, given, now()])
+            .execute(
+                "UPDATE v2_start_items SET answer = ?2, answered_at = ?3 WHERE id = ?1",
+                params![i.id, given, now()],
+            )
             .map_err(e)?;
     }
     db.conn()
-        .execute("UPDATE v2_start_forms SET status = 'signed', signed_at = ?2 WHERE plan_id = ?1", params![plan_id, now()])
+        .execute(
+            "UPDATE v2_start_forms SET status = 'signed', signed_at = ?2 WHERE plan_id = ?1",
+            params![plan_id, now()],
+        )
         .map_err(e)?;
     let mut said = Vec::new();
-    for (label, l) in [("granted", &granted), ("said no to", &declined), ("given", &given_names), ("skipped", &skipped), ("checks added", &checks)] {
+    for (label, l) in [
+        ("granted", &granted),
+        ("said no to", &declined),
+        ("given", &given_names),
+        ("skipped", &skipped),
+        ("checks added", &checks),
+    ] {
         if !l.is_empty() {
             said.push(format!("{label}: {}", l.join(", ")));
         }
@@ -814,10 +1110,16 @@ pub fn sign(
         plan_id,
         "owner",
         SIGNED_EVENT,
-        &if said.is_empty() { "the owner signed the start form".to_string() } else { format!("the owner signed the start form: {}", said.join("; ")) },
+        &if said.is_empty() {
+            "the owner signed the start form".to_string()
+        } else {
+            format!("the owner signed the start form: {}", said.join("; "))
+        },
         json!({"granted": granted, "declined": declined, "given": given_names, "skipped": skipped, "checks": checks}),
     )?;
-    form(db, plan_id).map_err(e)?.ok_or_else(|| "The start form was not kept.".to_string())
+    form(db, plan_id)
+        .map_err(e)?
+        .ok_or_else(|| "The start form was not kept.".to_string())
 }
 
 // --- nothing in it is asked again --------------------------------------------------------------------------------------
@@ -832,11 +1134,20 @@ pub fn waits(db: &Db, plan_id: i64) -> Res<Option<String>> {
 }
 
 /// A grant the owner said no to in the form that covers `op`: the words the asking step is answered with.
-pub fn declined_grant(db: &Db, plan_id: i64, root: &Path, plan_file: &Path, op: &Op) -> Res<Option<String>> {
+pub fn declined_grant(
+    db: &Db,
+    plan_id: i64,
+    root: &Path,
+    plan_file: &Path,
+    op: &Op,
+) -> Res<Option<String>> {
     if !signed(db, plan_id)? {
         return Ok(None);
     }
-    let no: Vec<Item> = items(db, plan_id)?.into_iter().filter(|i| i.kind == "grant" && i.answer == "no").collect();
+    let no: Vec<Item> = items(db, plan_id)?
+        .into_iter()
+        .filter(|i| i.kind == "grant" && i.answer == "no")
+        .collect();
     let mut gate = Gate::new(root, plan_file);
     gate.grants = no
         .iter()
@@ -847,8 +1158,15 @@ pub fn declined_grant(db: &Db, plan_id: i64, root: &Path, plan_file: &Path, op: 
                 id: i.id,
                 plan_id,
                 step_id: None,
-                target_kind: i.body["target_kind"].as_str().unwrap_or_default().to_string(),
-                target: if host.is_empty() { target.to_string() } else { format!("{target} on {host}") },
+                target_kind: i.body["target_kind"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+                target: if host.is_empty() {
+                    target.to_string()
+                } else {
+                    format!("{target} on {host}")
+                },
                 action: i.body["action"].as_str().unwrap_or_default().to_string(),
                 granted_by: "owner".into(),
                 why: String::new(),
@@ -869,9 +1187,9 @@ pub fn secret_answered(db: &Db, plan_id: i64, name: &str) -> Res<Option<String>>
     if !signed(db, plan_id)? || name.is_empty() {
         return Ok(None);
     }
-    let found = items(db, plan_id)?
-        .into_iter()
-        .find(|i| matches!(i.kind.as_str(), "login" | "secret") && i.secrets.iter().any(|n| n == name));
+    let found = items(db, plan_id)?.into_iter().find(|i| {
+        matches!(i.kind.as_str(), "login" | "secret") && i.secrets.iter().any(|n| n == name)
+    });
     Ok(found.map(|i| {
         if i.answer == "given" {
             format!(
@@ -900,11 +1218,19 @@ pub fn answered_before(
 ) -> Res<Option<String>> {
     let found = match kind {
         "grant" => {
-            let (Some(k), Some(a)) = (Kind::parse(&text(detail, "target_kind")), Action::parse(&text(detail, "action"))) else {
+            let (Some(k), Some(a)) = (
+                Kind::parse(&text(detail, "target_kind")),
+                Action::parse(&text(detail, "action")),
+            ) else {
                 return Ok(None);
             };
             let host = Some(text(detail, "host")).filter(|h| !h.is_empty());
-            let op = Op { kind: k, target: text(detail, "target"), action: a, host };
+            let op = Op {
+                kind: k,
+                target: text(detail, "target"),
+                action: a,
+                host,
+            };
             let plan = db::plan_get(db, plan_id)?;
             declined_grant(db, plan_id, root, &root.join(&plan.file), &op)?
         }
@@ -912,7 +1238,16 @@ pub fn answered_before(
         _ => None,
     };
     if let Some(w) = &found {
-        db::timeline_add(db, plan_id, run_id, step_id, "runner", ANSWERED_BEFORE_EVENT, w, &json!({"kind": kind, "detail": detail}))?;
+        db::timeline_add(
+            db,
+            plan_id,
+            run_id,
+            step_id,
+            "runner",
+            ANSWERED_BEFORE_EVENT,
+            w,
+            &json!({"kind": kind, "detail": detail}),
+        )?;
     }
     Ok(found)
 }

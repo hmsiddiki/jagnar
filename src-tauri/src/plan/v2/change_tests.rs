@@ -10,7 +10,7 @@ use crate::plan::runner::fake::{AgentCall, AgentReply, FakeEnv};
 use crate::plan::turn::TurnSetup;
 use crate::plan::v2::blockers::EnvInbox;
 use crate::plan::v2::db::Brief;
-use crate::plan::v2::run::{run_plan, RunConfig, RunReport};
+use crate::plan::v2::run::{RunConfig, RunReport, run_plan};
 use crate::plan::v2::tools::RunTools;
 use std::path::Path;
 use std::sync::Arc;
@@ -28,7 +28,11 @@ struct World {
 }
 
 fn test_setup() -> TurnSetup {
-    TurnSetup { provider: "codex".into(), ruled: true, ..Default::default() }
+    TurnSetup {
+        provider: "codex".into(),
+        ruled: true,
+        ..Default::default()
+    }
 }
 
 fn world() -> World {
@@ -39,13 +43,23 @@ fn world() -> World {
     let plan = db::plan_open(&db, "p1", "PLAN.md", "Test plan").unwrap().id;
     let brief = Brief {
         goal: "A settings page for the shop".into(),
-        design: vec![Decision { text: "WNMP serves the site".into(), why: "the owner's server runs WNMP".into() }],
+        design: vec![Decision {
+            text: "WNMP serves the site".into(),
+            why: "the owner's server runs WNMP".into(),
+        }],
         constraints: vec!["PHP 8.2 only".into()],
         not_doing: vec!["no own web server".into()],
         ..Default::default()
     };
     db::plan_set_brief(&db, plan, &brief).unwrap();
-    World { _dir: dir, root, db, plan, env: FakeEnv::new(), setup: test_setup() }
+    World {
+        _dir: dir,
+        root,
+        db,
+        plan,
+        env: FakeEnv::new(),
+        setup: test_setup(),
+    }
 }
 
 /// A step whose check is `<number>.txt` containing "done".
@@ -62,12 +76,23 @@ fn add_step(w: &World, number: &str, title: &str, needs: &[&str]) -> Step {
         },
     )
     .unwrap();
-    db::check_add(&w.db, w.plan, Some(s.id), "file", &json!({"path": format!("{number}.txt"), "contains": "done"})).unwrap();
+    db::check_add(
+        &w.db,
+        w.plan,
+        Some(s.id),
+        "file",
+        &json!({"path": format!("{number}.txt"), "contains": "done"}),
+    )
+    .unwrap();
     s
 }
 
 fn three_steps(w: &World) -> (Step, Step, Step) {
-    (add_step(w, "1", "Settings form", &[]), add_step(w, "2", "Save the settings", &[]), add_step(w, "3", "Settings report", &[]))
+    (
+        add_step(w, "1", "Settings form", &[]),
+        add_step(w, "2", "Save the settings", &[]),
+        add_step(w, "3", "Settings report", &[]),
+    )
 }
 
 fn step(w: &World, id: i64) -> Step {
@@ -76,21 +101,46 @@ fn step(w: &World, id: i64) -> Step {
 
 /// The Inbox items that belong to plan changes.
 fn items(db: &Db) -> Vec<InboxItem> {
-    crate::inbox::list(db).unwrap().into_iter().filter(|i| i.key.as_deref().is_some_and(|k| k.starts_with(CHANGE_KEY_PREFIX))).collect()
+    crate::inbox::list(db)
+        .unwrap()
+        .into_iter()
+        .filter(|i| {
+            i.key
+                .as_deref()
+                .is_some_and(|k| k.starts_with(CHANGE_KEY_PREFIX))
+        })
+        .collect()
 }
 
 /// The same, in the core's Inbox (the run's).
 fn env_items(w: &World) -> Vec<InboxItem> {
-    w.env.inbox().into_iter().filter(|i| i.key.as_deref().is_some_and(|k| k.starts_with(CHANGE_KEY_PREFIX))).collect()
+    w.env
+        .inbox()
+        .into_iter()
+        .filter(|i| {
+            i.key
+                .as_deref()
+                .is_some_and(|k| k.starts_with(CHANGE_KEY_PREFIX))
+        })
+        .collect()
 }
 
 fn events(w: &World, name: &str) -> Vec<db::Event> {
-    db::timeline(&w.db, w.plan, 0).unwrap().into_iter().filter(|e| e.event == name).collect()
+    db::timeline(&w.db, w.plan, 0)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.event == name)
+        .collect()
 }
 
 /// The owner's words, as the plan agent's question carries them.
 fn owner_said(prompt: &str) -> String {
-    prompt.split("The owner says:\n").nth(1).unwrap_or("").trim().to_string()
+    prompt
+        .split("The owner says:\n")
+        .nth(1)
+        .unwrap_or("")
+        .trim()
+        .to_string()
 }
 
 /// The plan agent: `f(prompt)` gives its answer (None: no answer at all). Only the plan agent is asked here.
@@ -98,7 +148,10 @@ fn planner(w: &World, f: impl Fn(&str) -> Option<String> + Send + Sync + 'static
     w.env.set_agent(move |call| {
         assert_eq!(call.mode, "plan", "only the plan agent is asked here");
         assert!(call.prompt.starts_with(PLANNER_SYSTEM), "{}", call.prompt);
-        AgentReply { result: f(call.prompt), ..Default::default() }
+        AgentReply {
+            result: f(call.prompt),
+            ..Default::default()
+        }
     });
 }
 
@@ -106,7 +159,11 @@ fn chat(w: &World) -> Chat<'_> {
     Chat {
         db: &w.db,
         inbox: &w.db,
-        reader: Reader { env: &w.env, setup: &w.setup, model: MODEL },
+        reader: Reader {
+            env: &w.env,
+            setup: &w.setup,
+            model: MODEL,
+        },
         controls: None,
         run_id: Some(RUN),
         view: Some(w.root.join("PLAN.md")),
@@ -125,16 +182,22 @@ fn the_plan_agents_answer_is_read() {
     let r = parse_reading("Here it is:\n```json\n{\"meaning\": \"Change\", \"why\": \"w\", \"edits\": [{\"op\": \"drop_step\", \"step\": 4}, {\"op\": \"brief\", \"part\": \"design\", \"add\": \"x\", \"steps\": [2, \"3\"]}]}\n```").unwrap();
     assert_eq!(r.meaning, "change");
     assert_eq!(r.edits[0], Edit::DropStep { step: "4".into() });
-    assert!(matches!(&r.edits[1], Edit::Brief { steps, .. } if steps == &vec!["2".to_string(), "3".to_string()]));
+    assert!(
+        matches!(&r.edits[1], Edit::Brief { steps, .. } if steps == &vec!["2".to_string(), "3".to_string()])
+    );
     assert_eq!(r.unreadable, None);
     // Edits it cannot read are said, not dropped quietly.
-    let r = parse_reading(r#"{"meaning": "change", "edits": [{"op": "rename_everything"}]}"#).unwrap();
+    let r =
+        parse_reading(r#"{"meaning": "change", "edits": [{"op": "rename_everything"}]}"#).unwrap();
     assert!(r.edits.is_empty() && r.unreadable.is_some(), "{r:?}");
     // No meaning, or one that is not among the five, is no reading.
     assert_eq!(parse_reading(r#"{"meaning": "maybe"}"#), None);
     assert_eq!(parse_reading("they said yes"), None);
     let r = parse_reading(r#"{"meaning": "unclear", "plainer": "Which step?"}"#).unwrap();
-    assert_eq!((r.meaning.as_str(), r.plainer.as_str()), ("unclear", "Which step?"));
+    assert_eq!(
+        (r.meaning.as_str(), r.plainer.as_str()),
+        ("unclear", "Which step?")
+    );
 }
 
 #[test]
@@ -171,9 +234,18 @@ fn edits_that_cannot_be_applied_are_named() {
     ] {
         assert!(p.contains(part), "{part:?} missing in {p}");
     }
-    assert!(problems(&w.db, w.plan, &[]).unwrap().unwrap().contains("it names no edit"));
+    assert!(
+        problems(&w.db, w.plan, &[])
+            .unwrap()
+            .unwrap()
+            .contains("it names no edit")
+    );
     let ok: Vec<Edit> = serde_json::from_value(json!([{"op": "brief", "part": "design", "remove": "wnmp serves the site", "add": "nginx serves the site"}])).unwrap();
-    assert_eq!(problems(&w.db, w.plan, &ok).unwrap(), None, "a brief line is matched as the brief has it, any case");
+    assert_eq!(
+        problems(&w.db, w.plan, &ok).unwrap(),
+        None,
+        "a brief line is matched as the brief has it, any case"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -188,13 +260,26 @@ fn v11_a_change_asked_in_chat_is_a_card_that_waits_for_the_confirm_in_any_langua
         Some(match owner_said(p).as_str() {
             "Schritt 2 soll das Speichern beweisen: 2.txt muss saved enthalten" => {
                 assert!(p.contains("No plan change card is waiting"), "{p}");
-                assert!(p.contains("- 2 Save the settings [open]") && p.contains("- design: WNMP serves the site"), "{p}");
-                assert!(p.contains("{\"op\": \"split_step\""), "the plan agent is told how edits are written: {p}");
+                assert!(
+                    p.contains("- 2 Save the settings [open]")
+                        && p.contains("- design: WNMP serves the site"),
+                    "{p}"
+                );
+                assert!(
+                    p.contains("{\"op\": \"split_step\""),
+                    "the plan agent is told how edits are written: {p}"
+                );
                 STEP2_CHANGE.into()
             }
             "ja, mach das" => {
-                assert!(p.contains("The plan change card waiting for the owner's confirm"), "{p}");
-                assert!(p.contains("Change step 2 (Save the settings): goal \"2.txt says saved\""), "{p}");
+                assert!(
+                    p.contains("The plan change card waiting for the owner's confirm"),
+                    "{p}"
+                );
+                assert!(
+                    p.contains("Change step 2 (Save the settings): goal \"2.txt says saved\""),
+                    "{p}"
+                );
                 assert!(p.contains("Owner: Schritt 2 soll"), "the chat so far: {p}");
                 "```json\n{\"meaning\": \"confirm\"}\n```".into()
             }
@@ -202,15 +287,26 @@ fn v11_a_change_asked_in_chat_is_a_card_that_waits_for_the_confirm_in_any_langua
         })
     });
     let ch = chat(&w);
-    let r = say(&ch, w.plan, None, "Schritt 2 soll das Speichern beweisen: 2.txt muss saved enthalten").unwrap();
-    let Answer::Card(card) = r else { panic!("{r:?}") };
+    let r = say(
+        &ch,
+        w.plan,
+        None,
+        "Schritt 2 soll das Speichern beweisen: 2.txt muss saved enthalten",
+    )
+    .unwrap();
+    let Answer::Card(card) = r else {
+        panic!("{r:?}")
+    };
     assert_eq!(
         card,
         "Change step 2 (Save the settings): goal \"2.txt says saved\"; add the check \"2.txt contains \"saved\"\"\n\
          Paused until you decide: step 2. Every other step goes on.\nConfirm?"
     );
     let c = pending(&w.db, w.plan).unwrap().pop().unwrap();
-    assert_eq!((c.proposed_by.as_str(), c.step_id, c.why.as_str()), ("owner", Some(s2.id), "saving must be proved"));
+    assert_eq!(
+        (c.proposed_by.as_str(), c.step_id, c.why.as_str()),
+        ("owner", Some(s2.id), "saving must be proved")
+    );
 
     // Nothing changed before the confirm; only step 2 is paused.
     assert_eq!(step(&w, s2.id).goal, "2.txt says done");
@@ -218,14 +314,23 @@ fn v11_a_change_asked_in_chat_is_a_card_that_waits_for_the_confirm_in_any_langua
     assert!(holding(&w.db, &step(&w, s2.id)).unwrap().is_some());
     assert!(holding(&w.db, &s1).unwrap().is_none() && holding(&w.db, &s3).unwrap().is_none());
     assert_eq!(events(&w, PROPOSED_EVENT).len(), 1);
-    assert!(events(&w, PAUSED_EVENT)[0].reason.contains("pauses step 2 until you decide; every other step goes on"));
+    assert!(
+        events(&w, PAUSED_EVENT)[0]
+            .reason
+            .contains("pauses step 2 until you decide; every other step goes on")
+    );
 
     // One Inbox item, with the card; made once, and nothing but its change takes it away.
     let it = items(&w.db);
     assert_eq!(it.len(), 1);
     assert_eq!(it[0].key.as_deref(), Some(key(c.id).as_str()));
     assert_eq!(it[0].title, "Plan change for step 2: confirm?");
-    assert!(it[0].text.starts_with("Change step 2 (Save the settings)") && it[0].text.contains("Why: saving must be proved"), "{}", it[0].text);
+    assert!(
+        it[0].text.starts_with("Change step 2 (Save the settings)")
+            && it[0].text.contains("Why: saving must be proved"),
+        "{}",
+        it[0].text
+    );
     assert_eq!(it[0].form.as_ref().unwrap()["type"], "plan_change");
     assert_eq!(it[0].form.as_ref().unwrap()["change_id"], c.id);
     assert!(sync(&w.db, &w.db, w.plan, Some(RUN)).unwrap().is_empty());
@@ -238,9 +343,18 @@ fn v11_a_change_asked_in_chat_is_a_card_that_waits_for_the_confirm_in_any_langua
 
     // The confirm, read by its meaning: applied, the item gone at once, the timeline and the view written, resumed.
     let r = say(&ch, w.plan, None, "ja, mach das").unwrap();
-    let Answer::Applied(done) = &r else { panic!("{r:?}") };
-    assert!(done[0].starts_with("step 2 changed: goal \"2.txt says saved\", added check"), "{done:?}");
-    assert!(r.words().starts_with("Done: step 2 changed"), "{}", r.words());
+    let Answer::Applied(done) = &r else {
+        panic!("{r:?}")
+    };
+    assert!(
+        done[0].starts_with("step 2 changed: goal \"2.txt says saved\", added check"),
+        "{done:?}"
+    );
+    assert!(
+        r.words().starts_with("Done: step 2 changed"),
+        "{}",
+        r.words()
+    );
     assert!(items(&w.db).is_empty());
     assert_eq!(get(&w.db, c.id).unwrap().status, "applied");
     assert_eq!(step(&w, s2.id).goal, "2.txt says saved");
@@ -248,8 +362,20 @@ fn v11_a_change_asked_in_chat_is_a_card_that_waits_for_the_confirm_in_any_langua
     assert!(holding(&w.db, &step(&w, s2.id)).unwrap().is_none());
     let applied = events(&w, APPLIED_EVENT);
     assert_eq!((applied.len(), applied[0].actor.as_str()), (1, "owner"));
-    assert!(applied[0].reason.starts_with(&format!("plan change {} confirmed: step 2 changed", c.id)), "{}", applied[0].reason);
-    assert!(events(&w, RESUMED_EVENT)[0].reason.contains("step 2 goes on"), "{:?}", events(&w, RESUMED_EVENT));
+    assert!(
+        applied[0]
+            .reason
+            .starts_with(&format!("plan change {} confirmed: step 2 changed", c.id)),
+        "{}",
+        applied[0].reason
+    );
+    assert!(
+        events(&w, RESUMED_EVENT)[0]
+            .reason
+            .contains("step 2 goes on"),
+        "{:?}",
+        events(&w, RESUMED_EVENT)
+    );
     let view = std::fs::read_to_string(w.root.join("PLAN.md")).unwrap();
     assert!(view.contains("2.txt says saved"), "{view}");
     // Each of the owner's words, how they were read and what was answered are in the timeline.
@@ -270,43 +396,88 @@ fn v11_unclear_or_no_model_asks_again_and_never_guesses() {
     // No card waiting: a confirm or a decline is no confirm or decline; talk is answered; nothing changes.
     planner(&w, |_| Some(r#"{"meaning": "confirm"}"#.into()));
     let r = say(&ch, w.plan, None, "yes").unwrap();
-    assert!(matches!(&r, Answer::Ask(q) if q.starts_with("What should change in the plan?")), "{r:?}");
+    assert!(
+        matches!(&r, Answer::Ask(q) if q.starts_with("What should change in the plan?")),
+        "{r:?}"
+    );
     planner(&w, |_| Some(r#"{"meaning": "decline"}"#.into()));
-    assert!(matches!(say(&ch, w.plan, None, "no").unwrap(), Answer::Ask(_)));
-    planner(&w, |_| Some(r#"{"meaning": "talk", "answer": "Dropping step 2 would leave step 3 waiting for it."}"#.into()));
-    assert_eq!(say(&ch, w.plan, None, "what if step 2 goes?").unwrap(), Answer::Talk("Dropping step 2 would leave step 3 waiting for it.".into()));
+    assert!(matches!(
+        say(&ch, w.plan, None, "no").unwrap(),
+        Answer::Ask(_)
+    ));
+    planner(&w, |_| {
+        Some(r#"{"meaning": "talk", "answer": "Dropping step 2 would leave step 3 waiting for it."}"#.into())
+    });
+    assert_eq!(
+        say(&ch, w.plan, None, "what if step 2 goes?").unwrap(),
+        Answer::Talk("Dropping step 2 would leave step 3 waiting for it.".into())
+    );
     planner(&w, |_| Some(r#"{"meaning": "talk"}"#.into()));
-    assert!(matches!(say(&ch, w.plan, None, "hm?").unwrap(), Answer::Ask(_)), "talk with no answer is asked again");
+    assert!(
+        matches!(say(&ch, w.plan, None, "hm?").unwrap(), Answer::Ask(_)),
+        "talk with no answer is asked again"
+    );
     // A change that cannot be made exact: asked again with what is wrong, nothing proposed.
-    planner(&w, |_| Some(r#"{"meaning": "change", "edits": [{"op": "rename_everything"}]}"#.into()));
+    planner(&w, |_| {
+        Some(r#"{"meaning": "change", "edits": [{"op": "rename_everything"}]}"#.into())
+    });
     let r = say(&ch, w.plan, None, "rename it all").unwrap();
-    assert!(matches!(&r, Answer::Ask(q) if q.starts_with("I could not make that into an exact change (")), "{r:?}");
-    planner(&w, |_| Some(r#"{"meaning": "change", "edits": [{"op": "drop_step", "step": 9}], "plainer": "Which step do you mean?"}"#.into()));
+    assert!(
+        matches!(&r, Answer::Ask(q) if q.starts_with("I could not make that into an exact change (")),
+        "{r:?}"
+    );
+    planner(&w, |_| {
+        Some(r#"{"meaning": "change", "edits": [{"op": "drop_step", "step": 9}], "plainer": "Which step do you mean?"}"#.into())
+    });
     let r = say(&ch, w.plan, None, "drop the last one").unwrap();
     assert_eq!(r, Answer::Ask("I could not make that into an exact change: the plan has no step 9. Which step do you mean?".into()));
     assert!(all(&w.db, w.plan).unwrap().is_empty());
 
     // A card waiting.
     planner(&w, |_| Some(STEP2_CHANGE.into()));
-    assert!(matches!(say(&ch, w.plan, None, "step 2 must prove saving").unwrap(), Answer::Card(_)));
+    assert!(matches!(
+        say(&ch, w.plan, None, "step 2 must prove saving").unwrap(),
+        Answer::Card(_)
+    ));
     // The model cannot tell: its plainer question goes back. No word list: even a bare "yes" is what the model reads.
-    planner(&w, |_| Some(r#"{"meaning": "unclear", "plainer": "Soll Schritt 2 wirklich geändert werden?"}"#.into()));
+    planner(&w, |_| {
+        Some(
+            r#"{"meaning": "unclear", "plainer": "Soll Schritt 2 wirklich geändert werden?"}"#
+                .into(),
+        )
+    });
     for said in ["yes", "hmm", "ok whatever"] {
-        assert_eq!(say(&ch, w.plan, None, said).unwrap(), Answer::Ask("Soll Schritt 2 wirklich geändert werden?".into()));
+        assert_eq!(
+            say(&ch, w.plan, None, said).unwrap(),
+            Answer::Ask("Soll Schritt 2 wirklich geändert werden?".into())
+        );
     }
     // An answer that cannot be read, and no model at all: asked again with the card.
     planner(&w, |_| Some("I think they mean yes".into()));
     let r = say(&ch, w.plan, None, "yes").unwrap();
-    assert!(matches!(&r, Answer::Ask(q) if q.starts_with("Should I make this change? Change step 2 (Save the settings)")), "{r:?}");
+    assert!(
+        matches!(&r, Answer::Ask(q) if q.starts_with("Should I make this change? Change step 2 (Save the settings)")),
+        "{r:?}"
+    );
     planner(&w, |_| None);
     let r = say(&ch, w.plan, None, "yes").unwrap();
-    assert!(matches!(&r, Answer::Ask(q) if q.contains("Say yes to make it, no to leave the plan as it is")), "{r:?}");
+    assert!(
+        matches!(&r, Answer::Ask(q) if q.contains("Say yes to make it, no to leave the plan as it is")),
+        "{r:?}"
+    );
     let read = events(&w, READ_EVENT);
-    assert!(read.last().unwrap().reason.contains("could not be read"), "{:?}", read.last());
+    assert!(
+        read.last().unwrap().reason.contains("could not be read"),
+        "{:?}",
+        read.last()
+    );
     // No count: asked again as often as it stays unclear.
     planner(&w, |_| Some(r#"{"meaning": "unclear"}"#.into()));
     for _ in 0..30 {
-        assert!(matches!(say(&ch, w.plan, None, "maybe").unwrap(), Answer::Ask(_)));
+        assert!(matches!(
+            say(&ch, w.plan, None, "maybe").unwrap(),
+            Answer::Ask(_)
+        ));
     }
     // Still waiting, nothing changed, one item.
     let c = pending(&w.db, w.plan).unwrap();
@@ -332,7 +503,10 @@ fn v11_a_decline_leaves_the_plan_as_it_is_and_the_steps_go_on() {
     say(&ch, w.plan, None, "step 2 must prove saving").unwrap();
     let c = pending(&w.db, w.plan).unwrap().pop().unwrap();
     let r = say(&ch, w.plan, None, "nein, lass den Plan so").unwrap();
-    assert_eq!(r, Answer::Left("Left the plan as it is. Step 2 goes on as before.".into()));
+    assert_eq!(
+        r,
+        Answer::Left("Left the plan as it is. Step 2 goes on as before.".into())
+    );
     assert_eq!(get(&w.db, c.id).unwrap().status, "declined");
     assert!(items(&w.db).is_empty());
     assert_eq!(step(&w, s2.id).goal, "2.txt says done");
@@ -341,7 +515,11 @@ fn v11_a_decline_leaves_the_plan_as_it_is_and_the_steps_go_on() {
     assert!(holding(&w.db, &step(&w, s2.id)).unwrap().is_none());
     let declined = events(&w, DECLINED_EVENT);
     assert_eq!((declined.len(), declined[0].actor.as_str()), (1, "owner"));
-    assert!(events(&w, RESUMED_EVENT)[0].reason.contains("left as it was; step 2 goes on"));
+    assert!(
+        events(&w, RESUMED_EVENT)[0]
+            .reason
+            .contains("left as it was; step 2 goes on")
+    );
     assert!(events(&w, APPLIED_EVENT).is_empty());
     assert!(confirm(&ch, c.id).unwrap_err().contains("already declined"));
 }
@@ -361,11 +539,23 @@ fn v11_a_newer_change_takes_the_waiting_ones_place() {
             other => panic!("unexpected words {other}"),
         })
     });
-    assert!(matches!(say(&ch, w.plan, None, "rename step 1").unwrap(), Answer::Card(_)));
+    assert!(matches!(
+        say(&ch, w.plan, None, "rename step 1").unwrap(),
+        Answer::Card(_)
+    ));
     let first = pending(&w.db, w.plan).unwrap().pop().unwrap();
     assert!(holding(&w.db, &s1).unwrap().is_some());
-    let r = say(&ch, w.plan, None, "no wait, leave step 1 and change step 2 instead").unwrap();
-    assert!(matches!(&r, Answer::Card(t) if t.starts_with("Change step 2")), "{r:?}");
+    let r = say(
+        &ch,
+        w.plan,
+        None,
+        "no wait, leave step 1 and change step 2 instead",
+    )
+    .unwrap();
+    assert!(
+        matches!(&r, Answer::Card(t) if t.starts_with("Change step 2")),
+        "{r:?}"
+    );
     assert_eq!(get(&w.db, first.id).unwrap().status, "superseded");
     assert_eq!(events(&w, SUPERSEDED_EVENT).len(), 1);
     let second = pending(&w.db, w.plan).unwrap();
@@ -373,11 +563,18 @@ fn v11_a_newer_change_takes_the_waiting_ones_place() {
     assert_ne!(second[0].id, first.id);
     // Step 1 is free again, step 2 waits; the old card's item went, the new one has its own.
     assert!(holding(&w.db, &s1).unwrap().is_none());
-    assert_eq!(holding(&w.db, &s2).unwrap().map(|c| c.id), Some(second[0].id));
+    assert_eq!(
+        holding(&w.db, &s2).unwrap().map(|c| c.id),
+        Some(second[0].id)
+    );
     let it = items(&w.db);
     assert_eq!(it.len(), 1);
     assert_eq!(it[0].key.as_deref(), Some(key(second[0].id).as_str()));
-    assert_eq!(step(&w, s1.id).title, "Settings form", "the superseded change was never applied");
+    assert_eq!(
+        step(&w, s1.id).title,
+        "Settings form",
+        "the superseded change was never applied"
+    );
 }
 
 #[test]
@@ -387,7 +584,17 @@ fn v11_applied_changes_add_change_split_and_drop_steps_and_brief_lines() {
     let s2 = add_step(&w, "2", "Save the settings", &[]);
     let s3 = add_step(&w, "3", "Settings report", &["4"]);
     let s4 = add_step(&w, "4", "Old export", &[]);
-    let s4a = db::step_add(&w.db, w.plan, &NewStep { number: "4a".into(), title: "Old export part".into(), parent_id: Some(s4.id), ..Default::default() }).unwrap();
+    let s4a = db::step_add(
+        &w.db,
+        w.plan,
+        &NewStep {
+            number: "4a".into(),
+            title: "Old export part".into(),
+            parent_id: Some(s4.id),
+            ..Default::default()
+        },
+    )
+    .unwrap();
     db::step_set_status(&w.db, s1.id, Status::Done).unwrap();
     let edits: Vec<Edit> = serde_json::from_value(json!([
         {"op": "add_step", "title": "Export the settings", "goal": "5.txt says done", "after": "1", "checks": [{"kind": "command", "spec": {"command": "test -f 5.txt"}}]},
@@ -404,7 +611,15 @@ fn v11_applied_changes_add_change_split_and_drop_steps_and_brief_lines() {
     ]))
     .unwrap();
     assert_eq!(problems(&w.db, w.plan, &edits).unwrap(), None);
-    let c = propose_edits(&w.db, w.plan, Some(RUN), "owner", "the owner's new export", edits).unwrap();
+    let c = propose_edits(
+        &w.db,
+        w.plan,
+        Some(RUN),
+        "owner",
+        "the owner's new export",
+        edits,
+    )
+    .unwrap();
     // The runner gives the numbers: the next whole one for a new step, the next letters for sub-steps.
     let card = c.card.clone();
     for line in [
@@ -419,28 +634,43 @@ fn v11_applied_changes_add_change_split_and_drop_steps_and_brief_lines() {
         "Add to the brief's Not doing: \"no admin theme\"",
         "Remove from the brief's Constraints: \"PHP 8.2 only\"",
     ] {
-        assert!(card.lines().any(|l| l == line), "{line:?} missing in:\n{card}");
+        assert!(
+            card.lines().any(|l| l == line),
+            "{line:?} missing in:\n{card}"
+        );
     }
     // What it means: the done step is opened again, a step that needs the dropped one waits, and which steps pause.
     let paused = hold(&w.db, None, &c, Some(RUN)).unwrap();
-    assert_eq!(paused, vec!["2", "4", "4a", "3"], "the done step is not paused, the added one touches nothing");
+    assert_eq!(
+        paused,
+        vec!["2", "4", "4a", "3"],
+        "the done step is not paused, the added one touches nothing"
+    );
     let shown = shown(&w.db, &c).unwrap();
     for line in [
         "Step 1 is done: it is opened again and checked against the change.",
         "Step 3 needs step 4, which this drops: it waits until its Needs change.",
         "Paused until you decide: step 2, step 4, step 4a, step 3. Every other step goes on.",
     ] {
-        assert!(shown.lines().any(|l| l == line), "{line:?} missing in:\n{shown}");
+        assert!(
+            shown.lines().any(|l| l == line),
+            "{line:?} missing in:\n{shown}"
+        );
     }
     assert!(shown.ends_with("\nConfirm?"));
     // Nothing moved yet.
     assert_eq!(db::steps(&w.db, w.plan).unwrap().len(), 5);
-    assert_eq!(db::plan_get(&w.db, w.plan).unwrap().brief.goal, "A settings page for the shop");
+    assert_eq!(
+        db::plan_get(&w.db, w.plan).unwrap().brief.goal,
+        "A settings page for the shop"
+    );
 
     // The confirm's button: the same path as a confirm read in words.
     planner(&w, |_| None);
     let r = confirm(&chat(&w), c.id).unwrap();
-    let Answer::Applied(done) = r else { panic!("{r:?}") };
+    let Answer::Applied(done) = r else {
+        panic!("{r:?}")
+    };
     for line in [
         "added step 5 Export the settings",
         "step 1 changed: title \"Settings form v2\", 1 requirements",
@@ -455,16 +685,32 @@ fn v11_applied_changes_add_change_split_and_drop_steps_and_brief_lines() {
         "brief, not doing: no admin theme",
         "brief, constraints, removed: PHP 8.2 only",
     ] {
-        assert!(done.iter().any(|d| d == line), "{line:?} missing in {done:?}");
+        assert!(
+            done.iter().any(|d| d == line),
+            "{line:?} missing in {done:?}"
+        );
     }
     let steps = db::steps(&w.db, w.plan).unwrap();
     let numbers: Vec<&str> = steps.iter().map(|s| s.number.as_str()).collect();
-    assert_eq!(numbers[..2], ["1", "5"], "the new step comes after step 1: {numbers:?}");
+    assert_eq!(
+        numbers[..2],
+        ["1", "5"],
+        "the new step comes after step 1: {numbers:?}"
+    );
     let s5 = db::step_by_number(&w.db, w.plan, "5").unwrap().unwrap();
-    assert_eq!((s5.title.as_str(), s5.goal.as_str(), s5.status), ("Export the settings", "5.txt says done", Status::Open));
-    assert_eq!(db::checks(&w.db, w.plan, Some(s5.id)).unwrap()[0].kind, "command");
+    assert_eq!(
+        (s5.title.as_str(), s5.goal.as_str(), s5.status),
+        ("Export the settings", "5.txt says done", Status::Open)
+    );
+    assert_eq!(
+        db::checks(&w.db, w.plan, Some(s5.id)).unwrap()[0].kind,
+        "command"
+    );
     let s1 = step(&w, s1.id);
-    assert_eq!((s1.title.as_str(), s1.status), ("Settings form v2", Status::Open));
+    assert_eq!(
+        (s1.title.as_str(), s1.status),
+        ("Settings form v2", Status::Open)
+    );
     assert_eq!(s1.requirements, vec!["the form has a save button"]);
     for (n, title) in [("2a", "Save to the table"), ("2b", "Show the saved values")] {
         let sub = db::step_by_number(&w.db, w.plan, n).unwrap().unwrap();
@@ -476,15 +722,29 @@ fn v11_applied_changes_add_change_split_and_drop_steps_and_brief_lines() {
     assert_eq!(step(&w, s3.id).status, Status::Open);
     let b = db::plan_get(&w.db, w.plan).unwrap().brief;
     assert_eq!(b.goal, "A settings page with an export");
-    assert_eq!(b.design, vec![Decision { text: "nginx serves the site".into(), why: "the owner moved the site".into() }]);
+    assert_eq!(
+        b.design,
+        vec![Decision {
+            text: "nginx serves the site".into(),
+            why: "the owner moved the site".into()
+        }]
+    );
     assert!(b.constraints.is_empty());
     assert_eq!(b.not_doing, vec!["no own web server", "no admin theme"]);
     // The timeline says what changed; the view is written from the database.
     let applied = events(&w, APPLIED_EVENT);
     assert_eq!(applied.len(), 1);
-    assert_eq!(applied[0].data["done"].as_array().unwrap().len(), done.len());
+    assert_eq!(
+        applied[0].data["done"].as_array().unwrap().len(),
+        done.len()
+    );
     let view = std::fs::read_to_string(w.root.join("PLAN.md")).unwrap();
-    for part in ["**5. Export the settings**", "**2a. Save to the table**", "**1. Settings form v2**", "nginx serves the site"] {
+    for part in [
+        "**5. Export the settings**",
+        "**2a. Save to the table**",
+        "**1. Settings form v2**",
+        "nginx serves the site",
+    ] {
         assert!(view.contains(part), "{part:?} missing in:\n{view}");
     }
     assert!(!view.contains("WNMP"), "{view}");
@@ -504,8 +764,22 @@ fn v11_the_doctors_split_is_confirmed_by_meaning_like_any_change() {
         "the step does two things",
         Change::Split {
             sub_steps: vec![
-                SubStep { title: "Save".into(), checks: vec![NewCheck { kind: "file".into(), spec: json!({"path": "2a.txt"}) }], ..Default::default() },
-                SubStep { title: "Show".into(), checks: vec![NewCheck { kind: "file".into(), spec: json!({"path": "2b.txt"}) }], ..Default::default() },
+                SubStep {
+                    title: "Save".into(),
+                    checks: vec![NewCheck {
+                        kind: "file".into(),
+                        spec: json!({"path": "2a.txt"}),
+                    }],
+                    ..Default::default()
+                },
+                SubStep {
+                    title: "Show".into(),
+                    checks: vec![NewCheck {
+                        kind: "file".into(),
+                        spec: json!({"path": "2b.txt"}),
+                    }],
+                    ..Default::default()
+                },
             ],
         },
     )
@@ -514,19 +788,40 @@ fn v11_the_doctors_split_is_confirmed_by_meaning_like_any_change() {
     sync(&w.db, &w.db, w.plan, Some(RUN)).unwrap();
     let it = items(&w.db);
     assert_eq!(it.len(), 1);
-    assert_eq!(it[0].title, "Plan change for step 2 (the doctor's): confirm?");
-    assert!(it[0].text.starts_with("Split step 2 (Save the settings) into 2 sub-steps"), "{}", it[0].text);
+    assert_eq!(
+        it[0].title,
+        "Plan change for step 2 (the doctor's): confirm?"
+    );
+    assert!(
+        it[0]
+            .text
+            .starts_with("Split step 2 (Save the settings) into 2 sub-steps"),
+        "{}",
+        it[0].text
+    );
     assert!(holding(&w.db, &s3).unwrap().is_none());
 
     planner(&w, move |p| {
-        assert!(p.contains(&format!("(change {})", c.id)) && p.contains("- 2a Save"), "{p}");
+        assert!(
+            p.contains(&format!("(change {})", c.id)) && p.contains("- 2a Save"),
+            "{p}"
+        );
         Some(r#"{"meaning": "confirm"}"#.into())
     });
     let r = say(&chat(&w), w.plan, Some(c.id), "Sounds right, go ahead").unwrap();
-    assert!(matches!(&r, Answer::Applied(d) if d.contains(&"added sub-step 2a Save".to_string()) && d.contains(&"step 2 reopened".to_string())), "{r:?}");
+    assert!(
+        matches!(&r, Answer::Applied(d) if d.contains(&"added sub-step 2a Save".to_string()) && d.contains(&"step 2 reopened".to_string())),
+        "{r:?}"
+    );
     assert!(items(&w.db).is_empty());
     assert_eq!(step(&w, s2.id).status, Status::Open);
-    assert_eq!(db::step_by_number(&w.db, w.plan, "2b").unwrap().unwrap().parent_id, Some(s2.id));
+    assert_eq!(
+        db::step_by_number(&w.db, w.plan, "2b")
+            .unwrap()
+            .unwrap()
+            .parent_id,
+        Some(s2.id)
+    );
 }
 
 /// An outside edit of the plan file is not read: the view is written again and the timeline says so once.
@@ -536,7 +831,12 @@ fn v11_an_outside_edit_is_not_read_and_the_view_is_written_again() {
     let (s1, _, _) = three_steps(&w);
     let path = w.root.join("PLAN.md");
     super::super::view::write(&w.db, w.plan, &path, Some(RUN)).unwrap();
-    let edited = format!("{}\n- [ ] **9. A step added in another editor**\n", std::fs::read_to_string(&path).unwrap().replace("Settings form", "Edited form"));
+    let edited = format!(
+        "{}\n- [ ] **9. A step added in another editor**\n",
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("Settings form", "Edited form")
+    );
     std::fs::write(&path, &edited).unwrap();
 
     // A change asked in chat and confirmed writes the view: the outside edit is replaced, not read.
@@ -544,22 +844,38 @@ fn v11_an_outside_edit_is_not_read_and_the_view_is_written_again() {
         Some(match owner_said(p).as_str() {
             "yes" => r#"{"meaning": "confirm"}"#.into(),
             _ => {
-                assert!(!p.contains("another editor") && !p.contains("Edited form"), "the plan agent reads the database, not the file: {p}");
+                assert!(
+                    !p.contains("another editor") && !p.contains("Edited form"),
+                    "the plan agent reads the database, not the file: {p}"
+                );
                 r#"{"meaning": "change", "edits": [{"op": "change_step", "step": "3", "title": "Settings report v2"}]}"#.into()
             }
         })
     });
     let ch = chat(&w);
     say(&ch, w.plan, None, "rename step 3").unwrap();
-    assert!(matches!(say(&ch, w.plan, None, "yes").unwrap(), Answer::Applied(_)));
+    assert!(matches!(
+        say(&ch, w.plan, None, "yes").unwrap(),
+        Answer::Applied(_)
+    ));
     let view = std::fs::read_to_string(&path).unwrap();
-    assert!(view.contains("**3. Settings report v2**") && view.contains("**1. Settings form**"), "{view}");
-    assert!(!view.contains("another editor") && !view.contains("Edited form"), "{view}");
+    assert!(
+        view.contains("**3. Settings report v2**") && view.contains("**1. Settings form**"),
+        "{view}"
+    );
+    assert!(
+        !view.contains("another editor") && !view.contains("Edited form"),
+        "{view}"
+    );
     assert!(db::step_by_number(&w.db, w.plan, "9").unwrap().is_none());
     assert_eq!(step(&w, s1.id).title, "Settings form");
     let notes = events(&w, "outside_edit");
     assert_eq!(notes.len(), 1);
-    assert!(notes[0].reason.contains("changed outside Jagnar"), "{}", notes[0].reason);
+    assert!(
+        notes[0].reason.contains("changed outside Jagnar"),
+        "{}",
+        notes[0].reason
+    );
     // The same edit again is said once only; the view is written again all the same.
     std::fs::write(&path, &edited).unwrap();
     super::super::view::write(&w.db, w.plan, &path, Some(RUN)).unwrap();
@@ -572,7 +888,13 @@ fn v11_an_outside_edit_is_not_read_and_the_view_is_written_again() {
 // ---------------------------------------------------------------------------------------------------------------
 
 fn run_with(w: &World, run_id: &str, controls: &Controls) -> RunReport {
-    let mut cfg = RunConfig::new(&w.root, &w.root.join("jagnar.db"), Path::new("/bin/jagnar"), run_id, MODEL);
+    let mut cfg = RunConfig::new(
+        &w.root,
+        &w.root.join("jagnar.db"),
+        Path::new("/bin/jagnar"),
+        run_id,
+        MODEL,
+    );
     cfg.setup = test_setup();
     cfg.handover_limit = 100_000;
     run_plan(&w.db, w.plan, cfg, &w.env, controls, &mut |_| {}).unwrap()
@@ -580,7 +902,10 @@ fn run_with(w: &World, run_id: &str, controls: &Controls) -> RunReport {
 
 /// The text after "Next action: " in a prompt.
 fn next_action(prompt: &str) -> Option<String> {
-    prompt.lines().find_map(|l| l.strip_prefix("Next action: ")).map(|s| s.trim().to_string())
+    prompt
+        .lines()
+        .find_map(|l| l.strip_prefix("Next action: "))
+        .map(|s| s.trim().to_string())
 }
 
 fn ready(t: &RunTools) {
@@ -598,23 +923,43 @@ fn script(
     w.env.set_agent(move |call| {
         if call.mode == "plan" {
             if call.prompt.starts_with(PLANNER_SYSTEM) {
-                return AgentReply { result: Some(plan(&owner_said(call.prompt))), ..Default::default() };
+                return AgentReply {
+                    result: Some(plan(&owner_said(call.prompt))),
+                    ..Default::default()
+                };
             }
-            return AgentReply { result: Some(r#"{"ok": true}"#.into()), ..Default::default() };
+            return AgentReply {
+                result: Some(r#"{"ok": true}"#.into()),
+                ..Default::default()
+            };
         }
-        let step = db::steps(&db, plan_id).unwrap().into_iter().find(|s| s.status == Status::Working).unwrap();
+        let step = db::steps(&db, plan_id)
+            .unwrap()
+            .into_iter()
+            .find(|s| s.status == Status::Working)
+            .unwrap();
         let t = RunTools::new(db.clone(), &root, RUN, step.id, call.session_id).unwrap();
         work(&step, call, &root, &t)
     });
 }
 
 /// The owner's words in the run's chat, said from inside a turn (the core's Inbox, the run's controls).
-fn owner_says(db: &Db, call: &AgentCall, controls: Option<&Controls>, plan: i64, words: &str) -> Answer {
+fn owner_says(
+    db: &Db,
+    call: &AgentCall,
+    controls: Option<&Controls>,
+    plan: i64,
+    words: &str,
+) -> Answer {
     let setup = test_setup();
     let ch = Chat {
         db,
         inbox: &EnvInbox(call.env),
-        reader: Reader { env: call.env, setup: &setup, model: MODEL },
+        reader: Reader {
+            env: call.env,
+            setup: &setup,
+            model: MODEL,
+        },
         controls,
         run_id: Some(RUN),
         view: None,
@@ -644,21 +989,62 @@ fn v11_in_the_run_only_the_touched_step_waits() {
     // Asked in the Inbox before the run (the core's Inbox, as the windows see it).
     let setup = test_setup();
     let inbox = EnvInbox(&w.env);
-    let ch = Chat { db: &w.db, inbox: &inbox, reader: Reader { env: &w.env, setup: &setup, model: MODEL }, controls: None, run_id: None, view: None };
-    assert!(matches!(say(&ch, w.plan, None, "step 2 must prove saving").unwrap(), Answer::Card(_)));
+    let ch = Chat {
+        db: &w.db,
+        inbox: &inbox,
+        reader: Reader {
+            env: &w.env,
+            setup: &setup,
+            model: MODEL,
+        },
+        controls: None,
+        run_id: None,
+        view: None,
+    };
+    assert!(matches!(
+        say(&ch, w.plan, None, "step 2 must prove saving").unwrap(),
+        Answer::Card(_)
+    ));
     let c = pending(&w.db, w.plan).unwrap().pop().unwrap();
     assert_eq!(env_items(&w).len(), 1);
 
     let report = run_with(&w, RUN, &Controls::default());
-    assert_eq!(report.done, vec!["1", "3"], "every other step goes on: {report:?}");
+    assert_eq!(
+        report.done,
+        vec!["1", "3"],
+        "every other step goes on: {report:?}"
+    );
     assert_eq!(report.status, "waiting");
-    assert_eq!(report.waiting, vec![("2".to_string(), format!("waits for plan change {} (your confirm)", c.id))]);
-    assert!(db::attempts(&w.db, s2.id).unwrap().is_empty(), "the paused step was not worked");
-    assert_eq!((step(&w, s1.id).status, step(&w, s3.id).status, step(&w, s2.id).status), (Status::Done, Status::Done, Status::Open));
-    let held: Vec<_> = events(&w, HELD_EVENT).into_iter().filter(|e| e.step_id == Some(s2.id)).collect();
+    assert_eq!(
+        report.waiting,
+        vec![(
+            "2".to_string(),
+            format!("waits for plan change {} (your confirm)", c.id)
+        )]
+    );
+    assert!(
+        db::attempts(&w.db, s2.id).unwrap().is_empty(),
+        "the paused step was not worked"
+    );
+    assert_eq!(
+        (
+            step(&w, s1.id).status,
+            step(&w, s3.id).status,
+            step(&w, s2.id).status
+        ),
+        (Status::Done, Status::Done, Status::Open)
+    );
+    let held: Vec<_> = events(&w, HELD_EVENT)
+        .into_iter()
+        .filter(|e| e.step_id == Some(s2.id))
+        .collect();
     assert_eq!(held.len(), 1, "said once in the run");
     assert_eq!(held[0].data["handover"], json!(false));
-    assert_eq!(env_items(&w).len(), 1, "the item stays while the change waits");
+    assert_eq!(
+        env_items(&w).len(),
+        1,
+        "the item stays while the change waits"
+    );
 
     // An outside edit between the runs is not read.
     let path = w.root.join("PLAN.md");
@@ -667,12 +1053,19 @@ fn v11_in_the_run_only_the_touched_step_waits() {
     std::fs::write(&path, &file).unwrap();
 
     // The confirm, in the Inbox's chat: applied, the item gone at once.
-    assert!(matches!(say(&ch, w.plan, None, "ok, mach").unwrap(), Answer::Applied(_)));
+    assert!(matches!(
+        say(&ch, w.plan, None, "ok, mach").unwrap(),
+        Answer::Applied(_)
+    ));
     assert!(env_items(&w).is_empty());
     let report = run_with(&w, "run-change-2", &Controls::default());
     assert_eq!(report.done, vec!["2"]);
     assert_eq!(report.status, "finished");
-    assert_eq!(db::checks(&w.db, w.plan, Some(s2.id)).unwrap().len(), 2, "worked with the changed contract");
+    assert_eq!(
+        db::checks(&w.db, w.plan, Some(s2.id)).unwrap().len(),
+        2,
+        "worked with the changed contract"
+    );
     assert!(db::step_by_number(&w.db, w.plan, "9").unwrap().is_none());
     let view = std::fs::read_to_string(&path).unwrap();
     assert!(!view.contains("another editor"), "{view}");
@@ -692,9 +1085,11 @@ fn v11_a_working_step_stops_at_a_safe_point_and_goes_on_from_its_handover() {
     let (db, plan) = (w.db.clone(), w.plan);
     script(
         &w,
-        |said| match said {
+        |said| {
+            match said {
             "passt, bestätigt" => r#"{"meaning": "confirm"}"#.into(),
             _ => r#"{"meaning": "change", "why": "the form shows its version", "edits": [{"op": "change_step", "step": "1", "goal": "1.txt says done and names the version", "requirements": ["1.txt says done", "1.txt names the version"]}]}"#.into(),
+        }
         },
         move |step, call, root, t| {
             if step.number == "2" {
@@ -704,7 +1099,12 @@ fn v11_a_working_step_stops_at_a_safe_point_and_goes_on_from_its_handover() {
             }
             if call.prompt.contains(HOLD_MARK) {
                 // Told to stop: the safe point, then the handover.
-                assert!(call.prompt.contains("Do not call step_ready") && call.prompt.contains("handover_write"), "{}", call.prompt);
+                assert!(
+                    call.prompt.contains("Do not call step_ready")
+                        && call.prompt.contains("handover_write"),
+                    "{}",
+                    call.prompt
+                );
                 t.run_tool(
                     "handover_write",
                     &json!({
@@ -715,36 +1115,77 @@ fn v11_a_working_step_stops_at_a_safe_point_and_goes_on_from_its_handover() {
                     }),
                 )
                 .unwrap();
-                return AgentReply { result: Some("Handed over".into()), ..Default::default() };
+                return AgentReply {
+                    result: Some("Handed over".into()),
+                    ..Default::default()
+                };
             }
             if let Some(next) = next_action(call.prompt) {
                 // The new session after the confirm: from the handover, with the change.
                 assert_eq!(next, "write done and the version into 1.txt");
-                assert!(call.prompt.contains("which the owner confirmed: step 1 changed"), "{}", call.prompt);
-                assert!(call.prompt.contains("1.txt names the version"), "the changed contract: {}", call.prompt);
+                assert!(
+                    call.prompt
+                        .contains("which the owner confirmed: step 1 changed"),
+                    "{}",
+                    call.prompt
+                );
+                assert!(
+                    call.prompt.contains("1.txt names the version"),
+                    "the changed contract: {}",
+                    call.prompt
+                );
                 std::fs::write(root.join("1.txt"), "done, version 2\n").unwrap();
                 ready(t);
                 return AgentReply::default();
             }
             // The first turn: half-way, the owner asks a change to this step in the run's chat.
             std::fs::write(root.join("1.txt"), "half\n").unwrap();
-            let r = owner_says(&db, call, Some(&ctl), plan, "step 1 should name the version too");
-            assert!(matches!(&r, Answer::Card(t) if t.contains("step 1 (at work now: it stops at a safe point and writes its handover)")), "{r:?}");
+            let r = owner_says(
+                &db,
+                call,
+                Some(&ctl),
+                plan,
+                "step 1 should name the version too",
+            );
+            assert!(
+                matches!(&r, Answer::Card(t) if t.contains("step 1 (at work now: it stops at a safe point and writes its handover)")),
+                "{r:?}"
+            );
             AgentReply::default()
         },
     );
     let report = run_with(&w, RUN, &controls);
     let c = all(&w.db, w.plan).unwrap().pop().unwrap();
     assert_eq!(c.status, "proposed");
-    assert_eq!(report.done, vec!["2"], "the untouched step goes on: {report:?}");
-    assert_eq!(report.waiting, vec![("1".to_string(), format!("waits for plan change {} (your confirm)", c.id))]);
+    assert_eq!(
+        report.done,
+        vec!["2"],
+        "the untouched step goes on: {report:?}"
+    );
+    assert_eq!(
+        report.waiting,
+        vec![(
+            "1".to_string(),
+            format!("waits for plan change {} (your confirm)", c.id)
+        )]
+    );
     assert_eq!(step(&w, s1.id).status, Status::Open);
     assert_eq!(step(&w, s2.id).status, Status::Done);
     // Told into the running turn, stopped at the end of its turn, handover kept, its session closed.
-    assert!(w.env.sent().iter().any(|(_, t)| t.starts_with(HOLD_MARK)), "{:?}", w.env.sent());
+    assert!(
+        w.env.sent().iter().any(|(_, t)| t.starts_with(HOLD_MARK)),
+        "{:?}",
+        w.env.sent()
+    );
     let asked = events(&w, HOLD_ASKED_EVENT);
-    assert_eq!((asked.len(), asked[0].data["told"].clone()), (1, json!(true)));
-    let held: Vec<_> = events(&w, HELD_EVENT).into_iter().filter(|e| e.step_id == Some(s1.id)).collect();
+    assert_eq!(
+        (asked.len(), asked[0].data["told"].clone()),
+        (1, json!(true))
+    );
+    let held: Vec<_> = events(&w, HELD_EVENT)
+        .into_iter()
+        .filter(|e| e.step_id == Some(s1.id))
+        .collect();
     assert_eq!(held.len(), 1, "{held:?}");
     assert_eq!(held[0].data["handover"], json!(true));
     let (_, body) = db::handover_latest(&w.db, s1.id).unwrap().unwrap();
@@ -752,22 +1193,53 @@ fn v11_a_working_step_stops_at_a_safe_point_and_goes_on_from_its_handover() {
     let first = db::attempts(&w.db, s1.id).unwrap();
     assert!(first.iter().all(|a| a.outcome != "done"), "{first:?}");
     assert_eq!(first.last().unwrap().outcome, "handed_over");
-    assert!(w.env.stopped().contains(&first[0].session_id), "the held step's session is closed");
-    assert_eq!(std::fs::read_to_string(w.root.join("1.txt")).unwrap(), "half\n", "nothing is undone at the safe point");
+    assert!(
+        w.env.stopped().contains(&first[0].session_id),
+        "the held step's session is closed"
+    );
+    assert_eq!(
+        std::fs::read_to_string(w.root.join("1.txt")).unwrap(),
+        "half\n",
+        "nothing is undone at the safe point"
+    );
     assert_eq!(env_items(&w).len(), 1);
 
     // The owner confirms; the next run goes on from the handover with what came of the change.
     let setup = test_setup();
     let inbox = EnvInbox(&w.env);
-    let ch = Chat { db: &w.db, inbox: &inbox, reader: Reader { env: &w.env, setup: &setup, model: MODEL }, controls: None, run_id: None, view: None };
-    assert!(matches!(say(&ch, w.plan, Some(c.id), "passt, bestätigt").unwrap(), Answer::Applied(_)));
+    let ch = Chat {
+        db: &w.db,
+        inbox: &inbox,
+        reader: Reader {
+            env: &w.env,
+            setup: &setup,
+            model: MODEL,
+        },
+        controls: None,
+        run_id: None,
+        view: None,
+    };
+    assert!(matches!(
+        say(&ch, w.plan, Some(c.id), "passt, bestätigt").unwrap(),
+        Answer::Applied(_)
+    ));
     assert!(env_items(&w).is_empty());
     let report = run_with(&w, "run-change-2", &Controls::default());
     assert_eq!(report.done, vec!["1"]);
     assert_eq!(report.status, "finished");
     let taken = events(&w, "handover_taken");
-    assert!(taken.last().unwrap().reason.contains(&format!("it stopped at a safe point for plan change {}, which the owner confirmed", c.id)), "{taken:?}");
-    let sessions: std::collections::HashSet<String> = db::attempts(&w.db, s1.id).unwrap().into_iter().map(|a| a.session_id).collect();
+    assert!(
+        taken.last().unwrap().reason.contains(&format!(
+            "it stopped at a safe point for plan change {}, which the owner confirmed",
+            c.id
+        )),
+        "{taken:?}"
+    );
+    let sessions: std::collections::HashSet<String> = db::attempts(&w.db, s1.id)
+        .unwrap()
+        .into_iter()
+        .map(|a| a.session_id)
+        .collect();
     assert_eq!(sessions.len(), 2, "a new session goes on");
 }
 
@@ -780,20 +1252,33 @@ fn v11_a_change_left_as_it_was_lets_the_working_step_go_on_in_its_session() {
     let (db, plan) = (w.db.clone(), w.plan);
     script(
         &w,
-        |said| match said {
+        |said| {
+            match said {
             "no, leave it" => r#"{"meaning": "decline"}"#.into(),
             _ => r#"{"meaning": "change", "edits": [{"op": "change_step", "step": "1", "title": "Settings form v2"}]}"#.into(),
+        }
         },
         move |_, call, root, t| {
             if call.prompt.contains("was left as it was") {
-                assert!(call.prompt.contains("Go on with step 1 from where you stopped, in this session"), "{}", call.prompt);
+                assert!(
+                    call.prompt
+                        .contains("Go on with step 1 from where you stopped, in this session"),
+                    "{}",
+                    call.prompt
+                );
                 std::fs::write(root.join("1.txt"), "done\n").unwrap();
                 ready(t);
                 return AgentReply::default();
             }
             std::fs::write(root.join("1.txt"), "half\n").unwrap();
-            assert!(matches!(owner_says(&db, call, None, plan, "rename step 1"), Answer::Card(_)));
-            assert!(matches!(owner_says(&db, call, None, plan, "no, leave it"), Answer::Left(_)));
+            assert!(matches!(
+                owner_says(&db, call, None, plan, "rename step 1"),
+                Answer::Card(_)
+            ));
+            assert!(matches!(
+                owner_says(&db, call, None, plan, "no, leave it"),
+                Answer::Left(_)
+            ));
             AgentReply::default()
         },
     );
@@ -804,7 +1289,14 @@ fn v11_a_change_left_as_it_was_lets_the_working_step_go_on_in_its_session() {
     let attempts = db::attempts(&w.db, s1.id).unwrap();
     let outcomes: Vec<&str> = attempts.iter().map(|a| a.outcome.as_str()).collect();
     assert_eq!(outcomes, vec!["held", "done"]);
-    assert_eq!(attempts[0].session_id, attempts[1].session_id, "the same session goes on");
-    assert!(events(&w, RESUMED_EVENT).iter().any(|e| e.step_id == Some(s1.id) && e.reason.contains("goes on in the same session")));
+    assert_eq!(
+        attempts[0].session_id, attempts[1].session_id,
+        "the same session goes on"
+    );
+    assert!(
+        events(&w, RESUMED_EVENT)
+            .iter()
+            .any(|e| e.step_id == Some(s1.id) && e.reason.contains("goes on in the same session"))
+    );
     assert!(events(&w, HELD_EVENT).is_empty());
 }

@@ -8,7 +8,7 @@ use super::db::{self, Brief, NewStep, Plan, Status};
 use crate::plan::tasklist::{self, StepStatus};
 use crate::store::Db;
 use regex::Regex;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::sync::LazyLock;
 
@@ -36,7 +36,10 @@ pub fn check_from_words(text: &str) -> (String, Value) {
 
     let t = text.trim();
     if let Some(f) = FILE.captures(t) {
-        return ("file".into(), json!({"text": t, "path": f[1].trim(), "exists": true}));
+        return (
+            "file".into(),
+            json!({"text": t, "path": f[1].trim(), "exists": true}),
+        );
     }
     if let Some(c) = TICKS.captures(t) {
         let command = c[1].trim().to_string();
@@ -44,13 +47,17 @@ pub fn check_from_words(text: &str) -> (String, Value) {
         if !command.starts_with("http://") && !command.starts_with("https://") {
             let min = MIN_TESTS.captures(t).and_then(|m| m[1].parse::<u64>().ok());
             if is_test_command(&command) || min.is_some() {
-                return ("tests".into(), json!({"text": t, "command": command, "min": min.unwrap_or(1)}));
+                return (
+                    "tests".into(),
+                    json!({"text": t, "command": command, "min": min.unwrap_or(1)}),
+                );
             }
             return ("command".into(), json!({"text": t, "command": command}));
         }
     }
     if let Some(u) = URL.captures(t) {
-        let mut spec = json!({"text": t, "url": u[2].trim_end_matches(['.', ',', ';']), "status": 200});
+        let mut spec =
+            json!({"text": t, "url": u[2].trim_end_matches(['.', ',', ';']), "status": 200});
         if let Some(m) = u.get(1) {
             spec["method"] = json!(m.as_str().to_uppercase());
         }
@@ -101,9 +108,13 @@ pub(super) struct Parts {
 
 pub(super) fn split_details(details: &[String]) -> Parts {
     static KEYED: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)^-\s+(goal|design|done when|validate|checks?|allowed|needs|model)\s*:\s*(.*)$").unwrap()
+        Regex::new(
+            r"(?i)^-\s+(goal|design|done when|validate|checks?|allowed|needs|model)\s*:\s*(.*)$",
+        )
+        .unwrap()
     });
-    static NUMBERED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s+(\d+)\.\s+(.+)$").unwrap());
+    static NUMBERED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^\s+(\d+)\.\s+(.+)$").unwrap());
     static DONE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^-\s+\**done\b").unwrap());
     let mut p = Parts::default();
     let mut in_goal = false;
@@ -175,13 +186,21 @@ pub fn import_v1(
         .iter()
         .find(|s| s.level == 1 && !s.title.is_empty())
         .map(|s| s.title.clone())
-        .unwrap_or_else(|| file.rsplit('/').next().unwrap_or(file).trim_end_matches(".md").to_string());
+        .unwrap_or_else(|| {
+            file.rsplit('/')
+                .next()
+                .unwrap_or(file)
+                .trim_end_matches(".md")
+                .to_string()
+        });
     let plan = db::plan_open(db, project_id, file, &title)?;
 
     // The archive's steps first: done, hidden, numbers kept.
     if let Some(a) = archive {
         for s in tasklist::parse_plan(a).steps {
-            let Some(number) = s.number.clone() else { continue };
+            let Some(number) = s.number.clone() else {
+                continue;
+            };
             if db::step_by_number(db, plan.id, &number)?.is_some() {
                 continue;
             }
@@ -202,10 +221,18 @@ pub fn import_v1(
 
     // Headings, prose and steps in file order. A step without a number gets the next free one, so every step can
     // be named in Needs and the timeline.
-    let starts: std::collections::HashMap<usize, usize> =
-        parsed.steps.iter().enumerate().map(|(i, s)| (s.line, i)).collect();
-    static HEADING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(#{1,6})\s+(.*?)\s*#*\s*$").unwrap());
-    let mut used: std::collections::HashSet<String> = db::steps(db, plan.id)?.into_iter().map(|s| s.number).collect();
+    let starts: std::collections::HashMap<usize, usize> = parsed
+        .steps
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (s.line, i))
+        .collect();
+    static HEADING: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^(#{1,6})\s+(.*?)\s*#*\s*$").unwrap());
+    let mut used: std::collections::HashSet<String> = db::steps(db, plan.id)?
+        .into_iter()
+        .map(|s| s.number)
+        .collect();
     let mut auto = 0u32;
     let mut prose: Vec<String> = Vec::new();
     let flush = |prose: &mut Vec<String>| -> db::Res<()> {
@@ -303,7 +330,14 @@ mod tests {
     #[test]
     fn a_v1_plan_comes_in_with_its_parts_checks_grants_and_prose() {
         let db = Db::open_in_memory().unwrap();
-        let p = import_v1(&db, "proj", "docs/PLAN.md", PLAN, Some("- [x] **10. Old step**\n")).unwrap();
+        let p = import_v1(
+            &db,
+            "proj",
+            "docs/PLAN.md",
+            PLAN,
+            Some("- [x] **10. Old step**\n"),
+        )
+        .unwrap();
         assert_eq!(p.title, "Release tool");
         let steps = db::steps(&db, p.id).unwrap();
         let numbers: Vec<&str> = steps.iter().map(|s| s.number.as_str()).collect();
@@ -313,7 +347,10 @@ mod tests {
 
         let s12 = &steps[2];
         assert_eq!(s12.goal, "the form stores its values");
-        assert_eq!(s12.requirements, vec!["values saved in qrt_settings", "shown after a reload"]);
+        assert_eq!(
+            s12.requirements,
+            vec!["values saved in qrt_settings", "shown after a reload"]
+        );
         assert_eq!(s12.design, "PHP under WNMP");
         assert_eq!(s12.details, vec!["- Edit settings.php"]);
         assert_eq!(s12.needs, vec!["11"]);
@@ -326,17 +363,31 @@ mod tests {
         assert_eq!(checks[1].kind, "url");
         assert_eq!(checks[1].spec["contains"], "Saved values");
         assert_eq!(checks[1].spec["method"], "GET");
-        assert_eq!(db::grants_for(&db, p.id, Some(s12.id)).unwrap()[0].target, "host qpfixbase.local (read and write)");
+        assert_eq!(
+            db::grants_for(&db, p.id, Some(s12.id)).unwrap()[0].target,
+            "host qpfixbase.local (read and write)"
+        );
 
         assert_eq!(steps[3].parent_id, Some(s12.id));
         assert_eq!(steps[3].status, Status::SetAside);
-        assert_eq!(db::checks(&db, p.id, Some(steps[3].id)).unwrap()[0].kind, "words");
+        assert_eq!(
+            db::checks(&db, p.id, Some(steps[3].id)).unwrap()[0].kind,
+            "words"
+        );
         assert_eq!(steps[4].status, Status::Open);
         assert_eq!(steps[4].title, "Unnumbered step");
 
         let texts = db::texts(&db, p.id).unwrap();
-        assert!(texts.iter().any(|t| t.kind == "heading" && t.text == "A. Settings" && t.level == 2));
-        assert!(texts.iter().any(|t| t.text.contains("A note between steps.")));
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.kind == "heading" && t.text == "A. Settings" && t.level == 2)
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.text.contains("A note between steps."))
+        );
         assert_eq!(p.md_hash, text_hash(PLAN));
     }
 
@@ -344,7 +395,14 @@ mod tests {
     fn a_plan_is_imported_once_and_the_file_is_not_read_again() {
         let db = Db::open_in_memory().unwrap();
         let p = import_v1(&db, "proj", "PLAN.md", PLAN, None).unwrap();
-        let again = import_v1(&db, "proj", "PLAN.md", "- [ ] **1. Something else**\n", None).unwrap();
+        let again = import_v1(
+            &db,
+            "proj",
+            "PLAN.md",
+            "- [ ] **1. Something else**\n",
+            None,
+        )
+        .unwrap();
         assert_eq!(p.id, again.id);
         assert_eq!(db::steps(&db, p.id).unwrap().len(), 4);
     }
@@ -353,7 +411,10 @@ mod tests {
     fn words_become_the_right_check_kinds() {
         assert_eq!(check_from_words("`cargo test plan::v2`").0, "tests");
         assert_eq!(check_from_words("`npm run check`").0, "command");
-        assert_eq!(check_from_words("`./build.sh` and at least 5 tests").1["min"], 5);
+        assert_eq!(
+            check_from_words("`./build.sh` and at least 5 tests").1["min"],
+            5
+        );
         let (k, s) = check_from_words("https://x.local/health answers 204");
         assert_eq!((k.as_str(), s["status"].as_u64()), ("url", Some(204)));
         assert_eq!(check_from_words("file `dist/app.js` exists").0, "file");
@@ -367,7 +428,11 @@ mod tests {
         let mut files: Vec<std::path::PathBuf> = vec![root.join("DEVELOPMENT-TASKLIST.md")];
         if let Ok(dir) = std::fs::read_dir(root.join("docs")) {
             files.extend(dir.flatten().map(|e| e.path()).filter(|p| {
-                let n = p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_lowercase();
+                let n = p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("")
+                    .to_lowercase();
                 n.ends_with(".md") && n.contains("plan") && !n.contains(".archive.")
             }));
         }

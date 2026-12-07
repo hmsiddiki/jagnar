@@ -7,7 +7,7 @@ use super::*;
 use crate::plan::runner::fake::{AgentCall, AgentReply, FakeEnv};
 use crate::plan::turn::Controls;
 use crate::plan::v2::db::{Decision, NewStep, Status};
-use crate::plan::v2::run::{run_plan, RunConfig, RunReport};
+use crate::plan::v2::run::{RunConfig, RunReport, run_plan};
 use crate::plan::v2::tools::RunTools;
 use std::path::PathBuf;
 
@@ -28,13 +28,22 @@ fn world() -> World {
     std::fs::write(root.join("README.txt"), "A test project.\n").unwrap();
     let db = Db::open_in_memory().unwrap();
     let plan = db::plan_open(&db, "p1", "PLAN.md", "Test plan").unwrap().id;
-    World { _dir: dir, root, db, plan, env: FakeEnv::new() }
+    World {
+        _dir: dir,
+        root,
+        db,
+        plan,
+        env: FakeEnv::new(),
+    }
 }
 
 fn wnmp_brief(w: &World) {
     let brief = Brief {
         goal: "A settings page for the shop".into(),
-        design: vec![Decision { text: "WNMP serves the site".into(), why: "the owner's server runs WNMP".into() }],
+        design: vec![Decision {
+            text: "WNMP serves the site".into(),
+            why: "the owner's server runs WNMP".into(),
+        }],
         not_doing: vec!["no own web server".into()],
         constraints: vec!["plain PHP".into()],
         ..Default::default()
@@ -55,7 +64,14 @@ fn add_step(w: &World, requirements: &[&str]) -> Step {
         },
     )
     .unwrap();
-    db::check_add(&w.db, w.plan, Some(s.id), "file", &json!({"path": "1.txt", "contains": "done"})).unwrap();
+    db::check_add(
+        &w.db,
+        w.plan,
+        Some(s.id),
+        "file",
+        &json!({"path": "1.txt", "contains": "done"}),
+    )
+    .unwrap();
     s
 }
 
@@ -69,12 +85,22 @@ fn script(
     let (db, root, plan) = (w.db.clone(), w.root.clone(), w.plan);
     w.env.set_agent(move |call| {
         if call.mode == "plan" {
-            return AgentReply { result: reviewer(call.title.unwrap_or(""), call.prompt), ..Default::default() };
+            return AgentReply {
+                result: reviewer(call.title.unwrap_or(""), call.prompt),
+                ..Default::default()
+            };
         }
-        let step = db::steps(&db, plan).unwrap().into_iter().find(|s| s.status == Status::Working).unwrap();
+        let step = db::steps(&db, plan)
+            .unwrap()
+            .into_iter()
+            .find(|s| s.status == Status::Working)
+            .unwrap();
         let t = RunTools::new(db.clone(), &root, RUN, step.id, call.session_id).unwrap();
         work(call, &root, &t);
-        AgentReply { result: Some("Done.".into()), ..Default::default() }
+        AgentReply {
+            result: Some("Done.".into()),
+            ..Default::default()
+        }
     });
 }
 
@@ -84,24 +110,54 @@ fn ready(t: &RunTools) {
 }
 
 fn run(w: &World) -> RunReport {
-    let cfg = RunConfig::new(&w.root, &w.root.join("jagnar.db"), Path::new("/bin/jagnar"), RUN, MODEL);
-    run_plan(&w.db, w.plan, cfg, &w.env, &Controls::default(), &mut |_| {}).unwrap()
+    let cfg = RunConfig::new(
+        &w.root,
+        &w.root.join("jagnar.db"),
+        Path::new("/bin/jagnar"),
+        RUN,
+        MODEL,
+    );
+    run_plan(
+        &w.db,
+        w.plan,
+        cfg,
+        &w.env,
+        &Controls::default(),
+        &mut |_| {},
+    )
+    .unwrap()
 }
 
 fn events(w: &World, name: &str) -> Vec<db::Event> {
-    db::timeline_of_run(&w.db, RUN).unwrap().into_iter().filter(|e| e.event == name).collect()
+    db::timeline_of_run(&w.db, RUN)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.event == name)
+        .collect()
 }
 
 fn step_requests(w: &World) -> Vec<crate::plan::env::TurnRequest> {
-    w.env.requests().into_iter().filter(|r| r.mode != "plan").collect()
+    w.env
+        .requests()
+        .into_iter()
+        .filter(|r| r.mode != "plan")
+        .collect()
 }
 
 fn asked(w: &World, title: &str) -> Vec<crate::plan::env::TurnRequest> {
-    w.env.requests().into_iter().filter(|r| r.mode == "plan" && r.title.as_deref().unwrap_or("").contains(title)).collect()
+    w.env
+        .requests()
+        .into_iter()
+        .filter(|r| r.mode == "plan" && r.title.as_deref().unwrap_or("").contains(title))
+        .collect()
 }
 
 fn work_with(paths: &[&str], diff: &str) -> Work {
-    Work { paths: paths.iter().map(|p| p.to_string()).collect(), diff_text: diff.into(), ..Default::default() }
+    Work {
+        paths: paths.iter().map(|p| p.to_string()).collect(),
+        diff_text: diff.into(),
+        ..Default::default()
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -113,13 +169,26 @@ fn the_items_are_the_numbered_requirements_or_the_goal() {
     let w = world();
     let s = add_step(&w, &["1.txt says done", " ", "the region is saved"]);
     assert_eq!(items(&s), vec!["1.txt says done", "the region is saved"]);
-    let mut s = Step { requirements: Vec::new(), ..s };
+    let mut s = Step {
+        requirements: Vec::new(),
+        ..s
+    };
     assert_eq!(items(&s), vec!["The settings are saved"]);
     s.goal = String::new();
     assert!(items(&s).is_empty());
     // Nothing to review against: no model is asked.
-    let spec = spec_review(&w.env, &TurnSetup::default(), MODEL, &Brief::default(), &s, &Work::default());
-    assert!(spec.skipped && spec.holds().is_empty() && spec.report().is_empty(), "{spec:?}");
+    let spec = spec_review(
+        &w.env,
+        &TurnSetup::default(),
+        MODEL,
+        &Brief::default(),
+        &s,
+        &Work::default(),
+    );
+    assert!(
+        spec.skipped && spec.holds().is_empty() && spec.report().is_empty(),
+        "{spec:?}"
+    );
     assert!(w.env.requests().is_empty());
 }
 
@@ -155,14 +224,21 @@ fn the_question_holds_the_brief_the_requirements_and_the_diff_in_order() {
     ];
     let mut at = 0;
     for o in order {
-        let i = q[at..].find(o).unwrap_or_else(|| panic!("{o:?} missing or out of order in:\n{q}"));
+        let i = q[at..]
+            .find(o)
+            .unwrap_or_else(|| panic!("{o:?} missing or out of order in:\n{q}"));
         at += i + o.len();
     }
 }
 
 #[test]
 fn the_spec_answer_is_judged_item_by_item_and_drift_only_holds_when_the_diff_shows_it() {
-    let its = vec!["1.txt says done".to_string(), "the region is saved".into(), "the page has a title".into(), "a log".into()];
+    let its = vec![
+        "1.txt says done".to_string(),
+        "the region is saved".into(),
+        "the page has a title".into(),
+        "a log".into(),
+    ];
     let answer = r#"```json
 {"requirements": [
   {"n": 1, "met": true, "why": "1.txt is written"},
@@ -180,7 +256,10 @@ fn the_spec_answer_is_judged_item_by_item_and_drift_only_holds_when_the_diff_sho
  "remarks": ["the variable names are long", {"text": "a comment is stale"}]}
 ```"#;
     let parsed = parse_spec(answer).unwrap();
-    let work = work_with(&["start-server.bat", "index.php"], "+php -S localhost:8000\n+require 'vendor/autoload.php';\n");
+    let work = work_with(
+        &["start-server.bat", "index.php"],
+        "+php -S localhost:8000\n+require 'vendor/autoload.php';\n",
+    );
     let (items, drift) = judge_spec(&its, &work, &parsed);
     let met: Vec<Option<bool>> = items.iter().map(|i| i.met).collect();
     assert_eq!(met, vec![Some(true), Some(false), None, Some(false)]);
@@ -188,11 +267,29 @@ fn the_spec_answer_is_judged_item_by_item_and_drift_only_holds_when_the_diff_sho
     let shown: Vec<bool> = drift.iter().map(|d| d.shown).collect();
     // Shown by the file the step changed, by the quoted text; not by a file or quote the diff lacks.
     assert_eq!(shown, vec![true, true, false, false]);
-    let spec = Spec { items, drift, outside: parsed.2, remarks: parsed.3, by: "m".into(), compared: true, cost: 0.0, skipped: false };
+    let spec = Spec {
+        items,
+        drift,
+        outside: parsed.2,
+        remarks: parsed.3,
+        by: "m".into(),
+        compared: true,
+        cost: 0.0,
+        skipped: false,
+    };
     let holds = spec.holds();
     assert_eq!(holds.len(), 3, "{holds:?}");
-    assert_eq!(holds[0], "requirement 2 (\"the region is saved\") is not done: nothing saves the region");
-    assert!(holds[1].starts_with("drift: added its own server (./start-server.bat); the brief: WNMP serves the site"), "{}", holds[1]);
+    assert_eq!(
+        holds[0],
+        "requirement 2 (\"the region is saved\") is not done: nothing saves the region"
+    );
+    assert!(
+        holds[1].starts_with(
+            "drift: added its own server (./start-server.bat); the brief: WNMP serves the site"
+        ),
+        "{}",
+        holds[1]
+    );
     let report = spec.report();
     let want = [
         "requirement 3 (\"the page has a title\") was not reviewed",
@@ -203,9 +300,15 @@ fn the_spec_answer_is_judged_item_by_item_and_drift_only_holds_when_the_diff_sho
         "spec review remark: a comment is stale",
     ];
     for w in want {
-        assert!(report.iter().any(|r| r.contains(w)), "{w:?} not in {report:?}");
+        assert!(
+            report.iter().any(|r| r.contains(w)),
+            "{w:?} not in {report:?}"
+        );
     }
-    assert_eq!(spec.summary(), "spec review: 1 of 4 requirements met, 2 drift (by m)");
+    assert_eq!(
+        spec.summary(),
+        "spec review: 1 of 4 requirements met, 2 drift (by m)"
+    );
     // Other answers are not a spec review.
     assert_eq!(parse_spec(r#"{"ok": true}"#), None);
     assert_eq!(parse_spec(r#"{"claims": []}"#), None);
@@ -233,25 +336,58 @@ fn the_quality_answer_and_the_reproducing_answer_are_read() {
     )
     .unwrap();
     assert_eq!(f.len(), 3);
-    assert!(f[0].critical() && f[0].file == "src/a.rs" && f[0].line == Some(12) && f[0].place() == "src/a.rs:12");
-    assert_eq!(f[1].severity, "minor", "an unknown severity is read as minor");
+    assert!(
+        f[0].critical()
+            && f[0].file == "src/a.rs"
+            && f[0].line == Some(12)
+            && f[0].place() == "src/a.rs:12"
+    );
+    assert_eq!(
+        f[1].severity, "minor",
+        "an unknown severity is read as minor"
+    );
     assert_eq!(f[2].report_line(), "major: no error handling");
     assert_eq!(parse_quality(r#"{"ok": true}"#), None);
     assert_eq!(parse_quality(r#"{"findings": []}"#), Some(vec![]));
 
-    assert_eq!(parse_confirm(r#"{"reproduce": "cargo test x", "shows": "panicked"}"#), Some(Ok(("cargo test x".into(), "panicked".into()))));
-    assert_eq!(parse_confirm(r#"{"cannot": "needs a browser"}"#), Some(Err("needs a browser".into())));
+    assert_eq!(
+        parse_confirm(r#"{"reproduce": "cargo test x", "shows": "panicked"}"#),
+        Some(Ok(("cargo test x".into(), "panicked".into())))
+    );
+    assert_eq!(
+        parse_confirm(r#"{"cannot": "needs a browser"}"#),
+        Some(Err("needs a browser".into()))
+    );
     assert_eq!(parse_confirm(r#"{"claims": []}"#), None);
 }
 
 /// Runs `confirm` for one critical finding with the reproducing pass answering `answer`.
 fn confirmed(w: &World, s: &Step, answer: &'static str, f: Finding) -> Finding {
-    w.env.set_agent(move |_| AgentReply { result: Some(answer.into()), ..Default::default() });
+    w.env.set_agent(move |_| AgentReply {
+        result: Some(answer.into()),
+        ..Default::default()
+    });
     let plan = db::plan_get(&w.db, s.plan_id).unwrap();
-    let mut gate = Gate::for_step(&w.db, s.plan_id, Some(s.id), &w.root, &w.root.join(&plan.file)).unwrap();
+    let mut gate = Gate::for_step(
+        &w.db,
+        s.plan_id,
+        Some(s.id),
+        &w.root,
+        &w.root.join(&plan.file),
+    )
+    .unwrap();
     let mut env = Env::new(&w.root);
     let mut f = f;
-    confirm(&w.env, &TurnSetup::default(), MODEL, s, &mut gate, &mut env, &Work::default(), &mut f);
+    confirm(
+        &w.env,
+        &TurnSetup::default(),
+        MODEL,
+        s,
+        &mut gate,
+        &mut env,
+        &Work::default(),
+        &mut f,
+    );
     f
 }
 
@@ -272,31 +408,89 @@ fn a_critical_finding_is_confirmed_only_when_the_runner_reproduces_it() {
     let s = add_step(&w, &[]);
     std::fs::write(w.root.join("1.txt"), "done raw\n").unwrap();
     // Fails and shows the text: confirmed, and it holds.
-    let f = confirmed(&w, &s, r#"{"reproduce": "cat 1.txt && grep -q escaped 1.txt", "shows": "raw"}"#, raw_finding());
+    let f = confirmed(
+        &w,
+        &s,
+        r#"{"reproduce": "cat 1.txt && grep -q escaped 1.txt", "shows": "raw"}"#,
+        raw_finding(),
+    );
     assert!(f.confirmed, "{f:?}");
     assert!(f.hold_line().starts_with("critical finding 1.txt:1: the value is written raw; reproduced by `cat 1.txt && grep -q escaped 1.txt`: done raw"), "{}", f.hold_line());
     // Fails, but its output does not show the named text.
-    let f = confirmed(&w, &s, r#"{"reproduce": "cat 1.txt && grep -q escaped 1.txt", "shows": "<script>"}"#, raw_finding());
-    assert!(!f.confirmed && f.why_not.contains("does not show \"<script>\""), "{f:?}");
+    let f = confirmed(
+        &w,
+        &s,
+        r#"{"reproduce": "cat 1.txt && grep -q escaped 1.txt", "shows": "<script>"}"#,
+        raw_finding(),
+    );
+    assert!(
+        !f.confirmed && f.why_not.contains("does not show \"<script>\""),
+        "{f:?}"
+    );
     // Fails, with no text named: not enough.
-    let f = confirmed(&w, &s, r#"{"reproduce": "grep -q escaped 1.txt"}"#, raw_finding());
+    let f = confirmed(
+        &w,
+        &s,
+        r#"{"reproduce": "grep -q escaped 1.txt"}"#,
+        raw_finding(),
+    );
     assert!(!f.confirmed && f.why_not.contains("named no text"), "{f:?}");
     // Passes: nothing reproduced.
-    let f = confirmed(&w, &s, r#"{"reproduce": "grep -q raw 1.txt", "shows": "raw"}"#, raw_finding());
+    let f = confirmed(
+        &w,
+        &s,
+        r#"{"reproduce": "grep -q raw 1.txt", "shows": "raw"}"#,
+        raw_finding(),
+    );
     assert!(!f.confirmed && f.why_not.contains("did not fail"), "{f:?}");
-    assert!(f.report_line().starts_with("critical, not confirmed (`grep -q raw 1.txt` did not fail"), "{}", f.report_line());
+    assert!(
+        f.report_line()
+            .starts_with("critical, not confirmed (`grep -q raw 1.txt` did not fail"),
+        "{}",
+        f.report_line()
+    );
     // Outside the grants: the gate refuses and the runner runs nothing.
-    let f = confirmed(&w, &s, r#"{"reproduce": "ssh basevm999 cat /srv/site/1.txt", "shows": "raw"}"#, raw_finding());
-    assert!(!f.confirmed && f.why_not.contains("the runner cannot run") && f.output.is_empty(), "{f:?}");
+    let f = confirmed(
+        &w,
+        &s,
+        r#"{"reproduce": "ssh basevm999 cat /srv/site/1.txt", "shows": "raw"}"#,
+        raw_finding(),
+    );
+    assert!(
+        !f.confirmed && f.why_not.contains("the runner cannot run") && f.output.is_empty(),
+        "{f:?}"
+    );
     // The pass cannot reproduce it, or answers nothing readable.
-    let f = confirmed(&w, &s, r#"{"cannot": "only a browser shows it"}"#, raw_finding());
-    assert!(!f.confirmed && f.why_not.contains("only a browser shows it"), "{f:?}");
+    let f = confirmed(
+        &w,
+        &s,
+        r#"{"cannot": "only a browser shows it"}"#,
+        raw_finding(),
+    );
+    assert!(
+        !f.confirmed && f.why_not.contains("only a browser shows it"),
+        "{f:?}"
+    );
     let f = confirmed(&w, &s, "hmm", raw_finding());
-    assert!(!f.confirmed && f.why_not.contains("could not be read"), "{f:?}");
+    assert!(
+        !f.confirmed && f.why_not.contains("could not be read"),
+        "{f:?}"
+    );
     // A finding with no concrete way it fails is never sent to a pass.
     let asked = w.env.requests().len();
-    let f = confirmed(&w, &s, r#"{"reproduce": "false", "shows": ""}"#, Finding { fails: String::new(), ..raw_finding() });
-    assert!(!f.confirmed && f.why_not.contains("no concrete way"), "{f:?}");
+    let f = confirmed(
+        &w,
+        &s,
+        r#"{"reproduce": "false", "shows": ""}"#,
+        Finding {
+            fails: String::new(),
+            ..raw_finding()
+        },
+    );
+    assert!(
+        !f.confirmed && f.why_not.contains("no concrete way"),
+        "{f:?}"
+    );
     assert_eq!(w.env.requests().len(), asked);
 }
 
@@ -308,8 +502,22 @@ fn the_project_rules_come_from_its_instruction_files() {
     let rules = project_rules(&w.root, &TurnSetup::default());
     assert!(rules.contains("AGENTS.md:\nNever log secrets."), "{rules}");
     let s = add_step(&w, &[]);
-    let q = quality_prompt(&Brief { constraints: vec!["plain PHP".into()], ..Default::default() }, &s, &rules, &work_with(&["a.php"], "+echo $key;"));
-    for o in ["critical:", "reproduced", "Brief: constraint: plain PHP", "Never log secrets.", "The diff:\n+echo $key;"] {
+    let q = quality_prompt(
+        &Brief {
+            constraints: vec!["plain PHP".into()],
+            ..Default::default()
+        },
+        &s,
+        &rules,
+        &work_with(&["a.php"], "+echo $key;"),
+    );
+    for o in [
+        "critical:",
+        "reproduced",
+        "Brief: constraint: plain PHP",
+        "Never log secrets.",
+        "The diff:\n+echo $key;",
+    ] {
         assert!(q.contains(o), "{o:?} not in:\n{q}");
     }
 }
@@ -321,8 +529,13 @@ fn the_project_rules_come_from_its_instruction_files() {
 const NOTHING_FOUND: &str = r#"{"findings": []}"#;
 
 fn all_met(prompt: &str) -> String {
-    let n = prompt.lines().filter(|l| l.starts_with("Requirement ")).count();
-    let reqs: Vec<Value> = (1..=n).map(|i| json!({"n": i, "met": true, "why": "in the diff"})).collect();
+    let n = prompt
+        .lines()
+        .filter(|l| l.starts_with("Requirement "))
+        .count();
+    let reqs: Vec<Value> = (1..=n)
+        .map(|i| json!({"n": i, "met": true, "why": "in the diff"}))
+        .collect();
     json!({"requirements": reqs, "drift": []}).to_string()
 }
 
@@ -345,7 +558,9 @@ fn v5_a_diff_that_adds_its_own_server_fails_the_drift_check_with_the_clash_named
                 }
                 return Some(all_met(prompt));
             }
-            title.contains("quality review").then(|| NOTHING_FOUND.to_string())
+            title
+                .contains("quality review")
+                .then(|| NOTHING_FOUND.to_string())
         },
         |call, root, t| {
             std::fs::write(root.join("1.txt"), "done\n").unwrap();
@@ -353,7 +568,12 @@ fn v5_a_diff_that_adds_its_own_server_fails_the_drift_check_with_the_clash_named
                 std::fs::write(root.join("start-server.bat"), "php -S localhost:8000\n").unwrap();
             } else {
                 assert!(call.prompt.contains("spec failed"), "{}", call.prompt);
-                assert!(call.prompt.contains("drift: added start-server.bat, its own server"), "{}", call.prompt);
+                assert!(
+                    call.prompt
+                        .contains("drift: added start-server.bat, its own server"),
+                    "{}",
+                    call.prompt
+                );
                 std::fs::remove_file(root.join("start-server.bat")).unwrap();
             }
             ready(t);
@@ -366,27 +586,51 @@ fn v5_a_diff_that_adds_its_own_server_fails_the_drift_check_with_the_clash_named
     let outcomes: Vec<&str> = a.iter().map(|x| x.outcome.as_str()).collect();
     assert_eq!(outcomes, vec!["not_yet", "done"]);
     let reqs = step_requests(&w);
-    assert_eq!(reqs[1].session_id.as_deref(), Some(a[0].session_id.as_str()), "back to the same session");
+    assert_eq!(
+        reqs[1].session_id.as_deref(),
+        Some(a[0].session_id.as_str()),
+        "back to the same session"
+    );
     let not_yet = events(&w, "not_yet");
     assert_eq!(not_yet[0].data["stage"], "spec");
-    assert!(not_yet[0].data["failures"][0].as_str().unwrap().contains("the brief: WNMP serves the site"), "{:?}", not_yet[0].data);
+    assert!(
+        not_yet[0].data["failures"][0]
+            .as_str()
+            .unwrap()
+            .contains("the brief: WNMP serves the site"),
+        "{:?}",
+        not_yet[0].data
+    );
     let drift = events(&w, DRIFT_EVENT);
     assert_eq!(drift.len(), 1);
     assert_eq!(drift[0].data["file"], "start-server.bat");
     // The reviewer got the brief, read-only, on the run's model; the quality review only ran once stage f passed.
     let spec_asks = asked(&w, "spec review");
     assert_eq!(spec_asks.len(), 2);
-    assert!(spec_asks.iter().all(|r| r.model == MODEL && r.prompt.contains("Brief: not doing: no own web server")));
+    assert!(
+        spec_asks
+            .iter()
+            .all(|r| r.model == MODEL && r.prompt.contains("Brief: not doing: no own web server"))
+    );
     assert_eq!(asked(&w, "quality review").len(), 1);
     let note = db::step_get(&w.db, s.id).unwrap().done_note;
-    assert!(note.contains("spec review: 1 of 1 requirements met, no drift"), "{note}");
-    assert!(note.contains("quality review: 0 confirmed critical, 0 for the report"), "{note}");
+    assert!(
+        note.contains("spec review: 1 of 1 requirements met, no drift"),
+        "{note}"
+    );
+    assert!(
+        note.contains("quality review: 0 confirmed critical, 0 for the report"),
+        "{note}"
+    );
 }
 
 #[test]
 fn v16_a_missing_requirement_holds_the_step_and_a_style_remark_does_not() {
     let w = world();
-    let s = add_step(&w, &["1.txt says done", "the region is saved in region.txt"]);
+    let s = add_step(
+        &w,
+        &["1.txt says done", "the region is saved in region.txt"],
+    );
     script(
         &w,
         |title, prompt| {
@@ -400,7 +644,9 @@ fn v16_a_missing_requirement_holds_the_step_and_a_style_remark_does_not() {
                     .to_string(),
                 );
             }
-            title.contains("quality review").then(|| NOTHING_FOUND.to_string())
+            title
+                .contains("quality review")
+                .then(|| NOTHING_FOUND.to_string())
         },
         |call, root, t| {
             std::fs::write(root.join("1.txt"), "done\n").unwrap();
@@ -418,7 +664,11 @@ fn v16_a_missing_requirement_holds_the_step_and_a_style_remark_does_not() {
     let report = run(&w);
 
     assert_eq!(report.done, vec!["1"], "{report:?}");
-    let outcomes: Vec<String> = db::attempts(&w.db, s.id).unwrap().into_iter().map(|a| a.outcome).collect();
+    let outcomes: Vec<String> = db::attempts(&w.db, s.id)
+        .unwrap()
+        .into_iter()
+        .map(|a| a.outcome)
+        .collect();
     assert_eq!(outcomes, vec!["not_yet", "done"]);
     let missing = events(&w, MISSING_EVENT);
     assert_eq!(missing.len(), 1);
@@ -428,9 +678,18 @@ fn v16_a_missing_requirement_holds_the_step_and_a_style_remark_does_not() {
     assert_eq!(reviewed[0].data["requirements"][1]["met"], json!(false));
     assert_eq!(reviewed[1].data["requirements"][1]["met"], json!(true));
     // The remark never held the step: it is in the report, once (the last review's), and in run_ended.
-    assert_eq!(report.review_findings, vec![("1".to_string(), "spec review remark: the file names are short".to_string())]);
+    assert_eq!(
+        report.review_findings,
+        vec![(
+            "1".to_string(),
+            "spec review remark: the file names are short".to_string()
+        )]
+    );
     let ended = events(&w, "run_ended");
-    assert_eq!(ended[0].data["review_findings"][0][1], "spec review remark: the file names are short");
+    assert_eq!(
+        ended[0].data["review_findings"][0][1],
+        "spec review remark: the file names are short"
+    );
 }
 
 #[test]
@@ -456,8 +715,14 @@ fn v22_a_critical_finding_holds_only_while_the_runner_reproduces_it() {
                 );
             }
             if title.contains("reproduce a finding") {
-                assert!(prompt.contains("1.txt:1: the value is written raw"), "{prompt}");
-                return Some(json!({"reproduce": "cat 1.txt && grep -q escaped 1.txt", "shows": "raw"}).to_string());
+                assert!(
+                    prompt.contains("1.txt:1: the value is written raw"),
+                    "{prompt}"
+                );
+                return Some(
+                    json!({"reproduce": "cat 1.txt && grep -q escaped 1.txt", "shows": "raw"})
+                        .to_string(),
+                );
             }
             None
         },
@@ -466,7 +731,13 @@ fn v22_a_critical_finding_holds_only_while_the_runner_reproduces_it() {
                 std::fs::write(root.join("1.txt"), "done raw\n").unwrap();
             } else {
                 assert!(call.prompt.contains("quality failed"), "{}", call.prompt);
-                assert!(call.prompt.contains("critical finding 1.txt:1: the value is written raw; reproduced by"), "{}", call.prompt);
+                assert!(
+                    call.prompt.contains(
+                        "critical finding 1.txt:1: the value is written raw; reproduced by"
+                    ),
+                    "{}",
+                    call.prompt
+                );
                 std::fs::write(root.join("1.txt"), "done escaped\n").unwrap();
             }
             ready(t);
@@ -485,7 +756,12 @@ fn v22_a_critical_finding_holds_only_while_the_runner_reproduces_it() {
     assert!(c[0].data["output"].as_str().unwrap().contains("done raw"));
     let nc = events(&w, NOT_CONFIRMED_EVENT);
     assert_eq!(nc.len(), 1);
-    assert!(nc[0].data["why_not"].as_str().unwrap().contains("did not fail"));
+    assert!(
+        nc[0].data["why_not"]
+            .as_str()
+            .unwrap()
+            .contains("did not fail")
+    );
     // A separate pass, in its own read-only session, for each critical finding.
     let passes = asked(&w, "reproduce a finding");
     assert_eq!(passes.len(), 2);
@@ -493,26 +769,45 @@ fn v22_a_critical_finding_holds_only_while_the_runner_reproduces_it() {
     assert!(passes.iter().all(|p| p.session_id.is_none()));
     assert_eq!(reviews.len(), 2);
     // The report: the unconfirmed critical and the major finding.
-    let found: Vec<&str> = report.review_findings.iter().map(|(_, f)| f.as_str()).collect();
+    let found: Vec<&str> = report
+        .review_findings
+        .iter()
+        .map(|(_, f)| f.as_str())
+        .collect();
     assert_eq!(found.len(), 2, "{found:?}");
     assert!(found[0].starts_with("quality review: critical, not confirmed (`cat 1.txt && grep -q escaped 1.txt` did not fail"), "{found:?}");
-    assert_eq!(found[1], "quality review: major: 1.txt: no trailing comment");
+    assert_eq!(
+        found[1],
+        "quality review: major: 1.txt: no trailing comment"
+    );
 }
 
 #[test]
 fn with_no_model_the_reviews_hold_nothing_and_the_report_says_they_were_not_done() {
     let w = world();
     let s = add_step(&w, &["1.txt says done"]);
-    script(&w, |_, _| None, |_, root, t| {
-        std::fs::write(root.join("1.txt"), "done\n").unwrap();
-        ready(t);
-    });
+    script(
+        &w,
+        |_, _| None,
+        |_, root, t| {
+            std::fs::write(root.join("1.txt"), "done\n").unwrap();
+            ready(t);
+        },
+    );
     let report = run(&w);
     assert_eq!(report.done, vec!["1"]);
     assert_eq!(db::step_get(&w.db, s.id).unwrap().status, Status::Done);
-    let found: Vec<&str> = report.review_findings.iter().map(|(_, f)| f.as_str()).collect();
+    let found: Vec<&str> = report
+        .review_findings
+        .iter()
+        .map(|(_, f)| f.as_str())
+        .collect();
     assert_eq!(found.len(), 2, "{found:?}");
-    assert!(found[0].starts_with("spec review not done:") && found[1].starts_with("quality review not done:"), "{found:?}");
+    assert!(
+        found[0].starts_with("spec review not done:")
+            && found[1].starts_with("quality review not done:"),
+        "{found:?}"
+    );
     assert_eq!(events(&w, SPEC_EVENT)[0].data["compared"], json!(false));
     assert!(events(&w, CONFIRMED_EVENT).is_empty());
 }
@@ -527,19 +822,39 @@ fn a_set_review_model_is_used_for_every_review_question() {
             if title.contains("spec review") {
                 return Some(all_met(prompt));
             }
-            title.contains("quality review").then(|| NOTHING_FOUND.to_string())
+            title
+                .contains("quality review")
+                .then(|| NOTHING_FOUND.to_string())
         },
         |_, root, t| {
             std::fs::write(root.join("1.txt"), "done\n").unwrap();
             ready(t);
         },
     );
-    let mut cfg = RunConfig::new(&w.root, &w.root.join("jagnar.db"), Path::new("/bin/jagnar"), RUN, MODEL);
+    let mut cfg = RunConfig::new(
+        &w.root,
+        &w.root.join("jagnar.db"),
+        Path::new("/bin/jagnar"),
+        RUN,
+        MODEL,
+    );
     let reviewer = crate::plan::prompts::CLAUDE_CODE_MODELS[2];
     cfg.review_model = reviewer.into();
-    let report = run_plan(&w.db, w.plan, cfg, &w.env, &Controls::default(), &mut |_| {}).unwrap();
+    let report = run_plan(
+        &w.db,
+        w.plan,
+        cfg,
+        &w.env,
+        &Controls::default(),
+        &mut |_| {},
+    )
+    .unwrap();
     assert_eq!(report.done, vec!["1"]);
     let reviews: Vec<_> = asked(&w, "review");
     assert_eq!(reviews.len(), 2);
-    assert!(reviews.iter().all(|r| r.model == reviewer), "{:?}", reviews.iter().map(|r| &r.model).collect::<Vec<_>>());
+    assert!(
+        reviews.iter().all(|r| r.model == reviewer),
+        "{:?}",
+        reviews.iter().map(|r| &r.model).collect::<Vec<_>>()
+    );
 }

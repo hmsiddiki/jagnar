@@ -24,7 +24,7 @@ use super::{blockers, loopguard};
 use crate::plan::turn::TurnSetup;
 use crate::store::Db;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::Path;
 
 /// The runner called the doctor for a step.
@@ -85,7 +85,11 @@ pub struct Diagnosis {
 impl Diagnosis {
     /// One line: the hypothesis and its evidence.
     pub fn summary(&self) -> String {
-        let tested = if self.confirmed { "confirmed" } else { "not confirmed" };
+        let tested = if self.confirmed {
+            "confirmed"
+        } else {
+            "not confirmed"
+        };
         format!(
             "{} (reproduced with `{}`; narrowed to {}; tested with `{}`: {tested})",
             self.hypothesis, self.reproduce, self.narrowed, self.test
@@ -121,21 +125,38 @@ pub fn strongest_model(setup: &TurnSetup, model: &str) -> String {
 fn text(args: &Value, k: &str) -> String {
     match &args[k] {
         Value::String(t) => t.trim().to_string(),
-        Value::Array(a) => a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join("\n").trim().to_string(),
+        Value::Array(a) => a
+            .iter()
+            .filter_map(|x| x.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+            .trim()
+            .to_string(),
         _ => String::new(),
     }
 }
 
 fn list(args: &Value, k: &str) -> Vec<String> {
     match &args[k] {
-        Value::Array(a) => a.iter().filter_map(|x| x.as_str().map(|s| s.trim().to_string())).filter(|s| !s.is_empty()).collect(),
+        Value::Array(a) => a
+            .iter()
+            .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+            .filter(|s| !s.is_empty())
+            .collect(),
         Value::String(s) if !s.trim().is_empty() => vec![s.trim().to_string()],
         _ => Vec::new(),
     }
 }
 
 fn new_check(v: &Value) -> NewCheck {
-    NewCheck { kind: text(v, "kind"), spec: if v["spec"].is_object() { v["spec"].clone() } else { json!({}) } }
+    NewCheck {
+        kind: text(v, "kind"),
+        spec: if v["spec"].is_object() {
+            v["spec"].clone()
+        } else {
+            json!({})
+        },
+    }
 }
 
 /// Reads a diagnosis from the tool's arguments, with what is missing from it (nothing is run yet).
@@ -151,7 +172,9 @@ pub fn parse(args: &Value) -> (Diagnosis, Vec<String>) {
         approach: text(args, "approach"),
         check_id: args["check_id"].as_i64(),
         check_why: text(args, "check_why"),
-        replace: args["replace"].is_object().then(|| new_check(&args["replace"])),
+        replace: args["replace"]
+            .is_object()
+            .then(|| new_check(&args["replace"])),
         question: text(args, "question"),
         answers: list(args, "answers"),
         reasons: text(args, "reasons"),
@@ -167,7 +190,10 @@ pub fn parse(args: &Value) -> (Diagnosis, Vec<String>) {
                     goal: text(s, "goal"),
                     requirements: list(s, "requirements"),
                     needs: list(s, "needs"),
-                    checks: s["checks"].as_array().map(|c| c.iter().map(new_check).collect()).unwrap_or_default(),
+                    checks: s["checks"]
+                        .as_array()
+                        .map(|c| c.iter().map(new_check).collect())
+                        .unwrap_or_default(),
                 })
                 .collect()
         })
@@ -175,10 +201,15 @@ pub fn parse(args: &Value) -> (Diagnosis, Vec<String>) {
 
     let mut missing = Vec::new();
     if d.reproduce.is_empty() {
-        missing.push("reproduce: the command that shows the failure (the runner runs it; it must fail)".to_string());
+        missing.push(
+            "reproduce: the command that shows the failure (the runner runs it; it must fail)"
+                .to_string(),
+        );
     }
     if d.narrowed.is_empty() {
-        missing.push("narrowed: where the cause is (file, function, the smallest failing case)".into());
+        missing.push(
+            "narrowed: where the cause is (file, function, the smallest failing case)".into(),
+        );
     }
     if d.hypothesis.is_empty() {
         missing.push("hypothesis: the root cause you believe, in a line".into());
@@ -239,18 +270,30 @@ pub fn diagnoses(db: &Db, step: &Step) -> Res<Vec<(i64, Diagnosis)>> {
 /// Checks a diagnosis: what it must say, an approach that is new (compared by code with the tried list and every
 /// earlier diagnosis), and the evidence the runner sees itself: the reproduce command fails, the test's output shows
 /// what was expected. The diagnosis with its outputs, or every problem found.
-pub fn examine(db: &Db, root: &Path, vars: &[(String, String)], step: &Step, args: &Value) -> Res<Result<Diagnosis, Vec<String>>> {
+pub fn examine(
+    db: &Db,
+    root: &Path,
+    vars: &[(String, String)],
+    step: &Step,
+    args: &Value,
+) -> Res<Result<Diagnosis, Vec<String>>> {
     let (mut d, mut problems) = parse(args);
     if !problems.is_empty() {
         return Ok(Err(problems));
     }
     if d.decision == "approach" {
         if let Some((tried, why)) = loopguard::refusal(db, step, &d.approach)? {
-            let failed = if why.is_empty() { String::new() } else { format!(" (it failed: {why})") };
+            let failed = if why.is_empty() {
+                String::new()
+            } else {
+                format!(" (it failed: {why})")
+            };
             problems.push(format!("approach: \"{}\" is already in the tried list as \"{tried}\"{failed}; name one not tried", d.approach));
         }
         for (_, earlier) in diagnoses(db, step)? {
-            if !earlier.approach.is_empty() && loopguard::same_approach(&d.approach, &earlier.approach) {
+            if !earlier.approach.is_empty()
+                && loopguard::same_approach(&d.approach, &earlier.approach)
+            {
                 problems.push(format!(
                     "approach: an earlier diagnosis already gave \"{}\" (hypothesis: {}); the same idea is not handed out twice",
                     earlier.approach, earlier.hypothesis
@@ -260,7 +303,9 @@ pub fn examine(db: &Db, root: &Path, vars: &[(String, String)], step: &Step, arg
     }
     if d.decision == "check_wrong"
         && let Some(id) = d.check_id
-        && !db::checks(db, step.plan_id, Some(step.id))?.iter().any(|c| c.id == id)
+        && !db::checks(db, step.plan_id, Some(step.id))?
+            .iter()
+            .any(|c| c.id == id)
     {
         problems.push(format!("check_id: {id} is not one of this step's checks"));
     }
@@ -270,11 +315,20 @@ pub fn examine(db: &Db, root: &Path, vars: &[(String, String)], step: &Step, arg
 
     // The evidence: both commands under the step's gate, run by the runner itself.
     let plan = db::plan_get(db, step.plan_id)?;
-    let mut gate = Gate::for_step(db, step.plan_id, Some(step.id), root, &root.join(&plan.file))?;
+    let mut gate = Gate::for_step(
+        db,
+        step.plan_id,
+        Some(step.id),
+        root,
+        &root.join(&plan.file),
+    )?;
     for (what, cmd) in [("reproduce", d.reproduce.clone()), ("test", d.test.clone())] {
         let said = gate.command(&cmd, None);
         if !matches!(said, Decision::Allow(_)) {
-            problems.push(format!("{what}: the runner cannot run `{cmd}` ({}); use a command inside the grants", said.message()));
+            problems.push(format!(
+                "{what}: the runner cannot run `{cmd}` ({}); use a command inside the grants",
+                said.message()
+            ));
         }
     }
     if !problems.is_empty() {
@@ -291,7 +345,10 @@ pub fn examine(db: &Db, root: &Path, vars: &[(String, String)], step: &Step, arg
             d.reproduce
         ));
     } else if !d.shows.is_empty() && !r.output.contains(&d.shows) {
-        problems.push(format!("reproduce: `{}` failed but its output does not show \"{}\"", d.reproduce, d.shows));
+        problems.push(format!(
+            "reproduce: `{}` failed but its output does not show \"{}\"",
+            d.reproduce, d.shows
+        ));
     }
     let t = run(&mut env, &d.test);
     d.test_output = checks::hide(&checks::tail(&t.output, OUTPUT_KEPT), vars);
@@ -312,12 +369,17 @@ pub fn examine(db: &Db, root: &Path, vars: &[(String, String)], step: &Step, arg
 }
 
 fn of_run(db: &Db, run_id: &str, step_id: i64) -> Res<Vec<Event>> {
-    Ok(db::timeline_of_run(db, run_id)?.into_iter().filter(|e| e.step_id == Some(step_id)).collect())
+    Ok(db::timeline_of_run(db, run_id)?
+        .into_iter()
+        .filter(|e| e.step_id == Some(step_id))
+        .collect())
 }
 
 /// The doctor works the step in this run.
 pub fn in_stage(db: &Db, run_id: &str, step_id: i64) -> Res<bool> {
-    Ok(of_run(db, run_id, step_id)?.iter().any(|e| e.event == CALLED_EVENT))
+    Ok(of_run(db, run_id, step_id)?
+        .iter()
+        .any(|e| e.event == CALLED_EVENT))
 }
 
 /// The doctor was called in this run and has no diagnosis taken since: the runner checks nothing yet.
@@ -340,7 +402,11 @@ pub fn newest(db: &Db, run_id: &str, step_id: i64) -> Res<Option<(i64, Diagnosis
 
 /// The rejections in a turn's events (the problems, joined).
 pub fn rejections(events: &[Event]) -> Vec<String> {
-    events.iter().filter(|e| e.event == REJECTED_EVENT).map(|e| e.reason.clone()).collect()
+    events
+        .iter()
+        .filter(|e| e.event == REJECTED_EVENT)
+        .map(|e| e.reason.clone())
+        .collect()
 }
 
 /// The diff since the step started, as the doctor reads it.
@@ -350,16 +416,35 @@ pub struct Diff {
 }
 
 fn attempt_line(a: &db::Attempt) -> String {
-    let approach = if a.approach.is_empty() { String::new() } else { format!(", approach \"{}\"", a.approach) };
+    let approach = if a.approach.is_empty() {
+        String::new()
+    } else {
+        format!(", approach \"{}\"", a.approach)
+    };
     let after = a.checks_after.map_or("?".to_string(), |n| n.to_string());
-    let fp = if a.fingerprint.is_empty() { String::new() } else { format!(", fingerprint {}", &a.fingerprint[..a.fingerprint.len().min(16)]) };
+    let fp = if a.fingerprint.is_empty() {
+        String::new()
+    } else {
+        format!(
+            ", fingerprint {}",
+            &a.fingerprint[..a.fingerprint.len().min(16)]
+        )
+    };
     format!(
         "- try {} (run {}, {}, session {}){approach}: {}; checks passing {} → {after}{fp}",
         a.try_no,
         a.run_id,
         a.model,
-        if a.session_id.is_empty() { "-" } else { &a.session_id },
-        if a.outcome.is_empty() { "unfinished" } else { &a.outcome },
+        if a.session_id.is_empty() {
+            "-"
+        } else {
+            &a.session_id
+        },
+        if a.outcome.is_empty() {
+            "unfinished"
+        } else {
+            &a.outcome
+        },
         a.checks_before
     )
 }
@@ -369,12 +454,20 @@ pub fn diagnosis_lines(d: &Diagnosis) -> Vec<String> {
     let mut l = vec![
         format!("- Hypothesis: {}", d.hypothesis),
         format!("  Narrowed to: {}", d.narrowed),
-        format!("  Reproduced with `{}`: {}", d.reproduce, checks::tail(&d.reproduce_output, 300).replace('\n', " ")),
+        format!(
+            "  Reproduced with `{}`: {}",
+            d.reproduce,
+            checks::tail(&d.reproduce_output, 300).replace('\n', " ")
+        ),
         format!(
             "  Tested with `{}` (expected \"{}\"): {}",
             d.test,
             d.expect,
-            if d.confirmed { "confirmed" } else { "not confirmed" }
+            if d.confirmed {
+                "confirmed"
+            } else {
+                "not confirmed"
+            }
         ),
         format!("  Decided: {}", d.decided()),
     ];
@@ -384,14 +477,34 @@ pub fn diagnosis_lines(d: &Diagnosis) -> Vec<String> {
 
 /// The doctor's first message: why it was called, the packet, the step's timeline, every attempt, the last failures,
 /// the diff, every earlier diagnosis, the tried list, the method and the decisions.
-pub fn prompt(db: &Db, step: &Step, why: &str, packet: &str, diff: &Diff, plan_file: &str) -> Res<String> {
-    let events: Vec<Event> =
-        db::timeline(db, step.plan_id, 0)?.into_iter().filter(|e| e.step_id == Some(step.id)).collect();
+pub fn prompt(
+    db: &Db,
+    step: &Step,
+    why: &str,
+    packet: &str,
+    diff: &Diff,
+    plan_file: &str,
+) -> Res<String> {
+    let events: Vec<Event> = db::timeline(db, step.plan_id, 0)?
+        .into_iter()
+        .filter(|e| e.step_id == Some(step.id))
+        .collect();
     let timeline: Vec<String> = events
         .iter()
-        .map(|e| format!("- [{}] {} {}: {}", e.run_id.as_deref().unwrap_or("-"), e.actor, e.event, e.reason))
+        .map(|e| {
+            format!(
+                "- [{}] {} {}: {}",
+                e.run_id.as_deref().unwrap_or("-"),
+                e.actor,
+                e.event,
+                e.reason
+            )
+        })
         .collect();
-    let attempts: Vec<String> = db::attempts(db, step.id)?.iter().map(attempt_line).collect();
+    let attempts: Vec<String> = db::attempts(db, step.id)?
+        .iter()
+        .map(attempt_line)
+        .collect();
     let failures: Vec<String> = events
         .iter()
         .rev()
@@ -401,13 +514,32 @@ pub fn prompt(db: &Db, step: &Step, why: &str, packet: &str, diff: &Diff, plan_f
         .iter()
         .filter_map(|f| f.as_str().map(|s| format!("- {s}")))
         .collect();
-    let earlier: Vec<String> = diagnoses(db, step)?.iter().flat_map(|(_, d)| diagnosis_lines(d)).collect();
+    let earlier: Vec<String> = diagnoses(db, step)?
+        .iter()
+        .flat_map(|(_, d)| diagnosis_lines(d))
+        .collect();
     let mut tried: Vec<String> = loopguard::approaches(db, step)?
         .into_iter()
-        .map(|(a, w)| if w.is_empty() { format!("- {a}") } else { format!("- {a}: {w}") })
+        .map(|(a, w)| {
+            if w.is_empty() {
+                format!("- {a}")
+            } else {
+                format!("- {a}: {w}")
+            }
+        })
         .collect();
-    tried.extend(loopguard::tried(db, step)?.iter().map(|t| format!("- (failed try) {}", t.line())));
-    let none = |v: &[String], empty: &str| if v.is_empty() { empty.to_string() } else { v.join("\n") };
+    tried.extend(
+        loopguard::tried(db, step)?
+            .iter()
+            .map(|t| format!("- (failed try) {}", t.line())),
+    );
+    let none = |v: &[String], empty: &str| {
+        if v.is_empty() {
+            empty.to_string()
+        } else {
+            v.join("\n")
+        }
+    };
     let file = if plan_file.is_empty() {
         String::new()
     } else {
@@ -443,8 +575,19 @@ pub fn prompt(db: &Db, step: &Step, why: &str, packet: &str, diff: &Diff, plan_f
         checks::tail(&none(&timeline, "(nothing yet)"), 12_000),
         none(&attempts, "(none)"),
         checks::tail(&none(&failures, "(none recorded)"), 6_000),
-        none(&diff.lines.iter().map(|l| format!("- {l}")).collect::<Vec<_>>(), "(no files changed)"),
-        if diff.text.trim().is_empty() { String::new() } else { format!("\n{}\n", checks::tail(&diff.text, 8_000)) },
+        none(
+            &diff
+                .lines
+                .iter()
+                .map(|l| format!("- {l}"))
+                .collect::<Vec<_>>(),
+            "(no files changed)"
+        ),
+        if diff.text.trim().is_empty() {
+            String::new()
+        } else {
+            format!("\n{}\n", checks::tail(&diff.text, 8_000))
+        },
         none(&earlier, "(none: this is the first diagnosis)"),
         none(&tried, "(none named)"),
     ))
@@ -478,24 +621,47 @@ pub fn go_on(d: &Diagnosis) -> String {
 /// Decision (d): a typed `stuck` question for the owner with what was tried and the doctor's diagnosis. The step is
 /// set aside; the run goes on.
 pub fn ask_owner(db: &Db, run_id: Option<&str>, step: &Step, d: &Diagnosis) -> Res<Blocker> {
-    let tried: Vec<String> = loopguard::approaches(db, step)?.into_iter().map(|(a, _)| a).collect();
+    let tried: Vec<String> = loopguard::approaches(db, step)?
+        .into_iter()
+        .map(|(a, _)| a)
+        .collect();
     let said = format!(
         "Tried: {}. The doctor's diagnosis: {}. Why only you: {}",
-        if tried.is_empty() { "(no approach named)".to_string() } else { tried.join("; ") },
+        if tried.is_empty() {
+            "(no approach named)".to_string()
+        } else {
+            tried.join("; ")
+        },
         d.summary(),
         d.reasons
     );
     // A stuck blocker offers its typed answers (`blockers::answers`); the doctor's own are kept as suggestions.
-    let detail = if d.answers.is_empty() { json!({}) } else { json!({"suggested": d.answers}) };
-    let raise = blockers::Raise { kind: "stuck".into(), need: d.question.clone(), tried: said, detail, by: "doctor".into() };
+    let detail = if d.answers.is_empty() {
+        json!({})
+    } else {
+        json!({"suggested": d.answers})
+    };
+    let raise = blockers::Raise {
+        kind: "stuck".into(),
+        need: d.question.clone(),
+        tried: said,
+        detail,
+        by: "doctor".into(),
+    };
     blockers::raise(db, step, run_id, &raise)
 }
 
 /// Decisions (b) and (c): the plan change, proposed for the owner's confirm.
 pub fn propose(db: &Db, run_id: &str, step: &Step, d: &Diagnosis) -> Res<PlanChange> {
     let c = match d.decision.as_str() {
-        "split" => Change::Split { sub_steps: d.sub_steps.clone() },
-        _ => Change::Check { check_id: d.check_id.unwrap_or(0), why: d.check_why.clone(), replace: d.replace.clone() },
+        "split" => Change::Split {
+            sub_steps: d.sub_steps.clone(),
+        },
+        _ => Change::Check {
+            check_id: d.check_id.unwrap_or(0),
+            why: d.check_why.clone(),
+            replace: d.replace.clone(),
+        },
     };
     change::propose(db, step, Some(run_id), "doctor", &d.summary(), c)
 }

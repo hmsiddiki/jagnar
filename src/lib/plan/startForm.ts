@@ -181,9 +181,24 @@ export function signedLine(form: StartForm): string {
   const allowed = by("yes").filter((i) => i.kind === "grant");
   const checks = by("yes").filter((i) => i.kind === "check");
   if (allowed.length) parts.push(`allowed: ${allowed.map((i) => i.words).join("; ")}`);
-  if (by("no").length) parts.push(`not allowed: ${by("no").map((i) => i.words).join("; ")}`);
-  if (by("given").length) parts.push(`given: ${by("given").flatMap((i) => i.secrets).join(", ")}`);
-  if (by("skip").length) parts.push(`done without: ${by("skip").map((i) => i.words).join("; ")}`);
+  if (by("no").length)
+    parts.push(
+      `not allowed: ${by("no")
+        .map((i) => i.words)
+        .join("; ")}`,
+    );
+  if (by("given").length)
+    parts.push(
+      `given: ${by("given")
+        .flatMap((i) => i.secrets)
+        .join(", ")}`,
+    );
+  if (by("skip").length)
+    parts.push(
+      `done without: ${by("skip")
+        .map((i) => i.words)
+        .join("; ")}`,
+    );
   if (checks.length) parts.push(`checks added: ${checks.map((i) => i.words).join("; ")}`);
   const head = "Start form signed; nothing in it is asked again";
   return parts.length ? `${head}. ${parts.join(" · ")}` : `${head}.`;

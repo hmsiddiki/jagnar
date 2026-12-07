@@ -29,13 +29,13 @@
 use super::change::BRIEF_PARTS;
 use super::checks;
 use super::db::{self, Brief, Decision, Res};
-use crate::plan::env::{ask_planner, MemoryUse, PlannerAsk, RunEnv};
+use crate::plan::env::{MemoryUse, PlannerAsk, RunEnv, ask_planner};
 use crate::plan::routing::AgentModel;
 use crate::plan::turn::TurnSetup;
-use crate::store::{now, Db};
-use rusqlite::{params, OptionalExtension};
+use crate::store::{Db, now};
+use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub const STARTED_EVENT: &str = "interview_started";
 /// A branch the project answers, with the file and words that prove it.
@@ -158,7 +158,9 @@ impl Turn {
     /// What the window shows.
     pub fn words(&self) -> String {
         match self {
-            Turn::Question(t) | Turn::Part(t) | Turn::Talk(t) | Turn::Ask(t) | Turn::Agreed(t) => t.clone(),
+            Turn::Question(t) | Turn::Part(t) | Turn::Talk(t) | Turn::Ask(t) | Turn::Agreed(t) => {
+                t.clone()
+            }
         }
     }
 }
@@ -263,25 +265,44 @@ pub fn parse_reading(answer: &str, meanings: &[&str]) -> Option<Reading> {
         Some(Value::Array(a)) => a
             .iter()
             .filter_map(|l| match l {
-                Value::String(s) => Some(Decision { text: s.trim().to_string(), why: String::new() }),
-                Value::Object(_) => Some(Decision { text: text(l, "text"), why: text(l, "why") }),
+                Value::String(s) => Some(Decision {
+                    text: s.trim().to_string(),
+                    why: String::new(),
+                }),
+                Value::Object(_) => Some(Decision {
+                    text: text(l, "text"),
+                    why: text(l, "why"),
+                }),
                 _ => None,
             })
             .filter(|d| !d.text.is_empty())
             .collect(),
         Some(_) => return None,
     };
-    Some(Reading { meaning, line: text(&v, "line"), why: text(&v, "why"), opens, lines, answer: text(&v, "answer"), plainer: text(&v, "plainer") })
+    Some(Reading {
+        meaning,
+        line: text(&v, "line"),
+        why: text(&v, "why"),
+        opens,
+        lines,
+        answer: text(&v, "answer"),
+        plainer: text(&v, "plainer"),
+    })
 }
 
 fn text(v: &Value, k: &str) -> String {
-    v[k].as_str().map(|s| s.trim().to_string()).unwrap_or_default()
+    v[k].as_str()
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
 }
 
 // --- proof --------------------------------------------------------------------------------------------------------------
 
 fn plain(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+    s.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
 }
 
 /// The words the plan agent quoted are in the file it named (or in the project's memory): then the project answers
@@ -306,16 +327,25 @@ pub fn proven(env: &dyn RunEnv, source: &str, quote: &str) -> Result<(), String>
     if std::path::Path::new(path).is_absolute() || path.split(['/', '\\']).any(|p| p == "..") {
         return Err(format!("{source} is outside the project"));
     }
-    let file = env.read(path).map_err(|e| format!("{source} cannot be read ({e})"))?;
+    let file = env
+        .read(path)
+        .map_err(|e| format!("{source} cannot be read ({e})"))?;
     if plain(&file.text).contains(&q) {
         Ok(())
     } else {
-        Err(format!("{source} does not say \"{}\"", checks::tail(quote.trim(), 200)))
+        Err(format!(
+            "{source} does not say \"{}\"",
+            checks::tail(quote.trim(), 200)
+        ))
     }
 }
 
 fn project_why(why: &str, source: &str, quote: &str) -> String {
-    let proof = format!("the project says so: {}: \"{}\"", source.trim(), quote.trim());
+    let proof = format!(
+        "the project says so: {}: \"{}\"",
+        source.trim(),
+        quote.trim()
+    );
     if why.trim().is_empty() {
         proof
     } else {
@@ -333,7 +363,11 @@ fn e(err: rusqlite::Error) -> String {
 pub fn get(db: &Db, plan_id: i64) -> Res<Option<(String, State)>> {
     let row: Option<(String, String)> = db
         .conn()
-        .query_row("SELECT request, state FROM v2_interviews WHERE plan_id = ?1", [plan_id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .query_row(
+            "SELECT request, state FROM v2_interviews WHERE plan_id = ?1",
+            [plan_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
         .optional()?;
     Ok(row.map(|(request, s)| (request, serde_json::from_str(&s).unwrap_or_default())))
 }
@@ -354,16 +388,34 @@ fn save(db: &Db, plan_id: i64, request: Option<&str>, s: &State) -> Res<()> {
     Ok(())
 }
 
-fn note(db: &Db, plan_id: i64, actor: &str, event: &str, reason: &str, data: Value) -> Result<(), String> {
-    db::timeline_add(db, plan_id, None, None, actor, event, reason, &data).map(|_| ()).map_err(e)
+fn note(
+    db: &Db,
+    plan_id: i64,
+    actor: &str,
+    event: &str,
+    reason: &str,
+    data: Value,
+) -> Result<(), String> {
+    db::timeline_add(db, plan_id, None, None, actor, event, reason, &data)
+        .map(|_| ())
+        .map_err(e)
 }
 
 // --- the plan agent -----------------------------------------------------------------------------------------------------
 
-pub(super) fn ask_plan_agent(iv: &Interviewer, system: &str, title: &str, prompt: &str) -> Result<String, String> {
+pub(super) fn ask_plan_agent(
+    iv: &Interviewer,
+    system: &str,
+    title: &str,
+    prompt: &str,
+) -> Result<String, String> {
     let (agent, model) = iv.setup.route(iv.model);
     let a = PlannerAsk {
-        prompt: if system.is_empty() { prompt.to_string() } else { format!("{system}\n\n{prompt}") },
+        prompt: if system.is_empty() {
+            prompt.to_string()
+        } else {
+            format!("{system}\n\n{prompt}")
+        },
         model,
         title: title.to_string(),
         agent: agent.clone(),
@@ -381,7 +433,11 @@ fn memory_text(env: &dyn RunEnv) -> String {
     if lines.is_empty() {
         return "The project memory is empty.".into();
     }
-    let all = lines.iter().map(|l| format!("- {}", l.trim())).collect::<Vec<_>>().join("\n");
+    let all = lines
+        .iter()
+        .map(|l| format!("- {}", l.trim()))
+        .collect::<Vec<_>>()
+        .join("\n");
     format!("The project memory:\n{}", checks::tail(&all, MEMORY_TEXT))
 }
 
@@ -389,16 +445,30 @@ fn memory_text(env: &dyn RunEnv) -> String {
 fn settled_text(s: &State) -> String {
     let mut lines = vec![format!("- goal: {}", s.goal)];
     for b in s.branches.iter().filter(|b| b.status != "open") {
-        let from = if b.status == "project" { format!("the project, {}", b.source) } else { "the owner".into() };
-        lines.push(format!("- {}: {} (why: {}; from {from})", b.part, b.line, b.why));
+        let from = if b.status == "project" {
+            format!("the project, {}", b.source)
+        } else {
+            "the owner".into()
+        };
+        lines.push(format!(
+            "- {}: {} (why: {}; from {from})",
+            b.part, b.line, b.why
+        ));
     }
     lines.join("\n")
 }
 
 fn open_prompt(env: &dyn RunEnv, request: &str, brief: &Brief) -> String {
-    let mut p = format!("The plan the owner asks for:\n{}\n\n{}\n", request.trim(), memory_text(env));
+    let mut p = format!(
+        "The plan the owner asks for:\n{}\n\n{}\n",
+        request.trim(),
+        memory_text(env)
+    );
     if *brief != Brief::default() {
-        p.push_str(&format!("\nThe plan's brief so far:\n{}\n", brief_text(brief)));
+        p.push_str(&format!(
+            "\nThe plan's brief so far:\n{}\n",
+            brief_text(brief)
+        ));
     }
     p
 }
@@ -420,18 +490,35 @@ const FOUND_PARTS: &[&str] = &["design", "constraints", "not_doing", "done_when"
 /// A branch found by the plan agent or opened by an answer: settled by the project when its words are proved in the
 /// file it names, else open.
 fn take(iv: &Interviewer, plan_id: i64, s: &mut State, f: Found) -> Result<(), String> {
-    let part = if FOUND_PARTS.contains(&f.part.as_str()) { f.part.clone() } else { "design".to_string() };
-    let topic = if f.topic.is_empty() { f.question.clone() } else { f.topic.clone() };
+    let part = if FOUND_PARTS.contains(&f.part.as_str()) {
+        f.part.clone()
+    } else {
+        "design".to_string()
+    };
+    let topic = if f.topic.is_empty() {
+        f.question.clone()
+    } else {
+        f.topic.clone()
+    };
     if topic.is_empty() && f.answer.is_empty() {
         return Ok(());
     }
-    let question = if f.question.is_empty() { format!("{topic}: what should it be?") } else { f.question.clone() };
+    let question = if f.question.is_empty() {
+        format!("{topic}: what should it be?")
+    } else {
+        f.question.clone()
+    };
     let mut b = Branch {
         id: s.branches.len() + 1,
         part,
         topic,
         question,
-        options: f.options.iter().map(|o| o.trim().to_string()).filter(|o| !o.is_empty()).collect(),
+        options: f
+            .options
+            .iter()
+            .map(|o| o.trim().to_string())
+            .filter(|o| !o.is_empty())
+            .collect(),
         status: "open".into(),
         ..Default::default()
     };
@@ -443,7 +530,10 @@ fn take(iv: &Interviewer, plan_id: i64, s: &mut State, f: Found) -> Result<(), S
                 plan_id,
                 "runner",
                 NOT_PROVEN_EVENT,
-                &format!("not taken from the project ({}): {why}; it stays open", b.topic),
+                &format!(
+                    "not taken from the project ({}): {why}; it stays open",
+                    b.topic
+                ),
                 json!({"branch": b.id, "answer": f.answer, "source": f.source, "quote": f.quote}),
             )?,
         }
@@ -476,26 +566,58 @@ fn settle_by_project(db: &Db, plan_id: i64, b: &mut Branch, f: &Found) -> Result
 /// nothing is kept.
 pub fn start(iv: &Interviewer, plan_id: i64, request: &str) -> Result<Turn, String> {
     let db = iv.db;
-    if get(db, plan_id).map_err(e)?.is_some_and(|(_, s)| s.stage == "agreed") {
-        return Err("The brief of this plan is agreed; a change to it goes through the plan's chat.".into());
+    if get(db, plan_id)
+        .map_err(e)?
+        .is_some_and(|(_, s)| s.stage == "agreed")
+    {
+        return Err(
+            "The brief of this plan is agreed; a change to it goes through the plan's chat.".into(),
+        );
     }
     let plan = db::plan_get(db, plan_id).map_err(e)?;
-    let answer = ask_plan_agent(iv, OPEN_SYSTEM, "Plan: reading the project for the brief", &open_prompt(iv.env, request, &plan.brief))
-        .map_err(|err| format!("The plan agent could not read the project: {err}"))?;
-    let (goal, found) = parse_open(&answer).ok_or("The plan agent's look at the project could not be read; nothing was kept.")?;
+    let answer = ask_plan_agent(
+        iv,
+        OPEN_SYSTEM,
+        "Plan: reading the project for the brief",
+        &open_prompt(iv.env, request, &plan.brief),
+    )
+    .map_err(|err| format!("The plan agent could not read the project: {err}"))?;
+    let (goal, found) = parse_open(&answer)
+        .ok_or("The plan agent's look at the project could not be read; nothing was kept.")?;
     let mut s = State {
-        goal: if goal.is_empty() { request.trim().to_string() } else { goal },
+        goal: if goal.is_empty() {
+            request.trim().to_string()
+        } else {
+            goal
+        },
         stage: "questions".into(),
         ..Default::default()
     };
     save(db, plan_id, Some(request), &s).map_err(e)?;
-    note(db, plan_id, "runner", STARTED_EVENT, &format!("brief interview started: {}", checks::tail(request.trim(), 300)), json!({"request": request}))?;
+    note(
+        db,
+        plan_id,
+        "runner",
+        STARTED_EVENT,
+        &format!(
+            "brief interview started: {}",
+            checks::tail(request.trim(), 300)
+        ),
+        json!({"request": request}),
+    )?;
     for f in found {
         take(iv, plan_id, &mut s, f)?;
     }
     let turn = advance(iv, plan_id, request, &mut s)?;
     save(db, plan_id, None, &s).map_err(e)?;
-    note(db, plan_id, "runner", ANSWER_EVENT, &checks::tail(&turn.words(), 400), json!({"text": turn.words()}))?;
+    note(
+        db,
+        plan_id,
+        "runner",
+        ANSWER_EVENT,
+        &checks::tail(&turn.words(), 400),
+        json!({"text": turn.words()}),
+    )?;
     Ok(turn)
 }
 
@@ -508,8 +630,17 @@ fn advance(iv: &Interviewer, plan_id: i64, request: &str, s: &mut State) -> Resu
         }
         s.branches[i].looked_up = true;
         let b = s.branches[i].clone();
-        let title = format!("Plan: looking up \"{}\" in the project", checks::tail(&b.topic, 60));
-        let looked = ask_plan_agent(iv, LOOKUP_SYSTEM, &title, &lookup_prompt(iv.env, request, s, &b)).and_then(|t| parse_lookup(&t));
+        let title = format!(
+            "Plan: looking up \"{}\" in the project",
+            checks::tail(&b.topic, 60)
+        );
+        let looked = ask_plan_agent(
+            iv,
+            LOOKUP_SYSTEM,
+            &title,
+            &lookup_prompt(iv.env, request, s, &b),
+        )
+        .and_then(|t| parse_lookup(&t));
         let why_asked = match looked {
             Ok(Some(f)) if !f.answer.is_empty() => match proven(iv.env, &f.source, &f.quote) {
                 Ok(()) => {
@@ -522,7 +653,10 @@ fn advance(iv: &Interviewer, plan_id: i64, request: &str, s: &mut State) -> Resu
                         plan_id,
                         "runner",
                         NOT_PROVEN_EVENT,
-                        &format!("not taken from the project ({}): {why}; it is asked", b.topic),
+                        &format!(
+                            "not taken from the project ({}): {why}; it is asked",
+                            b.topic
+                        ),
                         json!({"branch": b.id, "answer": f.answer, "source": f.source, "quote": f.quote}),
                     )?;
                     "its answer from the project could not be proved".to_string()
@@ -531,9 +665,23 @@ fn advance(iv: &Interviewer, plan_id: i64, request: &str, s: &mut State) -> Resu
             Ok(_) => "the project does not answer it".to_string(),
             Err(err) => format!("it could not be looked up ({err})"),
         };
-        note(iv.db, plan_id, "runner", LOOKED_UP_EVENT, &format!("{}: {why_asked}", b.topic), json!({"branch": b.id}))?;
+        note(
+            iv.db,
+            plan_id,
+            "runner",
+            LOOKED_UP_EVENT,
+            &format!("{}: {why_asked}", b.topic),
+            json!({"branch": b.id}),
+        )?;
         let q = question_words(&s.branches[i]);
-        note(iv.db, plan_id, "runner", ASKED_EVENT, &q, json!({"branch": b.id, "text": q}))?;
+        note(
+            iv.db,
+            plan_id,
+            "runner",
+            ASKED_EVENT,
+            &q,
+            json!({"branch": b.id, "text": q}),
+        )?;
         return Ok(Turn::Question(q));
     }
     if s.stage == "questions" {
@@ -556,20 +704,33 @@ fn question_words(b: &Branch) -> String {
 
 /// The brief as the branches settled it.
 fn draft(s: &State) -> Brief {
-    let mut b = Brief { goal: s.goal.clone(), ..Default::default() };
-    for br in s.branches.iter().filter(|b| b.status != "open" && !b.line.is_empty()) {
+    let mut b = Brief {
+        goal: s.goal.clone(),
+        ..Default::default()
+    };
+    for br in s
+        .branches
+        .iter()
+        .filter(|b| b.status != "open" && !b.line.is_empty())
+    {
         match br.part.as_str() {
             "constraints" => b.constraints.push(br.line.clone()),
             "not_doing" => b.not_doing.push(br.line.clone()),
             "done_when" => b.done_when.push(br.line.clone()),
-            _ => b.design.push(Decision { text: br.line.clone(), why: br.why.clone() }),
+            _ => b.design.push(Decision {
+                text: br.line.clone(),
+                why: br.why.clone(),
+            }),
         }
     }
     b
 }
 
 fn next_part(s: &State) -> Option<&'static str> {
-    BRIEF_PARTS.iter().copied().find(|p| !s.agreed.iter().any(|a| a == p))
+    BRIEF_PARTS
+        .iter()
+        .copied()
+        .find(|p| !s.agreed.iter().any(|a| a == p))
 }
 
 fn part_title(part: &str) -> &'static str {
@@ -584,8 +745,21 @@ fn part_title(part: &str) -> &'static str {
 
 fn part_lines(b: &Brief, part: &str) -> Vec<String> {
     match part {
-        "goal" => vec![b.goal.clone()].into_iter().filter(|g| !g.is_empty()).collect(),
-        "design" => b.design.iter().map(|d| if d.why.is_empty() { d.text.clone() } else { format!("{} Why: {}", d.text, d.why) }).collect(),
+        "goal" => vec![b.goal.clone()]
+            .into_iter()
+            .filter(|g| !g.is_empty())
+            .collect(),
+        "design" => b
+            .design
+            .iter()
+            .map(|d| {
+                if d.why.is_empty() {
+                    d.text.clone()
+                } else {
+                    format!("{} Why: {}", d.text, d.why)
+                }
+            })
+            .collect(),
         "constraints" => b.constraints.clone(),
         "not_doing" => b.not_doing.clone(),
         _ => b.done_when.clone(),
@@ -594,9 +768,20 @@ fn part_lines(b: &Brief, part: &str) -> Vec<String> {
 
 /// One part of the brief, shown for the owner's agreement.
 pub fn part_card(s: &State, part: &str) -> String {
-    let n = BRIEF_PARTS.iter().position(|p| *p == part).map_or(0, |i| i + 1);
+    let n = BRIEF_PARTS
+        .iter()
+        .position(|p| *p == part)
+        .map_or(0, |i| i + 1);
     let lines = part_lines(&s.draft, part);
-    let body = if lines.is_empty() { "- (none)".to_string() } else { lines.iter().map(|l| format!("- {l}")).collect::<Vec<_>>().join("\n") };
+    let body = if lines.is_empty() {
+        "- (none)".to_string()
+    } else {
+        lines
+            .iter()
+            .map(|l| format!("- {l}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
     format!(
         "The brief, part {n} of {}: {}\n{body}\nDo you agree with this part, or what should change in it?",
         BRIEF_PARTS.len(),
@@ -622,7 +807,11 @@ pub fn brief_text(b: &Brief) -> String {
 pub fn transcript(db: &Db, plan_id: i64) -> Res<String> {
     let mut lines = Vec::new();
     for ev in db::timeline(db, plan_id, 0)? {
-        let t = ev.data["text"].as_str().unwrap_or(&ev.reason).trim().to_string();
+        let t = ev.data["text"]
+            .as_str()
+            .unwrap_or(&ev.reason)
+            .trim()
+            .to_string();
         match ev.event.as_str() {
             OWNER_EVENT => lines.push(format!("Owner: {t}")),
             ANSWER_EVENT => lines.push(format!("Jagnar: {t}")),
@@ -635,7 +824,9 @@ pub fn transcript(db: &Db, plan_id: i64) -> Res<String> {
 /// What the interview shows now (the open question or the part waiting), with no model asked. None when no interview
 /// was started.
 pub fn current(db: &Db, plan_id: i64) -> Result<Option<Turn>, String> {
-    let Some((_, s)) = get(db, plan_id).map_err(e)? else { return Ok(None) };
+    let Some((_, s)) = get(db, plan_id).map_err(e)? else {
+        return Ok(None);
+    };
     Ok(Some(match s.stage.as_str() {
         "agreed" => Turn::Agreed(brief_text(&s.draft)),
         "agree" => match next_part(&s) {
@@ -654,34 +845,79 @@ pub fn current(db: &Db, plan_id: i64) -> Result<Option<Turn>, String> {
 pub fn say(iv: &Interviewer, plan_id: i64, words: &str) -> Result<Turn, String> {
     let db = iv.db;
     let words = words.trim();
-    let (request, mut s) = get(db, plan_id).map_err(e)?.ok_or("No brief interview was started for this plan.")?;
+    let (request, mut s) = get(db, plan_id)
+        .map_err(e)?
+        .ok_or("No brief interview was started for this plan.")?;
     if s.stage == "agreed" {
-        return Err("The brief of this plan is agreed; a change to it goes through the plan's chat.".into());
+        return Err(
+            "The brief of this plan is agreed; a change to it goes through the plan's chat.".into(),
+        );
     }
     let history = transcript(db, plan_id).map_err(e)?;
-    note(db, plan_id, "owner", OWNER_EVENT, words, json!({"text": words}))?;
+    note(
+        db,
+        plan_id,
+        "owner",
+        OWNER_EVENT,
+        words,
+        json!({"text": words}),
+    )?;
     let turn = match s.branches.iter().position(|b| b.status == "open") {
-        Some(i) if s.stage == "questions" => answer_question(iv, plan_id, &request, &mut s, i, &history, words)?,
+        Some(i) if s.stage == "questions" => {
+            answer_question(iv, plan_id, &request, &mut s, i, &history, words)?
+        }
         // Nothing open and no part shown yet: the first part is shown, the words are not read as agreeing to it.
         None if s.stage == "questions" => advance(iv, plan_id, &request, &mut s)?,
         _ => answer_part(iv, plan_id, &mut s, &history, words)?,
     };
     save(db, plan_id, None, &s).map_err(e)?;
-    note(db, plan_id, "runner", ANSWER_EVENT, &checks::tail(&turn.words(), 400), json!({"text": turn.words()}))?;
+    note(
+        db,
+        plan_id,
+        "runner",
+        ANSWER_EVENT,
+        &checks::tail(&turn.words(), 400),
+        json!({"text": turn.words()}),
+    )?;
     Ok(turn)
 }
 
-fn read(iv: &Interviewer, plan_id: i64, system: &str, title: &str, prompt: &str, meanings: &[&str]) -> Result<Option<Reading>, String> {
-    let (by, reading) = match super::handover::ask_small(iv.env, iv.setup, iv.reader, system, title, prompt) {
-        Ok((by, t, _)) => (by, parse_reading(&t, meanings)),
-        Err(err) => (format!("no model ({err})"), None),
-    };
-    let said = reading.as_ref().map_or("could not be read".to_string(), |r| r.meaning.clone());
-    note(iv.db, plan_id, "runner", READ_EVENT, &format!("the owner's words read as {said} (by {by})"), json!({"by": by, "meaning": reading.as_ref().map(|r| r.meaning.clone())}))?;
+fn read(
+    iv: &Interviewer,
+    plan_id: i64,
+    system: &str,
+    title: &str,
+    prompt: &str,
+    meanings: &[&str],
+) -> Result<Option<Reading>, String> {
+    let (by, reading) =
+        match super::handover::ask_small(iv.env, iv.setup, iv.reader, system, title, prompt) {
+            Ok((by, t, _)) => (by, parse_reading(&t, meanings)),
+            Err(err) => (format!("no model ({err})"), None),
+        };
+    let said = reading
+        .as_ref()
+        .map_or("could not be read".to_string(), |r| r.meaning.clone());
+    note(
+        iv.db,
+        plan_id,
+        "runner",
+        READ_EVENT,
+        &format!("the owner's words read as {said} (by {by})"),
+        json!({"by": by, "meaning": reading.as_ref().map(|r| r.meaning.clone())}),
+    )?;
     Ok(reading)
 }
 
-fn answer_question(iv: &Interviewer, plan_id: i64, request: &str, s: &mut State, i: usize, history: &str, words: &str) -> Result<Turn, String> {
+fn answer_question(
+    iv: &Interviewer,
+    plan_id: i64,
+    request: &str,
+    s: &mut State,
+    i: usize,
+    history: &str,
+    words: &str,
+) -> Result<Turn, String> {
     let b = s.branches[i].clone();
     let mut p = format!(
         "The plan:\n{}\n\nSettled so far:\n{}\n\nThe open question ({}, about {}):\n{}\n",
@@ -695,14 +931,25 @@ fn answer_question(iv: &Interviewer, plan_id: i64, request: &str, s: &mut State,
         p.push_str(&format!("\nThe interview so far:\n{}\n", history.trim()));
     }
     p.push_str(&format!("\nThe owner's reply:\n{words}\n"));
-    let reading = read(iv, plan_id, READER_SYSTEM, "Plan: reading your answer for the brief", &p, &["answer", "talk", "unclear"])?;
+    let reading = read(
+        iv,
+        plan_id,
+        READER_SYSTEM,
+        "Plan: reading your answer for the brief",
+        &p,
+        &["answer", "talk", "unclear"],
+    )?;
     let q = question_words(&b);
     Ok(match reading {
         Some(r) if r.meaning == "answer" && !r.line.is_empty() => {
             let br = &mut s.branches[i];
             br.status = "owner".into();
             br.line = r.line.clone();
-            br.why = if r.why.is_empty() { format!("the owner's answer: \"{}\"", checks::tail(words, 300)) } else { r.why.clone() };
+            br.why = if r.why.is_empty() {
+                format!("the owner's answer: \"{}\"", checks::tail(words, 300))
+            } else {
+                r.why.clone()
+            };
             note(
                 iv.db,
                 plan_id,
@@ -716,25 +963,53 @@ fn answer_question(iv: &Interviewer, plan_id: i64, request: &str, s: &mut State,
             }
             advance(iv, plan_id, request, s)?
         }
-        Some(r) if r.meaning == "talk" && !r.answer.is_empty() => Turn::Talk(format!("{}\n\nStill open: {q}", checks::tail(&r.answer, 4000))),
+        Some(r) if r.meaning == "talk" && !r.answer.is_empty() => Turn::Talk(format!(
+            "{}\n\nStill open: {q}",
+            checks::tail(&r.answer, 4000)
+        )),
         Some(r) if !r.plainer.is_empty() => Turn::Ask(r.plainer),
         _ => Turn::Ask(format!("I could not read that as an answer. {q}")),
     })
 }
 
-fn answer_part(iv: &Interviewer, plan_id: i64, s: &mut State, history: &str, words: &str) -> Result<Turn, String> {
-    let Some(part) = next_part(s) else { return agree(iv.db, plan_id, s) };
+fn answer_part(
+    iv: &Interviewer,
+    plan_id: i64,
+    s: &mut State,
+    history: &str,
+    words: &str,
+) -> Result<Turn, String> {
+    let Some(part) = next_part(s) else {
+        return agree(iv.db, plan_id, s);
+    };
     let card = part_card(s, part);
-    let mut p = format!("The brief as it stands:\n{}\n\nThe part shown for agreement:\n{card}\n", brief_text(&s.draft));
+    let mut p = format!(
+        "The brief as it stands:\n{}\n\nThe part shown for agreement:\n{card}\n",
+        brief_text(&s.draft)
+    );
     if !history.trim().is_empty() {
         p.push_str(&format!("\nThe interview so far:\n{}\n", history.trim()));
     }
     p.push_str(&format!("\nThe owner's reply:\n{words}\n"));
-    let reading = read(iv, plan_id, PART_SYSTEM, "Plan: reading your reply about the brief", &p, &["confirm", "change", "talk", "unclear"])?;
+    let reading = read(
+        iv,
+        plan_id,
+        PART_SYSTEM,
+        "Plan: reading your reply about the brief",
+        &p,
+        &["confirm", "change", "talk", "unclear"],
+    )?;
     Ok(match reading {
         Some(r) if r.meaning == "confirm" => {
             s.agreed.push(part.to_string());
-            note(iv.db, plan_id, "owner", PART_AGREED_EVENT, &format!("brief part agreed: {}", part_title(part)), json!({"part": part}))?;
+            note(
+                iv.db,
+                plan_id,
+                "owner",
+                PART_AGREED_EVENT,
+                &format!("brief part agreed: {}", part_title(part)),
+                json!({"part": part}),
+            )?;
             match next_part(s) {
                 Some(next) => Turn::Part(part_card(s, next)),
                 None => agree(iv.db, plan_id, s)?,
@@ -743,10 +1018,23 @@ fn answer_part(iv: &Interviewer, plan_id: i64, s: &mut State, history: &str, wor
         Some(r) if r.meaning == "change" && !(part == "goal" && r.lines.is_empty()) => {
             set_part(&mut s.draft, part, r.lines, words);
             let shown = part_lines(&s.draft, part);
-            note(iv.db, plan_id, "owner", PART_CHANGED_EVENT, &format!("brief part changed: {}: {}", part_title(part), shown.join("; ")), json!({"part": part, "lines": shown}))?;
+            note(
+                iv.db,
+                plan_id,
+                "owner",
+                PART_CHANGED_EVENT,
+                &format!(
+                    "brief part changed: {}: {}",
+                    part_title(part),
+                    shown.join("; ")
+                ),
+                json!({"part": part, "lines": shown}),
+            )?;
             Turn::Part(part_card(s, part))
         }
-        Some(r) if r.meaning == "talk" && !r.answer.is_empty() => Turn::Talk(format!("{}\n\n{card}", checks::tail(&r.answer, 4000))),
+        Some(r) if r.meaning == "talk" && !r.answer.is_empty() => {
+            Turn::Talk(format!("{}\n\n{card}", checks::tail(&r.answer, 4000)))
+        }
         Some(r) if !r.plainer.is_empty() => Turn::Ask(r.plainer),
         _ => Turn::Ask(format!("I could not read that. {card}")),
     })
@@ -761,7 +1049,11 @@ fn set_part(b: &mut Brief, part: &str, lines: Vec<Decision>, words: &str) {
                 .iter()
                 .map(|d| Decision {
                     text: d.text.clone(),
-                    why: if d.why.is_empty() { format!("the owner's words: \"{}\"", checks::tail(words, 300)) } else { d.why.clone() },
+                    why: if d.why.is_empty() {
+                        format!("the owner's words: \"{}\"", checks::tail(words, 300))
+                    } else {
+                        d.why.clone()
+                    },
                 })
                 .collect()
         }
@@ -776,7 +1068,14 @@ fn agree(db: &Db, plan_id: i64, s: &mut State) -> Result<Turn, String> {
     s.stage = "agreed".into();
     db::plan_set_brief(db, plan_id, &s.draft).map_err(e)?;
     let t = brief_text(&s.draft);
-    note(db, plan_id, "owner", AGREED_EVENT, "the owner agreed the brief", json!({"brief": s.draft, "text": t}))?;
+    note(
+        db,
+        plan_id,
+        "owner",
+        AGREED_EVENT,
+        "the owner agreed the brief",
+        json!({"brief": s.draft, "text": t}),
+    )?;
     Ok(Turn::Agreed(t))
 }
 
@@ -784,7 +1083,9 @@ fn agree(db: &Db, plan_id: i64, s: &mut State) -> Result<Turn, String> {
 /// checks the runner runs itself), written within the agreed brief. Before the brief is agreed there is nothing to
 /// write steps from.
 pub fn steps_prompt(db: &Db, plan_id: i64, models: &[AgentModel]) -> Result<String, String> {
-    let (request, s) = get(db, plan_id).map_err(e)?.ok_or("No brief interview was started for this plan.")?;
+    let (request, s) = get(db, plan_id)
+        .map_err(e)?
+        .ok_or("No brief interview was started for this plan.")?;
     if s.stage != "agreed" {
         return Err("The brief is not agreed yet; the steps are written after it.".into());
     }

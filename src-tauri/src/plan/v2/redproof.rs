@@ -8,7 +8,7 @@
 //! their tests inside (`#[cfg(test)]`) get the old code with the new tests. Steps that change no code skip this.
 
 use super::baseline::per_test;
-use super::checks::{hide, tail, Env};
+use super::checks::{Env, hide, tail};
 use super::db::{self, Res};
 use crate::store::Db;
 use regex::Regex;
@@ -27,7 +27,11 @@ pub struct Changed {
 
 impl From<&crate::snapshots::Change> for Changed {
     fn from(c: &crate::snapshots::Change) -> Self {
-        Changed { path: c.path.clone(), kind: c.kind.to_string(), diff: c.diff.clone() }
+        Changed {
+            path: c.path.clone(),
+            kind: c.kind.to_string(),
+            diff: c.diff.clone(),
+        }
     }
 }
 
@@ -53,7 +57,12 @@ pub struct RedProof {
 
 impl RedProof {
     fn new(status: &'static str, reason: impl Into<String>) -> RedProof {
-        RedProof { status, reason: reason.into(), tests: Vec::new(), before_tail: String::new() }
+        RedProof {
+            status,
+            reason: reason.into(),
+            tests: Vec::new(),
+            before_tail: String::new(),
+        }
     }
     /// Whether the step may be done as far as the red proof goes. `no_tests` passes unless the step must bring
     /// tests (a bug fix, a step whose checks name tests): the caller says.
@@ -67,12 +76,22 @@ impl RedProof {
 }
 
 const CODE_EXT: &[&str] = &[
-    "rs", "ts", "tsx", "js", "jsx", "mjs", "cjs", "vue", "svelte", "php", "py", "go", "dart", "cs", "java", "kt",
-    "kts", "swift", "rb", "c", "h", "cc", "cpp", "hpp", "m", "mm", "scala", "ex", "exs", "lua",
+    "rs", "ts", "tsx", "js", "jsx", "mjs", "cjs", "vue", "svelte", "php", "py", "go", "dart", "cs",
+    "java", "kt", "kts", "swift", "rb", "c", "h", "cc", "cpp", "hpp", "m", "mm", "scala", "ex",
+    "exs", "lua",
 ];
 
 /// Folders linked into the copy rather than copied (dependencies and build caches).
-const LINKED: &[&str] = &["node_modules", "vendor", "target", ".venv", "venv", ".dart_tool", "Pods", ".gradle"];
+const LINKED: &[&str] = &[
+    "node_modules",
+    "vendor",
+    "target",
+    ".venv",
+    "venv",
+    ".dart_tool",
+    "Pods",
+    ".gradle",
+];
 /// Folders left out of the copy.
 const LEFT_OUT: &[&str] = &[".git", "dist", "build", ".jagnar"];
 
@@ -128,7 +147,11 @@ fn short_name(name: &str) -> String {
     let n = name.split(['[', '(']).next().unwrap_or(name).trim();
     let n = n.rsplit(" > ").next().unwrap_or(n);
     let n = n.rsplit("::").next().unwrap_or(n);
-    let n = if n.contains(' ') { n } else { n.rsplit('.').next().unwrap_or(n) };
+    let n = if n.contains(' ') {
+        n
+    } else {
+        n.rsplit('.').next().unwrap_or(n)
+    };
     n.trim().to_string()
 }
 
@@ -157,7 +180,9 @@ impl TempCopy {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        TempCopy(std::env::temp_dir().join(format!("jagnar-redproof-{}-{nanos}", std::process::id())))
+        TempCopy(
+            std::env::temp_dir().join(format!("jagnar-redproof-{}-{nanos}", std::process::id())),
+        )
     }
 }
 
@@ -224,11 +249,7 @@ fn link_any(target: &Path, dst: &Path) {
 
 /// Puts the code the step changed back as it was before the step, in the copy. `before(path)` gives the file's
 /// content at the return point (Ok(None): it was not there).
-fn put_back(
-    copy: &Path,
-    changes: &[Changed],
-    before: Before,
-) -> Result<(), String> {
+fn put_back(copy: &Path, changes: &[Changed], before: Before) -> Result<(), String> {
     for c in changes {
         if !is_code(&c.path) || is_test_file(&c.path) {
             continue;
@@ -242,7 +263,10 @@ fn put_back(
                 continue;
             }
             // Rust with its tests inside: the old code with the new tests.
-            (Some(old), "rs") => match now_text.as_deref().and_then(|t| rust_test_part(t).map(|i| &t[i..])) {
+            (Some(old), "rs") => match now_text
+                .as_deref()
+                .and_then(|t| rust_test_part(t).map(|i| &t[i..]))
+            {
                 Some(tests) => {
                     let old = String::from_utf8_lossy(&old).to_string();
                     let code = &old[..rust_test_part(&old).unwrap_or(old.len())];
@@ -269,13 +293,11 @@ fn run(dir: &Path, command: &str, env: &Env) -> (bool, String) {
 
 /// The red proof of one step. `changes`: what the step changed (from its return point); `before`: a file's content
 /// at the return point; `command`: the project's test command.
-pub fn prove(
-    env: &Env,
-    changes: &[Changed],
-    before: Before,
-    command: &str,
-) -> RedProof {
-    let code: Vec<&Changed> = changes.iter().filter(|c| is_code(&c.path) && !is_test_file(&c.path)).collect();
+pub fn prove(env: &Env, changes: &[Changed], before: Before, command: &str) -> RedProof {
+    let code: Vec<&Changed> = changes
+        .iter()
+        .filter(|c| is_code(&c.path) && !is_test_file(&c.path))
+        .collect();
     let tests: Vec<&Changed> = changes.iter().filter(|c| is_test_file(&c.path)).collect();
     // Test changes: test files, and the test part of Rust files with their tests inside.
     let mut test_added = String::new();
@@ -313,7 +335,10 @@ pub fn prove(
         return RedProof::new("not_run", format!("could not copy the project: {e}"));
     }
     if let Err(e) = put_back(&copy, changes, before) {
-        return RedProof::new("not_run", format!("could not put the code from before the step back: {e}"));
+        return RedProof::new(
+            "not_run",
+            format!("could not put the code from before the step back: {e}"),
+        );
     }
     let (before_ok, before_out) = run(&copy, command, env);
     let (now_ok, now_out) = run(&env.root, command, env);
@@ -329,8 +354,12 @@ pub fn prove(
             _ => "refused",
         };
         proof.reason = match (before_ok, now_ok) {
-            (false, true) => "the tests fail on the code from before the step and pass now (by exit code)".into(),
-            (true, _) => "the tests pass on the code from before the step too: they prove nothing".into(),
+            (false, true) => {
+                "the tests fail on the code from before the step and pass now (by exit code)".into()
+            }
+            (true, _) => {
+                "the tests pass on the code from before the step too: they prove nothing".into()
+            }
             (false, false) => "the tests do not pass now".into(),
         };
         return proof;
@@ -338,7 +367,11 @@ pub fn prove(
     let mut both = Vec::new();
     let mut not_now = Vec::new();
     for name in mine {
-        let t = TestProof { before: b.get(&name).copied(), now: n.get(&name).copied(), name };
+        let t = TestProof {
+            before: b.get(&name).copied(),
+            now: n.get(&name).copied(),
+            name,
+        };
         // Red before: failed, or did not run because the old code did not build.
         let red = t.before == Some(false) || (t.before.is_none() && !before_ok);
         if !red {
@@ -350,12 +383,18 @@ pub fn prove(
     }
     if !both.is_empty() {
         proof.status = "refused";
-        proof.reason = format!("passes on the code from before the step too, so it proves nothing: {}", both.join(", "));
+        proof.reason = format!(
+            "passes on the code from before the step too, so it proves nothing: {}",
+            both.join(", ")
+        );
     } else if !not_now.is_empty() {
         proof.status = "refused";
         proof.reason = format!("does not pass now: {}", not_now.join(", "));
     } else {
-        proof.reason = format!("{} test(s) fail before the step and pass now", proof.tests.len());
+        proof.reason = format!(
+            "{} test(s) fail before the step and pass now",
+            proof.tests.len()
+        );
     }
     proof
 }
@@ -385,14 +424,23 @@ pub fn prove_step(
         "tests": proof.tests.iter().map(|t| json!({"name": t.name, "before": t.before, "now": t.now})).collect::<Vec<_>>(),
         "before_tail": tail(&proof.before_tail, 600),
     });
-    db::timeline_add(db, plan_id, Some(run_id), Some(step_id), "runner", event, &proof.reason, &data)?;
+    db::timeline_add(
+        db,
+        plan_id,
+        Some(run_id),
+        Some(step_id),
+        "runner",
+        event,
+        &proof.reason,
+        &data,
+    )?;
     Ok(proof)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plan::v2::db::{plan_open, step_add, timeline, NewStep};
+    use crate::plan::v2::db::{NewStep, plan_open, step_add, timeline};
     use std::fs;
 
     fn write(root: &Path, rel: &str, text: &str) {
@@ -402,7 +450,11 @@ mod tests {
     }
 
     fn changed(path: &str, kind: &str, before: &str, after: &str) -> Changed {
-        Changed { path: path.into(), kind: kind.into(), diff: crate::snapshots::unified(path, before, after) }
+        Changed {
+            path: path.into(),
+            kind: kind.into(),
+            diff: crate::snapshots::unified(path, before, after),
+        }
     }
 
     /// A fake test runner in shell: `src/lib.py` holds the code (shell variables), `tests/*.test.py` the tests;
@@ -411,10 +463,18 @@ mod tests {
 
     #[test]
     fn names_and_kinds() {
-        assert!(is_test_file("tests/a.rs") && is_test_file("src/a.test.ts") && is_test_file("pkg/x_test.go"));
+        assert!(
+            is_test_file("tests/a.rs")
+                && is_test_file("src/a.test.ts")
+                && is_test_file("pkg/x_test.go")
+        );
         assert!(is_test_file("tests/test_cart.py") && is_test_file("Shop.Tests/CartTests.cs"));
         assert!(is_test_file("src/snapshots/tests.rs") && is_test_file("tests/CartTest.php"));
-        assert!(!is_test_file("src/cart.rs") && !is_test_file("README.md") && !is_test_file("tests/data.json"));
+        assert!(
+            !is_test_file("src/cart.rs")
+                && !is_test_file("README.md")
+                && !is_test_file("tests/data.json")
+        );
         assert!(is_code("src/a.php") && !is_code("docs/a.md") && !is_code("config.toml"));
         assert_eq!(short_name("a::tests::one"), "one");
         assert_eq!(short_name("src/c.test.ts > math > divides"), "divides");
@@ -428,10 +488,20 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let env = Env::new(dir.path());
         let none = |_: &str| Ok(None);
-        let p = prove(&env, &[changed("README.md", "changed", "a\n", "b\n")], &none, "true");
+        let p = prove(
+            &env,
+            &[changed("README.md", "changed", "a\n", "b\n")],
+            &none,
+            "true",
+        );
         assert_eq!(p.status, "skipped");
         assert!(p.passes(true));
-        let p = prove(&env, &[changed("src/a.py", "changed", "x = 1\n", "x = 2\n")], &none, "true");
+        let p = prove(
+            &env,
+            &[changed("src/a.py", "changed", "x = 1\n", "x = 2\n")],
+            &none,
+            "true",
+        );
         assert_eq!(p.status, "no_tests");
         assert!(p.passes(false) && !p.passes(true));
     }
@@ -458,9 +528,19 @@ mod tests {
         let (dir, changes) = project("TOTAL=3\n", "TOTAL=4\n", test);
         let p = prove(&Env::new(dir.path()), &changes, &old_code, RUNNER);
         assert_eq!(p.status, "proved", "{p:?}");
-        assert_eq!(p.tests, vec![TestProof { name: "cart::total_adds_tax".into(), before: Some(false), now: Some(true) }]);
+        assert_eq!(
+            p.tests,
+            vec![TestProof {
+                name: "cart::total_adds_tax".into(),
+                before: Some(false),
+                now: Some(true)
+            }]
+        );
         // The project itself is untouched, and its linked folder is still there.
-        assert_eq!(fs::read_to_string(dir.path().join("src/lib.py")).unwrap(), "TOTAL=4\n");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("src/lib.py")).unwrap(),
+            "TOTAL=4\n"
+        );
         assert!(dir.path().join("node_modules/dep").is_dir());
     }
 
@@ -470,7 +550,11 @@ mod tests {
         let (dir, changes) = project("TOTAL=3\n", "TOTAL=4\n", test);
         let p = prove(&Env::new(dir.path()), &changes, &old_code, RUNNER);
         assert_eq!(p.status, "refused");
-        assert!(p.reason.contains("proves nothing") && p.reason.contains("cart::always_true"), "{}", p.reason);
+        assert!(
+            p.reason.contains("proves nothing") && p.reason.contains("cart::always_true"),
+            "{}",
+            p.reason
+        );
         assert!(!p.passes(false));
     }
 
@@ -479,9 +563,15 @@ mod tests {
         // A runner that prints no names: exit code only.
         let test = ". ./src/lib.py; [ \"$TOTAL\" = 4 ] || f=1\n";
         let (dir, changes) = project("TOTAL=3\n", "TOTAL=4\n", test);
-        assert_eq!(prove(&Env::new(dir.path()), &changes, &old_code, RUNNER).status, "proved");
+        assert_eq!(
+            prove(&Env::new(dir.path()), &changes, &old_code, RUNNER).status,
+            "proved"
+        );
         let (dir, changes) = project("TOTAL=3\n", "TOTAL=4\n", "true\n");
-        assert_eq!(prove(&Env::new(dir.path()), &changes, &old_code, RUNNER).status, "refused");
+        assert_eq!(
+            prove(&Env::new(dir.path()), &changes, &old_code, RUNNER).status,
+            "refused"
+        );
     }
 
     #[test]
@@ -504,7 +594,16 @@ mod tests {
     fn a_code_file_not_kept_means_not_run_and_the_timeline_says_so() {
         let db = Db::open_in_memory().unwrap();
         let pl = plan_open(&db, "proj", "PLAN.md", "Plan").unwrap();
-        let s = step_add(&db, pl.id, &NewStep { number: "1".into(), title: "One".into(), ..Default::default() }).unwrap();
+        let s = step_add(
+            &db,
+            pl.id,
+            &NewStep {
+                number: "1".into(),
+                title: "One".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let dir = tempfile::tempdir().unwrap();
         write(dir.path(), "src/a.py", "x = 2\n");
         write(dir.path(), "tests/test_a.py", "def test_x(): pass\n");
@@ -512,7 +611,17 @@ mod tests {
             changed("src/a.py", "changed", "x = 1\n", "x = 2\n"),
             changed("tests/test_a.py", "added", "", "def test_x(): pass\n"),
         ];
-        let p = prove_step(&db, pl.id, "r1", s.id, &Env::new(dir.path()), "no-such-snapshot", &changes, "true").unwrap();
+        let p = prove_step(
+            &db,
+            pl.id,
+            "r1",
+            s.id,
+            &Env::new(dir.path()),
+            "no-such-snapshot",
+            &changes,
+            "true",
+        )
+        .unwrap();
         assert_eq!(p.status, "not_run");
         let ev = timeline(&db, pl.id, 0).unwrap();
         assert_eq!(ev[0].event, "red_proof_not_run");
@@ -522,7 +631,16 @@ mod tests {
     fn against_a_real_snapshot() {
         let db = Db::open_in_memory().unwrap();
         let pl = plan_open(&db, "proj", "PLAN.md", "Plan").unwrap();
-        let s = step_add(&db, pl.id, &NewStep { number: "1".into(), title: "One".into(), ..Default::default() }).unwrap();
+        let s = step_add(
+            &db,
+            pl.id,
+            &NewStep {
+                number: "1".into(),
+                title: "One".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let dir = tempfile::tempdir().unwrap();
         write(dir.path(), "src/lib.py", "TOTAL=3\n");
         let taken = crate::snapshots::take(dir.path(), &[]).unwrap();
@@ -533,8 +651,21 @@ mod tests {
         let ch = crate::snapshots::changes(dir.path(), &taken.id, &[], false, &|_| false).unwrap();
         let changes: Vec<Changed> = ch.changes.iter().map(Changed::from).collect();
         assert_eq!(changes.len(), 2, "{changes:?}");
-        let p = prove_step(&db, pl.id, "r1", s.id, &Env::new(dir.path()), &taken.id, &changes, RUNNER).unwrap();
+        let p = prove_step(
+            &db,
+            pl.id,
+            "r1",
+            s.id,
+            &Env::new(dir.path()),
+            &taken.id,
+            &changes,
+            RUNNER,
+        )
+        .unwrap();
         assert_eq!(p.status, "proved", "{p:?}");
-        assert_eq!(timeline(&db, pl.id, 0).unwrap()[0].event, "red_proof_passed");
+        assert_eq!(
+            timeline(&db, pl.id, 0).unwrap()[0].event,
+            "red_proof_passed"
+        );
     }
 }

@@ -6,13 +6,13 @@
 //! test or issue that fails is the step's fault, and a test that already failed at the start is **known**: it is
 //! never blamed on a step and is listed in the end report.
 
-use super::checks::{hide, tail, Env};
+use super::checks::{Env, hide, tail};
 use super::db::{self, Res};
-use super::testcount::{self, plain, Count};
-use crate::store::{now, Db};
+use super::testcount::{self, Count, plain};
+use crate::store::{Db, now};
 use regex::Regex;
 use rusqlite::params;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
@@ -45,7 +45,9 @@ impl Snapshot {
         self.items.values().filter(|ok| **ok).count()
     }
     fn failed_count(&self) -> Option<u64> {
-        self.count.map(|c| c.failed).or_else(|| (!self.items.is_empty()).then(|| self.failing().count() as u64))
+        self.count
+            .map(|c| c.failed)
+            .or_else(|| (!self.items.is_empty()).then(|| self.failing().count() as u64))
     }
 }
 
@@ -77,15 +79,20 @@ fn re(s: &str) -> Regex {
 pub fn per_test(output: &str) -> BTreeMap<String, bool> {
     static CARGO: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^test (.+?) \.\.\. (ok|FAILED)\s*$"));
     static GO: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^\s*--- (PASS|FAIL): (\S+)"));
-    static PYTEST_V: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^(\S+::\S+) (PASSED|FAILED|ERROR)\b"));
+    static PYTEST_V: LazyLock<Regex> =
+        LazyLock::new(|| re(r"(?m)^(\S+::\S+) (PASSED|FAILED|ERROR)\b"));
     static PYTEST_S: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^(FAILED|ERROR) (\S+::\S+)"));
     static JS: LazyLock<Regex> =
         LazyLock::new(|| re(r"(?m)^\s*(✓|√|✔|✕|×|✗)\s+(.+?)(?:\s+\(?\d+(?:\.\d+)?\s*m?s\)?)?\s*$"));
     static VITEST_FAIL: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^\s*FAIL\s+(\S+ > .+?)\s*$"));
     static PHPUNIT: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^\d+\) ([\w\\]+::\w+)"));
-    static DOTNET: LazyLock<Regex> =
-        LazyLock::new(|| re(r"(?m)^\s*(Passed|Failed|passed|failed) ([\w.]+(?:\([^)]*\))?)(?:\s+\[[^\]]*\]|\s+\(\d+\s*m?s\))?\s*$"));
-    static FLUTTER: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^\d\d:\d\d \+\d+(?: ~\d+)?(?: -\d+)?: (.+?)\s*$"));
+    static DOTNET: LazyLock<Regex> = LazyLock::new(|| {
+        re(
+            r"(?m)^\s*(Passed|Failed|passed|failed) ([\w.]+(?:\([^)]*\))?)(?:\s+\[[^\]]*\]|\s+\(\d+\s*m?s\))?\s*$",
+        )
+    });
+    static FLUTTER: LazyLock<Regex> =
+        LazyLock::new(|| re(r"(?m)^\d\d:\d\d \+\d+(?: ~\d+)?(?: -\d+)?: (.+?)\s*$"));
 
     let o = plain(output);
     let mut m: BTreeMap<String, bool> = BTreeMap::new();
@@ -120,7 +127,10 @@ pub fn per_test(output: &str) -> BTreeMap<String, bool> {
     }
     for c in FLUTTER.captures_iter(&o) {
         let line = c[1].trim();
-        if line.starts_with("loading ") || line.starts_with("All tests passed") || line.starts_with("Some tests failed") {
+        if line.starts_with("loading ")
+            || line.starts_with("All tests passed")
+            || line.starts_with("Some tests failed")
+        {
             continue;
         }
         match line.strip_suffix("[E]") {
@@ -139,39 +149,56 @@ pub fn probes(db: &Db, plan_id: i64, root: &std::path::Path) -> Res<Vec<Probe>> 
         if c.kind == "tests" {
             let command = c.spec["command"].as_str().unwrap_or("").trim().to_string();
             if !command.is_empty() && !out.iter().any(|p| p.command == command) {
-                out.push(Probe { kind: "tests".into(), command });
+                out.push(Probe {
+                    kind: "tests".into(),
+                    command,
+                });
             }
         }
     }
     if out.is_empty() {
-        let command = crate::projects::detect(root).settings.test_command.trim().to_string();
+        let command = crate::projects::detect(root)
+            .settings
+            .test_command
+            .trim()
+            .to_string();
         if !command.is_empty() {
-            out.push(Probe { kind: "tests".into(), command });
+            out.push(Probe {
+                kind: "tests".into(),
+                command,
+            });
         }
     }
     for command in super::static_scan::commands(root) {
-        out.push(Probe { kind: "static".into(), command });
+        out.push(Probe {
+            kind: "static".into(),
+            command,
+        });
     }
     Ok(out)
 }
 
 /// Runs one probe in the project (or its copy).
 pub fn take(probe: &Probe, env: &Env) -> Snapshot {
-    let (exit_ok, output) = match crate::checks::run_with_env(&env.root, &probe.command, env.timeout, &env.vars) {
-        Ok(r) => {
-            let mut out = r.output;
-            if r.timed_out {
-                out.push_str("\n(timed out)");
+    let (exit_ok, output) =
+        match crate::checks::run_with_env(&env.root, &probe.command, env.timeout, &env.vars) {
+            Ok(r) => {
+                let mut out = r.output;
+                if r.timed_out {
+                    out.push_str("\n(timed out)");
+                }
+                (r.ok && !r.timed_out, out)
             }
-            (r.ok && !r.timed_out, out)
-        }
-        Err(e) => (false, format!("could not run `{}`: {e}", probe.command)),
-    };
+            Err(e) => (false, format!("could not run `{}`: {e}", probe.command)),
+        };
     let output = hide(&output, &env.vars);
     let (count, items) = if probe.kind == "static" {
         (None, super::static_scan::issues(&output, &env.root))
     } else {
-        (testcount::count(&probe.command, &output).map(|(_, c)| c), per_test(&output))
+        (
+            testcount::count(&probe.command, &output).map(|(_, c)| c),
+            per_test(&output),
+        )
     };
     Snapshot {
         kind: probe.kind.clone(),
@@ -222,7 +249,10 @@ pub fn load(db: &Db, run_id: &str) -> Res<Vec<Snapshot>> {
             kind: r.get(0)?,
             command: r.get(1)?,
             exit_ok: r.get(2)?,
-            count: ran.map(|ran| Count { ran: ran as u64, failed: failed.unwrap_or(0) as u64 }),
+            count: ran.map(|ran| Count {
+                ran: ran as u64,
+                failed: failed.unwrap_or(0) as u64,
+            }),
             items: serde_json::from_str(&items).unwrap_or_default(),
             tail: r.get(6)?,
         })
@@ -233,7 +263,10 @@ pub fn load(db: &Db, run_id: &str) -> Res<Vec<Snapshot>> {
 /// Before step 1: runs every probe once, keeps the results and writes one timeline line naming what already
 /// fails (known, never blamed).
 pub fn clean_start(db: &Db, plan_id: i64, run_id: &str, env: &Env) -> Res<Vec<Snapshot>> {
-    let snaps: Vec<Snapshot> = probes(db, plan_id, &env.root)?.iter().map(|p| take(p, env)).collect();
+    let snaps: Vec<Snapshot> = probes(db, plan_id, &env.root)?
+        .iter()
+        .map(|p| take(p, env))
+        .collect();
     record(db, plan_id, run_id, &snaps)?;
     let known: Vec<&String> = snaps.iter().flat_map(|s| s.failing()).collect();
     let reason = if snaps.is_empty() {
@@ -251,7 +284,16 @@ pub fn clean_start(db: &Db, plan_id: i64, run_id: &str, env: &Env) -> Res<Vec<Sn
         })).collect::<Vec<Value>>(),
         "known": known,
     });
-    db::timeline_add(db, plan_id, Some(run_id), None, "runner", "clean_start", &reason, &data)?;
+    db::timeline_add(
+        db,
+        plan_id,
+        Some(run_id),
+        None,
+        "runner",
+        "clean_start",
+        &reason,
+        &data,
+    )?;
     Ok(snaps)
 }
 
@@ -287,14 +329,23 @@ pub fn compare(start: &Snapshot, now: &Snapshot) -> Compare {
         match (start.failed_count(), now.failed_count()) {
             (a, Some(b)) if b > a.unwrap_or(0) => {
                 more_failing = true;
-                c.notes.push(format!("{b} failing now, {} at the clean start", a.unwrap_or(0)));
+                c.notes.push(format!(
+                    "{b} failing now, {} at the clean start",
+                    a.unwrap_or(0)
+                ));
             }
             (_, None) if !now.exit_ok && start.exit_ok => {
                 more_failing = true;
-                c.notes.push("passed at the clean start, fails now (no test names or count could be read)".into());
+                c.notes.push(
+                    "passed at the clean start, fails now (no test names or count could be read)"
+                        .into(),
+                );
             }
             (_, None) if !now.exit_ok => {
-                c.notes.push("failed at the clean start too (count not read); not blamed on this step".into());
+                c.notes.push(
+                    "failed at the clean start too (count not read); not blamed on this step"
+                        .into(),
+                );
             }
             _ => {}
         }
@@ -304,10 +355,14 @@ pub fn compare(start: &Snapshot, now: &Snapshot) -> Compare {
         && b.ran == 0
     {
         more_failing = true;
-        c.notes.push(format!("0 tests ran now, {} at the clean start", a.ran));
+        c.notes
+            .push(format!("0 tests ran now, {} at the clean start", a.ran));
     }
     if gone_fails {
-        c.notes.push(format!("{} passing test(s) from the clean start no longer run", c.gone.len()));
+        c.notes.push(format!(
+            "{} passing test(s) from the clean start no longer run",
+            c.gone.len()
+        ));
     }
     c.ok = !blamed && !more_failing && !gone_fails;
     c
@@ -340,11 +395,30 @@ pub fn check_step(db: &Db, plan_id: i64, run_id: &str, step_id: i64, env: &Env) 
 }
 
 /// Runs the clean start's commands of one kind (`tests`, or `static` for stage c) again and compares them.
-pub fn check_kind(db: &Db, plan_id: i64, run_id: &str, step_id: i64, env: &Env, kind: &str) -> Res<Compare> {
-    let starts: Vec<Snapshot> = load(db, run_id)?.into_iter().filter(|s| s.kind == kind).collect();
-    let mut all = Compare { ok: true, ..Default::default() };
+pub fn check_kind(
+    db: &Db,
+    plan_id: i64,
+    run_id: &str,
+    step_id: i64,
+    env: &Env,
+    kind: &str,
+) -> Res<Compare> {
+    let starts: Vec<Snapshot> = load(db, run_id)?
+        .into_iter()
+        .filter(|s| s.kind == kind)
+        .collect();
+    let mut all = Compare {
+        ok: true,
+        ..Default::default()
+    };
     for start in &starts {
-        let now = take(&Probe { kind: start.kind.clone(), command: start.command.clone() }, env);
+        let now = take(
+            &Probe {
+                kind: start.kind.clone(),
+                command: start.command.clone(),
+            },
+            env,
+        );
         let c = compare(start, &now);
         all.ok &= c.ok;
         all.broke.extend(c.broke);
@@ -352,7 +426,11 @@ pub fn check_kind(db: &Db, plan_id: i64, run_id: &str, step_id: i64, env: &Env, 
         all.known.extend(c.known);
         all.fixed.extend(c.fixed);
         all.gone.extend(c.gone);
-        all.notes.extend(c.notes.into_iter().map(|n| format!("`{}`: {n}", start.command)));
+        all.notes.extend(
+            c.notes
+                .into_iter()
+                .map(|n| format!("`{}`: {n}", start.command)),
+        );
     }
     let (what, prefix) = if kind == "static" {
         ("static checks", "static")
@@ -369,7 +447,10 @@ pub fn check_kind(db: &Db, plan_id: i64, run_id: &str, step_id: i64, env: &Env, 
     let (event, reason) = if all.ok {
         let mut r = format!("{what}: nothing new broken");
         if !all.known.is_empty() {
-            r.push_str(&format!(" ({} known from the clean start)", all.known.len()));
+            r.push_str(&format!(
+                " ({} known from the clean start)",
+                all.known.len()
+            ));
         }
         (format!("{prefix}_passed"), r)
     } else {
@@ -379,14 +460,23 @@ pub fn check_kind(db: &Db, plan_id: i64, run_id: &str, step_id: i64, env: &Env, 
         "broke": all.broke, "new_failing": all.new_failing, "known": all.known,
         "fixed": all.fixed, "gone": all.gone, "notes": all.notes,
     });
-    db::timeline_add(db, plan_id, Some(run_id), Some(step_id), "runner", &event, &reason, &data)?;
+    db::timeline_add(
+        db,
+        plan_id,
+        Some(run_id),
+        Some(step_id),
+        "runner",
+        &event,
+        &reason,
+        &data,
+    )?;
     Ok(all)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plan::v2::db::{check_add, plan_open, step_add, timeline, NewStep};
+    use crate::plan::v2::db::{NewStep, check_add, plan_open, step_add, timeline};
 
     fn snap(items: &[(&str, bool)], count: Option<(u64, u64)>, exit_ok: bool) -> Snapshot {
         Snapshot {
@@ -413,8 +503,15 @@ mod tests {
 
         let pytest_v = "tests/test_a.py::test_one PASSED                [ 50%]\ntests/test_a.py::test_two FAILED [100%]\n";
         let m = per_test(pytest_v);
-        assert_eq!((m["tests/test_a.py::test_one"], m["tests/test_a.py::test_two"]), (true, false));
-        let pytest_short = "=== short test summary info ===\nFAILED tests/test_a.py::test_two - assert 1 == 2\n";
+        assert_eq!(
+            (
+                m["tests/test_a.py::test_one"],
+                m["tests/test_a.py::test_two"]
+            ),
+            (true, false)
+        );
+        let pytest_short =
+            "=== short test summary info ===\nFAILED tests/test_a.py::test_two - assert 1 == 2\n";
         assert!(!per_test(pytest_short)["tests/test_a.py::test_two"]);
 
         let jest = " PASS  src/a.test.js\n  ✓ adds numbers (3 ms)\n  ✕ subtracts numbers (2 ms)\n";
@@ -430,7 +527,13 @@ mod tests {
 
         let dotnet = "  Passed Shop.Tests.CartTests.AddsItem [12 ms]\n  Failed Shop.Tests.CartTests.Total [3 ms]\n";
         let m = per_test(dotnet);
-        assert_eq!((m["Shop.Tests.CartTests.AddsItem"], m["Shop.Tests.CartTests.Total"]), (true, false));
+        assert_eq!(
+            (
+                m["Shop.Tests.CartTests.AddsItem"],
+                m["Shop.Tests.CartTests.Total"]
+            ),
+            (true, false)
+        );
 
         let flutter = "00:01 +0: loading /app/test/a_test.dart\n00:02 +1: adds\n00:02 +1 -1: subtracts [E]\n00:02 +1 -1: Some tests failed.\n";
         let m = per_test(flutter);
@@ -440,20 +543,36 @@ mod tests {
 
     #[test]
     fn v15_broken_is_blamed_known_is_not() {
-        let start = snap(&[("a", true), ("b", false), ("c", true)], Some((3, 1)), false);
+        let start = snap(
+            &[("a", true), ("b", false), ("c", true)],
+            Some((3, 1)),
+            false,
+        );
         // b already failed: known, not blamed.
-        let now = snap(&[("a", true), ("b", false), ("c", true)], Some((3, 1)), false);
+        let now = snap(
+            &[("a", true), ("b", false), ("c", true)],
+            Some((3, 1)),
+            false,
+        );
         let c = compare(&start, &now);
         assert!(c.ok, "{c:?}");
         assert_eq!(c.known, vec!["b"]);
         // a broke: the step's fault, and b stays known.
-        let now = snap(&[("a", false), ("b", false), ("c", true)], Some((3, 2)), false);
+        let now = snap(
+            &[("a", false), ("b", false), ("c", true)],
+            Some((3, 2)),
+            false,
+        );
         let c = compare(&start, &now);
         assert!(!c.ok);
         assert_eq!(c.broke, vec!["a"]);
         assert_eq!(c.known, vec!["b"]);
         // A new failing test is the step's fault too; a fixed one is noted.
-        let now = snap(&[("a", true), ("b", true), ("c", true), ("d", false)], Some((4, 1)), false);
+        let now = snap(
+            &[("a", true), ("b", true), ("c", true), ("d", false)],
+            Some((4, 1)),
+            false,
+        );
         let c = compare(&start, &now);
         assert!(!c.ok);
         assert_eq!(c.new_failing, vec!["d"]);
@@ -463,12 +582,27 @@ mod tests {
     #[test]
     fn counts_and_exit_codes_stand_in_for_names() {
         // No names: one more failing than at the start.
-        let c = compare(&snap(&[], Some((10, 1)), false), &snap(&[], Some((10, 2)), false));
+        let c = compare(
+            &snap(&[], Some((10, 1)), false),
+            &snap(&[], Some((10, 2)), false),
+        );
         assert!(!c.ok && c.notes[0].contains("2 failing now, 1 at the clean start"));
         // Same count failing as at the start: known.
-        assert!(compare(&snap(&[], Some((10, 1)), false), &snap(&[], Some((10, 1)), false)).ok);
+        assert!(
+            compare(
+                &snap(&[], Some((10, 1)), false),
+                &snap(&[], Some((10, 1)), false)
+            )
+            .ok
+        );
         // 0 ran now when some ran at the start.
-        assert!(!compare(&snap(&[], Some((10, 0)), true), &snap(&[], Some((0, 0)), true)).ok);
+        assert!(
+            !compare(
+                &snap(&[], Some((10, 0)), true),
+                &snap(&[], Some((0, 0)), true)
+            )
+            .ok
+        );
         // Nothing readable: the exit code.
         assert!(!compare(&snap(&[], None, true), &snap(&[], None, false)).ok);
         let c = compare(&snap(&[], None, false), &snap(&[], None, false));
@@ -479,7 +613,10 @@ mod tests {
     fn a_passing_test_that_no_longer_runs() {
         let start = snap(&[("a", true), ("b", true)], Some((2, 0)), true);
         // Renamed: same number ran, not a failure.
-        let c = compare(&start, &snap(&[("a", true), ("b2", true)], Some((2, 0)), true));
+        let c = compare(
+            &start,
+            &snap(&[("a", true), ("b2", true)], Some((2, 0)), true),
+        );
         assert!(c.ok && c.gone == vec!["b"]);
         // Removed: fewer ran.
         let c = compare(&start, &snap(&[("a", true)], Some((1, 0)), true));
@@ -492,9 +629,22 @@ mod tests {
         let db = Db::open_in_memory().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let p = plan_open(&db, "proj", "PLAN.md", "Plan").unwrap();
-        let s = step_add(&db, p.id, &NewStep { number: "1".into(), title: "One".into(), ..Default::default() }).unwrap();
+        let s = step_add(
+            &db,
+            p.id,
+            &NewStep {
+                number: "1".into(),
+                title: "One".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         // A fake test runner: prints cargo lines from a file the "step" edits.
-        std::fs::write(dir.path().join("results"), "test a ... ok\ntest b ... FAILED\n").unwrap();
+        std::fs::write(
+            dir.path().join("results"),
+            "test a ... ok\ntest b ... FAILED\n",
+        )
+        .unwrap();
         let cmd = "cat results; echo 'test result: FAILED. 1 passed; 1 failed;'; exit 1";
         check_add(&db, p.id, None, "tests", &json!({"command": cmd})).unwrap();
         let env = Env::new(dir.path());
@@ -509,17 +659,33 @@ mod tests {
         assert!(c.ok && c.known == vec!["b"], "{c:?}");
 
         // The step breaks a.
-        std::fs::write(dir.path().join("results"), "test a ... FAILED\ntest b ... FAILED\n").unwrap();
+        std::fs::write(
+            dir.path().join("results"),
+            "test a ... FAILED\ntest b ... FAILED\n",
+        )
+        .unwrap();
         let c = check_step(&db, p.id, "run1", s.id, &env).unwrap();
-        assert!(!c.ok && c.broke == vec!["a"] && c.known == vec!["b"], "{c:?}");
+        assert!(
+            !c.ok && c.broke == vec!["a"] && c.known == vec!["b"],
+            "{c:?}"
+        );
 
-        let events: Vec<(String, String)> =
-            timeline(&db, p.id, 0).unwrap().into_iter().map(|e| (e.event, e.reason)).collect();
+        let events: Vec<(String, String)> = timeline(&db, p.id, 0)
+            .unwrap()
+            .into_iter()
+            .map(|e| (e.event, e.reason))
+            .collect();
         assert_eq!(events[0].0, "clean_start");
         assert!(events[0].1.contains("1 already failing"), "{:?}", events[0]);
         assert_eq!(events[1].0, "whole_project_passed");
         assert_eq!(events[2].0, "whole_project_failed");
-        assert!(events[2].1.contains("passed at the clean start, fails now: a"), "{:?}", events[2]);
+        assert!(
+            events[2]
+                .1
+                .contains("passed at the clean start, fails now: a"),
+            "{:?}",
+            events[2]
+        );
     }
 
     #[test]
@@ -527,7 +693,16 @@ mod tests {
         let db = Db::open_in_memory().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let p = plan_open(&db, "proj", "PLAN.md", "Plan").unwrap();
-        let s = step_add(&db, p.id, &NewStep { number: "1".into(), title: "One".into(), ..Default::default() }).unwrap();
+        let s = step_add(
+            &db,
+            p.id,
+            &NewStep {
+                number: "1".into(),
+                title: "One".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let env = Env::new(dir.path());
         assert!(clean_start(&db, p.id, "r", &env).unwrap().is_empty());
         let c = check_step(&db, p.id, "r", s.id, &env).unwrap();

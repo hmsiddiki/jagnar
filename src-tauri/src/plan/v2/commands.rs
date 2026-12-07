@@ -117,13 +117,24 @@ pub struct Op {
 
 impl Op {
     fn new(kind: Kind, target: impl Into<String>, action: Action) -> Op {
-        Op { kind, target: target.into(), action, host: None }
+        Op {
+            kind,
+            target: target.into(),
+            action,
+            host: None,
+        }
     }
 }
 
 impl fmt::Display for Op {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{} {} {}", self.action.as_str(), self.kind.as_str(), self.target)?;
+        write!(
+            f,
+            "{} {} {}",
+            self.action.as_str(),
+            self.kind.as_str(),
+            self.target
+        )?;
         if let Some(h) = &self.host {
             write!(f, " on {h}")?;
         }
@@ -150,16 +161,21 @@ impl Parsed {
         let mut v: Vec<String> = Vec::new();
         for o in &self.ops {
             if let Some(h) = &o.host
-                && !v.contains(h) {
-                    v.push(h.clone());
-                }
+                && !v.contains(h)
+            {
+                v.push(h.clone());
+            }
         }
         v
     }
 
     /// The strongest action in the command (Read when it has none).
     pub fn strongest(&self) -> Action {
-        self.ops.iter().map(|o| o.action).max().unwrap_or(Action::Read)
+        self.ops
+            .iter()
+            .map(|o| o.action)
+            .max()
+            .unwrap_or(Action::Read)
     }
 }
 
@@ -243,7 +259,11 @@ fn lex(s: &str) -> Lexed {
                 // Here-document bodies are data, not commands.
                 for d in std::mem::take(&mut heredocs) {
                     while i < ch.len() {
-                        let end = ch[i..].iter().position(|&x| x == '\n').map(|p| i + p).unwrap_or(ch.len());
+                        let end = ch[i..]
+                            .iter()
+                            .position(|&x| x == '\n')
+                            .map(|p| i + p)
+                            .unwrap_or(ch.len());
                         let line: String = ch[i..end].iter().collect();
                         i = (end + 1).min(ch.len());
                         if line.trim() == d {
@@ -270,7 +290,10 @@ fn lex(s: &str) -> Lexed {
                 cur.get_or_insert_with(String::new);
                 i += 1;
                 while i < ch.len() && ch[i] != '"' {
-                    if ch[i] == '\\' && i + 1 < ch.len() && matches!(ch[i + 1], '"' | '\\' | '$' | '`') {
+                    if ch[i] == '\\'
+                        && i + 1 < ch.len()
+                        && matches!(ch[i + 1], '"' | '\\' | '$' | '`')
+                    {
                         cur.as_mut().unwrap().push(ch[i + 1]);
                         i += 2;
                     } else if ch[i] == '$' && i + 1 < ch.len() && ch[i + 1] == '(' {
@@ -281,7 +304,11 @@ fn lex(s: &str) -> Lexed {
                         cur.as_mut().unwrap().push_str(&format!("$({inner})"));
                         i = ni;
                     } else if ch[i] == '`' {
-                        let end = ch[i + 1..].iter().position(|&x| x == '`').map(|p| i + 1 + p).unwrap_or(ch.len());
+                        let end = ch[i + 1..]
+                            .iter()
+                            .position(|&x| x == '`')
+                            .map(|p| i + 1 + p)
+                            .unwrap_or(ch.len());
                         subs.push(ch[i + 1..end].iter().collect());
                         i = end + 1;
                     } else {
@@ -306,11 +333,16 @@ fn lex(s: &str) -> Lexed {
                 if !inner.starts_with('(') {
                     subs.push(inner.clone());
                 }
-                cur.get_or_insert_with(String::new).push_str(&format!("$({inner})"));
+                cur.get_or_insert_with(String::new)
+                    .push_str(&format!("$({inner})"));
                 i = ni;
             }
             '`' => {
-                let end = ch[i + 1..].iter().position(|&x| x == '`').map(|p| i + 1 + p).unwrap_or(ch.len());
+                let end = ch[i + 1..]
+                    .iter()
+                    .position(|&x| x == '`')
+                    .map(|p| i + 1 + p)
+                    .unwrap_or(ch.len());
                 subs.push(ch[i + 1..end].iter().collect());
                 cur.get_or_insert_with(String::new).push_str("$(…)");
                 i = end + 1;
@@ -354,7 +386,10 @@ fn lex(s: &str) -> Lexed {
             }
             '>' | '<' => {
                 // A word of digits right before is a file descriptor ("2>").
-                if cur.as_deref().is_some_and(|w| !w.is_empty() && w.chars().all(|d| d.is_ascii_digit())) {
+                if cur
+                    .as_deref()
+                    .is_some_and(|w| !w.is_empty() && w.chars().all(|d| d.is_ascii_digit()))
+                {
                     cur = None;
                 }
                 flush(&mut cur, &mut toks);
@@ -390,7 +425,10 @@ fn lex(s: &str) -> Lexed {
                         i += 1;
                     }
                     let mut d = String::new();
-                    while i < ch.len() && !ch[i].is_whitespace() && !matches!(ch[i], ';' | '|' | '&' | ')') {
+                    while i < ch.len()
+                        && !ch[i].is_whitespace()
+                        && !matches!(ch[i], ';' | '|' | '&' | ')')
+                    {
                         if !matches!(ch[i], '\'' | '"' | '\\') {
                             d.push(ch[i]);
                         }
@@ -436,24 +474,146 @@ struct Parser {
 }
 
 const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "fish"];
-const INTERPRETERS: &[&str] = &["python", "python3", "node", "ruby", "perl", "php", "deno", "bun"];
+const INTERPRETERS: &[&str] = &[
+    "python", "python3", "node", "ruby", "perl", "php", "deno", "bun",
+];
 
 /// Commands that only read, whatever their arguments (when they write, it is through a redirect, seen apart).
 const READ_ONLY: &[&str] = &[
-    "ls", "ll", "cat", "head", "tail", "less", "more", "grep", "egrep", "fgrep", "rg", "ag", "wc", "stat", "file",
-    "df", "du", "ps", "pwd", "echo", "printf", "which", "whereis", "type", "whoami", "id", "uname", "hostname", "date",
-    "uptime", "free", "top", "htop", "vmstat", "iostat", "lsof", "netstat", "ss", "ifconfig", "ping", "traceroute",
-    "dig", "nslookup", "host", "printenv", "diff", "cmp", "sort", "uniq", "cut", "tr", "awk", "jq", "yq", "xxd",
-    "hexdump", "od", "md5sum", "md5", "sha1sum", "sha256sum", "shasum", "base64", "tree", "readlink", "realpath",
-    "basename", "dirname", "test", "[", "[[", "true", "false", "sleep", "seq", "column", "nl", "fold", "strings",
-    "journalctl", "dmesg", "getent", "groups", "last", "w", "who", "locale", "nproc", "lscpu", "lsblk", "sw_vers",
-    "system_profiler", "mdfind", "mdls", "vm_stat", "pgrep", "pidof", "cd", "pushd", "popd", "export", "set", "unset",
-    "exit", "return", "wait", "read", ":", "true", "sysctl", "lsb_release", "openssl", "nc", "whois", "curl-config",
-    "zcat", "zgrep", "bzcat", "xzcat", "fd", "tac", "rev", "expr", "bc", "shift", "local", "declare", "alias",
+    "ls",
+    "ll",
+    "cat",
+    "head",
+    "tail",
+    "less",
+    "more",
+    "grep",
+    "egrep",
+    "fgrep",
+    "rg",
+    "ag",
+    "wc",
+    "stat",
+    "file",
+    "df",
+    "du",
+    "ps",
+    "pwd",
+    "echo",
+    "printf",
+    "which",
+    "whereis",
+    "type",
+    "whoami",
+    "id",
+    "uname",
+    "hostname",
+    "date",
+    "uptime",
+    "free",
+    "top",
+    "htop",
+    "vmstat",
+    "iostat",
+    "lsof",
+    "netstat",
+    "ss",
+    "ifconfig",
+    "ping",
+    "traceroute",
+    "dig",
+    "nslookup",
+    "host",
+    "printenv",
+    "diff",
+    "cmp",
+    "sort",
+    "uniq",
+    "cut",
+    "tr",
+    "awk",
+    "jq",
+    "yq",
+    "xxd",
+    "hexdump",
+    "od",
+    "md5sum",
+    "md5",
+    "sha1sum",
+    "sha256sum",
+    "shasum",
+    "base64",
+    "tree",
+    "readlink",
+    "realpath",
+    "basename",
+    "dirname",
+    "test",
+    "[",
+    "[[",
+    "true",
+    "false",
+    "sleep",
+    "seq",
+    "column",
+    "nl",
+    "fold",
+    "strings",
+    "journalctl",
+    "dmesg",
+    "getent",
+    "groups",
+    "last",
+    "w",
+    "who",
+    "locale",
+    "nproc",
+    "lscpu",
+    "lsblk",
+    "sw_vers",
+    "system_profiler",
+    "mdfind",
+    "mdls",
+    "vm_stat",
+    "pgrep",
+    "pidof",
+    "cd",
+    "pushd",
+    "popd",
+    "export",
+    "set",
+    "unset",
+    "exit",
+    "return",
+    "wait",
+    "read",
+    ":",
+    "true",
+    "sysctl",
+    "lsb_release",
+    "openssl",
+    "nc",
+    "whois",
+    "curl-config",
+    "zcat",
+    "zgrep",
+    "bzcat",
+    "xzcat",
+    "fd",
+    "tac",
+    "rev",
+    "expr",
+    "bc",
+    "shift",
+    "local",
+    "declare",
+    "alias",
 ];
 
 /// Read commands whose first plain word is a pattern or a script, not a path.
-const PATTERN_FIRST: &[&str] = &["grep", "egrep", "fgrep", "rg", "ag", "awk", "jq", "yq", "zgrep"];
+const PATTERN_FIRST: &[&str] = &[
+    "grep", "egrep", "fgrep", "rg", "ag", "awk", "jq", "yq", "zgrep",
+];
 
 fn base(w: &str) -> &str {
     w.rsplit(['/', '\\']).next().unwrap_or(w)
@@ -486,7 +646,8 @@ fn has(args: &[String], flags: &[&str]) -> bool {
 
 /// A short flag letter set anywhere in a cluster ("-rf" has 'f').
 fn has_short(args: &[String], letter: char) -> bool {
-    args.iter().any(|a| a.starts_with('-') && !a.starts_with("--") && a[1..].contains(letter))
+    args.iter()
+        .any(|a| a.starts_with('-') && !a.starts_with("--") && a[1..].contains(letter))
 }
 
 /// The value of an option: "-X POST", "-XPOST", "--request=POST", "--request POST".
@@ -538,8 +699,9 @@ pub fn sql_action(sql: &str) -> Action {
     for stmt in sql.split(';') {
         let first = stmt.split_whitespace().next().unwrap_or("").to_lowercase();
         let a = match first.as_str() {
-            "" | "select" | "show" | "describe" | "desc" | "explain" | "use" | "with" | "\\d" | "\\dt" | "\\l"
-            | "pragma" | ".tables" | ".schema" | "begin" | "commit" | "rollback" => Action::Read,
+            "" | "select" | "show" | "describe" | "desc" | "explain" | "use" | "with" | "\\d"
+            | "\\dt" | "\\l" | "pragma" | ".tables" | ".schema" | "begin" | "commit"
+            | "rollback" => Action::Read,
             "drop" | "truncate" => Action::Delete,
             "delete" => {
                 if stmt.to_lowercase().contains(" where ") {
@@ -582,7 +744,10 @@ impl Parser {
             match t {
                 Tok::W(w) => pipeline.last_mut().unwrap().words.push(w),
                 Tok::Op("|") => {
-                    pipeline.push(Simple { fed: true, ..Default::default() });
+                    pipeline.push(Simple {
+                        fed: true,
+                        ..Default::default()
+                    });
                 }
                 Tok::Op(";") | Tok::Op("&&") | Tok::Op("||") => {
                     self.pipeline(std::mem::take(&mut pipeline), depth);
@@ -596,9 +761,10 @@ impl Parser {
                 Tok::Op(">&") => {
                     // `2>&1`, `>&2`: descriptors, not files (a word that is no number is a file).
                     if let Some(Tok::W(f)) = toks.next()
-                        && !f.chars().all(|c| c.is_ascii_digit() || c == '-') {
-                            pipeline.last_mut().unwrap().writes.push(f);
-                        }
+                        && !f.chars().all(|c| c.is_ascii_digit() || c == '-')
+                    {
+                        pipeline.last_mut().unwrap().writes.push(f);
+                    }
                 }
                 Tok::Op("<") => {
                     if let Some(Tok::W(f)) = toks.next() {
@@ -627,7 +793,10 @@ impl Parser {
     fn pipeline(&mut self, cmds: Vec<Simple>, depth: usize) {
         for s in cmds {
             for f in &s.writes {
-                if !matches!(f.as_str(), "/dev/null" | "/dev/stdout" | "/dev/stderr" | "/dev/tty" | "-") {
+                if !matches!(
+                    f.as_str(),
+                    "/dev/null" | "/dev/stdout" | "/dev/stderr" | "/dev/tty" | "-"
+                ) {
                     self.op(Op::new(Kind::Path, f.clone(), Action::Write));
                 }
             }
@@ -645,10 +814,27 @@ impl Parser {
         let mut k = 0;
         while k < words.len() {
             let w = words[k].as_str();
-            if matches!(w, "if" | "then" | "else" | "elif" | "do" | "while" | "until" | "!" | "{" | "time" | "fi"
-                | "done" | "esac" | "}")
-                || (w.contains('=') && !w.starts_with('-') && !w.starts_with('=')
-                    && w.split('=').next().is_some_and(|n| n.chars().all(|c| c.is_alphanumeric() || c == '_')))
+            if matches!(
+                w,
+                "if" | "then"
+                    | "else"
+                    | "elif"
+                    | "do"
+                    | "while"
+                    | "until"
+                    | "!"
+                    | "{"
+                    | "time"
+                    | "fi"
+                    | "done"
+                    | "esac"
+                    | "}"
+            ) || (w.contains('=')
+                && !w.starts_with('-')
+                && !w.starts_with('=')
+                && w.split('=')
+                    .next()
+                    .is_some_and(|n| n.chars().all(|c| c.is_alphanumeric() || c == '_')))
             {
                 k += 1;
             } else {
@@ -660,7 +846,9 @@ impl Parser {
         let name = base(first).to_lowercase();
         let name = name.strip_suffix(".exe").unwrap_or(&name).to_string();
         let args = &words[1..];
-        if matches!(name.as_str(), "for" | "case" | "select" | "function" | "in") || name.ends_with("()") {
+        if matches!(name.as_str(), "for" | "case" | "select" | "function" | "in")
+            || name.ends_with("()")
+        {
             return;
         }
         match name.as_str() {
@@ -675,7 +863,10 @@ impl Parser {
             }
             "env" => {
                 let rest = skip_opts(args, &["-u", "-C", "-S"]);
-                let start = rest.iter().position(|w| !w.contains('=')).unwrap_or(rest.len());
+                let start = rest
+                    .iter()
+                    .position(|w| !w.contains('='))
+                    .unwrap_or(rest.len());
                 if start == rest.len() {
                     self.op(Op::new(Kind::Program, "env", Action::Read));
                 } else {
@@ -726,23 +917,34 @@ impl Parser {
                 }
             }
             "ssh" => self.ssh(args, s, depth),
-            "scp" => self.copy_remote(args, &["-P", "-i", "-o", "-F", "-J", "-l", "-S", "-c"], false),
+            "scp" => self.copy_remote(
+                args,
+                &["-P", "-i", "-o", "-F", "-J", "-l", "-S", "-c"],
+                false,
+            ),
             "rsync" => self.rsync(args),
             "curl" => self.curl(args),
             "wget" => self.wget(args),
             "systemctl" => self.systemctl(args),
             "service" => self.service(args),
             "launchctl" => self.launchctl(args),
-            "nginx" | "apachectl" | "apache2ctl" | "httpd" | "php-fpm" | "caddy" => self.web_server(&name, args),
+            "nginx" | "apachectl" | "apache2ctl" | "httpd" | "php-fpm" | "caddy" => {
+                self.web_server(&name, args)
+            }
             "git" => self.git(args),
             "docker" | "podman" => self.docker(args, false),
             "docker-compose" | "podman-compose" => self.docker(args, true),
             "mysql" | "mariadb" => self.mysql(args, s),
             "mysqldump" | "mariadb-dump" | "pg_dump" | "pg_dumpall" => {
-                let db = plain(args, &["-h", "-u", "-p", "-P", "-U", "-d", "--host", "--user", "-f", "--port"])
-                    .first()
-                    .cloned()
-                    .unwrap_or_else(|| "(all)".into());
+                let db = plain(
+                    args,
+                    &[
+                        "-h", "-u", "-p", "-P", "-U", "-d", "--host", "--user", "-f", "--port",
+                    ],
+                )
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "(all)".into());
                 let mut o = Op::new(Kind::Database, db, Action::Read);
                 o.host = opt_value(args, &["-h", "--host"]).filter(|h| !is_local_host(h));
                 self.op(o);
@@ -759,38 +961,46 @@ impl Parser {
                 self.op(Op::new(Kind::Database, db, action));
             }
             "redis-cli" => self.redis(args),
-            "sed" | "gsed" | "perl" if name != "perl" || has_short(args, 'i') || has_short(args, 'p') => {
+            "sed" | "gsed" | "perl"
+                if name != "perl" || has_short(args, 'i') || has_short(args, 'p') =>
+            {
                 self.sed(&name, args, s, depth)
             }
             "php" => self.php(args, s),
-            n if INTERPRETERS.contains(&n) || n.starts_with("python3.") => self.interpreter(n, args, s),
-            "npm" | "pnpm" | "yarn" | "bun" => self.node_pm(&name, args),
-            "npx" | "pnpx" | "bunx" => {
-                self.op(Op::new(Kind::Program, format!("{name} {}", args.first().cloned().unwrap_or_default()), Action::Run))
+            n if INTERPRETERS.contains(&n) || n.starts_with("python3.") => {
+                self.interpreter(n, args, s)
             }
+            "npm" | "pnpm" | "yarn" | "bun" => self.node_pm(&name, args),
+            "npx" | "pnpx" | "bunx" => self.op(Op::new(
+                Kind::Program,
+                format!("{name} {}", args.first().cloned().unwrap_or_default()),
+                Action::Run,
+            )),
             "cargo" => self.cargo(args),
             "flutter" | "dart" => self.flutter(&name, args),
             "go" => self.go(args),
             "composer" => {
-                let sub = plain(args, &["-d", "--working-dir"]).first().cloned().unwrap_or_default();
+                let sub = plain(args, &["-d", "--working-dir"])
+                    .first()
+                    .cloned()
+                    .unwrap_or_default();
                 let a = match sub.as_str() {
-                    "install" | "require" | "remove" | "update" | "upgrade" | "dump-autoload" | "create-project" => {
-                        Action::Write
-                    }
-                    "show" | "outdated" | "validate" | "diagnose" | "licenses" | "depends" | "why" | "audit" => {
-                        Action::Read
-                    }
+                    "install" | "require" | "remove" | "update" | "upgrade" | "dump-autoload"
+                    | "create-project" => Action::Write,
+                    "show" | "outdated" | "validate" | "diagnose" | "licenses" | "depends"
+                    | "why" | "audit" => Action::Read,
                     _ => Action::Run,
                 };
                 self.pkg_or_run(&name, &sub, a, args.iter().any(|a| a == "global"));
             }
-            "pip" | "pip3" | "pipx" | "uv" | "poetry" | "gem" | "brew" | "apt" | "apt-get" | "dnf" | "yum" | "pacman"
-            | "apk" | "snap" | "port" => self.sys_pm(&name, args),
-            "pytest" | "phpunit" | "jest" | "vitest" | "mocha" | "make" | "cmake" | "ninja" | "gradle" | "gradlew"
-            | "mvn" | "dotnet" | "tsc" | "eslint" | "prettier" | "phpstan" | "psalm" | "rustc" | "rustfmt"
-            | "clippy-driver" | "swift" | "xcodebuild" | "tox" | "ruff" | "mypy" | "black" | "pint" | "artisan"
-            | "vite" | "webpack" | "esbuild" | "tauri" | "rspec" | "bundle" | "rake" | "java" | "javac" | "gcc"
-            | "clang" | "cc" | "g++" | "ld" | "pod" | "xcrun" | "ctest" => {
+            "pip" | "pip3" | "pipx" | "uv" | "poetry" | "gem" | "brew" | "apt" | "apt-get"
+            | "dnf" | "yum" | "pacman" | "apk" | "snap" | "port" => self.sys_pm(&name, args),
+            "pytest" | "phpunit" | "jest" | "vitest" | "mocha" | "make" | "cmake" | "ninja"
+            | "gradle" | "gradlew" | "mvn" | "dotnet" | "tsc" | "eslint" | "prettier"
+            | "phpstan" | "psalm" | "rustc" | "rustfmt" | "clippy-driver" | "swift"
+            | "xcodebuild" | "tox" | "ruff" | "mypy" | "black" | "pint" | "artisan" | "vite"
+            | "webpack" | "esbuild" | "tauri" | "rspec" | "bundle" | "rake" | "java" | "javac"
+            | "gcc" | "clang" | "cc" | "g++" | "ld" | "pod" | "xcrun" | "ctest" => {
                 self.op(Op::new(Kind::Program, first.clone(), Action::Run));
             }
             "rm" | "rmdir" | "unlink" | "del" | "erase" | "shred" | "srm" | "trash" => {
@@ -833,7 +1043,11 @@ impl Parser {
             }
             "chmod" | "chown" | "chgrp" | "chattr" | "xattr" | "setfacl" => {
                 let p = plain(args, &["--reference", "-w", "-d"]);
-                let paths = if name == "xattr" { &p[..] } else { p.get(1..).unwrap_or(&[]) };
+                let paths = if name == "xattr" {
+                    &p[..]
+                } else {
+                    p.get(1..).unwrap_or(&[])
+                };
                 for x in paths {
                     self.op(Op::new(Kind::Path, x.clone(), Action::Write));
                 }
@@ -897,32 +1111,95 @@ impl Parser {
             }
             "defaults" => {
                 let a = match args.first().map(String::as_str) {
-                    Some("read") | Some("domains") | Some("find") | Some("read-type") => Action::Read,
+                    Some("read") | Some("domains") | Some("find") | Some("read-type") => {
+                        Action::Read
+                    }
                     Some("delete") => Action::Delete,
                     _ => Action::Write,
                 };
                 self.op(Op::new(Kind::Program, "defaults", a));
             }
             "open" | "xdg-open" | "start" => {
-                self.op(Op::new(Kind::Program, format!("open {}", args.last().cloned().unwrap_or_default()), Action::Run));
+                self.op(Op::new(
+                    Kind::Program,
+                    format!("open {}", args.last().cloned().unwrap_or_default()),
+                    Action::Run,
+                ));
             }
             "mail" | "mailx" | "sendmail" | "mutt" | "msmtp" | "swaks" => {
                 self.op(Op::new(Kind::Program, name.clone(), Action::Send));
             }
             "mount" | "umount" => {
-                let a = if args.is_empty() { Action::Read } else { Action::Write };
+                let a = if args.is_empty() {
+                    Action::Read
+                } else {
+                    Action::Write
+                };
                 self.op(Op::new(Kind::Program, name.clone(), a));
             }
             "reboot" | "shutdown" | "halt" | "poweroff" => {
                 self.op(Op::new(Kind::Host, "this machine", Action::Restart));
             }
             n if READ_ONLY.contains(&n) => {
-                let p = plain(args, &["-n", "-e", "-f", "-m", "-A", "-B", "-C", "-c", "-k", "-t", "-d", "-o", "-u",
-                    "-p", "-g", "-s", "-L", "--max-count", "--include", "--exclude", "-type", "-name", "-l"]);
+                let p = plain(
+                    args,
+                    &[
+                        "-n",
+                        "-e",
+                        "-f",
+                        "-m",
+                        "-A",
+                        "-B",
+                        "-C",
+                        "-c",
+                        "-k",
+                        "-t",
+                        "-d",
+                        "-o",
+                        "-u",
+                        "-p",
+                        "-g",
+                        "-s",
+                        "-L",
+                        "--max-count",
+                        "--include",
+                        "--exclude",
+                        "-type",
+                        "-name",
+                        "-l",
+                    ],
+                );
                 let skip = usize::from(PATTERN_FIRST.contains(&n));
-                let path_args = matches!(n, "cat" | "head" | "tail" | "less" | "more" | "grep" | "egrep" | "fgrep"
-                    | "rg" | "ag" | "wc" | "stat" | "file" | "ls" | "ll" | "du" | "diff" | "cmp" | "tree"
-                    | "zcat" | "zgrep" | "tac" | "md5sum" | "sha256sum" | "shasum" | "base64" | "strings");
+                let path_args = matches!(
+                    n,
+                    "cat"
+                        | "head"
+                        | "tail"
+                        | "less"
+                        | "more"
+                        | "grep"
+                        | "egrep"
+                        | "fgrep"
+                        | "rg"
+                        | "ag"
+                        | "wc"
+                        | "stat"
+                        | "file"
+                        | "ls"
+                        | "ll"
+                        | "du"
+                        | "diff"
+                        | "cmp"
+                        | "tree"
+                        | "zcat"
+                        | "zgrep"
+                        | "tac"
+                        | "md5sum"
+                        | "sha256sum"
+                        | "shasum"
+                        | "base64"
+                        | "strings"
+                );
                 if path_args && p.len() > skip {
                     for x in &p[skip..] {
                         self.op(Op::new(Kind::Path, x.clone(), Action::Read));
@@ -933,7 +1210,10 @@ impl Parser {
             }
             _ => {
                 // A script of the project, run by path.
-                if first.starts_with("./") || first.starts_with("../") || first.contains("/bin/") || first.ends_with(".sh")
+                if first.starts_with("./")
+                    || first.starts_with("../")
+                    || first.contains("/bin/")
+                    || first.ends_with(".sh")
                 {
                     self.op(Op::new(Kind::Program, first.clone(), Action::Run));
                 } else {
@@ -979,7 +1259,20 @@ impl Parser {
     }
 
     fn php(&mut self, args: &[String], s: &Simple) {
-        if has(args, &["-v", "--version", "-m", "-i", "--ini", "-l", "--syntax-check", "--ri", "--re"]) {
+        if has(
+            args,
+            &[
+                "-v",
+                "--version",
+                "-m",
+                "-i",
+                "--ini",
+                "-l",
+                "--syntax-check",
+                "--ri",
+                "--re",
+            ],
+        ) {
             for f in plain(args, &["-d", "-c"]) {
                 self.op(Op::new(Kind::Path, f, Action::Read));
             }
@@ -993,21 +1286,31 @@ impl Parser {
         match plain(args, &["-d", "-c", "-f", "-S", "-t"]).first() {
             Some(f) => {
                 let target = if base(f) == "artisan" {
-                    format!("artisan {}", plain(args, &["-d", "-c"]).get(1).cloned().unwrap_or_default())
+                    format!(
+                        "artisan {}",
+                        plain(args, &["-d", "-c"])
+                            .get(1)
+                            .cloned()
+                            .unwrap_or_default()
+                    )
                 } else {
                     f.clone()
                 };
                 self.op(Op::new(Kind::Program, target, Action::Run))
             }
-            None if opt_value(args, &["-S"]).is_some() => self.op(Op::new(Kind::Program, "php -S", Action::Run)),
+            None if opt_value(args, &["-S"]).is_some() => {
+                self.op(Op::new(Kind::Program, "php -S", Action::Run))
+            }
             None if s.fed => self.unknown("php running code from its input"),
             None => self.unknown("interactive php"),
         }
     }
 
     fn ssh(&mut self, args: &[String], s: &Simple, depth: usize) {
-        let vals = ["-p", "-i", "-l", "-o", "-F", "-J", "-L", "-R", "-D", "-E", "-b", "-c", "-e", "-m", "-O", "-Q",
-            "-S", "-W", "-w", "-B"];
+        let vals = [
+            "-p", "-i", "-l", "-o", "-F", "-J", "-L", "-R", "-D", "-E", "-b", "-c", "-e", "-m",
+            "-O", "-Q", "-S", "-W", "-w", "-B",
+        ];
         let mut i = 0;
         while i < args.len() && args[i].starts_with('-') {
             if vals.contains(&args[i].as_str()) {
@@ -1044,7 +1347,8 @@ impl Parser {
     }
 
     fn copy_remote(&mut self, args: &[String], vals: &[&str], delete: bool) {
-        let dry = has(args, &["-n", "--dry-run"]) || (has_short(args, 'n') && !args.iter().any(|a| a == "-e"));
+        let dry = has(args, &["-n", "--dry-run"])
+            || (has_short(args, 'n') && !args.iter().any(|a| a == "-e"));
         let p = plain(args, vals);
         let Some((dest, srcs)) = p.split_last() else {
             self.unknown("copy with no paths");
@@ -1052,7 +1356,12 @@ impl Parser {
         };
         for src in srcs {
             match remote_spec(src) {
-                Some((h, path)) => self.op(Op { kind: Kind::Path, target: path, action: Action::Read, host: Some(h) }),
+                Some((h, path)) => self.op(Op {
+                    kind: Kind::Path,
+                    target: path,
+                    action: Action::Read,
+                    host: Some(h),
+                }),
                 None => self.op(Op::new(Kind::Path, src.clone(), Action::Read)),
             }
         }
@@ -1067,20 +1376,57 @@ impl Parser {
         } else {
             Action::Write
         };
-        self.op(Op { kind: Kind::Path, target: path.clone(), action: write, host: host.clone() });
+        self.op(Op {
+            kind: Kind::Path,
+            target: path.clone(),
+            action: write,
+            host: host.clone(),
+        });
         if delete && !dry {
-            self.op(Op { kind: Kind::Path, target: path, action: Action::Delete, host });
+            self.op(Op {
+                kind: Kind::Path,
+                target: path,
+                action: Action::Delete,
+                host,
+            });
         }
     }
 
     fn rsync(&mut self, args: &[String]) {
-        let delete = args.iter().any(|a| a.starts_with("--delete") || a == "--remove-source-files");
-        let vals = ["-e", "--rsh", "--exclude", "--include", "--filter", "-f", "--chmod", "--port", "--password-file",
-            "--log-file", "--exclude-from", "--include-from", "--files-from", "-T", "--temp-dir", "--backup-dir",
-            "--rsync-path", "--chown", "--timeout", "-B", "--block-size", "--bwlimit", "-M", "--remote-option"];
+        let delete = args
+            .iter()
+            .any(|a| a.starts_with("--delete") || a == "--remove-source-files");
+        let vals = [
+            "-e",
+            "--rsh",
+            "--exclude",
+            "--include",
+            "--filter",
+            "-f",
+            "--chmod",
+            "--port",
+            "--password-file",
+            "--log-file",
+            "--exclude-from",
+            "--include-from",
+            "--files-from",
+            "-T",
+            "--temp-dir",
+            "--backup-dir",
+            "--rsync-path",
+            "--chown",
+            "--timeout",
+            "-B",
+            "--block-size",
+            "--bwlimit",
+            "-M",
+            "--remote-option",
+        ];
         // `-n` inside a cluster like "-avzn" is a dry run too.
         let dry = has(args, &["--dry-run"])
-            || args.iter().any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('n'));
+            || args
+                .iter()
+                .any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('n'));
         let mut a = args.to_vec();
         if dry {
             a.push("--dry-run".into());
@@ -1089,30 +1435,89 @@ impl Parser {
     }
 
     fn curl(&mut self, args: &[String]) {
-        let vals = ["-X", "--request", "-d", "--data", "--data-raw", "--data-binary", "--data-urlencode", "-F",
-            "--form", "-H", "--header", "-o", "--output", "-u", "--user", "-A", "--user-agent", "-e", "--referer", "-b",
-            "--cookie", "-c", "--cookie-jar", "-T", "--upload-file", "-w", "--write-out", "-m", "--max-time",
-            "--connect-timeout", "-x", "--proxy", "--retry", "-K", "--config", "-r", "--range", "--resolve",
-            "--cacert", "--cert", "--key", "-E", "--json", "--url", "--retry-delay", "--max-redirs", "-Y", "-y",
-            "--limit-rate", "--interface", "-z", "--oauth2-bearer", "--data-ascii", "--form-string", "--unix-socket"];
+        let vals = [
+            "-X",
+            "--request",
+            "-d",
+            "--data",
+            "--data-raw",
+            "--data-binary",
+            "--data-urlencode",
+            "-F",
+            "--form",
+            "-H",
+            "--header",
+            "-o",
+            "--output",
+            "-u",
+            "--user",
+            "-A",
+            "--user-agent",
+            "-e",
+            "--referer",
+            "-b",
+            "--cookie",
+            "-c",
+            "--cookie-jar",
+            "-T",
+            "--upload-file",
+            "-w",
+            "--write-out",
+            "-m",
+            "--max-time",
+            "--connect-timeout",
+            "-x",
+            "--proxy",
+            "--retry",
+            "-K",
+            "--config",
+            "-r",
+            "--range",
+            "--resolve",
+            "--cacert",
+            "--cert",
+            "--key",
+            "-E",
+            "--json",
+            "--url",
+            "--retry-delay",
+            "--max-redirs",
+            "-Y",
+            "-y",
+            "--limit-rate",
+            "--interface",
+            "-z",
+            "--oauth2-bearer",
+            "--data-ascii",
+            "--form-string",
+            "--unix-socket",
+        ];
         let mut urls: Vec<String> = plain(args, &vals);
         if let Some(u) = opt_value(args, &["--url"]) {
             urls.push(u);
         }
-        let method = opt_value(args, &["-X", "--request"]).map(|m| m.to_uppercase()).unwrap_or_else(|| {
-            if args.iter().any(|a| {
-                matches!(a.as_str(), "-d" | "-F" | "--form" | "--json" | "--form-string")
-                    || a.starts_with("--data")
-                    || (a.starts_with("-d") && a.len() > 2 && !a.starts_with("--"))
-            }) {
-                "POST".into()
-            } else if has(args, &["-T", "--upload-file"]) {
-                "PUT".into()
-            } else {
-                "GET".into()
-            }
-        });
-        let action = if matches!(method.as_str(), "GET" | "HEAD" | "OPTIONS") { Action::Read } else { Action::Write };
+        let method = opt_value(args, &["-X", "--request"])
+            .map(|m| m.to_uppercase())
+            .unwrap_or_else(|| {
+                if args.iter().any(|a| {
+                    matches!(
+                        a.as_str(),
+                        "-d" | "-F" | "--form" | "--json" | "--form-string"
+                    ) || a.starts_with("--data")
+                        || (a.starts_with("-d") && a.len() > 2 && !a.starts_with("--"))
+                }) {
+                    "POST".into()
+                } else if has(args, &["-T", "--upload-file"]) {
+                    "PUT".into()
+                } else {
+                    "GET".into()
+                }
+            });
+        let action = if matches!(method.as_str(), "GET" | "HEAD" | "OPTIONS") {
+            Action::Read
+        } else {
+            Action::Write
+        };
         for u in &urls {
             let mut o = Op::new(Kind::Url, u.clone(), action);
             o.host = url_host(u).filter(|h| !is_local_host(h));
@@ -1122,9 +1527,11 @@ impl Parser {
             self.unknown("curl with no address");
         }
         if let Some(f) = opt_value(args, &["-o", "--output"])
-            && f != "-" && f != "/dev/null" {
-                self.op(Op::new(Kind::Path, f, Action::Write));
-            }
+            && f != "-"
+            && f != "/dev/null"
+        {
+            self.op(Op::new(Kind::Path, f, Action::Write));
+        }
         if has(args, &["-O", "--remote-name"]) {
             for u in &urls {
                 let name = u.rsplit('/').next().unwrap_or("download").to_string();
@@ -1134,13 +1541,42 @@ impl Parser {
     }
 
     fn wget(&mut self, args: &[String]) {
-        let vals = ["-O", "--output-document", "-o", "--output-file", "--post-data", "--post-file", "--method",
-            "--body-data", "--body-file", "--header", "-U", "--user-agent", "-P", "--directory-prefix", "-t",
-            "--tries", "-T", "--timeout", "--user", "--password", "-e", "--execute", "-a", "--append-output"];
+        let vals = [
+            "-O",
+            "--output-document",
+            "-o",
+            "--output-file",
+            "--post-data",
+            "--post-file",
+            "--method",
+            "--body-data",
+            "--body-file",
+            "--header",
+            "-U",
+            "--user-agent",
+            "-P",
+            "--directory-prefix",
+            "-t",
+            "--tries",
+            "-T",
+            "--timeout",
+            "--user",
+            "--password",
+            "-e",
+            "--execute",
+            "-a",
+            "--append-output",
+        ];
         let urls = plain(args, &vals);
-        let posts = args.iter().any(|a| a.starts_with("--post-") || a.starts_with("--body-"));
+        let posts = args
+            .iter()
+            .any(|a| a.starts_with("--post-") || a.starts_with("--body-"));
         let method = opt_value(args, &["--method"]).map(|m| m.to_uppercase());
-        let action = if posts || method.as_deref().is_some_and(|m| !matches!(m, "GET" | "HEAD")) {
+        let action = if posts
+            || method
+                .as_deref()
+                .is_some_and(|m| !matches!(m, "GET" | "HEAD"))
+        {
             Action::Write
         } else {
             Action::Read
@@ -1160,24 +1596,48 @@ impl Parser {
             Some(f) if f == "-" || f == "/dev/null" => {}
             Some(f) => self.op(Op::new(Kind::Path, f, Action::Write)),
             None => {
-                let dir = opt_value(args, &["-P", "--directory-prefix"]).unwrap_or_else(|| ".".into());
+                let dir =
+                    opt_value(args, &["-P", "--directory-prefix"]).unwrap_or_else(|| ".".into());
                 self.op(Op::new(Kind::Path, dir, Action::Write));
             }
         }
     }
 
     fn systemctl(&mut self, args: &[String]) {
-        let p = plain(args, &["-H", "--host", "-M", "--machine", "-t", "--type", "--state", "-p", "--property", "-n",
-            "--lines", "-o", "--output", "-s", "--signal"]);
+        let p = plain(
+            args,
+            &[
+                "-H",
+                "--host",
+                "-M",
+                "--machine",
+                "-t",
+                "--type",
+                "--state",
+                "-p",
+                "--property",
+                "-n",
+                "--lines",
+                "-o",
+                "--output",
+                "-s",
+                "--signal",
+            ],
+        );
         let sub = p.first().cloned().unwrap_or_else(|| "list-units".into());
         let units: Vec<String> = p.iter().skip(1).cloned().collect();
         let action = match sub.as_str() {
-            "status" | "show" | "is-active" | "is-enabled" | "is-failed" | "list-units" | "list-unit-files"
-            | "list-timers" | "list-sockets" | "list-dependencies" | "cat" | "help" | "is-system-running" => {
-                Action::Read
-            }
-            "start" | "restart" | "reload" | "try-restart" | "reload-or-restart" | "try-reload-or-restart"
-            | "condrestart" | "force-reload" => Action::Restart,
+            "status" | "show" | "is-active" | "is-enabled" | "is-failed" | "list-units"
+            | "list-unit-files" | "list-timers" | "list-sockets" | "list-dependencies" | "cat"
+            | "help" | "is-system-running" => Action::Read,
+            "start"
+            | "restart"
+            | "reload"
+            | "try-restart"
+            | "reload-or-restart"
+            | "try-reload-or-restart"
+            | "condrestart"
+            | "force-reload" => Action::Restart,
             "stop" | "kill" => Action::Stop,
             "reboot" | "poweroff" | "halt" => {
                 self.op(Op::new(Kind::Host, "this machine", Action::Restart));
@@ -1213,14 +1673,17 @@ impl Parser {
         let p = plain(args, &["-w"]);
         let sub = p.first().cloned().unwrap_or_default();
         let a = match sub.as_str() {
-            "list" | "print" | "print-disabled" | "blame" | "procinfo" | "version" | "help" | "managerpid" => {
-                Action::Read
-            }
+            "list" | "print" | "print-disabled" | "blame" | "procinfo" | "version" | "help"
+            | "managerpid" => Action::Read,
             "stop" | "bootout" | "unload" | "remove" | "kill" => Action::Stop,
             "start" | "kickstart" | "load" | "bootstrap" | "enable" => Action::Restart,
             _ => Action::Write,
         };
-        let target = p.last().filter(|_| p.len() > 1).cloned().unwrap_or_else(|| "(all)".into());
+        let target = p
+            .last()
+            .filter(|_| p.len() > 1)
+            .cloned()
+            .unwrap_or_else(|| "(all)".into());
         self.op(Op::new(Kind::Service, target, a));
     }
 
@@ -1231,8 +1694,16 @@ impl Parser {
         };
         let sig = opt_value(args, &["-s", "-k"]).or_else(|| plain(args, &[]).first().cloned());
         let a = match sig.as_deref() {
-            _ if has(args, &["-t", "-T", "-v", "-V", "-S", "-M", "-l", "-L", "-m"]) => Action::Read,
-            Some("configtest" | "status" | "fullstatus" | "validate" | "fmt" | "version") => Action::Read,
+            _ if has(
+                args,
+                &["-t", "-T", "-v", "-V", "-S", "-M", "-l", "-L", "-m"],
+            ) =>
+            {
+                Action::Read
+            }
+            Some("configtest" | "status" | "fullstatus" | "validate" | "fmt" | "version") => {
+                Action::Read
+            }
             Some("stop" | "quit" | "graceful-stop") => Action::Stop,
             Some("reload" | "restart" | "graceful" | "start" | "reopen" | "run") => Action::Restart,
             None => Action::Restart,
@@ -1245,7 +1716,10 @@ impl Parser {
         // Global options before the subcommand.
         let mut i = 0;
         while i < args.len() && args[i].starts_with('-') {
-            if matches!(args[i].as_str(), "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace") {
+            if matches!(
+                args[i].as_str(),
+                "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace"
+            ) {
                 i += 1;
             }
             i += 1;
@@ -1257,18 +1731,34 @@ impl Parser {
         let rest = &args[i + 1..];
         let local = |a: Action| Op::new(Kind::Repo, ".", a);
         match sub.as_str() {
-            "status" | "log" | "diff" | "show" | "rev-parse" | "ls-files" | "ls-tree" | "blame" | "describe"
-            | "shortlog" | "reflog" | "cat-file" | "grep" | "rev-list" | "merge-base" | "name-rev" | "whatchanged"
-            | "for-each-ref" | "show-ref" | "check-ignore" | "count-objects" | "fsck" | "version" | "help"
-            | "ls-remote" | "var" | "symbolic-ref" | "worktree" if sub != "worktree" || rest.first().is_some_and(|w| w == "list") => {
+            "status" | "log" | "diff" | "show" | "rev-parse" | "ls-files" | "ls-tree" | "blame"
+            | "describe" | "shortlog" | "reflog" | "cat-file" | "grep" | "rev-list"
+            | "merge-base" | "name-rev" | "whatchanged" | "for-each-ref" | "show-ref"
+            | "check-ignore" | "count-objects" | "fsck" | "version" | "help" | "ls-remote"
+            | "var" | "symbolic-ref" | "worktree"
+                if sub != "worktree" || rest.first().is_some_and(|w| w == "list") =>
+            {
                 self.op(local(Action::Read))
             }
             "branch" => {
                 let a = if has(rest, &["-d", "-D", "--delete"]) {
                     Action::Delete
-                } else if plain(rest, &["--format", "--sort", "--contains", "--merged", "--no-merged", "--points-at"])
-                    .is_empty()
-                    || has(rest, &["-a", "-r", "-l", "--list", "-v", "-vv", "--show-current"])
+                } else if plain(
+                    rest,
+                    &[
+                        "--format",
+                        "--sort",
+                        "--contains",
+                        "--merged",
+                        "--no-merged",
+                        "--points-at",
+                    ],
+                )
+                .is_empty()
+                    || has(
+                        rest,
+                        &["-a", "-r", "-l", "--list", "-v", "-vv", "--show-current"],
+                    )
                 {
                     Action::Read
                 } else {
@@ -1294,8 +1784,10 @@ impl Parser {
                 self.op(local(a));
             }
             "config" => {
-                let a = if has(rest, &["--get", "--list", "-l", "--get-all", "--get-regexp"])
-                    || plain(rest, &["--file", "-f"]).len() == 1
+                let a = if has(
+                    rest,
+                    &["--get", "--list", "-l", "--get-all", "--get-regexp"],
+                ) || plain(rest, &["--file", "-f"]).len() == 1
                 {
                     Action::Read
                 } else {
@@ -1312,22 +1804,42 @@ impl Parser {
                 self.op(local(a));
             }
             "fetch" => {
-                let remote = plain(rest, &["--depth", "-j", "--jobs"]).first().cloned().unwrap_or_else(|| "origin".into());
+                let remote = plain(rest, &["--depth", "-j", "--jobs"])
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| "origin".into());
                 self.op(Op::new(Kind::Repo, remote, Action::Read));
                 self.op(local(Action::Write));
             }
             "clone" => {
-                let p = plain(rest, &["--depth", "-b", "--branch", "-o", "--origin", "--reference", "-c", "--config"]);
+                let p = plain(
+                    rest,
+                    &[
+                        "--depth",
+                        "-b",
+                        "--branch",
+                        "-o",
+                        "--origin",
+                        "--reference",
+                        "-c",
+                        "--config",
+                    ],
+                );
                 if let Some(src) = p.first() {
                     self.op(Op::new(Kind::Repo, src.clone(), Action::Read));
                 }
                 let dest = p.get(1).cloned().unwrap_or_else(|| {
-                    base(p.first().map(String::as_str).unwrap_or("repo")).trim_end_matches(".git").to_string()
+                    base(p.first().map(String::as_str).unwrap_or("repo"))
+                        .trim_end_matches(".git")
+                        .to_string()
                 });
                 self.op(Op::new(Kind::Path, dest, Action::Write));
             }
             "push" => {
-                let p = plain(rest, &["-o", "--push-option", "--repo", "--receive-pack", "--exec"]);
+                let p = plain(
+                    rest,
+                    &["-o", "--push-option", "--repo", "--receive-pack", "--exec"],
+                );
                 let remote = p.first().cloned().unwrap_or_else(|| "origin".into());
                 let refs = p.get(1..).unwrap_or(&[]);
                 let a = if has(rest, &["-f", "--force", "--mirror", "--force-if-includes"])
@@ -1335,7 +1847,9 @@ impl Parser {
                     || refs.iter().any(|r| r.starts_with('+'))
                 {
                     Action::Rewrite
-                } else if has(rest, &["-d", "--delete", "--prune"]) || refs.iter().any(|r| r.starts_with(':')) {
+                } else if has(rest, &["-d", "--delete", "--prune"])
+                    || refs.iter().any(|r| r.starts_with(':'))
+                {
                     Action::Delete
                 } else {
                     Action::Deploy
@@ -1344,13 +1858,25 @@ impl Parser {
             }
             "filter-branch" | "filter-repo" | "replace" => self.op(local(Action::Rewrite)),
             "clean" => {
-                let a = if has(rest, &["-n", "--dry-run"]) { Action::Read } else { Action::Delete };
+                let a = if has(rest, &["-n", "--dry-run"]) {
+                    Action::Read
+                } else {
+                    Action::Delete
+                };
                 self.op(local(a));
             }
             "rm" => {
                 let cached = has(rest, &["--cached"]);
                 for p in plain(rest, &[]) {
-                    self.op(Op::new(Kind::Path, p, if cached { Action::Write } else { Action::Delete }));
+                    self.op(Op::new(
+                        Kind::Path,
+                        p,
+                        if cached {
+                            Action::Write
+                        } else {
+                            Action::Delete
+                        },
+                    ));
                 }
             }
             "gc" | "prune" => self.op(local(Action::Delete)),
@@ -1361,9 +1887,22 @@ impl Parser {
     fn docker(&mut self, args: &[String], compose: bool) {
         let mut i = 0;
         while i < args.len() && args[i].starts_with('-') {
-            if matches!(args[i].as_str(), "-H" | "--host" | "-c" | "--context" | "--config" | "-f" | "--file" | "-p"
-                | "--project-name" | "--env-file" | "--project-directory" | "--profile" | "-l" | "--log-level")
-            {
+            if matches!(
+                args[i].as_str(),
+                "-H" | "--host"
+                    | "-c"
+                    | "--context"
+                    | "--config"
+                    | "-f"
+                    | "--file"
+                    | "-p"
+                    | "--project-name"
+                    | "--env-file"
+                    | "--project-directory"
+                    | "--profile"
+                    | "-l"
+                    | "--log-level"
+            ) {
                 i += 1;
             }
             i += 1;
@@ -1373,9 +1912,15 @@ impl Parser {
             compose = true;
             i += 1;
             while i < args.len() && args[i].starts_with('-') {
-                if matches!(args[i].as_str(), "-f" | "--file" | "-p" | "--project-name" | "--env-file" | "--profile"
-                    | "--project-directory")
-                {
+                if matches!(
+                    args[i].as_str(),
+                    "-f" | "--file"
+                        | "-p"
+                        | "--project-name"
+                        | "--env-file"
+                        | "--profile"
+                        | "--project-directory"
+                ) {
                     i += 1;
                 }
                 i += 1;
@@ -1387,7 +1932,10 @@ impl Parser {
         };
         let mut rest: Vec<String> = args[i + 1..].to_vec();
         // `docker container ls`, `docker image rm`: the object word comes first.
-        let sub = if matches!(sub.as_str(), "container" | "image" | "volume" | "network" | "system" | "builder") {
+        let sub = if matches!(
+            sub.as_str(),
+            "container" | "image" | "volume" | "network" | "system" | "builder"
+        ) {
             let s2 = rest.first().cloned().unwrap_or_else(|| "ls".into());
             if !rest.is_empty() {
                 rest.remove(0);
@@ -1403,31 +1951,85 @@ impl Parser {
             sub
         };
         let a = match sub.as_str() {
-            "ps" | "ls" | "logs" | "images" | "inspect" | "top" | "stats" | "version" | "info" | "config" | "port"
-            | "events" | "history" | "search" | "diff" | "df" | "images-ls" => Action::Read,
+            "ps" | "ls" | "logs" | "images" | "inspect" | "top" | "stats" | "version" | "info"
+            | "config" | "port" | "events" | "history" | "search" | "diff" | "df" | "images-ls" => {
+                Action::Read
+            }
             "restart" | "start" | "unpause" => Action::Restart,
             "stop" | "kill" | "pause" => Action::Stop,
             "rm" | "rmi" | "prune" | "down" => Action::Delete,
             "push" => Action::Deploy,
             _ => Action::Write,
         };
-        let vals = ["-n", "--tail", "--since", "--until", "--format", "-e", "--env", "-p", "--publish", "-v",
-            "--volume", "--name", "-w", "--workdir", "-u", "--user", "--network", "--entrypoint", "-t", "--time",
-            "--filter", "--signal", "-s", "--env-file", "-l", "--label", "--mount", "--platform", "--build-arg",
-            "--target", "--memory", "-m", "--cpus", "--restart"];
+        let vals = [
+            "-n",
+            "--tail",
+            "--since",
+            "--until",
+            "--format",
+            "-e",
+            "--env",
+            "-p",
+            "--publish",
+            "-v",
+            "--volume",
+            "--name",
+            "-w",
+            "--workdir",
+            "-u",
+            "--user",
+            "--network",
+            "--entrypoint",
+            "-t",
+            "--time",
+            "--filter",
+            "--signal",
+            "-s",
+            "--env-file",
+            "-l",
+            "--label",
+            "--mount",
+            "--platform",
+            "--build-arg",
+            "--target",
+            "--memory",
+            "-m",
+            "--cpus",
+            "--restart",
+        ];
         let names = plain(&rest, &vals);
         let target = if compose && names.is_empty() {
             "compose".to_string()
         } else {
             names.first().cloned().unwrap_or_else(|| "(all)".into())
         };
-        let a = if compose && sub == "down" && !has(&rest, &["-v", "--volumes", "--rmi"]) { Action::Stop } else { a };
+        let a = if compose && sub == "down" && !has(&rest, &["-v", "--volumes", "--rmi"]) {
+            Action::Stop
+        } else {
+            a
+        };
         self.op(Op::new(Kind::Container, target, a));
     }
 
     fn mysql(&mut self, args: &[String], s: &Simple) {
-        let vals = ["-h", "--host", "-u", "--user", "-P", "--port", "-D", "--database", "-e", "--execute", "-S",
-            "--socket", "--default-character-set", "--defaults-file", "--defaults-extra-file", "-p"];
+        let vals = [
+            "-h",
+            "--host",
+            "-u",
+            "--user",
+            "-P",
+            "--port",
+            "-D",
+            "--database",
+            "-e",
+            "--execute",
+            "-S",
+            "--socket",
+            "--default-character-set",
+            "--defaults-file",
+            "--defaults-extra-file",
+            "-p",
+        ];
         // `-p` with no value asks for a password; `-psecret` is a value glued on.
         let vals: Vec<&str> = vals.iter().copied().filter(|v| *v != "-p").collect();
         let db = opt_value(args, &["-D", "--database"])
@@ -1444,8 +2046,26 @@ impl Parser {
     }
 
     fn psql(&mut self, args: &[String], s: &Simple) {
-        let vals = ["-h", "--host", "-U", "--username", "-p", "--port", "-d", "--dbname", "-c", "--command", "-f",
-            "--file", "-v", "--set", "-o", "--output", "-F", "-R"];
+        let vals = [
+            "-h",
+            "--host",
+            "-U",
+            "--username",
+            "-p",
+            "--port",
+            "-d",
+            "--dbname",
+            "-c",
+            "--command",
+            "-f",
+            "--file",
+            "-v",
+            "--set",
+            "-o",
+            "--output",
+            "-F",
+            "-R",
+        ];
         let db = opt_value(args, &["-d", "--dbname"])
             .or_else(|| plain(args, &vals).first().cloned())
             .unwrap_or_else(|| "(server)".into());
@@ -1467,9 +2087,9 @@ impl Parser {
         let p = plain(args, &["-h", "-p", "-a", "-n", "-u", "--user", "--pass"]);
         let cmd = p.first().map(|c| c.to_lowercase()).unwrap_or_default();
         let a = match cmd.as_str() {
-            "get" | "mget" | "keys" | "scan" | "info" | "ping" | "ttl" | "pttl" | "type" | "exists" | "hget"
-            | "hgetall" | "hkeys" | "lrange" | "llen" | "smembers" | "scard" | "zrange" | "dbsize" | "monitor"
-            | "strlen" | "client" => Action::Read,
+            "get" | "mget" | "keys" | "scan" | "info" | "ping" | "ttl" | "pttl" | "type"
+            | "exists" | "hget" | "hgetall" | "hkeys" | "lrange" | "llen" | "smembers"
+            | "scard" | "zrange" | "dbsize" | "monitor" | "strlen" | "client" => Action::Read,
             "flushall" | "flushdb" | "del" | "unlink" => Action::Delete,
             "" => Action::Write,
             _ => Action::Write,
@@ -1480,14 +2100,27 @@ impl Parser {
     }
 
     fn node_pm(&mut self, name: &str, args: &[String]) {
-        let p = plain(args, &["--prefix", "-C", "--dir", "--filter", "-w", "--workspace", "--cwd"]);
+        let p = plain(
+            args,
+            &[
+                "--prefix",
+                "-C",
+                "--dir",
+                "--filter",
+                "-w",
+                "--workspace",
+                "--cwd",
+            ],
+        );
         let sub = p.first().cloned().unwrap_or_else(|| "install".into());
         let a = match sub.as_str() {
-            "install" | "i" | "ci" | "add" | "remove" | "rm" | "uninstall" | "un" | "update" | "up" | "upgrade"
-            | "link" | "unlink" | "dedupe" | "prune" | "rebuild" => Action::Write,
+            "install" | "i" | "ci" | "add" | "remove" | "rm" | "uninstall" | "un" | "update"
+            | "up" | "upgrade" | "link" | "unlink" | "dedupe" | "prune" | "rebuild" => {
+                Action::Write
+            }
             "publish" | "deploy" => Action::Deploy,
-            "list" | "ls" | "view" | "info" | "outdated" | "audit" | "why" | "explain" | "--version" | "-v"
-            | "config" | "whoami" | "root" | "bin" | "doctor" => Action::Read,
+            "list" | "ls" | "view" | "info" | "outdated" | "audit" | "why" | "explain"
+            | "--version" | "-v" | "config" | "whoami" | "root" | "bin" | "doctor" => Action::Read,
             _ => Action::Run,
         };
         let global = has(args, &["-g", "--global"]) || p.first().is_some_and(|s| s == "global");
@@ -1496,63 +2129,126 @@ impl Parser {
 
     fn pkg_or_run(&mut self, name: &str, sub: &str, a: Action, global: bool) {
         match a {
-            Action::Run => self.op(Op::new(Kind::Program, format!("{name} {sub}").trim().to_string(), Action::Run)),
+            Action::Run => self.op(Op::new(
+                Kind::Program,
+                format!("{name} {sub}").trim().to_string(),
+                Action::Run,
+            )),
             Action::Deploy => self.op(Op::new(Kind::Package, "registry", Action::Deploy)),
-            Action::Read => self.op(Op::new(Kind::Program, format!("{name} {sub}"), Action::Read)),
-            _ => self.op(Op::new(Kind::Package, if global { "global" } else { "project" }, a)),
+            Action::Read => self.op(Op::new(
+                Kind::Program,
+                format!("{name} {sub}"),
+                Action::Read,
+            )),
+            _ => self.op(Op::new(
+                Kind::Package,
+                if global { "global" } else { "project" },
+                a,
+            )),
         }
     }
 
     fn cargo(&mut self, args: &[String]) {
-        let p = plain(args, &["-p", "--package", "--manifest-path", "--target", "-j", "--jobs", "--features", "-F",
-            "--bin", "--example", "--test", "--profile", "-Z", "--config", "--target-dir"]);
+        let p = plain(
+            args,
+            &[
+                "-p",
+                "--package",
+                "--manifest-path",
+                "--target",
+                "-j",
+                "--jobs",
+                "--features",
+                "-F",
+                "--bin",
+                "--example",
+                "--test",
+                "--profile",
+                "-Z",
+                "--config",
+                "--target-dir",
+            ],
+        );
         let sub = p.first().cloned().unwrap_or_default();
         let sub = sub.trim_start_matches('+').to_string();
         let a = match sub.as_str() {
-            "add" | "remove" | "rm" | "update" | "generate-lockfile" | "new" | "init" | "fix" | "vendor" => {
-                Action::Write
-            }
+            "add" | "remove" | "rm" | "update" | "generate-lockfile" | "new" | "init" | "fix"
+            | "vendor" => Action::Write,
             "install" | "uninstall" => {
                 self.op(Op::new(Kind::Package, "global", Action::Write));
                 return;
             }
             "publish" | "yank" | "owner" | "login" => Action::Deploy,
-            "--version" | "-V" | "metadata" | "tree" | "search" | "pkgid" | "locate-project" | "verify-project"
-            | "read-manifest" | "help" => Action::Read,
+            "--version" | "-V" | "metadata" | "tree" | "search" | "pkgid" | "locate-project"
+            | "verify-project" | "read-manifest" | "help" => Action::Read,
             _ => Action::Run,
         };
         self.pkg_or_run("cargo", &sub, a, false);
     }
 
     fn flutter(&mut self, name: &str, args: &[String]) {
-        let p = plain(args, &["-d", "--device-id", "--flavor", "-t", "--target", "--dart-define", "--build-number",
-            "--build-name"]);
+        let p = plain(
+            args,
+            &[
+                "-d",
+                "--device-id",
+                "--flavor",
+                "-t",
+                "--target",
+                "--dart-define",
+                "--build-number",
+                "--build-name",
+            ],
+        );
         let sub = p.first().cloned().unwrap_or_default();
         let sub2 = p.get(1).cloned().unwrap_or_default();
         let a = match (sub.as_str(), sub2.as_str()) {
             ("pub", "publish") => Action::Deploy,
-            ("pub", "add" | "remove" | "upgrade" | "downgrade") | ("create", _) | ("upgrade" | "downgrade" | "channel", _) => {
-                Action::Write
-            }
-            ("--version" | "doctor" | "devices" | "emulators" | "config", _) if sub != "config" || p.len() == 1 => {
+            ("pub", "add" | "remove" | "upgrade" | "downgrade")
+            | ("create", _)
+            | ("upgrade" | "downgrade" | "channel", _) => Action::Write,
+            ("--version" | "doctor" | "devices" | "emulators" | "config", _)
+                if sub != "config" || p.len() == 1 =>
+            {
                 Action::Read
             }
             ("config", _) => Action::Write,
             _ => Action::Run,
         };
-        let label = if sub == "pub" { format!("pub {sub2}") } else { sub };
+        let label = if sub == "pub" {
+            format!("pub {sub2}")
+        } else {
+            sub
+        };
         self.pkg_or_run(name, &label, a, false);
     }
 
     fn go(&mut self, args: &[String]) {
-        let p = plain(args, &["-o", "-C", "-run", "-tags", "-ldflags", "-p", "-count", "-timeout"]);
+        let p = plain(
+            args,
+            &[
+                "-o", "-C", "-run", "-tags", "-ldflags", "-p", "-count", "-timeout",
+            ],
+        );
         let sub = p.first().cloned().unwrap_or_default();
         let a = match sub.as_str() {
             "get" | "install" => {
-                self.op(Op::new(Kind::Package, if sub == "install" { "global" } else { "project" }, Action::Write));
+                self.op(Op::new(
+                    Kind::Package,
+                    if sub == "install" {
+                        "global"
+                    } else {
+                        "project"
+                    },
+                    Action::Write,
+                ));
                 return;
             }
-            "mod" if p.get(1).is_some_and(|s| matches!(s.as_str(), "tidy" | "download" | "init" | "edit" | "vendor")) => {
+            "mod"
+                if p.get(1).is_some_and(|s| {
+                    matches!(s.as_str(), "tidy" | "download" | "init" | "edit" | "vendor")
+                }) =>
+            {
                 Action::Write
             }
             "version" | "env" | "list" | "doc" | "help" => Action::Read,
@@ -1562,11 +2258,22 @@ impl Parser {
     }
 
     fn sys_pm(&mut self, name: &str, args: &[String]) {
-        let p = plain(args, &["-r", "--requirement", "-t", "--target", "--python", "-c", "--constraint"]);
+        let p = plain(
+            args,
+            &[
+                "-r",
+                "--requirement",
+                "-t",
+                "--target",
+                "--python",
+                "-c",
+                "--constraint",
+            ],
+        );
         let sub = p.first().cloned().unwrap_or_default();
         let a = match sub.as_str() {
-            "list" | "show" | "info" | "search" | "freeze" | "check" | "outdated" | "--version" | "doctor" | "config"
-            | "deps" | "leaves" | "policy" | "madison" => Action::Read,
+            "list" | "show" | "info" | "search" | "freeze" | "check" | "outdated" | "--version"
+            | "doctor" | "config" | "deps" | "leaves" | "policy" | "madison" => Action::Read,
             "run" | "exec" | "test" => Action::Run,
             "publish" | "upload" | "push" => Action::Deploy,
             _ => Action::Write,
@@ -1577,13 +2284,26 @@ impl Parser {
     }
 
     fn sed(&mut self, name: &str, args: &[String], _s: &Simple, _depth: usize) {
-        let in_place = args.iter().any(|a| a == "-i" || a.starts_with("-i") || a == "--in-place" || a.starts_with("-pi")
-            || (a.starts_with('-') && !a.starts_with("--") && a.contains('i')));
+        let in_place = args.iter().any(|a| {
+            a == "-i"
+                || a.starts_with("-i")
+                || a == "--in-place"
+                || a.starts_with("-pi")
+                || (a.starts_with('-') && !a.starts_with("--") && a.contains('i'))
+        });
         let has_e = has(args, &["-e", "--expression", "-f"]);
         let p = plain(args, &["-e", "--expression", "-f", "-E", "-0", "-M"]);
         // The script is the first plain word unless given with -e.
-        let files = if has_e { &p[..] } else { p.get(1..).unwrap_or(&[]) };
-        let a = if in_place { Action::Write } else { Action::Read };
+        let files = if has_e {
+            &p[..]
+        } else {
+            p.get(1..).unwrap_or(&[])
+        };
+        let a = if in_place {
+            Action::Write
+        } else {
+            Action::Read
+        };
         if files.is_empty() {
             self.op(Op::new(Kind::Program, name, Action::Read));
         }
@@ -1594,14 +2314,24 @@ impl Parser {
 
     fn tar(&mut self, args: &[String]) {
         let mode_word = args.first().cloned().unwrap_or_default();
-        let flags: String = args.iter().filter(|a| a.starts_with('-') && !a.starts_with("--")).map(|a| a[1..].to_string()).collect::<String>()
-            + if mode_word.starts_with('-') { "" } else { &mode_word };
+        let flags: String = args
+            .iter()
+            .filter(|a| a.starts_with('-') && !a.starts_with("--"))
+            .map(|a| a[1..].to_string())
+            .collect::<String>()
+            + if mode_word.starts_with('-') {
+                ""
+            } else {
+                &mode_word
+            };
         let file = opt_value(args, &["-f", "--file"]).or_else(|| {
             // "czf out.tgz": the word after the mode cluster when it has f.
             if !mode_word.starts_with('-') && mode_word.contains('f') {
                 args.get(1).cloned()
             } else {
-                args.iter().position(|a| a.starts_with('-') && !a.starts_with("--") && a.ends_with('f')).and_then(|i| args.get(i + 1).cloned())
+                args.iter()
+                    .position(|a| a.starts_with('-') && !a.starts_with("--") && a.ends_with('f'))
+                    .and_then(|i| args.get(i + 1).cloned())
             }
         });
         let dir = opt_value(args, &["-C", "--directory"]).unwrap_or_else(|| ".".into());
@@ -1609,9 +2339,10 @@ impl Parser {
         let long_extract = has(args, &["--extract", "--get"]);
         if flags.contains('c') || long_create || flags.contains('r') || flags.contains('u') {
             if let Some(f) = &file
-                && f != "-" {
-                    self.op(Op::new(Kind::Path, f.clone(), Action::Write));
-                }
+                && f != "-"
+            {
+                self.op(Op::new(Kind::Path, f.clone(), Action::Write));
+            }
         } else if flags.contains('x') || long_extract {
             if let Some(f) = &file {
                 self.op(Op::new(Kind::Path, f.clone(), Action::Read));
@@ -1627,8 +2358,16 @@ impl Parser {
     }
 
     fn find(&mut self, args: &[String], s: &Simple, depth: usize) {
-        let starts: Vec<String> = args.iter().take_while(|a| !a.starts_with('-') && !a.starts_with('(') && *a != "!").cloned().collect();
-        let starts = if starts.is_empty() { vec![".".to_string()] } else { starts };
+        let starts: Vec<String> = args
+            .iter()
+            .take_while(|a| !a.starts_with('-') && !a.starts_with('(') && *a != "!")
+            .cloned()
+            .collect();
+        let starts = if starts.is_empty() {
+            vec![".".to_string()]
+        } else {
+            starts
+        };
         let mut changed = false;
         if has(args, &["-delete"]) {
             for p in &starts {
@@ -1639,10 +2378,17 @@ impl Parser {
         let mut i = 0;
         while i < args.len() {
             if matches!(args[i].as_str(), "-exec" | "-execdir" | "-ok" | "-okdir") {
-                let end = args[i + 1..].iter().position(|a| a == ";" || a == "+" || a == "\\;").map(|p| i + 1 + p).unwrap_or(args.len());
+                let end = args[i + 1..]
+                    .iter()
+                    .position(|a| a == ";" || a == "+" || a == "\\;")
+                    .map(|p| i + 1 + p)
+                    .unwrap_or(args.len());
                 let mut cmd: Vec<String> = args[i + 1..end].to_vec();
                 for p in &starts {
-                    let c: Vec<String> = cmd.iter().map(|w| if w == "{}" { p.clone() } else { w.clone() }).collect();
+                    let c: Vec<String> = cmd
+                        .iter()
+                        .map(|w| if w == "{}" { p.clone() } else { w.clone() })
+                        .collect();
                     if !c.is_empty() {
                         self.simple(&c, s, depth);
                     }
@@ -1661,12 +2407,19 @@ impl Parser {
     }
 
     fn kill(&mut self, name: &str, args: &[String]) {
-        if has(args, &["-l", "-L", "-0", "--list"]) || (name == "kill" && has(args, &["-s"]) && args.iter().any(|a| a == "0")) {
+        if has(args, &["-l", "-L", "-0", "--list"])
+            || (name == "kill" && has(args, &["-s"]) && args.iter().any(|a| a == "0"))
+        {
             self.op(Op::new(Kind::Program, name, Action::Read));
             return;
         }
-        let vals = ["-s", "-n", "--signal", "/PID", "/IM", "/pid", "/im", "-u", "-U", "-t"];
-        let mut targets: Vec<String> = plain(args, &vals).into_iter().filter(|a| !a.starts_with('/')).collect();
+        let vals = [
+            "-s", "-n", "--signal", "/PID", "/IM", "/pid", "/im", "-u", "-U", "-t",
+        ];
+        let mut targets: Vec<String> = plain(args, &vals)
+            .into_iter()
+            .filter(|a| !a.starts_with('/'))
+            .collect();
         if name == "taskkill" {
             targets.extend(opt_value(args, &["/PID", "/pid"]));
             targets.extend(opt_value(args, &["/IM", "/im"]));
@@ -1676,7 +2429,11 @@ impl Parser {
         }
         for t in targets {
             // `kill %1` stops a job of this shell; still the process the step started.
-            self.op(Op::new(Kind::Process, t.trim_start_matches('-').to_string(), Action::Stop));
+            self.op(Op::new(
+                Kind::Process,
+                t.trim_start_matches('-').to_string(),
+                Action::Stop,
+            ));
         }
     }
 }
@@ -1696,7 +2453,9 @@ fn skip_opts<'a>(args: &'a [String], with_value: &[&str]) -> &'a [String] {
 }
 
 pub fn is_local_host(h: &str) -> bool {
-    matches!(h, "localhost" | "127.0.0.1" | "::1" | "0.0.0.0") || h.ends_with(".localhost") || h.ends_with(".test")
+    matches!(h, "localhost" | "127.0.0.1" | "::1" | "0.0.0.0")
+        || h.ends_with(".localhost")
+        || h.ends_with(".test")
 }
 
 #[cfg(test)]
@@ -1706,7 +2465,11 @@ mod tests {
     fn one(cmd: &str) -> (Kind, String, Action, Option<String>) {
         let p = parse(cmd);
         assert!(p.unknown.is_empty(), "{cmd}: unknown {:?}", p.unknown);
-        let o = p.ops.iter().max_by_key(|o| o.action).unwrap_or_else(|| panic!("{cmd}: no ops"));
+        let o = p
+            .ops
+            .iter()
+            .max_by_key(|o| o.action)
+            .unwrap_or_else(|| panic!("{cmd}: no ops"));
         (o.kind, o.target.clone(), o.action, o.host.clone())
     }
 
@@ -1719,53 +2482,287 @@ mod tests {
         let h = |s: &str| Some(s.to_string());
         let rows: Vec<(&str, Kind, &str, Action, Option<String>)> = vec![
             // remote, read-only
-            ("ssh basevm376 'systemctl status php-fpm'", Service, "php-fpm", Read, h("basevm376")),
-            ("ssh root@basevm376 tail -n 50 /var/log/nginx/error.log", Path, "/var/log/nginx/error.log", Read, h("basevm376")),
-            ("ssh -i ~/.ssh/laptop_key neel@192.168.0.230 'ls -la ~/jagnar'", Path, "~/jagnar", Read, h("192.168.0.230")),
+            (
+                "ssh basevm376 'systemctl status php-fpm'",
+                Service,
+                "php-fpm",
+                Read,
+                h("basevm376"),
+            ),
+            (
+                "ssh root@basevm376 tail -n 50 /var/log/nginx/error.log",
+                Path,
+                "/var/log/nginx/error.log",
+                Read,
+                h("basevm376"),
+            ),
+            (
+                "ssh -i ~/.ssh/laptop_key neel@192.168.0.230 'ls -la ~/jagnar'",
+                Path,
+                "~/jagnar",
+                Read,
+                h("192.168.0.230"),
+            ),
             ("ssh basevm376 df -h", Program, "df", Read, h("basevm376")),
-            ("ssh -p 2222 basevm377 \"cat /etc/os-release\"", Path, "/etc/os-release", Read, h("basevm377")),
-            ("ssh basevm376 'journalctl -u php8.3-fpm -n 100 --no-pager'", Program, "journalctl", Read, h("basevm376")),
-            ("ssh zorin 'ps aux | grep jagnar'", Program, "ps", Read, h("zorin")),
-            ("ssh basevm376 'stat /var/www/qanuvi/index.php'", Path, "/var/www/qanuvi/index.php", Read, h("basevm376")),
+            (
+                "ssh -p 2222 basevm377 \"cat /etc/os-release\"",
+                Path,
+                "/etc/os-release",
+                Read,
+                h("basevm377"),
+            ),
+            (
+                "ssh basevm376 'journalctl -u php8.3-fpm -n 100 --no-pager'",
+                Program,
+                "journalctl",
+                Read,
+                h("basevm376"),
+            ),
+            (
+                "ssh zorin 'ps aux | grep jagnar'",
+                Program,
+                "ps",
+                Read,
+                h("zorin"),
+            ),
+            (
+                "ssh basevm376 'stat /var/www/qanuvi/index.php'",
+                Path,
+                "/var/www/qanuvi/index.php",
+                Read,
+                h("basevm376"),
+            ),
             // remote, changing
-            ("ssh basevm376 'systemctl restart php8.3-fpm'", Service, "php8.3-fpm", Restart, h("basevm376")),
-            ("ssh basevm376 sudo systemctl reload nginx", Service, "nginx", Restart, h("basevm376")),
-            ("ssh basevm376 'sudo service php-fpm restart'", Service, "php-fpm", Restart, h("basevm376")),
-            ("ssh basevm376 'nginx -s reload'", Service, "nginx", Restart, h("basevm376")),
-            ("ssh basevm376 'rm -rf /var/www/old-release'", Path, "/var/www/old-release", Delete, h("basevm376")),
-            ("ssh basevm376 'cd /var/www/site && git pull'", Repo, ".", Write, h("basevm376")),
-            ("ssh basevm376 'echo hi > /tmp/x.txt'", Path, "/tmp/x.txt", Write, h("basevm376")),
-            ("ssh basevm376 'mysql -u root -e \"SELECT COUNT(*) FROM wp_posts\" qlopy'", Database, "qlopy", Read, h("basevm376")),
-            ("ssh basevm376 \"mysql qlopy -e 'UPDATE options SET v=1'\"", Database, "qlopy", Write, h("basevm376")),
-            ("ssh basevm376 'docker restart relay'", Container, "relay", Restart, h("basevm376")),
-            ("ssh basevm376 'systemctl stop jagnar-relay'", Service, "jagnar-relay", Stop, h("basevm376")),
+            (
+                "ssh basevm376 'systemctl restart php8.3-fpm'",
+                Service,
+                "php8.3-fpm",
+                Restart,
+                h("basevm376"),
+            ),
+            (
+                "ssh basevm376 sudo systemctl reload nginx",
+                Service,
+                "nginx",
+                Restart,
+                h("basevm376"),
+            ),
+            (
+                "ssh basevm376 'sudo service php-fpm restart'",
+                Service,
+                "php-fpm",
+                Restart,
+                h("basevm376"),
+            ),
+            (
+                "ssh basevm376 'nginx -s reload'",
+                Service,
+                "nginx",
+                Restart,
+                h("basevm376"),
+            ),
+            (
+                "ssh basevm376 'rm -rf /var/www/old-release'",
+                Path,
+                "/var/www/old-release",
+                Delete,
+                h("basevm376"),
+            ),
+            (
+                "ssh basevm376 'cd /var/www/site && git pull'",
+                Repo,
+                ".",
+                Write,
+                h("basevm376"),
+            ),
+            (
+                "ssh basevm376 'echo hi > /tmp/x.txt'",
+                Path,
+                "/tmp/x.txt",
+                Write,
+                h("basevm376"),
+            ),
+            (
+                "ssh basevm376 'mysql -u root -e \"SELECT COUNT(*) FROM wp_posts\" qlopy'",
+                Database,
+                "qlopy",
+                Read,
+                h("basevm376"),
+            ),
+            (
+                "ssh basevm376 \"mysql qlopy -e 'UPDATE options SET v=1'\"",
+                Database,
+                "qlopy",
+                Write,
+                h("basevm376"),
+            ),
+            (
+                "ssh basevm376 'docker restart relay'",
+                Container,
+                "relay",
+                Restart,
+                h("basevm376"),
+            ),
+            (
+                "ssh basevm376 'systemctl stop jagnar-relay'",
+                Service,
+                "jagnar-relay",
+                Stop,
+                h("basevm376"),
+            ),
             // copies
-            ("scp build/app.tar.gz basevm376:/var/www/releases/", Path, "/var/www/releases/", Deploy, h("basevm376")),
-            ("scp -P 22 root@basevm376:/etc/nginx/nginx.conf ./nginx.conf", Path, "./nginx.conf", Write, None),
-            ("rsync -avz --delete dist/ basevm376:/var/www/qanuvi/", Path, "/var/www/qanuvi/", Delete, h("basevm376")),
-            ("rsync -az -e 'ssh -p 22' theme/ root@basevm376:/var/www/site/theme/", Path, "/var/www/site/theme/", Deploy, h("basevm376")),
-            ("rsync -avn dist/ basevm376:/var/www/x/", Path, "/var/www/x/", Read, h("basevm376")),
-            ("rsync -a ./src/ /tmp/run-copy/", Path, "/tmp/run-copy/", Write, None),
+            (
+                "scp build/app.tar.gz basevm376:/var/www/releases/",
+                Path,
+                "/var/www/releases/",
+                Deploy,
+                h("basevm376"),
+            ),
+            (
+                "scp -P 22 root@basevm376:/etc/nginx/nginx.conf ./nginx.conf",
+                Path,
+                "./nginx.conf",
+                Write,
+                None,
+            ),
+            (
+                "rsync -avz --delete dist/ basevm376:/var/www/qanuvi/",
+                Path,
+                "/var/www/qanuvi/",
+                Delete,
+                h("basevm376"),
+            ),
+            (
+                "rsync -az -e 'ssh -p 22' theme/ root@basevm376:/var/www/site/theme/",
+                Path,
+                "/var/www/site/theme/",
+                Deploy,
+                h("basevm376"),
+            ),
+            (
+                "rsync -avn dist/ basevm376:/var/www/x/",
+                Path,
+                "/var/www/x/",
+                Read,
+                h("basevm376"),
+            ),
+            (
+                "rsync -a ./src/ /tmp/run-copy/",
+                Path,
+                "/tmp/run-copy/",
+                Write,
+                None,
+            ),
             // http
-            ("curl -s https://qanuvi.com/", Url, "https://qanuvi.com/", Read, h("qanuvi.com")),
-            ("curl -sI https://jagnar.com/download", Url, "https://jagnar.com/download", Read, h("jagnar.com")),
-            ("curl -s -o /dev/null -w '%{http_code}' https://qanuvi.com/releases", Url, "https://qanuvi.com/releases", Read, h("qanuvi.com")),
-            ("curl -X POST -d 'a=1' https://qanuvi.com/wp-json/x", Url, "https://qanuvi.com/wp-json/x", Write, h("qanuvi.com")),
-            ("curl --data-binary @file.json https://api.example.com/v1", Url, "https://api.example.com/v1", Write, h("api.example.com")),
-            ("curl -XDELETE https://api.example.com/v1/items/3", Url, "https://api.example.com/v1/items/3", Write, h("api.example.com")),
-            ("curl http://localhost:8080/health", Url, "http://localhost:8080/health", Read, None),
-            ("curl -L -o release.zip https://github.com/x/y/releases/latest", Path, "release.zip", Write, None),
-            ("wget -q -O - https://qanuvi.com/feed", Url, "https://qanuvi.com/feed", Read, h("qanuvi.com")),
-            ("wget --spider https://qanuvi.com/", Url, "https://qanuvi.com/", Read, h("qanuvi.com")),
-            ("wget --post-data 'x=1' https://example.com/form", Url, "https://example.com/form", Write, h("example.com")),
+            (
+                "curl -s https://qanuvi.com/",
+                Url,
+                "https://qanuvi.com/",
+                Read,
+                h("qanuvi.com"),
+            ),
+            (
+                "curl -sI https://jagnar.com/download",
+                Url,
+                "https://jagnar.com/download",
+                Read,
+                h("jagnar.com"),
+            ),
+            (
+                "curl -s -o /dev/null -w '%{http_code}' https://qanuvi.com/releases",
+                Url,
+                "https://qanuvi.com/releases",
+                Read,
+                h("qanuvi.com"),
+            ),
+            (
+                "curl -X POST -d 'a=1' https://qanuvi.com/wp-json/x",
+                Url,
+                "https://qanuvi.com/wp-json/x",
+                Write,
+                h("qanuvi.com"),
+            ),
+            (
+                "curl --data-binary @file.json https://api.example.com/v1",
+                Url,
+                "https://api.example.com/v1",
+                Write,
+                h("api.example.com"),
+            ),
+            (
+                "curl -XDELETE https://api.example.com/v1/items/3",
+                Url,
+                "https://api.example.com/v1/items/3",
+                Write,
+                h("api.example.com"),
+            ),
+            (
+                "curl http://localhost:8080/health",
+                Url,
+                "http://localhost:8080/health",
+                Read,
+                None,
+            ),
+            (
+                "curl -L -o release.zip https://github.com/x/y/releases/latest",
+                Path,
+                "release.zip",
+                Write,
+                None,
+            ),
+            (
+                "wget -q -O - https://qanuvi.com/feed",
+                Url,
+                "https://qanuvi.com/feed",
+                Read,
+                h("qanuvi.com"),
+            ),
+            (
+                "wget --spider https://qanuvi.com/",
+                Url,
+                "https://qanuvi.com/",
+                Read,
+                h("qanuvi.com"),
+            ),
+            (
+                "wget --post-data 'x=1' https://example.com/form",
+                Url,
+                "https://example.com/form",
+                Write,
+                h("example.com"),
+            ),
             // services here
             ("systemctl status nginx", Service, "nginx", Read, None),
-            ("sudo systemctl restart php8.3-fpm.service", Service, "php8.3-fpm", Restart, None),
-            ("systemctl --user stop jagnar", Service, "jagnar", Stop, None),
-            ("systemctl enable --now relay", Service, "relay", Write, None),
+            (
+                "sudo systemctl restart php8.3-fpm.service",
+                Service,
+                "php8.3-fpm",
+                Restart,
+                None,
+            ),
+            (
+                "systemctl --user stop jagnar",
+                Service,
+                "jagnar",
+                Stop,
+                None,
+            ),
+            (
+                "systemctl enable --now relay",
+                Service,
+                "relay",
+                Write,
+                None,
+            ),
             ("service mysql status", Service, "mysql", Read, None),
             ("launchctl list", Service, "(all)", Read, None),
-            ("launchctl kickstart -k gui/501/com.jagnar.app", Service, "gui/501/com.jagnar.app", Restart, None),
+            (
+                "launchctl kickstart -k gui/501/com.jagnar.app",
+                Service,
+                "gui/501/com.jagnar.app",
+                Restart,
+                None,
+            ),
             ("nginx -t", Service, "nginx", Read, None),
             ("apachectl graceful", Service, "apache", Restart, None),
             // git
@@ -1773,24 +2770,54 @@ mod tests {
             ("git log --oneline -5", Repo, ".", Read, None),
             ("git diff HEAD~1 -- src/", Repo, ".", Read, None),
             ("git -C /Users/neel/x status", Repo, ".", Read, None),
-            ("git add -A && git commit -m 'Step 4'", Repo, ".", Write, None),
+            (
+                "git add -A && git commit -m 'Step 4'",
+                Repo,
+                ".",
+                Write,
+                None,
+            ),
             ("git push", Repo, "origin", Deploy, None),
             ("git push origin main", Repo, "origin", Deploy, None),
-            ("git push --force origin main", Repo, "origin", Rewrite, None),
+            (
+                "git push --force origin main",
+                Repo,
+                "origin",
+                Rewrite,
+                None,
+            ),
             ("git push -f", Repo, "origin", Rewrite, None),
             ("git push origin +main", Repo, "origin", Rewrite, None),
             ("git push --force-with-lease", Repo, "origin", Rewrite, None),
-            ("git push origin --delete old-branch", Repo, "origin", Delete, None),
+            (
+                "git push origin --delete old-branch",
+                Repo,
+                "origin",
+                Delete,
+                None,
+            ),
             ("git branch -D feature", Repo, ".", Delete, None),
             ("git branch", Repo, ".", Read, None),
             ("git stash list", Repo, ".", Read, None),
             ("git clean -fdx", Repo, ".", Delete, None),
-            ("git filter-branch --tree-filter 'rm x' HEAD", Repo, ".", Rewrite, None),
+            (
+                "git filter-branch --tree-filter 'rm x' HEAD",
+                Repo,
+                ".",
+                Rewrite,
+                None,
+            ),
             ("git reset --hard HEAD~1", Repo, ".", Write, None),
             ("git rm -r old/", Path, "old/", Delete, None),
             // docker
             ("docker ps -a", Container, "(all)", Read, None),
-            ("docker logs --tail 100 relay", Container, "relay", Read, None),
+            (
+                "docker logs --tail 100 relay",
+                Container,
+                "relay",
+                Read,
+                None,
+            ),
             ("docker restart relay", Container, "relay", Restart, None),
             ("docker compose up -d", Container, "compose", Write, None),
             ("docker compose down", Container, "compose", Stop, None),
@@ -1799,30 +2826,114 @@ mod tests {
             ("docker rm -f web", Container, "web", Delete, None),
             ("docker push me/app:1", Container, "me/app:1", Deploy, None),
             // databases
-            ("mysql -u root -p qlopy < dump.sql", Database, "qlopy", Write, None),
-            ("mysql -uroot -e 'SHOW TABLES' qlopy_test", Database, "qlopy_test", Read, None),
-            ("mysql -e 'DROP DATABASE qlopy'", Database, "(server)", Delete, None),
-            ("mysql -D shop -e 'TRUNCATE orders'", Database, "shop", Delete, None),
-            ("mysql -h db.example.com -u app -e 'SELECT 1'", Database, "(server)", Read, h("db.example.com")),
-            ("mysqldump qlopy > /tmp/qlopy.sql", Path, "/tmp/qlopy.sql", Write, None),
-            ("psql -d app -c 'SELECT * FROM users LIMIT 5'", Database, "app", Read, None),
-            ("psql app -c 'DELETE FROM sessions'", Database, "app", Delete, None),
-            ("psql -h localhost -U postgres -c 'DELETE FROM jobs WHERE done'", Database, "(server)", Write, None),
-            ("sqlite3 data.db 'SELECT count(*) FROM t'", Database, "data.db", Read, None),
+            (
+                "mysql -u root -p qlopy < dump.sql",
+                Database,
+                "qlopy",
+                Write,
+                None,
+            ),
+            (
+                "mysql -uroot -e 'SHOW TABLES' qlopy_test",
+                Database,
+                "qlopy_test",
+                Read,
+                None,
+            ),
+            (
+                "mysql -e 'DROP DATABASE qlopy'",
+                Database,
+                "(server)",
+                Delete,
+                None,
+            ),
+            (
+                "mysql -D shop -e 'TRUNCATE orders'",
+                Database,
+                "shop",
+                Delete,
+                None,
+            ),
+            (
+                "mysql -h db.example.com -u app -e 'SELECT 1'",
+                Database,
+                "(server)",
+                Read,
+                h("db.example.com"),
+            ),
+            (
+                "mysqldump qlopy > /tmp/qlopy.sql",
+                Path,
+                "/tmp/qlopy.sql",
+                Write,
+                None,
+            ),
+            (
+                "psql -d app -c 'SELECT * FROM users LIMIT 5'",
+                Database,
+                "app",
+                Read,
+                None,
+            ),
+            (
+                "psql app -c 'DELETE FROM sessions'",
+                Database,
+                "app",
+                Delete,
+                None,
+            ),
+            (
+                "psql -h localhost -U postgres -c 'DELETE FROM jobs WHERE done'",
+                Database,
+                "(server)",
+                Write,
+                None,
+            ),
+            (
+                "sqlite3 data.db 'SELECT count(*) FROM t'",
+                Database,
+                "data.db",
+                Read,
+                None,
+            ),
             ("redis-cli FLUSHALL", Database, "redis", Delete, None),
             // php, package tools, project commands
             ("php -l src/Foo.php", Program, "php", Read, None),
-            ("php vendor/bin/phpunit --filter Cart", Program, "vendor/bin/phpunit", Run, None),
+            (
+                "php vendor/bin/phpunit --filter Cart",
+                Program,
+                "vendor/bin/phpunit",
+                Run,
+                None,
+            ),
             ("php artisan migrate", Program, "artisan migrate", Run, None),
-            ("vendor/bin/phpunit tests/", Program, "vendor/bin/phpunit", Run, None),
+            (
+                "vendor/bin/phpunit tests/",
+                Program,
+                "vendor/bin/phpunit",
+                Run,
+                None,
+            ),
             ("npm test", Program, "npm test", Run, None),
             ("npm run build", Program, "npm run", Run, None),
             ("npm install", Package, "project", Write, None),
             ("npm install -g pnpm", Package, "global", Write, None),
             ("npm publish", Package, "registry", Deploy, None),
             ("npx vitest run", Program, "npx vitest", Run, None),
-            ("cargo test --lib plan::v2", Program, "cargo test", Run, None),
-            ("cargo clippy --all-targets -- -D warnings", Program, "cargo clippy", Run, None),
+            (
+                "cargo test --lib plan::v2",
+                Program,
+                "cargo test",
+                Run,
+                None,
+            ),
+            (
+                "cargo clippy --all-targets -- -D warnings",
+                Program,
+                "cargo clippy",
+                Run,
+                None,
+            ),
             ("cargo add regex", Package, "project", Write, None),
             ("cargo install cargo-watch", Package, "global", Write, None),
             ("flutter test", Program, "flutter test", Run, None),
@@ -1832,34 +2943,124 @@ mod tests {
             ("composer install", Package, "project", Write, None),
             ("pip install requests", Package, "global", Write, None),
             ("brew install jq", Package, "global", Write, None),
-            ("python3 -m pytest -q", Program, "python3 -m pytest", Run, None),
-            ("./scripts/mac-local-build.sh", Program, "./scripts/mac-local-build.sh", Run, None),
-            ("bash scripts/sign-test.sh", Program, "scripts/sign-test.sh", Run, None),
+            (
+                "python3 -m pytest -q",
+                Program,
+                "python3 -m pytest",
+                Run,
+                None,
+            ),
+            (
+                "./scripts/mac-local-build.sh",
+                Program,
+                "./scripts/mac-local-build.sh",
+                Run,
+                None,
+            ),
+            (
+                "bash scripts/sign-test.sh",
+                Program,
+                "scripts/sign-test.sh",
+                Run,
+                None,
+            ),
             ("make test", Program, "make", Run, None),
             // files
-            ("rm -rf /tmp/jagnar-run-1234", Path, "/tmp/jagnar-run-1234", Delete, None),
+            (
+                "rm -rf /tmp/jagnar-run-1234",
+                Path,
+                "/tmp/jagnar-run-1234",
+                Delete,
+                None,
+            ),
             ("rm build/out.log", Path, "build/out.log", Delete, None),
             ("mv a.txt b.txt", Path, "a.txt", Delete, None),
             ("cp -r src/ /tmp/copy/", Path, "/tmp/copy/", Write, None),
-            ("mkdir -p /tmp/jagnar-x/sub", Path, "/tmp/jagnar-x/sub", Write, None),
+            (
+                "mkdir -p /tmp/jagnar-x/sub",
+                Path,
+                "/tmp/jagnar-x/sub",
+                Write,
+                None,
+            ),
             ("touch src/new.rs", Path, "src/new.rs", Write, None),
-            ("chmod +x scripts/run.sh", Path, "scripts/run.sh", Write, None),
-            ("echo 'x' | tee -a /etc/hosts", Path, "/etc/hosts", Write, None),
+            (
+                "chmod +x scripts/run.sh",
+                Path,
+                "scripts/run.sh",
+                Write,
+                None,
+            ),
+            (
+                "echo 'x' | tee -a /etc/hosts",
+                Path,
+                "/etc/hosts",
+                Write,
+                None,
+            ),
             ("sed -i '' 's/a/b/' src/x.rs", Path, "src/x.rs", Write, None),
             ("sed -n '1,20p' src/x.rs", Path, "src/x.rs", Read, None),
-            ("perl -pi -e 's/\\[ \\] \\*\\*4\\./[x] **4./' docs/PLAN.md", Path, "docs/PLAN.md", Write, None),
-            ("tar czf /tmp/site.tgz -C www .", Path, "/tmp/site.tgz", Write, None),
-            ("tar -xzf release.tgz -C /tmp/rel", Path, "/tmp/rel", Write, None),
+            (
+                "perl -pi -e 's/\\[ \\] \\*\\*4\\./[x] **4./' docs/PLAN.md",
+                Path,
+                "docs/PLAN.md",
+                Write,
+                None,
+            ),
+            (
+                "tar czf /tmp/site.tgz -C www .",
+                Path,
+                "/tmp/site.tgz",
+                Write,
+                None,
+            ),
+            (
+                "tar -xzf release.tgz -C /tmp/rel",
+                Path,
+                "/tmp/rel",
+                Write,
+                None,
+            ),
             ("tar tzf release.tgz", Path, "release.tgz", Read, None),
-            ("unzip -o app.zip -d /tmp/app", Path, "/tmp/app", Write, None),
-            ("find /tmp -name 'jagnar-*' -mtime +1 -delete", Path, "/tmp", Delete, None),
-            ("find . -name '*.orig' -exec rm {} \\;", Path, ".", Delete, None),
+            (
+                "unzip -o app.zip -d /tmp/app",
+                Path,
+                "/tmp/app",
+                Write,
+                None,
+            ),
+            (
+                "find /tmp -name 'jagnar-*' -mtime +1 -delete",
+                Path,
+                "/tmp",
+                Delete,
+                None,
+            ),
+            (
+                "find . -name '*.orig' -exec rm {} \\;",
+                Path,
+                ".",
+                Delete,
+                None,
+            ),
             ("find src -name '*.rs'", Path, "src", Read, None),
-            ("dd if=/dev/zero of=/tmp/blob bs=1m count=1", Path, "/tmp/blob", Write, None),
+            (
+                "dd if=/dev/zero of=/tmp/blob bs=1m count=1",
+                Path,
+                "/tmp/blob",
+                Write,
+                None,
+            ),
             // processes
             ("kill 4242", Process, "4242", Stop, None),
             ("kill -9 4242 4243", Process, "4242", Stop, None),
-            ("pkill -f 'jagnar --mcp'", Process, "jagnar --mcp", Stop, None),
+            (
+                "pkill -f 'jagnar --mcp'",
+                Process,
+                "jagnar --mcp",
+                Stop,
+                None,
+            ),
             ("killall node", Process, "node", Stop, None),
             ("taskkill /PID 1234 /F", Process, "1234", Stop, None),
             ("kill -0 4242", Program, "kill", Read, None),
@@ -1867,19 +3068,55 @@ mod tests {
             ("ls -la /var/www", Path, "/var/www", Read, None),
             ("cat ~/.ssh/config", Path, "~/.ssh/config", Read, None),
             ("grep -rn 'fn parse' src/", Path, "src/", Read, None),
-            ("ps aux | grep -v grep | grep jagnar", Program, "ps", Read, None),
+            (
+                "ps aux | grep -v grep | grep jagnar",
+                Program,
+                "ps",
+                Read,
+                None,
+            ),
             ("df -h && free -m", Program, "df", Read, None),
             ("lsof -i :1420", Program, "lsof", Read, None),
             ("vm_stat | head -5", Program, "vm_stat", Read, None),
             // wrappers
             ("timeout 30 cargo test", Program, "cargo test", Run, None),
             ("FOO=1 BAR=2 npm test", Program, "npm test", Run, None),
-            ("env RUST_LOG=debug cargo run", Program, "cargo run", Run, None),
-            ("nohup ./server.sh > server.log 2>&1 &", Path, "server.log", Write, None),
-            ("bash -c 'systemctl status nginx'", Service, "nginx", Read, None),
-            ("sudo -u www-data php artisan cache:clear", Program, "artisan cache:clear", Run, None),
+            (
+                "env RUST_LOG=debug cargo run",
+                Program,
+                "cargo run",
+                Run,
+                None,
+            ),
+            (
+                "nohup ./server.sh > server.log 2>&1 &",
+                Path,
+                "server.log",
+                Write,
+                None,
+            ),
+            (
+                "bash -c 'systemctl status nginx'",
+                Service,
+                "nginx",
+                Read,
+                None,
+            ),
+            (
+                "sudo -u www-data php artisan cache:clear",
+                Program,
+                "artisan cache:clear",
+                Run,
+                None,
+            ),
             // mail
-            ("sendmail owner@example.com < note.txt", Program, "sendmail", Send, None),
+            (
+                "sendmail owner@example.com < note.txt",
+                Program,
+                "sendmail",
+                Send,
+                None,
+            ),
             ("crontab -l", Service, "crontab", Read, None),
         ];
         assert!(rows.len() >= 80, "{} rows", rows.len());
@@ -1890,10 +3127,18 @@ mod tests {
                 bad.push(format!("{cmd}: unknown {:?}", p.unknown));
                 continue;
             }
-            let want = Op { kind: *kind, target: target.to_string(), action: *action, host: host.clone() };
+            let want = Op {
+                kind: *kind,
+                target: target.to_string(),
+                action: *action,
+                host: host.clone(),
+            };
             let strongest = p.strongest();
             if !p.ops.contains(&want) || strongest != *action {
-                bad.push(format!("{cmd}: want {want} as strongest, got {:?}", p.ops.iter().map(|o| o.to_string()).collect::<Vec<_>>()));
+                bad.push(format!(
+                    "{cmd}: want {want} as strongest, got {:?}",
+                    p.ops.iter().map(|o| o.to_string()).collect::<Vec<_>>()
+                ));
             }
         }
         assert!(bad.is_empty(), "{} wrong:\n{}", bad.len(), bad.join("\n"));
@@ -1911,7 +3156,11 @@ mod tests {
             "osascript -e 'tell app \"Finder\" to quit'",
         ] {
             let p = parse(cmd);
-            assert!(!p.unknown.is_empty(), "{cmd} should have an unknown part: {:?}", p.ops);
+            assert!(
+                !p.unknown.is_empty(),
+                "{cmd} should have an unknown part: {:?}",
+                p.ops
+            );
             assert!(!p.is_read_only(), "{cmd}");
         }
     }
@@ -1941,13 +3190,22 @@ mod tests {
 
     #[test]
     fn heredoc_bodies_are_data_and_redirects_are_seen() {
-        let p = parse("cat > src/notes.txt <<'EOF'\nrm -rf /\nsystemctl stop nginx\nEOF\necho done");
+        let p =
+            parse("cat > src/notes.txt <<'EOF'\nrm -rf /\nsystemctl stop nginx\nEOF\necho done");
         assert!(p.unknown.is_empty(), "{:?}", p.unknown);
         assert!(p.ops.contains(&Op::new(Path, "src/notes.txt", Write)));
-        assert!(!p.ops.iter().any(|o| o.action == Delete || o.action == Stop), "{:?}", p.ops);
+        assert!(
+            !p.ops.iter().any(|o| o.action == Delete || o.action == Stop),
+            "{:?}",
+            p.ops
+        );
         // Descriptors are not files.
         let p = parse("cargo test 2>&1 | tail -20");
-        assert!(!p.ops.iter().any(|o| o.kind == Path && o.action == Write), "{:?}", p.ops);
+        assert!(
+            !p.ops.iter().any(|o| o.kind == Path && o.action == Write),
+            "{:?}",
+            p.ops
+        );
         let p = parse("ls &> out.txt");
         assert!(p.ops.contains(&Op::new(Path, "out.txt", Write)));
     }
@@ -1955,19 +3213,38 @@ mod tests {
     #[test]
     fn substitutions_are_parsed_too() {
         let p = parse("echo \"today: $(date)\" && kill $(cat /tmp/app.pid)");
-        assert!(p.ops.iter().any(|o| o.kind == Process && o.action == Stop), "{:?}", p.ops);
+        assert!(
+            p.ops.iter().any(|o| o.kind == Process && o.action == Stop),
+            "{:?}",
+            p.ops
+        );
         assert!(p.ops.contains(&Op::new(Path, "/tmp/app.pid", Read)));
         let p = parse("x=`rm -rf /tmp/z`");
-        assert!(p.ops.contains(&Op::new(Path, "/tmp/z", Delete)), "{:?}", p.ops);
+        assert!(
+            p.ops.contains(&Op::new(Path, "/tmp/z", Delete)),
+            "{:?}",
+            p.ops
+        );
     }
 
     #[test]
     fn hosts_and_names() {
-        let p = parse("ssh deploy@basevm376 'systemctl restart php-fpm' && curl -s https://qanuvi.com/");
-        assert_eq!(p.hosts(), vec!["basevm376".to_string(), "qanuvi.com".to_string()]);
-        assert_eq!(url_host("https://user@host.example:8443/x?y"), Some("host.example".into()));
+        let p = parse(
+            "ssh deploy@basevm376 'systemctl restart php-fpm' && curl -s https://qanuvi.com/",
+        );
+        assert_eq!(
+            p.hosts(),
+            vec!["basevm376".to_string(), "qanuvi.com".to_string()]
+        );
+        assert_eq!(
+            url_host("https://user@host.example:8443/x?y"),
+            Some("host.example".into())
+        );
         assert_eq!(remote_spec("C:\\Users\\x"), None);
-        assert_eq!(remote_spec("root@vm:/srv"), Some(("vm".into(), "/srv".into())));
+        assert_eq!(
+            remote_spec("root@vm:/srv"),
+            Some(("vm".into(), "/srv".into()))
+        );
         assert_eq!(Action::parse("reload"), Some(Restart));
         assert_eq!(Kind::parse("folder"), Some(Path));
         assert_eq!(one("rm -rf x").2, Delete);

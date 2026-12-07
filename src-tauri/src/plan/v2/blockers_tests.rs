@@ -8,7 +8,7 @@ use crate::plan::runner::fake::{AgentReply, FakeEnv};
 use crate::plan::turn::Controls;
 use crate::plan::v2::db::{Brief, NewStep};
 use crate::plan::v2::doctor;
-use crate::plan::v2::run::{run_plan, RunConfig, RunReport};
+use crate::plan::v2::run::{RunConfig, RunReport, run_plan};
 use crate::plan::v2::tools::RunTools;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -33,22 +33,48 @@ fn world() -> World {
     let plan = db::plan_open(&db, "p1", "PLAN.md", "Test plan").unwrap().id;
     let brief = Brief {
         goal: "A settings page for the shop".into(),
-        design: vec![Decision { text: "WNMP serves the site".into(), why: "the owner's server runs WNMP".into() }],
+        design: vec![Decision {
+            text: "WNMP serves the site".into(),
+            why: "the owner's server runs WNMP".into(),
+        }],
         ..Default::default()
     };
     db::plan_set_brief(&db, plan, &brief).unwrap();
-    let setup = TurnSetup { provider: "claude-code".into(), ruled: true, ..Default::default() };
-    World { _dir: dir, root, db, plan, env: FakeEnv::new(), setup }
+    let setup = TurnSetup {
+        provider: "claude-code".into(),
+        ruled: true,
+        ..Default::default()
+    };
+    World {
+        _dir: dir,
+        root,
+        db,
+        plan,
+        env: FakeEnv::new(),
+        setup,
+    }
 }
 
 fn add_step(w: &World, number: &str) -> Step {
     let s = db::step_add(
         &w.db,
         w.plan,
-        &NewStep { number: number.into(), title: "Settings page".into(), goal: "The settings are saved".into(), ..Default::default() },
+        &NewStep {
+            number: number.into(),
+            title: "Settings page".into(),
+            goal: "The settings are saved".into(),
+            ..Default::default()
+        },
     )
     .unwrap();
-    db::check_add(&w.db, w.plan, Some(s.id), "file", &json!({"path": "1.txt", "contains": "done"})).unwrap();
+    db::check_add(
+        &w.db,
+        w.plan,
+        Some(s.id),
+        "file",
+        &json!({"path": "1.txt", "contains": "done"}),
+    )
+    .unwrap();
     s
 }
 
@@ -58,7 +84,17 @@ fn tools(w: &World, s: &Step) -> RunTools {
 
 /// The doctor was called for the step in this run: a decision or a stuck blocker is its to raise (section 10b).
 fn doctor_called(w: &World, s: &Step) {
-    db::timeline_add(&w.db, w.plan, Some(RUN), Some(s.id), "runner", doctor::CALLED_EVENT, "the doctor", &json!({})).unwrap();
+    db::timeline_add(
+        &w.db,
+        w.plan,
+        Some(RUN),
+        Some(s.id),
+        "runner",
+        doctor::CALLED_EVENT,
+        "the doctor",
+        &json!({}),
+    )
+    .unwrap();
 }
 
 /// The step is set aside, as the runner does when it is blocked.
@@ -72,28 +108,52 @@ fn blocker(w: &World) -> Blocker {
 
 /// The Inbox items that belong to blockers.
 fn items(db: &Db) -> Vec<InboxItem> {
-    crate::inbox::list(db).unwrap().into_iter().filter(|i| i.key.as_deref().is_some_and(|k| k.starts_with(BLOCKER_KEY_PREFIX))).collect()
+    crate::inbox::list(db)
+        .unwrap()
+        .into_iter()
+        .filter(|i| {
+            i.key
+                .as_deref()
+                .is_some_and(|k| k.starts_with(BLOCKER_KEY_PREFIX))
+        })
+        .collect()
 }
 
 fn events(w: &World, name: &str) -> Vec<db::Event> {
-    db::timeline(&w.db, w.plan, 0).unwrap().into_iter().filter(|e| e.event == name).collect()
+    db::timeline(&w.db, w.plan, 0)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.event == name)
+        .collect()
 }
 
 /// The model that reads replies: `f(prompt)` gives its answer (None: no answer).
 fn model(w: &World, f: impl Fn(&str) -> Option<String> + Send + Sync + 'static) {
     w.env.set_agent(move |call| {
         assert_eq!(call.mode, "plan", "only the reader is asked here");
-        AgentReply { result: f(call.prompt), ..Default::default() }
+        AgentReply {
+            result: f(call.prompt),
+            ..Default::default()
+        }
     });
 }
 
 fn reader(w: &World) -> Reader<'_> {
-    Reader { env: &w.env, setup: &w.setup, model: MODEL }
+    Reader {
+        env: &w.env,
+        setup: &w.setup,
+        model: MODEL,
+    }
 }
 
 /// The owner's reply, as the prompt carries it.
 fn owner_said(prompt: &str) -> String {
-    prompt.split("The owner's reply:\n").nth(1).unwrap_or("").trim().to_string()
+    prompt
+        .split("The owner's reply:\n")
+        .nth(1)
+        .unwrap_or("")
+        .trim()
+        .to_string()
 }
 
 fn grant_blocker(w: &World, s: &Step) -> Blocker {
@@ -111,9 +171,20 @@ fn v6_one_item_per_open_blocker_removed_at_once_when_it_is_resolved() {
     let w = world();
     let s = add_step(&w, "3");
     let b = grant_blocker(&w, &s);
-    assert_eq!((b.kind.as_str(), b.raised_by.as_str(), b.run_id.as_deref()), ("grant", "agent", Some(RUN)));
+    assert_eq!(
+        (b.kind.as_str(), b.raised_by.as_str(), b.run_id.as_deref()),
+        ("grant", "agent", Some(RUN))
+    );
     assert_eq!(b.detail["target"], "basevm999");
-    assert_eq!(b.answers, vec!["grant for this step", "grant for the plan", "I'll do it myself", "skip the step"]);
+    assert_eq!(
+        b.answers,
+        vec![
+            "grant for this step",
+            "grant for the plan",
+            "I'll do it myself",
+            "skip the step"
+        ]
+    );
     set_aside(&w, &s);
 
     // Made by sync, once: syncing again makes no second item.
@@ -123,7 +194,12 @@ fn v6_one_item_per_open_blocker_removed_at_once_when_it_is_resolved() {
     assert_eq!(it.len(), 1);
     assert_eq!(it[0].key.as_deref(), Some(key(b.id).as_str()));
     assert_eq!(it[0].kind_of, "answer");
-    assert!(it[0].text.contains("write host basevm999") && it[0].text.contains("1) grant for this step"), "{}", it[0].text);
+    assert!(
+        it[0].text.contains("write host basevm999")
+            && it[0].text.contains("1) grant for this step"),
+        "{}",
+        it[0].text
+    );
     assert_eq!(it[0].form.as_ref().unwrap()["blocker_id"], b.id);
     assert_eq!(blocker(&w).inbox_id.as_deref(), Some(it[0].id.as_str()));
     assert_eq!(events(&w, ASKED_EVENT).len(), 1);
@@ -136,31 +212,64 @@ fn v6_one_item_per_open_blocker_removed_at_once_when_it_is_resolved() {
 
     // The card: the exact change in plain words; the item stays until the confirm and shows the card.
     let r = choose(&w.db, &w.db, b.id, 0, "", Some(RUN)).unwrap();
-    let Reply::Card(card) = r else { panic!("{r:?}") };
-    assert_eq!(card, "I'll add a grant to write host basevm999 for step 3 only, and run step 3 again. Confirm?");
+    let Reply::Card(card) = r else {
+        panic!("{r:?}")
+    };
+    assert_eq!(
+        card,
+        "I'll add a grant to write host basevm999 for step 3 only, and run step 3 again. Confirm?"
+    );
     let it = items(&w.db);
     assert_eq!(it.len(), 1);
-    assert!(it[0].text.contains("Waiting for your confirm"), "{}", it[0].text);
+    assert!(
+        it[0].text.contains("Waiting for your confirm"),
+        "{}",
+        it[0].text
+    );
     assert_eq!(blocker(&w).inbox_id.as_deref(), Some(it[0].id.as_str()));
     // Nothing changed before the confirm.
-    assert!(db::grants_for(&w.db, w.plan, Some(s.id)).unwrap().is_empty());
+    assert!(
+        db::grants_for(&w.db, w.plan, Some(s.id))
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(db::step_get(&w.db, s.id).unwrap().status, Status::SetAside);
 
     let r = confirm(&w.db, &w.db, b.id, Some(RUN)).unwrap();
-    let Reply::Resolved(done) = r else { panic!("{r:?}") };
+    let Reply::Resolved(done) = r else {
+        panic!("{r:?}")
+    };
     assert!(done.iter().any(|d| d == "step 3 reopened"), "{done:?}");
     assert!(items(&w.db).is_empty(), "the item goes at once");
     let b = blocker(&w);
     assert_eq!(b.status, "resolved");
     assert!(b.pending.is_null());
     let g = db::grants_for(&w.db, w.plan, Some(s.id)).unwrap();
-    assert_eq!((g[0].target.as_str(), g[0].action.as_str(), g[0].step_id, g[0].granted_by.as_str()), ("basevm999", "write", Some(s.id), "owner"));
+    assert_eq!(
+        (
+            g[0].target.as_str(),
+            g[0].action.as_str(),
+            g[0].step_id,
+            g[0].granted_by.as_str()
+        ),
+        ("basevm999", "write", Some(s.id), "owner")
+    );
     assert_eq!(db::step_get(&w.db, s.id).unwrap().status, Status::Open);
     let e = &events(&w, RESOLVED_EVENT)[0];
     assert_eq!(e.actor, "owner");
-    assert!(e.reason.starts_with("owner granted write host basevm999: grant") && e.reason.ends_with("step 3 reopened"), "{}", e.reason);
+    assert!(
+        e.reason
+            .starts_with("owner granted write host basevm999: grant")
+            && e.reason.ends_with("step 3 reopened"),
+        "{}",
+        e.reason
+    );
     // A resolved blocker cannot be answered again, and sync never brings its item back.
-    assert!(confirm(&w.db, &w.db, b.id, Some(RUN)).unwrap_err().contains("already resolved"));
+    assert!(
+        confirm(&w.db, &w.db, b.id, Some(RUN))
+            .unwrap_err()
+            .contains("already resolved")
+    );
     sync(&w.db, &w.db, w.plan, Some(RUN)).unwrap();
     assert!(items(&w.db).is_empty());
 }
@@ -177,13 +286,20 @@ fn v6_a_superseded_blocker_goes_with_its_item() {
     sync(&w.db, &w.db, w.plan, Some(RUN)).unwrap();
     assert!(items(&w.db).is_empty());
     let b = db::blocker_get(&w.db, b.id).unwrap();
-    assert_eq!((b.status.as_str(), b.resolution.as_str()), ("dropped", "superseded: step 3 is done"));
+    assert_eq!(
+        (b.status.as_str(), b.resolution.as_str()),
+        ("dropped", "superseded: step 3 is done")
+    );
     assert_eq!(events(&w, DROPPED_EVENT).len(), 1);
 
     // A blocker closed anywhere else loses its item at the next sync: no item outlives its blocker.
     let s2 = add_step(&w, "4");
     let t = tools(&w, &s2);
-    t.run_tool("step_blocked", &json!({"kind": "money", "need": "a paid map plan"})).unwrap();
+    t.run_tool(
+        "step_blocked",
+        &json!({"kind": "money", "need": "a paid map plan"}),
+    )
+    .unwrap();
     let b2 = blocker(&w);
     sync(&w.db, &w.db, w.plan, Some(RUN)).unwrap();
     assert_eq!(items(&w.db).len(), 1);
@@ -192,7 +308,12 @@ fn v6_a_superseded_blocker_goes_with_its_item() {
     assert!(items(&w.db).is_empty());
     // A dropped step's blocker goes too.
     let s3 = add_step(&w, "5");
-    tools(&w, &s3).run_tool("step_blocked", &json!({"kind": "money", "need": "a paid font"})).unwrap();
+    tools(&w, &s3)
+        .run_tool(
+            "step_blocked",
+            &json!({"kind": "money", "need": "a paid font"}),
+        )
+        .unwrap();
     sync(&w.db, &w.db, w.plan, Some(RUN)).unwrap();
     assert_eq!(items(&w.db).len(), 1);
     db::step_set_status(&w.db, s3.id, Status::Dropped).unwrap();
@@ -216,19 +337,37 @@ fn v6_a_reply_in_any_language_is_read_by_its_meaning() {
         let said = owner_said(p);
         Some(match said.as_str() {
             "Gib es für den ganzen Plan frei" => {
-                assert!(p.contains("No resolution card is waiting") && p.contains("2. grant for the plan"), "{p}");
+                assert!(
+                    p.contains("No resolution card is waiting")
+                        && p.contains("2. grant for the plan"),
+                    "{p}"
+                );
                 r#"{"meaning": "answer", "answer": 2}"#.into()
             }
             "ja, mach das" => {
-                assert!(p.contains("I'll add a grant to write host basevm999 for the whole plan"), "{p}");
+                assert!(
+                    p.contains("I'll add a grant to write host basevm999 for the whole plan"),
+                    "{p}"
+                );
                 "```json\n{\"meaning\": \"confirm\"}\n```".into()
             }
             other => panic!("unexpected reply {other}"),
         })
     });
-    let r = reply(&w.db, &w.db, &reader(&w), b.id, "Gib es für den ganzen Plan frei", Some(RUN)).unwrap();
+    let r = reply(
+        &w.db,
+        &w.db,
+        &reader(&w),
+        b.id,
+        "Gib es für den ganzen Plan frei",
+        Some(RUN),
+    )
+    .unwrap();
     assert_eq!(r, Reply::Card("I'll add a grant to write host basevm999 for the whole plan, and run step 3 again. Confirm?".into()));
-    assert!(db::grants_for(&w.db, w.plan, None).unwrap().is_empty(), "a pick is not a confirm");
+    assert!(
+        db::grants_for(&w.db, w.plan, None).unwrap().is_empty(),
+        "a pick is not a confirm"
+    );
     let r = reply(&w.db, &w.db, &reader(&w), b.id, "ja, mach das", Some(RUN)).unwrap();
     assert!(matches!(r, Reply::Resolved(_)), "{r:?}");
     let g = db::grants_for(&w.db, w.plan, None).unwrap();
@@ -247,39 +386,71 @@ fn v6_unclear_or_no_model_asks_again_and_never_guesses() {
 
     // The model cannot tell: its plainer question goes back; nothing changes. No word list in the code: even a bare
     // "yes" is only what the model reads it as.
-    model(&w, |_| Some(r#"{"meaning": "unclear", "plainer": "Should step 3 get this for itself only, or for the whole plan?"}"#.into()));
+    model(&w, |_| {
+        Some(r#"{"meaning": "unclear", "plainer": "Should step 3 get this for itself only, or for the whole plan?"}"#.into())
+    });
     for said in ["yes", "hmm", "ok whatever"] {
         let r = reply(&w.db, &w.db, &reader(&w), b.id, said, Some(RUN)).unwrap();
-        assert_eq!(r, Reply::Ask("Should step 3 get this for itself only, or for the whole plan?".into()));
+        assert_eq!(
+            r,
+            Reply::Ask("Should step 3 get this for itself only, or for the whole plan?".into())
+        );
     }
     // A pick out of range, or no number, is not guessed either.
     model(&w, |_| Some(r#"{"meaning": "answer", "answer": 9}"#.into()));
     let r = reply(&w.db, &w.db, &reader(&w), b.id, "the ninth", Some(RUN)).unwrap();
-    assert!(matches!(&r, Reply::Ask(q) if q.contains("1) grant for this step")), "{r:?}");
+    assert!(
+        matches!(&r, Reply::Ask(q) if q.contains("1) grant for this step")),
+        "{r:?}"
+    );
     model(&w, |_| Some(r#"{"meaning": "answer"}"#.into()));
-    assert!(matches!(reply(&w.db, &w.db, &reader(&w), b.id, "that one", Some(RUN)).unwrap(), Reply::Ask(_)));
+    assert!(matches!(
+        reply(&w.db, &w.db, &reader(&w), b.id, "that one", Some(RUN)).unwrap(),
+        Reply::Ask(_)
+    ));
     // An answer that cannot be read, and no model at all: asked again with the answers.
     model(&w, |_| Some("I think they mean yes".into()));
     let r = reply(&w.db, &w.db, &reader(&w), b.id, "yes", Some(RUN)).unwrap();
-    assert!(matches!(&r, Reply::Ask(q) if q.starts_with("Which do you want? 1) grant for this step")), "{r:?}");
+    assert!(
+        matches!(&r, Reply::Ask(q) if q.starts_with("Which do you want? 1) grant for this step")),
+        "{r:?}"
+    );
     model(&w, |_| None);
     let r = reply(&w.db, &w.db, &reader(&w), b.id, "yes", Some(RUN)).unwrap();
-    assert!(matches!(&r, Reply::Ask(q) if q.contains("2) grant for the plan")), "{r:?}");
-    assert!(events(&w, READ_EVENT).last().unwrap().reason.contains("could not be read"));
+    assert!(
+        matches!(&r, Reply::Ask(q) if q.contains("2) grant for the plan")),
+        "{r:?}"
+    );
+    assert!(
+        events(&w, READ_EVENT)
+            .last()
+            .unwrap()
+            .reason
+            .contains("could not be read")
+    );
 
     // With a card waiting: unclear asks plainer about the card, a confirm without a card is no confirm.
     choose(&w.db, &w.db, b.id, 0, "", Some(RUN)).unwrap();
     model(&w, |_| Some(r#"{"meaning": "unclear"}"#.into()));
     let r = reply(&w.db, &w.db, &reader(&w), b.id, "yes", Some(RUN)).unwrap();
-    assert!(matches!(&r, Reply::Ask(q) if q.starts_with("Should I do this: I'll add a grant")), "{r:?}");
+    assert!(
+        matches!(&r, Reply::Ask(q) if q.starts_with("Should I do this: I'll add a grant")),
+        "{r:?}"
+    );
     // No count: asked again as often as it stays unclear.
     for _ in 0..30 {
-        assert!(matches!(reply(&w.db, &w.db, &reader(&w), b.id, "maybe", Some(RUN)).unwrap(), Reply::Ask(_)));
+        assert!(matches!(
+            reply(&w.db, &w.db, &reader(&w), b.id, "maybe", Some(RUN)).unwrap(),
+            Reply::Ask(_)
+        ));
     }
     // Declined: the card goes, the question stands, the item stays.
     model(&w, |_| Some(r#"{"meaning": "decline"}"#.into()));
     let r = reply(&w.db, &w.db, &reader(&w), b.id, "nein", Some(RUN)).unwrap();
-    assert!(matches!(&r, Reply::Declined(q) if q.contains("Left as it is")), "{r:?}");
+    assert!(
+        matches!(&r, Reply::Declined(q) if q.contains("Left as it is")),
+        "{r:?}"
+    );
     let b = blocker(&w);
     assert!(b.pending.is_null());
     assert_eq!(b.status, "open");
@@ -287,8 +458,15 @@ fn v6_unclear_or_no_model_asks_again_and_never_guesses() {
     assert!(!items(&w.db)[0].text.contains("Waiting for your confirm"));
     // A confirm with no card waiting is no confirm.
     model(&w, |_| Some(r#"{"meaning": "confirm"}"#.into()));
-    assert!(matches!(reply(&w.db, &w.db, &reader(&w), b.id, "yes", Some(RUN)).unwrap(), Reply::Ask(_)));
-    assert!(db::grants_for(&w.db, w.plan, Some(s.id)).unwrap().is_empty());
+    assert!(matches!(
+        reply(&w.db, &w.db, &reader(&w), b.id, "yes", Some(RUN)).unwrap(),
+        Reply::Ask(_)
+    ));
+    assert!(
+        db::grants_for(&w.db, w.plan, Some(s.id))
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(db::step_get(&w.db, s.id).unwrap().status, Status::SetAside);
     assert_eq!(blocker(&w).status, "open");
 }
@@ -300,11 +478,23 @@ fn a_different_answer_while_a_card_waits_makes_a_new_card() {
     let b = grant_blocker(&w, &s);
     choose(&w.db, &w.db, b.id, 0, "", Some(RUN)).unwrap();
     model(&w, |_| Some(r#"{"meaning": "answer", "answer": 4}"#.into()));
-    let r = reply(&w.db, &w.db, &reader(&w), b.id, "actually just skip it", Some(RUN)).unwrap();
+    let r = reply(
+        &w.db,
+        &w.db,
+        &reader(&w),
+        b.id,
+        "actually just skip it",
+        Some(RUN),
+    )
+    .unwrap();
     assert_eq!(r, Reply::Card("I'll drop step 3 (Settings page) from the plan; steps that need it keep waiting. Confirm?".into()));
     confirm(&w.db, &w.db, b.id, Some(RUN)).unwrap();
     assert_eq!(db::step_get(&w.db, s.id).unwrap().status, Status::Dropped);
-    assert!(db::grants_for(&w.db, w.plan, Some(s.id)).unwrap().is_empty());
+    assert!(
+        db::grants_for(&w.db, w.plan, Some(s.id))
+            .unwrap()
+            .is_empty()
+    );
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -317,7 +507,12 @@ fn raise_points_are_typed() {
     let s = add_step(&w, "3");
     let t = tools(&w, &s);
     // A grant names exactly what.
-    let e = t.run_tool("step_blocked", &json!({"kind": "grant", "need": "the shared folder", "tried": "the docs"})).unwrap_err();
+    let e = t
+        .run_tool(
+            "step_blocked",
+            &json!({"kind": "grant", "need": "the shared folder", "tried": "the docs"}),
+        )
+        .unwrap_err();
     assert!(e.contains("missing: target_kind, target, action"), "{e}");
     let e = t
         .run_tool("step_blocked", &json!({"kind": "grant", "need": "x", "tried": "y", "target_kind": "planet", "target": "mars", "action": "write"}))
@@ -328,25 +523,64 @@ fn raise_points_are_typed() {
         &json!({"kind": "grant", "need": "write the shared folder", "tried": "the docs", "target_kind": "path", "target": "/srv/shared", "action": "write", "host": "basevm376"}),
     )
     .unwrap();
-    assert_eq!(grant_words(&blocker(&w).detail), "write path /srv/shared on basevm376");
+    assert_eq!(
+        grant_words(&blocker(&w).detail),
+        "write path /srv/shared on basevm376"
+    );
     // A design change brings its proposal; an owner action its guided steps.
-    let e = t.run_tool("step_blocked", &json!({"kind": "design_change", "need": "WNMP has no PHP 8.3", "tried": "the docs"})).unwrap_err();
+    let e = t
+        .run_tool(
+            "step_blocked",
+            &json!({"kind": "design_change", "need": "WNMP has no PHP 8.3", "tried": "the docs"}),
+        )
+        .unwrap_err();
     assert!(e.contains("proposal"), "{e}");
-    let e = t.run_tool("step_blocked", &json!({"kind": "owner_action", "need": "approve the 2FA prompt", "tried": "the docs"})).unwrap_err();
+    let e = t
+        .run_tool(
+            "step_blocked",
+            &json!({"kind": "owner_action", "need": "approve the 2FA prompt", "tried": "the docs"}),
+        )
+        .unwrap_err();
     assert!(e.contains("guided steps"), "{e}");
     // A decision's answers are its options (raised by the doctor); another kind keeps the agent's answers as suggestions.
     doctor_called(&w, &s);
     t.run_tool("step_blocked", &json!({"kind": "decision", "need": "where settings live", "tried": "the brief", "answers": ["one JSON row", "a table"]})).unwrap();
     let d = blocker(&w);
-    assert_eq!(d.answers, vec!["pick: one JSON row", "pick: a table", "my own choice", "let Jagnar pick"]);
-    t.run_tool("step_blocked", &json!({"kind": "stuck", "need": "x", "tried": "y", "answers": ["call the host"]})).unwrap();
+    assert_eq!(
+        d.answers,
+        vec![
+            "pick: one JSON row",
+            "pick: a table",
+            "my own choice",
+            "let Jagnar pick"
+        ]
+    );
+    t.run_tool(
+        "step_blocked",
+        &json!({"kind": "stuck", "need": "x", "tried": "y", "answers": ["call the host"]}),
+    )
+    .unwrap();
     let st = blocker(&w);
-    assert_eq!(st.answers, doctor::STUCK_ANSWERS.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+    assert_eq!(
+        st.answers,
+        doctor::STUCK_ANSWERS
+            .iter()
+            .map(|a| a.to_string())
+            .collect::<Vec<_>>()
+    );
     assert_eq!(st.detail["suggested"], json!(["call the host"]));
     // A secret gets its name in the credential store.
-    t.run_tool("step_blocked", &json!({"kind": "secret", "need": "the SMTP password"})).unwrap();
+    t.run_tool(
+        "step_blocked",
+        &json!({"kind": "secret", "need": "the SMTP password"}),
+    )
+    .unwrap();
     assert_eq!(blocker(&w).detail["name"], "THE_SMTP_PASSWORD");
-    t.run_tool("step_blocked", &json!({"kind": "secret", "need": "the DB login", "name": "DB_PASSWORD"})).unwrap();
+    t.run_tool(
+        "step_blocked",
+        &json!({"kind": "secret", "need": "the DB login", "name": "DB_PASSWORD"}),
+    )
+    .unwrap();
     assert_eq!(blocker(&w).detail["name"], "DB_PASSWORD");
     assert_eq!(secret_name(&json!({}), "2fa code"), "SECRET_2FA_CODE");
 }
@@ -361,36 +595,85 @@ fn a_decision_becomes_a_brief_design_line() {
         .unwrap();
     let b = blocker(&w);
     set_aside(&w, &s);
-    let Reply::Card(card) = choose(&w.db, &w.db, b.id, 1, "", Some(RUN)).unwrap() else { panic!() };
-    assert!(card.starts_with("I'll add to the brief's Design: \"a table per setting\""), "{card}");
+    let Reply::Card(card) = choose(&w.db, &w.db, b.id, 1, "", Some(RUN)).unwrap() else {
+        panic!()
+    };
+    assert!(
+        card.starts_with("I'll add to the brief's Design: \"a table per setting\""),
+        "{card}"
+    );
     confirm(&w.db, &w.db, b.id, Some(RUN)).unwrap();
     let brief = db::plan_get(&w.db, w.plan).unwrap().brief;
     let d = brief.design.last().unwrap();
     assert_eq!(d.text, "a table per setting");
-    assert!(d.why.contains("the owner's pick for step 3: where settings live"), "{}", d.why);
+    assert!(
+        d.why
+            .contains("the owner's pick for step 3: where settings live"),
+        "{}",
+        d.why
+    );
     assert_eq!(db::step_get(&w.db, s.id).unwrap().status, Status::Open);
 
     // The owner's own choice needs his words: asked for them, then written.
     let s2 = add_step(&w, "4");
     doctor_called(&w, &s2);
-    tools(&w, &s2).run_tool("step_blocked", &json!({"kind": "decision", "need": "the cache", "tried": "the brief"})).unwrap();
+    tools(&w, &s2)
+        .run_tool(
+            "step_blocked",
+            &json!({"kind": "decision", "need": "the cache", "tried": "the brief"}),
+        )
+        .unwrap();
     let b2 = blocker(&w);
-    assert_eq!(choose(&w.db, &w.db, b2.id, 0, "", Some(RUN)).unwrap(), Reply::Ask("Which choice should it be? Say it in a line.".into()));
-    model(&w, |_| Some(r#"{"meaning": "answer", "answer": 1, "value": "no cache at all"}"#.into()));
-    let Reply::Card(card) = reply(&w.db, &w.db, &reader(&w), b2.id, "keine Cache, bitte", Some(RUN)).unwrap() else { panic!() };
+    assert_eq!(
+        choose(&w.db, &w.db, b2.id, 0, "", Some(RUN)).unwrap(),
+        Reply::Ask("Which choice should it be? Say it in a line.".into())
+    );
+    model(&w, |_| {
+        Some(r#"{"meaning": "answer", "answer": 1, "value": "no cache at all"}"#.into())
+    });
+    let Reply::Card(card) = reply(
+        &w.db,
+        &w.db,
+        &reader(&w),
+        b2.id,
+        "keine Cache, bitte",
+        Some(RUN),
+    )
+    .unwrap() else {
+        panic!()
+    };
     assert!(card.contains("\"no cache at all\""), "{card}");
     confirm(&w.db, &w.db, b2.id, Some(RUN)).unwrap();
-    assert_eq!(db::plan_get(&w.db, w.plan).unwrap().brief.design.last().unwrap().text, "no cache at all");
+    assert_eq!(
+        db::plan_get(&w.db, w.plan)
+            .unwrap()
+            .brief
+            .design
+            .last()
+            .unwrap()
+            .text,
+        "no cache at all"
+    );
 
     // Let Jagnar pick: the step is told to decide and record it.
     let s3 = add_step(&w, "5");
     doctor_called(&w, &s3);
-    tools(&w, &s3).run_tool("step_blocked", &json!({"kind": "decision", "need": "the date format", "tried": "the brief"})).unwrap();
+    tools(&w, &s3)
+        .run_tool(
+            "step_blocked",
+            &json!({"kind": "decision", "need": "the date format", "tried": "the brief"}),
+        )
+        .unwrap();
     let b3 = blocker(&w);
     choose(&w.db, &w.db, b3.id, 1, "", Some(RUN)).unwrap();
     confirm(&w.db, &w.db, b3.id, Some(RUN)).unwrap();
     let f = db::facts(&w.db, w.plan).unwrap();
-    assert!(f.iter().any(|f| f.kind == "promise" && f.for_step == "5" && f.text.contains("Pick one, record it")), "{f:?}");
+    assert!(
+        f.iter().any(|f| f.kind == "promise"
+            && f.for_step == "5"
+            && f.text.contains("Pick one, record it")),
+        "{f:?}"
+    );
 }
 
 #[test]
@@ -406,9 +689,18 @@ fn a_design_change_changes_the_brief_as_confirmed() {
     let b = blocker(&w);
     set_aside(&w, &s);
     sync(&w.db, &w.db, w.plan, Some(RUN)).unwrap();
-    assert!(items(&w.db)[0].text.contains("Proposed for the brief: Laragon serves the site"));
-    let Reply::Card(card) = choose(&w.db, &w.db, b.id, 0, "", Some(RUN)).unwrap() else { panic!() };
-    assert_eq!(card, "I'll change the brief: Design \"Laragon serves the site\" in place of \"WNMP serves the site\", and run step 3 again. Confirm?");
+    assert!(
+        items(&w.db)[0]
+            .text
+            .contains("Proposed for the brief: Laragon serves the site")
+    );
+    let Reply::Card(card) = choose(&w.db, &w.db, b.id, 0, "", Some(RUN)).unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        card,
+        "I'll change the brief: Design \"Laragon serves the site\" in place of \"WNMP serves the site\", and run step 3 again. Confirm?"
+    );
     confirm(&w.db, &w.db, b.id, Some(RUN)).unwrap();
     let brief = db::plan_get(&w.db, w.plan).unwrap().brief;
     let lines: Vec<&str> = brief.design.iter().map(|d| d.text.as_str()).collect();
@@ -422,9 +714,26 @@ fn a_design_change_changes_the_brief_as_confirmed() {
         .run_tool("step_blocked", &json!({"kind": "design_change", "need": "no queue", "tried": "docs", "proposal": "add Redis"}))
         .unwrap();
     let b2 = blocker(&w);
-    choose(&w.db, &w.db, b2.id, 1, "use the database as the queue", Some(RUN)).unwrap();
+    choose(
+        &w.db,
+        &w.db,
+        b2.id,
+        1,
+        "use the database as the queue",
+        Some(RUN),
+    )
+    .unwrap();
     confirm(&w.db, &w.db, b2.id, Some(RUN)).unwrap();
-    assert_eq!(db::plan_get(&w.db, w.plan).unwrap().brief.design.last().unwrap().text, "use the database as the queue");
+    assert_eq!(
+        db::plan_get(&w.db, w.plan)
+            .unwrap()
+            .brief
+            .design
+            .last()
+            .unwrap()
+            .text,
+        "use the database as the queue"
+    );
 }
 
 #[test]
@@ -432,12 +741,20 @@ fn money_owner_action_and_stuck_answers() {
     let w = world();
     // money: no goes to the brief's Not doing.
     let s = add_step(&w, "3");
-    tools(&w, &s).run_tool("step_blocked", &json!({"kind": "money", "need": "a paid map plan"})).unwrap();
+    tools(&w, &s)
+        .run_tool(
+            "step_blocked",
+            &json!({"kind": "money", "need": "a paid map plan"}),
+        )
+        .unwrap();
     let b = blocker(&w);
     set_aside(&w, &s);
     choose(&w.db, &w.db, b.id, 1, "", Some(RUN)).unwrap();
     confirm(&w.db, &w.db, b.id, Some(RUN)).unwrap();
-    assert_eq!(db::plan_get(&w.db, w.plan).unwrap().brief.not_doing, vec!["a paid map plan"]);
+    assert_eq!(
+        db::plan_get(&w.db, w.plan).unwrap().brief.not_doing,
+        vec!["a paid map plan"]
+    );
     assert_eq!(db::step_get(&w.db, s.id).unwrap().status, Status::Open);
 
     // owner_action: the guided steps in the item; done is noted for the step.
@@ -448,39 +765,92 @@ fn money_owner_action_and_stuck_answers() {
     let b2 = blocker(&w);
     sync(&w.db, &w.db, w.plan, Some(RUN)).unwrap();
     let it = items(&w.db);
-    assert!(it[0].text.contains("1. open the phone\n2. tap Approve"), "{}", it[0].text);
+    assert!(
+        it[0].text.contains("1. open the phone\n2. tap Approve"),
+        "{}",
+        it[0].text
+    );
     choose(&w.db, &w.db, b2.id, 0, "", Some(RUN)).unwrap();
     confirm(&w.db, &w.db, b2.id, Some(RUN)).unwrap();
-    assert!(db::facts(&w.db, w.plan).unwrap().iter().any(|f| f.for_step == "4" && f.text == "The owner did it: approve the 2FA prompt"));
+    assert!(
+        db::facts(&w.db, w.plan)
+            .unwrap()
+            .iter()
+            .any(|f| f.for_step == "4" && f.text == "The owner did it: approve the 2FA prompt")
+    );
     assert!(items(&w.db).is_empty());
 
     // stuck: retry with my note needs the note, then gives it to the step.
     let s3 = add_step(&w, "5");
     doctor_called(&w, &s3);
-    tools(&w, &s3).run_tool("step_blocked", &json!({"kind": "stuck", "need": "the test host is down", "tried": "three approaches"})).unwrap();
+    tools(&w, &s3)
+        .run_tool(
+            "step_blocked",
+            &json!({"kind": "stuck", "need": "the test host is down", "tried": "three approaches"}),
+        )
+        .unwrap();
     let b3 = blocker(&w);
-    assert_eq!(choose(&w.db, &w.db, b3.id, 0, "", Some(RUN)).unwrap(), Reply::Ask("What should the note to the step say?".into()));
-    let Reply::Card(card) = choose(&w.db, &w.db, b3.id, 0, "it is back up on port 8081", Some(RUN)).unwrap() else { panic!() };
-    assert_eq!(card, "I'll give step 5 your note: \"it is back up on port 8081\", and run step 5 again. Confirm?");
+    assert_eq!(
+        choose(&w.db, &w.db, b3.id, 0, "", Some(RUN)).unwrap(),
+        Reply::Ask("What should the note to the step say?".into())
+    );
+    let Reply::Card(card) = choose(
+        &w.db,
+        &w.db,
+        b3.id,
+        0,
+        "it is back up on port 8081",
+        Some(RUN),
+    )
+    .unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        card,
+        "I'll give step 5 your note: \"it is back up on port 8081\", and run step 5 again. Confirm?"
+    );
     confirm(&w.db, &w.db, b3.id, Some(RUN)).unwrap();
     let f = db::facts(&w.db, w.plan).unwrap();
-    assert!(f.iter().any(|f| f.kind == "promise" && f.for_step == "5" && f.text == "The owner's note: it is back up on port 8081"), "{f:?}");
-    assert!(choose(&w.db, &w.db, b3.id, 0, "x", Some(RUN)).unwrap_err().contains("already resolved"));
+    assert!(
+        f.iter().any(|f| f.kind == "promise"
+            && f.for_step == "5"
+            && f.text == "The owner's note: it is back up on port 8081"),
+        "{f:?}"
+    );
+    assert!(
+        choose(&w.db, &w.db, b3.id, 0, "x", Some(RUN))
+            .unwrap_err()
+            .contains("already resolved")
+    );
 }
 
 #[test]
 fn a_secret_goes_to_the_credential_store_only() {
     let w = world();
     let s = add_step(&w, "3");
-    tools(&w, &s).run_tool("step_blocked", &json!({"kind": "secret", "need": "the SMTP password", "name": "SMTP_PASSWORD"})).unwrap();
+    tools(&w, &s)
+        .run_tool(
+            "step_blocked",
+            &json!({"kind": "secret", "need": "the SMTP password", "name": "SMTP_PASSWORD"}),
+        )
+        .unwrap();
     let b = blocker(&w);
     set_aside(&w, &s);
     sync(&w.db, &w.db, w.plan, Some(RUN)).unwrap();
-    assert_eq!(items(&w.db)[0].form.as_ref().unwrap()["secret"], "SMTP_PASSWORD");
+    assert_eq!(
+        items(&w.db)[0].form.as_ref().unwrap()["secret"],
+        "SMTP_PASSWORD"
+    );
     // Picked in the chat: pointed to the form, never asked for in the chat.
     let r = choose(&w.db, &w.db, b.id, 0, "", Some(RUN)).unwrap();
-    assert!(matches!(&r, Reply::Ask(q) if q.starts_with("Enter SMTP_PASSWORD in this Inbox item's form")), "{r:?}");
-    assert!(answer_secret(&w.db, &w.db, &|_, _, _| Ok(()), b.id, "", Some(RUN)).unwrap() != Reply::Resolved(vec![]));
+    assert!(
+        matches!(&r, Reply::Ask(q) if q.starts_with("Enter SMTP_PASSWORD in this Inbox item's form")),
+        "{r:?}"
+    );
+    assert!(
+        answer_secret(&w.db, &w.db, &|_, _, _| Ok(()), b.id, "", Some(RUN)).unwrap()
+            != Reply::Resolved(vec![])
+    );
 
     let kept: Arc<Mutex<Vec<(String, String, String)>>> = Arc::default();
     let k = kept.clone();
@@ -490,8 +860,18 @@ fn a_secret_goes_to_the_credential_store_only() {
     };
     let value = "s3cr3t-Value-91";
     let r = answer_secret(&w.db, &w.db, &put, b.id, value, Some(RUN)).unwrap();
-    assert!(matches!(&r, Reply::Resolved(d) if d.contains(&"step 3 reopened".to_string())), "{r:?}");
-    assert_eq!(*kept.lock().unwrap(), vec![("p1".to_string(), "SMTP_PASSWORD".to_string(), value.to_string())]);
+    assert!(
+        matches!(&r, Reply::Resolved(d) if d.contains(&"step 3 reopened".to_string())),
+        "{r:?}"
+    );
+    assert_eq!(
+        *kept.lock().unwrap(),
+        vec![(
+            "p1".to_string(),
+            "SMTP_PASSWORD".to_string(),
+            value.to_string()
+        )]
+    );
     assert!(items(&w.db).is_empty());
     // The value is nowhere else.
     let timeline = format!("{:?}", db::timeline(&w.db, w.plan, 0).unwrap());
@@ -503,8 +883,17 @@ fn a_secret_goes_to_the_credential_store_only() {
     }
     // Only a secret blocker takes a secret.
     let s2 = add_step(&w, "4");
-    tools(&w, &s2).run_tool("step_blocked", &json!({"kind": "money", "need": "a paid plan"})).unwrap();
-    assert!(answer_secret(&w.db, &w.db, &put, blocker(&w).id, "x", Some(RUN)).unwrap_err().contains("not a secret"));
+    tools(&w, &s2)
+        .run_tool(
+            "step_blocked",
+            &json!({"kind": "money", "need": "a paid plan"}),
+        )
+        .unwrap();
+    assert!(
+        answer_secret(&w.db, &w.db, &put, blocker(&w).id, "x", Some(RUN))
+            .unwrap_err()
+            .contains("not a secret")
+    );
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -512,12 +901,34 @@ fn a_secret_goes_to_the_credential_store_only() {
 // ---------------------------------------------------------------------------------------------------------------
 
 fn run(w: &World, run_id: &str) -> RunReport {
-    let cfg = RunConfig::new(&w.root, &w.root.join("jagnar.db"), Path::new("/bin/jagnar"), run_id, MODEL);
-    run_plan(&w.db, w.plan, cfg, &w.env, &Controls::default(), &mut |_| {}).unwrap()
+    let cfg = RunConfig::new(
+        &w.root,
+        &w.root.join("jagnar.db"),
+        Path::new("/bin/jagnar"),
+        run_id,
+        MODEL,
+    );
+    run_plan(
+        &w.db,
+        w.plan,
+        cfg,
+        &w.env,
+        &Controls::default(),
+        &mut |_| {},
+    )
+    .unwrap()
 }
 
 fn env_items(w: &World) -> Vec<InboxItem> {
-    w.env.inbox().into_iter().filter(|i| i.key.as_deref().is_some_and(|k| k.starts_with(BLOCKER_KEY_PREFIX))).collect()
+    w.env
+        .inbox()
+        .into_iter()
+        .filter(|i| {
+            i.key
+                .as_deref()
+                .is_some_and(|k| k.starts_with(BLOCKER_KEY_PREFIX))
+        })
+        .collect()
 }
 
 /// V-6 in the run: a blocked step gets one Inbox item (through the core, which tells the windows), the run goes on;
@@ -527,8 +938,19 @@ fn v6_in_the_run_one_item_per_blocker_and_the_confirmed_step_runs_again() {
     let w = world();
     let s = add_step(&w, "1");
     let other = add_step(&w, "2");
-    db::check_remove(&w.db, db::checks(&w.db, w.plan, Some(other.id)).unwrap()[0].id).unwrap();
-    db::check_add(&w.db, w.plan, Some(other.id), "file", &json!({"path": "2.txt", "contains": "done"})).unwrap();
+    db::check_remove(
+        &w.db,
+        db::checks(&w.db, w.plan, Some(other.id)).unwrap()[0].id,
+    )
+    .unwrap();
+    db::check_add(
+        &w.db,
+        w.plan,
+        Some(other.id),
+        "file",
+        &json!({"path": "2.txt", "contains": "done"}),
+    )
+    .unwrap();
     let (db, root, plan) = (w.db.clone(), w.root.clone(), w.plan);
     w.env.set_agent(move |call| {
         if call.mode == "plan" {
@@ -550,14 +972,25 @@ fn v6_in_the_run_one_item_per_blocker_and_the_confirmed_step_runs_again() {
         AgentReply { result: Some("Done.".into()), ..Default::default() }
     });
     let report = run(&w, RUN);
-    assert_eq!(report.done, vec!["2"], "the run goes on with everything else");
+    assert_eq!(
+        report.done,
+        vec!["2"],
+        "the run goes on with everything else"
+    );
     assert_eq!(db::step_get(&w.db, s.id).unwrap().status, Status::SetAside);
     let it = env_items(&w);
     assert_eq!(it.len(), 1, "{it:?}");
     let b = blocker(&w);
     assert_eq!(it[0].key.as_deref(), Some(key(b.id).as_str()));
-    assert_eq!((b.raised_by.as_str(), b.run_id.as_deref()), ("agent", Some(RUN)));
-    assert!(it[0].title.starts_with("Step 1 needs a grant"), "{}", it[0].title);
+    assert_eq!(
+        (b.raised_by.as_str(), b.run_id.as_deref()),
+        ("agent", Some(RUN))
+    );
+    assert!(
+        it[0].title.starts_with("Step 1 needs a grant"),
+        "{}",
+        it[0].title
+    );
 
     // The owner confirms in the Inbox: the item goes at once, the step is open again.
     let inbox = EnvInbox(&w.env);
@@ -595,7 +1028,10 @@ fn v6_a_step_done_without_what_it_asked_for_takes_its_item_away() {
     let report = run(&w, RUN);
     assert_eq!(report.done, vec!["1"]);
     assert!(db::blockers_open(&w.db, w.plan).unwrap().is_empty());
-    assert_eq!(db::blockers(&w.db, w.plan).unwrap()[0].resolution, "superseded: step 1 is done");
+    assert_eq!(
+        db::blockers(&w.db, w.plan).unwrap()[0].resolution,
+        "superseded: step 1 is done"
+    );
     assert!(env_items(&w).is_empty());
     assert_eq!(db::step_get(&w.db, s.id).unwrap().status, Status::Done);
 }
@@ -612,9 +1048,23 @@ fn the_doctors_question_is_a_typed_stuck_blocker() {
         ..Default::default()
     };
     let b = doctor::ask_owner(&w.db, Some(RUN), &s, &d).unwrap();
-    assert_eq!((b.kind.as_str(), b.raised_by.as_str(), b.run_id.as_deref()), ("stuck", "doctor", Some(RUN)));
-    assert_eq!(b.answers, doctor::STUCK_ANSWERS.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+    assert_eq!(
+        (b.kind.as_str(), b.raised_by.as_str(), b.run_id.as_deref()),
+        ("stuck", "doctor", Some(RUN))
+    );
+    assert_eq!(
+        b.answers,
+        doctor::STUCK_ANSWERS
+            .iter()
+            .map(|a| a.to_string())
+            .collect::<Vec<_>>()
+    );
     sync(&w.db, &w.db, w.plan, Some(RUN)).unwrap();
     let it = items(&w.db);
-    assert!(it[0].text.contains("Suggested: write it there") && it[0].text.contains("Why only you: outside"), "{}", it[0].text);
+    assert!(
+        it[0].text.contains("Suggested: write it there")
+            && it[0].text.contains("Why only you: outside"),
+        "{}",
+        it[0].text
+    );
 }

@@ -27,10 +27,18 @@ pub fn check_words(c: &Check) -> String {
     let s = &c.spec;
     let str_of = |k: &str| s[k].as_str().unwrap_or("").to_string();
     match c.kind.as_str() {
-        "tests" => format!("`{}` passes with at least {} tests", str_of("command"), s["min"].as_u64().unwrap_or(1)),
+        "tests" => format!(
+            "`{}` passes with at least {} tests",
+            str_of("command"),
+            s["min"].as_u64().unwrap_or(1)
+        ),
         "command" => format!("`{}`", str_of("command")),
         "url" => {
-            let mut t = format!("{} {}", s["method"].as_str().unwrap_or("GET"), str_of("url"));
+            let mut t = format!(
+                "{} {}",
+                s["method"].as_str().unwrap_or("GET"),
+                str_of("url")
+            );
             if let Some(st) = s["status"].as_u64().filter(|&v| v != 200) {
                 t.push_str(&format!(" answers {st}"));
             }
@@ -48,7 +56,9 @@ fn grant_words(g: &Grant) -> String {
     if g.target_kind == "words" {
         g.target.clone()
     } else {
-        format!("{} {} {}", g.action, g.target_kind, g.target).trim().to_string()
+        format!("{} {} {}", g.action, g.target_kind, g.target)
+            .trim()
+            .to_string()
     }
 }
 
@@ -77,7 +87,10 @@ fn render_step(db: &Db, s: &Step, out: &mut Vec<String>) -> db::Res<()> {
     for c in db::checks(db, s.plan_id, Some(s.id))? {
         out.push(format!("  - Done when: {}", check_words(&c)));
     }
-    for g in db::grants_for(db, s.plan_id, Some(s.id))?.iter().filter(|g| g.step_id == Some(s.id)) {
+    for g in db::grants_for(db, s.plan_id, Some(s.id))?
+        .iter()
+        .filter(|g| g.step_id == Some(s.id))
+    {
         out.push(format!("  - Allowed: {}", grant_words(g)));
     }
     if !s.needs.is_empty() {
@@ -134,7 +147,10 @@ pub fn render(db: &Db, plan_id: i64) -> db::Res<String> {
         Text(db::TextBlock),
         Step(Box<Step>),
     }
-    let mut items: Vec<(i64, Item)> = db::texts(db, plan_id)?.into_iter().map(|t| (t.ord, Item::Text(t))).collect();
+    let mut items: Vec<(i64, Item)> = db::texts(db, plan_id)?
+        .into_iter()
+        .map(|t| (t.ord, Item::Text(t)))
+        .collect();
     items.extend(
         db::steps(db, plan_id)?
             .into_iter()
@@ -155,7 +171,11 @@ pub fn render(db: &Db, plan_id: i64) -> db::Res<String> {
                     out.append(&mut brief_lines);
                     brief_done = true;
                 }
-                out.push(format!("{} {}", "#".repeat(t.level.clamp(1, 6) as usize), t.text));
+                out.push(format!(
+                    "{} {}",
+                    "#".repeat(t.level.clamp(1, 6) as usize),
+                    t.text
+                ));
             }
             Item::Text(t) => out.extend(t.text.split('\n').map(str::to_string)),
             Item::Step(s) => {
@@ -213,7 +233,8 @@ pub fn write(db: &Db, plan_id: i64, path: &Path, run_id: Option<&str>) -> db::Re
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    std::fs::write(path, &text).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    std::fs::write(path, &text)
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
     db::plan_set_md_hash(db, plan_id, &text_hash(&text))?;
     Ok(true)
 }
@@ -227,7 +248,15 @@ mod tests {
     const PLAN: &str = "# Release tool\n\nIntro line.\n\n## A. Settings\n\n- [x] **11. Make the table**\n  - Done 2026-12-01: table made\n- [ ] **12. Save the release settings** (settings page)\n  - Goal: the form stores its values\n    1. values saved in qrt_settings\n    2. shown after a reload\n  - Validate: `php vendor/bin/phpunit tests/SettingsTest.php` passes with at least 3 tests\n  - Allowed: host qpfixbase.local (read and write)\n  - Design: PHP under WNMP\n  - Edit settings.php\n  - Needs: 11\n  - Model: claude-sonnet-5-5\n- [!] **12a. Sub step**\n\nA note between steps.\n\n## B. Later\n\n- [ ] **13. Last**\n";
 
     #[allow(clippy::type_complexity)]
-    fn key(text: &str) -> Vec<(Option<String>, String, tasklist::StepStatus, Vec<String>, Option<String>)> {
+    fn key(
+        text: &str,
+    ) -> Vec<(
+        Option<String>,
+        String,
+        tasklist::StepStatus,
+        Vec<String>,
+        Option<String>,
+    )> {
         tasklist::parse_plan(text)
             .steps
             .into_iter()
@@ -244,7 +273,9 @@ mod tests {
         assert!(view.starts_with("# Release tool\n\nIntro line.\n\n## A. Settings\n"));
         assert!(view.contains("A note between steps.\n\n## B. Later"));
         assert!(view.contains("  - Done when: `php vendor/bin/phpunit tests/SettingsTest.php` passes with at least 3 tests"));
-        assert!(view.contains("  - Goal: the form stores its values\n    1. values saved in qrt_settings\n"));
+        assert!(view.contains(
+            "  - Goal: the form stores its values\n    1. values saved in qrt_settings\n"
+        ));
         assert!(view.contains("  - Allowed: host qpfixbase.local (read and write)"));
         assert!(!view.contains("Old"), "archived steps are not shown");
     }
@@ -265,7 +296,10 @@ mod tests {
         let p = import_v1(&db, "proj", "PLAN.md", PLAN, None).unwrap();
         let brief = db::Brief {
             goal: "Release tool publishes".into(),
-            design: vec![db::Decision { text: "PHP under WNMP".into(), why: "owner tests PHP there".into() }],
+            design: vec![db::Decision {
+                text: "PHP under WNMP".into(),
+                why: "owner tests PHP there".into(),
+            }],
             ..Default::default()
         };
         db::plan_set_brief(&db, p.id, &brief).unwrap();
@@ -285,7 +319,10 @@ mod tests {
         let p = import_v1(&db, "proj", "PLAN.md", PLAN, None).unwrap();
         assert!(write(&db, p.id, &path, None).unwrap());
         let view = std::fs::read_to_string(&path).unwrap();
-        assert!(!write(&db, p.id, &path, None).unwrap(), "nothing changed, nothing written");
+        assert!(
+            !write(&db, p.id, &path, None).unwrap(),
+            "nothing changed, nothing written"
+        );
 
         let edited = view.replace("Last", "Edited by hand");
         std::fs::write(&path, &edited).unwrap();
@@ -293,7 +330,11 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), view);
         std::fs::write(&path, &edited).unwrap();
         write(&db, p.id, &path, Some("run1")).unwrap();
-        let notes = db::timeline(&db, p.id, 0).unwrap().into_iter().filter(|e| e.event == "outside_edit").count();
+        let notes = db::timeline(&db, p.id, 0)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.event == "outside_edit")
+            .count();
         assert_eq!(notes, 1, "the same outside edit is said once");
         assert_eq!(db::steps(&db, p.id).unwrap().last().unwrap().title, "Last");
     }

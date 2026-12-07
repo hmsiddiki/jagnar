@@ -180,7 +180,8 @@ export function toolSummary(name: string, input: Json): string {
   const pick =
     str(input.say) || str(input.description) || str(input.command) || str(input.file_path) || str(input.notebook_path);
   if (pick) return firstLine(pick);
-  const other = str(input.pattern) || str(input.url) || str(input.query) || str(input.prompt) || str(input.path) || str(input.site);
+  const other =
+    str(input.pattern) || str(input.url) || str(input.query) || str(input.prompt) || str(input.path) || str(input.site);
   if (other) return firstLine(other);
   const json = JSON.stringify(input);
   return json === "{}" ? name : firstLine(json, 120);

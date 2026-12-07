@@ -15,7 +15,8 @@ pub const BLOCKER_KEY_PREFIX: &str = "v2-blocker:";
 /// starts with this. As a blocker's item, it is made and removed only with its change.
 pub const CHANGE_KEY_PREFIX: &str = "v2-change:";
 /// The SQL that leaves a blocker's or a plan change's item alone.
-const NOT_BLOCKER: &str = "(key IS NULL OR (key NOT LIKE 'v2-blocker:%' AND key NOT LIKE 'v2-change:%'))";
+const NOT_BLOCKER: &str =
+    "(key IS NULL OR (key NOT LIKE 'v2-blocker:%' AND key NOT LIKE 'v2-change:%'))";
 const MAX_FIELD: usize = 16 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

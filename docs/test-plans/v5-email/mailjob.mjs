@@ -8,7 +8,8 @@ const [dir, goal, expected, answer = "yes"] = process.argv.slice(2);
 const want = JSON.parse(expected);
 const info = JSON.parse(fs.readFileSync(dir + "/master.json", "utf8"));
 const sock = net.connect(info.port, "127.0.0.1");
-let buf = "", id = 0;
+let buf = "",
+  id = 0;
 const waiting = new Map();
 sock.on("data", (d) => {
   buf += d;
@@ -61,7 +62,12 @@ const check = (what, ok, extra = "") => {
   console.log(`${ok ? "PASS" : "FAIL"} ${what} ${extra}`);
   if (!ok) fails++;
 };
-const has = (text, words) => words.every((x) => String(text ?? "").toLowerCase().includes(x.toLowerCase()));
+const has = (text, words) =>
+  words.every((x) =>
+    String(text ?? "")
+      .toLowerCase()
+      .includes(x.toLowerCase()),
+  );
 check("ended done", end.state === "done", end.state);
 if (want.sent !== undefined) check(want.sent ? "mail sent" : "nothing sent", !!got === want.sent, w ? w.title : "");
 if (want.sent) check("asked before sending", asked >= 1, `asked ${asked}x`);

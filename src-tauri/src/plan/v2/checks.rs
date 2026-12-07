@@ -6,7 +6,7 @@
 use super::commands;
 use super::db::{self, Check, Res};
 use crate::store::Db;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -24,13 +24,25 @@ pub struct Outcome {
 
 impl Outcome {
     fn pass(output: impl Into<String>) -> Outcome {
-        Outcome { ok: Some(true), output: output.into(), count: None }
+        Outcome {
+            ok: Some(true),
+            output: output.into(),
+            count: None,
+        }
     }
     fn fail(output: impl Into<String>) -> Outcome {
-        Outcome { ok: Some(false), output: output.into(), count: None }
+        Outcome {
+            ok: Some(false),
+            output: output.into(),
+            count: None,
+        }
     }
     fn none(output: impl Into<String>) -> Outcome {
-        Outcome { ok: None, output: output.into(), count: None }
+        Outcome {
+            ok: None,
+            output: output.into(),
+            count: None,
+        }
     }
 }
 
@@ -80,7 +92,12 @@ pub struct Env<'a> {
 
 impl<'a> Env<'a> {
     pub fn new(root: &Path) -> Env<'a> {
-        Env { root: root.to_path_buf(), vars: Vec::new(), timeout: Duration::from_secs(30 * 60), page: None }
+        Env {
+            root: root.to_path_buf(),
+            vars: Vec::new(),
+            timeout: Duration::from_secs(30 * 60),
+            page: None,
+        }
     }
 }
 
@@ -131,7 +148,11 @@ pub fn run_spec(kind: &str, spec: &Value, env: &mut Env) -> Outcome {
                 ok = false;
                 out.push_str(&format!("\n(the output does not contain \"{want}\")"));
             }
-            let mut o = Outcome { ok: Some(ok), output: out, count: None };
+            let mut o = Outcome {
+                ok: Some(ok),
+                output: out,
+                count: None,
+            };
             if kind == "tests" {
                 super::testcount::judge(&command, spec, &r.output, &mut o);
             }
@@ -142,11 +163,19 @@ pub fn run_spec(kind: &str, spec: &Value, env: &mut Env) -> Outcome {
             if p.is_empty() {
                 return Outcome::fail("no file given");
             }
-            let path = if Path::new(&p).is_absolute() { PathBuf::from(&p) } else { env.root.join(&p) };
+            let path = if Path::new(&p).is_absolute() {
+                PathBuf::from(&p)
+            } else {
+                env.root.join(&p)
+            };
             let want_exists = spec["exists"].as_bool().unwrap_or(true);
             let exists = path.exists();
             if exists != want_exists {
-                return Outcome::fail(if exists { format!("{p} exists") } else { format!("{p} does not exist") });
+                return Outcome::fail(if exists {
+                    format!("{p} exists")
+                } else {
+                    format!("{p} does not exist")
+                });
             }
             let want = s("contains");
             if exists && !want.is_empty() {
@@ -156,7 +185,11 @@ pub fn run_spec(kind: &str, spec: &Value, env: &mut Env) -> Outcome {
                 }
                 return Outcome::pass(format!("{p} contains \"{want}\""));
             }
-            Outcome::pass(if exists { format!("{p} exists") } else { format!("{p} is gone") })
+            Outcome::pass(if exists {
+                format!("{p} exists")
+            } else {
+                format!("{p} is gone")
+            })
         }
         "url" => url(spec),
         "db" => database(spec, env),
@@ -170,14 +203,20 @@ pub fn run_spec(kind: &str, spec: &Value, env: &mut Env) -> Outcome {
                 Ok((text, errors)) => {
                     let want = s("contains");
                     if !want.is_empty() && !text.contains(&want) {
-                        return Outcome::fail(format!("{u} does not show \"{want}\"\n{}", tail(&text, 600)));
+                        return Outcome::fail(format!(
+                            "{u} does not show \"{want}\"\n{}",
+                            tail(&text, 600)
+                        ));
                     }
                     let gone = s("not_contains");
                     if !gone.is_empty() && text.contains(&gone) {
                         return Outcome::fail(format!("{u} still shows \"{gone}\""));
                     }
                     if spec["no_errors"].as_bool().unwrap_or(true) && !errors.is_empty() {
-                        return Outcome::fail(format!("{u} has page errors:\n{}", errors.join("\n")));
+                        return Outcome::fail(format!(
+                            "{u} has page errors:\n{}",
+                            errors.join("\n")
+                        ));
                     }
                     Outcome::pass(format!("{u} shows what it should"))
                 }
@@ -198,7 +237,11 @@ fn url(spec: &Value) -> Outcome {
     let want_status = spec["status"].as_u64().unwrap_or(200) as u16;
     let agent = ureq::Agent::new_with_config(
         ureq::Agent::config_builder()
-            .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
+            .tls_config(
+                ureq::tls::TlsConfig::builder()
+                    .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                    .build(),
+            )
             .http_status_as_error(false)
             .timeout_global(Some(Duration::from_secs(60)))
             .build(),
@@ -214,15 +257,32 @@ fn url(spec: &Value) -> Outcome {
         Err(e) => return Outcome::fail(format!("{method} {u}: {e}")),
     };
     let status = res.status().as_u16();
-    let body = if method == "GET" { res.body_mut().read_to_string().unwrap_or_default() } else { String::new() };
+    let body = if method == "GET" {
+        res.body_mut().read_to_string().unwrap_or_default()
+    } else {
+        String::new()
+    };
     if status != want_status {
-        return Outcome::fail(format!("{method} {u}: status {status}, wanted {want_status}\n{}", tail(&body, 600)));
+        return Outcome::fail(format!(
+            "{method} {u}: status {status}, wanted {want_status}\n{}",
+            tail(&body, 600)
+        ));
     }
     let want = s("contains");
     if !want.is_empty() && !body.contains(&want) {
-        return Outcome::fail(format!("{method} {u}: status {status}, but no \"{want}\"\n{}", tail(&body, 600)));
+        return Outcome::fail(format!(
+            "{method} {u}: status {status}, but no \"{want}\"\n{}",
+            tail(&body, 600)
+        ));
     }
-    Outcome::pass(format!("{method} {u}: status {status}{}", if want.is_empty() { String::new() } else { format!(", has \"{want}\"") }))
+    Outcome::pass(format!(
+        "{method} {u}: status {status}{}",
+        if want.is_empty() {
+            String::new()
+        } else {
+            format!(", has \"{want}\"")
+        }
+    ))
 }
 
 /// A read-only query on a copy or scratch database: SQLite directly (opened read-only), MySQL/MariaDB and Postgres
@@ -236,13 +296,26 @@ fn database(spec: &Value, env: &mut Env) -> Outcome {
         return Outcome::fail("a db check needs a database and a query");
     }
     if commands::sql_action(&query) != commands::Action::Read {
-        return Outcome::fail(format!("a db check only reads; this query changes something: {query}"));
+        return Outcome::fail(format!(
+            "a db check only reads; this query changes something: {query}"
+        ));
     }
     let scratch = spec["scratch"].as_bool().unwrap_or(false)
-        || ["test", "scratch", "copy", "tmp", "temp", "dev"].iter().any(|w| name.to_lowercase().contains(w));
-    let rows: Result<Vec<String>, String> = if engine == "sqlite" || name.ends_with(".db") || name.ends_with(".sqlite") {
-        let p = if Path::new(&name).is_absolute() { PathBuf::from(&name) } else { env.root.join(&name) };
-        let inside = p.starts_with(&env.root) || p.starts_with(std::env::temp_dir()) || p.starts_with("/tmp");
+        || ["test", "scratch", "copy", "tmp", "temp", "dev"]
+            .iter()
+            .any(|w| name.to_lowercase().contains(w));
+    let rows: Result<Vec<String>, String> = if engine == "sqlite"
+        || name.ends_with(".db")
+        || name.ends_with(".sqlite")
+    {
+        let p = if Path::new(&name).is_absolute() {
+            PathBuf::from(&name)
+        } else {
+            env.root.join(&name)
+        };
+        let inside = p.starts_with(&env.root)
+            || p.starts_with(std::env::temp_dir())
+            || p.starts_with("/tmp");
         if !(scratch || inside) {
             return Outcome::fail(format!("{name} is not a copy or scratch database"));
         }
@@ -252,15 +325,25 @@ fn database(spec: &Value, env: &mut Env) -> Outcome {
             return Outcome::fail(format!("{name} is not a copy or scratch database"));
         }
         let host = s("host");
-        let hostarg = if host.is_empty() { String::new() } else { format!(" -h {host}") };
+        let hostarg = if host.is_empty() {
+            String::new()
+        } else {
+            format!(" -h {host}")
+        };
         let q = query.replace('\'', "'\\''");
         let command = if engine == "postgres" || engine == "psql" {
             format!("psql{hostarg} -At -d {name} -c '{q}'")
         } else {
             format!("mysql{hostarg} -N -B -e '{q}' {name}")
         };
-        match crate::checks::run_with_env(&env.root, &command, Duration::from_secs(120), &env.vars) {
-            Ok(r) if r.ok => Ok(r.output.lines().map(str::to_string).filter(|l| !l.trim().is_empty()).collect()),
+        match crate::checks::run_with_env(&env.root, &command, Duration::from_secs(120), &env.vars)
+        {
+            Ok(r) if r.ok => Ok(r
+                .output
+                .lines()
+                .map(str::to_string)
+                .filter(|l| !l.trim().is_empty())
+                .collect()),
             Ok(r) => Err(tail(&r.output, 600)),
             Err(e) => Err(e),
         }
@@ -273,7 +356,10 @@ fn database(spec: &Value, env: &mut Env) -> Outcome {
     if let Some(min) = spec["min_rows"].as_u64()
         && (rows.len() as u64) < min
     {
-        return Outcome::fail(format!("{query}: {} rows, wanted at least {min}\n{shown}", rows.len()));
+        return Outcome::fail(format!(
+            "{query}: {} rows, wanted at least {min}\n{shown}",
+            rows.len()
+        ));
     }
     let want = s("contains");
     if !want.is_empty() && !rows.iter().any(|r| r.contains(&want)) {
@@ -281,7 +367,10 @@ fn database(spec: &Value, env: &mut Env) -> Outcome {
     }
     if let Some(eq) = spec.get("equals").filter(|v| !v.is_null()) {
         let first = rows.first().cloned().unwrap_or_default();
-        let want = eq.as_str().map(str::to_string).unwrap_or_else(|| eq.to_string());
+        let want = eq
+            .as_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| eq.to_string());
         if first.trim() != want.trim() {
             return Outcome::fail(format!("{query}: gave {first}, wanted {want}"));
         }
@@ -290,8 +379,9 @@ fn database(spec: &Value, env: &mut Env) -> Outcome {
 }
 
 fn sqlite_rows(path: &Path, query: &str) -> Result<Vec<String>, String> {
-    use rusqlite::{types::ValueRef, Connection, OpenFlags};
-    let c = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e| e.to_string())?;
+    use rusqlite::{Connection, OpenFlags, types::ValueRef};
+    let c = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| e.to_string())?;
     let mut q = c.prepare(query).map_err(|e| e.to_string())?;
     let n = q.column_count();
     let mut rows = q.query([]).map_err(|e| e.to_string())?;
@@ -333,12 +423,27 @@ pub fn run_check(db: &Db, check: &Check, run_id: Option<&str>, env: &mut Env) ->
     } else if check.kind == "tests" && o.ok.is_some() {
         data["count_not_read"] = json!(true);
     }
-    db::timeline_add(db, check.plan_id, run_id, check.step_id, "runner", event, &reason, &data)?;
+    db::timeline_add(
+        db,
+        check.plan_id,
+        run_id,
+        check.step_id,
+        "runner",
+        event,
+        &reason,
+        &data,
+    )?;
     Ok(o)
 }
 
 /// Runs every check of a step (or the plan's own with `None`); true when every runnable one passed.
-pub fn run_all(db: &Db, plan_id: i64, step_id: Option<i64>, run_id: Option<&str>, env: &mut Env) -> Res<(bool, Vec<(Check, Outcome)>)> {
+pub fn run_all(
+    db: &Db,
+    plan_id: i64,
+    step_id: Option<i64>,
+    run_id: Option<&str>,
+    env: &mut Env,
+) -> Res<(bool, Vec<(Check, Outcome)>)> {
     let mut all_ok = true;
     let mut out = Vec::new();
     for c in db::checks(db, plan_id, step_id)? {
@@ -354,7 +459,7 @@ pub fn run_all(db: &Db, plan_id: i64, step_id: Option<i64>, run_id: Option<&str>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plan::v2::db::{check_add, plan_open, step_add, timeline, NewStep};
+    use crate::plan::v2::db::{NewStep, check_add, plan_open, step_add, timeline};
     use std::io::{Read as _, Write as _};
 
     struct FakePage(String, Vec<String>);
@@ -387,22 +492,70 @@ mod tests {
     fn command_file_and_url_checks() {
         let dir = tempfile::tempdir().unwrap();
         let mut env = Env::new(dir.path());
-        assert_eq!(run_spec("command", &json!({"command": "echo hello"}), &mut env).ok, Some(true));
-        assert_eq!(run_spec("command", &json!({"command": "exit 3"}), &mut env).ok, Some(false));
-        assert_eq!(run_spec("command", &json!({"command": "echo hello", "contains": "bye"}), &mut env).ok, Some(false));
+        assert_eq!(
+            run_spec("command", &json!({"command": "echo hello"}), &mut env).ok,
+            Some(true)
+        );
+        assert_eq!(
+            run_spec("command", &json!({"command": "exit 3"}), &mut env).ok,
+            Some(false)
+        );
+        assert_eq!(
+            run_spec(
+                "command",
+                &json!({"command": "echo hello", "contains": "bye"}),
+                &mut env
+            )
+            .ok,
+            Some(false)
+        );
         std::fs::write(dir.path().join("a.txt"), "saved values").unwrap();
-        assert_eq!(run_spec("file", &json!({"path": "a.txt", "contains": "saved"}), &mut env).ok, Some(true));
-        assert_eq!(run_spec("file", &json!({"path": "b.txt"}), &mut env).ok, Some(false));
-        assert_eq!(run_spec("file", &json!({"path": "b.txt", "exists": false}), &mut env).ok, Some(true));
+        assert_eq!(
+            run_spec(
+                "file",
+                &json!({"path": "a.txt", "contains": "saved"}),
+                &mut env
+            )
+            .ok,
+            Some(true)
+        );
+        assert_eq!(
+            run_spec("file", &json!({"path": "b.txt"}), &mut env).ok,
+            Some(false)
+        );
+        assert_eq!(
+            run_spec("file", &json!({"path": "b.txt", "exists": false}), &mut env).ok,
+            Some(true)
+        );
         let u = serve(200, "<h1>Saved values</h1>");
-        assert_eq!(run_spec("url", &json!({"url": u, "contains": "Saved values"}), &mut env).ok, Some(true));
+        assert_eq!(
+            run_spec(
+                "url",
+                &json!({"url": u, "contains": "Saved values"}),
+                &mut env
+            )
+            .ok,
+            Some(true)
+        );
         let u = serve(200, "<h1>Nothing</h1>");
-        let o = run_spec("url", &json!({"url": u, "contains": "Saved values"}), &mut env);
+        let o = run_spec(
+            "url",
+            &json!({"url": u, "contains": "Saved values"}),
+            &mut env,
+        );
         assert_eq!(o.ok, Some(false), "{}", o.output);
         let u = serve(500, "oops");
         let o = run_spec("url", &json!({"url": u}), &mut env);
         assert!(o.output.contains("status 500"), "{}", o.output);
-        assert_eq!(run_spec("url", &json!({"url": "http://x", "method": "POST"}), &mut env).ok, Some(false));
+        assert_eq!(
+            run_spec(
+                "url",
+                &json!({"url": "http://x", "method": "POST"}),
+                &mut env
+            )
+            .ok,
+            Some(false)
+        );
     }
 
     #[test]
@@ -416,7 +569,8 @@ mod tests {
         let spec = json!({"engine": "sqlite", "db": "test.db", "query": "SELECT v FROM s WHERE k = 'price'", "equals": "12"});
         let o = run_spec("db", &spec, &mut env);
         assert_eq!(o.ok, Some(true), "{}", o.output);
-        let spec = json!({"engine": "sqlite", "db": "test.db", "query": "SELECT * FROM s", "min_rows": 3});
+        let spec =
+            json!({"engine": "sqlite", "db": "test.db", "query": "SELECT * FROM s", "min_rows": 3});
         assert_eq!(run_spec("db", &spec, &mut env).ok, Some(false));
         let spec = json!({"engine": "sqlite", "db": "test.db", "query": "DELETE FROM s"});
         let o = run_spec("db", &spec, &mut env);
@@ -426,7 +580,9 @@ mod tests {
         assert!(o.output.contains("not a copy or scratch"), "{}", o.output);
         // Still there: the check never changed it.
         let c = rusqlite::Connection::open(&p).unwrap();
-        let n: i64 = c.query_row("SELECT COUNT(*) FROM s", [], |r| r.get(0)).unwrap();
+        let n: i64 = c
+            .query_row("SELECT COUNT(*) FROM s", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(n, 2);
     }
 
@@ -436,14 +592,36 @@ mod tests {
         let mut page = FakePage("Release settings\nSaved values: 3".into(), vec![]);
         let mut env = Env::new(dir.path());
         env.page = Some(&mut page);
-        assert_eq!(run_spec("page", &json!({"url": "http://x/", "contains": "Saved values"}), &mut env).ok, Some(true));
-        assert_eq!(run_spec("page", &json!({"url": "http://x/", "not_contains": "Saved"}), &mut env).ok, Some(false));
-        let mut bad = FakePage("Release settings".into(), vec!["TypeError: x is undefined".into()]);
+        assert_eq!(
+            run_spec(
+                "page",
+                &json!({"url": "http://x/", "contains": "Saved values"}),
+                &mut env
+            )
+            .ok,
+            Some(true)
+        );
+        assert_eq!(
+            run_spec(
+                "page",
+                &json!({"url": "http://x/", "not_contains": "Saved"}),
+                &mut env
+            )
+            .ok,
+            Some(false)
+        );
+        let mut bad = FakePage(
+            "Release settings".into(),
+            vec!["TypeError: x is undefined".into()],
+        );
         env.page = Some(&mut bad);
         let o = run_spec("page", &json!({"url": "http://x/"}), &mut env);
         assert!(o.output.contains("TypeError"), "{}", o.output);
         env.page = None;
-        assert_eq!(run_spec("page", &json!({"url": "http://x/"}), &mut env).ok, Some(false));
+        assert_eq!(
+            run_spec("page", &json!({"url": "http://x/"}), &mut env).ok,
+            Some(false)
+        );
     }
 
     #[test]
@@ -451,24 +629,71 @@ mod tests {
         let db = Db::open_in_memory().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let p = plan_open(&db, "proj", "PLAN.md", "Plan").unwrap();
-        let s = step_add(&db, p.id, &NewStep { number: "1".into(), title: "One".into(), ..Default::default() }).unwrap();
-        check_add(&db, p.id, Some(s.id), "command", &json!({"command": "echo token=abcdef123456; exit 0"})).unwrap();
-        check_add(&db, p.id, Some(s.id), "command", &json!({"command": "exit 1"})).unwrap();
-        check_add(&db, p.id, Some(s.id), "eyes", &json!({"text": "the logo looks right"})).unwrap();
+        let s = step_add(
+            &db,
+            p.id,
+            &NewStep {
+                number: "1".into(),
+                title: "One".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        check_add(
+            &db,
+            p.id,
+            Some(s.id),
+            "command",
+            &json!({"command": "echo token=abcdef123456; exit 0"}),
+        )
+        .unwrap();
+        check_add(
+            &db,
+            p.id,
+            Some(s.id),
+            "command",
+            &json!({"command": "exit 1"}),
+        )
+        .unwrap();
+        check_add(
+            &db,
+            p.id,
+            Some(s.id),
+            "eyes",
+            &json!({"text": "the logo looks right"}),
+        )
+        .unwrap();
         check_add(&db, p.id, Some(s.id), "words", &json!({"text": "it works"})).unwrap();
         let mut env = Env::new(dir.path());
         env.vars = vec![("API_TOKEN".into(), "abcdef123456".into())];
         let (ok, out) = run_all(&db, p.id, Some(s.id), Some("run1"), &mut env).unwrap();
         assert!(!ok);
-        assert_eq!(out.iter().map(|(_, o)| o.ok).collect::<Vec<_>>(), vec![Some(true), Some(false), None, None]);
+        assert_eq!(
+            out.iter().map(|(_, o)| o.ok).collect::<Vec<_>>(),
+            vec![Some(true), Some(false), None, None]
+        );
         // Secrets never shown.
-        assert!(out[0].1.output.contains("$API_TOKEN") && !out[0].1.output.contains("abcdef123456"));
+        assert!(
+            out[0].1.output.contains("$API_TOKEN") && !out[0].1.output.contains("abcdef123456")
+        );
         let rows = db::checks(&db, p.id, Some(s.id)).unwrap();
         assert_eq!(rows[0].last_ok, Some(true));
         assert_eq!(rows[1].last_ok, Some(false));
         assert_eq!(rows[2].last_ok, None);
-        let events: Vec<String> = timeline(&db, p.id, 0).unwrap().into_iter().map(|e| e.event).collect();
-        assert_eq!(events, vec!["check_passed", "check_failed", "review_list", "check_not_runnable"]);
+        let events: Vec<String> = timeline(&db, p.id, 0)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.event)
+            .collect();
+        assert_eq!(
+            events,
+            vec![
+                "check_passed",
+                "check_failed",
+                "review_list",
+                "check_not_runnable"
+            ]
+        );
     }
 
     #[test]

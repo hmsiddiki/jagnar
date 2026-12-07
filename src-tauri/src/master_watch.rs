@@ -1084,5 +1084,4 @@ mod tests {
             "first\nsecond\n"
         );
     }
-
 }

@@ -93,7 +93,11 @@ fn with_retrieve_env(file: &std::path::Path) -> Result<std::path::PathBuf, Strin
 pub const SESSION_ARG: &str = "{session}";
 
 /// Adds more servers to a session's MCP config file, `SESSION_ARG` in their args replaced by the session's id.
-fn with_servers(file: &std::path::Path, servers: &[(String, Value)], session_id: &str) -> Result<(), String> {
+fn with_servers(
+    file: &std::path::Path,
+    servers: &[(String, Value)],
+    session_id: &str,
+) -> Result<(), String> {
     let text = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
     let mut v: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     add_servers(&mut v, servers, session_id);
@@ -330,7 +334,12 @@ pub const SIGN_IN_SAVE_TOOL: &str = "mcp__jagnar__sign_in_save";
 pub const APP_CLOSE_TOOL: &str = "mcp__jagnar__app_close";
 
 /// The tools that are asked every time (no standing grant covers them).
-pub const ALWAYS_ASKED: [&str; 4] = [SCREEN_ACT_TOOL, SIGN_IN_SAVE_TOOL, APP_CLOSE_TOOL, SCREEN_ADMIN_TOOL];
+pub const ALWAYS_ASKED: [&str; 4] = [
+    SCREEN_ACT_TOOL,
+    SIGN_IN_SAVE_TOOL,
+    APP_CLOSE_TOOL,
+    SCREEN_ADMIN_TOOL,
+];
 
 /// The tool that lets a chat's screen tools reach windows run as administrator (Windows): asked every time.
 pub const SCREEN_ADMIN_TOOL: &str = "mcp__jagnar__screen_admin";
@@ -389,22 +398,35 @@ fn earned_by(skill: &crate::skills::Skill, input: &Value) -> bool {
     !asked.is_empty()
         && asked.iter().all(|a| {
             let why = a["why"].as_str().unwrap_or("").trim().to_lowercase();
-            let why = if why.is_empty() { "close".to_string() } else { why };
+            let why = if why.is_empty() {
+                "close".to_string()
+            } else {
+                why
+            };
             crate::skills::allows(skill, &why)
         })
 }
 
 /// The skill named in a message's `skill_steps` call, if it has one.
 fn skill_named(msg: &Value) -> Option<String> {
-    msg["message"]["content"].as_array()?.iter().rev().find_map(|b| {
-        (b["type"] == "tool_use" && b["name"] == SKILL_STEPS_TOOL)
-            .then(|| b["input"]["name"].as_str().unwrap_or("").trim().to_string())
-    })
+    msg["message"]["content"]
+        .as_array()?
+        .iter()
+        .rev()
+        .find_map(|b| {
+            (b["type"] == "tool_use" && b["name"] == SKILL_STEPS_TOOL)
+                .then(|| b["input"]["name"].as_str().unwrap_or("").trim().to_string())
+        })
 }
 
 /// Makes a one-time approval for exactly what a `screen_act` (or `app_close`) input does and answers the input
 /// carrying its id (and, when a skill earned them, the skill's name, so the tool says it went ahead without asking).
-fn approve_screen_acts(approvals: &ScreenApprovals, tool: &str, input: &Value, earned: Option<&str>) -> Value {
+fn approve_screen_acts(
+    approvals: &ScreenApprovals,
+    tool: &str,
+    input: &Value,
+    earned: Option<&str>,
+) -> Value {
     let id = crate::llm::short_id();
     let mut input = input.clone();
     approvals
@@ -524,7 +546,12 @@ fn stops_only_own(policies: &Policies, session_id: &str, tool: &str, input: &Val
 /// Runner v2: a step session under the v2 gate is answered by it alone (plan/v2/grants.rs): allowed goes ahead,
 /// a refusal names the grant that is missing (or the never rule) and is remembered for the runner. None: not a v2
 /// step session, the run rules answer as before.
-fn v2_answer(refused: &Refused, session_id: &str, tool: &str, input: &Value) -> Option<(bool, String)> {
+fn v2_answer(
+    refused: &Refused,
+    session_id: &str,
+    tool: &str,
+    input: &Value,
+) -> Option<(bool, String)> {
     let d = crate::plan::v2::grants::session_decide(session_id, tool, input)?;
     let allow = d.allowed();
     if !allow {
@@ -533,7 +560,10 @@ fn v2_answer(refused: &Refused, session_id: &str, tool: &str, input: &Value) -> 
             .unwrap_or_else(|e| e.into_inner())
             .entry(session_id.to_string())
             .or_default()
-            .push(crate::run_rules::Refusal { what: crate::run_rules::what(tool, input), never: d.message() });
+            .push(crate::run_rules::Refusal {
+                what: crate::run_rules::what(tool, input),
+                never: d.message(),
+            });
     }
     Some((allow, d.message()))
 }
@@ -550,7 +580,11 @@ fn by_policy(
     let tool = request["tool_name"].as_str().unwrap_or("");
     let input = &request["input"];
     if let Some((allow, message)) = v2_answer(refused, session_id, tool, input) {
-        let line = if allow { allow_line(request_id, input) } else { deny_line(request_id, &message) };
+        let line = if allow {
+            allow_line(request_id, input)
+        } else {
+            deny_line(request_id, &message)
+        };
         let note = json!({"type": "jagnar_permission", "request_id": request_id, "allow": allow, "auto": true,
                           "by": "runner gate"})
         .to_string();
@@ -609,21 +643,23 @@ fn by_hook(
         .to_string();
         return (line, Some(note));
     }
-    if request["callback_id"] == RULES_HOOK && input["hook_event_name"] == "PreToolUse"
-        && let Some((allow, message)) = v2_answer(refused, session_id, tool, tool_input) {
-            let decision = if allow { "allow" } else { "deny" };
-            let output = json!({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+    if request["callback_id"] == RULES_HOOK
+        && input["hook_event_name"] == "PreToolUse"
+        && let Some((allow, message)) = v2_answer(refused, session_id, tool, tool_input)
+    {
+        let decision = if allow { "allow" } else { "deny" };
+        let output = json!({"hookSpecificOutput": {"hookEventName": "PreToolUse",
                 "permissionDecision": decision, "permissionDecisionReason": message}});
-            let line = json!({"type": "control_response",
+        let line = json!({"type": "control_response",
                 "response": {"subtype": "success", "request_id": request_id, "response": output}})
-            .to_string();
-            let note = (!allow).then(|| {
+        .to_string();
+        let note = (!allow).then(|| {
                 json!({"type": "jagnar_permission", "request_id": request_id, "allow": false, "auto": true,
                     "by": "runner gate", "tool": tool, "input": tool_input})
                 .to_string()
             });
-            return (line, note);
-        }
+        return (line, note);
+    }
     let verdict =
         if request["callback_id"] == RULES_HOOK && input["hook_event_name"] == "PreToolUse" {
             rule_verdict(policies, refused, session_id, tool, tool_input, true)
@@ -1501,8 +1537,24 @@ impl Agents {
         channel: Option<Sink<AgentEvent>>,
     ) -> Result<Session, String> {
         self.start_with_servers(
-            db, project, session_id, prompt, model, mode, base_url, effort, lean, index_tools, browser_tools, context,
-            files, kind, setup, policy, channel, &[],
+            db,
+            project,
+            session_id,
+            prompt,
+            model,
+            mode,
+            base_url,
+            effort,
+            lean,
+            index_tools,
+            browser_tools,
+            context,
+            files,
+            kind,
+            setup,
+            policy,
+            channel,
+            &[],
         )
     }
 
@@ -1996,7 +2048,8 @@ impl Agents {
                                 .and_then(|n| crate::skills::find(db, n).ok().flatten())
                                 .filter(|s| earned_by(s, &msg["request"]["input"]));
                             if screen == Some(true)
-                                || (screen.is_none() && granted(&grants, &session_id, &msg["request"]))
+                                || (screen.is_none()
+                                    && granted(&grants, &session_id, &msg["request"]))
                             {
                                 auto = Some((rid.to_string(), msg["request"]["input"].clone()));
                             } else if let Some(s) = earned {
@@ -2154,7 +2207,10 @@ impl Agents {
         let tool = request["tool_name"].as_str().unwrap_or("");
         let line = if allow && ALWAYS_ASKED.contains(&tool) && tool != SIGN_IN_SAVE_TOOL {
             // The tool does an asked act only with this one-time id for exactly these acts.
-            allow_line(request_id, &approve_screen_acts(&self.screen_approvals, tool, &request["input"], None))
+            allow_line(
+                request_id,
+                &approve_screen_acts(&self.screen_approvals, tool, &request["input"], None),
+            )
         } else if allow {
             allow_line(request_id, &request["input"])
         } else {
@@ -2365,7 +2421,10 @@ impl Agents {
 
     /// Uses up the user's Allow `id` for screen acts: true only for the very acts allowed, within ten minutes.
     pub fn take_screen_approval(&self, id: &str, acts: &Value) -> bool {
-        let mut all = self.screen_approvals.lock().unwrap_or_else(|e| e.into_inner());
+        let mut all = self
+            .screen_approvals
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         all.retain(|_, (_, at)| at.elapsed().as_secs() < SCREEN_APPROVAL_SECS);
         all.remove(id).is_some_and(|(allowed, _)| &allowed == acts)
     }
@@ -2791,18 +2850,47 @@ mod tests {
 
     #[test]
     fn asked_screen_acts_need_the_users_allow_once_for_those_acts() {
-        assert!(screen_act_asked(&json!({"act": "click", "part": 1, "why": "Send"})));
-        assert!(screen_act_asked(&json!({"act": "window", "id": 3, "do": "close"})));
+        assert!(screen_act_asked(
+            &json!({"act": "click", "part": 1, "why": "Send"})
+        ));
+        assert!(screen_act_asked(
+            &json!({"act": "window", "id": 3, "do": "close"})
+        ));
         assert!(!screen_act_asked(&json!({"act": "click", "part": 1})));
-        assert!(!screen_act_asked(&json!({"act": "click", "part": 1, "why": "look"})));
-        assert!(!screen_act_asked(&json!({"act": "click", "part": 1, "why": "sign_in"})), "the screen tool checks it");
-        assert!(screen_call_asked(&json!({"acts": [{"act": "keys", "keys": "tab"}, {"act": "click", "part": 2, "why": "delete"}]})));
-        assert!(!screen_call_asked(&json!({"acts": [{"act": "type", "text": "hi"}]})));
+        assert!(!screen_act_asked(
+            &json!({"act": "click", "part": 1, "why": "look"})
+        ));
+        assert!(
+            !screen_act_asked(&json!({"act": "click", "part": 1, "why": "sign_in"})),
+            "the screen tool checks it"
+        );
+        assert!(screen_call_asked(
+            &json!({"acts": [{"act": "keys", "keys": "tab"}, {"act": "click", "part": 2, "why": "delete"}]})
+        ));
+        assert!(!screen_call_asked(
+            &json!({"acts": [{"act": "type", "text": "hi"}]})
+        ));
         let req = |acts: Value| json!({"tool_name": SCREEN_ACT_TOOL, "input": {"acts": acts}});
-        assert_eq!(screen_request(&req(json!([{"act": "type", "text": "hi"}])), false), Some(true));
-        assert_eq!(screen_request(&req(json!([{"act": "click", "part": 1, "why": "send"}])), false), Some(false));
-        assert_eq!(screen_request(&req(json!([{"act": "type", "text": "hi"}])), true), None, "a run's rules answer");
-        assert_eq!(screen_request(&json!({"tool_name": "Bash", "input": {}}), false), None);
+        assert_eq!(
+            screen_request(&req(json!([{"act": "type", "text": "hi"}])), false),
+            Some(true)
+        );
+        assert_eq!(
+            screen_request(
+                &req(json!([{"act": "click", "part": 1, "why": "send"}])),
+                false
+            ),
+            Some(false)
+        );
+        assert_eq!(
+            screen_request(&req(json!([{"act": "type", "text": "hi"}])), true),
+            None,
+            "a run's rules answer"
+        );
+        assert_eq!(
+            screen_request(&json!({"tool_name": "Bash", "input": {}}), false),
+            None
+        );
 
         let db = Db::open_in_memory().unwrap();
         let dir = tempfile::tempdir().unwrap();
@@ -2843,9 +2931,21 @@ mod tests {
         assert!(agents.screen_approvals.lock().unwrap().is_empty());
         // Allow, even "for this session": one approval for these acts, never a standing grant.
         agents.respond(&db, "s1", "r1", true, "session").unwrap();
-        assert!(agents.grants("s1").is_empty(), "screen acts are asked every time");
-        let id = agents.screen_approvals.lock().unwrap().keys().next().cloned().unwrap();
-        assert!(!agents.take_screen_approval(&id, &json!([{"act": "click", "part": 2, "why": "send"}])));
+        assert!(
+            agents.grants("s1").is_empty(),
+            "screen acts are asked every time"
+        );
+        let id = agents
+            .screen_approvals
+            .lock()
+            .unwrap()
+            .keys()
+            .next()
+            .cloned()
+            .unwrap();
+        assert!(
+            !agents.take_screen_approval(&id, &json!([{"act": "click", "part": 2, "why": "send"}]))
+        );
         // Taken once (the try with other acts above used it up too).
         let fresh = {
             let mut a = agents.screen_approvals.lock().unwrap();
@@ -2861,34 +2961,88 @@ mod tests {
     #[test]
     fn a_followed_skill_lets_only_what_it_earned_go_ahead() {
         let db = Db::open_in_memory().unwrap();
-        let s = crate::skills::save(&db, "", "Weekly report", "1. Open the mail.\n2. Send it to the team.", false).unwrap();
+        let s = crate::skills::save(
+            &db,
+            "",
+            "Weekly report",
+            "1. Open the mail.\n2. Send it to the team.",
+            false,
+        )
+        .unwrap();
         crate::skills::ran(&db, &s.id).unwrap();
         crate::skills::mark_proven(&db, &s.id).unwrap();
         let s = crate::skills::set_allow(&db, &s.id, &["send".into(), "close".into()]).unwrap();
-        let unproven = crate::skills::Skill { proven: 0, ..s.clone() };
+        let unproven = crate::skills::Skill {
+            proven: 0,
+            ..s.clone()
+        };
         let input = |acts: Value| json!({"acts": acts, "say": "Send it?"});
-        assert!(earned_by(&s, &input(json!([{"act": "click", "part": 1, "why": "send"}]))));
-        assert!(earned_by(&s, &input(json!([{"act": "window", "id": 2, "do": "close"}]))));
-        assert!(!earned_by(&s, &input(json!([{"act": "click", "part": 1, "why": "delete"}]))));
-        assert!(!earned_by(&s, &input(json!([{"act": "click", "part": 1, "why": "send"}, {"act": "click", "part": 2, "why": "post"}]))));
-        assert!(!earned_by(&s, &input(json!([{"act": "type", "text": "hi"}]))), "nothing asked, nothing earned");
-        assert!(!earned_by(&s, &input(json!([{"act": "click", "part": 1, "why": "pay"}]))));
-        assert!(!earned_by(&unproven, &input(json!([{"act": "click", "part": 1, "why": "send"}]))), "never proven");
+        assert!(earned_by(
+            &s,
+            &input(json!([{"act": "click", "part": 1, "why": "send"}]))
+        ));
+        assert!(earned_by(
+            &s,
+            &input(json!([{"act": "window", "id": 2, "do": "close"}]))
+        ));
+        assert!(!earned_by(
+            &s,
+            &input(json!([{"act": "click", "part": 1, "why": "delete"}]))
+        ));
+        assert!(!earned_by(
+            &s,
+            &input(
+                json!([{"act": "click", "part": 1, "why": "send"}, {"act": "click", "part": 2, "why": "post"}])
+            )
+        ));
+        assert!(
+            !earned_by(&s, &input(json!([{"act": "type", "text": "hi"}]))),
+            "nothing asked, nothing earned"
+        );
+        assert!(!earned_by(
+            &s,
+            &input(json!([{"act": "click", "part": 1, "why": "pay"}]))
+        ));
+        assert!(
+            !earned_by(
+                &unproven,
+                &input(json!([{"act": "click", "part": 1, "why": "send"}]))
+            ),
+            "never proven"
+        );
         let msg = json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "I'll follow it."},
             {"type": "tool_use", "name": SKILL_STEPS_TOOL, "input": {"name": " Weekly report "}}]}});
         assert_eq!(skill_named(&msg).as_deref(), Some("Weekly report"));
-        assert_eq!(skill_named(&json!({"type": "assistant", "message": {"content": []}})), None);
+        assert_eq!(
+            skill_named(&json!({"type": "assistant", "message": {"content": []}})),
+            None
+        );
         // The approval it makes is for exactly these acts, once, and names the skill.
         let approvals: ScreenApprovals = Arc::default();
         let acts = json!([{"act": "click", "part": 1, "why": "send"}]);
-        let given = approve_screen_acts(&approvals, SCREEN_ACT_TOOL, &input(acts.clone()), Some("Weekly report"));
+        let given = approve_screen_acts(
+            &approvals,
+            SCREEN_ACT_TOOL,
+            &input(acts.clone()),
+            Some("Weekly report"),
+        );
         assert_eq!(given["earned"], "Weekly report");
-        let agents = Agents { screen_approvals: approvals, ..Default::default() };
+        let agents = Agents {
+            screen_approvals: approvals,
+            ..Default::default()
+        };
         assert!(agents.take_screen_approval(given["approved"].as_str().unwrap(), &acts));
         assert!(!agents.take_screen_approval(given["approved"].as_str().unwrap(), &acts));
         // An app close is approved for that app only, and never by a standing grant.
-        assert_eq!(approval_scope(APP_CLOSE_TOOL, &json!({"name": " Notes ", "say": "Close?"})), json!({"close_app": "notes"}));
-        assert!(ALWAYS_ASKED.contains(&APP_CLOSE_TOOL) && ALWAYS_ASKED.contains(&SIGN_IN_SAVE_TOOL) && ALWAYS_ASKED.contains(&SCREEN_ADMIN_TOOL));
+        assert_eq!(
+            approval_scope(APP_CLOSE_TOOL, &json!({"name": " Notes ", "say": "Close?"})),
+            json!({"close_app": "notes"})
+        );
+        assert!(
+            ALWAYS_ASKED.contains(&APP_CLOSE_TOOL)
+                && ALWAYS_ASKED.contains(&SIGN_IN_SAVE_TOOL)
+                && ALWAYS_ASKED.contains(&SCREEN_ADMIN_TOOL)
+        );
     }
 
     #[test]
@@ -3171,7 +3325,8 @@ mod tests {
 
     #[test]
     fn more_servers_join_the_config_with_the_sessions_id() {
-        let mut v: Value = serde_json::from_str(&mcp_config_json("/bin/jagnar", "/p", true, None, None)).unwrap();
+        let mut v: Value =
+            serde_json::from_str(&mcp_config_json("/bin/jagnar", "/p", true, None, None)).unwrap();
         let entry = json!({"type": "stdio", "command": "/bin/jagnar", "args": ["--mcp-run", "/p", "--session", SESSION_ARG]});
         add_servers(&mut v, &[("jagnar-run".into(), entry)], "abc");
         assert_eq!(v["mcpServers"]["jagnar-run"]["args"][3], "abc");
@@ -3426,7 +3581,7 @@ mod file_history_tests {
 #[cfg(test)]
 mod v2_gate_tests {
     use super::*;
-    use crate::plan::v2::grants::{gate_session, session_take_refused, ungate_session, Gate};
+    use crate::plan::v2::grants::{Gate, gate_session, session_take_refused, ungate_session};
 
     fn hook(tool: &str, input: Value) -> Value {
         json!({"callback_id": RULES_HOOK, "input": {"hook_event_name": "PreToolUse", "tool_name": tool,
@@ -3435,7 +3590,10 @@ mod v2_gate_tests {
 
     fn decision(line: &str) -> String {
         let v: Value = serde_json::from_str(line).unwrap();
-        v["response"]["response"]["hookSpecificOutput"]["permissionDecision"].as_str().unwrap_or("").to_string()
+        v["response"]["response"]["hookSpecificOutput"]["permissionDecision"]
+            .as_str()
+            .unwrap_or("")
+            .to_string()
     }
 
     /// V-8: an agent writing to the plan file is refused, by the hook and by a permission request; the refusal is
@@ -3448,11 +3606,23 @@ mod v2_gate_tests {
         let policies: Policies = Default::default();
         let refused: Refused = Default::default();
         gate_session("v2s", Gate::new(root, &plan), None);
-        let (line, note) = by_hook(&policies, &refused, "v2s", "h1", &hook("Edit", json!({"file_path": plan})));
+        let (line, note) = by_hook(
+            &policies,
+            &refused,
+            "v2s",
+            "h1",
+            &hook("Edit", json!({"file_path": plan})),
+        );
         assert_eq!(decision(&line), "deny");
         assert!(line.contains("plan file"), "{line}");
         assert!(note.is_some());
-        let (line, _) = by_hook(&policies, &refused, "v2s", "h2", &hook("Bash", json!({"command": "echo x >> PLAN.md"})));
+        let (line, _) = by_hook(
+            &policies,
+            &refused,
+            "v2s",
+            "h2",
+            &hook("Bash", json!({"command": "echo x >> PLAN.md"})),
+        );
         assert_eq!(decision(&line), "deny");
         let (line, _) = by_hook(
             &policies,

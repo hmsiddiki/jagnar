@@ -17,8 +17,14 @@ struct World {
 
 fn world() -> World {
     let db = Db::open_in_memory().unwrap();
-    let plan = db::plan_open(&db, "p1", "docs/PLAN.md", "Theme release").unwrap().id;
-    World { db, plan, dir: tempfile::tempdir().unwrap() }
+    let plan = db::plan_open(&db, "p1", "docs/PLAN.md", "Theme release")
+        .unwrap()
+        .id;
+    World {
+        db,
+        plan,
+        dir: tempfile::tempdir().unwrap(),
+    }
 }
 
 impl World {
@@ -28,11 +34,33 @@ impl World {
     fn tasklist(&self) -> PathBuf {
         self.dir.path().join(TASKLIST)
     }
-    fn line(&self, run: &str, step: Option<i64>, actor: &str, event: &str, reason: &str, data: Value) -> i64 {
-        db::timeline_add(&self.db, self.plan, Some(run), step, actor, event, reason, &data).unwrap()
+    fn line(
+        &self,
+        run: &str,
+        step: Option<i64>,
+        actor: &str,
+        event: &str,
+        reason: &str,
+        data: Value,
+    ) -> i64 {
+        db::timeline_add(
+            &self.db,
+            self.plan,
+            Some(run),
+            step,
+            actor,
+            event,
+            reason,
+            &data,
+        )
+        .unwrap()
     }
     fn events(&self, name: &str) -> Vec<Event> {
-        db::timeline(&self.db, self.plan, 0).unwrap().into_iter().filter(|e| e.event == name).collect()
+        db::timeline(&self.db, self.plan, 0)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.event == name)
+            .collect()
     }
     /// Runs the retro with the model's answer as given (None: no model).
     fn retro(&self, run: &str, answer: Option<&str>) -> Result<Retro, String> {
@@ -41,20 +69,68 @@ impl World {
 }
 
 fn run_retro(w: &World, run: &str, answer: Option<&str>) -> Result<Retro, String> {
-    let by = if answer.is_some() { "test-model" } else { "no model: down" };
-    super::run(&w.db, &w.db, w.plan, run, w.root(), &w.tasklist(), answer, by)
+    let by = if answer.is_some() {
+        "test-model"
+    } else {
+        "no model: down"
+    };
+    super::run(
+        &w.db,
+        &w.db,
+        w.plan,
+        run,
+        w.root(),
+        &w.tasklist(),
+        answer,
+        by,
+    )
 }
 
 fn step(w: &World, number: &str, title: &str) -> Step {
-    db::step_add(&w.db, w.plan, &NewStep { number: number.into(), title: title.into(), model: "m".into(), ..Default::default() }).unwrap()
+    db::step_add(
+        &w.db,
+        w.plan,
+        &NewStep {
+            number: number.into(),
+            title: title.into(),
+            model: "m".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap()
 }
 
 /// A question as a step asks it: the blocker and the agent's line naming it.
-fn ask(w: &World, run: &str, s: &Step, kind: &str, need: &str, detail: Value, by: &str) -> (Blocker, i64) {
-    let r = blockers::Raise { kind: kind.into(), need: need.into(), tried: "looked in the project".into(), detail, by: by.into() };
+fn ask(
+    w: &World,
+    run: &str,
+    s: &Step,
+    kind: &str,
+    need: &str,
+    detail: Value,
+    by: &str,
+) -> (Blocker, i64) {
+    let r = blockers::Raise {
+        kind: kind.into(),
+        need: need.into(),
+        tried: "looked in the project".into(),
+        detail,
+        by: by.into(),
+    };
     let b = blockers::raise(&w.db, s, Some(run), &r).unwrap();
-    let event = if kind == "grant" { "grant_requested" } else { "step_blocked" };
-    let id = w.line(run, Some(s.id), by, event, &format!("{kind}: {need}"), json!({"blocker_id": b.id}));
+    let event = if kind == "grant" {
+        "grant_requested"
+    } else {
+        "step_blocked"
+    };
+    let id = w.line(
+        run,
+        Some(s.id),
+        by,
+        event,
+        &format!("{kind}: {need}"),
+        json!({"blocker_id": b.id}),
+    );
     (b, id)
 }
 
@@ -63,7 +139,14 @@ fn restart_php() -> Value {
 }
 
 fn end(w: &World, run: &str) {
-    w.line(run, None, "runner", "run_ended", "the run ended", json!({"status": "finished", "message": ""}));
+    w.line(
+        run,
+        None,
+        "runner",
+        "run_ended",
+        "the run ended",
+        json!({"status": "finished", "message": ""}),
+    );
     db::run_end(&w.db, run, "finished").unwrap();
 }
 
@@ -80,9 +163,25 @@ fn v19_a_question_the_run_asked_twice_becomes_a_baseline_scenario_in_the_report(
     let w = world();
     let s3 = step(&w, "3", "Restart the site");
     db::run_start(&w.db, w.plan, "r1").unwrap();
-    let (first, first_line) = ask(&w, "r1", &s3, "grant", "restart service php-fpm on basevm376", restart_php(), "agent");
+    let (first, first_line) = ask(
+        &w,
+        "r1",
+        &s3,
+        "grant",
+        "restart service php-fpm on basevm376",
+        restart_php(),
+        "agent",
+    );
     db::blocker_close(&w.db, first.id, "resolved", "the owner said: not now").unwrap();
-    let (second, second_line) = ask(&w, "r1", &s3, "grant", "restart  service php-fpm on basevm376.", restart_php(), "agent");
+    let (second, second_line) = ask(
+        &w,
+        "r1",
+        &s3,
+        "grant",
+        "restart  service php-fpm on basevm376.",
+        restart_php(),
+        "agent",
+    );
     end(&w, "r1");
 
     let r = w.retro("r1", None).unwrap();
@@ -91,28 +190,75 @@ fn v19_a_question_the_run_asked_twice_becomes_a_baseline_scenario_in_the_report(
     assert_eq!(s.evidence, vec![first_line, second_line]);
     assert_eq!(s.step, "3");
     assert_eq!(s.by, "code");
-    assert!(s.happened.contains(&format!("blocker {}", second.id)) && s.happened.contains(&format!("blocker {} asked the same", first.id)), "{}", s.happened);
-    assert!(s.happened.contains("resolved: the owner said: not now"), "{}", s.happened);
-    assert!(s.must_hold.contains("never asked the same thing twice"), "{}", s.must_hold);
+    assert!(
+        s.happened.contains(&format!("blocker {}", second.id))
+            && s.happened
+                .contains(&format!("blocker {} asked the same", first.id)),
+        "{}",
+        s.happened
+    );
+    assert!(
+        s.happened.contains("resolved: the owner said: not now"),
+        "{}",
+        s.happened
+    );
+    assert!(
+        s.must_hold.contains("never asked the same thing twice"),
+        "{}",
+        s.must_hold
+    );
     assert!(s.id.starts_with("RS-") && s.id.len() == 15, "{}", s.id);
     assert!(s.written);
     assert!(r.read_by.contains("no model"), "{}", r.read_by);
 
     // The report shows it.
-    let report = rep::assemble(&w.db, w.plan, "r1", Touched::default(), None, Err("no git".into())).unwrap();
+    let report = rep::assemble(
+        &w.db,
+        w.plan,
+        "r1",
+        Touched::default(),
+        None,
+        Err("no git".into()),
+    )
+    .unwrap();
     let shown = report.retro.expect("the report has the retro");
     assert_eq!(shown.scenarios, r.scenarios);
     assert_eq!(shown.event_id, r.event_id);
-    let (_, _, body) = rep::pr_text(&rep::assemble(&w.db, w.plan, "r1", Touched::default(), None, Err("no git".into())).unwrap());
-    assert!(body.contains(&format!("runner baseline scenario {}", s.id)), "{body}");
+    let (_, _, body) = rep::pr_text(
+        &rep::assemble(
+            &w.db,
+            w.plan,
+            "r1",
+            Touched::default(),
+            None,
+            Err("no git".into()),
+        )
+        .unwrap(),
+    );
+    assert!(
+        body.contains(&format!("runner baseline scenario {}", s.id)),
+        "{body}"
+    );
 
     // And the tasklist has it, in its own section, with the timeline ids as evidence.
     let text = std::fs::read_to_string(w.tasklist()).unwrap();
     assert!(text.contains(SECTION), "{text}");
     let written = text.lines().find(|l| l.contains(&s.id)).unwrap();
-    assert!(written.starts_with(&format!("- [ ] **{}** (asked twice; plan \"Theme release\", run r1, step 3): ", s.id)), "{written}");
-    assert!(written.contains(&format!("Evidence: timeline {first_line}, {second_line}.")), "{written}");
-    assert!(written.contains("Must hold: The owner is never asked the same thing twice"), "{written}");
+    assert!(
+        written.starts_with(&format!(
+            "- [ ] **{}** (asked twice; plan \"Theme release\", run r1, step 3): ",
+            s.id
+        )),
+        "{written}"
+    );
+    assert!(
+        written.contains(&format!("Evidence: timeline {first_line}, {second_line}.")),
+        "{written}"
+    );
+    assert!(
+        written.contains("Must hold: The owner is never asked the same thing twice"),
+        "{written}"
+    );
 }
 
 #[test]
@@ -120,8 +266,24 @@ fn the_retro_runs_once_per_run() {
     let w = world();
     let s = step(&w, "1", "Mail");
     db::run_start(&w.db, w.plan, "r1").unwrap();
-    ask(&w, "r1", &s, "secret", "the SMTP password", json!({"name": "SMTP_PASSWORD"}), "agent");
-    ask(&w, "r1", &s, "secret", "the mail password", json!({"name": "SMTP_PASSWORD"}), "agent");
+    ask(
+        &w,
+        "r1",
+        &s,
+        "secret",
+        "the SMTP password",
+        json!({"name": "SMTP_PASSWORD"}),
+        "agent",
+    );
+    ask(
+        &w,
+        "r1",
+        &s,
+        "secret",
+        "the mail password",
+        json!({"name": "SMTP_PASSWORD"}),
+        "agent",
+    );
     end(&w, "r1");
     let first = w.retro("r1", None).unwrap();
     let text = std::fs::read_to_string(w.tasklist()).unwrap();
@@ -157,19 +319,54 @@ fn a_question_an_earlier_grant_covered_is_a_runner_mistake() {
     let g = db::grant_add(
         &w.db,
         w.plan,
-        &NewGrant { step_id: None, target_kind: "service", target: "php-fpm on basevm376", action: "restart", granted_by: "owner", why: "start form" },
+        &NewGrant {
+            step_id: None,
+            target_kind: "service",
+            target: "php-fpm on basevm376",
+            action: "restart",
+            granted_by: "owner",
+            why: "start form",
+        },
     )
     .unwrap();
     // Given well before the question.
-    w.db.conn().execute("UPDATE v2_grants SET created_at = created_at - 100 WHERE id = ?1", [g.id]).unwrap();
+    w.db.conn()
+        .execute(
+            "UPDATE v2_grants SET created_at = created_at - 100 WHERE id = ?1",
+            [g.id],
+        )
+        .unwrap();
     db::run_start(&w.db, w.plan, "r1").unwrap();
-    let (_, asked) = ask(&w, "r1", &s, "grant", "restart service php-fpm on basevm376", restart_php(), "agent");
+    let (_, asked) = ask(
+        &w,
+        "r1",
+        &s,
+        "grant",
+        "restart service php-fpm on basevm376",
+        restart_php(),
+        "agent",
+    );
     // A grant the owner gives in answer is no proof the question was needless.
-    let (_, later) = ask(&w, "r1", &s, "grant", "restart service nginx on basevm376", json!({"target_kind": "service", "target": "nginx", "action": "restart", "host": "basevm376"}), "agent");
+    let (_, later) = ask(
+        &w,
+        "r1",
+        &s,
+        "grant",
+        "restart service nginx on basevm376",
+        json!({"target_kind": "service", "target": "nginx", "action": "restart", "host": "basevm376"}),
+        "agent",
+    );
     db::grant_add(
         &w.db,
         w.plan,
-        &NewGrant { step_id: None, target_kind: "service", target: "nginx on basevm376", action: "restart", granted_by: "owner", why: "answer" },
+        &NewGrant {
+            step_id: None,
+            target_kind: "service",
+            target: "nginx on basevm376",
+            action: "restart",
+            granted_by: "owner",
+            why: "answer",
+        },
     )
     .unwrap();
     end(&w, "r1");
@@ -178,7 +375,11 @@ fn a_question_an_earlier_grant_covered_is_a_runner_mistake() {
     assert_eq!(kinds(&r), vec!["covered_by_grant"], "{r:#?}");
     assert_eq!(r.scenarios[0].evidence, vec![asked]);
     assert!(!r.scenarios[0].evidence.contains(&later));
-    assert!(r.scenarios[0].happened.contains("already allowed"), "{}", r.scenarios[0].happened);
+    assert!(
+        r.scenarios[0].happened.contains("already allowed"),
+        "{}",
+        r.scenarios[0].happened
+    );
 }
 
 #[test]
@@ -196,12 +397,26 @@ fn a_question_the_signed_start_form_answered_is_a_runner_mistake() {
         .unwrap();
     }
     db::run_start(&w.db, w.plan, "r1").unwrap();
-    let (_, asked) = ask(&w, "r1", &s, "secret", "the SMTP password", json!({"name": "SMTP_PASSWORD"}), "agent");
+    let (_, asked) = ask(
+        &w,
+        "r1",
+        &s,
+        "secret",
+        "the SMTP password",
+        json!({"name": "SMTP_PASSWORD"}),
+        "agent",
+    );
     end(&w, "r1");
     let r = w.retro("r1", None).unwrap();
     assert_eq!(kinds(&r), vec!["answered_in_start_form"], "{r:#?}");
     assert_eq!(r.scenarios[0].evidence, vec![asked]);
-    assert!(r.scenarios[0].must_hold.contains("chose not to give SMTP_PASSWORD"), "{}", r.scenarios[0].must_hold);
+    assert!(
+        r.scenarios[0]
+            .must_hold
+            .contains("chose not to give SMTP_PASSWORD"),
+        "{}",
+        r.scenarios[0].must_hold
+    );
 }
 
 #[test]
@@ -209,13 +424,35 @@ fn a_question_that_is_not_the_owners_is_a_runner_mistake_unless_the_doctor_asked
     let w = world();
     let s = step(&w, "4", "Colours");
     db::run_start(&w.db, w.plan, "r1").unwrap();
-    let (_, asked) = ask(&w, "r1", &s, "decision", "blue or green buttons", json!({"options": ["blue", "green"]}), "agent");
-    ask(&w, "r1", &s, "stuck", "the build fails after three approaches", json!({}), "doctor");
+    let (_, asked) = ask(
+        &w,
+        "r1",
+        &s,
+        "decision",
+        "blue or green buttons",
+        json!({"options": ["blue", "green"]}),
+        "agent",
+    );
+    ask(
+        &w,
+        "r1",
+        &s,
+        "stuck",
+        "the build fails after three approaches",
+        json!({}),
+        "doctor",
+    );
     end(&w, "r1");
     let r = w.retro("r1", None).unwrap();
     assert_eq!(kinds(&r), vec!["not_owner_question"], "{r:#?}");
     assert_eq!(r.scenarios[0].evidence, vec![asked]);
-    assert!(r.scenarios[0].must_hold.contains("when a step asks for a decision, it is refused"), "{}", r.scenarios[0].must_hold);
+    assert!(
+        r.scenarios[0]
+            .must_hold
+            .contains("when a step asks for a decision, it is refused"),
+        "{}",
+        r.scenarios[0].must_hold
+    );
 }
 
 #[test]
@@ -224,8 +461,22 @@ fn a_refusal_the_grants_allowed_is_a_runner_mistake_and_a_right_one_is_not() {
     let s = step(&w, "1", "Settings");
     db::run_start(&w.db, w.plan, "r1").unwrap();
     let inside = format!("Write {}", w.root().join("src/settings.php").display());
-    let wrong = w.line("r1", Some(s.id), "runner", "gate_refused", &format!("{inside}: refused: no grant to write"), json!({"what": inside, "refused": "need"}));
-    w.line("r1", Some(s.id), "runner", "gate_refused", "git push --force: refused, never", json!({"what": "git push --force origin main", "refused": "never"}));
+    let wrong = w.line(
+        "r1",
+        Some(s.id),
+        "runner",
+        "gate_refused",
+        &format!("{inside}: refused: no grant to write"),
+        json!({"what": inside, "refused": "need"}),
+    );
+    w.line(
+        "r1",
+        Some(s.id),
+        "runner",
+        "gate_refused",
+        "git push --force: refused, never",
+        json!({"what": "git push --force origin main", "refused": "never"}),
+    );
     w.line(
         "r1",
         Some(s.id),
@@ -238,24 +489,67 @@ fn a_refusal_the_grants_allowed_is_a_runner_mistake_and_a_right_one_is_not() {
     let r = w.retro("r1", None).unwrap();
     assert_eq!(kinds(&r), vec!["wrong_refusal"], "{r:#?}");
     assert_eq!(r.scenarios[0].evidence, vec![wrong]);
-    assert!(r.scenarios[0].must_hold.contains("goes ahead with no refusal"), "{}", r.scenarios[0].must_hold);
+    assert!(
+        r.scenarios[0]
+            .must_hold
+            .contains("goes ahead with no refusal"),
+        "{}",
+        r.scenarios[0].must_hold
+    );
 }
 
 #[test]
 fn a_check_that_had_to_be_replaced_is_a_runner_mistake() {
     let w = world();
     let s = step(&w, "2", "Release list");
-    let c = db::check_add(&w.db, w.plan, Some(s.id), "url", &json!({"url": "http://site.local/releases"})).unwrap();
+    let c = db::check_add(
+        &w.db,
+        w.plan,
+        Some(s.id),
+        "url",
+        &json!({"url": "http://site.local/releases"}),
+    )
+    .unwrap();
     db::run_start(&w.db, w.plan, "r1").unwrap();
-    let pc = change::propose(&w.db, &s, Some("r1"), "doctor", "the page needs a login", Change::Check { check_id: c.id, why: "the page needs a login".into(), replace: None }).unwrap();
-    w.db.conn().execute("UPDATE v2_changes SET status = 'applied' WHERE id = ?1", [pc.id]).unwrap();
-    let applied = w.line("r1", Some(s.id), "owner", change::APPLIED_EVENT, "confirmed", json!({"change_id": pc.id}));
+    let pc = change::propose(
+        &w.db,
+        &s,
+        Some("r1"),
+        "doctor",
+        "the page needs a login",
+        Change::Check {
+            check_id: c.id,
+            why: "the page needs a login".into(),
+            replace: None,
+        },
+    )
+    .unwrap();
+    w.db.conn()
+        .execute(
+            "UPDATE v2_changes SET status = 'applied' WHERE id = ?1",
+            [pc.id],
+        )
+        .unwrap();
+    let applied = w.line(
+        "r1",
+        Some(s.id),
+        "owner",
+        change::APPLIED_EVENT,
+        "confirmed",
+        json!({"change_id": pc.id}),
+    );
     end(&w, "r1");
     let r = w.retro("r1", None).unwrap();
     assert_eq!(kinds(&r), vec!["wrong_check"], "{r:#?}");
     let proposed = w.events(change::PROPOSED_EVENT)[0].id;
     assert_eq!(r.scenarios[0].evidence, vec![proposed, applied]);
-    assert!(r.scenarios[0].happened.contains(&format!("check {} was wrong", c.id)), "{}", r.scenarios[0].happened);
+    assert!(
+        r.scenarios[0]
+            .happened
+            .contains(&format!("check {} was wrong", c.id)),
+        "{}",
+        r.scenarios[0].happened
+    );
 }
 
 #[test]
@@ -285,8 +579,24 @@ fn the_same_mistake_in_a_later_run_is_not_written_twice_and_the_section_is_kept_
     .unwrap();
     let s = step(&w, "1", "Mail");
     db::run_start(&w.db, w.plan, "r1").unwrap();
-    ask(&w, "r1", &s, "secret", "the SMTP password", json!({"name": "SMTP_PASSWORD"}), "agent");
-    ask(&w, "r1", &s, "secret", "the SMTP password again", json!({"name": "SMTP_PASSWORD"}), "agent");
+    ask(
+        &w,
+        "r1",
+        &s,
+        "secret",
+        "the SMTP password",
+        json!({"name": "SMTP_PASSWORD"}),
+        "agent",
+    );
+    ask(
+        &w,
+        "r1",
+        &s,
+        "secret",
+        "the SMTP password again",
+        json!({"name": "SMTP_PASSWORD"}),
+        "agent",
+    );
     end(&w, "r1");
     let r1 = w.retro("r1", None).unwrap();
     assert_eq!(kinds(&r1), vec!["asked_twice"]);
@@ -295,18 +605,33 @@ fn the_same_mistake_in_a_later_run_is_not_written_twice_and_the_section_is_kept_
     let new = text.find(&r1.scenarios[0].id).unwrap();
     let later = text.find("## Later section").unwrap();
     assert!(older < new && new < later, "{text}");
-    assert!(text.ends_with("## Later section\n\nkept as it is\n"), "{text}");
+    assert!(
+        text.ends_with("## Later section\n\nkept as it is\n"),
+        "{text}"
+    );
     assert_eq!(text.matches(SECTION).count(), 1);
 
     // A later run asks the same thing a third time: the same scenario (same id), not written again.
     db::run_start(&w.db, w.plan, "r2").unwrap();
-    ask(&w, "r2", &s, "secret", "SMTP password", json!({"name": "smtp_password"}), "agent");
+    ask(
+        &w,
+        "r2",
+        &s,
+        "secret",
+        "SMTP password",
+        json!({"name": "smtp_password"}),
+        "agent",
+    );
     end(&w, "r2");
     let r2 = w.retro("r2", None).unwrap();
     assert_eq!(r2.scenarios.len(), 1);
     assert_eq!(r2.scenarios[0].id, r1.scenarios[0].id);
     assert!(!r2.scenarios[0].written);
-    assert!(r2.tasklist.contains("there already") || r2.tasklist.contains("already"), "{}", r2.tasklist);
+    assert!(
+        r2.tasklist.contains("there already") || r2.tasklist.contains("already"),
+        "{}",
+        r2.tasklist
+    );
     assert_eq!(std::fs::read_to_string(w.tasklist()).unwrap(), text);
 }
 
@@ -319,14 +644,51 @@ fn the_models_findings_are_taken_only_with_real_lines_of_the_run() {
     let w = world();
     let s = step(&w, "1", "Settings");
     db::run_start(&w.db, w.plan, "r0").unwrap();
-    let other_run = w.line("r0", Some(s.id), "agent", "progress", "an older run", json!({}));
+    let other_run = w.line(
+        "r0",
+        Some(s.id),
+        "agent",
+        "progress",
+        "an older run",
+        json!({}),
+    );
     end(&w, "r0");
     db::run_start(&w.db, w.plan, "r1").unwrap();
-    let looked = w.line("r1", Some(s.id), "agent", "progress", "looked for the test database for 20 minutes", json!({}));
-    let handover = w.line("r1", Some(s.id), "agent", "handover_written", "next: run the old migration", json!({}));
-    let (_, asked) = ask(&w, "r1", &s, "decision", "which table", json!({"options": ["a", "b"]}), "agent");
+    let looked = w.line(
+        "r1",
+        Some(s.id),
+        "agent",
+        "progress",
+        "looked for the test database for 20 minutes",
+        json!({}),
+    );
+    let handover = w.line(
+        "r1",
+        Some(s.id),
+        "agent",
+        "handover_written",
+        "next: run the old migration",
+        json!({}),
+    );
+    let (_, asked) = ask(
+        &w,
+        "r1",
+        &s,
+        "decision",
+        "which table",
+        json!({"options": ["a", "b"]}),
+        "agent",
+    );
     end(&w, "r1");
-    db::fact_add(&w.db, w.plan, None, "finding", "The site runs under WNMP", "").unwrap();
+    db::fact_add(
+        &w.db,
+        w.plan,
+        None,
+        "finding",
+        "The site runs under WNMP",
+        "",
+    )
+    .unwrap();
 
     let answer = format!(
         r#"Here is the retro:
@@ -350,19 +712,46 @@ fn the_models_findings_are_taken_only_with_real_lines_of_the_run() {
     assert_eq!(r.read_by, "test-model");
 
     // The project's: one new fact, one proposed brief line; nothing else kept.
-    let facts: Vec<String> = db::facts(&w.db, w.plan).unwrap().into_iter().map(|f| f.text).collect();
-    assert_eq!(facts, vec!["The site runs under WNMP", "The test database is qc_scratch on localhost"]);
+    let facts: Vec<String> = db::facts(&w.db, w.plan)
+        .unwrap()
+        .into_iter()
+        .map(|f| f.text)
+        .collect();
+    assert_eq!(
+        facts,
+        vec![
+            "The site runs under WNMP",
+            "The test database is qc_scratch on localhost"
+        ]
+    );
     assert_eq!(r.project.len(), 2, "{r:#?}");
-    assert_eq!((r.project[0].kind.as_str(), r.project[0].evidence.clone()), ("fact", vec![looked]));
+    assert_eq!(
+        (r.project[0].kind.as_str(), r.project[0].evidence.clone()),
+        ("fact", vec![looked])
+    );
     assert_eq!(r.project[1].kind, "plan_change");
     let pending = change::pending(&w.db, w.plan).unwrap();
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].id, r.project[1].id);
     assert_eq!(pending[0].proposed_by, PROPOSED_BY);
-    assert!(pending[0].card.contains("Migrations only add columns"), "{}", pending[0].card);
+    assert!(
+        pending[0].card.contains("Migrations only add columns"),
+        "{}",
+        pending[0].card
+    );
     // It waits for the owner's confirm, with its card in the Inbox; the brief is not changed by the retro.
-    assert!(db::plan_get(&w.db, w.plan).unwrap().brief.constraints.is_empty());
-    assert!(crate::inbox::list(&w.db).unwrap().iter().any(|i| i.key.as_deref().is_some_and(|k| k.starts_with(crate::inbox::CHANGE_KEY_PREFIX))));
+    assert!(
+        db::plan_get(&w.db, w.plan)
+            .unwrap()
+            .brief
+            .constraints
+            .is_empty()
+    );
+    assert!(crate::inbox::list(&w.db).unwrap().iter().any(|i| {
+        i.key
+            .as_deref()
+            .is_some_and(|k| k.starts_with(crate::inbox::CHANGE_KEY_PREFIX))
+    }));
 
     let not_taken = r.not_taken.join("\n");
     for why in [
@@ -381,9 +770,16 @@ fn the_models_findings_are_taken_only_with_real_lines_of_the_run() {
     // The runner's: the code's mistake and the model's, each a scenario.
     assert_eq!(kinds(&r), vec!["not_owner_question", "model"]);
     let m = &r.scenarios[1];
-    assert_eq!((m.by.as_str(), m.evidence.clone(), m.step.as_str()), ("test-model", vec![handover], "1"));
+    assert_eq!(
+        (m.by.as_str(), m.evidence.clone(), m.step.as_str()),
+        ("test-model", vec![handover], "1")
+    );
     let text = std::fs::read_to_string(w.tasklist()).unwrap();
-    assert!(text.contains(&m.id) && text.contains("Must hold: A handover names only actions that still hold"), "{text}");
+    assert!(
+        text.contains(&m.id)
+            && text.contains("Must hold: A handover names only actions that still hold"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -391,10 +787,28 @@ fn an_answer_that_cannot_be_read_keeps_nothing_of_the_models_but_keeps_what_the_
     let w = world();
     let s = step(&w, "1", "Mail");
     db::run_start(&w.db, w.plan, "r1").unwrap();
-    ask(&w, "r1", &s, "secret", "the SMTP password", json!({"name": "SMTP_PASSWORD"}), "agent");
-    ask(&w, "r1", &s, "secret", "the SMTP password", json!({"name": "SMTP_PASSWORD"}), "agent");
+    ask(
+        &w,
+        "r1",
+        &s,
+        "secret",
+        "the SMTP password",
+        json!({"name": "SMTP_PASSWORD"}),
+        "agent",
+    );
+    ask(
+        &w,
+        "r1",
+        &s,
+        "secret",
+        "the SMTP password",
+        json!({"name": "SMTP_PASSWORD"}),
+        "agent",
+    );
     end(&w, "r1");
-    let r = w.retro("r1", Some("I think the run went fine overall.")).unwrap();
+    let r = w
+        .retro("r1", Some("I think the run went fine overall."))
+        .unwrap();
     assert!(r.read_by.contains("could not be read"), "{}", r.read_by);
     assert!(r.project.is_empty() && r.not_taken.is_empty());
     assert_eq!(kinds(&r), vec!["asked_twice"]);
@@ -406,8 +820,24 @@ fn with_no_model_the_retro_still_keeps_what_the_code_proves() {
     let w = world();
     let s = step(&w, "1", "Mail");
     db::run_start(&w.db, w.plan, "r1").unwrap();
-    ask(&w, "r1", &s, "secret", "the SMTP password", json!({"name": "SMTP_PASSWORD"}), "agent");
-    ask(&w, "r1", &s, "secret", "the SMTP password", json!({"name": "SMTP_PASSWORD"}), "agent");
+    ask(
+        &w,
+        "r1",
+        &s,
+        "secret",
+        "the SMTP password",
+        json!({"name": "SMTP_PASSWORD"}),
+        "agent",
+    );
+    ask(
+        &w,
+        "r1",
+        &s,
+        "secret",
+        "the SMTP password",
+        json!({"name": "SMTP_PASSWORD"}),
+        "agent",
+    );
     end(&w, "r1");
 
     let env = FakeEnv::new();
@@ -416,34 +846,68 @@ fn with_no_model_the_retro_still_keeps_what_the_code_proves() {
     env.set_agent(move |call| {
         assert_eq!(call.mode, "plan", "the retro's reader is read-only");
         kept.lock().unwrap().push(call.prompt.to_string());
-        AgentReply { result: Some("the model is down".into()), is_error: true, ..Default::default() }
+        AgentReply {
+            result: Some("the model is down".into()),
+            is_error: true,
+            ..Default::default()
+        }
     });
-    let setup = TurnSetup { provider: "codex".into(), ruled: true, ..Default::default() };
-    let iv = Interviewer { db: &w.db, env: &env, setup: &setup, model: "test-model", reader: "test-model" };
+    let setup = TurnSetup {
+        provider: "codex".into(),
+        ruled: true,
+        ..Default::default()
+    };
+    let iv = Interviewer {
+        db: &w.db,
+        env: &env,
+        setup: &setup,
+        model: "test-model",
+        reader: "test-model",
+    };
     let r = retro(&iv, &w.db, w.plan, "r1", w.root(), &w.tasklist()).unwrap();
-    assert!(r.read_by.starts_with("no model read the timeline"), "{}", r.read_by);
+    assert!(
+        r.read_by.starts_with("no model read the timeline"),
+        "{}",
+        r.read_by
+    );
     assert_eq!(kinds(&r), vec!["asked_twice"]);
 
     // The model was shown the run's timeline with its line numbers and the mistake already found.
     let asked = asked.lock().unwrap().clone();
     assert_eq!(asked.len(), 1);
     assert!(asked[0].starts_with(SYSTEM), "{}", asked[0]);
-    assert!(asked[0].contains("Runner mistakes already found") && asked[0].contains("step 1 agent step_blocked: secret: the SMTP password"), "{}", asked[0]);
+    assert!(
+        asked[0].contains("Runner mistakes already found")
+            && asked[0].contains("step 1 agent step_blocked: secret: the SMTP password"),
+        "{}",
+        asked[0]
+    );
 
     // Once per run: asked again, the model is not asked again.
     let again = retro(&iv, &w.db, w.plan, "r1", w.root(), &w.tasklist()).unwrap();
     assert_eq!(again, r);
     assert_eq!(asked.len(), 1);
-    assert!(window_prompt(&w.db, w.plan, "r1", w.root()).unwrap().is_none());
+    assert!(
+        window_prompt(&w.db, w.plan, "r1", w.root())
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]
 fn the_ids_and_the_answer_are_read_by_code() {
-    assert_eq!(scenario_id("asked_twice|secret|smtp_password"), scenario_id("asked_twice|secret|smtp_password"));
-    assert_ne!(scenario_id("asked_twice|secret|a"), scenario_id("asked_twice|secret|b"));
+    assert_eq!(
+        scenario_id("asked_twice|secret|smtp_password"),
+        scenario_id("asked_twice|secret|smtp_password")
+    );
+    assert_ne!(
+        scenario_id("asked_twice|secret|a"),
+        scenario_id("asked_twice|secret|b")
+    );
     assert!(parse("no json here").is_none());
     assert!(parse(r#"{"other": 1}"#).is_none());
-    let s = parse(r#"{"project": [{"kind": "fact", "text": "x", "evidence": ["[4]", 5, "x"]}]}"#).unwrap();
+    let s = parse(r#"{"project": [{"kind": "fact", "text": "x", "evidence": ["[4]", 5, "x"]}]}"#)
+        .unwrap();
     assert_eq!(s.project[0].evidence, vec![4, 5]);
     assert!(s.runner.is_empty());
 }
@@ -453,12 +917,42 @@ fn a_question_asked_a_third_time_is_one_scenario_with_every_line() {
     let w = world();
     let s = step(&w, "1", "Mail");
     db::run_start(&w.db, w.plan, "r1").unwrap();
-    let (_, a) = ask(&w, "r1", &s, "secret", "the SMTP password", json!({"name": "SMTP_PASSWORD"}), "agent");
-    let (_, b) = ask(&w, "r1", &s, "secret", "the SMTP password", json!({"name": "SMTP_PASSWORD"}), "agent");
-    let (_, c) = ask(&w, "r1", &s, "secret", "the SMTP password", json!({"name": "SMTP_PASSWORD"}), "agent");
+    let (_, a) = ask(
+        &w,
+        "r1",
+        &s,
+        "secret",
+        "the SMTP password",
+        json!({"name": "SMTP_PASSWORD"}),
+        "agent",
+    );
+    let (_, b) = ask(
+        &w,
+        "r1",
+        &s,
+        "secret",
+        "the SMTP password",
+        json!({"name": "SMTP_PASSWORD"}),
+        "agent",
+    );
+    let (_, c) = ask(
+        &w,
+        "r1",
+        &s,
+        "secret",
+        "the SMTP password",
+        json!({"name": "SMTP_PASSWORD"}),
+        "agent",
+    );
     end(&w, "r1");
     let r = w.retro("r1", None).unwrap();
     assert_eq!(kinds(&r), vec!["asked_twice"]);
     assert_eq!(r.scenarios[0].evidence, vec![a, b, c]);
-    assert_eq!(std::fs::read_to_string(w.tasklist()).unwrap().matches(&r.scenarios[0].id).count(), 1);
+    assert_eq!(
+        std::fs::read_to_string(w.tasklist())
+            .unwrap()
+            .matches(&r.scenarios[0].id)
+            .count(),
+        1
+    );
 }

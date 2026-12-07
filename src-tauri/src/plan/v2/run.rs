@@ -16,17 +16,20 @@
 
 use super::checks::{self, Env, PageReader};
 use super::db::{self, Res, Status, Step};
-use super::redproof::Changed;
-use super::kept::{self, Wait, Waited};
 use super::handover::{self, outcome_words};
 use super::interview::Interviewer;
-use super::{baseline, blockers, change, claims, doctor, grants, loopguard, redproof, retro, review, startform, static_scan, tools, view};
+use super::kept::{self, Wait, Waited};
+use super::redproof::Changed;
+use super::{
+    baseline, blockers, change, claims, doctor, grants, loopguard, redproof, retro, review,
+    startform, static_scan, tools, view,
+};
 use crate::agent::AgentEvent;
 use crate::plan::env::RunEnv;
 use crate::plan::runner::PauseMode;
-use crate::plan::turn::{turn, Controls, StepWatch, TurnOutcome, TurnSetup};
+use crate::plan::turn::{Controls, StepWatch, TurnOutcome, TurnSetup, turn};
 use crate::store::Db;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -39,7 +42,10 @@ pub const PLAN_CHECKS_EVENT: &str = "plan_checks";
 
 /// Whether the machine's settings send plan runs to runner v2. Off unless set to true.
 pub fn on(settings: &Map<String, Value>) -> bool {
-    settings.get(SETTING).and_then(Value::as_bool).unwrap_or(false)
+    settings
+        .get(SETTING)
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
 }
 
 /// How a v2 run works: where, with which agent setup, and the session's server.
@@ -91,7 +97,11 @@ impl RunConfig {
             mode: "auto".into(),
             vars: Vec::new(),
             timeout: Duration::from_secs(30 * 60),
-            setup: TurnSetup { provider: "claude-code".into(), ruled: true, ..Default::default() },
+            setup: TurnSetup {
+                provider: "claude-code".into(),
+                ruled: true,
+                ..Default::default()
+            },
             pause: None,
             copy_id: None,
             real_root: None,
@@ -221,7 +231,11 @@ fn fix_prompt(step: &Step, v: &Verdict) -> String {
          call step_ready again.",
         step.number,
         v.stage.unwrap_or("a check"),
-        v.failures.iter().map(|f| format!("- {f}")).collect::<Vec<_>>().join("\n")
+        v.failures
+            .iter()
+            .map(|f| format!("- {f}"))
+            .collect::<Vec<_>>()
+            .join("\n")
     )
 }
 
@@ -234,7 +248,9 @@ fn unmet(step: &Step, all: &[Step]) -> Option<String> {
     for n in &step.needs {
         match all.iter().find(|s| s.number == *n) {
             None => return Some(format!("needs step {n}, which is not in this plan")),
-            Some(s) if !finished(s) => return Some(format!("needs step {n}, which is not done yet")),
+            Some(s) if !finished(s) => {
+                return Some(format!("needs step {n}, which is not done yet"));
+            }
             _ => {}
         }
     }
@@ -250,7 +266,10 @@ fn work_order(all: &[Step]) -> Vec<i64> {
         out.push(s.id);
     }
     let mut out = Vec::new();
-    for s in all.iter().filter(|s| s.parent_id.is_none_or(|p| !all.iter().any(|x| x.id == p))) {
+    for s in all
+        .iter()
+        .filter(|s| s.parent_id.is_none_or(|p| !all.iter().any(|x| x.id == p)))
+    {
         push(s, all, &mut out);
     }
     out
@@ -265,8 +284,14 @@ pub fn decisions(db: &Db, plan_id: i64, run_id: &str) -> Res<Vec<(String, String
         .iter()
         .filter(|e| e.event == "fact_added" && e.data["kind"] == tools::DECISION_KIND)
         .filter_map(|e| {
-            let f = facts.iter().find(|f| Some(f.id) == e.data["fact_id"].as_i64())?;
-            let number = e.step_id.and_then(|id| steps.iter().find(|s| s.id == id)).map(|s| s.number.clone()).unwrap_or_default();
+            let f = facts
+                .iter()
+                .find(|f| Some(f.id) == e.data["fact_id"].as_i64())?;
+            let number = e
+                .step_id
+                .and_then(|id| steps.iter().find(|s| s.id == id))
+                .map(|s| s.number.clone())
+                .unwrap_or_default();
             Some((number, f.text.clone()))
         })
         .collect())
@@ -311,7 +336,13 @@ pub fn run_plan(
 }
 
 impl<'a> Runner<'a> {
-    pub fn new(db: &Db, plan_id: i64, cfg: RunConfig, env: &'a dyn RunEnv, controls: &'a Controls) -> Res<Runner<'a>> {
+    pub fn new(
+        db: &Db,
+        plan_id: i64,
+        cfg: RunConfig,
+        env: &'a dyn RunEnv,
+        controls: &'a Controls,
+    ) -> Res<Runner<'a>> {
         let plan = db::plan_get(db, plan_id)?;
         Ok(Runner {
             db: db.clone(),
@@ -332,8 +363,23 @@ impl<'a> Runner<'a> {
         })
     }
 
-    pub(super) fn line(&self, step_id: Option<i64>, event: &str, reason: &str, data: Value) -> Res<()> {
-        db::timeline_add(&self.db, self.plan_id, Some(&self.cfg.run_id), step_id, "runner", event, reason, &data)?;
+    pub(super) fn line(
+        &self,
+        step_id: Option<i64>,
+        event: &str,
+        reason: &str,
+        data: Value,
+    ) -> Res<()> {
+        db::timeline_add(
+            &self.db,
+            self.plan_id,
+            Some(&self.cfg.run_id),
+            step_id,
+            "runner",
+            event,
+            reason,
+            &data,
+        )?;
         Ok(())
     }
 
@@ -359,7 +405,12 @@ impl<'a> Runner<'a> {
         }
         db::run_start(&self.db, self.plan_id, &self.cfg.run_id)?;
         db::plan_set_status(&self.db, self.plan_id, "running")?;
-        self.line(None, "run_started", "runner v2", json!({"root": self.cfg.root}))?;
+        self.line(
+            None,
+            "run_started",
+            "runner v2",
+            json!({"root": self.cfg.root}),
+        )?;
         self.open_run()?;
         // Blockers from earlier runs: an item for each open one, superseded ones dropped with theirs.
         self.sync_blockers()?;
@@ -379,7 +430,9 @@ impl<'a> Runner<'a> {
                     break 'passes;
                 }
                 let all = db::steps(&self.db, self.plan_id)?;
-                let Some(step) = all.iter().find(|s| s.id == id).cloned() else { continue };
+                let Some(step) = all.iter().find(|s| s.id == id).cloned() else {
+                    continue;
+                };
                 if finished(&step) || matches!(step.status, Status::Dropped | Status::SetAside) {
                     continue;
                 }
@@ -395,14 +448,26 @@ impl<'a> Runner<'a> {
                     }
                     continue;
                 }
-                let subs: Vec<&Step> = all.iter().filter(|c| c.parent_id == Some(step.id)).collect();
-                if !subs.is_empty() && subs.iter().any(|c| !finished(c) && c.status != Status::Dropped) {
+                let subs: Vec<&Step> = all
+                    .iter()
+                    .filter(|c| c.parent_id == Some(step.id))
+                    .collect();
+                if !subs.is_empty()
+                    && subs
+                        .iter()
+                        .any(|c| !finished(c) && c.status != Status::Dropped)
+                {
                     // The parent is done when its sub-steps are; it waits for them.
                     continue;
                 }
                 if let Some(why) = unmet(&step, &all) {
                     if self.skipped.insert(step.id) {
-                        self.line(Some(step.id), "step_skipped", &format!("step {}: {why}", step.number), json!({}))?;
+                        self.line(
+                            Some(step.id),
+                            "step_skipped",
+                            &format!("step {}: {why}", step.number),
+                            json!({}),
+                        )?;
                     }
                     continue;
                 }
@@ -422,7 +487,10 @@ impl<'a> Runner<'a> {
                         break 'passes;
                     }
                     Worked::Paused => {
-                        ended = Some(("paused", format!("Paused in step {}. Resume to go on.", step.number)));
+                        ended = Some((
+                            "paused",
+                            format!("Paused in step {}. Resume to go on.", step.number),
+                        ));
                         break 'passes;
                     }
                     Worked::Done | Worked::SetAside | Worked::Held => {
@@ -453,7 +521,12 @@ impl<'a> Runner<'a> {
         }
         let status = match &ended {
             Some((status, _)) => *status,
-            None if all.iter().all(|s| finished(s) || s.status == Status::Dropped) => "finished",
+            None if all
+                .iter()
+                .all(|s| finished(s) || s.status == Status::Dropped) =>
+            {
+                "finished"
+            }
             None => "waiting",
         };
         // The plan's own Done-when checks are run again once the run went through its steps (not when the owner stopped
@@ -494,18 +567,35 @@ impl<'a> Runner<'a> {
         }
         let (mut env, mut page) = self.check_env();
         env.page = page.as_deref_mut().map(|p| p as &mut dyn PageReader);
-        let ran = checks::run_all(&self.db, self.plan_id, None, Some(&self.cfg.run_id), &mut env);
+        let ran = checks::run_all(
+            &self.db,
+            self.plan_id,
+            None,
+            Some(&self.cfg.run_id),
+            &mut env,
+        );
         drop(env);
         self.page = page;
         let (ok, results) = ran?;
-        let failed: Vec<String> =
-            results.iter().filter(|(_, o)| o.ok == Some(false)).map(|(c, _)| view::check_words(c)).collect();
+        let failed: Vec<String> = results
+            .iter()
+            .filter(|(_, o)| o.ok == Some(false))
+            .map(|(c, _)| view::check_words(c))
+            .collect();
         let reason = if ok {
             "the plan's own checks pass at the end of the run".to_string()
         } else {
-            format!("the plan's own checks fail at the end of the run: {}", failed.join("; "))
+            format!(
+                "the plan's own checks fail at the end of the run: {}",
+                failed.join("; ")
+            )
         };
-        self.line(None, PLAN_CHECKS_EVENT, &reason, json!({"ok": ok, "failed": failed}))?;
+        self.line(
+            None,
+            PLAN_CHECKS_EVENT,
+            &reason,
+            json!({"ok": ok, "failed": failed}),
+        )?;
         Ok(Some(ok))
     }
 
@@ -519,11 +609,33 @@ impl<'a> Runner<'a> {
         } else {
             self.cfg.handover_model.clone()
         };
-        let iv = Interviewer { db: &self.db, env: self.env, setup: &self.cfg.setup, model: &model, reader: &model };
+        let iv = Interviewer {
+            db: &self.db,
+            env: self.env,
+            setup: &self.cfg.setup,
+            model: &model,
+            reader: &model,
+        };
         let inbox = blockers::EnvInbox(self.env);
-        let folder = self.cfg.real_root.clone().unwrap_or_else(|| self.cfg.root.clone());
-        if let Err(e) = retro::retro(&iv, &inbox, self.plan_id, &self.cfg.run_id, &folder, &folder.join(retro::TASKLIST)) {
-            self.line(None, "retro_failed", &format!("the retro could not run: {e}"), json!({}))?;
+        let folder = self
+            .cfg
+            .real_root
+            .clone()
+            .unwrap_or_else(|| self.cfg.root.clone());
+        if let Err(e) = retro::retro(
+            &iv,
+            &inbox,
+            self.plan_id,
+            &self.cfg.run_id,
+            &folder,
+            &folder.join(retro::TASKLIST),
+        ) {
+            self.line(
+                None,
+                "retro_failed",
+                &format!("the retro could not run: {e}"),
+                json!({}),
+            )?;
         }
         Ok(())
     }
@@ -549,7 +661,12 @@ impl<'a> Runner<'a> {
         if let Some(id) = &self.cfg.copy_id
             && let Some((said, note)) = kept::copy_notes(id)
         {
-            self.line(None, "copy_first", &format!("{said}; you chose to work on a copy first for this run"), json!({"copy": id}))?;
+            self.line(
+                None,
+                "copy_first",
+                &format!("{said}; you chose to work on a copy first for this run"),
+                json!({"copy": id}),
+            )?;
             kept::copy_fact(&self.db, self.plan_id, &note)?;
         }
         Ok(())
@@ -559,7 +676,11 @@ impl<'a> Runner<'a> {
     fn run_cost(&self) -> Res<f64> {
         let mut total = 0.0;
         for s in db::steps(&self.db, self.plan_id)? {
-            total += db::attempts(&self.db, s.id)?.iter().filter(|a| a.run_id == self.cfg.run_id).map(|a| a.cost).sum::<f64>();
+            total += db::attempts(&self.db, s.id)?
+                .iter()
+                .filter(|a| a.run_id == self.cfg.run_id)
+                .map(|a| a.cost)
+                .sum::<f64>();
         }
         Ok(total)
     }
@@ -569,14 +690,23 @@ impl<'a> Runner<'a> {
     fn pause_after(&mut self, step: &Step, done: bool) -> Res<Option<(&'static str, String)>> {
         if self.controls.pausing() {
             self.controls.clear_pause();
-            return Ok(Some(("paused", format!("Paused after step {}. Resume to go on.", step.number))));
+            return Ok(Some((
+                "paused",
+                format!("Paused after step {}. Resume to go on.", step.number),
+            )));
         }
         if done && self.cfg.pause == Some(PauseMode::Step) {
             let left = db::steps(&self.db, self.plan_id)?
                 .iter()
                 .any(|s| !finished(s) && !matches!(s.status, Status::Dropped | Status::SetAside));
             if left {
-                return Ok(Some(("stopped", format!("Paused after step {}, as chosen. Run again to go on.", step.number))));
+                return Ok(Some((
+                    "stopped",
+                    format!(
+                        "Paused after step {}, as chosen. Run again to go on.",
+                        step.number
+                    ),
+                )));
             }
         }
         Ok(None)
@@ -587,7 +717,13 @@ impl<'a> Runner<'a> {
     fn parent_done(&mut self, step: &Step) -> Res<bool> {
         let (mut env, mut page) = self.check_env();
         env.page = page.as_deref_mut().map(|p| p as &mut dyn PageReader);
-        let (ok, results) = checks::run_all(&self.db, self.plan_id, Some(step.id), Some(&self.cfg.run_id), &mut env)?;
+        let (ok, results) = checks::run_all(
+            &self.db,
+            self.plan_id,
+            Some(step.id),
+            Some(&self.cfg.run_id),
+            &mut env,
+        )?;
         drop(env);
         self.page = page;
         if !ok {
@@ -603,7 +739,12 @@ impl<'a> Runner<'a> {
         let note = format!("Checked by the runner: {}.", evidence.join("; "));
         db::step_set_done_note(&self.db, step.id, &note)?;
         db::step_set_status(&self.db, step.id, Status::Done)?;
-        self.line(Some(step.id), "step_done", &format!("step {} done", step.number), json!({"evidence": evidence}))?;
+        self.line(
+            Some(step.id),
+            "step_done",
+            &format!("step {} done", step.number),
+            json!({"evidence": evidence}),
+        )?;
         self.report.done.push(step.number.clone());
         for c in std::mem::take(&mut self.not_verified) {
             self.report.not_verified.push((step.number.clone(), c));
@@ -616,8 +757,15 @@ impl<'a> Runner<'a> {
 
     fn set_aside(&mut self, step: &Step, why: &str) -> Res<()> {
         db::step_set_status(&self.db, step.id, Status::SetAside)?;
-        self.line(Some(step.id), "step_set_aside", &format!("step {}: {why}; the run goes on", step.number), json!({}))?;
-        self.report.set_aside.push((step.number.clone(), why.to_string()));
+        self.line(
+            Some(step.id),
+            "step_set_aside",
+            &format!("step {}: {why}; the run goes on", step.number),
+            json!({}),
+        )?;
+        self.report
+            .set_aside
+            .push((step.number.clone(), why.to_string()));
         self.write_view()
     }
 
@@ -637,7 +785,12 @@ impl<'a> Runner<'a> {
 
     pub(super) fn write_view(&self) -> Res<()> {
         if !self.plan_file.is_empty() {
-            super::view::write(&self.db, self.plan_id, &self.cfg.root.join(&self.plan_file), Some(&self.cfg.run_id))?;
+            super::view::write(
+                &self.db,
+                self.plan_id,
+                &self.cfg.root.join(&self.plan_file),
+                Some(&self.cfg.run_id),
+            )?;
         }
         Ok(())
     }
@@ -663,7 +816,12 @@ impl<'a> Runner<'a> {
     /// The blocked step's chat works the step as its next attempt (`chat.rs`): the same loop, checks, loop guard,
     /// doctor and handover as the run's own attempts, starting in the chat's session from the owner's go-ahead. Only
     /// the runner's check makes it done.
-    pub(super) fn chat_work(&mut self, step: &Step, start: ChatStart, forward: &mut dyn FnMut(&AgentEvent)) -> Res<Worked> {
+    pub(super) fn chat_work(
+        &mut self,
+        step: &Step,
+        start: ChatStart,
+        forward: &mut dyn FnMut(&AgentEvent),
+    ) -> Res<Worked> {
         self.work_from(step, Some(start), forward)
     }
 
@@ -678,7 +836,11 @@ impl<'a> Runner<'a> {
         mode: &str,
         forward: &mut dyn FnMut(&AgentEvent),
     ) -> Res<crate::plan::turn::Turn> {
-        let model = if step.model.trim().is_empty() { self.cfg.model.clone() } else { step.model.clone() };
+        let model = if step.model.trim().is_empty() {
+            self.cfg.model.clone()
+        } else {
+            step.model.clone()
+        };
         let (t, _) = self.one_turn(step, session, prompt, &model, false, mode, forward)?;
         if let Some(id) = t.session_id.as_deref().or(session) {
             self.env.agent_stop(id);
@@ -691,7 +853,12 @@ impl<'a> Runner<'a> {
         &self.report
     }
 
-    fn work_from(&mut self, step: &Step, chat: Option<ChatStart>, forward: &mut dyn FnMut(&AgentEvent)) -> Res<Worked> {
+    fn work_from(
+        &mut self,
+        step: &Step,
+        chat: Option<ChatStart>,
+        forward: &mut dyn FnMut(&AgentEvent),
+    ) -> Res<Worked> {
         let r = self.work_inner(step, chat, forward);
         // A run that waits (for the owner, a reset or the provider) holds no agent: the step's session is closed when
         // the step ends, however it ends. Only a pause keeps it, for Resume.
@@ -703,19 +870,33 @@ impl<'a> Runner<'a> {
         r
     }
 
-    fn work_inner(&mut self, step: &Step, chat: Option<ChatStart>, forward: &mut dyn FnMut(&AgentEvent)) -> Res<Worked> {
-        let mut model = if step.model.trim().is_empty() { self.cfg.model.clone() } else { step.model.clone() };
+    fn work_inner(
+        &mut self,
+        step: &Step,
+        chat: Option<ChatStart>,
+        forward: &mut dyn FnMut(&AgentEvent),
+    ) -> Res<Worked> {
+        let mut model = if step.model.trim().is_empty() {
+            self.cfg.model.clone()
+        } else {
+            step.model.clone()
+        };
         db::step_set_status(&self.db, step.id, Status::Working)?;
         let return_point = match self.snapshot() {
             Ok(id) => id,
             Err(e) => {
-                self.set_aside(step, &format!("could not take the step's return point: {e}"))?;
+                self.set_aside(
+                    step,
+                    &format!("could not take the step's return point: {e}"),
+                )?;
                 return Ok(Worked::SetAside);
             }
         };
         let from = if chat.is_some() { " in its chat" } else { "" };
         // Plan changes about this step from here on are read at the end of each turn (its safe point).
-        let mut since = db::timeline(&self.db, self.plan_id, 0)?.last().map_or(0, |e| e.id);
+        let mut since = db::timeline(&self.db, self.plan_id, 0)?
+            .last()
+            .map_or(0, |e| e.id);
         self.line(
             Some(step.id),
             "step_started",
@@ -728,7 +909,12 @@ impl<'a> Runner<'a> {
             None => {
                 // A step that has a handover (an earlier run's session wrote one) starts from it, as after a handover.
                 let (start, carry) = self.handover_start(step, &return_point)?;
-                (None, start.unwrap_or_else(|| first_prompt(step, &self.plan_file)), carry, 0.0f64)
+                (
+                    None,
+                    start.unwrap_or_else(|| first_prompt(step, &self.plan_file)),
+                    carry,
+                    0.0f64,
+                )
             }
         };
         let mut before_turn = return_point.clone();
@@ -759,14 +945,29 @@ impl<'a> Runner<'a> {
                 &approach,
                 checks_before,
             )?;
-            let lines_before = session.as_deref().map_or(0, |id| self.env.session_lines(id).len());
-            let mark = db::timeline(&self.db, self.plan_id, 0)?.last().map_or(0, |e| e.id);
+            let lines_before = session
+                .as_deref()
+                .map_or(0, |id| self.env.session_lines(id).len());
+            let mark = db::timeline(&self.db, self.plan_id, 0)?
+                .last()
+                .map_or(0, |e| e.id);
             // Blockers already open for the step (the one its chat is about) do not set it aside again: only one this
             // turn raises does.
-            let open_before: HashSet<i64> =
-                db::blockers_open(&self.db, self.plan_id)?.iter().filter(|b| b.step_id == Some(step.id)).map(|b| b.id).collect();
+            let open_before: HashSet<i64> = db::blockers_open(&self.db, self.plan_id)?
+                .iter()
+                .filter(|b| b.step_id == Some(step.id))
+                .map(|b| b.id)
+                .collect();
             let mode = self.cfg.mode.clone();
-            let (t, asked) = self.one_turn(step, session.as_deref(), &prompt, &model, handing.is_none(), &mode, forward)?;
+            let (t, asked) = self.one_turn(
+                step,
+                session.as_deref(),
+                &prompt,
+                &model,
+                handing.is_none(),
+                &mode,
+                forward,
+            )?;
             if t.session_id.is_some() {
                 session = t.session_id.clone();
             }
@@ -780,7 +981,12 @@ impl<'a> Runner<'a> {
             if t.outcome == TurnOutcome::Stopped && self.stop_asked() {
                 db::attempt_finish(&self.db, attempt.id, "stopped", checks_before, "", cost)?;
                 db::step_set_status(&self.db, step.id, Status::Open)?;
-                self.line(Some(step.id), "step_stopped", &format!("step {}: the owner stopped the run", step.number), json!({}))?;
+                self.line(
+                    Some(step.id),
+                    "step_stopped",
+                    &format!("step {}: the owner stopped the run", step.number),
+                    json!({}),
+                )?;
                 return Ok(Worked::Stopped);
             }
             if t.outcome == TurnOutcome::Stopped && self.controls.pausing() {
@@ -801,7 +1007,11 @@ impl<'a> Runner<'a> {
             }
             if t.outcome == TurnOutcome::Error {
                 db::attempt_finish(&self.db, attempt.id, "error", checks_before, "", cost)?;
-                let why = if t.note.is_empty() { "the agent's session failed".to_string() } else { format!("the agent's session failed: {}", t.note) };
+                let why = if t.note.is_empty() {
+                    "the agent's session failed".to_string()
+                } else {
+                    format!("the agent's session failed: {}", t.note)
+                };
                 self.set_aside(step, &why)?;
                 return Ok(Worked::SetAside);
             }
@@ -814,7 +1024,10 @@ impl<'a> Runner<'a> {
             let blocked = events.iter().any(|e| e.event == "step_blocked");
             let ready = events.iter().any(|e| e.event == "step_ready");
             // A blocker raised in this turn gets its one Inbox item now.
-            if events.iter().any(|e| e.event == "step_blocked" || e.event == "grant_requested") {
+            if events
+                .iter()
+                .any(|e| e.event == "step_blocked" || e.event == "grant_requested")
+            {
                 self.sync_blockers()?;
             }
             let open_blocker = db::blockers_open(&self.db, self.plan_id)?
@@ -869,7 +1082,9 @@ impl<'a> Runner<'a> {
                     // Left as it was (or replaced by a change that does not touch it): the step goes on. A session
                     // that was told to stop and did goes on where it stopped; one that said it is ready is checked.
                     let was_told = change::told(&self.db, self.plan_id, step.id, since)?;
-                    since = db::timeline(&self.db, self.plan_id, 0)?.last().map_or(since, |e| e.id);
+                    since = db::timeline(&self.db, self.plan_id, 0)?
+                        .last()
+                        .map_or(since, |e| e.id);
                     if was_told && !ready {
                         let passing = self.checks_passing(step)?;
                         db::attempt_finish(&self.db, attempt.id, "held", passing, "", cost)?;
@@ -904,15 +1119,26 @@ impl<'a> Runner<'a> {
             // asked for it).
             if let Some(h) = handing.clone() {
                 let written = events.iter().any(|e| e.event == "handover_written");
-                let (gap, review_cost) = match db::handover_newest(&self.db, step.id)?.filter(|_| written) {
-                    None => (Some("no handover was written with handover_write".to_string()), 0.0),
-                    Some((id, _, body)) => {
-                        let r = self.check_handover(step, id, body, &return_point)?;
-                        ((!r.ok).then_some(r.gap), r.cost)
-                    }
-                };
+                let (gap, review_cost) =
+                    match db::handover_newest(&self.db, step.id)?.filter(|_| written) {
+                        None => (
+                            Some("no handover was written with handover_write".to_string()),
+                            0.0,
+                        ),
+                        Some((id, _, body)) => {
+                            let r = self.check_handover(step, id, body, &return_point)?;
+                            ((!r.ok).then_some(r.gap), r.cost)
+                        }
+                    };
                 let passing = self.checks_passing(step)?;
-                db::attempt_finish(&self.db, attempt.id, "handed_over", passing, "", cost + review_cost)?;
+                db::attempt_finish(
+                    &self.db,
+                    attempt.id,
+                    "handed_over",
+                    passing,
+                    "",
+                    cost + review_cost,
+                )?;
                 // Sent back while the session moves; a turn that wrote nothing new, or left the same gap, does not
                 // hold the step: the new session goes on and is told the gap.
                 let moving = !sent_back || (written && gap != last_gap);
@@ -958,15 +1184,28 @@ impl<'a> Runner<'a> {
                         self.line(
                             Some(step.id),
                             "handover_taken",
-                            &format!("step {}: {why}; a new session goes on from its handover", step.number),
+                            &format!(
+                                "step {}: {why}; a new session goes on from its handover",
+                                step.number
+                            ),
                             json!({"from_session": sid, "gap": gap}),
                         )?;
-                        prompt = if stage == Stage::Doctor && doctor::diagnosis_due(&self.db, &self.cfg.run_id, step.id)? {
+                        prompt = if stage == Stage::Doctor
+                            && doctor::diagnosis_due(&self.db, &self.cfg.run_id, step.id)?
+                        {
                             // The doctor's session filled up before its diagnosis was taken: the new one is the doctor.
-                            let why = format!("the doctor's last session handed over ({why}) before its diagnosis was taken");
+                            let why = format!(
+                                "the doctor's last session handed over ({why}) before its diagnosis was taken"
+                            );
                             self.doctor_prompt(step, &why, &return_point)?
                         } else {
-                            handover::resume_prompt(step, &why, &packet, &self.plan_file, gap.as_deref())
+                            handover::resume_prompt(
+                                step,
+                                &why,
+                                &packet,
+                                &self.plan_file,
+                                gap.as_deref(),
+                            )
                         };
                     }
                     Handing::FreshEyes(why) => {
@@ -975,7 +1214,10 @@ impl<'a> Runner<'a> {
                         self.line(
                             Some(step.id),
                             "handover_taken",
-                            &format!("step {}: not moving; fresh eyes go on from its handover", step.number),
+                            &format!(
+                                "step {}: not moving; fresh eyes go on from its handover",
+                                step.number
+                            ),
                             json!({"from_session": sid, "gap": gap}),
                         )?;
                         self.line(
@@ -987,7 +1229,14 @@ impl<'a> Runner<'a> {
                             ),
                             json!({"from_session": sid, "model": model, "why": why}),
                         )?;
-                        prompt = loopguard::fresh_eyes_prompt(&self.db, step, &why, &packet, &self.plan_file, gap.as_deref())?;
+                        prompt = loopguard::fresh_eyes_prompt(
+                            &self.db,
+                            step,
+                            &why,
+                            &packet,
+                            &self.plan_file,
+                            gap.as_deref(),
+                        )?;
                         (approach, naming_asked) = (String::new(), false);
                         refused_seen.clear();
                     }
@@ -998,15 +1247,23 @@ impl<'a> Runner<'a> {
 
             // Fresh eyes name a different approach before they start: until the code accepts one, nothing is checked.
             // Told once to name it; after that a turn that brings no new approach is not moving.
-            if stage == Stage::FreshEyes && loopguard::naming_due(&self.db, &self.cfg.run_id, step.id)? {
+            if stage == Stage::FreshEyes
+                && loopguard::naming_due(&self.db, &self.cfg.run_id, step.id)?
+            {
                 let refused = loopguard::refusals(&events);
-                let new_refusal = refused.iter().any(|(a, _)| !refused_seen.iter().any(|s| loopguard::same_approach(a, s)));
+                let new_refusal = refused
+                    .iter()
+                    .any(|(a, _)| !refused_seen.iter().any(|s| loopguard::same_approach(a, s)));
                 let passing = self.checks_passing(step)?;
                 db::attempt_finish(&self.db, attempt.id, "no_approach", passing, "", cost)?;
                 if naming_asked && !new_refusal {
                     let why = "fresh eyes named no approach the tried list does not already hold";
                     prompt = self.call_doctor(step, why, &return_point, &mut session)?;
-                    (stage, model, spent) = (Stage::Doctor, doctor::strongest_model(&self.cfg.setup, &self.cfg.model), 0.0);
+                    (stage, model, spent) = (
+                        Stage::Doctor,
+                        doctor::strongest_model(&self.cfg.setup, &self.cfg.model),
+                        0.0,
+                    );
                     (approach, diagnosis_asked, handled_diagnosis) = (String::new(), false, 0);
                     rejected_seen.clear();
                     continue;
@@ -1033,9 +1290,20 @@ impl<'a> Runner<'a> {
                     let passing = self.checks_passing(step)?;
                     db::attempt_finish(&self.db, attempt.id, "no_diagnosis", passing, "", cost)?;
                     if diagnosis_asked && !new_rejection {
-                        let last = rejected_seen.last().map_or("none was written".to_string(), |r| format!("the last was rejected: {r}"));
-                        let why = format!("the doctor gave no diagnosis it could back with evidence ({last})");
-                        self.line(Some(step.id), "doctor_ended", &format!("step {}: {why}", step.number), json!({"why": why}))?;
+                        let last = rejected_seen
+                            .last()
+                            .map_or("none was written".to_string(), |r| {
+                                format!("the last was rejected: {r}")
+                            });
+                        let why = format!(
+                            "the doctor gave no diagnosis it could back with evidence ({last})"
+                        );
+                        self.line(
+                            Some(step.id),
+                            "doctor_ended",
+                            &format!("step {}: {why}", step.number),
+                            json!({"why": why}),
+                        )?;
                         self.set_aside(step, &why)?;
                         return Ok(Worked::SetAside);
                     }
@@ -1071,7 +1339,11 @@ impl<'a> Runner<'a> {
                 }
             }
 
-            let last = t.last.as_ref().and_then(|e| e.result.clone()).unwrap_or_default();
+            let last = t
+                .last
+                .as_ref()
+                .and_then(|e| e.result.clone())
+                .unwrap_or_default();
             let v = self.verify(step, &return_point, &last)?;
             let cost = cost + std::mem::take(&mut self.audit_cost);
             let checks_after = self.checks_passing(step)?;
@@ -1081,8 +1353,23 @@ impl<'a> Runner<'a> {
                 return Ok(Worked::Done);
             }
             // The loop guard: progress (checks passing), the fingerprint, the earlier tries.
-            let judged = loopguard::judge(&self.db, &self.cfg.run_id, step, &attempt, &v, &turn_changes, checks_after)?;
-            db::attempt_finish(&self.db, attempt.id, "not_yet", checks_after, &judged.fingerprint, cost)?;
+            let judged = loopguard::judge(
+                &self.db,
+                &self.cfg.run_id,
+                step,
+                &attempt,
+                &v,
+                &turn_changes,
+                checks_after,
+            )?;
+            db::attempt_finish(
+                &self.db,
+                attempt.id,
+                "not_yet",
+                checks_after,
+                &judged.fingerprint,
+                cost,
+            )?;
             if !judged.moving {
                 if stage != Stage::First {
                     // Fresh eyes stopped moving too, or the doctor's last approach did: the doctor (again), in a new
@@ -1093,7 +1380,11 @@ impl<'a> Runner<'a> {
                         format!("fresh eyes also stopped moving: {}", judged.why)
                     };
                     prompt = self.call_doctor(step, &why, &return_point, &mut session)?;
-                    (stage, model, spent) = (Stage::Doctor, doctor::strongest_model(&self.cfg.setup, &self.cfg.model), 0.0);
+                    (stage, model, spent) = (
+                        Stage::Doctor,
+                        doctor::strongest_model(&self.cfg.setup, &self.cfg.model),
+                        0.0,
+                    );
                     (approach, diagnosis_asked, handled_diagnosis) = (String::new(), false, 0);
                     rejected_seen.clear();
                     continue;
@@ -1102,7 +1393,10 @@ impl<'a> Runner<'a> {
                 self.line(
                     Some(step.id),
                     "handover_asked",
-                    &format!("step {}: not moving ({}); the session writes its handover for fresh eyes", step.number, judged.why),
+                    &format!(
+                        "step {}: not moving ({}); the session writes its handover for fresh eyes",
+                        step.number, judged.why
+                    ),
                     json!({"session_id": sid, "fresh_eyes": true}),
                 )?;
                 prompt = loopguard::handover_request(step, &judged.why);
@@ -1112,7 +1406,12 @@ impl<'a> Runner<'a> {
             self.line(
                 Some(step.id),
                 "sent_back",
-                &format!("step {}: {} failed, back to the same session ({})", step.number, v.stage.unwrap_or("a check"), judged.why),
+                &format!(
+                    "step {}: {} failed, back to the same session ({})",
+                    step.number,
+                    v.stage.unwrap_or("a check"),
+                    judged.why
+                ),
                 json!({"session_id": sid, "failures": v.failures}),
             )?;
             prompt = fix_prompt(step, &v);
@@ -1123,18 +1422,31 @@ impl<'a> Runner<'a> {
     /// over (section 6). The stuck session is closed; the doctor works in a new session with the strongest model, and
     /// its first message (answered here) holds the timeline, every attempt, the failures, the diff and every earlier
     /// diagnosis.
-    fn call_doctor(&mut self, step: &Step, why: &str, return_point: &str, session: &mut Option<String>) -> Res<String> {
+    fn call_doctor(
+        &mut self,
+        step: &Step,
+        why: &str,
+        return_point: &str,
+        session: &mut Option<String>,
+    ) -> Res<String> {
         if let Some(id) = session.take() {
             self.env.agent_stop(&id);
         }
         self.open_session = None;
         let model = doctor::strongest_model(&self.cfg.setup, &self.cfg.model);
         let earlier = doctor::diagnoses(&self.db, step)?.len();
-        let seen = if earlier == 0 { "no earlier diagnosis".to_string() } else { "every earlier diagnosis".to_string() };
+        let seen = if earlier == 0 {
+            "no earlier diagnosis".to_string()
+        } else {
+            "every earlier diagnosis".to_string()
+        };
         self.line(
             Some(step.id),
             doctor::CALLED_EVENT,
-            &format!("step {}: {why}; the doctor ({model}) looks for the root cause, with {seen}", step.number),
+            &format!(
+                "step {}: {why}; the doctor ({model}) looks for the root cause, with {seen}",
+                step.number
+            ),
             json!({"why": why, "model": model, "earlier": earlier}),
         )?;
         self.doctor_prompt(step, why, return_point)
@@ -1144,11 +1456,21 @@ impl<'a> Runner<'a> {
         let base = self.step_base(step, return_point)?;
         let changes = match self.changes_since(&base) {
             Ok((c, _)) => c,
-            Err(_) => self.changes_since(return_point).map(|(c, _)| c).unwrap_or_default(),
+            Err(_) => self
+                .changes_since(return_point)
+                .map(|(c, _)| c)
+                .unwrap_or_default(),
         };
         let diff = doctor::Diff {
             lines: changes.iter().map(handover::diff_line).collect(),
-            text: checks::hide(&changes.iter().map(|c| c.diff.as_str()).collect::<Vec<_>>().join("\n"), &self.cfg.vars),
+            text: checks::hide(
+                &changes
+                    .iter()
+                    .map(|c| c.diff.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                &self.cfg.vars,
+            ),
         };
         let packet = handover::packet(&self.db, step.id)?;
         doctor::prompt(&self.db, step, why, &packet, &diff, &self.plan_file)
@@ -1180,16 +1502,28 @@ impl<'a> Runner<'a> {
             "owner" => {
                 let b = doctor::ask_owner(&self.db, Some(&self.cfg.run_id), step, d)?;
                 self.sync_blockers()?;
-                format!("needs you (blocker {}, stuck): {}. The doctor's diagnosis: {}", b.id, d.question, d.summary())
+                format!(
+                    "needs you (blocker {}, stuck): {}. The doctor's diagnosis: {}",
+                    b.id,
+                    d.question,
+                    d.summary()
+                )
             }
-            _ => format!("cannot be done in this plan: {}. The doctor's diagnosis: {}", d.reasons, d.summary()),
+            _ => format!(
+                "cannot be done in this plan: {}. The doctor's diagnosis: {}",
+                d.reasons,
+                d.summary()
+            ),
         };
         self.set_aside(step, &why)?;
         Ok(Worked::SetAside)
     }
 
     fn checks_passing(&self, step: &Step) -> Res<i64> {
-        Ok(db::checks(&self.db, self.plan_id, Some(step.id))?.iter().filter(|c| c.last_ok == Some(true)).count() as i64)
+        Ok(db::checks(&self.db, self.plan_id, Some(step.id))?
+            .iter()
+            .filter(|c| c.last_ok == Some(true))
+            .count() as i64)
     }
 
     /// Where the step's diff counts from: the snapshot its first start took (an earlier run's work is part of it),
@@ -1205,33 +1539,73 @@ impl<'a> Runner<'a> {
     /// The runner adds what it knows for certain to a handover (the check results now, the diff since the step
     /// started, the grants, the facts, the failed tries) and a small model compares the two. The record is kept with
     /// the handover, the check in the timeline.
-    fn check_handover(&mut self, step: &Step, id: i64, mut body: Value, return_point: &str) -> Res<handover::Review> {
+    fn check_handover(
+        &mut self,
+        step: &Step,
+        id: i64,
+        mut body: Value,
+        return_point: &str,
+    ) -> Res<handover::Review> {
         let base = self.step_base(step, return_point)?;
         let changes = match self.changes_since(&base) {
             Ok((c, _)) => c,
-            Err(_) => self.changes_since(return_point).map(|(c, _)| c).unwrap_or_default(),
+            Err(_) => self
+                .changes_since(return_point)
+                .map(|(c, _)| c)
+                .unwrap_or_default(),
         };
         let (mut env, mut page) = self.check_env();
         env.page = page.as_deref_mut().map(|p| p as &mut dyn PageReader);
-        let ran = checks::run_all(&self.db, self.plan_id, Some(step.id), Some(&self.cfg.run_id), &mut env);
+        let ran = checks::run_all(
+            &self.db,
+            self.plan_id,
+            Some(step.id),
+            Some(&self.cfg.run_id),
+            &mut env,
+        );
         drop(env);
         self.page = page;
         let (_, results) = ran?;
         let rec = handover::record(&self.db, step, &results, &changes)?;
         body["runner"] = rec.to_json();
         db::handover_set_body(&self.db, id, &body)?;
-        let diff_text = checks::hide(&changes.iter().map(|c| c.diff.as_str()).collect::<Vec<_>>().join("\n"), &self.cfg.vars);
+        let diff_text = checks::hide(
+            &changes
+                .iter()
+                .map(|c| c.diff.as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            &self.cfg.vars,
+        );
         let brief = db::plan_get(&self.db, self.plan_id)?.brief;
         let model = if self.cfg.handover_model.is_empty() {
             handover::small_model(&self.cfg.setup, &self.cfg.model)
         } else {
             self.cfg.handover_model.clone()
         };
-        let r = handover::review(self.env, &self.cfg.setup, &model, &brief, step, &body, &rec, &diff_text);
+        let r = handover::review(
+            self.env,
+            &self.cfg.setup,
+            &model,
+            &brief,
+            step,
+            &body,
+            &rec,
+            &diff_text,
+        );
         let reason = match (r.ok, r.compared) {
-            (true, true) => format!("step {}: the handover matches the diff and the checks ({})", step.number, r.by),
-            (true, false) => format!("step {}: the handover was taken without a model's comparison: {}", step.number, r.by),
-            (false, _) => format!("step {}: the handover has a gap ({}): {}", step.number, r.by, r.gap),
+            (true, true) => format!(
+                "step {}: the handover matches the diff and the checks ({})",
+                step.number, r.by
+            ),
+            (true, false) => format!(
+                "step {}: the handover was taken without a model's comparison: {}",
+                step.number, r.by
+            ),
+            (false, _) => format!(
+                "step {}: the handover has a gap ({}): {}",
+                step.number, r.by, r.gap
+            ),
         };
         self.line(
             Some(step.id),
@@ -1259,18 +1633,46 @@ impl<'a> Runner<'a> {
         // A step that stopped for a plan change goes on with what came of the change.
         let why = change::resume_why(&self.db, step)?;
         let said = match &why {
-            Some(w) => format!("step {}: a new session goes on from its handover; {w}", step.number),
-            None => format!("step {}: a new session goes on from the handover an earlier session wrote", step.number),
+            Some(w) => format!(
+                "step {}: a new session goes on from its handover; {w}",
+                step.number
+            ),
+            None => format!(
+                "step {}: a new session goes on from the handover an earlier session wrote",
+                step.number
+            ),
         };
-        self.line(Some(step.id), "handover_taken", &said, json!({"handover_id": id, "gap": gap, "plan_change": why.is_some()}))?;
+        self.line(
+            Some(step.id),
+            "handover_taken",
+            &said,
+            json!({"handover_id": id, "gap": gap, "plan_change": why.is_some()}),
+        )?;
         let why = why.unwrap_or_else(|| "in an earlier run".into());
-        Ok((Some(handover::resume_prompt(step, &why, &packet, &self.plan_file, gap.as_deref())), cost))
+        Ok((
+            Some(handover::resume_prompt(
+                step,
+                &why,
+                &packet,
+                &self.plan_file,
+                gap.as_deref(),
+            )),
+            cost,
+        ))
     }
 
     fn paused_in(&mut self, step: &Step) -> Res<Worked> {
         self.controls.clear_pause();
         db::step_set_status(&self.db, step.id, Status::Open)?;
-        self.line(Some(step.id), "step_paused", &format!("step {}: the owner paused the run; the session is kept", step.number), json!({}))?;
+        self.line(
+            Some(step.id),
+            "step_paused",
+            &format!(
+                "step {}: the owner paused the run; the session is kept",
+                step.number
+            ),
+            json!({}),
+        )?;
         Ok(Worked::Paused)
     }
 
@@ -1278,7 +1680,14 @@ impl<'a> Runner<'a> {
     /// failed try), the session is closed while the run waits, the wait is said in the timeline, and the answer is None
     /// when the step is to be tried again, or how the step ended (the owner stopped or paused, or an outage that never
     /// goes away set it aside).
-    fn wait_out(&mut self, step: &Step, w: Wait, attempt: i64, checks_before: i64, cost: f64) -> Res<Option<Worked>> {
+    fn wait_out(
+        &mut self,
+        step: &Step,
+        w: Wait,
+        attempt: i64,
+        checks_before: i64,
+        cost: f64,
+    ) -> Res<Option<Worked>> {
         db::attempt_finish(&self.db, attempt, "waited", checks_before, "", cost)?;
         if let Some(id) = self.open_session.take() {
             self.env.agent_stop(&id);
@@ -1293,7 +1702,15 @@ impl<'a> Runner<'a> {
                 )?;
                 let how = kept::wait_until(self.env, self.controls, at);
                 if how == Waited::Back {
-                    self.line(Some(step.id), "limit_over", &format!("step {}: the usage limit has reset; the step is tried again", step.number), json!({}))?;
+                    self.line(
+                        Some(step.id),
+                        "limit_over",
+                        &format!(
+                            "step {}: the usage limit has reset; the step is tried again",
+                            step.number
+                        ),
+                        json!({}),
+                    )?;
                 }
                 how
             }
@@ -1306,17 +1723,35 @@ impl<'a> Runner<'a> {
                         crate::plan::health::Down::Provider(notice) => notice.clone(),
                         other => other.says(),
                     };
-                    let why = format!("the model provider kept failing for {} hours ({words})", crate::plan::health::GIVE_UP_AFTER.as_secs() / 3600);
+                    let why = format!(
+                        "the model provider kept failing for {} hours ({words})",
+                        crate::plan::health::GIVE_UP_AFTER.as_secs() / 3600
+                    );
                     self.set_aside(step, &why)?;
                     return Ok(Some(Worked::SetAside));
                 }
                 if self.outage.say_once() {
-                    self.line(Some(step.id), "outage_wait", &kept::outage_said(&down), json!({}))?;
+                    self.line(
+                        Some(step.id),
+                        "outage_wait",
+                        &kept::outage_said(&down),
+                        json!({}),
+                    )?;
                 }
-                let (how, minutes) = kept::wait_healthy(self.env, self.controls, &self.cfg.setup, &down, in_a_row);
+                let (how, minutes) =
+                    kept::wait_healthy(self.env, self.controls, &self.cfg.setup, &down, in_a_row);
                 let detail = format!("{}; waited {minutes} min", kept::outage_detail(&down));
-                let verdict = if how == Waited::Back { "waited, then went on" } else { "waited, then stopped" };
-                self.line(Some(step.id), "outage_waited", &format!("{verdict}: {detail}"), json!({"minutes": minutes}))?;
+                let verdict = if how == Waited::Back {
+                    "waited, then went on"
+                } else {
+                    "waited, then stopped"
+                };
+                self.line(
+                    Some(step.id),
+                    "outage_waited",
+                    &format!("{verdict}: {detail}"),
+                    json!({"minutes": minutes}),
+                )?;
                 how
             }
         };
@@ -1324,7 +1759,15 @@ impl<'a> Runner<'a> {
             Waited::Back => None,
             Waited::Stopped => {
                 db::step_set_status(&self.db, step.id, Status::Open)?;
-                self.line(Some(step.id), "step_stopped", &format!("step {}: the owner stopped the run while it waited", step.number), json!({}))?;
+                self.line(
+                    Some(step.id),
+                    "step_stopped",
+                    &format!(
+                        "step {}: the owner stopped the run while it waited",
+                        step.number
+                    ),
+                    json!({}),
+                )?;
                 Some(Worked::Stopped)
             }
             Waited::Paused => Some(self.paused_in(step)?),
@@ -1356,9 +1799,17 @@ impl<'a> Runner<'a> {
             session.unwrap_or(crate::agent::SESSION_ARG),
         );
         setup.mcp_servers.retain(|(n, _)| n != tools::SERVER_NAME);
-        setup.mcp_servers.push((tools::SERVER_NAME.to_string(), entry));
+        setup
+            .mcp_servers
+            .push((tools::SERVER_NAME.to_string(), entry));
         let plan_path = self.cfg.root.join(&self.plan_file);
-        let gate = grants::Gate::for_step(&self.db, self.plan_id, Some(step.id), &self.cfg.root, &plan_path)?;
+        let gate = grants::Gate::for_step(
+            &self.db,
+            self.plan_id,
+            Some(step.id),
+            &self.cfg.root,
+            &plan_path,
+        )?;
         let mut gated: Option<String> = None;
         if let Some(id) = session {
             grants::gate_session(id, gate.clone(), None);
@@ -1380,7 +1831,18 @@ impl<'a> Runner<'a> {
                 }
                 forward(e);
             };
-            turn(self.env, self.controls, &mut watch, &setup, session, prompt, model, mode, &title, &mut outer)
+            turn(
+                self.env,
+                self.controls,
+                &mut watch,
+                &setup,
+                session,
+                prompt,
+                model,
+                mode,
+                &title,
+                &mut outer,
+            )
         };
         if let Some(id) = &gated {
             for (what, d) in grants::session_take_refused(id) {
@@ -1390,7 +1852,12 @@ impl<'a> Runner<'a> {
                     grants::Decision::Never(_) => "never",
                     grants::Decision::Allow(_) => "allow",
                 };
-                self.line(Some(step.id), "gate_refused", &format!("{what}: {}", d.message()), json!({"what": what, "refused": refused}))?;
+                self.line(
+                    Some(step.id),
+                    "gate_refused",
+                    &format!("{what}: {}", d.message()),
+                    json!({"what": what, "refused": refused}),
+                )?;
             }
             grants::ungate_session(id);
         }
@@ -1404,16 +1871,18 @@ impl<'a> Runner<'a> {
         self.review_notes.clear();
         let (mut env, mut page) = self.check_env();
         env.page = page.as_deref_mut().map(|p| p as &mut dyn PageReader);
-        let r = self.stages(step, return_point, &mut env, &mut v).and_then(|passed| match passed {
-            Some((results, changes)) => {
-                self.claims_stage(step, last, &results, &changes, &mut env, &mut v)?;
-                if v.stage.is_some() {
-                    return Ok(());
+        let r = self
+            .stages(step, return_point, &mut env, &mut v)
+            .and_then(|passed| match passed {
+                Some((results, changes)) => {
+                    self.claims_stage(step, last, &results, &changes, &mut env, &mut v)?;
+                    if v.stage.is_some() {
+                        return Ok(());
+                    }
+                    self.review_stages(step, &changes, &mut env, &mut v)
                 }
-                self.review_stages(step, &changes, &mut env, &mut v)
-            }
-            None => Ok(()),
-        });
+                None => Ok(()),
+            });
         drop(env);
         self.page = page;
         r?;
@@ -1421,7 +1890,11 @@ impl<'a> Runner<'a> {
         let reason = if v.ok {
             format!("step {}: every stage passed", step.number)
         } else {
-            format!("step {}: {} failed", step.number, v.stage.unwrap_or("a check"))
+            format!(
+                "step {}: {} failed",
+                step.number,
+                v.stage.unwrap_or("a check")
+            )
         };
         self.line(
             Some(step.id),
@@ -1443,10 +1916,15 @@ impl<'a> Runner<'a> {
     ) -> Res<Option<(Vec<(db::Check, checks::Outcome)>, Vec<Changed>)>> {
         let run_id = self.cfg.run_id.as_str();
         // a. The step's own checks.
-        let (ok, results) = checks::run_all(&self.db, self.plan_id, Some(step.id), Some(run_id), env)?;
+        let (ok, results) =
+            checks::run_all(&self.db, self.plan_id, Some(step.id), Some(run_id), env)?;
         for (c, o) in &results {
             if o.ok == Some(false) {
-                v.failures.push(format!("{}:\n{}", outcome_words(c, o), checks::tail(&o.output, OUTPUT_IN_FAILURE)));
+                v.failures.push(format!(
+                    "{}:\n{}",
+                    outcome_words(c, o),
+                    checks::tail(&o.output, OUTPUT_IN_FAILURE)
+                ));
             } else {
                 v.evidence.push(outcome_words(c, o));
             }
@@ -1460,7 +1938,8 @@ impl<'a> Runner<'a> {
             Ok((c, _)) => c,
             Err(e) => {
                 v.stage = Some("red_proof");
-                v.failures.push(format!("could not read what the step changed: {e}"));
+                v.failures
+                    .push(format!("could not read what the step changed: {e}"));
                 return Ok(None);
             }
         };
@@ -1479,7 +1958,16 @@ impl<'a> Runner<'a> {
                     .map(|p| p.command)
             })
             .unwrap_or_default();
-        let proof = redproof::prove_step(&self.db, self.plan_id, run_id, step.id, env, return_point, &changes, &command)?;
+        let proof = redproof::prove_step(
+            &self.db,
+            self.plan_id,
+            run_id,
+            step.id,
+            env,
+            return_point,
+            &changes,
+            &command,
+        )?;
         if !proof.passes(tests_required) {
             v.stage = Some("red_proof");
             v.failures.push(if proof.status == "no_tests" {
@@ -1491,10 +1979,12 @@ impl<'a> Runner<'a> {
             });
             return Ok(None);
         }
-        v.evidence.push(format!("red proof: {} ({})", proof.status, proof.reason));
+        v.evidence
+            .push(format!("red proof: {} ({})", proof.status, proof.reason));
 
         // c. The secret scan (a secret fails at once), then the static checks.
-        let secrets = static_scan::scan_step(&self.db, self.plan_id, run_id, step.id, &changes, env)?;
+        let secrets =
+            static_scan::scan_step(&self.db, self.plan_id, run_id, step.id, &changes, env)?;
         if !secrets.is_empty() {
             v.stage = Some("secrets");
             for s in &secrets {
@@ -1509,10 +1999,19 @@ impl<'a> Runner<'a> {
         let st = static_scan::check_static(&self.db, self.plan_id, run_id, step.id, env)?;
         if !st.ok {
             v.stage = Some("static");
-            v.failures.extend(baseline::failures(&st).into_iter().map(|f| format!("static check: {f}")));
+            v.failures.extend(
+                baseline::failures(&st)
+                    .into_iter()
+                    .map(|f| format!("static check: {f}")),
+            );
             return Ok(None);
         }
-        v.evidence.push(st.notes.first().cloned().unwrap_or_else(|| "static checks: nothing new".into()));
+        v.evidence.push(
+            st.notes
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "static checks: nothing new".into()),
+        );
 
         // d. The whole project against the clean start.
         let whole = baseline::check_step(&self.db, self.plan_id, run_id, step.id, env)?;
@@ -1521,8 +2020,13 @@ impl<'a> Runner<'a> {
             v.failures.extend(baseline::failures(&whole));
             return Ok(None);
         }
-        let known = if whole.known.is_empty() { String::new() } else { format!(" ({} known from the clean start)", whole.known.len()) };
-        v.evidence.push(format!("whole project: nothing new broken{known}"));
+        let known = if whole.known.is_empty() {
+            String::new()
+        } else {
+            format!(" ({} known from the clean start)", whole.known.len())
+        };
+        v.evidence
+            .push(format!("whole project: nothing new broken{known}"));
         Ok(Some((results, changes)))
     }
 
@@ -1538,20 +2042,57 @@ impl<'a> Runner<'a> {
         env: &mut Env<'_>,
         v: &mut Verdict,
     ) -> Res<()> {
-        let (summary, given) = claims::ready_of(&self.db, &self.cfg.run_id, step.id)?.unwrap_or_default();
+        let (summary, given) =
+            claims::ready_of(&self.db, &self.cfg.run_id, step.id)?.unwrap_or_default();
         let model = if self.cfg.claims_model.is_empty() {
             handover::small_model(&self.cfg.setup, &self.cfg.model)
         } else {
             self.cfg.claims_model.clone()
         };
         let diff_lines: Vec<String> = changes.iter().map(handover::diff_line).collect();
-        let diff_text = checks::hide(&changes.iter().map(|c| c.diff.as_str()).collect::<Vec<_>>().join("\n"), &self.cfg.vars);
+        let diff_text = checks::hide(
+            &changes
+                .iter()
+                .map(|c| c.diff.as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            &self.cfg.vars,
+        );
         let last = checks::hide(last, &self.cfg.vars);
-        let listing = claims::list(self.env, &self.cfg.setup, &model, step, &summary, &given, &last, &diff_lines, &diff_text);
+        let listing = claims::list(
+            self.env,
+            &self.cfg.setup,
+            &model,
+            step,
+            &summary,
+            &given,
+            &last,
+            &diff_lines,
+            &diff_text,
+        );
         self.audit_cost += listing.cost;
-        let judged = claims::judge(&self.db, step, &self.cfg.root, results, env, &given, &listing.claims)?;
-        claims::record(&self.db, self.plan_id, &self.cfg.run_id, step, &listing, &judged)?;
-        let held: Vec<String> = judged.iter().filter(|j| j.holds_the_step()).map(claims::Judged::line).collect();
+        let judged = claims::judge(
+            &self.db,
+            step,
+            &self.cfg.root,
+            results,
+            env,
+            &given,
+            &listing.claims,
+        )?;
+        claims::record(
+            &self.db,
+            self.plan_id,
+            &self.cfg.run_id,
+            step,
+            &listing,
+            &judged,
+        )?;
+        let held: Vec<String> = judged
+            .iter()
+            .filter(|j| j.holds_the_step())
+            .map(claims::Judged::line)
+            .collect();
         if !held.is_empty() {
             v.stage = Some("claims");
             v.failures.extend(held);
@@ -1572,8 +2113,16 @@ impl<'a> Runner<'a> {
     /// f. The spec review, then g. the quality review (sections 5f, 5g, 10b; `review.rs`). A requirement not met or a
     /// drift the diff shows fails stage f; a critical finding the runner reproduced fails stage g; each names exactly
     /// what. Everything else they find is kept for the report.
-    fn review_stages(&mut self, step: &Step, changes: &[Changed], env: &mut Env<'_>, v: &mut Verdict) -> Res<()> {
-        let summary = claims::ready_of(&self.db, &self.cfg.run_id, step.id)?.map(|(s, _)| s).unwrap_or_default();
+    fn review_stages(
+        &mut self,
+        step: &Step,
+        changes: &[Changed],
+        env: &mut Env<'_>,
+        v: &mut Verdict,
+    ) -> Res<()> {
+        let summary = claims::ready_of(&self.db, &self.cfg.run_id, step.id)?
+            .map(|(s, _)| s)
+            .unwrap_or_default();
         let model = if !self.cfg.review_model.is_empty() {
             self.cfg.review_model.clone()
         } else if !step.model.is_empty() {
@@ -1582,8 +2131,20 @@ impl<'a> Runner<'a> {
             self.cfg.model.clone()
         };
         let brief = db::plan_get(&self.db, self.plan_id)?.brief;
-        let diff_text = checks::hide(&changes.iter().map(|c| c.diff.as_str()).collect::<Vec<_>>().join("\n"), &self.cfg.vars);
-        let work = review::Work::of(&checks::hide(&summary, &self.cfg.vars), changes, &diff_text, &v.evidence);
+        let diff_text = checks::hide(
+            &changes
+                .iter()
+                .map(|c| c.diff.as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            &self.cfg.vars,
+        );
+        let work = review::Work::of(
+            &checks::hide(&summary, &self.cfg.vars),
+            changes,
+            &diff_text,
+            &v.evidence,
+        );
 
         let spec = review::spec_review(self.env, &self.cfg.setup, &model, &brief, step, &work);
         self.audit_cost += spec.cost;
@@ -1597,8 +2158,17 @@ impl<'a> Runner<'a> {
         v.evidence.push(spec.summary());
         let mut notes = spec.report();
 
-        let quality =
-            review::quality_review(self.env, &self.cfg.setup, &model, &self.db, &self.cfg.root, &brief, step, env, &work)?;
+        let quality = review::quality_review(
+            self.env,
+            &self.cfg.setup,
+            &model,
+            &self.db,
+            &self.cfg.root,
+            &brief,
+            step,
+            env,
+            &work,
+        )?;
         self.audit_cost += quality.cost;
         review::record_quality(&self.db, self.plan_id, &self.cfg.run_id, step, &quality)?;
         let held = quality.holds();

@@ -25,7 +25,7 @@ use crate::plan::env::RunEnv;
 use crate::plan::turn::TurnSetup;
 use crate::store::Db;
 use regex::Regex;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -38,7 +38,8 @@ pub const FAILED_EVENT: &str = "claim_failed";
 /// A claim no proof covers that only a person can judge: written in the report as not verified.
 pub const NOT_VERIFIED_EVENT: &str = "claim_not_verified";
 /// The system line for the small model that lists the claims.
-pub const SYSTEM: &str = "You list the concrete claims a coding agent makes about its work. Answer with JSON only.";
+pub const SYSTEM: &str =
+    "You list the concrete claims a coding agent makes about its work. Answer with JSON only.";
 /// The kinds of proof the runner runs itself (`check` points at the step's own checks).
 pub const PROOF_KINDS: &[&str] = &["check", "command", "url", "db", "file", "page"];
 
@@ -73,7 +74,11 @@ impl Proof {
             Proof::Checks(None) => "the step's checks".into(),
             Proof::Run { kind, spec } => match kind.as_str() {
                 "command" | "tests" => format!("command `{}`", s(spec, "command")),
-                "url" => format!("{} {}", spec["method"].as_str().unwrap_or("GET").to_uppercase(), s(spec, "url")),
+                "url" => format!(
+                    "{} {}",
+                    spec["method"].as_str().unwrap_or("GET").to_uppercase(),
+                    s(spec, "url")
+                ),
                 "page" => format!("page {}", s(spec, "url")),
                 "db" => format!("query `{}` on {}", s(spec, "query"), s(spec, "db")),
                 "file" => format!("file {}", s(spec, "path")),
@@ -85,7 +90,8 @@ impl Proof {
 
 static CHECK_WORD: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^check(?:s|_run)?\b[\s:#]*(?:id\s*)?(\d+)?").unwrap());
-static METHOD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(GET|HEAD)\s+(https?://\S+)").unwrap());
+static METHOD: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^(GET|HEAD)\s+(https?://\S+)").unwrap());
 
 /// Reads a proof: a string ("check", "check 3", a URL, "GET <url>", or a command) or an object with its kind
 /// (`{"kind": "command", "command": "...", "contains": "..."}`, `{"kind": "db", "db": "...", "query": "..."}`, …; the
@@ -94,14 +100,22 @@ pub fn read_proof(v: &Value) -> Result<Proof, String> {
     match v {
         Value::Null => Ok(Proof::None),
         Value::String(t) => Ok(read_text(t)),
-        Value::Number(n) => n.as_i64().map(|id| Proof::Checks(Some(id))).ok_or_else(|| format!("{n} is not a check id")),
+        Value::Number(n) => n
+            .as_i64()
+            .map(|id| Proof::Checks(Some(id)))
+            .ok_or_else(|| format!("{n} is not a check id")),
         Value::Object(o) => {
             let spec = match o.get("spec") {
                 Some(s) if s.is_object() => s.clone(),
                 _ => v.clone(),
             };
             let has = |k: &str| spec[k].as_str().is_some_and(|s| !s.trim().is_empty());
-            let mut kind = o.get("kind").and_then(Value::as_str).unwrap_or("").trim().to_lowercase();
+            let mut kind = o
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_lowercase();
             if kind.is_empty() {
                 kind = if spec["check_id"].is_i64() {
                     "check"
@@ -114,31 +128,52 @@ pub fn read_proof(v: &Value) -> Result<Proof, String> {
                 } else if has("path") {
                     "file"
                 } else {
-                    return Err(format!("say what kind of proof it is (kind: one of {})", PROOF_KINDS.join(", ")));
+                    return Err(format!(
+                        "say what kind of proof it is (kind: one of {})",
+                        PROOF_KINDS.join(", ")
+                    ));
                 }
                 .to_string();
             }
             let need = |keys: &[&str]| -> Result<(), String> {
                 let missing: Vec<&str> = keys.iter().copied().filter(|k| !has(k)).collect();
-                if missing.is_empty() { Ok(()) } else { Err(format!("a {kind} proof needs {}", missing.join(" and "))) }
+                if missing.is_empty() {
+                    Ok(())
+                } else {
+                    Err(format!("a {kind} proof needs {}", missing.join(" and ")))
+                }
             };
             match kind.as_str() {
-                "check" => Ok(Proof::Checks(spec["check_id"].as_i64().or_else(|| spec["id"].as_i64()))),
-                "command" | "tests" => need(&["command"]).map(|_| Proof::Run { kind: "command".into(), spec }),
+                "check" => Ok(Proof::Checks(
+                    spec["check_id"].as_i64().or_else(|| spec["id"].as_i64()),
+                )),
+                "command" | "tests" => need(&["command"]).map(|_| Proof::Run {
+                    kind: "command".into(),
+                    spec,
+                }),
                 "url" | "page" => need(&["url"]).map(|_| Proof::Run { kind, spec }),
                 "db" => need(&["db", "query"]).map(|_| Proof::Run { kind, spec }),
                 "file" => need(&["path"]).map(|_| Proof::Run { kind, spec }),
-                other => Err(format!("{other} is not a kind of proof the runner runs (one of {})", PROOF_KINDS.join(", "))),
+                other => Err(format!(
+                    "{other} is not a kind of proof the runner runs (one of {})",
+                    PROOF_KINDS.join(", ")
+                )),
             }
         }
-        _ => Err("a proof is a text (a check, a URL or a command) or an object with its kind".into()),
+        _ => {
+            Err("a proof is a text (a check, a URL or a command) or an object with its kind".into())
+        }
     }
 }
 
 fn read_text(t: &str) -> Proof {
     let t = t.trim();
     let t = t.strip_prefix("$ ").unwrap_or(t).trim();
-    let t = t.strip_prefix('`').and_then(|x| x.strip_suffix('`')).unwrap_or(t).trim();
+    let t = t
+        .strip_prefix('`')
+        .and_then(|x| x.strip_suffix('`'))
+        .unwrap_or(t)
+        .trim();
     if t.is_empty() {
         return Proof::None;
     }
@@ -146,12 +181,21 @@ fn read_text(t: &str) -> Proof {
         return Proof::Checks(c.get(1).and_then(|m| m.as_str().parse().ok()));
     }
     if let Some(c) = METHOD.captures(t) {
-        return Proof::Run { kind: "url".into(), spec: json!({"method": c[1].to_uppercase(), "url": &c[2]}) };
+        return Proof::Run {
+            kind: "url".into(),
+            spec: json!({"method": c[1].to_uppercase(), "url": &c[2]}),
+        };
     }
     if (t.starts_with("http://") || t.starts_with("https://")) && !t.contains(char::is_whitespace) {
-        return Proof::Run { kind: "url".into(), spec: json!({"url": t}) };
+        return Proof::Run {
+            kind: "url".into(),
+            spec: json!({"url": t}),
+        };
     }
-    Proof::Run { kind: "command".into(), spec: json!({"command": t}) }
+    Proof::Run {
+        kind: "command".into(),
+        spec: json!({"command": t}),
+    }
 }
 
 /// The claims of a `step_ready` call (its `claims` argument as the tool keeps it).
@@ -162,7 +206,10 @@ pub fn given(claims: &Value) -> Vec<Given> {
             a.iter()
                 .filter_map(|c| {
                     let claim = c["claim"].as_str().unwrap_or("").trim().to_string();
-                    (!claim.is_empty()).then(|| Given { claim, proof: c.get("proof").cloned().unwrap_or(Value::Null) })
+                    (!claim.is_empty()).then(|| Given {
+                        claim,
+                        proof: c.get("proof").cloned().unwrap_or(Value::Null),
+                    })
                 })
                 .collect()
         })
@@ -172,7 +219,11 @@ pub fn given(claims: &Value) -> Vec<Given> {
 /// What is wrong with the claims given to `step_ready` (an unreadable proof, a proof with no claim), one line each.
 pub fn problems(claims: &Value) -> Vec<String> {
     let Some(a) = claims.as_array() else {
-        return if claims.is_null() { Vec::new() } else { vec!["claims is a list of {claim, proof}".into()] };
+        return if claims.is_null() {
+            Vec::new()
+        } else {
+            vec!["claims is a list of {claim, proof}".into()]
+        };
     };
     let mut out = Vec::new();
     for (i, c) in a.iter().enumerate() {
@@ -219,7 +270,14 @@ pub struct Listing {
 }
 
 /// The question to the small model.
-pub fn prompt(step: &Step, summary: &str, given: &[Given], last: &str, diff_lines: &[String], diff_text: &str) -> String {
+pub fn prompt(
+    step: &Step,
+    summary: &str,
+    given: &[Given],
+    last: &str,
+    diff_lines: &[String],
+    diff_text: &str,
+) -> String {
     let mut p = format!(
         "A coding agent says step {} (\"{}\") is done. List every concrete claim it makes about its work: something \
          that is true or false about the project or the world now (\"settings are saved\", \"the build was \
@@ -239,17 +297,30 @@ pub fn prompt(step: &Step, summary: &str, given: &[Given], last: &str, diff_line
     for (i, r) in step.requirements.iter().enumerate() {
         p.push_str(&format!("Requirement {}: {r}\n", i + 1));
     }
-    p.push_str(&format!("\nThe agent's summary: {}\n\nThe claims it listed:\n", if summary.is_empty() { "(none)" } else { summary }));
+    p.push_str(&format!(
+        "\nThe agent's summary: {}\n\nThe claims it listed:\n",
+        if summary.is_empty() {
+            "(none)"
+        } else {
+            summary
+        }
+    ));
     if given.is_empty() {
         p.push_str("(none)\n");
     }
     for (i, g) in given.iter().enumerate() {
-        let proof = read_proof(&g.proof).map(|p| p.words()).unwrap_or_else(|e| format!("unreadable: {e}"));
+        let proof = read_proof(&g.proof)
+            .map(|p| p.words())
+            .unwrap_or_else(|e| format!("unreadable: {e}"));
         p.push_str(&format!("{}. {} (proof: {proof})\n", i + 1, g.claim));
     }
     p.push_str(&format!(
         "\nIts last message:\n{}\n\nFiles changed in the step:\n",
-        if last.trim().is_empty() { "(none)".to_string() } else { checks::tail(last.trim(), 4000) }
+        if last.trim().is_empty() {
+            "(none)".to_string()
+        } else {
+            checks::tail(last.trim(), 4000)
+        }
     ));
     if diff_lines.is_empty() {
         p.push_str("(none)\n");
@@ -287,8 +358,15 @@ pub fn parse_list(answer: &str) -> Option<Vec<(String, bool, usize)>> {
 /// checkable, and every further claim the model found (matched by its number, else by its words, to one the agent
 /// gave).
 pub fn merge(given: &[Given], model: &[(String, bool, usize)]) -> Vec<Listed> {
-    let mut out: Vec<Listed> =
-        given.iter().enumerate().map(|(i, g)| Listed { claim: g.claim.clone(), checkable: None, given: Some(i) }).collect();
+    let mut out: Vec<Listed> = given
+        .iter()
+        .enumerate()
+        .map(|(i, g)| Listed {
+            claim: g.claim.clone(),
+            checkable: None,
+            given: Some(i),
+        })
+        .collect();
     for (claim, checkable, same) in model {
         let at = if (1..=given.len()).contains(same) {
             Some(same - 1)
@@ -298,10 +376,17 @@ pub fn merge(given: &[Given], model: &[(String, bool, usize)]) -> Vec<Listed> {
         match at {
             Some(i) => out[i].checkable = Some(out[i].checkable.unwrap_or(false) || *checkable),
             None => {
-                if let Some(l) = out.iter_mut().find(|l| l.given.is_none() && same_claim(claim, &l.claim)) {
+                if let Some(l) = out
+                    .iter_mut()
+                    .find(|l| l.given.is_none() && same_claim(claim, &l.claim))
+                {
                     l.checkable = Some(l.checkable.unwrap_or(false) || *checkable);
                 } else {
-                    out.push(Listed { claim: claim.clone(), checkable: Some(*checkable), given: None });
+                    out.push(Listed {
+                        claim: claim.clone(),
+                        checkable: Some(*checkable),
+                        given: None,
+                    });
                 }
             }
         }
@@ -329,16 +414,36 @@ pub fn list(
 ) -> Listing {
     let own = || merge(given, &[]);
     if summary.trim().is_empty() && given.is_empty() && last.trim().is_empty() {
-        return Listing { claims: Vec::new(), by: "runner (the agent said nothing to list)".into(), compared: false, cost: 0.0 };
+        return Listing {
+            claims: Vec::new(),
+            by: "runner (the agent said nothing to list)".into(),
+            compared: false,
+            cost: 0.0,
+        };
     }
     let q = prompt(step, summary, given, last, diff_lines, diff_text);
     let title = format!("Runner: claims audit, step {}", step.number);
     match handover::ask_small(env, setup, model, SYSTEM, &title, &q) {
         Ok((by, text, cost)) => match parse_list(&text) {
-            Some(found) => Listing { claims: merge(given, &found), by, compared: true, cost },
-            None => Listing { claims: own(), by: format!("{by} (its answer could not be read)"), compared: false, cost },
+            Some(found) => Listing {
+                claims: merge(given, &found),
+                by,
+                compared: true,
+                cost,
+            },
+            None => Listing {
+                claims: own(),
+                by: format!("{by} (its answer could not be read)"),
+                compared: false,
+                cost,
+            },
         },
-        Err(e) => Listing { claims: own(), by: e, compared: false, cost: 0.0 },
+        Err(e) => Listing {
+            claims: own(),
+            by: e,
+            compared: false,
+            cost: 0.0,
+        },
     }
 }
 
@@ -374,7 +479,12 @@ impl Judged {
     /// The line sent back to the session (for a claim that holds the step) or kept as evidence.
     pub fn line(&self) -> String {
         match self.found {
-            Found::Proved => format!("claim \"{}\": proved by {} ({})", self.claim, self.proof, first_line(&self.detail)),
+            Found::Proved => format!(
+                "claim \"{}\": proved by {} ({})",
+                self.claim,
+                self.proof,
+                first_line(&self.detail)
+            ),
             Found::NoProof => format!(
                 "claim \"{}\" has no proof: give one the runner can run with step_ready (a check id, a command, a URL, \
                  a read-only query or a file), or take the claim back if it is not true",
@@ -389,7 +499,9 @@ impl Judged {
                 first_line(&self.detail),
                 checks::tail(&self.detail, OUTPUT_IN_FAILURE)
             ),
-            Found::NotVerified => format!("claim \"{}\": not verified ({})", self.claim, self.why()),
+            Found::NotVerified => {
+                format!("claim \"{}\": not verified ({})", self.claim, self.why())
+            }
         }
     }
 
@@ -400,13 +512,21 @@ impl Judged {
 }
 
 fn first_line(t: &str) -> &str {
-    t.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("")
+    t.lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("")
 }
 
 /// The gate's word on running a proof.
 fn allowed(gate: &mut Gate, kind: &str, spec: &Value) -> Decision {
     let s = |k: &str| spec[k].as_str().unwrap_or("").trim().to_string();
-    let read = |kind: Kind, target: String| Op { kind, target, action: Action::Read, host: None };
+    let read = |kind: Kind, target: String| Op {
+        kind,
+        target,
+        action: Action::Read,
+        host: None,
+    };
     match kind {
         "command" | "tests" => gate.command(&s("command"), None),
         "url" | "page" => {
@@ -437,15 +557,34 @@ pub fn judge(
     listed: &[Listed],
 ) -> Res<Vec<Judged>> {
     let plan = db::plan_get(db, step.plan_id)?;
-    let mut gate = Gate::for_step(db, step.plan_id, Some(step.id), root, &root.join(&plan.file))?;
+    let mut gate = Gate::for_step(
+        db,
+        step.plan_id,
+        Some(step.id),
+        root,
+        &root.join(&plan.file),
+    )?;
     let mut out = Vec::new();
     for l in listed {
-        let raw = l.given.and_then(|i| given.get(i)).map(|g| g.proof.clone()).unwrap_or(Value::Null);
-        let j = |proof: String, found: Found, detail: String| Judged { claim: l.claim.clone(), proof, found, detail };
+        let raw = l
+            .given
+            .and_then(|i| given.get(i))
+            .map(|g| g.proof.clone())
+            .unwrap_or(Value::Null);
+        let j = |proof: String, found: Found, detail: String| Judged {
+            claim: l.claim.clone(),
+            proof,
+            found,
+            detail,
+        };
         let proof = match read_proof(&raw) {
             Ok(p) => p,
             Err(e) => {
-                out.push(j(raw.to_string(), Found::Failed, format!("the runner cannot read this proof: {e}")));
+                out.push(j(
+                    raw.to_string(),
+                    Found::Failed,
+                    format!("the runner cannot read this proof: {e}"),
+                ));
                 continue;
             }
         };
@@ -500,11 +639,32 @@ pub fn judge(
 }
 
 /// Writes the audit into the run's timeline: the list (who listed it), then one line per claim.
-pub fn record(db: &Db, plan_id: i64, run_id: &str, step: &Step, listing: &Listing, judged: &[Judged]) -> Res<()> {
+pub fn record(
+    db: &Db,
+    plan_id: i64,
+    run_id: &str,
+    step: &Step,
+    listing: &Listing,
+    judged: &[Judged],
+) -> Res<()> {
     let add = |event: &str, reason: &str, data: Value| {
-        db::timeline_add(db, plan_id, Some(run_id), Some(step.id), "runner", event, reason, &data).map(|_| ())
+        db::timeline_add(
+            db,
+            plan_id,
+            Some(run_id),
+            Some(step.id),
+            "runner",
+            event,
+            reason,
+            &data,
+        )
+        .map(|_| ())
     };
-    let how = if listing.compared { format!("listed by {}", listing.by) } else { format!("the agent's own list ({})", listing.by) };
+    let how = if listing.compared {
+        format!("listed by {}", listing.by)
+    } else {
+        format!("the agent's own list ({})", listing.by)
+    };
     let names: Vec<&str> = listing.claims.iter().map(|c| c.claim.as_str()).collect();
     add(
         LISTED_EVENT,

@@ -1086,7 +1086,14 @@ fn run(
                 {
                     job.steps.fetch_add(1, Ordering::Relaxed);
                     let r = do_act(a, &seen, true, hands);
-                    if owner_took(&r, &mut mouse_tries, hands, &mut |d| job_wait(job, d), &mut story, step)? {
+                    if owner_took(
+                        &r,
+                        &mut mouse_tries,
+                        hands,
+                        &mut |d| job_wait(job, d),
+                        &mut story,
+                        step,
+                    )? {
                         continue 'steps;
                     }
                     story.push(format!(
@@ -1109,7 +1116,14 @@ fn run(
                     job.steps.fetch_add(1, Ordering::Relaxed);
                     tell_step("working", &line);
                     let r = do_act(a, &seen, true, hands);
-                    if owner_took(&r, &mut mouse_tries, hands, &mut |d| job_wait(job, d), &mut story, step)? {
+                    if owner_took(
+                        &r,
+                        &mut mouse_tries,
+                        hands,
+                        &mut |d| job_wait(job, d),
+                        &mut story,
+                        step,
+                    )? {
                         continue 'steps;
                     }
                     story.push(format!(
@@ -1159,7 +1173,14 @@ fn run(
                         return Ok(payment_stop(Some(one), &seen));
                     }
                     let r = do_act(one, &seen, false, hands);
-                    if owner_took(&r, &mut mouse_tries, hands, &mut |d| job_wait(job, d), &mut story, step)? {
+                    if owner_took(
+                        &r,
+                        &mut mouse_tries,
+                        hands,
+                        &mut |d| job_wait(job, d),
+                        &mut story,
+                        step,
+                    )? {
                         continue 'steps;
                     }
                     if one["act"] == "sign_in" && r.is_ok() {
@@ -1313,7 +1334,8 @@ pub fn presses_asked(act: &Value, seen: &Seen) -> Option<&'static str> {
             let mut parts: Vec<&str> = chord.split('+').map(str::trim).collect();
             let key = parts.pop().unwrap_or("");
             let held = |m: &str| parts.contains(&m);
-            let cmd = held("cmd") || held("command") || held("meta") || held("super") || held("win");
+            let cmd =
+                held("cmd") || held("command") || held("meta") || held("super") || held("win");
             let ctrl = held("ctrl") || held("control");
             if key == "f4" && (held("alt") || ctrl) || matches!(key, "w" | "q") && (cmd || ctrl) {
                 Some("close")
@@ -1883,39 +1905,81 @@ mod tests {
         let mut slept = Vec::new();
         // An act that went through is no stop.
         assert_eq!(
-            owner_took(&Ok(Value::Null), &mut tries, &hands, &mut |_| true, &mut story, 3),
+            owner_took(
+                &Ok(Value::Null),
+                &mut tries,
+                &hands,
+                &mut |_| true,
+                &mut story,
+                3
+            ),
             Ok(false)
         );
-        assert!(owner_took(&Err("no such part".into()), &mut tries, &hands, &mut |_| true, &mut story, 3) == Ok(false));
+        assert!(
+            owner_took(
+                &Err("no such part".into()),
+                &mut tries,
+                &hands,
+                &mut |_| true,
+                &mut story,
+                3
+            ) == Ok(false)
+        );
         // First stop: said, waited 30 s, the mouse is still: go on.
-        let r = owner_took(&stopped, &mut tries, &hands, &mut |d| {
-            slept.push(d);
-            true
-        }, &mut story, 4);
+        let r = owner_took(
+            &stopped,
+            &mut tries,
+            &hands,
+            &mut |d| {
+                slept.push(d);
+                true
+            },
+            &mut story,
+            4,
+        );
         assert_eq!(r, Ok(true));
         assert_eq!(slept, [MOUSE_WAIT, STILL_FOR]);
         assert_eq!(said.lock().unwrap().len(), 1);
         assert!(said.lock().unwrap()[0].contains("go on in 30 seconds"));
-        assert!(story[0].starts_with("4. the user moved the mouse") && story[0].contains("try 1 of 2"));
+        assert!(
+            story[0].starts_with("4. the user moved the mouse") && story[0].contains("try 1 of 2")
+        );
         // Second stop: the last try.
-        assert_eq!(owner_took(&stopped, &mut tries, &hands, &mut |_| true, &mut story, 6), Ok(true));
+        assert_eq!(
+            owner_took(&stopped, &mut tries, &hands, &mut |_| true, &mut story, 6),
+            Ok(true)
+        );
         assert!(story[1].contains("try 2 of 2"));
         // Third: the job ends and says why, without another wait or "I'll go on".
         let mut waited = false;
-        let r = owner_took(&stopped, &mut tries, &hands, &mut |_| {
-            waited = true;
-            true
-        }, &mut story, 8);
+        let r = owner_took(
+            &stopped,
+            &mut tries,
+            &hands,
+            &mut |_| {
+                waited = true;
+                true
+            },
+            &mut story,
+            8,
+        );
         assert_eq!(r, Err(MOUSE_GAVE_UP.to_string()));
         assert!(!waited);
         assert_eq!(said.lock().unwrap().len(), 2);
         // A mouse that keeps moving uses both tries in one stop.
         let mut tries = 0;
         let p2 = pointer.clone();
-        let r = owner_took(&stopped, &mut tries, &hands, &mut |_| {
-            p2.lock().unwrap().0 += 40;
-            true
-        }, &mut story, 9);
+        let r = owner_took(
+            &stopped,
+            &mut tries,
+            &hands,
+            &mut |_| {
+                p2.lock().unwrap().0 += 40;
+                true
+            },
+            &mut story,
+            9,
+        );
         assert_eq!(r, Err(MOUSE_GAVE_UP.to_string()));
         assert_eq!(tries, 2);
         // The job stopped while it waited.
@@ -2268,7 +2332,12 @@ mod skill_runs {
     fn a_press_by_place_is_known_by_the_part_under_it() {
         let at = |name: &str, x: i32, y: i32, width: i32, height: i32| {
             let mut e = part(name, "button", false, false);
-            e.rect = Rect { x, y, width, height };
+            e.rect = Rect {
+                x,
+                y,
+                width,
+                height,
+            };
             e
         };
         let mut s = look(vec![
@@ -2338,9 +2407,17 @@ mod skill_runs {
         );
         // Live run on the Mac 2026-12-07: Safari marks the page (document) focused too, listed before the field.
         let mut page = part("Test Shop sign in", "document", true, false);
-        page.rect = Rect { x: 0, y: 500, width: 1000, height: 500 };
+        page.rect = Rect {
+            x: 0,
+            y: 500,
+            width: 1000,
+            height: 500,
+        };
         let s = look(vec![bar.clone(), page.clone(), pw.clone()]);
-        assert_eq!(sign_in_text(&a("password"), &s, &saved).unwrap(), "password-value");
+        assert_eq!(
+            sign_in_text(&a("password"), &s, &saved).unwrap(),
+            "password-value"
+        );
         let s = look(vec![bar.clone(), page.clone(), user.clone()]);
         assert!(sign_in_text(&a("password"), &s, &saved).is_err());
         // Another site in the address bar: nothing typed.

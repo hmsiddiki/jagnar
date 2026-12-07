@@ -16,7 +16,7 @@ use super::redproof::Changed;
 use super::testcount::plain;
 use crate::store::Db;
 use regex::Regex;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::LazyLock;
@@ -45,23 +45,37 @@ pub fn commands(root: &Path) -> Vec<String> {
             .ok()
             .and_then(|v| v.get("scripts").cloned())
             .unwrap_or_default();
-        let script = |n: &str| scripts.get(n).and_then(|s| s.as_str()).is_some_and(|s| !s.trim().is_empty());
-        if let Some(n) = ["typecheck", "type-check", "check-types", "tsc"].into_iter().find(|n| script(n)) {
+        let script = |n: &str| {
+            scripts
+                .get(n)
+                .and_then(|s| s.as_str())
+                .is_some_and(|s| !s.trim().is_empty())
+        };
+        if let Some(n) = ["typecheck", "type-check", "check-types", "tsc"]
+            .into_iter()
+            .find(|n| script(n))
+        {
             out.push(format!("npm run -s {n}"));
         } else if has(root, "tsconfig.json") && has(root, "node_modules/.bin/tsc") {
             out.push("node_modules/.bin/tsc --noEmit -p .".into());
         }
-        let eslint_config = std::fs::read_dir(root).into_iter().flatten().flatten().any(|e| {
-            let n = e.file_name().to_string_lossy().to_string();
-            n.starts_with("eslint.config.") || n.starts_with(".eslintrc")
-        });
+        let eslint_config = std::fs::read_dir(root)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|e| {
+                let n = e.file_name().to_string_lossy().to_string();
+                n.starts_with("eslint.config.") || n.starts_with(".eslintrc")
+            });
         if script("lint") {
             out.push("npm run -s lint".into());
         } else if eslint_config && has(root, "node_modules/.bin/eslint") {
             out.push("node_modules/.bin/eslint .".into());
         }
     }
-    if has(root, "vendor/bin/phpstan") && (has(root, "phpstan.neon") || has(root, "phpstan.neon.dist")) {
+    if has(root, "vendor/bin/phpstan")
+        && (has(root, "phpstan.neon") || has(root, "phpstan.neon.dist"))
+    {
         out.push("vendor/bin/phpstan analyse --error-format=raw --no-progress".into());
     }
     if has(root, "go.mod") {
@@ -69,10 +83,20 @@ pub fn commands(root: &Path) -> Vec<String> {
     }
     if has(root, "pubspec.yaml") {
         let flutter = read(root, "pubspec.yaml").contains("sdk: flutter");
-        out.push(if flutter { "flutter analyze" } else { "dart analyze" }.into());
+        out.push(
+            if flutter {
+                "flutter analyze"
+            } else {
+                "dart analyze"
+            }
+            .into(),
+        );
     }
     let pyproject = read(root, "pyproject.toml");
-    if has(root, "mypy.ini") || pyproject.contains("[tool.mypy]") || read(root, "setup.cfg").contains("[mypy") {
+    if has(root, "mypy.ini")
+        || pyproject.contains("[tool.mypy]")
+        || read(root, "setup.cfg").contains("[mypy")
+    {
         out.push("mypy .".into());
     }
     if has(root, "ruff.toml") || has(root, ".ruff.toml") || pyproject.contains("[tool.ruff") {
@@ -85,7 +109,8 @@ pub fn commands(root: &Path) -> Vec<String> {
 /// Warnings are not counted: only errors fail a step.
 pub fn issues(output: &str, root: &Path) -> BTreeMap<String, bool> {
     // rustc/clippy, long form: "error[E0308]: mismatched types" then "  --> src/a.rs:3:5".
-    static RUST: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^(error(?:\[[\w:]+\])?: .+)\n\s*--> ([^:\n]+):\d+"));
+    static RUST: LazyLock<Regex> =
+        LazyLock::new(|| re(r"(?m)^(error(?:\[[\w:]+\])?: .+)\n\s*--> ([^:\n]+):\d+"));
     // rustc/clippy short form, mypy, gcc and the like: "src/a.rs:3:5: error[E0308]: msg", "a.py:3: error: msg".
     static GEN: LazyLock<Regex> =
         LazyLock::new(|| re(r"(?m)^([^\s:]+\.\w+):\d+(?::\d+)?:\s*(error(?:\[[\w:]+\])?:?\s*.+)$"));
@@ -93,15 +118,19 @@ pub fn issues(output: &str, root: &Path) -> BTreeMap<String, bool> {
     static TSC: LazyLock<Regex> =
         LazyLock::new(|| re(r"(?m)^([^\s(:]+)(?:\(\d+,\d+\)|:\d+:\d+ -) ?:? ?(error TS\d+: .+)$"));
     // eslint (stylish): a file line, then "  3:5  error  message  rule".
-    static ESLINT_FILE: LazyLock<Regex> = LazyLock::new(|| re(r"^(/|[A-Za-z]:\\|\.{0,2}/?)\S+\.\w+$"));
-    static ESLINT: LazyLock<Regex> = LazyLock::new(|| re(r"^\s+\d+:\d+\s+error\s+(.+?)(?:\s{2,}(\S+))?\s*$"));
+    static ESLINT_FILE: LazyLock<Regex> =
+        LazyLock::new(|| re(r"^(/|[A-Za-z]:\\|\.{0,2}/?)\S+\.\w+$"));
+    static ESLINT: LazyLock<Regex> =
+        LazyLock::new(|| re(r"^\s+\d+:\d+\s+error\s+(.+?)(?:\s{2,}(\S+))?\s*$"));
     // phpstan raw: "/path/a.php:12:Message".
     static PHPSTAN: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^(\S+\.php):\d+:(.+)$"));
     // go vet: "a.go:3:2: message".
     static GO: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^(?:vet: )?(\S+\.go):\d+:\d+: (.+)$"));
     // dart/flutter analyze: "  error - lib/a.dart:3:5 - message - code" (also "error • message • lib/a.dart:3:5 • code").
-    static DART: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^\s*error - (\S+?):\d+:\d+ - (.+?)(?: - \w+)?$"));
-    static DART2: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^\s*error • (.+?) • (\S+?):\d+:\d+(?: • \w+)?$"));
+    static DART: LazyLock<Regex> =
+        LazyLock::new(|| re(r"(?m)^\s*error - (\S+?):\d+:\d+ - (.+?)(?: - \w+)?$"));
+    static DART2: LazyLock<Regex> =
+        LazyLock::new(|| re(r"(?m)^\s*error • (.+?) • (\S+?):\d+:\d+(?: • \w+)?$"));
     // ruff concise: "a.py:3:1: F401 `os` imported but unused".
     static RUFF: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^(\S+\.py):\d+:\d+: ([A-Z]+\d+ .+)$"));
 
@@ -109,7 +138,10 @@ pub fn issues(output: &str, root: &Path) -> BTreeMap<String, bool> {
     let root_s = root.to_string_lossy().replace('\\', "/");
     let rel = |p: &str| {
         let p = p.replace('\\', "/");
-        let p = p.strip_prefix(&format!("{root_s}/")).map(str::to_string).unwrap_or(p);
+        let p = p
+            .strip_prefix(&format!("{root_s}/"))
+            .map(str::to_string)
+            .unwrap_or(p);
         p.strip_prefix("./").map(str::to_string).unwrap_or(p)
     };
     let mut m = BTreeMap::new();
@@ -179,38 +211,86 @@ fn hint(v: &str) -> String {
 fn placeholder(v: &str) -> bool {
     let l = v.to_ascii_lowercase();
     const WORDS: &[&str] = &[
-        "example", "changeme", "change_me", "change-me", "your", "xxx", "placeholder", "dummy", "fake", "sample",
-        "redacted", "***", "...", "${", "{{", "<", "env(", "getenv", "process.env", "os.environ", "todo", "secret_here",
-        "password_here", "not_a_", "notreal", "test",
+        "example",
+        "changeme",
+        "change_me",
+        "change-me",
+        "your",
+        "xxx",
+        "placeholder",
+        "dummy",
+        "fake",
+        "sample",
+        "redacted",
+        "***",
+        "...",
+        "${",
+        "{{",
+        "<",
+        "env(",
+        "getenv",
+        "process.env",
+        "os.environ",
+        "todo",
+        "secret_here",
+        "password_here",
+        "not_a_",
+        "notreal",
+        "test",
     ];
     WORDS.iter().any(|w| l.contains(w))
 }
 
 const LOCKFILES: &[&str] = &[
-    "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "Cargo.lock", "composer.lock", "Gemfile.lock", "poetry.lock",
-    "pubspec.lock", "go.sum",
+    "package-lock.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+    "Cargo.lock",
+    "composer.lock",
+    "Gemfile.lock",
+    "poetry.lock",
+    "pubspec.lock",
+    "go.sum",
 ];
 
 /// Scans the lines a diff adds. `own`: the project's secret values (name, value), found anywhere.
 pub fn scan_text(file: &str, diff: &str, own: &[(String, String)]) -> Vec<Secret> {
     static PATTERNS: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
         vec![
-            ("private key", re(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY( BLOCK)?-----")),
+            (
+                "private key",
+                re(
+                    r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY( BLOCK)?-----",
+                ),
+            ),
             ("AWS access key", re(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
-            ("GitHub token", re(r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{50,})")),
+            (
+                "GitHub token",
+                re(r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{50,})"),
+            ),
             ("Slack token", re(r"\bxox[abposr]-[A-Za-z0-9-]{10,}")),
             ("Stripe live key", re(r"\b[rs]k_live_[0-9A-Za-z]{16,}")),
             ("Google API key", re(r"\bAIza[0-9A-Za-z_-]{35}\b")),
-            ("model API key", re(r"\bsk-(?:ant-[A-Za-z0-9_-]{20,}|proj-[A-Za-z0-9_-]{20,}|[A-Za-z0-9]{40,})")),
-            ("JSON web token", re(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}")),
+            (
+                "model API key",
+                re(r"\bsk-(?:ant-[A-Za-z0-9_-]{20,}|proj-[A-Za-z0-9_-]{20,}|[A-Za-z0-9]{40,})"),
+            ),
+            (
+                "JSON web token",
+                re(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"),
+            ),
         ]
     });
     // password = "…", api_key: '…', "secret": "…", DB_PASSWORD=… (env files).
     static ASSIGN: LazyLock<Regex> = LazyLock::new(|| {
-        re(r#"(?i)(pass(?:word|wd)?|pwd|secret|api[_-]?key|apikey|access[_-]?key|auth[_-]?token|token|private[_-]?key|client[_-]?secret)["']?\s*(?:=>|[:=])\s*["']([^"'\s]{8,})["']"#)
+        re(
+            r#"(?i)(pass(?:word|wd)?|pwd|secret|api[_-]?key|apikey|access[_-]?key|auth[_-]?token|token|private[_-]?key|client[_-]?secret)["']?\s*(?:=>|[:=])\s*["']([^"'\s]{8,})["']"#,
+        )
     });
     static ENVLINE: LazyLock<Regex> = LazyLock::new(|| {
-        re(r"(?i)^\s*(?:export\s+)?[A-Z0-9_]*(PASSWORD|SECRET|TOKEN|API_KEY|PRIVATE_KEY)[A-Z0-9_]*\s*=\s*([^\s#]{8,})")
+        re(
+            r"(?i)^\s*(?:export\s+)?[A-Z0-9_]*(PASSWORD|SECRET|TOKEN|API_KEY|PRIVATE_KEY)[A-Z0-9_]*\s*=\s*([^\s#]{8,})",
+        )
     });
     static HUNK: LazyLock<Regex> = LazyLock::new(|| re(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@"));
 
@@ -238,8 +318,16 @@ pub fn scan_text(file: &str, diff: &str, own: &[(String, String)]) -> Vec<Secret
             continue;
         };
         let mut push = |kind: &str, value: &str| {
-            if !found.iter().any(|s: &Secret| s.line == line_no && s.kind == kind) {
-                found.push(Secret { file: file.to_string(), line: line_no, kind: kind.to_string(), hint: hint(value) });
+            if !found
+                .iter()
+                .any(|s: &Secret| s.line == line_no && s.kind == kind)
+            {
+                found.push(Secret {
+                    file: file.to_string(),
+                    line: line_no,
+                    kind: kind.to_string(),
+                    hint: hint(value),
+                });
             }
         };
         for (k, v) in own {
@@ -256,7 +344,8 @@ pub fn scan_text(file: &str, diff: &str, own: &[(String, String)]) -> Vec<Secret
         }
         for c in ASSIGN.captures_iter(added) {
             let v = &c[2];
-            let mixed = v.chars().any(|c| c.is_ascii_alphabetic()) && v.chars().any(|c| !c.is_ascii_alphabetic());
+            let mixed = v.chars().any(|c| c.is_ascii_alphabetic())
+                && v.chars().any(|c| !c.is_ascii_alphabetic());
             if mixed && !placeholder(v) {
                 push(&format!("{} value", c[1].to_ascii_lowercase()), v);
             }
@@ -274,7 +363,11 @@ pub fn scan_text(file: &str, diff: &str, own: &[(String, String)]) -> Vec<Secret
 
 /// The secret scan of a step's whole diff.
 pub fn scan(changes: &[Changed], own: &[(String, String)]) -> Vec<Secret> {
-    changes.iter().filter(|c| c.kind != "deleted").flat_map(|c| scan_text(&c.path, &c.diff, own)).collect()
+    changes
+        .iter()
+        .filter(|c| c.kind != "deleted")
+        .flat_map(|c| scan_text(&c.path, &c.diff, own))
+        .collect()
 }
 
 /// Stage c, secret part: scans the step's diff and writes one timeline line. Any secret fails the step at once.
@@ -290,14 +383,29 @@ pub fn scan_step(
     let (event, reason) = if found.is_empty() {
         ("secret_scan_passed", "no secret in the diff".to_string())
     } else {
-        let list: Vec<String> = found.iter().map(|s| format!("{}:{} ({})", s.file, s.line, s.kind)).collect();
-        ("secret_found", format!("secret in the diff: {}", list.join(", ")))
+        let list: Vec<String> = found
+            .iter()
+            .map(|s| format!("{}:{} ({})", s.file, s.line, s.kind))
+            .collect();
+        (
+            "secret_found",
+            format!("secret in the diff: {}", list.join(", ")),
+        )
     };
     let data = json!({
         "found": found.iter().map(|s| json!({"file": s.file, "line": s.line, "kind": s.kind, "hint": s.hint}))
             .collect::<Vec<_>>(),
     });
-    db::timeline_add(db, plan_id, Some(run_id), Some(step_id), "runner", event, &reason, &data)?;
+    db::timeline_add(
+        db,
+        plan_id,
+        Some(run_id),
+        Some(step_id),
+        "runner",
+        event,
+        &reason,
+        &data,
+    )?;
     Ok(found)
 }
 
@@ -305,12 +413,17 @@ pub fn scan_step(
 mod tests {
     use super::*;
     use crate::plan::v2::baseline::clean_start;
-    use crate::plan::v2::db::{plan_open, step_add, timeline, NewStep};
+    use crate::plan::v2::db::{NewStep, plan_open, step_add, timeline};
 
     fn ch(path: &str, before: &str, after: &str) -> Changed {
         Changed {
             path: path.into(),
-            kind: if before.is_empty() { "added" } else { "changed" }.into(),
+            kind: if before.is_empty() {
+                "added"
+            } else {
+                "changed"
+            }
+            .into(),
             diff: crate::snapshots::unified(path, before, after),
         }
     }
@@ -320,11 +433,22 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         assert!(commands(d.path()).is_empty());
         std::fs::write(d.path().join("Cargo.toml"), "[package]\n").unwrap();
-        std::fs::write(d.path().join("package.json"), r#"{"scripts":{"typecheck":"tsc --noEmit","lint":"eslint ."}}"#)
-            .unwrap();
+        std::fs::write(
+            d.path().join("package.json"),
+            r#"{"scripts":{"typecheck":"tsc --noEmit","lint":"eslint ."}}"#,
+        )
+        .unwrap();
         std::fs::write(d.path().join("go.mod"), "module x\n").unwrap();
-        std::fs::write(d.path().join("pyproject.toml"), "[tool.ruff]\nline-length = 100\n").unwrap();
-        std::fs::write(d.path().join("pubspec.yaml"), "dependencies:\n  flutter:\n    sdk: flutter\n").unwrap();
+        std::fs::write(
+            d.path().join("pyproject.toml"),
+            "[tool.ruff]\nline-length = 100\n",
+        )
+        .unwrap();
+        std::fs::write(
+            d.path().join("pubspec.yaml"),
+            "dependencies:\n  flutter:\n    sdk: flutter\n",
+        )
+        .unwrap();
         let c = commands(d.path());
         assert_eq!(
             c,
@@ -373,7 +497,11 @@ app/i.py:1:1: F401 `os` imported but unused\n";
         ] {
             assert!(m.contains_key(key), "missing {key} in {m:#?}");
         }
-        assert!(!m.keys().any(|k| k.contains("warning") || k.contains("console")), "{m:#?}");
+        assert!(
+            !m.keys()
+                .any(|k| k.contains("warning") || k.contains("console")),
+            "{m:#?}"
+        );
         // The same error on another line is the same issue.
         assert_eq!(issues(&out.replace("3:5", "30:1"), root).len(), m.len());
     }
@@ -384,25 +512,50 @@ app/i.py:1:1: F401 `os` imported but unused\n";
         let db = Db::open_in_memory().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let p = plan_open(&db, "proj", "PLAN.md", "Plan").unwrap();
-        let s = step_add(&db, p.id, &NewStep { number: "1".into(), title: "One".into(), ..Default::default() }).unwrap();
+        let s = step_add(
+            &db,
+            p.id,
+            &NewStep {
+                number: "1".into(),
+                title: "One".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         // A project with ruff configured; a fake ruff prints the issues in a file.
         std::fs::write(dir.path().join("ruff.toml"), "").unwrap();
         std::fs::create_dir_all(dir.path().join("bin")).unwrap();
         std::fs::write(dir.path().join("bin/ruff"), "#!/bin/sh\ncat \"$(dirname \"$0\")/../issues\"; [ ! -s \"$(dirname \"$0\")/../issues\" ]\n").unwrap();
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(dir.path().join("bin/ruff"), std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::set_permissions(
+                dir.path().join("bin/ruff"),
+                std::fs::Permissions::from_mode(0o755),
+            )
+            .unwrap();
         }
-        std::fs::write(dir.path().join("issues"), "app/a.py:1:1: F401 `os` imported but unused\n").unwrap();
+        std::fs::write(
+            dir.path().join("issues"),
+            "app/a.py:1:1: F401 `os` imported but unused\n",
+        )
+        .unwrap();
         let mut env = Env::new(dir.path());
-        let path = format!("{}:{}", dir.path().join("bin").display(), std::env::var("PATH").unwrap_or_default());
+        let path = format!(
+            "{}:{}",
+            dir.path().join("bin").display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
         env.vars = vec![("PATH".into(), path)];
         let snaps = clean_start(&db, p.id, "r", &env).unwrap();
         assert_eq!(snaps.len(), 1);
         assert_eq!(snaps[0].kind, "static");
 
         // The old error moved down a few lines: known, not new.
-        std::fs::write(dir.path().join("issues"), "app/a.py:4:1: F401 `os` imported but unused\n").unwrap();
+        std::fs::write(
+            dir.path().join("issues"),
+            "app/a.py:4:1: F401 `os` imported but unused\n",
+        )
+        .unwrap();
         let c = check_static(&db, p.id, "r", s.id, &env).unwrap();
         assert!(c.ok, "{c:?}");
         assert_eq!(c.known.len(), 1);
@@ -416,20 +569,37 @@ app/i.py:1:1: F401 `os` imported but unused\n";
         let c = check_static(&db, p.id, "r", s.id, &env).unwrap();
         assert!(!c.ok);
         assert_eq!(c.new_failing, vec!["app/b.py: F821 Undefined name `y`"]);
-        let ev: Vec<String> = timeline(&db, p.id, 0).unwrap().into_iter().map(|e| e.event).collect();
+        let ev: Vec<String> = timeline(&db, p.id, 0)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.event)
+            .collect();
         assert_eq!(ev, vec!["clean_start", "static_passed", "static_failed"]);
     }
 
     #[test]
     fn v17_secrets_in_the_diff_with_file_and_line() {
         let before = "a = 1\nb = 2\nc = 3\n";
-        let after = "a = 1\nb = 2\naws = \"AKIAIOSFODNN7REALKEY\"\nc = 3\npassword = \"Hx7#kd92LmQ\"\n";
+        let after =
+            "a = 1\nb = 2\naws = \"AKIAIOSFODNN7REALKEY\"\nc = 3\npassword = \"Hx7#kd92LmQ\"\n";
         let found = scan(&[ch("app/config.py", before, after)], &[]);
         assert_eq!(found.len(), 2, "{found:?}");
-        assert_eq!((found[0].file.as_str(), found[0].line, found[0].kind.as_str()), ("app/config.py", 3, "AWS access key"));
-        assert_eq!((found[1].line, found[1].kind.as_str()), (5, "password value"));
+        assert_eq!(
+            (
+                found[0].file.as_str(),
+                found[0].line,
+                found[0].kind.as_str()
+            ),
+            ("app/config.py", 3, "AWS access key")
+        );
+        assert_eq!(
+            (found[1].line, found[1].kind.as_str()),
+            (5, "password value")
+        );
         // The value is never shown whole.
-        assert!(!found[0].hint.contains("AKIAIOSFODNN7REALKEY") && found[0].hint.starts_with("AKIA"));
+        assert!(
+            !found[0].hint.contains("AKIAIOSFODNN7REALKEY") && found[0].hint.starts_with("AKIA")
+        );
 
         let key = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPENSSH PRIVATE KEY-----\n";
         let found = scan(&[ch("deploy/id_ed25519", "", key)], &[]);
@@ -437,7 +607,10 @@ app/i.py:1:1: F401 `os` imported but unused\n";
 
         let env = "APP_NAME=shop\nDB_PASSWORD=s3cr3tPass99\n";
         let found = scan(&[ch(".env", "", env)], &[]);
-        assert_eq!((found[0].line, found[0].kind.as_str()), (2, "password value"));
+        assert_eq!(
+            (found[0].line, found[0].kind.as_str()),
+            (2, "password value")
+        );
 
         // The project's own secret value, wherever it lands.
         let own = vec![("SMTP_PASS".to_string(), "qwerty-778899".to_string())];
@@ -452,7 +625,14 @@ app/i.py:1:1: F401 `os` imported but unused\n";
         let lock = "\"integrity\": \"sha512-AKIAIOSFODNN7REALKEYabc\"\n";
         assert!(scan(&[ch("package-lock.json", "", lock)], &[]).is_empty());
         // A secret the step removes is not a secret it added.
-        let found = scan(&[ch("app/b.py", "aws = \"AKIAIOSFODNN7REALKEY\"\n", "aws = None\n")], &[]);
+        let found = scan(
+            &[ch(
+                "app/b.py",
+                "aws = \"AKIAIOSFODNN7REALKEY\"\n",
+                "aws = None\n",
+            )],
+            &[],
+        );
         assert!(found.is_empty(), "{found:?}");
     }
 
@@ -461,15 +641,39 @@ app/i.py:1:1: F401 `os` imported but unused\n";
         let db = Db::open_in_memory().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let p = plan_open(&db, "proj", "PLAN.md", "Plan").unwrap();
-        let s = step_add(&db, p.id, &NewStep { number: "1".into(), title: "One".into(), ..Default::default() }).unwrap();
+        let s = step_add(
+            &db,
+            p.id,
+            &NewStep {
+                number: "1".into(),
+                title: "One".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let env = Env::new(dir.path());
-        assert!(scan_step(&db, p.id, "r", s.id, &[ch("a.py", "", "x = 1\n")], &env).unwrap().is_empty());
-        let bad = ch("src/keys.ts", "", "export const k = \"ghp_abcdefghijklmnopqrstuvwxyz0123456789AB\";\n");
-        assert_eq!(scan_step(&db, p.id, "r", s.id, &[bad], &env).unwrap().len(), 1);
+        assert!(
+            scan_step(&db, p.id, "r", s.id, &[ch("a.py", "", "x = 1\n")], &env)
+                .unwrap()
+                .is_empty()
+        );
+        let bad = ch(
+            "src/keys.ts",
+            "",
+            "export const k = \"ghp_abcdefghijklmnopqrstuvwxyz0123456789AB\";\n",
+        );
+        assert_eq!(
+            scan_step(&db, p.id, "r", s.id, &[bad], &env).unwrap().len(),
+            1
+        );
         let ev = timeline(&db, p.id, 0).unwrap();
         assert_eq!(ev[0].event, "secret_scan_passed");
         assert_eq!(ev[1].event, "secret_found");
-        assert!(ev[1].reason.contains("src/keys.ts:1 (GitHub token)"), "{}", ev[1].reason);
+        assert!(
+            ev[1].reason.contains("src/keys.ts:1 (GitHub token)"),
+            "{}",
+            ev[1].reason
+        );
         assert!(!ev[1].data.to_string().contains("ghp_abcdefghijklmnop"));
     }
 }

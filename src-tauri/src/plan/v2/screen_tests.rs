@@ -11,16 +11,30 @@ struct World {
 
 fn world() -> World {
     let db = Db::open_in_memory().unwrap();
-    let plan = db::plan_open(&db, "p1", "PLAN.md", "Theme release").unwrap().id;
+    let plan = db::plan_open(&db, "p1", "PLAN.md", "Theme release")
+        .unwrap()
+        .id;
     World { db, plan }
 }
 
 fn step(w: &World, number: &str, title: &str) -> Step {
-    let s = NewStep { number: number.into(), title: title.into(), model: "plan-model".into(), ..Default::default() };
+    let s = NewStep {
+        number: number.into(),
+        title: title.into(),
+        model: "plan-model".into(),
+        ..Default::default()
+    };
     db::step_add(&w.db, w.plan, &s).unwrap()
 }
 
-fn line(w: &World, run: Option<&str>, step: Option<i64>, actor: &str, event: &str, reason: &str) -> i64 {
+fn line(
+    w: &World,
+    run: Option<&str>,
+    step: Option<i64>,
+    actor: &str,
+    event: &str,
+    reason: &str,
+) -> i64 {
     db::timeline_add(&w.db, w.plan, run, step, actor, event, reason, &json!({})).unwrap()
 }
 
@@ -43,7 +57,10 @@ fn a_plan_with_no_run_shows_nothing_at_work_and_an_unsigned_start_form_as_waitin
     assert_eq!(s.title, "Theme release");
 
     w.db.conn()
-        .execute("INSERT INTO v2_start_forms (plan_id, status, proposed_at) VALUES (?1, 'proposed', 1)", [w.plan])
+        .execute(
+            "INSERT INTO v2_start_forms (plan_id, status, proposed_at) VALUES (?1, 'proposed', 1)",
+            [w.plan],
+        )
         .unwrap();
     let s = screen(&w.db, w.plan).unwrap();
     assert_eq!(s.waiting.len(), 1);
@@ -58,14 +75,35 @@ fn doing_now_is_the_working_step_with_its_newest_line_in_this_run() {
     let s1 = step(&w, "1", "Settings page");
     let s2 = step(&w, "2", "Release list");
     db::run_start(&w.db, w.plan, "old").unwrap();
-    line(&w, Some("old"), Some(s2.id), "agent", "progress", "an older run's line");
+    line(
+        &w,
+        Some("old"),
+        Some(s2.id),
+        "agent",
+        "progress",
+        "an older run's line",
+    );
     db::run_end(&w.db, "old", "stopped").unwrap();
     db::run_start(&w.db, w.plan, "r1").unwrap();
     db::step_set_status(&w.db, s1.id, Status::Done).unwrap();
     db::step_set_status(&w.db, s2.id, Status::Working).unwrap();
     spent(&w, s2.id, "r1", "fast-model", 0.0, false);
-    line(&w, Some("r1"), Some(s2.id), "runner", "step_started", "step 2 started");
-    let last = line(&w, Some("r1"), Some(s2.id), "agent", "progress", "writing the list template");
+    line(
+        &w,
+        Some("r1"),
+        Some(s2.id),
+        "runner",
+        "step_started",
+        "step 2 started",
+    );
+    let last = line(
+        &w,
+        Some("r1"),
+        Some(s2.id),
+        "agent",
+        "progress",
+        "writing the list template",
+    );
 
     let s = screen(&w.db, w.plan).unwrap();
     assert_eq!(s.run.as_ref().unwrap().id, "r1");
@@ -141,11 +179,35 @@ fn waiting_for_names_blockers_with_their_confirm_change_cards_set_aside_steps_an
     db::run_start(&w.db, w.plan, "r1").unwrap();
 
     db::step_set_status(&w.db, s1.id, Status::SetAside).unwrap();
-    let b1 = db::blocker_add(&w.db, w.plan, Some(s1.id), "grant", "restart php-fpm on the test host", "", &[]).unwrap();
+    let b1 = db::blocker_add(
+        &w.db,
+        w.plan,
+        Some(s1.id),
+        "grant",
+        "restart php-fpm on the test host",
+        "",
+        &[],
+    )
+    .unwrap();
     db::step_set_status(&w.db, s2.id, Status::SetAside).unwrap();
-    let b2 = db::blocker_add(&w.db, w.plan, Some(s2.id), "secret", "SMTP password", "", &[]).unwrap();
-    db::blocker_set_pending(&w.db, b2.id, &json!({"card": "I'll keep it in the credential store. Confirm?"})).unwrap();
-    let closed = db::blocker_add(&w.db, w.plan, Some(s2.id), "money", "a paid plan", "", &[]).unwrap();
+    let b2 = db::blocker_add(
+        &w.db,
+        w.plan,
+        Some(s2.id),
+        "secret",
+        "SMTP password",
+        "",
+        &[],
+    )
+    .unwrap();
+    db::blocker_set_pending(
+        &w.db,
+        b2.id,
+        &json!({"card": "I'll keep it in the credential store. Confirm?"}),
+    )
+    .unwrap();
+    let closed =
+        db::blocker_add(&w.db, w.plan, Some(s2.id), "money", "a paid plan", "", &[]).unwrap();
     db::blocker_close(&w.db, closed.id, "resolved", "said no").unwrap();
 
     w.db.conn()
@@ -157,14 +219,41 @@ fn waiting_for_names_blockers_with_their_confirm_change_cards_set_aside_steps_an
         .unwrap();
 
     db::step_set_status(&w.db, s3.id, Status::SetAside).unwrap();
-    line(&w, Some("r1"), Some(s3.id), "runner", "step_set_aside", "step 3: its check page does not load; the run goes on");
+    line(
+        &w,
+        Some("r1"),
+        Some(s3.id),
+        "runner",
+        "step_set_aside",
+        "step 3: its check page does not load; the run goes on",
+    );
 
     db::step_set_status(&w.db, s4.id, Status::Working).unwrap();
-    line(&w, Some("r1"), Some(s4.id), "runner", "limit_wait", "step 4: the agent hit its usage limit");
+    line(
+        &w,
+        Some("r1"),
+        Some(s4.id),
+        "runner",
+        "limit_wait",
+        "step 4: the agent hit its usage limit",
+    );
 
     let s = screen(&w.db, w.plan).unwrap();
-    let kinds: Vec<(&str, &str)> = s.waiting.iter().map(|x| (x.kind.as_str(), x.step.as_str())).collect();
-    assert_eq!(kinds, vec![("limit", "4"), ("blocker", "1"), ("blocker", "2"), ("change", "3"), ("set_aside", "3")]);
+    let kinds: Vec<(&str, &str)> = s
+        .waiting
+        .iter()
+        .map(|x| (x.kind.as_str(), x.step.as_str()))
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            ("limit", "4"),
+            ("blocker", "1"),
+            ("blocker", "2"),
+            ("change", "3"),
+            ("set_aside", "3")
+        ]
+    );
     let grant = &s.waiting[1];
     assert_eq!(grant.text, "A grant: restart php-fpm on the test host");
     assert!(grant.yours.contains("Inbox"));
@@ -177,7 +266,14 @@ fn waiting_for_names_blockers_with_their_confirm_change_cards_set_aside_steps_an
     assert!(s.waiting[0].yours.is_empty());
 
     // The limit over: the step is at work again and waits for nothing.
-    line(&w, Some("r1"), Some(s4.id), "runner", "limit_over", "step 4: the usage limit has reset");
+    line(
+        &w,
+        Some("r1"),
+        Some(s4.id),
+        "runner",
+        "limit_over",
+        "step 4: the usage limit has reset",
+    );
     let s = screen(&w.db, w.plan).unwrap();
     assert!(s.waiting.iter().all(|x| x.kind != "limit"));
     assert_eq!(s.doing[0].now, "step 4: the usage limit has reset");
@@ -190,7 +286,14 @@ fn the_timeline_reads_every_line_after_an_id_with_no_cap_and_pages_back_only_whe
     let first = line(&w, None, None, "runner", "start_form_signed", "");
     let mut ids = vec![first];
     for i in 0..1500 {
-        ids.push(line(&w, Some("r1"), Some(s1.id), "agent", "progress", &format!("line {i}")));
+        ids.push(line(
+            &w,
+            Some("r1"),
+            Some(s1.id),
+            "agent",
+            "progress",
+            &format!("line {i}"),
+        ));
     }
     let all = page(&w.db, w.plan, 0, None, None).unwrap();
     assert_eq!(all.lines.len(), ids.len());
@@ -201,7 +304,10 @@ fn the_timeline_reads_every_line_after_an_id_with_no_cap_and_pages_back_only_whe
     assert_eq!(all.lines[1].run_id.as_deref(), Some("r1"));
 
     let since = page(&w.db, w.plan, ids[1497], None, None).unwrap();
-    assert_eq!(since.lines.iter().map(|l| l.id).collect::<Vec<_>>(), ids[1498..].to_vec());
+    assert_eq!(
+        since.lines.iter().map(|l| l.id).collect::<Vec<_>>(),
+        ids[1498..].to_vec()
+    );
 
     let newest = page(&w.db, w.plan, 0, None, Some(10)).unwrap();
     assert_eq!(newest.lines.len(), 10);

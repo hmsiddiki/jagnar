@@ -703,19 +703,48 @@ mod tests {
     #[test]
     fn safaris_address_bar_is_read_and_a_page_field_never_passes_for_it() {
         let at = |mut e: Element, x: i32, y: i32, width: i32, height: i32| {
-            e.rect = Rect { x, y, width, height };
+            e.rect = Rect {
+                x,
+                y,
+                width,
+                height,
+            };
             e
         };
-        let page = || at(part(1, "document", "Test Shop sign in", ""), 390, 212, 1315, 686);
+        let page = || {
+            at(
+                part(1, "document", "Test Shop sign in", ""),
+                390,
+                212,
+                1315,
+                686,
+            )
+        };
         let bar = |v: &str| at(part(1, "edit", "smart search field", v), 805, 140, 478, 22);
         let safari = seen(vec![page(), bar("localhost:8765")]);
         assert!(front_page_is(&safari, "localhost").is_ok());
         assert!(front_page_is(&seen(vec![page(), bar("phish.test")]), "example.com").is_err());
         // A field inside the page with the browser's own name and the right address does not count.
-        let fake = || at(part(1, "edit", "smart search field", "example.com"), 500, 300, 200, 22);
-        assert!(front_page_is(&seen(vec![page(), fake()]), "example.com")
-            .unwrap_err()
-            .contains("could not read"));
-        assert!(front_page_is(&seen(vec![page(), fake(), bar("phish.test")]), "example.com").is_err());
+        let fake = || {
+            at(
+                part(1, "edit", "smart search field", "example.com"),
+                500,
+                300,
+                200,
+                22,
+            )
+        };
+        assert!(
+            front_page_is(&seen(vec![page(), fake()]), "example.com")
+                .unwrap_err()
+                .contains("could not read")
+        );
+        assert!(
+            front_page_is(
+                &seen(vec![page(), fake(), bar("phish.test")]),
+                "example.com"
+            )
+            .is_err()
+        );
     }
 }

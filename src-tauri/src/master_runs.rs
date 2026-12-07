@@ -623,7 +623,9 @@ impl Master {
             // signature. A plan with no v2 rows answers {"plan": false} and the window shows nothing.
             "plan_run_start_form" => {
                 use crate::plan::v2::{db as v2db, startform};
-                let Some(plan) = v2db::plan_find(&self.db, &pid, &s(args, "file")).map_err(|e| e.to_string())? else {
+                let Some(plan) =
+                    v2db::plan_find(&self.db, &pid, &s(args, "file")).map_err(|e| e.to_string())?
+                else {
                     return Ok(json!({"plan": false, "form": null}));
                 };
                 let form = startform::form(&self.db, plan.id).map_err(|e| e.to_string())?;
@@ -631,28 +633,40 @@ impl Master {
             }
             "plan_run_start_form_prompt" => {
                 let (plan_id, known) = self.start_form_plan(&pid, &s(args, "file"))?;
-                to(crate::plan::v2::startform::prompt(&self.db, plan_id, &known))
+                to(crate::plan::v2::startform::prompt(
+                    &self.db, plan_id, &known,
+                ))
             }
             "plan_run_start_form_propose" => {
                 let (plan_id, known) = self.start_form_plan(&pid, &s(args, "file"))?;
-                to(crate::plan::v2::startform::take(&self.db, plan_id, &known, &s(args, "answer")))
+                to(crate::plan::v2::startform::take(
+                    &self.db,
+                    plan_id,
+                    &known,
+                    &s(args, "answer"),
+                ))
             }
             "plan_run_start_form_sign" => {
                 use crate::plan::v2::startform::{self, Answer};
                 let (plan_id, _) = self.start_form_plan(&pid, &s(args, "file"))?;
-                let answers: Vec<Answer> =
-                    serde_json::from_value(args["answers"].clone()).map_err(|e| format!("The answers could not be read: {e}"))?;
+                let answers: Vec<Answer> = serde_json::from_value(args["answers"].clone())
+                    .map_err(|e| format!("The answers could not be read: {e}"))?;
                 // A secret's value goes to the credential store only.
-                to(startform::sign(&self.db, plan_id, &answers, &|project, name, value| {
-                    crate::secrets::set(project, name, value)
-                }))
+                to(startform::sign(
+                    &self.db,
+                    plan_id,
+                    &answers,
+                    &|project, name, value| crate::secrets::set(project, name, value),
+                ))
             }
             // Runner v2's run screen (plan/v2/screen.rs): doing now, waiting for and spend per step, and the timeline
             // after an id (and before one when paging back; a page size only when the window asks for one). A plan
             // with no v2 rows answers {"plan": false} and the window shows nothing.
             "plan_run_v2_screen" => {
                 use crate::plan::v2::{db as v2db, screen};
-                let Some(plan) = v2db::plan_find(&self.db, &pid, &s(args, "file")).map_err(|e| e.to_string())? else {
+                let Some(plan) =
+                    v2db::plan_find(&self.db, &pid, &s(args, "file")).map_err(|e| e.to_string())?
+                else {
                     return Ok(json!({"plan": false, "screen": null}));
                 };
                 let screen = screen::screen(&self.db, plan.id).map_err(|e| e.to_string())?;
@@ -660,7 +674,9 @@ impl Master {
             }
             "plan_run_v2_timeline" => {
                 use crate::plan::v2::{db as v2db, screen};
-                let Some(plan) = v2db::plan_find(&self.db, &pid, &s(args, "file")).map_err(|e| e.to_string())? else {
+                let Some(plan) =
+                    v2db::plan_find(&self.db, &pid, &s(args, "file")).map_err(|e| e.to_string())?
+                else {
                     return Ok(json!({"lines": [], "moreBefore": false}));
                 };
                 let after = args["after"].as_i64().unwrap_or(0);
@@ -678,13 +694,21 @@ impl Master {
             // The choice is written into the run's timeline. A plan with no v2 rows answers {"plan": false}.
             "plan_run_v2_report" => {
                 use crate::plan::v2::{db as v2db, report};
-                let Some(plan) = v2db::plan_find(&self.db, &pid, &s(args, "file")).map_err(|e| e.to_string())? else {
+                let Some(plan) =
+                    v2db::plan_find(&self.db, &pid, &s(args, "file")).map_err(|e| e.to_string())?
+                else {
                     return Ok(json!({"plan": false, "report": null}));
                 };
                 let root = std::path::PathBuf::from(projects::get(&self.db, &pid)?.path);
                 let run_id = opt(args, "runId");
-                let r = report::report(&self.db, plan.id, run_id.as_deref(), &root, &report::GhForge)
-                    .map_err(|e| e.to_string())?;
+                let r = report::report(
+                    &self.db,
+                    plan.id,
+                    run_id.as_deref(),
+                    &root,
+                    &report::GhForge,
+                )
+                .map_err(|e| e.to_string())?;
                 Ok(json!({"plan": true, "report": r}))
             }
             "plan_run_v2_end" => {
@@ -697,13 +721,22 @@ impl Master {
                     .ok_or("This plan is not a runner v2 plan here.")?;
                 let run_id = match opt(args, "runId").filter(|r| !r.is_empty()) {
                     Some(id) => id,
-                    None => screen::newest_run(&self.db, plan.id)
-                        .map_err(|e| e.to_string())?
-                        .ok_or("This plan has no run yet.")?
-                        .id,
+                    None => {
+                        screen::newest_run(&self.db, plan.id)
+                            .map_err(|e| e.to_string())?
+                            .ok_or("This plan has no run yet.")?
+                            .id
+                    }
                 };
                 let root = std::path::PathBuf::from(projects::get(&self.db, &pid)?.path);
-                to(report::choose(&self.db, plan.id, &run_id, &s(args, "choice"), &root, &report::GhForge))
+                to(report::choose(
+                    &self.db,
+                    plan.id,
+                    &run_id,
+                    &s(args, "choice"),
+                    &root,
+                    &report::GhForge,
+                ))
             }
             // Runner v2's retro after a run (plan/v2/retro.rs): the small model's question (null when the run has had
             // its retro), then the retro with the model's answer (null answer: no model answered; `by` says who did).
@@ -715,18 +748,33 @@ impl Master {
                     .ok_or("This plan is not a runner v2 plan here.")?;
                 let run_id = match opt(args, "runId").filter(|r| !r.is_empty()) {
                     Some(id) => id,
-                    None => screen::newest_run(&self.db, plan.id)
-                        .map_err(|e| e.to_string())?
-                        .ok_or("This plan has no run yet.")?
-                        .id,
+                    None => {
+                        screen::newest_run(&self.db, plan.id)
+                            .map_err(|e| e.to_string())?
+                            .ok_or("This plan has no run yet.")?
+                            .id
+                    }
                 };
                 let root = std::path::PathBuf::from(projects::get(&self.db, &pid)?.path);
                 if cmd == "plan_run_v2_retro_prompt" {
-                    return Ok(json!({"prompt": retro::window_prompt(&self.db, plan.id, &run_id, &root)?}));
+                    return Ok(
+                        json!({"prompt": retro::window_prompt(&self.db, plan.id, &run_id, &root)?}),
+                    );
                 }
                 let answer = args["answer"].as_str();
-                let by = Some(s(args, "by")).filter(|b| !b.is_empty()).unwrap_or_else(|| "the small model".into());
-                to(retro::run(&self.db, &self.db, plan.id, &run_id, &root, &root.join(retro::TASKLIST), answer, &by))
+                let by = Some(s(args, "by"))
+                    .filter(|b| !b.is_empty())
+                    .unwrap_or_else(|| "the small model".into());
+                to(retro::run(
+                    &self.db,
+                    &self.db,
+                    plan.id,
+                    &run_id,
+                    &root,
+                    &root.join(retro::TASKLIST),
+                    answer,
+                    &by,
+                ))
             }
             _ => Err(format!("This master does not know the command {cmd}.")),
         }
@@ -763,8 +811,16 @@ pub(super) fn runner_v2_on(db: &crate::store::Db) -> bool {
 
 /// Where a v2 run works: the project (or its copy, with the real project beside it), the master's database file and
 /// program for the runner tools, and the project's secrets for the checks.
-pub(super) fn v2_place(env: &CoreEnv<'_>, copy_id: Option<String>) -> crate::plan::v2::start::Place {
-    let db_file = env.db.conn().path().map(std::path::PathBuf::from).unwrap_or_default();
+pub(super) fn v2_place(
+    env: &CoreEnv<'_>,
+    copy_id: Option<String>,
+) -> crate::plan::v2::start::Place {
+    let db_file = env
+        .db
+        .conn()
+        .path()
+        .map(std::path::PathBuf::from)
+        .unwrap_or_default();
     crate::plan::v2::start::Place {
         root: std::path::PathBuf::from(&env.project.path),
         real_root: env.real_root.clone(),
@@ -913,7 +969,10 @@ mod tests {
     /// Starts a run of project "p1" (the fake world's project) on the master's run handles, routed as
     /// `plan_run_start` routes it, and waits for its thread to end.
     fn start(m: &Arc<Master>, env: &Arc<FakeEnv>, place: Place) {
-        assert!(runner_v2_on(&m.db), "the setting routes the start to runner v2");
+        assert!(
+            runner_v2_on(&m.db),
+            "the setting routes the start to runner v2"
+        );
         let (db, env) = (m.db.clone(), env.clone());
         m.runs
             .start_run("p1", m.watchers.clone(), move |sh| {
@@ -974,15 +1033,33 @@ mod tests {
 
         // The window's stream saw the run at work and then its end; plan_run_state reads the end.
         let views = views.lock().unwrap().clone();
-        assert!(views.iter().any(|v| v["running"] == true && v["run"]["status"] == "running"), "{views:?}");
-        let state = m.plan_run("plan_run_state", &json!({"projectId": "p1"}), &no_stream).unwrap();
+        assert!(
+            views
+                .iter()
+                .any(|v| v["running"] == true && v["run"]["status"] == "running"),
+            "{views:?}"
+        );
+        let state = m
+            .plan_run("plan_run_state", &json!({"projectId": "p1"}), &no_stream)
+            .unwrap();
         assert_eq!(state["running"], false);
         assert_eq!(state["run"]["status"], "done", "{state}");
         // The v2 rows are in the master's database: the run screen command reads the run.
-        let plan = v2db::plan_find(&m.db, "p1", "PLAN.md").unwrap().expect("imported");
+        let plan = v2db::plan_find(&m.db, "p1", "PLAN.md")
+            .unwrap()
+            .expect("imported");
         let run_id = state["run"]["id"].as_str().unwrap().to_string();
-        assert_eq!(screen::newest_run(&m.db, plan.id).unwrap().unwrap().id, run_id);
-        let scr = m.plan_run("plan_run_v2_screen", &json!({"projectId": "p1", "file": "PLAN.md"}), &no_stream).unwrap();
+        assert_eq!(
+            screen::newest_run(&m.db, plan.id).unwrap().unwrap().id,
+            run_id
+        );
+        let scr = m
+            .plan_run(
+                "plan_run_v2_screen",
+                &json!({"projectId": "p1", "file": "PLAN.md"}),
+                &no_stream,
+            )
+            .unwrap();
         assert_eq!(scr["plan"], true);
         // The copy is not applied by itself: the project is untouched and the copy stays open for the report's choice.
         assert!(copy.join("1.txt").exists() && copy.join("2.txt").exists());
@@ -1012,13 +1089,21 @@ mod tests {
         let mm = Arc::downgrade(&m);
         v2t::agent(&m.db, &root, &env, move |_| {
             let m = mm.upgrade().unwrap();
-            m.plan_run("plan_run_stop", &json!({"projectId": "p1"}), &no_stream).unwrap();
+            m.plan_run("plan_run_stop", &json!({"projectId": "p1"}), &no_stream)
+                .unwrap();
             assert!(m.runs.view("p1").stopping, "the view says it is stopping");
         });
-        let place = Place { root: root.clone(), db_file: m.dir.join("jagnar.db"), ..Default::default() };
+        let place = Place {
+            root: root.clone(),
+            db_file: m.dir.join("jagnar.db"),
+            ..Default::default()
+        };
         start(&m, &env, place);
         let run = m.runs.shared("p1").run().unwrap();
         assert_eq!(run.status, RunStatus::Stopped, "{}", run.message);
-        assert!(!Path::new(&root.join("2.txt")).exists(), "the step after the stop did not run");
+        assert!(
+            !Path::new(&root.join("2.txt")).exists(),
+            "the step after the stop did not run"
+        );
     }
 }

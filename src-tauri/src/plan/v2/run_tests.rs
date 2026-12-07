@@ -27,7 +27,13 @@ fn world() -> World {
 fn world_in(dir: tempfile::TempDir, root: PathBuf) -> World {
     let db = Db::open_in_memory().unwrap();
     let plan = db::plan_open(&db, "p1", "PLAN.md", "Test plan").unwrap().id;
-    World { _dir: dir, root, db, plan, env: FakeEnv::new() }
+    World {
+        _dir: dir,
+        root,
+        db,
+        plan,
+        env: FakeEnv::new(),
+    }
 }
 
 /// A step whose check is "<number>.txt contains `want`".
@@ -44,14 +50,24 @@ fn add_step(w: &World, number: &str, needs: &[&str], want: &str) -> Step {
         },
     )
     .unwrap();
-    db::check_add(&w.db, w.plan, Some(s.id), "file", &json!({"path": format!("{number}.txt"), "contains": want}))
-        .unwrap();
+    db::check_add(
+        &w.db,
+        w.plan,
+        Some(s.id),
+        "file",
+        &json!({"path": format!("{number}.txt"), "contains": want}),
+    )
+    .unwrap();
     s
 }
 
 /// The step the runner works on now.
 fn working(db: &Db, plan: i64) -> Step {
-    db::steps(db, plan).unwrap().into_iter().find(|s| s.status == Status::Working).expect("a step at work")
+    db::steps(db, plan)
+        .unwrap()
+        .into_iter()
+        .find(|s| s.status == Status::Working)
+        .expect("a step at work")
 }
 
 fn tools(db: &Db, root: &Path, step: &Step, call: &AgentCall) -> RunTools {
@@ -69,7 +85,10 @@ fn agent(w: &World, f: impl Fn(&Step, &AgentCall, &Path, &RunTools) + Send + Syn
     let (db, root, plan) = (w.db.clone(), w.root.clone(), w.plan);
     w.env.set_agent(move |call| {
         if call.mode == "plan" {
-            return AgentReply { cost: Some(0.0), ..Default::default() };
+            return AgentReply {
+                cost: Some(0.0),
+                ..Default::default()
+            };
         }
         let step = working(&db, plan);
         let t = tools(&db, &root, &step, call);
@@ -80,17 +99,31 @@ fn agent(w: &World, f: impl Fn(&Step, &AgentCall, &Path, &RunTools) + Send + Syn
 
 fn run(w: &World) -> RunReport {
     let controls = Controls::default();
-    let cfg = RunConfig::new(&w.root, &w.root.join("jagnar.db"), Path::new("/bin/jagnar"), RUN, "test-model");
+    let cfg = RunConfig::new(
+        &w.root,
+        &w.root.join("jagnar.db"),
+        Path::new("/bin/jagnar"),
+        RUN,
+        "test-model",
+    );
     run_plan(&w.db, w.plan, cfg, &w.env, &controls, &mut |_| {}).unwrap()
 }
 
 /// The step sessions' requests (the claims audit's read-only questions left out).
 fn step_requests(w: &World) -> Vec<crate::plan::env::TurnRequest> {
-    w.env.requests().into_iter().filter(|r| r.mode != "plan").collect()
+    w.env
+        .requests()
+        .into_iter()
+        .filter(|r| r.mode != "plan")
+        .collect()
 }
 
 fn events(w: &World, name: &str) -> Vec<db::Event> {
-    db::timeline_of_run(&w.db, RUN).unwrap().into_iter().filter(|e| e.event == name).collect()
+    db::timeline_of_run(&w.db, RUN)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.event == name)
+        .collect()
 }
 
 fn number_of(w: &World, step_id: Option<i64>) -> String {
@@ -110,8 +143,15 @@ fn a_three_step_plan_is_done_in_order_with_its_needs() {
     let report = run(&w);
 
     assert_eq!(report.status, "finished");
-    assert_eq!(report.done, vec!["1", "3", "2"], "step 2 waits for step 3, which it needs");
-    let done: Vec<String> = events(&w, "step_done").iter().map(|e| number_of(&w, e.step_id)).collect();
+    assert_eq!(
+        report.done,
+        vec!["1", "3", "2"],
+        "step 2 waits for step 3, which it needs"
+    );
+    let done: Vec<String> = events(&w, "step_done")
+        .iter()
+        .map(|e| number_of(&w, e.step_id))
+        .collect();
     assert_eq!(done, vec!["1", "3", "2"]);
     let skipped = events(&w, "step_skipped");
     assert_eq!(skipped.len(), 1);
@@ -133,17 +173,35 @@ fn a_three_step_plan_is_done_in_order_with_its_needs() {
     assert_eq!(reqs.len(), 3);
     for (r, s) in reqs.iter().zip([&s1, &s3, &s2]) {
         assert_eq!(r.session_id, None);
-        let (name, entry) = r.mcp_servers.iter().find(|(n, _)| n == tools::SERVER_NAME).expect("runner tools");
+        let (name, entry) = r
+            .mcp_servers
+            .iter()
+            .find(|(n, _)| n == tools::SERVER_NAME)
+            .expect("runner tools");
         assert_eq!(name, "jagnar-run");
-        let args: Vec<String> = entry["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap().to_string()).collect();
-        assert!(args.windows(2).any(|p| p[0] == "--step" && p[1] == s.id.to_string()));
-        assert!(args.windows(2).any(|p| p[0] == "--session" && p[1] == crate::agent::SESSION_ARG));
+        let args: Vec<String> = entry["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a.as_str().unwrap().to_string())
+            .collect();
+        assert!(
+            args.windows(2)
+                .any(|p| p[0] == "--step" && p[1] == s.id.to_string())
+        );
+        assert!(
+            args.windows(2)
+                .any(|p| p[0] == "--session" && p[1] == crate::agent::SESSION_ARG)
+        );
         assert!(r.prompt.contains("step_get") && r.prompt.contains("step_ready"));
     }
     // The plan's view shows them done.
     let view = std::fs::read_to_string(w.root.join("PLAN.md")).unwrap();
     assert!(view.contains("- [x] **2. Test step 2**"), "{view}");
-    assert_eq!(db::run_status(&w.db, RUN).unwrap().as_deref(), Some("finished"));
+    assert_eq!(
+        db::run_status(&w.db, RUN).unwrap().as_deref(),
+        Some("finished")
+    );
 }
 
 #[test]
@@ -168,12 +226,30 @@ fn a_failing_check_goes_back_to_the_same_session_and_then_passes() {
 
     let reqs = step_requests(&w);
     assert_eq!(reqs.len(), 2);
-    assert_eq!(reqs[1].session_id.as_deref(), Some(a[0].session_id.as_str()), "the follow-up is the same session");
-    assert!(reqs[1].prompt.contains("1.txt does not contain \"right\""), "{}", reqs[1].prompt);
-    assert!(reqs[1].prompt.contains("checks failed"), "{}", reqs[1].prompt);
+    assert_eq!(
+        reqs[1].session_id.as_deref(),
+        Some(a[0].session_id.as_str()),
+        "the follow-up is the same session"
+    );
+    assert!(
+        reqs[1].prompt.contains("1.txt does not contain \"right\""),
+        "{}",
+        reqs[1].prompt
+    );
+    assert!(
+        reqs[1].prompt.contains("checks failed"),
+        "{}",
+        reqs[1].prompt
+    );
     // The follow-up's server is told the real session id.
     let entry = &reqs[1].mcp_servers[0].1;
-    assert!(entry["args"].as_array().unwrap().iter().any(|x| x.as_str() == Some(a[0].session_id.as_str())));
+    assert!(
+        entry["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x.as_str() == Some(a[0].session_id.as_str()))
+    );
     let back = events(&w, "sent_back");
     assert_eq!(back.len(), 1);
     assert_eq!(back[0].data["session_id"], json!(a[0].session_id));
@@ -188,7 +264,11 @@ fn a_blocked_step_is_set_aside_and_the_next_independent_step_still_runs() {
     let s3 = add_step(&w, "3", &["1"], "done");
     agent(&w, |step, _, root, t| {
         if step.number == "1" {
-            t.run_tool("step_blocked", &json!({"kind": "secret", "need": "the mail server password"})).unwrap();
+            t.run_tool(
+                "step_blocked",
+                &json!({"kind": "secret", "need": "the mail server password"}),
+            )
+            .unwrap();
             return;
         }
         std::fs::write(root.join(format!("{}.txt", step.number)), "done\n").unwrap();
@@ -201,7 +281,13 @@ fn a_blocked_step_is_set_aside_and_the_next_independent_step_still_runs() {
     assert_eq!(report.set_aside.len(), 1);
     assert_eq!(report.set_aside[0].0, "1");
     assert!(report.set_aside[0].1.contains("the mail server password"));
-    assert_eq!(report.waiting, vec![("3".to_string(), "needs step 1, which is not done yet".to_string())]);
+    assert_eq!(
+        report.waiting,
+        vec![(
+            "3".to_string(),
+            "needs step 1, which is not done yet".to_string()
+        )]
+    );
     assert_eq!(db::step_get(&w.db, s1.id).unwrap().status, Status::SetAside);
     assert_eq!(db::step_get(&w.db, s2.id).unwrap().status, Status::Done);
     assert_eq!(db::step_get(&w.db, s3.id).unwrap().status, Status::Open);
@@ -218,7 +304,11 @@ fn a_secret_in_the_diff_fails_the_step_at_stage_c() {
     let s = add_step(&w, "1", &[], "done");
     agent(&w, |step, call, root, t| {
         std::fs::write(root.join(format!("{}.txt", step.number)), "done\n").unwrap();
-        let settings = if call.turn == 1 { "region = north\naws_key = AKIAQWERTYUIOPASDFGH\n" } else { "region = north\n" };
+        let settings = if call.turn == 1 {
+            "region = north\naws_key = AKIAQWERTYUIOPASDFGH\n"
+        } else {
+            "region = north\n"
+        };
         std::fs::write(root.join("settings.txt"), settings).unwrap();
         ready(t);
     });
@@ -226,15 +316,30 @@ fn a_secret_in_the_diff_fails_the_step_at_stage_c() {
 
     let found = events(&w, "secret_found");
     assert_eq!(found.len(), 1);
-    assert!(found[0].reason.contains("settings.txt:2"), "{}", found[0].reason);
-    assert!(!found[0].reason.contains("QWERTYUIOPASDFGH"), "the value is never shown");
+    assert!(
+        found[0].reason.contains("settings.txt:2"),
+        "{}",
+        found[0].reason
+    );
+    assert!(
+        !found[0].reason.contains("QWERTYUIOPASDFGH"),
+        "the value is never shown"
+    );
     let not_yet = events(&w, "not_yet");
     assert_eq!(not_yet[0].data["stage"], "secrets");
     // Stage c failed, so the whole-project compare (stage d) did not run for that attempt.
     let first_secret = found[0].id;
-    assert!(events(&w, "whole_project_passed").iter().all(|e| e.id > first_secret));
+    assert!(
+        events(&w, "whole_project_passed")
+            .iter()
+            .all(|e| e.id > first_secret)
+    );
     let reqs = step_requests(&w);
-    assert!(reqs[1].prompt.contains("settings.txt:2 (AWS access key)"), "{}", reqs[1].prompt);
+    assert!(
+        reqs[1].prompt.contains("settings.txt:2 (AWS access key)"),
+        "{}",
+        reqs[1].prompt
+    );
     assert!(!reqs[1].prompt.contains("QWERTYUIOPASDFGH"));
     // Taken out in the same session: done.
     assert_eq!(report.done, vec!["1"]);
@@ -254,8 +359,8 @@ fn the_setting_is_off_by_default() {
 // waits, the waiting run that holds no agent, pause after each step, the return point, copy-first and costs.
 // ---------------------------------------------------------------------------------------------------------------
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The agent as `agent()` has it, except that `early` may end a turn first with its own reply (an error end).
 fn agent_or(
@@ -266,7 +371,10 @@ fn agent_or(
     let (db, root, plan) = (w.db.clone(), w.root.clone(), w.plan);
     w.env.set_agent(move |call| {
         if call.mode == "plan" {
-            return AgentReply { cost: Some(0.0), ..Default::default() };
+            return AgentReply {
+                cost: Some(0.0),
+                ..Default::default()
+            };
         }
         let step = working(&db, plan);
         if let Some(r) = early(&step, call) {
@@ -291,14 +399,29 @@ fn overloaded() -> AgentReply {
     }
 }
 
-fn run_as(w: &World, run_id: &str, controls: &Controls, tune: impl FnOnce(&mut RunConfig)) -> RunReport {
-    let mut cfg = RunConfig::new(&w.root, &w.root.join("jagnar.db"), Path::new("/bin/jagnar"), run_id, "test-model");
+fn run_as(
+    w: &World,
+    run_id: &str,
+    controls: &Controls,
+    tune: impl FnOnce(&mut RunConfig),
+) -> RunReport {
+    let mut cfg = RunConfig::new(
+        &w.root,
+        &w.root.join("jagnar.db"),
+        Path::new("/bin/jagnar"),
+        run_id,
+        "test-model",
+    );
     tune(&mut cfg);
     run_plan(&w.db, w.plan, cfg, &w.env, controls, &mut |_| {}).unwrap()
 }
 
 fn outcomes(w: &World, step: &Step) -> Vec<String> {
-    db::attempts(&w.db, step.id).unwrap().into_iter().map(|a| a.outcome).collect()
+    db::attempts(&w.db, step.id)
+        .unwrap()
+        .into_iter()
+        .map(|a| a.outcome)
+        .collect()
 }
 
 #[test]
@@ -320,7 +443,10 @@ fn v2_a_usage_limit_waits_for_the_reset_and_the_step_is_tried_again() {
         },
         move |step, call, root, t| {
             // The first turn's session was closed while the run waited, and the clock stands at the reset.
-            seen.store(call.env.stopped().iter().any(|id| id == call.session_id), Ordering::SeqCst);
+            seen.store(
+                call.env.stopped().iter().any(|id| id == call.session_id),
+                Ordering::SeqCst,
+            );
             work_file(step, call, root, t);
         },
     );
@@ -330,17 +456,32 @@ fn v2_a_usage_limit_waits_for_the_reset_and_the_step_is_tried_again() {
     let reqs = step_requests(&w);
     assert_eq!(reqs.len(), 2);
     assert_eq!(reqs[0].prompt, reqs[1].prompt, "the same prompt goes again");
-    assert!(w.env.now_ms() - started >= 14 * 3_600_000, "waited {} ms", w.env.now_ms() - started);
+    assert!(
+        w.env.now_ms() - started >= 14 * 3_600_000,
+        "waited {} ms",
+        w.env.now_ms() - started
+    );
     // The limit is no failed try: it is a wait, then the step is done.
     assert_eq!(outcomes(&w, &s), vec!["waited", "done"]);
     assert_eq!(events(&w, "limit_wait").len(), 1);
     assert_eq!(events(&w, "limit_over").len(), 1);
     assert!(events(&w, "step_set_aside").is_empty());
-    assert!(closed_while_waiting.load(Ordering::SeqCst), "no agent stays open while the run waits");
+    assert!(
+        closed_while_waiting.load(Ordering::SeqCst),
+        "no agent stays open while the run waits"
+    );
     // Costs: the wait's cost counts, the sums are right (0.1 for the limit turn, 0.01 for the next).
     let attempts = db::attempts(&w.db, s.id).unwrap();
-    assert!((attempts[0].cost - 0.1).abs() < 1e-9, "{:?}", attempts[0].cost);
-    assert!((attempts[1].cost - 0.01).abs() < 1e-9, "{:?}", attempts[1].cost);
+    assert!(
+        (attempts[0].cost - 0.1).abs() < 1e-9,
+        "{:?}",
+        attempts[0].cost
+    );
+    assert!(
+        (attempts[1].cost - 0.01).abs() < 1e-9,
+        "{:?}",
+        attempts[1].cost
+    );
     assert!((report.cost_usd - 0.11).abs() < 1e-9, "{}", report.cost_usd);
 }
 
@@ -351,7 +492,11 @@ fn v2_a_provider_outage_is_no_failure_the_run_waits_says_so_once_and_goes_on() {
     let s2 = add_step(&w, "2", &[], "done");
     let started = w.env.now_ms();
     // Step 1's first two tries meet the provider down.
-    agent_or(&w, |step, c| (step.number == "1" && c.env.prompts().len() <= 2).then(overloaded), work_file);
+    agent_or(
+        &w,
+        |step, c| (step.number == "1" && c.env.prompts().len() <= 2).then(overloaded),
+        work_file,
+    );
     let report = run(&w);
 
     assert_eq!(report.status, "finished", "{report:?}");
@@ -361,11 +506,16 @@ fn v2_a_provider_outage_is_no_failure_the_run_waits_says_so_once_and_goes_on() {
     assert_eq!(outcomes(&w, &s2), vec!["done"]);
     let said = events(&w, "outage_wait");
     assert_eq!(said.len(), 1, "said once");
-    assert_eq!(said[0].reason, "The model provider is not answering: the run waits and goes on by itself when it is back.");
+    assert_eq!(
+        said[0].reason,
+        "The model provider is not answering: the run waits and goes on by itself when it is back."
+    );
     let waits = events(&w, "outage_waited");
     assert_eq!(waits.len(), 2, "{waits:?}");
     assert!(
-        waits[0].reason.starts_with("waited, then went on: the model provider is not answering (API Error: 529"),
+        waits[0].reason.starts_with(
+            "waited, then went on: the model provider is not answering (API Error: 529"
+        ),
         "{}",
         waits[0].reason
     );
@@ -381,15 +531,32 @@ fn v2_a_proxy_that_does_not_answer_holds_the_try_until_it_is_back() {
     *w.env.proxy.lock().unwrap() = Some("http://127.0.0.1:8787".into());
     // Down when the outage is read and at the first look, then back.
     *w.env.up.lock().unwrap() = vec![false, false, true];
-    agent_or(&w, |_, c| (c.env.prompts().len() == 1).then(overloaded), work_file);
+    agent_or(
+        &w,
+        |_, c| (c.env.prompts().len() == 1).then(overloaded),
+        work_file,
+    );
     let report = run(&w);
 
     assert_eq!(report.status, "finished", "{report:?}");
     assert_eq!(outcomes(&w, &s), vec!["waited", "done"]);
     let said = events(&w, "outage_wait");
     assert_eq!(said.len(), 1);
-    assert!(said[0].reason.starts_with("The proxy at 127.0.0.1:8787 is not answering"), "{}", said[0].reason);
-    assert!(w.env.calls().iter().filter(|c| *c == "health_probe").count() >= 3);
+    assert!(
+        said[0]
+            .reason
+            .starts_with("The proxy at 127.0.0.1:8787 is not answering"),
+        "{}",
+        said[0].reason
+    );
+    assert!(
+        w.env
+            .calls()
+            .iter()
+            .filter(|c| *c == "health_probe")
+            .count()
+            >= 3
+    );
 }
 
 #[test]
@@ -397,11 +564,19 @@ fn v2_an_outage_that_never_goes_away_sets_the_step_aside_and_the_run_goes_on() {
     let w = world();
     let s1 = add_step(&w, "1", &[], "done");
     let s2 = add_step(&w, "2", &[], "done");
-    agent_or(&w, |step, _| (step.number == "1").then(overloaded), work_file);
+    agent_or(
+        &w,
+        |step, _| (step.number == "1").then(overloaded),
+        work_file,
+    );
     let report = run(&w);
 
     assert_eq!(db::step_get(&w.db, s1.id).unwrap().status, Status::SetAside);
-    assert!(report.set_aside[0].1.contains("kept failing for 3 hours"), "{:?}", report.set_aside);
+    assert!(
+        report.set_aside[0].1.contains("kept failing for 3 hours"),
+        "{:?}",
+        report.set_aside
+    );
     assert_eq!(db::step_get(&w.db, s2.id).unwrap().status, Status::Done);
     assert!(outcomes(&w, &s1).iter().all(|o| o == "waited"));
 }
@@ -413,7 +588,11 @@ fn v2_a_run_that_only_waits_for_the_owner_keeps_no_agent_open() {
     let s2 = add_step(&w, "2", &[], "done");
     agent(&w, |step, _, root, t| {
         if step.number == "1" {
-            t.run_tool("step_blocked", &json!({"kind": "secret", "need": "the mail server password"})).unwrap();
+            t.run_tool(
+                "step_blocked",
+                &json!({"kind": "secret", "need": "the mail server password"}),
+            )
+            .unwrap();
         } else {
             std::fs::write(root.join("2.txt"), "done\n").unwrap();
             ready(t);
@@ -430,7 +609,10 @@ fn v2_a_run_that_only_waits_for_the_owner_keeps_no_agent_open() {
         .map(|a| a.session_id)
         .filter(|id| !id.is_empty() && !stopped.contains(id))
         .collect();
-    assert!(open.is_empty(), "sessions left open while the run waited: {open:?}");
+    assert!(
+        open.is_empty(),
+        "sessions left open while the run waited: {open:?}"
+    );
     assert!(!stopped.is_empty());
 }
 
@@ -440,18 +622,28 @@ fn v2_pause_after_each_step_stops_after_a_whole_step_and_the_next_run_goes_on_fr
     let s1 = add_step(&w, "1", &[], "done");
     let s2 = add_step(&w, "2", &[], "done");
     agent(&w, work_file_ref);
-    let first = run_as(&w, "run-pause-1", &Controls::default(), |c| c.pause = Some(PauseMode::Step));
+    let first = run_as(&w, "run-pause-1", &Controls::default(), |c| {
+        c.pause = Some(PauseMode::Step)
+    });
 
     assert_eq!(first.status, "stopped");
     assert_eq!(first.done, vec!["1"]);
-    assert!(first.message.contains("Paused after step 1"), "{}", first.message);
+    assert!(
+        first.message.contains("Paused after step 1"),
+        "{}",
+        first.message
+    );
     assert_eq!(db::step_get(&w.db, s1.id).unwrap().status, Status::Done);
     assert_eq!(db::step_get(&w.db, s2.id).unwrap().status, Status::Open);
     assert!(!w.root.join("2.txt").exists());
 
     let second = run_as(&w, "run-pause-2", &Controls::default(), |_| {});
     assert_eq!(second.status, "finished", "{second:?}");
-    assert_eq!(second.done, vec!["2"], "goes on from the next step; step 1 is not done again");
+    assert_eq!(
+        second.done,
+        vec!["2"],
+        "goes on from the next step; step 1 is not done again"
+    );
     assert_eq!(db::step_get(&w.db, s2.id).unwrap().status, Status::Done);
     assert_eq!(db::attempts(&w.db, s1.id).unwrap().len(), 1);
 }
@@ -466,7 +658,9 @@ fn v2_the_last_step_does_not_pause_the_run_and_an_owner_pause_stops_after_a_whol
     add_step(&w, "1", &[], "done");
     agent(&w, work_file_ref);
     // Set to pause after every step, the one step left is the last: the run ends finished.
-    let r = run_as(&w, "run-pause-last", &Controls::default(), |c| c.pause = Some(PauseMode::Step));
+    let r = run_as(&w, "run-pause-last", &Controls::default(), |c| {
+        c.pause = Some(PauseMode::Step)
+    });
     assert_eq!(r.status, "finished");
 
     // The owner's Pause (set before the step ends) is honoured after the whole step, and cleared.
@@ -493,19 +687,37 @@ fn v2_the_last_step_does_not_pause_the_run_and_an_owner_pause_stops_after_a_whol
 #[test]
 fn v2_waits_end_when_the_owner_stops_or_pauses_and_a_wait_without_either_runs_to_its_moment() {
     let w = world();
-    let setup = TurnSetup { provider: "claude-code".into(), ..Default::default() };
+    let setup = TurnSetup {
+        provider: "claude-code".into(),
+        ..Default::default()
+    };
     let now = w.env.now_ms();
     let stop = Controls::default();
     stop.stop();
-    assert_eq!(kept::wait_until(&w.env, &stop, now + 3_600_000), Waited::Stopped);
+    assert_eq!(
+        kept::wait_until(&w.env, &stop, now + 3_600_000),
+        Waited::Stopped
+    );
     let pause = Controls::default();
     pause.pause();
-    assert_eq!(kept::wait_until(&w.env, &pause, now + 3_600_000), Waited::Paused);
+    assert_eq!(
+        kept::wait_until(&w.env, &pause, now + 3_600_000),
+        Waited::Paused
+    );
     let down = crate::plan::health::Down::Provider("API Error: 529".into());
-    assert_eq!(kept::wait_healthy(&w.env, &pause, &setup, &down, 1).0, Waited::Paused);
-    assert_eq!(kept::wait_healthy(&w.env, &stop, &setup, &down, 1).0, Waited::Stopped);
+    assert_eq!(
+        kept::wait_healthy(&w.env, &pause, &setup, &down, 1).0,
+        Waited::Paused
+    );
+    assert_eq!(
+        kept::wait_healthy(&w.env, &stop, &setup, &down, 1).0,
+        Waited::Stopped
+    );
     let free = Controls::default();
-    assert_eq!(kept::wait_until(&w.env, &free, w.env.now_ms() + 60_000), Waited::Back);
+    assert_eq!(
+        kept::wait_until(&w.env, &free, w.env.now_ms() + 60_000),
+        Waited::Back
+    );
     let (how, minutes) = kept::wait_healthy(&w.env, &free, &setup, &down, 2);
     assert_eq!((how, minutes), (Waited::Back, 2));
 }
@@ -519,15 +731,34 @@ fn v2_every_run_keeps_a_return_point_before_its_first_step_and_closes_it_at_the_
 
     assert_eq!(report.status, "finished");
     let calls = w.env.calls();
-    let saved = calls.iter().position(|c| c.starts_with("return_point_save ")).unwrap_or_else(|| panic!("{calls:?}"));
-    let first_turn = calls.iter().position(|c| c == "agent_start").unwrap_or(usize::MAX);
-    assert!(saved < first_turn, "saved before any agent works: {calls:?}");
-    let closed = calls.iter().rposition(|c| c == "return_point_close").expect("closed when the run ends");
+    let saved = calls
+        .iter()
+        .position(|c| c.starts_with("return_point_save "))
+        .unwrap_or_else(|| panic!("{calls:?}"));
+    let first_turn = calls
+        .iter()
+        .position(|c| c == "agent_start")
+        .unwrap_or(usize::MAX);
+    assert!(
+        saved < first_turn,
+        "saved before any agent works: {calls:?}"
+    );
+    let closed = calls
+        .iter()
+        .rposition(|c| c == "return_point_close")
+        .expect("closed when the run ends");
     assert!(closed > saved);
     let line = &events(&w, "return_point")[0];
-    assert!(line.reason.contains("Rewind to before this run"), "{}", line.reason);
+    assert!(
+        line.reason.contains("Rewind to before this run"),
+        "{}",
+        line.reason
+    );
     assert_eq!(line.data["saved"], true);
-    assert!(line.id < events(&w, "clean_start")[0].id, "before the clean start and the first step");
+    assert!(
+        line.id < events(&w, "clean_start")[0].id,
+        "before the clean start and the first step"
+    );
 }
 
 #[test]
@@ -541,22 +772,41 @@ fn v2_a_copy_first_run_works_on_the_copy_and_applies_it_when_every_step_is_done(
     let w = world_in(holder, PathBuf::from(&st.copy));
     add_step(&w, "1", &[], "done");
     agent(&w, work_file_ref);
-    let report = run_as(&w, "run-copy-1", &Controls::default(), |c| c.copy_id = Some(copy_id.clone()));
+    let report = run_as(&w, "run-copy-1", &Controls::default(), |c| {
+        c.copy_id = Some(copy_id.clone())
+    });
 
     assert_eq!(report.status, "finished", "{report:?}");
     // The step worked in the copy; the real project is untouched until the end.
     assert!(w.root.join("1.txt").exists());
     assert!(!real.join("1.txt").exists());
-    assert_eq!(events(&w, "copy_first").len(), 0, "the run id differs: events are by run");
-    let said: Vec<_> = db::timeline_of_run(&w.db, "run-copy-1").unwrap().into_iter().filter(|e| e.event == "copy_first").collect();
+    assert_eq!(
+        events(&w, "copy_first").len(),
+        0,
+        "the run id differs: events are by run"
+    );
+    let said: Vec<_> = db::timeline_of_run(&w.db, "run-copy-1")
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.event == "copy_first")
+        .collect();
     assert_eq!(said.len(), 1);
-    assert!(db::facts(&w.db, w.plan).unwrap().iter().any(|f| f.text.contains("copy")), "every step is told about the copy");
+    assert!(
+        db::facts(&w.db, w.plan)
+            .unwrap()
+            .iter()
+            .any(|f| f.text.contains("copy")),
+        "every step is told about the copy"
+    );
     // The caller ends it: every step done, so the copy is applied and removed.
     assert!(kept::every_step_done(&w.db, w.plan).unwrap());
     let said = kept::copy_first_end(&copy_id, &real, "run-copy-1", true).unwrap();
     assert!(said.starts_with("Applied"), "{said}");
     assert!(real.join("1.txt").exists());
-    assert!(!std::path::Path::new(&st.copy).exists(), "the copy is removed");
+    assert!(
+        !std::path::Path::new(&st.copy).exists(),
+        "the copy is removed"
+    );
 }
 
 #[test]
@@ -572,12 +822,18 @@ fn v2_a_copy_first_run_with_steps_left_goes_on_in_the_same_copy() {
     let s2 = add_step(&w, "2", &[], "done");
     agent(&w, |step, call, root, t| {
         if step.number == "2" {
-            t.run_tool("step_blocked", &json!({"kind": "secret", "need": "the mail server password"})).unwrap();
+            t.run_tool(
+                "step_blocked",
+                &json!({"kind": "secret", "need": "the mail server password"}),
+            )
+            .unwrap();
         } else {
             work_file(step, call, root, t);
         }
     });
-    let report = run_as(&w, "run-copy-a", &Controls::default(), |c| c.copy_id = Some(copy_id.clone()));
+    let report = run_as(&w, "run-copy-a", &Controls::default(), |c| {
+        c.copy_id = Some(copy_id.clone())
+    });
     assert_eq!(report.status, "waiting", "{report:?}");
     // A blocked step is left: the copy is kept, the project is not changed.
     assert!(!kept::every_step_done(&w.db, w.plan).unwrap());
@@ -586,18 +842,31 @@ fn v2_a_copy_first_run_with_steps_left_goes_on_in_the_same_copy() {
     assert!(!real.join("1.txt").exists());
 
     // The next run goes on in that same copy (never a new one, never the real project), where step 1 is already done.
-    let going_on = kept::copy_going_on(&copy_id, &real).expect("the unfinished copy is taken again");
+    let going_on =
+        kept::copy_going_on(&copy_id, &real).expect("the unfinished copy is taken again");
     assert_eq!(going_on.copy, st.copy);
     assert_eq!(PathBuf::from(&going_on.copy), w.root);
     db::step_set_status(&w.db, s2.id, Status::Open).unwrap();
     agent(&w, work_file_ref);
-    let again = run_as(&w, "run-copy-b", &Controls::default(), |c| c.copy_id = Some(copy_id.clone()));
+    let again = run_as(&w, "run-copy-b", &Controls::default(), |c| {
+        c.copy_id = Some(copy_id.clone())
+    });
     assert_eq!(again.status, "finished", "{again:?}");
     assert_eq!(again.done, vec!["2"]);
     // The copy's note is in the facts once, not once per run.
-    let notes = db::facts(&w.db, w.plan).unwrap().into_iter().filter(|f| f.text.contains("copy")).count();
+    let notes = db::facts(&w.db, w.plan)
+        .unwrap()
+        .into_iter()
+        .filter(|f| f.text.contains("copy"))
+        .count();
     assert_eq!(notes, 1);
-    let said = kept::copy_first_end(&copy_id, &real, "run-copy-b", kept::every_step_done(&w.db, w.plan).unwrap()).unwrap();
+    let said = kept::copy_first_end(
+        &copy_id,
+        &real,
+        "run-copy-b",
+        kept::every_step_done(&w.db, w.plan).unwrap(),
+    )
+    .unwrap();
     assert!(said.starts_with("Applied"), "{said}");
     assert!(real.join("1.txt").exists() && real.join("2.txt").exists());
 }
@@ -621,7 +890,10 @@ fn v2_costs_of_every_try_add_up_in_the_report() {
     let a = db::attempts(&w.db, s.id).unwrap();
     assert_eq!(a.len(), 2);
     // The session's cost is a running total (0.01 a turn here); each attempt keeps its own share.
-    assert!((a[0].cost - 0.01).abs() < 1e-9 && (a[1].cost - 0.01).abs() < 1e-9, "{a:?}");
+    assert!(
+        (a[0].cost - 0.01).abs() < 1e-9 && (a[1].cost - 0.01).abs() < 1e-9,
+        "{a:?}"
+    );
     assert!((report.cost_usd - 0.02).abs() < 1e-9, "{}", report.cost_usd);
     let ended = &events(&w, "run_ended")[0];
     assert!((ended.data["cost_usd"].as_f64().unwrap() - 0.02).abs() < 1e-9);
@@ -634,23 +906,45 @@ impl super::super::report::Forge for NoForge {
     fn github(&self, _root: &Path) -> Result<String, String> {
         Err("this test project has no GitHub remote".into())
     }
-    fn open_pr(&self, _root: &Path, _pr: &super::super::report::PullRequest) -> Result<String, String> {
+    fn open_pr(
+        &self,
+        _root: &Path,
+        _pr: &super::super::report::PullRequest,
+    ) -> Result<String, String> {
         Err("no PR in tests".into())
     }
 }
 
 #[test]
-fn v2_the_plans_own_checks_run_again_at_the_end_with_their_results_in_the_timeline_and_the_report() {
+fn v2_the_plans_own_checks_run_again_at_the_end_with_their_results_in_the_timeline_and_the_report()
+{
     let w = world();
     add_step(&w, "1", &[], "done");
-    db::check_add(&w.db, w.plan, None, "file", &json!({"text": "file `1.txt` exists", "path": "1.txt", "exists": true})).unwrap();
-    db::check_add(&w.db, w.plan, None, "file", &json!({"text": "file `missing.txt` exists", "path": "missing.txt", "exists": true}))
-        .unwrap();
+    db::check_add(
+        &w.db,
+        w.plan,
+        None,
+        "file",
+        &json!({"text": "file `1.txt` exists", "path": "1.txt", "exists": true}),
+    )
+    .unwrap();
+    db::check_add(
+        &w.db,
+        w.plan,
+        None,
+        "file",
+        &json!({"text": "file `missing.txt` exists", "path": "missing.txt", "exists": true}),
+    )
+    .unwrap();
     agent(&w, work_file_ref);
     let report = run(&w);
 
     assert_eq!(report.status, "finished");
-    assert_eq!(report.plan_checks, Some(false), "one of the plan's own checks fails");
+    assert_eq!(
+        report.plan_checks,
+        Some(false),
+        "one of the plan's own checks fails"
+    );
     let line = &events(&w, PLAN_CHECKS_EVENT)[0];
     assert_eq!(line.data["ok"], false);
     assert!(line.reason.contains("missing.txt"), "{}", line.reason);
@@ -661,10 +955,15 @@ fn v2_the_plans_own_checks_run_again_at_the_end_with_their_results_in_the_timeli
         .map(|e| e.event)
         .collect();
     assert_eq!(plan_level, vec!["check_passed", "check_failed"]);
-    assert!(line.id < events(&w, "run_ended")[0].id, "run before the run's end line");
+    assert!(
+        line.id < events(&w, "run_ended")[0].id,
+        "run before the run's end line"
+    );
     assert_eq!(events(&w, "run_ended")[0].data["plan_checks"], false);
 
-    let r = super::super::report::report(&w.db, w.plan, Some(RUN), &w.root, &NoForge).unwrap().unwrap();
+    let r = super::super::report::report(&w.db, w.plan, Some(RUN), &w.root, &NoForge)
+        .unwrap()
+        .unwrap();
     let results: Vec<&str> = r.plan_checks.iter().map(|c| c.result.as_str()).collect();
     assert_eq!(results, vec!["passed", "failed"]);
     assert_eq!(r.risk.level, "high", "{:?}", r.risk.reasons);
@@ -687,7 +986,10 @@ fn v2_a_plan_with_no_checks_of_its_own_or_a_stopped_run_runs_none_at_the_end() {
     stop.stop();
     let report = run_as(&w, RUN, &stop, |_| {});
     assert_eq!(report.status, "stopped");
-    assert_eq!(report.plan_checks, None, "the owner stopped it: nothing more is run");
+    assert_eq!(
+        report.plan_checks, None,
+        "the owner stopped it: nothing more is run"
+    );
     assert!(events(&w, PLAN_CHECKS_EVENT).is_empty());
 }
 
@@ -699,13 +1001,33 @@ fn v2_the_retro_starts_when_the_run_ends_and_the_report_window_then_asks_no_mode
     let report = run(&w);
     assert_eq!(report.status, "finished");
 
-    let retro = super::super::retro::load(&w.db, RUN).unwrap().expect("the run had its retro");
+    let retro = super::super::retro::load(&w.db, RUN)
+        .unwrap()
+        .expect("the run had its retro");
     assert_eq!(events(&w, super::super::retro::RETRO_EVENT).len(), 1);
-    let asked = w.env.requests().into_iter().filter(|r| r.title.as_deref() == Some(super::super::retro::TITLE)).count();
+    let asked = w
+        .env
+        .requests()
+        .into_iter()
+        .filter(|r| r.title.as_deref() == Some(super::super::retro::TITLE))
+        .count();
     assert_eq!(asked, 1, "the small model was asked once, by the run");
     // The window's retro finds it done: no prompt, and running it again writes nothing.
-    assert_eq!(super::super::retro::window_prompt(&w.db, w.plan, RUN, &w.root).unwrap(), None);
-    let again = super::super::retro::run(&w.db, &w.db, w.plan, RUN, &w.root, &w.root.join("T.md"), None, "the window").unwrap();
+    assert_eq!(
+        super::super::retro::window_prompt(&w.db, w.plan, RUN, &w.root).unwrap(),
+        None
+    );
+    let again = super::super::retro::run(
+        &w.db,
+        &w.db,
+        w.plan,
+        RUN,
+        &w.root,
+        &w.root.join("T.md"),
+        None,
+        "the window",
+    )
+    .unwrap();
     assert_eq!(again.event_id, retro.event_id);
     assert_eq!(events(&w, super::super::retro::RETRO_EVENT).len(), 1);
 }

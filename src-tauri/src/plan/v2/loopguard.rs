@@ -21,7 +21,7 @@ use super::run::Verdict;
 use crate::plan::turn::TurnSetup;
 use crate::store::Db;
 use regex::Regex;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
@@ -47,14 +47,21 @@ pub struct Failure {
     pub files: Vec<String>,
 }
 
-static TEST_COUNT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r", \d+ tests ran, \d+ failed$").unwrap());
+static TEST_COUNT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r", \d+ tests ran, \d+ failed$").unwrap());
 static ERROR_LINE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)error|fail|panic|assert|expected|not found|does not|doesn't|cannot|can't|denied|refused|exception|traceback|undefined|missing|no such").unwrap()
 });
-static TEMP_PATH: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(/private)?/(tmp|var/folders)/\S*|[A-Za-z]:\\Users\\[^\\\s]+\\AppData\\Local\\Temp\\\S*").unwrap());
-static HEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"0x[0-9a-fA-F]+|\b[0-9a-f]{8,}\b").unwrap());
-static TIME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b\d+(\.\d+)?\s?(ms|µs|us|ns|s|sec|secs|seconds)\b").unwrap());
+static TEMP_PATH: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(/private)?/(tmp|var/folders)/\S*|[A-Za-z]:\\Users\\[^\\\s]+\\AppData\\Local\\Temp\\\S*",
+    )
+    .unwrap()
+});
+static HEX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"0x[0-9a-fA-F]+|\b[0-9a-f]{8,}\b").unwrap());
+static TIME: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\b\d+(\.\d+)?\s?(ms|µs|us|ns|s|sec|secs|seconds)\b").unwrap());
 static LINE_COL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r":\d+(:\d+)?\b").unwrap());
 static SPACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").unwrap());
 
@@ -90,10 +97,20 @@ impl Failure {
             }
         } else {
             checks.push(stage.clone());
-            first_error = v.failures.first().and_then(|f| f.lines().next()).unwrap_or("").to_string();
+            first_error = v
+                .failures
+                .first()
+                .and_then(|f| f.lines().next())
+                .unwrap_or("")
+                .to_string();
         }
         let files: BTreeSet<String> = changes.iter().map(|c| c.path.clone()).collect();
-        Failure { stage, checks, first_error: normalise(&first_error), files: files.into_iter().collect() }
+        Failure {
+            stage,
+            checks,
+            first_error: normalise(&first_error),
+            files: files.into_iter().collect(),
+        }
     }
 
     /// The failures without the files: two tries with the same key fail the same way.
@@ -147,22 +164,56 @@ pub fn seen(db: &Db, step: &Step) -> Res<Vec<Seen>> {
 /// number of the step's checks passing after it, of `total`.
 pub fn compare(f: &Failure, passing: i64, total: i64, earlier: &[Seen]) -> (bool, String) {
     let Some(prev) = earlier.last() else {
-        return (true, "the first failed try: its failures go back to the same session".into());
+        return (
+            true,
+            "the first failed try: its failures go back to the same session".into(),
+        );
     };
     if passing > prev.passing {
-        return (true, format!("progress: {}/{total} → {passing}/{total} checks pass", prev.passing));
+        return (
+            true,
+            format!(
+                "progress: {}/{total} → {passing}/{total} checks pass",
+                prev.passing
+            ),
+        );
     }
     let fp = f.fingerprint();
     if let Some(same) = earlier.iter().find(|s| s.fingerprint == fp) {
-        return (false, format!("the same failure as try {} again (fingerprint {}): going in circles", same.try_no, short(&fp)));
+        return (
+            false,
+            format!(
+                "the same failure as try {} again (fingerprint {}): going in circles",
+                same.try_no,
+                short(&fp)
+            ),
+        );
     }
     if passing < prev.passing {
-        return (false, format!("fewer checks pass: {}/{total} → {passing}/{total}", prev.passing));
+        return (
+            false,
+            format!(
+                "fewer checks pass: {}/{total} → {passing}/{total}",
+                prev.passing
+            ),
+        );
     }
     if f.key() == prev.key {
-        return (false, format!("no progress: {passing}/{total} checks pass as before, with the same failure ({})", f.first_error));
+        return (
+            false,
+            format!(
+                "no progress: {passing}/{total} checks pass as before, with the same failure ({})",
+                f.first_error
+            ),
+        );
     }
-    (true, format!("the failure changed ({}): back to the same session", f.first_error))
+    (
+        true,
+        format!(
+            "the failure changed ({}): back to the same session",
+            f.first_error
+        ),
+    )
 }
 
 /// The loop guard's verdict on a failed try.
@@ -202,7 +253,11 @@ pub fn judge(
             "passing": passing, "total": total, "moving": moving, "why": why,
         }),
     )?;
-    Ok(Judgement { fingerprint, moving, why })
+    Ok(Judgement {
+        fingerprint,
+        moving,
+        why,
+    })
 }
 
 /// A failed try in the tried list: the approach its session named (empty when none was named), why it failed and its
@@ -217,8 +272,16 @@ pub struct Tried {
 impl Tried {
     /// One line: `approach "…": checks failed: … [fingerprint …]`.
     pub fn line(&self) -> String {
-        let named = if self.approach.is_empty() { String::new() } else { format!("approach \"{}\": ", self.approach) };
-        format!("{named}{} [fingerprint {}]", self.why, short(&self.fingerprint))
+        let named = if self.approach.is_empty() {
+            String::new()
+        } else {
+            format!("approach \"{}\": ", self.approach)
+        };
+        format!(
+            "{named}{} [fingerprint {}]",
+            self.why,
+            short(&self.fingerprint)
+        )
     }
 }
 
@@ -229,7 +292,11 @@ pub fn tried(db: &Db, step: &Step) -> Res<Vec<Tried>> {
     Ok(seen(db, step)?
         .into_iter()
         .map(|s| Tried {
-            approach: attempts.iter().find(|a| a.id == s.attempt_id).map(|a| a.approach.clone()).unwrap_or_default(),
+            approach: attempts
+                .iter()
+                .find(|a| a.id == s.attempt_id)
+                .map(|a| a.approach.clone())
+                .unwrap_or_default(),
             why: format!("{} failed: {}", s.stage, s.first_error),
             fingerprint: s.fingerprint,
         })
@@ -240,7 +307,10 @@ pub fn tried(db: &Db, step: &Step) -> Res<Vec<Tried>> {
 /// each), then each line of every handover's Tried and failed (the agents' own words).
 pub fn approaches(db: &Db, step: &Step) -> Res<Vec<(String, String)>> {
     let mut out: Vec<(String, String)> = Vec::new();
-    for t in tried(db, step)?.into_iter().filter(|t| !t.approach.is_empty()) {
+    for t in tried(db, step)?
+        .into_iter()
+        .filter(|t| !t.approach.is_empty())
+    {
         match out.iter_mut().find(|(a, _)| *a == t.approach) {
             Some(known) => known.1 = t.why,
             None => out.push((t.approach, t.why)),
@@ -258,15 +328,49 @@ pub fn approaches(db: &Db, step: &Step) -> Res<Vec<(String, String)>> {
 }
 
 const FILLER: &[&str] = &[
-    "the", "and", "with", "for", "from", "into", "onto", "that", "this", "then", "than", "again", "instead", "use",
-    "using", "try", "trying", "tried", "way", "approach", "new", "different", "other", "another", "same", "once", "more",
-    "now", "just", "also", "its", "it's", "all", "out",
+    "the",
+    "and",
+    "with",
+    "for",
+    "from",
+    "into",
+    "onto",
+    "that",
+    "this",
+    "then",
+    "than",
+    "again",
+    "instead",
+    "use",
+    "using",
+    "try",
+    "trying",
+    "tried",
+    "way",
+    "approach",
+    "new",
+    "different",
+    "other",
+    "another",
+    "same",
+    "once",
+    "more",
+    "now",
+    "just",
+    "also",
+    "its",
+    "it's",
+    "all",
+    "out",
 ];
 
 /// The approach part of a tried line ("approach: why it failed" keeps "approach").
 fn approach_part(text: &str) -> &str {
     let t = text.trim();
-    let cut = [": ", " because ", " — ", " - ", " but "].iter().filter_map(|s| t.find(s)).min();
+    let cut = [": ", " because ", " — ", " - ", " but "]
+        .iter()
+        .filter_map(|s| t.find(s))
+        .min();
     match cut {
         Some(i) if !t[..i].trim().is_empty() => t[..i].trim(),
         _ => t,
@@ -296,7 +400,10 @@ fn words(text: &str) -> BTreeSet<String> {
 pub fn same_approach(new: &str, tried: &str) -> bool {
     let (a, b) = (words(approach_part(new)), words(approach_part(tried)));
     if a.is_empty() || b.is_empty() {
-        let (x, y) = (approach_part(new).trim().to_lowercase(), approach_part(tried).trim().to_lowercase());
+        let (x, y) = (
+            approach_part(new).trim().to_lowercase(),
+            approach_part(tried).trim().to_lowercase(),
+        );
         return !x.is_empty() && x == y;
     }
     let shared = a.intersection(&b).count();
@@ -306,18 +413,24 @@ pub fn same_approach(new: &str, tried: &str) -> bool {
 
 /// The tried approach a named one repeats (and why it failed), or None when it is new.
 pub fn refusal(db: &Db, step: &Step, approach: &str) -> Res<Option<(String, String)>> {
-    Ok(approaches(db, step)?.into_iter().find(|(a, _)| same_approach(approach, a)))
+    Ok(approaches(db, step)?
+        .into_iter()
+        .find(|(a, _)| same_approach(approach, a)))
 }
 
 /// Fresh eyes took the step over in this run and no approach has been accepted since (nor has the doctor taken over):
 /// the runner checks nothing yet.
 pub fn naming_due(db: &Db, run_id: &str, step_id: i64) -> Res<bool> {
-    let events: Vec<db::Event> =
-        db::timeline_of_run(db, run_id)?.into_iter().filter(|e| e.step_id == Some(step_id)).collect();
+    let events: Vec<db::Event> = db::timeline_of_run(db, run_id)?
+        .into_iter()
+        .filter(|e| e.step_id == Some(step_id))
+        .collect();
     let Some(at) = events.iter().rposition(|e| e.event == FRESH_EYES_EVENT) else {
         return Ok(false);
     };
-    Ok(!events[at..].iter().any(|e| e.event == NAMED_EVENT || e.event == super::doctor::CALLED_EVENT))
+    Ok(!events[at..]
+        .iter()
+        .any(|e| e.event == NAMED_EVENT || e.event == super::doctor::CALLED_EVENT))
 }
 
 /// The model fresh eyes work with: one up from the stuck session's in the agent's list (strongest first), when the
@@ -325,7 +438,9 @@ pub fn naming_due(db: &Db, run_id: &str, step_id: i64) -> Res<bool> {
 pub fn stronger_model(setup: &TurnSetup, model: &str) -> String {
     let agent = setup.agent_override.as_deref().unwrap_or(&setup.provider);
     if agent == "claude-code"
-        && let Some(i) = crate::plan::prompts::CLAUDE_CODE_MODELS.iter().position(|m| *m == model)
+        && let Some(i) = crate::plan::prompts::CLAUDE_CODE_MODELS
+            .iter()
+            .position(|m| *m == model)
         && i > 0
     {
         return crate::plan::prompts::CLAUDE_CODE_MODELS[i - 1].to_string();
@@ -347,7 +462,14 @@ pub fn handover_request(step: &Step, why: &str) -> String {
 
 /// Fresh eyes' first message: why, the packet (brief → contract → handover → facts → checks → grants), the
 /// approaches already tried and why each failed, and the rule: name a different approach before anything else.
-pub fn fresh_eyes_prompt(db: &Db, step: &Step, why: &str, packet: &str, plan_file: &str, gap: Option<&str>) -> Res<String> {
+pub fn fresh_eyes_prompt(
+    db: &Db,
+    step: &Step,
+    why: &str,
+    packet: &str,
+    plan_file: &str,
+    gap: Option<&str>,
+) -> Res<String> {
     let warn = gap.map_or(String::new(), |g| {
         format!(" The runner found a gap in that handover that its session did not put right: {g}. Check that part yourself.")
     });
@@ -358,9 +480,19 @@ pub fn fresh_eyes_prompt(db: &Db, step: &Step, why: &str, packet: &str, plan_fil
     };
     let mut list: Vec<String> = approaches(db, step)?
         .into_iter()
-        .map(|(a, w)| if w.is_empty() { format!("- {a}") } else { format!("- {a}: {w}") })
+        .map(|(a, w)| {
+            if w.is_empty() {
+                format!("- {a}")
+            } else {
+                format!("- {a}: {w}")
+            }
+        })
         .collect();
-    list.extend(tried(db, step)?.iter().map(|t| format!("- (failed try) {}", t.line())));
+    list.extend(
+        tried(db, step)?
+            .iter()
+            .map(|t| format!("- (failed try) {}", t.line())),
+    );
     Ok(format!(
         "(Jagnar: step {} stopped moving ({why}), so you take it over with fresh eyes, in a new session. The runner \
          checked the last session's handover against the diff and the check results.{warn})\n\n{packet}\n\n\
@@ -383,7 +515,10 @@ pub fn name_first(refused: &[(String, String)]) -> String {
                 and call step_ready.)"
             .into();
     }
-    let said: Vec<String> = refused.iter().map(|(a, t)| format!("\"{a}\" (already tried as \"{t}\")")).collect();
+    let said: Vec<String> = refused
+        .iter()
+        .map(|(a, t)| format!("\"{a}\" (already tried as \"{t}\")"))
+        .collect();
     format!(
         "(Jagnar: the runner refused {}. Name an approach that is not in the tried list with approach_name, then do \
          the work and call step_ready.)",
@@ -405,7 +540,11 @@ pub fn refusals(events: &[db::Event]) -> Vec<(String, String)> {
 
 /// The approach accepted in a turn's events (the last one named), if any.
 pub fn named(events: &[db::Event]) -> Option<String> {
-    events.iter().rev().find(|e| e.event == NAMED_EVENT).and_then(|e| e.data["approach"].as_str().map(str::to_string))
+    events
+        .iter()
+        .rev()
+        .find(|e| e.event == NAMED_EVENT)
+        .and_then(|e| e.data["approach"].as_str().map(str::to_string))
 }
 
 /// The data of a refused approach (the tool writes it).

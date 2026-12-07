@@ -7,7 +7,8 @@ const [dir, goal, expected] = process.argv.slice(2);
 const want = JSON.parse(expected);
 const info = JSON.parse(fs.readFileSync(dir + "/master.json", "utf8"));
 const sock = net.connect(info.port, "127.0.0.1");
-let buf = "", id = 0;
+let buf = "",
+  id = 0;
 const waiting = new Map();
 sock.on("data", (d) => {
   buf += d;
@@ -33,7 +34,8 @@ if (started.err) {
   console.log("FAIL start:", started.err);
   process.exit(1);
 }
-let last = "", asked = 0;
+let last = "",
+  asked = 0;
 for (;;) {
   await sleep(1500);
   const st = (await call("voice_do_status", {})).ok ?? {};
@@ -65,7 +67,8 @@ const check = (what, ok, extra = "") => {
 };
 check("form sent", !!got, w ? w.title : "(no SENT window)");
 check("asked before sending", asked >= 1, `asked ${asked}x`);
-for (const [k, v] of Object.entries(want)) check(`field ${k}`, got && String(got[k]) === String(v), JSON.stringify(got?.[k]));
+for (const [k, v] of Object.entries(want))
+  check(`field ${k}`, got && String(got[k]) === String(v), JSON.stringify(got?.[k]));
 console.log(`${fails ? "FAILED" : "ALL PASS"} in ${((Date.now() - t0) / 1000).toFixed(0)} s`);
 sock.end();
 process.exit(fails ? 1 : 0);

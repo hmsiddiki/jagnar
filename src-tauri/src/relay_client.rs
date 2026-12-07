@@ -5,8 +5,8 @@
 #[cfg(not(phone_core))]
 use crate::relay::new_id;
 use crate::relay::{
-    Code, HandlerCard, MasterCard, Msg, Session, b64, open_once, pair_finish, pair_start, random_bytes,
-    seal_once, unb64,
+    Code, HandlerCard, MasterCard, Msg, Session, b64, open_once, pair_finish, pair_start,
+    random_bytes, seal_once, unb64,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -564,10 +564,7 @@ impl Link {
 
     /// One frame: what is already in hand first (no wait); else, with `wait`, bytes are waited for on the socket
     /// (up to READ_TICK) with the WebSocket left free for senders, then read without blocking.
-    fn read_once(
-        &self,
-        wait: bool,
-    ) -> Result<crate::relay_wire::Frame, crate::relay_wire::Gone> {
+    fn read_once(&self, wait: bool) -> Result<crate::relay_wire::Frame, crate::relay_wire::Gone> {
         use crate::relay_wire::read_frame;
         if wait && let Some(sock) = &self.sock {
             let _ = sock.peek(&mut [0u8; 1]);
@@ -678,7 +675,10 @@ pub const NAME_MAX: usize = 40;
 /// An account id as a pairing carries it: short plain text only (anything else is dropped).
 fn account_machine(m: &str) -> String {
     let m = m.trim();
-    if m.len() <= 64 && m.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+    if m.len() <= 64
+        && m.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
         m.to_string()
     } else {
         String::new()
@@ -709,7 +709,9 @@ pub fn pair_link(relay: &str, code: &str) -> String {
         link.push_str("&relay=");
         for b in relay.bytes() {
             match b {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => link.push(b as char),
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                    link.push(b as char)
+                }
                 _ => link.push_str(&format!("%{b:02X}")),
             }
         }
@@ -723,7 +725,10 @@ pub fn read_pair_link(text: &str) -> Result<(String, String), String> {
     let t = text.trim();
     // Any case: a scheme is case-blind, and a phone keyboard may capitalise a typed or pasted link.
     const START: &str = "jagnar://pair?";
-    let query = t.get(..START.len()).filter(|s| s.eq_ignore_ascii_case(START)).map(|_| &t[START.len()..]);
+    let query = t
+        .get(..START.len())
+        .filter(|s| s.eq_ignore_ascii_case(START))
+        .map(|_| &t[START.len()..]);
     let Some(query) = query else {
         if t.contains("://") {
             return Err("This QR code is not a Jagnar pairing code.".into());
@@ -1950,7 +1955,9 @@ impl RelayMaster {
                 .iter()
                 .filter(|d| {
                     !d.machine.is_empty()
-                        && removed.iter().any(|(m, at)| *m == d.machine && d.added <= *at)
+                        && removed
+                            .iter()
+                            .any(|(m, at)| *m == d.machine && d.added <= *at)
                 })
                 .map(|d| (d.pairing.clone(), d.name.clone()))
                 .collect()
@@ -2023,7 +2030,10 @@ mod tests {
         let plain = pair_link(DEFAULT_RELAY, &code);
         assert_eq!(plain, format!("jagnar://pair?code={code}"));
         assert_eq!(pair_link("", &code), plain);
-        assert_eq!(read_pair_link(&plain).unwrap(), (DEFAULT_RELAY.to_string(), code.clone()));
+        assert_eq!(
+            read_pair_link(&plain).unwrap(),
+            (DEFAULT_RELAY.to_string(), code.clone())
+        );
 
         let own = format!("wss://relay.example.org:8443/x#pin={}", "a".repeat(43));
         let own = own.as_str();
@@ -2031,13 +2041,24 @@ mod tests {
         let query = link.split_once('?').unwrap().1;
         assert!(!query.contains(':') && !query.contains('#'), "{link}");
         let (relay, back) = read_pair_link(&link).unwrap();
-        assert_eq!((relay.as_str(), back.as_str()), (check_relay_url(own).unwrap().as_str(), code.as_str()));
+        assert_eq!(
+            (relay.as_str(), back.as_str()),
+            (check_relay_url(own).unwrap().as_str(), code.as_str())
+        );
 
         let typed = code.to_lowercase().replace('-', " ");
-        assert_eq!(read_pair_link(&format!("  {typed} ")).unwrap(), (DEFAULT_RELAY.to_string(), code.clone()));
+        assert_eq!(
+            read_pair_link(&format!("  {typed} ")).unwrap(),
+            (DEFAULT_RELAY.to_string(), code.clone())
+        );
         // A keyboard that capitalises what is typed or pasted (as a phone's code field may) still gives the link.
-        let shouted = link.replacen("jagnar://pair", "Jagnar://PAIR", 1).replacen("code=", "CODE=", 1);
-        assert_eq!(read_pair_link(&shouted).unwrap(), (relay.clone(), code.clone()));
+        let shouted = link
+            .replacen("jagnar://pair", "Jagnar://PAIR", 1)
+            .replacen("code=", "CODE=", 1);
+        assert_eq!(
+            read_pair_link(&shouted).unwrap(),
+            (relay.clone(), code.clone())
+        );
         assert!(read_pair_link("https://example.com/?code=x").is_err());
         assert!(read_pair_link("jagnar://pair?relay=wss%3A%2F%2Fa.b").is_err());
         assert!(read_pair_link("jagnar://pair?code=K7QF").is_err());
@@ -2171,8 +2192,14 @@ mod tests {
         assert!(rm.status().sessions.is_empty());
 
         // Renaming the device: the list shows the new name; an empty name or a removed device is refused.
-        rm.rename_device(&paired.pairing, "  Owner's phone ").unwrap();
-        assert!(rm.status().devices.iter().any(|d| d.0 == paired.pairing && d.1 == "Owner's phone"));
+        rm.rename_device(&paired.pairing, "  Owner's phone ")
+            .unwrap();
+        assert!(
+            rm.status()
+                .devices
+                .iter()
+                .any(|d| d.0 == paired.pairing && d.1 == "Owner's phone")
+        );
         assert!(rm.rename_device(&paired.pairing, " ").is_err());
         assert!(rm.rename_device(&paired.pairing, &"x".repeat(61)).is_err());
 
@@ -2809,8 +2836,10 @@ mod tests {
         let phone = pair_one("Lost phone");
         let laptop = pair_one("Laptop");
         let answered = |c: &mut Conversation, id: u64| {
-            c.send_line(&format!(r#"{{"id":{id},"cmd":"projects_list","args":{{}}}}"#))
-                .unwrap();
+            c.send_line(&format!(
+                r#"{{"id":{id},"cmd":"projects_list","args":{{}}}}"#
+            ))
+            .unwrap();
             let until = Instant::now() + Duration::from_secs(10);
             while Instant::now() < until {
                 if let Some(line) = c.poll_line().unwrap() {
@@ -2827,7 +2856,10 @@ mod tests {
         let mut c = open_session(&phone).unwrap();
         c.send_line(crate::direct::ASK).unwrap();
         let offer = loop {
-            assert!(Instant::now() < deadline + Duration::from_secs(10), "no offer");
+            assert!(
+                Instant::now() < deadline + Duration::from_secs(10),
+                "no offer"
+            );
             if let Some(line) = c.poll_line().unwrap()
                 && let Some(o) = line.strip_prefix(crate::direct::OFFER)
             {
@@ -2903,7 +2935,10 @@ mod tests {
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         while !rm.status().connected {
-            assert!(Instant::now() < deadline, "the master did not reach the relay");
+            assert!(
+                Instant::now() < deadline,
+                "the master did not reach the relay"
+            );
             std::thread::sleep(Duration::from_millis(50));
         }
         let pair_one = |name: &str, machine: &str| {
@@ -2912,7 +2947,10 @@ mod tests {
             pair(&relay, &code, name, machine).unwrap()
         };
         let laptop = pair_one("Laptop", "");
-        assert!(!rm.has_account_devices(), "a pairing without an id asks the site for nothing");
+        assert!(
+            !rm.has_account_devices(),
+            "a pairing without an id asks the site for nothing"
+        );
         let lost = pair_one("Lost phone", "ph-lost");
         let found = pair_one("Found phone", "ph-found");
         // Text that is not an id is dropped, not kept.
@@ -2920,7 +2958,11 @@ mod tests {
         assert!(rm.has_account_devices());
         let kept = |p: &Paired| {
             let i = rm.inner.lock().unwrap();
-            i.config.devices.iter().find(|d| d.pairing == p.pairing).map(|d| d.machine.clone())
+            i.config
+                .devices
+                .iter()
+                .find(|d| d.pairing == p.pairing)
+                .map(|d| d.machine.clone())
         };
         assert_eq!(kept(&lost).as_deref(), Some("ph-lost"));
         assert_eq!(kept(&odd).as_deref(), Some(""));

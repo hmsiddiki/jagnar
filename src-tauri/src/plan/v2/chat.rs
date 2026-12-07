@@ -106,7 +106,11 @@ pub fn say(
     let model = handover::small_model(&r.cfg.setup, &r.cfg.model);
     let run_id = r.cfg.run_id.clone();
     let m = {
-        let reader = blockers::Reader { env, setup: &r.cfg.setup, model: &model };
+        let reader = blockers::Reader {
+            env,
+            setup: &r.cfg.setup,
+            model: &model,
+        };
         blockers::read(db, &reader, &b, &step, &said, &history, Some(&run_id))?
     };
     let out = match m.as_ref().map(|m| m.meaning.as_str()) {
@@ -170,7 +174,13 @@ fn e(err: rusqlite::Error) -> String {
 }
 
 /// The runner the chat works with: the run's setup, attached to the blocker's run.
-fn runner<'a>(db: &Db, mut cfg: RunConfig, env: &'a dyn RunEnv, controls: &'a Controls, b: &Blocker) -> Result<Runner<'a>, String> {
+fn runner<'a>(
+    db: &Db,
+    mut cfg: RunConfig,
+    env: &'a dyn RunEnv,
+    controls: &'a Controls,
+    b: &Blocker,
+) -> Result<Runner<'a>, String> {
     if let Some(run) = b.run_id.as_ref().filter(|r| !r.is_empty()) {
         cfg.run_id = run.clone();
     }
@@ -179,8 +189,13 @@ fn runner<'a>(db: &Db, mut cfg: RunConfig, env: &'a dyn RunEnv, controls: &'a Co
 
 /// The chat's side of what reading the owner's words led to, kept in the timeline (the chat so far reads it).
 fn say_back(r: &Runner, b: &Blocker, step: &Step, text: &str) -> Result<(), String> {
-    r.line(Some(step.id), ANSWER_EVENT, &format!("blocker {}: {text}", b.id), json!({"blocker_id": b.id, "text": text}))
-        .map_err(e)
+    r.line(
+        Some(step.id),
+        ANSWER_EVENT,
+        &format!("blocker {}: {text}", b.id),
+        json!({"blocker_id": b.id, "text": text}),
+    )
+    .map_err(e)
 }
 
 fn of_blocker(ev: &db::Event, b: &Blocker) -> bool {
@@ -194,7 +209,11 @@ pub fn transcript(db: &Db, b: &Blocker) -> db::Res<String> {
         if !of_blocker(&ev, b) {
             continue;
         }
-        let text = ev.data["text"].as_str().unwrap_or(&ev.reason).trim().to_string();
+        let text = ev.data["text"]
+            .as_str()
+            .unwrap_or(&ev.reason)
+            .trim()
+            .to_string();
         match ev.event.as_str() {
             OWNER_EVENT => lines.push(format!("Owner: {text}")),
             ANSWER_EVENT => lines.push(format!("Jagnar: {text}")),
@@ -204,7 +223,11 @@ pub fn transcript(db: &Db, b: &Blocker) -> db::Res<String> {
     }
     let all = lines.join("\n");
     let n = all.chars().count();
-    Ok(if n <= CHAT_TEXT { all } else { format!("…{}", all.chars().skip(n - CHAT_TEXT).collect::<String>()) })
+    Ok(if n <= CHAT_TEXT {
+        all
+    } else {
+        format!("…{}", all.chars().skip(n - CHAT_TEXT).collect::<String>())
+    })
 }
 
 /// The chat's session (the newest it worked in) and what it cost so far.
@@ -215,29 +238,55 @@ pub fn session_of(db: &Db, b: &Blocker) -> db::Res<(Option<String>, f64)> {
         .filter(|ev| of_blocker(ev, b) && matches!(ev.event.as_str(), ANSWER_EVENT | ENDED_EVENT))
         .find_map(|ev| {
             let id = ev.data["session_id"].as_str().filter(|s| !s.is_empty())?;
-            Some((Some(id.to_string()), ev.data["session_cost"].as_f64().unwrap_or(0.0)))
+            Some((
+                Some(id.to_string()),
+                ev.data["session_cost"].as_f64().unwrap_or(0.0),
+            ))
         })
         .unwrap_or((None, 0.0)))
 }
 
 fn open_for(db: &Db, step: &Step) -> db::Res<HashSet<i64>> {
-    Ok(db::blockers_open(db, step.plan_id)?.iter().filter(|b| b.step_id == Some(step.id)).map(|b| b.id).collect())
+    Ok(db::blockers_open(db, step.plan_id)?
+        .iter()
+        .filter(|b| b.step_id == Some(step.id))
+        .map(|b| b.id)
+        .collect())
 }
 
 /// A blocker the chat raised for the step supersedes the one it was about (its item goes with it).
-fn supersede(r: &Runner, b: &Blocker, step: &Step, before: &HashSet<i64>) -> Result<Option<i64>, String> {
-    let new = open_for(&r.db, step).map_err(e)?.into_iter().filter(|id| !before.contains(id)).max();
+fn supersede(
+    r: &Runner,
+    b: &Blocker,
+    step: &Step,
+    before: &HashSet<i64>,
+) -> Result<Option<i64>, String> {
+    let new = open_for(&r.db, step)
+        .map_err(e)?
+        .into_iter()
+        .filter(|id| !before.contains(id))
+        .max();
     if let Some(n) = new
         && db::blocker_get(&r.db, b.id).map_err(e)?.status == "open"
     {
-        blockers::drop_blocker(&r.db, &EnvInbox(r.env), b.id, Some(&r.cfg.run_id), &format!("superseded by blocker {n}, raised in its chat"))?;
+        blockers::drop_blocker(
+            &r.db,
+            &EnvInbox(r.env),
+            b.id,
+            Some(&r.cfg.run_id),
+            &format!("superseded by blocker {n}, raised in its chat"),
+        )?;
     }
     Ok(new)
 }
 
 fn plan_file_note(db: &Db, plan_id: i64) -> db::Res<String> {
     let file = db::plan_get(db, plan_id)?.file;
-    Ok(if file.is_empty() { String::new() } else { format!(" Do not edit {file}: it is the plan's view and only the runner writes it.") })
+    Ok(if file.is_empty() {
+        String::new()
+    } else {
+        format!(" Do not edit {file}: it is the plan's view and only the runner writes it.")
+    })
 }
 
 /// The chat's first message while it talks: what it is (no attempt yet, read-only, under the run's gate), the question,
@@ -261,14 +310,20 @@ pub fn talk_prompt(db: &Db, b: &Blocker, step: &Step, said: &str) -> db::Res<Str
 
 /// The chat's next message while it talks.
 pub fn talk_next(said: &str) -> String {
-    format!("The owner says:\n{said}\n\n(Jagnar: still the blocker's chat; you only read and answer until the owner says to do it here.)")
+    format!(
+        "The owner says:\n{said}\n\n(Jagnar: still the blocker's chat; you only read and answer until the owner says to do it here.)"
+    )
 }
 
 /// The attempt's first message: the go-ahead, the contract (the runner checks; the chat cannot mark the step done),
 /// the blocker and the step's packet; for the screen, the guided steps.
 pub fn work_prompt(db: &Db, b: &Blocker, step: &Step, said: &str, screen: bool) -> db::Res<String> {
     let packet = handover::packet(db, step.id)?;
-    let owner = if said.is_empty() { String::new() } else { format!(" The owner's words: \"{said}\".") };
+    let owner = if said.is_empty() {
+        String::new()
+    } else {
+        format!(" The owner's words: \"{said}\".")
+    };
     let hands = if screen {
         format!(
             " The owner is at the screen and confirmed: do these guided steps on his screen with screen_act (granted for \
@@ -295,24 +350,45 @@ pub fn work_prompt(db: &Db, b: &Blocker, step: &Step, said: &str, screen: bool) 
 }
 
 /// Talk: the chat's agent answers in the blocker's session, read-only, under the step's gate and grants.
-fn talk(r: &mut Runner, b: &Blocker, step: &Step, said: &str, forward: &mut dyn FnMut(&AgentEvent)) -> Result<String, String> {
+fn talk(
+    r: &mut Runner,
+    b: &Blocker,
+    step: &Step,
+    said: &str,
+    forward: &mut dyn FnMut(&AgentEvent),
+) -> Result<String, String> {
     let (session, _) = session_of(&r.db, b).map_err(e)?;
     let prompt = match &session {
         None => talk_prompt(&r.db, b, step, said).map_err(e)?,
         Some(_) => talk_next(said),
     };
     let before = open_for(&r.db, step).map_err(e)?;
-    let mark = db::timeline(&r.db, b.plan_id, 0).map_err(e)?.last().map_or(0, |ev| ev.id);
-    let t = r.chat_talk(step, session.as_deref(), &prompt, TALK_MODE, forward).map_err(e)?;
+    let mark = db::timeline(&r.db, b.plan_id, 0)
+        .map_err(e)?
+        .last()
+        .map_or(0, |ev| ev.id);
+    let t = r
+        .chat_talk(step, session.as_deref(), &prompt, TALK_MODE, forward)
+        .map_err(e)?;
     let sid = t.session_id.clone().or(session).unwrap_or_default();
     let cost = t.last.as_ref().map_or(0.0, |l| l.cost_usd);
-    let result = t.last.as_ref().and_then(|l| l.result.clone()).unwrap_or_default();
+    let result = t
+        .last
+        .as_ref()
+        .and_then(|l| l.result.clone())
+        .unwrap_or_default();
     let answer = match t.outcome {
         TurnOutcome::Error => {
-            let why = if t.note.is_empty() { "its session failed".to_string() } else { t.note.clone() };
+            let why = if t.note.is_empty() {
+                "its session failed".to_string()
+            } else {
+                t.note.clone()
+            };
             format!("The chat's agent could not answer: {why}. Say it again to try once more.")
         }
-        _ if result.trim().is_empty() => "The chat's agent gave no answer. Say it again to try once more.".to_string(),
+        _ if result.trim().is_empty() => {
+            "The chat's agent gave no answer. Say it again to try once more.".to_string()
+        }
         _ => checks::hide(result.trim(), &r.cfg.vars),
     };
     // What the chat did through the runner's tools while it talked: a ready step is not taken (it is no attempt).
@@ -360,9 +436,15 @@ fn attempt(
     let (session, spent) = session_of(&r.db, b).map_err(e)?;
     let n = step.number.clone();
     if step.status == Status::Working {
-        let message = format!("Step {n} is being worked by the run right now; the chat can work it once the run has set it aside.");
+        let message = format!(
+            "Step {n} is being worked by the run right now; the chat can work it once the run has set it aside."
+        );
         say_back(r, b, &step, &message)?;
-        return Ok(Attempted { status: "busy".into(), message, session: session.unwrap_or_default() });
+        return Ok(Attempted {
+            status: "busy".into(),
+            message,
+            session: session.unwrap_or_default(),
+        });
     }
     let prompt = work_prompt(&r.db, b, &step, said, screen).map_err(e)?;
     r.line(
@@ -381,12 +463,30 @@ fn attempt(
         // The screen hands are Jagnar's own tools; the gate lets them through only with the grant the owner confirmed.
         r.cfg.setup.index_tools = true;
     }
-    let start = ChatStart { session: session.clone(), prompt, blocker_id: b.id, spent };
+    let start = ChatStart {
+        session: session.clone(),
+        prompt,
+        blocker_id: b.id,
+        spent,
+    };
     let worked = r.chat_work(&step, start, forward).map_err(e)?;
-    let last = db::attempts(&r.db, step.id).map_err(e)?.into_iter().rev().find(|a| a.run_id == r.cfg.run_id);
-    let sid = last.as_ref().map(|a| a.session_id.clone()).filter(|s| !s.is_empty()).or(session.clone()).unwrap_or_default();
+    let last = db::attempts(&r.db, step.id)
+        .map_err(e)?
+        .into_iter()
+        .rev()
+        .find(|a| a.run_id == r.cfg.run_id);
+    let sid = last
+        .as_ref()
+        .map(|a| a.session_id.clone())
+        .filter(|s| !s.is_empty())
+        .or(session.clone())
+        .unwrap_or_default();
     // The session's cost so far: its talk before the attempt (when it is the chat's own) and its attempts.
-    let before_cost = if session.as_deref() == Some(sid.as_str()) { spent } else { 0.0 };
+    let before_cost = if session.as_deref() == Some(sid.as_str()) {
+        spent
+    } else {
+        0.0
+    };
     let cost = before_cost + session_attempts_cost(r, &step, &sid);
     if worked == Worked::Paused && !sid.is_empty() {
         // The chat holds no agent while the owner is away: no Resume here, the chat takes it up again.
@@ -401,25 +501,45 @@ fn attempt(
                 blockers::worked_in_chat(&r.db, &EnvInbox(r.env), b.id, Some(&r.cfg.run_id), &how)?;
             }
             let note = db::step_get(&r.db, step.id).map_err(e)?.done_note;
-            ("done", format!("Step {n} is done: the runner checked it. {note}").trim().to_string())
+            (
+                "done",
+                format!("Step {n} is done: the runner checked it. {note}")
+                    .trim()
+                    .to_string(),
+            )
         }
         Worked::SetAside => {
-            let why = r.report().set_aside.last().map(|(_, w)| w.clone()).unwrap_or_default();
+            let why = r
+                .report()
+                .set_aside
+                .last()
+                .map(|(_, w)| w.clone())
+                .unwrap_or_default();
             let next = match raised {
                 Some(id) => format!(" It asks you again (blocker {id})."),
                 None => " The question stands.".to_string(),
             };
-            ("set_aside", format!("Step {n} is set aside again: {why}.{next}"))
+            (
+                "set_aside",
+                format!("Step {n} is set aside again: {why}.{next}"),
+            )
         }
         Worked::Held => (
             "held",
-            format!("Step {n} stopped at a safe point for a plan change; it goes on from its handover once the change is decided. The question stands."),
+            format!(
+                "Step {n} stopped at a safe point for a plan change; it goes on from its handover once the change is decided. The question stands."
+            ),
         ),
         Worked::Stopped | Worked::Paused => {
             if open {
                 db::step_set_status(&r.db, step.id, Status::SetAside).map_err(e)?;
             }
-            ("stopped", format!("Stopped. Step {n} waits for its question again; what was done so far stays."))
+            (
+                "stopped",
+                format!(
+                    "Stopped. Step {n} waits for its question again; what was done so far stays."
+                ),
+            )
         }
     };
     r.sync_blockers().map_err(e)?;
@@ -431,12 +551,23 @@ fn attempt(
         json!({"blocker_id": b.id, "status": status, "text": message, "session_id": sid, "session_cost": cost}),
     )
     .map_err(e)?;
-    Ok(Attempted { status: status.into(), message, session: sid })
+    Ok(Attempted {
+        status: status.into(),
+        message,
+        session: sid,
+    })
 }
 
 /// What the step's attempts in a session cost.
 fn session_attempts_cost(r: &Runner, step: &Step, session: &str) -> f64 {
-    db::attempts(&r.db, step.id).map(|a| a.iter().filter(|a| a.session_id == session).map(|a| a.cost).sum()).unwrap_or(0.0)
+    db::attempts(&r.db, step.id)
+        .map(|a| {
+            a.iter()
+                .filter(|a| a.session_id == session)
+                .map(|a| a.cost)
+                .sum()
+        })
+        .unwrap_or(0.0)
 }
 
 #[cfg(test)]

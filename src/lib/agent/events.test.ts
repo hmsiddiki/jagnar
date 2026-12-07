@@ -104,8 +104,15 @@ describe("toolSummary", () => {
     expect(toolSummary("Bash", { command: "npm test", description: "Run tests" })).toBe("Run tests");
     expect(toolSummary("Bash", { command: "npm test\nsecond line" })).toBe("npm test");
     expect(toolSummary("Grep", { pattern: "price" })).toBe("price");
-    expect(toolSummary("mcp__jagnar__screen_act", { say: "Send the mail to Sam?", acts: [{ act: "click", part: 3, why: "send" }] })).toBe("Send the mail to Sam?");
-    expect(toolSummary("mcp__jagnar__sign_in_save", { site: "example.com", user: "u", password: "p" })).toBe("example.com");
+    expect(
+      toolSummary("mcp__jagnar__screen_act", {
+        say: "Send the mail to Sam?",
+        acts: [{ act: "click", part: 3, why: "send" }],
+      }),
+    ).toBe("Send the mail to Sam?");
+    expect(toolSummary("mcp__jagnar__sign_in_save", { site: "example.com", user: "u", password: "p" })).toBe(
+      "example.com",
+    );
     expect(toolSummary("Other", {})).toBe("Other");
   });
 });

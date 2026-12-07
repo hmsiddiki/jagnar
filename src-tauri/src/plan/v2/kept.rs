@@ -9,7 +9,7 @@
 use super::db::{self, Res, Status};
 use crate::plan::env::RunEnv;
 use crate::plan::health::{self, Down};
-use crate::plan::limits::{limit_notice, limit_reset_at, own_error_text, NOTICE_MAX};
+use crate::plan::limits::{NOTICE_MAX, limit_notice, limit_reset_at, own_error_text};
 use crate::plan::turn::{Controls, TurnSetup};
 use crate::store::Db;
 use std::path::Path;
@@ -70,13 +70,22 @@ pub fn detect(env: &dyn RunEnv, setup: &TurnSetup, session_id: &str, from: usize
             return Some(Wait::Limit(at));
         }
     }
-    if let Some(notice) = lines.iter().rev().take(8).find_map(|l| health::outage_notice(l)) {
+    if let Some(notice) = lines
+        .iter()
+        .rev()
+        .take(8)
+        .find_map(|l| health::outage_notice(l))
+    {
         return Some(Wait::Down(match proxy_url(env, setup) {
             Some(url) if !env.reachable(&url) => Down::Proxy(url),
             _ => Down::Provider(notice),
         }));
     }
-    let known: Vec<_> = env.known_responses().into_iter().filter(|r| r.act == "wait").collect();
+    let known: Vec<_> = env
+        .known_responses()
+        .into_iter()
+        .filter(|r| r.act == "wait")
+        .collect();
     if known.is_empty() {
         return None;
     }
@@ -86,7 +95,13 @@ pub fn detect(env: &dyn RunEnv, setup: &TurnSetup, session_id: &str, from: usize
         if text.len() > NOTICE_MAX * 4 {
             return None;
         }
-        known.iter().find(|r| r.matches(text)).map(|r| Wait::Down(Down::Known { id: r.id.clone(), say: r.say.clone(), minutes: r.minutes }))
+        known.iter().find(|r| r.matches(text)).map(|r| {
+            Wait::Down(Down::Known {
+                id: r.id.clone(),
+                say: r.say.clone(),
+                minutes: r.minutes,
+            })
+        })
     })
 }
 
@@ -115,7 +130,13 @@ pub fn wait_until(env: &dyn RunEnv, controls: &Controls, at: i64) -> Waited {
 
 /// Waits while it is down (Stop or Pause ends it): a proxy until its port answers again, the provider for a while that
 /// grows with the outages in a row. Answers how it ended and the minutes waited.
-pub fn wait_healthy(env: &dyn RunEnv, controls: &Controls, setup: &TurnSetup, down: &Down, in_a_row: u32) -> (Waited, i64) {
+pub fn wait_healthy(
+    env: &dyn RunEnv,
+    controls: &Controls,
+    setup: &TurnSetup,
+    down: &Down,
+    in_a_row: u32,
+) -> (Waited, i64) {
     let started = env.now_ms();
     let wait_ms = match down {
         Down::Known { minutes, .. } => (*minutes as i64) * 60_000,
@@ -160,7 +181,12 @@ impl Outage {
         if self.in_a_row > 0 && self.step_id == step_id {
             self.in_a_row += 1;
         } else {
-            *self = Outage { step_id, in_a_row: 1, since: now, said: self.said };
+            *self = Outage {
+                step_id,
+                in_a_row: 1,
+                since: now,
+                said: self.said,
+            };
         }
         self.in_a_row
     }
@@ -207,9 +233,18 @@ pub fn outage_detail(down: &Down) -> String {
 
 /// The return point before the run's first step: the project's files and database, so the whole run can be rewound in
 /// one action. Answers what was saved, in plain words. The env keeps it for the real project in a copy-first run.
-pub fn return_point_open(env: &dyn RunEnv, root: &Path, run_id: &str, plan_file: &str) -> Result<String, String> {
-    let also: Vec<String> = vec![crate::plan::run::folder_of(plan_file)].into_iter().filter(|f| !f.is_empty()).collect();
-    let taken = crate::snapshots::take(root, &also).map_err(|e| format!("Jagnar could not record the project's files: {e}"))?;
+pub fn return_point_open(
+    env: &dyn RunEnv,
+    root: &Path,
+    run_id: &str,
+    plan_file: &str,
+) -> Result<String, String> {
+    let also: Vec<String> = vec![crate::plan::run::folder_of(plan_file)]
+        .into_iter()
+        .filter(|f| !f.is_empty())
+        .collect();
+    let taken = crate::snapshots::take(root, &also)
+        .map_err(|e| format!("Jagnar could not record the project's files: {e}"))?;
     env.return_point_save(run_id, plan_file, &taken.id, &also)
 }
 
@@ -230,13 +265,20 @@ pub fn copy_fact(db: &Db, plan_id: i64, note: &str) -> Res<()> {
 
 /// Every step of the plan is done (a dropped step does not count): only then does a copy's work go to the project.
 pub fn every_step_done(db: &Db, plan_id: i64) -> Res<bool> {
-    Ok(db::steps(db, plan_id)?.iter().all(|s| s.archived || matches!(s.status, Status::Done | Status::Dropped)))
+    Ok(db::steps(db, plan_id)?
+        .iter()
+        .all(|s| s.archived || matches!(s.status, Status::Done | Status::Dropped)))
 }
 
 /// The run's caller ends a copy-first run with this: with every step done the copy's work is applied to the project
 /// (and the return point learns the project as the apply left it), otherwise the copy is kept for the owner. Answers
 /// what was said, for the Inbox. `real_root` is the real project, not the copy.
-pub fn copy_first_end(copy_id: &str, real_root: &Path, run_id: &str, all_done: bool) -> Result<String, String> {
+pub fn copy_first_end(
+    copy_id: &str,
+    real_root: &Path,
+    run_id: &str,
+    all_done: bool,
+) -> Result<String, String> {
     let said = crate::copy_first::finish(copy_id, all_done)?;
     if all_done {
         let _ = crate::return_points::close(real_root, run_id);

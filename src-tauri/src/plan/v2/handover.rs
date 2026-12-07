@@ -19,20 +19,32 @@ use super::db::{self, Check, Res, Step};
 use super::redproof::Changed;
 use super::tools::HANDOVER_PARTS;
 use super::view::check_words;
-use crate::plan::env::{ask_planner, MemoryUse, PlannerAsk, RunEnv};
+use crate::plan::env::{MemoryUse, PlannerAsk, RunEnv, ask_planner};
 use crate::plan::turn::TurnSetup;
 use crate::store::Db;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// The context size (tokens) at which a step's session hands over, unless the run sets another.
 pub const LIMIT_DEFAULT: u64 = crate::plan::guidance::HANDOVER_DEFAULT;
 
 /// What each of the eight parts holds (the request to the agent and the tool's descriptions).
 pub const PART_HINTS: &[(&str, &str)] = &[
-    ("goal_check", "the step's goal in your own words, and how the work so far serves it"),
-    ("done_so_far", "what is finished, with the files and the checks that prove it"),
-    ("in_progress", "the exact thing being done when you stopped (file, function, command)"),
-    ("decisions", "choices made and why, so the next session doesn't undo them"),
+    (
+        "goal_check",
+        "the step's goal in your own words, and how the work so far serves it",
+    ),
+    (
+        "done_so_far",
+        "what is finished, with the files and the checks that prove it",
+    ),
+    (
+        "in_progress",
+        "the exact thing being done when you stopped (file, function, command)",
+    ),
+    (
+        "decisions",
+        "choices made and why, so the next session doesn't undo them",
+    ),
     ("tried_and_failed", "each approach that failed and why"),
     ("traps", "things that look right but are wrong here"),
     ("next_action", "the very next thing to do"),
@@ -46,18 +58,30 @@ pub const REQUEST_MARK: &str = "(Jagnar: this session's context is now about";
 pub const CHECK_SYSTEM: &str = "You check a coding agent's handover against what the runner knows for certain. Answer with JSON only.";
 
 pub fn hint(key: &str) -> &'static str {
-    PART_HINTS.iter().find(|(k, _)| *k == key).map_or("", |(_, h)| h)
+    PART_HINTS
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map_or("", |(_, h)| h)
 }
 
 fn label(key: &str) -> &'static str {
-    HANDOVER_PARTS.iter().find(|(k, _)| *k == key).map_or("", |(_, l)| l)
+    HANDOVER_PARTS
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map_or("", |(_, l)| l)
 }
 
 /// A part of a handover's body as text (a list is joined line by line).
 pub fn part(body: &Value, key: &str) -> String {
     match &body[key] {
         Value::String(t) => t.trim().to_string(),
-        Value::Array(a) => a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join("\n").trim().to_string(),
+        Value::Array(a) => a
+            .iter()
+            .filter_map(|x| x.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+            .trim()
+            .to_string(),
         _ => String::new(),
     }
 }
@@ -65,7 +89,10 @@ pub fn part(body: &Value, key: &str) -> String {
 /// What the step's agent is told when its context passes the limit (`turn.rs` replaces `{context}` with the size in
 /// thousands of tokens). As the chat's handover: finish the edit in hand, start nothing new; then the eight parts.
 pub fn request() -> String {
-    let parts: Vec<String> = HANDOVER_PARTS.iter().map(|(k, l)| format!("{l}: {}", hint(k))).collect();
+    let parts: Vec<String> = HANDOVER_PARTS
+        .iter()
+        .map(|(k, l)| format!("{l}: {}", hint(k)))
+        .collect();
     format!(
         "{REQUEST_MARK} {{context}}k tokens. A new session takes over this step, so the work stays focused and the \
          cost stays down. Finish the edit you are making so no file is left half-written or broken; do not start \
@@ -87,7 +114,13 @@ pub fn send_back(gap: &str) -> String {
 
 /// The new session's first message: the packet (brief → contract → handover → facts → checks → grants) and how to go
 /// on, as the chat's resume says it: check what the note calls done, then go on from where it stopped.
-pub fn resume_prompt(step: &Step, why: &str, packet: &str, plan_file: &str, gap: Option<&str>) -> String {
+pub fn resume_prompt(
+    step: &Step,
+    why: &str,
+    packet: &str,
+    plan_file: &str,
+    gap: Option<&str>,
+) -> String {
     let warn = gap.map_or(String::new(), |g| {
         format!(" The runner found a gap in this handover that its session did not put right: {g}. Check that part yourself before relying on it.")
     });
@@ -129,15 +162,30 @@ impl Record {
 
     pub fn from_json(v: &Value) -> Record {
         let list = |k: &str| -> Vec<String> {
-            v[k].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default()
+            v[k].as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default()
         };
-        Record { checks: list("checks"), diff: list("diff"), grants: list("grants"), facts: list("facts"), tried: list("tried") }
+        Record {
+            checks: list("checks"),
+            diff: list("diff"),
+            grants: list("grants"),
+            facts: list("facts"),
+            tried: list("tried"),
+        }
     }
 }
 
 /// A check's result in words ("check 3 (1.txt contains done) passed, 12 tests ran, 0 failed").
 pub fn outcome_words(c: &Check, o: &Outcome) -> String {
-    let count = o.count.map(|(ran, failed)| format!(", {ran} tests ran, {failed} failed")).unwrap_or_default();
+    let count = o
+        .count
+        .map(|(ran, failed)| format!(", {ran} tests ran, {failed} failed"))
+        .unwrap_or_default();
     let verdict = match o.ok {
         Some(true) => "passed",
         Some(false) => "failed",
@@ -178,13 +226,21 @@ fn grants_for(db: &Db, plan_id: i64, step_id: i64) -> Res<Vec<String>> {
 }
 
 /// The runner's record at a handover.
-pub fn record(db: &Db, step: &Step, results: &[(Check, Outcome)], changes: &[Changed]) -> Res<Record> {
+pub fn record(
+    db: &Db,
+    step: &Step,
+    results: &[(Check, Outcome)],
+    changes: &[Changed],
+) -> Res<Record> {
     Ok(Record {
         checks: results.iter().map(|(c, o)| outcome_words(c, o)).collect(),
         diff: changes.iter().map(diff_line).collect(),
         grants: grants_for(db, step.plan_id, step.id)?,
         facts: facts_for(db, step.plan_id, step)?,
-        tried: super::loopguard::tried(db, step)?.iter().map(super::loopguard::Tried::line).collect(),
+        tried: super::loopguard::tried(db, step)?
+            .iter()
+            .map(super::loopguard::Tried::line)
+            .collect(),
     })
 }
 
@@ -207,10 +263,25 @@ pub fn packet(db: &Db, step_id: i64) -> Res<String> {
         }
     };
     section("Brief: goal", vec![b.goal.clone()]);
-    section("Brief: done when", b.done_when.iter().map(|d| format!("- {d}")).collect());
-    section("Brief: design (do not route around it)", b.design.iter().map(|d| format!("- {} (why: {})", d.text, d.why)).collect());
-    section("Brief: not doing", b.not_doing.iter().map(|d| format!("- {d}")).collect());
-    section("Brief: constraints", b.constraints.iter().map(|d| format!("- {d}")).collect());
+    section(
+        "Brief: done when",
+        b.done_when.iter().map(|d| format!("- {d}")).collect(),
+    );
+    section(
+        "Brief: design (do not route around it)",
+        b.design
+            .iter()
+            .map(|d| format!("- {} (why: {})", d.text, d.why))
+            .collect(),
+    );
+    section(
+        "Brief: not doing",
+        b.not_doing.iter().map(|d| format!("- {d}")).collect(),
+    );
+    section(
+        "Brief: constraints",
+        b.constraints.iter().map(|d| format!("- {d}")).collect(),
+    );
     section("This step", contract(&step));
     if let Some((_, h)) = db::handover_latest(db, step_id)? {
         let rec = Record::from_json(&h["runner"]);
@@ -247,7 +318,10 @@ pub fn packet(db: &Db, step_id: i64) -> Res<String> {
             })
             .collect(),
     );
-    section("Grants (beyond the project folder, which is always yours)", grants_for(db, step.plan_id, step_id)?);
+    section(
+        "Grants (beyond the project folder, which is always yours)",
+        grants_for(db, step.plan_id, step_id)?,
+    );
     Ok(out.trim_end().to_string())
 }
 
@@ -281,12 +355,22 @@ pub struct Review {
 
 /// What the code sees without a model: a handover with no Goal check or no Next action.
 pub fn missing_parts(body: &Value) -> Option<String> {
-    let missing: Vec<&str> = ["goal_check", "next_action"].into_iter().filter(|k| part(body, k).is_empty()).map(label).collect();
+    let missing: Vec<&str> = ["goal_check", "next_action"]
+        .into_iter()
+        .filter(|k| part(body, k).is_empty())
+        .map(label)
+        .collect();
     (!missing.is_empty()).then(|| format!("it has no {}", missing.join(" and no ")))
 }
 
 /// The question to the small model: the brief, the step, the handover, the check results and the diff.
-pub fn check_prompt(brief: &db::Brief, step: &Step, body: &Value, rec: &Record, diff_text: &str) -> String {
+pub fn check_prompt(
+    brief: &db::Brief,
+    step: &Step,
+    body: &Value,
+    rec: &Record,
+    diff_text: &str,
+) -> String {
     let mut p = format!(
         "A coding agent's session is handing step {} (\"{}\") over to a new session. Compare its handover with what \
          the runner knows for certain (the diff since the step started and the check results now) and with the \
@@ -308,7 +392,10 @@ pub fn check_prompt(brief: &db::Brief, step: &Step, body: &Value, rec: &Record, 
     for d in &brief.constraints {
         p.push_str(&format!("Brief: constraint: {d}\n"));
     }
-    p.push_str(&format!("\nThe step:\n{}\n\nThe handover:\n", contract(step).join("\n")));
+    p.push_str(&format!(
+        "\nThe step:\n{}\n\nThe handover:\n",
+        contract(step).join("\n")
+    ));
     for (k, l) in HANDOVER_PARTS {
         p.push_str(&format!("{l}: {}\n", part(body, k)));
     }
@@ -336,11 +423,23 @@ pub fn check_prompt(brief: &db::Brief, step: &Step, body: &Value, rec: &Record, 
 pub fn parse_check(answer: &str) -> Option<(bool, String)> {
     let v = crate::plan::js::json_in(answer)?;
     let ok = v.get("ok")?.as_bool()?;
-    let gap = v.get("gap").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let gap = v
+        .get("gap")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
     if ok {
         return Some((true, String::new()));
     }
-    Some((false, if gap.is_empty() { "the check named no gap; read it again against the diff and the brief".into() } else { gap }))
+    Some((
+        false,
+        if gap.is_empty() {
+            "the check named no gap; read it again against the diff and the brief".into()
+        } else {
+            gap
+        },
+    ))
 }
 
 /// The small model for the check: the run's agent's smallest model (the claude-code agent's last in its list), else the run's
@@ -348,7 +447,11 @@ pub fn parse_check(answer: &str) -> Option<(bool, String)> {
 pub fn small_model(setup: &TurnSetup, run_model: &str) -> String {
     let agent = setup.agent_override.as_deref().unwrap_or(&setup.provider);
     if agent == "claude-code" {
-        return crate::plan::prompts::CLAUDE_CODE_MODELS.last().copied().unwrap_or(run_model).to_string();
+        return crate::plan::prompts::CLAUDE_CODE_MODELS
+            .last()
+            .copied()
+            .unwrap_or(run_model)
+            .to_string();
     }
     run_model.to_string()
 }
@@ -378,7 +481,9 @@ pub(super) fn ask_small(
     match ask_planner(env, MemoryUse::default(), &a, &mut |_| {}) {
         Ok(ans) => Ok((agent_model, ans.text, ans.cost_usd)),
         Err(paid) => {
-            let free = setup.setups.get("jagnar").ok_or(format!("{model} could not answer ({paid}) and no free models are set up"))?;
+            let free = setup.setups.get("jagnar").ok_or(format!(
+                "{model} could not answer ({paid}) and no free models are set up"
+            ))?;
             env.free_decide(free, system, prompt)
                 .map(|(who, text)| (format!("{who} (free, {model} could not answer)"), text, 0.0))
                 .map_err(|e| format!("{model} could not answer ({paid}); free models: {e}"))
@@ -400,16 +505,40 @@ pub fn review(
     diff_text: &str,
 ) -> Review {
     if let Some(gap) = missing_parts(body) {
-        return Review { ok: false, gap, by: "runner".into(), compared: true, cost: 0.0 };
+        return Review {
+            ok: false,
+            gap,
+            by: "runner".into(),
+            compared: true,
+            cost: 0.0,
+        };
     }
     let prompt = check_prompt(brief, step, body, rec, diff_text);
     let title = format!("Runner: handover check, step {}", step.number);
     match ask_small(env, setup, model, CHECK_SYSTEM, &title, &prompt) {
         Ok((by, text, cost)) => match parse_check(&text) {
-            Some((ok, gap)) => Review { ok, gap, by, compared: true, cost },
-            None => Review { ok: true, gap: String::new(), by: format!("{by} (its answer could not be read)"), compared: false, cost },
+            Some((ok, gap)) => Review {
+                ok,
+                gap,
+                by,
+                compared: true,
+                cost,
+            },
+            None => Review {
+                ok: true,
+                gap: String::new(),
+                by: format!("{by} (its answer could not be read)"),
+                compared: false,
+                cost,
+            },
         },
-        Err(e) => Review { ok: true, gap: String::new(), by: e, compared: false, cost: 0.0 },
+        Err(e) => Review {
+            ok: true,
+            gap: String::new(),
+            by: e,
+            compared: false,
+            cost: 0.0,
+        },
     }
 }
 

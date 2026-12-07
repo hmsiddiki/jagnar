@@ -43,8 +43,6 @@ mod quit_question;
 pub use quit_question::QUESTION_FLAG;
 #[path = "master_runs.rs"]
 mod plan_runs;
-#[path = "master_v2_answer.rs"]
-mod v2_answer;
 #[path = "master_servers.rs"]
 mod server_cmds;
 #[path = "master_service.rs"]
@@ -53,6 +51,8 @@ pub mod service;
 mod skill_cmds;
 #[path = "master_tasks.rs"]
 mod task_cmds;
+#[path = "master_v2_answer.rs"]
+mod v2_answer;
 #[path = "master_watch.rs"]
 pub mod watch;
 pub use cli::{call as service_call, pair_cli, servers_cli};
@@ -5947,7 +5947,12 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let project = tempfile::tempdir().unwrap();
         let m = Master::open(data.path()).unwrap().shared();
-        let id = call(&m, "projects_add", json!({"path": project.path().to_string_lossy()})).unwrap()["id"]
+        let id = call(
+            &m,
+            "projects_add",
+            json!({"path": project.path().to_string_lossy()}),
+        )
+        .unwrap()["id"]
             .as_str()
             .unwrap()
             .to_string();
@@ -5961,7 +5966,13 @@ mod tests {
             })
         };
         let none = Mutex::new(HashSet::new());
-        m.dispatch("plan_run_watch", &json!({"projectId": id, "onEvent": "w"}), &streams, &none).unwrap();
+        m.dispatch(
+            "plan_run_watch",
+            &json!({"projectId": id, "onEvent": "w"}),
+            &streams,
+            &none,
+        )
+        .unwrap();
         for (cmd, flag) in [("plan_run_pause", "pausing"), ("plan_run_stop", "stopping")] {
             let before = heard.lock().unwrap().len();
             call(&m, cmd, json!({"projectId": id})).unwrap();
@@ -5985,21 +5996,43 @@ mod tests {
             std::fs::write(project.path().join(f), "# Plan\n\n- [x] **1. Done**\n").unwrap();
         }
         let m = Master::open(data.path()).unwrap().shared();
-        let id = call(&m, "projects_add", json!({"path": project.path().to_string_lossy()})).unwrap()["id"]
+        let id = call(
+            &m,
+            "projects_add",
+            json!({"path": project.path().to_string_lossy()}),
+        )
+        .unwrap()["id"]
             .as_str()
             .unwrap()
             .to_string();
         let wait_end = || {
             let until = Instant::now() + Duration::from_secs(10);
-            while !call(&m, "plan_run_active", json!({})).unwrap().as_array().unwrap().is_empty() {
+            while !call(&m, "plan_run_active", json!({}))
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .is_empty()
+            {
                 assert!(Instant::now() < until, "the run did not end");
                 std::thread::sleep(Duration::from_millis(5));
             }
         };
-        let none = call(&m, "plan_run_start_kept", json!({"projectId": id, "file": "PLAN.md"})).unwrap_err();
+        let none = call(
+            &m,
+            "plan_run_start_kept",
+            json!({"projectId": id, "file": "PLAN.md"}),
+        )
+        .unwrap_err();
         assert!(none.contains("has not run a plan yet"), "{none}");
         assert!(call(&m, "plan_run_start_kept", json!({"projectId": id})).is_err());
-        assert!(call(&m, "plan_run_start_kept", json!({"projectId": id, "file": "../x/PLAN.md"})).is_err());
+        assert!(
+            call(
+                &m,
+                "plan_run_start_kept",
+                json!({"projectId": id, "file": "../x/PLAN.md"})
+            )
+            .is_err()
+        );
 
         let options = json!({"fromLine": 7, "onlyOne": true, "ranges": "1", "mode": "", "budgetUsd": 3.0,
             "attemptsPerModel": 2, "lean": false, "indexTools": false, "packets": false, "replan": false,
@@ -6014,8 +6047,15 @@ mod tests {
         wait_end();
 
         let kept_file = data.path().join("run-starts").join(format!("{id}.json"));
-        let kept = || serde_json::from_str::<Value>(&std::fs::read_to_string(&kept_file).unwrap()).unwrap();
-        call(&m, "plan_run_start_kept", json!({"projectId": id, "file": "OTHER-PLAN.md"})).unwrap();
+        let kept = || {
+            serde_json::from_str::<Value>(&std::fs::read_to_string(&kept_file).unwrap()).unwrap()
+        };
+        call(
+            &m,
+            "plan_run_start_kept",
+            json!({"projectId": id, "file": "OTHER-PLAN.md"}),
+        )
+        .unwrap();
         wait_end();
         let k = kept();
         assert_eq!(k["file"], "OTHER-PLAN.md");
@@ -6025,9 +6065,15 @@ mod tests {
         assert_eq!(k["options"]["fromLine"], 0);
         assert_eq!(k["options"]["onlyOne"], false);
         assert_eq!(k["options"]["ranges"], Value::Null);
-        assert_eq!(k["options"]["budgetUsd"], 0.0, "the last run's budget was made for another plan");
+        assert_eq!(
+            k["options"]["budgetUsd"], 0.0,
+            "the last run's budget was made for another plan"
+        );
         assert_eq!(k["options"]["waitBefore"], Value::Null, "so were its waits");
-        assert_eq!(k["options"]["attemptsPerModel"], 2, "the rest of the settings stay");
+        assert_eq!(
+            k["options"]["attemptsPerModel"], 2,
+            "the rest of the settings stay"
+        );
         assert_eq!(k["checkFirst"], Value::Null);
         assert_eq!(k["resume"], Value::Null);
         let state = call(&m, "plan_run_state", json!({"projectId": id})).unwrap();
@@ -6038,7 +6084,8 @@ mod tests {
         let mut paused = state["run"].clone();
         paused["id"] = json!("paused-run");
         paused["status"] = json!("paused");
-        paused["pausedSession"] = json!({"sessionId": "s-step", "model": "m1", "section": "Plan", "number": "1"});
+        paused["pausedSession"] =
+            json!({"sessionId": "s-step", "model": "m1", "section": "Plan", "number": "1"});
         paused["startedAt"] = json!(paused["startedAt"].as_i64().unwrap_or(0) + 1);
         // Newer than the run before it (records are kept to the second).
         std::thread::sleep(Duration::from_millis(1100));
@@ -6049,7 +6096,12 @@ mod tests {
                 "data": paused.to_string()}),
         )
         .unwrap();
-        call(&m, "plan_run_start_kept", json!({"projectId": id, "file": "OTHER-PLAN.md"})).unwrap();
+        call(
+            &m,
+            "plan_run_start_kept",
+            json!({"projectId": id, "file": "OTHER-PLAN.md"}),
+        )
+        .unwrap();
         wait_end();
         let k = kept();
         assert_eq!(k["resume"]["sessionId"], "s-step");
@@ -6059,15 +6111,30 @@ mod tests {
 
         // A project never run here takes the master's newest start, without that project's rules.
         let second = tempfile::tempdir().unwrap();
-        std::fs::write(second.path().join("PLAN.md"), "# Plan\n\n- [x] **1. Done**\n").unwrap();
-        let id2 = call(&m, "projects_add", json!({"path": second.path().to_string_lossy()})).unwrap()["id"]
+        std::fs::write(
+            second.path().join("PLAN.md"),
+            "# Plan\n\n- [x] **1. Done**\n",
+        )
+        .unwrap();
+        let id2 = call(
+            &m,
+            "projects_add",
+            json!({"path": second.path().to_string_lossy()}),
+        )
+        .unwrap()["id"]
             .as_str()
             .unwrap()
             .to_string();
-        call(&m, "plan_run_start_kept", json!({"projectId": id2, "file": "PLAN.md"})).unwrap();
+        call(
+            &m,
+            "plan_run_start_kept",
+            json!({"projectId": id2, "file": "PLAN.md"}),
+        )
+        .unwrap();
         wait_end();
         let k2: Value = serde_json::from_str(
-            &std::fs::read_to_string(data.path().join("run-starts").join(format!("{id2}.json"))).unwrap(),
+            &std::fs::read_to_string(data.path().join("run-starts").join(format!("{id2}.json")))
+                .unwrap(),
         )
         .unwrap();
         assert_eq!(k2["provider"], "jagnar");

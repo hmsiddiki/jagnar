@@ -2,8 +2,8 @@
 //! runs, blockers, handovers, facts, the timeline and attempts. Everything the runner knows lives here; the plan's
 //! Markdown file is written from it (`view.rs`) and never read back during a run.
 
-use crate::store::{now, Db};
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use crate::store::{Db, now};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -268,8 +268,11 @@ pub fn plan_find(db: &Db, project_id: &str, file: &str) -> Res<Option<Plan>> {
 }
 
 pub fn plan_get(db: &Db, id: i64) -> Res<Plan> {
-    db.conn()
-        .query_row(&format!("SELECT {PLAN_COLS} FROM v2_plans WHERE id = ?1"), [id], plan_row)
+    db.conn().query_row(
+        &format!("SELECT {PLAN_COLS} FROM v2_plans WHERE id = ?1"),
+        [id],
+        plan_row,
+    )
 }
 
 pub fn plan_set_brief(db: &Db, id: i64, brief: &Brief) -> Res<()> {
@@ -299,8 +302,10 @@ pub fn plan_set_status(db: &Db, id: i64, status: &str) -> Res<()> {
 
 /// The hash of the Markdown the runner last wrote, so an edit from outside is seen.
 pub fn plan_set_md_hash(db: &Db, id: i64, hash: &str) -> Res<()> {
-    db.conn()
-        .execute("UPDATE v2_plans SET md_hash = ?2 WHERE id = ?1", params![id, hash])?;
+    db.conn().execute(
+        "UPDATE v2_plans SET md_hash = ?2 WHERE id = ?1",
+        params![id, hash],
+    )?;
     Ok(())
 }
 
@@ -352,7 +357,9 @@ pub fn step_add(db: &Db, plan_id: i64, s: &NewStep) -> Res<Step> {
 /// Adds a step right after another one (sub-steps, steps added by a plan change). What comes later moves down.
 pub fn step_add_after(db: &Db, plan_id: i64, after: i64, s: &NewStep) -> Res<Step> {
     let c = db.conn();
-    let after_ord: i64 = c.query_row("SELECT ord FROM v2_steps WHERE id = ?1", [after], |r| r.get(0))?;
+    let after_ord: i64 = c.query_row("SELECT ord FROM v2_steps WHERE id = ?1", [after], |r| {
+        r.get(0)
+    })?;
     // Past every sub-step already under `after`, so 12a, 12b stay in order.
     let last: i64 = c.query_row(
         "SELECT COALESCE(MAX(ord), ?2) FROM v2_steps WHERE plan_id = ?1 AND (parent_id = ?3 OR id = ?3)",
@@ -391,14 +398,28 @@ pub fn text_add(db: &Db, plan_id: i64, kind: &str, level: i64, text: &str) -> Re
         "INSERT INTO v2_text (plan_id, ord, kind, level, text) VALUES (?1, ?2, ?3, ?4, ?5)",
         params![plan_id, ord, kind, level, text],
     )?;
-    Ok(TextBlock { id: c.last_insert_rowid(), ord, kind: kind.into(), level, text: text.into() })
+    Ok(TextBlock {
+        id: c.last_insert_rowid(),
+        ord,
+        kind: kind.into(),
+        level,
+        text: text.into(),
+    })
 }
 
 pub fn texts(db: &Db, plan_id: i64) -> Res<Vec<TextBlock>> {
     let c = db.conn();
-    let mut q = c.prepare("SELECT id, ord, kind, level, text FROM v2_text WHERE plan_id = ?1 ORDER BY ord, id")?;
+    let mut q = c.prepare(
+        "SELECT id, ord, kind, level, text FROM v2_text WHERE plan_id = ?1 ORDER BY ord, id",
+    )?;
     let rows = q.query_map([plan_id], |r| {
-        Ok(TextBlock { id: r.get(0)?, ord: r.get(1)?, kind: r.get(2)?, level: r.get(3)?, text: r.get(4)? })
+        Ok(TextBlock {
+            id: r.get(0)?,
+            ord: r.get(1)?,
+            kind: r.get(2)?,
+            level: r.get(3)?,
+            text: r.get(4)?,
+        })
     })?;
     rows.collect()
 }
@@ -429,20 +450,29 @@ fn insert_step(c: &Connection, plan_id: i64, s: &NewStep, ord: i64) -> Res<Step>
         ],
     )?;
     let id = c.last_insert_rowid();
-    c.query_row(&format!("SELECT {STEP_COLS} FROM v2_steps WHERE id = ?1"), [id], step_row)
+    c.query_row(
+        &format!("SELECT {STEP_COLS} FROM v2_steps WHERE id = ?1"),
+        [id],
+        step_row,
+    )
 }
 
 /// Every step of the plan in plan order (sub-steps right after their parent).
 pub fn steps(db: &Db, plan_id: i64) -> Res<Vec<Step>> {
     let c = db.conn();
-    let mut q = c.prepare(&format!("SELECT {STEP_COLS} FROM v2_steps WHERE plan_id = ?1 ORDER BY ord, id"))?;
+    let mut q = c.prepare(&format!(
+        "SELECT {STEP_COLS} FROM v2_steps WHERE plan_id = ?1 ORDER BY ord, id"
+    ))?;
     let rows = q.query_map([plan_id], step_row)?;
     rows.collect()
 }
 
 pub fn step_get(db: &Db, id: i64) -> Res<Step> {
-    db.conn()
-        .query_row(&format!("SELECT {STEP_COLS} FROM v2_steps WHERE id = ?1"), [id], step_row)
+    db.conn().query_row(
+        &format!("SELECT {STEP_COLS} FROM v2_steps WHERE id = ?1"),
+        [id],
+        step_row,
+    )
 }
 
 pub fn step_by_number(db: &Db, plan_id: i64, number: &str) -> Res<Option<Step>> {
@@ -512,14 +542,24 @@ fn check_row(r: &Row) -> Res<Check> {
 
 const CHECK_COLS: &str = "id, plan_id, step_id, kind, spec, last_ok, last_output, last_run_at";
 
-pub fn check_add(db: &Db, plan_id: i64, step_id: Option<i64>, kind: &str, spec: &Value) -> Res<Check> {
+pub fn check_add(
+    db: &Db,
+    plan_id: i64,
+    step_id: Option<i64>,
+    kind: &str,
+    spec: &Value,
+) -> Res<Check> {
     let c = db.conn();
     c.execute(
         "INSERT INTO v2_checks (plan_id, step_id, kind, spec) VALUES (?1, ?2, ?3, ?4)",
         params![plan_id, step_id, kind, spec.to_string()],
     )?;
     let id = c.last_insert_rowid();
-    c.query_row(&format!("SELECT {CHECK_COLS} FROM v2_checks WHERE id = ?1"), [id], check_row)
+    c.query_row(
+        &format!("SELECT {CHECK_COLS} FROM v2_checks WHERE id = ?1"),
+        [id],
+        check_row,
+    )
 }
 
 /// A step's checks, or the plan-level ones with `None`.
@@ -541,7 +581,8 @@ pub fn check_set_result(db: &Db, id: i64, ok: bool, output: &str) -> Res<()> {
 }
 
 pub fn check_remove(db: &Db, id: i64) -> Res<()> {
-    db.conn().execute("DELETE FROM v2_checks WHERE id = ?1", [id])?;
+    db.conn()
+        .execute("DELETE FROM v2_checks WHERE id = ?1", [id])?;
     Ok(())
 }
 
@@ -615,7 +656,9 @@ pub fn run_end(db: &Db, run_id: &str, status: &str) -> Res<()> {
 
 pub fn run_status(db: &Db, run_id: &str) -> Res<Option<String>> {
     db.conn()
-        .query_row("SELECT status FROM v2_runs WHERE id = ?1", [run_id], |r| r.get(0))
+        .query_row("SELECT status FROM v2_runs WHERE id = ?1", [run_id], |r| {
+            r.get(0)
+        })
         .optional()
 }
 
@@ -640,8 +683,7 @@ fn blocker_row(r: &Row) -> Res<Blocker> {
     })
 }
 
-const BLOCKER_COLS: &str =
-    "id, plan_id, step_id, kind, need, tried, answers, status, resolution, inbox_id, detail, pending, raised_by, run_id";
+const BLOCKER_COLS: &str = "id, plan_id, step_id, kind, need, tried, answers, status, resolution, inbox_id, detail, pending, raised_by, run_id";
 
 pub fn blocker_add(
     db: &Db,
@@ -656,15 +698,30 @@ pub fn blocker_add(
     c.execute(
         "INSERT INTO v2_blockers (plan_id, step_id, kind, need, tried, answers, status, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'open', ?7)",
-        params![plan_id, step_id, kind, need, tried, json_list(answers), now()],
+        params![
+            plan_id,
+            step_id,
+            kind,
+            need,
+            tried,
+            json_list(answers),
+            now()
+        ],
     )?;
     let id = c.last_insert_rowid();
-    c.query_row(&format!("SELECT {BLOCKER_COLS} FROM v2_blockers WHERE id = ?1"), [id], blocker_row)
+    c.query_row(
+        &format!("SELECT {BLOCKER_COLS} FROM v2_blockers WHERE id = ?1"),
+        [id],
+        blocker_row,
+    )
 }
 
 pub fn blocker_get(db: &Db, id: i64) -> Res<Blocker> {
-    db.conn()
-        .query_row(&format!("SELECT {BLOCKER_COLS} FROM v2_blockers WHERE id = ?1"), [id], blocker_row)
+    db.conn().query_row(
+        &format!("SELECT {BLOCKER_COLS} FROM v2_blockers WHERE id = ?1"),
+        [id],
+        blocker_row,
+    )
 }
 
 pub fn blockers_open(db: &Db, plan_id: i64) -> Res<Vec<Blocker>> {
@@ -677,13 +734,21 @@ pub fn blockers_open(db: &Db, plan_id: i64) -> Res<Vec<Blocker>> {
 }
 
 pub fn blocker_set_inbox(db: &Db, id: i64, inbox_id: &str) -> Res<()> {
-    db.conn()
-        .execute("UPDATE v2_blockers SET inbox_id = ?2 WHERE id = ?1", params![id, inbox_id])?;
+    db.conn().execute(
+        "UPDATE v2_blockers SET inbox_id = ?2 WHERE id = ?1",
+        params![id, inbox_id],
+    )?;
     Ok(())
 }
 
 /// A typed blocker's detail, who raised it and in which run (`blockers::raise`).
-pub fn blocker_set_detail(db: &Db, id: i64, detail: &Value, raised_by: &str, run_id: Option<&str>) -> Res<()> {
+pub fn blocker_set_detail(
+    db: &Db,
+    id: i64,
+    detail: &Value,
+    raised_by: &str,
+    run_id: Option<&str>,
+) -> Res<()> {
     db.conn().execute(
         "UPDATE v2_blockers SET detail = ?2, raised_by = ?3, run_id = ?4 WHERE id = ?1",
         params![id, detail.to_string(), raised_by, run_id],
@@ -693,15 +758,24 @@ pub fn blocker_set_detail(db: &Db, id: i64, detail: &Value, raised_by: &str, run
 
 /// The resolution card waiting for the owner's confirm; Null clears it.
 pub fn blocker_set_pending(db: &Db, id: i64, pending: &Value) -> Res<()> {
-    let text = if pending.is_null() { String::new() } else { pending.to_string() };
-    db.conn().execute("UPDATE v2_blockers SET pending = ?2 WHERE id = ?1", params![id, text])?;
+    let text = if pending.is_null() {
+        String::new()
+    } else {
+        pending.to_string()
+    };
+    db.conn().execute(
+        "UPDATE v2_blockers SET pending = ?2 WHERE id = ?1",
+        params![id, text],
+    )?;
     Ok(())
 }
 
 /// Every blocker of a plan, open or closed, oldest first.
 pub fn blockers(db: &Db, plan_id: i64) -> Res<Vec<Blocker>> {
     let c = db.conn();
-    let mut q = c.prepare(&format!("SELECT {BLOCKER_COLS} FROM v2_blockers WHERE plan_id = ?1 ORDER BY id"))?;
+    let mut q = c.prepare(&format!(
+        "SELECT {BLOCKER_COLS} FROM v2_blockers WHERE plan_id = ?1 ORDER BY id"
+    ))?;
     let rows = q.query_map([plan_id], blocker_row)?;
     rows.collect()
 }
@@ -734,7 +808,10 @@ pub fn handover_latest(db: &Db, step_id: i64) -> Res<Option<(String, Value)>> {
             [step_id],
             |r| {
                 let body: String = r.get(1)?;
-                Ok((r.get(0)?, serde_json::from_str(&body).unwrap_or(Value::Null)))
+                Ok((
+                    r.get(0)?,
+                    serde_json::from_str(&body).unwrap_or(Value::Null),
+                ))
             },
         )
         .optional()
@@ -758,16 +835,24 @@ pub fn handover_newest(db: &Db, step_id: i64) -> Res<Option<(i64, String, Value)
 /// Every handover of a step, oldest first: (id, session id, body).
 pub fn handovers(db: &Db, step_id: i64) -> Res<Vec<(i64, String, Value)>> {
     let c = db.conn();
-    let mut q = c.prepare("SELECT id, session_id, body FROM v2_handovers WHERE step_id = ?1 ORDER BY id")?;
+    let mut q =
+        c.prepare("SELECT id, session_id, body FROM v2_handovers WHERE step_id = ?1 ORDER BY id")?;
     let rows = q.query_map([step_id], |r| {
         let body: String = r.get(2)?;
-        Ok((r.get(0)?, r.get(1)?, serde_json::from_str(&body).unwrap_or(Value::Null)))
+        Ok((
+            r.get(0)?,
+            r.get(1)?,
+            serde_json::from_str(&body).unwrap_or(Value::Null),
+        ))
     })?;
     rows.collect()
 }
 
 pub fn handover_set_body(db: &Db, id: i64, body: &Value) -> Res<()> {
-    db.conn().execute("UPDATE v2_handovers SET body = ?2 WHERE id = ?1", params![id, body.to_string()])?;
+    db.conn().execute(
+        "UPDATE v2_handovers SET body = ?2 WHERE id = ?1",
+        params![id, body.to_string()],
+    )?;
     Ok(())
 }
 
@@ -787,19 +872,32 @@ fn fact_row(r: &Row) -> Res<Fact> {
 
 const FACT_COLS: &str = "id, plan_id, step_id, kind, text, for_step, created_at";
 
-pub fn fact_add(db: &Db, plan_id: i64, step_id: Option<i64>, kind: &str, text: &str, for_step: &str) -> Res<Fact> {
+pub fn fact_add(
+    db: &Db,
+    plan_id: i64,
+    step_id: Option<i64>,
+    kind: &str,
+    text: &str,
+    for_step: &str,
+) -> Res<Fact> {
     let c = db.conn();
     c.execute(
         "INSERT INTO v2_facts (plan_id, step_id, kind, text, for_step, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![plan_id, step_id, kind, text, for_step, now()],
     )?;
     let id = c.last_insert_rowid();
-    c.query_row(&format!("SELECT {FACT_COLS} FROM v2_facts WHERE id = ?1"), [id], fact_row)
+    c.query_row(
+        &format!("SELECT {FACT_COLS} FROM v2_facts WHERE id = ?1"),
+        [id],
+        fact_row,
+    )
 }
 
 pub fn facts(db: &Db, plan_id: i64) -> Res<Vec<Fact>> {
     let c = db.conn();
-    let mut q = c.prepare(&format!("SELECT {FACT_COLS} FROM v2_facts WHERE plan_id = ?1 ORDER BY id"))?;
+    let mut q = c.prepare(&format!(
+        "SELECT {FACT_COLS} FROM v2_facts WHERE plan_id = ?1 ORDER BY id"
+    ))?;
     let rows = q.query_map([plan_id], fact_row)?;
     rows.collect()
 }
@@ -851,7 +949,16 @@ pub fn timeline_add(
     c.execute(
         "INSERT INTO v2_timeline (plan_id, run_id, step_id, at, actor, event, reason, data)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        params![plan_id, run_id, step_id, now(), actor, event, reason, data.to_string()],
+        params![
+            plan_id,
+            run_id,
+            step_id,
+            now(),
+            actor,
+            event,
+            reason,
+            data.to_string()
+        ],
     )?;
     Ok(c.last_insert_rowid())
 }
@@ -867,7 +974,12 @@ pub fn timeline(db: &Db, plan_id: i64, after_id: i64) -> Res<Vec<Event>> {
 }
 
 /// The plan's timeline after event `after_id` and, with `before_id`, before it, oldest first.
-pub fn timeline_between(db: &Db, plan_id: i64, after_id: i64, before_id: Option<i64>) -> Res<Vec<Event>> {
+pub fn timeline_between(
+    db: &Db,
+    plan_id: i64,
+    after_id: i64,
+    before_id: Option<i64>,
+) -> Res<Vec<Event>> {
     let c = db.conn();
     let mut q = c.prepare(&format!(
         "SELECT {EVENT_COLS} FROM v2_timeline WHERE plan_id = ?1 AND id > ?2 AND (?3 IS NULL OR id < ?3) ORDER BY id"
@@ -878,7 +990,9 @@ pub fn timeline_between(db: &Db, plan_id: i64, after_id: i64, before_id: Option<
 
 pub fn timeline_of_run(db: &Db, run_id: &str) -> Res<Vec<Event>> {
     let c = db.conn();
-    let mut q = c.prepare(&format!("SELECT {EVENT_COLS} FROM v2_timeline WHERE run_id = ?1 ORDER BY id"))?;
+    let mut q = c.prepare(&format!(
+        "SELECT {EVENT_COLS} FROM v2_timeline WHERE run_id = ?1 ORDER BY id"
+    ))?;
     let rows = q.query_map([run_id], event_row)?;
     rows.collect()
 }
@@ -929,19 +1043,27 @@ pub fn attempt_start(
         params![step_id, run_id, try_no, model, session_id, approach, checks_before, now()],
     )?;
     let id = c.last_insert_rowid();
-    c.query_row(&format!("SELECT {ATTEMPT_COLS} FROM v2_attempts WHERE id = ?1"), [id], attempt_row)
+    c.query_row(
+        &format!("SELECT {ATTEMPT_COLS} FROM v2_attempts WHERE id = ?1"),
+        [id],
+        attempt_row,
+    )
 }
 
 pub fn attempt_set_session(db: &Db, id: i64, session_id: &str) -> Res<()> {
-    db.conn()
-        .execute("UPDATE v2_attempts SET session_id = ?2 WHERE id = ?1", params![id, session_id])?;
+    db.conn().execute(
+        "UPDATE v2_attempts SET session_id = ?2 WHERE id = ?1",
+        params![id, session_id],
+    )?;
     Ok(())
 }
 
 /// The approach the attempt's session named (`approach_name`).
 pub fn attempt_set_approach(db: &Db, id: i64, approach: &str) -> Res<()> {
-    db.conn()
-        .execute("UPDATE v2_attempts SET approach = ?2 WHERE id = ?1", params![id, approach])?;
+    db.conn().execute(
+        "UPDATE v2_attempts SET approach = ?2 WHERE id = ?1",
+        params![id, approach],
+    )?;
     Ok(())
 }
 
@@ -963,7 +1085,9 @@ pub fn attempt_finish(
 
 pub fn attempts(db: &Db, step_id: i64) -> Res<Vec<Attempt>> {
     let c = db.conn();
-    let mut q = c.prepare(&format!("SELECT {ATTEMPT_COLS} FROM v2_attempts WHERE step_id = ?1 ORDER BY id"))?;
+    let mut q = c.prepare(&format!(
+        "SELECT {ATTEMPT_COLS} FROM v2_attempts WHERE step_id = ?1 ORDER BY id"
+    ))?;
     let rows = q.query_map([step_id], attempt_row)?;
     rows.collect()
 }
@@ -995,7 +1119,10 @@ mod tests {
         assert_eq!(again.title, "Plan");
         let brief = Brief {
             goal: "Release tool".into(),
-            design: vec![Decision { text: "PHP under WNMP, no own server".into(), why: "owner tests PHP there".into() }],
+            design: vec![Decision {
+                text: "PHP under WNMP, no own server".into(),
+                why: "owner tests PHP there".into(),
+            }],
             ..Default::default()
         };
         plan_set_brief(&db, p.id, &brief).unwrap();
@@ -1009,14 +1136,39 @@ mod tests {
         let p = plan_open(&db, "proj", "PLAN.md", "Plan").unwrap();
         let s1 = step_add(&db, p.id, &step("1", "first")).unwrap();
         let s2 = step_add(&db, p.id, &step("2", "second")).unwrap();
-        let a = step_add_after(&db, p.id, s1.id, &NewStep { parent_id: Some(s1.id), ..step("1a", "sub a") }).unwrap();
-        step_add_after(&db, p.id, s1.id, &NewStep { parent_id: Some(s1.id), ..step("1b", "sub b") }).unwrap();
-        let order: Vec<String> = steps(&db, p.id).unwrap().into_iter().map(|s| s.number).collect();
+        let a = step_add_after(
+            &db,
+            p.id,
+            s1.id,
+            &NewStep {
+                parent_id: Some(s1.id),
+                ..step("1a", "sub a")
+            },
+        )
+        .unwrap();
+        step_add_after(
+            &db,
+            p.id,
+            s1.id,
+            &NewStep {
+                parent_id: Some(s1.id),
+                ..step("1b", "sub b")
+            },
+        )
+        .unwrap();
+        let order: Vec<String> = steps(&db, p.id)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.number)
+            .collect();
         assert_eq!(order, vec!["1", "1a", "1b", "2"]);
         assert_eq!(a.parent_id, Some(s1.id));
         assert_eq!(a.requirements, vec!["one", "two"]);
         step_set_status(&db, s2.id, Status::SetAside).unwrap();
-        assert_eq!(step_by_number(&db, p.id, "2").unwrap().unwrap().status, Status::SetAside);
+        assert_eq!(
+            step_by_number(&db, p.id, "2").unwrap().unwrap().status,
+            Status::SetAside
+        );
     }
 
     #[test]
@@ -1025,7 +1177,14 @@ mod tests {
         let p = plan_open(&db, "proj", "PLAN.md", "Plan").unwrap();
         let s = step_add(&db, p.id, &step("1", "first")).unwrap();
 
-        let c = check_add(&db, p.id, Some(s.id), "tests", &json!({"command": "cargo test", "min": 3})).unwrap();
+        let c = check_add(
+            &db,
+            p.id,
+            Some(s.id),
+            "tests",
+            &json!({"command": "cargo test", "min": 3}),
+        )
+        .unwrap();
         check_add(&db, p.id, None, "url", &json!({"url": "http://x.local"})).unwrap();
         check_set_result(&db, c.id, true, "3 passed").unwrap();
         let got = checks(&db, p.id, Some(s.id)).unwrap();
@@ -1042,26 +1201,78 @@ mod tests {
             why: "start form",
         };
         grant_add(&db, p.id, &g).unwrap();
-        grant_add(&db, p.id, &NewGrant { step_id: Some(s.id), action: "write", ..g }).unwrap();
+        grant_add(
+            &db,
+            p.id,
+            &NewGrant {
+                step_id: Some(s.id),
+                action: "write",
+                ..g
+            },
+        )
+        .unwrap();
         assert_eq!(grants_for(&db, p.id, Some(s.id)).unwrap().len(), 2);
         assert_eq!(grants_for(&db, p.id, None).unwrap().len(), 1);
 
-        let b = blocker_add(&db, p.id, Some(s.id), "secret", "SMTP password", "", &["enter it".into()]).unwrap();
+        let b = blocker_add(
+            &db,
+            p.id,
+            Some(s.id),
+            "secret",
+            "SMTP password",
+            "",
+            &["enter it".into()],
+        )
+        .unwrap();
         assert_eq!(blockers_open(&db, p.id).unwrap().len(), 1);
         blocker_close(&db, b.id, "resolved", "stored in the credential store").unwrap();
         assert!(blockers_open(&db, p.id).unwrap().is_empty());
 
-        fact_add(&db, p.id, Some(s.id), "finding", "The site admin is at /qadmin", "").unwrap();
+        fact_add(
+            &db,
+            p.id,
+            Some(s.id),
+            "finding",
+            "The site admin is at /qadmin",
+            "",
+        )
+        .unwrap();
         fact_add(&db, p.id, None, "promise", "Wire the button", "3").unwrap();
         assert_eq!(facts_search(&db, p.id, "ADMIN qadmin").unwrap().len(), 1);
 
         run_start(&db, p.id, "run1").unwrap();
-        timeline_add(&db, p.id, Some("run1"), Some(s.id), "runner", "started", "first open step", &json!({})).unwrap();
-        let last = timeline_add(&db, p.id, Some("run1"), None, "owner", "granted", "", &json!({"g": 1})).unwrap();
+        timeline_add(
+            &db,
+            p.id,
+            Some("run1"),
+            Some(s.id),
+            "runner",
+            "started",
+            "first open step",
+            &json!({}),
+        )
+        .unwrap();
+        let last = timeline_add(
+            &db,
+            p.id,
+            Some("run1"),
+            None,
+            "owner",
+            "granted",
+            "",
+            &json!({"g": 1}),
+        )
+        .unwrap();
         assert_eq!(timeline_of_run(&db, "run1").unwrap().len(), 2);
-        assert_eq!(timeline(&db, p.id, last - 1).unwrap()[0].data, json!({"g": 1}));
+        assert_eq!(
+            timeline(&db, p.id, last - 1).unwrap()[0].data,
+            json!({"g": 1})
+        );
         run_end(&db, "run1", "finished").unwrap();
-        assert_eq!(run_status(&db, "run1").unwrap().as_deref(), Some("finished"));
+        assert_eq!(
+            run_status(&db, "run1").unwrap().as_deref(),
+            Some("finished")
+        );
 
         let a1 = attempt_start(&db, s.id, "run1", "m", "", "first way", 0).unwrap();
         attempt_finish(&db, a1.id, "not_yet", 1, "fp", 0.2).unwrap();
@@ -1081,8 +1292,13 @@ mod tests {
         let p = plan_open(&db, "proj", "PLAN.md", "Plan").unwrap();
         let s = step_add(&db, p.id, &step("1", "first")).unwrap();
         check_add(&db, p.id, Some(s.id), "file", &json!({"path": "a"})).unwrap();
-        db.conn().execute("DELETE FROM v2_plans WHERE id = ?1", [p.id]).unwrap();
-        let n: i64 = db.conn().query_row("SELECT COUNT(*) FROM v2_checks", [], |r| r.get(0)).unwrap();
+        db.conn()
+            .execute("DELETE FROM v2_plans WHERE id = ?1", [p.id])
+            .unwrap();
+        let n: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM v2_checks", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(n, 0);
     }
 }

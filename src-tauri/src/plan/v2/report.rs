@@ -23,7 +23,7 @@ use super::{baseline, blockers, claims, retro, review, run as v2run, view};
 use crate::store::Db;
 use rusqlite::OptionalExtension;
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -226,12 +226,21 @@ pub struct PullRequest {
 // --- reading the report ------------------------------------------------------------------------------------------
 
 fn run_line(db: &Db, plan_id: i64, run_id: Option<&str>) -> Res<Option<RunLine>> {
-    let Some(id) = run_id.filter(|r| !r.is_empty()) else { return screen::newest_run(db, plan_id) };
+    let Some(id) = run_id.filter(|r| !r.is_empty()) else {
+        return screen::newest_run(db, plan_id);
+    };
     db.conn()
         .query_row(
             "SELECT id, status, started_at, ended_at FROM v2_runs WHERE plan_id = ?1 AND id = ?2",
             rusqlite::params![plan_id, id],
-            |r| Ok(RunLine { id: r.get(0)?, status: r.get(1)?, started_at: r.get(2)?, ended_at: r.get(3)? }),
+            |r| {
+                Ok(RunLine {
+                    id: r.get(0)?,
+                    status: r.get(1)?,
+                    started_at: r.get(2)?,
+                    ended_at: r.get(3)?,
+                })
+            },
         )
         .optional()
 }
@@ -247,51 +256,94 @@ pub fn copy_id(db: &Db, run_id: &str) -> Res<Option<String>> {
 
 fn copy_line(id: &str) -> Option<CopyLine> {
     let st = crate::copy_first::load(id)?;
-    Some(CopyLine { id: id.to_string(), status: st.status, path: st.copy })
+    Some(CopyLine {
+        id: id.to_string(),
+        status: st.status,
+        path: st.copy,
+    })
 }
 
 fn copy_open(c: &Option<CopyLine>) -> bool {
-    c.as_ref().is_some_and(|c| matches!(c.status.as_str(), "working" | "kept"))
+    c.as_ref()
+        .is_some_and(|c| matches!(c.status.as_str(), "working" | "kept"))
 }
 
 fn as_changed(c: &[crate::snapshots::Change]) -> Vec<Changed> {
-    c.iter().map(|c| Changed { path: c.path.clone(), kind: c.kind.to_string() }).collect()
+    c.iter()
+        .map(|c| Changed {
+            path: c.path.clone(),
+            kind: c.kind.to_string(),
+        })
+        .collect()
 }
 
 /// What the run changed: in a copy that is still open, the copy compared with the project as it was copied; else the
 /// project compared with its return point from before the run. With neither, it is said that it could not be read.
 pub fn touched(run_id: &str, copy: &Option<CopyLine>, plan_file: &str) -> Touched {
     let plan_file = plan_file.replace('\\', "/");
-    let skip = |p: &str| p == crate::copy_first::MARKER || (!plan_file.is_empty() && p == plan_file);
+    let skip =
+        |p: &str| p == crate::copy_first::MARKER || (!plan_file.is_empty() && p == plan_file);
     if copy_open(copy)
         && let Some(st) = copy.as_ref().and_then(|c| crate::copy_first::load(&c.id))
     {
-        return match crate::snapshots::changes(Path::new(&st.copy), &st.snapshot, &st.also, false, &skip) {
+        return match crate::snapshots::changes(
+            Path::new(&st.copy),
+            &st.snapshot,
+            &st.also,
+            false,
+            &skip,
+        ) {
             Ok(c) => Touched {
                 files: as_changed(&c.changes),
                 read: true,
                 from: "the copy, compared with the project as it was when the copy was made".into(),
             },
-            Err(e) => Touched { files: vec![], read: false, from: format!("what changed on the copy could not be read: {e}") },
+            Err(e) => Touched {
+                files: vec![],
+                read: false,
+                from: format!("what changed on the copy could not be read: {e}"),
+            },
         };
     }
     if let Some(p) = crate::return_points::load(run_id) {
-        return match crate::snapshots::changes(Path::new(&p.root), &p.snapshot, &p.also, false, &skip) {
+        return match crate::snapshots::changes(
+            Path::new(&p.root),
+            &p.snapshot,
+            &p.also,
+            false,
+            &skip,
+        ) {
             Ok(c) => Touched {
                 files: as_changed(&c.changes),
                 read: true,
                 from: "the project, compared with its return point from before the run".into(),
             },
-            Err(e) => Touched { files: vec![], read: false, from: format!("what changed could not be read: {e}") },
+            Err(e) => Touched {
+                files: vec![],
+                read: false,
+                from: format!("what changed could not be read: {e}"),
+            },
         };
     }
-    Touched { files: vec![], read: false, from: "no record of the files from before the run was found".into() }
+    Touched {
+        files: vec![],
+        read: false,
+        from: "no record of the files from before the run was found".into(),
+    }
 }
 
 /// The end report of the run `run_id` (None: the plan's newest run), with what changed read from the copy or the
 /// return point and whether a PR can be opened asked of `forge`. None when the plan has no run yet.
-pub fn report(db: &Db, plan_id: i64, run_id: Option<&str>, root: &Path, forge: &dyn Forge) -> Res<Option<Report>> {
-    let Some(run) = run_line(db, plan_id, run_id)? else { return Ok(None) };
+pub fn report(
+    db: &Db,
+    plan_id: i64,
+    run_id: Option<&str>,
+    root: &Path,
+    forge: &dyn Forge,
+) -> Res<Option<Report>> {
+    let Some(run) = run_line(db, plan_id, run_id)? else {
+        return Ok(None);
+    };
     let plan = db::plan_get(db, plan_id)?;
     let copy = copy_id(db, &run.id)?.and_then(|id| copy_line(&id));
     let changed = touched(&run.id, &copy, &plan.file);
@@ -334,7 +386,9 @@ fn pairs(v: &Value) -> Vec<Item> {
 }
 
 fn number_of(steps: &[Step], id: Option<i64>) -> String {
-    id.and_then(|id| steps.iter().find(|s| s.id == id)).map(|s| s.number.clone()).unwrap_or_default()
+    id.and_then(|id| steps.iter().find(|s| s.id == id))
+        .map(|s| s.number.clone())
+        .unwrap_or_default()
 }
 
 /// Builds the report from the rows, with what changed (`changed`), the run's copy and whether a PR can be opened
@@ -351,15 +405,28 @@ pub fn assemble(
     let run = run_line(db, plan_id, Some(run_id))?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
     let ended = run.ended_at.is_some() && run.status != "running";
     let steps = db::steps(db, plan_id)?;
-    let shown: Vec<&Step> = steps.iter().filter(|s| !s.archived && s.status != Status::Dropped).collect();
+    let shown: Vec<&Step> = steps
+        .iter()
+        .filter(|s| !s.archived && s.status != Status::Dropped)
+        .collect();
     let events = db::timeline(db, plan_id, 0)?;
-    let in_run: Vec<&Event> = events.iter().filter(|e| e.run_id.as_deref() == Some(run_id)).collect();
-    let end_line = in_run.iter().rev().find(|e| e.event == "run_ended").copied();
+    let in_run: Vec<&Event> = events
+        .iter()
+        .filter(|e| e.run_id.as_deref() == Some(run_id))
+        .collect();
+    let end_line = in_run
+        .iter()
+        .rev()
+        .find(|e| e.event == "run_ended")
+        .copied();
     let now = crate::store::now();
 
     // Test counts of each check, from its newest result line.
     let mut counts: HashMap<i64, (Option<u64>, Option<u64>)> = HashMap::new();
-    for e in events.iter().filter(|e| e.event == "check_passed" || e.event == "check_failed") {
+    for e in events
+        .iter()
+        .filter(|e| e.event == "check_passed" || e.event == "check_failed")
+    {
         if let Some(id) = e.data["check_id"].as_i64() {
             counts.insert(id, (e.data["ran"].as_u64(), e.data["failed"].as_u64()));
         }
@@ -370,25 +437,42 @@ pub fn assemble(
     let mut eyes = Vec::new();
     let mut failing = Vec::new();
     for s in &shown {
-        let done_line = events.iter().rev().find(|e| e.step_id == Some(s.id) && e.event == "step_done");
-        let done_here = s.status == Status::Done && done_line.is_some_and(|e| e.run_id.as_deref() == Some(run_id));
+        let done_line = events
+            .iter()
+            .rev()
+            .find(|e| e.step_id == Some(s.id) && e.event == "step_done");
+        let done_here = s.status == Status::Done
+            && done_line.is_some_and(|e| e.run_id.as_deref() == Some(run_id));
         let mut evidence: Vec<String> = done_line
             .and_then(|e| e.data["evidence"].as_array())
-            .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
             .unwrap_or_default();
         if evidence.is_empty() && s.status == Status::Done && !s.done_note.trim().is_empty() {
             evidence.push(s.done_note.trim().to_string());
         }
-        let checks: Vec<CheckLine> = db::checks(db, plan_id, Some(s.id))?.iter().map(|c| check_line(c, &counts)).collect();
+        let checks: Vec<CheckLine> = db::checks(db, plan_id, Some(s.id))?
+            .iter()
+            .map(|c| check_line(c, &counts))
+            .collect();
         for c in &checks {
             if c.result == "eyes" {
-                eyes.push(Item { step: s.number.clone(), text: c.what.clone() });
+                eyes.push(Item {
+                    step: s.number.clone(),
+                    text: c.what.clone(),
+                });
             }
             if c.result == "failed" && s.status == Status::Done {
                 failing.push(format!("step {}: {}", s.number, c.what));
             }
         }
-        let attempts: Vec<db::Attempt> = db::attempts(db, s.id)?.into_iter().filter(|a| a.run_id == run_id).collect();
+        let attempts: Vec<db::Attempt> = db::attempts(db, s.id)?
+            .into_iter()
+            .filter(|a| a.run_id == run_id)
+            .collect();
         let usd = attempts.iter().map(|a| a.cost).sum();
         let secs = attempts
             .iter()
@@ -405,10 +489,16 @@ pub fn assemble(
             secs,
         });
     }
-    let plan_checks: Vec<CheckLine> = db::checks(db, plan_id, None)?.iter().map(|c| check_line(c, &counts)).collect();
+    let plan_checks: Vec<CheckLine> = db::checks(db, plan_id, None)?
+        .iter()
+        .map(|c| check_line(c, &counts))
+        .collect();
     for c in &plan_checks {
         if c.result == "eyes" {
-            eyes.push(Item { step: String::new(), text: c.what.clone() });
+            eyes.push(Item {
+                step: String::new(),
+                text: c.what.clone(),
+            });
         }
         if c.result == "failed" {
             failing.push(format!("the plan's check: {}", c.what));
@@ -430,16 +520,36 @@ pub fn assemble(
                     .map(screen::words)
                     .unwrap_or_else(|| "set aside".into());
                 for b in open.iter().filter(|b| b.step_id == Some(s.id)) {
-                    why.push_str(&format!("; waits for {}: {}", blockers::kind_words(&b.kind), b.need.trim()));
+                    why.push_str(&format!(
+                        "; waits for {}: {}",
+                        blockers::kind_words(&b.kind),
+                        b.need.trim()
+                    ));
                 }
-                set_aside.push(Item { step: s.number.clone(), text: why });
+                set_aside.push(Item {
+                    step: s.number.clone(),
+                    text: why,
+                });
             }
             Status::Open | Status::Working => {
                 let why = end_line
-                    .and_then(|e| pairs(&e.data["waiting"]).into_iter().find(|i| i.step == s.number))
+                    .and_then(|e| {
+                        pairs(&e.data["waiting"])
+                            .into_iter()
+                            .find(|i| i.step == s.number)
+                    })
                     .map(|i| i.text)
-                    .unwrap_or_else(|| if s.status == Status::Working { "at work".into() } else { "not started".into() });
-                left.push(Item { step: s.number.clone(), text: why });
+                    .unwrap_or_else(|| {
+                        if s.status == Status::Working {
+                            "at work".into()
+                        } else {
+                            "not started".into()
+                        }
+                    });
+                left.push(Item {
+                    step: s.number.clone(),
+                    text: why,
+                });
             }
             _ => {}
         }
@@ -448,16 +558,25 @@ pub fn assemble(
     // Claims no proof could check and the review findings that hold nothing: as the run's end line has them; while the
     // run is at work, from their own timeline lines.
     let (not_verified, findings) = match end_line {
-        Some(e) => (pairs(&e.data["not_verified"]), pairs(&e.data["review_findings"])),
+        Some(e) => (
+            pairs(&e.data["not_verified"]),
+            pairs(&e.data["review_findings"]),
+        ),
         None => {
             let of = |event: &str| -> Vec<Item> {
                 in_run
                     .iter()
                     .filter(|e| e.event == event)
-                    .map(|e| Item { step: number_of(&steps, e.step_id), text: screen::words(e) })
+                    .map(|e| Item {
+                        step: number_of(&steps, e.step_id),
+                        text: screen::words(e),
+                    })
                     .collect()
             };
-            (of(claims::NOT_VERIFIED_EVENT), of(review::NOT_CONFIRMED_EVENT))
+            (
+                of(claims::NOT_VERIFIED_EVENT),
+                of(review::NOT_CONFIRMED_EVENT),
+            )
         }
     };
     let decisions = v2run::decisions(db, plan_id, run_id)?
@@ -469,7 +588,12 @@ pub fn assemble(
     let start = baseline::load(db, run_id)?;
     let mut known = Vec::new();
     for s in &start {
-        let failing_items: Vec<&String> = s.items.iter().filter(|(_, ok)| !**ok).map(|(k, _)| k).collect();
+        let failing_items: Vec<&String> = s
+            .items
+            .iter()
+            .filter(|(_, ok)| !**ok)
+            .map(|(k, _)| k)
+            .collect();
         if failing_items.is_empty() && !s.exit_ok {
             known.push(format!("`{}` already failed at the start", s.command));
         }
@@ -501,8 +625,18 @@ pub fn assemble(
     Ok(Report {
         plan_id,
         title: plan.title,
-        status: if ended { end_line.and_then(|e| e.data["status"].as_str()).unwrap_or(&run.status).to_string() } else { "running".into() },
-        message: end_line.and_then(|e| e.data["message"].as_str()).unwrap_or("").to_string(),
+        status: if ended {
+            end_line
+                .and_then(|e| e.data["status"].as_str())
+                .unwrap_or(&run.status)
+                .to_string()
+        } else {
+            "running".into()
+        },
+        message: end_line
+            .and_then(|e| e.data["message"].as_str())
+            .unwrap_or("")
+            .to_string(),
         run,
         ended,
         steps: out_steps,
@@ -543,24 +677,79 @@ pub struct Facts<'a> {
 
 /// The parts of a project where a wrong change costs most, by the file's path.
 const AREAS: &[(&str, &[&str])] = &[
-    ("the database", &["migration", "migrations", "schema", "sql", "database", "db", "seed", "seeds"]),
+    (
+        "the database",
+        &[
+            "migration",
+            "migrations",
+            "schema",
+            "sql",
+            "database",
+            "db",
+            "seed",
+            "seeds",
+        ],
+    ),
     (
         "sign-in and security",
-        &["auth", "login", "logout", "password", "passwords", "session", "sessions", "token", "tokens", "permission",
-          "permissions", "security", "secret", "secrets", "oauth", "credential", "credentials", "env", "keychain", "csrf"],
+        &[
+            "auth",
+            "login",
+            "logout",
+            "password",
+            "passwords",
+            "session",
+            "sessions",
+            "token",
+            "tokens",
+            "permission",
+            "permissions",
+            "security",
+            "secret",
+            "secrets",
+            "oauth",
+            "credential",
+            "credentials",
+            "env",
+            "keychain",
+            "csrf",
+        ],
     ),
-    ("money", &["payment", "payments", "billing", "checkout", "invoice", "invoices", "stripe", "paypal", "refund", "refunds"]),
+    (
+        "money",
+        &[
+            "payment", "payments", "billing", "checkout", "invoice", "invoices", "stripe",
+            "paypal", "refund", "refunds",
+        ],
+    ),
     (
         "the build and release setup",
-        &["cargo", "package", "lock", "dockerfile", "makefile", "workflows", "deploy", "release", "build", "composer",
-          "gradle", "podfile", "pubspec", "tauri"],
+        &[
+            "cargo",
+            "package",
+            "lock",
+            "dockerfile",
+            "makefile",
+            "workflows",
+            "deploy",
+            "release",
+            "build",
+            "composer",
+            "gradle",
+            "podfile",
+            "pubspec",
+            "tauri",
+        ],
     ),
 ];
 
 /// The sensitive parts a path touches (`AREAS`), judged from the path's parts.
 pub fn areas(path: &str) -> Vec<&'static str> {
     let lower = path.to_lowercase();
-    let parts: Vec<&str> = lower.split(['/', '\\', '.', '_', '-', ' ']).filter(|p| !p.is_empty()).collect();
+    let parts: Vec<&str> = lower
+        .split(['/', '\\', '.', '_', '-', ' '])
+        .filter(|p| !p.is_empty())
+        .collect();
     AREAS
         .iter()
         .filter(|(_, marks)| parts.iter().any(|p| marks.contains(p)))
@@ -601,7 +790,12 @@ pub fn judge(t: &Touched, f: &Facts) -> Risk {
             medium.push(line);
         }
     }
-    let removed: Vec<&str> = t.files.iter().filter(|c| c.kind == "deleted").map(|c| c.path.as_str()).collect();
+    let removed: Vec<&str> = t
+        .files
+        .iter()
+        .filter(|c| c.kind == "deleted")
+        .map(|c| c.path.as_str())
+        .collect();
     if !removed.is_empty() {
         medium.push(format!("removes files: {}", removed.join(", ")));
     }
@@ -609,11 +803,16 @@ pub fn judge(t: &Touched, f: &Facts) -> Risk {
         medium.push(format!("not proved (step {}): {}", i.step, i.text));
     }
     for i in f.eyes {
-        let whose = if i.step.is_empty() { "the plan".to_string() } else { format!("step {}", i.step) };
+        let whose = if i.step.is_empty() {
+            "the plan".to_string()
+        } else {
+            format!("step {}", i.step)
+        };
         medium.push(format!("only a person can check ({whose}): {}", i.text));
     }
     if !f.findings.is_empty() {
-        medium.push("the reviews left findings that hold nothing; read them before you merge".into());
+        medium
+            .push("the reviews left findings that hold nothing; read them before you merge".into());
     }
     if f.left {
         medium.push("part of the plan is not done (steps set aside or left)".into());
@@ -637,28 +836,48 @@ pub fn judge(t: &Touched, f: &Facts) -> Risk {
         reasons.push(if t.files.is_empty() {
             "nothing changed".to_string()
         } else {
-            "every check passed, every claim was proved and no sensitive part was touched".to_string()
+            "every check passed, every claim was proved and no sensitive part was touched"
+                .to_string()
         });
     }
-    Risk { level: level.into(), reasons, how: RISK_HOW.into() }
+    Risk {
+        level: level.into(),
+        reasons,
+        how: RISK_HOW.into(),
+    }
 }
 
 // --- the end choice ----------------------------------------------------------------------------------------------
 
 fn chosen_of(in_run: &[&Event]) -> Option<Chosen> {
-    in_run.iter().rev().find(|e| e.event == CHOICE_EVENT).map(|e| Chosen {
-        choice: e.data["choice"].as_str().unwrap_or("").to_string(),
-        said: screen::words(e),
-        url: e.data["url"].as_str().unwrap_or("").to_string(),
-        at: e.at,
-    })
+    in_run
+        .iter()
+        .rev()
+        .find(|e| e.event == CHOICE_EVENT)
+        .map(|e| Chosen {
+            choice: e.data["choice"].as_str().unwrap_or("").to_string(),
+            said: screen::words(e),
+            url: e.data["url"].as_str().unwrap_or("").to_string(),
+            at: e.at,
+        })
 }
 
-fn end_of(in_run: &[&Event], ended: bool, copy: Option<CopyLine>, github: Result<String, String>) -> End {
+fn end_of(
+    in_run: &[&Event],
+    ended: bool,
+    copy: Option<CopyLine>,
+    github: Result<String, String>,
+) -> End {
     let chosen = chosen_of(in_run);
-    let made = |c: &str| in_run.iter().any(|e| e.event == CHOICE_EVENT && e.data["choice"] == c);
+    let made = |c: &str| {
+        in_run
+            .iter()
+            .any(|e| e.event == CHOICE_EVENT && e.data["choice"] == c)
+    };
     let git = match &github {
-        Ok(remote) => format!("This project has a GitHub remote ({remote}) and gh works here, so a PR can be opened."),
+        Ok(remote) => format!(
+            "This project has a GitHub remote ({remote}) and gh works here, so a PR can be opened."
+        ),
         Err(why) => format!("No PR is offered: {why}"),
     };
     let mut choices = Vec::new();
@@ -695,12 +914,21 @@ fn end_of(in_run: &[&Event], ended: bool, copy: Option<CopyLine>, github: Result
             });
         }
     }
-    End { choices, chosen, copy, git }
+    End {
+        choices,
+        chosen,
+        copy,
+        git,
+    }
 }
 
 /// The text of a PR from the report: a changelog, the evidence per step and what is not proved.
 pub fn pr_text(r: &Report) -> (String, String, String) {
-    let title = if r.title.trim().is_empty() { "Plan run".to_string() } else { r.title.trim().to_string() };
+    let title = if r.title.trim().is_empty() {
+        "Plan run".to_string()
+    } else {
+        r.title.trim().to_string()
+    };
     let done: Vec<&StepReport> = r.steps.iter().filter(|s| s.done_here).collect();
     let mut changelog = String::from("Changelog:\n");
     for s in &done {
@@ -723,24 +951,46 @@ pub fn pr_text(r: &Report) -> (String, String, String) {
             }
         }
     };
-    let mut body = format!("## Changelog\n\n{}", changelog.trim_start_matches("Changelog:\n"));
+    let mut body = format!(
+        "## Changelog\n\n{}",
+        changelog.trim_start_matches("Changelog:\n")
+    );
     body.push_str("\n## Evidence\n\n");
     for s in &done {
-        body.push_str(&format!("- Step {}: {}\n", s.step, if s.evidence.is_empty() { "checked by the runner".into() } else { s.evidence.join("; ") }));
+        body.push_str(&format!(
+            "- Step {}: {}\n",
+            s.step,
+            if s.evidence.is_empty() {
+                "checked by the runner".into()
+            } else {
+                s.evidence.join("; ")
+            }
+        ));
     }
     list("Set aside", &r.set_aside, &mut body);
     list("Not proved", &r.not_verified, &mut body);
     list("For a person to check", &r.eyes, &mut body);
     list("Decisions made during the run", &r.decisions, &mut body);
     list("Review findings", &r.findings, &mut body);
-    if let Some(retro) = r.retro.as_ref().filter(|x| !x.project.is_empty() || !x.scenarios.is_empty()) {
+    if let Some(retro) = r
+        .retro
+        .as_ref()
+        .filter(|x| !x.project.is_empty() || !x.scenarios.is_empty())
+    {
         body.push_str("\n## Retro\n\n");
         for p in &retro.project {
-            let what = if p.kind == "fact" { "fact kept" } else { "brief line proposed" };
+            let what = if p.kind == "fact" {
+                "fact kept"
+            } else {
+                "brief line proposed"
+            };
             body.push_str(&format!("- {what}: {}\n", p.text));
         }
         for s in &retro.scenarios {
-            body.push_str(&format!("- runner baseline scenario {}: {} Must hold: {}\n", s.id, s.happened, s.must_hold));
+            body.push_str(&format!(
+                "- runner baseline scenario {}: {} Must hold: {}\n",
+                s.id, s.happened, s.must_hold
+            ));
         }
     }
     if !r.known.is_empty() {
@@ -759,25 +1009,48 @@ pub fn pr_text(r: &Report) -> (String, String, String) {
 
 /// The PR's branch name: the plan's branch with the run's id.
 pub fn pr_branch(plan_file: &str, run_id: &str) -> String {
-    let short: String = run_id.chars().filter(|c| c.is_ascii_alphanumeric()).take(8).collect();
-    format!("{}-{}", crate::git::plan_branch_name(plan_file), if short.is_empty() { "run".into() } else { short })
+    let short: String = run_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(8)
+        .collect();
+    format!(
+        "{}-{}",
+        crate::git::plan_branch_name(plan_file),
+        if short.is_empty() {
+            "run".into()
+        } else {
+            short
+        }
+    )
 }
 
 fn pr_files(report: &Report, root: &Path) -> Result<Vec<PrFile>, String> {
-    let st = report.end.copy.as_ref().filter(|_| copy_open(&report.end.copy)).and_then(|c| crate::copy_first::load(&c.id));
-    let from: PathBuf = st.as_ref().map_or_else(|| root.to_path_buf(), |s| PathBuf::from(&s.copy));
+    let st = report
+        .end
+        .copy
+        .as_ref()
+        .filter(|_| copy_open(&report.end.copy))
+        .and_then(|c| crate::copy_first::load(&c.id));
+    let from: PathBuf = st
+        .as_ref()
+        .map_or_else(|| root.to_path_buf(), |s| PathBuf::from(&s.copy));
     let mut out = Vec::new();
     for c in &report.changed.files {
         let content = if c.kind == "deleted" {
             None
         } else {
-            let bytes = std::fs::read(from.join(&c.path)).map_err(|e| format!("{}: {e}", c.path))?;
+            let bytes =
+                std::fs::read(from.join(&c.path)).map_err(|e| format!("{}: {e}", c.path))?;
             Some(match &st {
                 Some(s) => crate::copy_first::back_to_real(s, &c.path, bytes),
                 None => bytes,
             })
         };
-        out.push(PrFile { path: c.path.clone(), content });
+        out.push(PrFile {
+            path: c.path.clone(),
+            content,
+        });
     }
     Ok(out)
 }
@@ -793,21 +1066,35 @@ pub fn choose(
     forge: &dyn Forge,
 ) -> Result<Chosen, String> {
     let e = |x: rusqlite::Error| x.to_string();
-    let report = report(db, plan_id, Some(run_id), root, forge).map_err(e)?.ok_or("This plan has no such run.")?;
+    let report = report(db, plan_id, Some(run_id), root, forge)
+        .map_err(e)?
+        .ok_or("This plan has no such run.")?;
     if !report.end.choices.iter().any(|c| c.id == choice) {
-        let open: Vec<&str> = report.end.choices.iter().map(|c| c.label.as_str()).collect();
+        let open: Vec<&str> = report
+            .end
+            .choices
+            .iter()
+            .map(|c| c.label.as_str())
+            .collect();
         return Err(if !report.ended {
             "The run is still at work; the choice comes when it ends.".to_string()
         } else if open.is_empty() {
             "Nothing is left to choose for this run.".to_string()
         } else {
-            format!("That is not open for this run now. Open: {}.", open.join(", "))
+            format!(
+                "That is not open for this run now. Open: {}.",
+                open.join(", ")
+            )
         });
     }
     let done = (|| -> Result<(String, String), String> {
         match choice {
             "apply" => {
-                let copy = report.end.copy.as_ref().ok_or("This run did not work on a copy.")?;
+                let copy = report
+                    .end
+                    .copy
+                    .as_ref()
+                    .ok_or("This run did not work on a copy.")?;
                 let said = crate::copy_first::apply(&copy.id)?;
                 // The return point learns the project as the apply left it.
                 let _ = crate::return_points::close(root, run_id);
@@ -818,7 +1105,10 @@ pub fn choose(
                     return Err(if report.changed.read {
                         "The run changed no files, so there is nothing to put in a PR.".to_string()
                     } else {
-                        format!("No PR without knowing what changed: {}.", report.changed.from)
+                        format!(
+                            "No PR without knowing what changed: {}.",
+                            report.changed.from
+                        )
                     });
                 }
                 let remote = forge.github(root)?;
@@ -833,8 +1123,15 @@ pub fn choose(
                     files: pr_files(&report, root)?,
                 };
                 let url = forge.open_pr(root, &pr)?;
-                let where_ = if copy_open(&report.end.copy) { " The copy is kept; apply it too if you want the work here." } else { "" };
-                Ok((format!("Opened a PR on branch {}: {url}.{where_}", pr.branch), url))
+                let where_ = if copy_open(&report.end.copy) {
+                    " The copy is kept; apply it too if you want the work here."
+                } else {
+                    ""
+                };
+                Ok((
+                    format!("Opened a PR on branch {}: {url}.{where_}", pr.branch),
+                    url,
+                ))
             }
             "keep" => Ok((
                 if copy_open(&report.end.copy) {
@@ -849,9 +1146,23 @@ pub fn choose(
     })();
     match done {
         Ok((said, url)) => {
-            db::timeline_add(db, plan_id, Some(run_id), None, "owner", CHOICE_EVENT, &said, &json!({"choice": choice, "url": url}))
-                .map_err(e)?;
-            Ok(Chosen { choice: choice.to_string(), said, url, at: crate::store::now() })
+            db::timeline_add(
+                db,
+                plan_id,
+                Some(run_id),
+                None,
+                "owner",
+                CHOICE_EVENT,
+                &said,
+                &json!({"choice": choice, "url": url}),
+            )
+            .map_err(e)?;
+            Ok(Chosen {
+                choice: choice.to_string(),
+                said,
+                url,
+                at: crate::store::now(),
+            })
         }
         Err(why) => {
             let _ = db::timeline_add(
@@ -874,7 +1185,13 @@ pub fn choose(
 /// git and gh on this computer. Nothing is assumed: `github` looks every time.
 pub struct GhForge;
 
-fn tool(program: &Path, dir: &Path, args: &[&str], input: Option<&str>, keep_out: bool) -> Result<String, String> {
+fn tool(
+    program: &Path,
+    dir: &Path,
+    args: &[&str],
+    input: Option<&str>,
+    keep_out: bool,
+) -> Result<String, String> {
     use std::io::Write;
     use std::process::{Command, Stdio};
     let mut cmd = Command::new(program);
@@ -882,24 +1199,43 @@ fn tool(program: &Path, dir: &Path, args: &[&str], input: Option<&str>, keep_out
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GH_PROMPT_DISABLED", "1")
-        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
-        .stdout(if keep_out { Stdio::piped() } else { Stdio::null() })
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(if keep_out {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stderr(Stdio::piped());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // no console window
     }
-    let name = program.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    let mut child = cmd.spawn().map_err(|_| format!("{name} is not on this computer"))?;
+    let name = program
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let mut child = cmd
+        .spawn()
+        .map_err(|_| format!("{name} is not on this computer"))?;
     if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
-        stdin.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+        stdin
+            .write_all(text.as_bytes())
+            .map_err(|e| e.to_string())?;
     }
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(if err.is_empty() { format!("{name} {} failed", args.first().unwrap_or(&"")) } else { err });
+        return Err(if err.is_empty() {
+            format!("{name} {} failed", args.first().unwrap_or(&""))
+        } else {
+            err
+        });
     }
     Ok(stdout)
 }
@@ -911,11 +1247,21 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
 /// gh: on PATH, else where it is usually installed (a window started from the Dock does not have the shell's PATH).
 fn gh_program() -> PathBuf {
     let name = if cfg!(windows) { "gh.exe" } else { "gh" };
-    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
-    for d in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "C:/Program Files/GitHub CLI"] {
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    for d in [
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+        "/usr/bin",
+        "C:/Program Files/GitHub CLI",
+    ] {
         dirs.push(PathBuf::from(d));
     }
-    dirs.into_iter().map(|d| d.join(name)).find(|p| p.is_file()).unwrap_or_else(|| PathBuf::from(name))
+    dirs.into_iter()
+        .map(|d| d.join(name))
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from(name))
 }
 
 /// The GitHub remote in `git remote -v` output: the first remote whose address is on github.com.
@@ -932,7 +1278,10 @@ pub fn github_remote(remotes: &str) -> Option<String> {
 impl Forge for GhForge {
     fn github(&self, root: &Path) -> Result<String, String> {
         if git(root, &["rev-parse", "--show-toplevel"]).is_err() {
-            return Err("this project does not use git. That is fine: apply the copy or keep the work.".into());
+            return Err(
+                "this project does not use git. That is fine: apply the copy or keep the work."
+                    .into(),
+            );
         }
         let remotes = git(root, &["remote", "-v"]).unwrap_or_default();
         let Some(remote) = github_remote(&remotes) else {
@@ -943,8 +1292,18 @@ impl Forge for GhForge {
             return Err("the GitHub command line (gh) is not on this computer.".into());
         }
         // Signed in: gh has a token for github.com (read locally; the token itself is never kept).
-        if tool(&gh, root, &["auth", "token", "--hostname", "github.com"], None, false).is_err() {
-            return Err("gh is not signed in to GitHub on this computer (run gh auth login once).".into());
+        if tool(
+            &gh,
+            root,
+            &["auth", "token", "--hostname", "github.com"],
+            None,
+            false,
+        )
+        .is_err()
+        {
+            return Err(
+                "gh is not signed in to GitHub on this computer (run gh auth login once).".into(),
+            );
         }
         Ok(remote)
     }
@@ -952,14 +1311,37 @@ impl Forge for GhForge {
     fn open_pr(&self, root: &Path, pr: &PullRequest) -> Result<String, String> {
         let top = PathBuf::from(git(root, &["rev-parse", "--show-toplevel"])?);
         let prefix = git(root, &["rev-parse", "--show-prefix"]).unwrap_or_default();
-        let safe: String = pr.branch.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' }).collect();
+        let safe: String = pr
+            .branch
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect();
         let work = std::env::temp_dir().join(format!("jagnar-pr-{safe}"));
         if work.exists() {
-            let _ = git(&top, &["worktree", "remove", "--force", &work.to_string_lossy()]);
+            let _ = git(
+                &top,
+                &["worktree", "remove", "--force", &work.to_string_lossy()],
+            );
             let _ = std::fs::remove_dir_all(&work);
         }
         // A worktree of its own: the owner's work tree and branch are never touched.
-        git(&top, &["worktree", "add", "-b", &pr.branch, &work.to_string_lossy(), "HEAD"])?;
+        git(
+            &top,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                &pr.branch,
+                &work.to_string_lossy(),
+                "HEAD",
+            ],
+        )?;
         let made = (|| -> Result<String, String> {
             let base = work.join(prefix.trim());
             for f in &pr.files {
@@ -982,18 +1364,42 @@ impl Forge for GhForge {
             if git(&work, &["diff", "--cached", "--quiet"]).is_ok() {
                 return Err("the run's changes are already in the repository's last commit, so a PR would be empty.".into());
             }
-            tool(Path::new("git"), &work, &["commit", "--cleanup=strip", "-F", "-"], Some(&pr.message), true)?;
+            tool(
+                Path::new("git"),
+                &work,
+                &["commit", "--cleanup=strip", "-F", "-"],
+                Some(&pr.message),
+                true,
+            )?;
             git(&work, &["push", "-u", &pr.remote, &pr.branch])?;
             let out = tool(
                 &gh_program(),
                 &work,
-                &["pr", "create", "--title", &pr.title, "--body-file", "-", "--head", &pr.branch],
+                &[
+                    "pr",
+                    "create",
+                    "--title",
+                    &pr.title,
+                    "--body-file",
+                    "-",
+                    "--head",
+                    &pr.branch,
+                ],
                 Some(&pr.body),
                 true,
             )?;
-            Ok(out.lines().rev().find(|l| l.trim().starts_with("http")).unwrap_or(out.trim()).trim().to_string())
+            Ok(out
+                .lines()
+                .rev()
+                .find(|l| l.trim().starts_with("http"))
+                .unwrap_or(out.trim())
+                .trim()
+                .to_string())
         })();
-        let _ = git(&top, &["worktree", "remove", "--force", &work.to_string_lossy()]);
+        let _ = git(
+            &top,
+            &["worktree", "remove", "--force", &work.to_string_lossy()],
+        );
         made
     }
 }
