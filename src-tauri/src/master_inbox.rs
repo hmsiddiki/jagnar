@@ -55,9 +55,9 @@ impl Master {
                 // longer opens), so the Inbox lists it under this machine, as if the master had written it.
                 let item: inbox::NewItem = serde_json::from_value(args["item"].clone())
                     .map_err(|e| format!("Not an Inbox item: {e}"))?;
+                // Through the teller, as every new item: the phones are woken by it too (mobile step 11).
                 let (added, new) = inbox::add_new(db, &item)?;
-                self.inbox_watchers
-                    .send(&json!({"change": "add", "item": added, "new": new}));
+                self.inbox_teller()(&json!({"change": "add", "item": added, "new": new}));
                 to(Ok(added))
             }
             "inbox_answer" => {

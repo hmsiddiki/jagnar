@@ -4130,6 +4130,17 @@ mod tests {
         assert!(push_wanted(&s, &answer, noon));
     }
 
+    /// Mobile step 11 (live check): an item the window writes with inbox_add went straight to the watchers and woke
+    /// no phone. Every new item in the master's Inbox commands goes through the teller.
+    #[test]
+    fn inbox_commands_tell_new_items_through_the_teller() {
+        let src = include_str!("master_inbox.rs");
+        let arm = &src[src.find("\"inbox_add\" =>").unwrap()..];
+        let arm = &arm[..arm.find("\"inbox_answer\" =>").unwrap()];
+        assert!(arm.contains("self.inbox_teller()("), "{arm}");
+        assert!(!arm.contains("inbox_watchers"), "{arm}");
+    }
+
     /// m1: only a program inside Something.app/Contents/MacOS counts as a Mac app bundle.
     #[test]
     fn app_bundle_found_only_inside_a_dot_app() {
