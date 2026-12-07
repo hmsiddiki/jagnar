@@ -56,6 +56,11 @@ fn tools(w: &World, s: &Step) -> RunTools {
     RunTools::new(w.db.clone(), &w.root, RUN, s.id, "sess-1").unwrap()
 }
 
+/// The doctor was called for the step in this run: a decision or a stuck blocker is its to raise (section 10b).
+fn doctor_called(w: &World, s: &Step) {
+    db::timeline_add(&w.db, w.plan, Some(RUN), Some(s.id), "runner", doctor::CALLED_EVENT, "the doctor", &json!({})).unwrap();
+}
+
 /// The step is set aside, as the runner does when it is blocked.
 fn set_aside(w: &World, s: &Step) {
     db::step_set_status(&w.db, s.id, Status::SetAside).unwrap();
@@ -329,7 +334,8 @@ fn raise_points_are_typed() {
     assert!(e.contains("proposal"), "{e}");
     let e = t.run_tool("step_blocked", &json!({"kind": "owner_action", "need": "approve the 2FA prompt", "tried": "the docs"})).unwrap_err();
     assert!(e.contains("guided steps"), "{e}");
-    // A decision's answers are its options; another kind keeps the agent's answers as suggestions.
+    // A decision's answers are its options (raised by the doctor); another kind keeps the agent's answers as suggestions.
+    doctor_called(&w, &s);
     t.run_tool("step_blocked", &json!({"kind": "decision", "need": "where settings live", "tried": "the brief", "answers": ["one JSON row", "a table"]})).unwrap();
     let d = blocker(&w);
     assert_eq!(d.answers, vec!["pick: one JSON row", "pick: a table", "my own choice", "let Jagnar pick"]);
@@ -349,6 +355,7 @@ fn raise_points_are_typed() {
 fn a_decision_becomes_a_brief_design_line() {
     let w = world();
     let s = add_step(&w, "3");
+    doctor_called(&w, &s);
     tools(&w, &s)
         .run_tool("step_blocked", &json!({"kind": "decision", "need": "where settings live", "tried": "the brief", "options": ["one JSON row", "a table per setting"]}))
         .unwrap();
@@ -365,6 +372,7 @@ fn a_decision_becomes_a_brief_design_line() {
 
     // The owner's own choice needs his words: asked for them, then written.
     let s2 = add_step(&w, "4");
+    doctor_called(&w, &s2);
     tools(&w, &s2).run_tool("step_blocked", &json!({"kind": "decision", "need": "the cache", "tried": "the brief"})).unwrap();
     let b2 = blocker(&w);
     assert_eq!(choose(&w.db, &w.db, b2.id, 0, "", Some(RUN)).unwrap(), Reply::Ask("Which choice should it be? Say it in a line.".into()));
@@ -376,6 +384,7 @@ fn a_decision_becomes_a_brief_design_line() {
 
     // Let Jagnar pick: the step is told to decide and record it.
     let s3 = add_step(&w, "5");
+    doctor_called(&w, &s3);
     tools(&w, &s3).run_tool("step_blocked", &json!({"kind": "decision", "need": "the date format", "tried": "the brief"})).unwrap();
     let b3 = blocker(&w);
     choose(&w.db, &w.db, b3.id, 1, "", Some(RUN)).unwrap();
@@ -447,6 +456,7 @@ fn money_owner_action_and_stuck_answers() {
 
     // stuck: retry with my note needs the note, then gives it to the step.
     let s3 = add_step(&w, "5");
+    doctor_called(&w, &s3);
     tools(&w, &s3).run_tool("step_blocked", &json!({"kind": "stuck", "need": "the test host is down", "tried": "three approaches"})).unwrap();
     let b3 = blocker(&w);
     assert_eq!(choose(&w.db, &w.db, b3.id, 0, "", Some(RUN)).unwrap(), Reply::Ask("What should the note to the step say?".into()));

@@ -205,7 +205,7 @@ fn v7_do_it_here_is_the_steps_next_attempt_and_the_runner_checks_it() {
     let w = world("chat-work-");
     let b = blocked_run(
         &w,
-        json!({"kind": "decision", "need": "where the settings live", "tried": "the brief", "options": ["one JSON row", "a table"]}),
+        json!({"kind": "design_change", "need": "where the settings live: the brief's table cannot hold them", "tried": "the brief", "proposal": "settings live in one JSON row"}),
     );
     let ww = Arc::new((w.db.clone(), w.root.clone(), w.step.id));
     let talk: Handler = Arc::new(|_: &AgentCall| AgentReply { result: Some("One JSON row is simpler here.".into()), ..Default::default() });

@@ -34,6 +34,12 @@ use serde_json::{json, Value};
 
 /// The blocker kinds (section 8).
 pub const KINDS: &[&str] = &["grant", "secret", "decision", "design_change", "owner_action", "money", "stuck"];
+/// The kinds a working step may raise itself (docs/RUNNER-V2.md section 10b, "Decide, record, go on"): the owner is
+/// asked only for a secret, money, an action outside the plan's world that cannot be undone (a grant the gate does not
+/// cover, or what only the owner's own hands can do) or breaking the agreed design. A decision and a stuck step reach
+/// the owner only from the doctor; any other choice that can be undone the step decides, records with its reason
+/// (fact_add, kind decision) and goes on.
+pub const OWNER_KINDS: &[&str] = &["secret", "money", "grant", "owner_action", "design_change"];
 /// The timeline line when a blocker's Inbox item is made.
 pub const ASKED_EVENT: &str = "blocker_asked";
 /// The timeline line when the owner's confirm resolved a blocker.

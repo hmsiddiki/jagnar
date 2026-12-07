@@ -20,13 +20,31 @@ const INSTRUCTIONS: &str = "The runner's tools for this plan step. Start with st
 the handover so far, the facts and the grants. Work towards the step's checks (check_run runs one now). Name your \
 approach with approach_name (fresh eyes must, before anything else; an approach already tried is refused). The doctor \
 writes its diagnosis with diagnosis_write, with the evidence the runner checks itself. Write what later steps must \
-know with fact_add. Before using a library's API, check its current docs with docs_lookup. When something is outside the grants, ask with grant_request and go on with other work. Only after looking it up, using \
-what is granted and trying another way within the grants, call step_blocked. When you think the step is done, call \
+know with fact_add. A choice the brief does not settle and that can be undone is yours: decide it, record it with \
+fact_add (kind decision, with why) and go on; it is listed for the owner in the run's report. Before using a library's \
+API, check its current docs with docs_lookup. When something is outside the grants, ask with grant_request and go on \
+with other work. step_blocked is only for a secret, money, an action outside the plan's world that cannot be undone \
+(a grant, or what only the owner's hands can do) or a change to the agreed design, and only after looking it up, using \
+what is granted and trying another way within the grants. When you think the step is done, call \
 step_ready with each claim and its proof (\"check\" or \"check <id>\", a command, a URL, or {kind, ...} for a read-only db \
 query or a file): the runner runs every proof itself and checks the step; you cannot mark it done.";
 
 /// The blocker kinds a step may raise (section 8).
 pub const BLOCKER_KINDS: &[&str] = blockers::KINDS;
+/// The timeline line when step_blocked is refused because the question is not one for the owner (section 10b).
+pub const BLOCKER_REFUSED_EVENT: &str = "blocker_refused";
+/// The fact kind of a choice the step made for the owner, with its reason (section 10b, "Decide, record, go on").
+pub const DECISION_KIND: &str = "decision";
+/// What every step session is told about choices and questions (the step's first message, the chat's attempt).
+pub const DECIDE_RULE: &str = "A choice the brief does not settle and that can be undone is yours: decide it, record \
+it with fact_add (kind decision, with why) and go on; the run's report lists it for the owner. step_blocked is only for \
+a secret, money, an action outside the plan's world that cannot be undone (a grant, or what only the owner's hands \
+can do) or a change to the agreed design.";
+
+/// The text a decision is kept as: what was decided for the owner, and why.
+pub fn decision_text(choice: &str, why: &str) -> String {
+    format!("decided for you: {choice}, because {why}")
+}
 
 /// The handover's parts (section 7), as `handover_write` takes them.
 pub const HANDOVER_PARTS: &[(&str, &str)] = &[
@@ -277,8 +295,22 @@ impl RunTools {
         if kind == "promise" && for_step.is_empty() {
             return Err("A promise names the step it is for (for_step).".into());
         }
+        // A decision made for the owner keeps its reason: the report lists it, and the owner reads why.
+        let why = s(args, "why");
+        if kind == DECISION_KIND && why.is_empty() {
+            return Err("A decision keeps its reason (why): what made you choose it.".into());
+        }
+        let text = if kind == DECISION_KIND { decision_text(&text, &why) } else { text };
         let f = db::fact_add(&self.db, self.plan_id, Some(self.step_id), &kind, &text, &for_step).map_err(err)?;
-        self.event("agent", "fact_added", &text, json!({"fact_id": f.id, "kind": kind}))?;
+        let mut data = json!({"fact_id": f.id, "kind": kind});
+        if kind == DECISION_KIND {
+            data["why"] = json!(why);
+            data["session_id"] = json!(self.session_id);
+        }
+        self.event("agent", "fact_added", &text, data)?;
+        if kind == DECISION_KIND {
+            return Ok(format!("Decision {} kept; the run's report lists it for the owner. Go on.", f.id));
+        }
         Ok(format!("Fact {} kept.", f.id))
     }
 
@@ -385,6 +417,32 @@ impl RunTools {
         let need = s(args, "need");
         if need.is_empty() {
             return Err("Say exactly what is needed (need).".into());
+        }
+        // Decide, record, go on (section 10b): the owner is asked only for a secret, money, an action outside the
+        // plan's world that cannot be undone or a change to the agreed design. A decision or a stuck step is the
+        // doctor's to raise; every time another session asks one, it is refused, with no count.
+        if !blockers::OWNER_KINDS.contains(&kind.as_str()) && !doctor::in_stage(&self.db, &self.run_id, self.step_id).map_err(err)? {
+            self.event(
+                "runner",
+                BLOCKER_REFUSED_EVENT,
+                &format!("{kind}: {need} (not a question for the owner)"),
+                json!({"kind": kind, "need": need, "session_id": self.session_id}),
+            )?;
+            return Err(if kind == "decision" {
+                "Not a question for the owner: a choice the brief does not settle and that can be undone is yours. \
+                 Decide it, record it with fact_add (kind decision: what you chose, and why) and go on; the run's \
+                 report lists it, and the owner can change it with a word in the chat. The owner is asked only for a \
+                 secret, money, an action outside the plan's world that cannot be undone (grant_request, or \
+                 owner_action for what only the owner's hands can do) or a change to the agreed design \
+                 (design_change)."
+                    .to_string()
+            } else {
+                "Not a question for the owner: keep working the step. When it stops moving, the runner brings fresh \
+                 eyes and then the doctor, and only the doctor asks the owner about a stuck step. For a secret, money, \
+                 an action outside the plan's world that cannot be undone or a change to the agreed design, use that \
+                 kind."
+                    .to_string()
+            });
         }
         let tried = s(args, "tried");
         if tried.is_empty() && kind != "secret" && kind != "money" {
@@ -528,10 +586,11 @@ pub fn definitions() -> Value {
         ),
         tool(
             "fact_add",
-            "Keep a finding, a decision within the brief, or a promise to a later step, so later sessions and steps know it.",
+            "Keep a finding, a decision, or a promise to a later step, so later sessions and steps know it. A choice the brief does not settle and that can be undone is yours: decide it and keep it as a decision with its reason (why); the run's report lists it for the owner, who can change it with a word in the chat.",
             json!({
                 "kind": {"type": "string", "enum": ["finding", "decision", "promise"]},
-                "text": str_prop("The fact"),
+                "text": str_prop("The fact; for a decision, what you chose"),
+                "why": str_prop("For a decision (required): why you chose it"),
                 "for_step": str_prop("For a promise: the step number it is for"),
             }),
             &["text"],
@@ -552,7 +611,7 @@ pub fn definitions() -> Value {
         ),
         tool(
             "step_blocked",
-            "A typed blocker, only after looking it up, using what is granted, trying another way within the grants and grant_request. Name what you tried. Each kind brings what it needs: grant: target_kind, target, action (host); secret: name (the variable it is kept as); decision: options; design_change: proposal (the brief line), replaces, why; owner_action: steps (exact guided steps), and screen true when the chat's screen hands could do them while the owner is there. The owner's answer comes back as a grant, a brief line or a note, and the step runs again.",
+            "A typed blocker, only for what the owner alone can settle: a secret, money, an action outside the plan's world that cannot be undone (a grant, or an owner_action for what only the owner's hands can do) or a change to the agreed design. A choice that can be undone is yours: decide it and record it with fact_add (kind decision); a decision or stuck blocker is refused unless the doctor raises it. Only after looking it up, using what is granted, trying another way within the grants and grant_request. Name what you tried. Each kind brings what it needs: grant: target_kind, target, action (host); secret: name (the variable it is kept as); decision: options; design_change: proposal (the brief line), replaces, why; owner_action: steps (exact guided steps), and screen true when the chat's screen hands could do them while the owner is there. The owner's answer comes back as a grant, a brief line or a note, and the step runs again.",
             json!({
                 "kind": {"type": "string", "enum": BLOCKER_KINDS},
                 "need": str_prop("Exactly what is needed"),
@@ -771,9 +830,13 @@ mod tests {
         call(&mut st.tools, "step_progress", json!({"line": "form written"}));
         let (t, e) = call(&mut st.tools, "fact_add", json!({"kind": "promise", "text": "x"}));
         assert!(e && t.contains("for_step"));
-        call(&mut st.tools, "fact_add", json!({"kind": "decision", "text": "settings live in one JSON row"}));
+        // A decision keeps its reason.
+        let (t, e) = call(&mut st.tools, "fact_add", json!({"kind": "decision", "text": "settings live in one JSON row"}));
+        assert!(e && t.contains("why"), "{t}");
+        let (t, e) = call(&mut st.tools, "fact_add", json!({"kind": "decision", "text": "settings live in one JSON row", "why": "the page saves them together"}));
+        assert!(!e && t.contains("report lists it"), "{t}");
         let (t, _) = call(&mut st.tools, "facts_search", json!({"query": "JSON"}));
-        assert!(t.contains("settings live in one JSON row"), "{t}");
+        assert!(t.contains("decided for you: settings live in one JSON row, because the page saves them together"), "{t}");
         assert_eq!(events(&st.db, st.plan_id), vec!["step_ready", "progress", "fact_added"]);
         // The step is not done by the agent's word.
         assert_eq!(db::step_get(&st.db, st.step_id).unwrap().status, db::Status::Open);
@@ -814,11 +877,12 @@ mod tests {
     #[test]
     fn v12_a_blocker_with_no_tries_is_sent_back_once() {
         let mut st = setup();
-        let (t, e) = call(&mut st.tools, "step_blocked", json!({"kind": "decision", "need": "which table"}));
+        let blocked = json!({"kind": "owner_action", "need": "approve the 2FA prompt", "steps": ["open the phone", "tap Approve"]});
+        let (t, e) = call(&mut st.tools, "step_blocked", blocked.clone());
         assert!(e && t.contains("Look it up first"), "{t}");
         assert!(db::blockers_open(&st.db, st.plan_id).unwrap().is_empty());
         // Sent back once only: the second call is taken.
-        let (t, e) = call(&mut st.tools, "step_blocked", json!({"kind": "decision", "need": "which table"}));
+        let (t, e) = call(&mut st.tools, "step_blocked", blocked);
         assert!(!e && t.contains("set aside"), "{t}");
         // A secret or money is taken at once, tries or not.
         let mut st = setup();
@@ -827,7 +891,7 @@ mod tests {
         let (_, e) = call(&mut st.tools, "step_blocked", json!({"kind": "money", "need": "a paid plan"}));
         assert!(!e);
         // With tries named: taken at once.
-        let (_, e) = call(&mut st.tools, "step_blocked", json!({"kind": "stuck", "need": "x", "tried": "the docs, a local test"}));
+        let (_, e) = call(&mut st.tools, "step_blocked", json!({"kind": "design_change", "need": "x", "tried": "the docs, a local test", "proposal": "Laragon serves the site"}));
         assert!(!e);
         let (t, e) = call(&mut st.tools, "step_blocked", json!({"kind": "whatever", "need": "x", "tried": "y"}));
         assert!(e && t.contains("kind is one of"), "{t}");

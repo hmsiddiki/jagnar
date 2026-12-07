@@ -118,6 +118,10 @@ pub struct RunReport {
     /// findings, critical ones the runner could not reproduce, drift the diff does not show, remarks, a review no
     /// model answered): the step's number and the finding.
     pub review_findings: Vec<(String, String)>,
+    /// Choices the run's steps made for the owner, as the brief did not settle them and they can be undone (section
+    /// 10b, "Decide, record, go on"): the step's number and the decision with its reason, in the order they were made.
+    /// A word in the chat changes one (a plan change).
+    pub decisions: Vec<(String, String)>,
 }
 
 /// What the runner's check of a step found.
@@ -191,11 +195,12 @@ fn first_prompt(step: &Step, plan_file: &str) -> String {
         "Step {}: {}\n\nYou work on this one step of the plan, with the runner's tools ({}). Start with step_get: it \
          gives the brief, this step's contract, the handover so far, the facts, the checks and the grants. Work \
          towards the step's checks (check_run runs one now). When you think the step is done, finish with \
-         step_ready, giving each claim and its proof; the runner then checks the step itself. If something only the \
-         owner can give stops you, call step_blocked with what you tried.{file}",
+         step_ready, giving each claim and its proof; the runner then checks the step itself. {} If something only \
+         the owner can give stops you, call step_blocked with what you tried.{file}",
         step.number,
         step.title,
-        tools::SERVER_NAME
+        tools::SERVER_NAME,
+        tools::DECIDE_RULE
     )
 }
 
@@ -238,6 +243,22 @@ fn work_order(all: &[Step]) -> Vec<i64> {
         push(s, all, &mut out);
     }
     out
+}
+
+/// The decisions the run's steps made for the owner (section 10b): every decision fact added in the run's timeline,
+/// with the step's number, in order.
+pub fn decisions(db: &Db, plan_id: i64, run_id: &str) -> Res<Vec<(String, String)>> {
+    let steps = db::steps(db, plan_id)?;
+    let facts = db::facts(db, plan_id)?;
+    Ok(db::timeline_of_run(db, run_id)?
+        .iter()
+        .filter(|e| e.event == "fact_added" && e.data["kind"] == tools::DECISION_KIND)
+        .filter_map(|e| {
+            let f = facts.iter().find(|f| Some(f.id) == e.data["fact_id"].as_i64())?;
+            let number = e.step_id.and_then(|id| steps.iter().find(|s| s.id == id)).map(|s| s.number.clone()).unwrap_or_default();
+            Some((number, f.text.clone()))
+        })
+        .collect())
 }
 
 /// One v2 run of a plan.
@@ -420,6 +441,7 @@ impl<'a> Runner<'a> {
         self.report.status = status.to_string();
         self.report.message = ended.map(|(_, m)| m).unwrap_or_default();
         self.report.cost_usd = self.run_cost()?;
+        self.report.decisions = decisions(&self.db, self.plan_id, &self.cfg.run_id)?;
         let reason = format!(
             "{} done, {} set aside, {} waiting, ${:.4} spent",
             self.report.done.len(),
@@ -431,7 +453,7 @@ impl<'a> Runner<'a> {
             None,
             "run_ended",
             &reason,
-            json!({"status": status, "message": self.report.message, "cost_usd": self.report.cost_usd, "done": self.report.done, "set_aside": self.report.set_aside, "waiting": self.report.waiting, "not_verified": self.report.not_verified, "review_findings": self.report.review_findings}),
+            json!({"status": status, "message": self.report.message, "cost_usd": self.report.cost_usd, "done": self.report.done, "set_aside": self.report.set_aside, "waiting": self.report.waiting, "not_verified": self.report.not_verified, "review_findings": self.report.review_findings, "decisions": self.report.decisions}),
         )?;
         // The return point is closed: the files as the run left them are recorded, so a rewind can tell what changed
         // after it.
@@ -1524,3 +1546,7 @@ impl<'a> Runner<'a> {
 #[cfg(test)]
 #[path = "run_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "decide_tests.rs"]
+mod decide_tests;

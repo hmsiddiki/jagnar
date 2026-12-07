@@ -283,11 +283,12 @@ pub fn work_prompt(db: &Db, b: &Blocker, step: &Step, said: &str, screen: bool) 
          contract, checks and handover as any attempt, under the run's gate and grants (a grant the owner has not given \
          is still refused; ask for it with grant_request). You cannot mark the step done yourself: when you think it is \
          done, finish with step_ready, giving each claim and its proof, and the runner checks the step itself. If \
-         something only the owner can give still stops you, call step_blocked with what you tried.{}){hands}\n\nThe \
+         something only the owner can give still stops you, call step_blocked with what you tried. {}{}){hands}\n\nThe \
          blocker this chat is about:\n{}\n\n{packet}",
         step.number,
         step.title,
         super::tools::SERVER_NAME,
+        super::tools::DECIDE_RULE,
         plan_file_note(db, step.plan_id)?,
         blockers::question(b, step),
     ))
