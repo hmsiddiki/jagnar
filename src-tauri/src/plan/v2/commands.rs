@@ -532,7 +532,8 @@ fn url_host(u: &str) -> Option<String> {
     (!host.is_empty()).then(|| host.to_string())
 }
 
-fn sql_action(sql: &str) -> Action {
+/// What an SQL text does: read, write, or delete (drop, truncate, delete with no where).
+pub fn sql_action(sql: &str) -> Action {
     let mut worst = Action::Read;
     for stmt in sql.split(';') {
         let first = stmt.split_whitespace().next().unwrap_or("").to_lowercase();
