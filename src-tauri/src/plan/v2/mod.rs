@@ -14,6 +14,7 @@ pub mod doctor;
 pub mod grants;
 pub mod handover;
 pub mod import;
+pub mod interview;
 pub mod kept;
 pub mod loopguard;
 pub mod redproof;

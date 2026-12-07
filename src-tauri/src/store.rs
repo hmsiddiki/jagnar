@@ -530,6 +530,22 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              COMMIT;",
         )?;
     }
+    if version < 20 {
+        // Runner v2 brief interview (plan/v2/interview.rs): the open design branches, what the project answered, the
+        // owner's answers and the brief parts agreed so far, until the owner has agreed the whole brief.
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE v2_interviews (
+                 plan_id INTEGER PRIMARY KEY REFERENCES v2_plans(id) ON DELETE CASCADE,
+                 request TEXT NOT NULL,
+                 state TEXT NOT NULL,
+                 created_at INTEGER NOT NULL,
+                 updated_at INTEGER NOT NULL
+             );
+             PRAGMA user_version = 20;
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -552,7 +568,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 19);
+        assert_eq!(version, 20);
         migrate(&conn).unwrap();
         let tables: i64 = conn
             .query_row(
