@@ -25,6 +25,13 @@ impl Db {
         Ok(Self(Arc::new(Mutex::new(conn))))
     }
 
+    /// The data folder the database file is in (none for a database in memory).
+    pub fn dir(&self) -> Option<std::path::PathBuf> {
+        let conn = self.conn();
+        let file = conn.path().filter(|p| !p.is_empty())?;
+        Path::new(file).parent().map(Path::to_path_buf)
+    }
+
     pub fn conn(&self) -> MutexGuard<'_, Connection> {
         // A panic while holding the lock leaves the data intact; keep using it.
         self.0.lock().unwrap_or_else(|e| e.into_inner())

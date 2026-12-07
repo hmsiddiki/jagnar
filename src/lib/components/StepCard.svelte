@@ -78,7 +78,7 @@
   let open = $state(untrack(() => SHELL.test(step.name) || !!step.edits?.length));
   let shotSeen = false;
   $effect(() => {
-    if (step.image && !shotSeen) {
+    if ((step.image || step.imageFile) && !shotSeen) {
       shotSeen = true;
       open = true;
     }
@@ -223,10 +223,14 @@
       {:else if step.state === "running" && shell}
         <div class="waiting">Running…</div>
       {/if}
-      {#if step.image}
+      {#if step.image || step.imageFile}
         <div class="shot">
           <ChatImage
-            image={{ name: browser ? "Screenshot from the test browser" : "Screenshot", src: step.image }}
+            image={{
+              name: browser ? "Screenshot from the test browser" : "Screenshot",
+              src: step.image,
+              file: step.imageFile,
+            }}
             size={300}
           />
         </div>

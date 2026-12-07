@@ -58,6 +58,8 @@ export type Item = (
       whole?: boolean;
       /** A screenshot the tool answered with, as a data address. */
       image?: string;
+      /** A screenshot the tool answered with, kept as a file in the data folder (read when shown). */
+      imageFile?: string;
     }
   | {
       kind: "approval";
@@ -209,6 +211,16 @@ function toolDetail(name: string, input: Json): string {
 function resultText(content: unknown): string {
   if (typeof content === "string") return content;
   if (Array.isArray(content)) return content.map((c) => str(obj(c).text)).join("\n");
+  return "";
+}
+
+/** The first picture in a tool's answer kept as a file in the data folder (PLAN-LIVE-VIEW step 1): its name. */
+export function resultImageFile(content: unknown): string {
+  if (!Array.isArray(content)) return "";
+  for (const c of content) {
+    const b = obj(c);
+    if (b.type === "image" && /^[0-9a-f]+\.(png|jpg|gif|webp)$/.test(str(b.file))) return str(b.file);
+  }
   return "";
 }
 
@@ -435,6 +447,7 @@ function reduceLine(items: Item[], line: string, seq: number): Item[] {
       if (i >= 0) {
         const tool = out[i] as Extract<Item, { kind: "tool" }>;
         const image = resultImage(b.content);
+        const imageFile = image ? "" : resultImageFile(b.content);
         // Claude Code answers an interrupt with its "rejected" text for the step in hand: show it as stopped.
         if (b.is_error && STOP_TEXT.test(resultText(b.content))) {
           out[i] = { ...tool, state: "stopped", result: STOPPED, output: "" };
@@ -446,6 +459,7 @@ function reduceLine(items: Item[], line: string, seq: number): Item[] {
           result: firstLine(resultText(b.content), 200),
           output: cutAt(resultText(b.content).replace(/\s+$/, ""), OUT_MAX),
           ...(image ? { image } : {}),
+          ...(imageFile ? { imageFile } : {}),
         };
       }
     }

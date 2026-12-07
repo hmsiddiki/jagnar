@@ -972,15 +972,34 @@ pub fn file_history(db: &Db, project_id: &str, rel: &str) -> Result<Vec<FileTouc
 }
 
 pub fn session_events(db: &Db, session_id: &str) -> Result<Vec<String>, String> {
-    let conn = db.conn();
-    let mut stmt = conn
-        .prepare("SELECT line FROM session_events WHERE session_id = ?1 ORDER BY seq")
-        .map_err(|e| e.to_string())?;
-
-    stmt.query_map([session_id], |r| r.get::<_, String>(0))
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())
+    let rows: Vec<(i64, String)> = {
+        let conn = db.conn();
+        let mut stmt = conn
+            .prepare("SELECT seq, line FROM session_events WHERE session_id = ?1 ORDER BY seq")
+            .map_err(|e| e.to_string())?;
+        stmt.query_map([session_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?
+    };
+    // Lines stored before pictures were kept as files (a chat of 24 MB, 23 of them screenshots) are changed once,
+    // here, the first time they are read.
+    let dir = db.dir().map(|d| d.join("attachments"));
+    Ok(rows
+        .into_iter()
+        .map(
+            |(seq, line)| match dir.as_deref().and_then(|d| lift_pictures(d, &line)) {
+                Some(small) => {
+                    let _ = db.conn().execute(
+                        "UPDATE session_events SET line = ?1 WHERE session_id = ?2 AND seq = ?3",
+                        params![small, session_id, seq],
+                    );
+                    small
+                }
+                None => line,
+            },
+        )
+        .collect())
 }
 
 /// When each line of a session arrived (seconds since 1970; 0 for lines stored before times were kept), in the same
@@ -1009,6 +1028,7 @@ struct ToolPicture {
 fn tool_pictures(db: &Db, session_id: &str) -> Result<Vec<ToolPicture>, String> {
     let lines = session_events(db, session_id)?;
     let times = session_event_times(db, session_id)?;
+    let dir = db.dir().map(|d| d.join("attachments"));
     let mut names: HashMap<String, String> = HashMap::new();
     let mut out = Vec::new();
     for (i, line) in lines.iter().enumerate() {
@@ -1037,6 +1057,19 @@ fn tool_pictures(db: &Db, session_id: &str) -> Result<Vec<ToolPicture>, String> 
                         .cloned()
                         .unwrap_or_default();
                     for p in parts.iter().filter(|p| p["type"] == "image") {
+                        // A picture kept as a file (PLAN-LIVE-VIEW step 1).
+                        if let Some(file) = p["file"].as_str() {
+                            if let Some(dir) = &dir
+                                && let Ok(data) = crate::attachments::stored_image(dir, file)
+                            {
+                                out.push(ToolPicture {
+                                    tool: tool.clone(),
+                                    at: times.get(i).copied().unwrap_or(0),
+                                    data,
+                                });
+                            }
+                            continue;
+                        }
                         let data = p["source"]["data"]
                             .as_str()
                             .or(p["data"].as_str())
@@ -1156,18 +1189,14 @@ pub fn remove_unused_images(
     {
         let conn = db.conn();
         let mut stmt = conn
-            .prepare("SELECT line FROM session_events WHERE line LIKE '%\"images\"%'")
+            .prepare("SELECT line FROM session_events WHERE line LIKE '%\"file\"%'")
             .map_err(|e| e.to_string())?;
         let lines = stmt
             .query_map([], |r| r.get::<_, String>(0))
             .map_err(|e| e.to_string())?;
         for line in lines.flatten() {
             if let Ok(v) = serde_json::from_str::<Value>(&line) {
-                for img in v["images"].as_array().into_iter().flatten() {
-                    if let Some(file) = img["file"].as_str() {
-                        used.insert(file.to_string());
-                    }
-                }
+                picture_files(&v, &mut used);
             }
         }
     }
@@ -1378,12 +1407,109 @@ pub fn totals_from_result(msg: &Value, cost_so_far_in_process: f64) -> Totals {
 }
 
 /// Adds a line to a session's history (agent output, or Jagnar's own notes of the user's messages and answers).
-pub fn append_event(db: &Db, session_id: &str, line: &str) {
+/// Pictures in the line (a screen look, a screenshot) are kept as files in the data folder and the line names them
+/// (PLAN-LIVE-VIEW step 1); gives back the line as stored, to be sent on as it is.
+pub fn append_event(db: &Db, session_id: &str, line: &str) -> String {
+    let line = db
+        .dir()
+        .and_then(|dir| lift_pictures(&dir.join("attachments"), line))
+        .unwrap_or_else(|| line.to_string());
     let _ = db.conn().execute(
         "INSERT INTO session_events (session_id, seq, line, at)
          SELECT ?1, COALESCE(MAX(seq), 0) + 1, ?2, ?3 FROM session_events WHERE session_id = ?1",
         params![session_id, line, crate::store::now()],
     );
+    line
+}
+
+/// Lines shorter than this carry nothing worth taking out.
+const PICTURE_LINE_MIN: usize = 4_000;
+
+/// A line made small for keeping (PLAN-LIVE-VIEW step 1): its pictures are stored as files in `dir`, so every
+/// `{"type": "image", ...}` with base64 data (the agent's `source` form, the MCP `data` + `mimeType` form, or Claude
+/// Code's own `file.base64` copy of an image it read) becomes `{"type": "image", "file": "<hash>.png"}`; and the whole
+/// file an edit was made in (`tool_use_result.originalFile`) and an MCP tool's answer given twice (`tool_use_result`
+/// as a list) are left out; nothing shows them. None when nothing
+/// changed (a picture that could not be stored stays as it is).
+pub fn lift_pictures(dir: &std::path::Path, line: &str) -> Option<String> {
+    if line.len() < PICTURE_LINE_MIN
+        || !(line.contains("\"image\"")
+            || line.contains("\"originalFile\"")
+            || line.contains("\"tool_use_result\":["))
+    {
+        return None;
+    }
+    let mut v: Value = serde_json::from_str(line).ok()?;
+    // An MCP tool's answer a second time, as the message already has it.
+    let twice = v["tool_use_result"].is_array() && v["message"]["content"].is_array();
+    let copy = match v.as_object_mut() {
+        Some(m) if twice => m.remove("tool_use_result").is_some(),
+        Some(m) => m
+            .get_mut("tool_use_result")
+            .and_then(Value::as_object_mut)
+            .and_then(|r| r.remove("originalFile"))
+            .is_some(),
+        None => false,
+    };
+    (lift_in(dir, &mut v) | copy).then(|| v.to_string())
+}
+
+fn lift_in(dir: &std::path::Path, v: &mut Value) -> bool {
+    match v {
+        Value::Array(list) => list.iter_mut().fold(false, |n, x| lift_in(dir, x) | n),
+        Value::Object(map) => {
+            if map.get("type").and_then(Value::as_str) == Some("image") {
+                let data = map
+                    .get("source")
+                    .and_then(|s| s.get("data"))
+                    .or_else(|| map.get("data"))
+                    .or_else(|| map.get("file").and_then(|f| f.get("base64")))
+                    .and_then(Value::as_str);
+                let media = map
+                    .get("source")
+                    .and_then(|s| s.get("media_type"))
+                    .or_else(|| map.get("mimeType"))
+                    .or_else(|| map.get("file").and_then(|f| f.get("type")))
+                    .and_then(Value::as_str)
+                    .unwrap_or("image/png");
+                let Some(data) = data else {
+                    return false;
+                };
+                let picture = Attachment {
+                    name: String::new(),
+                    kind: "image".into(),
+                    media_type: media.to_string(),
+                    data: data.to_string(),
+                };
+                return match crate::attachments::store_image(dir, &picture) {
+                    Some(file) => {
+                        *v = json!({"type": "image", "file": file});
+                        true
+                    }
+                    None => false,
+                };
+            }
+            map.values_mut().fold(false, |n, x| lift_in(dir, x) | n)
+        }
+        _ => false,
+    }
+}
+
+/// The stored picture files a line names: tool pictures (`{"type": "image", "file"}`) and sent images (`images`).
+fn picture_files(v: &Value, out: &mut std::collections::HashSet<String>) {
+    match v {
+        Value::Array(list) => list.iter().for_each(|x| picture_files(x, out)),
+        Value::Object(map) => {
+            if let Some(Value::String(file)) = map.get("file")
+                && (map.get("type").and_then(Value::as_str) == Some("image")
+                    || map.contains_key("name"))
+            {
+                out.insert(file.clone());
+            }
+            map.values().for_each(|x| picture_files(x, out));
+        }
+        _ => {}
+    }
 }
 
 /// The message the agent gets: notes Jagnar adds (a slice of the user's memory) before the user's own words. Only the
@@ -2013,7 +2139,7 @@ impl Agents {
                         line: INTERRUPTED_LINE.to_string(),
                     });
                 }
-                append_event(db, &session_id, &line);
+                let line = append_event(db, &session_id, &line);
                 let mut changed = false;
                 let mut auto: Option<(String, Value)> = None;
                 let mut ruled: Option<(String, String)> = None;
@@ -3100,6 +3226,153 @@ mod tests {
         }
     }
 
+    /// A database in a data folder of its own, with one session "s1" (pictures go to the folder's `attachments`).
+    fn db_in_folder() -> (Db, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("jagnar.db")).unwrap();
+        let project = crate::projects::add(&db, &dir.path().to_string_lossy()).unwrap();
+        db.conn()
+            .execute(
+                "INSERT INTO sessions (id, project_id, title, agent, model, mode, status, created_at, updated_at)
+                 VALUES ('s1', ?1, 'First', 'claude-code', 'm', 'default', 'ended', 1, 1)",
+                [&project.id],
+            )
+            .unwrap();
+        (db, dir)
+    }
+
+    /// A tool answer with a screenshot of about `size` bytes, in the agent's form and the MCP form.
+    fn screenshot_line(size: usize) -> String {
+        use base64::Engine;
+        let png: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+        let data = base64::engine::general_purpose::STANDARD.encode(png);
+        json!({"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_use", "id": "t1", "name": "mcp__jagnar__screen_look", "input": {}},
+            {"type": "tool_result", "tool_use_id": "t1", "content": [
+                {"type": "text", "text": "the screen"},
+                {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}},
+                {"type": "image", "data": data, "mimeType": "image/png"}
+            ]}
+        ]}})
+        .to_string()
+    }
+
+    #[test]
+    fn a_screenshot_in_a_new_line_is_stored_as_a_file_and_the_line_stays_small() {
+        let (db, dir) = db_in_folder();
+        let big = screenshot_line(1_000_000);
+        assert!(big.len() > 1_000_000);
+        let sent = append_event(&db, "s1", &big);
+        assert!(
+            sent.len() < 1_000,
+            "the line sent on is small too: {}",
+            sent.len()
+        );
+        let lines = session_events(&db, "s1").unwrap();
+        assert_eq!(lines, vec![sent.clone()]);
+        let v: Value = serde_json::from_str(&lines[0]).unwrap();
+        let parts = &v["message"]["content"][1]["content"];
+        let file = parts[1]["file"].as_str().unwrap();
+        assert_eq!(parts[1], json!({"type": "image", "file": file}));
+        assert_eq!(parts[2]["file"], file, "the same picture is one file");
+        assert_eq!(parts[0]["text"], "the screen");
+        let att = dir.path().join("attachments");
+        assert_eq!(std::fs::metadata(att.join(file)).unwrap().len(), 1_000_000);
+        // The picture comes back by its name, and with the session's pictures (the phone's list).
+        let shown = crate::attachments::stored_image(&att, file).unwrap();
+        assert!(shown.starts_with("data:image/png;base64,"));
+        assert_eq!(session_pictures(&db, "s1").unwrap().len(), 2);
+        assert_eq!(session_picture(&db, "s1", 0).unwrap(), shown);
+        // A used picture is not cleaned away.
+        assert_eq!(remove_unused_images(&db, &att, Duration::ZERO).unwrap(), 0);
+        // Small lines and lines without pictures are kept as they are.
+        assert_eq!(
+            append_event(&db, "s1", "{\"type\":\"image\"}"),
+            "{\"type\":\"image\"}"
+        );
+    }
+
+    #[test]
+    fn an_old_line_with_a_screenshot_is_changed_once_when_read() {
+        let (db, dir) = db_in_folder();
+        let big = screenshot_line(300_000);
+        db.conn()
+            .execute(
+                "INSERT INTO session_events (session_id, seq, line) VALUES ('s1', 1, ?1)",
+                [&big],
+            )
+            .unwrap();
+        let lines = session_events(&db, "s1").unwrap();
+        assert!(lines[0].len() < 1_000);
+        let stored: String = db
+            .conn()
+            .query_row("SELECT line FROM session_events WHERE seq = 1", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(stored, lines[0], "rewritten in the database");
+        assert_eq!(session_events(&db, "s1").unwrap(), lines);
+        assert_eq!(
+            std::fs::read_dir(dir.path().join("attachments"))
+                .unwrap()
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn an_image_read_and_an_edits_whole_file_are_left_out_of_the_line() {
+        use base64::Engine;
+        let (db, dir) = db_in_folder();
+        let data = base64::engine::general_purpose::STANDARD.encode(vec![7u8; 50_000]);
+        let read = json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1",
+            "content": [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}}]}]},
+            "tool_use_result": {"type": "image", "file": {"base64": data, "type": "image/png", "originalSize": 50000}}})
+        .to_string();
+        let mcp = json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t0",
+            "content": [{"type": "text", "text": "y".repeat(5_000)}]}]},
+            "tool_use_result": [{"type": "text", "text": "y".repeat(5_000)}]})
+        .to_string();
+        let kept: Value = serde_json::from_str(&append_event(&db, "s1", &mcp)).unwrap();
+        assert!(kept.get("tool_use_result").is_none());
+        assert_eq!(
+            kept["message"]["content"][0]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .len(),
+            5_000
+        );
+        let kept: Value = serde_json::from_str(&append_event(&db, "s1", &read)).unwrap();
+        let file = kept["tool_use_result"]["file"].as_str().unwrap();
+        assert_eq!(kept["message"]["content"][0]["content"][0]["file"], file);
+        assert_eq!(
+            std::fs::read_dir(dir.path().join("attachments"))
+                .unwrap()
+                .count(),
+            1
+        );
+        let edit = json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t2",
+            "content": "The file a.rs has been updated successfully."}]},
+            "tool_use_result": {"filePath": "a.rs", "oldString": "a", "newString": "b", "originalFile": "x".repeat(9_000)}})
+        .to_string();
+        let kept: Value = serde_json::from_str(&append_event(&db, "s1", &edit)).unwrap();
+        assert_eq!(
+            kept["tool_use_result"],
+            json!({"filePath": "a.rs", "oldString": "a", "newString": "b"})
+        );
+    }
+
+    #[test]
+    fn a_picture_that_cannot_be_stored_stays_in_the_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let line = json!({"content": [{"type": "image", "source": {"media_type": "text/html", "data": "x".repeat(5_000)}}]})
+            .to_string();
+        assert_eq!(lift_pictures(dir.path(), &line), None);
+        // A database in memory has no data folder: lines are kept whole.
+        let db = Db::open_in_memory().unwrap();
+        assert_eq!(db.dir(), None);
+    }
+
     #[test]
     fn unused_stored_images_are_removed_and_used_ones_kept() {
         let db = Db::open_in_memory().unwrap();
@@ -3644,5 +3917,39 @@ mod v2_gate_tests {
         assert!(by_policy(&policies, &refused, "other", "r2", &ask).is_none());
         ungate_session("v2s");
         assert!(by_policy(&policies, &refused, "v2s", "r3", &ask).is_none());
+    }
+}
+
+#[cfg(test)]
+mod real_copy {
+    /// Reads a chat from a copy of a real database (JAGNAR_DB_COPY, JAGNAR_CHAT) and says its size before and after.
+    #[test]
+    #[ignore]
+    fn a_real_chat_with_screenshots_reads_small() {
+        let (Ok(file), Ok(chat)) = (
+            std::env::var("JAGNAR_DB_COPY"),
+            std::env::var("JAGNAR_CHAT"),
+        ) else {
+            return;
+        };
+        let db = crate::store::Db::open(std::path::Path::new(&file)).unwrap();
+        let t = std::time::Instant::now();
+        let first: usize = super::session_events(&db, &chat)
+            .unwrap()
+            .iter()
+            .map(String::len)
+            .sum();
+        let once = t.elapsed();
+        let t = std::time::Instant::now();
+        let again: usize = super::session_events(&db, &chat)
+            .unwrap()
+            .iter()
+            .map(String::len)
+            .sum();
+        println!(
+            "first read {first} bytes in {once:?}; again {again} bytes in {:?}",
+            t.elapsed()
+        );
+        assert!(again < 2_000_000);
     }
 }

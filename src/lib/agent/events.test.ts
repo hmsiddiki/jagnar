@@ -11,6 +11,7 @@ import {
   itemsToMarkdown,
   reduceAll,
   resultImage,
+  resultImageFile,
   settleTools,
   ENDED_UNFINISHED,
   shortToolName,
@@ -177,6 +178,32 @@ describe("browser tools in the pane", () => {
       image: "data:image/jpeg;base64,/9j/AA",
     });
     expect(resultImage([{ type: "image", source: { media_type: "text/html", data: "x" } }])).toBe("");
+  });
+
+  it("shows a screenshot kept as a file by its name, read only when shown", () => {
+    const use = JSON.stringify({
+      type: "assistant",
+      message: { content: [{ type: "tool_use", id: "t9", name: "mcp__jagnar__screen_look", input: {} }] },
+    });
+    const result = JSON.stringify({
+      type: "user",
+      message: {
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: "t9",
+            content: [
+              { type: "text", text: "The screen" },
+              { type: "image", file: "0a1b2c3d4e5f60718293a4b5c6d7e8f9.png" },
+            ],
+          },
+        ],
+      },
+    });
+    const [tool] = reduceAll([use, result]);
+    expect(tool).toMatchObject({ kind: "tool", imageFile: "0a1b2c3d4e5f60718293a4b5c6d7e8f9.png" });
+    expect(tool).not.toHaveProperty("image");
+    expect(resultImageFile([{ type: "image", file: "../secret.png" }])).toBe("");
   });
 });
 
