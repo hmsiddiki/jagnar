@@ -23,3 +23,7 @@ voice/target-next
 !README.md
 
 mobile/rust/target
+
+# Firebase files stay in the private publisher folder, never here
+google-services.json
+firebase-*.json

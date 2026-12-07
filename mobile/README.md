@@ -15,6 +15,11 @@ armv7-linux-androideabi x86_64-linux-android`).
     flutter test integration_test -d <device>     # the app with the real core, on a phone or emulator
     flutter build apk --debug                     # builds the core for Android too (cargokit)
 
+Pushes: a build only receives them when it is given the Firebase app settings. `node scripts/flutter-fcm.mjs build apk
+--release` (or `run`, `drive`) reads `firebase-google-services.json` from the private publisher folder and passes its
+four values as `--dart-define`; without that file the build works with pushes off. The file is never committed. The
+relay sends the pushes with the Firebase service account (`jagnar-relay --fcm <file>`).
+
 After changing `rust/src/api`: `flutter_rust_bridge_codegen generate` (writes `lib/src/rust` and
 `rust/src/frb_generated.rs`).
 
