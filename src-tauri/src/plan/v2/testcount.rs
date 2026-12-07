@@ -193,6 +193,20 @@ fn dotnet(o: &str) -> Option<Count> {
     None
 }
 
+/// Node's own test runner (`node --test`, often behind `npm test`): the summary lines of its spec reporter
+/// ("ℹ tests 5", "ℹ fail 0") or of its TAP reporter ("# tests 5", "# fail 0"). Both lines are needed, so other output
+/// with a stray "tests 5" is not read as a count.
+fn node(o: &str) -> Option<Count> {
+    static TESTS: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^\s*(?:ℹ|#) tests (\d+)\s*$"));
+    static FAIL: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^\s*(?:ℹ|#) fail (\d+)\s*$"));
+    let ran = TESTS.captures_iter(o).last()?;
+    let failed = FAIL.captures_iter(o).last()?;
+    Some(Count {
+        ran: n(&ran, 1),
+        failed: n(&failed, 1),
+    })
+}
+
 type Parser = fn(&str) -> Option<Count>;
 
 /// The parsers that fit the command first (by name), then all the others.
@@ -210,6 +224,7 @@ fn parsers_for(command: &str) -> Vec<(&'static str, Parser)> {
         ("flutter", flutter, &["flutter", "dart test"]),
         ("go", go, &["go test"]),
         ("dotnet", dotnet, &["dotnet"]),
+        ("node", node, &["node --test", "node:test"]),
     ];
     let c = command.to_lowercase();
     let mut first: Vec<(&'static str, Parser)> = Vec::new();
@@ -328,6 +343,15 @@ mod tests {
         let dn_old = "Total tests: 7\n     Passed: 6\n     Failed: 1\n";
         assert_eq!(count("dotnet test", dn_old).map(|x| x.1), c(7, 1));
 
+        // Node's own runner, spec and TAP reporters (live proof on the laptop: `node --test` was "count not read").
+        let nd = "✔ trims dashes (0.13ms)\nℹ tests 5\nℹ suites 0\nℹ pass 5\nℹ fail 0\nℹ cancelled 0\n";
+        assert_eq!(count("node --test test/slug.test.js", nd).map(|x| x.1), c(5, 0));
+        assert_eq!(count("npm test", nd), Some(("node", Count { ran: 5, failed: 0 })));
+        let nd_tap = "TAP version 13\nnot ok 1 - b\n1..2\n# tests 2\n# pass 1\n# fail 1\n";
+        assert_eq!(count("node --test", nd_tap).map(|x| x.1), c(2, 1));
+        assert_eq!(count("node --test", "ℹ tests 0\nℹ pass 0\nℹ fail 0\n").map(|x| x.1), c(0, 0));
+        assert_eq!(count("node --test", "ℹ tests 5\n"), None);
+
         // Colours don't hide a count.
         let coloured = "\x1b[32mOK (3 tests, 3 assertions)\x1b[0m";
         assert_eq!(count("phpunit", coloured).map(|x| x.1), c(3, 0));
@@ -367,6 +391,14 @@ mod tests {
             true,
         );
         assert_eq!(o.ok, Some(false));
+        let o = judge_it(
+            "node --test test/slug.test.js",
+            json!({"min": 3}),
+            "ℹ tests 2\nℹ pass 2\nℹ fail 0\n",
+            true,
+        );
+        assert_eq!((o.ok, o.count), (Some(false), Some((2, 0))));
+        assert!(o.output.contains("2 tests ran, at least 3 wanted"));
         let o = judge_it("make check", json!({}), "all good", true);
         assert_eq!(o.ok, Some(true));
         assert!(o.output.contains("count not read"));
