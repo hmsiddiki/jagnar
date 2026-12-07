@@ -980,7 +980,8 @@ fn run(
         st["say"] = json!(say);
         (hands.tell)(st);
     };
-    for step in 1..=MAX_STEPS {
+    let mut mouse_tries = 0u32;
+    'steps: for step in 1..=MAX_STEPS {
         job.story
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1085,7 +1086,9 @@ fn run(
                 {
                     job.steps.fetch_add(1, Ordering::Relaxed);
                     let r = do_act(a, &seen, true, hands);
-                    stopped_by_owner(&r)?;
+                    if owner_took(&r, &mut mouse_tries, hands, &mut |d| job_wait(job, d), &mut story, step)? {
+                        continue 'steps;
+                    }
                     story.push(format!(
                         "{step}. \"{q}\": completes the saved sign-in, not asked; {a} -> {}",
                         outcome(&r)
@@ -1106,7 +1109,9 @@ fn run(
                     job.steps.fetch_add(1, Ordering::Relaxed);
                     tell_step("working", &line);
                     let r = do_act(a, &seen, true, hands);
-                    stopped_by_owner(&r)?;
+                    if owner_took(&r, &mut mouse_tries, hands, &mut |d| job_wait(job, d), &mut story, step)? {
+                        continue 'steps;
+                    }
                     story.push(format!(
                         "{step}. \"{q}\": allowed for the skill ({why}), not asked; {a} -> {}",
                         outcome(&r)
@@ -1118,7 +1123,9 @@ fn run(
                     Some(true) => match act {
                         Some(act) => {
                             let r = do_act(&act, &seen, true, hands);
-                            stopped_by_owner(&r)?;
+                            if owner_took(&r, &mut mouse_tries, hands, &mut |d| job_wait(job, d), &mut story, step)? {
+                        continue 'steps;
+                    }
                             story.push(format!("{step}. asked \"{q}\": yes; {} -> {}", act, outcome(&r)));
                         }
                         None => story.push(format!("{step}. asked \"{q}\": the user said yes")),
@@ -1152,7 +1159,9 @@ fn run(
                         return Ok(payment_stop(Some(one), &seen));
                     }
                     let r = do_act(one, &seen, false, hands);
-                    stopped_by_owner(&r)?;
+                    if owner_took(&r, &mut mouse_tries, hands, &mut |d| job_wait(job, d), &mut story, step)? {
+                        continue 'steps;
+                    }
                     if one["act"] == "sign_in" && r.is_ok() {
                         let site = crate::skills::host_of(one["site"].as_str().unwrap_or(""));
                         job.signed_in
@@ -1371,14 +1380,61 @@ fn job_notes(job: &Job) -> String {
     out
 }
 
-/// The owner moved the mouse: the job ends at once (it never fights the owner for it).
-fn stopped_by_owner(r: &Result<Value, String>) -> Result<(), String> {
+/// Said when the user's mouse stopped the job and its tries are used up.
+const MOUSE_GAVE_UP: &str = "You moved the mouse, so I stopped and left it to you (I waited and went on twice). Ask again when you want me to go on.";
+
+/// The owner moved the mouse: the act stopped at once (it never fights the owner for it). Step 7 (owner 2026-12-07):
+/// the job waits 30 s and goes on with a fresh look when the mouse is still, at most twice a job; then it ends and
+/// says so. Ok(true) = go on (the story says why); `wait` sleeps (false = the job was stopped meanwhile).
+fn owner_took(
+    r: &Result<Value, String>,
+    tries: &mut u32,
+    hands: &Hands,
+    wait: &mut dyn FnMut(Duration) -> bool,
+    story: &mut Vec<String>,
+    step: usize,
+) -> Result<bool, String> {
+    use crate::screen_act::{MOUSE_TRIES, MOUSE_WAIT, MouseWait, STOPPED};
     match r {
-        Err(e) if e.starts_with(crate::screen_act::STOPPED) => Err(
-            "You moved the mouse, so I stopped and left it to you. Ask again when you want me to go on.".into(),
-        ),
-        _ => Ok(()),
+        Err(e) if e.starts_with(STOPPED) => {}
+        _ => return Ok(false),
     }
+    if *tries < MOUSE_TRIES {
+        (hands.speak)(
+            &format!(
+                "You moved the mouse, so I stopped. I'll go on in {} seconds if you leave it.",
+                MOUSE_WAIT.as_secs()
+            ),
+            false,
+        );
+    }
+    let mut cursor = || {
+        (hands.screen)("act", &json!({"act": "cursor"}))
+            .ok()
+            .and_then(|v| crate::screen_act::cursor_of(&v))
+    };
+    match crate::screen_act::wait_for_still_mouse(tries, wait, &mut cursor) {
+        MouseWait::GoOn(n) => {
+            story.push(format!(
+                "{step}. the user moved the mouse, which stopped the act; after the mouse was still, Jagnar goes on (try {n} of {MOUSE_TRIES}): look again before acting"
+            ));
+            Ok(true)
+        }
+        MouseWait::GaveUp => Err(MOUSE_GAVE_UP.into()),
+        MouseWait::Stopped => Err("Stopped.".into()),
+    }
+}
+
+/// Sleeps for `d` in short slices; false when the job was stopped meanwhile.
+fn job_wait(job: &Job, d: Duration) -> bool {
+    let until = Instant::now() + d;
+    while Instant::now() < until {
+        if job.stopped() {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(250).min(until - Instant::now()));
+    }
+    !job.stopped()
 }
 
 fn outcome(r: &Result<Value, String>) -> String {
@@ -1793,17 +1849,81 @@ mod tests {
         job.stop.store(true, Ordering::Relaxed);
         assert_eq!(ask(&job, &hands, "Again?"), None);
         assert_eq!(no_answer(&job), "Stopped.");
-        // The owner's mouse ends a job.
-        let stopped: Result<Value, String> = Err(format!(
-            "{}, so Jagnar left it to you.",
-            crate::screen_act::STOPPED
-        ));
-        assert!(
-            stopped_by_owner(&stopped)
-                .unwrap_err()
-                .starts_with("You moved the mouse")
+        // A stopped job's wait ends at once.
+        assert!(!job_wait(&job, Duration::from_secs(30)));
+    }
+
+    /// Step 7 on the voice's side, with a fake clock: the user's mouse stops an act, the job says it waits, goes on
+    /// twice after 30 s of a still mouse (a fresh look each time), and the third stop ends it with a plain line.
+    #[test]
+    fn the_users_mouse_stops_a_job_then_two_tries() {
+        use crate::screen_act::{MOUSE_WAIT, STILL_FOR, STOPPED};
+        let said = Arc::new(Mutex::new(Vec::<String>::new()));
+        let pointer = Arc::new(Mutex::new((500i64, 300i64)));
+        let hands = {
+            let (said, pointer) = (said.clone(), pointer.clone());
+            Hands {
+                screen: Box::new(move |op, a| {
+                    if op == "act" && a["act"] == "cursor" {
+                        let p = *pointer.lock().unwrap();
+                        Ok(json!({"x": p.0, "y": p.1}))
+                    } else {
+                        Ok(Value::Null)
+                    }
+                }),
+                speak: Box::new(move |t, _| said.lock().unwrap().push(t.to_string())),
+                tell: Box::new(|_| {}),
+                admin_on: Box::new(|| Ok(json!({"on": true}))),
+                ended: Box::new(|_| {}),
+            }
+        };
+        let stopped: Result<Value, String> = Err(format!("{STOPPED}, so Jagnar left it to you."));
+        let mut tries = 0;
+        let mut story = Vec::new();
+        let mut slept = Vec::new();
+        // An act that went through is no stop.
+        assert_eq!(
+            owner_took(&Ok(Value::Null), &mut tries, &hands, &mut |_| true, &mut story, 3),
+            Ok(false)
         );
-        assert!(stopped_by_owner(&Ok(Value::Null)).is_ok());
+        assert!(owner_took(&Err("no such part".into()), &mut tries, &hands, &mut |_| true, &mut story, 3) == Ok(false));
+        // First stop: said, waited 30 s, the mouse is still: go on.
+        let r = owner_took(&stopped, &mut tries, &hands, &mut |d| {
+            slept.push(d);
+            true
+        }, &mut story, 4);
+        assert_eq!(r, Ok(true));
+        assert_eq!(slept, [MOUSE_WAIT, STILL_FOR]);
+        assert_eq!(said.lock().unwrap().len(), 1);
+        assert!(said.lock().unwrap()[0].contains("go on in 30 seconds"));
+        assert!(story[0].starts_with("4. the user moved the mouse") && story[0].contains("try 1 of 2"));
+        // Second stop: the last try.
+        assert_eq!(owner_took(&stopped, &mut tries, &hands, &mut |_| true, &mut story, 6), Ok(true));
+        assert!(story[1].contains("try 2 of 2"));
+        // Third: the job ends and says why, without another wait or "I'll go on".
+        let mut waited = false;
+        let r = owner_took(&stopped, &mut tries, &hands, &mut |_| {
+            waited = true;
+            true
+        }, &mut story, 8);
+        assert_eq!(r, Err(MOUSE_GAVE_UP.to_string()));
+        assert!(!waited);
+        assert_eq!(said.lock().unwrap().len(), 2);
+        // A mouse that keeps moving uses both tries in one stop.
+        let mut tries = 0;
+        let p2 = pointer.clone();
+        let r = owner_took(&stopped, &mut tries, &hands, &mut |_| {
+            p2.lock().unwrap().0 += 40;
+            true
+        }, &mut story, 9);
+        assert_eq!(r, Err(MOUSE_GAVE_UP.to_string()));
+        assert_eq!(tries, 2);
+        // The job stopped while it waited.
+        let mut tries = 0;
+        assert_eq!(
+            owner_took(&stopped, &mut tries, &hands, &mut |_| false, &mut story, 9),
+            Err("Stopped.".to_string())
+        );
     }
 }
 

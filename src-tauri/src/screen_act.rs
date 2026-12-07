@@ -17,6 +17,58 @@ use serde_json::{Value, json};
 /// The start of the refusal when the owner took the mouse: the loop stops on it.
 pub const STOPPED: &str = "Stopped: you moved the mouse";
 
+/// After the user's mouse stopped the acts: how many times the job goes on again, each after this wait and only when
+/// the mouse has been still (owner 2026-12-07). After that it stops and tells the user.
+pub const MOUSE_TRIES: u32 = 2;
+pub const MOUSE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+/// The two reads of the pointer that tell a still mouse are this far apart.
+pub const STILL_FOR: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How waiting for the user's mouse ended.
+#[derive(Debug, PartialEq)]
+pub enum MouseWait {
+    /// Still after the wait: go on (look again first). The number is this try (1 or 2).
+    GoOn(u32),
+    /// The tries are used up: stop and tell the user.
+    GaveUp,
+    /// The job was stopped while waiting.
+    Stopped,
+}
+
+/// Waits after the user's mouse stopped the acts: `MOUSE_WAIT`, then two reads of the pointer `STILL_FOR` apart. A
+/// mouse still moving uses up that try and waits again. `tries` counts the tries so far (kept by the caller for the
+/// job or chat). `wait` sleeps and says false when the job was stopped meanwhile (tests give a fake clock); `cursor`
+/// reads the pointer.
+pub fn wait_for_still_mouse(
+    tries: &mut u32,
+    wait: &mut dyn FnMut(std::time::Duration) -> bool,
+    cursor: &mut dyn FnMut() -> Option<(i64, i64)>,
+) -> MouseWait {
+    while *tries < MOUSE_TRIES {
+        *tries += 1;
+        if !wait(MOUSE_WAIT) {
+            return MouseWait::Stopped;
+        }
+        let a = cursor();
+        if !wait(STILL_FOR) {
+            return MouseWait::Stopped;
+        }
+        let b = cursor();
+        if let (Some(a), Some(b)) = (a, b)
+            && (a.0 - b.0).abs() <= 3
+            && (a.1 - b.1).abs() <= 3
+        {
+            return MouseWait::GoOn(*tries);
+        }
+    }
+    MouseWait::GaveUp
+}
+
+/// The pointer's place from a `{"act": "cursor"}` answer.
+pub fn cursor_of(v: &Value) -> Option<(i64, i64)> {
+    Some((v["x"].as_f64()?.round() as i64, v["y"].as_f64()?.round() as i64))
+}
+
 /// Said for a locked screen. Windows keeps every program off its lock screen (only a person signs in there), so Jagnar
 /// waits; while it works it keeps the screen from locking itself.
 pub const LOCKED: &str = "The screen is locked. Windows lets no program onto the lock screen, so unlock it and Jagnar      goes on (while Jagnar works, it keeps the screen from locking itself).";
@@ -762,6 +814,84 @@ mod tests {
 
     fn act_of(v: Value) -> Act {
         serde_json::from_value(v).unwrap()
+    }
+
+    /// Step 7 with a fake clock: two tries 30 s apart, each only with a still mouse, then the stop.
+    #[test]
+    fn the_users_mouse_gets_two_tries_thirty_seconds_apart() {
+        use std::time::Duration;
+        // A still mouse: go on after one 30 s wait (and the 2 s between the reads).
+        let mut slept: Vec<Duration> = Vec::new();
+        let mut tries = 0;
+        let r = wait_for_still_mouse(
+            &mut tries,
+            &mut |d| {
+                slept.push(d);
+                true
+            },
+            &mut || Some((100, 200)),
+        );
+        assert_eq!(r, MouseWait::GoOn(1));
+        assert_eq!(slept, [MOUSE_WAIT, STILL_FOR]);
+        // A second stop in the same job: the second and last try.
+        assert_eq!(
+            wait_for_still_mouse(&mut tries, &mut |_| true, &mut || Some((100, 200))),
+            MouseWait::GoOn(2)
+        );
+        // A third: the tries are used up, no more waiting.
+        let mut slept = 0;
+        assert_eq!(
+            wait_for_still_mouse(
+                &mut tries,
+                &mut |_| {
+                    slept += 1;
+                    true
+                },
+                &mut || Some((100, 200))
+            ),
+            MouseWait::GaveUp
+        );
+        assert_eq!(slept, 0);
+        // A mouse still moving uses up each try: two waits of 30 s, then the stop.
+        let mut tries = 0;
+        let mut x = 0;
+        let mut waits = Vec::new();
+        let r = wait_for_still_mouse(
+            &mut tries,
+            &mut |d| {
+                waits.push(d);
+                true
+            },
+            &mut || {
+                x += 50;
+                Some((x, 0))
+            },
+        );
+        assert_eq!(r, MouseWait::GaveUp);
+        assert_eq!(waits, [MOUSE_WAIT, STILL_FOR, MOUSE_WAIT, STILL_FOR]);
+        // A tremble of a pixel or two is still.
+        let mut tries = 0;
+        let mut n = 0;
+        assert_eq!(
+            wait_for_still_mouse(&mut tries, &mut |_| true, &mut || {
+                n += 2;
+                Some((n, n))
+            }),
+            MouseWait::GoOn(1)
+        );
+        // No pointer to read counts as moving; a job stopped while waiting ends the wait.
+        let mut tries = 0;
+        assert_eq!(
+            wait_for_still_mouse(&mut tries, &mut |_| true, &mut || None),
+            MouseWait::GaveUp
+        );
+        let mut tries = 0;
+        assert_eq!(
+            wait_for_still_mouse(&mut tries, &mut |_| false, &mut || Some((0, 0))),
+            MouseWait::Stopped
+        );
+        assert_eq!(cursor_of(&json!({"x": 10.4, "y": -3})), Some((10, -3)));
+        assert_eq!(cursor_of(&json!({"done": "x"})), None);
     }
 
     #[test]
