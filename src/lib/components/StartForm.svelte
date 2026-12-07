@@ -28,11 +28,12 @@
     model: string;
     /** The form was signed: the run may start. */
     onsigned?: () => void;
+    /** The core keeps this plan as a v2 plan (bindable: the run panel then offers no v1 check beside the form). */
+    isV2?: boolean;
   }
 
-  let { project, file, agentId, model, onsigned }: Props = $props();
+  let { project, file, agentId, model, onsigned, isV2 = $bindable(false) }: Props = $props();
 
-  let isV2 = $state(false);
   let form = $state<StartForm | null>(null);
   let draft = $state<Draft>(emptyDraft());
   let busy = $state(false);

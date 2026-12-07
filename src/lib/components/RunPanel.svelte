@@ -482,6 +482,9 @@
 
   /** The check before a run (24i): what the run will need, answered once. */
   let checkFirst = $state(true);
+  // Runner v2: the plan's start form is its one check before the run, so the v1 check is not offered beside it.
+  let v2Plan = $state(false);
+  const useCheck = $derived(checkFirst && !v2Plan);
   let checking = $state(false);
   let check = $state<Preflight | null>(null);
   /** Copy-first (owner 2026-12-02): offered by the check as one plain question, never the default, never kept. */
@@ -872,7 +875,7 @@
   async function start(event: SubmitEvent) {
     event.preventDefault();
     if (!(await saveRules())) return;
-    if (checkFirst && !check) return runCheck();
+    if (useCheck && !check) return runCheck();
     if (check) return startChecked();
     await go();
   }
@@ -1291,13 +1294,13 @@
         <option value="full">full, by itself (also fix what is found, live tests, Done notes checked)</option>
       </select>
     </label>
-    <label
-      class="check"
-      title="The agent reads the open steps once (read-only, a few cents) and lists what the run will need from you: logins, decisions, risky steps, things to set up. You answer once; then the run goes on alone."
-    >
-      <input type="checkbox" bind:checked={checkFirst} /> Check what the run needs from me first
-    </label>
-    {#if checkFirst && provider.models.length}
+    {#if !v2Plan}<label
+        class="check"
+        title="The agent reads the open steps once (read-only, a few cents) and lists what the run will need from you: logins, decisions, risky steps, things to set up. You answer once; then the run goes on alone."
+      >
+        <input type="checkbox" bind:checked={checkFirst} /> Check what the run needs from me first
+      </label>{/if}
+    {#if (checkFirst || v2Plan) && provider.models.length}
       <label class="check-model">
         Check on
         <select bind:value={checkModel} disabled={checking}>
@@ -1366,7 +1369,7 @@
       {/if}
     </div>
     <!-- Runner v2: the one start form of a v2 plan (shows nothing for any other plan). -->
-    <StartForm {project} {file} agentId={provider.id} model={checkUses} />
+    <StartForm {project} {file} agentId={provider.id} model={checkUses} bind:isV2={v2Plan} />
     {#if check}
       <div class="check-list">
         <strong>Before the run</strong>
@@ -1525,7 +1528,7 @@
             ? resume
               ? "Resume the run"
               : "Start the run"
-            : checkFirst
+            : useCheck
               ? resume
                 ? "Check and resume"
                 : "Check and start"
