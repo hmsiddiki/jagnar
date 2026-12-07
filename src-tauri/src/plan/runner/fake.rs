@@ -126,6 +126,9 @@ pub struct FakeEnv {
     pub test_builds: Mutex<Vec<crate::test_build::TestBuild>>,
     /// O1-K: the knowledge release's smart responses here (empty: the release in JAGNAR_TEST_KNOWLEDGE, if any).
     pub responses: Mutex<Vec<crate::knowledge_pack::Response>>,
+    /// What new session ids start with ("s": s1, s2 ...). Tests that look at a session's gate (a table shared by the
+    /// whole process) give their own, so tests running at the same time never share a session id.
+    pub session_prefix: Mutex<String>,
 }
 
 impl Default for FakeEnv {
@@ -165,6 +168,7 @@ impl FakeEnv {
             free_mb: Mutex::new(Vec::new()),
             test_builds: Mutex::new(Vec::new()),
             responses: Mutex::new(Vec::new()),
+            session_prefix: Mutex::new("s".into()),
         }
     }
 
@@ -593,12 +597,13 @@ impl RunEnv for FakeEnv {
         on_event: &mut dyn FnMut(Option<&AgentEvent>) -> Flow,
     ) -> Result<TurnEnd, String> {
         self.call("agent_start");
+        let prefix = self.session_prefix.lock().unwrap().clone();
         let id = {
             let mut w = self.w();
             w.n += 1;
             req.session_id
                 .clone()
-                .unwrap_or_else(|| format!("s{}", w.n))
+                .unwrap_or_else(|| format!("{prefix}{}", w.n))
         };
         let script = self.agent.lock().unwrap().clone();
         let mut prompt = req.prompt.clone();

@@ -16,6 +16,11 @@
 //! - **The answer writes** a grant row, a brief line or a fact, and reopens the step (or drops it on "skip"); the
 //!   timeline says "owner granted …: step 12 reopened".
 //!
+//! - **The blocker's chat** (`chat.rs`, step 20) reads the owner's words the same way; a question or remark is talk,
+//!   a go-ahead to do the work here makes the chat the step's next attempt. An owner action the chat's screen hands can
+//!   do offers "I can do it on your screen now" (`Act::OnScreen`): its confirm grants the screen for the step and the
+//!   chat does the guided steps (`Reply::DoHere`).
+//!
 //! No counters anywhere: a reply may be unclear any number of times and is asked again each time.
 
 use super::checks;
@@ -37,15 +42,21 @@ pub const RESOLVED_EVENT: &str = "blocker_resolved";
 pub const DROPPED_EVENT: &str = "blocker_dropped";
 /// The timeline line for each owner reply the model read.
 pub const READ_EVENT: &str = "owner_reply_read";
+/// The timeline line when the owner's confirm sends the step on in its chat (the screen granted for it).
+pub const GO_AHEAD_EVENT: &str = "blocker_go_ahead";
+/// The tool the chat's screen hands are (a grant of program `SCREEN_TOOL`, action run, lets a step session use it).
+pub const SCREEN_TOOL: &str = crate::agent::SCREEN_ACT_TOOL;
 
 /// The words the model's role starts with (tests find the question by them).
 pub const READER_SYSTEM: &str = "You read the owner's reply to a question about a blocked plan step, by its meaning, in \
-any language. Answer with JSON only: {\"meaning\": \"answer\" | \"confirm\" | \"decline\" | \"unclear\", \"answer\": \
-<the number of the offered answer the reply clearly picks>, \"value\": \"<the owner's own words the answer needs: a \
-note, a choice, a line for the brief>\", \"plainer\": \"<when unclear: one plainer question, in the owner's \
-language>\"}. When a resolution card is waiting, \"confirm\" means the reply clearly agrees to the card, \"decline\" \
-that it clearly says no to it, and \"answer\" that it picks a different offered answer instead. Never guess: when the \
-reply does not clearly say one of these, meaning is \"unclear\".";
+any language. Answer with JSON only: {\"meaning\": \"answer\" | \"confirm\" | \"decline\" | \"work\" | \"talk\" | \
+\"unclear\", \"answer\": <the number of the offered answer the reply clearly picks>, \"value\": \"<the owner's own words \
+the answer needs: a note, a choice, a line for the brief>\", \"plainer\": \"<when unclear: one plainer question, in the \
+owner's language>\"}. When a resolution card is waiting, \"confirm\" means the reply clearly agrees to the card, \
+\"decline\" that it clearly says no to it, and \"answer\" that it picks a different offered answer instead. \"work\" \
+means the owner clearly tells Jagnar to go ahead and do the step's work here, in this chat; \"talk\" that the reply is a \
+question or a remark about the blocker that picks no answer and gives no go-ahead. Read it with the chat so far, when \
+there is one. Never guess: when the reply does not clearly say one of these, meaning is \"unclear\".";
 
 const ITEM_TEXT: usize = 8000;
 
@@ -114,6 +125,9 @@ pub enum Act {
     MyWay,
     /// owner_action: the owner did it.
     Done,
+    /// owner_action: the chat's screen hands do the guided steps now, while the owner is there (the screen is granted
+    /// for the step and the chat works it as its next attempt).
+    OnScreen,
     /// money: yes (paying stays the owner's own).
     Yes,
     /// money: no; it goes to the brief's Not doing.
@@ -138,6 +152,7 @@ impl Act {
             Act::AsProposed => "as_proposed".into(),
             Act::MyWay => "my_way".into(),
             Act::Done => "done".into(),
+            Act::OnScreen => "on_screen".into(),
             Act::Yes => "yes".into(),
             Act::No => "no".into(),
             Act::RetryWithNote => "retry_with_note".into(),
@@ -160,6 +175,7 @@ impl Act {
             "as_proposed" => Act::AsProposed,
             "my_way" => Act::MyWay,
             "done" => Act::Done,
+            "on_screen" => Act::OnScreen,
             "yes" => Act::Yes,
             "no" => Act::No,
             "retry_with_note" => Act::RetryWithNote,
@@ -213,7 +229,15 @@ pub fn answers(kind: &str, detail: &Value) -> Vec<(Act, String)> {
             a(Act::MyWay, "change it my way"),
             a(Act::Skip, "drop the step"),
         ],
-        "owner_action" => vec![a(Act::Done, "done"), a(Act::Skip, "skip")],
+        "owner_action" => {
+            let mut out = Vec::new();
+            if offers_screen(detail) {
+                out.push(a(Act::OnScreen, "I can do it on your screen now"));
+            }
+            out.push(a(Act::Done, "done"));
+            out.push(a(Act::Skip, "skip"));
+            out
+        }
         "money" => vec![a(Act::Yes, "yes"), a(Act::No, "no")],
         _ => vec![
             a(Act::RetryWithNote, "retry with my note"),
@@ -221,6 +245,16 @@ pub fn answers(kind: &str, detail: &Value) -> Vec<(Act, String)> {
             a(Act::Skip, "skip"),
         ],
     }
+}
+
+/// An owner action whose guided steps the chat's screen hands can do while the owner is there (the raiser said so).
+pub fn offers_screen(detail: &Value) -> bool {
+    detail["screen"].as_bool() == Some(true) && !list(detail, "steps").is_empty()
+}
+
+/// The guided steps of an owner action, numbered.
+pub fn guided_steps(detail: &Value) -> String {
+    list(detail, "steps").iter().enumerate().map(|(i, s)| format!("{}. {s}", i + 1)).collect::<Vec<_>>().join("\n")
 }
 
 /// What a kind needs before it can be asked, or None when the blocker is complete.
@@ -348,8 +382,9 @@ pub fn question(b: &Blocker, step: &Step) -> String {
         }
         "owner_action" => {
             lines.push("What to do:".into());
-            for (i, s) in list(&b.detail, "steps").iter().enumerate() {
-                lines.push(format!("{}. {s}", i + 1));
+            lines.push(guided_steps(&b.detail));
+            if offers_screen(&b.detail) {
+                lines.push("Jagnar can do these on your screen now, while you are there.".into());
             }
         }
         _ => {}
@@ -488,6 +523,20 @@ pub enum Reply {
     Declined(String),
     /// Confirmed and applied: what changed, one line each.
     Resolved(Vec<String>),
+    /// Confirmed, and the step goes on in its chat now as its next attempt (the screen granted for it): what changed.
+    /// The blocker stays open until that attempt settles it (`chat.rs`).
+    DoHere(Vec<String>),
+}
+
+impl Reply {
+    /// The reply in plain words, as the chat shows it.
+    pub fn words(&self) -> String {
+        match self {
+            Reply::Card(t) | Reply::Ask(t) | Reply::Declined(t) => t.clone(),
+            Reply::Resolved(done) => format!("Done: {}.", done.join("; ")),
+            Reply::DoHere(done) => format!("{}; the step goes on here now.", done.join("; ")),
+        }
+    }
 }
 
 /// The model that reads the owner's replies: the run's agent's small model, Jagnar core's free models when it cannot
@@ -501,7 +550,7 @@ pub struct Reader<'a> {
 /// What the model read in a reply.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Meaning {
-    /// answer / confirm / decline / unclear
+    /// answer / confirm / decline / work / talk / unclear
     pub meaning: String,
     /// The offered answer it picks, counted from 1.
     pub answer: Option<usize>,
@@ -513,7 +562,7 @@ pub struct Meaning {
 pub fn parse_meaning(answer: &str) -> Option<Meaning> {
     let v = crate::plan::js::json_in(answer)?;
     let meaning = v.get("meaning")?.as_str()?.trim().to_lowercase();
-    if !["answer", "confirm", "decline", "unclear"].contains(&meaning.as_str()) {
+    if !["answer", "confirm", "decline", "work", "talk", "unclear"].contains(&meaning.as_str()) {
         return None;
     }
     let answer = match &v["answer"] {
@@ -524,8 +573,9 @@ pub fn parse_meaning(answer: &str) -> Option<Meaning> {
     Some(Meaning { meaning, answer, value: text(&v, "value"), plainer: text(&v, "plainer") })
 }
 
-/// The question the model reads: the blocker, its answers, the card waiting (if any) and the owner's reply.
-pub fn reader_prompt(b: &Blocker, step: &Step, reply: &str) -> String {
+/// The question the model reads: the blocker, its answers, the card waiting (if any), the chat so far (if any) and the
+/// owner's reply.
+pub fn reader_prompt(b: &Blocker, step: &Step, reply: &str, chat: &str) -> String {
     let mut p = format!("The question:\n{}\n\nThe offered answers:\n", question(b, step));
     for (i, (act, w)) in answers(&b.kind, &b.detail).iter().enumerate() {
         let needs = if act.needs_words() { " (needs the owner's own words as value)" } else { "" };
@@ -536,6 +586,9 @@ pub fn reader_prompt(b: &Blocker, step: &Step, reply: &str) -> String {
         p.push_str("\nNo resolution card is waiting: read which offered answer the reply picks.\n");
     } else {
         p.push_str(&format!("\nThe resolution card waiting for the owner's confirm:\n{card}\n"));
+    }
+    if !chat.trim().is_empty() {
+        p.push_str(&format!("\nThe chat so far:\n{}\n", chat.trim()));
     }
     p.push_str(&format!("\nThe owner's reply:\n{reply}\n"));
     p
@@ -552,7 +605,8 @@ fn ask_again(b: &Blocker, plainer: &str, card: bool) -> String {
     format!("Which do you want? {} You can also say it in your own words.", numbered(b))
 }
 
-fn open_blocker(db: &Db, blocker_id: i64) -> Result<(Blocker, Step), String> {
+/// An open blocker and its step; an error names a blocker that is closed already.
+pub fn open_blocker(db: &Db, blocker_id: i64) -> Result<(Blocker, Step), String> {
     let b = db::blocker_get(db, blocker_id).map_err(|e| format!("no blocker {blocker_id}: {e}"))?;
     if b.status != "open" {
         return Err(format!("Blocker {} is already {}: {}", b.id, b.status, b.resolution));
@@ -563,11 +617,18 @@ fn open_blocker(db: &Db, blocker_id: i64) -> Result<(Blocker, Step), String> {
 
 /// The owner's reply in the blocker's chat, read by its meaning. No card waiting: the answer it picks becomes the
 /// resolution card. A card waiting: a clear yes applies it, a clear no clears it, a different answer makes a new card.
-/// Anything unclear, or no model, is asked again plainer; nothing is guessed and nothing changes.
+/// Anything unclear, or no model, is asked again plainer; nothing is guessed and nothing changes. Talk and a go-ahead
+/// to work need the chat (`chat::say`); here they are asked again too.
 pub fn reply(db: &Db, inbox: &dyn Inbox, reader: &Reader, blocker_id: i64, owner: &str, run_id: Option<&str>) -> Result<Reply, String> {
     let (b, step) = open_blocker(db, blocker_id)?;
-    let card = !text(&b.pending, "card").is_empty();
-    let prompt = reader_prompt(&b, &step, owner);
+    let m = read(db, reader, &b, &step, owner, "", run_id)?;
+    act_on(db, inbox, &b, m, run_id)
+}
+
+/// Reads the owner's reply by its meaning (with the chat so far, when there is one) and writes the timeline line. None
+/// when no model could read it.
+pub fn read(db: &Db, reader: &Reader, b: &Blocker, step: &Step, owner: &str, chat: &str, run_id: Option<&str>) -> Result<Option<Meaning>, String> {
+    let prompt = reader_prompt(b, step, owner, chat);
     let title = format!("Runner: reading your reply, step {}", step.number);
     let read = super::handover::ask_small(reader.env, reader.setup, reader.model, READER_SYSTEM, &title, &prompt);
     let (by, m) = match read {
@@ -589,11 +650,18 @@ pub fn reply(db: &Db, inbox: &dyn Inbox, reader: &Reader, blocker_id: i64, owner
         &json!({"blocker_id": b.id, "by": by, "meaning": m.as_ref().map(|m| m.meaning.clone())}),
     )
     .map_err(|e| e.to_string())?;
+    Ok(m)
+}
+
+/// What a reply read as an answer, a confirm or a decline does to the blocker; anything else (unclear, nothing read,
+/// talk or work with no chat to take them) is asked again plainer, and nothing changes.
+pub fn act_on(db: &Db, inbox: &dyn Inbox, b: &Blocker, m: Option<Meaning>, run_id: Option<&str>) -> Result<Reply, String> {
+    let card = !text(&b.pending, "card").is_empty();
     let Some(m) = m else {
-        return Ok(Reply::Ask(ask_again(&b, "", card)));
+        return Ok(Reply::Ask(ask_again(b, "", card)));
     };
     match m.meaning.as_str() {
-        "confirm" if card => confirm(db, inbox, blocker_id, run_id),
+        "confirm" if card => confirm(db, inbox, b.id, run_id),
         "decline" if card => {
             db::blocker_set_pending(db, b.id, &Value::Null).map_err(|e| e.to_string())?;
             let b = db::blocker_get(db, b.id).map_err(|e| e.to_string())?;
@@ -601,10 +669,10 @@ pub fn reply(db: &Db, inbox: &dyn Inbox, reader: &Reader, blocker_id: i64, owner
             Ok(Reply::Declined(format!("Left as it is. {}", ask_again(&b, "", false))))
         }
         "answer" => match m.answer {
-            Some(n) if n >= 1 => choose(db, inbox, blocker_id, n - 1, &m.value, run_id).or_else(|_| Ok(Reply::Ask(ask_again(&b, &m.plainer, card)))),
-            _ => Ok(Reply::Ask(ask_again(&b, &m.plainer, card))),
+            Some(n) if n >= 1 => choose(db, inbox, b.id, n - 1, &m.value, run_id).or_else(|_| Ok(Reply::Ask(ask_again(b, &m.plainer, card)))),
+            _ => Ok(Reply::Ask(ask_again(b, &m.plainer, card))),
         },
-        _ => Ok(Reply::Ask(ask_again(&b, &m.plainer, card))),
+        _ => Ok(Reply::Ask(ask_again(b, &m.plainer, card))),
     }
 }
 
@@ -666,6 +734,11 @@ pub fn card(db: &Db, b: &Blocker, step: &Step, act: &Act, value: &str) -> Res<St
             format!("I'll change the brief: Design \"{line}\"{gone}, {again}.")
         }
         Act::Done => format!("I'll note that you did it ({}), {again}.", b.need),
+        Act::OnScreen => format!(
+            "I'll do it on your screen now, while you are there:\n{}\nFor that I'll add a grant to use the screen ({SCREEN_TOOL}) \
+             for step {n} only, and step {n} goes on here as its next attempt; the runner checks it like any other.",
+            guided_steps(&b.detail)
+        ),
         Act::Yes => format!("I'll note your yes to: {} (any payment stays yours to make), {again}.", b.need),
         Act::No => format!("I'll add to the brief's Not doing: \"{}\", {again} to find a way without it.", b.need),
         Act::RetryWithNote => format!("I'll give step {n} your note: \"{value}\", {again}."),
@@ -695,8 +768,47 @@ pub fn confirm(db: &Db, inbox: &dyn Inbox, blocker_id: i64, run_id: Option<&str>
     let value = text(&b.pending, "value");
     let answer = text(&b.pending, "answer");
     let done = apply(db, &b, &step, &act, &value, run_id).map_err(|e| e.to_string())?;
+    if act == Act::OnScreen {
+        // The go-ahead is given, the question is not settled yet: the blocker stays open (its item without the card)
+        // until the chat's attempt settles it.
+        db::blocker_set_pending(db, b.id, &Value::Null).map_err(|e| e.to_string())?;
+        let open = db::blocker_get(db, b.id).map_err(|e| e.to_string())?;
+        put_item(db, inbox, &open)?;
+        db::timeline_add(
+            db,
+            b.plan_id,
+            run_id,
+            Some(step.id),
+            "owner",
+            GO_AHEAD_EVENT,
+            &format!("owner granted the screen for step {}: {}; it goes on in its chat now", step.number, done.join("; ")),
+            &json!({"blocker_id": b.id, "kind": b.kind, "answer": answer, "done": done}),
+        )
+        .map_err(|e| e.to_string())?;
+        return Ok(Reply::DoHere(done));
+    }
     resolve(db, inbox, &b, &step, &answer, &done, run_id)?;
     Ok(Reply::Resolved(done))
+}
+
+/// The step was done in its chat and the runner's check passed: the blocker is resolved and its item removed at once.
+pub fn worked_in_chat(db: &Db, inbox: &dyn Inbox, blocker_id: i64, run_id: Option<&str>, how: &str) -> Result<(), String> {
+    let (b, step) = open_blocker(db, blocker_id)?;
+    db::blocker_close(db, b.id, "resolved", how).map_err(|e| e.to_string())?;
+    db::blocker_set_pending(db, b.id, &Value::Null).map_err(|e| e.to_string())?;
+    let gone = inbox.resolve(&key(b.id));
+    db::timeline_add(
+        db,
+        b.plan_id,
+        run_id,
+        Some(step.id),
+        "runner",
+        RESOLVED_EVENT,
+        &format!("blocker {}: {how}", b.id),
+        &json!({"blocker_id": b.id, "kind": b.kind, "done": [how], "chat": true}),
+    )
+    .map_err(|e| e.to_string())?;
+    gone.map(|_| ()).map_err(|e| format!("blocker {} resolved; its Inbox item could not be removed: {e}", b.id))
 }
 
 fn note(db: &Db, step: &Step, text: &str) -> Res<()> {
@@ -736,6 +848,23 @@ fn apply(db: &Db, b: &Blocker, step: &Step, act: &Act, value: &str, _run_id: Opt
         Act::Done => {
             note(db, step, &format!("The owner did it: {}", b.need))?;
             done.push(format!("noted that you did it: {}", b.need));
+        }
+        Act::OnScreen => {
+            let g = db::grant_add(
+                db,
+                b.plan_id,
+                &NewGrant {
+                    step_id: Some(step.id),
+                    target_kind: "program",
+                    target: SCREEN_TOOL,
+                    action: "run",
+                    granted_by: "owner",
+                    why: &format!("do on the owner's screen while he is there: {}", b.need),
+                },
+            )?;
+            done.push(format!("grant {}: run program {SCREEN_TOOL} for step {}", g.id, step.number));
+            // The chat's attempt takes the step from here (it is not reopened for the run).
+            return Ok(done);
         }
         Act::Yes => {
             note(db, step, &format!("The owner said yes to: {} (any payment is his own to make)", b.need))?;

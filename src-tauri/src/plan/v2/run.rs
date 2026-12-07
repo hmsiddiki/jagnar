@@ -11,7 +11,7 @@
 //!
 //! A failure goes back to the same session, naming exactly what failed, while the work moves; the loop guard
 //! (`loopguard.rs`) brings fresh eyes when it stops, and the doctor (`doctor.rs`) when fresh eyes stop too. A blocked step is set aside and the run goes
-//! on with everything else. Every move is a line in the run's timeline. Runner v2 is behind the `runner_v2` setting
+//! on with everything else; the blocker's chat (`chat.rs`) can work it later as its next attempt, checked the same way. Every move is a line in the run's timeline. Runner v2 is behind the `runner_v2` setting
 //! (off by default); v1 (`plan/run.rs`) stays the default path until the switch-over.
 
 use super::checks::{self, Env, PageReader};
@@ -133,12 +133,25 @@ pub struct Verdict {
     pub evidence: Vec<String>,
 }
 
-enum Worked {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Worked {
     Done,
     SetAside,
     Stopped,
     /// The owner paused the run in this step (mid-step or while it waited); its session is kept for Resume.
     Paused,
+}
+
+/// The blocked step's chat works the step as its next attempt (`chat.rs`): in the chat's session, from the owner's
+/// go-ahead.
+pub(super) struct ChatStart {
+    /// The chat's session (None: a new one).
+    pub session: Option<String>,
+    /// The first message: the go-ahead, the blocker and the step's packet.
+    pub prompt: String,
+    pub blocker_id: i64,
+    /// What the chat's session cost before the attempt (its talk), so the attempt counts only its own turns.
+    pub spent: f64,
 }
 
 /// Why a step's session is writing its handover.
@@ -279,7 +292,7 @@ impl<'a> Runner<'a> {
         })
     }
 
-    fn line(&self, step_id: Option<i64>, event: &str, reason: &str, data: Value) -> Res<()> {
+    pub(super) fn line(&self, step_id: Option<i64>, event: &str, reason: &str, data: Value) -> Res<()> {
         db::timeline_add(&self.db, self.plan_id, Some(&self.cfg.run_id), step_id, "runner", event, reason, &data)?;
         Ok(())
     }
@@ -500,14 +513,14 @@ impl<'a> Runner<'a> {
 
     /// One Inbox item per open blocker, none for a closed or superseded one (`blockers::sync`). What the Inbox could
     /// not take is a timeline line; the run goes on.
-    fn sync_blockers(&self) -> Res<()> {
+    pub(super) fn sync_blockers(&self) -> Res<()> {
         for p in blockers::sync(&self.db, &blockers::EnvInbox(self.env), self.plan_id, Some(&self.cfg.run_id))? {
             self.line(None, "inbox_failed", &p, json!({}))?;
         }
         Ok(())
     }
 
-    fn write_view(&self) -> Res<()> {
+    pub(super) fn write_view(&self) -> Res<()> {
         if !self.plan_file.is_empty() {
             super::view::write(&self.db, self.plan_id, &self.cfg.root.join(&self.plan_file), Some(&self.cfg.run_id))?;
         }
@@ -529,7 +542,42 @@ impl<'a> Runner<'a> {
     /// session while the work moves; the loop guard (`loopguard.rs`) brings fresh eyes when it stops moving, and the
     /// doctor when fresh eyes stop moving too (`call_doctor`). Handovers start new sessions as often as needed.
     fn work(&mut self, step: &Step, forward: &mut dyn FnMut(&AgentEvent)) -> Res<Worked> {
-        let r = self.work_inner(step, forward);
+        self.work_from(step, None, forward)
+    }
+
+    /// The blocked step's chat works the step as its next attempt (`chat.rs`): the same loop, checks, loop guard,
+    /// doctor and handover as the run's own attempts, starting in the chat's session from the owner's go-ahead. Only
+    /// the runner's check makes it done.
+    pub(super) fn chat_work(&mut self, step: &Step, start: ChatStart, forward: &mut dyn FnMut(&AgentEvent)) -> Res<Worked> {
+        self.work_from(step, Some(start), forward)
+    }
+
+    /// One turn of the blocker's chat while it talks (`chat.rs`): the step's session setup with the runner's tools,
+    /// under the step's gate and grants, in the agent's read-only mode (nothing is changed on the side). The session is
+    /// closed after the turn; the chat's next turn takes it up again.
+    pub(super) fn chat_talk(
+        &mut self,
+        step: &Step,
+        session: Option<&str>,
+        prompt: &str,
+        mode: &str,
+        forward: &mut dyn FnMut(&AgentEvent),
+    ) -> Res<crate::plan::turn::Turn> {
+        let model = if step.model.trim().is_empty() { self.cfg.model.clone() } else { step.model.clone() };
+        let (t, _) = self.one_turn(step, session, prompt, &model, false, mode, forward)?;
+        if let Some(id) = t.session_id.as_deref().or(session) {
+            self.env.agent_stop(id);
+        }
+        Ok(t)
+    }
+
+    /// What this runner's work has given so far (done, set aside, not verified, review findings).
+    pub(super) fn report(&self) -> &RunReport {
+        &self.report
+    }
+
+    fn work_from(&mut self, step: &Step, chat: Option<ChatStart>, forward: &mut dyn FnMut(&AgentEvent)) -> Res<Worked> {
+        let r = self.work_inner(step, chat, forward);
         // A run that waits (for the owner, a reset or the provider) holds no agent: the step's session is closed when
         // the step ends, however it ends. Only a pause keeps it, for Resume.
         if !matches!(r, Ok(Worked::Paused))
@@ -540,7 +588,7 @@ impl<'a> Runner<'a> {
         r
     }
 
-    fn work_inner(&mut self, step: &Step, forward: &mut dyn FnMut(&AgentEvent)) -> Res<Worked> {
+    fn work_inner(&mut self, step: &Step, chat: Option<ChatStart>, forward: &mut dyn FnMut(&AgentEvent)) -> Res<Worked> {
         let mut model = if step.model.trim().is_empty() { self.cfg.model.clone() } else { step.model.clone() };
         db::step_set_status(&self.db, step.id, Status::Working)?;
         let return_point = match self.snapshot() {
@@ -550,18 +598,23 @@ impl<'a> Runner<'a> {
                 return Ok(Worked::SetAside);
             }
         };
+        let from = if chat.is_some() { " in its chat" } else { "" };
         self.line(
             Some(step.id),
             "step_started",
-            &format!("step {} started ({model})", step.number),
-            json!({"snapshot": return_point, "model": model}),
+            &format!("step {} started{from} ({model})", step.number),
+            json!({"snapshot": return_point, "model": model, "chat": chat.as_ref().map(|c| c.blocker_id)}),
         )?;
-        let mut session: Option<String> = None;
-        // A step that has a handover (an earlier run's session wrote one) starts from it, as after a handover.
-        let (start, mut carry) = self.handover_start(step, &return_point)?;
-        let mut prompt = start.unwrap_or_else(|| first_prompt(step, &self.plan_file));
+        let (mut session, mut prompt, mut carry, mut spent) = match chat {
+            // The blocker's chat goes on in its own session: its first message is the go-ahead with the packet.
+            Some(c) => (c.session, c.prompt, 0.0, c.spent),
+            None => {
+                // A step that has a handover (an earlier run's session wrote one) starts from it, as after a handover.
+                let (start, carry) = self.handover_start(step, &return_point)?;
+                (None, start.unwrap_or_else(|| first_prompt(step, &self.plan_file)), carry, 0.0f64)
+            }
+        };
         let mut before_turn = return_point.clone();
-        let mut spent = 0.0f64;
         // Why the session is writing its handover (None: it is not), whether it was sent back already (its turns then
         // do not ask again), and the gap the runner named last.
         let mut handing: Option<Handing> = None;
@@ -591,7 +644,12 @@ impl<'a> Runner<'a> {
             )?;
             let lines_before = session.as_deref().map_or(0, |id| self.env.session_lines(id).len());
             let mark = db::timeline(&self.db, self.plan_id, 0)?.last().map_or(0, |e| e.id);
-            let (t, asked) = self.one_turn(step, session.as_deref(), &prompt, &model, handing.is_none(), forward)?;
+            // Blockers already open for the step (the one its chat is about) do not set it aside again: only one this
+            // turn raises does.
+            let open_before: HashSet<i64> =
+                db::blockers_open(&self.db, self.plan_id)?.iter().filter(|b| b.step_id == Some(step.id)).map(|b| b.id).collect();
+            let mode = self.cfg.mode.clone();
+            let (t, asked) = self.one_turn(step, session.as_deref(), &prompt, &model, handing.is_none(), &mode, forward)?;
             if t.session_id.is_some() {
                 session = t.session_id.clone();
             }
@@ -642,7 +700,9 @@ impl<'a> Runner<'a> {
             if events.iter().any(|e| e.event == "step_blocked" || e.event == "grant_requested") {
                 self.sync_blockers()?;
             }
-            let open_blocker = db::blockers_open(&self.db, self.plan_id)?.into_iter().find(|b| b.step_id == Some(step.id));
+            let open_blocker = db::blockers_open(&self.db, self.plan_id)?
+                .into_iter()
+                .find(|b| b.step_id == Some(step.id) && !open_before.contains(&b.id));
             if blocked || (!ready && open_blocker.is_some()) {
                 db::attempt_finish(&self.db, attempt.id, "blocked", checks_before, "", cost)?;
                 let why = match &open_blocker {
@@ -1091,7 +1151,9 @@ impl<'a> Runner<'a> {
 
     /// One agent turn with the runner tools attached and the session under the v2 gate. With `ask_handover`, a context
     /// past the run's handover limit asks the agent for its handover; the answer's second part is the context size that
-    /// did (0: none asked).
+    /// did (0: none asked). `mode` is the session's permission mode (the run's; read-only for the blocker's chat
+    /// while it talks).
+    #[allow(clippy::too_many_arguments)]
     fn one_turn(
         &mut self,
         step: &Step,
@@ -1099,6 +1161,7 @@ impl<'a> Runner<'a> {
         prompt: &str,
         model: &str,
         ask_handover: bool,
+        mode: &str,
         forward: &mut dyn FnMut(&AgentEvent),
     ) -> Res<(crate::plan::turn::Turn, u64)> {
         let mut setup = self.cfg.setup.clone();
@@ -1135,7 +1198,7 @@ impl<'a> Runner<'a> {
                 }
                 forward(e);
             };
-            turn(self.env, self.controls, &mut watch, &setup, session, prompt, model, &self.cfg.mode, &title, &mut outer)
+            turn(self.env, self.controls, &mut watch, &setup, session, prompt, model, mode, &title, &mut outer)
         };
         if let Some(id) = &gated {
             for (what, d) in grants::session_take_refused(id) {

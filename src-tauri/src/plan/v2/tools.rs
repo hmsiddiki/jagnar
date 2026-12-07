@@ -415,6 +415,10 @@ impl RunTools {
         if given.is_array() {
             detail.insert(if kind == "decision" { "options" } else { "suggested" }.to_string(), given);
         }
+        // An owner action the chat's screen hands could do while the owner is there offers to do it (step 20).
+        if kind == "owner_action" && args["screen"].as_bool() == Some(true) {
+            detail.insert("screen".to_string(), Value::Bool(true));
+        }
         let detail = Value::Object(detail);
         if let Some(p) = blockers::problems(&kind, &detail) {
             return Err(p);
@@ -548,7 +552,7 @@ pub fn definitions() -> Value {
         ),
         tool(
             "step_blocked",
-            "A typed blocker, only after looking it up, using what is granted, trying another way within the grants and grant_request. Name what you tried. Each kind brings what it needs: grant: target_kind, target, action (host); secret: name (the variable it is kept as); decision: options; design_change: proposal (the brief line), replaces, why; owner_action: steps (exact guided steps). The owner's answer comes back as a grant, a brief line or a note, and the step runs again.",
+            "A typed blocker, only after looking it up, using what is granted, trying another way within the grants and grant_request. Name what you tried. Each kind brings what it needs: grant: target_kind, target, action (host); secret: name (the variable it is kept as); decision: options; design_change: proposal (the brief line), replaces, why; owner_action: steps (exact guided steps), and screen true when the chat's screen hands could do them while the owner is there. The owner's answer comes back as a grant, a brief line or a note, and the step runs again.",
             json!({
                 "kind": {"type": "string", "enum": BLOCKER_KINDS},
                 "need": str_prop("Exactly what is needed"),
@@ -563,6 +567,7 @@ pub fn definitions() -> Value {
                 "replaces": str_prop("design_change: the brief line it replaces"),
                 "why": str_prop("design_change: why the brief cannot work as it is"),
                 "steps": {"type": "array", "items": {"type": "string"}, "description": "owner_action: exact guided steps (open X, click Y, paste into Z)"},
+                "screen": {"type": "boolean", "description": "owner_action: the chat's screen hands could do these steps while the owner is there (the owner is offered \"I can do it on your screen now\")"},
                 "answers": {"type": "array", "items": {"type": "string"}, "description": "Suggested answers (a decision's options)"},
             }),
             &["kind", "need"],
