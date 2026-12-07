@@ -1,0 +1,383 @@
+//! One-time import of a v1 Markdown plan (docs/RUNNER-V2.md section 1): the file's steps, sub-steps, Needs and Model
+//! lines become rows, its `Validate:` / `Check:` / `Done when:` lines become checks the runner runs itself, and every
+//! heading and line of prose is kept where it was, so the view written from the database loses nothing. Steps in the
+//! plan's archive file come in as done (never shown again, but their numbers are never reused). After the import
+//! the database is the truth: the file is not read again.
+
+use super::db::{self, Brief, NewStep, Plan, Status};
+use crate::plan::tasklist::{self, StepStatus};
+use crate::store::Db;
+use regex::Regex;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::sync::LazyLock;
+
+/// The hash the runner keeps of the text it last wrote or read, to see an edit made from outside.
+pub fn text_hash(text: &str) -> String {
+    let d = Sha256::digest(text.as_bytes());
+    d.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A check read from a line of words: its kind and spec. The original words stay in `spec.text`, so the view writes
+/// them back as the owner wrote them. Words that name nothing runnable become `words`, which the start form turns
+/// into a real check with the owner (section 3).
+pub fn check_from_words(text: &str) -> (String, Value) {
+    static TICKS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"`([^`\n]+)`").unwrap());
+    static URL: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"(?i)(?:\b(GET|HEAD)\s+)?(https?://[^\s`"')]+)"#).unwrap());
+    static CONTAINS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"(?i)\bcontains\s+["“]([^"”]+)["”]"#).unwrap());
+    static STATUS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)\b(?:answers|returns|status)\s+(\d{3})\b").unwrap());
+    static MIN_TESTS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)\bat least\s+(\d+)\s+tests?\b").unwrap());
+    static FILE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)^(?:the\s+)?file\s+`([^`]+)`\s+exists").unwrap());
+
+    let t = text.trim();
+    if let Some(f) = FILE.captures(t) {
+        return ("file".into(), json!({"text": t, "path": f[1].trim(), "exists": true}));
+    }
+    if let Some(c) = TICKS.captures(t) {
+        let command = c[1].trim().to_string();
+        // A backticked URL is a URL check, not a program.
+        if !command.starts_with("http://") && !command.starts_with("https://") {
+            let min = MIN_TESTS.captures(t).and_then(|m| m[1].parse::<u64>().ok());
+            if is_test_command(&command) || min.is_some() {
+                return ("tests".into(), json!({"text": t, "command": command, "min": min.unwrap_or(1)}));
+            }
+            return ("command".into(), json!({"text": t, "command": command}));
+        }
+    }
+    if let Some(u) = URL.captures(t) {
+        let mut spec = json!({"text": t, "url": u[2].trim_end_matches(['.', ',', ';']), "status": 200});
+        if let Some(m) = u.get(1) {
+            spec["method"] = json!(m.as_str().to_uppercase());
+        }
+        if let Some(s) = STATUS.captures(t).and_then(|s| s[1].parse::<u16>().ok()) {
+            spec["status"] = json!(s);
+        }
+        if let Some(c) = CONTAINS.captures(t) {
+            spec["contains"] = json!(c[1].to_string());
+        }
+        return ("url".into(), spec);
+    }
+    ("words".into(), json!({"text": t}))
+}
+
+/// A command that runs a test suite (its count is read, and 0 tests ran is a failure).
+pub fn is_test_command(command: &str) -> bool {
+    let c = command.to_lowercase();
+    [
+        "cargo test",
+        "cargo nextest",
+        "npm test",
+        "npm run test",
+        "pnpm test",
+        "yarn test",
+        "vitest",
+        "jest",
+        "phpunit",
+        "pytest",
+        "flutter test",
+        "go test",
+        "dotnet test",
+    ]
+    .iter()
+    .any(|k| c.contains(k))
+}
+
+/// The typed parts of a v1 step's detail lines.
+#[derive(Default)]
+struct Parts {
+    goal: String,
+    requirements: Vec<String>,
+    design: Vec<String>,
+    checks: Vec<String>,
+    allowed: Vec<String>,
+    done: Vec<String>,
+    details: Vec<String>,
+}
+
+fn split_details(details: &[String]) -> Parts {
+    static KEYED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^-\s+(goal|design|done when|validate|checks?|allowed|needs|model)\s*:\s*(.*)$").unwrap()
+    });
+    static NUMBERED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s+(\d+)\.\s+(.+)$").unwrap());
+    static DONE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^-\s+\**done\b").unwrap());
+    let mut p = Parts::default();
+    let mut in_goal = false;
+    for line in details {
+        if in_goal && let Some(n) = NUMBERED.captures(line) {
+            p.requirements.push(n[2].trim().to_string());
+            continue;
+        }
+        in_goal = false;
+        if let Some(k) = KEYED.captures(line) {
+            let rest = k[2].trim().to_string();
+            match k[1].to_lowercase().as_str() {
+                "goal" => {
+                    p.goal = rest;
+                    in_goal = true;
+                }
+                "design" => p.design.push(rest),
+                "done when" | "validate" | "check" | "checks" => p.checks.push(rest),
+                "allowed" => p.allowed.push(rest),
+                // Needs and Model are read by the v1 parser already.
+                _ => {}
+            }
+            continue;
+        }
+        if DONE.is_match(line) {
+            p.done.push(line.trim_start_matches(['-', ' ']).to_string());
+            continue;
+        }
+        p.details.push(line.clone());
+    }
+    p
+}
+
+fn status_of(s: StepStatus) -> Status {
+    match s {
+        StepStatus::Done => Status::Done,
+        // A v1 step marked blocked waits for the owner; in v2 that is a set-aside step until its question is asked
+        // again as a typed blocker.
+        StepStatus::Blocked => Status::SetAside,
+        // A v1 step left started is simply not done: v2 works on it again with its own checks.
+        StepStatus::Open | StepStatus::Started => Status::Open,
+    }
+}
+
+/// The parent of a sub-step: "12a" belongs to "12" when the plan has a step 12.
+fn parent_number(number: &str) -> Option<&str> {
+    let digits = number.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    (digits.len() < number.len() && !digits.is_empty()).then_some(digits)
+}
+
+/// Imports a v1 plan once. A plan that already has steps in the database is returned as it is: the database is
+/// the truth from the first import on, and the file is not read again.
+pub fn import_v1(
+    db: &Db,
+    project_id: &str,
+    file: &str,
+    text: &str,
+    archive: Option<&str>,
+) -> db::Res<Plan> {
+    if let Some(p) = db::plan_find(db, project_id, file)?
+        && !db::steps(db, p.id)?.is_empty()
+    {
+        return Ok(p);
+    }
+    let parsed = tasklist::parse_plan(text);
+    let (lines, _) = tasklist::split_lines(text);
+    let title = parsed
+        .sections
+        .iter()
+        .find(|s| s.level == 1 && !s.title.is_empty())
+        .map(|s| s.title.clone())
+        .unwrap_or_else(|| file.rsplit('/').next().unwrap_or(file).trim_end_matches(".md").to_string());
+    let plan = db::plan_open(db, project_id, file, &title)?;
+
+    // The archive's steps first: done, hidden, numbers kept.
+    if let Some(a) = archive {
+        for s in tasklist::parse_plan(a).steps {
+            let Some(number) = s.number.clone() else { continue };
+            if db::step_by_number(db, plan.id, &number)?.is_some() {
+                continue;
+            }
+            db::step_add(
+                db,
+                plan.id,
+                &NewStep {
+                    number,
+                    title: s.title.clone(),
+                    section: s.section.clone(),
+                    status: Some(Status::Done),
+                    archived: true,
+                    ..Default::default()
+                },
+            )?;
+        }
+    }
+
+    // Headings, prose and steps in file order. A step without a number gets the next free one, so every step can
+    // be named in Needs and the timeline.
+    let starts: std::collections::HashMap<usize, usize> =
+        parsed.steps.iter().enumerate().map(|(i, s)| (s.line, i)).collect();
+    static HEADING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(#{1,6})\s+(.*?)\s*#*\s*$").unwrap());
+    let mut used: std::collections::HashSet<String> = db::steps(db, plan.id)?.into_iter().map(|s| s.number).collect();
+    let mut auto = 0u32;
+    let mut prose: Vec<String> = Vec::new();
+    let flush = |prose: &mut Vec<String>| -> db::Res<()> {
+        if !prose.is_empty() {
+            db::text_add(db, plan.id, "text", 0, &prose.join("\n"))?;
+            prose.clear();
+        }
+        Ok(())
+    };
+    let mut i = 0;
+    while i < lines.len() {
+        if let Some(&k) = starts.get(&i) {
+            flush(&mut prose)?;
+            let s = &parsed.steps[k];
+            let number = match &s.number {
+                Some(n) if !used.contains(n) => n.clone(),
+                _ => loop {
+                    auto += 1;
+                    let n = format!("u{auto}");
+                    if !used.contains(&n) {
+                        break n;
+                    }
+                },
+            };
+            used.insert(number.clone());
+            let parts = split_details(&s.details);
+            let parent_id = match parent_number(&number) {
+                Some(p) => db::step_by_number(db, plan.id, p)?.map(|p| p.id),
+                None => None,
+            };
+            let step = db::step_add(
+                db,
+                plan.id,
+                &NewStep {
+                    number,
+                    title: s.title.clone(),
+                    section: s.section.clone(),
+                    note: s.note.clone(),
+                    status: Some(status_of(s.status)),
+                    goal: parts.goal,
+                    requirements: parts.requirements,
+                    design: parts.design.join("\n"),
+                    details: parts.details,
+                    model: s.model.clone().unwrap_or_default(),
+                    needs: s.needs.clone(),
+                    parent_id,
+                    done_note: parts.done.join("\n"),
+                    archived: false,
+                },
+            )?;
+            for words in &parts.checks {
+                let (kind, spec) = check_from_words(words);
+                db::check_add(db, plan.id, Some(step.id), &kind, &spec)?;
+            }
+            for words in &parts.allowed {
+                // Read into target + action by the grants step; kept as the owner's words until then.
+                db::grant_add(
+                    db,
+                    plan.id,
+                    &db::NewGrant {
+                        step_id: Some(step.id),
+                        target_kind: "words",
+                        target: words,
+                        action: "",
+                        granted_by: "plan",
+                        why: "Allowed line in the plan",
+                    },
+                )?;
+            }
+            i = s.end.max(i + 1);
+            continue;
+        }
+        if let Some(h) = HEADING.captures(&lines[i]) {
+            flush(&mut prose)?;
+            db::text_add(db, plan.id, "heading", h[1].len() as i64, &h[2])?;
+        } else {
+            prose.push(lines[i].clone());
+        }
+        i += 1;
+    }
+    flush(&mut prose)?;
+    if db::plan_get(db, plan.id)?.brief == Brief::default() {
+        db::plan_set_status(db, plan.id, "imported")?;
+    }
+    db::plan_set_md_hash(db, plan.id, &text_hash(text))?;
+    db::plan_get(db, plan.id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PLAN: &str = "# Release tool\n\nIntro line.\n\n## A. Settings\n\n- [x] **11. Make the table**\n  - Done 2026-12-01: table made\n- [ ] **12. Save the release settings** (settings page)\n  - Goal: the form stores its values\n    1. values saved in qrt_settings\n    2. shown after a reload\n  - Done when: `php vendor/bin/phpunit tests/SettingsTest.php` passes with at least 3 tests\n  - Validate: GET http://qpfixbase.local/qadmin/release-settings contains \"Saved values\"\n  - Allowed: host qpfixbase.local (read and write)\n  - Design: PHP under WNMP\n  - Edit settings.php\n  - Needs: 11\n  - Model: claude-sonnet-5-5\n- [!] **12a. Sub step**\n  - Check: the page looks right\n\nA note between steps.\n\n## B. Later\n\n- [-] Unnumbered step\n";
+
+    #[test]
+    fn a_v1_plan_comes_in_with_its_parts_checks_grants_and_prose() {
+        let db = Db::open_in_memory().unwrap();
+        let p = import_v1(&db, "proj", "docs/PLAN.md", PLAN, Some("- [x] **10. Old step**\n")).unwrap();
+        assert_eq!(p.title, "Release tool");
+        let steps = db::steps(&db, p.id).unwrap();
+        let numbers: Vec<&str> = steps.iter().map(|s| s.number.as_str()).collect();
+        assert_eq!(numbers, vec!["10", "11", "12", "12a", "u1"]);
+        assert!(steps[0].archived && steps[0].status == Status::Done);
+        assert_eq!(steps[1].done_note, "Done 2026-12-01: table made");
+
+        let s12 = &steps[2];
+        assert_eq!(s12.goal, "the form stores its values");
+        assert_eq!(s12.requirements, vec!["values saved in qrt_settings", "shown after a reload"]);
+        assert_eq!(s12.design, "PHP under WNMP");
+        assert_eq!(s12.details, vec!["- Edit settings.php"]);
+        assert_eq!(s12.needs, vec!["11"]);
+        assert_eq!(s12.model, "claude-sonnet-5-5");
+        assert_eq!(s12.note, "(settings page)");
+
+        let checks = db::checks(&db, p.id, Some(s12.id)).unwrap();
+        assert_eq!(checks[0].kind, "tests");
+        assert_eq!(checks[0].spec["min"], 3);
+        assert_eq!(checks[1].kind, "url");
+        assert_eq!(checks[1].spec["contains"], "Saved values");
+        assert_eq!(checks[1].spec["method"], "GET");
+        assert_eq!(db::grants_for(&db, p.id, Some(s12.id)).unwrap()[0].target, "host qpfixbase.local (read and write)");
+
+        assert_eq!(steps[3].parent_id, Some(s12.id));
+        assert_eq!(steps[3].status, Status::SetAside);
+        assert_eq!(db::checks(&db, p.id, Some(steps[3].id)).unwrap()[0].kind, "words");
+        assert_eq!(steps[4].status, Status::Open);
+        assert_eq!(steps[4].title, "Unnumbered step");
+
+        let texts = db::texts(&db, p.id).unwrap();
+        assert!(texts.iter().any(|t| t.kind == "heading" && t.text == "A. Settings" && t.level == 2));
+        assert!(texts.iter().any(|t| t.text.contains("A note between steps.")));
+        assert_eq!(p.md_hash, text_hash(PLAN));
+    }
+
+    #[test]
+    fn a_plan_is_imported_once_and_the_file_is_not_read_again() {
+        let db = Db::open_in_memory().unwrap();
+        let p = import_v1(&db, "proj", "PLAN.md", PLAN, None).unwrap();
+        let again = import_v1(&db, "proj", "PLAN.md", "- [ ] **1. Something else**\n", None).unwrap();
+        assert_eq!(p.id, again.id);
+        assert_eq!(db::steps(&db, p.id).unwrap().len(), 4);
+    }
+
+    #[test]
+    fn words_become_the_right_check_kinds() {
+        assert_eq!(check_from_words("`cargo test plan::v2`").0, "tests");
+        assert_eq!(check_from_words("`npm run check`").0, "command");
+        assert_eq!(check_from_words("`./build.sh` and at least 5 tests").1["min"], 5);
+        let (k, s) = check_from_words("https://x.local/health answers 204");
+        assert_eq!((k.as_str(), s["status"].as_u64()), ("url", Some(204)));
+        assert_eq!(check_from_words("file `dist/app.js` exists").0, "file");
+        assert_eq!(check_from_words("the page looks right").0, "words");
+    }
+
+    /// Every plan this repository has (docs/*.md plans, the tasklist) imports with no step lost.
+    #[test]
+    fn the_repositorys_own_plans_import_without_losing_a_step() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut files: Vec<std::path::PathBuf> = vec![root.join("DEVELOPMENT-TASKLIST.md")];
+        if let Ok(dir) = std::fs::read_dir(root.join("docs")) {
+            files.extend(dir.flatten().map(|e| e.path()).filter(|p| {
+                let n = p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_lowercase();
+                n.ends_with(".md") && n.contains("plan") && !n.contains(".archive.")
+            }));
+        }
+        let db = Db::open_in_memory().unwrap();
+        for f in files.iter().filter(|f| f.exists()) {
+            let text = std::fs::read_to_string(f).unwrap();
+            let name = f.to_string_lossy().to_string();
+            let p = import_v1(&db, "repo", &name, &text, None).unwrap();
+            let want = tasklist::parse_plan(&text).steps.len();
+            assert_eq!(db::steps(&db, p.id).unwrap().len(), want, "{name}");
+        }
+    }
+}

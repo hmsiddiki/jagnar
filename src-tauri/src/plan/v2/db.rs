@@ -98,6 +98,8 @@ pub struct Step {
     pub parent_id: Option<i64>,
     pub ord: i64,
     pub done_note: String,
+    /// Imported from the plan's archive file: done, counted for numbers and Needs, not shown in the view.
+    pub archived: bool,
 }
 
 /// What a new step is made from.
@@ -116,6 +118,7 @@ pub struct NewStep {
     pub needs: Vec<String>,
     pub parent_id: Option<i64>,
     pub done_note: String,
+    pub archived: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -296,7 +299,7 @@ pub fn plan_set_md_hash(db: &Db, id: i64, hash: &str) -> Res<()> {
 // --- steps ---------------------------------------------------------------------------------------------------------
 
 const STEP_COLS: &str = "id, plan_id, number, title, section, note, status, goal, requirements, design, details, \
-                         model, needs, parent_id, ord, done_note";
+                         model, needs, parent_id, ord, done_note, archived";
 
 fn step_row(r: &Row) -> Res<Step> {
     Ok(Step {
@@ -316,21 +319,29 @@ fn step_row(r: &Row) -> Res<Step> {
         parent_id: r.get(13)?,
         ord: r.get(14)?,
         done_note: r.get(15)?,
+        archived: r.get::<_, i64>(16)? != 0,
     })
 }
 
-/// Adds a step at the end of the plan (or of its section when `after` is given, right after that step).
-pub fn step_add(db: &Db, plan_id: i64, s: &NewStep) -> Res<Step> {
-    let c = db.conn();
-    let ord: i64 = c.query_row(
-        "SELECT COALESCE(MAX(ord), 0) + 10 FROM v2_steps WHERE plan_id = ?1",
+/// The next free place at the end of the plan. Steps and text blocks share one order, so the view can put the
+/// plan's headings and prose back between the steps where they were.
+fn next_ord(c: &Connection, plan_id: i64) -> Res<i64> {
+    c.query_row(
+        "SELECT MAX(COALESCE((SELECT MAX(ord) FROM v2_steps WHERE plan_id = ?1), 0),
+                    COALESCE((SELECT MAX(ord) FROM v2_text WHERE plan_id = ?1), 0)) + 10",
         [plan_id],
         |r| r.get(0),
-    )?;
+    )
+}
+
+/// Adds a step at the end of the plan.
+pub fn step_add(db: &Db, plan_id: i64, s: &NewStep) -> Res<Step> {
+    let c = db.conn();
+    let ord = next_ord(&c, plan_id)?;
     insert_step(&c, plan_id, s, ord)
 }
 
-/// Adds a step right after another one (sub-steps, steps added by a plan change). Later steps move down.
+/// Adds a step right after another one (sub-steps, steps added by a plan change). What comes later moves down.
 pub fn step_add_after(db: &Db, plan_id: i64, after: i64, s: &NewStep) -> Res<Step> {
     let c = db.conn();
     let after_ord: i64 = c.query_row("SELECT ord FROM v2_steps WHERE id = ?1", [after], |r| r.get(0))?;
@@ -344,14 +355,51 @@ pub fn step_add_after(db: &Db, plan_id: i64, after: i64, s: &NewStep) -> Res<Ste
         "UPDATE v2_steps SET ord = ord + 10 WHERE plan_id = ?1 AND ord > ?2",
         params![plan_id, last],
     )?;
+    c.execute(
+        "UPDATE v2_text SET ord = ord + 10 WHERE plan_id = ?1 AND ord > ?2",
+        params![plan_id, last],
+    )?;
     insert_step(&c, plan_id, s, last + 10)
+}
+
+// --- text blocks (headings and prose of the view) ------------------------------------------------------------------
+
+/// A heading or a run of prose lines in the plan's view, kept where it was among the steps.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextBlock {
+    pub id: i64,
+    pub ord: i64,
+    /// "heading" or "text"
+    pub kind: String,
+    /// Heading level (1-6); 0 for text.
+    pub level: i64,
+    pub text: String,
+}
+
+pub fn text_add(db: &Db, plan_id: i64, kind: &str, level: i64, text: &str) -> Res<TextBlock> {
+    let c = db.conn();
+    let ord = next_ord(&c, plan_id)?;
+    c.execute(
+        "INSERT INTO v2_text (plan_id, ord, kind, level, text) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![plan_id, ord, kind, level, text],
+    )?;
+    Ok(TextBlock { id: c.last_insert_rowid(), ord, kind: kind.into(), level, text: text.into() })
+}
+
+pub fn texts(db: &Db, plan_id: i64) -> Res<Vec<TextBlock>> {
+    let c = db.conn();
+    let mut q = c.prepare("SELECT id, ord, kind, level, text FROM v2_text WHERE plan_id = ?1 ORDER BY ord, id")?;
+    let rows = q.query_map([plan_id], |r| {
+        Ok(TextBlock { id: r.get(0)?, ord: r.get(1)?, kind: r.get(2)?, level: r.get(3)?, text: r.get(4)? })
+    })?;
+    rows.collect()
 }
 
 fn insert_step(c: &Connection, plan_id: i64, s: &NewStep, ord: i64) -> Res<Step> {
     c.execute(
         "INSERT INTO v2_steps (plan_id, number, title, section, note, status, goal, requirements, design, details,
-                               model, needs, parent_id, ord, done_note, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                               model, needs, parent_id, ord, done_note, archived, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
         params![
             plan_id,
             s.number,
@@ -368,6 +416,7 @@ fn insert_step(c: &Connection, plan_id: i64, s: &NewStep, ord: i64) -> Res<Step>
             s.parent_id,
             ord,
             s.done_note,
+            s.archived as i64,
             now()
         ],
     )?;

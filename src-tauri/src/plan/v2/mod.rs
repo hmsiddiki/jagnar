@@ -3,3 +3,4 @@
 //! table, one timeline per run. Built beside v1 (`run.rs`), which stays the default until the switch-over.
 
 pub mod db;
+pub mod import;

@@ -369,8 +369,17 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
                  parent_id INTEGER REFERENCES v2_steps(id) ON DELETE CASCADE,
                  ord INTEGER NOT NULL,
                  done_note TEXT NOT NULL,
+                 archived INTEGER NOT NULL DEFAULT 0,
                  updated_at INTEGER NOT NULL,
                  UNIQUE (plan_id, number)
+             );
+             CREATE TABLE v2_text (
+                 id INTEGER PRIMARY KEY,
+                 plan_id INTEGER NOT NULL REFERENCES v2_plans(id) ON DELETE CASCADE,
+                 ord INTEGER NOT NULL,
+                 kind TEXT NOT NULL,
+                 level INTEGER NOT NULL,
+                 text TEXT NOT NULL
              );
              CREATE TABLE v2_checks (
                  id INTEGER PRIMARY KEY,
