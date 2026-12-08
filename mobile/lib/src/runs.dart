@@ -526,6 +526,14 @@ class _RunsScreenState extends State<RunsScreen> {
     );
   }
 
+  /// The plan's last run ended before its steps did (needs you, stopped, failed or paused) and steps are left: the
+  /// card says Resume, as the window's plan view does, and the list has no Start for that plan.
+  bool _canResume(RunState? run) {
+    if (run == null || run.running || run.file == null || run.status == 'done') return false;
+    final plan = _plans?.where((p) => p.path == run.file).firstOrNull;
+    return plan == null ? run.paused : plan.steps.any((s) => s.mark != 'x');
+  }
+
   Widget _runCard(BuildContext context, RunState run, bool up) {
     final t = Theme.of(context).textTheme;
     final current = run.current;
@@ -590,7 +598,7 @@ class _RunsScreenState extends State<RunsScreen> {
                     icon: const Icon(Icons.stop),
                     label: const Text('Stop'),
                   ),
-                ] else if (run.paused)
+                ] else if (_canResume(run))
                   FilledButton.icon(
                     key: const Key('run-resume'),
                     onPressed: canAct ? () => _start(run.file!) : null,
@@ -680,7 +688,7 @@ class _RunsScreenState extends State<RunsScreen> {
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
           ),
-          trailing: running || (run?.paused == true && run?.file == plan.path) || plan.done == plan.steps.length
+          trailing: running || (_canResume(run) && run?.file == plan.path) || plan.done == plan.steps.length
               ? null
               : TextButton(
                   key: Key('start-${plan.path}'),

@@ -203,6 +203,28 @@ void main() {
       expect(sent(core).last, 'plan_run_start_kept p1 docs/PLAN.md');
     });
 
+    // Owner report: a run that ended waiting for the owner showed no Resume on its card (only a paused one did).
+    for (final status in ['needs-you', 'stopped', 'failed']) {
+      testWidgets('a $status run with steps left resumes from its card, as in the window', (tester) async {
+        final core = await open(tester, runView: view(status: status, running: false, step3: 'waiting'));
+        expect(find.byKey(const Key('run-resume')), findsOneWidget);
+        expect(find.byKey(const Key('start-docs/PLAN.md')), findsNothing, reason: 'Resume, not a second Start');
+        await tester.tap(find.byKey(const Key('run-resume')));
+        await tester.pump();
+        expect(sent(core).last, 'plan_run_start_kept p1 docs/PLAN.md');
+      });
+    }
+
+    testWidgets('a run whose plan has every step done has nothing to resume or start', (tester) async {
+      final core = await open(tester, runView: view(status: 'stopped', running: false, step3: 'done'));
+      core.files['docs/PLAN.md'] = plan.replaceAll(RegExp(r'- \[[ !-]\]'), '- [x]');
+      await tester.drag(find.byKey(const Key('run-card')), const Offset(0, 300));
+      await tester.pumpAndSettle();
+      expect(find.text('5 of 5 steps done'), findsOneWidget);
+      expect(find.byKey(const Key('run-resume')), findsNothing);
+      expect(find.byKey(const Key('start-docs/PLAN.md')), findsNothing);
+    });
+
     testWidgets('a start the master refuses says why', (tester) async {
       final core = await open(tester);
       core.fail['plan_run_start_kept'] = 'This project has not been run from a computer yet.';
