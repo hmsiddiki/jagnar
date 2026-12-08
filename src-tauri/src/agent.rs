@@ -2196,10 +2196,11 @@ impl Agents {
                 // command line rank above the user's file.
                 let mut env = json!({"ANTHROPIC_BASE_URL": url});
                 // 24w tuning: a Headroom setup turns Claude Code's tool search off (Headroom defers tools itself). Past
-                // Headroom nothing would defer them, so the session gets Claude Code's own "auto" back: tools are
-                // deferred only when they fill much of the context, exactly as Claude Code decides on its own.
+                // Headroom nothing would defer them, so the session gets tool search back on (see
+                // TOOL_SEARCH_PAST_HEADROOM for why "true" and not "auto").
                 if proxied.is_some() && crate::claude_update::tool_search_off_for_headroom() {
-                    env["ENABLE_TOOL_SEARCH"] = json!("auto");
+                    env["ENABLE_TOOL_SEARCH"] =
+                        json!(crate::claude_update::TOOL_SEARCH_PAST_HEADROOM);
                 }
                 flag_settings["env"] = env;
             }

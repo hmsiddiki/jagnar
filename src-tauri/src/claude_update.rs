@@ -153,9 +153,15 @@ pub fn auto_mode_sources(project_root: &std::path::Path) -> Vec<String> {
         .collect()
 }
 
+/// What a session sent past Headroom gets for `ENABLE_TOOL_SEARCH`. "true", not "auto": measured 2026-12-09 with
+/// Claude Code 2.1.337 through a local proxy, "auto" sent all 41 tools in full (about 121 KB a request, roughly 14k
+/// tokens more on every turn; with a 1M context its threshold is never reached), while "true" sent 12 and loaded
+/// Jagnar's MCP tools on demand (about 66 KB), the same as leaving it unset.
+pub const TOOL_SEARCH_PAST_HEADROOM: &str = "true";
+
 /// Whether Claude Code's user settings turned its own tool search off as part of a Headroom setup (Headroom defers
 /// the tools itself, so it asks for `ENABLE_TOOL_SEARCH` "false"). A session sent past Headroom (built-in compression on
-/// "All models") then gets Claude Code's own "auto" back; a "false" set without Headroom is the user's and is kept.
+/// "All models") then gets tool search back on; a "false" set without Headroom is the user's and is kept.
 pub fn tool_search_off_for_headroom() -> bool {
     let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) else {
         return false;
@@ -325,6 +331,8 @@ mod tests {
             r#"{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:8787","ENABLE_TOOL_SEARCH":"true"}}"#
         ));
         assert!(!tool_search_off_for_headroom_in("not json"));
+        // "auto" never defers with a large context window: every tool went in full on every turn.
+        assert_eq!(TOOL_SEARCH_PAST_HEADROOM, "true");
         let on = serde_json::json!({"updates": {"claudeAuto": true}});
         assert!(auto_wanted(on.as_object().unwrap()));
         assert!(!auto_wanted(&serde_json::Map::new()));
