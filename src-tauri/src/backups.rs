@@ -254,6 +254,8 @@ pub struct Info {
     /// Why the backups folder could not be listed (it is not "none yet" then).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub list_error: Option<String>,
+    /// macOS keeps this program out of the folder (Documents is guarded): Settings shows how to let it in.
+    pub list_denied_by_mac: bool,
 }
 
 /// Backups facts for the data folder `data` whose pointer file is in `base`.
@@ -265,11 +267,16 @@ pub fn info(data: &Path, base: &Path, default: Option<&Path>) -> Info {
     let note = loc
         .note
         .filter(|n| n.starts_with("Restored") || n.starts_with("The backup was not restored"));
-    let (backups, list_error) = match dir.as_deref().map(|d| list_of_read(d, data)) {
-        Some(Err(e)) => (Vec::new(), Some(e)),
-        Some(Ok(b)) => (b, None),
-        None => (Vec::new(), None),
-    };
+    let (backups, list_error, list_denied_by_mac) =
+        match dir.as_deref().map(|d| (d, list_of_read(d, data))) {
+            Some((d, Err(e))) => (
+                Vec::new(),
+                Some(format!("{} could not be read: {e}", d.display())),
+                cfg!(target_os = "macos") && e.kind() == std::io::ErrorKind::PermissionDenied,
+            ),
+            Some((_, Ok(b))) => (b, None, false),
+            None => (Vec::new(), None, false),
+        };
     Info {
         data: s(data),
         dir: dir.as_deref().map(s).unwrap_or_default(),
@@ -283,6 +290,7 @@ pub fn info(data: &Path, base: &Path, default: Option<&Path>) -> Info {
         note,
         backups,
         list_error,
+        list_denied_by_mac,
     }
 }
 
@@ -424,11 +432,11 @@ pub fn list(dest: &Path) -> Vec<Entry> {
 }
 
 /// The same, or why the folder could not be read (a missing folder simply has none).
-fn list_read(dest: &Path) -> Result<Vec<Entry>, String> {
+fn list_read(dest: &Path) -> std::io::Result<Vec<Entry>> {
     let dir = match std::fs::read_dir(dest) {
         Ok(d) => d,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(format!("{} could not be read: {e}", dest.display())),
+        Err(e) => return Err(e),
     };
     let mut out: Vec<Entry> = dir
         .flatten()
@@ -459,7 +467,7 @@ pub fn list_of(dest: &Path, data: &Path) -> Vec<Entry> {
     list_of_read(dest, data).unwrap_or_default()
 }
 
-fn list_of_read(dest: &Path, data: &Path) -> Result<Vec<Entry>, String> {
+fn list_of_read(dest: &Path, data: &Path) -> std::io::Result<Vec<Entry>> {
     Ok(list_read(dest)?
         .into_iter()
         .filter(|e| same_folder(&e.manifest.from, data))

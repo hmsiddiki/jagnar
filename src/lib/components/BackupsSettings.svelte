@@ -36,6 +36,8 @@
     lastError: string | null;
     /** Why the folder could not be listed (then the list is not "none yet"). */
     listError?: string;
+    /** macOS keeps Jagnar's background part out of the folder (Documents is guarded). */
+    listDeniedByMac?: boolean;
     keep: number;
     restore: string | null;
     note: string | null;
@@ -61,6 +63,12 @@
     if (m !== shownMachine()) return;
     info = got;
     if (info) folder = info.custom ? info.dir : "";
+  }
+
+  // macOS's own page where a program is let into Documents (on the shown Mac).
+  async function openFilesPage() {
+    error = "";
+    await invoke("mac_permissions_open", { which: "files" }).catch((e) => (error = errorText(e)));
   }
 
   // Read again when another machine is shown (Settings follow the shown machine).
@@ -288,6 +296,18 @@
   {:else}
     {#if info.listError}
       <p class="error small">The backups could not be listed: {info.listError}</p>
+      {#if info.listDeniedByMac}
+        <p class="small">
+          macOS keeps Jagnar Master out of this folder, so its backups cannot be listed, restored or cleared (the last 7
+          are kept only when they can be listed). To let it in: in System Settings, Privacy &amp; Security, Files and
+          Folders, find Jagnar Master and turn on "Documents Folder", then press "Check again". Or choose a folder
+          outside Documents above.
+        </p>
+        <div class="row">
+          <button type="button" class="btn" onclick={openFilesPage}>Open Files and Folders</button>
+          <button type="button" class="btn" onclick={() => void load()}>Check again</button>
+        </div>
+      {/if}
     {:else}
       <p class="muted small">None yet.</p>
     {/if}

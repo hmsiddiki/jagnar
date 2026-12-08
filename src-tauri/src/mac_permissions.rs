@@ -113,13 +113,15 @@ pub fn microphone_refused() -> Option<String> {
     }
 }
 
-/// Opens macOS's own page for one allow ("screen", "accessibility" or "microphone").
+/// Opens macOS's own page for one allow ("screen", "accessibility", "microphone", or "files": Files and Folders, where
+/// a program is let into Documents, Desktop and Downloads).
 pub fn open_page(which: &str) -> Result<(), String> {
     let anchor = match which {
         "screen" => "Privacy_ScreenCapture",
         "accessibility" => "Privacy_Accessibility",
         "microphone" => "Privacy_Microphone",
-        _ => return Err("Which page: screen, accessibility or microphone?".into()),
+        "files" => "Privacy_FilesAndFolders",
+        _ => return Err("Which page: screen, accessibility, microphone or files?".into()),
     };
     if !cfg!(target_os = "macos") {
         return Err("These pages are on a Mac.".into());
