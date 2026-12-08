@@ -24,7 +24,7 @@
   } from "$lib/plan/runScreen";
   import { inbox } from "$lib/stores/inbox.svelte";
   import { v2Form } from "$lib/plan/v2Card";
-  import V2Card from "./V2Card.svelte";
+  import { openQuestion } from "$lib/stores/questions.svelte";
 
   /** The open Inbox item of a blocker or plan change the run waits for, answered right here (PLAN-RUNNER-V2 29b). */
   const cardOf = (key: string | null) =>
@@ -114,10 +114,9 @@
           <div class="wait {w.kind}">
             <div><strong>{waitingTitle(w)}</strong>: {w.text}</div>
             {#if waitingYours(w)}<div class="hint">{waitingYours(w)}</div>{/if}
-            {#if w.inbox}
-              {@const card = cardOf(w.inbox)}
-              {@const form = card ? v2Form(card) : null}
-              {#if card && form}<V2Card item={card} {form} />{/if}
+            {#if w.inbox && cardOf(w.inbox)}
+              <!-- Answered in the question bubble over the plan view, not in this card. -->
+              <button type="button" class="answer" onclick={() => openQuestion(w.inbox!)}>Answer it</button>
             {/if}
           </div>
         {/each}
@@ -183,6 +182,16 @@
   .wait {
     padding: var(--qx-space-2) 0;
     border-top: 1px solid var(--qx-border);
+  }
+  .answer {
+    margin-top: var(--qx-space-1);
+    padding: 3px 10px;
+    border: 1px solid var(--qx-accent);
+    border-radius: 6px;
+    background: var(--qx-accent);
+    color: #fff;
+    font: inherit;
+    cursor: pointer;
   }
   .timeline {
     margin: var(--qx-space-2) 0 0;

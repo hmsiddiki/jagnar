@@ -20,7 +20,18 @@
     type V2Form,
   } from "$lib/plan/v2Card";
 
-  let { item, form, onopen }: { item: InboxItem; form: V2Form; onopen?: (item: InboxItem) => void } = $props();
+  let {
+    item,
+    form,
+    onopen,
+    onsettled,
+  }: {
+    item: InboxItem;
+    form: V2Form;
+    onopen?: (item: InboxItem) => void;
+    /** The answer settled the card (the run screen's question sheet closes then). */
+    onsettled?: (text: string) => void;
+  } = $props();
 
   let words = $state("");
   let secret = $state("");
@@ -44,6 +55,7 @@
         if (v2Settled(r) || a === "reply" || a === "say") words = "";
         const next = v2ChatAfter(r);
         if (next) await chat(next);
+        if (v2Settled(r)) onsettled?.(note);
       }
     } catch (e) {
       failed = String(e);
@@ -59,6 +71,7 @@
     else {
       note = note && ask.screen ? `${note}\n${r.text}` : r.text;
       if (ask.words) words = "";
+      if (!ask.screen && v2Settled(r)) onsettled?.(note);
     }
   }
 
@@ -111,6 +124,7 @@
     </form>
     <p class="hint">It goes to this computer's credential store only, never into a chat or a log.</p>
   {/if}
+  {#if note}<p class="note"><PlainText text={note} /></p>{/if}
   <textarea
     rows="2"
     aria-label="Your answer"
@@ -148,7 +162,6 @@
       <button type="button" class="link" onclick={() => onopen?.(item)}>{item.open.label}</button>
     {/if}
   </div>
-  {#if note}<p class="note"><PlainText text={note} /></p>{/if}
   {#if failed}<p class="late">{failed}</p>{/if}
 </div>
 

@@ -31,6 +31,7 @@
   import { listToSteps } from "$lib/plan/liststeps";
   import Play from "@lucide/svelte/icons/play";
   import RunPanel from "./RunPanel.svelte";
+  import QuestionBubble from "./QuestionBubble.svelte";
   import PlannerDialog from "./PlannerDialog.svelte";
   import WandSparkles from "@lucide/svelte/icons/wand-sparkles";
   import Archive from "@lucide/svelte/icons/archive";
@@ -800,6 +801,8 @@
       </div>
     {/if}
   </div>
+  <!-- The questions of this project's runs, over the plan view. -->
+  <QuestionBubble projectId={project.id} />
 </div>
 
 <style>
@@ -809,6 +812,7 @@
     font-size: var(--qx-text-small);
   }
   .plan {
+    position: relative;
     height: 100%;
     display: flex;
     flex-direction: column;
