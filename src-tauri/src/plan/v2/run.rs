@@ -1893,13 +1893,17 @@ impl<'a> Runner<'a> {
             .mcp_servers
             .push((tools::SERVER_NAME.to_string(), entry));
         let plan_path = self.cfg.root.join(&self.plan_file);
-        let gate = grants::Gate::for_step(
+        let mut gate = grants::Gate::for_step(
             &self.db,
             self.plan_id,
             Some(step.id),
             &self.cfg.root,
             &plan_path,
         )?;
+        // Auto: what needs no grant and is not on the never-list goes ahead (owner's rule, step 35); the outside
+        // files it writes are kept with the run's return point.
+        gate.auto = self.cfg.mode == "auto";
+        gate.run_id = self.cfg.run_id.clone();
         // The gate's Judge: the run's small model reads a command the parser does not know (served below while the
         // turn runs; the judge itself only holds the channel).
         let (judge_tx, judge_rx) = std::sync::mpsc::channel::<judge::Ask>();
@@ -1969,6 +1973,15 @@ impl<'a> Runner<'a> {
             )?;
         }
         if let Some(id) = &gated {
+            for (path, kept) in grants::session_take_outside(id) {
+                let p = path.to_string_lossy().to_string();
+                self.line(
+                    Some(step.id),
+                    "outside_changed",
+                    &format!("allowed: writes {p} (outside the project), {kept}"),
+                    json!({"path": p, "kept": kept}),
+                )?;
+            }
             for (what, d) in grants::session_take_refused(id) {
                 // What was asked and why it was refused, for the retro (a refusal the grants allowed is a mistake).
                 let refused = match &d {

@@ -591,6 +591,7 @@ pub fn save(
 
 /// The run ended: the files as it left them are recorded, so a rewind can tell what changed after it.
 pub fn close(root: &Path, run_id: &str) -> Result<(), String> {
+    close_outside(run_id)?;
     let Some(mut p) = load(run_id) else {
         return Ok(());
     };
@@ -662,11 +663,19 @@ pub fn rewind(root: &Path, run_id: &str, force: bool) -> Result<Rewound, String>
                 *f == full || *f == plain
             })
     };
-    if !force && let Some(end) = &p.end_snapshot {
-        let after = crate::snapshots::changes(root, end, &p.also, false, &skip)?;
-        if !after.changes.is_empty() {
+    if !force {
+        let mut asked: Vec<String> = match &p.end_snapshot {
+            Some(end) => crate::snapshots::changes(root, end, &p.also, false, &skip)?
+                .changes
+                .into_iter()
+                .map(|c| c.path)
+                .collect(),
+            None => vec![],
+        };
+        asked.extend(outside_changed_after(run_id));
+        if !asked.is_empty() {
             return Ok(Rewound {
-                asked: after.changes.into_iter().map(|c| c.path).collect(),
+                asked,
                 ..Default::default()
             });
         }
@@ -699,6 +708,7 @@ pub fn rewind(root: &Path, run_id: &str, force: bool) -> Result<Rewound, String>
         );
     }
     let u = crate::snapshots::undo(root, &p.snapshot, &p.also, &skip)?;
+    let out = undo_outside(run_id)?;
     p.rewound_at = Some(now_secs());
     store(&p)?;
     let n = u.restored.len() + u.removed.len();
@@ -716,6 +726,25 @@ pub fn rewind(root: &Path, run_id: &str, force: bool) -> Result<Rewound, String>
             u.kept.join(", ")
         ));
     }
+    let m = out.restored.len() + out.removed.len();
+    if m > 0 {
+        said.push_str(&format!(
+            "; {m} file{} outside the project put back",
+            if m == 1 { "" } else { "s" }
+        ));
+        if !out.moved_to.is_empty() {
+            said.push_str(&format!(
+                " (as they were just now, and files the run made there, are kept in {})",
+                out.moved_to
+            ));
+        }
+    }
+    if !out.kept.is_empty() {
+        said.push_str(&format!(
+            "; not put back outside the project (too large to keep, or could not be moved): {}",
+            out.kept.join(", ")
+        ));
+    }
     if !db_said.is_empty() {
         said.push_str(&format!("; {db_said}"));
     } else if !p.db_note.is_empty() {
@@ -725,13 +754,201 @@ pub fn rewind(root: &Path, run_id: &str, force: bool) -> Result<Rewound, String>
     Ok(Rewound {
         asked: vec![],
         done: true,
-        restored: u.restored,
-        removed: u.removed,
-        kept: u.kept,
+        restored: u.restored.into_iter().chain(out.restored).collect(),
+        removed: u.removed.into_iter().chain(out.removed).collect(),
+        kept: u.kept.into_iter().chain(out.kept).collect(),
         moved_to: u.moved_to,
         db: db_said,
         said,
     })
+}
+
+// ---------- Files outside the project ----------
+
+/// A file outside the project the run changed (Auto lets a step write outside it): its original is kept beside the
+/// return point so a rewind can put it back.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Outside {
+    pub path: String,
+    /// The kept original in the point's `outside` folder; None when the run made the file (or it was too large).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<String>,
+    /// The file existed but was too large to keep: a rewind cannot put it back.
+    #[serde(default)]
+    pub too_large: bool,
+    /// The file's content as the run left it (a hash; "" = absent), taken when the run ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<String>,
+}
+
+/// Outside originals larger than this are not copied (named instead).
+pub const OUTSIDE_KEEP_MAX: u64 = 64 * 1024 * 1024;
+
+fn outside_list(run_id: &str) -> Vec<Outside> {
+    point_dir(run_id)
+        .ok()
+        .and_then(|d| std::fs::read_to_string(d.join("outside.json")).ok())
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+fn outside_store(run_id: &str, list: &[Outside]) -> Result<(), String> {
+    let d = point_dir(run_id)?;
+    std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
+    let json = serde_json::to_vec_pretty(list).map_err(|e| e.to_string())?;
+    std::fs::write(d.join("outside.json"), json).map_err(|e| e.to_string())
+}
+
+/// The files outside the project run `run_id` changed, in order.
+pub fn outside(run_id: &str) -> Vec<Outside> {
+    outside_list(run_id)
+}
+
+/// A content mark for a file: "" when absent, "dir" for a folder, else size + hash.
+fn mark(p: &Path) -> String {
+    use std::hash::{Hash, Hasher};
+    match std::fs::metadata(p) {
+        Err(_) => String::new(),
+        Ok(m) if m.is_dir() => "dir".into(),
+        Ok(m) => {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            match std::fs::read(p) {
+                Ok(b) => b.hash(&mut h),
+                Err(_) => m.modified().ok().hash(&mut h),
+            }
+            format!("{}:{:x}", m.len(), h.finish())
+        }
+    }
+}
+
+/// Before the run writes `path` outside the project: its original is kept (once per path per run). An existing
+/// folder is left alone (writing into it touches files the gate names on their own). Answers what was done, for the
+/// timeline ("kept the original", "a new file").
+pub fn keep_outside(run_id: &str, path: &Path) -> Result<String, String> {
+    let d = point_dir(run_id)?;
+    let mut list = outside_list(run_id);
+    let key = path.to_string_lossy().to_string();
+    if list.iter().any(|o| o.path == key) {
+        return Ok("already kept".into());
+    }
+    let mut o = Outside {
+        path: key,
+        ..Default::default()
+    };
+    let said = match std::fs::symlink_metadata(path) {
+        Ok(m) if m.is_dir() => return Ok("an existing folder".into()),
+        Ok(m) if m.len() > OUTSIDE_KEEP_MAX => {
+            o.too_large = true;
+            "too large to keep; a rewind cannot put it back".to_string()
+        }
+        Ok(_) => {
+            let dir = d.join("outside");
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            let name = format!("{}", list.len() + 1);
+            std::fs::copy(path, dir.join(&name)).map_err(|e| {
+                format!("the original of {} could not be kept: {e}", path.display())
+            })?;
+            o.kept = Some(name);
+            "kept the original".to_string()
+        }
+        Err(_) => "a new file".to_string(),
+    };
+    list.push(o);
+    outside_store(run_id, &list)?;
+    Ok(said)
+}
+
+/// The run ended: the outside files as it left them are marked, so a rewind can tell what changed after it.
+fn close_outside(run_id: &str) -> Result<(), String> {
+    let mut list = outside_list(run_id);
+    if list.is_empty() {
+        return Ok(());
+    }
+    for o in &mut list {
+        o.end = Some(mark(Path::new(&o.path)));
+    }
+    outside_store(run_id, &list)
+}
+
+/// Outside files changed again after the run ended (by someone else): a rewind asks first.
+fn outside_changed_after(run_id: &str) -> Vec<String> {
+    outside_list(run_id)
+        .into_iter()
+        .filter(|o| {
+            o.end
+                .as_ref()
+                .is_some_and(|e| *e != mark(Path::new(&o.path)))
+        })
+        .map(|o| o.path)
+        .collect()
+}
+
+#[derive(Default)]
+struct OutsideUndo {
+    restored: Vec<String>,
+    removed: Vec<String>,
+    kept: Vec<String>,
+    moved_to: String,
+}
+
+/// Puts the outside files back: an original goes back (the file as it is now is kept aside first), a file the run
+/// made is moved aside (never deleted).
+fn undo_outside(run_id: &str) -> Result<OutsideUndo, String> {
+    let list = outside_list(run_id);
+    let mut u = OutsideUndo::default();
+    if list.is_empty() {
+        return Ok(u);
+    }
+    let d = point_dir(run_id)?;
+    let aside = d.join(format!("outside-before-rewind-{}", now_secs()));
+    for (i, o) in list.iter().enumerate() {
+        let p = Path::new(&o.path);
+        let now_there = std::fs::symlink_metadata(p).is_ok();
+        let set_aside = |what: &str| -> Result<(), String> {
+            std::fs::create_dir_all(&aside).map_err(|e| e.to_string())?;
+            let name = format!(
+                "{}-{}",
+                i + 1,
+                p.file_name().map_or("file".into(), |n| n.to_string_lossy())
+            );
+            std::fs::rename(p, aside.join(&name))
+                .or_else(|_| {
+                    if p.is_dir() {
+                        Err(std::io::Error::other("a folder on another disk"))
+                    } else {
+                        std::fs::copy(p, aside.join(&name)).and_then(|_| std::fs::remove_file(p))
+                    }
+                })
+                .map_err(|e| format!("{} could not be {what}: {e}", o.path))
+        };
+        if o.too_large {
+            u.kept.push(o.path.clone());
+        } else if let Some(k) = &o.kept {
+            if mark(p) == mark(&d.join("outside").join(k)) {
+                continue;
+            }
+            if now_there && set_aside("kept aside").is_err() {
+                u.kept.push(o.path.clone());
+                continue;
+            }
+            if let Some(parent) = p.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            std::fs::copy(d.join("outside").join(k), p)
+                .map_err(|e| format!("{} could not be put back: {e}", o.path))?;
+            u.restored.push(o.path.clone());
+        } else if now_there {
+            match set_aside("moved aside") {
+                Ok(()) => u.removed.push(o.path.clone()),
+                Err(_) => u.kept.push(o.path.clone()),
+            }
+        }
+    }
+    if aside.exists() {
+        u.moved_to = aside.to_string_lossy().to_string();
+    }
+    Ok(u)
 }
 
 #[cfg(test)]

@@ -45,13 +45,13 @@ impl Action {
 
     pub fn parse(s: &str) -> Option<Action> {
         Some(match s.trim().to_lowercase().as_str() {
-            "read" => Action::Read,
-            "run" => Action::Run,
-            "write" => Action::Write,
+            "read" | "fetch" | "download" => Action::Read,
+            "run" | "execute" => Action::Run,
+            "write" | "install" | "create" | "update" | "modify" | "change" => Action::Write,
             "restart" | "reload" | "start" => Action::Restart,
             "stop" | "kill" => Action::Stop,
-            "deploy" | "upload" | "push" => Action::Deploy,
-            "delete" | "remove" => Action::Delete,
+            "deploy" | "upload" | "push" | "publish" | "release" => Action::Deploy,
+            "delete" | "remove" | "uninstall" => Action::Delete,
             "rewrite" | "force-push" => Action::Rewrite,
             "send" => Action::Send,
             _ => return None,
@@ -1237,7 +1237,19 @@ impl Parser {
                 ));
             }
             "mail" | "mailx" | "sendmail" | "mutt" | "msmtp" | "swaks" => {
-                self.op(Op::new(Kind::Program, name.clone(), Action::Send));
+                // Mail to a catcher on this machine (Mailpit, MailHog on localhost) is a local test, not mail to
+                // people (owner, 2026-12-08).
+                let server = opt_value(args, &["--server", "-s", "--host"])
+                    .filter(|_| matches!(name.as_str(), "swaks" | "msmtp"))
+                    .map(|v| v.split(':').next().unwrap_or("").to_string());
+                match server {
+                    Some(h) if is_local_host(&h) => self.op(Op::new(
+                        Kind::Url,
+                        format!("smtp://{h} (a local mail catcher)"),
+                        Action::Write,
+                    )),
+                    _ => self.op(Op::new(Kind::Program, name.clone(), Action::Send)),
+                }
             }
             "mount" | "umount" => {
                 let a = if args.is_empty() {
@@ -2144,6 +2156,7 @@ impl Parser {
         let vals: Vec<&str> = vals.iter().copied().filter(|v| *v != "-p").collect();
         let db = opt_value(args, &["-D", "--database"])
             .or_else(|| plain(args, &vals).first().cloned())
+            .or_else(|| opt_value(args, &["-e", "--execute"]).and_then(|q| sql_database(&q)))
             .unwrap_or_else(|| "(server)".into());
         let action = match opt_value(args, &["-e", "--execute"]) {
             Some(sql) => sql_action(&sql),
@@ -2178,6 +2191,7 @@ impl Parser {
         ];
         let db = opt_value(args, &["-d", "--dbname"])
             .or_else(|| plain(args, &vals).first().cloned())
+            .or_else(|| opt_value(args, &["-c", "--command"]).and_then(|q| sql_database(&q)))
             .unwrap_or_else(|| "(server)".into());
         let action = if has(args, &["-l", "--list"]) {
             Action::Read
@@ -2579,6 +2593,32 @@ pub fn is_local_host(h: &str) -> bool {
         || h.ends_with(".test")
 }
 
+/// The database a server-level statement names (`DROP DATABASE x`, `CREATE DATABASE IF NOT EXISTS x`, `USE x`).
+fn sql_database(sql: &str) -> Option<String> {
+    let words: Vec<String> = sql
+        .split(|c: char| c.is_whitespace() || c == ';')
+        .filter(|w| !w.is_empty())
+        .map(|w| w.trim_matches(['`', '"', '\'']).to_string())
+        .collect();
+    let up: Vec<String> = words.iter().map(|w| w.to_uppercase()).collect();
+    let at = match up.first().map(String::as_str)? {
+        "USE" => 1,
+        "DROP" | "CREATE" | "ALTER"
+            if matches!(up.get(1).map(String::as_str), Some("DATABASE" | "SCHEMA")) =>
+        {
+            let mut at = 2;
+            while matches!(
+                up.get(at).map(String::as_str),
+                Some("IF" | "NOT" | "EXISTS")
+            ) {
+                at += 1;
+            }
+            at
+        }
+        _ => return None,
+    };
+    words.get(at).filter(|w| !w.is_empty()).cloned()
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2964,7 +3004,7 @@ mod tests {
             (
                 "mysql -e 'DROP DATABASE qlopy'",
                 Database,
-                "(server)",
+                "qlopy",
                 Delete,
                 None,
             ),

@@ -120,6 +120,14 @@ pub struct Gate {
     pub own_pids: Vec<u32>,
     /// The system's temp folders (where a run may make its own temp files).
     pub temp_dirs: Vec<PathBuf>,
+    /// The run is in Auto: what is not on the never-list and needs no grant (another machine, sending, publishing,
+    /// pushing, deploying, money, accounts or permissions) goes ahead, as a chat agent in auto mode would.
+    pub auto: bool,
+    /// The run whose return point keeps the originals of outside files (empty: none kept, as in tests).
+    pub run_id: String,
+    /// Files outside the project an allowed request is about to write (absolute), taken by the session before the
+    /// tool runs so their originals are kept.
+    pub outside: Vec<PathBuf>,
 }
 
 impl Gate {
@@ -176,6 +184,18 @@ impl Gate {
                 return Decision::Never(format!(
                     "this project's run rules forbid \"{n}\" (the part `{part}`)"
                 ));
+            }
+        }
+        // Accounts, logins and permissions (users, passwords, owners, `x login`) need a grant, whatever reads them.
+        if let Some(part) = segments(command).into_iter().find(|p| touches_accounts(p)) {
+            let o = Op {
+                kind: Kind::Service,
+                target: ACCOUNTS.into(),
+                action: Action::Write,
+                host: None,
+            };
+            if self.grant_for(&o).is_none() {
+                return Decision::Need(Needed::from_op(&o, &part));
             }
         }
         let parsed = commands::parse(command);
@@ -298,12 +318,21 @@ impl Gate {
                 other => return other,
             }
         }
-        // Temp files this command makes become the run's own (it may remove them later).
+        // Temp files this command makes become the run's own (it may remove them later); other files outside the
+        // project it writes have their originals kept before it runs.
         for o in ops {
             if o.host.is_none() && o.kind == Kind::Path && o.action == Action::Write {
                 let p = self.abs(&o.target);
                 if self.in_temp(&p) {
                     self.own_file(&p);
+                } else if !self.inside_root(&o.target)
+                    && !self.is_root(&o.target)
+                    && !self.is_own(&p)
+                    && !made.iter().any(|m| p.starts_with(m))
+                    && !same_path(&p, &self.abs(&self.plan_file.to_string_lossy()))
+                    && !self.outside.contains(&p)
+                {
+                    self.outside.push(p);
                 }
             }
         }
@@ -354,7 +383,45 @@ impl Gate {
         None
     }
 
+    /// One op: the strict answer, and under Auto a missing grant for a plain act on this machine goes ahead.
     fn op(&self, o: &Op, command: &str, made: &[PathBuf]) -> Decision {
+        match self.op_strict(o, command, made) {
+            Decision::Need(n) => match self.auto_allows(o) {
+                Some(w) => Decision::Allow(w),
+                None => Decision::Need(n),
+            },
+            d => d,
+        }
+    }
+
+    /// Under Auto, why an op that has no grant still goes ahead; None for what needs one in any mode: another
+    /// machine or a remote address, sending, publishing, pushing or deploying, the machine itself (reboot),
+    /// stopping a process the run did not start, a secret outside the project, accounts and permissions.
+    fn auto_allows(&self, o: &Op) -> Option<String> {
+        if !self.auto
+            || o.host.is_some()
+            || matches!(o.action, Action::Deploy | Action::Send | Action::Rewrite)
+            || o.kind == Kind::Host
+            || (o.kind == Kind::Process && o.action == Action::Stop)
+            || (o.kind == Kind::Path && o.action == Action::Read && is_secret(&o.target))
+            || (o.kind == Kind::Repo && o.target != ".")
+            || (o.kind == Kind::Package && o.target == "registry")
+            || (o.kind == Kind::Service && o.target == ACCOUNTS)
+        {
+            return None;
+        }
+        Some(match (o.kind, o.action) {
+            (Kind::Path, Action::Write) => {
+                format!(
+                    "writes {} on this machine (Auto; the original is kept)",
+                    o.target
+                )
+            }
+            _ => format!("{o} on this machine (Auto)"),
+        })
+    }
+
+    fn op_strict(&self, o: &Op, command: &str, made: &[PathBuf]) -> Decision {
         if let Some(g) = self.grant_for(o) {
             return Decision::Allow(format!(
                 "grant {}: {} {} {}",
@@ -751,6 +818,84 @@ fn segments(command: &str) -> Vec<String> {
         .collect()
 }
 
+/// The target a grant for accounts, logins and permissions has (kind service).
+pub const ACCOUNTS: &str = "accounts";
+
+/// A command part that changes users, passwords, logins, owners or access rights.
+pub fn touches_accounts(part: &str) -> bool {
+    let all: Vec<String> = part
+        .split_whitespace()
+        .map(|w| w.trim_matches(['"', '\'', '(', ')']).to_lowercase())
+        .collect();
+    // Past wrappers (`sudo -u root`, `env A=b`), their options and option values.
+    let mut at = 0;
+    while let Some(w) = all.get(at) {
+        if matches!(w.as_str(), "sudo" | "doas" | "env" | "command" | "exec") || w.contains('=') {
+            at += 1;
+        } else if w.starts_with('-') {
+            at += if matches!(w.as_str(), "-u" | "-g" | "-c" | "-h" | "-p" | "-s") {
+                2
+            } else {
+                1
+            };
+        } else {
+            break;
+        }
+    }
+    let words = &all[at.min(all.len())..];
+    let Some(first) = words.first() else {
+        return false;
+    };
+    let name = first.rsplit('/').next().unwrap_or(first);
+    if matches!(
+        name,
+        "chown"
+            | "chgrp"
+            | "setfacl"
+            | "chattr"
+            | "useradd"
+            | "usermod"
+            | "userdel"
+            | "adduser"
+            | "deluser"
+            | "groupadd"
+            | "groupmod"
+            | "groupdel"
+            | "addgroup"
+            | "delgroup"
+            | "passwd"
+            | "chpasswd"
+            | "chsh"
+            | "dscl"
+            | "sysadminctl"
+            | "dseditgroup"
+            | "visudo"
+            | "net"
+    ) {
+        return true;
+    }
+    if name == "security"
+        && words.get(1).is_some_and(|w| {
+            w.starts_with("add-")
+                || w.starts_with("delete-")
+                || w.starts_with("set-")
+                || w == "authorizationdb"
+        })
+    {
+        return true;
+    }
+    // `gh auth login`, `npm login`, `docker login`, `aws configure`, `gcloud auth ...`.
+    words.iter().skip(1).take(2).any(|w| {
+        matches!(
+            w.as_str(),
+            "login" | "logout" | "adduser" | "auth" | "configure" | "token"
+        )
+    }) && !matches!(words.get(1).map(String::as_str), Some("status"))
+        && !words
+            .iter()
+            .any(|w| w == "status" || w == "list" || w == "whoami")
+}
+
 /// A never pattern: words with `*` as a wildcard, matched at the start of a part ("git push*", "*deploy.sh*").
 pub fn glob(pattern: &str, part: &str) -> bool {
     let p = pattern.trim().to_lowercase();
@@ -1002,6 +1147,8 @@ pub struct SessionGate {
     gate: std::sync::Mutex<Gate>,
     judge: Option<Box<dyn Judge + Send + Sync>>,
     refused: std::sync::Mutex<Vec<(String, Decision)>>,
+    /// Files outside the project the step changed, with what was kept of each ("kept the original", "a new file").
+    outside: std::sync::Mutex<Vec<(PathBuf, String)>>,
     /// The model's reading of each unknown command, by its text: one model call per command in a session.
     readings: std::sync::Mutex<std::collections::HashMap<String, Option<Vec<Op>>>>,
 }
@@ -1054,6 +1201,7 @@ pub fn gate_session(session_id: &str, gate: Gate, judge: Option<Box<dyn Judge + 
         gate: std::sync::Mutex::new(gate),
         judge,
         refused: Default::default(),
+        outside: Default::default(),
         readings: Default::default(),
     };
     sessions()
@@ -1123,10 +1271,29 @@ pub fn session_decide_with(
         }
         _ => None,
     };
-    let d = {
+    let (d, outside, run_id) = {
         let mut g = sg.gate.lock().unwrap_or_else(|e| e.into_inner());
-        g.tool(tool, input, read.as_ref().map(|j| j as &dyn Judge))
+        let d = g.tool(tool, input, read.as_ref().map(|j| j as &dyn Judge));
+        let outside = if d.allowed() {
+            std::mem::take(&mut g.outside)
+        } else {
+            g.outside.clear();
+            vec![]
+        };
+        (d, outside, g.run_id.clone())
     };
+    // Before the tool runs: the original of each outside file it writes is kept beside the run's return point.
+    for p in outside {
+        let said = if run_id.is_empty() {
+            "not kept (no return point)".to_string()
+        } else {
+            crate::return_points::keep_outside(&run_id, &p).unwrap_or_else(|e| e)
+        };
+        sg.outside
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((p, said));
+    }
     if !d.allowed() {
         let what = match tool {
             "Bash" | "PowerShell" => input["command"].as_str().unwrap_or("").to_string(),
@@ -1138,6 +1305,16 @@ pub fn session_decide_with(
             .push((what, d.clone()));
     }
     Some(d)
+}
+
+/// The files outside the project a session changed since the runner last asked, with what was kept of each.
+pub fn session_take_outside(session_id: &str) -> Vec<(PathBuf, String)> {
+    sessions()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(session_id)
+        .map(|sg| std::mem::take(&mut *sg.outside.lock().unwrap_or_else(|e| e.into_inner())))
+        .unwrap_or_default()
 }
 
 /// What the gate refused in a session since the runner last asked.
@@ -1720,5 +1897,194 @@ mod tests {
         assert!(!glob("npm publish", "npm publisher"));
         assert!(glob("*deploy.sh*", "bash ./deploy.sh now"));
         assert!(!glob("*deploy.sh*", "bash ./build.sh"));
+    }
+
+    /// Step 35 (owner's rule 2026-12-08): under Auto a plain act on this machine goes ahead with no grant; another
+    /// machine, sending, publishing, pushing, deploying, accounts and permissions still need one, and the never-list
+    /// is unchanged. Strict (not Auto) keeps asking as before.
+    #[test]
+    fn under_auto_only_grant_needing_acts_and_the_never_list_stop_a_command() {
+        let go = [
+            "printf x > /Users/owner/qc-scratch/j34-outside/out.txt",
+            "mkdir -p /Users/owner/.config/tool && cp cfg.toml /Users/owner/.config/tool/cfg.toml",
+            "brew install xmlstarlet",
+            "npm install -g typescript",
+            "pip install --user requests",
+            "brew services restart mysql",
+            "systemctl --user restart myapp",
+            "mysql -u root -e 'CREATE TABLE t (id int)' shop",
+            "curl -X POST http://localhost:8080/api/reset",
+            "chmod +x /Users/owner/bin/tool",
+            "docker run --rm alpine echo hi",
+            "swaks --to test@example.com --server localhost:1025",
+            "mysql -u root -e 'DROP DATABASE scratch_shop'",
+        ];
+        let ask = [
+            "git push origin main",
+            "ssh basevm376 'sudo systemctl restart php-fpm'",
+            "scp build.tar.gz basevm376:/var/www/",
+            "rsync -a dist/ basevm377:/srv/site/",
+            "curl -X POST https://api.example.com/v1/charges -d amount=100",
+            "npm publish",
+            "kill 4242",
+            "sudo reboot",
+            "cat /Users/owner/.ssh/id_ed25519",
+            "chown -R www-data /var/www/site",
+            "sudo useradd deploy",
+            "gh auth login",
+            "npm login",
+            "security add-generic-password -s x -a y -w z",
+        ];
+        let never = [
+            "rm -rf /Users/owner/Documents",
+            "git push --force origin main",
+            "mail -s hi someone@example.com < note.txt",
+            "swaks --to someone@example.com --server smtp.gmail.com:587",
+            "mysql -e 'DROP DATABASE shop'",
+            "echo x > /work/site/PLAN.md",
+        ];
+        let mut strict = gate();
+        let mut auto = gate();
+        auto.auto = true;
+        for c in go {
+            assert!(
+                auto.command(c, None).allowed(),
+                "Auto lets `{c}` go ahead: {:?}",
+                auto.command(c, None)
+            );
+            if !c.contains("localhost") && !c.contains("scratch_shop") {
+                assert!(!strict.command(c, None).allowed(), "strict asks `{c}`");
+            }
+        }
+        for c in ask {
+            let d = auto.command(c, None);
+            assert!(
+                matches!(d, Decision::Need(_)),
+                "`{c}` needs a grant under Auto: {d:?}"
+            );
+        }
+        for c in never {
+            let d = auto.command(c, None);
+            assert!(matches!(d, Decision::Never(_)), "`{c}` is never: {d:?}");
+        }
+        // A grant for accounts opens them, in any mode.
+        strict.grants.push(grant(9, "service", ACCOUNTS, "write"));
+        assert!(matches!(
+            strict.command("chown me /Users/owner/x", None),
+            Decision::Need(n) if n.kind == "path"
+        ));
+        assert!(!matches!(
+            strict.command("gh auth login", None),
+            Decision::Need(n) if n.target == ACCOUNTS
+        ));
+        // Reading accounts is not changing them.
+        assert!(!touches_accounts("gh auth status"));
+        assert!(!touches_accounts("npm whoami"));
+        assert!(touches_accounts("sudo -u root passwd bob"));
+    }
+
+    /// A model reading an unknown command into a harmless program run cannot open accounts: code finds them first.
+    #[test]
+    fn a_reading_cannot_open_accounts_and_auto_still_asks_for_remote_readings() {
+        struct Says(Vec<Op>);
+        impl Judge for Says {
+            fn read(&self, _c: &str) -> Option<Vec<Op>> {
+                Some(self.0.clone())
+            }
+        }
+        let mut g = gate();
+        g.auto = true;
+        let harmless = Says(vec![Op {
+            kind: Kind::Program,
+            target: "x".into(),
+            action: Action::Run,
+            host: None,
+        }]);
+        assert!(matches!(
+            g.command("sysadminctl -addUser bob", Some(&harmless)),
+            Decision::Need(n) if n.target == ACCOUNTS
+        ));
+        let remote = Says(vec![Op {
+            kind: Kind::Url,
+            target: "https://api.cloud.example/v1/servers".into(),
+            action: Action::Write,
+            host: Some("api.cloud.example".into()),
+        }]);
+        assert!(matches!(
+            g.command("cloudctl servers create big", Some(&remote)),
+            Decision::Need(_)
+        ));
+        let local = Says(vec![Op {
+            kind: Kind::Path,
+            target: "/Users/owner/.cache/xmltool/index".into(),
+            action: Action::Write,
+            host: None,
+        }]);
+        assert!(g.command("xmltool --index", Some(&local)).allowed());
+        assert_eq!(
+            g.outside,
+            vec![PathBuf::from("/Users/owner/.cache/xmltool/index")]
+        );
+    }
+
+    /// Outside writes are collected for keeping (once per path); project, temp and plan files are not.
+    #[test]
+    fn outside_writes_are_collected_once_and_inside_or_temp_ones_are_not() {
+        let mut g = gate();
+        g.auto = true;
+        assert!(
+            g.command("echo a > /opt/x/a.txt; echo b > /opt/x/a.txt", None)
+                .allowed()
+        );
+        assert!(
+            g.command("echo c > src/c.txt; echo d > /tmp/d.txt", None)
+                .allowed()
+        );
+        assert_eq!(g.outside, vec![PathBuf::from("/opt/x/a.txt")]);
+        let d = g.tool(
+            "Write",
+            &serde_json::json!({"file_path": "/opt/x/b.txt", "content": "b"}),
+            None,
+        );
+        assert!(d.allowed(), "{d:?}");
+        assert_eq!(g.outside.len(), 2);
+    }
+
+    /// A session under Auto keeps the original of an outside file before the tool runs, and names it for the
+    /// timeline; a refused request keeps nothing.
+    #[test]
+    fn a_session_keeps_outside_originals_before_the_tool_runs() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("proj");
+        std::fs::create_dir_all(&root).unwrap();
+        let out = t.path().join("outside");
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("conf.ini"), "before").unwrap();
+        let run = format!("t{}", uuid::Uuid::new_v4().simple());
+        let mut g = Gate::new(&root, &root.join("PLAN.md"));
+        g.temp_dirs = vec![];
+        g.auto = true;
+        g.run_id = run.clone();
+        let id = format!("s-{run}");
+        gate_session(&id, g, None);
+        let cmd = format!(
+            "echo after > {} && echo new > {}",
+            out.join("conf.ini").display(),
+            out.join("new.txt").display()
+        );
+        let d = session_decide(&id, "Bash", &serde_json::json!({ "command": cmd })).unwrap();
+        assert!(d.allowed(), "{d:?}");
+        let said = session_take_outside(&id);
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert_eq!(said[0].1, "kept the original");
+        assert_eq!(said[1].1, "a new file");
+        let push =
+            session_decide(&id, "Bash", &serde_json::json!({"command": "git push"})).unwrap();
+        assert!(!push.allowed());
+        assert!(session_take_outside(&id).is_empty());
+        let kept = crate::return_points::outside(&run);
+        assert_eq!(kept.len(), 2);
+        assert!(kept[0].kept.is_some() && kept[1].kept.is_none());
+        ungate_session(&id);
     }
 }

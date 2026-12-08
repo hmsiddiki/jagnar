@@ -310,3 +310,67 @@ fn live_mysql_dump_and_rewind_on_a_scratch_database() {
     sql("DROP DATABASE IF EXISTS jagnar_rp_scratch;");
     let _ = fs::remove_file(root.join("q.sql"));
 }
+
+/// Step 35: files outside the project the run wrote go back with the rewind (originals from the point, new ones
+/// moved aside), and one changed again after the run is named first.
+#[test]
+fn a_rewind_puts_outside_files_back_and_asks_when_one_changed_after_the_run() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("proj");
+    let out = t.path().join("outside");
+    fs::create_dir_all(&root).unwrap();
+    write(&out, "conf.ini", b"before\n");
+    write(&root, "a.txt", b"a\n");
+    let snap = crate::snapshots::take(&root, &[]).unwrap();
+    let id = run_id();
+    save(&root, &id, "PLAN.md", &snap.id, &[]).unwrap();
+
+    // The run, under Auto: the originals are kept before each write.
+    assert_eq!(
+        keep_outside(&id, &out.join("conf.ini")).unwrap(),
+        "kept the original"
+    );
+    assert_eq!(
+        keep_outside(&id, &out.join("new.txt")).unwrap(),
+        "a new file"
+    );
+    assert_eq!(
+        keep_outside(&id, &out.join("conf.ini")).unwrap(),
+        "already kept"
+    );
+    write(&out, "conf.ini", b"by the run\n");
+    write(&out, "new.txt", b"new\n");
+    close(&root, &id).unwrap();
+
+    // Someone changes it again after the run: asked first, nothing done.
+    write(&out, "conf.ini", b"by the owner\n");
+    let r = rewind(&root, &id, false).unwrap();
+    assert!(!r.done);
+    assert_eq!(
+        r.asked,
+        vec![out.join("conf.ini").to_string_lossy().to_string()]
+    );
+    assert_eq!(fs::read(out.join("conf.ini")).unwrap(), b"by the owner\n");
+
+    let r = rewind(&root, &id, true).unwrap();
+    assert!(r.done, "{r:?}");
+    assert_eq!(fs::read(out.join("conf.ini")).unwrap(), b"before\n");
+    assert!(!out.join("new.txt").exists());
+    assert!(
+        r.said.contains("2 files outside the project put back"),
+        "{}",
+        r.said
+    );
+    let aside = r
+        .said
+        .split("kept in ")
+        .nth(1)
+        .unwrap()
+        .trim_end_matches(['.', ')']);
+    let names: Vec<String> = fs::read_dir(aside)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    assert!(names.iter().any(|n| n.ends_with("conf.ini")), "{names:?}");
+    assert!(names.iter().any(|n| n.ends_with("new.txt")), "{names:?}");
+}

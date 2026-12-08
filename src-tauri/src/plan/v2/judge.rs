@@ -142,8 +142,14 @@ only say what it does. Answer with JSON only: {\"ops\": [{\"kind\": \"...\", \"t
 program. action is one of read, run, write, restart, stop, deploy, delete, rewrite, send. List every effect: each \
 file or folder it reads, writes or deletes (the path as written, or absolute), each address it reaches, each \
 service, database, repository, container or process it changes, each program it starts, and anything it sends to \
-people. host is the machine it acts on when that is not this one, else null. Leave nothing out. When you cannot \
-tell what the command does, answer {\"ops\": null}.";
+people. host is the machine it acts on when that is not this one, else null. A command that calls a cloud or \
+online service (an API, a hosted database, a payment, an app store) acts on that service: kind url, its address as \
+host. Uploading, publishing, releasing or deploying anything is action deploy. Changing users, accounts, logins, \
+passwords, access keys or permissions is {\"kind\": \"service\", \"target\": \"accounts\", \"action\": \"write\"}. \
+Action send is only for mail, chat or other messages to people; downloading or fetching is read. Mail or \
+payments sent to a site or mail catcher on this machine (localhost) are {\"kind\": \"url\", \"action\": \"write\", \
+\"host\": null}. \
+Leave nothing out. When you cannot tell what the command does, answer {\"ops\": null}.";
 
 /// Asks the run's small model to read `command`.
 pub fn read(
@@ -188,7 +194,12 @@ pub fn parse_ops(answer: &str) -> Option<Vec<Op>> {
     let mut out = Vec::new();
     for it in items {
         let kind = Kind::parse(it.get("kind")?.as_str()?)?;
-        let action = Action::parse(it.get("action")?.as_str()?)?;
+        let mut action = Action::parse(it.get("action")?.as_str()?)?;
+        // "Send" is mail or messages to people (never during a run); a model saying it of an address means a call
+        // to that service, which still needs a grant.
+        if kind == Kind::Url && action == Action::Send {
+            action = Action::Deploy;
+        }
         let target = it.get("target")?.as_str()?.trim();
         if target.is_empty() {
             return None;
@@ -208,6 +219,10 @@ pub fn parse_ops(answer: &str) -> Option<Vec<Op>> {
     }
     Some(out)
 }
+
+#[cfg(test)]
+#[path = "judge_table.rs"]
+mod table;
 
 #[cfg(test)]
 mod tests {
