@@ -375,9 +375,9 @@ fn look_once(ctx: &Ctx) -> Result<Status, String> {
     ask_inbox(ctx, &st, &key);
     // O1-S: this machine's set-up copy, written when its settings, tools or keys changed.
     #[cfg(not(test))]
-    let written = crate::setup_copy::keep_written(ctx, &key);
+    let written = crate::setup_copy::keep_written(ctx, &key, &st);
     #[cfg(test)]
-    let written = crate::setup_copy::keep_written_with(ctx, &key, tests::keys_for_tests());
+    let written = crate::setup_copy::keep_written_with(ctx, &key, &st, tests::keys_for_tests());
     if let Err(e) = written {
         eprintln!("Set-up copy not written: {e}");
     }

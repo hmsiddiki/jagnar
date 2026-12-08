@@ -15,7 +15,7 @@ pub(crate) struct Account {
     key_id: String,
     pub(crate) files: BTreeMap<String, (Vec<u8>, i64, String)>,
     requests: BTreeMap<String, (String, Option<Value>)>,
-    names: BTreeMap<String, String>,
+    pub(crate) names: BTreeMap<String, String>,
     signed_out: std::collections::HashSet<String>,
     clock: i64,
     calls: Vec<String>,
@@ -183,6 +183,14 @@ impl Machine {
             },
             told: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Signed out and in again: the account forgets the old sign-in (and its name) and knows this machine by a new one.
+    pub(crate) fn sign_in_again(&mut self, device: &str, name: &str) {
+        let mut a = self.site.acct.lock().unwrap();
+        a.names.remove(&self.site.me);
+        a.names.insert(device.into(), name.into());
+        self.site.me = device.into();
     }
 
     pub(crate) fn with<R>(&self, f: impl FnOnce(&Ctx) -> R) -> R {

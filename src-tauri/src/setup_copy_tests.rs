@@ -165,6 +165,38 @@ fn o1s_a_new_device_is_set_up_like_this_pc() {
     );
 }
 
+/// STABLE-FLOWS 0.1.86 (Mac): after a device signed in again, "Set this computer up like another device?" named its
+/// copy "A device": the copy was written by the old sign-in, and with nothing changed it was never written again.
+#[test]
+fn a_copy_written_before_a_new_sign_in_is_written_again_under_the_new_one() {
+    let acct = account();
+    let mut pc = Machine::new(&acct, "s-1111aaaa", "Office PC");
+    pc.on();
+    pc.look();
+    assert_eq!(puts(&acct), 1);
+    let mac = Machine::new(&acct, "s-2222bbbb", "Mac mini");
+    assert_eq!(mac.with(list).unwrap()[0].name, "Office PC");
+
+    pc.sign_in_again("s-1111cccc", "Office PC");
+    assert_eq!(
+        mac.with(list).unwrap()[0].name,
+        "",
+        "the old sign-in is gone"
+    );
+    pc.look();
+    assert_eq!(puts(&acct), 2, "written again under the new sign-in");
+    assert_eq!(mac.with(list).unwrap()[0].name, "Office PC");
+    pc.look();
+    assert_eq!(puts(&acct), 2, "named again: not written again");
+
+    // A writer the account lists without a name even after the new write: written at most once more, no loop.
+    acct.lock().unwrap().names.remove("s-1111cccc");
+    pc.look();
+    pc.look();
+    pc.look();
+    assert_eq!(puts(&acct), 3, "once more, then held");
+}
+
 #[test]
 fn a_copy_name_is_checked_before_it_is_asked_for() {
     let acct = account();

@@ -15,6 +15,14 @@ export interface SetupCopy {
   at: number;
 }
 
+/** A copy's device by name; one the account lists without a name (its sign-in is gone) by the copy's date. */
+export function copyLabel(c: Pick<SetupCopy, "name" | "at">): string {
+  if (c.name) return c.name;
+  if (c.at <= 0) return "A device";
+  const day = new Date(c.at * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+  return `A device (copy of ${day})`;
+}
+
 export interface SetupPreview {
   name: string;
   system: string;

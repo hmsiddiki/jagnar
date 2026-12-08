@@ -151,19 +151,39 @@ fn own_name(ctx: &Ctx) -> String {
     format!("{}.qxs", crate::memory_disk::device(ctx.dir).id)
 }
 
-/// Writes this machine's copy when it changed since the last write (called at each look while synced memory is on).
-pub fn keep_written(ctx: &Ctx, key: &MemKey) -> Result<bool, String> {
+/// Which sign-in wrote this machine's copy when the account last listed it without a name, so a copy whose writer
+/// stays nameless is written again only once.
+const NAMELESS_KEY: &str = "setupCopyNameless";
+
+/// Writes this machine's copy when it changed since the last write (called at each look while synced memory is on,
+/// with the memory state `st` the account gave at that look).
+pub fn keep_written(ctx: &Ctx, key: &MemKey, st: &Value) -> Result<bool, String> {
     let all = crate::settings::get_all(ctx.db).unwrap_or_default();
-    keep_written_with(ctx, key, keys_here(&all))
+    keep_written_with(ctx, key, st, keys_here(&all))
+}
+
+/// The copy must go up again although nothing changed: the account has none of this machine, or the sign-in that
+/// wrote it is gone (signed in again since), so other devices would list it without a name.
+fn copy_lost(st: &Value, own: &str, all: &Map<String, Value>) -> Option<String> {
+    let files = st["files"].as_array()?;
+    let Some(f) = files.iter().find(|f| f["name"].as_str() == Some(own)) else {
+        return Some(String::new());
+    };
+    let writer = f["device"].as_str().unwrap_or("");
+    let nameless = f["device_name"].as_str().unwrap_or("").is_empty();
+    (nameless && all.get(NAMELESS_KEY).and_then(Value::as_str) != Some(writer))
+        .then(|| writer.to_string())
 }
 
 /// The same with the keys given (tests never read the real credential store).
 pub fn keep_written_with(
     ctx: &Ctx,
     key: &MemKey,
+    st: &Value,
     keys: BTreeMap<String, String>,
 ) -> Result<bool, String> {
     let all = crate::settings::get_all(ctx.db).unwrap_or_default();
+    let lost = copy_lost(st, &own_name(ctx), &all);
     let copy = copy_now(ctx.db, keys);
     let plain = serde_json::to_vec(&copy).map_err(|e| e.to_string())?;
     let hash: String = Sha256::digest(&plain)
@@ -171,7 +191,7 @@ pub fn keep_written_with(
         .map(|b| format!("{b:02x}"))
         .collect::<String>()
         + &key.id();
-    if all.get(SEEN_KEY).and_then(Value::as_str) == Some(hash.as_str()) {
+    if lost.is_none() && all.get(SEEN_KEY).and_then(Value::as_str) == Some(hash.as_str()) {
         return Ok(false);
     }
     let mut with_time = copy;
@@ -184,6 +204,9 @@ pub fn keep_written_with(
     )?;
     let mut m = Map::new();
     m.insert(SEEN_KEY.into(), json!(hash));
+    if let Some(writer) = lost.filter(|w| !w.is_empty()) {
+        m.insert(NAMELESS_KEY.into(), json!(writer));
+    }
     crate::settings::set_many(ctx.db, &m)?;
     Ok(true)
 }

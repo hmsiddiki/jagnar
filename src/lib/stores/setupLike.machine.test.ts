@@ -16,7 +16,7 @@ const invoke = vi.mocked(rawInvoke);
 const { thisPcAsPlainCommands } = await import("$lib/testing/thisPc");
 thisPcAsPlainCommands(invoke);
 const { showMachine } = await import("$lib/remote");
-const { setupLike, needsKey } = await import("./setupLike.svelte");
+const { setupLike, needsKey, copyLabel } = await import("./setupLike.svelte");
 const { settings, parseSettings } = await import("./settings.svelte");
 
 const nameOf = (c: unknown, args: unknown) => (c === "remote_call" ? (args as { cmd: string }).cmd : c);
@@ -94,5 +94,17 @@ describe("su1: the card stays until it is closed", () => {
     expect(setupLike.card, "the summary still shows").toBe(true);
     setupLike.close();
     expect(setupLike.card).toBe(false);
+  });
+});
+
+// STABLE-FLOWS 0.1.86 (Mac): a copy whose sign-in is gone was listed twice as "A device"; its date tells them apart.
+describe("copyLabel", () => {
+  it("names a copy by its device, or by its date when the account lists it without a name", () => {
+    expect(copyLabel({ name: "Office PC", at: 5 })).toBe("Office PC");
+    const a = copyLabel({ name: "", at: Date.UTC(2026, 11, 1, 12) / 1000 });
+    const b = copyLabel({ name: "", at: Date.UTC(2026, 10, 20, 12) / 1000 });
+    expect(a).toContain("2026");
+    expect(a).not.toBe(b);
+    expect(copyLabel({ name: "", at: 0 })).toBe("A device");
   });
 });

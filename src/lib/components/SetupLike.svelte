@@ -20,6 +20,7 @@
   import {
     setupLike,
     needsKey,
+    copyLabel,
     SETTING_LABELS,
     TOOL_NAMES,
     TOOL_ORDER,
@@ -197,20 +198,21 @@
     {#each setupLike.copies as c (c.file)}
       <label class="pick">
         <input type="radio" bind:group={file} value={c.file} />
-        <span><b>{c.name || "A device"}</b> <span class="muted">{c.system}</span></span>
+        <span><b>{copyLabel(c)}</b> <span class="muted">{c.system}</span></span>
       </label>
     {/each}
     <div class="row">
       <button type="button" class="btn primary" disabled={!file || !!busy} onclick={choose}>
-        Yes, set it up like {chosen?.name || "that device"}
+        Yes, set it up like {chosen ? copyLabel(chosen) : "that device"}
       </button>
       <button type="button" class="btn" onclick={no}>No, I'll set it up myself</button>
     </div>
   {:else if step === "key"}
-    <h3>One Yes on {chosen?.name || "your other device"}</h3>
+    <h3>One Yes on {chosen ? copyLabel(chosen) : "your other device"}</h3>
     <p class="muted">
-      Its set-up is sealed with your account's key (jagnar.com cannot read it). {chosen?.name || "The other device"}'s
-      Inbox asks for it now.
+      Its set-up is sealed with your account's key (jagnar.com cannot read it). {chosen
+        ? copyLabel(chosen)
+        : "The other device"}'s Inbox asks for it now.
       {#if memoryDisk.account?.code}It shows the code <b>{memoryDisk.account.code}</b>; say Yes there.{/if}
       This also turns on synced memory here.
     </p>
