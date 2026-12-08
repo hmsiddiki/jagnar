@@ -103,6 +103,24 @@ const newest = (a: InboxItem, b: InboxItem) => b.at - a.at;
 /** A question still waiting for the owner. */
 /** Y6: the plan's review list (things to look at); answered like a question, but nothing waits on it (y9-5). */
 export const isReviewList = (i: InboxItem) => i.source?.kind === "review";
+/** How an answered or closed question ended, in a few words. */
+export function answeredLine(item: InboxItem): string {
+  if (item.status === "closed") return "No longer asked.";
+  // T2: a time typed for a reminder snoozes it (the first button only carries the text).
+  if (item.kind === "reminder" && item.answer?.text?.trim()) return `Snoozed until: ${item.answer.text.trim()}`;
+  const label = item.form?.choices?.find((c) => c.id === item.answer?.choice)?.label ?? item.answer?.choice ?? "";
+  const said = item.answer?.text?.trim();
+  const where =
+    item.answeredBy === "terminal"
+      ? " (in a terminal)"
+      : item.answeredBy && !["main", "desktop"].includes(item.answeredBy)
+        ? ` (in window ${item.answeredBy})`
+        : "";
+  // A review list answered in words: the words carry only the first button's id, and "All fine" would misread them.
+  if (said && item.source?.kind === "review") return `You answered: "${said}"${where}`;
+  return `You answered: ${label}${said ? ` · "${said}"` : ""}${where}`;
+}
+
 export const isOpenQuestion = (i: InboxItem) => i.type === "answer" && i.status === "open" && !isReviewList(i);
 /** T2: a reminder that came and waits for Done or Snooze (shown highlighted, apart from the questions). */
 export const isOpenReminder = (i: InboxItem) => i.kind === "reminder" && i.type === "answer" && i.status === "open";

@@ -8,7 +8,14 @@
    */
   import { onMount } from "svelte";
   import { agent } from "$lib/stores/agent.svelte";
-  import { inbox, isOpenQuestion, isOpenReminder, isOpenReview, type InboxItem } from "$lib/stores/inbox.svelte";
+  import {
+    answeredLine,
+    inbox,
+    isOpenQuestion,
+    isOpenReminder,
+    isOpenReview,
+    type InboxItem,
+  } from "$lib/stores/inbox.svelte";
   import InboxQuestion from "./InboxQuestion.svelte";
   import { projects } from "$lib/stores/projects.svelte";
   import { ui } from "$lib/stores/ui.svelte";
@@ -46,20 +53,7 @@
   let happened = $derived(inbox.items.filter((i) => !isOpenQuestion(i) && !isOpenReview(i) && mine(i)));
 
   /** How an answered or closed question ended, in a few words. */
-  function outcome(item: InboxItem): string {
-    if (item.status === "closed") return "No longer asked.";
-    // T2: a time typed for a reminder snoozes it (the first button only carries the text).
-    if (item.kind === "reminder" && item.answer?.text?.trim()) return `Snoozed until: ${item.answer.text.trim()}`;
-    const label = item.form?.choices?.find((c) => c.id === item.answer?.choice)?.label ?? item.answer?.choice ?? "";
-    const said = item.answer?.text?.trim();
-    const where =
-      item.answeredBy === "terminal"
-        ? " (in a terminal)"
-        : item.answeredBy && !["main", "desktop"].includes(item.answeredBy)
-          ? ` (in window ${item.answeredBy})`
-          : "";
-    return `You answered: ${label}${said ? ` · "${said}"` : ""}${where}`;
-  }
+  const outcome = answeredLine;
 
   const KIND: Record<InboxItem["kind"], string> = {
     run: "Plan run",

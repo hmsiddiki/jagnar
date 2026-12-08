@@ -14,7 +14,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) })
 const { invoke } = await import("@tauri-apps/api/core");
 const { thisPcAsPlainCommands } = await import("$lib/testing/thisPc");
 thisPcAsPlainCommands(invoke);
-const { inbox } = await import("./inbox.svelte");
+const { inbox, answeredLine } = await import("./inbox.svelte");
 
 const item = (id: string, at: number, extra: Record<string, unknown> = {}) => ({
   id,
@@ -197,5 +197,25 @@ describe("wn1: notices of answered or gone items are taken away", () => {
     await new Promise((r) => setTimeout(r, 10));
     expect(withdrawn()).toEqual(["vps-q"]);
     inbox.forgetMaster("vps");
+  });
+});
+
+describe("the answered line", () => {
+  const form = { choices: [{ id: "ok", label: "All fine" }] };
+  const answered = (source: Record<string, unknown>, text: string) =>
+    ({
+      ...item("r1", 1, { type: "answer", status: "answered", form, source }),
+      answer: { choice: "ok", text },
+    }) as unknown as Parameters<typeof answeredLine>[0];
+
+  it("shows a review list answered in words as the words, not as All fine", () => {
+    expect(answeredLine(answered({ kind: "review" }, "make the sentence warmer"))).toBe(
+      'You answered: "make the sentence warmer"',
+    );
+    expect(answeredLine(answered({ kind: "review" }, ""))).toBe("You answered: All fine");
+  });
+
+  it("keeps the button and the words for other questions", () => {
+    expect(answeredLine(answered({ kind: "hold" }, "go on"))).toBe('You answered: All fine · "go on"');
   });
 });
