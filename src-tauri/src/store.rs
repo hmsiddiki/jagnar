@@ -580,6 +580,17 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              COMMIT;",
         )?;
     }
+    if version < 22 {
+        // The app's old name in Inbox lines written before the rename ("Qanuvi learned something new"): the app only
+        // ever shows its own name.
+        conn.execute_batch(
+            "BEGIN;
+             UPDATE inbox SET title = replace(title, 'Qanuvi', 'Jagnar'), text = replace(text, 'Qanuvi', 'Jagnar')
+                 WHERE title LIKE '%Qanuvi%' OR text LIKE '%Qanuvi%';
+             PRAGMA user_version = 22;
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -602,7 +613,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 21);
+        assert_eq!(version, 22);
         migrate(&conn).unwrap();
         let tables: i64 = conn
             .query_row(
@@ -612,5 +623,36 @@ mod tests {
             )
             .unwrap();
         assert_eq!(tables, 3);
+    }
+
+    #[test]
+    fn inbox_lines_from_before_the_rename_show_the_apps_own_name() {
+        let db = Db::open_in_memory().unwrap();
+        let conn = db.conn();
+        conn.execute_batch(
+            "INSERT INTO inbox (id, at, type, kind, title, text)
+                 VALUES ('k1', 1, 'info', 'knowledge', 'Qanuvi learned something new (knowledge 2)', 'Qanuvi knows now.');
+             INSERT INTO inbox (id, at, type, kind, title, text) VALUES ('k2', 2, 'info', 'run', 'see qanuvi.com', '');
+             PRAGMA user_version = 21;",
+        )
+        .unwrap();
+        migrate(&conn).unwrap();
+        let rows: Vec<(String, String)> = conn
+            .prepare("SELECT title, text FROM inbox ORDER BY id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (
+                    "Jagnar learned something new (knowledge 2)".to_string(),
+                    "Jagnar knows now.".to_string()
+                ),
+                ("see qanuvi.com".to_string(), String::new()),
+            ]
+        );
     }
 }
