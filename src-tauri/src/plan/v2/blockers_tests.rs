@@ -1163,3 +1163,214 @@ fn a_design_change_to_a_steps_check_replaces_the_check_the_runner_runs() {
         "a check is not a brief line"
     );
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Live 2026-12-08 (plan 5, step 7, "the owner's favourite fruit"): the question that needed a word was an owner action
+// answered with "done" and no word; the step blocked again and again (three questions open at once); the word the
+// owner gave waited for a confirm that never came.
+// ---------------------------------------------------------------------------------------------------------------
+
+/// The step asks the owner for a value only he knows (`asks`), with no guided steps.
+fn asks_blocked(w: &World, s: &Step, run: &str, need: &str) -> Result<String, String> {
+    RunTools::new(w.db.clone(), &w.root, run, s.id, "sess-1")
+        .unwrap()
+        .run_tool(
+            "step_blocked",
+            &json!({"kind": "owner_action", "need": need, "tried": "searched the project and the facts", "asks": "Which fruit is your favourite? One word."}),
+        )
+}
+
+/// The step asks the owner to do something with his own hands (guided steps).
+fn hands_blocked(w: &World, s: &Step, run: &str, need: &str) -> Result<String, String> {
+    RunTools::new(w.db.clone(), &w.root, run, s.id, "sess-1")
+        .unwrap()
+        .run_tool(
+            "step_blocked",
+            &json!({"kind": "owner_action", "need": need, "tried": "the saved sign-in", "steps": ["open the phone", "tap Approve"]}),
+        )
+}
+
+#[test]
+fn a_question_that_asks_for_a_value_offers_no_done_and_the_answer_goes_to_the_step_at_once() {
+    let w = world();
+    let s = add_step(&w, "7");
+    asks_blocked(&w, &s, RUN, "The owner's favourite fruit, as one word").unwrap();
+    let b = blocker(&w);
+    set_aside(&w, &s);
+    let offered: Vec<String> = answers(&b.kind, &b.detail)
+        .into_iter()
+        .map(|(_, w)| w)
+        .collect();
+    assert_eq!(
+        offered,
+        vec!["here's my answer", "skip"],
+        "no \"done\" for a value"
+    );
+    assert_eq!(b.answers, offered);
+    sync(&w.db, &w.db, w.plan, Some(RUN)).unwrap();
+    let it = items(&w.db);
+    assert!(
+        it[0]
+            .text
+            .contains("Which fruit is your favourite? One word."),
+        "{}",
+        it[0].text
+    );
+    assert!(!it[0].text.contains("What to do"), "{}", it[0].text);
+
+    // Picked without the word: asked for it, nothing noted.
+    assert_eq!(
+        choose(&w.db, &w.db, b.id, 0, "", Some(RUN)).unwrap(),
+        Reply::Ask("What is your answer for the step?".into())
+    );
+    assert_eq!(db::blocker_get(&w.db, b.id).unwrap().status, "open");
+
+    // The owner's word is the answer: it goes to the step at once, no confirm asked.
+    let r = choose(&w.db, &w.db, b.id, 0, "mango", Some(RUN)).unwrap();
+    let Reply::Resolved(done) = r else {
+        panic!("{r:?}")
+    };
+    assert!(
+        done.contains(&"your answer for step 7: mango".to_string()),
+        "{done:?}"
+    );
+    assert!(
+        db::facts(&w.db, w.plan)
+            .unwrap()
+            .iter()
+            .any(|f| f.for_step == "7" && f.text == "The owner's answer: mango")
+    );
+    assert_eq!(db::step_get(&w.db, s.id).unwrap().status, Status::Open);
+    assert_eq!(db::blocker_get(&w.db, b.id).unwrap().status, "resolved");
+    assert!(items(&w.db).is_empty());
+    assert_eq!(
+        events(&w, RESOLVED_EVENT).len(),
+        1,
+        "still kept in the timeline"
+    );
+}
+
+#[test]
+fn an_owner_action_without_steps_or_asks_is_sent_back() {
+    let w = world();
+    let s = add_step(&w, "7");
+    let err = RunTools::new(w.db.clone(), &w.root, RUN, s.id, "sess-1")
+        .unwrap()
+        .run_tool(
+            "step_blocked",
+            &json!({"kind": "owner_action", "need": "the fruit", "tried": "the facts"}),
+        )
+        .unwrap_err();
+    assert!(err.contains("asks"), "{err}");
+}
+
+#[test]
+fn a_step_blocked_again_keeps_its_one_question() {
+    let w = world();
+    let s = add_step(&w, "7");
+    hands_blocked(&w, &s, "run-a", "approve the 2FA prompt").unwrap();
+    let first = blocker(&w);
+    set_aside(&w, &s);
+    sync(&w.db, &w.db, w.plan, Some("run-a")).unwrap();
+
+    // A new run works the step again and it blocks on the same thing, said another way.
+    db::step_set_status(&w.db, s.id, Status::Open).unwrap();
+    let said = hands_blocked(&w, &s, "run-b", "approve the sign-in prompt on the phone").unwrap();
+    assert!(said.contains(&format!("Blocker {} ", first.id)), "{said}");
+    let open = db::blockers_open(&w.db, w.plan).unwrap();
+    assert_eq!(open.len(), 1, "{open:?}");
+    assert_eq!(open[0].id, first.id);
+    assert_eq!(open[0].need, "approve the sign-in prompt on the phone");
+    assert_eq!(open[0].run_id.as_deref(), Some("run-b"));
+    set_aside(&w, &s);
+    sync(&w.db, &w.db, w.plan, Some("run-b")).unwrap();
+    let it = items(&w.db);
+    assert_eq!(it.len(), 1, "{it:?}");
+    assert!(
+        it[0]
+            .text
+            .contains("approve the sign-in prompt on the phone"),
+        "{}",
+        it[0].text
+    );
+}
+
+fn raw_blocker(w: &World, s: &Step, need: &str) -> Blocker {
+    let b = db::blocker_add(
+        &w.db,
+        w.plan,
+        Some(s.id),
+        "owner_action",
+        need,
+        "looked",
+        &["done".into(), "skip".into()],
+    )
+    .unwrap();
+    db::blocker_set_detail(
+        &w.db,
+        b.id,
+        &json!({"steps": ["reply with your fruit"]}),
+        "agent",
+        Some("old-run"),
+    )
+    .unwrap();
+    db::blocker_get(&w.db, b.id).unwrap()
+}
+
+#[test]
+fn copies_from_earlier_runs_become_one_question_and_a_waiting_answer_reaches_the_step() {
+    let w = world();
+    let s = add_step(&w, "7");
+    let b3 = raw_blocker(&w, &s, "the fruit, first ask");
+    let b5 = raw_blocker(&w, &s, "the fruit, second ask");
+    let b6 = raw_blocker(&w, &s, "the fruit, third ask");
+    set_aside(&w, &s);
+    db::blocker_set_pending(
+        &w.db,
+        b3.id,
+        &json!({"act": "answer", "answer": "here's my answer", "card": "I'll give step 7 your answer: \"mango\", and run step 7 again. Confirm?", "value": "mango"}),
+    )
+    .unwrap();
+    sync(&w.db, &w.db, w.plan, Some(RUN)).unwrap();
+    assert!(db::blockers_open(&w.db, w.plan).unwrap().is_empty());
+    assert_eq!(db::blocker_get(&w.db, b3.id).unwrap().status, "resolved");
+    for b in [&b5, &b6] {
+        let now = db::blocker_get(&w.db, b.id).unwrap();
+        assert_eq!(now.status, "dropped");
+        assert!(
+            now.resolution
+                .contains(&format!("answered in blocker {}", b3.id)),
+            "{}",
+            now.resolution
+        );
+    }
+    assert!(
+        db::facts(&w.db, w.plan)
+            .unwrap()
+            .iter()
+            .any(|f| f.for_step == "7" && f.text == "The owner's answer: mango")
+    );
+    assert_eq!(db::step_get(&w.db, s.id).unwrap().status, Status::Open);
+    assert!(items(&w.db).is_empty());
+
+    // No answer waiting: the newest question stays, the older copies are closed as replaced.
+    let s2 = add_step(&w, "8");
+    let older = raw_blocker(&w, &s2, "the colour, first ask");
+    let newer = raw_blocker(&w, &s2, "the colour, second ask");
+    set_aside(&w, &s2);
+    sync(&w.db, &w.db, w.plan, Some(RUN)).unwrap();
+    let open = db::blockers_open(&w.db, w.plan).unwrap();
+    assert_eq!(
+        open.iter().map(|b| b.id).collect::<Vec<_>>(),
+        vec![newer.id]
+    );
+    let gone = db::blocker_get(&w.db, older.id).unwrap();
+    assert_eq!(gone.status, "dropped");
+    assert!(
+        gone.resolution
+            .contains(&format!("replaced by blocker {}", newer.id)),
+        "{}",
+        gone.resolution
+    );
+    assert_eq!(items(&w.db).len(), 1);
+}

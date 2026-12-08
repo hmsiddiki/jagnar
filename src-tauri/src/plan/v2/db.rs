@@ -756,6 +756,15 @@ pub fn blocker_set_detail(
     Ok(())
 }
 
+/// A blocker asked again (`blockers::raise`): what is needed now, what was tried and the answers it offers.
+pub fn blocker_renew(db: &Db, id: i64, need: &str, tried: &str, answers: &[String]) -> Res<()> {
+    db.conn().execute(
+        "UPDATE v2_blockers SET need = ?2, tried = ?3, answers = ?4 WHERE id = ?1",
+        params![id, need, tried, json_list(answers)],
+    )?;
+    Ok(())
+}
+
 /// The resolution card waiting for the owner's confirm; Null clears it.
 pub fn blocker_set_pending(db: &Db, id: i64, pending: &Value) -> Res<()> {
     let text = if pending.is_null() {

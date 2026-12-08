@@ -270,6 +270,9 @@ pub fn answers(kind: &str, detail: &Value) -> Vec<(Act, String)> {
             a(Act::MyWay, "change it my way"),
             a(Act::Skip, "drop the step"),
         ],
+        "owner_action" if asks_value(detail) => {
+            vec![a(Act::Answer, "here's my answer"), a(Act::Skip, "skip")]
+        }
         "owner_action" => {
             let mut out = Vec::new();
             if offers_screen(detail) {
@@ -292,6 +295,18 @@ pub fn answers(kind: &str, detail: &Value) -> Vec<(Act, String)> {
 /// An owner action whose guided steps the chat's screen hands can do while the owner is there (the raiser said so).
 pub fn offers_screen(detail: &Value) -> bool {
     detail["screen"].as_bool() == Some(true) && !list(detail, "steps").is_empty()
+}
+
+/// The question of an owner action that needs a value only the owner knows (a name, a word, his choice); empty when it
+/// asks him to do something by hand.
+pub fn asks(detail: &Value) -> String {
+    text(detail, "asks")
+}
+
+/// An owner action that only asks for a value (no guided steps): "done" means nothing for it, so it offers the answer
+/// in his words and skip.
+pub fn asks_value(detail: &Value) -> bool {
+    !asks(detail).is_empty() && list(detail, "steps").is_empty()
 }
 
 /// The guided steps of an owner action, numbered.
@@ -333,8 +348,11 @@ pub fn problems(kind: &str, detail: &Value) -> Option<String> {
         "design_change" if text(detail, "proposal").is_empty() => {
             Some("A design change brings its proposal (proposal): the brief line it would become.".into())
         }
-        "owner_action" if list(detail, "steps").is_empty() => Some(
-            "An owner action comes with exact guided steps (steps): \"open X\", \"click Y\", \"paste into Z\".".into(),
+        "owner_action" if list(detail, "steps").is_empty() && asks(detail).is_empty() => Some(
+            "An owner action comes with exact guided steps (steps: \"open X\", \"click Y\", \"paste into Z\") for what \
+             the owner does by hand, or with the question (asks) for a value only the owner knows (a name, a word, his \
+             choice): his answer in words goes to the step."
+                .into(),
         ),
         _ => None,
     }
@@ -370,9 +388,24 @@ pub struct Raise {
     pub by: String,
 }
 
-/// Raises a typed blocker (check it with `problems` first). The Inbox item is made by `sync` (the runner, which
-/// tells the windows), so a blocker raised in a step session gets its item when the turn ends.
-pub fn raise(db: &Db, step: &Step, run_id: Option<&str>, r: &Raise) -> Res<Blocker> {
+/// What tells one question of a kind from another: a grant's target and action, a secret's name; any other kind asks
+/// one thing of a step at a time, whatever its words.
+fn question_key(kind: &str, detail: &Value) -> String {
+    match kind {
+        "grant" => format!("grant {}", grant_words(detail).to_lowercase()),
+        "secret" => format!("secret {}", text(detail, "name")),
+        _ => kind.to_string(),
+    }
+}
+
+/// Two open blockers that ask the step the same question (a new run blocked again, said another way).
+fn same_question(a: &Blocker, b: &Blocker) -> bool {
+    a.step_id.is_some()
+        && a.step_id == b.step_id
+        && question_key(&a.kind, &a.detail) == question_key(&b.kind, &b.detail)
+}
+
+fn with_name(r: &Raise) -> Value {
     let mut detail = if r.detail.is_object() {
         r.detail.clone()
     } else {
@@ -381,10 +414,33 @@ pub fn raise(db: &Db, step: &Step, run_id: Option<&str>, r: &Raise) -> Res<Block
     if r.kind == "secret" {
         detail["name"] = json!(secret_name(&detail, &r.need));
     }
+    detail
+}
+
+/// The step's open blocker that already asks what `r` would ask (the newest), if any: a step blocked again updates
+/// that one (`renew`) instead of adding a second question.
+pub fn open_copy(db: &Db, step: &Step, r: &Raise) -> Res<Option<Blocker>> {
+    let key = question_key(&r.kind, &with_name(r));
+    Ok(db::blockers_open(db, step.plan_id)?
+        .into_iter()
+        .rev()
+        .find(|b| b.step_id == Some(step.id) && question_key(&b.kind, &b.detail) == key))
+}
+
+/// Raises a typed blocker (check it with `problems` first). The Inbox item is made by `sync` (the runner, which
+/// tells the windows), so a blocker raised in a step session gets its item when the turn ends. A step blocked again on
+/// a question already open is `renew`ed instead.
+pub fn raise(db: &Db, step: &Step, run_id: Option<&str>, r: &Raise) -> Res<Blocker> {
+    let detail = with_name(r);
     let words: Vec<String> = answers(&r.kind, &detail)
         .into_iter()
         .map(|(_, w)| w)
         .collect();
+    let by = if r.by.is_empty() {
+        "agent"
+    } else {
+        r.by.as_str()
+    };
     let b = db::blocker_add(
         db,
         step.plan_id,
@@ -394,13 +450,26 @@ pub fn raise(db: &Db, step: &Step, run_id: Option<&str>, r: &Raise) -> Res<Block
         &r.tried,
         &words,
     )?;
+    db::blocker_set_detail(db, b.id, &detail, by, run_id)?;
+    db::blocker_get(db, b.id)
+}
+
+/// A step blocked again on the same question (a new run, any wording; `open_copy`) keeps its one blocker: the open
+/// one takes the new need, what was tried, the detail and the run, and `sync` refreshes its item.
+pub fn renew(db: &Db, blocker_id: i64, run_id: Option<&str>, r: &Raise) -> Res<Blocker> {
+    let detail = with_name(r);
+    let words: Vec<String> = answers(&r.kind, &detail)
+        .into_iter()
+        .map(|(_, w)| w)
+        .collect();
     let by = if r.by.is_empty() {
         "agent"
     } else {
         r.by.as_str()
     };
-    db::blocker_set_detail(db, b.id, &detail, by, run_id)?;
-    db::blocker_get(db, b.id)
+    db::blocker_renew(db, blocker_id, &r.need, &r.tried, &words)?;
+    db::blocker_set_detail(db, blocker_id, &detail, by, run_id)?;
+    db::blocker_get(db, blocker_id)
 }
 
 /// What a blocker kind needs from the owner, in plain words (also the run screen's "waiting for").
@@ -459,10 +528,16 @@ pub fn question(b: &Blocker, step: &Step) -> String {
             }
         }
         "owner_action" => {
-            lines.push("What to do:".into());
-            lines.push(guided_steps(&b.detail));
-            if offers_screen(&b.detail) {
-                lines.push("Jagnar can do these on your screen now, while you are there.".into());
+            let asked = asks(&b.detail);
+            if !asked.is_empty() {
+                lines.push(format!("The question: {asked}"));
+            }
+            if !list(&b.detail, "steps").is_empty() {
+                lines.push("What to do:".into());
+                lines.push(guided_steps(&b.detail));
+                if offers_screen(&b.detail) {
+                    lines.push("Jagnar can do these on your screen now, while you are there.".into());
+                }
             }
         }
         _ => {}
@@ -540,11 +615,12 @@ fn put_item(db: &Db, inbox: &dyn Inbox, b: &Blocker) -> Result<InboxItem, String
     Ok(added)
 }
 
-/// Keeps the Inbox in step with the blockers: one item for each open blocker (made when missing), none for a closed
-/// one, and an open blocker whose step is done or dropped another way is dropped as superseded (its item goes with
-/// it). Answers what could not be done in the Inbox, one line each (the blockers stay as they are).
+/// Keeps the Inbox in step with the blockers: open copies of one question for a step become one first (`collapse`);
+/// one item for each open blocker (made when missing, refreshed when its words changed), none for a closed one, and an
+/// open blocker whose step is done or dropped another way is dropped as superseded (its item goes with it). Answers
+/// what could not be done in the Inbox, one line each (the blockers stay as they are).
 pub fn sync(db: &Db, inbox: &dyn Inbox, plan_id: i64, run_id: Option<&str>) -> Res<Vec<String>> {
-    let mut problems = Vec::new();
+    let mut problems = collapse(db, inbox, plan_id, run_id)?;
     for b in db::blockers(db, plan_id)? {
         let k = key(b.id);
         if b.status != "open" {
@@ -579,7 +655,18 @@ pub fn sync(db: &Db, inbox: &dyn Inbox, plan_id: i64, run_id: Option<&str>) -> R
         }
         let Some(s) = step else { continue };
         match inbox.by_key(&k) {
-            Ok(Some(_)) => {}
+            Ok(Some(had)) => {
+                // Blocked again with new words (`raise`): the item says what is asked now.
+                let now = item(db, &b)?;
+                if (had.title != now.title || had.text != now.text)
+                    && let Err(e) = put_item(db, inbox, &b)
+                {
+                    problems.push(format!(
+                        "blocker {}: its Inbox item could not be refreshed: {e}",
+                        b.id
+                    ));
+                }
+            }
             Ok(None) => match put_item(db, inbox, &b) {
                 Ok(_) => {
                     db::timeline_add(
@@ -602,6 +689,55 @@ pub fn sync(db: &Db, inbox: &dyn Inbox, plan_id: i64, run_id: Option<&str>) -> R
                 "blocker {}: the Inbox could not be read: {e}",
                 b.id
             )),
+        }
+    }
+    Ok(problems)
+}
+
+/// Open copies of one question for the same step (raised again by earlier runs) become one. A copy with the owner's
+/// answer in words waiting for a confirm gives it to the step now (his words are the answer) and the other copies are
+/// dropped as answered there; otherwise the newest stays and the older ones are dropped as replaced by it. Answers
+/// what could not be done, one line each.
+fn collapse(db: &Db, inbox: &dyn Inbox, plan_id: i64, run_id: Option<&str>) -> Res<Vec<String>> {
+    let mut problems = Vec::new();
+    let mut open = db::blockers_open(db, plan_id)?;
+    while let Some(first) = open.first().cloned() {
+        let (copies, rest): (Vec<Blocker>, Vec<Blocker>) = open
+            .into_iter()
+            .partition(|b| b.id == first.id || same_question(&first, b));
+        open = rest;
+        if copies.len() < 2 {
+            continue;
+        }
+        let answered = copies.iter().find(|b| {
+            b.pending["act"].as_str() == Some("answer") && !text(&b.pending, "value").is_empty()
+        });
+        let (kept, why) = match answered {
+            Some(a) => {
+                let (b, step) = match open_blocker(db, a.id) {
+                    Ok(x) => x,
+                    Err(e) => {
+                        problems.push(e);
+                        continue;
+                    }
+                };
+                let words = text(&b.pending, "answer");
+                let value = text(&b.pending, "value");
+                let done = apply(db, &b, &step, &Act::Answer, &value, run_id)?;
+                if let Err(e) = resolve(db, inbox, &b, &step, &words, &done, run_id) {
+                    problems.push(e);
+                }
+                (b.id, format!("answered in blocker {}", b.id))
+            }
+            None => {
+                let newest = copies.iter().map(|b| b.id).max().unwrap_or(first.id);
+                (newest, format!("replaced by blocker {newest}"))
+            }
+        };
+        for c in copies.iter().filter(|c| c.id != kept) {
+            if let Err(e) = drop_blocker(db, inbox, c.id, run_id, &why) {
+                problems.push(e);
+            }
         }
     }
     Ok(problems)
@@ -728,7 +864,17 @@ pub fn reader_prompt(b: &Blocker, step: &Step, reply: &str, chat: &str) -> Strin
         {
             p.push_str(
                 "A reply that gives the thing asked for (a word, a value, a name) picks \"here's my answer\" with those \
-                 words as value; \"done\" is only a reply saying the owner did it.\n",
+                 words as value",
+            );
+            p.push_str(
+                if answers(&b.kind, &b.detail)
+                    .iter()
+                    .any(|(a, _)| *a == Act::Done)
+                {
+                    "; \"done\" is only a reply saying the owner did it.\n"
+                } else {
+                    ".\n"
+                },
             );
         }
     } else {
@@ -874,14 +1020,15 @@ pub fn act_on(
 }
 
 /// An answer picked (a form button, or the reply's meaning): its resolution card, waiting for the owner's confirm.
-/// `value` is the owner's own words for an answer that needs them; without them he is asked for them.
+/// `value` is the owner's own words for an answer that needs them; without them he is asked for them. The answer to an
+/// owner action's question (`asks`) needs no confirm: his words go to the step at once.
 pub fn choose(
     db: &Db,
     inbox: &dyn Inbox,
     blocker_id: i64,
     index: usize,
     value: &str,
-    _run_id: Option<&str>,
+    run_id: Option<&str>,
 ) -> Result<Reply, String> {
     let (b, step) = open_blocker(db, blocker_id)?;
     let offered = answers(&b.kind, &b.detail);
@@ -909,6 +1056,12 @@ pub fn choose(
             _ => "What should change in the step? Say it in a line.",
         };
         return Ok(Reply::Ask(what.into()));
+    }
+    if act == Act::Answer && !asks(&b.detail).is_empty() {
+        // The owner's words are the answer to the question asked: they go to the step at once, no confirm.
+        let done = apply(db, &b, &step, &act, value, run_id).map_err(|e| e.to_string())?;
+        resolve(db, inbox, &b, &step, &words, &done, run_id)?;
+        return Ok(Reply::Resolved(done));
     }
     let card = card(db, &b, &step, &act, value).map_err(|e| e.to_string())?;
     db::blocker_set_pending(
