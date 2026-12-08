@@ -2634,6 +2634,21 @@ impl Agents {
         Ok(session)
     }
 
+    /// Records a chat handover (`link`) and tells whoever watches the old session (a phone showing the chat) that
+    /// the chat goes on in `id`: they hear the new session's record, whose `continues_from` names the old one.
+    pub fn link(&self, db: &Db, id: &str, from: &str) -> Result<(), String> {
+        link(db, id, from)?;
+        let session = get(db, id)?;
+        tell(
+            &self.watchers,
+            from,
+            &AgentEvent::Session {
+                session: Box::new(session),
+            },
+        );
+        Ok(())
+    }
+
     /// Stops a named watcher (the window left the chat).
     pub fn unfollow(&self, session_id: &str, name: &str) {
         let mut w = self.watchers.lock().unwrap_or_else(|e| e.into_inner());
@@ -3170,6 +3185,42 @@ mod tests {
         );
         assert!(session_picture(&db, "s1", 2).is_err());
         assert!(session_pictures(&db, "none").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_handover_tells_the_old_sessions_watchers_where_the_chat_goes_on() {
+        let (db, _dir) = db_in_folder();
+        db.conn()
+            .execute(
+                "INSERT INTO sessions (id, project_id, title, agent, model, mode, status, created_at, updated_at)
+                 SELECT 's2', project_id, 'First', 'claude-code', 'm', 'default', 'running', 2, 2 FROM sessions
+                  WHERE id = 's1'",
+                [],
+            )
+            .unwrap();
+        let agents = Agents::default();
+        let heard = Arc::new(Mutex::new(Vec::<(String, Option<String>)>::new()));
+        let h = heard.clone();
+        agents
+            .follow(
+                &db,
+                "s1",
+                "phone-1",
+                Sink::new(move |e: AgentEvent| {
+                    if let AgentEvent::Session { session } = e {
+                        h.lock().unwrap().push((session.id, session.continues_from));
+                    }
+                    true
+                }),
+            )
+            .unwrap();
+        agents.link(&db, "s2", "s1").unwrap();
+        assert_eq!(
+            *heard.lock().unwrap(),
+            vec![("s2".to_string(), Some("s1".to_string()))]
+        );
+        assert!(agents.link(&db, "s1", "s1").is_err());
+        assert_eq!(heard.lock().unwrap().len(), 1, "a failed link tells nobody");
     }
 
     #[test]

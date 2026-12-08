@@ -453,6 +453,65 @@ void main() {
       expect((stop['sessionId'], stop['watchId']), ('s1', watch['watchId']));
     });
 
+    // Owner report: a handover made a new chat; the phone stayed in the old one. A chat handed over is one chat.
+    testWidgets('a chat handed over goes on in the same screen and is listed once', (tester) async {
+      final core = await open(tester);
+      await tester.tap(find.byKey(const Key('chat-s1')));
+      await tester.pumpAndSettle();
+      expect(find.text('It starts the server.'), findsOneWidget);
+
+      // The window hands the chat over: the old session's watch hears the new session, which goes on from it.
+      final s2 = {...core.chats.first, 'id': 's2', 'continues_from': 's1'};
+      core.chats = [s2, core.chats.first];
+      core.chatLines['s2'] = [
+        line({
+          'type': 'jagnar_user',
+          'text': '$chatResumeMark It handed over at about 150k tokens of context.)\n\nHandover note\n\nThe goal.',
+        }),
+        line({
+          'type': 'assistant',
+          'message': {
+            'content': [
+              {'type': 'text', 'text': 'Going on from the note.'},
+            ],
+          },
+        }),
+      ];
+      core.chatEvent('s1', {'kind': 'session', 'session': s2});
+      await tester.pumpAndSettle();
+      expect(find.text('Going on from the note.'), findsOneWidget);
+      expect(find.text('It starts the server.'), findsOneWidget, reason: 'the earlier part stays above');
+      expect(find.text('New session · context carried over'), findsOneWidget);
+      expect(find.textContaining('Handover note'), findsNothing, reason: 'the note is not shown as a message');
+      expect(core.sent.any((c) => c.$1 == 'agent_unwatch' && c.$2['sessionId'] == 's1'), isTrue);
+      expect(core.sent.lastWhere((c) => c.$1 == 'agent_watch').$2['sessionId'], 's2');
+      // New lines of the new session show here.
+      core.chatEvent('s2', {
+        'kind': 'line',
+        'line': line({
+          'type': 'assistant',
+          'message': {
+            'content': [
+              {'type': 'text', 'text': 'Done now.'},
+            ],
+          },
+        }),
+      });
+      await tester.pumpAndSettle();
+      expect(find.text('Done now.'), findsOneWidget);
+
+      // Back in the list: one chat, which opens the new session with the old one's end above it.
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('chat-s1')), findsNothing);
+      expect(find.byKey(const Key('chat-s2')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('chat-s2')));
+      await tester.pumpAndSettle();
+      expect(find.text('Going on from the note.'), findsOneWidget);
+      expect(find.text('It starts the server.', skipOffstage: false), findsOneWidget);
+      expect(core.sent.lastWhere((c) => c.$1 == 'agent_session_page').$2['sessionId'], 's1');
+    });
+
     // Owner report: a reader scrolled up was pulled back to the end by every new line.
     testWidgets('a reader scrolled up stays put when a live line comes; one at the end follows it', (tester) async {
       final core = await open(tester);

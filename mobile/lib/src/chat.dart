@@ -30,6 +30,7 @@ class ChatSession {
     this.status = 'idle',
     this.costUsd = 0,
     this.updatedAt = 0,
+    this.continuesFrom,
   });
   final String id;
   final String title;
@@ -44,6 +45,9 @@ class ChatSession {
   /// Seconds since 1970.
   final int updatedAt;
 
+  /// The session this one goes on from after a chat handover: both are one chat, shown as this one.
+  final String? continuesFrom;
+
   bool get working => status == 'running' || status == 'waiting';
 
   static ChatSession fromJson(Object? v) {
@@ -57,6 +61,7 @@ class ChatSession {
       status: j['status'] as String? ?? 'idle',
       costUsd: (j['cost_usd'] as num?)?.toDouble() ?? 0,
       updatedAt: (j['updated_at'] as num?)?.toInt() ?? 0,
+      continuesFrom: j['continues_from'] as String?,
     );
   }
 }
@@ -165,6 +170,18 @@ String _text(Object? content) {
   return '';
 }
 
+/// How the window's chat handover request and the new session's first message start (`src/lib/agent/handover.ts`).
+const chatHandoverMark = '(Jagnar: chat handover.';
+const chatResumeMark = '(Jagnar: this chat goes on from an earlier session.';
+const _resumeNext = "\n\nThe user's new message, which says what comes next:\n\n";
+const _resumeNextEnd = '\n\nUse the note as your memory of the earlier session.';
+
+/// The chats to list: a session another one goes on from is shown through that one, as in the window.
+List<ChatSession> chatsOnly(List<ChatSession> sessions) {
+  final continued = {for (final s in sessions) ?s.continuesFrom};
+  return [for (final s in sessions) if (!continued.contains(s.id)) s];
+}
+
 /// Lines read at a time: a part of a chat (the master's `agent_session_page`).
 const chatPartLines = 300;
 
@@ -199,7 +216,21 @@ class ChatReader {
     if (!_seen.add(line)) return false;
     switch (type) {
       case 'jagnar_user':
-        items.add(Said('${v['text'] ?? ''}', during: v['during'] == true));
+        final text = '${v['text'] ?? ''}';
+        if (text.startsWith(chatHandoverMark)) {
+          items.add(const Note('Handing over to a new session: the agent finishes the edit in hand and writes a note.'));
+        } else if (text.startsWith(chatResumeMark)) {
+          items.add(const Note('New session · context carried over'));
+          // A reopened starred chat: the owner's message went in the same first turn and shows as theirs.
+          final n = text.indexOf(_resumeNext);
+          if (n >= 0) {
+            final rest = text.substring(n + _resumeNext.length);
+            final e = rest.lastIndexOf(_resumeNextEnd);
+            items.add(Said((e >= 0 ? rest.substring(0, e) : rest).trim()));
+          }
+        } else {
+          items.add(Said(text, during: v['during'] == true));
+        }
       case 'assistant':
         live = '';
         final content = v['message'] is Map ? v['message']['content'] : null;
@@ -278,6 +309,9 @@ class ChatsScreen extends StatefulWidget {
 
 class _ChatsScreenState extends State<ChatsScreen> {
   List<ChatSession>? _chats;
+
+  /// Each handed-over session's earlier one (its chat's parts above it).
+  Map<String, String> _earlier = {};
   String? _error;
   bool _wasUp = false;
 
@@ -308,7 +342,9 @@ class _ChatsScreenState extends State<ChatsScreen> {
       final list = await widget.links.call(_id, 'agent_sessions', {'projectId': widget.picked.project.id});
       if (!mounted) return;
       setState(() {
-        _chats = [for (final s in (list as List? ?? const [])) ChatSession.fromJson(s)];
+        final all = [for (final s in (list as List? ?? const [])) ChatSession.fromJson(s)];
+        _earlier = {for (final s in all) s.id: ?s.continuesFrom};
+        _chats = chatsOnly(all);
         _error = null;
       });
     } catch (e) {
@@ -326,6 +362,7 @@ class _ChatsScreenState extends State<ChatsScreen> {
           picked: widget.picked,
           links: widget.links,
           session: s,
+          earlier: _earlier,
           model: s?.model ?? last?.model ?? chatModels.first.$1,
           mode: s?.mode ?? last?.mode ?? 'default',
         ),
@@ -412,10 +449,14 @@ class ChatScreen extends StatefulWidget {
     required this.model,
     required this.mode,
     this.session,
+    this.earlier = const {},
   });
   final Picked picked;
   final Links links;
   final ChatSession? session;
+
+  /// Session id → the session it goes on from (a chat handed over is one chat, read up through its sessions).
+  final Map<String, String> earlier;
   final String model;
   final String mode;
 
@@ -434,6 +475,20 @@ class _ChatScreenState extends State<ChatScreen> {
   List<String> _lines = [];
   int _from = 0;
   bool _loadingOlder = false;
+
+  /// Lines of the chat's earlier sessions (before a handover) shown above [_lines]; they start at line [_topFrom]
+  /// of session [_topId] (null: none shown yet).
+  List<String> _before = [];
+  String? _topId;
+  int _topFrom = 0;
+  late final Map<String, String> _earlier = {...widget.earlier};
+
+  /// Something above what is shown: an earlier part of the shown session, or an earlier session of the chat.
+  bool get _hasAbove {
+    final top = _topId;
+    if (top == null) return _from > 0 || _earlier[_session?.id] != null;
+    return _topFrom > 0 || _earlier[top] != null;
+  }
 
   /// This screen's watch on the master, stopped by name when it closes.
   final _watchId = 'phone-${DateTime.now().microsecondsSinceEpoch}';
@@ -496,11 +551,13 @@ class _ChatScreenState extends State<ChatScreen> {
               setState(() {
                 _from = (m['from'] as num?)?.toInt() ?? 0;
                 _lines = lines;
-                _reader = _read(lines);
-                if (m['session'] != null) _session = ChatSession.fromJson(m['session']);
+                _reader = _read([..._before, ...lines]);
+                if (m['session'] != null) _session = _known(ChatSession.fromJson(m['session']));
                 _error = null;
               });
               _toEnd();
+              // A session just handed over has little of its own yet: the end of the one before shows above it.
+              if (!again && _before.isEmpty && lines.length < 100 && _hasAbove) unawaited(_loadOlder());
               return;
             }
             if (v is! Map<String, dynamic>) return;
@@ -515,13 +572,50 @@ class _ChatScreenState extends State<ChatScreen> {
                   if (follow) _toEnd();
                 }
               case 'session':
-                setState(() => _session = ChatSession.fromJson(v['session']));
+                final now = _known(ChatSession.fromJson(v['session']));
+                final was = _session;
+                if (was != null && now.id != was.id) {
+                  // The chat was handed over (on the window): it goes on here, in the new session.
+                  if (now.continuesFrom == was.id) _moveTo(now);
+                } else {
+                  setState(() => _session = now);
+                }
             }
           },
           onError: (Object e) {
             if (mounted) setState(() => _error = '$e');
           },
         );
+  }
+
+  /// Notes where a session goes on from, for reading the chat up through its sessions.
+  ChatSession _known(ChatSession s) {
+    final from = s.continuesFrom;
+    if (from != null) _earlier[s.id] = from;
+    return s;
+  }
+
+  /// The chat went on in [next] after a handover: what is shown stays above, and [next] is followed from its start.
+  void _moveTo(ChatSession next) {
+    final old = _session!;
+    _watching?.cancel();
+    _watching = null;
+    unawaited(
+      widget.links.call(_id, 'agent_unwatch', {'sessionId': old.id, 'watchId': _watchId}).catchError((_) => null),
+    );
+    final follow = _atEnd();
+    setState(() {
+      if (_topId == null) {
+        _topId = old.id;
+        _topFrom = _from;
+      }
+      _before = [..._before, ..._lines];
+      _lines = [];
+      _from = 0;
+      _session = next;
+    });
+    _watch();
+    if (follow) _toEnd();
   }
 
   static ChatReader _read(List<String> lines) {
@@ -542,21 +636,33 @@ class _ChatScreenState extends State<ChatScreen> {
   /// Reads the part of the chat above what is shown.
   Future<void> _loadOlder() async {
     final s = _session;
-    if (s == null || _from <= 0 || _loadingOlder) return;
+    if (s == null || !_hasAbove || _loadingOlder) return;
+    // The part above: of the shown session, else of the session at the top, else the end of the one before it.
+    final top = _topId;
+    final (String id, int? before) = top == null
+        ? (_from > 0 ? (s.id, _from) : (_earlier[s.id]!, null))
+        : (_topFrom > 0 ? (top, _topFrom) : (_earlier[top]!, null));
     setState(() => _loadingOlder = true);
     try {
       final v = await widget.links.call(_id, 'agent_session_page', {
-        'sessionId': s.id,
-        'before': _from,
+        'sessionId': id,
+        'before': ?before,
         'limit': chatPartLines,
       });
       if (!mounted || v is! Map<String, dynamic>) return;
       final older = [for (final l in (v['lines'] as List? ?? const [])) '$l'];
+      final from = (v['from'] as num?)?.toInt() ?? 0;
       final live = _reader.live;
       setState(() {
-        _from = (v['from'] as num?)?.toInt() ?? 0;
-        _lines = [...older, ..._lines];
-        _reader = _read(_lines)..live = live;
+        if (id == s.id) {
+          _from = from;
+          _lines = [...older, ..._lines];
+        } else {
+          _topId = id;
+          _topFrom = from;
+          _before = [...older, ..._before];
+        }
+        _reader = _read([..._before, ..._lines])..live = live;
       });
     } catch (e) {
       if (mounted) setState(() => _error = '$e');
@@ -870,7 +976,7 @@ class _ChatScreenState extends State<ChatScreen> {
                             child: Text(_reader.live, key: const Key('chat-live'), style: t.bodyMedium),
                           ),
                         for (final i in items.reversed) _item(i, s),
-                        if (_from > 0)
+                        if (_hasAbove)
                           Center(
                             key: const Key('chat-top'),
                             child: _loadingOlder
