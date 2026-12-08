@@ -16,7 +16,7 @@
   import { api, errorText, type MemoryEntry } from "$lib/api";
   import { memory } from "$lib/stores/memory.svelte";
   import { projects } from "$lib/stores/projects.svelte";
-  import { waitingSuggestions } from "$lib/memoryWaiting";
+  import { projectPartLabel, waitingSuggestions } from "$lib/memoryWaiting";
   import { settings } from "$lib/stores/settings.svelte";
   import { shownMachine } from "$lib/remote";
   import IconButton from "./IconButton.svelte";
@@ -165,7 +165,7 @@
   };
   const partLabel = (e: Partial<MemoryEntry>) =>
     e.part === "project"
-      ? `This project · ${projectName(e.scope)}`
+      ? projectPartLabel(e.scope, project?.id, projectName(e.scope))
       : (PARTS.find((p) => p.id === e.part)?.label ?? "About me");
   const entryNote = (e: MemoryEntry) =>
     [e.part === "project" ? projectName(e.scope) : "", e.uses ? `given to agents ${e.uses}×` : ""]
