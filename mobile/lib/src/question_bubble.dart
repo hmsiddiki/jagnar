@@ -68,11 +68,27 @@ class QuestionBubble extends StatefulWidget {
   State<QuestionBubble> createState() => _QuestionBubbleState();
 }
 
-class _QuestionBubbleState extends State<QuestionBubble> with SingleTickerProviderStateMixin {
-  late final AnimationController _pulse = AnimationController(vsync: this, duration: const Duration(milliseconds: 900));
+class _QuestionBubbleState extends State<QuestionBubble>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _pulse = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 900),
+  );
   late final Animation<double> _scale = TweenSequence<double>([
-    TweenSequenceItem(tween: Tween<double>(begin: 1, end: 1.25).chain(CurveTween(curve: Curves.easeOut)), weight: 1),
-    TweenSequenceItem(tween: Tween<double>(begin: 1.25, end: 1).chain(CurveTween(curve: Curves.elasticOut)), weight: 2),
+    TweenSequenceItem(
+      tween: Tween<double>(
+        begin: 1,
+        end: 1.25,
+      ).chain(CurveTween(curve: Curves.easeOut)),
+      weight: 1,
+    ),
+    TweenSequenceItem(
+      tween: Tween<double>(
+        begin: 1.25,
+        end: 1,
+      ).chain(CurveTween(curve: Curves.elasticOut)),
+      weight: 2,
+    ),
   ]).animate(_pulse);
 
   final _seen = <String>{};
@@ -83,7 +99,8 @@ class _QuestionBubbleState extends State<QuestionBubble> with SingleTickerProvid
   String? _settled;
   Timer? _closing;
 
-  List<InboxItem> get _items => runQuestions(widget.inbox, widget.machineId, widget.projectId);
+  List<InboxItem> get _items =>
+      runQuestions(widget.inbox, widget.machineId, widget.projectId);
 
   @override
   void initState() {
@@ -163,7 +180,14 @@ class _QuestionBubbleState extends State<QuestionBubble> with SingleTickerProvid
     return LayoutBuilder(
       builder: (context, box) => Stack(
         children: [
-          if (open) Positioned(left: 0, right: 0, bottom: 0, height: box.maxHeight * 0.7, child: _sheet(items, shown)),
+          if (open)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              height: box.maxHeight * 0.7,
+              child: _sheet(items, shown),
+            ),
           Positioned(
             bottom: Space.s4,
             left: _left ? Space.edge : null,
@@ -196,25 +220,37 @@ class _QuestionBubbleState extends State<QuestionBubble> with SingleTickerProvid
               },
               child: Semantics(
                 button: true,
-                label: count == 1 ? 'A question is waiting' : '$count questions are waiting',
-                child: Material(
-                  key: const Key('question-bubble'),
-                  color: c.primary,
-                  shape: const CircleBorder(),
-                  elevation: 6,
-                  child: InkWell(
-                    customBorder: const CircleBorder(),
-                    onTap: () => setState(() {
-                      _open = true;
-                      _settled = null;
-                    }),
-                    child: SizedBox(
-                      width: 56,
-                      height: 56,
-                      child: Badge(
-                        isLabelVisible: count > 1,
-                        label: Text('$count', key: const Key('question-bubble-count')),
-                        child: Icon(Icons.question_answer_outlined, color: c.onPrimary),
+                label: count == 1
+                    ? 'A question is waiting'
+                    : '$count questions are waiting',
+                // The count sits on the circle's edge; the icon stays in its middle.
+                child: Badge(
+                  isLabelVisible: count > 1,
+                  label: Text(
+                    '$count',
+                    key: const Key('question-bubble-count'),
+                  ),
+                  child: Material(
+                    key: const Key('question-bubble'),
+                    color: c.primary,
+                    shape: const CircleBorder(),
+                    elevation: 6,
+                    child: InkWell(
+                      customBorder: const CircleBorder(),
+                      onTap: () => setState(() {
+                        _open = true;
+                        _settled = null;
+                      }),
+                      child: SizedBox(
+                        width: 56,
+                        height: 56,
+                        child: Center(
+                          child: Icon(
+                            Icons.question_answer_outlined,
+                            key: const Key('question-bubble-icon'),
+                            color: c.onPrimary,
+                          ),
+                        ),
                       ),
                     ),
                   ),
@@ -251,7 +287,12 @@ class _QuestionBubbleState extends State<QuestionBubble> with SingleTickerProvid
               if (v > 0 && shown > 0) go(shown - 1);
             },
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(Space.edge, Space.s2, Space.s2, 0),
+              padding: const EdgeInsets.fromLTRB(
+                Space.edge,
+                Space.s2,
+                Space.s2,
+                0,
+              ),
               child: Row(
                 children: [
                   Expanded(
@@ -274,7 +315,9 @@ class _QuestionBubbleState extends State<QuestionBubble> with SingleTickerProvid
                       key: const Key('question-next'),
                       tooltip: 'Next question',
                       icon: const Icon(Icons.chevron_right),
-                      onPressed: shown < items.length - 1 ? () => go(shown + 1) : null,
+                      onPressed: shown < items.length - 1
+                          ? () => go(shown + 1)
+                          : null,
                     ),
                   ],
                   IconButton(
@@ -293,14 +336,21 @@ class _QuestionBubbleState extends State<QuestionBubble> with SingleTickerProvid
                 ? Center(
                     child: Padding(
                       padding: const EdgeInsets.all(Space.edge),
-                      child: Text(settled ?? '', key: const Key('question-settled'), textAlign: TextAlign.center),
+                      child: Text(
+                        settled ?? '',
+                        key: const Key('question-settled'),
+                        textAlign: TextAlign.center,
+                      ),
                     ),
                   )
                 : InboxItemBody(
                     key: ValueKey('question-${questionKey(item)}'),
                     inbox: widget.inbox,
                     item: item,
-                    words: _words.putIfAbsent(questionKey(item), TextEditingController.new),
+                    words: _words.putIfAbsent(
+                      questionKey(item),
+                      TextEditingController.new,
+                    ),
                     onSettled: _done,
                   ),
           ),
