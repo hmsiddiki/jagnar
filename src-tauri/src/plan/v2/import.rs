@@ -31,14 +31,17 @@ pub fn check_from_words(text: &str) -> (String, Value) {
         LazyLock::new(|| Regex::new(r"(?i)\b(?:answers|returns|status)\s+(\d{3})\b").unwrap());
     static MIN_TESTS: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?i)\bat least\s+(\d+)\s+tests?\b").unwrap());
-    static FILE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)^(?:the\s+)?file\s+`([^`]+)`\s+exists").unwrap());
+    static FILE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^(?:the\s+)?file\s+`([^`]+)`\s+(exists|does\s+not\s+exist|is\s+gone)")
+            .unwrap()
+    });
 
     let t = text.trim();
     if let Some(f) = FILE.captures(t) {
+        let exists = f[2].eq_ignore_ascii_case("exists");
         return (
             "file".into(),
-            json!({"text": t, "path": f[1].trim(), "exists": true}),
+            json!({"text": t, "path": f[1].trim(), "exists": exists}),
         );
     }
     if let Some(c) = TICKS.captures(t) {

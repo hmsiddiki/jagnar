@@ -47,6 +47,18 @@ pub fn check_words(c: &Check) -> String {
             }
             t
         }
+        // The content a file check wants is part of its words: the plan view is read back as the plan, and "exists"
+        // alone would drop it (STABLE-FLOWS 0.1.86, Mac: a doctor's `contains "mango"` check showed as "exists").
+        "file" if s["exists"].as_bool() == Some(false) => {
+            format!("file `{}` does not exist", str_of("path"))
+        }
+        "file" if !str_of("contains").is_empty() => {
+            format!(
+                "file `{}` contains \"{}\"",
+                str_of("path"),
+                str_of("contains")
+            )
+        }
         "file" => format!("file `{}` exists", str_of("path")),
         _ => c.kind.clone(),
     }
@@ -262,6 +274,38 @@ mod tests {
             .into_iter()
             .map(|s| (s.number, s.title, s.status, s.needs, s.model))
             .collect()
+    }
+
+    /// STABLE-FLOWS 0.1.86 (Mac): the doctor's check `fruit.txt` contains "mango" was written in the plan view as
+    /// "file `fruit.txt` exists", so reading the view back would have lost what the file must hold.
+    #[test]
+    fn a_file_check_keeps_what_it_wants_through_its_words() {
+        use super::super::import::check_from_words;
+        for spec in [
+            serde_json::json!({"path": "fruit.txt", "contains": "mango"}),
+            serde_json::json!({"path": "old.log", "exists": false}),
+            serde_json::json!({"path": "dist/app.js"}),
+        ] {
+            let c = Check {
+                id: 1,
+                plan_id: 1,
+                step_id: None,
+                kind: "file".into(),
+                spec: spec.clone(),
+                last_ok: None,
+                last_output: String::new(),
+                last_run_at: None,
+            };
+            let (kind, back) = check_from_words(&check_words(&c));
+            assert_eq!(kind, "file", "{spec}");
+            assert_eq!(back["path"], spec["path"], "{spec}");
+            assert_eq!(back["contains"], spec["contains"], "{spec}");
+            assert_eq!(
+                back["exists"].as_bool(),
+                Some(spec["exists"].as_bool().unwrap_or(true)),
+                "{spec}"
+            );
+        }
     }
 
     #[test]
