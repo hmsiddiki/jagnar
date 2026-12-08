@@ -18,19 +18,34 @@
 //    JAGNAR_LINUX_APP_DIR). Without JAGNAR_LINUX_APP_HOST it is left out, with a warning.
 // 6. MU2: the Mac app (darwin-aarch64): built right here on a Mac, else on JAGNAR_MAC_APP_HOST over ssh
 //    (JAGNAR_MAC_APP_KEY, JAGNAR_MAC_APP_DIR), signed with the publisher's own certificate (ms1).
-import { execSync, spawnSync } from "node:child_process";
+// Steps 2, 4, 5 and 6 build at the same time, each on its own machine (the Linux master and the Mac app both here);
+// a failed build stops the publish and the others with it.
+import { execSync, spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { channelDir, channelUrl, onWindows, publisherDir, publisherFile } from "./publisher.mjs";
 
-const [version, notes = ""] = process.argv.slice(2);
+// The app builds running on other machines (see elsewhere): stopped when the publish ends, failed or not.
+const running = new Set();
+process.on("exit", () => running.forEach((p) => p.kill()));
+
+// `--build <windows|linux|linux-master> <host> <version> <name> <result file>`: one build, run by the publish itself
+// as a process of its own so all the builds go at the same time.
+const child = process.argv[2] === "--build" ? process.argv.slice(3) : null;
+const [version, notes = ""] = child ? [child[2]] : process.argv.slice(2);
 if (!/^\d+\.\d+\.\d+$/.test(version ?? "")) {
   console.error('Usage: node scripts/publish-update.mjs <version, for example 0.1.2> "<what is new>"');
   process.exit(1);
 }
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Z]:)/i, "$1")), "..");
+if (child) {
+  const [kind, host, , name, result] = child;
+  const built = { windows: windowsApp, linux: linuxApp, "linux-master": linuxMaster }[kind](host, version, name);
+  fs.writeFileSync(result, JSON.stringify(built));
+  process.exit(0);
+}
 const keyFile = publisherFile("JAGNAR_UPDATER_KEY", "updater.key");
 const outDir = channelDir();
 const baseUrl = channelUrl;
@@ -89,6 +104,14 @@ fs.mkdirSync(outDir, { recursive: true });
 const platforms = {};
 const masters = [];
 const name = `Jagnar_${version}_x64-setup.exe`;
+// All the builds start now and go at the same time: Windows and the Linux app on their machines, the Linux master and
+// the Mac app here (the master with two jobs, so the two together stay within this computer's memory).
+const windowsBuild = !onWindows && windowsHost ? elsewhere("windows", windowsHost, name) : null;
+const linuxHost = process.env.JAGNAR_LINUX_APP_HOST;
+const linuxName = `Jagnar_${version}_linux.tar.gz`;
+const linuxBuild = linuxHost ? elsewhere("linux", linuxHost, linuxName) : null;
+// 4. The Linux master (M8a), cross-built right here (see linuxMaster) while the Mac app builds here too.
+const linuxMasterBuild = process.env.JAGNAR_SKIP_LINUX_MASTER ? null : elsewhere("linux-master", "local", "");
 if (onWindows) {
   execSync(`npx tauri build --config "{\\"bundle\\":{\\"createUpdaterArtifacts\\":true}}"`, {
     cwd: root,
@@ -107,52 +130,8 @@ if (onWindows) {
     url: `${baseUrl}/${name}`,
   };
   masters.push(["master-windows-x86_64", path.join(root, "src-tauri/target/release/jagnar-master.exe"), ".exe"]);
-} else if (windowsHost) {
-  const { installer, master } = windowsApp(windowsHost, version, name);
-  fs.copyFileSync(installer, path.join(outDir, name));
-  platforms["windows-x86_64"] = { signature: signFile(path.join(outDir, name)), url: `${baseUrl}/${name}` };
-  masters.push(["master-windows-x86_64", master, ".exe"]);
-  console.log(`Windows installer: ${name}`);
-} else {
+} else if (!windowsHost) {
   console.warn("(No Windows builds this time: JAGNAR_SKIP_WINDOWS is set.)");
-}
-
-// 4. The master builds (M8a): each copied to the channel with its signature and listed for its kind of machine.
-if (process.env.JAGNAR_SKIP_LINUX_MASTER) {
-  console.warn("(No Linux master build this time: JAGNAR_SKIP_LINUX_MASTER is set.)");
-} else {
-  // glibc 2.36, so the build runs on older servers too; zig from JAGNAR_ZIG_DIR (else where it is installed here).
-  const target = "x86_64-unknown-linux-gnu";
-  const zig =
-    process.env.JAGNAR_ZIG_DIR ||
-    (onWindows ? "E:/DevTools/zig/zig-windows-x86_64-0.13.0" : path.join(os.homedir(), ".local", "zig"));
-  execSync(`cargo zigbuild --release --no-default-features --bin jagnar-master --target ${target}.2.36 -j 2`, {
-    cwd: path.join(root, "src-tauri"),
-    stdio: "inherit",
-    env: { ...process.env, PATH: `${zig}${path.delimiter}${process.env.PATH}` },
-  });
-  masters.push(["master-linux-x86_64", path.join(root, `src-tauri/target/${target}/release/jagnar-master`), ""]);
-}
-for (const [key, file, ext] of masters) {
-  if (!fs.existsSync(file)) {
-    console.error(`The ${key} build is missing: ${file}`);
-    process.exit(1);
-  }
-  const out = `jagnar-master_${version}_${key.replace(/^master-/, "")}${ext}`;
-  fs.copyFileSync(file, path.join(outDir, out));
-  platforms[key] = { signature: signFile(path.join(outDir, out)), url: `${baseUrl}/${out}` };
-  console.log(`Master build ${key}: ${out}`);
-}
-
-// 5. The Linux app (L2), built on a Linux machine from this tree.
-const linuxHost = process.env.JAGNAR_LINUX_APP_HOST;
-if (!linuxHost) {
-  console.warn("(No Linux app build this time: JAGNAR_LINUX_APP_HOST is not set.)");
-} else {
-  const out = `Jagnar_${version}_linux.tar.gz`;
-  fs.copyFileSync(linuxApp(linuxHost, version, out), path.join(outDir, out));
-  platforms["linux-x86_64"] = { signature: signFile(path.join(outDir, out)), url: `${baseUrl}/${out}` };
-  console.log(`Linux app build: ${out}`);
 }
 
 // 6. MU2: the Mac app (darwin-aarch64): Jagnar.app (its master in Contents/Helpers) packed as a tarball and signed
@@ -168,6 +147,37 @@ if (!macHost) {
   console.log(`Mac app build: ${out}`);
 }
 
+// The Linux master, the Windows installer and master and the Linux app (L2), built meanwhile: brought in and signed.
+if (linuxMasterBuild) {
+  masters.push(["master-linux-x86_64", await linuxMasterBuild, ""]);
+} else {
+  console.warn("(No Linux master build this time: JAGNAR_SKIP_LINUX_MASTER is set.)");
+}
+if (windowsBuild) {
+  const { installer, master } = await windowsBuild;
+  fs.copyFileSync(installer, path.join(outDir, name));
+  platforms["windows-x86_64"] = { signature: signFile(path.join(outDir, name)), url: `${baseUrl}/${name}` };
+  masters.push(["master-windows-x86_64", master, ".exe"]);
+  console.log(`Windows installer: ${name}`);
+}
+if (!linuxHost) {
+  console.warn("(No Linux app build this time: JAGNAR_LINUX_APP_HOST is not set.)");
+} else {
+  fs.copyFileSync(await linuxBuild, path.join(outDir, linuxName));
+  platforms["linux-x86_64"] = { signature: signFile(path.join(outDir, linuxName)), url: `${baseUrl}/${linuxName}` };
+  console.log(`Linux app build: ${linuxName}`);
+}
+for (const [key, file, ext] of masters) {
+  if (!fs.existsSync(file)) {
+    console.error(`The ${key} build is missing: ${file}`);
+    process.exit(1);
+  }
+  const out = `jagnar-master_${version}_${key.replace(/^master-/, "")}${ext}`;
+  fs.copyFileSync(file, path.join(outDir, out));
+  platforms[key] = { signature: signFile(path.join(outDir, out)), url: `${baseUrl}/${out}` };
+  console.log(`Master build ${key}: ${out}`);
+}
+
 const latest = {
   version,
   notes: notes || `Jagnar ${version}`,
@@ -181,6 +191,47 @@ console.log(`Published version ${version} and latest.json to ${outDir}`);
 console.log(
   "Next: node scripts/sync-channel-to-site.mjs (puts the update online); the release post on jagnar.com only if asked for (docs/PUBLISH-TO-SITE.md).",
 );
+
+/**
+ * The Linux master (M8a) for glibc 2.36, so it runs on older servers too (a Linux machine's own build would need its
+ * newer glibc): cross-built on this computer with cargo zigbuild, zig from JAGNAR_ZIG_DIR (else where it is installed
+ * here). Two jobs only: the Mac app builds here at the same time. Answers the built file.
+ */
+function linuxMaster() {
+  const target = "x86_64-unknown-linux-gnu";
+  const zig =
+    process.env.JAGNAR_ZIG_DIR ||
+    (onWindows ? "E:/DevTools/zig/zig-windows-x86_64-0.13.0" : path.join(os.homedir(), ".local", "zig"));
+  execSync(`cargo zigbuild --release --no-default-features --bin jagnar-master --target ${target}.2.36 -j 2`, {
+    cwd: path.join(root, "src-tauri"),
+    stdio: "inherit",
+    env: { ...process.env, PATH: `${zig}${path.delimiter}${process.env.PATH}` },
+  });
+  return path.join(root, `src-tauri/target/${target}/release/jagnar-master`);
+}
+
+/**
+ * Runs one build as a process of its own (`--build`), its output shown as it comes, and answers what it built. A failed build stops the publish; the other builds still running are stopped with it.
+ */
+function elsewhere(kind, host, name) {
+  const result = path.join(os.tmpdir(), `jagnar-build-${kind}-${process.pid}.json`);
+  fs.rmSync(result, { force: true });
+  const p = spawn(process.execPath, [process.argv[1], "--build", kind, host, version, name, result], {
+    cwd: root,
+    stdio: "inherit",
+  });
+  running.add(p);
+  return new Promise((resolve) => {
+    p.on("exit", (code) => {
+      running.delete(p);
+      if (code !== 0 || !fs.existsSync(result)) {
+        console.error(`Not released: the ${kind} build failed.`);
+        process.exit(1);
+      }
+      resolve(JSON.parse(fs.readFileSync(result, "utf8")));
+    });
+  });
+}
 
 /**
  * A build machine: over ssh (`user@host`, with its key), or this computer itself ("local", its home folder standing
