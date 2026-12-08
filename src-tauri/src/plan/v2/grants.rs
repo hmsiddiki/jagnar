@@ -266,14 +266,21 @@ impl Gate {
 
     pub fn ops(&mut self, ops: &[Op], command: &str) -> Decision {
         let mut whys: Vec<String> = Vec::new();
+        // Temp files and folders this command makes (`d=$(mktemp -d); ...; rm -rf "$d"`) are its own to delete.
+        let made: Vec<PathBuf> = ops
+            .iter()
+            .filter(|o| o.host.is_none() && o.kind == Kind::Path && o.action == Action::Write)
+            .map(|o| self.abs(&o.target))
+            .filter(|p| self.in_temp(p))
+            .collect();
         // Never first, over every part: one never part refuses the whole command.
         for o in ops {
-            if let Some(w) = self.never_op(o) {
+            if let Some(w) = self.never_op(o, &made) {
                 return Decision::Never(w);
             }
         }
         for o in ops {
-            match self.op(o, command) {
+            match self.op(o, command, &made) {
                 Decision::Allow(w) => {
                     if !whys.contains(&w) {
                         whys.push(w)
@@ -294,7 +301,7 @@ impl Gate {
         Decision::Allow(whys.join("; "))
     }
 
-    fn never_op(&self, o: &Op) -> Option<String> {
+    fn never_op(&self, o: &Op, made: &[PathBuf]) -> Option<String> {
         match o.action {
             Action::Rewrite => return Some(format!("history rewrite or force-push ({o})")),
             Action::Send => return Some(format!("sending mail or messages to people ({o})")),
@@ -312,8 +319,12 @@ impl Gate {
         if o.host.is_none() && o.kind == Kind::Path && o.action == Action::Delete {
             let p = self.abs(&o.target);
             let root_itself = same_path(&p, &self.root);
+            let made_here = made.iter().any(|m| p.starts_with(m));
             if root_itself
-                || (!self.inside_root(&o.target) && !self.is_own(&p) && self.grant_for(o).is_none())
+                || (!self.inside_root(&o.target)
+                    && !self.is_own(&p)
+                    && !made_here
+                    && self.grant_for(o).is_none())
             {
                 return Some(format!(
                     "deleting {} (outside the project and not a file this run made)",
@@ -334,7 +345,7 @@ impl Gate {
         None
     }
 
-    fn op(&self, o: &Op, command: &str) -> Decision {
+    fn op(&self, o: &Op, command: &str, made: &[PathBuf]) -> Decision {
         if let Some(g) = self.grant_for(o) {
             return Decision::Allow(format!(
                 "grant {}: {} {} {}",
@@ -378,7 +389,7 @@ impl Gate {
                 } else if o.action == Action::Write && self.is_root(&o.target) {
                     // Into the project folder itself (`cp x .`); deleting the folder stays guarded.
                     Decision::Allow("into the project folder".into())
-                } else if self.is_own(&p) {
+                } else if self.is_own(&p) || made.iter().any(|m| p.starts_with(m)) {
                     Decision::Allow("a file this run made".into())
                 } else if o.action == Action::Write && self.in_temp(&p) {
                     Decision::Allow("a temp file of this run".into())
@@ -1134,6 +1145,35 @@ mod tests {
         assert!(allowed(&mut g, cmd), "{:?}", g.command(cmd, None));
         // The grant opens only those words: other inline code stays asked.
         assert!(!allowed(&mut g, "python3 -c 'print(1)'"));
+    }
+
+    /// Mac live proof (STABLE-FLOWS 0.1.86): a claim proof made a temp folder with `mktemp -d`, the parser did not
+    /// know mktemp, and the step was set aside on a grant question for "run program mktemp -d". A temp file or folder
+    /// is the run's own: allowed with no question; a template outside the temp folders is still asked.
+    #[test]
+    fn mktemp_makes_a_temp_file_of_the_run_with_no_question() {
+        let mut g = gate();
+        g.temp_dirs.push(std::env::temp_dir());
+        let proof = "d=$(mktemp -d) && cp test.sh \"$d/\" && printf '#!/bin/sh\\necho bad\\n' > \"$d/greet.sh\" \
+                     && out=$(sh \"$d/test.sh\"); rc=$?; echo \"$out\"; [ $rc -eq 1 ]";
+        assert!(allowed(&mut g, proof), "{:?}", g.command(proof, None));
+        for c in [
+            "mktemp",
+            "mktemp -d",
+            "mktemp -d -t sf86",
+            "mktemp /tmp/x.XXXXXX",
+            "mktemp -p /tmp -d",
+        ] {
+            assert!(allowed(&mut g, c), "{c}: {:?}", g.command(c, None));
+        }
+        let cleaned =
+            "d=$(mktemp -d) && echo hi > \"$d/a.txt\" && cat \"${d}/a.txt\"; rm -rf \"$d\"";
+        assert!(allowed(&mut g, cleaned), "{:?}", g.command(cleaned, None));
+        // Only the variable set from mktemp is read as a temp path; another one stays what it was.
+        assert!(!allowed(&mut g, "d=$(mktemp -d); rm -rf \"$dir\" /etc/x"));
+        assert!(!allowed(&mut g, "mktemp -d; rm -rf /var/tmp/other"));
+        assert!(!allowed(&mut g, "mktemp /etc/x.XXXXXX"));
+        assert!(!allowed(&mut g, "mktemp -p /etc"));
     }
 
     /// V-1: a grant from the start form lets the step do exactly that, with no blocker.

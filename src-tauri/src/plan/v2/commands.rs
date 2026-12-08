@@ -495,6 +495,43 @@ struct Simple {
 #[derive(Default)]
 struct Parser {
     out: Parsed,
+    /// Shell variables set from `mktemp` earlier in the command (`d=$(mktemp -d)`): their temp path.
+    temps: Vec<(String, String)>,
+}
+
+/// Where `mktemp` with these arguments makes its file or folder: its template, inside -p/--tmpdir, else the system
+/// temp folder.
+fn mktemp_target(args: &[String]) -> String {
+    let dir = opt_value(args, &["-p", "--tmpdir"]);
+    let template = plain(args, &["-p", "--tmpdir", "--suffix"])
+        .into_iter()
+        .next();
+    match (dir, template) {
+        (Some(d), Some(t)) => format!("{}/{t}", d.trim_end_matches('/')),
+        (Some(d), None) => format!("{}/tmp.XXXXXXXXXX", d.trim_end_matches('/')),
+        (None, Some(t)) if t.contains('/') => t,
+        (None, t) => std::env::temp_dir()
+            .join(t.unwrap_or_else(|| "tmp.XXXXXXXXXX".into()))
+            .to_string_lossy()
+            .into_owned(),
+    }
+}
+
+/// `$name` and `${name}` in a word replaced by `value` (a following letter, digit or `_` means another name).
+fn put_var(word: &str, name: &str, value: &str) -> String {
+    let mut out = word.replace(&format!("${{{name}}}"), value);
+    let plain = format!("${name}");
+    let mut from = 0;
+    while let Some(at) = out[from..].find(&plain).map(|i| i + from) {
+        let end = at + plain.len();
+        if out[end..].starts_with(|c: char| c.is_alphanumeric() || c == '_') {
+            from = end;
+            continue;
+        }
+        out.replace_range(at..end, value);
+        from = at + value.len();
+    }
+    out
 }
 
 const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "fish"];
@@ -815,7 +852,19 @@ impl Parser {
     }
 
     fn pipeline(&mut self, cmds: Vec<Simple>, depth: usize) {
-        for s in cmds {
+        for mut s in cmds {
+            // A variable set from mktemp before this part stands for its temp path.
+            for (name, value) in &self.temps {
+                for w in s
+                    .words
+                    .iter_mut()
+                    .chain(s.writes.iter_mut())
+                    .chain(s.reads.iter_mut())
+                {
+                    *w = put_var(w, name, value);
+                }
+            }
+            self.remember_temps(&s.words);
             for f in &s.writes {
                 if !matches!(
                     f.as_str(),
@@ -829,6 +878,39 @@ impl Parser {
             }
             if !s.words.is_empty() {
                 self.simple(&s.words, &s, depth);
+            }
+        }
+    }
+
+    /// `d=$(mktemp -d)` in front of a command (or alone): `$d` in the parts after it is that temp path.
+    fn remember_temps(&mut self, words: &[String]) {
+        for w in words {
+            let Some((name, value)) = w.split_once('=') else {
+                break;
+            };
+            if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
+                break;
+            }
+            let inner = value.strip_prefix("$(").and_then(|v| v.strip_suffix(')'));
+            let words: Vec<String> = inner
+                .map(|i| {
+                    lex(i)
+                        .toks
+                        .into_iter()
+                        .filter_map(|t| match t {
+                            Tok::W(w) => Some(w),
+                            _ => None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            self.temps.retain(|(n, _)| n != name);
+            if let Some(first) = words.first()
+                && matches!(base(first), "mktemp" | "gmktemp")
+                && words.len() == lex(inner.unwrap_or("")).toks.len()
+            {
+                self.temps
+                    .push((name.to_string(), mktemp_target(&words[1..])));
             }
         }
     }
@@ -1064,6 +1146,10 @@ impl Parser {
                 for p in plain(args, &["-m", "-s", "-d", "-r", "-t"]) {
                     self.op(Op::new(Kind::Path, p, Action::Write));
                 }
+            }
+            // A temp file or folder: where its template or -p/--tmpdir puts it, else in the system temp folder.
+            "mktemp" | "gmktemp" => {
+                self.op(Op::new(Kind::Path, mktemp_target(args), Action::Write));
             }
             "chmod" | "chown" | "chgrp" | "chattr" | "xattr" | "setfacl" => {
                 let p = plain(args, &["--reference", "-w", "-d"]);
