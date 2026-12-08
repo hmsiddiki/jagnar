@@ -453,12 +453,13 @@ ${text}`
     } catch (e) {
       this.error = errorText(e);
     }
-    // A session the core stopped or ended without an event reaching this window (a run's step, a handover) would
-    // stay "working" here: while any shows so, its status is read again from the core now and then.
-    // "Working" kept on screen by a turn whose events this window lost (closed, reopened, reconnected) counts too.
+    // The chat list is read again from the core now and then while the window is seen: a chat started elsewhere (the
+    // phone, the voice, another window: STABLE-FLOWS 0.1.86) shows in it, and a session the core stopped or ended
+    // without an event reaching this window (a run's step, a handover, a turn whose events were lost) stops "working".
     if (this.#statusTimer === null)
       this.#statusTimer = setInterval(() => {
-        if (this.busy || this.sessions.some((s) => working(s.status))) void this.refreshSessions();
+        const seen = typeof document === "undefined" || document.visibilityState !== "hidden";
+        if (seen || this.busy || this.sessions.some((s) => working(s.status))) void this.refreshSessions();
         // A follow lost with its link is taken up again (the link may be back now).
         if (this.selectedId && !this.#watch && this.#followTried.has(this.selectedId)) void this.#resume();
       }, 20_000);
