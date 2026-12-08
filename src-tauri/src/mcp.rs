@@ -160,6 +160,19 @@ fn tools() -> Value {
 fn memory_tools() -> Vec<Value> {
     vec![
         json!({
+            "name": "decisions_list",
+            "description": "The user's remembered decisions in this project: what the plan runner may do without asking (grants) and what the user said no to and asked not to be asked again, each with when it was given and how far it holds (a step, a plan or the whole project). When the talk is about one, name it and say when the user gave it.",
+            "inputSchema": {"type": "object", "properties": {}}
+        }),
+        json!({
+            "name": "decision_forget",
+            "description": "Take back one of the user's remembered decisions (decisions_list gives the numbers): it stops holding at once, also in a running plan step, and the runner asks again next time. Call it ONLY after the user clearly asked to take it back and confirmed in words which one (name it back to them first and get their yes).",
+            "inputSchema": {"type": "object", "properties": {
+                "id": {"type": "integer", "description": "The decision's number from decisions_list."},
+                "owner_words": {"type": "string", "description": "The user's own words asking to take it back."}
+            }, "required": ["id", "owner_words"]}
+        }),
+        json!({
             "name": "reminder_add",
             "description": "Set a reminder for the user on this machine (Jagnar tells them at that time: a banner and an Inbox question with Done and Snooze; it works with no window open). Use it when the user asks to be reminded of something. Times are this machine's local time. Say back when it will come (the answer gives it).",
             "inputSchema": {"type": "object", "properties": {
@@ -536,6 +549,59 @@ impl Server {
                     )
                 });
                 Ok(out)
+            }
+            "decisions_list" => {
+                let (db, scope) = self
+                    .memory
+                    .as_ref()
+                    .ok_or("The memory is not available here.")?;
+                if scope.is_empty() {
+                    return Ok(
+                        "This chat has no project, so it has no remembered decisions.".into(),
+                    );
+                }
+                let list = crate::plan::v2::db::decisions_of_project(db, scope)
+                    .map_err(|e| e.to_string())?;
+                if list.is_empty() {
+                    return Ok("No remembered decisions in this project.".into());
+                }
+                Ok(crate::plan::v2::db::decision_lines(&list))
+            }
+            "decision_forget" => {
+                let (db, scope) = self
+                    .memory
+                    .as_ref()
+                    .ok_or("The memory is not available here.")?;
+                let id = args["id"]
+                    .as_i64()
+                    .ok_or("Give the decision's number (id).")?;
+                let words = s("owner_words");
+                if words.trim().is_empty() {
+                    return Err(
+                        "Give the user's own words asking to take it back (owner_words).".into(),
+                    );
+                }
+                let list = crate::plan::v2::db::decisions_of_project(db, scope)
+                    .map_err(|e| e.to_string())?;
+                let Some(g) = list.iter().find(|g| g.id == id) else {
+                    return Err(format!(
+                        "This project has no remembered decision {id} in force; see decisions_list."
+                    ));
+                };
+                crate::plan::v2::blockers::take_back(
+                    db,
+                    scope,
+                    g.plan_id,
+                    None,
+                    None,
+                    id,
+                    words.trim(),
+                )
+                .map_err(|e| e.to_string())?;
+                Ok(format!(
+                    "Taken back: {}. The runner asks again next time.",
+                    g.reminder()
+                ))
             }
             "memory_search" => {
                 let (db, scope) = self

@@ -110,8 +110,10 @@ pub struct Gate {
     pub plan_file: PathBuf,
     /// Hosts the plan names (brief, steps, grants): read-only checks to them need no grant.
     pub plan_hosts: Vec<String>,
-    /// The grants of the plan and of this step.
+    /// The grants of the plan and of this step (and the project-wide ones).
     pub grants: Vec<Grant>,
+    /// The owner's remembered "no"s for this step: the act is refused and not asked again.
+    pub denied: Vec<Grant>,
     /// The project's own never patterns (run rules).
     pub never: Vec<String>,
     /// Files and folders this run made outside the project (temp files), tracked by the runner.
@@ -155,6 +157,7 @@ impl Gate {
         upgrade_word_grants(db, plan_id)?;
         let mut g = Gate::new(root, plan_file);
         g.grants = db::grants_for(db, plan_id, step_id)?;
+        g.denied = db::denials_for(db, plan_id, step_id)?;
         g.plan_hosts = plan_hosts(db, plan_id)?;
         Ok(g)
     }
@@ -195,6 +198,9 @@ impl Gate {
                 host: None,
             };
             if self.grant_for(&o).is_none() {
+                if let Some(g) = self.denial_for(&o) {
+                    return Decision::Never(denied_why(g));
+                }
                 return Decision::Need(Needed::from_op(&o, &part));
             }
         }
@@ -369,6 +375,12 @@ impl Gate {
             let made_here = made.iter().any(|m| p.starts_with(m));
             // Under Auto, cleaning up in the temp folders (a scratch database, a test file) is a basic.
             let temp_cleanup = self.auto && self.in_temp(&p);
+            if vital_path(&p) {
+                return Some(format!(
+                    "deleting {} (a drive, a top-level system folder or the home folder; no grant opens it)",
+                    o.target
+                ));
+            }
             if root_itself
                 || (!self.inside_root(&o.target)
                     && !self.is_own(&p)
@@ -398,12 +410,21 @@ impl Gate {
     /// One op: the strict answer, and under Auto a missing grant for a plain act on this machine goes ahead.
     fn op(&self, o: &Op, command: &str, made: &[PathBuf]) -> Decision {
         match self.op_strict(o, command, made) {
-            Decision::Need(n) => match self.auto_allows(o) {
-                Some(w) => Decision::Allow(w),
-                None => Decision::Need(n),
+            // The owner said no to this before and asked not to be asked again: refused, whatever the mode.
+            Decision::Need(n) => match self.denial_for(o) {
+                Some(g) => Decision::Never(denied_why(g)),
+                None => match self.auto_allows(o) {
+                    Some(w) => Decision::Allow(w),
+                    None => Decision::Need(n),
+                },
             },
             d => d,
         }
+    }
+
+    /// The owner's remembered "no" that covers an op the gate would ask about.
+    pub fn denial_for(&self, o: &Op) -> Option<&Grant> {
+        self.denied.iter().find(|g| self.covers(g, o))
     }
 
     /// Under Auto, why an op that has no grant still goes ahead; None for what needs one in any mode: another
@@ -435,10 +456,7 @@ impl Gate {
 
     fn op_strict(&self, o: &Op, command: &str, made: &[PathBuf]) -> Decision {
         if let Some(g) = self.grant_for(o) {
-            return Decision::Allow(format!(
-                "grant {}: {} {} {}",
-                g.id, g.action, g.target_kind, g.target
-            ));
+            return Decision::Allow(grant_why(g));
         }
         let local = o.host.is_none();
         match (o.kind, o.action) {
@@ -523,11 +541,11 @@ impl Gate {
 
     fn need_or_grant(&self, o: &Op, command: &str) -> Decision {
         match self.grant_for(o) {
-            Some(g) => Decision::Allow(format!(
-                "grant {}: {} {} {}",
-                g.id, g.action, g.target_kind, g.target
-            )),
-            None => self.need(o, command),
+            Some(g) => Decision::Allow(grant_why(g)),
+            None => match self.denial_for(o) {
+                Some(g) => Decision::Never(denied_why(g)),
+                None => self.need(o, command),
+            },
         }
     }
 
@@ -1152,7 +1170,64 @@ pub fn hosts_in_text(text: &str) -> Vec<String> {
     out
 }
 
+/// Why a grant lets an op go ahead: "grant 3: restart service php-fpm"; an owner's decision carries its reminder
+/// ("grant 3: you allowed deploy host basevm376 on 8 Dec, for this project").
+pub fn grant_why(g: &Grant) -> String {
+    if g.granted_by == "owner" {
+        format!("grant {}: {}", g.id, g.reminder())
+    } else {
+        format!(
+            "grant {}: {} {} {}",
+            g.id, g.action, g.target_kind, g.target
+        )
+    }
+}
+
+/// Why an op is refused by the owner's remembered no.
+pub fn denied_why(g: &Grant) -> String {
+    format!(
+        "decision {}: {}; do the step without it (to change it, the owner says so in any chat of this project)",
+        g.id,
+        g.reminder()
+    )
+}
+
+/// A path no run deletes whatever its grants say: a drive or the file system's root, a folder right under it (/etc,
+/// /usr, /Users, C:\\Windows), or the home folder and what holds it.
+fn vital_path(p: &Path) -> bool {
+    let names = p
+        .components()
+        .filter(|c| matches!(c, Component::Normal(_)))
+        .count();
+    if names <= 1 {
+        return true;
+    }
+    crate::agent_config::home_dir().is_some_and(|h| h.starts_with(p))
+}
+
+/// The decisions a gate answer followed ("grant 3: ...", "reading; grant 3: ..." or "decision 4: ..."), by id.
+fn followed_ids(d: &Decision) -> Vec<i64> {
+    let (w, mark) = match d {
+        Decision::Allow(w) => (w, "grant "),
+        Decision::Never(w) => (w, "decision "),
+        Decision::Need(_) => return Vec::new(),
+    };
+    w.split("; ")
+        .filter_map(|part| {
+            part.strip_prefix(mark)?
+                .split(':')
+                .next()?
+                .trim()
+                .parse()
+                .ok()
+        })
+        .collect()
+}
+
 // --- the gate for a running step's session (agent.rs asks here first) ----------------------------------------------
+
+/// The decision ids a session has seen followed, and the (id, reminder) lines not yet taken for the timeline.
+type Followed = (Vec<i64>, Vec<(i64, String)>);
 
 /// A v2 step session's gate, with the model that reads unknown commands and what it refused.
 pub struct SessionGate {
@@ -1161,6 +1236,10 @@ pub struct SessionGate {
     refused: std::sync::Mutex<Vec<(String, Decision)>>,
     /// Files outside the project the step changed, with what was kept of each ("kept the original", "a new file").
     outside: std::sync::Mutex<Vec<(PathBuf, String)>>,
+    /// The owner's decisions this session followed, once each: (id, reminder), taken by the runner for the timeline.
+    followed: std::sync::Mutex<Followed>,
+    /// The database the run's decisions are in: one the owner took back (in any chat, any process) stops holding.
+    db: std::sync::Mutex<Option<Db>>,
     /// The model's reading of each unknown command, by its text: one model call per command in a session.
     readings: std::sync::Mutex<std::collections::HashMap<String, Option<Vec<Op>>>>,
 }
@@ -1214,6 +1293,8 @@ pub fn gate_session(session_id: &str, gate: Gate, judge: Option<Box<dyn Judge + 
         judge,
         refused: Default::default(),
         outside: Default::default(),
+        followed: Default::default(),
+        db: Default::default(),
         readings: Default::default(),
     };
     sessions()
@@ -1258,6 +1339,98 @@ pub fn session_add_grant(session_id: &str, g: Grant) {
     }
 }
 
+/// The session's gate checks its decisions against `db` before each answer, so one taken back in any chat of the
+/// project (also from another process) stops holding at once.
+pub fn session_watch(session_id: &str, db: Db) {
+    if let Some(sg) = sessions()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(session_id)
+    {
+        *sg.db.lock().unwrap_or_else(|e| e.into_inner()) = Some(db);
+    }
+}
+
+/// Drops the decisions of a gate that were taken back in the database (skipped when the database is busy).
+fn drop_taken_back(sg: &SessionGate) {
+    let Some(db) = sg.db.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
+        return;
+    };
+    let ids: Vec<i64> = {
+        let g = sg.gate.lock().unwrap_or_else(|e| e.into_inner());
+        g.grants
+            .iter()
+            .chain(g.denied.iter())
+            .map(|x| x.id)
+            .collect()
+    };
+    if ids.is_empty() {
+        return;
+    }
+    let gone: Vec<i64> = {
+        let Some(c) = db.try_conn() else {
+            return;
+        };
+        let list = ids
+            .iter()
+            .map(|i| i.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let Ok(mut q) = c.prepare(&format!(
+            "SELECT id FROM v2_grants WHERE revoked_at IS NOT NULL AND id IN ({list})"
+        )) else {
+            return;
+        };
+        q.query_map([], |r| r.get::<_, i64>(0))
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
+    };
+    if !gone.is_empty() {
+        let mut g = sg.gate.lock().unwrap_or_else(|e| e.into_inner());
+        g.grants.retain(|x| !gone.contains(&x.id));
+        g.denied.retain(|x| !gone.contains(&x.id));
+    }
+}
+
+/// A remembered "no" given while the step runs: the session's gate refuses it at once.
+pub fn session_add_denial(session_id: &str, g: Grant) {
+    if let Some(sg) = sessions()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(session_id)
+    {
+        sg.gate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .denied
+            .push(g);
+    }
+}
+
+/// A decision taken back while steps run: no session's gate holds it any longer.
+pub fn session_drop_grant(grant_id: i64) {
+    for sg in sessions()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .values()
+    {
+        let mut g = sg.gate.lock().unwrap_or_else(|e| e.into_inner());
+        g.grants.retain(|x| x.id != grant_id);
+        g.denied.retain(|x| x.id != grant_id);
+    }
+}
+
+/// The owner's decisions a session followed since the runner last asked (each once per session), with the reminder
+/// ("you allowed ... on 8 Dec, for this plan").
+pub fn session_take_followed(session_id: &str) -> Vec<(i64, String)> {
+    sessions()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(session_id)
+        .map(|sg| std::mem::take(&mut sg.followed.lock().unwrap_or_else(|e| e.into_inner()).1))
+        .unwrap_or_default()
+}
+
 /// The gate's answer for a session's tool request; None when the session is not a v2 step session. An unknown
 /// command is read by the session's model first (once per command text, with no lock held).
 pub fn session_decide(session_id: &str, tool: &str, input: &serde_json::Value) -> Option<Decision> {
@@ -1277,6 +1450,7 @@ pub fn session_decide_with(
         .unwrap_or_else(|e| e.into_inner())
         .get(session_id)
         .cloned()?;
+    drop_taken_back(&sg);
     let read = match tool {
         "Bash" | "PowerShell" => {
             sg.reading(input["command"].as_str().unwrap_or("").trim(), may_ask)
@@ -1305,6 +1479,23 @@ pub fn session_decide_with(
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push((p, said));
+    }
+    for id in followed_ids(&d) {
+        let owner = {
+            let g = sg.gate.lock().unwrap_or_else(|e| e.into_inner());
+            g.grants
+                .iter()
+                .chain(g.denied.iter())
+                .find(|x| x.id == id && x.granted_by == "owner")
+                .map(|x| x.reminder())
+        };
+        let mut f = sg.followed.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(reminder) = owner
+            && !f.0.contains(&id)
+        {
+            f.0.push(id);
+            f.1.push((id, reminder));
+        }
     }
     if !d.allowed() {
         let what = match tool {
@@ -1354,6 +1545,7 @@ mod tests {
             action: action.into(),
             granted_by: "owner".into(),
             why: String::new(),
+            ..Default::default()
         }
     }
 

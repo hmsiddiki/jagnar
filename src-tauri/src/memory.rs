@@ -367,6 +367,32 @@ pub struct Slice {
 /// The part of the memory an agent gets with a request: the rules and style that apply (the project's own first), then
 /// the entries that match the request best, within `budget` characters.
 /// With `count`, the chosen entries are counted as given to an agent (not for a preview).
+/// The project's remembered owner decisions (plan runner grants and no's), newest first, for a chat's context: a few
+/// lines, empty when there are none.
+fn decisions_text(db: &Db, project: Option<&str>) -> String {
+    const MAX: usize = 12;
+    let Some(p) = project.filter(|p| !p.is_empty()) else {
+        return String::new();
+    };
+    let Ok(list) = crate::plan::v2::db::decisions_of_project(db, p) else {
+        return String::new();
+    };
+    let owner: Vec<_> = list
+        .into_iter()
+        .filter(|g| g.granted_by == "owner")
+        .take(MAX)
+        .collect();
+    if owner.is_empty() {
+        return String::new();
+    }
+    format!(
+        "The user's remembered decisions in this project (the plan runner follows them; when the talk is about one, \
+         say it was given by the user on that date; to take one back the user says so, you name it back and get a \
+         yes, then call decision_forget):\n{}",
+        crate::plan::v2::db::decision_lines(&owner)
+    )
+}
+
 pub fn slice(
     db: &Db,
     project: Option<&str>,
@@ -400,19 +426,26 @@ pub fn slice(
         used += l;
         chosen.push(e);
     }
-    if chosen.is_empty() {
+    let decisions = decisions_text(db, project);
+    if chosen.is_empty() && decisions.is_empty() {
         return Ok(Slice {
             text: String::new(),
             ids: vec![],
             left_out,
         });
     }
-    let mut text = vec![header.to_string()];
-    text.extend(chosen.iter().map(|e| line(e)));
+    let mut text = Vec::new();
+    if !chosen.is_empty() {
+        text.push(header.to_string());
+        text.extend(chosen.iter().map(|e| line(e)));
+    }
     if left_out > 0 {
         text.push(format!(
             "({left_out} more entries match; the memory_search tool finds them when Jagnar's tools are on.)"
         ));
+    }
+    if !decisions.is_empty() {
+        text.push(decisions);
     }
     let ids: Vec<String> = chosen.iter().map(|e| e.id.clone()).collect();
     if count {

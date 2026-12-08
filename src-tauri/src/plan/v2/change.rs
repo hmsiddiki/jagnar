@@ -81,7 +81,8 @@ const EDITS_HELP: &str = "Edits, each an object with \"op\":
 - {\"op\": \"change_step\", \"step\": \"<number>\", \"title\"?: \"...\", \"goal\"?: \"...\", \"requirements\"?: [\"...\"], \"needs\"?: [\"...\"], \"add_checks\": [<checks as above>], \"remove_checks\": [<check ids>]}
 - {\"op\": \"split_step\", \"step\": \"<number>\", \"sub_steps\": [{\"title\": \"...\", \"goal\": \"...\", \"requirements\": [], \"needs\": [], \"checks\": [<at least one>]}]}
 - {\"op\": \"drop_step\", \"step\": \"<number>\"}
-- {\"op\": \"brief\", \"part\": \"goal|design|constraints|not_doing|done_when\", \"add\": \"<the new line>\", \"remove\": \"<the line it replaces or removes, exactly as the brief has it>\", \"why\": \"...\", \"steps\": [\"<numbers of the steps the line bears on>\"]}";
+- {\"op\": \"brief\", \"part\": \"goal|design|constraints|not_doing|done_when\", \"add\": \"<the new line>\", \"remove\": \"<the line it replaces or removes, exactly as the brief has it>\", \"why\": \"...\", \"steps\": [\"<numbers of the steps the line bears on>\"]}
+- {\"op\": \"forget\", \"id\": <the number in brackets of a remembered decision>, \"words\": \"<the owner's words>\"} (only when the owner clearly asks to take that decision back)";
 
 const ITEM_TEXT: usize = 8000;
 const CHAT_TEXT: usize = 6000;
@@ -190,6 +191,12 @@ pub enum Edit {
     },
     /// The step (and its sub-steps) leave the plan.
     DropStep { step: String },
+    /// A remembered owner decision (a grant or a "no", `v2_grants`) is taken back: it holds no longer, anywhere.
+    Forget {
+        id: i64,
+        #[serde(default)]
+        words: String,
+    },
     /// A brief line added, replaced or removed (the goal replaced). `steps`: the steps the line bears on (paused).
     Brief {
         part: String,
@@ -372,8 +379,15 @@ fn step_named(all: &[Step], number: &str) -> Option<Step> {
 pub fn edits_card(db: &Db, plan_id: i64, edits: &[Edit]) -> Res<String> {
     let all = db::steps(db, plan_id)?;
     let mut lines = Vec::new();
+    let decisions = db::plan_project(db, plan_id)
+        .and_then(|project| db::decisions_of_project(db, &project))
+        .unwrap_or_default();
     for e in edits {
         lines.push(match e {
+            Edit::Forget { id, .. } => match decisions.iter().find(|g| g.id == *id) {
+                Some(g) => format!("Take back: {}; from now on it is asked again", g.reminder()),
+                None => format!("Take back remembered decision {id}"),
+            },
             Edit::AddStep {
                 number,
                 title,
@@ -580,8 +594,18 @@ pub fn problems(db: &Db, plan_id: i64, edits: &[Edit]) -> Res<Option<String>> {
             }
         }
     };
+    let decisions = db::plan_project(db, plan_id)
+        .and_then(|project| db::decisions_of_project(db, &project))
+        .unwrap_or_default();
     for e in edits {
         match e {
+            Edit::Forget { id, .. } => {
+                if !decisions.iter().any(|g| g.id == *id) {
+                    out.push(format!(
+                        "this project has no remembered decision {id} in force"
+                    ));
+                }
+            }
             Edit::AddStep {
                 title,
                 needs,
@@ -766,7 +790,7 @@ pub fn touches(db: &Db, c: &PlanChange) -> Res<Vec<i64>> {
                             }
                         }
                     }
-                    Edit::AddStep { .. } => {}
+                    Edit::AddStep { .. } | Edit::Forget { .. } => {}
                 }
             }
         }
@@ -1007,6 +1031,19 @@ fn reopen_done(db: &Db, step: &Step, done: &mut Vec<String>) -> Res<()> {
 fn apply_edit(db: &Db, plan_id: i64, e: &Edit, done: &mut Vec<String>) -> Res<()> {
     let found = |n: &str| db::step_by_number(db, plan_id, n);
     match e {
+        Edit::Forget { id, words } => {
+            let project = db::plan_project(db, plan_id)?;
+            let words = if words.trim().is_empty() {
+                "taken back in the plan chat"
+            } else {
+                words.trim()
+            };
+            if let Some(g) =
+                super::blockers::take_back(db, &project, plan_id, None, None, *id, words)?
+            {
+                done.push(format!("taken back: {}", g.reminder()));
+            }
+        }
         Edit::AddStep {
             number,
             title,
@@ -1894,6 +1931,16 @@ pub fn planner_prompt(
     }
     p.push_str(EDITS_HELP);
     p.push('\n');
+    let decisions = db::plan_project(db, plan_id)
+        .and_then(|project| db::decisions_of_project(db, &project))
+        .map(|l| db::decision_lines(&l))
+        .unwrap_or_default();
+    if !decisions.is_empty() {
+        p.push_str(&format!(
+            "\nThe owner's remembered decisions in this project (grants and no's the runner follows; mention the one the \
+             talk is about, with when it was given; to take one back, a forget edit):\n{decisions}\n"
+        ));
+    }
     if !chat.trim().is_empty() {
         p.push_str(&format!("\nThe chat so far:\n{}\n", chat.trim()));
     }

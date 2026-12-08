@@ -32,6 +32,11 @@ impl Db {
         Path::new(file).parent().map(Path::to_path_buf)
     }
 
+    /// The connection when no one else holds it (a check that may be skipped rather than wait).
+    pub fn try_conn(&self) -> Option<MutexGuard<'_, Connection>> {
+        self.0.try_lock().ok()
+    }
+
     pub fn conn(&self) -> MutexGuard<'_, Connection> {
         // A panic while holding the lock leaves the data intact; keep using it.
         self.0.lock().unwrap_or_else(|e| e.into_inner())
@@ -591,6 +596,32 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              COMMIT;",
         )?;
     }
+    if version < 23 {
+        // Remembered owner decisions (PLAN-RUNNER-V2 step 36): a grant may hold for the whole project, may be a "no"
+        // (the question is not asked again and the act is refused), and may be taken back by the owner's words.
+        let has: bool = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('v2_grants') WHERE name = 'said_no'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| n > 0)?;
+        let cols = if has {
+            ""
+        } else {
+            "ALTER TABLE v2_grants ADD COLUMN scope TEXT NOT NULL DEFAULT '';
+             ALTER TABLE v2_grants ADD COLUMN said_no INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE v2_grants ADD COLUMN words TEXT NOT NULL DEFAULT '';
+             ALTER TABLE v2_grants ADD COLUMN revoked_at INTEGER;
+             ALTER TABLE v2_grants ADD COLUMN revoked_words TEXT NOT NULL DEFAULT '';"
+        };
+        conn.execute_batch(&format!(
+            "BEGIN;
+             {cols}
+             PRAGMA user_version = 23;
+             COMMIT;"
+        ))?;
+    }
     Ok(())
 }
 
@@ -613,7 +644,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 22);
+        assert_eq!(version, 23);
         migrate(&conn).unwrap();
         let tables: i64 = conn
             .query_row(

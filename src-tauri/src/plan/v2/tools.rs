@@ -444,6 +444,28 @@ impl RunTools {
         Ok(format!("Check {} {verdict}.\n{}", check.id, o.output))
     }
 
+    /// The owner's remembered no that covers a grant blocker's detail, in words (`grants::denied_why`).
+    fn denied(&self, detail: &Value) -> Res<Option<String>> {
+        let (Some(kind), Some(action)) = (
+            Kind::parse(detail["target_kind"].as_str().unwrap_or("")),
+            Action::parse(detail["action"].as_str().unwrap_or("")),
+        ) else {
+            return Ok(None);
+        };
+        let mut gate = Gate::new(&self.root, &self.root);
+        gate.denied = db::denials_for(&self.db, self.plan_id, Some(self.step_id))?;
+        let op = Op {
+            kind,
+            target: detail["target"].as_str().unwrap_or("").to_string(),
+            action,
+            host: detail["host"]
+                .as_str()
+                .filter(|h| !h.is_empty())
+                .map(String::from),
+        };
+        Ok(gate.denial_for(&op).map(super::grants::denied_why))
+    }
+
     fn grant_request(&self, args: &Value) -> Result<String, String> {
         let kind = Kind::parse(&s(args, "kind")).ok_or(
             "kind is one of path, host, url, service, database, repo, container, process, package, program.",
@@ -501,6 +523,10 @@ impl RunTools {
                     &format!("{words}: {w}"),
                     json!({}),
                 )?;
+                if w.starts_with("decision ") {
+                    // The owner's remembered no: answered from it, never asked again.
+                    return Err(format!("The owner said no: {w}."));
+                }
                 Err(format!(
                     "Never during a run: {w}. Find another way within the grants."
                 ))
@@ -671,6 +697,13 @@ impl RunTools {
         .map_err(err)?
         {
             return Err(w);
+        }
+        // A grant the owner said no to and asked not to be asked again: answered from that, never raised.
+        if kind == "grant"
+            && let Some(w) = self.denied(&detail).map_err(err)?
+        {
+            self.event("runner", "grant_refused", &w, json!({}))?;
+            return Err(format!("The owner said no: {w}."));
         }
         let step = db::step_get(&self.db, self.step_id).map_err(err)?;
         let raise = blockers::Raise {

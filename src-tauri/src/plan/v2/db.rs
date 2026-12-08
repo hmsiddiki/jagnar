@@ -135,7 +135,8 @@ pub struct Check {
 }
 
 /// One grant: a target (host, path, database, service, command) and an action (read, write, restart, deploy, …).
-#[derive(Clone, Debug, PartialEq)]
+/// The owner's remembered decisions are grants too: for a step, the plan or the whole project, a yes or a no.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Grant {
     pub id: i64,
     pub plan_id: i64,
@@ -146,6 +147,49 @@ pub struct Grant {
     pub action: String,
     pub granted_by: String,
     pub why: String,
+    /// "step", "plan" or "project": how far it holds (never beyond the project).
+    pub scope: String,
+    /// The owner said no: the act is refused and not asked again within the scope.
+    pub said_no: bool,
+    /// The owner's own words, when the decision came from them.
+    pub words: String,
+    /// When it was given (seconds).
+    pub at: i64,
+}
+
+impl Grant {
+    /// "you allowed deploy path /var/www on basevm376 on 8 Dec, for this plan".
+    pub fn reminder(&self) -> String {
+        let what = format!("{} {} {}", self.action, self.target_kind, self.target);
+        let when = day(self.at);
+        let scope = match self.scope.as_str() {
+            "project" => "for this project".to_string(),
+            "step" => "for this step".to_string(),
+            _ => "for this plan".to_string(),
+        };
+        if self.said_no {
+            format!("you said no to {what} on {when}, {scope}")
+        } else {
+            format!("you allowed {what} on {when}, {scope}")
+        }
+    }
+}
+
+/// "8 Dec" (UTC) for a time in seconds.
+pub fn day(secs: i64) -> String {
+    const M: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    // Days to civil date (Howard Hinnant's algorithm).
+    let z = secs.div_euclid(86_400) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    format!("{d} {}", M[(m - 1) as usize])
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -598,8 +642,24 @@ fn grant_row(r: &Row) -> Res<Grant> {
         action: r.get(5)?,
         granted_by: r.get(6)?,
         why: r.get(7)?,
+        scope: {
+            let s: String = r.get(8)?;
+            let step: Option<i64> = r.get(2)?;
+            if s == "project" {
+                s
+            } else if step.is_some() {
+                "step".into()
+            } else {
+                "plan".into()
+            }
+        },
+        said_no: r.get::<_, i64>(9)? != 0,
+        words: r.get(10)?,
+        at: r.get(11)?,
     })
 }
+
+const GRANT_COLS: &str = "id, plan_id, step_id, target_kind, target, action, granted_by, why, scope, said_no, words, created_at";
 
 pub struct NewGrant<'a> {
     pub step_id: Option<i64>,
@@ -611,29 +671,132 @@ pub struct NewGrant<'a> {
 }
 
 pub fn grant_add(db: &Db, plan_id: i64, g: &NewGrant) -> Res<Grant> {
+    grant_remember(db, plan_id, g, "", false, "")
+}
+
+/// A grant the owner gave in an answer, remembered with its scope ("project" holds for every plan of the project;
+/// otherwise the step or the plan, as `step_id` says), a yes or a no, and his words.
+pub fn grant_remember(
+    db: &Db,
+    plan_id: i64,
+    g: &NewGrant,
+    scope: &str,
+    said_no: bool,
+    words: &str,
+) -> Res<Grant> {
     let c = db.conn();
+    let scope = if scope == "project" { "project" } else { "" };
+    let step_id = if scope == "project" { None } else { g.step_id };
     c.execute(
-        "INSERT INTO v2_grants (plan_id, step_id, target_kind, target, action, granted_by, why, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        params![plan_id, g.step_id, g.target_kind, g.target, g.action, g.granted_by, g.why, now()],
+        "INSERT INTO v2_grants (plan_id, step_id, target_kind, target, action, granted_by, why, created_at, scope,
+             said_no, words)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        params![
+            plan_id,
+            step_id,
+            g.target_kind,
+            g.target,
+            g.action,
+            g.granted_by,
+            g.why,
+            now(),
+            scope,
+            said_no as i64,
+            words
+        ],
     )?;
     let id = c.last_insert_rowid();
     c.query_row(
-        "SELECT id, plan_id, step_id, target_kind, target, action, granted_by, why FROM v2_grants WHERE id = ?1",
+        &format!("SELECT {GRANT_COLS} FROM v2_grants WHERE id = ?1"),
         [id],
         grant_row,
     )
 }
 
-/// The grants that apply to a step: the plan's and the step's own. With `None`, the plan's only.
-pub fn grants_for(db: &Db, plan_id: i64, step_id: Option<i64>) -> Res<Vec<Grant>> {
+/// The grants and remembered decisions in force for a step (yes and no): the plan's, the step's own, and the
+/// project-wide ones of any plan of the same project. Taken-back ones are left out. With `None`, no step's own.
+pub fn decisions_for(db: &Db, plan_id: i64, step_id: Option<i64>) -> Res<Vec<Grant>> {
     let c = db.conn();
-    let mut q = c.prepare(
-        "SELECT id, plan_id, step_id, target_kind, target, action, granted_by, why FROM v2_grants
-         WHERE plan_id = ?1 AND (step_id IS NULL OR step_id IS ?2) ORDER BY id",
-    )?;
+    let mut q = c.prepare(&format!(
+        "SELECT {GRANT_COLS} FROM v2_grants
+         WHERE revoked_at IS NULL AND (
+             (plan_id = ?1 AND (step_id IS NULL OR step_id IS ?2))
+             OR (scope = 'project' AND plan_id IN (
+                 SELECT id FROM v2_plans WHERE project_id = (
+                     SELECT project_id FROM v2_plans WHERE id = ?1 AND project_id <> ''))))
+         ORDER BY id"
+    ))?;
     let rows = q.query_map(params![plan_id, step_id], grant_row)?;
     rows.collect()
+}
+
+/// The grants (yes) that apply to a step: see `decisions_for`.
+pub fn grants_for(db: &Db, plan_id: i64, step_id: Option<i64>) -> Res<Vec<Grant>> {
+    Ok(decisions_for(db, plan_id, step_id)?
+        .into_iter()
+        .filter(|g| !g.said_no)
+        .collect())
+}
+
+/// The owner's remembered "no"s that apply to a step.
+pub fn denials_for(db: &Db, plan_id: i64, step_id: Option<i64>) -> Res<Vec<Grant>> {
+    Ok(decisions_for(db, plan_id, step_id)?
+        .into_iter()
+        .filter(|g| g.said_no)
+        .collect())
+}
+
+/// Every grant and remembered decision in force in a project (all its plans), newest first: what any chat of the
+/// project may show and take back.
+pub fn decisions_of_project(db: &Db, project_id: &str) -> Res<Vec<Grant>> {
+    let c = db.conn();
+    let mut q = c.prepare(&format!(
+        "SELECT {GRANT_COLS} FROM v2_grants
+         WHERE revoked_at IS NULL AND plan_id IN (SELECT id FROM v2_plans WHERE project_id = ?1)
+         ORDER BY id DESC"
+    ))?;
+    let rows = q.query_map([project_id], grant_row)?;
+    rows.collect()
+}
+
+/// The project a plan belongs to.
+pub fn plan_project(db: &Db, plan_id: i64) -> Res<String> {
+    db.conn().query_row(
+        "SELECT project_id FROM v2_plans WHERE id = ?1",
+        [plan_id],
+        |r| r.get(0),
+    )
+}
+
+/// Takes a decision back (the owner's words say so); it no longer holds anywhere. Answers it, or None when it is not
+/// one of this project's (or was taken back already).
+pub fn decision_revoke(db: &Db, project_id: &str, id: i64, words: &str) -> Res<Option<Grant>> {
+    let Some(g) = decisions_of_project(db, project_id)?
+        .into_iter()
+        .find(|g| g.id == id)
+    else {
+        return Ok(None);
+    };
+    db.conn().execute(
+        "UPDATE v2_grants SET revoked_at = ?2, revoked_words = ?3 WHERE id = ?1",
+        params![id, now(), words],
+    )?;
+    Ok(Some(g))
+}
+
+/// The decisions as numbered lines for a model's prompt: "[id] you allowed ... (the owner's words)".
+pub fn decision_lines(list: &[Grant]) -> String {
+    list.iter()
+        .map(|g| {
+            let words = if g.words.trim().is_empty() {
+                String::new()
+            } else {
+                format!(" (the owner's words: \"{}\")", g.words.trim())
+            };
+            format!("[{}] {}{words}", g.id, g.reminder())
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 // --- runs ----------------------------------------------------------------------------------------------------------

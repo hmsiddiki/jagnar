@@ -94,6 +94,38 @@ pub struct Screen {
     pub usd: f64,
     /// The newest timeline id, so the window reads only what came after it.
     pub last_event: i64,
+    /// The owner's remembered decisions in force in this plan's project (newest first), each one he may take back.
+    pub decisions: Vec<DecisionLine>,
+}
+
+/// One remembered owner decision as the window lists it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DecisionLine {
+    pub id: i64,
+    /// "you allowed deploy host basevm376 on 8 Dec, for this project".
+    pub text: String,
+    /// The owner's own words, when he gave them.
+    pub words: String,
+    pub said_no: bool,
+    /// Given in another plan of the project (it holds here because it is for the whole project).
+    pub other_plan: bool,
+}
+
+/// The owner's decisions that hold for this plan: its own and the project-wide ones (newest first).
+pub fn decisions(db: &Db, plan_id: i64) -> Res<Vec<DecisionLine>> {
+    let project = db::plan_project(db, plan_id)?;
+    Ok(db::decisions_of_project(db, &project)?
+        .into_iter()
+        .filter(|g| g.granted_by == "owner" && (g.plan_id == plan_id || g.scope == "project"))
+        .map(|g| DecisionLine {
+            id: g.id,
+            text: g.reminder(),
+            words: g.words.clone(),
+            said_no: g.said_no,
+            other_plan: g.plan_id != plan_id,
+        })
+        .collect())
 }
 
 /// A timeline line as the window shows it.
@@ -347,6 +379,7 @@ pub fn screen(db: &Db, plan_id: i64) -> Res<Screen> {
         run_usd,
         usd,
         last_event,
+        decisions: decisions(db, plan_id)?,
     })
 }
 

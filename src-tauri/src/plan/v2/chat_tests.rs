@@ -148,6 +148,9 @@ fn owner_said(prompt: &str) -> String {
         .split("The owner's reply:\n")
         .nth(1)
         .unwrap_or("")
+        .split("\n\n")
+        .next()
+        .unwrap_or("")
         .trim()
         .to_string()
 }

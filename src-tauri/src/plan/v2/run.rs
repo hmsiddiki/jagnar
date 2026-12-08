@@ -1911,8 +1911,10 @@ impl<'a> Runner<'a> {
             Some(Box::new(judge::ModelJudge::new(tx.clone())))
         };
         let mut gated: Option<String> = None;
+        let watch_db = self.db.clone();
         if let Some(id) = session {
             grants::gate_session(id, gate.clone(), new_judge(&judge_tx));
+            grants::session_watch(id, self.db.clone());
             gated = Some(id.to_string());
         }
         let title = format!("Step {}: {}", step.number, step.title);
@@ -1944,6 +1946,7 @@ impl<'a> Runner<'a> {
                     && gated.is_none()
                 {
                     grants::gate_session(&session.id, gate.clone(), new_judge(&judge_tx));
+                    grants::session_watch(&session.id, watch_db.clone());
                     gated = Some(session.id.clone());
                 }
                 forward(e);
@@ -1980,6 +1983,15 @@ impl<'a> Runner<'a> {
                     "outside_changed",
                     &format!("allowed: writes {p} (outside the project), {kept}"),
                     json!({"path": p, "kept": kept}),
+                )?;
+            }
+            for (grant, reminder) in grants::session_take_followed(id) {
+                // The owner's remembered decision was followed: the timeline says so, with when it was given.
+                self.line(
+                    Some(step.id),
+                    "decision_followed",
+                    &format!("{reminder}, so it was followed"),
+                    json!({"grant": grant}),
                 )?;
             }
             for (what, d) in grants::session_take_refused(id) {

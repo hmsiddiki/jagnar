@@ -24,7 +24,7 @@
 //! No counters anywhere: a reply may be unclear any number of times and is asked again each time.
 
 use super::checks;
-use super::db::{self, Blocker, Decision, NewGrant, Res, Status, Step};
+use super::db::{self, Blocker, Decision, Grant, NewGrant, Res, Status, Step};
 use super::grants;
 use crate::inbox::{BLOCKER_KEY_PREFIX, InboxItem, NewItem};
 use crate::plan::env::RunEnv;
@@ -64,13 +64,21 @@ pub const SCREEN_TOOL: &str = crate::agent::SCREEN_ACT_TOOL;
 /// The words the model's role starts with (tests find the question by them).
 pub const READER_SYSTEM: &str = "You read the owner's reply to a question about a blocked plan step, by its meaning, in \
 any language. Answer with JSON only: {\"meaning\": \"answer\" | \"confirm\" | \"decline\" | \"work\" | \"talk\" | \
-\"unclear\", \"answer\": <the number of the offered answer the reply clearly picks>, \"value\": \"<the owner's own words \
+\"unclear\" | \"forget\", \"scope_quote\": \"...\", \"remember\": \"...\", \"answer\": <the number of the offered answer \
+the reply clearly picks>, \"value\": \"<the owner's own words \
 the answer needs: a note, a choice, a line for the brief>\", \"plainer\": \"<when unclear: one plainer question, in the \
 owner's language>\"}. When a resolution card is waiting, \"confirm\" means the reply clearly agrees to the card, \
 \"decline\" that it clearly says no to it, and \"answer\" that it picks a different offered answer instead. \"work\" \
 means the owner clearly tells Jagnar to go ahead and do the step's work here, in this chat; \"talk\" that the reply is a \
 question or a remark about the blocker that picks no answer and gives no go-ahead. Read it with the chat so far, when \
-there is one. Never guess: when the reply does not clearly say one of these, meaning is \"unclear\".";
+there is one. Never guess: when the reply does not clearly say one of these, meaning is \"unclear\". With no card \
+waiting, a no to the question is meaning \"answer\", never \"decline\": it picks the offered \"no, and don't ask again\" \
+when there is one. Scope: first copy into \"scope_quote\" the reply's own words that name a step, this once, a plan, \
+the project or all plans (\"\" when it names none; \"don't ask again\", \"remember it\" and \"always\" alone name none). \
+Then \"remember\": \"step\", \"plan\" or \"project\" as scope_quote names, \"\" when scope_quote is empty. With no scope \
+named, a yes picks \"grant for the plan\". A grant can never hold beyond the project. When the \
+owner clearly asks to take back (forget, cancel, stop following) one or more of the remembered decisions listed, \
+meaning is \"forget\" with \"forget\": [their numbers in brackets].";
 
 const ITEM_TEXT: usize = 8000;
 
@@ -124,6 +132,11 @@ pub enum Act {
     GrantStep,
     /// grant: a grant row for the whole plan.
     GrantPlan,
+    /// grant: a grant row for every plan of the project (never beyond it), until the owner takes it back.
+    GrantProject,
+    /// grant: the owner says no and asks not to be asked again: a remembered "no" (the plan's, unless he named the
+    /// step or the project); the step runs again without it.
+    Refuse,
     /// grant / owner_action: the owner does it (or did it) himself; noted, the step runs again.
     Myself,
     /// The step is dropped from the plan.
@@ -162,6 +175,8 @@ impl Act {
         match self {
             Act::GrantStep => "grant_step".into(),
             Act::GrantPlan => "grant_plan".into(),
+            Act::GrantProject => "grant_project".into(),
+            Act::Refuse => "refuse".into(),
             Act::Myself => "myself".into(),
             Act::Skip => "skip".into(),
             Act::EnterSecret => "enter_secret".into(),
@@ -187,6 +202,8 @@ impl Act {
         Some(match id {
             "grant_step" => Act::GrantStep,
             "grant_plan" => Act::GrantPlan,
+            "grant_project" => Act::GrantProject,
+            "refuse" => Act::Refuse,
             "myself" => Act::Myself,
             "skip" => Act::Skip,
             "enter_secret" => Act::EnterSecret,
@@ -252,6 +269,8 @@ pub fn answers(kind: &str, detail: &Value) -> Vec<(Act, String)> {
         "grant" => vec![
             a(Act::GrantStep, "grant for this step"),
             a(Act::GrantPlan, "grant for the plan"),
+            a(Act::GrantProject, "grant for the whole project"),
+            a(Act::Refuse, "no, and don't ask again"),
             a(Act::Myself, "I'll do it myself"),
             a(Act::Skip, "skip the step"),
         ],
@@ -809,6 +828,23 @@ pub struct Reader<'a> {
     pub model: &'a str,
 }
 
+/// The check's question: does the reply take back the `named` decision, or answer the question waiting now?
+pub fn take_back_check(b: &Blocker, step: &Step, owner: &str, named: &str) -> String {
+    format!(
+        "The question waiting now:\n{}\n\nAn earlier remembered decision of the owner:\n{named}\n\nThe owner's \
+         reply:\n{owner}\n\nDoes the reply ask to take back (cancel, undo, forget) that earlier decision, or does \
+         it answer the question waiting now (a yes, a no, \"never\", \"don't ask again\", with or without a scope)? \
+         It takes back only when it points at the earlier decision itself (its host, path or what was allowed) and \
+         asks to undo it. Reply with only JSON: \
+         {{\"takes_back\": true}} or {{\"takes_back\": false}}.",
+        question(b, step)
+    )
+}
+
+/// The role of the check that a reply read as a take-back really asks for one.
+pub const TAKE_BACK_SYSTEM: &str = "You check one reading of the owner's reply in a plan run. Judge by meaning, in any \
+language. Reply with only the JSON asked for.";
+
 /// What the model read in a reply.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Meaning {
@@ -818,35 +854,119 @@ pub struct Meaning {
     pub answer: Option<usize>,
     pub value: String,
     pub plainer: String,
+    /// How far the owner said the answer holds: "step", "plan", "project" or "" (not said).
+    pub remember: String,
+    /// The remembered decisions the owner asks to take back (their ids).
+    pub forget: Vec<i64>,
+    /// The owner's own words (set by `read`).
+    pub words: String,
+    /// The reply's words the model copied for the scope.
+    pub quote: String,
+}
+
+impl Meaning {
+    /// The owner's words taken in: a scope whose quote is not in them was not said, and holds for the plan.
+    pub fn of_reply(mut self, reply: &str) -> Meaning {
+        let said = |q: &str| {
+            let norm = |t: &str| {
+                t.to_lowercase()
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            };
+            let q = norm(q.trim_matches(|c: char| c.is_ascii_punctuation() || c == '"'));
+            !q.is_empty() && norm(reply).contains(&q)
+        };
+        if !said(&self.quote) {
+            self.remember.clear();
+        }
+        self.words = reply.trim().to_string();
+        self
+    }
 }
 
 /// The model's answer, read. None when it cannot be read (then the owner is asked again).
 pub fn parse_meaning(answer: &str) -> Option<Meaning> {
     let v = crate::plan::js::json_in(answer)?;
     let meaning = v.get("meaning")?.as_str()?.trim().to_lowercase();
-    if !["answer", "confirm", "decline", "work", "talk", "unclear"].contains(&meaning.as_str()) {
+    if ![
+        "answer", "confirm", "decline", "work", "talk", "unclear", "forget",
+    ]
+    .contains(&meaning.as_str())
+    {
         return None;
     }
     let answer = match &v["answer"] {
         Value::Number(n) => n.as_u64().map(|n| n as usize),
         Value::String(s) => s.trim().parse().ok(),
         _ => None,
+    }
+    .filter(|n| *n > 0);
+    // A scope counts only with the reply's own words for it (the model copies them first).
+    let remember = if text(&v, "scope_quote").is_empty() {
+        String::new()
+    } else {
+        text(&v, "remember").to_lowercase()
+    };
+    let remember = if ["step", "plan", "project"].contains(&remember.as_str()) {
+        remember
+    } else {
+        String::new()
+    };
+    let forget = match &v["forget"] {
+        Value::Array(a) => a
+            .iter()
+            .filter_map(|x| match x {
+                Value::Number(n) => n.as_i64(),
+                Value::String(s) => s.trim().trim_matches(['[', ']']).parse().ok(),
+                _ => None,
+            })
+            .collect(),
+        Value::Number(n) => n.as_i64().into_iter().collect(),
+        _ => Vec::new(),
+    };
+    // A take-back whose number came as the value is that number (with none it is a forget of nothing: asked again).
+    let forget = match text(&v, "value").trim().parse::<i64>() {
+        Ok(n) if meaning == "forget" && forget.is_empty() => vec![n],
+        _ => forget,
     };
     Some(Meaning {
         meaning,
         answer,
         value: text(&v, "value"),
         plainer: text(&v, "plainer"),
+        remember,
+        forget,
+        words: String::new(),
+        quote: text(&v, "scope_quote"),
     })
 }
 
 /// The question the model reads: the blocker, its answers, the card waiting (if any), the chat so far (if any) and the
 /// owner's reply.
 pub fn reader_prompt(b: &Blocker, step: &Step, reply: &str, chat: &str) -> String {
-    let mut p = format!(
-        "The question:\n{}\n\nThe offered answers:\n",
+    reader_prompt_with(b, step, reply, chat, "")
+}
+
+/// As `reader_prompt`, with the project's remembered decisions (`db::decision_lines`) the owner may take back.
+pub fn reader_prompt_with(
+    b: &Blocker,
+    step: &Step,
+    reply: &str,
+    chat: &str,
+    decisions: &str,
+) -> String {
+    let mut p = String::new();
+    if !decisions.trim().is_empty() {
+        p.push_str(&format!(
+            "Earlier decisions of the owner in this project (background, not the question now):\n{}\n\n",
+            decisions.trim()
+        ));
+    }
+    p.push_str(&format!(
+        "The question now:\n{}\n\nThe offered answers:\n",
         question(b, step)
-    );
+    ));
     for (i, (act, w)) in answers(&b.kind, &b.detail).iter().enumerate() {
         let needs = if act.needs_words() {
             " (needs the owner's own words as value)"
@@ -886,6 +1006,38 @@ pub fn reader_prompt(b: &Blocker, step: &Step, reply: &str, chat: &str) -> Strin
         p.push_str(&format!("\nThe chat so far:\n{}\n", chat.trim()));
     }
     p.push_str(&format!("\nThe owner's reply:\n{reply}\n"));
+    if !decisions.trim().is_empty() {
+        p.push_str(
+            "\nThe meaning is \"forget\" (with the earlier decision's number in \"forget\") only when the reply \
+             itself asks to take back, cancel or undo an earlier decision. A yes, a no, \"never\" or \"don't ask \
+             again\" answers the question now.\n",
+        );
+    }
+    let offered = answers(&b.kind, &b.detail);
+    if !card.is_empty() {
+        // A card waits: a plain yes confirms it as it stands (its scope included); only a reply that asks for
+        // something else picks again.
+        p.push_str(
+            "\nA card is waiting: a reply that agrees (yes, ok, do it, in any language) is meaning \"confirm\", with \
+             the card's scope as it stands. Only a reply that asks for a different answer or scope picks again.\n",
+        );
+    } else if offered.iter().any(|(a, _)| *a == Act::GrantProject) {
+        p.push_str(
+            "\nScope: scope_quote is only words that name a step, this once, a plan, the project or all plans (\"in \
+             this project\" names the project, also with \"never\" or \"always\"). Words that only say not to ask \
+             again, or to remember, name no scope: then scope_quote and remember are \"\", and the answer holds for \
+             this plan.",
+        );
+        let at = |act: Act| offered.iter().position(|(a, _)| *a == act).map(|i| i + 1);
+        if let (Some(plan), Some(no)) = (at(Act::GrantPlan), at(Act::Refuse)) {
+            p.push_str(&format!(
+                " A yes that names no scope is answer {plan} (this plan), also when it adds not to ask again; the \
+                 step answer is only for a reply that names this step or this once. A no (in any language) is \
+                 answer {no}, never a grant."
+            ));
+        }
+        p.push('\n');
+    }
     p
 }
 
@@ -947,7 +1099,11 @@ pub fn read(
     chat: &str,
     run_id: Option<&str>,
 ) -> Result<Option<Meaning>, String> {
-    let prompt = reader_prompt(b, step, owner, chat);
+    let decisions = db::plan_project(db, b.plan_id)
+        .and_then(|p| db::decisions_of_project(db, &p))
+        .map(|l| db::decision_lines(&l))
+        .unwrap_or_default();
+    let prompt = reader_prompt_with(b, step, owner, chat, &decisions);
     let title = format!("Runner: reading your reply, step {}", step.number);
     let read = super::handover::ask_small(
         reader.env,
@@ -957,10 +1113,54 @@ pub fn read(
         &title,
         &prompt,
     );
-    let (by, m) = match read {
-        Ok((by, t, _)) => (by, parse_meaning(&t)),
+    let (by, mut m) = match read {
+        Ok((by, t, _)) => (by, parse_meaning(&t).map(|m| m.of_reply(owner))),
         Err(e) => (format!("no model ({e})"), None),
     };
+    // A take-back read beside a question waiting is checked on its own: a "no, don't ask again" to the question now
+    // was read as taking back a like decision (live, 2026-12-08). Answered "it answers the question", the reply is read
+    // again without the decisions, so it cannot be a take-back.
+    if let Some(found) = m
+        .as_ref()
+        .filter(|m| m.meaning == "forget" && !m.forget.is_empty())
+    {
+        let named = decisions
+            .lines()
+            .filter(|l| {
+                found
+                    .forget
+                    .iter()
+                    .any(|id| l.starts_with(&format!("[{id}]")))
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let check = take_back_check(b, step, owner, &named);
+        let answers_now = super::handover::ask_small(
+            reader.env,
+            reader.setup,
+            reader.model,
+            TAKE_BACK_SYSTEM,
+            &title,
+            &check,
+        )
+        .ok()
+        .and_then(|(_, t, _)| crate::plan::js::json_in(&t))
+        .is_some_and(|v| v["takes_back"] == false);
+        if answers_now {
+            let again = reader_prompt_with(b, step, owner, chat, "");
+            m = super::handover::ask_small(
+                reader.env,
+                reader.setup,
+                reader.model,
+                READER_SYSTEM,
+                &title,
+                &again,
+            )
+            .ok()
+            .and_then(|(_, t, _)| parse_meaning(&t))
+            .map(|m| m.of_reply(owner));
+        }
+    }
     let said = match &m {
         Some(m) => format!(
             "{}{}",
@@ -986,6 +1186,21 @@ pub fn read(
     Ok(m)
 }
 
+/// The offered answer a reading picks (from 1). A grant for the whole project needs the reply to name the project: with
+/// no scope in the owner's words it is the plan's (the default), so a project-wide yes is never read into "don't ask
+/// again".
+pub fn picked(m: &Meaning, offered: &[(Act, String)]) -> Option<usize> {
+    let n = m.answer?;
+    let act = &offered.get(n.checked_sub(1)?)?.0;
+    if *act == Act::GrantProject
+        && m.remember.is_empty()
+        && let Some(i) = offered.iter().position(|(a, _)| *a == Act::GrantPlan)
+    {
+        return Some(i + 1);
+    }
+    Some(n)
+}
+
 /// What a reply read as an answer, a confirm or a decline does to the blocker; anything else (unclear, nothing read,
 /// talk or work with no chat to take them) is asked again plainer, and nothing changes.
 pub fn act_on(
@@ -1001,6 +1216,21 @@ pub fn act_on(
     };
     match m.meaning.as_str() {
         "confirm" if card => confirm(db, inbox, b.id, run_id),
+        // A no to the question itself (no card waiting) that names an answer is that answer.
+        "decline" if !card && m.answer.is_some() => {
+            let n = picked(&m, &answers(&b.kind, &b.detail)).unwrap_or(1);
+            choose_with(
+                db,
+                inbox,
+                b.id,
+                n.saturating_sub(1),
+                &m.value,
+                run_id,
+                &m.remember,
+                &m.words,
+            )
+            .or_else(|_| Ok(Reply::Ask(ask_again(b, &m.plainer, card))))
+        }
         "decline" if card => {
             db::blocker_set_pending(db, b.id, &Value::Null).map_err(|e| e.to_string())?;
             let b = db::blocker_get(db, b.id).map_err(|e| e.to_string())?;
@@ -1010,9 +1240,19 @@ pub fn act_on(
                 ask_again(&b, "", false)
             )))
         }
-        "answer" => match m.answer {
-            Some(n) if n >= 1 => choose(db, inbox, b.id, n - 1, &m.value, run_id)
-                .or_else(|_| Ok(Reply::Ask(ask_again(b, &m.plainer, card)))),
+        "forget" if !m.forget.is_empty() => forget_card(db, inbox, b, &m.forget, &m.words),
+        "answer" => match picked(&m, &answers(&b.kind, &b.detail)) {
+            Some(n) if n >= 1 => choose_with(
+                db,
+                inbox,
+                b.id,
+                n - 1,
+                &m.value,
+                run_id,
+                &m.remember,
+                &m.words,
+            )
+            .or_else(|_| Ok(Reply::Ask(ask_again(b, &m.plainer, card)))),
             _ => Ok(Reply::Ask(ask_again(b, &m.plainer, card))),
         },
         _ => Ok(Reply::Ask(ask_again(b, &m.plainer, card))),
@@ -1030,15 +1270,46 @@ pub fn choose(
     value: &str,
     run_id: Option<&str>,
 ) -> Result<Reply, String> {
+    choose_with(db, inbox, blocker_id, index, value, run_id, "", "")
+}
+
+/// As `choose`, with how far the owner said the answer holds (`remember`: "step", "plan", "project" or "") and his own
+/// words, kept with a remembered decision. A grant answer takes the scope he named; a "no" keeps it.
+#[allow(clippy::too_many_arguments)]
+pub fn choose_with(
+    db: &Db,
+    inbox: &dyn Inbox,
+    blocker_id: i64,
+    index: usize,
+    value: &str,
+    run_id: Option<&str>,
+    remember: &str,
+    owner_words: &str,
+) -> Result<Reply, String> {
     let (b, step) = open_blocker(db, blocker_id)?;
     let offered = answers(&b.kind, &b.detail);
-    let Some((act, words)) = offered.get(index).cloned() else {
+    let Some((mut act, mut words)) = offered.get(index).cloned() else {
         return Err(format!(
             "Blocker {} offers {} answers.",
             b.id,
             offered.len()
         ));
     };
+    if matches!(act, Act::GrantStep | Act::GrantPlan | Act::GrantProject) {
+        let named = match remember {
+            "step" => Some(Act::GrantStep),
+            "plan" => Some(Act::GrantPlan),
+            "project" => Some(Act::GrantProject),
+            _ => None,
+        };
+        if let Some(n) = named
+            && let Some((a, w)) = offered.iter().find(|(a, _)| *a == n)
+        {
+            act = a.clone();
+            words = w.clone();
+        }
+    }
+    let scope = if act == Act::Refuse { remember } else { "" };
     let value = value.trim();
     if act == Act::EnterSecret {
         return Ok(Reply::Ask(format!(
@@ -1063,11 +1334,12 @@ pub fn choose(
         resolve(db, inbox, &b, &step, &words, &done, run_id)?;
         return Ok(Reply::Resolved(done));
     }
-    let card = card(db, &b, &step, &act, value).map_err(|e| e.to_string())?;
+    let card = card_with(db, &b, &step, &act, value, scope).map_err(|e| e.to_string())?;
     db::blocker_set_pending(
         db,
         b.id,
-        &json!({"act": act.id(), "answer": words, "value": value, "card": card}),
+        &json!({"act": act.id(), "answer": words, "value": value, "card": card, "scope": scope,
+            "words": owner_words.trim()}),
     )
     .map_err(|e| e.to_string())?;
     let b = db::blocker_get(db, b.id).map_err(|e| e.to_string())?;
@@ -1077,6 +1349,26 @@ pub fn choose(
 
 /// The resolution card: the exact change in plain words, ending with "Confirm?".
 pub fn card(db: &Db, b: &Blocker, step: &Step, act: &Act, value: &str) -> Res<String> {
+    card_with(db, b, step, act, value, "")
+}
+
+/// Where a remembered "no" holds, in words.
+fn scope_words(scope: &str, step: &Step) -> String {
+    match scope {
+        "step" => format!("step {} only", step.number),
+        "project" => "every plan of this project".into(),
+        _ => "this plan".into(),
+    }
+}
+
+fn card_with(
+    db: &Db,
+    b: &Blocker,
+    step: &Step,
+    act: &Act,
+    value: &str,
+    scope: &str,
+) -> Res<String> {
     let n = &step.number;
     let again = format!("and run step {n} again");
     let body = match act {
@@ -1087,6 +1379,15 @@ pub fn card(db: &Db, b: &Blocker, step: &Step, act: &Act, value: &str) -> Res<St
         Act::GrantPlan => format!(
             "I'll add a grant to {} for the whole plan, {again}.",
             grant_words(&b.detail)
+        ),
+        Act::GrantProject => format!(
+            "I'll add a grant to {} for every plan of this project (it holds until you take it back), {again}.",
+            grant_words(&b.detail)
+        ),
+        Act::Refuse => format!(
+            "I'll remember your no to {} for {}: it is not asked again and the step does without it, {again}.",
+            grant_words(&b.detail),
+            scope_words(scope, step)
         ),
         Act::Myself => format!(
             "You do this yourself: {}. I'll note that you did it {again}.",
@@ -1217,12 +1518,20 @@ pub fn confirm(
     run_id: Option<&str>,
 ) -> Result<Reply, String> {
     let (b, step) = open_blocker(db, blocker_id)?;
+    if b.pending["act"].as_str() == Some(FORGET_ACT) {
+        return forget_confirmed(db, inbox, &b, &step, run_id);
+    }
     let Some(act) = b.pending["act"].as_str().and_then(Act::from_id) else {
         return Ok(Reply::Ask(ask_again(&b, "", false)));
     };
     let value = text(&b.pending, "value");
     let answer = text(&b.pending, "answer");
-    let done = apply(db, &b, &step, &act, &value, run_id).map_err(|e| e.to_string())?;
+    let remembered = Remembered {
+        scope: text(&b.pending, "scope"),
+        words: text(&b.pending, "words"),
+    };
+    let done =
+        apply_with(db, &b, &step, &act, &value, run_id, &remembered).map_err(|e| e.to_string())?;
     if act == Act::OnScreen {
         // The go-ahead is given, the question is not settled yet: the blocker stays open (its item without the card)
         // until the chat's attempt settles it.
@@ -1281,6 +1590,111 @@ pub fn worked_in_chat(
     })
 }
 
+/// The pending act of a card that takes remembered decisions back.
+const FORGET_ACT: &str = "forget";
+
+/// The owner asked, in the blocker's chat, to take remembered decisions back: a card naming them, waiting for his
+/// confirm. Numbers that are not this project's decisions are left out; none left is asked again.
+fn forget_card(
+    db: &Db,
+    inbox: &dyn Inbox,
+    b: &Blocker,
+    ids: &[i64],
+    owner_words: &str,
+) -> Result<Reply, String> {
+    let project = db::plan_project(db, b.plan_id).map_err(|e| e.to_string())?;
+    let all = db::decisions_of_project(db, &project).map_err(|e| e.to_string())?;
+    let found: Vec<&Grant> = all.iter().filter(|g| ids.contains(&g.id)).collect();
+    if found.is_empty() {
+        return Ok(Reply::Ask(format!(
+            "I could not find that decision among this project's remembered ones. Which one should I take back? {}",
+            db::decision_lines(&all)
+        )));
+    }
+    let card = format!(
+        "I'll take back: {}. From now on it is asked again. Confirm?",
+        found
+            .iter()
+            .map(|g| g.reminder())
+            .collect::<Vec<_>>()
+            .join("; ")
+    );
+    let ids: Vec<i64> = found.iter().map(|g| g.id).collect();
+    db::blocker_set_pending(
+        db,
+        b.id,
+        &json!({"act": FORGET_ACT, "ids": ids, "card": card, "words": owner_words.trim()}),
+    )
+    .map_err(|e| e.to_string())?;
+    let b = db::blocker_get(db, b.id).map_err(|e| e.to_string())?;
+    put_item(db, inbox, &b)?;
+    Ok(Reply::Card(card))
+}
+
+/// The owner confirmed taking decisions back: they no longer hold anywhere (running steps too); the blocker's own
+/// question stays open.
+fn forget_confirmed(
+    db: &Db,
+    inbox: &dyn Inbox,
+    b: &Blocker,
+    step: &Step,
+    run_id: Option<&str>,
+) -> Result<Reply, String> {
+    let project = db::plan_project(db, b.plan_id).map_err(|e| e.to_string())?;
+    let words = text(&b.pending, "words");
+    let ids: Vec<i64> = b.pending["ids"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|x| x.as_i64()).collect())
+        .unwrap_or_default();
+    let mut gone = Vec::new();
+    for id in ids {
+        if let Some(g) = take_back(db, &project, b.plan_id, run_id, Some(step.id), id, &words)
+            .map_err(|e| e.to_string())?
+        {
+            gone.push(g.reminder());
+        }
+    }
+    db::blocker_set_pending(db, b.id, &Value::Null).map_err(|e| e.to_string())?;
+    let open = db::blocker_get(db, b.id).map_err(|e| e.to_string())?;
+    put_item(db, inbox, &open)?;
+    Ok(Reply::Declined(format!(
+        "Taken back: {}. {}",
+        gone.join("; "),
+        ask_again(&open, "", false)
+    )))
+}
+
+/// Takes one remembered decision back for good (the owner confirmed in words): revoked in the database, dropped from
+/// every running session's gate, and a timeline line on the plan. Shared by every chat of the project.
+pub fn take_back(
+    db: &Db,
+    project_id: &str,
+    plan_id: i64,
+    run_id: Option<&str>,
+    step_id: Option<i64>,
+    id: i64,
+    words: &str,
+) -> Res<Option<Grant>> {
+    let Some(g) = db::decision_revoke(db, project_id, id, words)? else {
+        return Ok(None);
+    };
+    grants::session_drop_grant(id);
+    db::timeline_add(
+        db,
+        plan_id,
+        run_id,
+        step_id,
+        "owner",
+        TAKEN_BACK_EVENT,
+        &format!("the owner took back: {}", g.reminder()),
+        &json!({"grant": id, "words": words}),
+    )?;
+    Ok(Some(g))
+}
+
+/// The timeline event of a remembered decision taken back.
+pub const TAKEN_BACK_EVENT: &str = "decision_taken_back";
+
 fn note(db: &Db, step: &Step, text: &str) -> Res<()> {
     db::fact_add(
         db,
@@ -1300,18 +1714,33 @@ fn apply(
     step: &Step,
     act: &Act,
     value: &str,
+    run_id: Option<&str>,
+) -> Res<Vec<String>> {
+    apply_with(db, b, step, act, value, run_id, &Remembered::default())
+}
+
+/// How far a confirmed answer holds and the owner's words, kept with the decision.
+#[derive(Default)]
+struct Remembered {
+    scope: String,
+    words: String,
+}
+
+fn apply_with(
+    db: &Db,
+    b: &Blocker,
+    step: &Step,
+    act: &Act,
+    value: &str,
     _run_id: Option<&str>,
+    rem: &Remembered,
 ) -> Res<Vec<String>> {
     let mut done = Vec::new();
     match act {
-        Act::GrantStep | Act::GrantPlan => {
-            let for_step = if *act == Act::GrantStep {
-                Some(step.id)
-            } else {
-                None
-            };
+        Act::Refuse => {
             let target = grant_target(&b.detail);
-            let g = db::grant_add(
+            let for_step = (rem.scope == "step").then_some(step.id);
+            let g = db::grant_remember(
                 db,
                 b.plan_id,
                 &NewGrant {
@@ -1322,6 +1751,55 @@ fn apply(
                     granted_by: "owner",
                     why: &b.need,
                 },
+                &rem.scope,
+                true,
+                &rem.words,
+            )?;
+            // A session still at work on the step is refused at once.
+            if let Some(a) = db::attempts(db, step.id)?
+                .into_iter()
+                .rev()
+                .find(|a| !a.session_id.is_empty())
+            {
+                grants::session_add_denial(&a.session_id, g.clone());
+            }
+            note(
+                db,
+                step,
+                &format!(
+                    "The owner said no to {} and asked not to be asked again ({}). Do the step without it; do not ask \
+                     for it with grant_request.",
+                    grant_words(&b.detail),
+                    g.reminder()
+                ),
+            )?;
+            done.push(format!("decision {}: {}", g.id, g.reminder()));
+        }
+        Act::GrantStep | Act::GrantPlan | Act::GrantProject => {
+            let for_step = if *act == Act::GrantStep {
+                Some(step.id)
+            } else {
+                None
+            };
+            let target = grant_target(&b.detail);
+            let g = db::grant_remember(
+                db,
+                b.plan_id,
+                &NewGrant {
+                    step_id: for_step,
+                    target_kind: &text(&b.detail, "target_kind"),
+                    target: &target,
+                    action: &text(&b.detail, "action"),
+                    granted_by: "owner",
+                    why: &b.need,
+                },
+                if *act == Act::GrantProject {
+                    "project"
+                } else {
+                    ""
+                },
+                false,
+                &rem.words,
             )?;
             // A session still at work on the step sees the grant at once.
             if let Some(a) = db::attempts(db, step.id)?
@@ -1333,6 +1811,8 @@ fn apply(
             }
             let scope = if for_step.is_some() {
                 format!("step {}", step.number)
+            } else if *act == Act::GrantProject {
+                "every plan of this project".into()
             } else {
                 "the plan".into()
             };

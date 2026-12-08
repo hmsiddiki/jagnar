@@ -54,6 +54,18 @@ export interface RunScreen {
   runUsd: number;
   usd: number;
   lastEvent: number;
+  /** The owner's remembered decisions that hold for this plan (newest first; missing from an older core). */
+  decisions?: DecisionLine[];
+}
+
+/** A remembered owner decision: a grant or a "no" the runner follows until the owner takes it back. */
+export interface DecisionLine {
+  id: number;
+  text: string;
+  words: string;
+  saidNo: boolean;
+  /** Given in another plan of the project, for the whole project. */
+  otherPlan: boolean;
 }
 
 export interface TimelineLine {

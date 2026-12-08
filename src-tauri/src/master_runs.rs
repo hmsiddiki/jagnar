@@ -702,6 +702,30 @@ impl Master {
                 let screen = screen::screen(&self.db, plan.id).map_err(|e| e.to_string())?;
                 Ok(json!({"plan": true, "screen": screen}))
             }
+            // A remembered owner decision taken back on the run screen (the owner confirmed it there): it holds no
+            // longer, also in a step at work.
+            "plan_run_v2_forget" => {
+                use crate::plan::v2::{blockers, db as v2db};
+                let Some(plan) =
+                    v2db::plan_find(&self.db, &pid, &s(args, "file")).map_err(|e| e.to_string())?
+                else {
+                    return Err("This plan is not a v2 plan.".into());
+                };
+                let id = args["id"].as_i64().ok_or("Name the decision (id).")?;
+                let project = v2db::plan_project(&self.db, plan.id).map_err(|e| e.to_string())?;
+                let g = blockers::take_back(
+                    &self.db,
+                    &project,
+                    plan.id,
+                    None,
+                    None,
+                    id,
+                    "taken back on the run screen",
+                )
+                .map_err(|e| e.to_string())?
+                .ok_or("That decision is not in force in this project.")?;
+                Ok(json!({"takenBack": g.reminder()}))
+            }
             "plan_run_v2_timeline" => {
                 use crate::plan::v2::{db as v2db, screen};
                 let Some(plan) =

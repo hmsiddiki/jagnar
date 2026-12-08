@@ -152,6 +152,9 @@ fn owner_said(prompt: &str) -> String {
         .split("The owner's reply:\n")
         .nth(1)
         .unwrap_or("")
+        .split("\n\n")
+        .next()
+        .unwrap_or("")
         .trim()
         .to_string()
 }
@@ -181,6 +184,8 @@ fn v6_one_item_per_open_blocker_removed_at_once_when_it_is_resolved() {
         vec![
             "grant for this step",
             "grant for the plan",
+            "grant for the whole project",
+            "no, and don't ask again",
             "I'll do it myself",
             "skip the step"
         ]
@@ -477,7 +482,7 @@ fn a_different_answer_while_a_card_waits_makes_a_new_card() {
     let s = add_step(&w, "3");
     let b = grant_blocker(&w, &s);
     choose(&w.db, &w.db, b.id, 0, "", Some(RUN)).unwrap();
-    model(&w, |_| Some(r#"{"meaning": "answer", "answer": 4}"#.into()));
+    model(&w, |_| Some(r#"{"meaning": "answer", "answer": 6}"#.into()));
     let r = reply(
         &w.db,
         &w.db,
@@ -1374,3 +1379,6 @@ fn copies_from_earlier_runs_become_one_question_and_a_waiting_answer_reaches_the
     );
     assert_eq!(items(&w.db).len(), 1);
 }
+
+#[path = "decisions_tests.rs"]
+mod decisions;

@@ -45,7 +45,9 @@
   let now = $state(Date.now() / 1000);
   let polling = $derived(running || live(screen));
   let shown = $derived(
-    isV2 && screen !== null && (screen.run !== null || screen.waiting.length > 0 || lines.length > 0),
+    isV2 &&
+      screen !== null &&
+      (screen.run !== null || screen.waiting.length > 0 || lines.length > 0 || (screen.decisions?.length ?? 0) > 0),
   );
   let parts = $derived(groups(lines, screen?.run?.id ?? null));
 
@@ -71,6 +73,21 @@
       isV2 = false;
       screen = null;
     }
+  }
+
+  /** The decision whose "take back" waits for the owner's yes, and what the last take-back said. */
+  let asking = $state<number | null>(null);
+  let forgetSaid = $state("");
+
+  async function forget(id: number) {
+    asking = null;
+    try {
+      const r = await api.planRun.v2Forget(project.id, file, id);
+      forgetSaid = `Taken back: ${r.takenBack}. The runner asks again next time.`;
+    } catch (e) {
+      forgetSaid = String(e);
+    }
+    await refresh(false);
   }
 
   $effect(() => {
@@ -124,6 +141,29 @@
         <p class="hint">Nothing.</p>
       {/if}
     </section>
+
+    {#if screen.decisions?.length}
+      <section>
+        <h4>Your remembered decisions</h4>
+        <p class="hint">The runner follows these without asking; take one back and it asks again.</p>
+        {#each screen.decisions as d (d.id)}
+          <div class="decision" class:no={d.saidNo}>
+            <div>
+              {d.text}{#if d.otherPlan}<span class="hint"> · given in another plan</span>{/if}
+            </div>
+            {#if d.words}<div class="hint">Your words: "{d.words}"</div>{/if}
+            {#if asking === d.id}
+              <span class="hint">Take this back?</span>
+              <button type="button" class="answer" onclick={() => void forget(d.id)}>Yes, take it back</button>
+              <button type="button" class="plain" onclick={() => (asking = null)}>No</button>
+            {:else}
+              <button type="button" class="plain" onclick={() => (asking = d.id)}>Take back</button>
+            {/if}
+          </div>
+        {/each}
+        {#if forgetSaid}<p class="hint">{forgetSaid}</p>{/if}
+      </section>
+    {/if}
 
     {#if screen.spend.length}
       <section>
@@ -190,6 +230,23 @@
     border-radius: 6px;
     background: var(--qx-accent);
     color: #fff;
+    font: inherit;
+    cursor: pointer;
+  }
+  .decision {
+    padding: var(--qx-space-2) 0;
+    border-top: 1px solid var(--qx-border);
+  }
+  .decision.no > div:first-child {
+    color: var(--qx-text-secondary);
+  }
+  .plain {
+    margin-top: var(--qx-space-1);
+    padding: 3px 10px;
+    border: 1px solid var(--qx-border);
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
     font: inherit;
     cursor: pointer;
   }

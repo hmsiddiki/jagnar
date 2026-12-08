@@ -1170,6 +1170,7 @@ pub fn declined_grant(
                 action: i.body["action"].as_str().unwrap_or_default().to_string(),
                 granted_by: "owner".into(),
                 why: String::new(),
+                ..Default::default()
             }
         })
         .collect();
