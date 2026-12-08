@@ -938,7 +938,10 @@ impl<'a> Runner<'a> {
         let mut rejected_seen: Vec<String> = Vec::new();
         let mut handled_diagnosis = 0i64;
         loop {
-            // Paused between two turns of the step (it was going back for another round): it waits here.
+            // Paused or stopped between two turns of the step (it was going back for another round): it ends here.
+            if session.is_some() && self.stop_asked() {
+                return self.stopped_in(step);
+            }
             if session.is_some() && self.controls.pausing() {
                 return self.paused_in(step);
             }
@@ -987,14 +990,7 @@ impl<'a> Runner<'a> {
             self.open_session = session.clone();
             if t.outcome == TurnOutcome::Stopped && self.stop_asked() {
                 db::attempt_finish(&self.db, attempt.id, "stopped", checks_before, "", cost)?;
-                db::step_set_status(&self.db, step.id, Status::Open)?;
-                self.line(
-                    Some(step.id),
-                    "step_stopped",
-                    &format!("step {}: the owner stopped the run", step.number),
-                    json!({}),
-                )?;
-                return Ok(Worked::Stopped);
+                return self.stopped_in(step);
             }
             if t.outcome == TurnOutcome::Stopped && self.controls.pausing() {
                 db::attempt_finish(&self.db, attempt.id, "paused", checks_before, "", cost)?;
@@ -1045,6 +1041,11 @@ impl<'a> Runner<'a> {
             if !ready && self.controls.pausing() {
                 db::attempt_finish(&self.db, attempt.id, "paused", checks_before, "", cost)?;
                 return self.paused_in(step);
+            }
+            // Stopped in this turn and its agent did as told (the turn ended, not cut off): no checks, no next round.
+            if !ready && self.stop_asked() {
+                db::attempt_finish(&self.db, attempt.id, "stopped", checks_before, "", cost)?;
+                return self.stopped_in(step);
             }
             if blocked || (!ready && open_blocker.is_some()) {
                 db::attempt_finish(&self.db, attempt.id, "blocked", checks_before, "", cost)?;
@@ -1383,6 +1384,10 @@ impl<'a> Runner<'a> {
                 &judged.fingerprint,
                 cost,
             )?;
+            // Stopped while the step was checked: it is not sent back, handed over or given to the doctor.
+            if self.stop_asked() {
+                return self.stopped_in(step);
+            }
             if !judged.moving {
                 if stage != Stage::First {
                     // Fresh eyes stopped moving too, or the doctor's last approach did: the doctor (again), in a new
@@ -1672,6 +1677,17 @@ impl<'a> Runner<'a> {
             )),
             cost,
         ))
+    }
+
+    fn stopped_in(&mut self, step: &Step) -> Res<Worked> {
+        db::step_set_status(&self.db, step.id, Status::Open)?;
+        self.line(
+            Some(step.id),
+            "step_stopped",
+            &format!("step {}: the owner stopped the run", step.number),
+            json!({}),
+        )?;
+        Ok(Worked::Stopped)
     }
 
     fn paused_in(&mut self, step: &Step) -> Res<Worked> {

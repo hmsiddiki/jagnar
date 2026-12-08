@@ -751,6 +751,47 @@ fn v2_an_owner_pause_holds_a_step_before_it_goes_back_for_another_round() {
     assert_eq!(db::step_get(&w.db, s1.id).unwrap().status, Status::Open);
 }
 
+/// STABLE-FLOWS 0.1.86 (Mac): Stop pressed while the runner checked a step: the step was still sent back for another
+/// round (a "sent back" line and a new turn asked) before the run stopped.
+#[test]
+fn v2_an_owner_stop_while_a_step_is_checked_sends_it_back_for_no_next_round() {
+    let w = world();
+    let s1 = add_step(&w, "1", &[], "done");
+    db::check_add(
+        &w.db,
+        w.plan,
+        Some(s1.id),
+        "command",
+        &json!({"command": "sleep 1; false"}),
+    )
+    .unwrap();
+    let c = Arc::new(Controls::default());
+    let during = c.clone();
+    agent(&w, move |step, call, root, t| {
+        work_file(step, call, root, t);
+        let c = during.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            c.stop();
+        });
+    });
+    let report = run_as(&w, "run-stop-checking", &c, |_| {});
+    assert_eq!(report.status, "stopped", "{report:?}");
+    assert_eq!(
+        db::attempts(&w.db, s1.id).unwrap().len(),
+        1,
+        "no next round"
+    );
+    let events: Vec<String> = db::timeline(&w.db, w.plan, 0)
+        .unwrap()
+        .into_iter()
+        .map(|e| e.event)
+        .collect();
+    assert!(!events.iter().any(|x| x == "sent_back"), "{events:?}");
+    assert!(events.iter().any(|x| x == "step_stopped"), "{events:?}");
+    assert_eq!(db::step_get(&w.db, s1.id).unwrap().status, Status::Open);
+}
+
 #[test]
 fn v2_waits_end_when_the_owner_stops_or_pauses_and_a_wait_without_either_runs_to_its_moment() {
     let w = world();
