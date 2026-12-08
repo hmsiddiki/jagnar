@@ -298,10 +298,10 @@
       <p class="error small">The backups could not be listed: {info.listError}</p>
       {#if info.listDeniedByMac}
         <p class="small">
-          macOS keeps Jagnar Master out of this folder, so its backups cannot be listed, restored or cleared (the last 7
-          are kept only when they can be listed). To let it in: in System Settings, Privacy &amp; Security, Files and
-          Folders, find Jagnar Master and turn on "Documents Folder", then press "Check again". Or choose a folder
-          outside Documents above.
+          macOS keeps Jagnar out of this folder, so its backups cannot be listed, restored or cleared (the last 7 are
+          kept only when they can be listed). To let it in: in System Settings, Privacy &amp; Security, Files and
+          Folders, open Jagnar (it may be listed twice: the one whose Documents Folder is off) and turn Documents Folder
+          on, then press "Check again". Or choose a folder outside Documents above.
         </p>
         <div class="row">
           <button type="button" class="btn" onclick={openFilesPage}>Open Files and Folders</button>
