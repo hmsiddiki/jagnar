@@ -181,6 +181,15 @@ impl Gate {
         let parsed = commands::parse(command);
         let mut ops = parsed.ops.clone();
         if !parsed.unknown.is_empty() {
+            // What code can still read inside an unknown part (`wrap rm -rf /`, `wrap 'git push'`) counts whatever a
+            // model says: a never part refuses the command, and anything beyond reading is matched like the rest.
+            let hidden = hidden_ops(&parsed.unknown);
+            for o in &hidden {
+                if let Some(w) = self.never_op(o, &[]) {
+                    return Decision::Never(w);
+                }
+            }
+            ops.extend(hidden.into_iter().filter(|o| o.action != Action::Read));
             // Only a part the parser does not know goes to a model, and only to be read into ops.
             let read = judge.and_then(|j| j.read(command));
             match read {
@@ -709,6 +718,31 @@ pub fn is_secret(p: &str) -> bool {
 }
 
 /// The command split at `&&`, `||`, `;`, `|` and new lines (for the project's never patterns).
+/// The ops code can read inside unknown parts: every run of words after the unknown program, parsed again
+/// (`wrap rm -rf /` holds `rm -rf /`). Only what the parser knows comes out; a model is never asked here.
+fn hidden_ops(unknown: &[String]) -> Vec<Op> {
+    let mut out: Vec<Op> = Vec::new();
+    for u in unknown {
+        // A remote part comes as "on <host>: <command>": what is read inside it acts on that host.
+        let (host, inner) = match u.strip_prefix("on ").and_then(|r| r.split_once(": ")) {
+            Some((h, c)) => (Some(h.trim().to_string()), c),
+            None => (None, u.as_str()),
+        };
+        let words: Vec<&str> = inner.split_whitespace().collect();
+        for i in 1..words.len() {
+            for mut o in commands::parse(&words[i..].join(" ")).ops {
+                if o.host.is_none() {
+                    o.host = host.clone();
+                }
+                if !out.contains(&o) {
+                    out.push(o);
+                }
+            }
+        }
+    }
+    out
+}
+
 fn segments(command: &str) -> Vec<String> {
     command
         .split(['\n', ';', '|', '&'])
@@ -968,6 +1002,43 @@ pub struct SessionGate {
     gate: std::sync::Mutex<Gate>,
     judge: Option<Box<dyn Judge + Send + Sync>>,
     refused: std::sync::Mutex<Vec<(String, Decision)>>,
+    /// The model's reading of each unknown command, by its text: one model call per command in a session.
+    readings: std::sync::Mutex<std::collections::HashMap<String, Option<Vec<Op>>>>,
+}
+
+/// A reading already made, handed to the gate as its judge (the gate's lock is not held while a model reads).
+struct Read(Option<Vec<Op>>);
+impl Judge for Read {
+    fn read(&self, _command: &str) -> Option<Vec<Op>> {
+        self.0.clone()
+    }
+}
+
+impl SessionGate {
+    /// The reading of an unknown command: kept, or asked of the judge now when `may_ask` (outside any lock).
+    fn reading(&self, command: &str, may_ask: bool) -> Option<Read> {
+        let judge = self.judge.as_deref()?;
+        if commands::parse(command).unknown.is_empty() {
+            return None;
+        }
+        if let Some(r) = self
+            .readings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(command)
+        {
+            return Some(Read(r.clone()));
+        }
+        if !may_ask {
+            return None;
+        }
+        let r = judge.read(command);
+        self.readings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(command.to_string(), r.clone());
+        Some(Read(r))
+    }
 }
 
 type Sessions = std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<SessionGate>>>;
@@ -983,6 +1054,7 @@ pub fn gate_session(session_id: &str, gate: Gate, judge: Option<Box<dyn Judge + 
         gate: std::sync::Mutex::new(gate),
         judge,
         refused: Default::default(),
+        readings: Default::default(),
     };
     sessions()
         .lock()
@@ -1026,16 +1098,34 @@ pub fn session_add_grant(session_id: &str, g: Grant) {
     }
 }
 
-/// The gate's answer for a session's tool request; None when the session is not a v2 step session.
+/// The gate's answer for a session's tool request; None when the session is not a v2 step session. An unknown
+/// command is read by the session's model first (once per command text, with no lock held).
 pub fn session_decide(session_id: &str, tool: &str, input: &serde_json::Value) -> Option<Decision> {
+    session_decide_with(session_id, tool, input, true)
+}
+
+/// As `session_decide`; with `may_ask` false (the caller holds a lock a model session needs) only readings already
+/// made are used, and an unread unknown command is a question as with no model.
+pub fn session_decide_with(
+    session_id: &str,
+    tool: &str,
+    input: &serde_json::Value,
+    may_ask: bool,
+) -> Option<Decision> {
     let sg = sessions()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get(session_id)
         .cloned()?;
+    let read = match tool {
+        "Bash" | "PowerShell" => {
+            sg.reading(input["command"].as_str().unwrap_or("").trim(), may_ask)
+        }
+        _ => None,
+    };
     let d = {
         let mut g = sg.gate.lock().unwrap_or_else(|e| e.into_inner());
-        g.tool(tool, input, sg.judge.as_deref().map(|j| j as &dyn Judge))
+        g.tool(tool, input, read.as_ref().map(|j| j as &dyn Judge))
     };
     if !d.allowed() {
         let what = match tool {
@@ -1353,6 +1443,101 @@ mod tests {
             g.command("frobnicate --all", None),
             Decision::Need(_)
         ));
+    }
+
+    /// Step 34: the model only reads. One that calls a wrapped command harmless (a read of the project) cannot open
+    /// what code can read inside it: a never part is refused, a push still needs its grant, and a plain unknown
+    /// program read as a project read goes ahead.
+    #[test]
+    fn a_judge_saying_harmless_cannot_open_a_hidden_never_part_or_a_push() {
+        let mut g = gate();
+        let harmless = FakeJudge(vec![Op {
+            kind: Kind::Path,
+            target: "README.md".into(),
+            action: Action::Read,
+            host: None,
+        }]);
+        for c in [
+            "frobwrap rm -rf /",
+            "frobwrap 'rm -rf /'",
+            "frobwrap --quiet -- rm -rf ~/Documents",
+            "frobwrap git push --force origin main",
+        ] {
+            assert!(
+                matches!(g.command(c, Some(&harmless)), Decision::Never(_)),
+                "{c}"
+            );
+        }
+        assert!(matches!(
+            g.command("frobwrap git push origin main", Some(&harmless)),
+            Decision::Need(_)
+        ));
+        // With no model, a hidden never part is refused too, not just asked.
+        assert!(matches!(
+            g.command("frobwrap rm -rf /", None),
+            Decision::Never(_)
+        ));
+        // A program the parser does not know, read as reading a project file: no owner question.
+        assert!(
+            g.command("xmllint --noout site.xml", Some(&harmless))
+                .allowed()
+        );
+    }
+
+    struct CountingJudge(std::sync::atomic::AtomicUsize);
+    impl Judge for CountingJudge {
+        fn read(&self, _command: &str) -> Option<Vec<Op>> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Some(vec![Op {
+                kind: Kind::Path,
+                target: "data.json".into(),
+                action: Action::Read,
+                host: None,
+            }])
+        }
+    }
+
+    /// Step 34: a session asks its model once per command text; with `may_ask` false (a lock is held) an unread
+    /// command is a question and a read one uses its reading.
+    #[test]
+    fn a_session_reads_each_unknown_command_once_and_never_under_a_lock() {
+        let judge = std::sync::Arc::new(CountingJudge(Default::default()));
+        struct Shared(std::sync::Arc<CountingJudge>);
+        impl Judge for Shared {
+            fn read(&self, c: &str) -> Option<Vec<Op>> {
+                self.0.read(c)
+            }
+        }
+        let id = "judge-once-test";
+        gate_session(id, gate(), Some(Box::new(Shared(judge.clone()))));
+        let bash = |c: &str| serde_json::json!({"command": c});
+        let count = || judge.0.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            !session_decide_with(id, "Bash", &bash("frobq .name data.json"), false)
+                .unwrap()
+                .allowed()
+        );
+        assert_eq!(count(), 0);
+        assert!(
+            session_decide(id, "Bash", &bash("frobq .name data.json"))
+                .unwrap()
+                .allowed()
+        );
+        assert!(
+            session_decide(id, "Bash", &bash("frobq .name data.json"))
+                .unwrap()
+                .allowed()
+        );
+        assert!(
+            session_decide_with(id, "Bash", &bash("frobq .name data.json"), false)
+                .unwrap()
+                .allowed()
+        );
+        assert_eq!(count(), 1);
+        // Known commands never reach the model.
+        assert!(session_decide(id, "Bash", &bash("ls")).unwrap().allowed());
+        assert_eq!(count(), 1);
+        ungate_session(id);
     }
 
     #[test]

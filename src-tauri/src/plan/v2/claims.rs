@@ -22,7 +22,7 @@
 use super::checks::{self, Env, Outcome};
 use super::commands::{Action, Kind, Op};
 use super::db::{self, Check, Event, Res, Step};
-use super::grants::{Decision, Gate};
+use super::grants::{Decision, Gate, Judge};
 use super::handover::{self, outcome_words};
 use super::loopguard;
 use crate::plan::env::RunEnv;
@@ -570,7 +570,7 @@ fn first_line(t: &str) -> &str {
 }
 
 /// The gate's word on running a proof.
-fn allowed(gate: &mut Gate, kind: &str, spec: &Value) -> Decision {
+fn allowed(gate: &mut Gate, kind: &str, spec: &Value, reader: Option<&dyn Judge>) -> Decision {
     let s = |k: &str| spec[k].as_str().unwrap_or("").trim().to_string();
     let read = |kind: Kind, target: String| Op {
         kind,
@@ -579,7 +579,7 @@ fn allowed(gate: &mut Gate, kind: &str, spec: &Value) -> Decision {
         host: None,
     };
     match kind {
-        "command" | "tests" => gate.command(&s("command"), None),
+        "command" | "tests" => gate.command(&s("command"), reader),
         "url" | "page" => {
             let u = s("url");
             gate.ops(&[read(Kind::Url, u.clone())], &u)
@@ -598,6 +598,7 @@ fn allowed(gate: &mut Gate, kind: &str, spec: &Value) -> Decision {
 
 /// Judges every listed claim: runs each proof itself (the step's checks from stage a, or a command, URL, query, file
 /// or page under the step's gate), and decides mechanically. `results` are the step's checks as stage a ran them.
+#[allow(clippy::too_many_arguments)]
 pub fn judge(
     db: &Db,
     step: &Step,
@@ -606,6 +607,7 @@ pub fn judge(
     env: &mut Env,
     given: &[Given],
     listed: &[Listed],
+    reader: Option<&dyn Judge>,
 ) -> Res<Vec<Judged>> {
     let plan = db::plan_get(db, step.plan_id)?;
     let mut gate = Gate::for_step(
@@ -681,7 +683,7 @@ pub fn judge(
                 }
             }
             Proof::Run { kind, spec } => {
-                let said = allowed(&mut gate, &kind, &spec);
+                let said = allowed(&mut gate, &kind, &spec, reader);
                 if !said.allowed() {
                     j(words, Found::Failed, format!("the runner cannot run it: {}", said.message()))
                 } else {

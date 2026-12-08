@@ -642,8 +642,9 @@ fn v2_answer(
     session_id: &str,
     tool: &str,
     input: &Value,
+    may_ask: bool,
 ) -> Option<(bool, String)> {
-    let d = crate::plan::v2::grants::session_decide(session_id, tool, input)?;
+    let d = crate::plan::v2::grants::session_decide_with(session_id, tool, input, may_ask)?;
     let allow = d.allowed();
     if !allow {
         refused
@@ -668,9 +669,22 @@ fn by_policy(
     request_id: &str,
     request: &Value,
 ) -> Option<(String, String)> {
+    by_policy_with(policies, refused, session_id, request_id, request, true)
+}
+
+/// As `by_policy`; `may_ask` false while the sessions' map is locked: the v2 gate then asks no model (a model
+/// session needs that lock), it uses readings already made.
+fn by_policy_with(
+    policies: &Policies,
+    refused: &Refused,
+    session_id: &str,
+    request_id: &str,
+    request: &Value,
+    may_ask: bool,
+) -> Option<(String, String)> {
     let tool = request["tool_name"].as_str().unwrap_or("");
     let input = &request["input"];
-    if let Some((allow, message)) = v2_answer(refused, session_id, tool, input) {
+    if let Some((allow, message)) = v2_answer(refused, session_id, tool, input, may_ask) {
         let line = if allow {
             allow_line(request_id, input)
         } else {
@@ -736,7 +750,7 @@ fn by_hook(
     }
     if request["callback_id"] == RULES_HOOK
         && input["hook_event_name"] == "PreToolUse"
-        && let Some((allow, message)) = v2_answer(refused, session_id, tool, tool_input)
+        && let Some((allow, message)) = v2_answer(refused, session_id, tool, tool_input, true)
     {
         let decision = if allow { "allow" } else { "deny" };
         let output = json!({"hookSpecificOutput": {"hookEventName": "PreToolUse",
@@ -2710,9 +2724,14 @@ impl Agents {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         for (rid, request) in waiting {
-            let Some((line, note)) =
-                by_policy(&self.policies, &self.refused, session_id, &rid, &request)
-            else {
+            let Some((line, note)) = by_policy_with(
+                &self.policies,
+                &self.refused,
+                session_id,
+                &rid,
+                &request,
+                false,
+            ) else {
                 break;
             };
             if send_line(&mut running.stdin, &line).is_ok() {

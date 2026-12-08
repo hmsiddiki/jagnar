@@ -390,7 +390,7 @@ fn the_question_holds_the_goal_the_summary_the_claims_the_last_message_and_the_d
 fn judged(w: &World, s: &Step, given: &[Given], listed: &[Listed]) -> Vec<Judged> {
     let mut env = Env::new(&w.root);
     let (_, results) = checks::run_all(&w.db, w.plan, Some(s.id), Some(RUN), &mut env).unwrap();
-    judge(&w.db, s, &w.root, &results, &mut env, given, listed).unwrap()
+    judge(&w.db, s, &w.root, &results, &mut env, given, listed, None).unwrap()
 }
 
 fn listed(given: &[Given], checkable: Option<bool>) -> Vec<Listed> {
@@ -519,6 +519,50 @@ fn a_claim_with_no_proof_holds_when_checkable_and_is_not_verified_when_not() {
     let j = judged(&w, &s, &g, &listed(&g, None));
     assert_eq!(j[0].found, Found::NotVerified);
     assert!(j[0].why().contains("no model judged"), "{}", j[0].why());
+}
+
+/// Step 34: a proof command whose program the parser does not know is read by the run's model; read as reading a
+/// project file, the runner runs it instead of refusing it as a missing grant (the live xmllint run asked the owner).
+#[test]
+fn a_proof_with_a_program_the_parser_does_not_know_is_read_by_the_model() {
+    struct ReadsProject;
+    impl crate::plan::v2::grants::Judge for ReadsProject {
+        fn read(&self, _command: &str) -> Option<Vec<crate::plan::v2::commands::Op>> {
+            Some(vec![crate::plan::v2::commands::Op {
+                kind: crate::plan::v2::commands::Kind::Path,
+                target: "site.xml".into(),
+                action: crate::plan::v2::commands::Action::Read,
+                host: None,
+            }])
+        }
+    }
+    let w = world();
+    let s = add_step(&w);
+    let g = vec![Given {
+        claim: "site.xml is well-formed".into(),
+        proof: json!("frobxml --noout site.xml"),
+    }];
+    let l = listed(&g, Some(true));
+    let j = judged(&w, &s, &g, &l);
+    assert!(
+        j[0].detail.contains("the runner cannot run it: refused"),
+        "{}",
+        j[0].detail
+    );
+    let mut env = Env::new(&w.root);
+    let (_, results) = checks::run_all(&w.db, w.plan, Some(s.id), Some(RUN), &mut env).unwrap();
+    let j = judge(
+        &w.db,
+        &s,
+        &w.root,
+        &results,
+        &mut env,
+        &g,
+        &l,
+        Some(&ReadsProject),
+    )
+    .unwrap();
+    assert!(!j[0].detail.contains("cannot run it"), "{}", j[0].detail);
 }
 
 #[test]

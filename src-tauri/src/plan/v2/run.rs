@@ -21,7 +21,7 @@ use super::interview::Interviewer;
 use super::kept::{self, Wait, Waited};
 use super::redproof::Changed;
 use super::{
-    baseline, blockers, change, claims, doctor, grants, loopguard, redproof, retro, review,
+    baseline, blockers, change, claims, doctor, grants, judge, loopguard, redproof, retro, review,
     startform, static_scan, tools, view,
 };
 use crate::agent::AgentEvent;
@@ -1900,9 +1900,15 @@ impl<'a> Runner<'a> {
             &self.cfg.root,
             &plan_path,
         )?;
+        // The gate's Judge: the run's small model reads a command the parser does not know (served below while the
+        // turn runs; the judge itself only holds the channel).
+        let (judge_tx, judge_rx) = std::sync::mpsc::channel::<judge::Ask>();
+        let new_judge = |tx: &std::sync::mpsc::Sender<judge::Ask>| -> Option<Box<dyn grants::Judge + Send + Sync>> {
+            Some(Box::new(judge::ModelJudge::new(tx.clone())))
+        };
         let mut gated: Option<String> = None;
         if let Some(id) = session {
-            grants::gate_session(id, gate.clone(), None);
+            grants::gate_session(id, gate.clone(), new_judge(&judge_tx));
             gated = Some(id.to_string());
         }
         let title = format!("Step {}: {}", step.number, step.title);
@@ -1914,17 +1920,31 @@ impl<'a> Runner<'a> {
             watch.handover_limit = self.cfg.handover_limit;
             watch.handover_ask = Some(handover::request());
         }
-        let t = {
+        let reader = handover::small_model(&self.cfg.setup, model);
+        let ask_setup = self.cfg.setup.clone();
+        let root = self.cfg.root.clone();
+        let env = self.env;
+        let served = std::sync::atomic::AtomicBool::new(false);
+        let readings = std::sync::Mutex::new(Vec::<judge::Reading>::new());
+        let t = std::thread::scope(|s| {
+            s.spawn(|| {
+                judge::serve(judge_rx, &served, |command| {
+                    let r = judge::read(env, &ask_setup, &reader, &root, command);
+                    let ops = r.ops.clone();
+                    readings.lock().unwrap_or_else(|e| e.into_inner()).push(r);
+                    ops
+                })
+            });
             let mut outer = |e: &AgentEvent| {
                 if let AgentEvent::Session { session } = e
                     && gated.is_none()
                 {
-                    grants::gate_session(&session.id, gate.clone(), None);
+                    grants::gate_session(&session.id, gate.clone(), new_judge(&judge_tx));
                     gated = Some(session.id.clone());
                 }
                 forward(e);
             };
-            turn(
+            let t = turn(
                 self.env,
                 self.controls,
                 &mut watch,
@@ -1935,8 +1955,19 @@ impl<'a> Runner<'a> {
                 mode,
                 &title,
                 &mut outer,
-            )
-        };
+            );
+            served.store(true, std::sync::atomic::Ordering::SeqCst);
+            t
+        });
+        for r in readings.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            self.audit_cost += r.cost;
+            self.line(
+                Some(step.id),
+                "gate_read",
+                &r.line(),
+                json!({"command": r.command, "by": r.by, "readable": r.ops.is_some(), "cost": r.cost}),
+            )?;
+        }
         if let Some(id) = &gated {
             for (what, d) in grants::session_take_refused(id) {
                 // What was asked and why it was refused, for the retro (a refusal the grants allowed is a mistake).
@@ -2164,6 +2195,8 @@ impl<'a> Runner<'a> {
             &diff_text,
         );
         self.audit_cost += listing.cost;
+        // A proof command the parser does not know is read by the same small model (the verdict stays the gate's).
+        let reader = judge::Direct::new(self.env, &self.cfg.setup, &model, &self.cfg.root);
         let judged = claims::judge(
             &self.db,
             step,
@@ -2172,7 +2205,17 @@ impl<'a> Runner<'a> {
             env,
             &given,
             &listing.claims,
+            Some(&reader),
         )?;
+        for r in reader.take() {
+            self.audit_cost += r.cost;
+            self.line(
+                Some(step.id),
+                "gate_read",
+                &r.line(),
+                json!({"command": r.command, "by": r.by, "readable": r.ops.is_some(), "cost": r.cost}),
+            )?;
+        }
         claims::record(
             &self.db,
             self.plan_id,

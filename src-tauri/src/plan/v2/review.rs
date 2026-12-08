@@ -862,7 +862,11 @@ pub fn confirm(
     };
     f.reproduce = cmd.clone();
     f.shows = shows.clone();
-    let said = gate.command(&cmd, None);
+    // A program the parser does not know is read by the same model (the verdict stays the gate's).
+    let root = gate.root.clone();
+    let reader = super::judge::Direct::new(env, setup, model, &root);
+    let said = gate.command(&cmd, Some(&reader));
+    let cost = cost + reader.take().iter().map(|r| r.cost).sum::<f64>();
     if !said.allowed() {
         f.why_not = format!("the runner cannot run `{cmd}`: {}", said.message());
         return cost;
