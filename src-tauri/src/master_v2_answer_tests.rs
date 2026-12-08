@@ -244,6 +244,47 @@ fn a_card_of_another_project_is_not_answered_here() {
     );
 }
 
+/// STABLE-FLOWS 0.1.86 (Mac): the owner's own words in an Inbox item went to the step's chat, which settled the fruit
+/// question and reopened the step, but the run that had ended waiting never started again (only a plain answer did).
+/// After the chat, the run goes on once the chat lets go of the project's run handle.
+#[test]
+fn after_a_chat_settles_its_blocker_the_run_goes_on_once_the_chat_lets_go() {
+    let w = world();
+    let kept = w.m.dir.join("run-starts");
+    std::fs::create_dir_all(&kept).unwrap();
+    std::fs::write(
+        kept.join(format!("{}.json", w.pid)),
+        json!({"file": "PLAN.md", "resume": {"step": "2"}}).to_string(),
+    )
+    .unwrap();
+    // The chat still holds the run handle: going on waits.
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    w.m.runs
+        .start_run(&w.pid, w.m.watchers.clone(), move |_| {
+            let _ = rx.recv();
+            Err("chat ended".into())
+        })
+        .unwrap();
+    let h =
+        w.m.v2_go_on_after_chat(w.pid.clone(), "PLAN.md".into())
+            .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    assert!(!h.is_finished(), "never starts beside the chat");
+    tx.send(()).unwrap();
+    let out = h.join().unwrap().expect("tried once the chat let go");
+    // It tried the plan's kept start (here with no agent set up, so it says it could not and how to go on).
+    assert!(out.get("goesOn").is_some(), "{out}");
+    if out["goesOn"] == false {
+        assert!(
+            out["text"]
+                .as_str()
+                .unwrap()
+                .contains("start it again from the plan"),
+            "{out}"
+        );
+    }
+}
+
 // --- step 29c: the blocker's chat through the master (its work is covered in plan/v2/start_tests.rs) -----------------
 
 #[test]

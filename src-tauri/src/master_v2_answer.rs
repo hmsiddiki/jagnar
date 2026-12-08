@@ -181,6 +181,32 @@ impl Master {
         out["text"] = json!(format!("{} {said}", s(out, "text")).trim().to_string());
         out["goesOn"] = json!(on);
     }
+
+    /// After a step's chat settled its blocker: the run goes on as soon as the chat's own hold on the project's run
+    /// handle ends (the chat runs on it; two runners never work one project at once).
+    pub(super) fn v2_go_on_after_chat(
+        self: &std::sync::Arc<Self>,
+        project_id: String,
+        plan_file: String,
+    ) -> Option<std::thread::JoinHandle<Option<Value>>> {
+        let me = std::sync::Arc::downgrade(self);
+        std::thread::Builder::new()
+            .name(format!("jagnar-go-on-{project_id}"))
+            .spawn(move || {
+                for _ in 0..600 {
+                    let m = me.upgrade()?;
+                    if !m.runs.busy(&project_id) {
+                        let mut out = json!({});
+                        m.v2_run_goes_on(&project_id, &plan_file, &mut out);
+                        return Some(out);
+                    }
+                    drop(m);
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                None
+            })
+            .ok()
+    }
 }
 
 impl Master {
@@ -253,13 +279,24 @@ impl Master {
         }
         let me = self.me()?;
         let p = project_id.to_string();
+        let from_run = b.run_id.is_some();
+        let plan_file = plan.file.clone();
         self.runs
             .start_run(project_id, self.watchers.clone(), move |sh| {
-                let mut env = me.run_env(&p)?;
-                // A blocker of a copy-first run is worked on in that run's copy while the copy is open.
-                let copy = super::plan_runs::copy_first_start(&mut env, &mut setup)?;
-                let place = super::plan_runs::v2_place(&env, copy);
-                start::chat_v2(&env.db, &env, sh, setup, place, id, ask)
+                let out = {
+                    let mut env = me.run_env(&p)?;
+                    // A blocker of a copy-first run is worked on in that run's copy while the copy is open.
+                    let copy = super::plan_runs::copy_first_start(&mut env, &mut setup)?;
+                    let place = super::plan_runs::v2_place(&env, copy);
+                    start::chat_v2(&env.db, &env, sh, setup, place, id, ask)
+                };
+                // Settled in the chat (STABLE-FLOWS 0.1.86, Mac): the run this blocker came from goes on, as after an
+                // answer given in the Inbox, once this chat has let go of the project's run handle.
+                let settled = v2db::blocker_get(&me.db, id).is_ok_and(|b| b.status == "resolved");
+                if settled && from_run {
+                    let _ = me.v2_go_on_after_chat(p, plan_file);
+                }
+                out
             })?;
         Ok(
             json!({"kind": "started", "text": "The step's chat is at work; what it says comes in the run's timeline."}),
