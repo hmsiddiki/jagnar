@@ -938,6 +938,10 @@ impl<'a> Runner<'a> {
         let mut rejected_seen: Vec<String> = Vec::new();
         let mut handled_diagnosis = 0i64;
         loop {
+            // Paused between two turns of the step (it was going back for another round): it waits here.
+            if session.is_some() && self.controls.pausing() {
+                return self.paused_in(step);
+            }
             let checks_before = self.checks_passing(step)?;
             let attempt = db::attempt_start(
                 &self.db,
@@ -1036,6 +1040,12 @@ impl<'a> Runner<'a> {
             let open_blocker = db::blockers_open(&self.db, self.plan_id)?
                 .into_iter()
                 .find(|b| b.step_id == Some(step.id) && !open_before.contains(&b.id));
+            // Paused in this turn: the step stops here (its session was asked for a handover, Resume goes on from
+            // it). A step its agent called ready is checked first; a pause holds it before any next round.
+            if !ready && self.controls.pausing() {
+                db::attempt_finish(&self.db, attempt.id, "paused", checks_before, "", cost)?;
+                return self.paused_in(step);
+            }
             if blocked || (!ready && open_blocker.is_some()) {
                 db::attempt_finish(&self.db, attempt.id, "blocked", checks_before, "", cost)?;
                 let why = match &open_blocker {
@@ -1819,7 +1829,10 @@ impl<'a> Runner<'a> {
             gated = Some(id.to_string());
         }
         let title = format!("Step {}: {}", step.number, step.title);
-        let mut watch = StepWatch::default();
+        let mut watch = StepWatch {
+            pause_ask: Some(handover::pause_request()),
+            ..StepWatch::default()
+        };
         if ask_handover {
             watch.handover_limit = self.cfg.handover_limit;
             watch.handover_ask = Some(handover::request());

@@ -310,6 +310,9 @@ pub struct StepWatch {
     /// Runner v2 (step 14): the message sent when the context passes `handover_limit`, in place of the progress-note
     /// request (`{context}` becomes the size in thousands). With it there is no step log and no cap on handovers.
     pub handover_ask: Option<String>,
+    /// Runner v2: the message sent when the owner pauses mid-turn, in place of the progress-note request (it has no
+    /// step log).
+    pub pause_ask: Option<String>,
 }
 
 impl StepWatch {
@@ -617,11 +620,18 @@ pub fn turn(
                 return Flow::Send(model_switch_request(&watch.step_log, &setup.label(&m)));
             }
         }
-        if pause && !watch.pause_now && !watch.step_log.is_empty() {
+        if pause && !watch.pause_now {
             // Now, not after the whole step: the agent ends the edit it is making and writes where it is.
-            watch.pause_now = true;
-            late.push(now + LATE_STOP_MS);
-            return Flow::Send(pause_request(&watch.step_log));
+            let ask = if watch.step_log.is_empty() {
+                watch.pause_ask.clone()
+            } else {
+                Some(pause_request(&watch.step_log))
+            };
+            if let Some(ask) = ask {
+                watch.pause_now = true;
+                late.push(now + LATE_STOP_MS);
+                return Flow::Send(ask);
+            }
         }
         // An agent that was asked to stop and did not is stopped (its session is kept for a pause all the same).
         if late.iter().any(|t| now >= *t) {
@@ -698,7 +708,7 @@ pub fn turn(
                         return Flow::Hold;
                     }
                     controls.pause();
-                    return if watch.step_log.is_empty() {
+                    return if watch.step_log.is_empty() && watch.pause_ask.is_none() {
                         Flow::Go
                     } else {
                         Flow::Hold

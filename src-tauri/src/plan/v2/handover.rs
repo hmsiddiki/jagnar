@@ -86,6 +86,22 @@ pub fn part(body: &Value, key: &str) -> String {
     }
 }
 
+/// What the step's agent is told when the owner pauses the run in its turn (runner v2 has no step log: the session
+/// writes its handover, and Resume goes on from it in a new session). STABLE-FLOWS 0.1.86, Mac: with no request at
+/// all, a paused step went on to its end, through its checks and another fix round.
+pub fn pause_request() -> String {
+    let parts: Vec<String> = HANDOVER_PARTS
+        .iter()
+        .map(|(k, l)| format!("{l}: {}", hint(k)))
+        .collect();
+    format!(
+        "(Jagnar: the owner pauses the run now. Finish only the edit you are making so no file is left half-written; \
+         do not start anything new. Then write the handover with handover_write, so Resume can go on without \
+         guessing: {}. Do not call step_ready unless the step is done. Then stop and answer \"Paused\".)",
+        parts.join("; ")
+    )
+}
+
 /// What the step's agent is told when its context passes the limit (`turn.rs` replaces `{context}` with the size in
 /// thousands of tokens). As the chat's handover: finish the edit in hand, start nothing new; then the eight parts.
 pub fn request() -> String {

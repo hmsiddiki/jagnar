@@ -686,6 +686,71 @@ fn v2_the_last_step_does_not_pause_the_run_and_an_owner_pause_stops_after_a_whol
     assert!(!c2.pausing(), "the pause is done with");
 }
 
+/// STABLE-FLOWS 0.1.86 (Mac): Pause pressed while a step worked did nothing to that step. Runner v2 has no step log,
+/// so the agent was never asked to stop, and the step went on through its checks and another fix round; only the next
+/// step waited (with the last step, the pause did nothing at all).
+#[test]
+fn v2_an_owner_pause_in_the_middle_of_a_step_stops_that_step_and_resume_goes_on_from_its_handover()
+{
+    let w = world();
+    let s1 = add_step(&w, "1", &[], "done");
+    let s2 = add_step(&w, "2", &[], "done");
+    let c = Arc::new(Controls::default());
+    let during = c.clone();
+    agent(&w, move |step, call, root, t| {
+        if step.number == "1" && call.turn == 1 {
+            // Half-way: the owner presses Pause; the agent has not called step_ready.
+            std::fs::write(root.join("1.txt"), "do").unwrap();
+            during.pause();
+            return;
+        }
+        work_file(step, call, root, t);
+    });
+    let report = run_as(&w, "run-pause-mid", &c, |_| {});
+    assert_eq!(report.status, "paused", "{report:?}");
+    assert!(
+        w.env.sent().iter().any(
+            |(_, t)| t.contains("the owner pauses the run now") && t.contains("handover_write")
+        ),
+        "the step's agent is asked to stop and write its handover"
+    );
+    let tries = db::attempts(&w.db, s1.id).unwrap();
+    assert_eq!(tries.len(), 1, "no fix round after the pause");
+    assert_eq!(tries[0].outcome, "paused");
+    assert_eq!(db::step_get(&w.db, s1.id).unwrap().status, Status::Open);
+    assert_eq!(db::step_get(&w.db, s2.id).unwrap().status, Status::Open);
+    assert!(!w.root.join("2.txt").exists());
+    assert!(!c.pausing(), "the pause is done with");
+
+    let again = run_as(&w, "run-pause-mid-2", &Controls::default(), |_| {});
+    assert_eq!(again.status, "finished", "{again:?}");
+    assert_eq!(db::step_get(&w.db, s1.id).unwrap().status, Status::Done);
+    assert_eq!(db::step_get(&w.db, s2.id).unwrap().status, Status::Done);
+}
+
+/// The same, pressed in a turn whose agent called the step ready but whose checks fail: the step is not sent back for
+/// another round; it waits.
+#[test]
+fn v2_an_owner_pause_holds_a_step_before_it_goes_back_for_another_round() {
+    let w = world();
+    let s1 = add_step(&w, "1", &[], "done");
+    let c = Arc::new(Controls::default());
+    let during = c.clone();
+    agent(&w, move |step, call, root, t| {
+        if call.turn == 1 {
+            std::fs::write(root.join("1.txt"), "not yet\n").unwrap();
+            ready(t);
+            during.pause();
+            return;
+        }
+        work_file(step, call, root, t);
+    });
+    let report = run_as(&w, "run-pause-round", &c, |_| {});
+    assert_eq!(report.status, "paused", "{report:?}");
+    assert_eq!(db::attempts(&w.db, s1.id).unwrap().len(), 1);
+    assert_eq!(db::step_get(&w.db, s1.id).unwrap().status, Status::Open);
+}
+
 #[test]
 fn v2_waits_end_when_the_owner_stops_or_pauses_and_a_wait_without_either_runs_to_its_moment() {
     let w = world();
