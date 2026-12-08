@@ -16,6 +16,7 @@
   import { api, errorText, type MemoryEntry } from "$lib/api";
   import { memory } from "$lib/stores/memory.svelte";
   import { projects } from "$lib/stores/projects.svelte";
+  import { waitingSuggestions } from "$lib/memoryWaiting";
   import { settings } from "$lib/stores/settings.svelte";
   import { shownMachine } from "$lib/remote";
   import IconButton from "./IconButton.svelte";
@@ -47,7 +48,9 @@
   let tried = $state<{ text: string; left_out: number } | null>(null);
 
   let project = $derived(projects.current);
-  let suggested = $derived(entries.filter((e) => e.status === "suggested"));
+  // Every waiting suggestion, of any project: the sidebar's count is of them all, so the page shows them all.
+  let waiting = $state<MemoryEntry[]>([]);
+  let suggested = $derived(waiting);
   let shown = $derived(
     entries
       .filter((e) => e.status === "active")
@@ -66,14 +69,16 @@
   async function load() {
     const asked = shownMachine();
     try {
-      const got = await api.memory.list(project?.id ?? null, true);
+      const [got, all] = await Promise.all([api.memory.list(project?.id ?? null, true), api.memory.list(null, true)]);
       // Entries from the machine shown before a switch are dropped (24z3 D7).
       if (shownMachine() !== asked) return;
       entries = got;
+      waiting = waitingSuggestions(all);
       error = "";
     } catch (e) {
       if (shownMachine() !== asked) return;
       entries = [];
+      waiting = [];
       error = errorText(e);
     }
   }

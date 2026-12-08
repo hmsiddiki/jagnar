@@ -2,6 +2,7 @@
 import { api } from "$lib/api";
 import { shownMachine } from "$lib/remote";
 import { settings } from "./settings.svelte";
+import { waitingSuggestions } from "$lib/memoryWaiting";
 
 /** The memory to send with a request, or null (memory off, nothing applies, or it could not be read). */
 export async function memoryContext(projectId: string | null, request: string): Promise<string | null> {
@@ -25,7 +26,7 @@ class MemoryStore {
     let n = 0;
     try {
       const all = await api.memory.list(null, true);
-      n = all.filter((e) => e.status === "suggested").length;
+      n = waitingSuggestions(all).length;
     } catch {
       n = 0;
     }
