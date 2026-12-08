@@ -167,7 +167,9 @@ void main() {
       expect(find.text('Running'), findsOneWidget);
       expect(find.text('Step 3. Runs'), findsOneWidget);
       expect(find.text('\$1.00 · 2.1k in · 500 out · sonnet'), findsOneWidget);
-      expect(tester.widget<LinearProgressIndicator>(find.byKey(const Key('run-progress'))).value, 0.5);
+      // The whole plan's steps (2 of the file's 5 done), not only the 4 the run works (owner report: a run of the
+      // last 2 steps of an 8-step plan showed "2 of 2").
+      expect(tester.widget<LinearProgressIndicator>(find.byKey(const Key('run-progress'))).value, 0.4);
       expect(find.byKey(const Key('start-docs/PLAN.md')), findsNothing, reason: 'one run at a time');
 
       await tester.tap(find.byKey(const Key('run-steps')));
@@ -193,7 +195,7 @@ void main() {
       core.view(view(status: 'paused', running: false, step3: 'waiting'));
       await tester.pump();
       expect(find.text('Paused'), findsOneWidget);
-      expect(find.text('2 of 4 steps done'), findsOneWidget);
+      expect(find.text('2 of 5 steps done'), findsOneWidget);
       expect(find.byKey(const Key('run-stop')), findsNothing);
       expect(find.byKey(const Key('start-docs/PLAN.md')), findsNothing, reason: 'Resume, not a new start');
       await tester.tap(find.byKey(const Key('run-resume')));

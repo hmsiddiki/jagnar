@@ -329,8 +329,8 @@ class _RunsScreenState extends State<RunsScreen> {
             final was = _run;
             final now = RunState.fromJson(view);
             setState(() => _run = now);
-            // A run that ended changed its plan's marks.
-            if (was != null && was.running && !now.running) _loadPlans();
+            // A run that ended, or a step it finished, changed its plan's marks.
+            if (was != null && ((was.running && !now.running) || now.doneSteps != was.doneSteps)) _loadPlans();
           },
           onError: (Object e) {
             if (mounted) setState(() => _watchError = '$e');
@@ -530,6 +530,10 @@ class _RunsScreenState extends State<RunsScreen> {
     final t = Theme.of(context).textTheme;
     final current = run.current;
     final canAct = up && !_busy;
+    // The whole plan's steps, as its file marks them (a run works only the steps still open, so its own count is
+    // smaller); the run's count until the file is read.
+    final plan = _plans?.where((p) => p.path == run.file).firstOrNull;
+    final (done, total) = plan != null ? (plan.done, plan.steps.length) : (run.doneSteps, run.steps.length);
     return Card(
       key: const Key('run-card'),
       margin: const EdgeInsets.symmetric(horizontal: Space.edge, vertical: Space.s2),
@@ -548,7 +552,7 @@ class _RunsScreenState extends State<RunsScreen> {
             if (current != null)
               Text('Step ${current.label}', key: const Key('run-current'), style: t.bodyMedium)
             else
-              Text('${run.doneSteps} of ${run.steps.length} steps done', style: t.bodyMedium),
+              Text('$done of $total steps done', key: const Key('run-done'), style: t.bodyMedium),
             const SizedBox(height: Space.s1),
             Text(
               [
@@ -559,11 +563,11 @@ class _RunsScreenState extends State<RunsScreen> {
               key: const Key('run-totals'),
               style: t.bodySmall,
             ),
-            if (run.steps.isNotEmpty) ...[
+            if (total > 0) ...[
               const SizedBox(height: Space.s2),
               LinearProgressIndicator(
                 key: const Key('run-progress'),
-                value: run.doneSteps / run.steps.length,
+                value: done / total,
                 // The track plainly lighter than the bar, so an empty bar never reads as a full one.
                 backgroundColor: Theme.of(context).colorScheme.surfaceContainerHighest,
                 color: Theme.of(context).colorScheme.primary,
