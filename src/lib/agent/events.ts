@@ -71,6 +71,10 @@ export type Item = (
       state: "pending" | "allowed" | "refused" | "stopped";
       /** Allowed by an earlier "for this session" / "for 10 minutes". */
       auto?: boolean;
+      /** A screen act's question: it can be allowed for the rest of the job ("Allow for this job"). */
+      job?: boolean;
+      /** Allowed by an earlier "Allow for this job". */
+      byJob?: boolean;
     }
   /** The model's thinking, shown folded. */
   | { kind: "thinking"; id: string; text: string; live?: boolean }
@@ -102,6 +106,9 @@ export interface Todo {
 type Json = Record<string, unknown>;
 
 /** Longest IN and OUT a step card keeps (the whole conversation stays in the session log). */
+/** The screen tool a chat acts with: its asked acts can be allowed for the rest of the job. */
+export const SCREEN_ACT_TOOL = "mcp__jagnar__screen_act";
+
 const IN_MAX = 4000;
 const OUT_MAX = 8000;
 
@@ -405,6 +412,7 @@ function reduceLine(items: Item[], line: string, seq: number, inPlace = false): 
         ...(out[i] as Extract<Item, { kind: "approval" }>),
         state: msg.allow ? "allowed" : "refused",
         auto: msg.auto === true,
+        ...(msg.job === true ? { byJob: true } : {}),
       };
     // 24y: refused by the run rules before any request came (their hook): the note itself is the card.
     else if (msg.tool) {
@@ -484,6 +492,7 @@ function reduceLine(items: Item[], line: string, seq: number, inPlace = false): 
       summary: str(req.description) || toolSummary(str(req.tool_name), input),
       detail: toolDetail(str(req.tool_name), input),
       state: "pending",
+      ...(str(req.tool_name) === SCREEN_ACT_TOOL ? { job: true } : {}),
     });
   } else if (type === "result") {
     // A turn the user interrupted ended as asked: no error line.

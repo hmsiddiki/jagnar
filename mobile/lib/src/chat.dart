@@ -119,12 +119,21 @@ class ToolUse extends ChatItem {
 
 /// The agent asks to use a tool. [allowed] null: not answered yet.
 class Ask extends ChatItem {
-  const Ask(this.requestId, this.tool, this.detail, {this.allowed});
+  const Ask(this.requestId, this.tool, this.detail, {this.allowed, this.job = false, this.byJob = false});
   final String requestId;
   final String tool;
   final String detail;
   final bool? allowed;
+
+  /// A screen act's question: it can be allowed for the rest of the job.
+  final bool job;
+
+  /// Allowed by an earlier "Allow for this job".
+  final bool byJob;
 }
+
+/// The screen tool a chat acts with: its asked acts can be allowed for the rest of the job.
+const screenActTool = 'mcp__jagnar__screen_act';
 
 /// A line of its own: a turn stopped, a refusal by the run rules, a turn's error.
 class Note extends ChatItem {
@@ -222,13 +231,20 @@ class ChatReader {
       case 'control_request':
         final r = v['request'];
         if (r is! Map || r['subtype'] != 'can_use_tool') return false;
-        items.add(Ask('${v['request_id'] ?? ''}', toolName('${r['tool_name'] ?? ''}'), toolDetail(r['input'])));
+        items.add(
+          Ask(
+            '${v['request_id'] ?? ''}',
+            toolName('${r['tool_name'] ?? ''}'),
+            toolDetail(r['input']),
+            job: r['tool_name'] == screenActTool,
+          ),
+        );
       case 'jagnar_permission':
         final rid = v['request_id'];
         final i = items.lastIndexWhere((t) => t is Ask && t.requestId == rid);
         if (i < 0) return false;
         final a = items[i] as Ask;
-        items[i] = Ask(a.requestId, a.tool, a.detail, allowed: v['allow'] == true);
+        items[i] = Ask(a.requestId, a.tool, a.detail, allowed: v['allow'] == true, job: a.job, byJob: v['job'] == true);
       case 'jagnar_interrupted':
         live = '';
         items.add(const Note('Stopped.'));
@@ -716,7 +732,7 @@ class _ChatScreenState extends State<ChatScreen> {
             ],
           ),
         );
-      case Ask(:final requestId, :final tool, :final detail, :final allowed):
+      case Ask(:final requestId, :final tool, :final detail, :final allowed, :final job, :final byJob):
         final open = s != null && _reader.open(item, s);
         return Card(
           key: Key('ask-$requestId'),
@@ -733,15 +749,27 @@ class _ChatScreenState extends State<ChatScreen> {
                 ],
                 const SizedBox(height: Space.s2),
                 if (open)
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
+                  Wrap(
+                    alignment: WrapAlignment.end,
+                    spacing: Space.s2,
+                    runSpacing: Space.s2,
                     children: [
                       OutlinedButton(
                         key: Key('deny-$requestId'),
                         onPressed: () => _do('agent_respond', {'requestId': requestId, 'allow': false, 'remember': ''}),
                         child: const Text('Deny'),
                       ),
-                      const SizedBox(width: Space.s2),
+                      // A screen act: routine acts go ahead until this job ends; delete, send, post and access
+                      // still ask every time.
+                      if (job)
+                        OutlinedButton(
+                          key: Key('allow-job-$requestId'),
+                          onPressed: () async {
+                            if (!await confirmRisky(context, 'Allow the agent to use $tool for this job')) return;
+                            await _do('agent_respond', {'requestId': requestId, 'allow': true, 'remember': 'job'});
+                          },
+                          child: const Text('Allow for this job'),
+                        ),
                       FilledButton(
                         key: Key('allow-$requestId'),
                         onPressed: () async {
@@ -756,7 +784,7 @@ class _ChatScreenState extends State<ChatScreen> {
                   )
                 else
                   Text(switch (allowed) {
-                    true => 'Allowed',
+                    true => byJob ? 'Allowed for this job' : 'Allowed',
                     false => 'Denied',
                     null => 'Answered elsewhere',
                   }, style: t.labelMedium),

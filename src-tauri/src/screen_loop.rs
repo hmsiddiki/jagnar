@@ -195,7 +195,7 @@ Reply with ONE JSON object only, no other text. You have no tools and run no com
 {"say":"...","acts":[{...},{...}]}  a short row of acts done one after another without a look in between (at most 8).
 {"say":"...","done":true}  the goal is met (or there is nothing to do); say reports the result in a sentence or two.
 {"say":"...","fail":true}  it cannot be done (say why, plainly, and what the user could do).
-{"say":"question?","ask":true,"why":"send","act":{...}}  ask the user first; the act is done only on their yes. why names what the act does: send, post, add, delete, submit, close, sign_up, sign_in (the press that completes a saved sign-in you typed with the sign_in act; Jagnar goes ahead itself), pay or other.
+{"say":"question?","ask":true,"why":"send","act":{...}}  ask the user first; the act is done only on their yes. why names what the act does: send, post, add, delete, submit, close, sign_up, access (grants access, sends an invite, makes a key or password, changes account or security settings), sign_in (the press that completes a saved sign-in you typed with the sign_in act; Jagnar goes ahead itself), pay or other.
 {"say":"question?","ask":"admin"}  a window run as administrator must be used (a note says so): ask whether Jagnar may use such windows (Windows asks its own admin question once).
 {"say":"","wait":2}  wait this many seconds (1 to 10) for something to load, then look again.
 
@@ -1298,6 +1298,11 @@ fn pressed<'a>(act: &Value, seen: &'a Seen) -> Option<&'a crate::screen::Element
             x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height
         })
         .min_by_key(|e| e.rect.width as i64 * e.rect.height as i64)
+}
+
+/// The name of the part a click presses (by number or by place), as the last look gave it.
+pub fn pressed_name(act: &Value, seen: &Seen) -> Option<String> {
+    pressed(act, seen).map(|e| e.name.trim().to_string())
 }
 
 /// The window an asked act is for, from the look before the question: the window of the part it presses, else the

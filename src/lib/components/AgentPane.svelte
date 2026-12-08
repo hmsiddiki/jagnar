@@ -1938,7 +1938,14 @@ With the agent now: a message it has cannot be taken back.`}
       {#if item.state === "pending"}
         <div class="approval-actions">
           <button type="button" class="allow" onclick={() => agent.respond(item.id, true)}>Approve</button>
-          {#if session?.agent === "jagnar"}
+          {#if item.job}
+            <!-- A screen act: routine acts go ahead until this job ends; delete, send, post and access still ask. -->
+            <button
+              type="button"
+              title="Also allow routine screen acts (add, submit, close) without asking until this job ends. Deleting, sending, posting, invites, keys, passwords and permissions still ask every time."
+              onclick={() => agent.respond(item.id, true, "job")}>Allow for this job</button
+            >
+          {:else if session?.agent === "jagnar"}
             <!-- Free and local models: a while at a time. -->
             <button
               type="button"
@@ -1959,9 +1966,11 @@ With the agent now: a message it has cannot be taken back.`}
       {:else}
         <div class="decision">
           {item.state === "allowed"
-            ? item.auto
-              ? "Approved (allowed earlier)"
-              : "Approved"
+            ? item.byJob
+              ? "Approved (allowed for this job)"
+              : item.auto
+                ? "Approved (allowed earlier)"
+                : "Approved"
             : item.state === "stopped"
               ? "Stopped by you, not answered"
               : "Declined"}

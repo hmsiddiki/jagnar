@@ -841,7 +841,7 @@ fn guard(x: &X) -> Result<(), String> {
         && at.elapsed() < LAST_COUNTS
     {
         let now = x.pointer();
-        if (now.0 - p.0).abs() > 3 || (now.1 - p.1).abs() > 3 {
+        if crate::screen_act::moved_away((p.0 as f64, p.1 as f64), (now.0 as f64, now.1 as f64)) {
             *last = None;
             return Err(format!("{STOPPED}, so Jagnar left it to you."));
         }

@@ -82,6 +82,24 @@ describe("reduceAll", () => {
     expect(auto).toMatchObject({ state: "allowed", auto: true });
   });
 
+  it("offers 'Allow for this job' only for a screen act, and marks acts it let through", () => {
+    const ask = (id: string, tool: string) =>
+      JSON.stringify({
+        type: "control_request",
+        request_id: id,
+        request: { subtype: "can_use_tool", tool_name: tool, input: { acts: [{ act: "click", part: 1, why: "add" }] } },
+      });
+    const items = reduceAll([
+      ask("s1", "mcp__jagnar__screen_act"),
+      ask("b1", "Bash"),
+      ask("s2", "mcp__jagnar__screen_act"),
+      JSON.stringify({ type: "jagnar_permission", request_id: "s2", allow: true, auto: true, job: true }),
+    ]).filter((i) => i.kind === "approval");
+    expect(items[0]).toMatchObject({ id: "s1", job: true, state: "pending" });
+    expect(items[1]).not.toHaveProperty("job");
+    expect(items[2]).toMatchObject({ id: "s2", state: "allowed", auto: true, byJob: true });
+  });
+
   it("shows a command the run rules refused before any request came (their hook)", () => {
     const card = reduceAll([
       JSON.stringify({

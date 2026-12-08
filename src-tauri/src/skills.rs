@@ -23,10 +23,13 @@ use serde_json::{Value, json};
 
 /// What a question step can be for (the model names it as "why").
 /// "sign_in": the press that completes a saved sign-in Jagnar typed in this job (it goes ahead on that site only).
-pub const WHYS: [&str; 10] = [
-    "send", "post", "add", "delete", "submit", "close", "sign_up", "sign_in", "pay", "other",
+/// "access": grants access, sends an invite, makes a key or password, changes account or security settings.
+pub const WHYS: [&str; 11] = [
+    "send", "post", "add", "delete", "submit", "close", "sign_up", "sign_in", "access", "pay",
+    "other",
 ];
-/// What a skill can earn: everything but a payment and "other" (a question Jagnar cannot name is always asked).
+/// What a skill can earn: everything but a payment, access and "other" (a question Jagnar cannot name is always
+/// asked).
 pub const EARNABLE: [&str; 7] = [
     "send", "post", "add", "delete", "submit", "close", "sign_up",
 ];

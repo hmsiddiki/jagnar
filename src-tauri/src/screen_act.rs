@@ -4,8 +4,8 @@
 //! V1 See gives them.
 //!
 //! Safety, as agreed for Stage V:
-//! - the owner moving the mouse stops it: an act refuses when the pointer is not where Jagnar's last act left it
-//!   (`STOPPED`), so the look-act-look loop ends and the owner has the machine;
+//! - the owner moving the mouse stops it: an act refuses when the pointer moved away from where Jagnar's last act
+//!   left it (more than `MOUSE_DRIFT`; `STOPPED`), so the look-act-look loop ends and the owner has the machine;
 //! - a locked screen, and a program run as administrator (Windows keeps it out of reach), are said plainly;
 //! - closing a window comes here only after the user said yes (the voice asks in words first, as for closing an app).
 //!
@@ -23,6 +23,15 @@ pub const MOUSE_TRIES: u32 = 2;
 pub const MOUSE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 /// The two reads of the pointer that tell a still mouse are this far apart.
 pub const STILL_FOR: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How far the pointer may drift from where Jagnar's last act left it (screen points; pixels on Windows and Linux)
+/// before it counts as the user taking the mouse: a touch of the desk or a trackpad's twitch is not.
+pub const MOUSE_DRIFT: f64 = 16.0;
+
+/// Whether the pointer at `now` really moved away from `left`, where Jagnar's last act left it.
+pub fn moved_away(left: (f64, f64), now: (f64, f64)) -> bool {
+    (now.0 - left.0).hypot(now.1 - left.1) > MOUSE_DRIFT
+}
 
 /// How waiting for the user's mouse ended.
 #[derive(Debug, PartialEq)]
@@ -362,7 +371,7 @@ mod imp {
             && at.elapsed() < LAST_COUNTS
         {
             let now = cursor();
-            if (now.x - p.x).abs() > 3 || (now.y - p.y).abs() > 3 {
+            if super::moved_away((p.x as f64, p.y as f64), (now.x as f64, now.y as f64)) {
                 *last = None;
                 return Err(format!("{STOPPED}, so Jagnar left it to you."));
             }
@@ -857,6 +866,18 @@ mod tests {
 
     fn act_of(v: Value) -> Act {
         serde_json::from_value(v).unwrap()
+    }
+
+    /// A small drift of the pointer is no taking of the mouse; a real move away is.
+    #[test]
+    fn only_a_real_move_of_the_mouse_stops_the_acts() {
+        let left = (500.0, 300.0);
+        assert!(!moved_away(left, left));
+        assert!(!moved_away(left, (504.0, 297.0)), "a twitch");
+        assert!(!moved_away(left, (510.0, 308.0)), "a small drift");
+        assert!(moved_away(left, (520.0, 300.0)), "moved away");
+        assert!(moved_away(left, (500.0, 200.0)), "moved far");
+        assert!(moved_away(left, (488.0, 288.0)), "both ways add up");
     }
 
     /// The user's Allow moved the mouse: the pointer's last place is forgotten and the act's window put in front.

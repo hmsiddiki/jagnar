@@ -231,6 +231,72 @@ void main() {
       expect(find.text('Allowed'), findsOneWidget);
     });
 
+    testWidgets('a screen act can be allowed for the rest of the job', (tester) async {
+      final core = await open(tester);
+      core.chats = [
+        {...core.chats.first, 'status': 'waiting'},
+      ];
+      core.chatLines['s1'] = [
+        said,
+        line({
+          'type': 'control_request',
+          'request_id': 'r2',
+          'request': {
+            'subtype': 'can_use_tool',
+            'tool_name': 'mcp__jagnar__screen_act',
+            'input': {
+              'acts': [
+                {'act': 'click', 'part': 3, 'why': 'add'},
+              ],
+              'say': 'Create the bucket?',
+            },
+          },
+        }),
+      ];
+      await tester.tap(find.byKey(const Key('chat-s1')));
+      await moving(tester);
+      expect(find.text('Allow for this job'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('allow-job-r2')));
+      await tester.pump();
+      expect(core.sent.last.$1, 'agent_respond');
+      expect(core.sent.last.$2, {'sessionId': 's1', 'requestId': 'r2', 'allow': true, 'remember': 'job'});
+
+      core.chatEvent('s1', {
+        'kind': 'line',
+        'line': line({'type': 'jagnar_permission', 'request_id': 'r2', 'allow': true}),
+      });
+      await tester.pump();
+      expect(find.byKey(const Key('allow-job-r2')), findsNothing);
+      expect(find.text('Allowed'), findsOneWidget);
+    });
+
+    testWidgets('only a screen act offers Allow for this job; one it let through says so', (tester) async {
+      final core = await open(tester);
+      core.chats = [
+        {...core.chats.first, 'status': 'waiting'},
+      ];
+      core.chatLines['s1'] = [said, asks];
+      await tester.tap(find.byKey(const Key('chat-s1')));
+      await moving(tester);
+      expect(find.byKey(const Key('allow-job-r1')), findsNothing);
+
+      final r = ChatReader();
+      for (final l in [
+        line({
+          'type': 'control_request',
+          'request_id': 'r3',
+          'request': {'subtype': 'can_use_tool', 'tool_name': 'mcp__jagnar__screen_act', 'input': {}},
+        }),
+        line({'type': 'jagnar_permission', 'request_id': 'r3', 'allow': true, 'auto': true, 'job': true}),
+      ]) {
+        r.add(l);
+      }
+      final a = r.items.whereType<Ask>().single;
+      expect(a.job, isTrue);
+      expect(a.byJob, isTrue);
+      expect(a.allowed, isTrue);
+    });
+
     testWidgets('with the risky check on, Allow asks for the fingerprint or PIN first', (tester) async {
       final check = FakeCheck();
       final lock = AppLock(Secrets(MemoryBackend()..items['lock:risky'] = 'on'), check: check);

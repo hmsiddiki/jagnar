@@ -317,12 +317,79 @@ type Policies = Arc<Mutex<HashMap<String, Arc<crate::run_rules::Policy>>>>;
 /// What the run rules refused in a session since the runner last asked.
 type Refused = Arc<Mutex<HashMap<String, Vec<crate::run_rules::Refusal>>>>;
 
-/// What a chat's screen act does that the user is asked about every time, as the voice's screen jobs ask (an act's
-/// `why`); a window close counts as "close" without one. Never covered by a standing approval. "sign_in" is not here:
-/// the screen tool lets it go only as the press that completes a saved sign-in it typed on that very site.
+/// What a chat's screen act does that the user is asked about, as the voice's screen jobs ask (an act's `why`); a
+/// window close counts as "close" without one. Never covered by a standing approval. "sign_in" is not here: the
+/// screen tool lets it go only as the press that completes a saved sign-in it typed on that very site. "access":
+/// grants access, sends an invite, makes a key or password, changes account or security settings.
 pub const SCREEN_ASKED: &[&str] = &[
-    "send", "post", "add", "delete", "submit", "close", "sign_up", "pay", "other",
+    "send", "post", "add", "delete", "submit", "close", "sign_up", "access", "pay", "other",
 ];
+
+/// The asked acts the user's "Allow for this job" covers for the rest of the job: routine ones. Deleting, reaching
+/// other people (send, post), access and security, signing up and paying still ask every time.
+const JOB_ROUTINE: &[&str] = &["add", "submit", "close", "other"];
+
+/// Words in a question or a pressed part's name that keep an act asked even after "Allow for this job": it may
+/// delete, reach other people, or give access.
+const KEEP_ASKING: &[&str] = &[
+    "delete",
+    "remove",
+    "wipe",
+    "erase",
+    "trash",
+    "send",
+    "post",
+    "publish",
+    "share",
+    "invite",
+    "invites",
+    "invitation",
+    "permission",
+    "permissions",
+    "grant",
+    "access",
+    "role",
+    "roles",
+    "key",
+    "keys",
+    "password",
+    "passwords",
+    "token",
+    "secret",
+    "security",
+    "pay",
+    "buy",
+    "purchase",
+];
+
+/// Whether a text (an act's question, a pressed part's name) names something that is asked every time.
+pub fn keeps_asking(text: &str) -> bool {
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| KEEP_ASKING.contains(&w))
+}
+
+/// Whether the user's "Allow for this job" lets a `screen_act` call go without a question: every asked act in it is
+/// a routine one and its question names nothing that is asked every time.
+pub fn job_covers(input: &Value) -> bool {
+    let acts: Vec<&Value> = match &input["acts"] {
+        Value::Array(a) => a.iter().collect(),
+        v if v.is_object() => vec![v],
+        _ => vec![],
+    };
+    let asked: Vec<&Value> = acts.into_iter().filter(|a| screen_act_asked(a)).collect();
+    !asked.is_empty()
+        && !keeps_asking(input["say"].as_str().unwrap_or(""))
+        && asked.iter().all(|a| {
+            let why = a["why"].as_str().unwrap_or("").trim().to_lowercase();
+            let why = if why.is_empty() {
+                "close"
+            } else {
+                why.as_str()
+            };
+            JOB_ROUTINE.contains(&why) && !keeps_asking(a["say"].as_str().unwrap_or(""))
+        })
+}
 
 /// The screen tool a chat acts with.
 pub const SCREEN_ACT_TOOL: &str = "mcp__jagnar__screen_act";
@@ -429,6 +496,9 @@ fn approve_screen_acts(
 ) -> Value {
     let id = crate::llm::short_id();
     let mut input = input.clone();
+    if let Some(o) = input.as_object_mut() {
+        o.remove("job");
+    }
     approvals
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -439,6 +509,18 @@ fn approve_screen_acts(
     }
     input
 }
+
+/// `approve_screen_acts` for a call the user's "Allow for this job" covers: marked, so the screen tool also checks
+/// the names of the parts it presses and asks for those that delete, send or give access.
+fn approve_for_job(approvals: &ScreenApprovals, input: &Value) -> Value {
+    let mut input = approve_screen_acts(approvals, SCREEN_ACT_TOOL, input, None);
+    input["job"] = json!(true);
+    input
+}
+
+/// The chats whose user said "Allow for this job" to a screen act: routine asked acts go ahead until the turn ends
+/// or the chat is stopped (never into the next job or another chat).
+type JobGrants = Arc<Mutex<std::collections::HashSet<String>>>;
 
 /// The user's Allow for screen acts, by its one-time id: the acts allowed and when.
 type ScreenApprovals = Arc<Mutex<HashMap<String, (Value, Instant)>>>;
@@ -491,6 +573,7 @@ pub struct Agents {
     refused: Refused,
     watchers: Watchers,
     screen_approvals: ScreenApprovals,
+    job_grants: JobGrants,
 }
 
 fn deny_line(request_id: &str, message: &str) -> String {
@@ -2192,6 +2275,7 @@ impl Agents {
         let watchers = self.watchers.clone();
         let thread_db = db.clone();
         let screen_approvals = self.screen_approvals.clone();
+        let job_grants = self.job_grants.clone();
         std::thread::spawn(move || {
             let db = &thread_db;
             // The skill this turn follows (its earned screen acts go ahead without a question); it ends with the turn.
@@ -2247,6 +2331,11 @@ impl Agents {
                     skill = Some(name);
                 } else if kind == "result" {
                     skill = None;
+                    // The job ended: its "Allow for this job" ends with it.
+                    job_grants
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&session_id);
                 }
                 if interrupted_turn {
                     append_event(db, &session_id, INTERRUPTED_LINE);
@@ -2256,7 +2345,8 @@ impl Agents {
                 }
                 let line = append_event(db, &session_id, &line);
                 let mut changed = false;
-                let mut auto: Option<(String, Value)> = None;
+                // (request, input to allow, allowed by the user's "Allow for this job")
+                let mut auto: Option<(String, Value, bool)> = None;
                 let mut ruled: Option<(String, String)> = None;
                 match kind {
                     "system" if subtype == "init" => {
@@ -2292,7 +2382,8 @@ impl Agents {
                                 || (screen.is_none()
                                     && granted(&grants, &session_id, &msg["request"]))
                             {
-                                auto = Some((rid.to_string(), msg["request"]["input"].clone()));
+                                auto =
+                                    Some((rid.to_string(), msg["request"]["input"].clone(), false));
                             } else if let Some(s) = earned {
                                 let input = approve_screen_acts(
                                     &screen_approvals,
@@ -2300,7 +2391,18 @@ impl Agents {
                                     &msg["request"]["input"],
                                     Some(&s.name),
                                 );
-                                auto = Some((rid.to_string(), input));
+                                auto = Some((rid.to_string(), input, false));
+                            } else if screen == Some(false)
+                                && job_grants
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .contains(&session_id)
+                                && job_covers(&msg["request"]["input"])
+                            {
+                                // A routine act after the user's "Allow for this job".
+                                let input =
+                                    approve_for_job(&screen_approvals, &msg["request"]["input"]);
+                                auto = Some((rid.to_string(), input, true));
                             } else if let Some(answer) =
                                 by_policy(&policies, &refused, &session_id, rid, &msg["request"])
                             {
@@ -2375,15 +2477,18 @@ impl Agents {
                     }
                 }
                 // Allowed earlier for the session or a few minutes: answered at once, shown as approved.
-                if let Some((rid, input)) = auto {
+                if let Some((rid, input, job)) = auto {
                     let sent = map
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .get_mut(&session_id)
                         .map(|r| send_line(&mut r.stdin, &allow_line(&rid, &input)));
                     if matches!(sent, Some(Ok(()))) {
-                        let note = json!({"type": "jagnar_permission", "request_id": rid, "allow": true, "auto": true})
-                            .to_string();
+                        let mut note = json!({"type": "jagnar_permission", "request_id": rid, "allow": true, "auto": true});
+                        if job {
+                            note["job"] = json!(true);
+                        }
+                        let note = note.to_string();
                         append_event(db, &session_id, &note);
                         send(AgentEvent::Line { line: note });
                     }
@@ -2394,7 +2499,11 @@ impl Agents {
                     });
                 }
             }
-            // The process ended.
+            // The process ended, and with it any "Allow for this job".
+            job_grants
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&session_id);
             let running = map
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -2463,6 +2572,13 @@ impl Agents {
             .to_string()
         };
         send_line(&mut running.stdin, &line)?;
+        // "For this job" on an asked screen act: the routine ones go ahead until the turn ends (`job_covers`).
+        if allow && remember == "job" && tool == SCREEN_ACT_TOOL {
+            self.job_grants
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(session_id.to_string());
+        }
         // "For this session" / "for N minutes" ("minutes:15"; plain "minutes" is the default length): later requests
         // of the same kind are answered without asking.
         let minutes = grant_minutes(remember);
@@ -2616,6 +2732,15 @@ impl Agents {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(session_id);
+        self.end_job_grant(session_id);
+    }
+
+    /// Ends a chat's "Allow for this job" (its turn ended or it was stopped).
+    fn end_job_grant(&self, session_id: &str) {
+        self.job_grants
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(session_id);
     }
 
     /// Stops a session's agent process.
@@ -2718,6 +2843,7 @@ impl Agents {
     }
 
     pub fn stop(&self, session_id: &str) {
+        self.end_job_grant(session_id);
         let running = self
             .map
             .lock()
@@ -3256,6 +3382,135 @@ mod tests {
         assert!(!agents.take_screen_approval(&fresh, &acts));
         assert!(!agents.take_screen_approval("made-up", &acts));
         agents.stop("s1");
+    }
+
+    #[test]
+    fn allow_for_this_job_covers_routine_acts_only() {
+        let call = |why: &str, say: &str| json!({"acts": [{"act": "click", "part": 1, "why": why}], "say": say});
+        for why in ["add", "submit", "close", "other", "Add"] {
+            assert!(job_covers(&call(why, "Go on?")), "{why}");
+        }
+        assert!(job_covers(
+            &json!({"acts": [{"act": "window", "id": 3, "do": "close"}], "say": "Close the dialog?"})
+        ));
+        for why in ["delete", "send", "post", "access", "sign_up", "pay"] {
+            assert!(!job_covers(&call(why, "Go on?")), "{why} still asks");
+        }
+        // Words that delete, reach other people or give access keep it asked, whatever the why.
+        for say in [
+            "Add the invite for Sam?",
+            "Create the API key?",
+            "Remove the old bucket?",
+            "Submit the new password?",
+            "Add the Owner role and permissions?",
+            "Publish the release?",
+        ] {
+            assert!(!job_covers(&call("add", say)), "{say}");
+        }
+        assert!(keeps_asking("Grant ACCESS"));
+        assert!(
+            !keeps_asking("Create bucket"),
+            "keyboard-like words are no key"
+        );
+        assert!(!keeps_asking("Keyboard shortcuts"));
+        // A mixed call is covered only when every asked act is.
+        assert!(!job_covers(&json!({"acts": [
+            {"act": "click", "part": 1, "why": "add"},
+            {"act": "click", "part": 2, "why": "delete"}
+        ], "say": "Go on?"})));
+        assert!(
+            !job_covers(&json!({"acts": [{"act": "type", "text": "hi"}]})),
+            "nothing asked"
+        );
+        assert!(SCREEN_ASKED.contains(&"access"));
+        for why in SCREEN_ASKED {
+            assert!(
+                crate::skills::WHYS.contains(why),
+                "{why} is a why of the voice's jobs too"
+            );
+        }
+    }
+
+    #[test]
+    fn allow_for_this_job_lasts_until_the_job_ends() {
+        let db = Db::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let project = crate::projects::add(&db, &dir.path().to_string_lossy()).unwrap();
+        let agents = Agents::default();
+        let start = |id: &str, rids: &[&str], tool: &str| {
+            let mut cmd = if cfg!(windows) {
+                let mut c = Command::new("cmd");
+                c.args(["/c", "ping -n 30 127.0.0.1 >NUL"]);
+                c
+            } else {
+                let mut c = Command::new("sleep");
+                c.arg("30");
+                c
+            };
+            let mut child = cmd.stdin(Stdio::piped()).spawn().unwrap();
+            let stdin = child.stdin.take().unwrap();
+            let pending: Arc<Mutex<HashMap<String, Value>>> = Arc::default();
+            for rid in rids {
+                pending.lock().unwrap().insert(
+                    rid.to_string(),
+                    json!({"tool_name": tool, "input": {"acts": [{"act": "click", "part": 1, "why": "add"}], "say": "Add it?"}}),
+                );
+            }
+            agents.map.lock().unwrap().insert(
+                id.into(),
+                Running {
+                    stdin,
+                    child,
+                    project_id: project.id.clone(),
+                    pending,
+                    channel: Arc::new(Mutex::new(Sink::new(|_: AgentEvent| true))),
+                    interrupted: Arc::default(),
+                },
+            );
+        };
+        let has = |id: &str| agents.job_grants.lock().unwrap().contains(id);
+        start("s1", &["r1", "r2", "r3"], SCREEN_ACT_TOOL);
+        start("s2", &["r1"], SCREEN_ACT_TOOL);
+        // A plain Allow, or a Deny, gives no job-wide grant.
+        agents.respond(&db, "s1", "r1", true, "").unwrap();
+        agents.respond(&db, "s1", "r2", false, "job").unwrap();
+        assert!(!has("s1"));
+        // "Allow for this job": that chat only, and the act itself is allowed once.
+        agents.respond(&db, "s1", "r3", true, "job").unwrap();
+        assert!(has("s1") && !has("s2"), "never another chat");
+        assert!(agents.grants("s1").is_empty(), "no standing grant");
+        let id = agents
+            .screen_approvals
+            .lock()
+            .unwrap()
+            .keys()
+            .next()
+            .cloned()
+            .unwrap();
+        let given = approve_for_job(
+            &agents.screen_approvals,
+            &json!({"acts": [{"act": "click", "part": 1, "why": "add"}], "job": true}),
+        );
+        assert_eq!(given["job"], true);
+        assert!(agents.take_screen_approval(
+            given["approved"].as_str().unwrap(),
+            &json!([{"act": "click", "part": 1, "why": "add"}])
+        ));
+        assert!(!id.is_empty());
+        // The chat stopped: it ends.
+        agents.stop("s1");
+        assert!(!has("s1"));
+        // Taking back the grants ends it too.
+        agents.respond(&db, "s2", "r1", true, "job").unwrap();
+        assert!(has("s2"));
+        agents.forget_grants("s2");
+        assert!(!has("s2"));
+        agents.stop("s2");
+        // Only a screen act's question gives it.
+        start("s3", &["r1"], "Bash");
+        agents.respond(&db, "s3", "r1", true, "job").unwrap();
+        assert!(!has("s3"));
+        agents.stop("s3");
     }
 
     #[test]
