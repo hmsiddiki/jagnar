@@ -170,7 +170,22 @@ impl Master {
         else {
             return;
         };
-        if let Ok(env) = self.run_env(pid) {
+        // A runner v2 plan's review list: the owner's words go to the plan's chat (a model reads them: not on the
+        // answering thread).
+        if item.source.as_ref().is_some_and(|s| s["kind"] == "review")
+            && let Some(me) = self.me.get().and_then(|w| w.upgrade())
+            && crate::plan::v2::db::plan_find(
+                &self.db,
+                pid,
+                s(item.source.as_ref().unwrap_or(&Value::Null), "file").as_str(),
+            )
+            .is_ok_and(|p| p.is_some())
+        {
+            let item = item.clone();
+            std::thread::spawn(move || {
+                me.v2_review_answered(&item);
+            });
+        } else if let Ok(env) = self.run_env(pid) {
             crate::plan::run::on_answer(&env, item);
         }
         // A run that waited for this answer through an update goes on now.

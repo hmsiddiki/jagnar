@@ -1139,3 +1139,58 @@ fn v2_the_retro_starts_when_the_run_ends_and_the_report_window_then_asks_no_mode
     assert_eq!(again.event_id, retro.event_id);
     assert_eq!(events(&w, super::super::retro::RETRO_EVENT).len(), 1);
 }
+
+/// STABLE-FLOWS 0.1.86 (Mac, flow 16): a step's "eyes:" check never reached the Inbox, so nobody was asked to look.
+/// A done step's eyes checks go on the plan's one review list, which an open list from before keeps its entries in.
+#[test]
+fn v2_a_done_steps_eyes_checks_go_on_the_plans_review_list_in_the_inbox() {
+    let w = world();
+    let s1 = add_step(&w, "1", &[], "done");
+    let (kind, spec) = crate::plan::v2::import::check_from_words("eyes: the logo looks right");
+    db::check_add(&w.db, w.plan, Some(s1.id), &kind, &spec).unwrap();
+    let key = crate::plan::review::key("p1", "PLAN.md");
+    let earlier = crate::plan::review::inbox_item(
+        "p1",
+        "",
+        "PLAN.md",
+        "run-before",
+        "",
+        &[crate::plan::runner::LookItem {
+            number: Some("0".into()),
+            title: "Earlier".into(),
+            what: "the old header".into(),
+        }],
+    );
+    w.env.inbox_add(&earlier).unwrap();
+    agent(&w, work_file_ref);
+    let report = run(&w);
+    assert_eq!(
+        db::step_get(&w.db, s1.id).unwrap().status,
+        Status::Done,
+        "{report:?}"
+    );
+    let lists: Vec<_> = w
+        .env
+        .inbox()
+        .into_iter()
+        .filter(|i| i.key.as_deref() == Some(&key))
+        .collect();
+    assert_eq!(lists.len(), 1);
+    assert!(
+        lists[0].title.ends_with("2 things to look at from PLAN.md"),
+        "{}",
+        lists[0].title
+    );
+    assert!(
+        lists[0]
+            .text
+            .contains("Step 1: Test step 1: the logo looks right"),
+        "{}",
+        lists[0].text
+    );
+    assert!(
+        lists[0].text.contains("the old header"),
+        "{}",
+        lists[0].text
+    );
+}

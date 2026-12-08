@@ -240,6 +240,15 @@ fn fix_prompt(step: &Step, v: &Verdict) -> String {
     )
 }
 
+/// What an eyes check asks a person to look at, without its "eyes:" mark.
+fn eyes_words(words: &str) -> String {
+    let t = words.trim();
+    match t.get(..5) {
+        Some(p) if p.eq_ignore_ascii_case("eyes:") => t[5..].trim().to_string(),
+        _ => t.to_string(),
+    }
+}
+
 fn finished(s: &Step) -> bool {
     s.archived || s.status == Status::Done
 }
@@ -755,7 +764,59 @@ impl<'a> Runner<'a> {
         for f in std::mem::take(&mut self.review_notes) {
             self.report.review_findings.push((step.number.clone(), f));
         }
+        self.review_list(step)?;
         self.write_view()
+    }
+
+    /// A done step's "eyes" checks go on the plan's one review list in the Inbox (the old runner's item, so the plan
+    /// view marks the step and "All fine" or the owner's words answer it); what an earlier run put there and nobody
+    /// answered yet stays. The run is never held for it.
+    fn review_list(&mut self, step: &Step) -> Res<()> {
+        use crate::plan::review as look;
+        use crate::plan::runner::LookItem;
+        let whats: Vec<String> = db::checks(&self.db, self.plan_id, Some(step.id))?
+            .iter()
+            .filter(|c| c.kind == "eyes")
+            .map(|c| eyes_words(&view::check_words(c)))
+            .collect();
+        if whats.is_empty() || self.plan_file.is_empty() {
+            return Ok(());
+        }
+        let pid = self.env.project_id().to_string();
+        let key = look::key(&pid, &self.plan_file);
+        let mut entries = look::open_entries(self.env.inbox_by_key(&key).ok().flatten().as_ref());
+        for what in whats {
+            let item = LookItem {
+                number: Some(step.number.clone()),
+                title: step.title.clone(),
+                what,
+            };
+            if !entries.contains(&item) {
+                entries.push(item);
+            }
+        }
+        let preview = self
+            .env
+            .project_settings()
+            .map(|p| p.preview_url)
+            .unwrap_or_default();
+        let folder = self.cfg.real_root.as_deref().unwrap_or(&self.cfg.root);
+        let project = folder
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let item = look::inbox_item(
+            &pid,
+            &project,
+            &self.plan_file,
+            &self.cfg.run_id,
+            &preview,
+            &entries,
+        );
+        if let Err(e) = self.env.inbox_add(&item) {
+            self.line(Some(step.id), "inbox_failed", &e, json!({}))?;
+        }
+        Ok(())
     }
 
     fn set_aside(&mut self, step: &Step, why: &str) -> Res<()> {

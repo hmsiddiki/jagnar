@@ -160,6 +160,85 @@ impl Master {
         Err("Which card? (blockerId or changeId)".into())
     }
 
+    /// The review list of a runner v2 plan answered with the owner's words: they go to the plan's chat, read by their
+    /// meaning, and a change card waits for the owner's confirm (the plan file is only a view: a step written into it
+    /// would be lost). True when the item was a v2 plan's list ("All fine" needs nothing more).
+    pub(super) fn v2_review_answered(&self, item: &crate::inbox::InboxItem) -> bool {
+        let Some(src) = item.source.as_ref().filter(|s| s["kind"] == "review") else {
+            return false;
+        };
+        let (pid, file) = (s(src, "projectId"), s(src, "file"));
+        let Ok(Some(plan)) = v2db::plan_find(&self.db, &pid, &file) else {
+            return false;
+        };
+        let words = item
+            .answer
+            .as_ref()
+            .map(|a| s(a, "text").trim().to_string())
+            .unwrap_or_default();
+        if words.is_empty() {
+            return true;
+        }
+        let said = format!("After looking at what the review list asked: {words}");
+        let Ok(env) = self.run_env(&pid) else {
+            return true;
+        };
+        let Ok(project) = projects::get(&self.db, &pid) else {
+            return true;
+        };
+        let inbox = EnvInbox(&env);
+        let agent = crate::settings::get_all(&self.db)
+            .ok()
+            .and_then(|m| m.get("agent").and_then(Value::as_str).map(str::to_string))
+            .filter(|a| !a.is_empty())
+            .unwrap_or_else(|| "claude-code".into());
+        let setup = TurnSetup {
+            provider: agent,
+            ruled: true,
+            ..Default::default()
+        };
+        let model = handover::small_model(&setup, "");
+        let shared = self.runs.busy(&pid).then(|| self.runs.shared(&pid));
+        let chat = Chat {
+            db: &self.db,
+            inbox: &inbox,
+            reader: Reader {
+                env: &env,
+                setup: &setup,
+                model: &model,
+            },
+            controls: shared.as_ref().map(|s| &s.controls),
+            run_id: None,
+            view: Some(PathBuf::from(project.path).join(&plan.file)),
+        };
+        // A change card reaches the Inbox by itself; a question back or talk is said there too, so the owner sees it.
+        let back = match change::say(&chat, plan.id, None, &said) {
+            Ok(Answer::Card(_)) | Ok(Answer::Applied(_)) | Ok(Answer::Left(_)) => return true,
+            Ok(a) => a.words().to_string(),
+            Err(e) => format!("Your words could not be read ({e}). Say them in the plan's chat."),
+        };
+        let plan_name = plan
+            .file
+            .rsplit('/')
+            .next()
+            .unwrap_or(&plan.file)
+            .to_string();
+        let _ = crate::plan::env::RunEnv::inbox_add(
+            &env,
+            &crate::inbox::NewItem {
+                kind_of: "info".into(),
+                kind: "run".into(),
+                title: format!("{plan_name}: about what you said after your look"),
+                text: back,
+                key: Some(format!("review-said:{pid}:{file}")),
+                open: Some(json!({"label": "Open the plan", "view": "plan", "projectId": pid})),
+                form: None,
+                source: None,
+            },
+        );
+        true
+    }
+
     /// Runner v2: a settled card of a run that ended waiting for it starts the run again from the project's kept start
     /// (none while a run is going: it picks the change up itself); the answer says whether it went on.
     fn v2_run_goes_on(&self, project_id: &str, plan_file: &str, out: &mut Value) {

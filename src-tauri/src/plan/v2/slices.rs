@@ -127,14 +127,7 @@ pub struct Proposed {
 
 /// A Done-when line as a check: "eyes: ..." goes to the review list; everything else is read as the import reads it.
 pub fn check_of(words: &str) -> (String, Value) {
-    let t = words.trim();
-    let lower = t.to_lowercase();
-    if let Some(rest) = lower.strip_prefix("eyes:")
-        && !rest.trim().is_empty()
-    {
-        return ("eyes".into(), json!({"text": t}));
-    }
-    check_from_words(t)
+    check_from_words(words)
 }
 
 /// The planner's answer as its steps block and the steps in it.

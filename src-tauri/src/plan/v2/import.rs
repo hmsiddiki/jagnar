@@ -37,6 +37,11 @@ pub fn check_from_words(text: &str) -> (String, Value) {
     });
 
     let t = text.trim();
+    // "eyes: <what>" can only be seen by a person: it goes to the review list, in a plan file as from the planner
+    // (STABLE-FLOWS 0.1.86, Mac: an owner's eyes line was read as words and stopped the step as not runnable).
+    if t.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("eyes:")) && !t[5..].trim().is_empty() {
+        return ("eyes".into(), json!({"text": t}));
+    }
     if let Some(f) = FILE.captures(t) {
         let exists = f[2].eq_ignore_ascii_case("exists");
         return (
@@ -446,6 +451,8 @@ mod tests {
         assert_eq!((k.as_str(), s["status"].as_u64()), ("url", Some(204)));
         assert_eq!(check_from_words("file `dist/app.js` exists").0, "file");
         assert_eq!(check_from_words("the page looks right").0, "words");
+        assert_eq!(check_from_words("Eyes: the logo looks right").0, "eyes");
+        assert_eq!(check_from_words("eyes:").0, "words");
     }
 
     /// STABLE-FLOWS 0.1.86 (Mac): "Validate: `fruit.txt` holds the owner's fruit name." became the command
