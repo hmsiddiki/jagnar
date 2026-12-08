@@ -7,7 +7,7 @@
 // publisher folder: play-upload.jks with its password in play-upload.pass (or the files named by
 // JAGNAR_UPLOAD_KEYSTORE and JAGNAR_UPLOAD_KEY_PASS_FILE). The upload uses a Play Console service account's key,
 // play-service-account.json (or JAGNAR_PLAY_SERVICE_ACCOUNT). None of these ever go into the repository.
-// An upload is a publish: the owner is asked first. A track's first release on an app not yet reviewed must be a
+// An upload is a publish: the owner is asked first. On an app never released yet, the first release must be a
 // draft (--draft); the owner then sends it out in the Play Console.
 import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
@@ -41,7 +41,7 @@ export function serviceJwt(account, nowSeconds) {
 
 /** The track's new release, as the Play API takes it. */
 export function trackRelease(track, versionCode, { draft = false, notes = "" } = {}) {
-  const release = { versionCode: [String(versionCode)], status: draft ? "draft" : "completed" };
+  const release = { versionCodes: [String(versionCode)], status: draft ? "draft" : "completed" };
   if (notes) release.releaseNotes = [{ language: "en-US", text: notes }];
   return { track, releases: [release] };
 }

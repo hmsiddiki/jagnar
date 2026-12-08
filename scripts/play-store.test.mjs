@@ -30,10 +30,10 @@ describe("the Play Store upload", () => {
   it("a release is sent out, or kept as a draft for an app not yet reviewed", () => {
     expect(trackRelease("internal", 7)).toEqual({
       track: "internal",
-      releases: [{ versionCode: ["7"], status: "completed" }],
+      releases: [{ versionCodes: ["7"], status: "completed" }],
     });
     expect(trackRelease("internal", 7, { draft: true, notes: "First test" }).releases[0]).toEqual({
-      versionCode: ["7"],
+      versionCodes: ["7"],
       status: "draft",
       releaseNotes: [{ language: "en-US", text: "First test" }],
     });
