@@ -15,11 +15,17 @@ export interface SetupCopy {
   at: number;
 }
 
-/** A copy's device by name; one the account lists without a name (its sign-in is gone) by the copy's date. */
+/** A copy's device by name; one the account lists without a name (its sign-in is gone) by the copy's date and time (two copies are often made on the same day). */
 export function copyLabel(c: Pick<SetupCopy, "name" | "at">): string {
   if (c.name) return c.name;
   if (c.at <= 0) return "A device";
-  const day = new Date(c.at * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+  const day = new Date(c.at * 1000).toLocaleString(undefined, {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
   return `A device (copy of ${day})`;
 }
 

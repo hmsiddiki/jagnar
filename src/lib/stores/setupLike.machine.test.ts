@@ -105,6 +105,8 @@ describe("copyLabel", () => {
     const b = copyLabel({ name: "", at: Date.UTC(2026, 10, 20, 12) / 1000 });
     expect(a).toContain("2026");
     expect(a).not.toBe(b);
+    const sameDay = copyLabel({ name: "", at: Date.UTC(2026, 11, 1, 12, 6) / 1000 });
+    expect(sameDay, "six minutes apart on the same day").not.toBe(a);
     expect(copyLabel({ name: "", at: 0 })).toBe("A device");
   });
 });
