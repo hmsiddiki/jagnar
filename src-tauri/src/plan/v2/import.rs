@@ -43,6 +43,15 @@ pub fn check_from_words(text: &str) -> (String, Value) {
     }
     if let Some(c) = TICKS.captures(t) {
         let command = c[1].trim().to_string();
+        // A lone file name ("`fruit.txt` holds the owner's fruit name") names a file, not a program to run: it is
+        // checked as that file (STABLE-FLOWS 0.1.86, Mac: sh ran `fruit.txt` and the step could never pass).
+        if is_file_name(&command) {
+            let mut spec = json!({"text": t, "path": command, "exists": true});
+            if let Some(c) = CONTAINS.captures(t) {
+                spec["contains"] = json!(c[1].to_string());
+            }
+            return ("file".into(), spec);
+        }
         // A backticked URL is a URL check, not a program.
         if !command.starts_with("http://") && !command.starts_with("https://") {
             let min = MIN_TESTS.captures(t).and_then(|m| m[1].parse::<u64>().ok());
@@ -70,6 +79,21 @@ pub fn check_from_words(text: &str) -> (String, Value) {
         return ("url".into(), spec);
     }
     ("words".into(), json!({"text": t}))
+}
+
+/// One word that reads as a file in the project (a name with an extension, maybe in folders), not as a command: no
+/// spaces or shell signs, not a script run by its path (`./build.sh`) and no URL.
+fn is_file_name(w: &str) -> bool {
+    let name = w.rsplit('/').next().unwrap_or(w);
+    !w.is_empty()
+        && !w.contains(char::is_whitespace)
+        && !w.starts_with(['.', '/', '~', '-', '$'])
+        && !w.contains("://")
+        && !w.contains(['|', '&', ';', '<', '>', '(', ')', '=', '*', '?', '"', '\''])
+        && name.rsplit_once('.').is_some_and(|(stem, ext)| {
+            !stem.is_empty() && !ext.is_empty() && ext.chars().all(|c| c.is_ascii_alphanumeric())
+        })
+        && !name.chars().next().is_some_and(|c| c.is_ascii_digit())
 }
 
 /// A command that runs a test suite (its count is read, and 0 tests ran is a failure).
@@ -419,6 +443,32 @@ mod tests {
         assert_eq!((k.as_str(), s["status"].as_u64()), ("url", Some(204)));
         assert_eq!(check_from_words("file `dist/app.js` exists").0, "file");
         assert_eq!(check_from_words("the page looks right").0, "words");
+    }
+
+    /// STABLE-FLOWS 0.1.86 (Mac): "Validate: `fruit.txt` holds the owner's fruit name." became the command
+    /// `fruit.txt`, which sh can never run, so the step could not pass. A lone file name is a file check.
+    #[test]
+    fn a_backticked_lone_file_name_is_a_file_check_not_a_command() {
+        let (k, s) = check_from_words("`fruit.txt` holds the owner's fruit name.");
+        assert_eq!(
+            (k.as_str(), s["path"].as_str()),
+            ("file", Some("fruit.txt"))
+        );
+        let (k, s) = check_from_words("`docs/notes.md` contains \"mango\"");
+        assert_eq!(
+            (k.as_str(), s["contains"].as_str()),
+            ("file", Some("mango"))
+        );
+        for c in [
+            "`sh greet.sh Ana` prints `hello Ana`.",
+            "`./build.sh`",
+            "`make`",
+            "`node.exe --version`",
+            "`ls *.txt`",
+        ] {
+            assert_eq!(check_from_words(c).0, "command", "{c}");
+        }
+        assert_eq!(check_from_words("`1.2.3` is the version").0, "command");
     }
 
     /// Every plan this repository has (docs/*.md plans, the tasklist) imports with no step lost.
