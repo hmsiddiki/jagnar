@@ -453,6 +453,41 @@ void main() {
       expect((stop['sessionId'], stop['watchId']), ('s1', watch['watchId']));
     });
 
+    // Owner report: a reader scrolled up was pulled back to the end by every new line.
+    testWidgets('a reader scrolled up stays put when a live line comes; one at the end follows it', (tester) async {
+      final core = await open(tester);
+      String text(String t) => line({
+        'type': 'assistant',
+        'message': {
+          'content': [
+            {'type': 'text', 'text': t},
+          ],
+        },
+      });
+      core.chatLines['s1'] = [for (var i = 0; i < 200; i++) text('Part $i')];
+      await tester.tap(find.byKey(const Key('chat-s1')));
+      await tester.pumpAndSettle();
+      Finder list() =>
+          find.descendant(of: find.byKey(const Key('chat-items')), matching: find.byType(Scrollable)).first;
+      ScrollPosition pos() => tester.state<ScrollableState>(list()).position;
+
+      // At the end: a live line is followed.
+      core.chatEvent('s1', {'kind': 'line', 'line': text('Live A')});
+      await tester.pumpAndSettle();
+      expect(find.text('Live A'), findsOneWidget);
+      expect(pos().pixels, pos().minScrollExtent);
+
+      // Scrolled up to read: a live line does not pull the view back.
+      await tester.scrollUntilVisible(find.text('Part 150'), 300, scrollable: list());
+      await tester.pumpAndSettle();
+      final at = pos().pixels;
+      core.chatEvent('s1', {'kind': 'line', 'line': text('Live B')});
+      await tester.pumpAndSettle();
+      expect(find.text('Part 150'), findsOneWidget, reason: 'the part being read stays in view');
+      expect(find.text('Live B'), findsNothing, reason: 'the view was not pulled to the end');
+      expect(pos().pixels, greaterThanOrEqualTo(at));
+    });
+
     testWidgets('a chat followed again after a lost link reads from where its part starts', (tester) async {
       final core = await open(tester);
       core.chatLines['s1'] = [

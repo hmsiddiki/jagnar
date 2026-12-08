@@ -507,10 +507,12 @@ class _ChatScreenState extends State<ChatScreen> {
             switch (v['kind']) {
               case 'line':
                 final line = '${v['line'] ?? ''}';
+                // Only a reader at the end follows new lines; one scrolled up to read stays where they are.
+                final follow = _atEnd();
                 if (_reader.add(line)) {
                   if (!line.contains('"stream_event"')) _lines.add(line);
                   setState(() {});
-                  _toEnd();
+                  if (follow) _toEnd();
                 }
               case 'session':
                 setState(() => _session = ChatSession.fromJson(v['session']));
@@ -562,6 +564,9 @@ class _ChatScreenState extends State<ChatScreen> {
       if (mounted) setState(() => _loadingOlder = false);
     }
   }
+
+  /// The view shows the newest part (the list is reversed: the end is the smallest offset).
+  bool _atEnd() => !_scroll.hasClients || _scroll.position.pixels <= _scroll.position.minScrollExtent + 80;
 
   void _toEnd() => WidgetsBinding.instance.addPostFrameCallback((_) {
     if (_scroll.hasClients) _scroll.jumpTo(_scroll.position.minScrollExtent);
