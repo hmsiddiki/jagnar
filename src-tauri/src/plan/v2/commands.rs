@@ -497,6 +497,20 @@ struct Parser {
     out: Parsed,
     /// Shell variables set from `mktemp` earlier in the command (`d=$(mktemp -d)`): their temp path.
     temps: Vec<(String, String)>,
+    /// The folder a `cd` earlier in the command moved to: relative paths after it are under it, not the project.
+    cwd: Option<String>,
+}
+
+/// `rel` as seen from `cwd`: an absolute or home path stays as it is.
+fn under(cwd: &str, rel: &str) -> String {
+    if rel.starts_with('/') || rel.starts_with('~') || rel == "-" || rel.is_empty() {
+        return rel.to_string();
+    }
+    let rel = rel.trim_start_matches("./");
+    if rel == "." || rel.is_empty() {
+        return cwd.to_string();
+    }
+    format!("{}/{rel}", cwd.trim_end_matches('/'))
 }
 
 /// Where `mktemp` with these arguments makes its file or folder: its template, inside -p/--tmpdir, else the system
@@ -779,7 +793,13 @@ pub fn sql_action(sql: &str) -> Action {
 }
 
 impl Parser {
-    fn op(&mut self, o: Op) {
+    fn op(&mut self, mut o: Op) {
+        if o.kind == Kind::Path
+            && o.host.is_none()
+            && let Some(c) = &self.cwd
+        {
+            o.target = under(c, &o.target);
+        }
         if !self.out.ops.contains(&o) {
             self.out.ops.push(o);
         }
@@ -865,6 +885,7 @@ impl Parser {
                 }
             }
             self.remember_temps(&s.words);
+            self.follow_cd(&s.words);
             for f in &s.writes {
                 if !matches!(
                     f.as_str(),
@@ -879,6 +900,33 @@ impl Parser {
             if !s.words.is_empty() {
                 self.simple(&s.words, &s, depth);
             }
+        }
+    }
+
+    /// `cd dir`, `pushd dir`, `popd`: where relative paths in the parts after it are.
+    fn follow_cd(&mut self, words: &[String]) {
+        let Some(first) = words.first() else { return };
+        match first.as_str() {
+            "cd" | "pushd" | "chdir" => {
+                let to = words[1..].iter().find(|w| !w.starts_with('-') || *w == "-");
+                let next = match to.map(String::as_str) {
+                    None => "~".to_string(),
+                    Some("-") => {
+                        self.unknown("cd - (back to a folder the gate cannot tell)");
+                        return;
+                    }
+                    Some(d) => match &self.cwd {
+                        Some(c) => under(c, d),
+                        None => d.to_string(),
+                    },
+                };
+                if next.contains('$') || next.contains('`') {
+                    self.unknown(format!("cd {next} (a folder the gate cannot tell)"));
+                }
+                self.cwd = Some(next);
+            }
+            "popd" => self.cwd = None,
+            _ => {}
         }
     }
 
@@ -3434,5 +3482,44 @@ mod tests {
         assert_eq!(sql_action("DELETE FROM t WHERE id=3"), Write);
         assert_eq!(sql_action("delete from t"), Delete);
         assert_eq!(sql_action("select 1; drop table t"), Delete);
+    }
+
+    /// Found in the step 35 live run: `cd ~/x && sed -i ... tool.conf && echo done > notes.txt` was read as files in
+    /// the project. Relative paths after a `cd` are under that folder.
+    #[test]
+    fn relative_paths_after_cd_are_under_that_folder() {
+        let paths = |c: &str| -> Vec<Op> {
+            parse(c)
+                .ops
+                .into_iter()
+                .filter(|o| o.kind == Path)
+                .collect()
+        };
+        assert_eq!(
+            paths(
+                "cd /Users/o/qc/out && sed -i '' 's/1/2/' tool.conf && echo done > notes.txt && cat ./tool.conf"
+            ),
+            vec![
+                Op::new(Path, "/Users/o/qc/out/tool.conf", Write),
+                Op::new(Path, "/Users/o/qc/out/notes.txt", Write),
+                Op::new(Path, "/Users/o/qc/out/tool.conf", Read),
+            ]
+        );
+        assert_eq!(
+            paths("cd src && echo x > a.txt && cd lib && touch b.rs"),
+            vec![
+                Op::new(Path, "src/a.txt", Write),
+                Op::new(Path, "src/lib/b.rs", Write)
+            ]
+        );
+        assert_eq!(
+            paths("cd && echo x > .zshrc.bak; popd; echo y > here.txt"),
+            vec![
+                Op::new(Path, "~/.zshrc.bak", Write),
+                Op::new(Path, "here.txt", Write)
+            ]
+        );
+        assert!(!parse("cd \"$TARGET\" && rm -rf build").unknown.is_empty());
+        assert!(!parse("cd - && touch x").unknown.is_empty());
     }
 }

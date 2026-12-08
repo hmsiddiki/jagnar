@@ -318,6 +318,15 @@ impl Gate {
                 other => return other,
             }
         }
+        // A SQLite file this command makes in a temp folder is the run's own too.
+        for o in ops {
+            if o.host.is_none() && o.kind == Kind::Database && o.action != Action::Read {
+                let p = self.abs(&o.target);
+                if self.in_temp(&p) {
+                    self.own_file(&p);
+                }
+            }
+        }
         // Temp files this command makes become the run's own (it may remove them later); other files outside the
         // project it writes have their originals kept before it runs.
         for o in ops {
@@ -358,10 +367,13 @@ impl Gate {
             let p = self.abs(&o.target);
             let root_itself = same_path(&p, &self.root);
             let made_here = made.iter().any(|m| p.starts_with(m));
+            // Under Auto, cleaning up in the temp folders (a scratch database, a test file) is a basic.
+            let temp_cleanup = self.auto && self.in_temp(&p);
             if root_itself
                 || (!self.inside_root(&o.target)
                     && !self.is_own(&p)
                     && !made_here
+                    && !temp_cleanup
                     && self.grant_for(o).is_none())
             {
                 return Some(format!(
@@ -2041,6 +2053,14 @@ mod tests {
                 .allowed()
         );
         assert_eq!(g.outside, vec![PathBuf::from("/opt/x/a.txt")]);
+        // After a `cd` out of the project, a relative path is outside too (and strict mode asks for it).
+        assert!(g.command("cd /opt/y && echo z > z.txt", None).allowed());
+        assert_eq!(g.outside.last(), Some(&PathBuf::from("/opt/y/z.txt")));
+        g.outside.pop();
+        assert!(matches!(
+            gate().command("cd /opt/y && echo z > z.txt", None),
+            Decision::Need(_)
+        ));
         let d = g.tool(
             "Write",
             &serde_json::json!({"file_path": "/opt/x/b.txt", "content": "b"}),
@@ -2048,6 +2068,26 @@ mod tests {
         );
         assert!(d.allowed(), "{d:?}");
         assert_eq!(g.outside.len(), 2);
+    }
+
+    /// Found in the step 35 live run: a step made a scratch SQLite file in /tmp and was refused deleting it. A
+    /// database file the run made there is its own (any mode); under Auto any cleanup below a temp folder goes ahead.
+    #[test]
+    fn a_scratch_database_in_temp_is_cleaned_up_without_a_question() {
+        let mut g = gate();
+        assert!(allowed(&mut g, "sqlite3 /tmp/s.db 'create table t(x)'"));
+        assert!(
+            allowed(&mut g, "rm /tmp/s.db"),
+            "{:?}",
+            g.command("rm /tmp/s.db", None)
+        );
+        assert!(matches!(
+            g.command("rm /tmp/other.txt", None),
+            Decision::Never(_)
+        ));
+        g.auto = true;
+        assert!(allowed(&mut g, "rm -f /tmp/other.txt"));
+        assert!(matches!(g.command("rm -rf /tmp", None), Decision::Never(_)));
     }
 
     /// A session under Auto keeps the original of an outside file before the tool runs, and names it for the
