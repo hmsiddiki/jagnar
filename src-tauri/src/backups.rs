@@ -251,6 +251,9 @@ pub struct Info {
     /// What the last restore did (kept in the pointer file until the next one).
     pub note: Option<String>,
     pub backups: Vec<Entry>,
+    /// Why the backups folder could not be listed (it is not "none yet" then).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub list_error: Option<String>,
 }
 
 /// Backups facts for the data folder `data` whose pointer file is in `base`.
@@ -262,6 +265,11 @@ pub fn info(data: &Path, base: &Path, default: Option<&Path>) -> Info {
     let note = loc
         .note
         .filter(|n| n.starts_with("Restored") || n.starts_with("The backup was not restored"));
+    let (backups, list_error) = match dir.as_deref().map(|d| list_of_read(d, data)) {
+        Some(Err(e)) => (Vec::new(), Some(e)),
+        Some(Ok(b)) => (b, None),
+        None => (Vec::new(), None),
+    };
     Info {
         data: s(data),
         dir: dir.as_deref().map(s).unwrap_or_default(),
@@ -273,7 +281,8 @@ pub fn info(data: &Path, base: &Path, default: Option<&Path>) -> Info {
         keep: KEEP,
         restore: loc.restore.as_deref().map(s),
         note,
-        backups: dir.as_deref().map(|d| list_of(d, data)).unwrap_or_default(),
+        backups,
+        list_error,
     }
 }
 
@@ -411,9 +420,17 @@ pub fn make(
 
 /// The backups in a folder, newest first. Folders without a readable manifest are not Jagnar backups.
 pub fn list(dest: &Path) -> Vec<Entry> {
-    let mut out: Vec<Entry> = std::fs::read_dir(dest)
-        .into_iter()
-        .flatten()
+    list_read(dest).unwrap_or_default()
+}
+
+/// The same, or why the folder could not be read (a missing folder simply has none).
+fn list_read(dest: &Path) -> Result<Vec<Entry>, String> {
+    let dir = match std::fs::read_dir(dest) {
+        Ok(d) => d,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("{} could not be read: {e}", dest.display())),
+    };
+    let mut out: Vec<Entry> = dir
         .flatten()
         .filter(|e| e.file_name().to_string_lossy().starts_with(PREFIX))
         .filter_map(|e| {
@@ -433,16 +450,20 @@ pub fn list(dest: &Path) -> Vec<Entry> {
             .cmp(&a.manifest.created)
             .then(b.name.cmp(&a.name))
     });
-    out
+    Ok(out)
 }
 
 /// s14: the backups of one data folder. Data folders of one kind share a default backups folder (test copies, an
 /// app and a master): each shows, keeps and counts only its own.
 pub fn list_of(dest: &Path, data: &Path) -> Vec<Entry> {
-    list(dest)
+    list_of_read(dest, data).unwrap_or_default()
+}
+
+fn list_of_read(dest: &Path, data: &Path) -> Result<Vec<Entry>, String> {
+    Ok(list_read(dest)?
         .into_iter()
         .filter(|e| same_folder(&e.manifest.from, data))
-        .collect()
+        .collect())
 }
 
 /// Whether two paths name one folder (resolved when they exist; Windows ignores case).
@@ -625,6 +646,33 @@ pub fn apply_pending(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// STABLE-FLOWS 0.1.86 (Mac): Settings, Backups said "None yet" under a backup it had just made: a folder it could
+    /// not list read as empty.
+    #[cfg(unix)]
+    #[test]
+    fn a_backups_folder_that_cannot_be_read_says_so_and_not_none_yet() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let (data, dest) = (root.path().join("data"), root.path().join("backups"));
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+        assert_eq!(info(&data, &data, Some(&dest)).list_error, None);
+        std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let i = info(&data, &data, Some(&dest));
+        std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(i.backups.is_empty());
+        assert!(
+            i.list_error
+                .is_some_and(|e| e.contains("could not be read"))
+        );
+        let gone = root.path().join("not-made-yet");
+        assert_eq!(
+            info(&data, &data, Some(&gone)).list_error,
+            None,
+            "a folder not made yet has none"
+        );
+    }
 
     #[test]
     fn a_master_default_folder_follows_the_system() {

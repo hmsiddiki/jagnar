@@ -34,6 +34,8 @@
     off: boolean;
     lastAt: number;
     lastError: string | null;
+    /** Why the folder could not be listed (then the list is not "none yet"). */
+    listError?: string;
     keep: number;
     restore: string | null;
     note: string | null;
@@ -284,7 +286,11 @@
       <button type="button" class="link" onclick={() => remove(b)}>Remove…</button>
     </div>
   {:else}
-    <p class="muted small">None yet.</p>
+    {#if info.listError}
+      <p class="error small">The backups could not be listed: {info.listError}</p>
+    {:else}
+      <p class="muted small">None yet.</p>
+    {/if}
   {/each}
 {/if}
 
