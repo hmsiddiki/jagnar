@@ -117,6 +117,17 @@ impl WarmMouth {
         })
     }
 
+    /// Only listening: no voice model is there, so nothing is loaded; the chime plays at this rate.
+    pub fn silent(models: &Path) -> WarmMouth {
+        WarmMouth {
+            models: models.to_path_buf(),
+            rate: 44_100,
+            voices: 0,
+            mouth: None,
+            used: Instant::now(),
+        }
+    }
+
     pub fn get(&mut self) -> Option<&Mouth> {
         if self.mouth.is_none() {
             match Mouth::new(&self.models) {

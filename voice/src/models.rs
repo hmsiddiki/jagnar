@@ -224,6 +224,8 @@ pub struct Want {
     pub meaning: bool,
     /// M2, hearing the mood (fetched by "setup --mood"; never needed for the voice to start).
     pub mood: bool,
+    /// Only listening (the chat's microphone with the voice off): the speech finder and the listener only.
+    pub listen_only: bool,
 }
 
 pub fn is_parakeet_lang(lang: &str) -> bool {
@@ -240,9 +242,15 @@ pub fn extended_items(lang: &str) -> Vec<&'static Item> {
     }
 }
 
+/// The models only listening needs (the chat's microphone with the voice off).
+pub const LISTEN_DIRS: &[&str] = &["vad", "whisper"];
+
 /// The models the user's choices need.
 pub fn items(w: &Want) -> Vec<&'static Item> {
-    let mut v: Vec<&Item> = ITEMS.iter().collect();
+    let mut v: Vec<&Item> = ITEMS
+        .iter()
+        .filter(|i| !w.listen_only || LISTEN_DIRS.contains(&i.dir))
+        .collect();
     if w.extended {
         v.extend(extended_items(&w.lang));
     }
@@ -420,4 +428,38 @@ fn unpack(archive: &Path, dest: &Path, item: &Item) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn want(listen_only: bool, extended: bool) -> Want {
+        Want {
+            extended,
+            lang: "en".into(),
+            strong_noise: false,
+            meaning: false,
+            mood: false,
+            listen_only,
+        }
+    }
+
+    fn dirs(w: &Want) -> Vec<&'static str> {
+        items(w).iter().map(|i| i.dir).collect()
+    }
+
+    #[test]
+    fn listen_only_fetches_only_the_listener() {
+        assert_eq!(dirs(&want(true, false)), vec!["vad", "whisper"]);
+        let size: u64 = items(&want(true, false)).iter().map(|i| i.size).sum();
+        assert!(size < 220_000_000, "{size}");
+        // The extended listener chosen in Settings still comes with it.
+        assert_eq!(dirs(&want(true, true)), vec!["vad", "whisper", "parakeet"]);
+    }
+
+    #[test]
+    fn the_whole_voice_keeps_every_model() {
+        assert_eq!(dirs(&want(false, false)), vec!["vad", "whisper", "tts", "kws", "spk"]);
+    }
 }

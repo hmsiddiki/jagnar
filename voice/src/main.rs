@@ -7,6 +7,7 @@
 //!                       fetch the models (JSON progress lines); the extended listener's models depend on the
 //!                       language; --meaning adds the model for deciding simple things on this computer (S5);
 //!                       --mood the one that hears the user's mood (M2)
+//!                       --listen-only: only what the chat's microphone needs with the voice off
 //!   jagnar-voice run    --models DIR [--settings JSON] [--input-wav FILE] [--no-speaker]
 //!   jagnar-voice say    --models DIR [--settings JSON] [--out FILE] TEXT
 //!   jagnar-voice hear   --models DIR [--settings JSON] FILE
@@ -44,6 +45,7 @@ fn main() {
     let mut noise = String::new();
     let mut meaning = false;
     let mut mood = false;
+    let mut listen_only = false;
     let mut choices: Option<PathBuf> = None;
     let mut out_file = None;
     let mut rest: Vec<String> = Vec::new();
@@ -79,6 +81,7 @@ fn main() {
             "--extended" => extended = true,
             "--meaning" => meaning = true,
             "--mood" => mood = true,
+            "--listen-only" => listen_only = true,
             "--choices" => {
                 choices = next.map(PathBuf::from);
                 i += 1;
@@ -101,6 +104,7 @@ fn main() {
         strong_noise: noise == "strong",
         meaning,
         mood,
+        listen_only: listen_only || settings.listen_only,
     };
     let need_models = || {
         models

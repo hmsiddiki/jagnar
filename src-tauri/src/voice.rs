@@ -17,21 +17,21 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// The helper's version this Jagnar uses, and its builds: (platform, sha256, size).
-pub const HELPER_VERSION: &str = "0.1.4";
+pub const HELPER_VERSION: &str = "0.1.5";
 const HELPER_BUILDS: &[(&str, &str, u64)] = &[
     (
         "windows-x86_64",
-        "b92d50b35bcea9257004e0bb53e87561bc0c69e5e0c22b602b7f1bea3a92d616",
-        27_511_808,
+        "2dde36b5976dc133351cab57b07ce692622d3ffbbf61b0a8afdc3ba622a5f54e",
+        27_512_832,
     ),
     (
         "linux-x86_64",
-        "4ef45b358899113d0f589b506da105d6103959575bfffa31f9edb4664bd66b8c",
-        38_496_032,
+        "44d3290277ec6d54ba777cdaf87f83a4ff5cd6ee7df1275fb55826f050236001",
+        38_495_136,
     ),
     (
         "macos-aarch64",
-        "b58a0b2f1ec3772ca6247a939ee95ff3a225c1dd6f4d7708810e35e9005306b3",
+        "e08084a81770b89b591646a1ac98dfdaec36d480f5140d3cf5def25c271fc6c2",
         24_968_624,
     ),
 ];
@@ -91,6 +91,18 @@ fn models_ready(data: &Path) -> bool {
         .all(|d| models_dir(data).join(d).join(".done").is_file())
 }
 
+/// Only listening (the chat's microphone with the voice off): the helper needs the speech finder and the listener
+/// (about 210 MB), not the whole voice.
+fn listen_only(settings: &Value) -> bool {
+    settings["listen_only"] == true
+}
+
+fn listen_models_ready(data: &Path) -> bool {
+    ["vad", "whisper"]
+        .iter()
+        .all(|d| models_dir(data).join(d).join(".done").is_file())
+}
+
 /// Languages the extended listener's Parakeet knows (the same list as the helper's models::PARAKEET_LANGS);
 /// other languages are heard by Omnilingual.
 const PARAKEET_LANGS: &[&str] = &[
@@ -139,12 +151,12 @@ fn extended_mb(data: &Path, settings: &Value) -> u64 {
 /// S5: deciding simple things on this computer (Settings, Voice; on unless switched off). Its model is optional: a
 /// failed fetch never stops the voice, every sentence then goes to the model as before.
 fn wants_meaning(settings: &Value) -> bool {
-    settings["decide_here"] != false
+    settings["decide_here"] != false && !listen_only(settings)
 }
 
 /// M2 (docs/PLAN-MOOD.md): "Hear my mood", on unless turned off.
 fn wants_mood(settings: &Value) -> bool {
-    settings["hear_mood"] != false
+    settings["hear_mood"] != false && !listen_only(settings)
 }
 pub fn mood_ready(data: &Path) -> bool {
     models_dir(data).join("mood").join(".done").is_file()
@@ -161,7 +173,11 @@ pub fn strong_noise_ready(data: &Path) -> bool {
 
 /// Everything the settings need is fetched (the first download, the extended listener, the strong noise cleaner).
 pub fn all_fetched(data: &Path, settings: &Value) -> bool {
-    models_ready(data)
+    (if listen_only(settings) {
+        listen_models_ready(data)
+    } else {
+        models_ready(data)
+    })
         && (!wants_extended(settings) || extended_ready(data, settings))
         && (!wants_strong_noise(settings) || strong_noise_ready(data))
         && (!wants_mood(settings) || mood_ready(data))
@@ -369,6 +385,9 @@ impl Voice {
         if !all_fetched(data, settings) || meaning_missing {
             let mut c = Command::new(helper_path(data));
             c.arg("setup").arg("--models").arg(models_dir(data));
+            if listen_only(settings) {
+                c.arg("--listen-only");
+            }
             if wants_extended(settings) {
                 c.arg("--extended").arg("--lang").arg(listen_lang(settings));
             }
@@ -597,6 +616,11 @@ impl Voice {
                 // Just for the chat's microphone: no wake word and no keep listening; it stops after the words.
                 s["wake"] = json!(false);
                 s["stay"] = json!(false);
+                // Without the whole voice fetched, only the listener is fetched and loaded (about 210 MB, not all).
+                if !models_ready(data) {
+                    s["listen_only"] = json!(true);
+                    s["hear_mood"] = json!(false);
+                }
             }
             self.turn_on(data, s, on_heard_alone);
         }
@@ -1316,6 +1340,27 @@ mod tests {
         // A pair never checked changes nothing.
         assert!(pair_settings(&b, "Other mic", "").is_none());
         assert_eq!(pair_key(" Mic ", ""), "Mic | default");
+    }
+
+    #[test]
+    fn the_microphone_alone_needs_only_the_listener() {
+        let d = tempfile::tempdir().unwrap();
+        let data = d.path();
+        let mark = |dir: &str| {
+            let p = models_dir(data).join(dir);
+            std::fs::create_dir_all(&p).unwrap();
+            std::fs::write(p.join(".done"), "x").unwrap();
+        };
+        mark("vad");
+        mark("whisper");
+        let listen = json!({"listen_only": true});
+        assert!(all_fetched(data, &listen));
+        // The whole voice still needs speaking, the wake word and the voice prints.
+        assert!(!all_fetched(data, &json!({})));
+        for dir in ["tts", "kws", "spk", "mood"] {
+            mark(dir);
+        }
+        assert!(all_fetched(data, &json!({})));
     }
 
     #[test]

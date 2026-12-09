@@ -77,6 +77,9 @@ pub struct Settings {
     /// "Only my voice": once the user's print is ready (voxlock.rs), speech in other voices (a TV, other people) is
     /// let go: it neither wakes it nor goes into a talk.
     pub only_me: bool,
+    /// Only listening (the chat's microphone with the voice off): only the speech finder and the listener are
+    /// needed, so nothing that speaks, wakes or tells voices apart is loaded or fetched.
+    pub listen_only: bool,
 }
 
 impl Default for Settings {
@@ -105,6 +108,7 @@ impl Default for Settings {
             stay: false,
             hear_mood: true,
             only_me: false,
+            listen_only: false,
         }
     }
 }
@@ -302,6 +306,7 @@ pub fn want_of(s: &Settings) -> crate::models::Want {
         strong_noise: s.noise == "strong",
         meaning: false,
         mood: false,
+        listen_only: s.listen_only,
     }
 }
 
@@ -329,11 +334,19 @@ pub fn run(opts: Options) -> Result<(), String> {
     let mut s = opts.settings.clone();
     let started = Instant::now();
     // The big models load when first needed and go after a quiet while (warm.rs).
-    let mut mouth = WarmMouth::new(&models)?;
+    let mut mouth = if s.listen_only {
+        WarmMouth::silent(&models)
+    } else {
+        WarmMouth::new(&models)?
+    };
     let mut ears = WarmEars::new(&models, &s.listen_lang, s.listener == "extended");
     let warm = warm_for();
     let mut vad = Vad::new(&models, s.end_silence)?;
-    let mut spot = spotter(&models, &s.wake_name);
+    let mut spot = if s.listen_only {
+        None
+    } else {
+        spotter(&models, &s.wake_name)
+    };
     // S5: loaded on the first question of a talk, on its own thread.
     let meaning = crate::meaning::spawn(models.clone());
 
@@ -435,7 +448,8 @@ pub fn run(opts: Options) -> Result<(), String> {
     // Voice fingerprints (voxlock.rs): loaded on the first wake or speech, let go with the listener. While it speaks,
     // the user's speech so far and how much of it was already looked at.
     let mut prints: Option<Prints> = None;
-    let mut prints_failed = false;
+    // Only listening: the voice prints' model is not fetched, so it is never tried.
+    let mut prints_failed = s.listen_only;
     let mut talk_buf: Vec<f32> = Vec::new();
     let mut talk_checked = 0usize;
     let mut talk_over = false;
@@ -785,13 +799,15 @@ pub fn run(opts: Options) -> Result<(), String> {
                     // The new listener loads when it is next needed (a load error is said then).
                     ears.change(&n.listen_lang, n.listener == "extended");
                 }
-                if n.wake_name != s.wake_name {
+                if n.wake_name != s.wake_name && !s.listen_only {
                     spot = spotter(&models, &n.wake_name);
                 }
                 if (n.end_silence - s.end_silence).abs() > f32::EPSILON {
                     vad = Vad::new(&models, n.end_silence)?;
                 }
+                let listen_only = s.listen_only;
                 s = n;
+                s.listen_only = listen_only;
                 emit(json!({"ev": "config", "ok": true}));
             }
             Msg::Cmd(Cmd::Meaning {
