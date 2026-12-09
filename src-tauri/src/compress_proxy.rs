@@ -125,17 +125,34 @@ fn serve(conn: TcpStream, data_dir: &Path) -> std::io::Result<()> {
             write_simple(&mut out, 400, "Not a Jagnar compression address.")?;
             return Ok(());
         };
+        let mut usage = None;
         if method == "POST" && path.starts_with("/v1/messages") {
-            body = rewrite(&body, data_dir);
+            let before = body.len();
+            let (rewritten, read) = rewrite_read(&body, data_dir);
+            body = rewritten;
+            // count_tokens is a question about a request, not a request: not logged.
+            if !path.starts_with("/v1/messages/count_tokens")
+                && let Some(v) = read
+            {
+                usage = Some(crate::compress_usage::Request::of(&v, before, body.len()));
+            }
         }
-        forward(
+        let mut scan = crate::compress_usage::Scan::default();
+        let status = forward(
             &agent,
             &mut out,
             &method,
             &format!("{upstream}{path}"),
             &headers,
             body,
-        )?;
+            &mut scan,
+        );
+        if let Some(r) = usage {
+            let mut counts = scan.finish();
+            counts.status = *status.as_ref().unwrap_or(&0);
+            crate::compress_usage::record(data_dir, crate::store::now(), &r, &counts);
+        }
+        status?;
         if close {
             return Ok(());
         }
@@ -170,7 +187,8 @@ fn write_simple(out: &mut impl Write, status: u16, text: &str) -> std::io::Resul
     out.flush()
 }
 
-/// Sends the request on and streams the answer back as it comes (server-sent events included), chunked.
+/// Sends the request on and streams the answer back as it comes (server-sent events included), chunked; `scan` sees
+/// every answer byte on the way (the usage log). Answers the status sent back.
 fn forward(
     agent: &ureq::Agent,
     out: &mut impl Write,
@@ -178,7 +196,8 @@ fn forward(
     url: &str,
     headers: &[(String, String)],
     body: Vec<u8>,
-) -> std::io::Result<()> {
+    scan: &mut crate::compress_usage::Scan,
+) -> std::io::Result<u16> {
     const HOP: [&str; 6] = [
         "host",
         "content-length",
@@ -195,7 +214,7 @@ fn forward(
     }
     req = req.header("accept-encoding", "identity");
     let Ok(req) = req.body(body) else {
-        return write_simple(out, 400, "The request could not be passed on.");
+        return write_simple(out, 400, "The request could not be passed on.").map(|_| 400);
     };
     let resp = match agent.run(req) {
         Ok(r) => r,
@@ -204,7 +223,8 @@ fn forward(
                 out,
                 502,
                 &format!("Jagnar's compression proxy could not reach {url}: {e}"),
-            );
+            )
+            .map(|_| 502);
         }
     };
     let status = resp.status();
@@ -241,27 +261,37 @@ fn forward(
             Ok(n) => n,
             Err(_) => break,
         };
+        scan.feed(&buf[..n]);
         write!(out, "{n:x}\r\n")?;
         out.write_all(&buf[..n])?;
         out.write_all(b"\r\n")?;
         out.flush()?;
     }
     out.write_all(b"0\r\n\r\n")?;
-    out.flush()
+    out.flush()?;
+    Ok(status.as_u16())
 }
 
 /// A Messages request with its tool results compressed (originals kept for `jagnar_retrieve`). Anything that is not
 /// such a request is sent on as it came.
 pub fn rewrite(body: &[u8], data_dir: &Path) -> Vec<u8> {
+    rewrite_read(body, data_dir).0
+}
+
+/// [`rewrite`], also answering the request as read (after compression), when it was JSON.
+fn rewrite_read(body: &[u8], data_dir: &Path) -> (Vec<u8>, Option<Value>) {
     let Ok(mut v) = serde_json::from_slice::<Value>(body) else {
-        return body.to_vec();
+        return (body.to_vec(), None);
     };
     let store = crate::compress::Store::new(data_dir);
     let tools = compact_tools(&mut v);
     if !(compress_messages(&mut v, Some(&store)) | tools) {
-        return body.to_vec();
+        return (body.to_vec(), Some(v));
     }
-    serde_json::to_vec(&v).unwrap_or_else(|_| body.to_vec())
+    match serde_json::to_vec(&v) {
+        Ok(b) => (b, Some(v)),
+        Err(_) => (body.to_vec(), None),
+    }
 }
 
 /// JSON Schema keys that are machine metadata only (which draft, an id, a comment for people). Dropping them changes

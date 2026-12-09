@@ -17,6 +17,7 @@ pub mod checks;
 pub mod claude_update;
 pub mod compress;
 pub mod compress_proxy;
+pub mod compress_usage;
 pub mod copy_first;
 pub mod dap;
 pub mod data_location;

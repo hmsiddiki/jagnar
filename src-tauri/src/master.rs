@@ -2326,6 +2326,14 @@ impl Master {
             "voice_do_answer" => Ok(json!({"taken": crate::screen_loop::answer(b(args, "yes"))})),
             "voice_do_status" => Ok(crate::screen_loop::status()),
             "voice_do_last" => Ok(crate::screen_loop::last()),
+            // PLAN-COMPRESS step 1: what the compression proxy's requests cost, summed over a time range (seconds; `to`
+            // 0 = now), for one agent session or all.
+            "compress_usage" => Ok(crate::compress_usage::sum(
+                &crate::paths::data_dir(),
+                args["from"].as_i64().unwrap_or(0),
+                args["to"].as_i64().unwrap_or(0),
+                &s(args, "session"),
+            )),
             // S6: a web search for the voice, with the service and key the user chose (Settings, Voice).
             "voice_search" => {
                 let provider = self.voice_settings()["search"].as_str().unwrap_or("").to_string();
