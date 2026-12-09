@@ -142,8 +142,12 @@ if (!macHost) {
   console.warn("(No Mac app build this time: JAGNAR_MAC_APP_HOST is not set.)");
 } else {
   const out = `Jagnar_${version}_mac.tar.gz`;
-  fs.copyFileSync(macApp(macHost, version, out), path.join(outDir, out));
+  const mac = macApp(macHost, version, out);
+  fs.copyFileSync(mac.app, path.join(outDir, out));
   platforms["darwin-aarch64"] = { signature: signFile(path.join(outDir, out)), url: `${baseUrl}/${out}` };
+  // The Mac master on its own (a Mac used as a server, without the app): the same program as the one in
+  // Jagnar.app, signed by itself; a Mac master updates itself from "master-darwin-aarch64" (master_update.rs).
+  masters.push(["master-darwin-aarch64", mac.master, ""]);
   console.log(`Mac app build: ${out}`);
 }
 
@@ -360,7 +364,7 @@ function linuxApp(host, version, name) {
 
 /**
  * MU2: builds the Mac app on `host` ("local": this Mac) from this tree and answers the tarball brought back here
- * (Jagnar.app), not yet signed. JAGNAR_MAC_APP_KEY: its ssh key; JAGNAR_MAC_APP_DIR: the build folder there (else
+ * (Jagnar.app), not yet signed with the update key, and the master on its own beside it ({ app, master }). JAGNAR_MAC_APP_KEY: its ssh key; JAGNAR_MAC_APP_DIR: the build folder there (else
  * ~/jagnar-release; a clean copy of the tree, also on this Mac, so a release never builds from a working tree's
  * leftovers).
  */
@@ -423,10 +427,18 @@ function macApp(host, version, name) {
     `codesign -d -r- "$b/Jagnar.app/Contents/Helpers/Jagnar Master.app" 2>&1 | grep -qi 'certificate root = H"${identity}"'`,
     `COPYFILE_DISABLE=1 tar -czf "$HOME/${name}" -C "$b" Jagnar.app`,
     `"$b/Jagnar.app/${master}" version | grep -q "${version}"`,
+    // The master on its own: a copy of the bundle's program, signed again by itself (the bundle's seal does not
+    // travel with one file) with the same identity, and checked like the bundle.
+    `cp "$b/Jagnar.app/${master}" "$HOME/jagnar-master-macos"`,
+    `codesign --force --timestamp=none --keychain "$kc" -s ${identity} -i dev.jagnar.master "$HOME/jagnar-master-macos"`,
+    'codesign --verify --strict "$HOME/jagnar-master-macos"',
+    `codesign -d -r- "$HOME/jagnar-master-macos" 2>&1 | grep -qi 'certificate root = H"${identity}"'`,
+    `"$HOME/jagnar-master-macos" version | grep -q "${version}"`,
   ].join("\n");
   m.run("bash -s", script + "\n");
   m.get(name);
-  return path.join(work, name);
+  m.get("jagnar-master-macos");
+  return { app: path.join(work, name), master: path.join(work, "jagnar-master-macos") };
 }
 
 /** Signs a file with the update key (Tauri's signer writes <file>.sig beside it) and answers the signature. */
