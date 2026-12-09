@@ -622,6 +622,39 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              COMMIT;"
         ))?;
     }
+    if version < 24 {
+        // The plan's judge (PLAN-RUNNER-V2 step 47): its standing record and its full log, kept as long as the plan.
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE IF NOT EXISTS v2_judge (
+                 plan_id INTEGER PRIMARY KEY REFERENCES v2_plans(id) ON DELETE CASCADE,
+                 session_id TEXT NOT NULL DEFAULT '',
+                 model TEXT NOT NULL DEFAULT '',
+                 cases TEXT NOT NULL DEFAULT '[]',
+                 session_cost REAL NOT NULL DEFAULT 0,
+                 understanding TEXT NOT NULL DEFAULT '',
+                 ways TEXT NOT NULL DEFAULT '',
+                 told_upto INTEGER NOT NULL DEFAULT 0,
+                 updated_at INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE TABLE IF NOT EXISTS v2_judge_log (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 plan_id INTEGER NOT NULL REFERENCES v2_plans(id) ON DELETE CASCADE,
+                 at INTEGER NOT NULL,
+                 run_id TEXT,
+                 step_id INTEGER,
+                 kind TEXT NOT NULL,
+                 text TEXT NOT NULL,
+                 verdict TEXT NOT NULL DEFAULT '',
+                 data TEXT NOT NULL DEFAULT '{}',
+                 by TEXT NOT NULL DEFAULT '',
+                 cost REAL NOT NULL DEFAULT 0
+             );
+             CREATE INDEX IF NOT EXISTS v2_judge_log_plan ON v2_judge_log(plan_id, id);
+             PRAGMA user_version = 24;
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -644,7 +677,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 23);
+        assert_eq!(version, 24);
         migrate(&conn).unwrap();
         let tables: i64 = conn
             .query_row(

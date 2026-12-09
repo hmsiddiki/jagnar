@@ -1,0 +1,334 @@
+//! The plan's judge (step 47): verdicts, one session across steps and runs, notes, rebuilds and the log file.
+
+use super::*;
+
+#[test]
+fn verdicts_are_read_and_a_send_back_without_evidence_is_only_a_report_line() {
+    let d = parse_verdict(
+        r#"{"verdict": "decided", "answer": "WNMP", "why": "the plan says so", "rests_on": "design line"}"#,
+    );
+    assert!(matches!(d, Some(Verdict::Decided { ref answer, .. }) if answer == "WNMP"));
+    let s = parse_verdict(
+        r#"{"verdict": "send_back", "what": "fix a.txt", "rests_on": "check 3 failed"}"#,
+    );
+    assert!(matches!(s, Some(Verdict::SendBack { .. })));
+    let r = parse_verdict(r#"{"verdict": "send_back", "what": "names are long"}"#);
+    assert_eq!(
+        r,
+        Some(Verdict::Report {
+            line: "names are long".into()
+        })
+    );
+    let a = parse_verdict(
+        r#"{"verdict": "ask_owner", "problem": "which fruit", "options": ["mango", "apple"], "recommended": 3}"#,
+    );
+    assert!(
+        matches!(a, Some(Verdict::AskOwner { recommended: 0, ref options, .. }) if options.len() == 2)
+    );
+    assert_eq!(parse_verdict("looks fine"), None);
+}
+
+use crate::plan::runner::fake::{AgentReply, FakeEnv};
+use crate::plan::v2::import;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+const PLAN: &str = "# Fruit plan\n\nGoal: small files the owner's answers fill.\n\n## Work\n\n\
+- [ ] **1. Two files**\n  - Write `a.txt` holding one.\n  - Validate: file `a.txt` contains \"one\"\n\n\
+- [ ] **2. The owner's fruit**\n  - Write `fruit.txt` holding the owner's fruit.\n";
+
+const DECIDED: &str = r#"{"verdict": "decided", "answer": "go on", "why": "the check passed", "rests_on": "check 1"}"#;
+
+struct World {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+    db: Db,
+    plan: i64,
+    env: FakeEnv,
+    setup: TurnSetup,
+}
+
+fn world() -> World {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    std::fs::write(root.join("a.txt"), "one\n").unwrap();
+    let db = Db::open_in_memory().unwrap();
+    let plan = import::import_v1(&db, "p1", "PLAN.md", PLAN, None)
+        .unwrap()
+        .id;
+    let env = FakeEnv::new();
+    env.set_agent(|_| AgentReply {
+        result: Some(DECIDED.into()),
+        ..Default::default()
+    });
+    World {
+        _dir: dir,
+        root,
+        db,
+        plan,
+        env,
+        setup: TurnSetup {
+            provider: "codex".into(),
+            ..Default::default()
+        },
+    }
+}
+
+fn judge<'a>(w: &'a World, model: &str) -> Judge<'a> {
+    Judge {
+        db: &w.db,
+        env: &w.env,
+        setup: &w.setup,
+        plan_id: w.plan,
+        model: model.into(),
+        root: w.root.clone(),
+        log_file: Some(w.root.join(".jagnar/judge-log.txt")),
+    }
+}
+
+fn step(w: &World, n: &str) -> Step {
+    db::steps(&w.db, w.plan)
+        .unwrap()
+        .into_iter()
+        .find(|s| s.number == n)
+        .unwrap()
+}
+
+#[test]
+fn one_session_serves_the_plan_across_steps_and_runs_and_each_case_is_read_once() {
+    let w = world();
+    let (one, two) = (step(&w, "1"), step(&w, "2"));
+    let j = judge(&w, "m-big");
+    let a = j
+        .ask(
+            Some("run-1"),
+            Some(&one),
+            "step_done",
+            "is step 1 done?",
+            "check 1 passed",
+        )
+        .unwrap();
+    assert_eq!(a.verdict.kind(), "decided");
+    assert_eq!(a.by, "m-big");
+    assert!(
+        (a.cost - 0.01).abs() < 1e-9,
+        "the first turn's cost: {}",
+        a.cost
+    );
+    j.ask(Some("run-1"), Some(&two), "blocked", "which fruit?", "")
+        .unwrap();
+    // A later run, the same plan: the judge's session goes on.
+    let b = j
+        .ask(
+            Some("run-2"),
+            Some(&one),
+            "step_done",
+            "is step 1 still done?",
+            "",
+        )
+        .unwrap();
+    assert!(
+        (b.cost - 0.01).abs() < 1e-9,
+        "a turn costs its own share: {}",
+        b.cost
+    );
+    let reqs = w.env.requests();
+    assert_eq!(reqs.len(), 3);
+    assert_eq!(reqs[0].session_id, None);
+    let sid = reqs[1]
+        .session_id
+        .clone()
+        .expect("the second question resumes");
+    assert_eq!(reqs[2].session_id.as_deref(), Some(sid.as_str()));
+    assert!(reqs[0].prompt.contains("You are the judge of this plan"));
+    assert!(reqs[0].prompt.contains("YOUR RECORD"));
+    assert!(
+        !reqs[1].prompt.contains("YOUR RECORD"),
+        "a resumed session is not given the record again"
+    );
+    assert!(reqs[1].prompt.contains("about step 2"));
+    assert!(
+        reqs[0].prompt.contains("\nThis step:\n1 Two files"),
+        "step 1's case: {}",
+        reqs[0].prompt
+    );
+    assert!(
+        reqs[1].prompt.contains("\nThis step:\n2 "),
+        "step 2's case: {}",
+        reqs[1].prompt
+    );
+    assert!(
+        !reqs[2].prompt.contains("\nThis step:"),
+        "step 1's case is not sent twice: {}",
+        reqs[2].prompt
+    );
+    assert!(reqs.iter().all(|r| r.mode == "plan" && r.index_tools));
+    assert!(
+        w.env.stopped().contains(&sid),
+        "the session is let go after each turn"
+    );
+    let rec = record(&w.db, w.plan).unwrap();
+    assert_eq!(rec.session_id, sid);
+    assert_eq!(rec.cases, vec![one.id, two.id]);
+    let log = log(&w.db, w.plan).unwrap();
+    assert_eq!(log.len(), 3);
+    assert!(
+        log.iter()
+            .all(|e| e.kind == "question" && e.verdict == "decided")
+    );
+    assert_eq!(log[2].run_id.as_deref(), Some("run-2"));
+}
+
+#[test]
+fn a_note_is_passed_once_under_since_your_last_answer() {
+    let w = world();
+    let two = step(&w, "2");
+    let j = judge(&w, "m-big");
+    j.ask(Some("run-1"), Some(&two), "blocked", "which fruit?", "")
+        .unwrap();
+    note(
+        &w.db,
+        w.plan,
+        Some("run-1"),
+        Some(two.id),
+        "owner",
+        "mango, always mango",
+    )
+    .unwrap();
+    j.ask(
+        Some("run-1"),
+        Some(&two),
+        "step_done",
+        "is step 2 done?",
+        "",
+    )
+    .unwrap();
+    j.ask(Some("run-1"), Some(&two), "step_done", "and now?", "")
+        .unwrap();
+    let reqs = w.env.requests();
+    assert!(reqs[1].prompt.contains("Since your last answer:"));
+    assert!(
+        reqs[1]
+            .prompt
+            .contains("mango, always mango (FINAL, the owner's own words)")
+    );
+    assert!(
+        !reqs[2].prompt.contains("mango"),
+        "told once: {}",
+        reqs[2].prompt
+    );
+}
+
+#[test]
+fn a_lost_session_is_rebuilt_from_the_record_and_the_log_file() {
+    let w = world();
+    let one = step(&w, "1");
+    let lost = Arc::new(AtomicBool::new(false));
+    let l = lost.clone();
+    w.env.set_agent(move |call| {
+        if l.load(Ordering::SeqCst) && call.turn > 1 {
+            return AgentReply {
+                is_error: true,
+                result: Some("No conversation found".into()),
+                ..Default::default()
+            };
+        }
+        AgentReply {
+            result: Some(DECIDED.into()),
+            ..Default::default()
+        }
+    });
+    let j = judge(&w, "m-big");
+    j.ask(
+        Some("run-1"),
+        Some(&one),
+        "step_done",
+        "is step 1 done?",
+        "",
+    )
+    .unwrap();
+    lost.store(true, Ordering::SeqCst);
+    let a = j
+        .ask(Some("run-2"), Some(&one), "step_done", "still done?", "")
+        .unwrap();
+    assert_eq!(a.verdict.kind(), "decided");
+    let reqs = w.env.requests();
+    assert_eq!(reqs.len(), 3);
+    assert!(reqs[1].session_id.is_some());
+    assert_eq!(reqs[2].session_id, None, "a new session");
+    let p = &reqs[2].prompt;
+    assert!(p.contains("YOUR RECORD"));
+    assert!(
+        p.contains("1 Two files"),
+        "part 1, the plan as understood: {p}"
+    );
+    assert!(p.contains("judge-log.txt"), "pointed at the log file: {p}");
+    assert!(p.contains("is step 1 done?"), "the newest entries: {p}");
+    assert!(
+        p.contains("\nThis step:\n1 Two files"),
+        "a new session reads the case again: {p}"
+    );
+    let log = log(&w.db, w.plan).unwrap();
+    assert!(
+        log.iter()
+            .any(|e| e.kind == "session" && e.text.contains("No conversation found"))
+    );
+    let rec = record(&w.db, w.plan).unwrap();
+    assert_ne!(rec.session_id, reqs[1].session_id.clone().unwrap());
+    let file = std::fs::read_to_string(w.root.join(".jagnar/judge-log.txt")).unwrap();
+    assert_eq!(
+        file.lines().count(),
+        log.len(),
+        "the log file holds every entry: {file}"
+    );
+    assert!(file.contains("still done?"));
+}
+
+#[test]
+fn a_model_switch_starts_a_fresh_session() {
+    let w = world();
+    let one = step(&w, "1");
+    judge(&w, "m-big")
+        .ask(Some("run-1"), Some(&one), "step_done", "done?", "")
+        .unwrap();
+    let a = judge(&w, "m-other")
+        .ask(Some("run-1"), Some(&one), "step_done", "done now?", "")
+        .unwrap();
+    assert_eq!(a.by, "m-other");
+    let reqs = w.env.requests();
+    assert_eq!(reqs[1].session_id, None);
+    assert_eq!(reqs[1].model, "m-other");
+    assert!(reqs[1].prompt.contains("YOUR RECORD"));
+    assert!(reqs[1].prompt.contains("changed from m-big to m-other"));
+    let log = log(&w.db, w.plan).unwrap();
+    assert!(log.iter().any(|e| e.kind == "model_switch"));
+    assert_eq!(record(&w.db, w.plan).unwrap().model, "m-other");
+}
+
+#[test]
+fn no_answer_is_an_error_so_the_caller_falls_back() {
+    let w = world();
+    let one = step(&w, "1");
+    w.env.set_agent(|_| AgentReply {
+        is_error: true,
+        ..Default::default()
+    });
+    let e = judge(&w, "m-big")
+        .ask(Some("run-1"), Some(&one), "step_done", "done?", "")
+        .unwrap_err();
+    assert!(e.starts_with("no judge answered"), "{e}");
+    w.env.set_agent(|_| AgentReply {
+        result: Some("I think it is fine".into()),
+        ..Default::default()
+    });
+    let e = judge(&w, "m-big")
+        .ask(Some("run-1"), Some(&one), "step_done", "done?", "")
+        .unwrap_err();
+    assert!(e.contains("could not be read"), "{e}");
+    assert!(
+        log(&w.db, w.plan)
+            .unwrap()
+            .iter()
+            .all(|e| e.kind != "question")
+    );
+}

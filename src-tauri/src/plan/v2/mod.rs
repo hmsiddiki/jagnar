@@ -24,6 +24,7 @@ pub mod report;
 pub mod retro;
 pub mod review;
 pub mod run;
+pub mod runjudge;
 pub mod screen;
 pub mod slices;
 pub mod start;
