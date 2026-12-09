@@ -2362,7 +2362,9 @@ impl<'a> Runner<'a> {
     }
 
     /// The step's latest try ended without a verdict (the owner paused or stopped the run, a master restart closed
-    /// it, or the run stopped while it waited for the provider): what it was and its session, None for any other end.
+    /// it, or the run stopped while it waited for the provider), or its checks failed and the owner's pause or stop
+    /// ended the run before its next round (found live in step 62): what it was and its session, None for any other
+    /// end.
     fn cut_try(&self, step: &Step) -> Res<Option<(&'static str, String)>> {
         let Some(last) = db::attempts(&self.db, step.id)?.into_iter().last() else {
             return Ok(None);
@@ -2371,9 +2373,31 @@ impl<'a> Runner<'a> {
             "paused" => "was paused",
             "stopped" => "was stopped",
             "waited" => "stopped while it waited for the model provider",
+            "not_yet" => match self.last_step_end(step)?.as_deref() {
+                Some("step_paused") => "was paused after its checks failed",
+                Some("step_stopped") => "was stopped after its checks failed",
+                _ => return Ok(None),
+            },
             _ => return Ok(None),
         };
         Ok((!last.session_id.trim().is_empty()).then_some((why, last.session_id)))
+    }
+
+    /// How the step's work in an earlier run ended on the timeline: started, paused, stopped (None before any). This
+    /// run's own lines (its step_started) are left out.
+    fn last_step_end(&self, step: &Step) -> Res<Option<String>> {
+        Ok(db::timeline(&self.db, step.plan_id, 0)?
+            .into_iter()
+            .rev()
+            .find(|e| {
+                e.step_id == Some(step.id)
+                    && e.run_id.as_deref() != Some(self.cfg.run_id.as_str())
+                    && matches!(
+                        e.event.as_str(),
+                        "step_started" | "step_paused" | "step_stopped"
+                    )
+            })
+            .map(|e| e.event))
     }
 
     /// Resume after a cut try goes on in the step's own session when the agent still has its conversation: it keeps
@@ -2398,7 +2422,16 @@ impl<'a> Runner<'a> {
             ),
             json!({"session_id": sid}),
         )?;
-        Ok(Some((sid, handover::own_session_prompt(step, why))))
+        // Its checks failed after its last turn: the session has not seen that yet, so it is told what failed.
+        let failed = if why.ends_with("checks failed") {
+            handover::record(&self.db, step, &[], &[])?.tried
+        } else {
+            Vec::new()
+        };
+        Ok(Some((
+            sid,
+            handover::own_session_prompt(step, why, &failed),
+        )))
     }
 
     /// A cut try whose session cannot go on (its conversation is gone) and that left no handover: a new session

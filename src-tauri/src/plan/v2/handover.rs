@@ -119,12 +119,24 @@ pub fn stop_request() -> String {
 
 /// The first message when the step's own session goes on after its try was cut (`why`: "was paused", "was stopped",
 /// ...): the session still has its whole conversation, so it is told only that the run goes on.
-pub fn own_session_prompt(step: &Step, why: &str) -> String {
+pub fn own_session_prompt(step: &Step, why: &str, failed: &[String]) -> String {
+    let failed = if failed.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\n\nWhat the runner found after your last step_ready (not done yet):\n{}",
+            failed
+                .iter()
+                .map(|f| format!("- {f}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
+    };
     format!(
         "(Jagnar: the run {why} while you worked on step {}, and it now goes on in this same session. Go on from \
          where you stopped; the handover you wrote, if any, is in step_get. Files may have changed meanwhile, so \
          check the file you were editing before you edit it again. When you think the step is done, finish with \
-         step_ready, giving each claim and its proof.)",
+         step_ready, giving each claim and its proof.){failed}",
         step.number
     )
 }

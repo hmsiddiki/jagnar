@@ -371,3 +371,79 @@ fn an_outage_on_the_judge_is_waited_out_and_never_counted_as_an_error() {
     assert!(events(&w, JUDGE_GAVE_UP_EVENT).is_empty());
     assert!(w.env.inbox().is_empty(), "{:?}", w.env.inbox());
 }
+
+/// Found live (step 62, Zorin): the owner paused while the step's checks ran and they failed. The try ended as
+/// `not_yet` (its checks did fail), then the run paused; Resume took a new session from the handover although the
+/// step's own session still had its conversation.
+#[test]
+fn a_pause_while_failing_checks_run_resumes_in_the_steps_own_session_with_what_failed() {
+    let w = w();
+    let controls = Arc::new(Controls::default());
+    let (db, root, step, turns, cc) = (
+        w.db.clone(),
+        w.root.clone(),
+        w.step,
+        w.turns.clone(),
+        controls.clone(),
+    );
+    w.env.set_agent(move |call| {
+        if call.mode == "plan" {
+            let answer = if call.prompt.contains(ASKED) { "done" } else { "go on" };
+            return AgentReply {
+                cost: Some(0.01),
+                result: Some(json!({"verdict": "decided", "answer": answer, "why": "test"}).to_string()),
+                ..Default::default()
+            };
+        }
+        turns
+            .lock()
+            .unwrap()
+            .push((call.session_id.to_string(), call.prompt.to_string()));
+        let t = RunTools::new(db.clone(), &root, RUN, step, call.session_id).unwrap();
+        if call.prompt.contains(PAUSE_ASK) {
+            t.run_tool(
+                "handover_write",
+                &json!({"goal_check": "1.txt says one", "done_so_far": "1.txt written", "next_action": "fix 1.txt"}),
+            )
+            .unwrap();
+            return AgentReply {
+                result: Some("Paused.".into()),
+                cost: Some(0.02),
+                ..Default::default()
+            };
+        }
+        // The first turn writes the wrong word; the owner presses Pause as its checks start.
+        let first = turns.lock().unwrap().len() == 1;
+        std::fs::write(root.join("1.txt"), if first { "zero\n" } else { "one\n" }).unwrap();
+        t.run_tool(
+            "step_ready",
+            &json!({"summary": "1.txt written", "claims": [{"claim": "1.txt says one", "proof": "check"}]}),
+        )
+        .unwrap();
+        if first {
+            cc.pause();
+        }
+        AgentReply {
+            result: Some("Done.".into()),
+            ..Default::default()
+        }
+    });
+    let r = run_with(&w, RUN, &controls);
+    assert_eq!(r.status, "paused", "{r:?}");
+    assert_eq!(outcomes(&w), vec!["not_yet"], "its checks did fail");
+    let session = w.turns.lock().unwrap()[0].0.clone();
+
+    let r = run_with(&w, "run-resume-2", &Controls::default());
+    assert_eq!(r.status, "finished", "{r:?}");
+    let turns = w.turns.lock().unwrap().clone();
+    let last = turns.last().unwrap();
+    assert_eq!(last.0, session, "the same session goes on: {turns:?}");
+    assert!(last.1.contains(OWN), "{}", last.1);
+    assert!(
+        last.1.contains("1.txt"),
+        "it is told what failed: {}",
+        last.1
+    );
+    assert_eq!(events(&w, OWN_SESSION_EVENT).len(), 1);
+    assert!(events(&w, "handover_taken").is_empty());
+}
