@@ -74,6 +74,45 @@ describe("reduceAll", () => {
     expect(approval && "detail" in approval && approval.detail).toContain("hi");
   });
 
+  it("shows an agent's question as a question card, not a raw permission, and keeps the answers", () => {
+    const input = {
+      questions: [
+        {
+          question: "Which model should the judge use?",
+          header: "Judge model",
+          multiSelect: false,
+          options: [
+            { label: "Strongest model", description: "Hard calls" },
+            { label: "", description: "dropped" },
+          ],
+        },
+        { question: "  ", header: "empty", options: [] },
+      ],
+    };
+    const ask = JSON.stringify({
+      type: "control_request",
+      request_id: "q1",
+      request: { subtype: "can_use_tool", tool_name: "AskUserQuestion", input },
+    });
+    const card = reduceAll([ask]).find((i) => i.kind === "approval");
+    expect(card).toMatchObject({ state: "pending", summary: "A question for you", detail: "" });
+    const qs = card && card.kind === "approval" ? card.questions : undefined;
+    expect(qs).toEqual([
+      {
+        question: "Which model should the judge use?",
+        header: "Judge model",
+        multiSelect: false,
+        options: [{ label: "Strongest model", description: "Hard calls" }],
+      },
+    ]);
+    const answers = { "Which model should the judge use?": "Strongest model. And let me change it per plan." };
+    const done = reduceAll([
+      ask,
+      JSON.stringify({ type: "jagnar_permission", request_id: "q1", allow: true, answers }),
+    ]).find((i) => i.kind === "approval");
+    expect(done).toMatchObject({ state: "allowed", answers });
+  });
+
   it("marks an approval answered by an earlier 'for this session'", () => {
     const auto = reduceAll([
       lines.find((l) => l.includes("can_use_tool"))!,
@@ -96,6 +135,9 @@ describe("reduceAll", () => {
       JSON.stringify({ type: "jagnar_permission", request_id: "s2", allow: true, auto: true, job: true }),
     ]).filter((i) => i.kind === "approval");
     expect(items[0]).toMatchObject({ id: "s1", job: true, state: "pending" });
+    // A screen act (a mouse click) stays the permission card, never the question card.
+    expect(items[0]).not.toHaveProperty("questions");
+    expect(items[0].kind === "approval" && items[0].detail).toBeTruthy();
     expect(items[1]).not.toHaveProperty("job");
     expect(items[2]).toMatchObject({ id: "s2", state: "allowed", auto: true, byJob: true });
   });

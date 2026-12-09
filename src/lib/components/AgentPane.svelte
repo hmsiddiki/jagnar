@@ -19,6 +19,7 @@
   import CircleX from "@lucide/svelte/icons/circle-x";
   import LoaderCircle from "@lucide/svelte/icons/loader-circle";
   import ShieldQuestion from "@lucide/svelte/icons/shield-question";
+  import AgentQuestionCard from "./AgentQuestionCard.svelte";
   import Brain from "@lucide/svelte/icons/brain";
   import Circle from "@lucide/svelte/icons/circle";
   import ListChecks from "@lucide/svelte/icons/list-checks";
@@ -1928,6 +1929,14 @@ With the agent now: a message it has cannot be taken back.`}
         {/each}
       </ul>
     </div>
+  {:else if item.kind === "approval" && item.questions?.length}
+    <AgentQuestionCard
+      questions={item.questions}
+      status={item.state}
+      answers={item.answers}
+      onanswer={(answers) => agent.answer(item.id, answers)}
+      onskip={() => agent.respond(item.id, false)}
+    />
   {:else if item.kind === "approval"}
     <div class="approval {item.state}">
       <div class="approval-head">

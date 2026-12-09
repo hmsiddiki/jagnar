@@ -1472,6 +1472,12 @@ impl Master {
                     opt(args, "watchId").as_deref(),
                 ))
             }
+            // A question card's answers (the agent's question tool), else Approve or Decline.
+            "agent_respond" if args["answers"].is_object() => to(self.agents.answer(
+                &s(args, "sessionId"),
+                &s(args, "requestId"),
+                &args["answers"],
+            )),
             "agent_respond" => to(self.agents.respond(
                 db,
                 &s(args, "sessionId"),

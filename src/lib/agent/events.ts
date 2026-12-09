@@ -17,6 +17,30 @@ export interface ShownImage {
   src?: string;
 }
 
+/** One question of an agent's question card (its AskUserQuestion tool). */
+export interface Question {
+  question: string;
+  header: string;
+  multiSelect: boolean;
+  options: { label: string; description: string }[];
+}
+
+/** The questions an agent's question tool asks, read from its input. */
+export function questionsOf(input: Record<string, unknown>): Question[] {
+  return (Array.isArray(input.questions) ? input.questions : [])
+    .map((q) => obj(q))
+    .filter((q) => str(q.question).trim())
+    .map((q) => ({
+      question: str(q.question),
+      header: str(q.header),
+      multiSelect: q.multiSelect === true,
+      options: (Array.isArray(q.options) ? q.options : [])
+        .map((o) => obj(o))
+        .filter((o) => str(o.label).trim())
+        .map((o) => ({ label: str(o.label), description: str(o.description) })),
+    }));
+}
+
 /** Every item may carry the time it arrived (seconds since 1970), for the timeline. */
 export type Item = (
   | {
@@ -75,6 +99,10 @@ export type Item = (
       job?: boolean;
       /** Allowed by an earlier "Allow for this job". */
       byJob?: boolean;
+      /** The agent's question tool: a card with the questions, their options and room for the user's own answer. */
+      questions?: Question[];
+      /** What the user answered, per question text. */
+      answers?: Record<string, string>;
     }
   /** The model's thinking, shown folded. */
   | { kind: "thinking"; id: string; text: string; live?: boolean }
@@ -413,6 +441,7 @@ function reduceLine(items: Item[], line: string, seq: number, inPlace = false): 
         state: msg.allow ? "allowed" : "refused",
         auto: msg.auto === true,
         ...(msg.job === true ? { byJob: true } : {}),
+        ...(msg.answers && typeof msg.answers === "object" ? { answers: msg.answers as Record<string, string> } : {}),
       };
     // 24y: refused by the run rules before any request came (their hook): the note itself is the card.
     else if (msg.tool) {
@@ -485,6 +514,7 @@ function reduceLine(items: Item[], line: string, seq: number, inPlace = false): 
   } else if (type === "control_request" && obj(msg.request).subtype === "can_use_tool") {
     const req = obj(msg.request);
     const input = obj(req.input);
+    const questions = shortToolName(str(req.tool_name)) === "AskUserQuestion" ? questionsOf(input) : [];
     out.push({
       kind: "approval",
       id: str(msg.request_id),
@@ -493,6 +523,13 @@ function reduceLine(items: Item[], line: string, seq: number, inPlace = false): 
       detail: toolDetail(str(req.tool_name), input),
       state: "pending",
       ...(str(req.tool_name) === SCREEN_ACT_TOOL ? { job: true } : {}),
+      ...(questions.length
+        ? {
+            questions,
+            summary: questions.length === 1 ? "A question for you" : `${questions.length} questions for you`,
+            detail: "",
+          }
+        : {}),
     });
   } else if (type === "result") {
     // A turn the user interrupted ended as asked: no error line.

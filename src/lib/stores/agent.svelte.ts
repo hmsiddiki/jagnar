@@ -1194,6 +1194,22 @@ ${text}`
     }
   }
 
+  /** Answers an agent's question card: question text -> the user's answer. */
+  async answer(requestId: string, answers: Record<string, string>): Promise<void> {
+    if (!this.selectedId) return;
+    try {
+      await api.agent.answer(this.selectedId, requestId, answers);
+      this.items = reduce(
+        this.items,
+        JSON.stringify({ type: "jagnar_permission", request_id: requestId, allow: true, answers }),
+        ++this.#seq,
+        nowSeconds(),
+      );
+    } catch (e) {
+      this.error = errorText(e);
+    }
+  }
+
   /**
    * Edit and resend (24n part 6): a new session goes on from before the user message at `index`, with the message as
    * changed. It is told what was said before (every agent can take that); the original session stays as it was.

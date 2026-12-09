@@ -282,6 +282,10 @@ fn granted(grants: &Grants, session_id: &str, request: &Value) -> bool {
     if own_read_only(tool) {
         return true;
     }
+    // A question card needs the user's answers: an earlier "allow" never answers it blank.
+    if tool == QUESTION_TOOL {
+        return false;
+    }
     let command = request["input"]["command"].as_str().unwrap_or("");
     if !command.is_empty() && crate::agent_tools::risky(command) {
         return false;
@@ -292,6 +296,24 @@ fn granted(grants: &Grants, session_id: &str, request: &Value) -> bool {
         .get(session_id)
         .and_then(|g| g.get(&grant_group(tool)))
         .is_some_and(|until| until.is_none_or(|t| Instant::now() < t))
+}
+
+/// The agent's question tool: its card waits for the user's answers.
+const QUESTION_TOOL: &str = "AskUserQuestion";
+
+/// The question tool's input with the user's answers put in (`answers`: question text -> answer).
+fn answered_input(input: &Value, answers: &Value) -> Value {
+    let mut out = if input.is_object() {
+        input.clone()
+    } else {
+        json!({})
+    };
+    out["answers"] = if answers.is_object() {
+        answers.clone()
+    } else {
+        json!({})
+    };
+    out
 }
 
 fn allow_line(request_id: &str, input: &Value) -> String {
@@ -2550,6 +2572,30 @@ impl Agents {
         get(db, &session.id)
     }
 
+    /// Answers an agent's question card (its `AskUserQuestion` tool): the tool runs with the user's answers, one per
+    /// question (a picked option, several, or the user's own words), keyed by the question's text.
+    pub fn answer(
+        &self,
+        session_id: &str,
+        request_id: &str,
+        answers: &Value,
+    ) -> Result<(), String> {
+        let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        let running = map
+            .get_mut(session_id)
+            .ok_or("The session is no longer running.")?;
+        let request = running
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(request_id)
+            .ok_or("That request was already answered.")?;
+        send_line(
+            &mut running.stdin,
+            &allow_line(request_id, &answered_input(&request["input"], answers)),
+        )
+    }
+
     /// Answers a permission request. Allowing passes the tool's input back unchanged.
     pub fn respond(
         &self,
@@ -2931,6 +2977,50 @@ pub fn mark_stopped(db: &Db, id: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_question_card_answer_goes_back_in_the_tools_input() {
+        let input =
+            json!({"questions": [{"question": "Which fruit?", "header": "Fruit", "options": []}]});
+        let out = answered_input(
+            &input,
+            &json!({"Which fruit?": "Mango, and keep the list short"}),
+        );
+        assert_eq!(out["questions"], input["questions"]);
+        assert_eq!(
+            out["answers"]["Which fruit?"],
+            "Mango, and keep the list short"
+        );
+        assert_eq!(
+            answered_input(&Value::Null, &json!("x"))["answers"],
+            json!({})
+        );
+    }
+
+    #[test]
+    fn a_question_card_is_never_answered_by_an_earlier_allow() {
+        let grants: Grants = Default::default();
+        grants
+            .lock()
+            .unwrap()
+            .entry("s1".into())
+            .or_default()
+            .insert(QUESTION_TOOL.into(), None);
+        let ask = json!({"tool_name": QUESTION_TOOL, "input": {"questions": []}});
+        assert!(!granted(&grants, "s1", &ask));
+        // Other tools' grants (a screen act's among them) work as before.
+        grants
+            .lock()
+            .unwrap()
+            .get_mut("s1")
+            .unwrap()
+            .insert(SCREEN_ACT_TOOL.into(), None);
+        assert!(granted(
+            &grants,
+            "s1",
+            &json!({"tool_name": SCREEN_ACT_TOOL, "input": {"acts": []}})
+        ));
+    }
 
     #[test]
     fn jagnars_own_read_only_tools_never_wait_for_an_answer() {

@@ -688,6 +688,9 @@ export const api = {
     /** remember: "session" or "minutes" answers later requests of the same kind without asking (risky commands still ask). */
     respond: (sessionId: string, requestId: string, allow: boolean, remember = "") =>
       invoke<void>("agent_respond", { sessionId, requestId, allow, remember }),
+    /** Answers an agent's question card: question text -> the answer (picked options and/or the user's own words). */
+    answer: (sessionId: string, requestId: string, answers: Record<string, string>) =>
+      invoke<void>("agent_respond", { sessionId, requestId, allow: true, remember: "", answers }),
     grants: (sessionId: string) => invoke<Grant[]>("agent_grants", { sessionId }),
     forgetGrants: (sessionId: string) => invoke<void>("agent_forget_grants", { sessionId }),
     stop: (sessionId: string) => invoke<void>("agent_stop", { sessionId }),
