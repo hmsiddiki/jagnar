@@ -228,9 +228,27 @@ fn facts_for(db: &Db, plan_id: i64, step: &Step) -> Res<Vec<String>> {
         .iter()
         .filter(|f| f.kind != "promise" || f.for_step == step.number || f.step_id == Some(step.id))
         .map(|f| match f.kind.as_str() {
+            // The live proof of step 42 (Zorin): shown as a plain promise, the owner's fruit answer was doubted by
+            // the agent ("it came from a promise fact") and asked for again, four times.
+            _ if super::blockers::owner_said(f) => format!(
+                "- the owner's own words for step {}, given in the Inbox (settled: use them as they are; never ask \
+                 the owner for this again): {}",
+                f.for_step, f.text
+            ),
             "promise" => format!("- promise for step {}: {}", f.for_step, f.text),
             k => format!("- {k}: {}", f.text),
         })
+        .collect())
+}
+
+/// The owner's own words for the step (answers and notes given in the Inbox), for its reviews: a reviewer that does
+/// not see them takes an answer only the owner could give for the agent's guess.
+pub fn owner_words(db: &Db, step: &Step) -> Res<Vec<String>> {
+    Ok(db::facts(db, step.plan_id)?
+        .into_iter()
+        .filter(super::blockers::owner_said)
+        .filter(|f| f.for_step == step.number || f.step_id == Some(step.id))
+        .map(|f| f.text)
         .collect())
 }
 

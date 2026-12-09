@@ -112,6 +112,8 @@ pub struct Work {
     pub diff_text: String,
     /// What the runner has checked so far (stages a-e), one line each.
     pub checked: Vec<String>,
+    /// The owner's own words for the step, given in the Inbox (`handover::owner_words`).
+    pub owner: Vec<String>,
 }
 
 impl Work {
@@ -122,6 +124,7 @@ impl Work {
             paths: changes.iter().map(|c| c.path.clone()).collect(),
             diff_text: diff_text.to_string(),
             checked: checked.to_vec(),
+            owner: Vec::new(),
         }
     }
 }
@@ -353,6 +356,15 @@ fn push_work(p: &mut String, work: &Work) {
             work.summary.trim()
         }
     ));
+    if !work.owner.is_empty() {
+        p.push_str(
+            "\nWhat the owner said for this step through the Inbox (the owner's own answers: settled, not the \
+             agent's guess; work that uses them as given is right, and asking the owner again is wrong):\n",
+        );
+        for o in &work.owner {
+            p.push_str(&format!("- {}\n", first_line(o)));
+        }
+    }
     if !work.checked.is_empty() {
         p.push_str("\nWhat the runner has checked itself:\n");
         for c in &work.checked {

@@ -219,6 +219,7 @@ fn the_question_holds_the_brief_the_requirements_and_the_diff_in_order() {
         paths: vec!["start-server.bat".into()],
         diff_text: "+php -S localhost:8000".into(),
         checked: vec!["check 1 (1.txt contains done) passed".into()],
+        owner: vec![],
     };
     let q = spec_prompt(&brief, &s, &items(&s), &work);
     let order = [
@@ -871,5 +872,36 @@ fn a_set_review_model_is_used_for_every_review_question() {
         reviews.iter().all(|r| r.model == reviewer),
         "{:?}",
         reviews.iter().map(|r| &r.model).collect::<Vec<_>>()
+    );
+}
+
+/// STABLE-FLOWS step 42 (Zorin): the quality review failed the owner's fruit answer as a guess ("the plan says only
+/// the owner knows it; nothing in the project says it"), because it never saw the answer; the owner was asked four
+/// times. Every review is given the owner's own words for the step.
+#[test]
+fn the_reviews_see_the_owners_own_answers_for_the_step() {
+    let w = world();
+    let s = add_step(&w, &["fruit.txt holds the owner's fruit"]);
+    let mut work = work_with(&["fruit.txt"], "+mango");
+    work.owner = vec!["The owner's answer: mango".into()];
+    let brief = Brief::default();
+    let f = Finding {
+        severity: "critical".into(),
+        file: "fruit.txt".into(),
+        finding: "a guessed fruit".into(),
+        ..Default::default()
+    };
+    for q in [
+        spec_prompt(&brief, &s, &items(&s), &work),
+        quality_prompt(&brief, &s, "", &work),
+        confirm_prompt(&s, &f, &work),
+    ] {
+        assert!(q.contains("- The owner's answer: mango"), "{q}");
+        assert!(q.contains("not the agent's guess"), "{q}");
+    }
+    // None given: nothing about the owner is said.
+    assert!(
+        !quality_prompt(&brief, &s, "", &work_with(&["fruit.txt"], "+mango"))
+            .contains("What the owner said")
     );
 }

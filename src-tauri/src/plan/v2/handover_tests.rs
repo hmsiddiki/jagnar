@@ -685,3 +685,49 @@ fn a_step_with_an_earlier_handover_starts_from_it() {
     let (_, body) = db::handover_latest(&w.db, s.id).unwrap().unwrap();
     assert!(body["runner"].is_object(), "the record is kept: {body}");
 }
+
+/// STABLE-FLOWS step 42 (Zorin): shown as a plain "promise", the owner's fruit answer was doubted by the agent and
+/// asked for again. The packet says it is the owner's own, settled; the reviews get it through `owner_words`.
+#[test]
+fn the_owners_answer_reaches_the_agent_as_settled_and_the_reviews_as_the_owners_words() {
+    let w = world();
+    let s = add_step(&w);
+    db::fact_add(
+        &w.db,
+        w.plan,
+        Some(s.id),
+        "promise",
+        "The owner's answer: mango",
+        &s.number,
+    )
+    .unwrap();
+    db::fact_add(
+        &w.db,
+        w.plan,
+        Some(s.id),
+        "promise",
+        "Wire the button",
+        &s.number,
+    )
+    .unwrap();
+    db::fact_add(
+        &w.db,
+        w.plan,
+        None,
+        "promise",
+        "The owner's answer: kiwi",
+        "99",
+    )
+    .unwrap();
+    let p = packet(&w.db, s.id).unwrap();
+    assert!(
+        p.contains("the owner's own words for step 1, given in the Inbox (settled: use them as they are; never ask the owner for this again): The owner's answer: mango"),
+        "{p}"
+    );
+    assert!(p.contains("- promise for step 1: Wire the button"), "{p}");
+    assert!(!p.contains("kiwi"), "another step's answer stays out: {p}");
+    assert_eq!(
+        owner_words(&w.db, &s).unwrap(),
+        ["The owner's answer: mango"]
+    );
+}

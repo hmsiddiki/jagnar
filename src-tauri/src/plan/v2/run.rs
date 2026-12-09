@@ -2352,12 +2352,16 @@ impl<'a> Runner<'a> {
                 .join("\n"),
             &self.cfg.vars,
         );
-        let work = review::Work::of(
+        let mut work = review::Work::of(
             &checks::hide(&summary, &self.cfg.vars),
             changes,
             &diff_text,
             &v.evidence,
         );
+        work.owner = handover::owner_words(&self.db, step)?
+            .iter()
+            .map(|w| checks::hide(w, &self.cfg.vars))
+            .collect();
 
         let spec = review::spec_review(self.env, &self.cfg.setup, &model, &brief, step, &work);
         self.audit_cost += spec.cost;

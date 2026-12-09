@@ -1695,6 +1695,15 @@ pub fn take_back(
 /// The timeline event of a remembered decision taken back.
 pub const TAKEN_BACK_EVENT: &str = "decision_taken_back";
 
+/// How an owner's own words given through the Inbox start, as kept in a step's fact (`note`): the answer to a blocker,
+/// or a note to retry with.
+pub const OWNER_SAID: [&str; 2] = ["The owner's answer: ", "The owner's note: "];
+
+/// The fact holds the owner's own words for its step (a settled answer, never the agent's guess).
+pub fn owner_said(f: &db::Fact) -> bool {
+    f.kind == "promise" && OWNER_SAID.iter().any(|p| f.text.starts_with(p))
+}
+
 fn note(db: &Db, step: &Step, text: &str) -> Res<()> {
     db::fact_add(
         db,
