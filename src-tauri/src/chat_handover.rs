@@ -35,6 +35,7 @@ pub trait Hub: Clone + Send + Sync + 'static {
         id: Option<&str>,
         prompt: &str,
         like: &Session,
+        via: &str,
     ) -> Result<Session, String>;
     /// Ends the session's agent process.
     fn stop(&self, id: &str);
@@ -188,6 +189,36 @@ pub fn last_request(before: &[String]) -> String {
         .unwrap_or_default()
 }
 
+/// A message held for the new session, with the app that sent it (window, phone, cli; empty when none said).
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct Held {
+    pub text: String,
+    pub via: String,
+}
+
+impl<'de> serde::Deserialize<'de> for Held {
+    /// Rows from before the app was kept hold plain texts.
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(untagged)]
+        enum Kept {
+            Text(String),
+            Full {
+                text: String,
+                #[serde(default)]
+                via: String,
+            },
+        }
+        Ok(match Kept::deserialize(d)? {
+            Kept::Text(text) => Held {
+                text,
+                via: String::new(),
+            },
+            Kept::Full { text, via } => Held { text, via },
+        })
+    }
+}
+
 /// A handover under way.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Handover {
@@ -202,7 +233,7 @@ pub struct Handover {
     pub note: String,
     /// The user's last request before the handover (for the new session's first message).
     pub request: String,
-    pub held: Vec<String>,
+    pub held: Vec<Held>,
     pub to_id: Option<String>,
     pub started_at: i64,
 }
@@ -257,23 +288,27 @@ pub fn of_chat(db: &Db, id: &str) -> Option<Handover> {
 
 /// What the apps are told about a handover (in the chat's watch answer and as it moves on).
 pub fn shown(h: &Handover) -> Value {
-    json!({"from": h.from_id, "stage": h.stage, "held": h.held, "to": h.to_id, "noteOnly": h.note_only,
+    json!({"from": h.from_id, "stage": h.stage, "held": h.held.iter().map(|m| &m.text).collect::<Vec<_>>(), "to": h.to_id, "noteOnly": h.note_only,
            "note": if h.stage == "noted" { json!(h.note) } else { Value::Null }})
 }
 
-fn set_held(db: &Db, from: &str, held: &[String]) {
+fn set_held(db: &Db, from: &str, held: &[Held]) {
     let _ = db.conn().execute(
         "UPDATE chat_handovers SET held = ?2 WHERE from_id = ?1",
         params![from, json!(held).to_string()],
     );
 }
 
-/// A message for session `id` while its chat hands over: kept for the new session (true), or not held (false).
+/// A message for session `id` while its chat hands over: kept for the new session with the app sending it (true), or
+/// not held (false).
 pub fn hold(db: &Db, id: &str, prompt: &str) -> bool {
     let Some(mut h) = of_chat(db, id) else {
         return false;
     };
-    h.held.push(prompt.to_string());
+    h.held.push(Held {
+        text: prompt.to_string(),
+        via: agent::current_via(),
+    });
     set_held(db, &h.from_id, &h.held);
     true
 }
@@ -362,7 +397,7 @@ pub fn begin<H: Hub>(hub: &H, db: &Db, from: &str, note_only: bool) -> Result<()
             params![from, was as i64, request_at, note_only as i64, started_at],
         )
         .map_err(|e| e.to_string())?;
-    if let Err(e) = hub.write(db, Some(from), &request(was), &s) {
+    if let Err(e) = hub.write(db, Some(from), &request(was), &s, VIA) {
         let _ = db
             .conn()
             .execute("DELETE FROM chat_handovers WHERE from_id = ?1", [from]);
@@ -444,12 +479,20 @@ pub fn go_on<H: Hub>(hub: &H, db: &Db, from: &str) {
                 }
                 // A reopened chat: the owner's messages go with the note, answered in the first turn.
                 let next = if h.note_only {
-                    held.join("\n\n")
+                    held.iter()
+                        .map(|m| m.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n\n")
                 } else {
                     String::new()
                 };
                 let prompt = resume_prompt(&h.note, &h.request, h.was, &next);
-                match hub.write(db, None, &prompt, &old) {
+                // With the owner's messages in it, it is sent as their app sent them.
+                let via = match held.first() {
+                    Some(m) if h.note_only && !m.via.is_empty() => m.via.as_str(),
+                    _ => VIA,
+                };
+                match hub.write(db, None, &prompt, &old, via) {
                     Ok(new) => {
                         let rest = if h.note_only { Vec::new() } else { held };
                         set_held(db, from, &rest);
@@ -465,7 +508,7 @@ pub fn go_on<H: Hub>(hub: &H, db: &Db, from: &str) {
                             json!({"from": from, "stage": "failed", "error": format!("The new session did not start; the chat stays as it was. {e}")}),
                         );
                         for m in held {
-                            let _ = hub.write(db, Some(from), &m, &old);
+                            let _ = hub.write(db, Some(from), &m.text, &old, &m.via);
                         }
                         return;
                     }
@@ -496,7 +539,7 @@ pub fn go_on<H: Hub>(hub: &H, db: &Db, from: &str) {
                 // Taken off the list first: a restart never sends one twice.
                 set_held(db, from, &h.held[1..]);
                 if let Ok(new) = agent::get(db, &to) {
-                    let _ = hub.write(db, Some(&to), &first, &new);
+                    let _ = hub.write(db, Some(&to), &first.text, &new, &first.via);
                 }
                 continue;
             }
@@ -599,7 +642,10 @@ pub fn take_note<H: Hub>(
             hub.tell(from, Value::Null);
         }
         Some(n) => {
-            let held = vec![message.to_string()];
+            let held = vec![Held {
+                text: message.to_string(),
+                via: agent::current_via(),
+            }];
             let _ = db.conn().execute(
                 "UPDATE chat_handovers SET stage = 'starting', note = ?2, held = ?3 WHERE from_id = ?1",
                 params![from, n, json!(held).to_string()],
@@ -617,10 +663,11 @@ impl Hub for agent::Agents {
         id: Option<&str>,
         prompt: &str,
         like: &Session,
+        via: &str,
     ) -> Result<Session, String> {
         let project = crate::projects::get(db, &like.project_id)?;
         let o = self.opts_of(db, &like.id, &like.agent);
-        agent::with_via(VIA, || {
+        agent::as_handover(via, || {
             self.start(
                 db,
                 &project,

@@ -719,6 +719,7 @@ class _ChatScreenState extends State<ChatScreen> {
           'sessionId': s!.id,
           'note': '${h['note'] ?? ''}',
           'message': prompt,
+          'via': 'phone',
         });
         if (mounted) _text.clear();
         return;

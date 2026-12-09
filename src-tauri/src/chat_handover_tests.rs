@@ -9,6 +9,7 @@ struct Fake {
     told: Arc<Mutex<Vec<(String, Value)>>>,
     runs: Arc<Mutex<Vec<String>>>,
     fail_new: Arc<Mutex<bool>>,
+    vias: Arc<Mutex<Vec<String>>>,
 }
 
 impl Hub for Fake {
@@ -18,7 +19,9 @@ impl Hub for Fake {
         id: Option<&str>,
         prompt: &str,
         like: &Session,
+        via: &str,
     ) -> Result<Session, String> {
+        self.vias.lock().unwrap().push(via.to_string());
         let id = match id {
             Some(id) => id.to_string(),
             None => {
@@ -138,8 +141,16 @@ fn a_handover_asks_for_the_note_holds_messages_and_the_new_session_gets_them_in_
     assert_eq!(w[0].0, "s1");
     assert!(w[0].1.starts_with(HANDOVER_MARK) && w[0].1.contains("160k"));
     // The phone and the window send while the note is written: held, in order.
-    assert!(hold(&db, "s1", "First from the phone"));
-    assert!(hold(&db, "s1", "Then from the window"));
+    assert!(agent::with_via("phone", || hold(
+        &db,
+        "s1",
+        "First from the phone"
+    )));
+    assert!(agent::with_via("window", || hold(
+        &db,
+        "s1",
+        "Then from the window"
+    )));
     assert_eq!(get(&db, "s1").unwrap().held.len(), 2);
     assert!(
         hub.told
@@ -170,6 +181,8 @@ fn a_handover_asks_for_the_note_holds_messages_and_the_new_session_gets_them_in_
             (new.as_str(), "Then from the window")
         ]
     );
+    // Each held message reaches the new session as sent by its own app; the handover's own prompts as the handover.
+    assert_eq!(*hub.vias.lock().unwrap(), vec![VIA, VIA, "phone", "window"]);
     let s = agent::get(&db, &new).unwrap();
     assert_eq!(s.continues_from.as_deref(), Some("s1"));
     assert_eq!(s.title, "Shop work");
@@ -217,7 +230,7 @@ fn a_restart_at_each_stage_goes_on_from_there() {
     let (db, _dir) = chat();
     let hub = Fake::default();
     let n = hub
-        .write(&db, None, "resume", &agent::get(&db, "s1").unwrap())
+        .write(&db, None, "resume", &agent::get(&db, "s1").unwrap(), VIA)
         .unwrap()
         .id;
     db.conn()
@@ -238,7 +251,7 @@ fn a_restart_at_each_stage_goes_on_from_there() {
     let (db, _dir) = chat();
     let hub = Fake::default();
     let n = hub
-        .write(&db, None, "resume", &agent::get(&db, "s1").unwrap())
+        .write(&db, None, "resume", &agent::get(&db, "s1").unwrap(), VIA)
         .unwrap()
         .id;
     agent::link(&db, &n, "s1").unwrap();
@@ -412,7 +425,10 @@ fn the_masters_start_holds_a_message_for_a_chat_handing_over_and_starts_nothing(
     assert_eq!(s.id, "s1");
     assert_eq!(
         get(&db, "s1").unwrap().held,
-        vec!["From the phone".to_string()]
+        vec![Held {
+            text: "From the phone".into(),
+            via: "phone".into()
+        }]
     );
     assert_eq!(
         line_count(&db, "s1"),

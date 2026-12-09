@@ -966,6 +966,24 @@ pub fn with_via<R>(via: &str, f: impl FnOnce() -> R) -> R {
     out
 }
 
+/// The app named as sending the prompt started on this thread now (empty when none said).
+pub fn current_via() -> String {
+    VIA.with(|v| v.borrow().clone())
+}
+
+// The chat handover's own writes (its request, the new session's first message, the held messages): never held.
+thread_local! {
+    static HANDING_OVER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` as the chat handover's own write, sent `via` the app named (a held message keeps the app that sent it).
+pub fn as_handover<R>(via: &str, f: impl FnOnce() -> R) -> R {
+    let before = HANDING_OVER.with(|h| h.replace(true));
+    let out = with_via(via, f);
+    HANDING_OVER.with(|h| h.set(before));
+    out
+}
+
 /// Records that `id` goes on from `from` after a chat handover (24s). A star moves to the new session: the newest
 /// session stands for the chat, and the older parts are deleted with it, so they keep no star of their own.
 pub fn link(db: &Db, id: &str, from: &str) -> Result<(), String> {
@@ -2034,9 +2052,8 @@ impl Agents {
         sender: Option<&str>,
     ) -> Result<Session, String> {
         // Step 59: while the chat hands over, a message for it (from any app) is held for the new session.
-        let via = VIA.with(|v| v.borrow().clone());
         if let Some(id) = session_id.map(|id| newest(db, id))
-            && via != crate::chat_handover::VIA
+            && !HANDING_OVER.with(|h| h.get())
             && !prompt.trim().is_empty()
             && crate::chat_handover::hold(db, &id, prompt.trim())
         {

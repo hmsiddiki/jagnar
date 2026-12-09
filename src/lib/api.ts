@@ -752,7 +752,7 @@ export const api = {
     handoverNotNow: (sessionId: string) => invoke<void>("agent_handover_not_now", { sessionId }),
     /** A starred chat's kept note goes on in a new session with `message` (the owner's edit of it); null drops it. */
     handoverNote: (sessionId: string, note: string | null, message: string) =>
-      invoke<void>("agent_handover_note", { sessionId, note, message }),
+      invoke<void>("agent_handover_note", { sessionId, note, message, via: "window" }),
     /** Stars or unstars a chat (24s part 2). */
     saved: (sessionId: string, saved: boolean) => invoke<void>("agent_saved", { sessionId, saved }),
     remove: (sessionId: string) => invoke<void>("agent_delete", { sessionId }),

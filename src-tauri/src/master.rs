@@ -1413,13 +1413,15 @@ impl Master {
                 );
                 Ok(Value::Null)
             }
-            "agent_handover_note" => to(crate::chat_handover::take_note(
-                &self.agents,
-                db,
-                &s(args, "sessionId"),
-                opt(args, "note").as_deref(),
-                &s(args, "message"),
-            )),
+            "agent_handover_note" => to(agent::with_via(&s(args, "via"), || {
+                crate::chat_handover::take_note(
+                    &self.agents,
+                    db,
+                    &s(args, "sessionId"),
+                    opt(args, "note").as_deref(),
+                    &s(args, "message"),
+                )
+            })),
             "agent_watch" => {
                 let sink = stream(&s(args, "onEvent"));
                 let events = Sink::new(move |e: agent::AgentEvent| {
