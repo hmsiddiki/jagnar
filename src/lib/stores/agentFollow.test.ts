@@ -184,6 +184,24 @@ describe("a chat handed over elsewhere goes on in its newest session (step 58)",
     expect(unwatched().map((a) => a.sessionId)).toContain("s1");
   });
 
+  it("a chat handed over while the link was down moves there when the link is back", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "setInterval"] });
+    try {
+      await agent.loadProject("p1");
+      await agent.select("s1");
+      linkEnded(THIS_PC);
+      vi.mocked(api.agent.watch).mockImplementation(async (id, key, at, on) => {
+        watches.push({ id, key, at, on });
+        return { ...pageOf(lines, at), session: session(id), ...(id === "s1" ? { continuedBy: s2 } : {}) };
+      });
+      await vi.advanceTimersByTimeAsync(1600);
+      expect(agent.selectedId).toBe("s2");
+      expect(watches.at(-1)?.id).toBe("s2");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("a message the master sent on to the newer session moves the chat there", async () => {
     await agent.loadProject("p1");
     await agent.select("s1");

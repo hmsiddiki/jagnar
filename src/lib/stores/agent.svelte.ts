@@ -615,6 +615,13 @@ ${text}`
     if (!id || this.#watch?.id === id || this.#chainIds[this.#chainIds.length - 1] !== id) return;
     const f = await this.#follow(id, { from: this.#newestFrom });
     if (!f || this.selectedId !== id) return;
+    if (f.continuedBy && f.continuedBy.id !== id) {
+      // Step 58: handed over elsewhere while the link was down: the chat goes on in the newer session.
+      this.#unfollow();
+      this.#upsert(f.continuedBy);
+      await this.select(f.continuedBy.id);
+      return;
+    }
     await this.#readChatAgain(id, f.page);
     f.release();
   }
