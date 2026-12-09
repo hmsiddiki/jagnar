@@ -1003,3 +1003,295 @@ mod step_verdict {
         assert_eq!(not_yet[0]["stage"], "claims");
     }
 }
+
+/// Step 49: a step's agent asks the plan's judge; the answer goes into the same session. Only the owner's own kinds,
+/// and what the judge cannot decide, reach the owner.
+mod agent_asks {
+    use super::*;
+    use crate::plan::turn::Controls;
+    use crate::plan::v2::db::{NewStep, Status};
+    use crate::plan::v2::run::asks::JUDGE_ANSWERED_EVENT;
+    use crate::plan::v2::run::{RunConfig, RunReport, run_plan};
+    use crate::plan::v2::tools::{JUDGE_ASKED_EVENT, RunTools};
+    use std::path::Path;
+
+    const RUN: &str = "run-asks-1";
+    const ASKED: &str = "QUESTION (agent_question)";
+
+    struct W {
+        _dir: tempfile::TempDir,
+        root: PathBuf,
+        db: Db,
+        plan: i64,
+        env: FakeEnv,
+    }
+
+    fn w(steps: &[&str]) -> W {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("README.txt"), "A test project.\n").unwrap();
+        let db = Db::open_in_memory().unwrap();
+        let plan = db::plan_open(&db, "p1", "PLAN.md", "Test plan").unwrap().id;
+        for n in steps {
+            let s = db::step_add(
+                &db,
+                plan,
+                &NewStep {
+                    number: n.to_string(),
+                    title: format!("Test step {n}"),
+                    goal: format!("write {n}.txt"),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            db::check_add(
+                &db,
+                plan,
+                Some(s.id),
+                "file",
+                &json!({"path": format!("{n}.txt"), "contains": "one"}),
+            )
+            .unwrap();
+        }
+        W {
+            _dir: dir,
+            root,
+            db,
+            plan,
+            env: FakeEnv::new(),
+        }
+    }
+
+    /// Read-only turns go to `judge`; the working step's agent runs `work` (its step number, turn, prompt, tools).
+    fn script(
+        w: &W,
+        judge: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+        work: impl Fn(&str, u32, &str, &RunTools) + Send + Sync + 'static,
+    ) {
+        let (db, root, plan) = (w.db.clone(), w.root.clone(), w.plan);
+        w.env.set_agent(move |call| {
+            if call.mode == "plan" {
+                return AgentReply {
+                    cost: Some(0.01),
+                    result: judge(call.prompt),
+                    ..Default::default()
+                };
+            }
+            let step = db::steps(&db, plan)
+                .unwrap()
+                .into_iter()
+                .find(|s| s.status == Status::Working)
+                .unwrap();
+            let t = RunTools::new(db.clone(), &root, RUN, step.id, call.session_id).unwrap();
+            work(&step.number, call.turn, call.prompt, &t);
+            AgentReply {
+                result: Some("Done.".into()),
+                ..Default::default()
+            }
+        });
+    }
+
+    fn ready(n: &str, t: &RunTools, root: &Path) {
+        std::fs::write(root.join(format!("{n}.txt")), "one\n").unwrap();
+        t.run_tool(
+            "step_ready",
+            &json!({"summary": "wrote the file", "claims": [{"claim": "the file says one", "proof": "check"}]}),
+        )
+        .unwrap();
+    }
+
+    fn run(w: &W) -> RunReport {
+        let mut cfg = RunConfig::new(
+            &w.root,
+            &w.root.join(".data/jagnar.db"),
+            Path::new("/bin/jagnar"),
+            RUN,
+            "test-model",
+        );
+        cfg.judge_model = "judge-big".into();
+        run_plan(
+            &w.db,
+            w.plan,
+            cfg,
+            &w.env,
+            &Controls::default(),
+            &mut |_| {},
+        )
+        .unwrap()
+    }
+
+    fn events(w: &W, name: &str) -> Vec<db::Event> {
+        db::timeline_of_run(&w.db, RUN)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.event == name)
+            .collect()
+    }
+
+    fn outcomes(w: &W, n: &str) -> Vec<String> {
+        let s = db::steps(&w.db, w.plan)
+            .unwrap()
+            .into_iter()
+            .find(|s| s.number == n)
+            .unwrap();
+        db::attempts(&w.db, s.id)
+            .unwrap()
+            .into_iter()
+            .map(|a| a.outcome)
+            .collect()
+    }
+
+    #[test]
+    fn a_step_asks_the_judge_and_goes_on_without_an_owner_question() {
+        let w = w(&["1"]);
+        let root = w.root.clone();
+        script(
+            &w,
+            |p| {
+                p.contains(ASKED).then(|| {
+                    assert!(p.contains("The question: one JSON row or a table for the settings?"), "{p}");
+                    assert!(p.contains("What it already checked: the brief says nothing"), "{p}");
+                    assert!(p.contains("Option 2: a table"), "{p}");
+                    json!({"verdict": "decided", "answer": "a table", "why": "later steps query single settings",
+                           "rests_on": "step 2's goal"})
+                    .to_string()
+                })
+            },
+            move |n, turn, prompt, t| {
+                if turn == 1 {
+                    let m = t
+                        .run_tool(
+                            "ask_judge",
+                            &json!({"question": "one JSON row or a table for the settings?",
+                                    "checked": "the brief says nothing", "options": ["one JSON row", "a table"]}),
+                        )
+                        .unwrap();
+                    assert!(m.contains("End your turn now"), "{m}");
+                    return;
+                }
+                assert!(
+                    prompt.contains("The plan's judge answers your question (\"one JSON row or a table for the settings?\"): a table\nWhy: later steps query single settings"),
+                    "{prompt}"
+                );
+                ready(n, t, &root);
+            },
+        );
+        let r = run(&w);
+        assert_eq!(r.done, vec!["1"], "{r:?}");
+        assert_eq!(outcomes(&w, "1"), vec!["asked_judge", "done"]);
+        assert!(db::blockers(&w.db, w.plan).unwrap().is_empty());
+        assert!(w.env.inbox().is_empty(), "{:?}", w.env.inbox());
+        let answered = events(&w, JUDGE_ANSWERED_EVENT);
+        assert_eq!(answered.len(), 1);
+        assert_eq!(answered[0].data["verdict"], "decided");
+        assert_eq!(answered[0].data["by"], "judge-big");
+        // The answer went into the same session.
+        let sessions: Vec<Option<String>> = w
+            .env
+            .requests()
+            .into_iter()
+            .filter(|r| r.mode != "plan")
+            .map(|r| r.session_id)
+            .collect();
+        assert_eq!(sessions.len(), 2);
+        assert!(sessions[1].is_some(), "{sessions:?}");
+    }
+
+    #[test]
+    fn a_fact_only_the_owner_knows_and_a_grant_reach_the_owner_without_the_judge() {
+        let w = w(&["1", "2"]);
+        script(
+            &w,
+            |p| {
+                assert!(!p.contains(ASKED), "the judge is not asked: {p}");
+                None
+            },
+            |n, _, _, t| {
+                let args = if n == "1" {
+                    json!({"kind": "owner_action", "need": "the owner's favourite fruit", "tried": "the brief and the facts",
+                           "asks": "Which fruit is your favourite? One word."})
+                } else {
+                    json!({"kind": "grant", "need": "write the shared folder", "tried": "the docs",
+                           "target_kind": "path", "target": "/srv/shared", "action": "write", "host": "basevm376"})
+                };
+                let m = t.run_tool("step_blocked", &args).unwrap();
+                assert!(m.contains("set aside"), "{m}");
+            },
+        );
+        let r = run(&w);
+        assert_eq!(r.set_aside.len(), 2, "{r:?}");
+        let kinds: Vec<String> = db::blockers(&w.db, w.plan)
+            .unwrap()
+            .into_iter()
+            .map(|b| b.kind)
+            .collect();
+        assert_eq!(kinds, vec!["owner_action", "grant"]);
+        assert!(events(&w, JUDGE_ASKED_EVENT).is_empty());
+    }
+
+    #[test]
+    fn what_the_judge_cannot_decide_goes_to_the_owner_as_its_consultation() {
+        let w = w(&["1"]);
+        script(
+            &w,
+            |p| {
+                p.contains(ASKED).then(|| {
+                    json!({"verdict": "ask_owner", "problem": "keep the old orders or start clean",
+                           "checked": "the brief and the database", "options": ["keep them", "start clean"], "recommended": 1})
+                    .to_string()
+                })
+            },
+            |_, _, _, t| {
+                t.run_tool("ask_judge", &json!({"question": "keep the old orders?"}))
+                    .unwrap();
+            },
+        );
+        let r = run(&w);
+        assert_eq!(r.set_aside.len(), 1, "{r:?}");
+        assert_eq!(outcomes(&w, "1"), vec!["blocked"]);
+        let b = db::blockers(&w.db, w.plan).unwrap();
+        assert_eq!(b.len(), 1);
+        assert_eq!(
+            (
+                b[0].kind.as_str(),
+                b[0].raised_by.as_str(),
+                b[0].need.as_str()
+            ),
+            ("decision", "judge", "keep the old orders or start clean")
+        );
+        assert_eq!(b[0].detail["options"], json!(["keep them", "start clean"]));
+    }
+
+    #[test]
+    fn with_no_judge_the_agent_decides_what_can_be_undone_and_goes_on() {
+        let w = w(&["1"]);
+        let root = w.root.clone();
+        script(
+            &w,
+            |_| None,
+            move |n, turn, prompt, t| {
+                if turn == 1 {
+                    t.run_tool(
+                        "step_blocked",
+                        &json!({"kind": "decision", "need": "blue or green buttons", "tried": "the brief", "options": ["blue", "green"]}),
+                    )
+                    .unwrap();
+                    return;
+                }
+                assert!(
+                    prompt.contains("No judge answered. A choice the brief does not settle"),
+                    "{prompt}"
+                );
+                ready(n, t, &root);
+            },
+        );
+        let r = run(&w);
+        assert_eq!(r.done, vec!["1"], "{r:?}");
+        assert_eq!(outcomes(&w, "1"), vec!["asked_judge", "done"]);
+        assert!(db::blockers(&w.db, w.plan).unwrap().is_empty());
+        assert_eq!(
+            events(&w, JUDGE_ANSWERED_EVENT)[0].data["given"],
+            json!(false)
+        );
+    }
+}

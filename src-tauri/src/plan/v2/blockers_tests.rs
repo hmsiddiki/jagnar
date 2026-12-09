@@ -97,6 +97,23 @@ fn doctor_called(w: &World, s: &Step) {
     .unwrap();
 }
 
+/// The doctor asks (step 49: its question goes to the plan's judge) and no judge answers: the runner raises the
+/// blocker the doctor asked for.
+fn doctor_blocks(w: &World, s: &Step, args: &Value) {
+    tools(w, s).run_tool("step_blocked", args).unwrap();
+    let asked = events(w, crate::plan::v2::tools::JUDGE_ASKED_EVENT);
+    let d = &asked.last().unwrap().data;
+    assert_eq!(d["doctor"], json!(true));
+    let step = db::step_get(&w.db, s.id).unwrap();
+    crate::plan::v2::blockers::raise(
+        &w.db,
+        &step,
+        Some(RUN),
+        &crate::plan::v2::run::asks::doctor_raise(d),
+    )
+    .unwrap();
+}
+
 /// The step is set aside, as the runner does when it is blocked.
 fn set_aside(w: &World, s: &Step) {
     db::step_set_status(&w.db, s.id, Status::SetAside).unwrap();
@@ -549,7 +566,11 @@ fn raise_points_are_typed() {
     assert!(e.contains("guided steps"), "{e}");
     // A decision's answers are its options (raised by the doctor); another kind keeps the agent's answers as suggestions.
     doctor_called(&w, &s);
-    t.run_tool("step_blocked", &json!({"kind": "decision", "need": "where settings live", "tried": "the brief", "answers": ["one JSON row", "a table"]})).unwrap();
+    doctor_blocks(
+        &w,
+        &s,
+        &json!({"kind": "decision", "need": "where settings live", "tried": "the brief", "answers": ["one JSON row", "a table"]}),
+    );
     let d = blocker(&w);
     assert_eq!(
         d.answers,
@@ -560,11 +581,11 @@ fn raise_points_are_typed() {
             "let Jagnar pick"
         ]
     );
-    t.run_tool(
-        "step_blocked",
+    doctor_blocks(
+        &w,
+        &s,
         &json!({"kind": "stuck", "need": "x", "tried": "y", "answers": ["call the host"]}),
-    )
-    .unwrap();
+    );
     let st = blocker(&w);
     assert_eq!(
         st.answers,
@@ -595,9 +616,11 @@ fn a_decision_becomes_a_brief_design_line() {
     let w = world();
     let s = add_step(&w, "3");
     doctor_called(&w, &s);
-    tools(&w, &s)
-        .run_tool("step_blocked", &json!({"kind": "decision", "need": "where settings live", "tried": "the brief", "options": ["one JSON row", "a table per setting"]}))
-        .unwrap();
+    doctor_blocks(
+        &w,
+        &s,
+        &json!({"kind": "decision", "need": "where settings live", "tried": "the brief", "options": ["one JSON row", "a table per setting"]}),
+    );
     let b = blocker(&w);
     set_aside(&w, &s);
     let Reply::Card(card) = choose(&w.db, &w.db, b.id, 1, "", Some(RUN)).unwrap() else {
@@ -622,12 +645,11 @@ fn a_decision_becomes_a_brief_design_line() {
     // The owner's own choice needs his words: asked for them, then written.
     let s2 = add_step(&w, "4");
     doctor_called(&w, &s2);
-    tools(&w, &s2)
-        .run_tool(
-            "step_blocked",
-            &json!({"kind": "decision", "need": "the cache", "tried": "the brief"}),
-        )
-        .unwrap();
+    doctor_blocks(
+        &w,
+        &s2,
+        &json!({"kind": "decision", "need": "the cache", "tried": "the brief"}),
+    );
     let b2 = blocker(&w);
     assert_eq!(
         choose(&w.db, &w.db, b2.id, 0, "", Some(RUN)).unwrap(),
@@ -663,12 +685,11 @@ fn a_decision_becomes_a_brief_design_line() {
     // Let Jagnar pick: the step is told to decide and record it.
     let s3 = add_step(&w, "5");
     doctor_called(&w, &s3);
-    tools(&w, &s3)
-        .run_tool(
-            "step_blocked",
-            &json!({"kind": "decision", "need": "the date format", "tried": "the brief"}),
-        )
-        .unwrap();
+    doctor_blocks(
+        &w,
+        &s3,
+        &json!({"kind": "decision", "need": "the date format", "tried": "the brief"}),
+    );
     let b3 = blocker(&w);
     choose(&w.db, &w.db, b3.id, 1, "", Some(RUN)).unwrap();
     confirm(&w.db, &w.db, b3.id, Some(RUN)).unwrap();
@@ -788,12 +809,11 @@ fn money_owner_action_and_stuck_answers() {
     // stuck: retry with my note needs the note, then gives it to the step.
     let s3 = add_step(&w, "5");
     doctor_called(&w, &s3);
-    tools(&w, &s3)
-        .run_tool(
-            "step_blocked",
-            &json!({"kind": "stuck", "need": "the test host is down", "tried": "three approaches"}),
-        )
-        .unwrap();
+    doctor_blocks(
+        &w,
+        &s3,
+        &json!({"kind": "stuck", "need": "the test host is down", "tried": "three approaches"}),
+    );
     let b3 = blocker(&w);
     assert_eq!(
         choose(&w.db, &w.db, b3.id, 0, "", Some(RUN)).unwrap(),

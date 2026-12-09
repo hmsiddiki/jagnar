@@ -449,7 +449,7 @@ fn a_question_that_is_not_the_owners_is_a_runner_mistake_unless_the_doctor_asked
     assert!(
         r.scenarios[0]
             .must_hold
-            .contains("when a step asks for a decision, it is refused"),
+            .contains("when a step asks for a decision, it goes to the plan's judge"),
         "{}",
         r.scenarios[0].must_hold
     );

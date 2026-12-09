@@ -392,8 +392,8 @@ pub fn mistakes(db: &Db, plan_id: i64, run_id: &str, root: &Path) -> Res<Vec<Sce
                 format!("A step asked the owner for {words} (blocker {}, timeline {}), which is not a question for the owner.", b.id, asked.id),
                 vec![asked.id],
                 "The owner is asked only for a secret, money, an action outside the plan's world that cannot be undone or \
-                 a change to the agreed design; when a step asks for {kind}, it is refused (blocker_refused) and the step \
-                 decides, records and goes on, or the doctor is called (section 10b)."
+                 a change to the agreed design; when a step asks for {kind}, it goes to the plan's judge \
+                 (judge_asked), which answers in the step's session, or the step decides, records and goes on (section 10b, step 49)."
                     .replace("{kind}", blockers::kind_words(&b.kind)),
                 format!("not_owner_question|{qkey}"),
             ));

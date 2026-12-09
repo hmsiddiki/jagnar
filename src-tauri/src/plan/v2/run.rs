@@ -1428,6 +1428,32 @@ impl<'a> Runner<'a> {
                 self.set_aside(step, &why)?;
                 return Ok(Worked::SetAside);
             }
+            // Step 49: the agent asked the plan's judge (and ended its turn to wait): the judge's answer goes into
+            // the same session; only what the judge brings to the owner sets the step aside.
+            if !ready && events.iter().any(|e| e.event == tools::JUDGE_ASKED_EVENT) {
+                let (answered, judge_cost) = self.judge_answers(step, &events)?;
+                let cost = cost + judge_cost;
+                match answered {
+                    asks::Answered::GoOn(p) => {
+                        let passing = self.checks_passing(step)?;
+                        db::attempt_finish(&self.db, attempt.id, "asked_judge", passing, "", cost)?;
+                        prompt = p;
+                        continue;
+                    }
+                    asks::Answered::Owner(why) => {
+                        db::attempt_finish(
+                            &self.db,
+                            attempt.id,
+                            "blocked",
+                            checks_before,
+                            "",
+                            cost,
+                        )?;
+                        self.set_aside(step, &why)?;
+                        return Ok(Worked::SetAside);
+                    }
+                }
+            }
             // The approach the session named (and the code accepted) is kept with this try and the ones after it.
             if let Some(a) = loopguard::named(&events) {
                 approach = a;
@@ -2858,6 +2884,9 @@ impl<'a> Runner<'a> {
         Ok(())
     }
 }
+
+#[path = "run_asks.rs"]
+pub mod asks;
 
 #[cfg(test)]
 #[path = "run_tests.rs"]

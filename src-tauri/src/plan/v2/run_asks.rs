@@ -1,0 +1,209 @@
+//! Step 49: a step's agent asks the plan's judge (`ask_judge`, or a decision or stuck blocker), never the owner
+//! straight away. The tools keep the question (`tools::JUDGE_ASKED_EVENT`); when the turn ends the runner asks the
+//! judge and passes its answer, with its reasons, into the same session. Only what the judge truly cannot decide
+//! reaches the owner, as a blocker. With no answer from the judge, the rules before it stand: the agent decides what
+//! can be undone and goes on, and a doctor's question goes to the owner.
+
+use super::Runner;
+use crate::plan::v2::blockers;
+use crate::plan::v2::db::{self, Res, Step};
+use crate::plan::v2::runjudge::Verdict;
+use crate::plan::v2::tools::JUDGE_ASKED_EVENT;
+use serde_json::{Value, json};
+
+/// The timeline line for the judge's answer to a step's question.
+pub const JUDGE_ANSWERED_EVENT: &str = "judge_answered";
+
+/// What the agent is told when no judge answered its question about a choice.
+const DECIDE_YOURSELF: &str = "No judge answered. A choice the brief does not settle and that can be undone is yours: \
+decide it, record it with fact_add (kind decision: what you chose, and why) and go on; the run's report lists it, and \
+the owner can change it with a word in the chat.";
+/// What the agent is told when no judge answered about a stuck step.
+const KEEP_WORKING: &str = "No judge answered. Keep working the step: when it stops moving, the runner brings fresh \
+eyes and then the doctor.";
+
+/// What the judge's answers to this turn's questions came to.
+pub enum Answered {
+    /// The session goes on with this message.
+    GoOn(String),
+    /// A question went to the owner as a blocker: the step waits.
+    Owner(String),
+}
+
+fn text(v: &Value, k: &str) -> String {
+    v[k].as_str().unwrap_or("").trim().to_string()
+}
+
+fn options(v: &Value) -> Vec<String> {
+    v["options"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|o| o.as_str().map(|s| s.trim().to_string()))
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The blocker a doctor's question becomes when no judge answers it (as the doctor raised it before step 49), from
+/// its `judge_asked` event's data.
+pub fn doctor_raise(d: &Value) -> blockers::Raise {
+    blockers::Raise {
+        kind: text(d, "kind"),
+        need: text(d, "question"),
+        tried: text(d, "checked"),
+        detail: d["detail"].clone(),
+        by: "doctor".into(),
+    }
+}
+
+impl Runner<'_> {
+    /// Asks the judge each question the step's agent asked in this turn. Answers what to do next, and what the
+    /// judge's answers cost.
+    pub(super) fn judge_answers(
+        &mut self,
+        step: &Step,
+        events: &[db::Event],
+    ) -> Res<(Answered, f64)> {
+        let mut said = Vec::new();
+        let mut cost = 0.0;
+        for e in events.iter().filter(|e| e.event == JUDGE_ASKED_EVENT) {
+            let d = &e.data;
+            let kind = text(d, "kind");
+            let question = text(d, "question");
+            let doctor = d["doctor"].as_bool() == Some(true);
+            let opts = options(d);
+            let who = if doctor {
+                "The doctor of step"
+            } else {
+                "The agent of step"
+            };
+            let ask = format!(
+                "{who} {} asks you ({kind}); its session waits, and your answer goes to it as its next message. \
+                 Answer \"decided\" with the answer and why when the plan, the owner's words, the project or a \
+                 sensible default settles it; \"ask_owner\" only for what only the owner can settle.",
+                step.number
+            );
+            let mut evidence = format!("The question: {question}\n");
+            let checked = text(d, "checked");
+            if !checked.is_empty() {
+                evidence.push_str(&format!("What it already checked: {checked}\n"));
+            }
+            for (i, o) in opts.iter().enumerate() {
+                evidence.push_str(&format!("Option {}: {o}\n", i + 1));
+            }
+            let asked = self.judge().ask(
+                Some(&self.cfg.run_id.clone()),
+                Some(step),
+                "agent_question",
+                &ask,
+                &evidence,
+            );
+            let a = match asked {
+                Ok(a) => a,
+                Err(why) => {
+                    self.line(
+                        Some(step.id),
+                        JUDGE_ANSWERED_EVENT,
+                        &format!(
+                            "step {}: no judge answered \"{question}\" ({why})",
+                            step.number
+                        ),
+                        json!({"given": false, "kind": kind, "question": question}),
+                    )?;
+                    if doctor {
+                        // The doctor's question went to the owner before the judge: it still does.
+                        return self.raise_to_owner(step, &doctor_raise(d), cost);
+                    }
+                    said.push(format!(
+                        "Your question (\"{question}\"): {}",
+                        if kind == "stuck" {
+                            KEEP_WORKING
+                        } else {
+                            DECIDE_YOURSELF
+                        }
+                    ));
+                    continue;
+                }
+            };
+            cost += a.cost;
+            self.line(
+                Some(step.id),
+                JUDGE_ANSWERED_EVENT,
+                &format!("step {}: \"{question}\": {}", step.number, a.verdict.line()),
+                json!({"given": true, "kind": kind, "question": question, "verdict": a.verdict.kind(), "by": a.by,
+                       "cost": a.cost, "entry": a.entry}),
+            )?;
+            match a.verdict {
+                Verdict::Decided { answer, why, rests_on } => {
+                    let mut l = format!("The plan's judge answers your question (\"{question}\"): {answer}");
+                    if !why.is_empty() {
+                        l.push_str(&format!("\nWhy: {why}"));
+                    }
+                    if !rests_on.is_empty() {
+                        l.push_str(&format!("\nIt rests on: {rests_on}"));
+                    }
+                    said.push(l);
+                }
+                Verdict::Report { line } => {
+                    said.push(format!("The plan's judge answers your question (\"{question}\"): {line}"));
+                }
+                Verdict::SendBack { what, rests_on } => said.push(format!(
+                    "The plan's judge answers your question (\"{question}\"): {what}\nIt rests on: {rests_on}"
+                )),
+                Verdict::AskOwner { problem, checked: judged, options, .. } => {
+                    // Options make it a decision; without them the owner answers in words.
+                    let detail = if options.is_empty() {
+                        json!({"asks": problem})
+                    } else {
+                        json!({"options": options})
+                    };
+                    let r = blockers::Raise {
+                        kind: if options.is_empty() { "owner_action" } else { "decision" }.into(),
+                        need: problem,
+                        tried: [checked.as_str(), judged.as_str()]
+                            .iter()
+                            .filter(|s| !s.is_empty())
+                            .copied()
+                            .collect::<Vec<_>>()
+                            .join("; "),
+                        detail,
+                        by: "judge".into(),
+                    };
+                    return self.raise_to_owner(step, &r, cost);
+                }
+            }
+        }
+        said.push("Go on with the step from here.".into());
+        Ok((Answered::GoOn(said.join("\n\n")), cost))
+    }
+
+    /// Raises a question to the owner as a blocker (one Inbox item); the step waits for the answer.
+    fn raise_to_owner(
+        &mut self,
+        step: &Step,
+        r: &blockers::Raise,
+        cost: f64,
+    ) -> Res<(Answered, f64)> {
+        let open = blockers::open_copy(&self.db, step, r)?;
+        let b = match open {
+            Some(old) => blockers::renew(&self.db, old.id, Some(&self.cfg.run_id), r)?,
+            None => blockers::raise(&self.db, step, Some(&self.cfg.run_id), r)?,
+        };
+        self.line(
+            Some(step.id),
+            "step_blocked",
+            &format!(
+                "{}: {} (brought to the owner by the {})",
+                r.kind, r.need, r.by
+            ),
+            json!({"blocker_id": b.id, "tried": r.tried, "by": r.by}),
+        )?;
+        self.sync_blockers()?;
+        Ok((
+            Answered::Owner(format!("blocked ({}): {}", r.kind, r.need)),
+            cost,
+        ))
+    }
+}

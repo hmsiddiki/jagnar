@@ -7,7 +7,7 @@
 use super::*;
 use crate::plan::runner::fake::{AgentReply, FakeEnv};
 use crate::plan::v2::db::{Brief, NewStep, Status};
-use crate::plan::v2::tools::{BLOCKER_REFUSED_EVENT, DECIDE_RULE, RunTools};
+use crate::plan::v2::tools::{DECIDE_RULE, JUDGE_ASKED_EVENT, RunTools};
 use std::sync::{Arc, Mutex};
 
 const RUN: &str = "run-decide-1";
@@ -149,11 +149,12 @@ fn v23_an_undoable_choice_is_decided_recorded_and_reported_with_no_question() {
     assert_eq!(report.done, vec!["1", "2"]);
     assert!(report.set_aside.is_empty());
 
-    // The question was refused with the way to go on; a decision without its reason was refused; with it, kept.
+    // Step 49: the question went to the plan's judge (the agent decided in the same turn and said ready, so it was
+    // not asked); a decision without its reason was refused; with it, kept.
     let said = said.lock().unwrap().clone();
     let ask = &said[0].1;
     assert!(
-        matches!(ask, Err(e) if e.starts_with("Not a question for the owner") && e.contains("fact_add (kind decision")),
+        matches!(ask, Ok(m) if m.starts_with("Your question is with the plan's judge")),
         "{ask:?}"
     );
     assert!(
@@ -184,14 +185,14 @@ fn v23_an_undoable_choice_is_decided_recorded_and_reported_with_no_question() {
     let ended = events(&w, "run_ended");
     assert_eq!(ended[0].data["decisions"], json!([["1", decided.clone()]]));
 
-    // With no question: no blocker, no Inbox item, nothing the owner must answer; the refusal is in the timeline.
+    // With no question: no blocker, no Inbox item, nothing the owner must answer; the question is in the timeline.
     assert!(db::blockers(&w.db, w.plan).unwrap().is_empty());
     assert!(w.env.inbox().is_empty(), "{:?}", w.env.inbox());
     assert!(events(&w, "step_blocked").is_empty() && events(&w, "blocker_asked").is_empty());
-    let refused = events(&w, BLOCKER_REFUSED_EVENT);
-    assert_eq!(refused.len(), 1);
-    assert_eq!(refused[0].step_id, Some(s1.id));
-    assert_eq!(refused[0].data["kind"], "decision");
+    let asked = events(&w, JUDGE_ASKED_EVENT);
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].step_id, Some(s1.id));
+    assert_eq!(asked[0].data["kind"], "decision");
 
     // Every step session is told the rule, and a later step finds the decision in its packet.
     let first: Vec<String> = w
@@ -235,21 +236,23 @@ fn step_blocked_takes_only_what_the_owner_alone_can_settle() {
     let w = world();
     let s = add_step(&w, "1", &[]);
     let t = tools(&w, &s);
-    // A decision and a stuck step are refused every time, with no count, and nothing reaches the owner.
+    // Step 49: a decision and a stuck step go to the plan's judge every time, with no count; nothing reaches the
+    // owner from the tool.
     for i in 0..30 {
-        let e = t
+        let m = t
             .run_tool("step_blocked", &json!({"kind": "decision", "need": format!("table name {i}"), "tried": "the brief", "options": ["a", "b"]}))
-            .unwrap_err();
-        assert!(e.starts_with("Not a question for the owner"), "{e}");
+            .unwrap();
+        assert!(
+            m.starts_with("Your question is with the plan's judge"),
+            "{m}"
+        );
     }
-    let e = t
-        .run_tool(
-            "step_blocked",
-            &json!({"kind": "stuck", "need": "the test keeps failing", "tried": "two fixes"}),
-        )
-        .unwrap_err();
-    assert!(e.contains("only the doctor asks the owner"), "{e}");
-    assert_eq!(events(&w, BLOCKER_REFUSED_EVENT).len(), 31);
+    t.run_tool(
+        "step_blocked",
+        &json!({"kind": "stuck", "need": "the test keeps failing", "tried": "two fixes"}),
+    )
+    .unwrap();
+    assert_eq!(events(&w, JUDGE_ASKED_EVENT).len(), 31);
     assert!(db::blockers(&w.db, w.plan).unwrap().is_empty());
 
     // A secret, money, an action outside the plan's world (a grant, the owner's own hands) and a design change are taken.
@@ -273,11 +276,13 @@ fn step_blocked_takes_only_what_the_owner_alone_can_settle() {
         kinds,
         vec!["secret", "money", "grant", "owner_action", "design_change"]
     );
-    assert_eq!(events(&w, BLOCKER_REFUSED_EVENT).len(), 31);
+    assert_eq!(events(&w, JUDGE_ASKED_EVENT).len(), 31);
 }
 
+/// Step 49: the doctor's decision or stuck question goes to the plan's judge too, marked as the doctor's (with no
+/// answer from the judge the runner brings it to the owner, as before); another step's or another run's is not.
 #[test]
-fn the_doctor_may_raise_a_decision_or_a_stuck_step() {
+fn the_doctors_questions_go_to_the_judge_marked_as_the_doctors() {
     let w = world();
     let s = add_step(&w, "1", &[]);
     let other = add_step(&w, "2", &[]);
@@ -300,32 +305,31 @@ fn the_doctor_may_raise_a_decision_or_a_stuck_step() {
         &json!({"kind": "stuck", "need": "the test host is down", "tried": "three approaches"}),
     )
     .unwrap();
-    assert_eq!(db::blockers(&w.db, w.plan).unwrap().len(), 2);
-    // The doctor was called for step 1 only: step 2's session still decides itself.
-    assert!(
-        tools(&w, &other)
-            .run_tool(
-                "step_blocked",
-                &json!({"kind": "decision", "need": "x", "tried": "y"})
-            )
-            .is_err()
-    );
-    // ... and only in the run that called it.
-    let later = RunTools::new(
+    tools(&w, &other)
+        .run_tool(
+            "step_blocked",
+            &json!({"kind": "decision", "need": "x", "tried": "y"}),
+        )
+        .unwrap();
+    RunTools::new(
         w.db.clone(),
         &w.root,
         "run-decide-later",
         s.id,
         "sess-later",
     )
+    .unwrap()
+    .run_tool(
+        "step_blocked",
+        &json!({"kind": "stuck", "need": "x", "tried": "y"}),
+    )
     .unwrap();
-    assert!(
-        later
-            .run_tool(
-                "step_blocked",
-                &json!({"kind": "stuck", "need": "x", "tried": "y"})
-            )
-            .is_err()
-    );
-    assert_eq!(events(&w, BLOCKER_REFUSED_EVENT).len(), 2);
+    assert!(db::blockers(&w.db, w.plan).unwrap().is_empty());
+    let asked = events(&w, JUDGE_ASKED_EVENT);
+    let doctor: Vec<bool> = asked
+        .iter()
+        .map(|e| e.data["doctor"] == json!(true))
+        .collect();
+    assert_eq!(doctor, vec![true, true, false, false]);
+    assert_eq!(asked[0].data["options"], json!(["keep", "start clean"]));
 }

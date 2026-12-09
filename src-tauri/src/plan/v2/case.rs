@@ -26,7 +26,7 @@ step, the owner's answers). The owner's own answers and notes are final: work th
 nothing they settled is asked again. Judge from what you found, not from what you assume.";
 
 /// The timeline events that tell what happened in a step (the rest is the runner's own bookkeeping).
-const HISTORY_EVENTS: [&str; 22] = [
+const HISTORY_EVENTS: [&str; 25] = [
     "step_started",
     "step_ready",
     "ready_asked",
@@ -49,6 +49,9 @@ const HISTORY_EVENTS: [&str; 22] = [
     "doctor_decided",
     "fact_added",
     "plan_change_applied",
+    "judge_asked",
+    "judge_answered",
+    "judge_verdict",
 ];
 
 /// The case of `step`, for its judges. `root` is the project's folder.
