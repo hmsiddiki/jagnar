@@ -343,6 +343,107 @@ pub fn compress(text: &str, hint: &Hint, store: Option<&Store>) -> Compressed {
 
 fn compress_plain(text: &str, hint: &Hint, store: Option<&Store>) -> Compressed {
     let kind = kind_of(text, hint);
+    // PLAN-COMPRESS step 2: medium and long output first loses only what no reader needs (colour codes, overwritten
+    // progress lines, trailing spaces, extra blank lines, a line repeated in a row said once with a count).
+    if text.len() >= LOSSLESS_MIN_CHARS
+        && matches!(kind, Kind::Log | Kind::Search | Kind::Text | Kind::Html)
+        && let Some(clean) = lossless(text)
+    {
+        let mut c = compress_lossy(&clean, store, kind);
+        c.before = text.len();
+        // What a retrieval gives back is the cleaned text: the same lines, nothing a reader needs left out.
+        return c;
+    }
+    compress_lossy(text, store, kind)
+}
+
+/// Output from this size gets the lossless pass.
+pub const LOSSLESS_MIN_CHARS: usize = 300;
+
+/// Lines repeated in a row this many times or more are said once with a count (when the count line is shorter).
+const REPEAT_FOLD: usize = 3;
+
+/// The lossless pass: ANSI escape sequences removed, a line overwritten with carriage returns (a progress bar) kept as
+/// its last state, trailing spaces cut, blank-line runs folded to one, a line repeated in a row [`REPEAT_FOLD`] times
+/// or more said once with a count. Deterministic. None when it changes nothing.
+pub fn lossless(text: &str) -> Option<String> {
+    let plain = strip_ansi(text);
+    let mut lines: Vec<String> = Vec::new();
+    for raw in plain.split('\n') {
+        let raw = raw.strip_suffix('\r').unwrap_or(raw);
+        // The last state a terminal would show of a line rewritten with \r.
+        let shown = raw
+            .rsplit('\r')
+            .find(|p| !p.trim().is_empty())
+            .unwrap_or("");
+        lines.push(shown.trim_end().to_string());
+    }
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let line = &lines[i];
+        let mut run = 1;
+        while i + run < lines.len() && lines[i + run] == *line {
+            run += 1;
+        }
+        if line.is_empty() {
+            if out.last().is_none_or(|l| !l.is_empty()) {
+                out.push(String::new());
+            }
+        } else if run >= REPEAT_FOLD
+            && (run - 1) * (line.len() + 1)
+                > format!("[the line above repeated {} more times]", run - 1).len()
+        {
+            out.push(line.clone());
+            out.push(format!("[the line above repeated {} more times]", run - 1));
+        } else {
+            out.extend(std::iter::repeat_n(line.clone(), run));
+        }
+        i += run;
+    }
+    let result = out.join("\n");
+    (result.len() < text.len()).then_some(result)
+}
+
+/// Removes terminal escape sequences: CSI (`ESC [ ... final byte`), OSC (`ESC ] ... BEL` or `ESC \`) and two-byte
+/// escapes.
+fn strip_ansi(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains('\u{1b}') {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('[') => {
+                for n in chars.by_ref() {
+                    if ('@'..='~').contains(&n) {
+                        break;
+                    }
+                }
+            }
+            Some(']') => {
+                while let Some(n) = chars.next() {
+                    if n == '\u{7}' {
+                        break;
+                    }
+                    if n == '\u{1b}' && chars.peek() == Some(&'\\') {
+                        chars.next();
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
+fn compress_lossy(text: &str, store: Option<&Store>, kind: Kind) -> Compressed {
     if text.len() < MIN_CHARS || kind == Kind::Code || kind == Kind::Text {
         return Compressed::unchanged(text, kind);
     }

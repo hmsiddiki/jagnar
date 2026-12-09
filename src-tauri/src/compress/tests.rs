@@ -469,3 +469,79 @@ fn a_long_log_fills_the_target_with_its_start_and_end() {
     assert!(!c.text.contains("line 1000 "), "{}", c.text);
     assert!(c.after <= TARGET_CHARS + 400, "{}", c.after);
 }
+
+// PLAN-COMPRESS step 2: the lossless pass.
+
+fn medium(body: &str) -> String {
+    // Padded with plain distinct lines so the text is past the lossless size.
+    let mut s = String::from(body);
+    for i in 0..12 {
+        s.push_str(&format!("plain line number {i} of the padding\n"));
+    }
+    s
+}
+
+#[test]
+fn lossless_removes_colour_codes_and_keeps_the_words() {
+    let text = medium(
+        "\u{1b}[31merror\u{1b}[0m: build failed \u{1b}]8;;http://x\u{7}link\u{1b}]8;;\u{7}\n",
+    );
+    let out = lossless(&text).unwrap();
+    assert!(out.starts_with("error: build failed link\n"), "{out}");
+    assert!(!out.contains('\u{1b}'));
+}
+
+#[test]
+fn lossless_keeps_a_progress_line_as_shown_last() {
+    let text = medium("Downloading 10%\rDownloading 50%\rDownloading 100%\r\ndone\n");
+    let out = lossless(&text).unwrap();
+    assert!(out.starts_with("Downloading 100%\ndone\n"), "{out}");
+}
+
+#[test]
+fn lossless_folds_blank_runs_trailing_spaces_and_repeats() {
+    let w = "warning: unused variable `x` in src/lib.rs";
+    let text = medium(&format!(
+        "a   \n\n\n\nb\n{w}\n{w}\n{w}\n{w}\nc\nc\nok\nok\nok\n"
+    ));
+    let out = lossless(&text).unwrap();
+    assert!(
+        out.starts_with(&format!(
+            "a\n\nb\n{w}\n[the line above repeated 3 more times]\nc\nc\nok\nok\nok\n"
+        )),
+        "{out}"
+    );
+}
+
+#[test]
+fn lossless_changes_nothing_on_clean_text() {
+    let text = medium("");
+    assert_eq!(lossless(&text), None);
+    // The same input always gives the same bytes.
+    let messy = medium("x  \n\n\n\ny\n");
+    assert_eq!(lossless(&messy), lossless(&messy));
+}
+
+#[test]
+fn medium_output_gets_the_lossless_pass_but_code_and_diffs_do_not() {
+    let text = medium("\u{1b}[32mok\u{1b}[0m   \n\n\n\n");
+    let bash = Hint {
+        tool: "Bash",
+        command: "npm test",
+        path: "",
+    };
+    let c = compress(&text, &bash, None);
+    assert!(c.after < c.before);
+    assert!(c.text.starts_with("ok\n\n"));
+    let read = Hint {
+        tool: "Read",
+        command: "",
+        path: "/p/a.rs",
+    };
+    assert_eq!(compress(&text, &read, None).text, text);
+    let diff = format!(
+        "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a  \n+b  \n{}",
+        medium("")
+    );
+    assert_eq!(compress(&diff, &bash, None).text, diff);
+}
