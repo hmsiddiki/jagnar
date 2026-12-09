@@ -135,6 +135,8 @@ pub struct Master {
     signed: Mutex<Option<(Instant, bool)>>,
     /// O4: This PC's voice (the jagnar-voice helper and the windows that follow it). Never on a server.
     voice: Arc<crate::voice::Voice>,
+    /// Step 56 on Linux: the chat's speaker through the system's speech.
+    reader: crate::read_aloud::Reader,
 }
 
 type Out = Arc<Mutex<Box<dyn Write + Send>>>;
@@ -317,6 +319,7 @@ impl Master {
             lives: Arc::default(),
             signed: Mutex::default(),
             voice: Arc::default(),
+            reader: Default::default(),
         })
     }
 
@@ -2312,6 +2315,16 @@ impl Master {
                 .send(&json!({"cmd": "speak", "id": "try", "text": "Hello! This is how I sound. Say Hey Jagnar when you need me.", "then_listen": false}))
                 .map(|()| Value::Null),
             "voice_stop" => self.voice.send(&json!({"cmd": "stop"})).map(|()| Value::Null),
+            // Step 56: the chat's speaker where the window has no speech (Linux): the system's speech reads the parts;
+            // the call ends when the reading does. Needs no sign-in and works with the voice off.
+            "voice_read" => {
+                let parts: Vec<String> = args["parts"].as_array().map(|a| a.iter().filter_map(|p| p.as_str().map(String::from)).collect()).unwrap_or_default();
+                self.reader.read(&parts).map(|()| Value::Null)
+            }
+            "voice_read_stop" => {
+                self.reader.stop();
+                Ok(Value::Null)
+            }
             // S5: what was said, matched by meaning on this computer; the helper answers with a "meaning" event the
             // window waits for (no model call when it is sure).
             "voice_meaning" => self

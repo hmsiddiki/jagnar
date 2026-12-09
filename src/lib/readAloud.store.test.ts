@@ -11,6 +11,8 @@ vi.stubGlobal(
   },
 );
 vi.stubGlobal("speechSynthesis", { speak: (u: { text: string; onend: () => void }) => spoken.push(u), cancel });
+vi.mock("$lib/platform.svelte", () => ({ platform: { os: "macos" } }));
+vi.mock("$lib/remote", () => ({ callThisPc: vi.fn() }));
 
 const { readAloud, speechParts } = await import("./readAloud.svelte");
 

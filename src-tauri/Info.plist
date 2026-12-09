@@ -6,6 +6,8 @@
 <plist version="1.0">
 <dict>
   <key>NSMicrophoneUsageDescription</key>
-  <string>Jagnar listens for its name and for what you say to it, when you turn the voice on. What it hears stays on this Mac unless you choose a cloud listener.</string>
+  <string>Jagnar listens for its name and for what you say to it, when you turn the voice on, and while you dictate with the chat's microphone. What it hears stays on this Mac unless you choose a cloud listener.</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>The chat's microphone turns what you say into text with the Mac's own speech recognition.</string>
 </dict>
 </plist>

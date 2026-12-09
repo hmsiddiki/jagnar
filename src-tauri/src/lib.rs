@@ -68,6 +68,7 @@ pub mod plan;
 pub mod plan_data;
 pub mod preview;
 pub mod projects;
+pub mod read_aloud;
 pub mod relay;
 pub mod relay_client;
 pub mod relay_server;

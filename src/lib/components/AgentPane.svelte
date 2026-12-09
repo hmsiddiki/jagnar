@@ -47,6 +47,7 @@
   import { chatTextSize } from "$lib/chatTextSize.svelte";
   import Volume2 from "@lucide/svelte/icons/volume-2";
   import { readAloud } from "$lib/readAloud.svelte";
+  import { listenerNow, systemDictate, withWords, type Dictation } from "$lib/dictation";
   import { lastAnswer } from "$lib/agent/speakable";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { api, errorText } from "$lib/api";
@@ -642,15 +643,51 @@
     });
   });
 
+  /** Step 57: the system's own recognition while it listens (the helper's listening is followed by its events). */
+  let systemDictation: Dictation | null = null;
+  let systemHearing = $state(false);
+
   async function micClick() {
-    if (voice.status?.available) {
-      ui.openSettings("voice");
-      return;
-    }
     if (dictating) {
       dictating = false;
       listenFor = null;
+      if (systemDictation) {
+        systemDictation.stop();
+        systemDictation = null;
+        return;
+      }
       await voice.stop().catch(() => {});
+      return;
+    }
+    if (listenerNow(platform.os) === "system") {
+      dictating = true;
+      systemHearing = false;
+      systemDictation = systemDictate(navigator.language || "en-US", {
+        onHearing: () => (systemHearing = true),
+        onText: (text) => {
+          agent.draft = withWords(agent.draft, text);
+          void tick().then(() => agent.input?.focus());
+        },
+        onDone: () => {
+          systemDictation = null;
+          systemHearing = false;
+          dictating = false;
+        },
+        onFallback: () => {
+          systemDictation = null;
+          systemHearing = false;
+          void helperDictate();
+        },
+      });
+      if (systemDictation) return;
+    }
+    await helperDictate();
+  }
+
+  async function helperDictate() {
+    if (voice.status?.available) {
+      dictating = false;
+      ui.openSettings("voice");
       return;
     }
     listenFor = { kind: "dictate", window: myWindow };
@@ -1385,7 +1422,7 @@
           ? "This system gives the window no speech"
           : readAloud.speaking
             ? "Stop reading"
-            : "Read the last answer aloud"}
+            : readAloud.error || "Read the last answer aloud"}
         aria-label={readAloud.speaking ? "Stop reading" : "Read the last answer aloud"}
         aria-pressed={readAloud.speaking}
         disabled={!readAloud.available || (!readAloud.speaking && !lastAnswer(agent.items).trim())}
@@ -1736,11 +1773,9 @@ With the agent now: a message it has cannot be taken back.`}
         type="button"
         class="mic"
         class:on={dictating}
-        class:hearing={dictating && voice.state === "listening"}
-        style:--level={dictating ? voice.level : 0}
-        title={!voice.on
-          ? "Dictate: set up the voice first (Settings, Voice)"
-          : dictating
+        class:hearing={dictating && (systemHearing || voice.state === "listening")}
+        style:--level={dictating && !systemHearing ? voice.level : 0}
+        title={dictating
             ? "Listening: what you say goes into the box. Click to stop"
             : "Dictate: say your message, it goes into the box"}
         aria-label={dictating ? "Stop dictating" : "Dictate"}

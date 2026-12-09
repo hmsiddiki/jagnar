@@ -16,6 +16,8 @@
   import { errorText } from "$lib/api";
   import { planner } from "$lib/stores/planner.svelte";
   import { voice } from "$lib/stores/voice.svelte";
+  import { platform } from "$lib/platform.svelte";
+  import { listenerNow, systemDictate, withWords, type Dictation } from "$lib/dictation";
   import { settings } from "$lib/stores/settings.svelte";
   import {
     applyReply,
@@ -176,11 +178,39 @@
     });
   });
 
+  /** Step 57: the system's own recognition first where the window has it, else the voice helper. */
+  let systemDictation: Dictation | null = null;
   function mic() {
     if (listening) {
       listening = false;
-      void voice.stop().catch(() => {});
-    } else void voice.dictate(`dictate:${name}`).catch((e) => (error = errorText(e)));
+      if (systemDictation) {
+        systemDictation.stop();
+        systemDictation = null;
+      } else void voice.stop().catch(() => {});
+      return;
+    }
+    const helper = () => void voice.dictate(`dictate:${name}`).catch((e) => (error = errorText(e)));
+    if (listenerNow(platform.os) === "system") {
+      listening = true;
+      systemDictation = systemDictate(navigator.language || "en-US", {
+        onText: (text) => {
+          draft = withWords(draft, text);
+          void tick().then(() => box?.focus());
+        },
+        onDone: () => {
+          systemDictation = null;
+          listening = false;
+        },
+        onFallback: () => {
+          systemDictation = null;
+          listening = false;
+          helper();
+        },
+      });
+      if (systemDictation) return;
+      listening = false;
+    }
+    helper();
   }
 
   function toggleAloud() {
