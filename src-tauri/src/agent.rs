@@ -910,6 +910,42 @@ fn from_row(row: &Row) -> rusqlite::Result<Session> {
     })
 }
 
+/// The newest session of `id`'s chat (step 58): the session a handover went on in, and the one after that, and so on;
+/// `id` itself when no session goes on from it. A handed-over session is closed: every message for it goes here.
+pub fn newest(db: &Db, id: &str) -> String {
+    let conn = db.conn();
+    let mut now = id.to_string();
+    // A chain is short (one link per handover); the bound only guards against a loop in damaged data.
+    for _ in 0..1000 {
+        let next: Option<String> = conn
+            .query_row(
+                "SELECT id FROM sessions WHERE continues_from = ?1 AND id != ?1
+                  ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                [&now],
+                |r| r.get(0),
+            )
+            .ok();
+        match next {
+            Some(n) if n != id => now = n,
+            _ => break,
+        }
+    }
+    now
+}
+
+// Which app sent the prompt being started on this thread (step 58): window, phone, cli; kept in the chat's line.
+thread_local! {
+    static VIA: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// Runs `f` with `via` named as the app that sent the prompt it starts.
+pub fn with_via<R>(via: &str, f: impl FnOnce() -> R) -> R {
+    let before = VIA.with(|v| std::mem::replace(&mut *v.borrow_mut(), via.trim().to_string()));
+    let out = f();
+    VIA.with(|v| *v.borrow_mut() = before);
+    out
+}
+
 /// Records that `id` goes on from `from` after a chat handover (24s). A star moves to the new session: the newest
 /// session stands for the chat, and the older parts are deleted with it, so they keep no star of their own.
 pub fn link(db: &Db, id: &str, from: &str) -> Result<(), String> {
@@ -1821,6 +1857,11 @@ pub fn mask_private(text: &str) -> String {
 /// the images (kept in the data folder's `attachments`, so the conversation shows them again).
 fn user_line(prompt: &str, files: &[Attachment]) -> String {
     let mut v = json!({"type": "jagnar_user", "text": mask_private(prompt)});
+    // Which app sent it (step 58), when the app said so.
+    let via = VIA.with(|v| v.borrow().clone());
+    if !via.is_empty() {
+        v["via"] = json!(via);
+    }
     if !files.is_empty() {
         v["attachments"] = json!(files.iter().map(|f| f.name.clone()).collect::<Vec<_>>());
         let dir = crate::paths::data_dir().join("attachments");
@@ -1990,6 +2031,10 @@ impl Agents {
         if model.is_empty() || model.len() > 160 || model.contains(char::is_whitespace) {
             return Err("Choose a model.".into());
         }
+        // Step 58: a session a handover went on from is closed; a message for it (an app that missed the move)
+        // goes to the newest session of its chat, never into the old one. The answer names that session.
+        let newest_id = session_id.map(|id| newest(db, id));
+        let session_id = newest_id.as_deref();
 
         // Follow-up message to a running session.
         if let Some(id) = session_id {
@@ -2699,6 +2744,13 @@ impl Agents {
     /// the chat goes on in `id`: they hear the new session's record, whose `continues_from` names the old one.
     pub fn link(&self, db: &Db, id: &str, from: &str) -> Result<(), String> {
         link(db, id, from)?;
+        // Step 58: the old session is closed from now on: its agent process ends here, in the master, whichever app
+        // made the handover (messages for it go to the newest session, `newest`).
+        self.stop(from);
+        if get(db, from).is_ok_and(|s| ["running", "waiting", "idle"].contains(&s.status.as_str()))
+        {
+            mark_stopped(db, from);
+        }
         let session = get(db, id)?;
         tell(
             &self.watchers,
@@ -3331,6 +3383,58 @@ mod tests {
         );
         assert!(agents.link(&db, "s1", "s1").is_err());
         assert_eq!(heard.lock().unwrap().len(), 1, "a failed link tells nobody");
+    }
+
+    /// Step 58: a handed-over session is closed. Its chat goes on in the newest session of the chain, which every
+    /// message for the old one reaches; the handover ends the old session in the master, whichever app made it.
+    #[test]
+    fn a_handed_over_session_is_closed_and_its_chat_goes_on_in_the_newest_one() {
+        let (db, _dir) = db_in_folder();
+        for (id, at) in [("s2", 2), ("s3", 3)] {
+            db.conn()
+                .execute(
+                    "INSERT INTO sessions (id, project_id, title, agent, model, mode, status, created_at, updated_at)
+                     SELECT ?1, project_id, 'First', 'claude-code', 'm', 'default', 'idle', ?2, ?2 FROM sessions
+                      WHERE id = 's1'",
+                    params![id, at],
+                )
+                .unwrap();
+        }
+        db.conn()
+            .execute("UPDATE sessions SET status = 'idle' WHERE id = 's1'", [])
+            .unwrap();
+        assert_eq!(newest(&db, "s1"), "s1", "no handover yet");
+        let agents = Agents::default();
+        agents.link(&db, "s2", "s1").unwrap();
+        assert_eq!(get(&db, "s1").unwrap().status, "stopped");
+        assert_eq!(
+            get(&db, "s2").unwrap().status,
+            "idle",
+            "the new one is untouched"
+        );
+        agents.link(&db, "s3", "s2").unwrap();
+        assert_eq!(newest(&db, "s1"), "s3");
+        assert_eq!(newest(&db, "s2"), "s3");
+        assert_eq!(newest(&db, "s3"), "s3");
+        assert_eq!(newest(&db, "none"), "none");
+        // Damaged data with a loop still ends.
+        db.conn()
+            .execute(
+                "UPDATE sessions SET continues_from = 's3' WHERE id = 's1'",
+                [],
+            )
+            .unwrap();
+        let _ = newest(&db, "s1");
+    }
+
+    /// Step 58: the chat keeps which app sent each message, when the app says so.
+    #[test]
+    fn the_chat_line_names_the_app_that_sent_it() {
+        let line: Value =
+            serde_json::from_str(&with_via("phone", || user_line("Hi", &[]))).unwrap();
+        assert_eq!(line["via"], "phone");
+        let line: Value = serde_json::from_str(&user_line("Hi", &[])).unwrap();
+        assert!(line.get("via").is_none(), "{line}");
     }
 
     #[test]

@@ -453,6 +453,45 @@ void main() {
       expect((stop['sessionId'], stop['watchId']), ('s1', watch['watchId']));
     });
 
+    // Step 58: the chat was handed over while the phone was away (no live event): opening it, the phone goes on in
+    // the newer session the master names, never in the closed one.
+    testWidgets('a chat handed over while the phone was away opens in its newer session', (tester) async {
+      final core = await open(tester);
+      final s2 = {...core.chats.first, 'id': 's2', 'continues_from': 's1'};
+      core.continuedBy['s1'] = s2;
+      core.chatLines['s2'] = [
+        line({
+          'type': 'assistant',
+          'message': {
+            'content': [
+              {'type': 'text', 'text': 'Going on in the new one.'},
+            ],
+          },
+        }),
+      ];
+      await tester.tap(find.byKey(const Key('chat-s1')));
+      await tester.pumpAndSettle();
+      expect(find.text('Going on in the new one.'), findsOneWidget);
+      expect(find.text('It starts the server.'), findsOneWidget, reason: 'the earlier part stays above');
+      expect(core.sent.lastWhere((c) => c.$1 == 'agent_watch').$2['sessionId'], 's2');
+      expect(core.sent.any((c) => c.$1 == 'agent_unwatch' && c.$2['sessionId'] == 's1'), isTrue);
+    });
+
+    // Step 58: a message the master sent on to the chat's newer session moves the phone there too.
+    testWidgets('a message sent on to the newer session moves the chat there', (tester) async {
+      final core = await open(tester);
+      await tester.tap(find.byKey(const Key('chat-s1')));
+      await tester.pumpAndSettle();
+      final s2 = {...core.chats.first, 'id': 's2', 'continues_from': 's1'};
+      core.startedOn = s2;
+      await tester.enterText(find.byKey(const Key('chat-input')), 'Go on');
+      await tester.tap(find.byKey(const Key('chat-send')));
+      await tester.pumpAndSettle();
+      final start = core.sent.lastWhere((c) => c.$1 == 'agent_start').$2;
+      expect((start['sessionId'], start['via']), ('s1', 'phone'));
+      expect(core.sent.lastWhere((c) => c.$1 == 'agent_watch').$2['sessionId'], 's2');
+    });
+
     // Owner report: a handover made a new chat; the phone stayed in the old one. A chat handed over is one chat.
     testWidgets('a chat handed over goes on in the same screen and is listed once', (tester) async {
       final core = await open(tester);

@@ -71,6 +71,11 @@ class FakeCore {
   /// A master from before parts: agent_watch answers every line.
   var wholeChats = false;
 
+  /// Step 58: chats handed over elsewhere: agent_watch on the old session names the newer one (`continuedBy`), and
+  /// agent_start for a session answers [startedOn] (the master sent the message on to the newer session).
+  final continuedBy = <String, Map<String, Object?>>{};
+  Map<String, Object?>? startedOn;
+
   /// agent_session_page over [chatLines]: `from` to the end, or `limit` lines before `before`.
   Map<String, Object?> _page(Map<String, dynamic> a) {
     final all = chatLines[a['sessionId']] ?? const <String>[];
@@ -134,7 +139,7 @@ class FakeCore {
         ),
         'browser_agent_shot' => jsonEncode(browserShots[_arg(args, 'sessionId')] ?? (throw 'No screenshot yet.')),
         'agent_sessions' => jsonEncode(chats),
-        'agent_start' => jsonEncode(_arg(args, 'sessionId') == null ? started : chats.first),
+        'agent_start' => jsonEncode(_arg(args, 'sessionId') == null ? started : startedOn ?? chats.first),
         'agent_respond' || 'agent_interrupt' || 'agent_unwatch' => 'null',
         'agent_session_page' => jsonEncode(_page(jsonDecode(args) as Map<String, dynamic>)),
         _ => throw 'Unknown command',
@@ -151,14 +156,14 @@ class FakeCore {
       } else if (cmd == 'agent_watch') {
         final sid = _arg(args, 'sessionId') as String;
         chatWatches[sid] = c;
-        final session = [...chats, started].firstWhere((s) => s['id'] == sid);
+        final session = [...chats, started, ?startedOn, ...continuedBy.values].firstWhere((s) => s['id'] == sid);
         final a = jsonDecode(args) as Map<String, dynamic>;
         // A master from before parts (no watch names) answers the whole chat.
         c.add(
           jsonEncode({
             'answer': a['watchId'] == null || wholeChats
                 ? {'session': session, 'lines': chatLines[sid] ?? const []}
-                : {..._page(a), 'session': session},
+                : {..._page(a), 'session': session, 'continuedBy': ?continuedBy[sid]},
           }),
         );
       } else {

@@ -548,7 +548,10 @@ ${text}`
    * began. Its events wait until `release` (after the part is shown), and lines the part already has are left out.
    * Null when the master cannot follow by name (from before step 3): the caller reads the chat as before.
    */
-  async #follow(id: string, at: { from?: number } = {}): Promise<{ page: HistoryPage; release: () => void } | null> {
+  async #follow(
+    id: string,
+    at: { from?: number } = {},
+  ): Promise<{ page: HistoryPage; release: () => void; continuedBy?: Session } | null> {
     this.#unfollow();
     this.#followTried.add(id);
     const machine = shownMachine();
@@ -592,7 +595,8 @@ ${text}`
         h(e);
       }
     };
-    return { page, release };
+    // Step 58: the chat was handed over elsewhere (the phone) and goes on in a newer session the master names.
+    return { page, release, continuedBy: r.continuedBy };
   }
 
   /** Stops following the chat followed (left for another, or for none). */
@@ -720,6 +724,13 @@ ${text}`
       const chain = chainOf(this.sessions, id);
       const ids = (chain.length ? chain : [{ id }]).map((c) => c.id);
       const followed = await this.#follow(ids[ids.length - 1]);
+      const later = followed?.continuedBy;
+      if (later && later.id !== id && this.selectedId === id) {
+        // Step 58: a handed-over session is closed; the chat opens in the session it goes on in.
+        this.#unfollow();
+        this.#upsert(later);
+        return this.select(later.id);
+      }
       const page = followed?.page ?? (await readPage(ids[ids.length - 1]));
       if (this.selectedId === id) {
         this.#shownFrom(ids, page, 0);
@@ -1003,7 +1014,10 @@ ${text}`
       if (this.attachments === files) this.attachments = [];
       currentId = session.id;
       this.#upsert(session);
-      if (this.selectedId === target) this.selectedId = session.id;
+      if (target && session.id !== target && this.selectedId === target) {
+        // Step 58: the master sent the message on to the chat's newer session (a handover made elsewhere).
+        await this.select(session.id);
+      } else if (this.selectedId === target) this.selectedId = session.id;
       return true;
     } catch (e) {
       // O1 (f): not signed in: the sign-in is offered; the line under the chat says why too.

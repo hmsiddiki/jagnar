@@ -633,12 +633,15 @@ export const api = {
     ) => {
       const channel = new Channel<AgentEvent>();
       channel.onmessage = onEvent;
-      return invoke<Partial<HistoryPage> & { session?: Session; lines?: string[] }>("agent_watch", {
-        sessionId,
-        watchId,
-        ...at,
-        onEvent: channel,
-      });
+      return invoke<Partial<HistoryPage> & { session?: Session; lines?: string[]; continuedBy?: Session }>(
+        "agent_watch",
+        {
+          sessionId,
+          watchId,
+          ...at,
+          onEvent: channel,
+        },
+      );
     },
     /** The sessions that changed a file, newest first (the project panel's Timeline). */
     fileHistory: (projectId: string, path: string) => invoke<FileTouch[]>("agent_file_history", { projectId, path }),
@@ -682,6 +685,7 @@ export const api = {
         files: files.length ? files : null,
         inCopy,
         watchId,
+        via: "window",
         onEvent: channel,
       });
     },

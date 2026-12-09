@@ -168,3 +168,28 @@ describe("the window follows the chat it shows (PLAN-LIVE-VIEW step 3)", () => {
     expect(api.agent.page).toHaveBeenCalled();
   });
 });
+
+describe("a chat handed over elsewhere goes on in its newest session (step 58)", () => {
+  const s2 = { ...session("s2"), continues_from: "s1" } as Session;
+
+  it("opening the closed session shows the chat in the session it goes on in", async () => {
+    vi.mocked(api.agent.watch).mockImplementation(async (id, key, at, on) => {
+      watches.push({ id, key, at, on });
+      return { ...pageOf(lines, at), session: session(id), ...(id === "s1" ? { continuedBy: s2 } : {}) };
+    });
+    await agent.loadProject("p1");
+    await agent.select("s1");
+    expect(agent.selectedId).toBe("s2");
+    expect(watches.map((w) => w.id)).toEqual(["s1", "s2"]);
+    expect(unwatched().map((a) => a.sessionId)).toContain("s1");
+  });
+
+  it("a message the master sent on to the newer session moves the chat there", async () => {
+    await agent.loadProject("p1");
+    await agent.select("s1");
+    vi.spyOn(api.agent, "start").mockImplementation(async () => ({ ...s2, status: "running" }) as Session);
+    await agent.send("p1", "Go on", "", "", { noHold: true });
+    expect(agent.selectedId).toBe("s2");
+    expect(watches.at(-1)?.id).toBe("s2");
+  });
+});

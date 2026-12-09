@@ -1392,9 +1392,16 @@ impl Master {
                         .is_ok()
                 });
                 let id = s(args, "sessionId");
+                // Step 58: a chat handed over while this app was away goes on in a newer session; the app is told at
+                // once (`continuedBy`, that session's record) and moves there, whatever it missed while away.
+                let newest = agent::newest(db, &id);
+                let continued_by = (newest != id)
+                    .then(|| agent::get(db, &newest).ok())
+                    .flatten()
+                    .and_then(|s| serde_json::to_value(s).ok());
                 // PLAN-LIVE-VIEW step 3: the window names its watch (to stop it) and reads a part of the chat, as
                 // agent_session_page does; the phone's watch reads the whole chat.
-                match opt(args, "watchId").filter(|n| !n.is_empty()) {
+                let watched = match opt(args, "watchId").filter(|n| !n.is_empty()) {
                     None => self
                         .agents
                         .watch(db, &id, events)
@@ -1414,7 +1421,13 @@ impl Master {
                                 serde_json::to_value(session).map_err(|e| e.to_string())?;
                             Ok(page)
                         }),
-                }
+                };
+                watched.map(|mut v| {
+                    if let Some(c) = continued_by {
+                        v["continuedBy"] = c;
+                    }
+                    v
+                })
             }
             "agent_unwatch" => {
                 self.agents
@@ -1440,37 +1453,43 @@ impl Master {
                             .is_ok()
                     })
                 });
-                to(self.agents.start(
-                    db,
-                    &project,
-                    opt(args, "sessionId").as_deref(),
-                    &s(args, "prompt"),
-                    &s(args, "model"),
-                    &s(args, "mode"),
-                    opt(args, "baseUrl").as_deref(),
-                    opt(args, "effort").as_deref(),
-                    b(args, "lean"),
-                    b(args, "indexTools"),
-                    b(args, "browserTools"),
-                    opt(args, "context").as_deref(),
-                    &args
-                        .get("files")
-                        .filter(|v| !v.is_null())
-                        .map(|v| serde_json::from_value::<Vec<agent::Attachment>>(v.clone()))
-                        .transpose()
-                        .map_err(|e| e.to_string())?
-                        .unwrap_or_default(),
-                    opt(args, "agent").as_deref().unwrap_or("claude-code"),
-                    args.get("setup")
-                        .filter(|v| !v.is_null())
-                        .map(|v| crate::brain::with_keys(&v.to_string(), crate::model_keys::get))
-                        .transpose()?
-                        .as_deref(),
-                    None,
-                    events,
-                    // The window's watch of this chat (PLAN-LIVE-VIEW step 3) does not get its own message back.
-                    opt(args, "watchId").as_deref(),
-                ))
+                // Step 58: the app that sent the prompt (window, phone, cli) is kept with it in the chat.
+                let via = s(args, "via");
+                to(agent::with_via(&via, || {
+                    self.agents.start(
+                        db,
+                        &project,
+                        opt(args, "sessionId").as_deref(),
+                        &s(args, "prompt"),
+                        &s(args, "model"),
+                        &s(args, "mode"),
+                        opt(args, "baseUrl").as_deref(),
+                        opt(args, "effort").as_deref(),
+                        b(args, "lean"),
+                        b(args, "indexTools"),
+                        b(args, "browserTools"),
+                        opt(args, "context").as_deref(),
+                        &args
+                            .get("files")
+                            .filter(|v| !v.is_null())
+                            .map(|v| serde_json::from_value::<Vec<agent::Attachment>>(v.clone()))
+                            .transpose()
+                            .map_err(|e| e.to_string())?
+                            .unwrap_or_default(),
+                        opt(args, "agent").as_deref().unwrap_or("claude-code"),
+                        args.get("setup")
+                            .filter(|v| !v.is_null())
+                            .map(|v| {
+                                crate::brain::with_keys(&v.to_string(), crate::model_keys::get)
+                            })
+                            .transpose()?
+                            .as_deref(),
+                        None,
+                        events,
+                        // The window's watch of this chat (PLAN-LIVE-VIEW step 3) does not get its own message back.
+                        opt(args, "watchId").as_deref(),
+                    )
+                }))
             }
             // A question card's answers (the agent's question tool), else Approve or Decline.
             "agent_respond" if args["answers"].is_object() => to(self.agents.answer(
@@ -4452,6 +4471,45 @@ mod tests {
     fn call(m: &Master, cmd: &str, args: Value) -> Result<Value, String> {
         let streams = |_: &str| Sink::new(|_: Value| true);
         m.dispatch(cmd, &args, &streams, &Mutex::new(HashSet::new()))
+    }
+
+    /// Step 58: an app that watches a chat handed over while it was away (the phone) is told at once where it goes on.
+    #[test]
+    fn a_watch_on_a_handed_over_session_names_the_session_the_chat_goes_on_in() {
+        let data = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let m = Master::open(data.path()).unwrap();
+        let p = projects::add(&m.db, &project.path().to_string_lossy()).unwrap();
+        for (id, from) in [("s1", None), ("s2", Some("s1"))] {
+            m.db.conn()
+                .execute(
+                    "INSERT INTO sessions (id, project_id, title, agent, model, mode, status, created_at, updated_at,
+                      continues_from) VALUES (?1, ?2, 'Chat', 'claude-code', 'm', 'default', 'idle', 1, 1, ?3)",
+                    rusqlite::params![id, p.id, from],
+                )
+                .unwrap();
+        }
+        let old = call(
+            &m,
+            "agent_watch",
+            json!({"sessionId": "s1", "onEvent": "w"}),
+        )
+        .unwrap();
+        assert_eq!(old["continuedBy"]["id"], "s2", "{old}");
+        let named = call(
+            &m,
+            "agent_watch",
+            json!({"sessionId": "s1", "watchId": "k1", "onEvent": "w"}),
+        )
+        .unwrap();
+        assert_eq!(named["continuedBy"]["id"], "s2", "{named}");
+        let new = call(
+            &m,
+            "agent_watch",
+            json!({"sessionId": "s2", "onEvent": "w"}),
+        )
+        .unwrap();
+        assert!(new.get("continuedBy").is_none(), "{new}");
     }
 
     /// V1 See through the master's own command, as the voice calls it (a real look at this computer's screen).

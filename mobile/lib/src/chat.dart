@@ -555,6 +555,12 @@ class _ChatScreenState extends State<ChatScreen> {
                 if (m['session'] != null) _session = _known(ChatSession.fromJson(m['session']));
                 _error = null;
               });
+              // Step 58: the chat was handed over while this phone was away: it goes on in the newer session.
+              final later = m['continuedBy'];
+              if (later is Map<String, dynamic>) {
+                _moveTo(_known(ChatSession.fromJson(later)));
+                return;
+              }
               _toEnd();
               // A session just handed over has little of its own yet: the end of the one before shows above it.
               if (!again && _before.isEmpty && lines.length < 100 && _hasAbove) unawaited(_loadOlder());
@@ -696,12 +702,16 @@ class _ChatScreenState extends State<ChatScreen> {
         'agent': s?.agent ?? 'claude-code',
         'indexTools': true,
         'browserTools': true,
+        'via': 'phone',
       });
       if (!mounted) return;
       _text.clear();
       if (s == null) {
         setState(() => _session = ChatSession.fromJson(started));
         _watch();
+      } else if (started is Map<String, dynamic> && started['id'] != s.id && _session?.id == s.id) {
+        // Step 58: the master sent the message on to the chat's newer session (a handover this phone missed).
+        _moveTo(_known(ChatSession.fromJson(started)));
       }
     } catch (e) {
       if (mounted) setState(() => _error = '$e');
