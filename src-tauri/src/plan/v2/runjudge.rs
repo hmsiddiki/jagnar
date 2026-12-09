@@ -182,6 +182,61 @@ pub fn parse_verdict(answer: &str) -> Option<Verdict> {
     })
 }
 
+/// The `still_open` list of a judge's answer (empty when it has none).
+pub fn still_open_in(answer: &str) -> Vec<String> {
+    crate::plan::js::json_in(answer)
+        .and_then(|v| v["still_open"].as_array().cloned())
+        .map(|a| {
+            a.iter()
+                .filter_map(|o| o.as_str().map(|s| s.trim().to_string()))
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The question of the plan's end, asked once every step is done: the judge's last verdict on the whole plan. It
+/// folds in what the finishing pass was: the runner hands it the project's full checks and the run's whole diff.
+pub const END_QUESTION: &str = "Every step of the plan is done. Give your last verdict on the whole plan. Look at \
+the project's full checks and the run's whole diff below (read any file you need): leftovers, debug code, steps that \
+do not fit together, Done notes the code does not bear out, anything the plan's goal still lacks. Decide yourself how \
+deep to look from what happened in the plan. Answer \"decided\" when the plan is done as it is, \"send_back\" with \
+what a worker session must fix and what it rests on, \"report\" for what the owner should only read, or \
+\"ask_owner\". Add \"still_open\": [\"...\"] to any answer: what is left open after this plan, one line each (an \
+empty list when nothing is).";
+
+/// The judge's model: the owner's pick, else the run agent's strongest model (its models come strongest first: a
+/// paid one when the run has a paid agent, the best free one when it runs on Jagnar's free models), else the agent's
+/// default, else the run's model.
+pub fn pick_model(
+    pick: Option<&str>,
+    models: &[crate::plan::routing::AgentModel],
+    default_model: &str,
+    run_model: &str,
+) -> String {
+    [
+        pick.unwrap_or(""),
+        models.first().map(|m| m.id.as_str()).unwrap_or(""),
+        default_model,
+        run_model,
+    ]
+    .iter()
+    .map(|m| m.trim())
+    .find(|m| !m.is_empty())
+    .unwrap_or("")
+    .to_string()
+}
+
+/// The judge runs on a free model (Jagnar's own agent): it brings borderline questions to the owner more often, and
+/// the report says so.
+pub fn on_free(setup: &TurnSetup, model: &str) -> bool {
+    crate::plan::runner::is_free(model) || setup.provider == "jagnar"
+}
+
+/// Told to a judge on a free model.
+const FREE_NOTE: &str = "You run on a free model: on a borderline question (one a stronger model might settle \
+alone), bring it to the owner rather than guess.";
+
 // -------------------------------------------------------------------------------------------------------------------
 // The record.
 // -------------------------------------------------------------------------------------------------------------------
@@ -496,6 +551,8 @@ pub struct Asked {
     pub cost: f64,
     /// The log entry of this question.
     pub entry: i64,
+    /// What the judge says is still open (its answer's `still_open`, asked for at the plan's end).
+    pub still_open: Vec<String>,
 }
 
 impl Judge<'_> {
@@ -575,6 +632,7 @@ impl Judge<'_> {
                         by: self.model.clone(),
                         cost,
                         entry,
+                        still_open: still_open_in(&text),
                     });
                 }
                 Err(err) if !fresh => {
@@ -619,6 +677,10 @@ impl Judge<'_> {
         let mut p = String::new();
         if rec.session_id.is_empty() {
             p.push_str(ROLE);
+            if on_free(self.setup, &self.model) {
+                p.push('\n');
+                p.push_str(FREE_NOTE);
+            }
             p.push_str("\n\nYOUR RECORD (you may be a new session of the same judge: this is everything so far)\n\n");
             p.push_str(&rec.understanding);
             p.push_str("\nHow the owner decides:\n");

@@ -15,6 +15,7 @@
     chosenText,
     findingText,
     itemText,
+    judgeLine,
     lists,
     reportHeadline,
     retroHeadline,
@@ -148,6 +149,7 @@
       {#each report.planChecks as c, i (i)}
         <p class="row small check {c.result}">The plan: {checkText(c)}</p>
       {/each}
+      {#if judgeLine(report.judge)}<p class="row small">{judgeLine(report.judge)}</p>{/if}
     </section>
 
     {#each lists(report) as part (part.title)}

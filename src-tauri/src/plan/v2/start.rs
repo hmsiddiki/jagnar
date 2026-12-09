@@ -93,6 +93,12 @@ pub fn config(setup: &RunSetup, place: &Place, run_id: &str, plan_text: &str) ->
     cfg.pause = setup.options.pause;
     cfg.copy_id = place.copy_id.clone();
     cfg.real_root = place.real_root.clone();
+    cfg.judge_model = super::runjudge::pick_model(
+        setup.options.judge_model.as_deref(),
+        &setup.models,
+        &setup.default_model,
+        &model,
+    );
     if let Some(limit) = setup.options.handover_limit {
         cfg.handover_limit = limit.max(0.0) as u64;
     }

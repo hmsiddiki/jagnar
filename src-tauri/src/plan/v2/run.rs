@@ -20,6 +20,7 @@ use super::handover::{self, outcome_words};
 use super::interview::Interviewer;
 use super::kept::{self, Wait, Waited};
 use super::redproof::Changed;
+use super::runjudge;
 use super::{
     baseline, blockers, change, claims, doctor, grants, judge, loopguard, redproof, retro, review,
     startform, static_scan, tools, view,
@@ -40,6 +41,14 @@ pub const SETTING: &str = "runner_v2";
 
 /// The timeline line with the results of the plan's own Done-when checks at the end of a run.
 pub const PLAN_CHECKS_EVENT: &str = "plan_checks";
+/// The judge's last verdict on the plan (step 47a), once every step is done.
+pub const PLAN_VERDICT_EVENT: &str = "plan_verdict";
+/// A worker session the judge sent fixes to at the plan's end.
+pub const END_FIX_EVENT: &str = "plan_end_fix";
+/// Rounds of fixes the judge may send at the plan's end before what is left goes on the still-open list.
+const END_ROUNDS: usize = 3;
+/// The most characters of the run's diff handed to the judge (it reads the files for the rest).
+const END_DIFF_CHARS: usize = 60_000;
 
 /// Whether the machine's settings send plan runs to runner v2. On unless set to false.
 pub fn on(settings: &Map<String, Value>) -> bool {
@@ -85,6 +94,8 @@ pub struct RunConfig {
     /// The model that reviews a step's spec and quality and reproduces critical findings (empty: the step's own
     /// model, else the run's).
     pub review_model: String,
+    /// The plan's judge's model (`runjudge::pick_model`; empty: the run's model).
+    pub judge_model: String,
 }
 
 impl RunConfig {
@@ -110,6 +121,7 @@ impl RunConfig {
             handover_model: String::new(),
             claims_model: String::new(),
             review_model: String::new(),
+            judge_model: String::new(),
         }
     }
 }
@@ -144,6 +156,13 @@ pub struct RunReport {
     /// The plan's own Done-when checks, run again at the end of a run that went through its steps: whether every
     /// runnable one passed (None: the plan has none, or the run was stopped or paused).
     pub plan_checks: Option<bool>,
+    /// The plan's judge (step 47a): its model, and whether it is a free one (it then asks the owner more often).
+    pub judge_model: String,
+    pub judge_free: bool,
+    /// The judge's last verdict on the plan, once every step is done (empty: not given).
+    pub last_verdict: String,
+    /// What is still open after the plan, as the judge sees it at its end.
+    pub still_open: Vec<String>,
 }
 
 /// What the runner's check of a step found.
@@ -345,6 +364,8 @@ pub struct Runner<'a> {
     review_notes: Vec<String>,
     /// The case packet of the step being verified (`case::packet`), for every judge of that verification.
     case: String,
+    /// The files as the run found them, for the whole run's diff at the plan's end.
+    start_snap: Option<String>,
 }
 
 /// Runs a plan with runner v2 (called when the `runner_v2` setting is on): clean start, every step it can, the
@@ -386,6 +407,7 @@ impl<'a> Runner<'a> {
             audit_cost: 0.0,
             review_notes: Vec::new(),
             case: String::new(),
+            start_snap: None,
         })
     }
 
@@ -443,6 +465,7 @@ impl<'a> Runner<'a> {
         let (env, page) = self.check_env();
         baseline::clean_start(&self.db, self.plan_id, &self.cfg.run_id, &env)?;
         self.page = page;
+        self.start_snap = self.snapshot().ok();
 
         let mut ended: Option<(&'static str, String)> = None;
         // Passes over the plan until one does nothing more: a step skipped for its Needs runs in a later pass once the
@@ -560,9 +583,15 @@ impl<'a> Runner<'a> {
         if matches!(status, "finished" | "waiting") {
             self.report.plan_checks = self.plan_checks()?;
         }
+        self.report.judge_model = self.judge_model();
+        self.report.judge_free = runjudge::on_free(&self.cfg.setup, &self.report.judge_model);
+        let mut end_cost = 0.0;
+        if status == "finished" && !self.stop_asked() {
+            end_cost = self.last_verdict(forward)?;
+        }
         self.report.status = status.to_string();
         self.report.message = ended.map(|(_, m)| m).unwrap_or_default();
-        self.report.cost_usd = self.run_cost()?;
+        self.report.cost_usd = self.run_cost()? + end_cost;
         self.report.decisions = decisions(&self.db, self.plan_id, &self.cfg.run_id)?;
         let reason = format!(
             "{} done, {} set aside, {} waiting, ${:.4} spent",
@@ -575,7 +604,7 @@ impl<'a> Runner<'a> {
             None,
             "run_ended",
             &reason,
-            json!({"status": status, "message": self.report.message, "cost_usd": self.report.cost_usd, "done": self.report.done, "set_aside": self.report.set_aside, "waiting": self.report.waiting, "not_verified": self.report.not_verified, "review_findings": self.report.review_findings, "decisions": self.report.decisions, "plan_checks": self.report.plan_checks}),
+            json!({"status": status, "message": self.report.message, "cost_usd": self.report.cost_usd, "done": self.report.done, "set_aside": self.report.set_aside, "waiting": self.report.waiting, "not_verified": self.report.not_verified, "review_findings": self.report.review_findings, "decisions": self.report.decisions, "plan_checks": self.report.plan_checks, "judge_model": self.report.judge_model, "judge_free": self.report.judge_free, "last_verdict": self.report.last_verdict, "still_open": self.report.still_open}),
         )?;
         // The return point is closed: the files as the run left them are recorded, so a rewind can tell what changed
         // after it.
@@ -584,6 +613,258 @@ impl<'a> Runner<'a> {
         db::plan_set_status(&self.db, self.plan_id, status)?;
         self.retro()?;
         Ok(self.report)
+    }
+
+    /// The plan's judge's model (the owner's pick, else the run's model).
+    fn judge_model(&self) -> String {
+        if self.cfg.judge_model.trim().is_empty() {
+            self.cfg.model.clone()
+        } else {
+            self.cfg.judge_model.clone()
+        }
+    }
+
+    /// The plan's judge (`runjudge.rs`), on its model, with its log file kept beside the run's database.
+    pub(super) fn judge(&self) -> runjudge::Judge<'_> {
+        let dir = self
+            .cfg
+            .db_file
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| self.cfg.root.join(".jagnar"));
+        runjudge::Judge {
+            db: &self.db,
+            env: self.env,
+            setup: &self.cfg.setup,
+            plan_id: self.plan_id,
+            model: self.judge_model(),
+            root: self.cfg.root.clone(),
+            log_file: Some(dir.join("judge").join(format!("plan-{}.log", self.plan_id))),
+        }
+    }
+
+    /// The judge's last verdict on the plan, once every step is done (step 47a; it folds in the old finishing pass):
+    /// the runner runs the project's full checks and hands the judge them with the run's whole diff; the judge
+    /// decides, sends fixes to a worker session it directs (the checks and diff are taken again after each), and ends
+    /// with the still-open list. No answer from the judge is a timeline line; the run's end stands. Answers the cost.
+    fn last_verdict(&mut self, forward: &mut dyn FnMut(&AgentEvent)) -> Res<f64> {
+        let mut cost = 0.0;
+        for round in 1..=END_ROUNDS {
+            let evidence = self.end_evidence();
+            let asked = self.judge().ask(
+                Some(&self.cfg.run_id),
+                None,
+                "plan_end",
+                runjudge::END_QUESTION,
+                &evidence,
+            );
+            let a = match asked {
+                Ok(a) => a,
+                Err(e) => {
+                    self.line(
+                        None,
+                        PLAN_VERDICT_EVENT,
+                        &format!("the judge gave no last verdict: {e}"),
+                        json!({"given": false}),
+                    )?;
+                    return Ok(cost);
+                }
+            };
+            cost += a.cost;
+            self.report.still_open = a.still_open.clone();
+            let line = a.verdict.line();
+            match &a.verdict {
+                runjudge::Verdict::SendBack { what, rests_on } if round < END_ROUNDS => {
+                    self.line(
+                        None,
+                        PLAN_VERDICT_EVENT,
+                        &format!("the judge sends fixes to a worker session: {line}"),
+                        json!({"verdict": "send_back", "round": round, "by": a.by, "cost": a.cost}),
+                    )?;
+                    let (fixed, c) = self.end_fix(what, rests_on, forward)?;
+                    cost += c;
+                    runjudge::note(
+                        &self.db,
+                        self.plan_id,
+                        Some(&self.cfg.run_id),
+                        None,
+                        "event",
+                        &format!("the worker session for your fixes ended: {fixed}"),
+                    )?;
+                    continue;
+                }
+                runjudge::Verdict::SendBack { what, .. } => {
+                    if !self.report.still_open.contains(what) {
+                        self.report.still_open.push(what.clone());
+                    }
+                }
+                runjudge::Verdict::Report { line } => {
+                    if !self.report.still_open.contains(line) {
+                        self.report.still_open.push(line.clone());
+                    }
+                }
+                runjudge::Verdict::AskOwner {
+                    problem, options, ..
+                } => {
+                    let l = if options.is_empty() {
+                        format!("for you to decide: {problem}")
+                    } else {
+                        format!("for you to decide: {problem} ({})", options.join(" / "))
+                    };
+                    self.report.still_open.push(l);
+                }
+                runjudge::Verdict::Decided { .. } => {}
+            }
+            self.report.last_verdict = line.clone();
+            self.line(
+                None,
+                PLAN_VERDICT_EVENT,
+                &format!("the judge's last verdict: {line}"),
+                json!({"verdict": a.verdict.kind(), "round": round, "by": a.by, "cost": a.cost, "still_open": self.report.still_open, "free": self.report.judge_free}),
+            )?;
+            return Ok(cost);
+        }
+        Ok(cost)
+    }
+
+    /// What the runner hands the judge at the plan's end: the project's full checks run again against the clean
+    /// start (tests and static checks), the plan's own checks, and the run's whole diff.
+    fn end_evidence(&mut self) -> String {
+        let mut p =
+            String::from("The project's full checks now (against the run's clean start):\n");
+        let (env, page) = self.check_env();
+        let starts = baseline::load(&self.db, &self.cfg.run_id).unwrap_or_default();
+        if starts.is_empty() {
+            p.push_str("(the project has no test command or static checks)\n");
+        }
+        for start in &starts {
+            let now = baseline::take(
+                &baseline::Probe {
+                    kind: start.kind.clone(),
+                    command: start.command.clone(),
+                },
+                &env,
+            );
+            let c = baseline::compare(start, &now);
+            if c.ok {
+                p.push_str(&format!(
+                    "`{}` ({}): as good as at the clean start\n",
+                    now.command, now.kind
+                ));
+            } else {
+                p.push_str(&format!(
+                    "`{}` ({}): worse than at the clean start: {}\n{}\n",
+                    now.command,
+                    now.kind,
+                    baseline::failures(&c).join("; "),
+                    now.tail
+                ));
+            }
+        }
+        drop(env);
+        self.page = page;
+        if let Some(ok) = self.report.plan_checks {
+            p.push_str(if ok {
+                "The plan's own Done-when checks pass.\n"
+            } else {
+                "The plan's own Done-when checks fail (see the timeline's plan_checks line).\n"
+            });
+        }
+        p.push_str("\nThe run's whole diff:\n");
+        let changes = self
+            .start_snap
+            .clone()
+            .ok_or_else(|| "no snapshot of the run's start".to_string())
+            .and_then(|snap| self.changes_since(&snap));
+        match changes {
+            Ok((changes, _)) if changes.is_empty() => p.push_str("(no file changed in this run)\n"),
+            Ok((changes, _)) => {
+                let mut used = 0;
+                for c in &changes {
+                    if used >= END_DIFF_CHARS {
+                        p.push_str(&format!(
+                            "{} ({}; diff left out: read the file)\n",
+                            c.path, c.kind
+                        ));
+                        continue;
+                    }
+                    let d: String = c.diff.chars().take(END_DIFF_CHARS - used).collect();
+                    used += d.chars().count();
+                    p.push_str(&format!("--- {} ({})\n{d}\n", c.path, c.kind));
+                }
+            }
+            Err(e) => p.push_str(&format!(
+                "(the diff could not be taken: {e}; read the files)\n"
+            )),
+        }
+        p
+    }
+
+    /// A worker session the judge directs at the plan's end: what to fix and what it rests on, in the project, on the
+    /// run's model and mode. Answers how it ended and what it cost.
+    fn end_fix(
+        &mut self,
+        what: &str,
+        rests_on: &str,
+        forward: &mut dyn FnMut(&AgentEvent),
+    ) -> Res<(String, f64)> {
+        let prompt = format!(
+            "Every step of the plan {} is done; its judge looked at the whole run and sends this back.\n\nFix: \
+             {what}\nIt rests on: {rests_on}\n\nFix only that, keep everything else as it is, and run the \
+             project's tests. End with one short paragraph: what you changed and what you ran.",
+            self.plan_file
+        );
+        let (agent, model) = self.cfg.setup.route(&self.cfg.model);
+        let req = crate::plan::env::TurnRequest {
+            session_id: None,
+            prompt,
+            model,
+            mode: self.cfg.mode.clone(),
+            agent: agent.clone(),
+            base_url: self.cfg.setup.base_url.clone(),
+            effort: self.cfg.setup.effort.clone(),
+            lean: self.cfg.setup.lean,
+            index_tools: true,
+            browser_tools: false,
+            context: None,
+            setup: self.cfg.setup.setups.get(&agent).cloned(),
+            title: Some(format!("Judge's fixes: {}", self.plan_file)),
+            ruled: true,
+            plan_rules: self.cfg.setup.plan_rules.clone(),
+            mcp_servers: Vec::new(),
+        };
+        let end = self.env.agent_turn(&req, &mut |e| {
+            if let Some(e) = e {
+                forward(e);
+            }
+            crate::plan::env::Flow::Go
+        });
+        if let Ok(e) = &end {
+            self.env.agent_stop(&e.session_id);
+        }
+        let (said, cost) = match end {
+            Ok(e) if !e.is_error => (
+                e.result
+                    .clone()
+                    .unwrap_or_else(|| "it ended without a word".into()),
+                e.cost_usd,
+            ),
+            Ok(e) => (
+                format!(
+                    "it stopped with an error: {}",
+                    e.result.clone().unwrap_or_default()
+                ),
+                e.cost_usd,
+            ),
+            Err(e) => (format!("it could not start: {e}"), 0.0),
+        };
+        self.line(
+            None,
+            END_FIX_EVENT,
+            &format!("the judge's worker session: {}", said.trim()),
+            json!({"what": what, "rests_on": rests_on, "cost": cost}),
+        )?;
+        Ok((said.trim().to_string(), cost))
     }
 
     /// The plan's own Done-when checks (plan level, no step), run again at the end. None when the plan has none.

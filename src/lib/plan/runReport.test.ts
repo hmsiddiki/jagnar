@@ -6,6 +6,7 @@ import {
   duration,
   findingText,
   itemText,
+  judgeLine,
   lists,
   reportHeadline,
   retroHeadline,
@@ -107,6 +108,7 @@ describe("run report helpers", () => {
       "For a person to check",
       "Decided for you",
       "Review findings",
+      "Still open",
     ]);
     expect(l[3].items).toHaveLength(1);
   });
@@ -189,5 +191,21 @@ describe("the retro in the report", () => {
     );
     expect(retroHeadline({ ...retro, project: [], scenarios: [] })).toBe("Nothing to learn from this run.");
     expect(report({ retro }).retro?.scenarios).toHaveLength(1);
+  });
+
+  it("says the judge's last verdict and lists what it left open", () => {
+    expect(judgeLine(undefined)).toBe("");
+    expect(judgeLine({ model: "big", free: false, verdict: "", stillOpen: [] })).toBe("");
+    expect(judgeLine({ model: "big", free: false, verdict: "decided: done", stillOpen: [] })).toBe(
+      "The judge's last verdict (on big): decided: done",
+    );
+    expect(judgeLine({ model: "qwen", free: true, verdict: "decided: done", stillOpen: [] })).toContain(
+      "a free model: it asks you more often",
+    );
+    const open = lists(report({ judge: { model: "big", free: false, verdict: "x", stillOpen: ["docs"] } })).find(
+      (l) => l.title === "Still open",
+    );
+    expect(open?.items.map(itemText)).toEqual(["The plan: docs"]);
+    expect(lists(report()).find((l) => l.title === "Still open")?.items).toEqual([]);
   });
 });

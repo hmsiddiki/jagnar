@@ -125,6 +125,24 @@ export interface RunReport {
   /** The run's retro: null until it has run. */
   retro: Retro | null;
   end: End;
+  /** The plan's judge at the run's end: its model, its last verdict and what is still open. */
+  judge?: JudgeEnd;
+}
+
+export interface JudgeEnd {
+  model: string;
+  /** On a free model: it brings more questions to the owner. */
+  free: boolean;
+  /** Its last verdict on the plan ("" when none was given). */
+  verdict: string;
+  stillOpen: string[];
+}
+
+/** The judge's last verdict in one line ("" when it gave none). */
+export function judgeLine(j: JudgeEnd | undefined): string {
+  if (!j?.verdict) return "";
+  const on = j.model ? ` (on ${j.model}${j.free ? ", a free model: it asks you more often" : ""})` : "";
+  return `The judge's last verdict${on}: ${j.verdict}`;
 }
 
 /** A length of time in plain words ("40 s", "3 min", "1 h 5 min"). */
@@ -174,6 +192,7 @@ export function lists(r: RunReport): { title: string; items: Item[] }[] {
     { title: "For a person to check", items: r.eyes },
     { title: "Decided for you", items: r.decisions },
     { title: "Review findings", items: r.findings },
+    { title: "Still open", items: (r.judge?.stillOpen ?? []).map((text) => ({ step: "", text })) },
   ];
 }
 

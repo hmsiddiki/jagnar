@@ -926,6 +926,7 @@
         stepCostLimit: Math.max(0, Number(stepUsd) || 0),
         stepMinutes: Math.max(0, Number(stepMin) || 0),
         finishPass: finishAuto,
+        judgeModel: v2Plan ? checkModel || undefined : undefined,
         // Free decides, free works: the whole run goes to Jagnar's own agent with the free models.
         ...(freeOnly && hasFree ? { providerId: "jagnar", model: "" } : {}),
       });
@@ -999,7 +1000,8 @@
 
   /** The finishing pass (24o) runs on the paid decider, whatever agent did the steps. */
   let deciderProvider = $derived(providerById(agent.runProviderId));
-  let offer = $derived(!!run && !runner.finishing && offersFinish(run));
+  // A v2 plan has no finishing pass: its judge gives the last verdict at the plan's end (step 47a).
+  let offer = $derived(!!run && !v2Plan && !runner.finishing && offersFinish(run));
   /** FC: what the full pass did with a finding, in a word. */
   const OUTCOME: Record<FindingOutcome["state"], string> = {
     fixed: "Fixed",
@@ -1290,17 +1292,20 @@
       <p class="hint">Money and security steps, and steps that name their own model, always go to {provider.name}.</p>
     {/if}
     {#if mode === "default"}<p class="hint warn">In Manual mode the run waits for your approval at every edit.</p>{/if}
-    <label
-      class="check"
-      title="One smarter look at the whole run before it is called done, on the paid decider. Light: the project's full checks and a review of the run's whole diff (leftovers, debug code, steps that do not fit together). Full: also a session that fixes what was found, runs live tests where the project defines them (on a scratch copy only) and checks the Done notes against the code. Both end with a short still-open list."
-    >
-      At the end, the finishing pass
-      <select bind:value={finishAuto}>
-        <option value="ask">offer it, with its cost (I choose)</option>
-        <option value="light">light, by itself (checks and a review of the whole diff)</option>
-        <option value="full">full, by itself (also fix what is found, live tests, Done notes checked)</option>
-      </select>
-    </label>
+    {#if v2Plan}<p class="hint">
+        At the end the plan's judge takes its last look: the project's full checks and the run's whole diff; it sends
+        fixes to a worker session and ends with a still-open list.
+      </p>{:else}<label
+        class="check"
+        title="One smarter look at the whole run before it is called done, on the paid decider. Light: the project's full checks and a review of the run's whole diff (leftovers, debug code, steps that do not fit together). Full: also a session that fixes what was found, runs live tests where the project defines them (on a scratch copy only) and checks the Done notes against the code. Both end with a short still-open list."
+      >
+        At the end, the finishing pass
+        <select bind:value={finishAuto}>
+          <option value="ask">offer it, with its cost (I choose)</option>
+          <option value="light">light, by itself (checks and a review of the whole diff)</option>
+          <option value="full">full, by itself (also fix what is found, live tests, Done notes checked)</option>
+        </select>
+      </label>{/if}
     {#if !v2Plan}<label
         class="check"
         title="The agent reads the open steps once (read-only, a few cents) and lists what the run will need from you: logins, decisions, risky steps, things to set up. You answer once; then the run goes on alone."
@@ -1308,10 +1313,17 @@
         <input type="checkbox" bind:checked={checkFirst} /> Check what the run needs from me first
       </label>{/if}
     {#if (checkFirst || v2Plan) && provider.models.length}
-      <label class="check-model">
-        Check on
+      <label
+        class="check-model"
+        title={v2Plan
+          ? "The plan's judge: it reads the plan's start, answers the steps' questions, judges each step and gives the last verdict at the plan's end, for as long as the plan lives. Switch it any time: the next question goes on from its record."
+          : undefined}
+      >
+        {v2Plan ? "Judge model" : "Check on"}
         <select bind:value={checkModel} disabled={checking}>
-          <option value="">{modelLabel(provider, provider.models[0].id)} (suggested: the strongest reads best)</option>
+          <option value=""
+            >{modelLabel(provider, provider.models[0].id)} (suggested: the strongest {v2Plan ? "judges" : "reads"} best)</option
+          >
           {#each provider.models.slice(1) as m (m.id)}<option value={m.id}>{m.label}</option>{/each}
         </select>
       </label>

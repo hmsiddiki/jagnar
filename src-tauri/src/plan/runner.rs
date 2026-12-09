@@ -148,6 +148,10 @@ pub struct RunOptions {
     /// minutes; 0: it waits for the owner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer_wait_minutes: Option<f64>,
+    /// Runner v2: the plan's judge's model (the owner's pick in the run window); missing or empty: the judge picks
+    /// the run agent's strongest model (a paid one when the run has a paid agent, else the best free one).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub judge_model: Option<String>,
 }
 
 /// The "model" of an attempt on Jagnar's own agent (Jagnar core picks among the free and local models).

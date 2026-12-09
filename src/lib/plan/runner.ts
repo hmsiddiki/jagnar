@@ -76,6 +76,8 @@ export interface RunOptions {
   pause?: PauseMode;
   /** At the end of a run that got done: offer the finishing pass, or run it by itself (24o); missing: offer it. */
   finishPass?: import("./finishing").FinishAuto;
+  /** Runner v2: the plan's judge's model; missing or empty: the judge picks the run agent's strongest. */
+  judgeModel?: string;
 }
 
 /**

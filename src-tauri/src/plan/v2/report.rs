@@ -192,6 +192,21 @@ pub struct Report {
     /// until the retro has run.
     pub retro: Option<retro::Retro>,
     pub end: End,
+    /// The plan's judge at the run's end (step 47a): its model, and its last verdict with what is still open.
+    pub judge: JudgeEnd,
+}
+
+/// The plan's judge as the run's end left it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JudgeEnd {
+    pub model: String,
+    /// The judge ran on a free model (it brings more questions to the owner).
+    pub free: bool,
+    /// Its last verdict on the plan (empty: none was given, as the run did not finish every step or no judge
+    /// answered).
+    pub verdict: String,
+    pub still_open: Vec<String>,
 }
 
 /// Opening a pull request: whether the project can have one, and making it. The real one is `GhForge` (git and the
@@ -657,6 +672,27 @@ pub fn assemble(
         risk,
         retro,
         end,
+        judge: JudgeEnd {
+            model: end_line
+                .and_then(|e| e.data["judge_model"].as_str())
+                .unwrap_or("")
+                .to_string(),
+            free: end_line
+                .and_then(|e| e.data["judge_free"].as_bool())
+                .unwrap_or(false),
+            verdict: end_line
+                .and_then(|e| e.data["last_verdict"].as_str())
+                .unwrap_or("")
+                .to_string(),
+            still_open: end_line
+                .and_then(|e| e.data["still_open"].as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default(),
+        },
     })
 }
 
