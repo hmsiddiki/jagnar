@@ -8,6 +8,7 @@ import 'src/rust/api/core.dart';
 import 'src/rust/frb_generated.dart';
 import 'src/secrets.dart';
 import 'src/signin.dart';
+import 'src/text_size.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -17,9 +18,11 @@ Future<void> main() async {
   final account = Account(secrets, version: coreVersion());
   final lock = AppLock(secrets);
   final push = Push(FirebasePush(buildOptions()));
+  ChatTextSize.instance = ChatTextSize(secrets);
   runApp(JagnarApp(coreVersion: coreVersion(), account: account, machines: machines, lock: lock, push: push));
   // All read the Keystore; nothing shows until the lock is read, and the screens fill in when they are done.
   await lock.load();
+  await ChatTextSize.instance.load();
   await machines.load();
   await account.start();
   // Asks for notifications once; the token goes to each paired computer as its link comes up.

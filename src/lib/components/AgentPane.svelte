@@ -42,6 +42,9 @@
   import ChevronUp from "@lucide/svelte/icons/chevron-up";
   import ChevronDown from "@lucide/svelte/icons/chevron-down";
   import XIcon from "@lucide/svelte/icons/x";
+  import Minus from "@lucide/svelte/icons/minus";
+  import Plus from "@lucide/svelte/icons/plus";
+  import { chatTextSize } from "$lib/chatTextSize.svelte";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { api, errorText } from "$lib/api";
   import { tick, untrack } from "svelte";
@@ -1362,83 +1365,102 @@
       >
     </div>
   {/if}
-  <div class="conversation" bind:this={scroller} onscroll={onScroll}>
-    <!-- o2a-1: a new user is offered the sign-in and free AI before any project; adding one comes after. -->
-    {#if gate.signedIn === false && agent.items.length === 0}
-      <!-- O1 (f): the agent chat needs a (free) account; the first thing a new user is offered. -->
-      <div class="empty">
-        <div class="badge" aria-hidden="true"><Bot size={18} /></div>
-        <h2>Sign in to use the agent chat</h2>
-        <p>
-          A free Jagnar account turns on the agent chat, plan runs and your other machines. The code editor works
-          without it.
-        </p>
-        <button type="button" class="setup" disabled={account.waiting} onclick={signInHere}
-          >{account.waiting ? "Waiting for the browser…" : "Sign in"}</button
-        >
-        {#if account.waiting}
-          <button type="button" class="link" onclick={() => account.cancel()}>Cancel</button>
-        {/if}
-      </div>
-    {:else if (agent.provider.id === "claude-code" && agent.info && !agent.info.available) || (agent.provider.id === "jagnar" && !settings.value.brain.models.length)}
-      <div class="empty">
-        <div class="badge" aria-hidden="true"><Bot size={18} /></div>
-        <h2>Get AI help for free</h2>
-        <p>
-          Jagnar's own agent works without a paid plan: with a model on this computer (Jagnar suggests one that fits) or
-          free models from OpenRouter. It takes a few steps.
-        </p>
-        <button type="button" class="setup" onclick={setUpFreeAi}>Set up free AI</button>
-        {#if agent.provider.id === "claude-code"}
-          <p class="small">
-            Have Claude Code? Install it and make sure the <code>claude</code> command works in a terminal.
+  <div class="conversation-wrap">
+    <!-- Step 54: the chat's own text size, kept by this device. -->
+    <div class="text-size" role="group" aria-label="Chat text size">
+      <button
+        type="button"
+        title="Smaller chat text"
+        aria-label="Smaller chat text"
+        disabled={chatTextSize.smallest}
+        onclick={() => chatTextSize.step(-1)}><Minus size={12} /></button
+      >
+      <button
+        type="button"
+        title="Bigger chat text"
+        aria-label="Bigger chat text"
+        disabled={chatTextSize.biggest}
+        onclick={() => chatTextSize.step(1)}><Plus size={12} /></button
+      >
+    </div>
+    <div class="conversation" style:zoom={chatTextSize.value} bind:this={scroller} onscroll={onScroll}>
+      <!-- o2a-1: a new user is offered the sign-in and free AI before any project; adding one comes after. -->
+      {#if gate.signedIn === false && agent.items.length === 0}
+        <!-- O1 (f): the agent chat needs a (free) account; the first thing a new user is offered. -->
+        <div class="empty">
+          <div class="badge" aria-hidden="true"><Bot size={18} /></div>
+          <h2>Sign in to use the agent chat</h2>
+          <p>
+            A free Jagnar account turns on the agent chat, plan runs and your other machines. The code editor works
+            without it.
           </p>
+          <button type="button" class="setup" disabled={account.waiting} onclick={signInHere}
+            >{account.waiting ? "Waiting for the browser…" : "Sign in"}</button
+          >
+          {#if account.waiting}
+            <button type="button" class="link" onclick={() => account.cancel()}>Cancel</button>
+          {/if}
+        </div>
+      {:else if (agent.provider.id === "claude-code" && agent.info && !agent.info.available) || (agent.provider.id === "jagnar" && !settings.value.brain.models.length)}
+        <div class="empty">
+          <div class="badge" aria-hidden="true"><Bot size={18} /></div>
+          <h2>Get AI help for free</h2>
+          <p>
+            Jagnar's own agent works without a paid plan: with a model on this computer (Jagnar suggests one that fits)
+            or free models from OpenRouter. It takes a few steps.
+          </p>
+          <button type="button" class="setup" onclick={setUpFreeAi}>Set up free AI</button>
+          {#if agent.provider.id === "claude-code"}
+            <p class="small">
+              Have Claude Code? Install it and make sure the <code>claude</code> command works in a terminal.
+            </p>
+          {/if}
+        </div>
+      {:else if !project}
+        <div class="empty">
+          <div class="badge" aria-hidden="true"><Bot size={18} /></div>
+          <h2>Add a project first</h2>
+          <p>Use the + next to Projects in the sidebar to add a folder. Then ask Jagnar to work on it.</p>
+        </div>
+      {:else if project.missing && agent.items.length === 0}
+        <div class="empty">
+          <div class="badge" aria-hidden="true"><Bot size={18} /></div>
+          <h2>{project.name}'s folder is gone</h2>
+          <p>Jagnar cannot work on it until it knows where the folder is now. Past chats can still be read.</p>
+        </div>
+      {:else if agent.items.length === 0}
+        <div class="empty">
+          <div class="badge" aria-hidden="true"><Bot size={18} /></div>
+          <h2>{session ? session.title : "New session"}</h2>
+          <p>
+            Ask Jagnar to work on {project.name}. Steps and results show here; changes wait for your approval unless you
+            allow them.
+          </p>
+        </div>
+      {:else}
+        {#if firstShown}
+          <button type="button" class="link earlier" onclick={() => showEarlier()}
+            >Show {Math.min(firstShown, ROWS_SHOWN)} earlier{firstShown > ROWS_SHOWN
+              ? " (" + firstShown + " read)"
+              : ""}</button
+          >
+        {:else if agent.olderLeft}
+          <button type="button" class="link earlier" disabled={agent.loadingOlder} onclick={() => showEarlier()}
+            >{agent.loadingOlder ? "Reading earlier messages…" : "Show earlier"}</button
+          >
         {/if}
-      </div>
-    {:else if !project}
-      <div class="empty">
-        <div class="badge" aria-hidden="true"><Bot size={18} /></div>
-        <h2>Add a project first</h2>
-        <p>Use the + next to Projects in the sidebar to add a folder. Then ask Jagnar to work on it.</p>
-      </div>
-    {:else if project.missing && agent.items.length === 0}
-      <div class="empty">
-        <div class="badge" aria-hidden="true"><Bot size={18} /></div>
-        <h2>{project.name}'s folder is gone</h2>
-        <p>Jagnar cannot work on it until it knows where the folder is now. Past chats can still be read.</p>
-      </div>
-    {:else if agent.items.length === 0}
-      <div class="empty">
-        <div class="badge" aria-hidden="true"><Bot size={18} /></div>
-        <h2>{session ? session.title : "New session"}</h2>
-        <p>
-          Ask Jagnar to work on {project.name}. Steps and results show here; changes wait for your approval unless you
-          allow them.
-        </p>
-      </div>
-    {:else}
-      {#if firstShown}
-        <button type="button" class="link earlier" onclick={() => showEarlier()}
-          >Show {Math.min(firstShown, ROWS_SHOWN)} earlier{firstShown > ROWS_SHOWN
-            ? " (" + firstShown + " read)"
-            : ""}</button
-        >
-      {:else if agent.olderLeft}
-        <button type="button" class="link earlier" disabled={agent.loadingOlder} onclick={() => showEarlier()}
-          >{agent.loadingOlder ? "Reading earlier messages…" : "Show earlier"}</button
-        >
+        {#each shownRows as item (item.id)}{@render row(item)}{/each}
+        {#if running}<div class="notice info working">
+            <LoaderCircle size={12} class="spin" /> Working…{working ? ` · ${working}` : ""}
+          </div>{/if}
       {/if}
-      {#each shownRows as item (item.id)}{@render row(item)}{/each}
-      {#if running}<div class="notice info working">
-          <LoaderCircle size={12} class="spin" /> Working…{working ? ` · ${working}` : ""}
-        </div>{/if}
-    {/if}
-    {#each agent.errors.slice(-3) as e, i (i)}<div class="notice error">{e}</div>{/each}
-    <!-- ce1: a link error shows only while the link is gone and no reconnect notice says so. -->
-    {#if shownError(agent.error)}<div class="notice error">{shownError(agent.error)}</div>{/if}
-    {#if newBelow && !follow}
-      <button type="button" class="new-below" onclick={toBottom} title="Go down to the latest">↓ New activity</button>
-    {/if}
+      {#each agent.errors.slice(-3) as e, i (i)}<div class="notice error">{e}</div>{/each}
+      <!-- ce1: a link error shows only while the link is gone and no reconnect notice says so. -->
+      {#if shownError(agent.error)}<div class="notice error">{shownError(agent.error)}</div>{/if}
+      {#if newBelow && !follow}
+        <button type="button" class="new-below" onclick={toBottom} title="Go down to the latest">↓ New activity</button>
+      {/if}
+    </div>
   </div>
 
   {#if session && agent.grants.length}
@@ -2138,6 +2160,43 @@ With the agent now: a message it has cannot be taken back.`}
     font-size: var(--qx-text-small);
     cursor: pointer;
     box-shadow: 0 2px 8px rgb(0 0 0 / 0.35);
+  }
+  .conversation-wrap {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .text-size {
+    position: absolute;
+    top: 6px;
+    right: 10px;
+    z-index: 3;
+    display: inline-flex;
+    gap: 2px;
+    opacity: 0.55;
+    transition: opacity 0.15s;
+  }
+  .text-size:hover,
+  .text-size:focus-within {
+    opacity: 1;
+  }
+  .text-size button {
+    display: inline-flex;
+    padding: 3px;
+    border: 1px solid var(--qx-border);
+    border-radius: var(--qx-radius-button);
+    background: var(--qx-bg-panel);
+    color: var(--qx-text-secondary);
+    cursor: pointer;
+  }
+  .text-size button:hover:not(:disabled) {
+    color: var(--qx-text);
+  }
+  .text-size button:disabled {
+    opacity: 0.4;
+    cursor: default;
   }
   .conversation {
     border-radius: var(--qx-radius-panel) var(--qx-radius-panel) 0 0;

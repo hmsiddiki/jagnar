@@ -174,6 +174,7 @@ void main() {
       expect(find.text('It starts the server.'), findsOneWidget);
       expect(find.text('Bash · cargo test'), findsOneWidget);
       expect(find.text('Opus 5.5 · Edit automatically'), findsOneWidget, reason: 'the chat keeps its own');
+      expect(find.byKey(const Key('chat-text-bigger')), findsOneWidget, reason: 'step 54: the chat\'s text size');
 
       await tester.enterText(find.byKey(const Key('chat-input')), 'And the tests?');
       await tester.tap(find.byKey(const Key('chat-send')));

@@ -56,6 +56,9 @@ const lockPrefix = 'lock:';
 /// This phone's own id on the Jagnar account and the name it gives itself there (`phone:id`, `phone:name`).
 const phonePrefix = 'phone:';
 
+/// This phone's own small choices (the chat's text size): not secret, kept here so the phone needs no second store.
+const prefPrefix = 'pref:';
+
 /// The kept secrets by kind. Names are checked, so nothing else lands in the store by mistake.
 class Secrets {
   Secrets(this._b);
@@ -66,7 +69,8 @@ class Secrets {
         (name.startsWith(machinePrefix) && name.length > machinePrefix.length) ||
         (name.startsWith(accountPrefix) && name.length > accountPrefix.length) ||
         (name.startsWith(lockPrefix) && name.length > lockPrefix.length) ||
-        (name.startsWith(phonePrefix) && name.length > phonePrefix.length);
+        (name.startsWith(phonePrefix) && name.length > phonePrefix.length) ||
+        (name.startsWith(prefPrefix) && name.length > prefPrefix.length);
     if (!ok || name.length > 400) {
       throw ArgumentError.value(name, 'name', 'not a name the secret store keeps');
     }
@@ -111,7 +115,8 @@ class Secrets {
   /// The name this phone last gave itself when pairing (how jagnar.com lists it), or null.
   Future<String?> phoneName() => read('${phonePrefix}name');
 
-  Future<void> keepPhoneName(String name) => name.trim().isEmpty ? Future.value() : write('${phonePrefix}name', name.trim());
+  Future<void> keepPhoneName(String name) =>
+      name.trim().isEmpty ? Future.value() : write('${phonePrefix}name', name.trim());
 
   /// A change the core made to the sign-in: written, or deleted when [value] is null.
   Future<void> apply(String name, String? value) => value == null ? delete(name) : write(name, value);

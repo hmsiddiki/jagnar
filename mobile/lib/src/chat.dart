@@ -18,6 +18,7 @@ import 'lock.dart' show confirmRisky;
 import 'markdown.dart';
 import 'projects.dart' show RoadDot, roadText;
 import 'runs.dart' show costText;
+import 'text_size.dart';
 
 /// A chat as the master keeps it.
 class ChatSession {
@@ -179,7 +180,10 @@ const _resumeNextEnd = '\n\nUse the note as your memory of the earlier session.'
 /// The chats to list: a session another one goes on from is shown through that one, as in the window.
 List<ChatSession> chatsOnly(List<ChatSession> sessions) {
   final continued = {for (final s in sessions) ?s.continuesFrom};
-  return [for (final s in sessions) if (!continued.contains(s.id)) s];
+  return [
+    for (final s in sessions)
+      if (!continued.contains(s.id)) s,
+  ];
 }
 
 /// Lines read at a time: a part of a chat (the master's `agent_session_page`).
@@ -218,7 +222,9 @@ class ChatReader {
       case 'jagnar_user':
         final text = '${v['text'] ?? ''}';
         if (text.startsWith(chatHandoverMark)) {
-          items.add(const Note('Handing over to a new session: the agent finishes the edit in hand and writes a note.'));
+          items.add(
+            const Note('Handing over to a new session: the agent finishes the edit in hand and writes a note.'),
+          );
         } else if (text.startsWith(chatResumeMark)) {
           items.add(const Note('New session · context carried over'));
           // A reopened starred chat: the owner's message went in the same first turn and shows as theirs.
@@ -1033,52 +1039,67 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
             if (s != null && s.working) const LinearProgressIndicator(minHeight: 2),
             Expanded(
-              child: items.isEmpty && _reader.live.isEmpty
-                  ? Center(
-                      child: Padding(
-                        padding: const EdgeInsets.all(Space.s8),
-                        child: Text(
-                          s == null
-                              ? 'Ask the agent on ${widget.picked.machine.name} about ${widget.picked.project.name}.'
-                              : '',
-                          style: t.bodySmall,
-                          textAlign: TextAlign.center,
-                        ),
-                      ),
-                    )
-                  // Read from the bottom (the newest is first): a part read above leaves the view where it is.
-                  : ListView(
-                      key: const Key('chat-items'),
-                      controller: _scroll,
-                      reverse: true,
-                      padding: const EdgeInsets.symmetric(horizontal: Space.edge, vertical: Space.s2),
-                      children: [
-                        if (_reader.live.isNotEmpty)
-                          Padding(
-                            padding: const EdgeInsets.symmetric(vertical: Space.s2),
-                            child: Text(_reader.live, key: const Key('chat-live'), style: t.bodyMedium),
-                          ),
-                        for (final i in items.reversed) _item(i, s),
-                        if (_hasAbove)
-                          Center(
-                            key: const Key('chat-top'),
-                            child: _loadingOlder
-                                ? const Padding(
-                                    padding: EdgeInsets.all(Space.s2),
-                                    child: SizedBox(
-                                      width: 18,
-                                      height: 18,
-                                      child: CircularProgressIndicator(strokeWidth: 2),
-                                    ),
-                                  )
-                                : TextButton(
-                                    key: const Key('chat-earlier'),
-                                    onPressed: up ? _loadOlder : null,
-                                    child: const Text('Show earlier'),
+              child: Stack(
+                children: [
+                  Positioned.fill(
+                    child: ChatTextScaled(
+                      size: ChatTextSize.instance,
+                      child: items.isEmpty && _reader.live.isEmpty
+                          ? Center(
+                              child: Padding(
+                                padding: const EdgeInsets.all(Space.s8),
+                                child: Text(
+                                  s == null
+                                      ? 'Ask the agent on ${widget.picked.machine.name} about ${widget.picked.project.name}.'
+                                      : '',
+                                  style: t.bodySmall,
+                                  textAlign: TextAlign.center,
+                                ),
+                              ),
+                            )
+                          // Read from the bottom (the newest is first): a part read above leaves the view where it is.
+                          : ListView(
+                              key: const Key('chat-items'),
+                              controller: _scroll,
+                              reverse: true,
+                              padding: const EdgeInsets.symmetric(horizontal: Space.edge, vertical: Space.s2),
+                              children: [
+                                if (_reader.live.isNotEmpty)
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(vertical: Space.s2),
+                                    child: Text(_reader.live, key: const Key('chat-live'), style: t.bodyMedium),
                                   ),
-                          ),
-                      ],
+                                for (final i in items.reversed) _item(i, s),
+                                if (_hasAbove)
+                                  Center(
+                                    key: const Key('chat-top'),
+                                    child: _loadingOlder
+                                        ? const Padding(
+                                            padding: EdgeInsets.all(Space.s2),
+                                            child: SizedBox(
+                                              width: 18,
+                                              height: 18,
+                                              child: CircularProgressIndicator(strokeWidth: 2),
+                                            ),
+                                          )
+                                        : TextButton(
+                                            key: const Key('chat-earlier'),
+                                            onPressed: up ? _loadOlder : null,
+                                            child: const Text('Show earlier'),
+                                          ),
+                                  ),
+                              ],
+                            ),
                     ),
+                  ),
+                  // Step 54: the chat's own text size, kept by this phone.
+                  Positioned(
+                    top: Space.s1,
+                    right: Space.s2,
+                    child: ChatTextSizeButtons(size: ChatTextSize.instance),
+                  ),
+                ],
+              ),
             ),
             if (_shownHandover case final h?) _handoverBar(h, t, up),
             if (_error != null)
