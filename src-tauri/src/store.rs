@@ -655,6 +655,39 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              COMMIT;",
         )?;
     }
+    if version < 25 {
+        // How the owner decides, learned across a project's plans (PLAN-RUNNER-V2 step 51): one row per decision by
+        // meaning, with the plans it was made in; `learned_upto` is the last owner entry of a judge's log learned from.
+        let has: bool = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('v2_judge') WHERE name = 'learned_upto'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| n > 0)?;
+        let col = if has {
+            ""
+        } else {
+            "ALTER TABLE v2_judge ADD COLUMN learned_upto INTEGER NOT NULL DEFAULT 0;"
+        };
+        conn.execute_batch(&format!(
+            "BEGIN;
+             {col}
+             CREATE TABLE IF NOT EXISTS v2_owner_ways (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 project_id TEXT NOT NULL,
+                 topic TEXT NOT NULL,
+                 decision TEXT NOT NULL,
+                 plans TEXT NOT NULL DEFAULT '[]',
+                 status TEXT NOT NULL DEFAULT 'counting',
+                 memory_id TEXT NOT NULL DEFAULT '',
+                 updated_at INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE INDEX IF NOT EXISTS v2_owner_ways_project ON v2_owner_ways(project_id);
+             PRAGMA user_version = 25;
+             COMMIT;"
+        ))?;
+    }
     Ok(())
 }
 
@@ -677,7 +710,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 24);
+        assert_eq!(version, 25);
         migrate(&conn).unwrap();
         let tables: i64 = conn
             .query_row(

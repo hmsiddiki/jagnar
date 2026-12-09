@@ -1396,6 +1396,24 @@
       />
       Runner v2: one start form, and the runner checks every step itself (untick for the old runner, kept until the next release)
     </label>
+    {#if settings.value.runner_v2}
+      <!-- Runner v2 step 51: when the plan's judge offers to keep how you decide. -->
+      <label class="check learn-after">
+        The plan's judge offers to keep a decision in this project's memory once you made it the same way in
+        <input
+          type="number"
+          min="2"
+          max="20"
+          step="1"
+          value={settings.value.judge_learn_after}
+          onchange={(e) => {
+            const n = Math.round(Number(e.currentTarget.value));
+            if (Number.isFinite(n)) settings.set("judge_learn_after", Math.min(20, Math.max(2, n)));
+          }}
+        />
+        plans
+      </label>
+    {/if}
     <!-- Runner v2: the one start form of a v2 plan (shows nothing for any other plan). -->
     {#key runnerSwitched}
       <StartForm {project} {file} agentId={provider.id} model={checkUses} bind:isV2={v2Plan} />
@@ -2189,6 +2207,14 @@
     align-items: center;
     gap: var(--qx-space-2);
     margin-top: var(--qx-space-3);
+  }
+
+  label.learn-after {
+    flex-wrap: wrap;
+  }
+
+  label.learn-after input {
+    width: 4em;
   }
 
   select,

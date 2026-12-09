@@ -2145,14 +2145,7 @@ fn settled(
     run_id: Option<&str>,
 ) -> Res<()> {
     let word = format!("{answer} ({})", done.join("; "));
-    super::runjudge::note(
-        db,
-        b.plan_id,
-        run_id,
-        Some(step.id),
-        "owner",
-        &format!("the owner settled \"{}\": {word}", b.need),
-    )?;
+    super::runjudge::owner_word(db, b.plan_id, run_id, Some(step.id), &b.need, &word)?;
     note(db, step, &format!("The owner's answer: {}: {word}", b.need))?;
     let instruction = format!(
         "The owner settled the question the plan's judge brought them (\"{}\"): {word}. This is the owner's final \

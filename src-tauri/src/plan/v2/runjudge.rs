@@ -39,7 +39,9 @@ the plan beats them. Answer whatever the plan, the owner's words, memory or a se
 bring to the owner only what you truly cannot decide (secrets and sign-ins, money, sending, accounts, other machines, \
 facts only the owner knows, changes to the plan's scope, or a real choice between ways), as a consultation: the \
 problem, what you checked, two or three options with your pick first. Never send work back on an opinion: a send-back \
-names what it rests on (a command's output, a file and line, a failed check).\n\
+names what it rests on (a command's output, a file and line, a failed check). When the owner's memory, Jagnar's \
+knowledge or a plan line settles a question, decide it yourself and say so in rests_on, starting with what it is: \"memory: <the entry's title>\", \"knowledge: <the note>\" or \"plan: <the \
+line>\" (a plan that says otherwise beats memory, without a question).\n\
 Answer every question with JSON only, one of:\n\
 {\"verdict\": \"decided\", \"answer\": \"...\", \"why\": \"...\", \"rests_on\": \"...\"}\n\
 {\"verdict\": \"send_back\", \"what\": \"what to change\", \"rests_on\": \"the output, file and line or check\"}\n\
@@ -76,6 +78,14 @@ impl Verdict {
             Verdict::SendBack { .. } => "send_back",
             Verdict::Report { .. } => "report",
             Verdict::AskOwner { .. } => "ask_owner",
+        }
+    }
+
+    /// What the verdict rests on (empty for a report line or a consultation).
+    pub fn rests_on(&self) -> &str {
+        match self {
+            Verdict::Decided { rests_on, .. } | Verdict::SendBack { rests_on, .. } => rests_on,
+            _ => "",
         }
     }
 
@@ -180,6 +190,30 @@ pub fn parse_verdict(answer: &str) -> Option<Verdict> {
         }
         _ => return None,
     })
+}
+
+/// What a verdict rests on, by its kind (step 51; the report's "Decided by the judge" shows it): `memory` (an entry of
+/// the owner's memory), `knowledge` (Jagnar's knowledge), `plan` (a plan line), `owner` (the owner's own words), else
+/// `evidence` (what the runner ran and saw, the project). Empty when it names nothing.
+pub fn rests_from(rests_on: &str) -> &'static str {
+    let r = rests_on.trim_start().to_lowercase();
+    let starts = |w: &str| {
+        r.strip_prefix(w)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with([':', ' ', '\'', '’']))
+    };
+    if r.is_empty() {
+        ""
+    } else if starts("memory") || starts("the owner's memory") {
+        "memory"
+    } else if starts("knowledge") || starts("jagnar's knowledge") || starts("the brain") {
+        "knowledge"
+    } else if starts("plan") || starts("the plan") {
+        "plan"
+    } else if starts("owner") || starts("the owner") {
+        "owner"
+    } else {
+        "evidence"
+    }
 }
 
 /// The `still_open` list of a judge's answer (empty when it has none).
@@ -542,7 +576,210 @@ pub fn ways(db: &Db, plan_id: i64) -> Res<String> {
             "The owner's remembered decisions:\n{remembered}\n"
         ));
     }
+    let learned = super::ways::lines(db, &project)?;
+    if !learned.is_empty() {
+        p.push_str(
+            "How the owner decided the same thing in this project's plans (learned from their answers; a kept one is \
+             in their memory: pass it through without asking):\n",
+        );
+        p.push_str(&learned);
+    }
     Ok(p)
+}
+
+/// The most characters of the owner's memory in a new session's record.
+const MEMORY_CHARS: usize = 3000;
+/// The most characters of one memory entry's text.
+const MEMORY_ENTRY: usize = 400;
+/// The memory entries read with each question.
+const MEMORY_HITS: usize = 5;
+
+fn part_words(e: &crate::memory::Entry) -> &'static str {
+    match e.part() {
+        "me" => "About me",
+        "tools" => "Tools and models",
+        _ => "This project",
+    }
+}
+
+fn memory_line(e: &crate::memory::Entry) -> String {
+    let body: String = e.body.split_whitespace().collect::<Vec<_>>().join(" ");
+    let body = if body.chars().count() > MEMORY_ENTRY {
+        format!("{}…", body.chars().take(MEMORY_ENTRY).collect::<String>())
+    } else {
+        body
+    };
+    let head = format!("- [{}, {}] {}", part_words(e), e.kind, e.title);
+    if body.is_empty() {
+        head
+    } else {
+        format!("{head}: {body}")
+    }
+}
+
+/// The owner's memory as the judge reads it (step 51): About me, Tools and models and This project, rules and style
+/// first, then what bears most on the plan, within `MEMORY_CHARS`. Suggestions, never rules.
+pub fn memory_part(db: &Db, plan_id: i64) -> Res<String> {
+    let project = db::plan_project(db, plan_id)?;
+    let plan = db::plan_get(db, plan_id)?;
+    let mut all = crate::memory::list(db, Some(&project), false).unwrap_or_default();
+    all.retain(|e| e.kind != "skill");
+    let mut query = plan.brief.goal.clone();
+    for s in db::steps(db, plan_id)? {
+        query.push(' ');
+        query.push_str(&s.title);
+    }
+    let mut order: Vec<&crate::memory::Entry> = all
+        .iter()
+        .filter(|e| e.kind == "rule" || e.kind == "style")
+        .collect();
+    for (e, _) in crate::memory::rank(&all, &query) {
+        if !order.iter().any(|o| o.id == e.id) {
+            order.push(e);
+        }
+    }
+    for e in &all {
+        if !order.iter().any(|o| o.id == e.id) {
+            order.push(e);
+        }
+    }
+    let mut p = String::new();
+    let mut left = 0;
+    for e in order {
+        let l = memory_line(e);
+        if p.chars().count() + l.chars().count() + 1 > MEMORY_CHARS {
+            left += 1;
+            continue;
+        }
+        p.push_str(&l);
+        p.push('\n');
+    }
+    if left > 0 {
+        p.push_str(&format!(
+            "({left} more entries; the memory_search tool finds them)\n"
+        ));
+    }
+    Ok(p)
+}
+
+/// The owner's memory entries that bear on one question (read with each question, so a resumed session gets them too).
+pub fn memory_hits(db: &Db, plan_id: i64, text: &str) -> Res<String> {
+    let project = db::plan_project(db, plan_id)?;
+    let hits = crate::memory::search(db, Some(&project), text, MEMORY_HITS).unwrap_or_default();
+    Ok(hits
+        .iter()
+        .filter(|e| e.kind != "skill")
+        .map(|e| format!("{}\n", memory_line(e)))
+        .collect())
+}
+
+/// Whether a knowledge note's model name (a trailing `*` matches any ending) names this model.
+fn names_model(note: &str, model: &str) -> bool {
+    let (note, model) = (note.to_lowercase(), model.to_lowercase());
+    if model.is_empty() || note.is_empty() {
+        return false;
+    }
+    let short = model.rsplit('/').next().unwrap_or(&model);
+    match note.strip_suffix('*') {
+        Some(prefix) => model.starts_with(prefix) || short.starts_with(prefix),
+        None => model == note || short == note,
+    }
+}
+
+/// Jagnar's knowledge for the job (step 51): what the knowledge release says should and should not be done with the
+/// models this plan uses (its steps' models and the judge's own). Suggestions, never rules. Empty without a release.
+pub fn knowledge_part(db: &Db, plan_id: i64, judge_model: &str) -> Res<String> {
+    let Some(pack) = crate::knowledge_pack::kept(db) else {
+        return Ok(String::new());
+    };
+    knowledge_for(db, plan_id, judge_model, &pack)
+}
+
+/// `knowledge_part` with the release given.
+pub fn knowledge_for(
+    db: &Db,
+    plan_id: i64,
+    judge_model: &str,
+    pack: &crate::knowledge_pack::Pack,
+) -> Res<String> {
+    let mut models: Vec<String> = db::steps(db, plan_id)?
+        .into_iter()
+        .map(|s| s.model)
+        .filter(|m| !m.trim().is_empty())
+        .collect();
+    models.push(judge_model.to_string());
+    let items = pack
+        .parts
+        .get("modelNotes")
+        .and_then(|p| p["items"].as_array().cloned())
+        .unwrap_or_default();
+    let mut p = String::new();
+    for it in &items {
+        let name = text(it, "model");
+        if !models.iter().any(|m| names_model(&name, m)) {
+            continue;
+        }
+        let mut l = format!("- model {name}:");
+        for (k, words) in [
+            ("good", "good at"),
+            ("problems", "watch for"),
+            ("tools", "tool calls"),
+        ] {
+            let v = text(it, k);
+            if !v.is_empty() {
+                l.push_str(&format!(" {words}: {v};"));
+            }
+        }
+        p.push_str(l.trim_end_matches(';'));
+        p.push('\n');
+    }
+    Ok(p)
+}
+
+/// The owner's settled answer in the judge's log (step 50), kept with the question and the answer apart so the judge
+/// can learn how the owner decides (step 51).
+pub fn owner_word(
+    db: &Db,
+    plan_id: i64,
+    run_id: Option<&str>,
+    step_id: Option<i64>,
+    need: &str,
+    word: &str,
+) -> Res<i64> {
+    add(
+        db,
+        plan_id,
+        run_id,
+        step_id,
+        "owner",
+        &format!("the owner settled \"{need}\": {word}"),
+        "",
+        &json!({"need": need, "word": word}),
+        "",
+        0.0,
+    )
+}
+
+/// The last owner entry of the plan's judge log already learned from (step 51).
+pub fn learned_upto(db: &Db, plan_id: i64) -> Res<i64> {
+    Ok(db
+        .conn()
+        .query_row(
+            "SELECT learned_upto FROM v2_judge WHERE plan_id = ?1",
+            [plan_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(0))
+}
+
+pub fn set_learned_upto(db: &Db, plan_id: i64, upto: i64) -> Res<()> {
+    db.conn().execute(
+        "INSERT INTO v2_judge (plan_id, learned_upto, updated_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT(plan_id) DO UPDATE SET learned_upto = ?2, updated_at = ?3",
+        params![plan_id, upto, now()],
+    )?;
+    Ok(())
 }
 
 // -------------------------------------------------------------------------------------------------------------------
@@ -573,6 +810,8 @@ pub struct Asked {
     pub entry: i64,
     /// What the judge says is still open (its answer's `still_open`, asked for at the plan's end).
     pub still_open: Vec<String>,
+    /// The whole JSON answer, for a question that asks for more than the verdict (the learning of step 51).
+    pub raw: Value,
 }
 
 impl Judge<'_> {
@@ -639,7 +878,7 @@ impl Judge<'_> {
                         "question",
                         &format!("{kind}: {question}"),
                         verdict.kind(),
-                        &json!({"verdict_line": verdict.line(), "evidence": evidence, "fresh": fresh}),
+                        &json!({"verdict_line": verdict.line(), "evidence": evidence, "fresh": fresh, "from": rests_from(verdict.rests_on())}),
                         &self.model,
                         cost,
                     )
@@ -653,6 +892,7 @@ impl Judge<'_> {
                         cost,
                         entry,
                         still_open: still_open_in(&text),
+                        raw: crate::plan::js::json_in(&text).unwrap_or(Value::Null),
                     });
                 }
                 Err(err) if !fresh => {
@@ -709,6 +949,22 @@ impl Judge<'_> {
             } else {
                 &rec.ways
             });
+            let memory = memory_part(self.db, self.plan_id)?;
+            if !memory.is_empty() {
+                p.push_str(
+                    "\nThe owner's memory (suggestions, never rules; the plan beats them; cite an entry you use as \
+                     \"memory: <title>\"):\n",
+                );
+                p.push_str(&memory);
+            }
+            let known = knowledge_part(self.db, self.plan_id, &self.model)?;
+            if !known.is_empty() {
+                p.push_str(
+                    "\nJagnar's knowledge for this plan's models (suggestions, never rules; cite a note you use as \
+                     \"knowledge: <the note>\"):\n",
+                );
+                p.push_str(&known);
+            }
             let skip = entries.len().saturating_sub(LOG_TAIL);
             p.push_str("\nYour log, the newest entries:\n");
             if entries.is_empty() {
@@ -764,6 +1020,19 @@ impl Judge<'_> {
             .map(|s| format!(" about step {} ({})", s.number, s.title))
             .unwrap_or_default();
         p.push_str(&format!("QUESTION ({kind}){about}:\n{question}\n"));
+        let hits = memory_hits(
+            self.db,
+            self.plan_id,
+            &format!(
+                "{question} {}",
+                evidence.chars().take(2000).collect::<String>()
+            ),
+        )?;
+        if !hits.is_empty() {
+            p.push_str(&format!(
+                "\nThe owner's memory that may bear on it (suggestions):\n{hits}"
+            ));
+        }
         if !evidence.trim().is_empty() {
             p.push_str(&format!(
                 "\nWhat the runner ran and saw:\n{}\n",

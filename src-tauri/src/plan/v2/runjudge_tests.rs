@@ -662,6 +662,71 @@ mod plan_end {
     }
 
     #[test]
+    fn a_run_learns_the_owners_answers_and_brings_the_keep_question_in_the_third_plan() {
+        use crate::plan::v2::ways;
+        let w = w();
+        // The owner decided the server the same way in two earlier plans of the project.
+        let reading = ways::Reading {
+            topic: "the local test server".into(),
+            decision: "WNMP".into(),
+            matches: 0,
+            same: false,
+        };
+        let earlier = db::plan_open(&w.db, "p1", "OLD-PLAN.md", "Old plan")
+            .unwrap()
+            .id;
+        ways::count(&w.db, "p1", earlier, &reading, ways::DEFAULT_AFTER).unwrap();
+        let other = db::plan_open(&w.db, "p1", "OTHER-PLAN.md", "Other plan")
+            .unwrap()
+            .id;
+        let same = ways::Reading {
+            matches: 1,
+            same: true,
+            ..reading
+        };
+        ways::count(&w.db, "p1", other, &same, ways::DEFAULT_AFTER).unwrap();
+        // ...and settled it again in this plan, between runs.
+        owner_word(
+            &w.db,
+            w.plan,
+            None,
+            None,
+            "which server do the tests use?",
+            "WNMP",
+        )
+        .unwrap();
+        script(&w, |p| {
+            if p.contains("QUESTION (learn)") {
+                assert!(
+                    p.contains("W1: the local test server: WNMP (in 2 plan(s))"),
+                    "{p}"
+                );
+                return Some(
+                    json!({"verdict": "decided", "answer": "learned", "why": "the same server",
+                        "rests_on": "owner", "way": {"topic": "the local test server", "decision": "WNMP",
+                        "match": 1, "same": true}})
+                    .to_string(),
+                );
+            }
+            p.contains("QUESTION (plan_end)").then(|| DECIDED.into())
+        });
+        let r = run(&w, "judge-big");
+        assert_eq!(r.status, "finished");
+        let learned = events(&w, crate::plan::v2::run::LEARNED_EVENT);
+        assert_eq!(learned.len(), 1, "{learned:?}");
+        assert_eq!(learned[0].data["way"], 1);
+        let items: Vec<_> = w
+            .env
+            .inbox()
+            .into_iter()
+            .filter(|i| i.key.as_deref() == Some("judge-way:1"))
+            .collect();
+        assert_eq!(items.len(), 1);
+        assert!(items[0].text.contains("in 3 plans"), "{}", items[0].text);
+        assert_eq!(ways::get(&w.db, 1).unwrap().status, "asked");
+    }
+
+    #[test]
     fn a_run_that_is_not_finished_asks_no_last_verdict() {
         let w = w();
         db::step_add(

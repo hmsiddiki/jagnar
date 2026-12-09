@@ -13,6 +13,14 @@ describe("parseSettings: budget and rules", () => {
     expect(s.rules).toEqual({ p1: { docs: "claude-haiku-5-5" } });
     expect(parseSettings(JSON.stringify({ monthlyBudgetUsd: 25 })).monthlyBudgetUsd).toBe(25);
   });
+
+  it("keeps the judge's learn-after count between 2 and 20, 3 by default", () => {
+    expect(parseSettings(null).judge_learn_after).toBe(3);
+    expect(parseSettings(JSON.stringify({ judge_learn_after: 5 })).judge_learn_after).toBe(5);
+    expect(parseSettings(JSON.stringify({ judge_learn_after: 1 })).judge_learn_after).toBe(2);
+    expect(parseSettings(JSON.stringify({ judge_learn_after: 99 })).judge_learn_after).toBe(20);
+    expect(parseSettings(JSON.stringify({ judge_learn_after: "x" })).judge_learn_after).toBe(3);
+  });
 });
 
 describe("parseSettings", () => {

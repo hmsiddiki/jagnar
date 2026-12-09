@@ -23,7 +23,7 @@ use super::redproof::Changed;
 use super::runjudge;
 use super::{
     baseline, blockers, change, claims, doctor, grants, judge, loopguard, redproof, retro, review,
-    startform, static_scan, tools, view,
+    startform, static_scan, tools, view, ways,
 };
 use crate::agent::AgentEvent;
 use crate::plan::env::RunEnv;
@@ -45,6 +45,8 @@ pub const PLAN_CHECKS_EVENT: &str = "plan_checks";
 pub const JUDGE_VERDICT_EVENT: &str = "judge_verdict";
 /// The judge's last verdict on the plan (step 47a), once every step is done.
 pub const PLAN_VERDICT_EVENT: &str = "plan_verdict";
+/// A keep question the plan's judge brought to the Inbox from the owner's answers, or a learning that failed (step 51).
+pub const LEARNED_EVENT: &str = "judge_learned";
 /// A worker session the judge sent fixes to at the plan's end.
 pub const END_FIX_EVENT: &str = "plan_end_fix";
 /// Rounds of fixes the judge may send at the plan's end before what is left goes on the still-open list.
@@ -472,6 +474,8 @@ impl<'a> Runner<'a> {
             json!({"root": self.cfg.root}),
         )?;
         self.open_run()?;
+        // What the owner settled since the last run is learned first (step 51).
+        self.learn_ways()?;
         // Blockers from earlier runs: an item for each open one, superseded ones dropped with theirs.
         self.sync_blockers()?;
         let (env, page) = self.check_env();
@@ -622,6 +626,7 @@ impl<'a> Runner<'a> {
         // after it.
         let _ = self.env.return_point_close(&self.cfg.run_id);
         db::run_end(&self.db, &self.cfg.run_id, status)?;
+        self.learn_ways()?;
         db::plan_set_status(&self.db, self.plan_id, status)?;
         self.retro()?;
         Ok(self.report)
@@ -634,6 +639,35 @@ impl<'a> Runner<'a> {
         } else {
             self.cfg.judge_model.clone()
         }
+    }
+
+    /// Learns how the owner decides from the answers they settled (`ways.rs`, step 51); a timeline line for each keep
+    /// question it brings to the Inbox. A learning that fails is a timeline line; the run goes on.
+    fn learn_ways(&self) -> Res<()> {
+        let after = ways::after(&crate::settings::get_all(&self.db).unwrap_or_default());
+        match ways::learn(&self.judge(), Some(&self.cfg.run_id), after) {
+            Ok(learned) => {
+                for l in learned {
+                    if let ways::Learned::Asked(id) = l {
+                        self.line(
+                            None,
+                            LEARNED_EVENT,
+                            "the plan's judge asks once whether to keep how you decide (the Inbox)",
+                            json!({"way": id}),
+                        )?;
+                    }
+                }
+            }
+            Err(e) => {
+                self.line(
+                    None,
+                    LEARNED_EVENT,
+                    &format!("could not learn from the owner's answers: {e}"),
+                    json!({"error": e.to_string()}),
+                )?;
+            }
+        }
+        Ok(())
     }
 
     /// The plan's judge (`runjudge.rs`), on its model, with its log file kept beside the run's database.

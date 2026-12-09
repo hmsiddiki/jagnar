@@ -170,6 +170,11 @@ impl Master {
         else {
             return;
         };
+        // The plan's judge asked whether to keep how the owner decides (runner v2 step 51).
+        if crate::plan::v2::ways::answered(&self.db, item) {
+            self.go_on_after_answer(item);
+            return;
+        }
         // A runner v2 plan's review list: the owner's words go to the plan's chat (a model reads them: not on the
         // answering thread).
         if item.source.as_ref().is_some_and(|s| s["kind"] == "review")

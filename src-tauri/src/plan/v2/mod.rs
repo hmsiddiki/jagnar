@@ -33,3 +33,4 @@ pub mod static_scan;
 pub mod testcount;
 pub mod tools;
 pub mod view;
+pub mod ways;
