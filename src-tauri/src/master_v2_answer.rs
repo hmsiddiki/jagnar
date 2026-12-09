@@ -120,7 +120,7 @@ impl Master {
             // The run this blocker came from ended waiting for it (only set-aside steps were left): settled, the run
             // starts again from its kept start, so the reopened step runs again as the card said.
             if matches!(reply, Reply::Resolved(_)) && run.is_some() {
-                self.v2_run_goes_on(project_id, &plan.file, &mut out);
+                self.v2_run_goes_on(project_id, &plan.file, b.step_id, &mut out);
             }
             return Ok(out);
         }
@@ -153,7 +153,7 @@ impl Master {
             let mut out = answer_json(&answer);
             // As for a blocker: a change of a run that ended waiting for it goes on once it is applied.
             if matches!(answer, Answer::Applied(_)) && c.run_id.is_some() {
-                self.v2_run_goes_on(project_id, &plan.file, &mut out);
+                self.v2_run_goes_on(project_id, &plan.file, c.step_id, &mut out);
             }
             return Ok(out);
         }
@@ -239,9 +239,27 @@ impl Master {
         true
     }
 
-    /// Runner v2: a settled card of a run that ended waiting for it starts the run again from the project's kept start
-    /// (none while a run is going: it picks the change up itself); the answer says whether it went on.
-    fn v2_run_goes_on(&self, project_id: &str, plan_file: &str, out: &mut Value) {
+    /// Runner v2: a settled card of a run that ended waiting for it starts the run again from the project's kept start;
+    /// the answer says whether it went on. While a run is still going, the card's step (`step`; any step of the plan
+    /// with none) is looked at again once the run lets go of the project: a run at its passes picks the step up
+    /// itself, but one already ending (its retro and proposals after `run_ended`, STABLE-FLOWS step 42 on the Mac:
+    /// the fruit answer came then and steps 4 and 5 never ran) does not, so a step still open then starts the run.
+    fn v2_run_goes_on(
+        &self,
+        project_id: &str,
+        plan_file: &str,
+        step: Option<i64>,
+        out: &mut Value,
+    ) {
+        if self.runs.busy(project_id) {
+            let started = self.me().ok().and_then(|me| {
+                me.v2_go_on_when_free(project_id.to_string(), plan_file.to_string(), Some(step))
+            });
+            if started.is_some() {
+                out["goesOn"] = json!("when the run lets go");
+            }
+            return;
+        }
         let Some(start) = self.v2_go_on(project_id, plan_file) else {
             return;
         };
@@ -268,6 +286,19 @@ impl Master {
         project_id: String,
         plan_file: String,
     ) -> Option<std::thread::JoinHandle<Option<Value>>> {
+        self.v2_go_on_when_free(project_id, plan_file, None)
+    }
+
+    /// Waits (up to a minute) for the project's run handle to be let go, then goes on as `v2_run_goes_on`. With
+    /// `open` set (an answer that came while a run was going), only when that step (`Some(None)`: any step of the
+    /// plan) is still open then: a step the run took up itself needs nothing more. None (the thread's answer) when
+    /// nothing was tried.
+    pub(super) fn v2_go_on_when_free(
+        self: &std::sync::Arc<Self>,
+        project_id: String,
+        plan_file: String,
+        open: Option<Option<i64>>,
+    ) -> Option<std::thread::JoinHandle<Option<Value>>> {
         let me = std::sync::Arc::downgrade(self);
         std::thread::Builder::new()
             .name(format!("jagnar-go-on-{project_id}"))
@@ -275,8 +306,13 @@ impl Master {
                 for _ in 0..600 {
                     let m = me.upgrade()?;
                     if !m.runs.busy(&project_id) {
+                        if let Some(step) = open
+                            && !m.v2_step_open(&project_id, &plan_file, step)
+                        {
+                            return None;
+                        }
                         let mut out = json!({});
-                        m.v2_run_goes_on(&project_id, &plan_file, &mut out);
+                        m.v2_run_goes_on(&project_id, &plan_file, None, &mut out);
                         return Some(out);
                     }
                     drop(m);
@@ -285,6 +321,22 @@ impl Master {
                 None
             })
             .ok()
+    }
+}
+
+impl Master {
+    /// The step (`None`: any step of the project's plan `plan_file`) is open: not taken up, done, set aside or dropped.
+    fn v2_step_open(&self, project_id: &str, plan_file: &str, step: Option<i64>) -> bool {
+        use crate::plan::v2::db::Status;
+        if let Some(id) = step {
+            return v2db::step_get(&self.db, id).is_ok_and(|s| s.status == Status::Open);
+        }
+        // The plan's file as kept (the card's own plan row gave it).
+        v2db::plan_find(&self.db, project_id, plan_file)
+            .ok()
+            .flatten()
+            .and_then(|p| v2db::steps(&self.db, p.id).ok())
+            .is_some_and(|all| all.iter().any(|s| s.status == Status::Open))
     }
 }
 

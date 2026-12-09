@@ -285,6 +285,103 @@ fn after_a_chat_settles_its_blocker_the_run_goes_on_once_the_chat_lets_go() {
     }
 }
 
+/// STABLE-FLOWS step 42 (Mac): the fruit answer came after the run wrote `run_ended` but while it still ran its retro
+/// and proposals; the run handle was busy, so nothing went on ("the run picks it up itself") and the run never did:
+/// step 4 stayed open and step 5 never ran. An answer while a run is going looks again once the run lets go.
+#[test]
+fn an_answer_while_the_run_is_ending_goes_on_once_the_run_lets_go_if_its_step_is_still_open() {
+    let w = world();
+    let kept = w.m.dir.join("run-starts");
+    std::fs::create_dir_all(&kept).unwrap();
+    std::fs::write(
+        kept.join(format!("{}.json", w.pid)),
+        json!({"file": "PLAN.md", "resume": {"step": "2"}}).to_string(),
+    )
+    .unwrap();
+    let b = grant_blocker(&w);
+    // The ending run still holds the project's run handle.
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    w.m.runs
+        .start_run(&w.pid, w.m.watchers.clone(), move |_| {
+            let _ = rx.recv();
+            Err("run ended".into())
+        })
+        .unwrap();
+    call(
+        &w,
+        "plan_run_v2_answer",
+        json!({"projectId": w.pid, "blockerId": b.id, "act": "choose", "index": 0}),
+    )
+    .unwrap();
+    let r = call(
+        &w,
+        "plan_run_v2_answer",
+        json!({"projectId": w.pid, "blockerId": b.id, "act": "confirm"}),
+    )
+    .unwrap();
+    assert_eq!(r["kind"], "resolved", "{r}");
+    assert_eq!(r["goesOn"], "when the run lets go", "{r}");
+    assert_eq!(
+        step(&w, "1").status,
+        v2db::Status::Open,
+        "reopened, not taken up yet"
+    );
+    tx.send(()).unwrap();
+    // Once the ending run lets go, the run starts again and takes the step up (here with no agent set up, so the step
+    // is set aside again at once).
+    let mut waited = 0;
+    while step(&w, "1").status == v2db::Status::Open || w.m.runs.busy(&w.pid) {
+        assert!(waited < 1500, "the run never went on");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        waited += 1;
+    }
+
+    // The waiting itself (in a fresh world, so that waiter's own try is out of the way): the step still open once the
+    // handle is free, the run is tried from the kept start.
+    let w = world();
+    std::fs::create_dir_all(w.m.dir.join("run-starts")).unwrap();
+    std::fs::write(
+        w.m.dir.join("run-starts").join(format!("{}.json", w.pid)),
+        json!({"file": "PLAN.md", "resume": {"step": "2"}}).to_string(),
+    )
+    .unwrap();
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    w.m.runs
+        .start_run(&w.pid, w.m.watchers.clone(), move |_| {
+            let _ = rx.recv();
+            Err("run ended".into())
+        })
+        .unwrap();
+    let one = step(&w, "1").id;
+    let h =
+        w.m.v2_go_on_when_free(w.pid.clone(), "PLAN.md".into(), Some(Some(one)))
+            .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(!h.is_finished(), "never starts beside the ending run");
+    tx.send(()).unwrap();
+    let out = h.join().unwrap().expect("its step was still open: tried");
+    assert!(out.get("goesOn").is_some(), "{out}");
+    while w.m.runs.busy(&w.pid) {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+
+    // A step the run took up itself needs nothing more.
+    v2db::step_set_status(&w.m.db, one, v2db::Status::Done).unwrap();
+    let h =
+        w.m.v2_go_on_when_free(w.pid.clone(), "PLAN.md".into(), Some(Some(one)))
+            .unwrap();
+    assert!(
+        h.join().unwrap().is_none(),
+        "its step was done: nothing tried"
+    );
+    // A plan change with no step: any open step of the plan goes on (step 2 here; the run tried above set it aside).
+    v2db::step_set_status(&w.m.db, step(&w, "2").id, v2db::Status::Open).unwrap();
+    let h =
+        w.m.v2_go_on_when_free(w.pid.clone(), "PLAN.md".into(), Some(None))
+            .unwrap();
+    assert!(h.join().unwrap().is_some(), "step 2 is open: tried");
+}
+
 // --- step 29c: the blocker's chat through the master (its work is covered in plan/v2/start_tests.rs) -----------------
 
 #[test]
