@@ -7,11 +7,11 @@
 //! also names every clash with the brief (the drift check), work outside the step's goal and remarks. The verdict is
 //! mechanical:
 //!
-//! - a requirement answered "not met" with the missing part named holds the step, naming the requirement and the part;
-//! - a drift holds the step when the diff shows it: the file it names is one the step changed, or the text it quotes
-//!   is in the diff. A drift the diff does not show is written in the report as not confirmed;
-//! - a requirement the reviewer did not answer, or said was not met without naming anything, work outside the goal and
-//!   remarks only go to the report. They never hold the step.
+//! - a requirement answered "not met" holds the step only when the reviewer gives a read-only command that shows the
+//!   gap and the runner, running it itself under the step's gate, sees it fail (step 45: only hard evidence holds);
+//! - a requirement not met without such a command, drift (whether the diff shows it or not), coverage gaps in the
+//!   claims' proofs, a requirement the reviewer did not answer, work outside the goal and remarks only go to the
+//!   report. They never hold the step.
 //!
 //! **g. Quality review.** A second reviewer reads the diff for bugs, unsafe code, smells and the project's own rules
 //! (its instruction files, the brief's constraints, the step's design). Each finding has a severity. A critical finding
@@ -37,9 +37,9 @@ use std::path::Path;
 
 /// The spec review's verdict, item by item (who reviewed, whether a model's answer was read).
 pub const SPEC_EVENT: &str = "spec_reviewed";
-/// A requirement the review found not met, with the missing part: the step is not done.
+/// A requirement the review found not met, shown by a command the runner ran and saw fail: the step is not done.
 pub const MISSING_EVENT: &str = "requirement_missing";
-/// A clash with the brief the diff shows: the step is not done.
+/// A clash with the brief the diff shows (report only).
 pub const DRIFT_EVENT: &str = "drift_found";
 /// The quality review's findings with their severity.
 pub const QUALITY_EVENT: &str = "quality_reviewed";
@@ -50,6 +50,8 @@ pub const NOT_CONFIRMED_EVENT: &str = "finding_not_confirmed";
 
 /// The system line for the spec reviewer.
 pub const SPEC_SYSTEM: &str = "You review a coding agent's step against its numbered requirements and the plan's brief. Answer with JSON only.";
+/// A show command failing like this is the command's own fault, not the gap it was meant to show.
+const NOT_THE_GAP: &[&str] = &["command not found", "syntax error", "Permission denied"];
 /// The system line for the quality reviewer.
 pub const QUALITY_SYSTEM: &str = "You review a coding agent's diff for bugs, unsafe code, smells and the project's own rules. Answer with JSON only.";
 /// The system line for the pass that reproduces a critical finding.
@@ -116,6 +118,8 @@ pub struct Work {
     pub owner: Vec<String>,
     /// The case packet (`case::packet`), put first in every review's question.
     pub case: String,
+    /// The claims the runner proved, each with what its proof showed (the spec review names coverage gaps in them).
+    pub claims: Vec<String>,
 }
 
 impl Work {
@@ -128,6 +132,7 @@ impl Work {
             checked: checked.to_vec(),
             owner: Vec::new(),
             case: String::new(),
+            claims: Vec::new(),
         }
     }
 }
@@ -182,6 +187,14 @@ pub struct Item {
     pub met: Option<bool>,
     /// What is missing (not met), or why it is met.
     pub why: String,
+    /// The read-only command the reviewer gave that fails because of the gap (not met only).
+    pub show: String,
+    /// What the command printed when the runner ran it.
+    pub output: String,
+    /// True when the runner ran `show` and it failed: only then does the item hold the step.
+    pub shown: bool,
+    /// Why a not-met item is not shown (empty when shown or met).
+    pub why_not: String,
 }
 
 /// A clash with the brief the reviewer named.
@@ -222,6 +235,8 @@ pub struct Spec {
     pub outside: Vec<String>,
     /// Remarks (report only).
     pub remarks: Vec<String>,
+    /// Claims whose proof shows less than the claim: (claim, what the proof does not show). Report only.
+    pub gaps: Vec<(String, String)>,
     /// Who reviewed: the model, or why none did.
     pub by: String,
     /// True when a model's answer was read.
@@ -232,24 +247,27 @@ pub struct Spec {
 }
 
 impl Spec {
-    /// What holds the step, one line each (sent back to the session): requirements not met with the missing part
-    /// named, and drift the diff shows.
+    /// What holds the step, one line each (sent back to the session): only requirements not met whose gap a command
+    /// the runner ran showed by failing.
     pub fn holds(&self) -> Vec<String> {
-        let mut out: Vec<String> = self
-            .items
+        self.items
             .iter()
-            .filter(|i| i.met == Some(false) && !i.why.is_empty())
+            .filter(|i| i.met == Some(false) && i.shown)
             .map(|i| {
                 format!(
-                    "requirement {} (\"{}\") is not done: {}",
-                    i.n, i.text, i.why
+                    "requirement {} (\"{}\") is not done: {}; shown by `{}` failing:\n{}",
+                    i.n,
+                    i.text,
+                    if i.why.is_empty() {
+                        "(not named)"
+                    } else {
+                        &i.why
+                    },
+                    i.show,
+                    checks::tail(&i.output, OUTPUT_IN_FAILURE)
                 )
             })
-            .collect();
-        out.extend(self.drift.iter().filter(|d| d.shown).map(|d| {
-            format!("{}. Keep to the brief; if the design cannot work, raise it with step_blocked instead", d.line())
-        }));
-        out
+            .collect()
     }
 
     /// What goes to the end report only.
@@ -261,19 +279,27 @@ impl Spec {
         for i in &self.items {
             match i.met {
                 None if self.compared => out.push(format!("spec review: requirement {} (\"{}\") was not reviewed", i.n, i.text)),
-                Some(false) if i.why.is_empty() => out.push(format!(
+                Some(false) if i.why.is_empty() && !i.shown => out.push(format!(
                     "spec review: requirement {} (\"{}\") was judged not met with nothing named as missing",
                     i.n, i.text
+                )),
+                Some(false) if !i.shown => out.push(format!(
+                    "spec review: requirement {} (\"{}\") may not be done: {} (not shown: {})",
+                    i.n, i.text, i.why, i.why_not
                 )),
                 _ => {}
             }
         }
-        out.extend(
-            self.drift
-                .iter()
-                .filter(|d| !d.shown)
-                .map(|d| format!("{} (not confirmed: the diff does not show it)", d.line())),
-        );
+        out.extend(self.drift.iter().map(|d| {
+            if d.shown {
+                format!("{} (the diff shows it)", d.line())
+            } else {
+                format!("{} (not confirmed: the diff does not show it)", d.line())
+            }
+        }));
+        out.extend(self.gaps.iter().map(|(claim, missing)| {
+            format!("spec review: the proof shows less than the claim \"{claim}\": {missing}")
+        }));
         out.extend(
             self.outside
                 .iter()
@@ -296,11 +322,10 @@ impl Spec {
             return format!("spec review: not done ({})", self.by);
         }
         let met = self.items.iter().filter(|i| i.met == Some(true)).count();
-        let shown = self.drift.iter().filter(|d| d.shown).count();
-        let drift = if shown == 0 {
+        let drift = if self.drift.is_empty() {
             "no drift".to_string()
         } else {
-            format!("{shown} drift")
+            format!("{} drift for the report", self.drift.len())
         };
         format!(
             "spec review: {met} of {} requirements met, {drift} (by {})",
@@ -315,13 +340,20 @@ pub fn spec_prompt(brief: &Brief, step: &Step, its: &[String], work: &Work) -> S
     let mut p = format!(
         "A coding agent says step {} (\"{}\") is done. Review it against its numbered requirements and the plan's \
          brief, item by item, reading the diff:\n\
-         1. For each requirement: is it met by the work? When not, name exactly what is missing.\n\
+         1. For each requirement: is it met by the work? When not, name exactly what is missing, and give \"show\": one \
+         read-only shell command, run from the project folder, that fails now because of the gap and would pass once \
+         it is fixed (a grep, a test, a file check). Only a gap such a command shows sends the step back; without one \
+         it goes to the report.\n\
          2. Drift: does the work clash with the brief (its design, what is not being done, its constraints)? For each \
          clash name the brief's line, the file, and quote the diff's text that shows it.\n\
-         3. Work outside the step's goal, and remarks (style, naming): these never hold the step.\n\
+         3. Gaps: for each claim the runner proved (below), does what its proof showed cover the whole claim? Name \
+         each claim whose proof shows only part of it, and what it does not show.\n\
+         4. Work outside the step's goal, and remarks (style, naming).\n\
+         Drift, gaps, work outside the goal and remarks go to the owner's report; they never hold the step.\n\
          Answer with JSON only: {{\"requirements\": [{{\"n\": 1, \"met\": true, \"why\": \"...\"}}, {{\"n\": 2, \"met\": \
-         false, \"missing\": \"exactly what is missing\"}}], \"drift\": [{{\"clash\": \"...\", \"brief\": \"...\", \"file\": \
-         \"...\", \"evidence\": \"text from the diff\"}}], \"outside\": [\"...\"], \"remarks\": [\"...\"]}}.\n\n",
+         false, \"missing\": \"exactly what is missing\", \"show\": \"test -f region.txt\"}}], \"drift\": [{{\"clash\": \
+         \"...\", \"brief\": \"...\", \"file\": \"...\", \"evidence\": \"text from the diff\"}}], \"gaps\": [{{\"claim\": \
+         \"...\", \"missing\": \"what the proof does not show\"}}], \"outside\": [\"...\"], \"remarks\": [\"...\"]}}.\n\n",
         step.number, step.title
     );
     if !brief.goal.is_empty() {
@@ -374,6 +406,12 @@ fn push_work(p: &mut String, work: &Work) {
             p.push_str(&format!("- {}\n", first_line(c)));
         }
     }
+    if !work.claims.is_empty() {
+        p.push_str("\nThe claims the runner proved, with what each proof showed:\n");
+        for c in &work.claims {
+            p.push_str(&format!("- {}\n", c.trim().replace('\n', "\n    ")));
+        }
+    }
     p.push_str("\nFiles changed in the step:\n");
     if work.diff_lines.is_empty() {
         p.push_str("(none)\n");
@@ -389,17 +427,32 @@ fn push_work(p: &mut String, work: &Work) {
     }
 }
 
-/// The spec reviewer's answer: (n, met, why/missing) per requirement, the drift (clash, brief, file, evidence), work
-/// outside the goal, remarks. None when it cannot be read as a spec review.
-#[allow(clippy::type_complexity)]
-pub fn parse_spec(
-    answer: &str,
-) -> Option<(
-    Vec<(usize, bool, String)>,
-    Vec<(String, String, String, String)>,
-    Vec<String>,
-    Vec<String>,
-)> {
+/// One requirement as the spec reviewer answered it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Answered {
+    pub n: usize,
+    pub met: bool,
+    /// Why it is met, or what is missing.
+    pub why: String,
+    /// The command that shows the gap (not met only).
+    pub show: String,
+}
+
+/// The spec reviewer's answer, read.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SpecAnswer {
+    pub reqs: Vec<Answered>,
+    /// (clash, brief, file, evidence).
+    pub drift: Vec<(String, String, String, String)>,
+    pub outside: Vec<String>,
+    pub remarks: Vec<String>,
+    /// (claim, what its proof does not show).
+    pub gaps: Vec<(String, String)>,
+}
+
+/// The spec reviewer's answer: per requirement, the drift, coverage gaps, work outside the goal, remarks. None when it
+/// cannot be read as a spec review.
+pub fn parse_spec(answer: &str) -> Option<SpecAnswer> {
     let v = crate::plan::js::json_in(answer)?;
     if !v.is_object() || (v.get("requirements").is_none() && v.get("drift").is_none()) {
         return None;
@@ -416,7 +469,12 @@ pub fn parse_spec(
                     } else {
                         first_nonempty(&[text(r, "missing"), text(r, "why")])
                     };
-                    Some((n, met, why))
+                    let show = if met {
+                        String::new()
+                    } else {
+                        first_nonempty(&[text(r, "show"), text(r, "command")])
+                    };
+                    Some(Answered { n, met, why, show })
                 })
                 .collect()
         })
@@ -448,7 +506,25 @@ pub fn parse_spec(
                 .collect()
         })
         .unwrap_or_default();
-    Some((reqs, drift, texts(&v["outside"]), texts(&v["remarks"])))
+    let gaps = v["gaps"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|g| {
+                    let claim = text(g, "claim");
+                    let missing = first_nonempty(&[text(g, "missing"), text(g, "why")]);
+                    (!claim.is_empty() && !missing.is_empty()).then_some((claim, missing))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(SpecAnswer {
+        reqs,
+        drift,
+        outside: texts(&v["outside"]),
+        remarks: texts(&v["remarks"]),
+        gaps,
+    })
 }
 
 fn norm_path(p: &str) -> String {
@@ -486,47 +562,41 @@ pub fn diff_shows(work: &Work, file: &str, evidence: &str) -> bool {
         .all(|l| body.iter().any(|b| b.contains(l)))
 }
 
-/// The reviewer's answer judged mechanically against the items and the diff.
-#[allow(clippy::type_complexity)]
-pub fn judge_spec(
-    its: &[String],
-    work: &Work,
-    parsed: &(
-        Vec<(usize, bool, String)>,
-        Vec<(String, String, String, String)>,
-        Vec<String>,
-        Vec<String>,
-    ),
-) -> (Vec<Item>, Vec<Drift>) {
-    let (reqs, drift, _, _) = parsed;
+/// The reviewer's answer judged mechanically against the items and the diff (the show commands are run later, by
+/// `show_gaps`).
+pub fn judge_spec(its: &[String], work: &Work, parsed: &SpecAnswer) -> (Vec<Item>, Vec<Drift>) {
     let items = its
         .iter()
         .enumerate()
         .map(|(i, t)| {
             let n = i + 1;
             // The same item answered twice: "not met" stands (a missing part named is not undone by a second "met").
-            let answers: Vec<&(usize, bool, String)> = reqs.iter().filter(|r| r.0 == n).collect();
+            let answers: Vec<&Answered> = parsed.reqs.iter().filter(|r| r.n == n).collect();
             let not_met = answers
                 .iter()
-                .find(|r| !r.1 && !r.2.is_empty())
-                .or_else(|| answers.iter().find(|r| !r.1));
-            match not_met.or_else(|| answers.first()) {
-                Some((_, met, why)) => Item {
-                    n,
-                    text: t.clone(),
-                    met: Some(*met),
-                    why: why.clone(),
-                },
-                None => Item {
-                    n,
-                    text: t.clone(),
-                    met: None,
-                    why: String::new(),
-                },
+                .find(|r| !r.met && !r.show.is_empty())
+                .or_else(|| answers.iter().find(|r| !r.met && !r.why.is_empty()))
+                .or_else(|| answers.iter().find(|r| !r.met));
+            let mut item = Item {
+                n,
+                text: t.clone(),
+                met: None,
+                why: String::new(),
+                show: String::new(),
+                output: String::new(),
+                shown: false,
+                why_not: String::new(),
+            };
+            if let Some(a) = not_met.or_else(|| answers.first()) {
+                item.met = Some(a.met);
+                item.why = a.why.clone();
+                item.show = a.show.clone();
             }
+            item
         })
         .collect();
-    let drift = drift
+    let drift = parsed
+        .drift
         .iter()
         .map(|(clash, brief, file, evidence)| Drift {
             clash: clash.clone(),
@@ -539,16 +609,78 @@ pub fn judge_spec(
     (items, drift)
 }
 
+/// Runs each not-met item's show command itself, under the step's gate: the item is shown (and holds the step) only
+/// when the command runs and fails, and not by its own fault (an unknown program, a syntax error). Answers the cost of
+/// reading unknown programs.
+#[allow(clippy::too_many_arguments)]
+pub fn show_gaps(
+    env: &dyn RunEnv,
+    setup: &TurnSetup,
+    model: &str,
+    db: &Db,
+    root: &Path,
+    step: &Step,
+    check_env: &mut Env,
+    items: &mut [Item],
+) -> Res<f64> {
+    let mut cost = 0.0;
+    let unmet = |i: &Item| i.met == Some(false);
+    if !items.iter().any(|i| unmet(i) && !i.show.is_empty()) {
+        for i in items.iter_mut().filter(|i| unmet(i)) {
+            i.why_not = "the reviewer gave no command that shows it".into();
+        }
+        return Ok(cost);
+    }
+    let plan = db::plan_get(db, step.plan_id)?;
+    let mut gate = Gate::for_step(
+        db,
+        step.plan_id,
+        Some(step.id),
+        root,
+        &root.join(&plan.file),
+    )?;
+    let reader = super::judge::Direct::new(env, setup, model, root);
+    for i in items.iter_mut().filter(|i| unmet(i)) {
+        if i.show.is_empty() {
+            i.why_not = "the reviewer gave no command that shows it".into();
+            continue;
+        }
+        let said = gate.command(&i.show, Some(&reader));
+        if !said.allowed() {
+            i.why_not = format!("the runner cannot run `{}`: {}", i.show, said.message());
+            continue;
+        }
+        let o = checks::run_spec("command", &json!({"command": i.show}), check_env);
+        i.output = checks::hide(&o.output, &check_env.vars);
+        i.why_not = match o.ok {
+            Some(false) if NOT_THE_GAP.iter().any(|t| o.output.contains(t)) => format!(
+                "`{}` failed by its own fault: {}",
+                i.show,
+                first_line(&i.output)
+            ),
+            Some(false) => String::new(),
+            _ => format!("`{}` did not fail when the runner ran it", i.show),
+        };
+        i.shown = i.why_not.is_empty();
+    }
+    cost += reader.take().iter().map(|r| r.cost).sum::<f64>();
+    Ok(cost)
+}
+
 /// The spec review: the reviewer model on the run's agent (Jagnar core's free models when it cannot answer), judged
-/// mechanically. With nothing to review against, no model is asked.
+/// mechanically, each gap it names checked by its own command. With nothing to review against, no model is asked.
+#[allow(clippy::too_many_arguments)]
 pub fn spec_review(
     env: &dyn RunEnv,
     setup: &TurnSetup,
     model: &str,
+    db: &Db,
+    root: &Path,
     brief: &Brief,
     step: &Step,
+    check_env: &mut Env,
     work: &Work,
-) -> Spec {
+) -> Res<Spec> {
     let its = items(step);
     let unanswered = |by: String, cost: f64| Spec {
         items: its
@@ -559,6 +691,10 @@ pub fn spec_review(
                 text: t.clone(),
                 met: None,
                 why: String::new(),
+                show: String::new(),
+                output: String::new(),
+                shown: false,
+                why_not: String::new(),
             })
             .collect(),
         by,
@@ -566,33 +702,38 @@ pub fn spec_review(
         ..Default::default()
     };
     if its.is_empty() && !brief_has_direction(brief) {
-        return Spec {
+        return Ok(Spec {
             by: "runner".into(),
             skipped: true,
             ..Default::default()
-        };
+        });
     }
     let q = spec_prompt(brief, step, &its, work);
     let title = format!("Runner: spec review, step {}", step.number);
-    match handover::ask_judge(env, setup, model, SPEC_SYSTEM, &title, &work.case, &q) {
-        Ok((by, answer, cost)) => match parse_spec(&answer) {
-            Some(parsed) => {
-                let (items, drift) = judge_spec(&its, work, &parsed);
-                Spec {
-                    items,
-                    drift,
-                    outside: parsed.2,
-                    remarks: parsed.3,
-                    by,
-                    compared: true,
-                    cost,
-                    skipped: false,
+    Ok(
+        match handover::ask_judge(env, setup, model, SPEC_SYSTEM, &title, &work.case, &q) {
+            Ok((by, answer, cost)) => match parse_spec(&answer) {
+                Some(parsed) => {
+                    let (mut items, drift) = judge_spec(&its, work, &parsed);
+                    let shown =
+                        show_gaps(env, setup, model, db, root, step, check_env, &mut items)?;
+                    Spec {
+                        items,
+                        drift,
+                        outside: parsed.outside,
+                        remarks: parsed.remarks,
+                        gaps: parsed.gaps,
+                        by,
+                        compared: true,
+                        cost: cost + shown,
+                        skipped: false,
+                    }
                 }
-            }
-            None => unanswered(format!("{by} (its answer could not be read)"), cost),
+                None => unanswered(format!("{by} (its answer could not be read)"), cost),
+            },
+            Err(e) => unanswered(e, 0.0),
         },
-        Err(e) => unanswered(e, 0.0),
-    }
+    )
 }
 
 // -------------------------------------------------------------------------------------------------------------------
@@ -984,8 +1125,8 @@ pub fn quality_review(
 // The timeline.
 // -------------------------------------------------------------------------------------------------------------------
 
-/// Writes the spec review into the run's timeline: the verdict item by item, then a line per missing requirement and
-/// per drift the diff shows.
+/// Writes the spec review into the run's timeline: the verdict item by item, then a line per missing requirement a
+/// command showed and per drift the diff shows (report only).
 pub fn record_spec(db: &Db, plan_id: i64, run_id: &str, step: &Step, s: &Spec) -> Res<()> {
     let add = |event: &str, reason: &str, data: Value| {
         db::timeline_add(
@@ -1003,7 +1144,7 @@ pub fn record_spec(db: &Db, plan_id: i64, run_id: &str, step: &Step, s: &Spec) -
     let items: Vec<Value> = s
         .items
         .iter()
-        .map(|i| json!({"n": i.n, "requirement": i.text, "met": i.met, "why": i.why}))
+        .map(|i| json!({"n": i.n, "requirement": i.text, "met": i.met, "why": i.why, "show": i.show, "shown": i.shown, "why_not": i.why_not}))
         .collect();
     let drift: Vec<Value> = s
         .drift
@@ -1013,17 +1154,13 @@ pub fn record_spec(db: &Db, plan_id: i64, run_id: &str, step: &Step, s: &Spec) -
     add(
         SPEC_EVENT,
         &format!("step {}: {}", step.number, s.summary()),
-        json!({"by": s.by, "compared": s.compared, "cost_usd": s.cost, "requirements": items, "drift": drift, "outside": s.outside, "remarks": s.remarks}),
+        json!({"by": s.by, "compared": s.compared, "cost_usd": s.cost, "requirements": items, "drift": drift, "gaps": s.gaps, "outside": s.outside, "remarks": s.remarks}),
     )?;
-    for i in s
-        .items
-        .iter()
-        .filter(|i| i.met == Some(false) && !i.why.is_empty())
-    {
+    for i in s.items.iter().filter(|i| i.met == Some(false) && i.shown) {
         add(
             MISSING_EVENT,
             &format!("requirement {} is not done: {}", i.n, i.why),
-            json!({"n": i.n, "requirement": i.text, "missing": i.why}),
+            json!({"n": i.n, "requirement": i.text, "missing": i.why, "show": i.show, "output": checks::tail(&i.output, OUTPUT_KEPT)}),
         )?;
     }
     for d in s.drift.iter().filter(|d| d.shown) {

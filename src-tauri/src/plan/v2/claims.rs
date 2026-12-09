@@ -577,8 +577,18 @@ pub struct Judged {
 }
 
 impl Judged {
+    /// Only hard evidence holds the step (step 45): a proof the runner ran and saw fail. A claim with no proof, or a
+    /// proof the runner cannot run or read, goes to the report as not verified.
     pub fn holds_the_step(&self) -> bool {
-        matches!(self.found, Found::NoProof | Found::Failed)
+        self.found == Found::Failed && !self.unrunnable()
+    }
+
+    /// Why a claim that neither passed nor holds the step was not verified, for the report.
+    pub fn not_verified_why(&self) -> String {
+        match self.found {
+            Found::NoProof => "no proof given".into(),
+            _ => self.why().to_string(),
+        }
     }
 
     /// The line sent back to the session (for a claim that holds the step) or kept as evidence.
@@ -618,15 +628,17 @@ impl Judged {
     /// True when its proof failed because the runner cannot run or read it (not because it ran and showed a fault).
     pub fn unrunnable(&self) -> bool {
         self.found == Found::Failed
-            && [CANNOT_RUN, CANNOT_READ, NO_RUNNABLE_CHECK]
+            && ([CANNOT_RUN, CANNOT_READ, NO_RUNNABLE_CHECK]
                 .iter()
                 .any(|p| self.detail.starts_with(p))
+                || first_line(&self.detail).ends_with(NOT_A_CHECK))
     }
 }
 
 const CANNOT_RUN: &str = "the runner cannot run it: ";
 const CANNOT_READ: &str = "the runner cannot read this proof: ";
 const NO_RUNNABLE_CHECK: &str = "this step has no check the runner can run";
+const NOT_A_CHECK: &str = " is not one of this step's checks";
 
 /// A claim as an earlier round of the same step in this run judged it (from the timeline).
 #[derive(Clone, Debug, PartialEq)]
@@ -833,7 +845,7 @@ pub fn judge(
                 // Not an id of this step's checks: its place in the step ("check 2" of three).
                 usize::try_from(id).ok().filter(|n| (1..=results.len()).contains(n)).map(|n| &results[n - 1])
             }) {
-                None => j(words, Found::Failed, format!("check {id} is not one of this step's checks")),
+                None => j(words, Found::Failed, format!("check {id}{NOT_A_CHECK}")),
                 Some((c, o)) => match o.ok {
                     Some(true) => j(words, Found::Proved, outcome_words(c, o)),
                     Some(false) => j(words, Found::Failed, format!("{}\n{}", outcome_words(c, o), o.output)),
@@ -872,116 +884,6 @@ pub fn judge(
         });
     }
     Ok(out)
-}
-
-/// The system line for the small model that reads whether each passing proof shows its whole claim.
-pub const COVER_SYSTEM: &str = "You read whether a proof's output shows the whole of a claim or only part of it. Answer with JSON only.";
-const LESS_THAN_CLAIM: &str = "the proof shows less than the claim: ";
-
-/// The passing proofs to read for coverage: proved by a proof that ran (not the held diff's quotes), and not found
-/// whole by an earlier round with the same proof. Indexes into `judged`.
-fn to_cover(judged: &[Judged], earlier: &[Earlier]) -> Vec<usize> {
-    judged
-        .iter()
-        .enumerate()
-        // The step's own checks are what such a claim is about (stage a ran them); a check named by its place in the
-        // step ("check 1") reads as another check to a model, so they are never asked (Mac live run, step 42).
-        .filter(|(_, j)| {
-            j.found == Found::Proved
-                && j.proof != "the held diff"
-                && !j.proof.starts_with("check ")
-                && j.proof != Proof::Checks(None).words()
-        })
-        .filter(|(_, j)| {
-            !earlier.iter().any(|e| {
-                e.found == "proved" && e.proof == j.proof && same_claim(&e.claim, &j.claim)
-            })
-        })
-        .map(|(i, _)| i)
-        .collect()
-}
-
-/// The question: for each passing proof, does what it showed prove the whole claim?
-pub fn cover_prompt(step: &Step, items: &[&Judged]) -> String {
-    let mut p = format!(
-        "A runner checked the claims a coding agent made about step {} (\"{}\"). Each proof below ran and passed. \
-         For each, read what the proof showed and say whether it shows the WHOLE claim, or only part of it: a total \
-         where the claim gives a split (\"10 and 20 lines\" proved by \"30 total\"), one heading where the claim is \
-         about a whole page, a match on formatting or a dump layout instead of the values claimed, one case where the \
-         claim says all. When only part is shown, name exactly what the output does not show. When unsure, whole.\n\
-         Answer with JSON only: {{\"proofs\": [{{\"n\": 1, \"whole\": true}}, {{\"n\": 2, \"whole\": false, \
-         \"missing\": \"what the output does not show\"}}]}}.\n\n",
-        step.number, step.title
-    );
-    for (i, j) in items.iter().enumerate() {
-        p.push_str(&format!(
-            "Proof {}:\n  claim: {}\n  proof: {}\n  it showed: {}\n",
-            i + 1,
-            j.claim,
-            j.proof,
-            checks::tail(j.detail.trim(), 800).replace('\n', "\n    ")
-        ));
-    }
-    p
-}
-
-/// The gaps the model named: (proof number, what the output does not show). None when the answer cannot be read.
-pub fn parse_cover(answer: &str) -> Option<Vec<(usize, String)>> {
-    let v = crate::plan::js::json_in(answer)?;
-    let a = v.get("proofs")?.as_array()?;
-    Some(
-        a.iter()
-            .filter(|p| p["whole"].as_bool() == Some(false))
-            .filter_map(|p| {
-                let n = p["n"].as_u64()? as usize;
-                let missing = p["missing"].as_str()?.trim().to_string();
-                (!missing.is_empty()).then_some((n, missing))
-            })
-            .collect(),
-    )
-}
-
-/// A passing proof the model says shows less than its claim fails, naming what it does not show.
-pub fn apply_cover(judged: &mut [Judged], asked: &[usize], gaps: &[(usize, String)]) {
-    for (n, missing) in gaps {
-        let Some(&i) = n.checked_sub(1).and_then(|k| asked.get(k)) else {
-            continue;
-        };
-        let j = &mut judged[i];
-        j.found = Found::Failed;
-        j.detail = format!(
-            "{LESS_THAN_CLAIM}{missing}; give a proof that shows all of it, or narrow the claim\n{}",
-            j.detail
-        );
-    }
-}
-
-/// Reads whether each passing proof shows its whole claim (one small-model question for the round). The model only
-/// names gaps: no answer, or one that cannot be read, leaves the proofs as passed. Returns who answered and the cost.
-pub fn cover(
-    env: &dyn RunEnv,
-    setup: &TurnSetup,
-    model: &str,
-    step: &Step,
-    judged: &mut [Judged],
-    earlier: &[Earlier],
-) -> (String, f64) {
-    let asked = to_cover(judged, earlier);
-    if asked.is_empty() {
-        return (String::new(), 0.0);
-    }
-    let items: Vec<&Judged> = asked.iter().map(|&i| &judged[i]).collect();
-    let q = cover_prompt(step, &items);
-    let title = format!("Runner: proof coverage, step {}", step.number);
-    match handover::ask_small(env, setup, model, COVER_SYSTEM, &title, &q) {
-        Ok((by, text, cost)) => {
-            if let Some(gaps) = parse_cover(&text) {
-                apply_cover(judged, &asked, &gaps);
-            }
-            (by, cost)
-        }
-        Err(e) => (e, 0.0),
-    }
 }
 
 /// Writes the audit into the run's timeline: the list (who listed it), then one line per claim.

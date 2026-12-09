@@ -41,6 +41,8 @@ pub const SETTING: &str = "runner_v2";
 
 /// The timeline line with the results of the plan's own Done-when checks at the end of a run.
 pub const PLAN_CHECKS_EVENT: &str = "plan_checks";
+/// The judge's verdict on a step (step 48).
+pub const JUDGE_VERDICT_EVENT: &str = "judge_verdict";
 /// The judge's last verdict on the plan (step 47a), once every step is done.
 pub const PLAN_VERDICT_EVENT: &str = "plan_verdict";
 /// A worker session the judge sent fixes to at the plan's end.
@@ -246,9 +248,16 @@ fn first_prompt(step: &Step, plan_file: &str) -> String {
 }
 
 fn fix_prompt(step: &Step, v: &Verdict) -> String {
+    let answer = if v.stage == Some("judge") {
+        " If you are sure the work is right as it is, you may answer this once instead: call step_ready again \
+         without changing anything, with your reasons in the summary; the judge reads them and keeps or withdraws \
+         the send-back."
+    } else {
+        ""
+    };
     format!(
         "The runner checked step {} and it is not done yet ({} failed). What failed:\n{}\n\nFix exactly this, then \
-         call step_ready again.",
+         call step_ready again.{answer}",
         step.number,
         v.stage.unwrap_or("a check"),
         v.failures
@@ -364,6 +373,8 @@ pub struct Runner<'a> {
     review_notes: Vec<String>,
     /// The case packet of the step being verified (`case::packet`), for every judge of that verification.
     case: String,
+    /// The last check's proved claims, each with what its proof showed (the spec review names coverage gaps in them).
+    proved: Vec<String>,
     /// The files as the run found them, for the whole run's diff at the plan's end.
     start_snap: Option<String>,
 }
@@ -407,6 +418,7 @@ impl<'a> Runner<'a> {
             audit_cost: 0.0,
             review_notes: Vec::new(),
             case: String::new(),
+            proved: Vec::new(),
             start_snap: None,
         })
     }
@@ -2338,6 +2350,7 @@ impl<'a> Runner<'a> {
         let mut v = Verdict::default();
         self.not_verified.clear();
         self.review_notes.clear();
+        self.proved.clear();
         // Step 44: every judge of this verification reads the same case first (one text, so the prompt cache serves
         // it after the first judge).
         self.case = self.case_of(step);
@@ -2347,11 +2360,15 @@ impl<'a> Runner<'a> {
             .stages(step, return_point, &mut env, &mut v)
             .and_then(|passed| match passed {
                 Some((results, changes)) => {
-                    self.claims_stage(step, last, &results, &changes, &mut env, &mut v)?;
-                    if v.stage.is_some() {
-                        return Ok(());
-                    }
-                    self.review_stages(step, &changes, &mut env, &mut v)
+                    // Step 48: the claims audit and the reviews are evidence; the plan's judge decides from them.
+                    let held =
+                        self.claims_stage(step, last, &results, &changes, &mut env, &mut v)?;
+                    let (stage, held) = if held.is_empty() {
+                        self.review_stages(step, &changes, &mut env, &mut v)?
+                    } else {
+                        (Some("claims"), held)
+                    };
+                    self.step_verdict(step, stage, held, &mut v)
                 }
                 None => Ok(()),
             });
@@ -2502,9 +2519,10 @@ impl<'a> Runner<'a> {
         Ok(Some((results, changes)))
     }
 
-    /// e. The claims audit (section 5e, 10b): the small model lists the claims, the runner runs each proof itself. A
-    /// checkable claim with no proof, or a failing proof, fails the stage, naming the claim; one only a person can
-    /// judge is kept as not verified for the report.
+    /// e. The claims audit (section 5e, 10b): the small model lists the claims, the runner runs each proof itself.
+    /// Answers the claims whose proof the runner ran and saw fail (hard evidence for the judge, `step_verdict`); a
+    /// claim with no proof, one whose proof the runner cannot run and one only a person can judge are kept as not
+    /// verified for the report.
     fn claims_stage(
         &mut self,
         step: &Step,
@@ -2513,7 +2531,7 @@ impl<'a> Runner<'a> {
         changes: &[Changed],
         env: &mut Env<'_>,
         v: &mut Verdict,
-    ) -> Res<()> {
+    ) -> Res<Vec<String>> {
         let (summary, given) =
             claims::ready_of(&self.db, &self.cfg.run_id, step.id)?.unwrap_or_default();
         let model = if self.cfg.claims_model.is_empty() {
@@ -2563,16 +2581,6 @@ impl<'a> Runner<'a> {
             Some(&reader),
         )?;
         claims::said_once(&mut judged, &earlier);
-        // A passing proof must show the whole claim (a total is no proof of a split).
-        let (_, cover_cost) = claims::cover(
-            self.env,
-            &self.cfg.setup,
-            &model,
-            step,
-            &mut judged,
-            &earlier,
-        );
-        self.audit_cost += cover_cost;
         for r in reader.take() {
             self.audit_cost += r.cost;
             self.line(
@@ -2596,20 +2604,31 @@ impl<'a> Runner<'a> {
             .map(claims::Judged::line)
             .collect();
         if !held.is_empty() {
-            v.stage = Some("claims");
-            v.failures.extend(held);
-            return Ok(());
+            return Ok(held);
         }
         if judged.is_empty() {
             v.evidence.push("claims: none made".into());
         }
+        // Step 45: a claim with no proof, or one the runner cannot run, never holds the step; the report says it was
+        // not verified and why.
         for j in &judged {
             v.evidence.push(j.line());
-            if j.found == claims::Found::NotVerified {
-                self.not_verified.push(format!("{} ({})", j.claim, j.why()));
+            if j.found == claims::Found::Proved {
+                self.proved.push(checks::hide(
+                    &format!(
+                        "claim \"{}\" (proof: {}) showed: {}",
+                        j.claim,
+                        j.proof,
+                        checks::tail(j.detail.trim(), 800)
+                    ),
+                    &self.cfg.vars,
+                ));
+            } else {
+                self.not_verified
+                    .push(format!("{} ({})", j.claim, j.not_verified_why()));
             }
         }
-        Ok(())
+        Ok(Vec::new())
     }
 
     /// The step's case for its judges (empty when it cannot be built: the judges are still asked, without it).
@@ -2619,16 +2638,16 @@ impl<'a> Runner<'a> {
             .unwrap_or_default()
     }
 
-    /// f. The spec review, then g. the quality review (sections 5f, 5g, 10b; `review.rs`). A requirement not met or a
-    /// drift the diff shows fails stage f; a critical finding the runner reproduced fails stage g; each names exactly
-    /// what. Everything else they find is kept for the report.
+    /// f. The spec review, then g. the quality review (sections 5f, 5g, 10b; `review.rs`). Answers what would hold
+    /// the step, with its stage, for the judge (`step_verdict`): a requirement not met whose gap a command the runner
+    /// ran showed (f), a critical finding the runner reproduced (g). Everything else they find is kept for the report.
     fn review_stages(
         &mut self,
         step: &Step,
         changes: &[Changed],
         env: &mut Env<'_>,
         v: &mut Verdict,
-    ) -> Res<()> {
+    ) -> Res<(Option<&'static str>, Vec<String>)> {
         let summary = claims::ready_of(&self.db, &self.cfg.run_id, step.id)?
             .map(|(s, _)| s)
             .unwrap_or_default();
@@ -2655,19 +2674,29 @@ impl<'a> Runner<'a> {
             &v.evidence,
         );
         work.case = self.case.clone();
+        work.claims = self.proved.clone();
         work.owner = handover::owner_words(&self.db, step)?
             .iter()
             .map(|w| checks::hide(w, &self.cfg.vars))
             .collect();
 
-        let spec = review::spec_review(self.env, &self.cfg.setup, &model, &brief, step, &work);
+        let spec = review::spec_review(
+            self.env,
+            &self.cfg.setup,
+            &model,
+            &self.db,
+            &self.cfg.root,
+            &brief,
+            step,
+            env,
+            &work,
+        )?;
         self.audit_cost += spec.cost;
         review::record_spec(&self.db, self.plan_id, &self.cfg.run_id, step, &spec)?;
         let held = spec.holds();
         if !held.is_empty() {
-            v.stage = Some("spec");
-            v.failures.extend(held);
-            return Ok(());
+            self.review_notes = spec.report();
+            return Ok((Some("spec"), held));
         }
         v.evidence.push(spec.summary());
         let mut notes = spec.report();
@@ -2686,14 +2715,146 @@ impl<'a> Runner<'a> {
         self.audit_cost += quality.cost;
         review::record_quality(&self.db, self.plan_id, &self.cfg.run_id, step, &quality)?;
         let held = quality.holds();
-        if !held.is_empty() {
-            v.stage = Some("quality");
-            v.failures.extend(held);
-            return Ok(());
-        }
-        v.evidence.push(quality.summary());
         notes.extend(quality.report());
         self.review_notes = notes;
+        if !held.is_empty() {
+            return Ok((Some("quality"), held));
+        }
+        v.evidence.push(quality.summary());
+        Ok((None, Vec::new()))
+    }
+
+    /// The step's verdict comes from the plan's judge (step 48). The step's checks, red proof, secret scan, static
+    /// checks and whole project held mechanically before this (facts); what the claims audit and the reviews found
+    /// is evidence: what would hold the step (a proof the runner saw fail, a gap a command showed, a reproduced bug)
+    /// and what is only for the report. Nothing found: the judge is only told (no question). The judge decides done
+    /// (what would hold goes to the report as let pass), send back (naming what it rests on) or report; no answer
+    /// from it, or a question only the owner can answer, leaves the mechanical rule: only hard evidence holds.
+    fn step_verdict(
+        &mut self,
+        step: &Step,
+        stage: Option<&'static str>,
+        held: Vec<String>,
+        v: &mut Verdict,
+    ) -> Res<()> {
+        let run_id = self.cfg.run_id.clone();
+        let soft: Vec<String> = self
+            .not_verified
+            .iter()
+            .map(|n| format!("not verified: {n}"))
+            .chain(self.review_notes.iter().cloned())
+            .collect();
+        if held.is_empty() && soft.is_empty() {
+            runjudge::note(
+                &self.db,
+                self.plan_id,
+                Some(&run_id),
+                Some(step.id),
+                "event",
+                &format!(
+                    "step {}: every check, proof and review passed; nothing was left to decide",
+                    step.number
+                ),
+            )?;
+            return Ok(());
+        }
+        let summary = claims::ready_of(&self.db, &run_id, step.id)?
+            .map(|(s, _)| s)
+            .unwrap_or_default();
+        let list = |xs: &[String]| -> String {
+            if xs.is_empty() {
+                "(none)\n".into()
+            } else {
+                xs.iter()
+                    .map(|x| format!("- {}\n", x.trim().replace('\n', "\n    ")))
+                    .collect()
+            }
+        };
+        let evidence = checks::hide(
+            &format!(
+                "The agent's step_ready summary:\n{}\n\nWhat passed (facts the runner ran):\n{}\nWhat would hold \
+                 the step (a proof the runner saw fail, a gap a command showed, a bug the runner reproduced):\n{}\n\
+                 Found, with nothing that fails (for the report unless you decide otherwise):\n{}",
+                summary.trim(),
+                list(&v.evidence),
+                list(&held),
+                list(&soft)
+            ),
+            &self.cfg.vars,
+        );
+        let question = format!(
+            "The step's agent says step {} is done. Its checks, red proof, secret scan, static checks and the whole \
+             project passed. Decide from the evidence whether the step is done: \"decided\" (done), \"send_back\" \
+             (what the agent must change, and the output, file and line or failed proof it rests on), or \"report\" \
+             (done, with a line for the owner's report). An opinion with nothing that fails never sends the step \
+             back. When the agent answered an earlier send-back of yours with its reasons, keep it or withdraw it.",
+            step.number
+        );
+        let asked = self.judge().ask(
+            Some(&run_id),
+            Some(step),
+            "step_verdict",
+            &question,
+            &evidence,
+        );
+        let mechanical = |v: &mut Verdict, held: &[String]| {
+            if !held.is_empty() {
+                v.stage = stage;
+                v.failures.extend(held.iter().cloned());
+            }
+        };
+        let a = match asked {
+            Ok(a) => a,
+            Err(e) => {
+                self.line(
+                    Some(step.id),
+                    JUDGE_VERDICT_EVENT,
+                    &format!(
+                        "step {}: no judge answered ({e}); only hard evidence holds the step",
+                        step.number
+                    ),
+                    json!({"given": false, "held": held}),
+                )?;
+                mechanical(v, &held);
+                return Ok(());
+            }
+        };
+        self.audit_cost += a.cost;
+        let let_pass = |why: &str, notes: &mut Vec<String>| {
+            for h in &held {
+                notes.push(format!(
+                    "the judge let this pass: {} ({why})",
+                    h.lines().next().unwrap_or("").trim()
+                ));
+            }
+        };
+        match &a.verdict {
+            runjudge::Verdict::Decided { answer, why, .. } => {
+                let why = if why.is_empty() { answer } else { why };
+                let_pass(why, &mut self.review_notes);
+            }
+            runjudge::Verdict::Report { line } => {
+                let_pass(line, &mut self.review_notes);
+                self.review_notes.push(format!("the judge: {line}"));
+            }
+            runjudge::Verdict::SendBack { what, rests_on } => {
+                v.stage = Some("judge");
+                v.failures.push(format!(
+                    "the judge sends it back: {what} (rests on: {rests_on})"
+                ));
+            }
+            runjudge::Verdict::AskOwner { problem, .. } => {
+                self.review_notes
+                    .push(format!("the judge would ask you: {problem}"));
+                mechanical(v, &held);
+            }
+        }
+        self.line(
+            Some(step.id),
+            JUDGE_VERDICT_EVENT,
+            &format!("step {}: {}", step.number, a.verdict.line()),
+            json!({"given": true, "verdict": a.verdict.kind(), "by": a.by, "cost": a.cost, "held": held, "entry": a.entry}),
+        )?;
         Ok(())
     }
 }

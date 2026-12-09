@@ -685,3 +685,321 @@ mod plan_end {
         assert!(events(&w, PLAN_VERDICT_EVENT).is_empty());
     }
 }
+
+/// Step 48: the step's verdict comes from the plan's judge; what the audit and reviews found is its evidence.
+mod step_verdict {
+    use super::*;
+    use crate::plan::turn::Controls;
+    use crate::plan::v2::db::{NewStep, Status};
+    use crate::plan::v2::run::{JUDGE_VERDICT_EVENT, RunConfig, RunReport, run_plan};
+    use crate::plan::v2::tools::RunTools;
+    use std::path::Path;
+
+    const RUN: &str = "run-verdict-1";
+    const ASKED: &str = "QUESTION (step_verdict)";
+
+    struct W {
+        _dir: tempfile::TempDir,
+        root: PathBuf,
+        db: Db,
+        plan: i64,
+        step: i64,
+        env: FakeEnv,
+    }
+
+    fn w() -> W {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("README.txt"), "A test project.\n").unwrap();
+        let db = Db::open_in_memory().unwrap();
+        let plan = db::plan_open(&db, "p1", "PLAN.md", "Test plan").unwrap().id;
+        let s = db::step_add(
+            &db,
+            plan,
+            &NewStep {
+                number: "1".into(),
+                title: "Test step 1".into(),
+                goal: "write 1.txt".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        db::check_add(
+            &db,
+            plan,
+            Some(s.id),
+            "file",
+            &json!({"path": "1.txt", "contains": "one"}),
+        )
+        .unwrap();
+        W {
+            _dir: dir,
+            root,
+            db,
+            plan,
+            step: s.id,
+            env: FakeEnv::new(),
+        }
+    }
+
+    /// Read-only turns go to `judge` (the judge and the reviewers, told apart by their prompts); the step's agent
+    /// writes 1.txt and calls step_ready with what `ready` gives for its turn and prompt (summary, claims).
+    fn script(
+        w: &W,
+        judge: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+        ready: impl Fn(u32, &str, &Path) -> (String, Value) + Send + Sync + 'static,
+    ) {
+        let (db, root, plan) = (w.db.clone(), w.root.clone(), w.plan);
+        w.env.set_agent(move |call| {
+            if call.mode == "plan" {
+                return AgentReply {
+                    cost: Some(0.01),
+                    result: judge(call.prompt),
+                    ..Default::default()
+                };
+            }
+            let step = db::steps(&db, plan)
+                .unwrap()
+                .into_iter()
+                .find(|s| s.status == Status::Working)
+                .unwrap();
+            std::fs::write(root.join("1.txt"), "one\n").unwrap();
+            let (summary, claims) = ready(call.turn, call.prompt, &root);
+            let t = RunTools::new(db.clone(), &root, RUN, step.id, call.session_id).unwrap();
+            t.run_tool("step_ready", &json!({"summary": summary, "claims": claims}))
+                .unwrap();
+            AgentReply {
+                result: Some("Done.".into()),
+                ..Default::default()
+            }
+        });
+    }
+
+    fn run(w: &W) -> RunReport {
+        let mut cfg = RunConfig::new(
+            &w.root,
+            &w.root.join(".data/jagnar.db"),
+            Path::new("/bin/jagnar"),
+            RUN,
+            "test-model",
+        );
+        cfg.judge_model = "judge-big".into();
+        run_plan(
+            &w.db,
+            w.plan,
+            cfg,
+            &w.env,
+            &Controls::default(),
+            &mut |_| {},
+        )
+        .unwrap()
+    }
+
+    fn outcomes(w: &W) -> Vec<String> {
+        db::attempts(&w.db, w.step)
+            .unwrap()
+            .into_iter()
+            .map(|a| a.outcome)
+            .collect()
+    }
+
+    fn verdicts(w: &W) -> Vec<Value> {
+        db::timeline_of_run(&w.db, RUN)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.event == JUDGE_VERDICT_EVENT)
+            .map(|e| e.data)
+            .collect()
+    }
+
+    fn findings(r: &RunReport) -> Vec<String> {
+        r.review_findings.iter().map(|(_, f)| f.clone()).collect()
+    }
+
+    fn failing_proof() -> Value {
+        json!([{"claim": "1.txt says one", "proof": "check"}, {"claim": "2.txt is there", "proof": "test -f 2.txt"}])
+    }
+
+    #[test]
+    fn decided_lets_a_failing_proof_pass_to_the_report() {
+        let w = w();
+        script(
+            &w,
+            |p| {
+                p.contains(ASKED).then(|| {
+                    json!({"verdict": "decided", "answer": "done", "why": "2.txt belongs to step 2",
+                           "rests_on": "the plan's steps"})
+                    .to_string()
+                })
+            },
+            |_, _, _| ("wrote 1.txt".into(), failing_proof()),
+        );
+        let r = run(&w);
+        assert_eq!(r.done, vec!["1"], "{r:?}");
+        assert_eq!(outcomes(&w), vec!["done"]);
+        let v = verdicts(&w);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert_eq!(v[0]["verdict"], "decided");
+        assert_eq!(v[0]["by"], "judge-big");
+        assert!(
+            v[0]["held"][0]
+                .as_str()
+                .unwrap()
+                .starts_with("claim \"2.txt is there\": its proof"),
+            "{v:?}"
+        );
+        // The judge read what would hold the step, with the proof's failure.
+        let asked: Vec<String> = w
+            .env
+            .requests()
+            .into_iter()
+            .filter(|r| r.prompt.contains(ASKED))
+            .map(|r| r.prompt)
+            .collect();
+        assert_eq!(asked.len(), 1);
+        let q = &asked[0];
+        let held_at = q.find("What would hold the step").unwrap();
+        assert!(q[held_at..].contains("claim \"2.txt is there\""), "{q}");
+        assert!(q.contains("wrote 1.txt"), "{q}");
+        let f = findings(&r);
+        assert!(
+            f.iter().any(
+                |x| x.starts_with("the judge let this pass: claim \"2.txt is there\"")
+                    && x.ends_with("(2.txt belongs to step 2)")
+            ),
+            "{f:?}"
+        );
+    }
+
+    #[test]
+    fn a_send_back_names_its_evidence_and_a_justified_answer_withdraws_it() {
+        let w = w();
+        script(
+            &w,
+            |p| {
+                if !p.contains(ASKED) {
+                    return None;
+                }
+                Some(
+                    if p.contains("No change: the docs are not part of this step") {
+                        json!({"verdict": "decided", "answer": "done", "why": "the agent's reason holds: docs are step 3"})
+                    } else {
+                        json!({"verdict": "send_back", "what": "prove that the docs are updated",
+                               "rests_on": "the claim has no proof"})
+                    }
+                    .to_string(),
+                )
+            },
+            |turn, prompt, _| {
+                if turn == 1 {
+                    return (
+                        "wrote 1.txt and the docs".into(),
+                        json!([{"claim": "1.txt says one", "proof": "check"}, {"claim": "the docs are updated"}]),
+                    );
+                }
+                assert!(
+                    prompt.contains("the judge sends it back: prove that the docs are updated (rests on: the claim has no proof)"),
+                    "{prompt}"
+                );
+                assert!(
+                    prompt.contains("you may answer this once instead"),
+                    "{prompt}"
+                );
+                (
+                    "No change: the docs are not part of this step; step 3 writes them".into(),
+                    json!([{"claim": "1.txt says one", "proof": "check"}]),
+                )
+            },
+        );
+        let r = run(&w);
+        assert_eq!(r.done, vec!["1"], "{r:?}");
+        assert_eq!(outcomes(&w), vec!["not_yet", "done"]);
+        let kinds: Vec<Value> = verdicts(&w)
+            .into_iter()
+            .map(|v| v["verdict"].clone())
+            .collect();
+        assert_eq!(kinds, vec![json!("send_back"), json!("decided")]);
+        let not_yet: Vec<Value> = db::timeline_of_run(&w.db, RUN)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.event == "not_yet")
+            .map(|e| e.data)
+            .collect();
+        assert_eq!(not_yet[0]["stage"], "judge");
+    }
+
+    #[test]
+    fn an_opinion_only_unmet_requirement_goes_to_the_report_when_the_judge_says_so() {
+        let w = w();
+        script(
+            &w,
+            |p| {
+                if p.contains("item by item") {
+                    return Some(
+                        json!({"requirements": [{"n": 1, "met": false, "missing": "no comment says what 1.txt is for"}]})
+                            .to_string(),
+                    );
+                }
+                p.contains(ASKED).then(|| {
+                    assert!(
+                        p.contains("may not be done: no comment says what 1.txt is for"),
+                        "{p}"
+                    );
+                    json!({"verdict": "report", "line": "a comment on 1.txt can follow later"})
+                        .to_string()
+                })
+            },
+            |_, _, _| {
+                (
+                    "wrote 1.txt".into(),
+                    json!([{"claim": "1.txt says one", "proof": "check"}]),
+                )
+            },
+        );
+        let r = run(&w);
+        assert_eq!(r.done, vec!["1"], "{r:?}");
+        assert_eq!(outcomes(&w), vec!["done"]);
+        let f = findings(&r);
+        assert!(
+            f.iter()
+                .any(|x| x == "the judge: a comment on 1.txt can follow later"),
+            "{f:?}"
+        );
+        assert!(
+            f.iter()
+                .any(|x| x.contains("may not be done: no comment says")),
+            "{f:?}"
+        );
+    }
+
+    #[test]
+    fn with_no_answer_from_the_judge_only_hard_evidence_holds() {
+        let w = w();
+        script(
+            &w,
+            |_| None,
+            |turn, prompt, root| {
+                if turn > 1 {
+                    assert!(
+                        prompt.contains("claim \"2.txt is there\": its proof"),
+                        "{prompt}"
+                    );
+                    std::fs::write(root.join("2.txt"), "two\n").unwrap();
+                }
+                ("wrote 1.txt".into(), failing_proof())
+            },
+        );
+        let r = run(&w);
+        assert_eq!(r.done, vec!["1"], "{r:?}");
+        assert_eq!(outcomes(&w), vec!["not_yet", "done"]);
+        let v = verdicts(&w);
+        assert_eq!(v[0]["given"], json!(false), "{v:?}");
+        let not_yet: Vec<Value> = db::timeline_of_run(&w.db, RUN)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.event == "not_yet")
+            .map(|e| e.data)
+            .collect();
+        assert_eq!(not_yet[0]["stage"], "claims");
+    }
+}

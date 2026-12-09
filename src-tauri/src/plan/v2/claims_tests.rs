@@ -484,7 +484,10 @@ fn each_proof_is_run_and_decides() {
         "{}",
         j[5].detail
     );
-    assert!(j.iter().filter(|x| x.holds_the_step()).count() == 3);
+    // Step 48: only the proofs that ran and failed hold the step; "check 999" is no check of this step, a proof the
+    // runner cannot run, which goes to the judge as not verified.
+    assert!(j.iter().filter(|x| x.holds_the_step()).count() == 2);
+    assert!(j[2].unrunnable() && !j[2].holds_the_step());
     // Saved: the same probe passes now.
     save_region(&w.root);
     let j = judged(&w, &s, &g[5..6], &listed(&g[5..6], Some(true)));
@@ -492,7 +495,7 @@ fn each_proof_is_run_and_decides() {
 }
 
 #[test]
-fn a_claim_with_no_proof_holds_when_checkable_and_is_not_verified_when_not() {
+fn a_claim_with_no_proof_is_for_the_judge_and_never_holds_the_step_by_itself() {
     let w = world();
     let s = add_step(&w);
     std::fs::write(w.root.join("1.txt"), "done\n").unwrap();
@@ -502,7 +505,9 @@ fn a_claim_with_no_proof_holds_when_checkable_and_is_not_verified_when_not() {
     }];
     let j = judged(&w, &s, &g, &listed(&g, Some(true)));
     assert_eq!(j[0].found, Found::NoProof);
-    assert!(j[0].holds_the_step());
+    // Step 48: a missing proof is an opinion's matter; the judge decides, it does not hold the step mechanically.
+    assert!(!j[0].holds_the_step());
+    assert_eq!(j[0].not_verified_why(), "no proof given");
     assert!(
         j[0].line()
             .starts_with("claim \"the build was released\" has no proof"),
@@ -621,6 +626,21 @@ fn a_proof_goes_through_the_steps_gate() {
 
 /// The model's list for the audits below: the agent's claims by their numbers, plus what it reads in the last
 /// message ("released the build" is a claim the agent did not list; "reads well" only a person can judge).
+/// The run judge's step verdict (step 48): sends back a claim with no proof that can be checked, else decides the
+/// step is done. Other read-only questions get the model's claim list.
+fn judge_or_list(prompt: &str) -> Option<String> {
+    if !prompt.contains("Decide from the evidence whether the step is done") {
+        return model_list(prompt);
+    }
+    let answer = if prompt.contains("not verified: the build was released (no proof given)") {
+        json!({"verdict": "send_back", "what": "give a proof that the build was released",
+               "rests_on": "the claim has no proof, and a release can be checked"})
+    } else {
+        json!({"verdict": "decided", "answer": "done", "why": "every checkable claim is proved"})
+    };
+    Some(answer.to_string())
+}
+
 fn model_list(prompt: &str) -> Option<String> {
     let mut claims = Vec::new();
     for line in prompt.lines() {
@@ -721,7 +741,8 @@ fn v4_a_checkable_claim_with_no_proof_is_not_done_and_one_only_a_person_can_judg
 {
     let w = world();
     let s = add_step(&w);
-    script(&w, model_list, |call, root, t| {
+    // Step 48: the judge reads the proofless claim and sends it back; once proved, it lets the step be done.
+    script(&w, judge_or_list, |call, root, t| {
         std::fs::write(root.join("1.txt"), "done\n").unwrap();
         let mut claims = vec![
             json!({"claim": "1.txt says done", "proof": "check"}),
@@ -731,7 +752,7 @@ fn v4_a_checkable_claim_with_no_proof_is_not_done_and_one_only_a_person_can_judg
             // Told exactly which claim lacks proof: it proves it.
             assert!(
                 call.prompt
-                    .contains("claim \"the build was released\" has no proof"),
+                    .contains("the judge sends it back: give a proof that the build was released"),
                 "{}",
                 call.prompt
             );
@@ -873,8 +894,18 @@ fn only_a_claim_about_the_result_needs_its_proof() {
     std::fs::write(w.root.join("1.txt"), "done\n").unwrap();
     let listed = merge(&[], &found);
     let j = judged(&w, &s, &[], &listed);
-    let holds: Vec<bool> = j.iter().map(|x| x.holds_the_step()).collect();
-    assert_eq!(holds, vec![true, false, false, true], "{j:?}");
+    let found: Vec<Found> = j.iter().map(|x| x.found).collect();
+    assert_eq!(
+        found,
+        vec![
+            Found::NoProof,
+            Found::NotVerified,
+            Found::NotVerified,
+            Found::NoProof
+        ],
+        "{j:?}"
+    );
+    assert!(j.iter().all(|x| !x.holds_the_step()), "{j:?}");
     assert!(
         j[1].detail.contains("about the diff itself"),
         "{}",
@@ -1096,9 +1127,10 @@ fn a_diff_claim_quoting_the_held_diff_is_proved_by_it() {
 }
 
 /// Linux pass retro (step 38): the same unrunnable proof was sent back again after the runner had named the cause.
-/// Said once, it is kept as not verified the next round; a proof that ran and failed still holds every round.
+/// Step 48: it never holds the step by itself (the judge reads it); named once, it is kept as not verified the next
+/// round. A proof that ran and failed holds every round.
 #[test]
-fn an_unrunnable_proof_is_sent_back_once() {
+fn an_unrunnable_proof_never_holds_and_is_named_once() {
     let w = world();
     let s = db::step_add(
         &w.db,
@@ -1130,7 +1162,7 @@ fn an_unrunnable_proof_is_sent_back_once() {
     let mut j1 = judged(&w, &s, &g, &l);
     assert!(j1[0].unrunnable() && !j1[1].unrunnable(), "{j1:?}");
     said_once(&mut j1, &earlier(&w.db, RUN, s.id).unwrap());
-    assert!(j1[0].holds_the_step() && j1[1].holds_the_step());
+    assert!(!j1[0].holds_the_step() && j1[1].holds_the_step(), "{j1:?}");
     record(&w.db, w.plan, RUN, &s, &listing(l.clone()), &j1).unwrap();
     let mut j2 = judged(&w, &s, &g, &l);
     said_once(&mut j2, &earlier(&w.db, RUN, s.id).unwrap());
@@ -1149,88 +1181,8 @@ fn an_unrunnable_proof_is_sent_back_once() {
     );
 }
 
-fn proved(claim: &str, proof: &str, detail: &str) -> Judged {
-    Judged {
-        claim: claim.into(),
-        proof: proof.into(),
-        found: Found::Proved,
-        detail: detail.into(),
-        about: About::Result,
-        checkable: Some(true),
-    }
-}
-
-/// Linux pass retro (step 39): proofs that proved less than the claim were taken (a total of 30 lines for a 10/20
-/// split, a heading for a whole page). The model names the gap; the claim fails with it. No gap named, or no answer
-/// that can be read: the proof stands.
-#[test]
-fn a_proof_that_shows_less_than_its_claim_fails_with_the_gap() {
-    let w = world();
-    let s = add_step(&w);
-    let mut j = vec![
-        proved(
-            "a.txt has 10 lines and b.txt 20",
-            "command `cat a.txt b.txt | wc -l`",
-            "30",
-        ),
-        proved("1.txt says done", "command `cat 1.txt`", "done"),
-        proved(
-            "the README is kept",
-            "the held diff",
-            "the held diff shows `x`",
-        ),
-        // Mac live run (step 42): "Check 1 passed" proved by check 73 (the step's first) was failed by the model as
-        // "a different check". The step's own checks are never asked.
-        proved(
-            "Check 1 passed",
-            "check 73",
-            "check 73 (file `a.txt` contains \"two\") passed",
-        ),
-        proved("all checks pass", "the step's checks", "passed"),
-    ];
-    let asked = to_cover(&j, &[]);
-    assert_eq!(
-        asked,
-        vec![0, 1],
-        "the held diff's quotes and the step's own checks are not read again"
-    );
-    let items: Vec<&Judged> = asked.iter().map(|&i| &j[i]).collect();
-    let q = cover_prompt(&s, &items);
-    assert!(q.contains("Proof 1:\n  claim: a.txt has 10 lines and b.txt 20\n  proof: command `cat a.txt b.txt | wc -l`\n  it showed: 30"), "{q}");
-    let answer = r#"{"proofs": [{"n": 1, "whole": false, "missing": "the count of each file; 30 is only the total"}, {"n": 2, "whole": true}, {"n": 3, "whole": false}]}"#;
-    let gaps = parse_cover(answer).unwrap();
-    assert_eq!(
-        gaps,
-        vec![(
-            1,
-            "the count of each file; 30 is only the total".to_string()
-        )]
-    );
-    apply_cover(&mut j, &asked, &gaps);
-    assert_eq!(j[0].found, Found::Failed);
-    assert!(
-        j[0].line()
-            .contains("failed: the proof shows less than the claim: the count of each file"),
-        "{}",
-        j[0].line()
-    );
-    assert_eq!(j[1].found, Found::Proved);
-    assert!(parse_cover("not json").is_none());
-    // Found whole in an earlier round with the same proof: not asked again.
-    let e = vec![Earlier {
-        claim: "1.txt says done".into(),
-        proof: "command `cat 1.txt`".into(),
-        found: "proved".into(),
-        detail: String::new(),
-        about: Some(About::Result),
-        checkable: Some(true),
-    }];
-    let j = vec![proved("1.txt says done", "command `cat 1.txt`", "done")];
-    assert!(to_cover(&j, &e).is_empty());
-}
-
-/// Step 39 in a run: the first round's total is named as less than the split claimed; the agent gives a proof per
-/// file and the step is done.
+/// Step 39 in a run, step 48: the spec reviewer names the total as less than the split claimed; the judge sends the
+/// step back on that gap; the agent gives a proof per file and the step is done.
 #[test]
 fn v39_a_partial_proof_sends_the_step_back_with_the_gap() {
     let w = world();
@@ -1238,14 +1190,23 @@ fn v39_a_partial_proof_sends_the_step_back_with_the_gap() {
     script(
         &w,
         |prompt| {
-            if prompt.contains("shows the WHOLE claim") {
-                let partial = prompt.contains("cat a.txt b.txt | wc -l");
-                return Some(if partial {
-                    json!({"proofs": [{"n": 1, "whole": false, "missing": "each file's count"}]})
-                        .to_string()
+            if prompt.contains("item by item") {
+                let gaps = if prompt.contains("cat a.txt b.txt | wc -l") {
+                    json!([{"claim": "a.txt has 1 line and b.txt 2", "missing": "each file's count"}])
                 } else {
-                    json!({"proofs": [{"n": 1, "whole": true}]}).to_string()
-                });
+                    json!([])
+                };
+                return Some(json!({"requirements": [{"n": 1, "met": true, "why": "1.txt is written"}], "gaps": gaps}).to_string());
+            }
+            if prompt.contains("Decide from the evidence whether the step is done") {
+                let partial = prompt.contains("the proof shows less than the claim");
+                return Some(if partial {
+                    json!({"verdict": "send_back", "what": "give each file's count",
+                           "rests_on": "the spec review: the proof shows only the total"})
+                } else {
+                    json!({"verdict": "decided", "answer": "done", "why": "each count is proved"})
+                }
+                .to_string());
             }
             model_list(prompt)
         },
@@ -1255,8 +1216,9 @@ fn v39_a_partial_proof_sends_the_step_back_with_the_gap() {
             std::fs::write(root.join("b.txt"), "1\n2\n").unwrap();
             let proof = if call.turn > 1 {
                 assert!(
-                    call.prompt
-                        .contains("the proof shows less than the claim: each file's count"),
+                    call.prompt.contains(
+                        "the judge sends it back: give each file's count (rests on: the spec review"
+                    ),
                     "{}",
                     call.prompt
                 );
@@ -1283,7 +1245,11 @@ fn v39_a_partial_proof_sends_the_step_back_with_the_gap() {
         .map(|a| a.outcome)
         .collect();
     assert_eq!(outcomes, vec!["not_yet", "done"]);
-    let failed = events(&w, FAILED_EVENT);
-    assert_eq!(failed.len(), 1, "{failed:?}");
-    assert_eq!(failed[0].data["claim"], "a.txt has 1 line and b.txt 2");
+    // No proof failed: the gap came from the spec reviewer and the send-back from the judge.
+    assert!(events(&w, FAILED_EVENT).is_empty());
+    let verdicts: Vec<String> = events(&w, crate::plan::v2::run::JUDGE_VERDICT_EVENT)
+        .iter()
+        .map(|e| e.data["verdict"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(verdicts[0], "send_back", "{verdicts:?}");
 }

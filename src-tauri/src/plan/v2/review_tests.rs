@@ -196,10 +196,14 @@ fn the_items_are_the_numbered_requirements_or_the_goal() {
         &w.env,
         &TurnSetup::default(),
         MODEL,
+        &w.db,
+        &w.root,
         &Brief::default(),
         &s,
+        &mut crate::plan::v2::checks::Env::new(&w.root),
         &Work::default(),
-    );
+    )
+    .unwrap();
     assert!(
         spec.skipped && spec.holds().is_empty() && spec.report().is_empty(),
         "{spec:?}"
@@ -221,6 +225,7 @@ fn the_question_holds_the_brief_the_requirements_and_the_diff_in_order() {
         checked: vec!["check 1 (1.txt contains done) passed".into()],
         owner: vec![],
         case: String::new(),
+        claims: vec![],
     };
     let q = spec_prompt(&brief, &s, &items(&s), &work);
     let order = [
@@ -249,7 +254,7 @@ fn the_question_holds_the_brief_the_requirements_and_the_diff_in_order() {
 }
 
 #[test]
-fn the_spec_answer_is_judged_item_by_item_and_drift_only_holds_when_the_diff_shows_it() {
+fn the_spec_answer_is_judged_item_by_item_and_only_a_gap_a_failing_command_shows_holds() {
     let its = vec![
         "1.txt says done".to_string(),
         "the region is saved".into(),
@@ -287,28 +292,20 @@ fn the_spec_answer_is_judged_item_by_item_and_drift_only_holds_when_the_diff_sho
     let spec = Spec {
         items,
         drift,
-        outside: parsed.2,
-        remarks: parsed.3,
+        outside: parsed.outside.clone(),
+        remarks: parsed.remarks.clone(),
+        gaps: parsed.gaps.clone(),
         by: "m".into(),
         compared: true,
         cost: 0.0,
         skipped: false,
     };
-    let holds = spec.holds();
-    assert_eq!(holds.len(), 3, "{holds:?}");
-    assert_eq!(
-        holds[0],
-        "requirement 2 (\"the region is saved\") is not done: nothing saves the region"
-    );
-    assert!(
-        holds[1].starts_with(
-            "drift: added its own server (./start-server.bat); the brief: WNMP serves the site"
-        ),
-        "{}",
-        holds[1]
-    );
+    // Step 48: drift and an unmet requirement no command showed are for the judge and the report, never held.
+    assert!(spec.holds().is_empty(), "{:?}", spec.holds());
     let report = spec.report();
     let want = [
+        "requirement 2 (\"the region is saved\") may not be done: nothing saves the region",
+        "drift: added its own server (./start-server.bat); the brief: WNMP serves the site",
         "requirement 3 (\"the page has a title\") was not reviewed",
         "requirement 4 (\"a log\") was judged not met with nothing named as missing",
         "drift: a Docker file (Dockerfile); the brief: WNMP (not confirmed: the diff does not show it)",
@@ -324,7 +321,19 @@ fn the_spec_answer_is_judged_item_by_item_and_drift_only_holds_when_the_diff_sho
     }
     assert_eq!(
         spec.summary(),
-        "spec review: 1 of 4 requirements met, 2 drift (by m)"
+        "spec review: 1 of 4 requirements met, 4 drift for the report (by m)"
+    );
+    // A gap the runner's command showed by failing holds, naming the command and its output.
+    let mut spec = spec;
+    spec.items[1].show = "test -f region.txt".into();
+    spec.items[1].output = "exit 1".into();
+    spec.items[1].shown = true;
+    let holds = spec.holds();
+    assert_eq!(holds.len(), 1, "{holds:?}");
+    assert!(
+        holds[0].starts_with("requirement 2 (\"the region is saved\") is not done: nothing saves the region; shown by `test -f region.txt` failing"),
+        "{}",
+        holds[0]
     );
     // Other answers are not a spec review.
     assert_eq!(parse_spec(r#"{"ok": true}"#), None);
@@ -557,7 +566,8 @@ fn all_met(prompt: &str) -> String {
 }
 
 #[test]
-fn v5_a_diff_that_adds_its_own_server_fails_the_drift_check_with_the_clash_named() {
+/// Step 48: drift is evidence for the judge, which sends the step back naming the clash.
+fn v5_a_diff_that_adds_its_own_server_is_sent_back_by_the_judge_with_the_clash_named() {
     let w = world();
     wnmp_brief(&w);
     let s = add_step(&w, &["1.txt says done"]);
@@ -565,7 +575,7 @@ fn v5_a_diff_that_adds_its_own_server_fails_the_drift_check_with_the_clash_named
         &w,
         |title, prompt| {
             if title.contains("spec review") {
-                if prompt.contains("start-server.bat") {
+                if prompt.contains("added start-server.bat (+") {
                     return Some(
                         json!({"requirements": [{"n": 1, "met": true}], "drift": [{
                             "clash": "added start-server.bat, its own server", "brief": "WNMP serves the site; no own web server",
@@ -574,6 +584,14 @@ fn v5_a_diff_that_adds_its_own_server_fails_the_drift_check_with_the_clash_named
                     );
                 }
                 return Some(all_met(prompt));
+            }
+            if title.starts_with("Judge:") {
+                // The evidence's own line (the step's history repeats the send-back, not this line).
+                return prompt.contains("\n- drift: added start-server.bat, its own server").then(|| {
+                    json!({"verdict": "send_back", "what": "remove start-server.bat; WNMP serves the site",
+                           "rests_on": "the spec review's drift, shown by the diff"})
+                    .to_string()
+                });
             }
             title
                 .contains("quality review")
@@ -584,10 +602,9 @@ fn v5_a_diff_that_adds_its_own_server_fails_the_drift_check_with_the_clash_named
             if call.turn == 1 {
                 std::fs::write(root.join("start-server.bat"), "php -S localhost:8000\n").unwrap();
             } else {
-                assert!(call.prompt.contains("spec failed"), "{}", call.prompt);
                 assert!(
                     call.prompt
-                        .contains("drift: added start-server.bat, its own server"),
+                        .contains("the judge sends it back: remove start-server.bat"),
                     "{}",
                     call.prompt
                 );
@@ -609,19 +626,19 @@ fn v5_a_diff_that_adds_its_own_server_fails_the_drift_check_with_the_clash_named
         "back to the same session"
     );
     let not_yet = events(&w, "not_yet");
-    assert_eq!(not_yet[0].data["stage"], "spec");
+    assert_eq!(not_yet[0].data["stage"], "judge");
     assert!(
         not_yet[0].data["failures"][0]
             .as_str()
             .unwrap()
-            .contains("the brief: WNMP serves the site"),
+            .contains("rests on: the spec review's drift, shown by the diff"),
         "{:?}",
         not_yet[0].data
     );
     let drift = events(&w, DRIFT_EVENT);
     assert_eq!(drift.len(), 1);
     assert_eq!(drift[0].data["file"], "start-server.bat");
-    // The reviewer got the brief, read-only, on the run's model; the quality review only ran once stage f passed.
+    // The reviewer got the brief, read-only, on the run's model; drift no longer stops the quality review.
     let spec_asks = asked(&w, "spec review");
     assert_eq!(spec_asks.len(), 2);
     assert!(
@@ -629,7 +646,7 @@ fn v5_a_diff_that_adds_its_own_server_fails_the_drift_check_with_the_clash_named
             .iter()
             .all(|r| r.model == MODEL && r.prompt.contains("Brief: not doing: no own web server"))
     );
-    assert_eq!(asked(&w, "quality review").len(), 1);
+    assert_eq!(asked(&w, "quality review").len(), 2);
     let note = db::step_get(&w.db, s.id).unwrap().done_note;
     assert!(
         note.contains("spec review: 1 of 1 requirements met, no drift"),
@@ -642,6 +659,7 @@ fn v5_a_diff_that_adds_its_own_server_fails_the_drift_check_with_the_clash_named
 }
 
 #[test]
+/// Step 48: the gap is shown by the reviewer's command failing; no judge answers, so the hard evidence holds.
 fn v16_a_missing_requirement_holds_the_step_and_a_style_remark_does_not() {
     let w = world();
     let s = add_step(
@@ -656,7 +674,8 @@ fn v16_a_missing_requirement_holds_the_step_and_a_style_remark_does_not() {
                 return Some(
                     json!({"requirements": [
                         {"n": 1, "met": true, "why": "1.txt"},
-                        {"n": 2, "met": region, "missing": if region { "" } else { "nothing writes region.txt" }}
+                        {"n": 2, "met": region, "missing": if region { "" } else { "nothing writes region.txt" },
+                         "show": "test -f region.txt"}
                     ], "drift": [], "remarks": ["the file names are short"]})
                     .to_string(),
                 );
