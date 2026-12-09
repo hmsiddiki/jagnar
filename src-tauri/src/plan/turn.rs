@@ -193,6 +193,11 @@ impl Controls {
         self.asks().said.pop_front()
     }
 
+    /// Step 61: every message waiting, oldest first (the run takes them between turns: before a step's verdict).
+    pub fn take_all_said(&self) -> Vec<String> {
+        self.asks().said.drain(..).collect()
+    }
+
     /// The owner picked another model for the running step.
     pub fn switch_model(&self, model: &str) {
         self.asks().switch_to = Some(model.to_string());

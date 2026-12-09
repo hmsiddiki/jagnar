@@ -579,6 +579,19 @@ impl<'a> Runner<'a> {
         }
 
         let all = db::steps(&self.db, self.plan_id)?;
+        // Step 61: words the owner typed after the last step's turns (no turn came to take them) are not lost: the
+        // plan's judge reads them now, with the step done last in this run, so the plan's end and the next run follow.
+        let last = self
+            .report
+            .done
+            .last()
+            .and_then(|n| all.iter().find(|s| &s.number == n))
+            .or_else(|| all.iter().find(|s| !finished(s)))
+            .or(all.last())
+            .cloned();
+        if let Some(step) = last {
+            self.words_waiting(&step)?;
+        }
         // A step done in this run no longer needs what it asked for: its open blockers go, with their items.
         self.sync_blockers()?;
         for s in &all {
@@ -2569,8 +2582,23 @@ impl<'a> Runner<'a> {
             .filter(|m| !matches!(m.kind, Kind::Stop | Kind::Pause))
             .map(|m| m.text.clone())
             .collect();
+        self.judge_reads_chat(step, &words)
+    }
+
+    /// Step 61: the owner's words waiting in the run's controls, typed after the step's last turn ended (during its
+    /// checks, or while the judge decided). The judge reads them at once, as words from a turn; answers the words.
+    fn words_waiting(&mut self, step: &Step) -> Res<Vec<String>> {
+        let words = self.controls.take_all_said();
+        if !words.is_empty() {
+            self.judge_reads_chat(step, &words)?;
+        }
+        Ok(words)
+    }
+
+    /// The owner's chat words go into the plan judge's log, and the judge reads every word it has not read yet.
+    fn judge_reads_chat(&mut self, step: &Step, words: &[String]) -> Res<()> {
         let run_id = self.cfg.run_id.clone();
-        runjudge::chat_record(&self.judge(), Some(&run_id), step, &words)?;
+        runjudge::chat_record(&self.judge(), Some(&run_id), step, words)?;
         let unread = runjudge::chat_unread(&self.db, self.plan_id)?;
         if unread.is_empty() {
             return Ok(());
@@ -2996,11 +3024,39 @@ impl<'a> Runner<'a> {
     /// and what is only for the report. Nothing found: the judge is only told (no question). The judge decides done
     /// (what would hold goes to the report as let pass), send back (naming what it rests on) or report; no answer
     /// from it, or a question only the owner can answer, leaves the mechanical rule: only hard evidence holds.
+    ///
+    /// Step 61: the owner's words typed since the step's last turn are read first, and words that come while the
+    /// judge decides are read before the step is marked done (the judge is asked again with them); a word that
+    /// changes the step sends it back with the words.
     fn step_verdict(
         &mut self,
         step: &Step,
         stage: Option<&'static str>,
         held: Vec<String>,
+        v: &mut Verdict,
+    ) -> Res<()> {
+        let mut words = self.words_waiting(step)?;
+        loop {
+            let notes = self.review_notes.len();
+            self.verdict_once(step, stage, held.clone(), &words, v)?;
+            if v.stage.is_some() {
+                return Ok(());
+            }
+            let more = self.words_waiting(step)?;
+            if more.is_empty() {
+                return Ok(());
+            }
+            self.review_notes.truncate(notes);
+            words.extend(more);
+        }
+    }
+
+    fn verdict_once(
+        &mut self,
+        step: &Step,
+        stage: Option<&'static str>,
+        held: Vec<String>,
+        words: &[String],
         v: &mut Verdict,
     ) -> Res<()> {
         let run_id = self.cfg.run_id.clone();
@@ -3010,7 +3066,7 @@ impl<'a> Runner<'a> {
             .map(|n| format!("not verified: {n}"))
             .chain(self.review_notes.iter().cloned())
             .collect();
-        if held.is_empty() && soft.is_empty() {
+        if held.is_empty() && soft.is_empty() && words.is_empty() {
             runjudge::note(
                 &self.db,
                 self.plan_id,
@@ -3048,13 +3104,28 @@ impl<'a> Runner<'a> {
             ),
             &self.cfg.vars,
         );
+        let evidence = if words.is_empty() {
+            evidence
+        } else {
+            format!(
+                "{evidence}\n\nThe owner wrote in the run chat after the agent's last turn (their own word, final):\n{}",
+                checks::hide(&list(words), &self.cfg.vars)
+            )
+        };
         let question = format!(
             "The step's agent says step {} is done. Its checks, red proof, secret scan, static checks and the whole \
              project passed. Decide from the evidence whether the step is done: \"decided\" (done), \"send_back\" \
              (what the agent must change, and the output, file and line or failed proof it rests on), or \"report\" \
              (done, with a line for the owner's report). An opinion with nothing that fails never sends the step \
-             back. When the agent answered an earlier send-back of yours with its reasons, keep it or withdraw it.",
-            step.number
+             back. When the agent answered an earlier send-back of yours with its reasons, keep it or withdraw it.{}",
+            step.number,
+            if words.is_empty() {
+                ""
+            } else {
+                " The owner wrote in the run chat after the agent's last turn (in the evidence): when their words \
+                 change this step or ask for more in it, send it back with what they ask; words about other steps \
+                 do not hold this one."
+            }
         );
         let asked = self.ask_judge(Some(step), "step_verdict", &question, &evidence, "")?;
         let mechanical = |v: &mut Verdict, held: &[String]| {
@@ -3100,6 +3171,10 @@ impl<'a> Runner<'a> {
                 v.failures.push(format!(
                     "the judge sends it back: {what} (rests on: {rests_on})"
                 ));
+                for w in words {
+                    v.failures
+                        .push(format!("the owner wrote in the run chat: \"{w}\""));
+                }
             }
             runjudge::Verdict::AskOwner { problem, .. } => {
                 self.review_notes

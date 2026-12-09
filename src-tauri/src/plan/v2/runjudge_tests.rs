@@ -1215,6 +1215,128 @@ mod step_verdict {
         assert!(w.env.inbox().is_empty());
     }
 
+    /// Step 61: words typed after the agent's last turn (during the checks and reviews) reach the step's verdict, and
+    /// words that come while the judge decides are read before the step is marked done: the judge is asked again,
+    /// and the step goes back to its agent with the owner's words.
+    #[test]
+    fn owner_words_during_the_checks_and_the_verdict_reach_the_verdict() {
+        let w = w();
+        let controls = Arc::new(Controls::default());
+        let cc = controls.clone();
+        let (said, asks) = (
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            Arc::new(std::sync::atomic::AtomicU32::new(0)),
+        );
+        script(
+            &w,
+            move |p| {
+                if !p.contains("QUESTION (") {
+                    // A review of the step: the owner types meanwhile.
+                    if !said.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                        cc.owner_message("use tabs, not spaces");
+                    }
+                    return None;
+                }
+                if !p.contains(ASKED) {
+                    return Some(
+                        json!({"verdict": "decided", "answer": "go on", "why": "test"}).to_string(),
+                    );
+                }
+                let n = asks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let answer = match n {
+                    0 => {
+                        assert!(
+                            p.contains("use tabs, not spaces"),
+                            "the words reach the verdict"
+                        );
+                        cc.owner_message("also write 2.txt");
+                        json!({"verdict": "decided", "answer": "done", "why": "test"})
+                    }
+                    1 => {
+                        assert!(
+                            p.contains("also write 2.txt"),
+                            "asked again with the new words"
+                        );
+                        json!({"verdict": "send_back", "what": "write 2.txt as the owner asks",
+                               "rests_on": "the owner's words"})
+                    }
+                    _ => json!({"verdict": "decided", "answer": "done", "why": "test"}),
+                };
+                Some(answer.to_string())
+            },
+            |_, _, _| ("wrote 1.txt".into(), failing_proof()),
+        );
+        let mut cfg = RunConfig::new(
+            &w.root,
+            &w.root.join(".data/jagnar.db"),
+            Path::new("/bin/jagnar"),
+            RUN,
+            "test-model",
+        );
+        cfg.judge_model = "judge-big".into();
+        let r = run_plan(&w.db, w.plan, cfg, &w.env, &controls, &mut |_| {}).unwrap();
+        assert_eq!(r.done, vec!["1"], "{r:?}");
+        assert_eq!(outcomes(&w), vec!["not_yet", "done"]);
+        let turns: Vec<String> = w
+            .env
+            .requests()
+            .into_iter()
+            .filter(|r| r.mode != "plan")
+            .map(|r| r.prompt)
+            .collect();
+        let back = turns[1].clone();
+        assert!(
+            back.contains("use tabs, not spaces") && back.contains("also write 2.txt"),
+            "{back}"
+        );
+        assert!(
+            crate::plan::v2::runjudge::chat_unread(&w.db, w.plan)
+                .unwrap()
+                .is_empty(),
+            "read by the judge"
+        );
+        assert_eq!(controls.waiting_messages(), 0);
+
+        // Words left when no turn comes to take them (here every step is done already): the judge reads them at the
+        // run's end, so they are never lost.
+        let w2 = self::w();
+        db::step_set_status(&w2.db, w2.step, Status::Done).unwrap();
+        let controls = Arc::new(Controls::default());
+        controls.owner_message("keep the old export for now");
+        script(
+            &w2,
+            move |p| {
+                p.contains("QUESTION (").then(|| {
+                    json!({"verdict": "decided", "answer": "go on", "why": "test", "overturns": [], "pass_on": ""})
+                        .to_string()
+                })
+            },
+            |_, _, _| ("wrote 1.txt".into(), failing_proof()),
+        );
+        let mut cfg = RunConfig::new(
+            &w2.root,
+            &w2.root.join(".data/jagnar.db"),
+            Path::new("/bin/jagnar"),
+            RUN,
+            "test-model",
+        );
+        cfg.judge_model = "judge-big".into();
+        run_plan(&w2.db, w2.plan, cfg, &w2.env, &controls, &mut |_| {}).unwrap();
+        assert_eq!(controls.waiting_messages(), 0);
+        let owner: Vec<_> = crate::plan::v2::runjudge::log(&w2.db, w2.plan)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.kind == "owner" && e.text.contains("keep the old export"))
+            .collect();
+        assert!(!owner.is_empty(), "in the judge's log");
+        assert!(
+            crate::plan::v2::runjudge::chat_unread(&w2.db, w2.plan)
+                .unwrap()
+                .is_empty(),
+            "read by the judge"
+        );
+    }
+
     /// Paused while the run waited for the judge's step verdict: no verdict came, so the try is paused, not failed,
     /// and the loop guard keeps no fingerprint of it; Resume asks for the verdict again and the step is done.
     #[test]
