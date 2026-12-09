@@ -39,6 +39,8 @@ pub const BLOCKER_KINDS: &[&str] = blockers::KINDS;
 /// The timeline line when a step's agent asks the plan's judge (step 49): `ask_judge`, or a decision or stuck blocker
 /// (not the owner's to settle). The runner asks the judge when the turn ends and passes its answer into the session.
 pub const JUDGE_ASKED_EVENT: &str = "judge_asked";
+/// The judge's question kind for a command part the gate cannot read (step 49b): may it run here?
+pub const GRANT_PROGRAM: &str = "grant_program";
 /// What the agent is told when its question went to the judge.
 const JUDGE_WAIT: &str = "Your question is with the plan's judge. End your turn now (no more tool calls); the judge's \
 answer, with its reasons, comes as the next message in this session, and you go on from it.";
@@ -605,8 +607,25 @@ impl RunTools {
                         b.id
                     ));
                 }
-                let step = db::step_get(&self.db, self.step_id).map_err(err)?;
                 let detail = json!({"target_kind": n.kind, "target": n.target, "action": n.action, "host": n.host.clone().unwrap_or_default()});
+                // Step 49b: a part the gate cannot read, run on this machine, is the plan's judge's question first;
+                // what it cannot settle reaches the owner. A grant that names another machine, sending, money or
+                // accounts is never the judge's: it goes on to the owner below.
+                if n.kind == "program"
+                    && n.action == "run"
+                    && n.host.is_none()
+                    && commands::is_unknown_part(&target)
+                {
+                    self.event(
+                        "agent",
+                        JUDGE_ASKED_EVENT,
+                        &format!("{GRANT_PROGRAM}: {need}"),
+                        json!({"kind": GRANT_PROGRAM, "question": need, "checked": why, "options": [],
+                               "detail": detail, "doctor": false, "session_id": self.session_id}),
+                    )?;
+                    return Ok(JUDGE_WAIT.into());
+                }
+                let step = db::step_get(&self.db, self.step_id).map_err(err)?;
                 let raise = blockers::Raise {
                     kind: "grant".into(),
                     need: need.clone(),
@@ -1356,20 +1375,20 @@ mod tests {
             json!({"kind": "service", "target": "php8.3-fpm", "action": "stop", "why": "reload"}),
         );
         assert!(!e && t.contains("Already allowed"), "{t}");
-        // A part the parser cannot read is never "already allowed": it is asked, as the command itself is.
+        // A part the parser cannot read is never "already allowed": it is the plan's judge's question (step 49b).
         let (t, e) = call(
             &mut st.tools,
             "grant_request",
             json!({"kind": "program", "target": "node running inline code", "action": "run", "why": "prove a claim"}),
         );
-        assert!(!e && t.contains("Asked once"), "{t}");
+        assert!(!e && t.contains("with the plan's judge"), "{t}");
         // New: asked once, then never again.
         let req = json!({"kind": "host", "target": "basevm999", "action": "write", "why": "deploy the page"});
         let (t, e) = call(&mut st.tools, "grant_request", req.clone());
         assert!(!e && t.contains("Asked once"), "{t}");
         let (t, _) = call(&mut st.tools, "grant_request", req);
         assert!(t.contains("Already asked"), "{t}");
-        assert_eq!(db::blockers_open(&st.db, st.plan_id).unwrap().len(), 2);
+        assert_eq!(db::blockers_open(&st.db, st.plan_id).unwrap().len(), 1);
         // Never: force-push.
         let (t, e) = call(
             &mut st.tools,

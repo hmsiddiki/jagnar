@@ -261,6 +261,26 @@ pub struct Record {
     pub told_upto: i64,
 }
 
+/// The model of the plan's judge as last known outside a run (the Inbox, step 49b): its record's, else the one the
+/// last run's end named. Empty when the plan has had no judge yet.
+pub fn known_model(db: &Db, plan_id: i64) -> String {
+    let m = record(db, plan_id).map(|r| r.model).unwrap_or_default();
+    if !m.trim().is_empty() {
+        return m;
+    }
+    db::timeline(db, plan_id, 0)
+        .unwrap_or_default()
+        .iter()
+        .rev()
+        .find_map(|e| {
+            e.data["judge_model"]
+                .as_str()
+                .filter(|m| !m.trim().is_empty())
+                .map(str::to_string)
+        })
+        .unwrap_or_default()
+}
+
 /// The judge's record of a plan (a blank one when it has none yet).
 pub fn record(db: &Db, plan_id: i64) -> Res<Record> {
     let c = db.conn();

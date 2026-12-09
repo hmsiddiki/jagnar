@@ -19,7 +19,7 @@ use crate::inbox::{BLOCKER_KEY_PREFIX, CHANGE_KEY_PREFIX};
 use crate::plan::turn::TurnSetup;
 use crate::plan::v2::blockers::{self, EnvInbox, Reader, Reply};
 use crate::plan::v2::change::{self, Answer, Chat};
-use crate::plan::v2::{db as v2db, handover, view};
+use crate::plan::v2::{db as v2db, handover, runjudge, view};
 use crate::projects;
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -83,11 +83,6 @@ impl Master {
         let model = Some(s(args, "model"))
             .filter(|m| !m.is_empty())
             .unwrap_or_else(|| handover::small_model(&setup, ""));
-        let reader = Reader {
-            env: &env,
-            setup: &setup,
-            model: &model,
-        };
 
         if let Some(id) = args["blockerId"].as_i64() {
             let b = v2db::blocker_get(&self.db, id).map_err(|e| format!("No blocker {id}: {e}"))?;
@@ -95,6 +90,26 @@ impl Master {
             if plan.project_id != project_id {
                 return Err(format!("Blocker {id} is not in this project."));
             }
+            // A reply the reader cannot read goes to the plan's judge, when the plan has one (step 49b).
+            let judge_model = runjudge::known_model(&self.db, b.plan_id);
+            let reader = Reader {
+                env: &env,
+                setup: &setup,
+                model: &model,
+                judge: (!judge_model.is_empty()).then(|| runjudge::Judge {
+                    db: &self.db,
+                    env: &env,
+                    setup: &setup,
+                    plan_id: b.plan_id,
+                    model: judge_model.clone(),
+                    root: root.clone(),
+                    log_file: Some(
+                        self.dir
+                            .join("judge")
+                            .join(format!("plan-{}.log", b.plan_id)),
+                    ),
+                }),
+            };
             let run = b.run_id.as_deref();
             let reply = match act.as_str() {
                 "choose" => {
@@ -139,7 +154,12 @@ impl Master {
             let chat = Chat {
                 db: &self.db,
                 inbox: &inbox,
-                reader,
+                reader: Reader {
+                    env: &env,
+                    setup: &setup,
+                    model: &model,
+                    judge: None,
+                },
                 controls: shared.as_ref().map(|s| &s.controls),
                 run_id: c.run_id.as_deref(),
                 view: Some(root.join(&plan.file)),
@@ -206,6 +226,7 @@ impl Master {
                 env: &env,
                 setup: &setup,
                 model: &model,
+                judge: None,
             },
             controls: shared.as_ref().map(|s| &s.controls),
             run_id: None,

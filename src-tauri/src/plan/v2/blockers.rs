@@ -821,11 +821,80 @@ impl Reply {
 }
 
 /// The model that reads the owner's replies: the run's agent's small model, Jagnar core's free models when it cannot
-/// answer (`handover::ask_small`).
+/// answer (`handover::ask_small`). A reply it cannot read goes to the plan's judge, when there is one (step 49b).
 pub struct Reader<'a> {
     pub env: &'a dyn RunEnv,
     pub setup: &'a TurnSetup,
     pub model: &'a str,
+    pub judge: Option<super::runjudge::Judge<'a>>,
+}
+
+/// The plan's judge's question when the reader could not read the owner's reply (step 49b).
+pub const JUDGE_READS: &str = "The owner replied in the Inbox to a question of this plan, and the runner's reader \
+could not read the reply. Read it with what you know of the plan, the step and the owner. Answer \"decided\" with the \
+answer: the number of the offered answer the reply picks (\"2\", or \"2: the owner's own words\" for an answer that \
+needs them), or \"confirm\" or \"decline\" for a card waiting. Never guess: when the reply does not clearly say it, \
+answer \"ask_owner\" with the problem as the plainer question to ask the owner.";
+
+/// What the judge's reading of a reply means: a number picks an offered answer (words after a colon are its value),
+/// confirm and decline speak to a card; anything else is unclear.
+pub fn judge_meaning(answer: &str, owner: &str) -> Meaning {
+    let a = answer.trim();
+    let low = a.to_lowercase();
+    let first = low
+        .split(|c: char| !c.is_alphanumeric())
+        .find(|w| !w.is_empty())
+        .unwrap_or("");
+    let mut m = Meaning {
+        meaning: "unclear".into(),
+        words: owner.to_string(),
+        ..Default::default()
+    };
+    if first == "confirm" || first == "decline" {
+        m.meaning = first.into();
+        return m;
+    }
+    let rest = low
+        .trim_start_matches("answer")
+        .trim_start_matches("option")
+        .trim_start();
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    if let Ok(n) = digits.parse::<usize>()
+        && n >= 1
+    {
+        m.meaning = "answer".into();
+        m.answer = Some(n);
+        if let Some((_, v)) = a.split_once(':') {
+            m.value = v.trim().to_string();
+        }
+    }
+    m
+}
+
+/// Asks the plan's judge to read a reply the reader could not: its meaning and who read it, or None with no answer.
+fn judge_reads(
+    j: &super::runjudge::Judge,
+    b: &Blocker,
+    step: &Step,
+    owner: &str,
+    chat: &str,
+    run_id: Option<&str>,
+) -> Option<(Meaning, String)> {
+    let evidence = reader_prompt_with(b, step, owner, chat, "");
+    let a = j
+        .ask(run_id, Some(step), "reply", JUDGE_READS, &evidence)
+        .ok()?;
+    let m = match a.verdict {
+        super::runjudge::Verdict::Decided { answer, .. } => judge_meaning(&answer, owner),
+        super::runjudge::Verdict::AskOwner { problem, .. } => Meaning {
+            meaning: "unclear".into(),
+            plainer: problem,
+            words: owner.to_string(),
+            ..Default::default()
+        },
+        _ => return None,
+    };
+    Some((m, format!("the plan's judge, {}", a.by)))
 }
 
 /// The check's question: does the reply take back the `named` decision, or answer the question waiting now?
@@ -1116,7 +1185,7 @@ pub fn read(
         &case,
         &prompt,
     );
-    let (by, mut m) = match read {
+    let (mut by, mut m) = match read {
         Ok((by, t, _)) => (by, parse_meaning(&t).map(|m| m.of_reply(owner))),
         Err(e) => (format!("no model ({e})"), None),
     };
@@ -1164,6 +1233,15 @@ pub fn read(
             .and_then(|(_, t, _)| parse_meaning(&t))
             .map(|m| m.of_reply(owner));
         }
+    }
+    // Step 49b: a reply the reader could not read is the plan's judge's to read, with the whole case; it never guesses
+    // either. No answer from the judge: asked again plainer, as before.
+    if m.as_ref().is_none_or(|m| m.meaning == "unclear")
+        && let Some(j) = &reader.judge
+        && let Some((jm, jby)) = judge_reads(j, b, step, owner, chat, run_id)
+    {
+        m = Some(jm);
+        by = jby;
     }
     let said = match &m {
         Some(m) => format!(

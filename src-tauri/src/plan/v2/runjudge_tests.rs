@@ -1262,6 +1262,129 @@ mod agent_asks {
         assert_eq!(b[0].detail["options"], json!(["keep them", "start clean"]));
     }
 
+    const GRANT_ASKED: &str = "QUESTION (grant_program)";
+    const PART: &str = "node running inline code";
+
+    #[test]
+    fn a_command_part_the_gate_cannot_read_is_allowed_by_the_judge_as_its_grant() {
+        let w = w(&["1"]);
+        let root = w.root.clone();
+        script(
+            &w,
+            |p| {
+                p.contains(GRANT_ASKED).then(|| {
+                    assert!(p.contains(&format!("The command part: {PART}")), "{p}");
+                    assert!(p.contains("Why the step needs it: prove a claim"), "{p}");
+                    json!({"verdict": "decided", "answer": "allow", "why": "it only reads the project's own files",
+                           "rests_on": "the command part"})
+                    .to_string()
+                })
+            },
+            move |n, turn, prompt, t| {
+                if turn == 1 {
+                    let m = t
+                        .run_tool(
+                            "grant_request",
+                            &json!({"kind": "program", "target": PART, "action": "run", "why": "prove a claim"}),
+                        )
+                        .unwrap();
+                    assert!(m.contains("End your turn now"), "{m}");
+                    return;
+                }
+                assert!(
+                    prompt.contains(&format!(
+                        "The plan's judge allowed `{PART}` for this step (it only reads the project's own files). Run it now."
+                    )),
+                    "{prompt}"
+                );
+                // The grant is there for the session: asked again, it is already allowed.
+                let m = t
+                    .run_tool(
+                        "grant_request",
+                        &json!({"kind": "program", "target": PART, "action": "run", "why": "prove a claim"}),
+                    )
+                    .unwrap();
+                assert!(m.contains("Already allowed"), "{m}");
+                ready(n, t, &root);
+            },
+        );
+        let r = run(&w);
+        assert_eq!(r.done, vec!["1"], "{r:?}");
+        assert_eq!(outcomes(&w, "1"), vec!["asked_judge", "done"]);
+        assert!(db::blockers(&w.db, w.plan).unwrap().is_empty());
+        let step = db::steps(&w.db, w.plan).unwrap()[0].id;
+        let g = db::grants_for(&w.db, w.plan, Some(step)).unwrap();
+        assert_eq!(g.len(), 1, "{g:?}");
+        assert_eq!(
+            (
+                g[0].target_kind.as_str(),
+                g[0].target.as_str(),
+                g[0].action.as_str(),
+                g[0].granted_by.as_str(),
+                g[0].step_id
+            ),
+            ("program", PART, "run", "judge", Some(step))
+        );
+        assert_eq!(
+            events(&w, JUDGE_ANSWERED_EVENT)[0].data["kind"],
+            "grant_program"
+        );
+    }
+
+    #[test]
+    fn with_no_judge_a_command_part_is_asked_as_before_and_a_host_grant_never_goes_to_the_judge() {
+        let w = w(&["1", "2"]);
+        script(
+            &w,
+            |p| {
+                assert!(
+                    !p.contains("The command part: basevm999"),
+                    "a host grant is never the judge's: {p}"
+                );
+                None
+            },
+            |n, _, _, t| {
+                let (args, said) = if n == "1" {
+                    (
+                        json!({"kind": "host", "target": "basevm999", "action": "write", "why": "deploy the page"}),
+                        "Asked once in the owner's Inbox",
+                    )
+                } else {
+                    (
+                        json!({"kind": "program", "target": PART, "action": "run", "why": "prove a claim"}),
+                        "End your turn now",
+                    )
+                };
+                let m = t.run_tool("grant_request", &args).unwrap();
+                assert!(m.contains(said), "{m}");
+            },
+        );
+        let r = run(&w);
+        assert_eq!(r.set_aside.len(), 2, "{r:?}");
+        assert_eq!(outcomes(&w, "2"), vec!["blocked"]);
+        let b = db::blockers(&w.db, w.plan).unwrap();
+        let asked: Vec<(&str, &str, &str)> = b
+            .iter()
+            .map(|b| {
+                (
+                    b.kind.as_str(),
+                    b.raised_by.as_str(),
+                    b.detail["target"].as_str().unwrap_or(""),
+                )
+            })
+            .collect();
+        assert_eq!(
+            asked,
+            vec![("grant", "agent", "basevm999"), ("grant", "agent", PART)]
+        );
+        assert!(db::grants_for(&w.db, w.plan, None).unwrap().is_empty());
+        let answered = events(&w, JUDGE_ANSWERED_EVENT);
+        assert_eq!(
+            (answered.len(), &answered[0].data["given"]),
+            (1, &json!(false))
+        );
+    }
+
     #[test]
     fn with_no_judge_the_agent_decides_what_can_be_undone_and_goes_on() {
         let w = w(&["1"]);

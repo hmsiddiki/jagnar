@@ -5,10 +5,10 @@
 //! can be undone and goes on, and a doctor's question goes to the owner.
 
 use super::Runner;
-use crate::plan::v2::blockers;
-use crate::plan::v2::db::{self, Res, Step};
+use crate::plan::v2::db::{self, NewGrant, Res, Step};
 use crate::plan::v2::runjudge::Verdict;
-use crate::plan::v2::tools::JUDGE_ASKED_EVENT;
+use crate::plan::v2::tools::{GRANT_PROGRAM, JUDGE_ASKED_EVENT};
+use crate::plan::v2::{blockers, grants};
 use serde_json::{Value, json};
 
 /// The timeline line for the judge's answer to a step's question.
@@ -71,6 +71,15 @@ impl Runner<'_> {
         for e in events.iter().filter(|e| e.event == JUDGE_ASKED_EVENT) {
             let d = &e.data;
             let kind = text(d, "kind");
+            if kind == GRANT_PROGRAM {
+                let (answer, c) = self.judge_grant(step, d)?;
+                cost += c;
+                match answer {
+                    Ok(l) => said.push(l),
+                    Err(r) => return self.raise_to_owner(step, &r, cost),
+                }
+                continue;
+            }
             let question = text(d, "question");
             let doctor = d["doctor"].as_bool() == Some(true);
             let opts = options(d);
@@ -177,6 +186,140 @@ impl Runner<'_> {
         }
         said.push("Go on with the step from here.".into());
         Ok((Answered::GoOn(said.join("\n\n")), cost))
+    }
+
+    /// Step 49b: a command part the gate cannot read, asked by the step's agent. The judge's "allow" is a grant by the
+    /// judge for this step (the session sees it at once); another answer goes to the agent as words (Ok). What the
+    /// judge cannot settle, or no answer, is the grant blocker the owner was asked before (Err), and the step waits.
+    fn judge_grant(
+        &mut self,
+        step: &Step,
+        d: &Value,
+    ) -> Res<(Result<String, blockers::Raise>, f64)> {
+        let need = text(d, "question");
+        let why = text(d, "checked");
+        let target = text(&d["detail"], "target");
+        let ask = format!(
+            "The agent of step {} wants to run a command part the runner's gate cannot read, on this machine. \
+             Answer \"decided\" with the answer exactly \"allow\" when running it here is safe and within the plan \
+             (it reaches no other machine, sends nothing, spends no money, touches no account or secret, and harms \
+             nothing outside the project); \"decided\" with what to do instead when it should not run; \
+             \"ask_owner\" only when only the owner can say.",
+            step.number
+        );
+        let evidence = format!("The command part: {target}\nWhy the step needs it: {why}\n");
+        let asked = self.judge().ask(
+            Some(&self.cfg.run_id.clone()),
+            Some(step),
+            GRANT_PROGRAM,
+            &ask,
+            &evidence,
+        );
+        let (tried, cost) = match asked {
+            Ok(a) => {
+                self.line(
+                    Some(step.id),
+                    JUDGE_ANSWERED_EVENT,
+                    &format!("step {}: may `{target}` run? {}", step.number, a.verdict.line()),
+                    json!({"given": true, "kind": GRANT_PROGRAM, "question": need, "verdict": a.verdict.kind(),
+                           "by": a.by, "cost": a.cost, "entry": a.entry}),
+                )?;
+                match a.verdict {
+                    Verdict::Decided {
+                        answer,
+                        why: jwhy,
+                        rests_on,
+                    } => {
+                        let allow = answer
+                            .trim()
+                            .trim_matches(|c: char| !c.is_alphanumeric())
+                            .eq_ignore_ascii_case("allow");
+                        if allow {
+                            self.judge_allows(step, d, &target, &jwhy)?;
+                            return Ok((
+                                Ok(format!(
+                                    "The plan's judge allowed `{target}` for this step{}. Run it now.",
+                                    if jwhy.is_empty() {
+                                        String::new()
+                                    } else {
+                                        format!(" ({jwhy})")
+                                    }
+                                )),
+                                a.cost,
+                            ));
+                        }
+                        let mut l = format!(
+                            "The plan's judge answers your request to run `{target}`: {answer}"
+                        );
+                        if !jwhy.is_empty() {
+                            l.push_str(&format!("\nWhy: {jwhy}"));
+                        }
+                        if !rests_on.is_empty() {
+                            l.push_str(&format!("\nIt rests on: {rests_on}"));
+                        }
+                        return Ok((Ok(l), a.cost));
+                    }
+                    Verdict::Report { line } | Verdict::SendBack { what: line, .. } => {
+                        return Ok((
+                            Ok(format!(
+                                "The plan's judge answers your request to run `{target}`: {line}"
+                            )),
+                            a.cost,
+                        ));
+                    }
+                    Verdict::AskOwner { checked, .. } => (checked, a.cost),
+                }
+            }
+            Err(e) => {
+                self.line(
+                    Some(step.id),
+                    JUDGE_ANSWERED_EVENT,
+                    &format!(
+                        "step {}: no judge answered whether `{target}` may run ({e})",
+                        step.number
+                    ),
+                    json!({"given": false, "kind": GRANT_PROGRAM, "question": need}),
+                )?;
+                (String::new(), 0.0)
+            }
+        };
+        // As before the judge: the grant is asked once in the owner's Inbox, and the step waits for it.
+        let r = blockers::Raise {
+            kind: "grant".into(),
+            need,
+            tried: [why.as_str(), tried.as_str()]
+                .iter()
+                .filter(|s| !s.is_empty())
+                .copied()
+                .collect::<Vec<_>>()
+                .join("; "),
+            detail: d["detail"].clone(),
+            by: "agent".into(),
+        };
+        Ok((Err(r), cost))
+    }
+
+    /// The judge's "allow": a grant by the judge for this step, one per part, seen at once by the waiting session.
+    fn judge_allows(&mut self, step: &Step, d: &Value, target: &str, why: &str) -> Res<()> {
+        let sid = text(d, "session_id");
+        for part in target.split("; ").map(str::trim).filter(|p| !p.is_empty()) {
+            let g = db::grant_add(
+                &self.db,
+                self.plan_id,
+                &NewGrant {
+                    step_id: Some(step.id),
+                    target_kind: "program",
+                    target: part,
+                    action: "run",
+                    granted_by: "judge",
+                    why,
+                },
+            )?;
+            if !sid.is_empty() {
+                grants::session_add_grant(&sid, g);
+            }
+        }
+        Ok(())
     }
 
     /// Raises a question to the owner as a blocker (one Inbox item); the step waits for the answer.

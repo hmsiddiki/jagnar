@@ -160,6 +160,7 @@ fn reader(w: &World) -> Reader<'_> {
         env: &w.env,
         setup: &w.setup,
         model: MODEL,
+        judge: None,
     }
 }
 
@@ -1402,3 +1403,107 @@ fn copies_from_earlier_runs_become_one_question_and_a_waiting_answer_reaches_the
 
 #[path = "decisions_tests.rs"]
 mod decisions;
+
+// ---------------------------------------------------------------------------------------------------------------
+// Step 49b: a reply the reader cannot read goes to the plan's judge.
+// ---------------------------------------------------------------------------------------------------------------
+
+#[test]
+fn an_unreadable_reply_is_read_by_the_plans_judge_and_never_guessed() {
+    let w = world();
+    let s = add_step(&w, "3");
+    let b = grant_blocker(&w, &s);
+    set_aside(&w, &s);
+    sync(&w.db, &w.db, w.plan, Some(RUN)).unwrap();
+    let judged = Arc::new(Mutex::new(None::<String>));
+    let j = judged.clone();
+    model(&w, move |p| {
+        if p.contains("QUESTION (reply)") {
+            assert!(
+                p.contains("The owner's reply:\nthe second, like last time"),
+                "{p}"
+            );
+            assert!(p.contains("2. grant for the plan"), "{p}");
+            return j.lock().unwrap().clone();
+        }
+        Some(
+            r#"{"meaning": "unclear", "plainer": "For this step only, or the whole plan?"}"#.into(),
+        )
+    });
+    let judge_reader = || Reader {
+        env: &w.env,
+        setup: &w.setup,
+        model: MODEL,
+        judge: Some(crate::plan::v2::runjudge::Judge {
+            db: &w.db,
+            env: &w.env,
+            setup: &w.setup,
+            plan_id: w.plan,
+            model: "judge-big".into(),
+            root: w.root.clone(),
+            log_file: None,
+        }),
+    };
+    let said = "the second, like last time";
+
+    // No answer from the judge: asked again plainer, as before.
+    let r = reply(&w.db, &w.db, &judge_reader(), b.id, said, Some(RUN)).unwrap();
+    assert_eq!(
+        r,
+        Reply::Ask("For this step only, or the whole plan?".into())
+    );
+    // The judge is unsure: its question goes to the owner; nothing changes.
+    *judged.lock().unwrap() = Some(
+        json!({"verdict": "ask_owner", "problem": "Did you mean the grant for the whole plan?", "checked": "the case",
+               "options": [], "recommended": 0})
+        .to_string(),
+    );
+    let r = reply(&w.db, &w.db, &judge_reader(), b.id, said, Some(RUN)).unwrap();
+    assert_eq!(
+        r,
+        Reply::Ask("Did you mean the grant for the whole plan?".into())
+    );
+    assert!(db::grants_for(&w.db, w.plan, None).unwrap().is_empty());
+    // The judge reads it from the case: the answer it picks makes the card, as the reader's would.
+    *judged.lock().unwrap() = Some(
+        json!({"verdict": "decided", "answer": "2", "why": "the owner granted this host for the plan in step 1",
+               "rests_on": "the case history"})
+        .to_string(),
+    );
+    let r = reply(&w.db, &w.db, &judge_reader(), b.id, said, Some(RUN)).unwrap();
+    assert!(
+        matches!(&r, Reply::Card(c) if c.contains("for the whole plan")),
+        "{r:?}"
+    );
+    let read = events(&w, READ_EVENT);
+    assert!(
+        read.last()
+            .unwrap()
+            .reason
+            .contains("read as answer 2 (by the plan's judge, judge-big)"),
+        "{:?}",
+        read.last().unwrap().reason
+    );
+    // The judge's log has the question.
+    let log = crate::plan::v2::runjudge::log(&w.db, w.plan).unwrap();
+    assert!(
+        log.iter()
+            .any(|e| e.kind == "question" && e.text.starts_with("reply: ")),
+        "{log:?}"
+    );
+}
+
+#[test]
+fn the_judges_reading_of_a_reply_is_a_number_a_confirm_or_unclear() {
+    let m = judge_meaning("2: the owner's server", "x");
+    assert_eq!(
+        (m.meaning.as_str(), m.answer, m.value.as_str()),
+        ("answer", Some(2), "the owner's server")
+    );
+    assert_eq!(judge_meaning("Answer 1", "x").answer, Some(1));
+    assert_eq!(judge_meaning("confirm.", "x").meaning, "confirm");
+    assert_eq!(judge_meaning("Decline", "x").meaning, "decline");
+    for a in ["maybe", "0", "the plan one"] {
+        assert_eq!(judge_meaning(a, "x").meaning, "unclear", "{a}");
+    }
+}

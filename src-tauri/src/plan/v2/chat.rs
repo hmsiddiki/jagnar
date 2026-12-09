@@ -110,6 +110,7 @@ pub fn say(
             env,
             setup: &r.cfg.setup,
             model: &model,
+            judge: Some(r.judge()),
         };
         blockers::read(db, &reader, &b, &step, &said, &history, Some(&run_id))?
     };
