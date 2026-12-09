@@ -429,6 +429,7 @@ pub fn compress_messages(v: &mut Value, store: Option<&crate::compress::Store>) 
     let mut changed = false;
     // First copies of long outputs: (content id, length) -> where it came from.
     let mut seen: HashMap<(String, usize), String> = HashMap::new();
+    let mut repeats = Repeats::default();
     for m in messages.iter_mut() {
         let Some(blocks) = m.get_mut("content").and_then(Value::as_array_mut) else {
             continue;
@@ -467,29 +468,137 @@ pub fn compress_messages(v: &mut Value, store: Option<&crate::compress::Store>) 
                 }
                 seen.insert(key, source_of(&tool, &command, &path));
             }
+            let label = source_of(&tool, &command, &path);
+            let mut finish = |text: &str| -> Option<String> {
+                let c = crate::compress::compress(text, &hint, store);
+                let mut out = (c.after < c.before).then_some(c.text);
+                let now = out.as_deref().unwrap_or(text);
+                // Code is never the shortened side; it is still a source later output may repeat.
+                let code = crate::compress::kind_of(text, &hint) == crate::compress::Kind::Code;
+                if !code && let Some(folded) = repeats.fold(now) {
+                    out = Some(folded);
+                }
+                let read = crate::compress::is_file_read(&hint);
+                repeats.add(&label, out.as_deref().unwrap_or(text), read);
+                out
+            };
             let content = &mut block["content"];
             if let Some(text) = content.as_str() {
-                let c = crate::compress::compress(text, &hint, store);
-                if c.after < c.before {
-                    *content = Value::String(c.text);
+                if let Some(t) = finish(text) {
+                    *content = Value::String(t);
                     changed = true;
                 }
             } else if let Some(parts) = content.as_array_mut() {
                 for p in parts.iter_mut() {
                     if p["type"] == "text"
                         && let Some(text) = p["text"].as_str()
+                        && let Some(t) = finish(text)
                     {
-                        let c = crate::compress::compress(text, &hint, store);
-                        if c.after < c.before {
-                            p["text"] = Value::String(c.text);
-                            changed = true;
-                        }
+                        p["text"] = Value::String(t);
+                        changed = true;
                     }
                 }
             }
         }
     }
     changed
+}
+
+/// PLAN-COMPRESS step 3: runs of lines a tool output repeats from an earlier result in the same request (a rebuild
+/// showing the same warnings, a test run passing the same tests). Only a later output is shortened and only by what
+/// came before it, so the conversation's earlier part stays the same bytes from request to request.
+#[derive(Default)]
+struct Repeats {
+    /// Each earlier result: where it came from, the number its first line is called by (a file read's own line
+    /// number, else 1), its lines.
+    sources: Vec<(String, usize, Vec<String>)>,
+    /// The first place each run of [`REPEAT_LINES`] lines was seen: (source, first line).
+    windows: HashMap<u64, (usize, usize)>,
+}
+
+/// A repeated run counts from this many lines in a row ...
+const REPEAT_LINES: usize = 6;
+/// ... holding at least this many characters.
+const REPEAT_CHARS: usize = 300;
+
+fn window_hash(lines: &[String]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    lines.hash(&mut h);
+    h.finish()
+}
+
+impl Repeats {
+    /// Remembers a result as it is sent; a file read is remembered without its line numbers.
+    fn add(&mut self, label: &str, text: &str, read: bool) {
+        let plain = if read {
+            crate::compress::strip_line_numbers(text)
+        } else {
+            None
+        };
+        let first = plain.as_ref().map_or(1, |(_, n)| *n as usize);
+        let lines: Vec<String> = plain
+            .as_ref()
+            .map_or(text, |(p, _)| p.as_str())
+            .lines()
+            .map(str::to_string)
+            .collect();
+        let at = self.sources.len();
+        if lines.len() >= REPEAT_LINES {
+            for j in 0..=lines.len() - REPEAT_LINES {
+                self.windows
+                    .entry(window_hash(&lines[j..j + REPEAT_LINES]))
+                    .or_insert((at, j));
+            }
+        }
+        self.sources.push((label.to_string(), first, lines));
+    }
+
+    /// The text with every long run already seen in an earlier result replaced by one line naming it; None when
+    /// nothing repeats.
+    fn fold(&self, text: &str) -> Option<String> {
+        let lines: Vec<&str> = text.lines().collect();
+        if lines.len() < REPEAT_LINES {
+            return None;
+        }
+        let owned: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+        let mut out: Vec<String> = Vec::new();
+        let mut changed = false;
+        let mut i = 0;
+        while i < lines.len() {
+            if i + REPEAT_LINES <= lines.len()
+                && let Some(&(s, j)) = self.windows.get(&window_hash(&owned[i..i + REPEAT_LINES]))
+            {
+                let (label, first, src) = &self.sources[s];
+                let mut k = 0;
+                while i + k < lines.len() && j + k < src.len() && src[j + k] == lines[i + k] {
+                    k += 1;
+                }
+                let chars: usize = lines[i..i + k].iter().map(|l| l.len() + 1).sum();
+                if k >= REPEAT_LINES && chars >= REPEAT_CHARS {
+                    out.push(format!(
+                        "[{k} lines here are the same as lines {}-{} of the earlier {label} result above; not \
+                         repeated.]",
+                        first + j,
+                        first + j + k - 1
+                    ));
+                    changed = true;
+                    i += k;
+                    continue;
+                }
+            }
+            out.push(owned[i].clone());
+            i += 1;
+        }
+        if !changed {
+            return None;
+        }
+        let mut joined = out.join("\n");
+        if text.ends_with('\n') {
+            joined.push('\n');
+        }
+        Some(joined)
+    }
 }
 
 #[cfg(test)]
@@ -701,6 +810,159 @@ mod tests {
         assert!(
             sent.contains(crate::compress::RETRIEVE_TOOL),
             "originals kept: the note offers retrieval"
+        );
+    }
+
+    /// A conversation of tool calls, each answered in the next message: (tool, input, output).
+    fn turns(calls: &[(&str, Value, String)]) -> Value {
+        let mut messages = Vec::new();
+        for (i, (tool, input, output)) in calls.iter().enumerate() {
+            let id = format!("t{i}");
+            messages.push(serde_json::json!({"role": "assistant", "content": [
+                {"type": "tool_use", "id": id, "name": tool, "input": input}]}));
+            messages.push(serde_json::json!({"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": id, "content": output}]}));
+        }
+        serde_json::json!({"model": "m", "messages": messages})
+    }
+
+    fn warnings() -> String {
+        (0..8)
+            .map(|i| {
+                format!(
+                    "warning: unused variable `value_{i}` at src/lib.rs:{}:9 (prefix it with _)\n",
+                    10 + i
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_rebuild_repeating_earlier_warnings_points_at_them() {
+        let build = serde_json::json!({"command": "cargo build"});
+        let first = format!(
+            "   Compiling app v0.1.0\n{}    Finished dev profile\n",
+            warnings()
+        );
+        let second = format!(
+            "   Compiling app v0.1.0\n{}error[E0308]: mismatched types at src/x.rs:9\n",
+            warnings()
+        );
+        let mut v = turns(&[
+            ("Bash", build.clone(), first.clone()),
+            ("Bash", build, second),
+        ]);
+        assert!(compress_messages(&mut v, None));
+        // The earlier output is sent as it came; the later one keeps only what is new.
+        assert_eq!(v["messages"][1]["content"][0]["content"], first);
+        let later = v["messages"][3]["content"][0]["content"].as_str().unwrap();
+        assert!(
+            later.contains("[9 lines here are the same as lines 1-9 of the earlier Bash `cargo build` result above"),
+            "{later}"
+        );
+        assert!(
+            later.contains("error[E0308]") && !later.contains("value_3"),
+            "{later}"
+        );
+    }
+
+    #[test]
+    fn a_code_read_is_never_shortened_but_a_later_log_may_point_at_it() {
+        let code: Vec<String> = (1..=20)
+            .map(|i| format!("    let value_{i} = compute_something_long(input, {i});"))
+            .collect();
+        let numbered = |from: usize| -> String {
+            code[from - 1..]
+                .iter()
+                .enumerate()
+                .map(|(k, l)| format!("{:>6}\t{l}\n", from + k))
+                .collect()
+        };
+        let read = serde_json::json!({"file_path": "/p/main.rs"});
+        let log = format!(
+            "running 1 test\n{}\ntest result: FAILED\n",
+            code[2..14].join("\n")
+        );
+        let mut v = turns(&[
+            ("Read", read.clone(), numbered(1)),
+            ("Read", read, numbered(5)),
+            (
+                "Bash",
+                serde_json::json!({"command": "cargo test 2>&1"}),
+                log,
+            ),
+        ]);
+        assert!(compress_messages(&mut v, None));
+        assert_eq!(v["messages"][1]["content"][0]["content"], numbered(1));
+        assert_eq!(v["messages"][3]["content"][0]["content"], numbered(5));
+        let later = v["messages"][5]["content"][0]["content"].as_str().unwrap();
+        // Named by the file's own line numbers.
+        assert!(
+            later.contains("[12 lines here are the same as lines 3-14 of the earlier Read of /p/main.rs result above"),
+            "{later}"
+        );
+        assert!(later.starts_with("running 1 test\n") && later.ends_with("test result: FAILED\n"));
+    }
+
+    #[test]
+    fn short_repeats_are_not_folded() {
+        // Five long lines: under the line count.
+        let five: String = (0..5)
+            .map(|i| format!("{i} {}\n", "x".repeat(100)))
+            .collect();
+        // Eight short lines: under the character count.
+        let eight: String = (0..8).map(|i| format!("ok {i} short\n")).collect();
+        for block in [five, eight] {
+            let cmd = serde_json::json!({"command": "make"});
+            let mut v = turns(&[
+                ("Bash", cmd.clone(), format!("start\n{block}end one\n")),
+                ("Bash", cmd, format!("again\n{block}end two\n")),
+            ]);
+            compress_messages(&mut v, None);
+            assert_eq!(
+                v["messages"][3]["content"][0]["content"],
+                format!("again\n{block}end two\n")
+            );
+        }
+    }
+
+    #[test]
+    fn a_new_turn_leaves_earlier_messages_the_same_bytes() {
+        let build = serde_json::json!({"command": "cargo build"});
+        let mut calls = vec![
+            (
+                "Bash",
+                build.clone(),
+                format!("{}    Finished\n", warnings()),
+            ),
+            ("Bash", build.clone(), format!("{}error: one\n", warnings())),
+        ];
+        let mut before = turns(&calls);
+        compress_messages(&mut before, None);
+        // Determinism: the same request gives the same bytes, and compressing what was sent changes nothing.
+        let mut same = turns(&calls);
+        compress_messages(&mut same, None);
+        assert_eq!(same.to_string(), before.to_string());
+        let mut twice = before.clone();
+        compress_messages(&mut twice, None);
+        assert_eq!(twice.to_string(), before.to_string());
+        calls.push(("Bash", build, format!("{}error: two\n", warnings())));
+        let mut after = turns(&calls);
+        compress_messages(&mut after, None);
+        let n = before["messages"].as_array().unwrap().len();
+        for i in 0..n {
+            assert_eq!(
+                after["messages"][i].to_string(),
+                before["messages"][i].to_string(),
+                "message {i}"
+            );
+        }
+        let last = after["messages"][n + 1]["content"][0]["content"]
+            .as_str()
+            .unwrap();
+        assert!(
+            last.contains("lines 1-8 of the earlier") && last.contains("error: two"),
+            "{last}"
         );
     }
 }

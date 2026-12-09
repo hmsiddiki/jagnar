@@ -148,6 +148,17 @@ pub fn is_saved_output(hint: &Hint) -> bool {
     tool == "read" && path.contains("/.claude/projects/") && path.contains("/tool-results/")
 }
 
+/// Whether a result is a file read (its text carries line numbers), not a saved command output.
+pub fn is_file_read(hint: &Hint) -> bool {
+    let tool = hint.tool.to_ascii_lowercase();
+    (tool == "read" || tool.ends_with("read_file") || tool == "view") && !is_saved_output(hint)
+}
+
+/// A Read's text without its line numbers, with the first number, when nearly every line has one.
+pub fn strip_line_numbers(text: &str) -> Option<(String, u64)> {
+    without_line_numbers(text).map(|(plain, first, _)| (plain, first))
+}
+
 /// A Read's text without its line numbers ("     12\tok 12 - ..."), with the first and last number, when nearly every
 /// line has one (at least 9 in 10); None otherwise, and the text is left as it is.
 fn without_line_numbers(text: &str) -> Option<(String, u64, u64)> {
