@@ -72,7 +72,7 @@ fn options(args: &[String]) -> Options {
     }
 }
 
-fn history_file(data: &Path, session: &str) -> PathBuf {
+pub(crate) fn history_file(data: &Path, session: &str) -> PathBuf {
     let safe: String = session
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-')

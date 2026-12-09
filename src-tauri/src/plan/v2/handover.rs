@@ -102,6 +102,76 @@ pub fn pause_request() -> String {
     )
 }
 
+/// What the step's agent is told at the owner's first Stop (mid-turn, or after its turn ended): as a pause, the edit in
+/// hand ends and the handover is written, so the next run can go on without guessing.
+pub fn stop_request() -> String {
+    let parts: Vec<String> = HANDOVER_PARTS
+        .iter()
+        .map(|(k, l)| format!("{l}: {}", hint(k)))
+        .collect();
+    format!(
+        "(Jagnar: the owner stops the run now. Finish only the edit you are making so no file is left half-written; \
+         do not start anything new. Then write the handover with handover_write, so the next run can go on without \
+         guessing: {}. Do not call step_ready unless the step is done. Then stop and answer \"Stopped\".)",
+        parts.join("; ")
+    )
+}
+
+/// The first message when the step's own session goes on after its try was cut (`why`: "was paused", "was stopped",
+/// ...): the session still has its whole conversation, so it is told only that the run goes on.
+pub fn own_session_prompt(step: &Step, why: &str) -> String {
+    format!(
+        "(Jagnar: the run {why} while you worked on step {}, and it now goes on in this same session. Go on from \
+         where you stopped; the handover you wrote, if any, is in step_get. Files may have changed meanwhile, so \
+         check the file you were editing before you edit it again. When you think the step is done, finish with \
+         step_ready, giving each claim and its proof.)",
+        step.number
+    )
+}
+
+/// The first message of a new session for a step whose earlier session cannot go on (its conversation is gone) and
+/// left no handover: the packet, the runner's record (the diff since the step started, the failed tries, the checks)
+/// and the end of the earlier session's own words, so it goes on from all that is known instead of starting over.
+pub fn lost_session_prompt(
+    step: &Step,
+    packet: &str,
+    record: &Record,
+    history: &[String],
+    plan_file: &str,
+) -> String {
+    let mut known = String::new();
+    let mut section = |title: &str, lines: &[String]| {
+        if !lines.is_empty() {
+            known.push_str(&format!("\n\n## {title}\n"));
+            for l in lines {
+                known.push_str(&format!("- {l}\n"));
+            }
+        }
+    };
+    section(
+        "Changed so far (the runner's diff since the step started)",
+        &record.diff,
+    );
+    section("Tried and failed (the runner's record)", &record.tried);
+    section("Checks now", &record.checks);
+    section("The earlier session's last words (oldest first)", history);
+    let file = if plan_file.is_empty() {
+        String::new()
+    } else {
+        format!(" Do not edit {plan_file}: it is the plan's view and only the runner writes it.")
+    };
+    format!(
+        "(Jagnar: an earlier session worked on step {} and the run stopped before it wrote a handover; that session \
+         cannot go on, so you take over from what the runner knows.)\n\n{packet}{known}\n\nRead the changed files \
+         first and find where the work stands: keep what is done and correct, fix what is half-way, do not try again \
+         what failed. You have the runner's tools ({}); step_get gives the packet again. When you think the step is \
+         done, finish with step_ready, giving each claim and its proof; if your context grows too big, you hand over \
+         with handover_write.{file}",
+        step.number,
+        super::tools::SERVER_NAME
+    )
+}
+
 /// What the step's agent is told when its context passes the limit (`turn.rs` replaces `{context}` with the size in
 /// thousands of tokens). As the chat's handover: finish the edit in hand, start nothing new; then the eight parts.
 pub fn request() -> String {

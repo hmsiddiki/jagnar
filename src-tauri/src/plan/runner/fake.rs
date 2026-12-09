@@ -133,6 +133,8 @@ pub struct FakeEnv {
     /// 52b: a run never goes on without its judge). Tests of a silent or unreadable judge set this: the script's
     /// judge replies then go as they are.
     pub judge_silent: Mutex<bool>,
+    /// Sessions whose conversation is gone (the agent cannot go on in them); every other session it started can.
+    pub gone_sessions: Mutex<Vec<String>>,
 }
 
 impl Default for FakeEnv {
@@ -174,6 +176,7 @@ impl FakeEnv {
             responses: Mutex::new(Vec::new()),
             session_prefix: Mutex::new("s".into()),
             judge_silent: Mutex::new(false),
+            gone_sessions: Mutex::new(Vec::new()),
         }
     }
 
@@ -959,6 +962,16 @@ impl RunEnv for FakeEnv {
 
     fn session_lines(&self, session_id: &str) -> Vec<String> {
         self.w().lines.get(session_id).cloned().unwrap_or_default()
+    }
+
+    fn session_resumable(&self, session_id: &str) -> bool {
+        self.w().costs.contains_key(session_id)
+            && !self
+                .gone_sessions
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|s| s == session_id)
     }
 
     fn known_responses(&self) -> Vec<crate::knowledge_pack::Response> {

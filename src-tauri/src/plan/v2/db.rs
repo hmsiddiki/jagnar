@@ -1298,6 +1298,15 @@ pub fn attempt_finish(
     Ok(())
 }
 
+/// Adds to an attempt's cost (the handover note its session wrote after the attempt ended, at a Pause or a Stop).
+pub fn attempt_add_cost(db: &Db, id: i64, cost: f64) -> Res<()> {
+    db.conn().execute(
+        "UPDATE v2_attempts SET cost = cost + ?2 WHERE id = ?1",
+        params![id, cost],
+    )?;
+    Ok(())
+}
+
 pub fn attempts(db: &Db, step_id: i64) -> Res<Vec<Attempt>> {
     let c = db.conn();
     let mut q = c.prepare(&format!(

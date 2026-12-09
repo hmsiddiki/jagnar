@@ -1019,6 +1019,38 @@ pub fn get(db: &Db, id: &str) -> Result<Session, String> {
         .ok_or_else(|| "That session no longer exists.".to_string())
 }
 
+/// Whether a session can go on where it stopped (`--resume`): Jagnar still has it, its agent gave it an id, and the
+/// agent still has its conversation (Jagnar's own agent's history file, or Claude Code's transcript in any project
+/// folder of its config folder).
+pub fn resumable(db: &Db, id: &str) -> bool {
+    let Ok(s) = get(db, id) else {
+        return false;
+    };
+    let Some(agent_id) = s.agent_session_id.filter(|a| !a.trim().is_empty()) else {
+        return false;
+    };
+    if s.agent == OWN_AGENT {
+        return crate::local_agent::history_file(&crate::paths::data_dir(), &agent_id).is_file();
+    }
+    let config = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map(std::path::PathBuf::from)
+        .or_else(|| crate::agent_config::home_dir().map(|h| h.join(".claude")));
+    claude_transcript_in(config.as_deref(), &agent_id)
+}
+
+/// Whether Claude Code's config folder has a transcript for this agent session id (`projects/<folder>/<id>.jsonl`).
+fn claude_transcript_in(config: Option<&std::path::Path>, agent_id: &str) -> bool {
+    let Some(projects) = config.map(|c| c.join("projects")) else {
+        return false;
+    };
+    let file = format!("{agent_id}.jsonl");
+    std::fs::read_dir(projects)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|d| d.path().join(&file).is_file())
+}
+
 pub fn list_sessions(db: &Db, project_id: &str) -> Result<Vec<Session>, String> {
     let conn = db.conn();
     let mut stmt = conn
@@ -4864,5 +4896,27 @@ mod real_copy {
             t.elapsed()
         );
         assert!(again < 2_000_000);
+    }
+}
+
+#[cfg(test)]
+mod resumable_tests {
+    use super::claude_transcript_in;
+
+    /// A plan step's session goes on with `--resume` only while Claude Code still has its transcript, in whichever
+    /// project folder it keeps it.
+    #[test]
+    fn a_claude_transcript_is_found_in_any_project_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("projects").join("-Users-test-project");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("abc-123.jsonl"), "{}\n").unwrap();
+        assert!(claude_transcript_in(Some(dir.path()), "abc-123"));
+        assert!(!claude_transcript_in(Some(dir.path()), "abc-999"));
+        assert!(!claude_transcript_in(None, "abc-123"));
+        assert!(!claude_transcript_in(
+            Some(&dir.path().join("missing")),
+            "abc-123"
+        ));
     }
 }

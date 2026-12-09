@@ -649,3 +649,78 @@ fn the_window_hears_when_the_tests_and_the_test_build_start_and_end() {
     assert!(!c.checking() && !c.test_building());
     assert_eq!(n(), 3);
 }
+
+/// Runner v2 (owner 2026-12-10): the first Stop asks the agent for its handover before it stops, and it gets the
+/// note's time (not the gentle stop's minute) to write it.
+#[test]
+fn a_v2_stop_during_a_turn_asks_for_the_handover_and_waits_for_the_note() {
+    let env = FakeEnv::new();
+    let c = Arc::new(Controls::default());
+    let cc = c.clone();
+    env.set_agent(move |_| {
+        cc.asks().session_id = Some("s1".into());
+        cc.stop();
+        AgentReply {
+            ticks: 120,
+            ..Default::default()
+        }
+    });
+    let mut w = watch(&env);
+    w.stop_ask = Some("(test: stop and write the handover)".into());
+    let started = env.now_ms();
+    let t = turn(
+        &env,
+        &c,
+        &mut w,
+        &setup(),
+        None,
+        "Do step 1.",
+        "opus",
+        "auto",
+        "Step 1",
+        &mut |_| {},
+    );
+    assert_eq!(env.sent().len(), 1);
+    assert_eq!(env.sent()[0].1, "(test: stop and write the handover)");
+    assert!(w.note_asked);
+    // Two minutes of quiet are within the note's time: the agent ended by itself, it was not stopped.
+    assert!(env.now_ms() - started >= 120_000);
+    assert!(env.stopped().is_empty(), "{:?}", env.stopped());
+    assert_ne!(t.outcome, TurnOutcome::Error);
+}
+
+/// A note-only turn starts after a first Stop (it only writes the handover), asks nothing more, and a second Stop
+/// still ends it at once.
+#[test]
+fn a_note_turn_runs_after_a_first_stop_but_not_after_a_second() {
+    let env = FakeEnv::new();
+    let c = Controls::default();
+    c.asks().session_id = Some("s1".into());
+    c.stop();
+    assert_eq!(c.stop_asked(), Some(StopAsk::Gentle));
+    let mut w = watch(&env);
+    w.note_only = true;
+    w.stop_ask = Some("(test: stop and write the handover)".into());
+    let run_note = |w: &mut StepWatch, c: &Controls| {
+        turn(
+            &env,
+            c,
+            w,
+            &setup(),
+            Some("s1"),
+            "(test: write the handover)",
+            "opus",
+            "auto",
+            "Step 1",
+            &mut |_| {},
+        )
+    };
+    run_note(&mut w, &c);
+    assert_eq!(env.prompts().len(), 1, "the note turn ran");
+    assert!(env.sent().is_empty(), "nothing more was asked");
+    c.stop();
+    assert_eq!(c.stop_asked(), Some(StopAsk::Now));
+    let t = run_note(&mut w, &c);
+    assert_eq!(t.outcome, TurnOutcome::Stopped);
+    assert_eq!(env.prompts().len(), 1, "no agent after a second Stop");
+}

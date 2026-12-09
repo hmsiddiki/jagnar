@@ -295,6 +295,11 @@ pub trait RunEnv: Send + Sync {
     // Added for the run loop (24z R2c).
     /// A session's agent lines so far (its log, notes, a usage limit's reset time, its context size).
     fn session_lines(&self, session_id: &str) -> Vec<String>;
+    /// Whether a session can go on where it stopped: Jagnar still has it and its agent still has its conversation
+    /// (Claude Code's transcript, or Jagnar's own agent's history). False when either is gone.
+    fn session_resumable(&self, _session_id: &str) -> bool {
+        false
+    }
     /// Keeps a line of Jagnar's own in the session's stored events (what the runner told the owner in the step's
     /// chat), so the chat shows it when opened again later, not only while it is watched.
     fn keep_line(&self, session_id: &str, line: &str);
@@ -885,6 +890,10 @@ impl RunEnv for CoreEnv<'_> {
 
     fn session_lines(&self, session_id: &str) -> Vec<String> {
         crate::agent::session_events(&self.db, session_id).unwrap_or_default()
+    }
+
+    fn session_resumable(&self, session_id: &str) -> bool {
+        crate::agent::resumable(&self.db, session_id)
     }
 
     fn known_responses(&self) -> Vec<crate::knowledge_pack::Response> {

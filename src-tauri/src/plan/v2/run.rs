@@ -26,9 +26,10 @@ use super::{
     startform, static_scan, tools, view, ways,
 };
 use crate::agent::AgentEvent;
+use crate::inbox::NewItem;
 use crate::plan::env::RunEnv;
 use crate::plan::runner::PauseMode;
-use crate::plan::turn::{Controls, StepWatch, TurnOutcome, TurnSetup, turn};
+use crate::plan::turn::{Controls, StepWatch, StopAsk, TurnOutcome, TurnSetup, turn};
 use crate::store::Db;
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
@@ -41,6 +42,14 @@ use std::time::Duration;
 pub const JUDGE_WAIT_EVENT: &str = "judge_wait";
 /// The plan's judge answers again after a wait.
 pub const JUDGE_BACK_EVENT: &str = "judge_back";
+/// The step's session was asked for its handover note at a Pause or a Stop, after its turn had ended.
+pub const NOTE_EVENT: &str = "handover_note_asked";
+/// The step's own session goes on after a Pause or a Stop (its conversation is still there).
+pub const OWN_SESSION_EVENT: &str = "own_session_resumed";
+/// A new session takes a step over from the runner's record: its earlier session is gone and left no handover.
+pub const LOST_SESSION_EVENT: &str = "lost_session_taken_over";
+/// The plan's judge kept failing: the run paused and the Inbox says why.
+pub const JUDGE_GAVE_UP_EVENT: &str = "judge_gave_up";
 pub const SETTING: &str = "runner_v2";
 
 /// The timeline line with the results of the plan's own Done-when checks at the end of a run.
@@ -233,6 +242,12 @@ enum Stage {
 }
 
 const OUTPUT_IN_FAILURE: usize = 1500;
+/// Errors in a row from the plan's judge that are no usage limit and no outage, after which the run pauses.
+const JUDGE_ERRORS: u32 = 5;
+/// The earlier session's last words a session that takes over a lost one reads (how many, and the most characters
+/// of each).
+const LOST_HISTORY: usize = 5;
+const LOST_HISTORY_CHARS: usize = 1500;
 
 fn first_prompt(step: &Step, plan_file: &str) -> String {
     let file = if plan_file.is_empty() {
@@ -386,6 +401,23 @@ pub struct Runner<'a> {
     proved: Vec<String>,
     /// The files as the run found them, for the whole run's diff at the plan's end.
     start_snap: Option<String>,
+    /// Where the step's latest turn stood, for the handover note a Pause or a Stop asks its session for.
+    note: NoteState,
+    /// The turn being run only asks an idle session for its note (`ask_note`).
+    note_only: bool,
+}
+
+/// The step's latest turn, for the note a Pause or a Stop asks for (`ask_note`).
+#[derive(Clone, Copy, Default)]
+struct NoteState {
+    /// The turn asked its agent for the note already (the owner paused or stopped while it ran).
+    asked: bool,
+    /// The newest handover of the step before the turn (a newer one by the same session is its note).
+    mark: i64,
+    /// What the session had cost after the turn (the note's own cost is counted from here).
+    spent: f64,
+    /// The turn's attempt, which the note's cost is added to.
+    attempt: i64,
 }
 
 /// Runs a plan with runner v2 (called when the `runner_v2` setting is on): clean start, every step it can, the
@@ -429,6 +461,8 @@ impl<'a> Runner<'a> {
             case: String::new(),
             proved: Vec::new(),
             start_snap: None,
+            note: NoteState::default(),
+            note_only: false,
         })
     }
 
@@ -709,7 +743,8 @@ impl<'a> Runner<'a> {
     /// session or an answer it could not read is rebuilt at once by the judge itself (`Judge::ask_about`: the same
     /// record, a new session that reads it and everything logged since). When even a new session cannot answer, the
     /// run says so once, waits (until a usage limit resets, else a minute while the provider or network is down) and
-    /// asks again. Only the owner's Stop or Pause ends the wait (Err).
+    /// asks again. Only the owner's Stop or Pause ends the wait (Err), or an error that is no limit and no outage and
+    /// does not clear after `JUDGE_ERRORS` tries: the run then pauses with an Inbox notice (`judge_gave_up`).
     pub(super) fn ask_judge(
         &mut self,
         step: Option<&Step>,
@@ -721,6 +756,7 @@ impl<'a> Runner<'a> {
         let run_id = self.cfg.run_id.clone();
         let step_id = step.map(|s| s.id);
         let mut said = false;
+        let mut errors = 0u32;
         loop {
             let why =
                 match self
@@ -745,6 +781,19 @@ impl<'a> Runner<'a> {
                 &why,
                 jiff::Timestamp::from_millisecond(now).unwrap_or_else(|_| jiff::Timestamp::now()),
             );
+            // A usage limit or an outage clears by itself, and the run waits for it however long it lasts. Any other
+            // error (an answer no new session can give, a model that is not there, a refused login) is counted, and
+            // after JUDGE_ERRORS in a row the run pauses with an Inbox notice (owner 2026-12-10).
+            if reset.is_some() || kept::down_after_error(self.env, &self.cfg.setup, &why).is_some()
+            {
+                errors = 0;
+            } else {
+                errors += 1;
+                if errors >= JUDGE_ERRORS {
+                    self.judge_gave_up(step, kind, &why)?;
+                    return Ok(Err(Waited::Paused));
+                }
+            }
             if !said {
                 said = true;
                 self.line(
@@ -774,6 +823,52 @@ impl<'a> Runner<'a> {
                 return Ok(Err(how));
             }
         }
+    }
+
+    /// The plan's judge kept failing with an error that is no limit and no outage: the run pauses (as the owner's Pause
+    /// does, so every wait on the judge ends as paused) and the Inbox says what failed and that Resume goes on.
+    fn judge_gave_up(&mut self, step: Option<&Step>, kind: &str, why: &str) -> Res<()> {
+        let first = why.lines().next().unwrap_or("").trim().to_string();
+        let model = self.judge_model();
+        self.line(
+            step.map(|s| s.id),
+            JUDGE_GAVE_UP_EVENT,
+            &format!(
+                "the plan's judge ({model}) failed {JUDGE_ERRORS} times in a row ({first}); the run pauses until you resume it"
+            ),
+            json!({"kind": kind, "why": why, "model": model, "tries": JUDGE_ERRORS}),
+        )?;
+        let folder = self.cfg.real_root.as_deref().unwrap_or(&self.cfg.root);
+        let project = folder
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| self.env.project_id().to_string());
+        let at = step.map_or(String::new(), |s| format!(" at step {}", s.number));
+        let item = NewItem {
+            kind_of: "info".into(),
+            kind: "run".into(),
+            title: format!("{project}: the run paused, its judge keeps failing"),
+            text: format!(
+                "The plan's judge ({model}) failed {JUDGE_ERRORS} times in a row{at}, and the error is not a usage \
+                 limit or an outage that clears by itself: {first}. The run paused there with nothing lost. Fix what \
+                 the error names (the judge's model in the plan's settings, its login or its provider), then Resume: \
+                 the run asks the judge again from where it stopped."
+            ),
+            key: Some(format!(
+                "judge-failing:{}:{}",
+                self.plan_id, self.cfg.run_id
+            )),
+            open: Some(
+                json!({"label": "Open the plan", "view": "plan", "projectId": self.env.project_id()}),
+            ),
+            form: None,
+            source: None,
+        };
+        if let Err(e) = self.env.inbox_add(&item) {
+            self.line(step.map(|s| s.id), "inbox_failed", &e, json!({}))?;
+        }
+        self.controls.pause();
+        Ok(())
     }
 
     /// The plan's judge (`runjudge.rs`), on its model, with its log file kept beside the run's database.
@@ -1422,9 +1517,18 @@ impl<'a> Runner<'a> {
             None if let Some((sid, instruction)) = self.settled_start(step, since)? => {
                 (Some(sid), instruction, 0.0, 0.0f64)
             }
+            // Paused, stopped, or ended by a restart or a wait: the step's own session goes on when its conversation
+            // is still there (owner 2026-12-10).
+            None if let Some((sid, instruction)) = self.own_session_start(step)? => {
+                (Some(sid), instruction, 0.0, 0.0f64)
+            }
             None => {
-                // A step that has a handover (an earlier run's session wrote one) starts from it, as after a handover.
-                let (start, carry) = self.handover_start(step, &return_point)?;
+                // A step that has a handover (an earlier run's session wrote one) starts from it, as after a handover;
+                // one whose earlier session is gone without one starts from the runner's record of it.
+                let (start, carry) = match self.handover_start(step, &return_point)? {
+                    (None, c) => (self.lost_session_start(step, &return_point)?, c),
+                    got => got,
+                };
                 (
                     None,
                     start.unwrap_or_else(|| first_prompt(step, &self.plan_file)),
@@ -1455,10 +1559,10 @@ impl<'a> Runner<'a> {
         loop {
             // Paused or stopped between two turns of the step (it was going back for another round): it ends here.
             if session.is_some() && self.stop_asked() {
-                return self.stopped_in(step);
+                return self.stopped_in(step, forward);
             }
             if session.is_some() && self.controls.pausing() {
-                return self.paused_in(step);
+                return self.paused_in(step, forward);
             }
             let checks_before = self.checks_passing(step)?;
             let attempt = db::attempt_start(
@@ -1470,6 +1574,14 @@ impl<'a> Runner<'a> {
                 &approach,
                 checks_before,
             )?;
+            // A Pause or a Stop after this turn asks its session for a note, unless the turn asked already (or the
+            // session wrote one in it).
+            self.note = NoteState {
+                asked: false,
+                mark: db::handover_newest(&self.db, step.id)?.map_or(0, |h| h.0),
+                spent,
+                attempt: attempt.id,
+            };
             let lines_before = session
                 .as_deref()
                 .map_or(0, |id| self.env.session_lines(id).len());
@@ -1501,15 +1613,16 @@ impl<'a> Runner<'a> {
             let total = t.last.as_ref().map_or(spent, |e| e.cost_usd);
             let cost = (total - spent).max(0.0) + std::mem::take(&mut carry);
             spent = spent.max(total);
+            self.note.spent = spent;
 
             self.open_session = session.clone();
             if t.outcome == TurnOutcome::Stopped && self.stop_asked() {
                 db::attempt_finish(&self.db, attempt.id, "stopped", checks_before, "", cost)?;
-                return self.stopped_in(step);
+                return self.stopped_in(step, forward);
             }
             if t.outcome == TurnOutcome::Stopped && self.controls.pausing() {
                 db::attempt_finish(&self.db, attempt.id, "paused", checks_before, "", cost)?;
-                return self.paused_in(step);
+                return self.paused_in(step, forward);
             }
             // A usage limit or a provider outage is no failure and no try: the run waits (saying so once), then the
             // same prompt goes again.
@@ -1562,12 +1675,12 @@ impl<'a> Runner<'a> {
             // it). A step its agent called ready is checked first; a pause holds it before any next round.
             if !ready && self.controls.pausing() {
                 db::attempt_finish(&self.db, attempt.id, "paused", checks_before, "", cost)?;
-                return self.paused_in(step);
+                return self.paused_in(step, forward);
             }
             // Stopped in this turn and its agent did as told (the turn ended, not cut off): no checks, no next round.
             if !ready && self.stop_asked() {
                 db::attempt_finish(&self.db, attempt.id, "stopped", checks_before, "", cost)?;
-                return self.stopped_in(step);
+                return self.stopped_in(step, forward);
             }
             if blocked || (!ready && open_blocker.is_some()) {
                 db::attempt_finish(&self.db, attempt.id, "blocked", checks_before, "", cost)?;
@@ -1616,9 +1729,9 @@ impl<'a> Runner<'a> {
                         let passing = self.checks_passing(step)?;
                         db::attempt_finish(&self.db, attempt.id, "asked_judge", passing, "", cost)?;
                         if self.controls.pausing() {
-                            return self.paused_in(step);
+                            return self.paused_in(step, forward);
                         }
-                        return self.stopped_in(step);
+                        return self.stopped_in(step, forward);
                     }
                     asks::Answered::Owner(why) => {
                         db::attempt_finish(
@@ -1971,9 +2084,9 @@ impl<'a> Runner<'a> {
                 let how = if stop { "stopped" } else { "paused" };
                 db::attempt_finish(&self.db, attempt.id, how, checks_after, "", cost)?;
                 return if stop {
-                    self.stopped_in(step)
+                    self.stopped_in(step, forward)
                 } else {
-                    self.paused_in(step)
+                    self.paused_in(step, forward)
                 };
             }
             // The loop guard: progress (checks passing), the fingerprint, the earlier tries.
@@ -1996,10 +2109,10 @@ impl<'a> Runner<'a> {
             )?;
             // Stopped while the step was checked: it is not sent back, handed over or given to the doctor.
             if self.stop_asked() {
-                return self.stopped_in(step);
+                return self.stopped_in(step, forward);
             }
             if self.controls.pausing() {
-                return self.paused_in(step);
+                return self.paused_in(step, forward);
             }
             if !judged.moving {
                 if stage != Stage::First {
@@ -2248,6 +2361,96 @@ impl<'a> Runner<'a> {
         Ok(r)
     }
 
+    /// The step's latest try ended without a verdict (the owner paused or stopped the run, a master restart closed
+    /// it, or the run stopped while it waited for the provider): what it was and its session, None for any other end.
+    fn cut_try(&self, step: &Step) -> Res<Option<(&'static str, String)>> {
+        let Some(last) = db::attempts(&self.db, step.id)?.into_iter().last() else {
+            return Ok(None);
+        };
+        let why = match last.outcome.as_str() {
+            "paused" => "was paused",
+            "stopped" => "was stopped",
+            "waited" => "stopped while it waited for the model provider",
+            _ => return Ok(None),
+        };
+        Ok((!last.session_id.trim().is_empty()).then_some((why, last.session_id)))
+    }
+
+    /// Resume after a cut try goes on in the step's own session when the agent still has its conversation: it keeps
+    /// everything it knew, and is told only that the run goes on. A step stopped for a plan change goes on from its
+    /// handover as before. Answers the session and its first message.
+    fn own_session_start(&mut self, step: &Step) -> Res<Option<(String, String)>> {
+        if change::resume_why(&self.db, step)?.is_some() {
+            return Ok(None);
+        }
+        let Some((why, sid)) = self.cut_try(step)? else {
+            return Ok(None);
+        };
+        if !self.env.session_resumable(&sid) {
+            return Ok(None);
+        }
+        self.line(
+            Some(step.id),
+            OWN_SESSION_EVENT,
+            &format!(
+                "step {}: its own session goes on from where the run {why}",
+                step.number
+            ),
+            json!({"session_id": sid}),
+        )?;
+        Ok(Some((sid, handover::own_session_prompt(step, why))))
+    }
+
+    /// A cut try whose session cannot go on (its conversation is gone) and that left no handover: a new session
+    /// starts from all the runner knows instead of from nothing: the packet, the diff since the step started, the
+    /// failed tries, the checks' last results and the end of the earlier session's own words.
+    fn lost_session_start(&mut self, step: &Step, return_point: &str) -> Res<Option<String>> {
+        let Some((why, sid)) = self.cut_try(step)? else {
+            return Ok(None);
+        };
+        let base = self.step_base(step, return_point)?;
+        let changes = self
+            .changes_since(&base)
+            .map(|(c, _)| c)
+            .unwrap_or_default();
+        let rec = handover::record(&self.db, step, &[], &changes)?;
+        let said: Vec<String> = self
+            .env
+            .session_lines(&sid)
+            .iter()
+            .filter_map(|l| crate::plan::env::assistant_text(l))
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .collect();
+        let history: Vec<String> = said[said.len().saturating_sub(LOST_HISTORY)..]
+            .iter()
+            .map(|t| {
+                let t = checks::hide(t, &self.cfg.vars);
+                match t.char_indices().nth(LOST_HISTORY_CHARS) {
+                    Some((i, _)) => format!("{}…", &t[..i]),
+                    None => t,
+                }
+            })
+            .collect();
+        let packet = handover::packet(&self.db, step.id)?;
+        self.line(
+            Some(step.id),
+            LOST_SESSION_EVENT,
+            &format!(
+                "step {}: the run {why} and its session cannot go on; a new session takes over from the runner's record",
+                step.number
+            ),
+            json!({"session_id": sid, "changed": rec.diff.len(), "history": history.len()}),
+        )?;
+        Ok(Some(handover::lost_session_prompt(
+            step,
+            &packet,
+            &rec,
+            &history,
+            &self.plan_file,
+        )))
+    }
+
     /// A step that already has a handover (an earlier run's session wrote it) starts from it: a handover the runner has
     /// not checked yet is checked now (its session is closed, so a gap is told to the new session). Answers the first
     /// prompt, None when the step has no handover, and what the check cost.
@@ -2293,7 +2496,8 @@ impl<'a> Runner<'a> {
         ))
     }
 
-    fn stopped_in(&mut self, step: &Step) -> Res<Worked> {
+    fn stopped_in(&mut self, step: &Step, forward: &mut dyn FnMut(&AgentEvent)) -> Res<Worked> {
+        self.ask_note(step, "stopped", forward)?;
         db::step_set_status(&self.db, step.id, Status::Open)?;
         self.line(
             Some(step.id),
@@ -2304,7 +2508,8 @@ impl<'a> Runner<'a> {
         Ok(Worked::Stopped)
     }
 
-    fn paused_in(&mut self, step: &Step) -> Res<Worked> {
+    fn paused_in(&mut self, step: &Step, forward: &mut dyn FnMut(&AgentEvent)) -> Res<Worked> {
+        self.ask_note(step, "paused", forward)?;
         self.controls.clear_pause();
         db::step_set_status(&self.db, step.id, Status::Open)?;
         self.line(
@@ -2317,6 +2522,73 @@ impl<'a> Runner<'a> {
             json!({}),
         )?;
         Ok(Worked::Paused)
+    }
+
+    /// Every Pause and every first Stop asks the step's session for its handover note (owner 2026-12-10), so the next
+    /// run goes on from it whatever happens to the session. A turn at work was asked in the turn (`turn.rs`); a session
+    /// that was idle (the step was being checked, or waited for the judge) gets one short turn that only asks for it.
+    /// Nothing is asked when there is no session open (none worked yet, or it was closed for a wait on the provider),
+    /// after a second Stop (the owner wants it at once), or when the session wrote its note in its latest turn.
+    fn ask_note(
+        &mut self,
+        step: &Step,
+        how: &str,
+        forward: &mut dyn FnMut(&AgentEvent),
+    ) -> Res<()> {
+        let Some(sid) = self.open_session.clone() else {
+            return Ok(());
+        };
+        if self.note.asked || self.controls.stop_asked() == Some(StopAsk::Now) {
+            return Ok(());
+        }
+        let wrote = |me: &Self| -> Res<bool> {
+            Ok(db::handovers(&me.db, step.id)?
+                .iter()
+                .any(|(id, s, _)| *id > me.note.mark && *s == sid))
+        };
+        if wrote(self)? {
+            return Ok(());
+        }
+        self.note.asked = true;
+        let ask = if how == "stopped" {
+            handover::stop_request()
+        } else {
+            handover::pause_request()
+        };
+        let model = if step.model.trim().is_empty() {
+            self.cfg.model.clone()
+        } else {
+            step.model.clone()
+        };
+        let mode = self.cfg.mode.clone();
+        self.note_only = true;
+        let r = self.one_turn(step, Some(&sid), &ask, &model, false, &mode, forward);
+        self.note_only = false;
+        let (t, _) = r?;
+        let total = t.last.as_ref().map_or(self.note.spent, |e| e.cost_usd);
+        let cost = (total - self.note.spent).max(0.0);
+        self.note.spent = self.note.spent.max(total);
+        if cost > 0.0 && self.note.attempt > 0 {
+            db::attempt_add_cost(&self.db, self.note.attempt, cost)?;
+        }
+        let written = wrote(self)?;
+        self.line(
+            Some(step.id),
+            NOTE_EVENT,
+            &if written {
+                format!(
+                    "step {}: its session wrote its handover before the run {how}",
+                    step.number
+                )
+            } else {
+                format!(
+                    "step {}: its session was asked for its handover before the run {how}, and wrote none",
+                    step.number
+                )
+            },
+            json!({"session_id": sid, "how": how, "written": written, "cost_usd": cost}),
+        )?;
+        Ok(())
     }
 
     /// The agent's own error end named something to wait for. The attempt is closed as a wait (its cost counts, it is no
@@ -2413,7 +2685,7 @@ impl<'a> Runner<'a> {
                 )?;
                 Some(Worked::Stopped)
             }
-            Waited::Paused => Some(self.paused_in(step)?),
+            Waited::Paused => Some(self.paused_in(step, &mut |_| {})?),
         })
     }
 
@@ -2473,6 +2745,8 @@ impl<'a> Runner<'a> {
         let title = format!("Step {}: {}", step.number, step.title);
         let mut watch = StepWatch {
             pause_ask: Some(handover::pause_request()),
+            stop_ask: Some(handover::stop_request()),
+            note_only: self.note_only,
             ..StepWatch::default()
         };
         if ask_handover {
@@ -2563,6 +2837,7 @@ impl<'a> Runner<'a> {
             }
             grants::ungate_session(id);
         }
+        self.note.asked |= watch.note_asked;
         self.chat_to_judge(step, &watch.messages)?;
         Ok((t, watch.handover))
     }
@@ -3202,3 +3477,7 @@ mod tests;
 #[cfg(test)]
 #[path = "decide_tests.rs"]
 mod decide_tests;
+
+#[cfg(test)]
+#[path = "resume_tests.rs"]
+mod resume_tests;

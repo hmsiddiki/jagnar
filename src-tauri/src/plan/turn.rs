@@ -318,6 +318,15 @@ pub struct StepWatch {
     /// Runner v2: the message sent when the owner pauses mid-turn, in place of the progress-note request (it has no
     /// step log).
     pub pause_ask: Option<String>,
+    /// Runner v2: the message sent at the owner's first Stop mid-turn, in place of the plain stop request (it asks for
+    /// the handover before the agent stops).
+    pub stop_ask: Option<String>,
+    /// Runner v2: a turn that only asks an idle session for its handover note after the owner paused or stopped the
+    /// run. A first (gentle) Stop or a Pause does not end it or ask again; a second Stop does; the agent is stopped
+    /// after `LATE_STOP_MS` if it does not end by itself.
+    pub note_only: bool,
+    /// Set by the turn: the agent was asked for its note because of a Pause or a Stop in this turn.
+    pub note_asked: bool,
 }
 
 impl StepWatch {
@@ -518,8 +527,10 @@ pub fn turn(
         }
         outer(e);
     };
-    // Stop asked before this turn began: nothing is half-way, so no agent starts.
-    if controls.stop_asked().is_some() {
+    // Stop asked before this turn began: nothing is half-way, so no agent starts (a note turn starts after a first
+    // Stop all the same: it only writes the handover).
+    let stop_before = controls.stop_asked();
+    if stop_before.is_some() && !(watch.note_only && stop_before == Some(StopAsk::Gentle)) {
         return Turn {
             session_id: session_id.map(String::from),
             last: None,
@@ -558,8 +569,14 @@ pub fn turn(
         .clone()
         .unwrap_or_else(|| model.to_string());
     let mut id: Option<String> = session_id.map(String::from);
-    let mut gentle_sent = false;
+    // A note turn was asked for its note by its prompt: a first Stop or a Pause sends nothing more, and a silent agent
+    // is stopped after `LATE_STOP_MS`.
+    let mut gentle_sent = watch.note_only;
     let mut late: Vec<i64> = Vec::new();
+    if watch.note_only {
+        watch.pause_now = true;
+        late.push(env.now_ms() + LATE_STOP_MS);
+    }
     let mut interrupt_wait: Option<i64> = None;
     // The agent's own background commands (z4): how many run, since when the turn waits for them, and whether it
     // stopped waiting.
@@ -602,6 +619,12 @@ pub fn turn(
             Some(StopAsk::Now) => return Flow::Stop,
             Some(StopAsk::Gentle) if !gentle_sent => {
                 gentle_sent = true;
+                // Runner v2: the agent writes its handover before it stops, so it gets the note's time.
+                if let Some(ask) = watch.stop_ask.clone() {
+                    watch.note_asked = true;
+                    late.push(now + LATE_STOP_MS);
+                    return Flow::Send(ask);
+                }
                 late.push(now + GENTLE_STOP_MS);
                 return Flow::Send(STOP_REQUEST.into());
             }
@@ -634,6 +657,7 @@ pub fn turn(
             };
             if let Some(ask) = ask {
                 watch.pause_now = true;
+                watch.note_asked = true;
                 late.push(now + LATE_STOP_MS);
                 return Flow::Send(ask);
             }
