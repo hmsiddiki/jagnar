@@ -513,63 +513,7 @@ pub fn compress_messages(v: &mut Value, store: Option<&crate::compress::Store>) 
             }
         }
     }
-    changed |= drop_old_images(messages, &tools);
     changed
-}
-
-/// Pictures in tool results that stay as they are: the newest ones ...
-const IMAGES_KEPT: usize = 2;
-/// ... and older ones go only in batches of this many, so the cached part breaks once per batch.
-const IMAGE_BATCH: usize = 4;
-
-/// PLAN-COMPRESS step 4: old screenshots (screen looks, browser shots, pictures read) in tool results become one line
-/// saying one was left out. The newest [`IMAGES_KEPT`] stay, and the older ones go [`IMAGE_BATCH`] at a time, decided by
-/// the count alone, so between batch points the request's earlier part is the same bytes. Pictures the user attached
-/// are never touched.
-fn drop_old_images(
-    messages: &mut [Value],
-    tools: &HashMap<String, (String, String, String)>,
-) -> bool {
-    let n = messages
-        .iter()
-        .flat_map(|m| m["content"].as_array().into_iter().flatten())
-        .filter(|b| b["type"] == "tool_result")
-        .flat_map(|b| b["content"].as_array().into_iter().flatten())
-        .filter(|p| p["type"] == "image")
-        .count();
-    let cut = IMAGE_BATCH * (n.saturating_sub(IMAGES_KEPT) / IMAGE_BATCH);
-    let mut seen = 0;
-    for m in messages.iter_mut() {
-        for block in m["content"].as_array_mut().into_iter().flatten() {
-            if seen >= cut {
-                return cut > 0;
-            }
-            if block["type"] != "tool_result" {
-                continue;
-            }
-            let tool = block["tool_use_id"]
-                .as_str()
-                .and_then(|id| tools.get(id))
-                .map_or("a tool", |(t, _, _)| t.as_str())
-                .to_string();
-            for p in block["content"].as_array_mut().into_iter().flatten() {
-                if p["type"] != "image" || seen >= cut {
-                    continue;
-                }
-                seen += 1;
-                let mut text = serde_json::json!({
-                    "type": "text",
-                    "text": format!("[An earlier screenshot from {tool} was left out; take a new look if needed.]"),
-                });
-                // A cache breakpoint set on the picture stays where it was.
-                if let Some(c) = p.get("cache_control") {
-                    text["cache_control"] = c.clone();
-                }
-                *p = text;
-            }
-        }
-    }
-    cut > 0
 }
 
 /// PLAN-COMPRESS step 3: runs of lines a tool output repeats from an earlier result in the same request (a rebuild
@@ -1034,84 +978,24 @@ mod tests {
         );
     }
 
-    fn image() -> Value {
-        serde_json::json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}})
-    }
-
-    /// `n` screenshots from tool calls, a picture the user attached after the first one.
-    fn screenshots(n: usize) -> Value {
+    /// Pictures in tool results are sent as they came, however many: measured 2026-12-09 against Headroom, leaving old
+    /// ones out in batches rewrote the whole cached conversation each time (11-26k tokens at the write price) to save
+    /// about 2k tokens a request at the read price, a loss in any session under a few hundred requests.
+    #[test]
+    fn pictures_in_tool_results_are_never_left_out() {
+        let image = serde_json::json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}});
         let mut messages = Vec::new();
-        for i in 0..n {
+        for i in 0..12 {
             let id = format!("s{i}");
             messages.push(serde_json::json!({"role": "assistant", "content": [
                 {"type": "tool_use", "id": id, "name": "screen_look", "input": {}}]}));
-            let mut user = vec![serde_json::json!(
-                {"type": "tool_result", "tool_use_id": id, "content": [{"type": "text", "text": format!("look {i}")}, image()]})];
-            if i == 0 {
-                user.push(image());
-            }
-            messages.push(serde_json::json!({"role": "user", "content": user}));
+            messages.push(serde_json::json!({"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": id, "content": [{"type": "text", "text": "look"}, image.clone()]}]}));
         }
-        serde_json::json!({"model": "m", "messages": messages})
-    }
-
-    fn kept_images(v: &Value) -> Vec<bool> {
-        let msgs = v["messages"].as_array().unwrap();
-        (0..msgs.len() / 2)
-            .map(|i| msgs[2 * i + 1]["content"][0]["content"][1]["type"] == "image")
-            .collect()
-    }
-
-    #[test]
-    fn old_screenshots_go_in_batches_of_four_and_user_pictures_stay() {
-        for n in 1..=12 {
-            let mut v = screenshots(n);
-            let changed = compress_messages(&mut v, None);
-            let cut = 4 * (n.saturating_sub(2) / 4);
-            assert_eq!(changed, cut > 0, "n = {n}");
-            let kept = kept_images(&v);
-            for (i, k) in kept.iter().enumerate() {
-                assert_eq!(*k, i >= cut, "n = {n}, picture {i}");
-            }
-            // The picture the user attached is never touched.
-            assert_eq!(v["messages"][1]["content"][1], image(), "n = {n}");
-            if cut > 0 {
-                assert_eq!(
-                    v["messages"][1]["content"][0]["content"][1]["text"],
-                    "[An earlier screenshot from screen_look was left out; take a new look if needed.]"
-                );
-                assert_eq!(
-                    v["messages"][1]["content"][0]["content"][0]["text"],
-                    "look 0"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn between_batch_points_earlier_messages_stay_the_same_bytes() {
-        // 6 to 9 pictures all cut the first 4: a new turn leaves every earlier message as it was.
-        for n in 6..9 {
-            let mut a = screenshots(n);
-            let mut b = screenshots(n + 1);
-            compress_messages(&mut a, None);
-            compress_messages(&mut b, None);
-            for i in 0..2 * n {
-                assert_eq!(
-                    a["messages"][i].to_string(),
-                    b["messages"][i].to_string(),
-                    "n = {n}, message {i}"
-                );
-            }
-        }
-        // A breakpoint set on a cut picture stays on its line.
-        let mut v = screenshots(6);
-        v["messages"][1]["content"][0]["content"][1]["cache_control"] =
-            serde_json::json!({"type": "ephemeral"});
-        compress_messages(&mut v, None);
-        let p = &v["messages"][1]["content"][0]["content"][1];
-        assert_eq!(p["type"], "text");
-        assert_eq!(p["cache_control"]["type"], "ephemeral");
+        let mut v = serde_json::json!({"model": "m", "messages": messages});
+        let sent = v.clone();
+        assert!(!compress_messages(&mut v, None));
+        assert_eq!(v, sent);
     }
 
     /// PLAN-COMPRESS step 5's measuring proxy: serves on JAGNAR_MEASURE_PORT until stopped, logging to
