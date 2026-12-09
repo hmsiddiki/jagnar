@@ -154,6 +154,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     widget.machines.addListener(_machinesChanged);
+    _links.onHost = widget.machines.nameFromHost;
     _machinesChanged();
     final push = widget.push;
     if (push != null) {

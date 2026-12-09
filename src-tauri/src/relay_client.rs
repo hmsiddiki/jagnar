@@ -685,6 +685,18 @@ fn account_machine(m: &str) -> String {
     }
 }
 
+/// The name a phone or computer pairing with this one keeps: the name set for remote access, else this computer's own
+/// name (a Mac whose remote access had no name was kept as "Unnamed computer").
+pub fn card_name(set: &str) -> String {
+    let name = clean_name(set);
+    // Only a computer sends its card; the phone's core has no computer name to give.
+    #[cfg(not(phone_core))]
+    if name.is_empty() {
+        return clean_name(&crate::master::hostname());
+    }
+    name
+}
+
 pub fn clean_name(name: &str) -> String {
     let invisible = |c: char| {
         c.is_control()
@@ -1689,7 +1701,7 @@ impl RelayMaster {
                 let pairing = new_id()?;
                 let card = MasterCard {
                     master_id: id,
-                    name,
+                    name: card_name(&name),
                     pairing: pairing.clone(),
                 };
                 p.joined = Some((handler, key, pairing));
@@ -2206,6 +2218,13 @@ mod tests {
         assert_eq!(clean_name("  Home PC  "), "Home PC");
         assert_eq!(clean_name("Ho\u{200B}me\u{0007} PC"), "Home PC");
         assert_eq!(clean_name("\u{202E}"), "");
+        // A computer whose remote access has no name is paired under its own name.
+        assert_eq!(card_name(" Home PC "), "Home PC");
+        #[cfg(not(phone_core))]
+        {
+            assert!(!card_name("").is_empty());
+            assert_eq!(card_name(""), clean_name(&crate::master::hostname()));
+        }
         assert_eq!(clean_name(&"x".repeat(60)).chars().count(), NAME_MAX);
         assert_eq!(clean_name("Büro-Rechner"), "Büro-Rechner");
     }

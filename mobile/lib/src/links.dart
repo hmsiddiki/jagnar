@@ -159,11 +159,11 @@ class Links extends ChangeNotifier {
           case 'direct':
             _tries[id] = 0;
             _set(id, const LinkState(Road.direct));
-            if (!wasUp) _give(id);
+            if (!wasUp) _came(id);
           case 'relay':
             _tries[id] = 0;
             _set(id, const LinkState(Road.relay));
-            if (!wasUp) _give(id);
+            if (!wasUp) _came(id);
           default:
             _subs.remove(id)?.cancel();
             _lost(id, 'The connection ended.');
@@ -174,6 +174,21 @@ class Links extends ChangeNotifier {
         _lost(id, '$e');
       },
     );
+  }
+
+  /// A machine paired without a name (its remote access had none) is told by its own name; the app keeps it.
+  void Function(String id, String host)? onHost;
+
+  /// The link to `id` just came up: it gets the push token, and a machine without a name is asked for its own.
+  void _came(String id) {
+    _give(id);
+    final m = _kept[id];
+    final keep = onHost;
+    if (m == null || m.name.isNotEmpty || keep == null) return;
+    call(id, 'hello').then((hello) {
+      final host = hello is Map ? '${hello['host'] ?? ''}'.trim() : '';
+      if (host.isNotEmpty) keep(id, host);
+    }).catchError((Object _) {});
   }
 
   /// Hands the push token to the machine `id` (nothing while there is none; a failure waits for the next link).

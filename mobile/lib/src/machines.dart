@@ -1,6 +1,8 @@
 // The paired machines this phone keeps: each pairing (key included) in the secret store under `machine:<id>`,
 // read back through the core at start, so a pairing lasts across restarts and never sits in a plain file.
 
+import 'dart:convert';
+
 import 'package:material_ui/material_ui.dart';
 
 import 'rust/api/machines.dart' as core;
@@ -66,6 +68,17 @@ class Machines extends ValueNotifier<List<core.PairedMachine>> {
   /// Keeps a new pairing (a machine paired again replaces the one before).
   Future<void> keep(core.PairedMachine m) async {
     await _secrets.write(m.keptName, m.kept);
+    await load();
+  }
+
+  /// A pairing kept without a name gets the computer's own name (its `hello` host), so every screen shows it.
+  Future<void> nameFromHost(String id, String host) async {
+    final m = value.where((m) => m.id == id).firstOrNull;
+    if (m == null || m.name.isNotEmpty || host.trim().isEmpty) return;
+    final kept = jsonDecode(m.kept) as Map<String, dynamic>;
+    kept['master_name'] = host.trim();
+    final named = _read(jsonEncode(kept));
+    await _secrets.write(m.keptName, named.kept);
     await load();
   }
 

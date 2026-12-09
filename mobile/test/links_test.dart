@@ -98,6 +98,8 @@ class FakeCore {
 
   /// Push tokens handed to machines (step 11): (machine, token).
   final tokens = <(String, String)>[];
+  /// hello: each machine's own name (its host).
+  final hosts = <String, String>{};
 
   Links links() => Links(
     giveToken: (id, token) async => tokens.add((id, token)),
@@ -118,6 +120,7 @@ class FakeCore {
       final why = fail[cmd];
       if (why != null) throw why;
       return switch (cmd) {
+        'hello' => jsonEncode({'name': 'Jagnar master', 'host': hosts[id] ?? ''}),
         'projects_list' => jsonEncode(projects),
         'files_markdown' => jsonEncode(files.keys.toList()),
         'files_read' => jsonEncode({'text': files[(jsonDecode(args) as Map)['path']] ?? ''}),
@@ -229,6 +232,23 @@ Links fakeLinks() => FakeCore().links();
 
 void main() {
   group('Links', () {
+    test('a machine paired without a name is kept under its own name once it links', () async {
+      final backend = MemoryBackend();
+      final machines = Machines(Secrets(backend), read: readFake);
+      await machines.keep(fakeMachine('m1', ''));
+      await machines.keep(fakeMachine('m2', 'Office PC'));
+      final core = FakeCore()..hosts.addAll({'m1': "Neel's Mac mini", 'm2': 'other'});
+      final links = core.links()..onHost = machines.nameFromHost;
+      links.keepUp(machines.value);
+      core.roads['m1']!.add('direct');
+      core.roads['m2']!.add('relay');
+      await pumpEventQueue();
+      expect(machines.value.map((m) => m.name), ['Neel\'s Mac mini', 'Office PC']);
+      expect(core.calls.where((c) => c.endsWith(' hello')), ['m1 hello'], reason: 'a named machine is not asked');
+      expect(backend.items['machine:m1'], contains("Neel's Mac mini"), reason: 'kept, so it shows after a restart');
+      links.dispose();
+    });
+
     testWidgets('tells the road, and a link that ends is tried again after a wait', (tester) async {
       final core = FakeCore();
       final links = core.links();
