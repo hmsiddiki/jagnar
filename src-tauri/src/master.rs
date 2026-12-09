@@ -6193,6 +6193,8 @@ mod tests {
             std::fs::write(project.path().join(f), "# Plan\n\n- [x] **1. Done**\n").unwrap();
         }
         let m = Master::open(data.path()).unwrap().shared();
+        // Kept starts are the same for both runners; runner v1 here, as a run with no model has no plan's judge.
+        call(&m, "settings_set", json!({"values": {"runner_v2": false}})).unwrap();
         let id = call(
             &m,
             "projects_add",
@@ -6275,9 +6277,7 @@ mod tests {
         assert_eq!(k["resume"], Value::Null);
         let state = call(&m, "plan_run_state", json!({"projectId": id})).unwrap();
         assert_eq!(state["run"]["file"], "OTHER-PLAN.md");
-        // No model anywhere in this test: the plan's judge cannot give the last verdict, so the run pauses at the
-        // plan's end (step 52b) instead of finishing without it.
-        assert_eq!(state["run"]["status"], "paused");
+        assert_eq!(state["run"]["status"], "done");
 
         // A run of the plan paused in a step: the next kept start goes on in that step's session.
         let mut paused = state["run"].clone();

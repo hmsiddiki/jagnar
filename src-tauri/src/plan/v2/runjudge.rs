@@ -1343,11 +1343,23 @@ impl Judge<'_> {
                     rec.session_id = sid;
                     rec.session_cost = total;
                     let Some(verdict) = parse_verdict(&text) else {
+                        last_err = format!("the judge's answer could not be read: {}", text.trim());
+                        if !fresh {
+                            // The same judge in a new session built from its record and everything logged since.
+                            note(
+                                self.db,
+                                self.plan_id,
+                                run_id,
+                                None,
+                                "session",
+                                &format!("{last_err}; a new session reads the record"),
+                            )
+                            .map_err(e)?;
+                            rec.session_id.clear();
+                            continue;
+                        }
                         save(self.db, &rec).map_err(e)?;
-                        return Err(format!(
-                            "the judge's answer could not be read: {}",
-                            text.trim()
-                        ));
+                        return Err(last_err);
                     };
                     let entry = add(
                         self.db,

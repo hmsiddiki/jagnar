@@ -284,6 +284,53 @@ fn a_lost_session_is_rebuilt_from_the_record_and_the_log_file() {
     assert!(file.contains("still done?"));
 }
 
+/// Step 52b: an answer the judge's resumed session gives that cannot be read rebuilds the session at once: the same
+/// judge (one record for the plan), a new session that reads the record and everything logged since, the same
+/// question again.
+#[test]
+fn an_unreadable_answer_rebuilds_the_judges_session_at_once_and_it_stays_one_judge() {
+    let w = world();
+    *w.env.judge_silent.lock().unwrap() = true;
+    let one = step(&w, "1");
+    w.env.set_agent(|call| AgentReply {
+        // A resumed session (its second turn) answers what cannot be read; a new one answers.
+        result: Some(if call.turn > 1 {
+            "the session lost its way".into()
+        } else {
+            json!({"verdict": "decided", "answer": "yes", "why": "the file is there"}).to_string()
+        }),
+        ..Default::default()
+    });
+    judge(&w, "m-big")
+        .ask(Some("run-1"), Some(&one), "step_done", "done?", "")
+        .unwrap();
+    let a = judge(&w, "m-big")
+        .ask(Some("run-1"), Some(&one), "step_done", "done again?", "")
+        .unwrap();
+    assert_eq!(a.verdict.kind(), "decided");
+    let reqs = w.env.requests();
+    assert_eq!(reqs.len(), 3, "asked, resumed (unreadable), rebuilt");
+    assert!(reqs[1].session_id.is_some(), "the second question resumes");
+    assert_eq!(reqs[2].session_id, None, "rebuilt at once in a new session");
+    assert!(reqs[2].prompt.contains("YOUR RECORD"), "{}", reqs[2].prompt);
+    assert!(reqs[2].prompt.contains("done again?"));
+    let log = log(&w.db, w.plan).unwrap();
+    assert!(
+        log.iter()
+            .any(|e| e.kind == "session" && e.text.contains("could not be read")),
+        "{log:?}"
+    );
+    let judges: i64 =
+        w.db.conn()
+            .query_row(
+                "SELECT COUNT(*) FROM v2_judge WHERE plan_id = ?1",
+                [w.plan],
+                |r| r.get(0),
+            )
+            .unwrap();
+    assert_eq!(judges, 1, "one judge for the plan");
+}
+
 #[test]
 fn a_model_switch_starts_a_fresh_session() {
     let w = world();
@@ -648,28 +695,54 @@ mod plan_end {
         );
         assert!(r.last_verdict.starts_with("ask the owner"));
 
-        // A judge silent for hours at the plan's end: the run pauses there, the end is not decided without it.
+        // A judge that stays silent at the plan's end: the run waits for it, asking again, and never finishes without
+        // its last verdict; the owner's Pause ends the wait there.
         let w2 = super::plan_end::w();
         *w2.env.judge_silent.lock().unwrap() = true;
-        script(&w2, |p| {
-            (p.contains("QUESTION (") && !p.contains("QUESTION (plan_end)")).then(|| {
+        let controls = Arc::new(Controls::default());
+        let (cc, asks) = (
+            controls.clone(),
+            Arc::new(std::sync::atomic::AtomicU32::new(0)),
+        );
+        let a2 = asks.clone();
+        script(&w2, move |p| {
+            if p.contains("QUESTION (plan_end)") {
+                if a2.fetch_add(1, Ordering::SeqCst) == 3 {
+                    cc.pause();
+                }
+                return None;
+            }
+            p.contains("QUESTION (").then(|| {
                 json!({"verdict": "decided", "answer": "go on", "why": "test"}).to_string()
             })
         });
-        let r = run(&w2, "judge-big");
+        let mut cfg = RunConfig::new(
+            &w2.root,
+            &w2.root.join(".data/jagnar.db"),
+            Path::new("/bin/jagnar"),
+            RUN,
+            "test-model",
+        );
+        cfg.judge_model = "judge-big".into();
+        let r = run_plan(&w2.db, w2.plan, cfg, &w2.env, &controls, &mut |_| {}).unwrap();
         assert_eq!(r.status, "paused", "{r:?}");
+        assert!(
+            asks.load(Ordering::SeqCst) >= 4,
+            "asked again while it waited"
+        );
         assert!(r.last_verdict.is_empty());
         let v = events(&w2, PLAN_VERDICT_EVENT);
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].data["given"], false);
         assert_eq!(
-            w2.env
-                .inbox()
+            events(&w2, crate::plan::v2::run::JUDGE_WAIT_EVENT)
                 .iter()
-                .filter(|i| i.key.as_deref() == Some(&format!("judge-silent:{RUN}")))
+                .filter(|e| e.data["why"].is_string())
                 .count(),
-            1
+            1,
+            "said once"
         );
+        assert!(w2.env.inbox().is_empty(), "{:?}", w2.env.inbox());
         // Resumed with the judge back: the run asks for the last verdict again, and the plan is finished.
         *w2.env.judge_silent.lock().unwrap() = false;
         let mut cfg = RunConfig::new(
@@ -691,56 +764,6 @@ mod plan_end {
         .unwrap();
         assert_eq!(r.status, "finished", "{r:?}");
         assert!(!r.last_verdict.is_empty(), "{r:?}");
-    }
-
-    /// What waiting cannot fix (no model for the judge anywhere) pauses the run at once with one Inbox notice that
-    /// says what to do; the run never sits waiting for a judge that cannot come.
-    #[test]
-    fn a_judge_with_no_model_pauses_the_run_at_once_and_says_what_to_do() {
-        let w = w();
-        // A real judge with no model gives no answer ("Choose a model."); the test world's stand-in would.
-        *w.env.judge_silent.lock().unwrap() = true;
-        script(&w, |_| None);
-        let started = w.env.now_ms();
-        let mut cfg = RunConfig::new(
-            &w.root,
-            &w.root.join(".data/jagnar.db"),
-            Path::new("/bin/jagnar"),
-            RUN,
-            "",
-        );
-        cfg.judge_model = String::new();
-        let r = run_plan(
-            &w.db,
-            w.plan,
-            cfg,
-            &w.env,
-            &Controls::default(),
-            &mut |_| {},
-        )
-        .unwrap();
-        assert_eq!(r.status, "paused", "{r:?}");
-        assert!(
-            r.done.is_empty(),
-            "nothing is done without the judge: {r:?}"
-        );
-        assert!(
-            w.env.now_ms() - started < 60_000,
-            "no wait: {} ms",
-            w.env.now_ms() - started
-        );
-        let notice: Vec<_> = w
-            .env
-            .inbox()
-            .into_iter()
-            .filter(|i| i.key.as_deref() == Some(&format!("judge-silent:{RUN}")))
-            .collect();
-        assert_eq!(notice.len(), 1);
-        assert!(
-            notice[0].text.contains("no model is chosen"),
-            "{}",
-            notice[0].text
-        );
     }
 
     #[test]
@@ -1167,44 +1190,6 @@ mod step_verdict {
         assert_eq!(waits.len(), 1, "said once: {waits:?}");
         assert_eq!(events(&w, crate::plan::v2::run::JUDGE_BACK_EVENT).len(), 1);
         assert!(w.env.inbox().is_empty());
-    }
-
-    /// A judge silent for `GIVE_UP_AFTER` (not a usage limit): the run pauses where it is with one Inbox notice, and the
-    /// step is not done.
-    #[test]
-    fn a_judge_silent_for_hours_pauses_the_run_with_one_inbox_notice() {
-        let w = w();
-        *w.env.judge_silent.lock().unwrap() = true;
-        script(
-            &w,
-            |_| None,
-            |_, _, _| ("wrote 1.txt".into(), failing_proof()),
-        );
-        let started = w.env.now_ms();
-        let r = run(&w);
-        assert_eq!(r.status, "paused", "{r:?}");
-        assert!(r.done.is_empty(), "{r:?}");
-        assert!(
-            w.env.now_ms() - started >= crate::plan::health::GIVE_UP_AFTER.as_millis() as i64,
-            "waited {} ms",
-            w.env.now_ms() - started
-        );
-        let notice: Vec<_> = w
-            .env
-            .inbox()
-            .into_iter()
-            .filter(|i| i.key.as_deref() == Some(&format!("judge-silent:{RUN}")))
-            .collect();
-        assert_eq!(notice.len(), 1, "{:?}", w.env.inbox());
-        assert!(
-            notice[0]
-                .title
-                .contains("the plan's judge is not answering")
-        );
-        let step = db::step_get(&w.db, w.step).unwrap();
-        assert_ne!(step.status, Status::Done);
-        let waits = events(&w, crate::plan::v2::run::JUDGE_WAIT_EVENT);
-        assert!(waits.iter().any(|e| e.data["paused"] == true), "{waits:?}");
     }
 
     /// A usage limit on the judge is waited out until its reset, however long, and the judge is asked again.
