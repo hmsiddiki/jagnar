@@ -390,7 +390,10 @@ fn the_question_holds_the_goal_the_summary_the_claims_the_last_message_and_the_d
 fn judged(w: &World, s: &Step, given: &[Given], listed: &[Listed]) -> Vec<Judged> {
     let mut env = Env::new(&w.root);
     let (_, results) = checks::run_all(&w.db, w.plan, Some(s.id), Some(RUN), &mut env).unwrap();
-    judge(&w.db, s, &w.root, &results, &mut env, given, listed, None).unwrap()
+    judge(
+        &w.db, s, &w.root, &results, &mut env, given, listed, "", None,
+    )
+    .unwrap()
 }
 
 fn listed(given: &[Given], checkable: Option<bool>) -> Vec<Listed> {
@@ -559,6 +562,7 @@ fn a_proof_with_a_program_the_parser_does_not_know_is_read_by_the_model() {
         &mut env,
         &g,
         &l,
+        "",
         Some(&ReadsProject),
     )
     .unwrap();
@@ -900,4 +904,382 @@ fn only_a_claim_about_the_result_needs_its_proof() {
     let m = merge(&g, &[("1.txt says done".into(), true, 1, About::Diff)]);
     let j = judged(&w, &s, &g, &m);
     assert!(j[0].holds_the_step(), "{:?}", j[0]);
+}
+
+/// Linux pass retro (step 37): "Check N passed" with no proof was failed for want of one although stage a ran the
+/// check and saw it pass. A claim naming the step's checks is judged by them (by id, else by place in the step).
+#[test]
+fn a_claim_naming_the_steps_checks_is_judged_by_them() {
+    let w = world();
+    let s = add_step(&w);
+    db::check_add(
+        &w.db,
+        w.plan,
+        Some(s.id),
+        "file",
+        &json!({"path": "2.txt", "contains": "two"}),
+    )
+    .unwrap();
+    std::fs::write(w.root.join("1.txt"), "done\n").unwrap();
+    let ids: Vec<i64> = db::checks(&w.db, w.plan, Some(s.id))
+        .unwrap()
+        .iter()
+        .map(|c| c.id)
+        .collect();
+    let none = |c: &str| Given {
+        claim: c.into(),
+        proof: Value::Null,
+    };
+    let g = vec![
+        none("Check 1 passed"),
+        none(&format!("check #{} passes", ids[0])),
+        none("check 2 passed"),
+        none("All checks pass"),
+        none("the health check passes"),
+    ];
+    let j = judged(&w, &s, &g, &listed(&g, Some(true)));
+    let found: Vec<Found> = j.iter().map(|x| x.found).collect();
+    // Check 1 (by place) and the id pass; check 2 (2.txt missing) fails, so "all checks" fails too; a claim that only
+    // names some check is no claim about the step's checks and still needs its proof.
+    assert_eq!(
+        found,
+        vec![
+            Found::Proved,
+            Found::Proved,
+            Found::Failed,
+            Found::Failed,
+            Found::NoProof
+        ],
+        "{j:?}"
+    );
+    assert!(j[0].proof.starts_with("check "), "{}", j[0].proof);
+    std::fs::write(w.root.join("2.txt"), "two\n").unwrap();
+    let j = judged(&w, &s, &g[2..4], &listed(&g[2..4], Some(true)));
+    assert!(j.iter().all(|x| x.found == Found::Proved), "{j:?}");
+}
+
+/// Linux pass retro (step 37): claims about the runner's own state were asked for proof. They are listed, not judged.
+#[test]
+fn a_claim_about_the_runner_itself_is_not_judged() {
+    let answer = r#"{"claims": [
+        {"claim": "the runner will now check the step", "checkable": true, "same_as": 0, "about": "runner"},
+        {"claim": "the step was submitted", "checkable": true, "same_as": 0},
+        {"claim": "step_ready was called with two claims", "checkable": true, "same_as": 0, "about": "result"},
+        {"claim": "the settings page saves the field", "checkable": true, "same_as": 0, "about": "result"}
+    ]}"#;
+    let found = parse_list(answer).unwrap();
+    assert_eq!(found[0].3, About::Runner);
+    let w = world();
+    let s = add_step(&w);
+    std::fs::write(w.root.join("1.txt"), "done\n").unwrap();
+    let listing = Listing {
+        claims: merge(&[], &found),
+        by: "test".into(),
+        compared: true,
+        cost: 0.0,
+    };
+    let j = judged(&w, &s, &[], &listing.claims);
+    assert_eq!(j.len(), 1, "{j:?}");
+    assert_eq!(j[0].claim, "the settings page saves the field");
+    // With a proof given it is run as any other.
+    let g = vec![Given {
+        claim: "the step was submitted".into(),
+        proof: json!("check"),
+    }];
+    let jj = judged(&w, &s, &g, &listed(&g, Some(true)));
+    assert_eq!(jj[0].found, Found::Proved);
+    record(&w.db, w.plan, RUN, &s, &listing, &j).unwrap();
+    let e = events(&w, LISTED_EVENT);
+    assert!(
+        e[0].reason
+            .contains("3 about the runner itself, not judged"),
+        "{}",
+        e[0].reason
+    );
+    assert!(
+        prompt(&s, "", &[], "", &[], "").contains("\"runner\" when it is only about the runner")
+    );
+}
+
+fn judged_with(w: &World, s: &Step, given: &[Given], listed: &[Listed], held: &str) -> Vec<Judged> {
+    let mut env = Env::new(&w.root);
+    let (_, results) = checks::run_all(&w.db, w.plan, Some(s.id), Some(RUN), &mut env).unwrap();
+    judge(
+        &w.db, s, &w.root, &results, &mut env, given, listed, held, None,
+    )
+    .unwrap()
+}
+
+fn one(claim: &str, checkable: Option<bool>, about: About) -> Vec<Listed> {
+    vec![Listed {
+        claim: claim.into(),
+        checkable,
+        given: None,
+        about,
+    }]
+}
+
+/// Linux pass retro (step 38): the same claim was "not verified" in one round and "failed" in the next. A claim keeps
+/// the reading an earlier round of the step judged it on.
+#[test]
+fn a_claim_keeps_its_first_reading_across_rounds() {
+    let w = world();
+    let s = add_step(&w);
+    std::fs::write(w.root.join("1.txt"), "done\n").unwrap();
+    let listing = |l: Vec<Listed>| Listing {
+        claims: l,
+        by: "test".into(),
+        compared: true,
+        cost: 0.0,
+    };
+    // Round 1: read as about the diff, not verified.
+    let r1 = one("greet.sh has three lines", Some(true), About::Diff);
+    let j1 = judged(&w, &s, &[], &r1);
+    assert_eq!(j1[0].found, Found::NotVerified);
+    record(&w.db, w.plan, RUN, &s, &listing(r1), &j1).unwrap();
+    // Round 2: the model reads the same claim as a result; the first reading holds.
+    let mut r2 = one("Greet.sh has three lines", Some(true), About::Result);
+    let e = earlier(&w.db, RUN, s.id).unwrap();
+    assert_eq!(e.len(), 1);
+    assert_eq!(e[0].about, Some(About::Diff));
+    hold_readings(&mut r2, &e);
+    assert_eq!(r2[0].about, About::Diff);
+    assert_eq!(judged(&w, &s, &[], &r2)[0].found, Found::NotVerified);
+    // Another claim is read as it comes.
+    let mut r3 = one("the region is saved", Some(true), About::Result);
+    hold_readings(&mut r3, &e);
+    assert_eq!(r3[0].about, About::Result);
+}
+
+/// Linux pass retro (step 38): claims the held diff proves were left not verified. One that quotes what the diff shows
+/// is proved by it; one whose quote is not in it stays not verified.
+#[test]
+fn a_diff_claim_quoting_the_held_diff_is_proved_by_it() {
+    let w = world();
+    let s = add_step(&w);
+    std::fs::write(w.root.join("1.txt"), "done\n").unwrap();
+    let held = "+++ b/greet.sh\n+# zl greeting\n+echo \"hello\"\n";
+    let j = judged_with(
+        &w,
+        &s,
+        &[],
+        &one(
+            "greet.sh has `# zl greeting` on line 2",
+            Some(true),
+            About::Diff,
+        ),
+        held,
+    );
+    assert_eq!(j[0].found, Found::Proved, "{j:?}");
+    assert!(
+        j[0].detail.contains("the held diff shows `# zl greeting`"),
+        "{}",
+        j[0].detail
+    );
+    let j = judged_with(
+        &w,
+        &s,
+        &[],
+        &one("greet.sh says \"goodbye\"", Some(true), About::Diff),
+        held,
+    );
+    assert_eq!(j[0].found, Found::NotVerified, "{j:?}");
+    // A result claim is never proved by quoting the diff: it needs its proof.
+    let j = judged_with(
+        &w,
+        &s,
+        &[],
+        &one("the script prints \"hello\"", Some(true), About::Result),
+        held,
+    );
+    assert_eq!(j[0].found, Found::NoProof, "{j:?}");
+}
+
+/// Linux pass retro (step 38): the same unrunnable proof was sent back again after the runner had named the cause.
+/// Said once, it is kept as not verified the next round; a proof that ran and failed still holds every round.
+#[test]
+fn an_unrunnable_proof_is_sent_back_once() {
+    let w = world();
+    let s = db::step_add(
+        &w.db,
+        w.plan,
+        &NewStep {
+            number: "1".into(),
+            title: "No checks".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let listing = |l: Vec<Listed>| Listing {
+        claims: l,
+        by: "test".into(),
+        compared: true,
+        cost: 0.0,
+    };
+    let g = vec![
+        Given {
+            claim: "the step's work is right".into(),
+            proof: json!("check"),
+        },
+        Given {
+            claim: "the README says ready".into(),
+            proof: json!({"kind": "file", "path": "README.txt", "contains": "ready"}),
+        },
+    ];
+    let l = listed(&g, Some(true));
+    let mut j1 = judged(&w, &s, &g, &l);
+    assert!(j1[0].unrunnable() && !j1[1].unrunnable(), "{j1:?}");
+    said_once(&mut j1, &earlier(&w.db, RUN, s.id).unwrap());
+    assert!(j1[0].holds_the_step() && j1[1].holds_the_step());
+    record(&w.db, w.plan, RUN, &s, &listing(l.clone()), &j1).unwrap();
+    let mut j2 = judged(&w, &s, &g, &l);
+    said_once(&mut j2, &earlier(&w.db, RUN, s.id).unwrap());
+    assert_eq!(j2[0].found, Found::NotVerified, "{:?}", j2[0]);
+    assert!(
+        j2[0].detail.starts_with(
+            "the runner already said it cannot check this proof (this step has no check"
+        ),
+        "{}",
+        j2[0].detail
+    );
+    assert!(
+        j2[1].holds_the_step(),
+        "a proof that ran and failed still holds: {:?}",
+        j2[1]
+    );
+}
+
+fn proved(claim: &str, proof: &str, detail: &str) -> Judged {
+    Judged {
+        claim: claim.into(),
+        proof: proof.into(),
+        found: Found::Proved,
+        detail: detail.into(),
+        about: About::Result,
+        checkable: Some(true),
+    }
+}
+
+/// Linux pass retro (step 39): proofs that proved less than the claim were taken (a total of 30 lines for a 10/20
+/// split, a heading for a whole page). The model names the gap; the claim fails with it. No gap named, or no answer
+/// that can be read: the proof stands.
+#[test]
+fn a_proof_that_shows_less_than_its_claim_fails_with_the_gap() {
+    let w = world();
+    let s = add_step(&w);
+    let mut j = vec![
+        proved(
+            "a.txt has 10 lines and b.txt 20",
+            "command `cat a.txt b.txt | wc -l`",
+            "30",
+        ),
+        proved(
+            "1.txt says done",
+            "check 1",
+            "file 1.txt contains \"done\": passed",
+        ),
+        proved(
+            "the README is kept",
+            "the held diff",
+            "the held diff shows `x`",
+        ),
+    ];
+    let asked = to_cover(&j, &[]);
+    assert_eq!(
+        asked,
+        vec![0, 1],
+        "the held diff's quotes are not read again"
+    );
+    let items: Vec<&Judged> = asked.iter().map(|&i| &j[i]).collect();
+    let q = cover_prompt(&s, &items);
+    assert!(q.contains("Proof 1:\n  claim: a.txt has 10 lines and b.txt 20\n  proof: command `cat a.txt b.txt | wc -l`\n  it showed: 30"), "{q}");
+    let answer = r#"{"proofs": [{"n": 1, "whole": false, "missing": "the count of each file; 30 is only the total"}, {"n": 2, "whole": true}, {"n": 3, "whole": false}]}"#;
+    let gaps = parse_cover(answer).unwrap();
+    assert_eq!(
+        gaps,
+        vec![(
+            1,
+            "the count of each file; 30 is only the total".to_string()
+        )]
+    );
+    apply_cover(&mut j, &asked, &gaps);
+    assert_eq!(j[0].found, Found::Failed);
+    assert!(
+        j[0].line()
+            .contains("failed: the proof shows less than the claim: the count of each file"),
+        "{}",
+        j[0].line()
+    );
+    assert_eq!(j[1].found, Found::Proved);
+    assert!(parse_cover("not json").is_none());
+    // Found whole in an earlier round with the same proof: not asked again.
+    let e = vec![Earlier {
+        claim: "1.txt says done".into(),
+        proof: "check 1".into(),
+        found: "proved".into(),
+        detail: String::new(),
+        about: Some(About::Result),
+        checkable: Some(true),
+    }];
+    let j = vec![proved("1.txt says done", "check 1", "passed")];
+    assert!(to_cover(&j, &e).is_empty());
+}
+
+/// Step 39 in a run: the first round's total is named as less than the split claimed; the agent gives a proof per
+/// file and the step is done.
+#[test]
+fn v39_a_partial_proof_sends_the_step_back_with_the_gap() {
+    let w = world();
+    let s = add_step(&w);
+    script(
+        &w,
+        |prompt| {
+            if prompt.contains("shows the WHOLE claim") {
+                let partial = prompt.contains("cat a.txt b.txt | wc -l");
+                return Some(if partial {
+                    json!({"proofs": [{"n": 1, "whole": true}, {"n": 2, "whole": false, "missing": "each file's count"}]}).to_string()
+                } else {
+                    json!({"proofs": [{"n": 1, "whole": true}, {"n": 2, "whole": true}]})
+                        .to_string()
+                });
+            }
+            model_list(prompt)
+        },
+        |call, root, t| {
+            std::fs::write(root.join("1.txt"), "done\n").unwrap();
+            std::fs::write(root.join("a.txt"), "1\n").unwrap();
+            std::fs::write(root.join("b.txt"), "1\n2\n").unwrap();
+            let proof = if call.turn > 1 {
+                assert!(
+                    call.prompt
+                        .contains("the proof shows less than the claim: each file's count"),
+                    "{}",
+                    call.prompt
+                );
+                "wc -l < a.txt; wc -l < b.txt"
+            } else {
+                "cat a.txt b.txt | wc -l"
+            };
+            t.run_tool(
+                "step_ready",
+                &json!({"summary": "split", "claims": [
+                    {"claim": "1.txt says done", "proof": "check"},
+                    {"claim": "a.txt has 1 line and b.txt 2", "proof": proof},
+                ]}),
+            )
+            .unwrap();
+            "Split the lines.".into()
+        },
+    );
+    let report = run(&w);
+    assert_eq!(report.done, vec!["1"], "{report:?}");
+    let outcomes: Vec<String> = db::attempts(&w.db, s.id)
+        .unwrap()
+        .into_iter()
+        .map(|a| a.outcome)
+        .collect();
+    assert_eq!(outcomes, vec!["not_yet", "done"]);
+    let failed = events(&w, FAILED_EVENT);
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert_eq!(failed[0].data["claim"], "a.txt has 1 line and b.txt 2");
 }

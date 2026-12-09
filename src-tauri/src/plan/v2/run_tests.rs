@@ -256,6 +256,63 @@ fn a_failing_check_goes_back_to_the_same_session_and_then_passes() {
     assert_eq!(events(&w, "check_failed").len(), 1);
 }
 
+/// Linux pass retro (step 40): a check ran before the agent said the file was written. A turn that ends without
+/// step_ready is not checked; the session is told once to go on, and is checked after it calls step_ready.
+#[test]
+fn v2_a_turn_without_step_ready_is_not_checked() {
+    let w = world();
+    let s = add_step(&w, "1", &[], "right");
+    agent(&w, |step, call, root, t| {
+        if call.turn == 1 {
+            std::fs::write(root.join(format!("{}.txt", step.number)), "half\n").unwrap();
+            return;
+        }
+        assert!(
+            call.prompt.contains("ended without step_ready"),
+            "{}",
+            call.prompt
+        );
+        std::fs::write(root.join(format!("{}.txt", step.number)), "right\n").unwrap();
+        ready(t);
+    });
+    let report = run(&w);
+    assert_eq!(report.done, vec!["1"]);
+    let a: Vec<String> = db::attempts(&w.db, s.id)
+        .unwrap()
+        .into_iter()
+        .map(|a| a.outcome)
+        .collect();
+    assert_eq!(a, vec!["not_ready", "done"]);
+    let reqs = step_requests(&w);
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(reqs[0].session_id, None);
+    assert!(reqs[1].session_id.is_some(), "the same session goes on");
+    assert_eq!(events(&w, "ready_asked").len(), 1);
+    assert!(
+        events(&w, "check_failed").is_empty(),
+        "the half-written file was never checked"
+    );
+    assert!(events(&w, "not_yet").is_empty());
+}
+
+/// An agent that never calls step_ready cannot hold the run: the second such turn in a row is checked.
+#[test]
+fn v2_an_agent_that_never_calls_step_ready_is_checked_on_its_second_turn() {
+    let w = world();
+    let s = add_step(&w, "1", &[], "right");
+    agent(&w, |step, _, root, _| {
+        std::fs::write(root.join(format!("{}.txt", step.number)), "right\n").unwrap();
+    });
+    let report = run(&w);
+    assert_eq!(report.done, vec!["1"]);
+    let a: Vec<String> = db::attempts(&w.db, s.id)
+        .unwrap()
+        .into_iter()
+        .map(|a| a.outcome)
+        .collect();
+    assert_eq!(a, vec!["not_ready", "done"]);
+}
+
 #[test]
 fn a_blocked_step_is_set_aside_and_the_next_independent_step_still_runs() {
     let w = world();

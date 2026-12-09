@@ -197,6 +197,24 @@ pub(super) fn parent_number(number: &str) -> Option<&str> {
     (digits.len() < number.len() && !digits.is_empty()).then_some(digits)
 }
 
+/// The plan's own goal: a `Goal:` line in the prose under its title, before its first section or step.
+fn plan_goal(lines: &[String], parsed: &tasklist::Plan) -> Option<String> {
+    static GOAL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?i)^\s*(?:[-*]\s+)?(?:\*\*|__)?goal(?:\*\*|__)?\s*:\s*(?:\*\*|__)?\s*(.+?)\s*$",
+        )
+        .unwrap()
+    });
+    static SECTION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^#{2,6}\s").unwrap());
+    let first_step = parsed.steps.first().map_or(lines.len(), |s| s.line);
+    lines
+        .iter()
+        .take(first_step)
+        .take_while(|l| !SECTION.is_match(l))
+        .find_map(|l| GOAL.captures(l).map(|c| c[1].trim().to_string()))
+        .filter(|g| !g.is_empty())
+}
+
 /// Imports a v1 plan once. A plan that already has steps in the database is returned as it is: the database is
 /// the truth from the first import on, and the file is not read again.
 pub fn import_v1(
@@ -348,6 +366,14 @@ pub fn import_v1(
     flush(&mut prose)?;
     if db::plan_get(db, plan.id)?.brief == Brief::default() {
         db::plan_set_status(db, plan.id, "imported")?;
+    }
+    // A Goal line under the plan's title is the brief's goal (the spec review reads it), when it has none.
+    if let Some(goal) = plan_goal(&lines, &parsed) {
+        let mut brief = db::plan_get(db, plan.id)?.brief;
+        if brief.goal.trim().is_empty() {
+            brief.goal = goal;
+            db::plan_set_brief(db, plan.id, &brief)?;
+        }
     }
     db::plan_set_md_hash(db, plan.id, &text_hash(text))?;
     db::plan_get(db, plan.id)
@@ -504,5 +530,23 @@ mod tests {
             let want = tasklist::parse_plan(&text).steps.len();
             assert_eq!(db::steps(&db, p.id).unwrap().len(), want, "{name}");
         }
+    }
+
+    /// Linux pass retro (step 41): the spec review said "no goal" although the plan had a Goal line under its title.
+    #[test]
+    fn a_goal_line_under_the_title_is_the_briefs_goal() {
+        let db = Db::open_in_memory().unwrap();
+        let text = "# Greeter\n\nGoal: a friendly greeting script\n\n## Steps\n\n- [ ] **1. Write greet.sh**\n  - Goal: prints hello\n";
+        let p = import_v1(&db, "proj", "PLAN.md", text, None).unwrap();
+        assert_eq!(p.brief.goal, "a friendly greeting script");
+        // The plan still counts as imported (no brief was agreed in an interview).
+        assert_eq!(p.status, "imported");
+        // A Goal line inside a section or a step is not the plan's.
+        let text = "# Greeter\n\n## Steps\n\nGoal: not the plan's\n\n- [ ] **1. Write greet.sh**\n  - Goal: prints hello\n";
+        let p = import_v1(&db, "proj", "OTHER-PLAN.md", text, None).unwrap();
+        assert_eq!(p.brief.goal, "");
+        let text = "# Greeter\n\n**Goal:** bold goal\n\n- [ ] **1. Write greet.sh**\n";
+        let p = import_v1(&db, "proj", "THIRD-PLAN.md", text, None).unwrap();
+        assert_eq!(p.brief.goal, "bold goal");
     }
 }

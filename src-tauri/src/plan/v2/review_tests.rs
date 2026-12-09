@@ -175,6 +175,21 @@ fn the_items_are_the_numbered_requirements_or_the_goal() {
     };
     assert_eq!(items(&s), vec!["The settings are saved"]);
     s.goal = String::new();
+    // A plain Jagnar-format step (no Goal, no numbered requirements): its own lines, else its title (the Linux pass
+    // retro: the review said there was nothing to review against).
+    s.details = vec![
+        "  - Write `greet.sh` that prints hello".into(),
+        "  - Skipped: needs step 2".into(),
+        "  ".into(),
+        "  - Add a comment line".into(),
+    ];
+    assert_eq!(
+        items(&s),
+        vec!["Write `greet.sh` that prints hello", "Add a comment line"]
+    );
+    s.details.clear();
+    assert_eq!(items(&s), vec![s.title.clone()]);
+    s.title = String::new();
     assert!(items(&s).is_empty());
     // Nothing to review against: no model is asked.
     let spec = spec_review(

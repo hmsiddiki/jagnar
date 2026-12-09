@@ -130,7 +130,8 @@ impl Work {
 // f. The spec review.
 // -------------------------------------------------------------------------------------------------------------------
 
-/// The items the spec review checks one by one: the step's numbered requirements, or its goal when it has none.
+/// The items the spec review checks one by one: the step's numbered requirements, or its goal when it has none, else
+/// its own detail lines (a plain Jagnar-format step: what to do, one point per line), else its title.
 pub fn items(step: &Step) -> Vec<String> {
     let reqs: Vec<String> = step
         .requirements
@@ -141,10 +142,23 @@ pub fn items(step: &Step) -> Vec<String> {
     if !reqs.is_empty() {
         return reqs;
     }
-    if step.goal.trim().is_empty() {
+    if !step.goal.trim().is_empty() {
+        return vec![step.goal.trim().to_string()];
+    }
+    let lines: Vec<String> = step
+        .details
+        .iter()
+        .map(|d| d.trim().trim_start_matches(['-', '*']).trim().to_string())
+        .filter(|d| !d.is_empty() && !d.to_ascii_lowercase().starts_with("skipped:"))
+        .collect();
+    if !lines.is_empty() {
+        return lines;
+    }
+    let title = step.title.trim();
+    if title.is_empty() {
         Vec::new()
     } else {
-        vec![step.goal.trim().to_string()]
+        vec![title.to_string()]
     }
 }
 

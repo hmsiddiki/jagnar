@@ -241,6 +241,19 @@ fn fix_prompt(step: &Step, v: &Verdict) -> String {
 }
 
 /// What an eyes check asks a person to look at, without its "eyes:" mark.
+/// A turn ended without step_ready, a blocker or a handover: the runner checks nothing yet.
+pub const READY_ASKED_EVENT: &str = "ready_asked";
+
+/// The session ended its turn without step_ready: go on, and say when the step is done.
+fn ready_prompt(step: &Step) -> String {
+    format!(
+        "Your turn ended without step_ready, so the runner has checked nothing yet. If step {} is done, call step_ready \
+         with each claim and its proof; if you cannot go on without the owner, call step_blocked; otherwise go on with \
+         the step.",
+        step.number
+    )
+}
+
 fn eyes_words(words: &str) -> String {
     let t = words.trim();
     match t.get(..5) {
@@ -998,6 +1011,8 @@ impl<'a> Runner<'a> {
         let mut diagnosis_asked = false;
         let mut rejected_seen: Vec<String> = Vec::new();
         let mut handled_diagnosis = 0i64;
+        // Whether the session was told, after its last turn, that the step is checked only after step_ready.
+        let mut ready_asked = false;
         loop {
             // Paused or stopped between two turns of the step (it was going back for another round): it ends here.
             if session.is_some() && self.stop_asked() {
@@ -1414,6 +1429,26 @@ impl<'a> Runner<'a> {
                 }
             }
 
+            // A turn that ended without step_ready is not checked: its agent may be half-way (the Linux pass saw a
+            // check run before the agent said the file was written). It is told once to go on; a second such turn in a
+            // row is checked as before, so an agent that never calls step_ready cannot hold the run.
+            if !ready && !ready_asked {
+                ready_asked = true;
+                let passing = self.checks_passing(step)?;
+                db::attempt_finish(&self.db, attempt.id, "not_ready", passing, "", cost)?;
+                self.line(
+                    Some(step.id),
+                    READY_ASKED_EVENT,
+                    &format!(
+                        "step {}: the turn ended without step_ready; nothing is checked yet, the session goes on",
+                        step.number
+                    ),
+                    json!({"session_id": sid}),
+                )?;
+                prompt = ready_prompt(step);
+                continue;
+            }
+            ready_asked = false;
             let last = t
                 .last
                 .as_ref()
@@ -2222,16 +2257,33 @@ impl<'a> Runner<'a> {
         self.audit_cost += listing.cost;
         // A proof command the parser does not know is read by the same small model (the verdict stays the gate's).
         let reader = judge::Direct::new(self.env, &self.cfg.setup, &model, &self.cfg.root);
-        let judged = claims::judge(
+        // What earlier rounds of this step judged: a claim keeps its first reading, and a proof the runner cannot run
+        // is sent back once only.
+        let earlier = claims::earlier(&self.db, &self.cfg.run_id, step.id)?;
+        let mut listed = listing.claims.clone();
+        claims::hold_readings(&mut listed, &earlier);
+        let mut judged = claims::judge(
             &self.db,
             step,
             &self.cfg.root,
             results,
             env,
             &given,
-            &listing.claims,
+            &listed,
+            &diff_text,
             Some(&reader),
         )?;
+        claims::said_once(&mut judged, &earlier);
+        // A passing proof must show the whole claim (a total is no proof of a split).
+        let (_, cover_cost) = claims::cover(
+            self.env,
+            &self.cfg.setup,
+            &model,
+            step,
+            &mut judged,
+            &earlier,
+        );
+        self.audit_cost += cover_cost;
         for r in reader.take() {
             self.audit_cost += r.cost;
             self.line(
