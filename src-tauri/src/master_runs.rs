@@ -765,6 +765,25 @@ impl Master {
                 .map_err(|e| e.to_string())?;
                 Ok(json!({"plan": true, "report": r}))
             }
+            // Step 52: the owner overturns a question the plan's judge settled alone (`entry`, from the report's
+            // "Decided by the judge") with their own word; a step at work hears it at once through the run's controls.
+            "plan_run_v2_overturn" => {
+                use crate::plan::v2::{db as v2db, runjudge};
+                let plan = v2db::plan_find(&self.db, &pid, &s(args, "file"))
+                    .map_err(|e| e.to_string())?
+                    .ok_or("This plan is not a runner v2 plan here.")?;
+                let entry = args["entry"].as_i64().ok_or("Which answer of the judge?")?;
+                let shared = self.runs.busy(&pid).then(|| self.runs.shared(&pid));
+                let r = runjudge::overturn(
+                    &self.db,
+                    plan.id,
+                    entry,
+                    &s(args, "words"),
+                    shared.as_ref().map(|h| &h.controls),
+                )?;
+                self.watchers.view(&self.runs.view(&pid));
+                to(Ok::<_, String>(r))
+            }
             "plan_run_v2_end" => {
                 use crate::plan::v2::{db as v2db, report, screen};
                 if self.runs.active().contains(&pid) {

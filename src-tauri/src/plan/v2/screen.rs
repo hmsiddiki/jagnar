@@ -96,6 +96,8 @@ pub struct Screen {
     pub last_event: i64,
     /// The owner's remembered decisions in force in this plan's project (newest first), each one he may take back.
     pub decisions: Vec<DecisionLine>,
+    /// What the plan's judge settled alone in the newest run (step 52), each one the owner may overturn.
+    pub judged: Vec<super::runjudge::Judged>,
 }
 
 /// One remembered owner decision as the window lists it.
@@ -368,6 +370,10 @@ pub fn screen(db: &Db, plan_id: i64) -> Res<Screen> {
         });
     }
 
+    let judged = match &run {
+        Some(r) => super::runjudge::judged(db, plan_id, Some(&r.id))?,
+        None => Vec::new(),
+    };
     Ok(Screen {
         plan_id,
         title: plan.title,
@@ -380,6 +386,7 @@ pub fn screen(db: &Db, plan_id: i64) -> Res<Screen> {
         usd,
         last_event,
         decisions: decisions(db, plan_id)?,
+        judged,
     })
 }
 

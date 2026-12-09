@@ -19,7 +19,7 @@
 
 use super::db::{self, Check, Event, Res, Status, Step};
 use super::screen::{self, RunLine, Spend};
-use super::{baseline, blockers, claims, retro, review, run as v2run, view};
+use super::{baseline, blockers, claims, retro, review, run as v2run, runjudge, view};
 use crate::store::Db;
 use rusqlite::OptionalExtension;
 use serde::Serialize;
@@ -194,6 +194,9 @@ pub struct Report {
     pub end: End,
     /// The plan's judge at the run's end (step 47a): its model, and its last verdict with what is still open.
     pub judge: JudgeEnd,
+    /// Every question the plan's judge settled alone in this run (step 52), with what it rested on; the owner may
+    /// overturn each (`runjudge::overturn`).
+    pub judged: Vec<runjudge::Judged>,
 }
 
 /// The plan's judge as the run's end left it.
@@ -636,8 +639,10 @@ pub fn assemble(
     let risk = judge(&changed, &facts);
     let end = end_of(&in_run, ended, copy, github);
     let retro = retro::load(db, run_id)?;
+    let judged = runjudge::judged(db, plan_id, Some(run_id))?;
 
     Ok(Report {
+        judged,
         plan_id,
         title: plan.title,
         status: if ended {

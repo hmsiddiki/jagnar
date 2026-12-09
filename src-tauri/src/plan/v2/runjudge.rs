@@ -760,6 +760,239 @@ pub fn owner_word(
     )
 }
 
+/// A question's log data: the verdict in a line and in its parts (the report's "Decided by the judge", step 52), what
+/// it rests on and where from (step 51), and the question in the owner's words.
+fn entry_data(verdict: &Verdict, kind: &str, about: &str, evidence: &str, fresh: bool) -> Value {
+    let mut d = json!({"verdict_line": verdict.line(), "evidence": evidence, "fresh": fresh,
+                       "from": rests_from(verdict.rests_on()), "asked": kind, "about": about});
+    if let Verdict::Decided {
+        answer,
+        why,
+        rests_on,
+    } = verdict
+    {
+        d["answer"] = json!(answer);
+        d["why"] = json!(why);
+        d["rests_on"] = json!(rests_on);
+    }
+    d
+}
+
+/// Questions whose "decided" is not a question settled for the owner: the step's and the plan's verdicts (the report
+/// has them as the steps and the judge's last verdict), the judge's own reading for learning, and its answers to the
+/// owner's questions back (the owner still picks).
+const NOT_SETTLED_ALONE: &[&str] = &["step_verdict", "plan_end", "learn", "consultation"];
+
+/// A question the plan's judge settled alone (step 52): shown in the report and the run screen, and the owner may
+/// overturn it.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Judged {
+    /// The judge's log entry (what an overturn names).
+    pub entry: i64,
+    pub at: i64,
+    /// The step's number ("" for the plan).
+    pub step: String,
+    /// The question's kind (`agent_question`, `reply`, `grant_program`, ...).
+    pub kind: String,
+    /// The question, in the owner's words.
+    pub about: String,
+    pub answer: String,
+    pub why: String,
+    pub rests_on: String,
+    /// Where what it rests on comes from: evidence, memory, knowledge, plan, owner ("" when it names nothing).
+    pub from: String,
+    pub by: String,
+    /// The owner's own word that overturned it ("" while it stands).
+    pub overturned: String,
+}
+
+/// What a question is about, for an entry written before `about` was kept: the agent's question when the evidence
+/// starts with it, else the question's own words.
+fn about_of(e: &Entry, question: &str) -> String {
+    let about = text(&e.data, "about");
+    if !about.is_empty() {
+        return about;
+    }
+    let ev = e.data["evidence"].as_str().unwrap_or("");
+    let first = ev.lines().next().unwrap_or("");
+    let q = first
+        .strip_prefix("The question: ")
+        .or_else(|| first.strip_prefix("The command part: "))
+        .unwrap_or(question);
+    q.chars().take(300).collect()
+}
+
+/// Every question the plan's judge settled alone, oldest first; with `run_id`, only that run's. Each carries the
+/// owner's overturn when there is one (the newest wins).
+pub fn judged(db: &Db, plan_id: i64, run_id: Option<&str>) -> Res<Vec<Judged>> {
+    let entries = log(db, plan_id)?;
+    let steps = db::steps(db, plan_id)?;
+    let mut out = Vec::new();
+    for e in &entries {
+        if e.kind != "question" || e.verdict != "decided" {
+            continue;
+        }
+        if run_id.is_some() && e.run_id.as_deref() != run_id {
+            continue;
+        }
+        let (kind, question) = match e.data["asked"].as_str() {
+            Some(k) => (
+                k.to_string(),
+                e.text
+                    .strip_prefix(&format!("{k}: "))
+                    .unwrap_or(&e.text)
+                    .to_string(),
+            ),
+            None => e
+                .text
+                .split_once(": ")
+                .map(|(k, q)| (k.to_string(), q.to_string()))
+                .unwrap_or_default(),
+        };
+        if NOT_SETTLED_ALONE.contains(&kind.as_str()) {
+            continue;
+        }
+        let answer = match e.data["answer"].as_str() {
+            Some(a) => a.to_string(),
+            None => e.data["verdict_line"]
+                .as_str()
+                .unwrap_or("")
+                .trim_start_matches("decided: ")
+                .to_string(),
+        };
+        let overturned = entries
+            .iter()
+            .rev()
+            .find(|o| o.kind == "owner" && o.data["overturns"].as_i64() == Some(e.id))
+            .map(|o| text(&o.data, "word"))
+            .unwrap_or_default();
+        out.push(Judged {
+            entry: e.id,
+            at: e.at,
+            step: e
+                .step_id
+                .and_then(|id| steps.iter().find(|s| s.id == id))
+                .map(|s| s.number.clone())
+                .unwrap_or_default(),
+            about: about_of(e, &question),
+            kind,
+            answer,
+            why: text(&e.data, "why"),
+            rests_on: text(&e.data, "rests_on"),
+            from: text(&e.data, "from"),
+            by: e.by.clone(),
+            overturned,
+        });
+    }
+    Ok(out)
+}
+
+/// The timeline line of an owner's overturn.
+pub const OVERTURN_EVENT: &str = "judge_overturned";
+
+/// What an overturn did.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Overturned {
+    /// The instruction the step's session gets.
+    pub instruction: String,
+    /// The step was at work and its session was told at once (else its next session reads it from the judge's log
+    /// and the step's facts).
+    pub told: bool,
+}
+
+/// The owner overturns a question the judge settled alone (step 52): the owner's own word becomes the final word in
+/// the judge's log (read with its next question, and learned from as the owner's way, step 51), a fact of the step,
+/// and a timeline line; a step at work hears it at once through the run's controls.
+pub fn overturn(
+    db: &Db,
+    plan_id: i64,
+    entry: i64,
+    word: &str,
+    controls: Option<&crate::plan::turn::Controls>,
+) -> Result<Overturned, String> {
+    let e = |x: rusqlite::Error| x.to_string();
+    let word = word.trim();
+    if word.is_empty() {
+        return Err("Say what the answer should be instead.".into());
+    }
+    let j = judged(db, plan_id, None)
+        .map_err(e)?
+        .into_iter()
+        .find(|j| j.entry == entry)
+        .ok_or_else(|| format!("The judge settled no question {entry} in this plan."))?;
+    let at = log(db, plan_id)
+        .map_err(e)?
+        .into_iter()
+        .find(|x| x.id == entry)
+        .ok_or_else(|| format!("No judge entry {entry}."))?;
+    let step = match at.step_id {
+        Some(id) => Some(db::step_get(db, id).map_err(e)?),
+        None => None,
+    };
+    add(
+        db,
+        plan_id,
+        at.run_id.as_deref(),
+        at.step_id,
+        "owner",
+        &format!(
+            "the owner overturned your answer #{entry} to \"{}\" ({}): {word}",
+            j.about, j.answer
+        ),
+        "",
+        &json!({"need": j.about, "word": word, "overturns": entry}),
+        "",
+        0.0,
+    )
+    .map_err(e)?;
+    let instruction = format!(
+        "The owner overturned the plan's judge's answer to \"{}\" (it was: {}). The owner's final word: {word}. \
+         Follow it from here; when work you already did went by the judge's answer, change it to fit.",
+        j.about, j.answer
+    );
+    let mut told = false;
+    if let Some(s) = &step {
+        db::fact_add(
+            db,
+            plan_id,
+            Some(s.id),
+            "promise",
+            &format!("The owner's answer: {}: {word}", j.about),
+            &s.number,
+        )
+        .map_err(e)?;
+        if s.status == db::Status::Working
+            && let Some(c) = controls
+        {
+            c.tell_agent(&format!(
+                "(Jagnar: {instruction} If you are not working on step {}, ignore this.)",
+                s.number
+            ));
+            told = true;
+        }
+    }
+    db::timeline_add(
+        db,
+        plan_id,
+        at.run_id.as_deref(),
+        at.step_id,
+        "owner",
+        OVERTURN_EVENT,
+        &format!(
+            "{}the owner overturned the judge's answer to \"{}\": {word}",
+            step.as_ref()
+                .map(|s| format!("step {}: ", s.number))
+                .unwrap_or_default(),
+            j.about
+        ),
+        &json!({"entry": entry, "instruction": instruction, "told": told}),
+    )
+    .map_err(e)?;
+    Ok(Overturned { instruction, told })
+}
+
 /// The last owner entry of the plan's judge log already learned from (step 51).
 pub fn learned_upto(db: &Db, plan_id: i64) -> Res<i64> {
     Ok(db
@@ -825,6 +1058,20 @@ impl Judge<'_> {
         question: &str,
         evidence: &str,
     ) -> Result<Asked, String> {
+        self.ask_about(run_id, step, kind, question, evidence, "")
+    }
+
+    /// As `ask`, with `about`: the question in the owner's words (what an agent asked, which command may run, which
+    /// reply was read), shown in the report's "Decided by the judge" (step 52).
+    pub fn ask_about(
+        &self,
+        run_id: Option<&str>,
+        step: Option<&Step>,
+        kind: &str,
+        question: &str,
+        evidence: &str,
+        about: &str,
+    ) -> Result<Asked, String> {
         let e = |x: rusqlite::Error| x.to_string();
         let mut rec = record(self.db, self.plan_id).map_err(e)?;
         if !rec.session_id.is_empty() && !rec.model.is_empty() && rec.model != self.model {
@@ -878,7 +1125,7 @@ impl Judge<'_> {
                         "question",
                         &format!("{kind}: {question}"),
                         verdict.kind(),
-                        &json!({"verdict_line": verdict.line(), "evidence": evidence, "fresh": fresh, "from": rests_from(verdict.rests_on())}),
+                        &entry_data(&verdict, kind, about, evidence, fresh),
                         &self.model,
                         cost,
                     )

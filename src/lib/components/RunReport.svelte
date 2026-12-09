@@ -9,6 +9,7 @@
    */
   import { api, errorText, type Project } from "$lib/api";
   import { planner } from "$lib/stores/planner.svelte";
+  import JudgedList from "./JudgedList.svelte";
   import {
     changedText,
     checkText,
@@ -151,6 +152,8 @@
       {/each}
       {#if judgeLine(report.judge)}<p class="row small">{judgeLine(report.judge)}</p>{/if}
     </section>
+
+    <JudgedList {project} {file} items={report.judged ?? []} onChanged={() => void load()} />
 
     {#each lists(report) as part (part.title)}
       {#if part.items.length}

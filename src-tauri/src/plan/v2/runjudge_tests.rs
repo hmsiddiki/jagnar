@@ -1643,4 +1643,164 @@ mod agent_asks {
             json!(false)
         );
     }
+
+    struct NoForge;
+    impl crate::plan::v2::report::Forge for NoForge {
+        fn github(&self, _root: &Path) -> Result<String, String> {
+            Err("this test project has no GitHub remote".into())
+        }
+        fn open_pr(
+            &self,
+            _root: &Path,
+            _pr: &crate::plan::v2::report::PullRequest,
+        ) -> Result<String, String> {
+            Err("no PR in tests".into())
+        }
+    }
+
+    /// Step 52: what the judge settled alone is listed in the report with what it rested on; the owner's overturn is
+    /// the final word in the judge's log (the learning reads it), a fact of the step, a timeline line, and reaches the
+    /// step at work at once.
+    #[test]
+    fn the_report_lists_what_the_judge_settled_alone_and_an_overturn_reaches_the_step_at_work() {
+        let w = w(&["1"]);
+        let root = w.root.clone();
+        let controls = Arc::new(Controls::default());
+        let (db, plan, cc) = (w.db.clone(), w.plan, controls.clone());
+        let told = Arc::new(std::sync::Mutex::new(
+            None::<crate::plan::v2::runjudge::Overturned>,
+        ));
+        let told2 = told.clone();
+        w.env.set_agent(move |call| {
+            if call.mode == "plan" {
+                let result = call.prompt.contains(ASKED).then(|| {
+                    json!({"verdict": "decided", "answer": "a table", "why": "later steps query single settings",
+                           "rests_on": "memory: the owner keeps settings in tables"})
+                    .to_string()
+                });
+                return AgentReply {
+                    cost: Some(0.01),
+                    result,
+                    ..Default::default()
+                };
+            }
+            let step = db::steps(&db, plan)
+                .unwrap()
+                .into_iter()
+                .find(|s| s.status == Status::Working)
+                .unwrap();
+            let t = RunTools::new(db.clone(), &root, RUN, step.id, call.session_id).unwrap();
+            if call.turn == 1 {
+                t.run_tool(
+                    "ask_judge",
+                    &json!({"question": "one JSON row or a table for the settings?", "checked": "the brief"}),
+                )
+                .unwrap();
+                return AgentReply::default();
+            }
+            if call.turn == 2 {
+                // The run screen lists the judge's answer while the step works; the owner overturns it there.
+                let j = crate::plan::v2::screen::screen(&db, plan).unwrap().judged;
+                assert_eq!(j.len(), 1, "{j:?}");
+                assert_eq!(j[0].overturned, "");
+                let o = crate::plan::v2::runjudge::overturn(&db, plan, j[0].entry, "one JSON row", Some(&cc))
+                    .unwrap();
+                *told2.lock().unwrap() = Some(o);
+                ready(&step.number, &t, &root);
+                return AgentReply {
+                    ticks: 2,
+                    result: Some("Done.".into()),
+                    ..Default::default()
+                };
+            }
+            AgentReply {
+                result: Some("Done.".into()),
+                ..Default::default()
+            }
+        });
+        let mut cfg = RunConfig::new(
+            &w.root,
+            &w.root.join(".data/jagnar.db"),
+            Path::new("/bin/jagnar"),
+            RUN,
+            "test-model",
+        );
+        cfg.judge_model = "judge-big".into();
+        let r = run_plan(&w.db, w.plan, cfg, &w.env, &controls, &mut |_| {}).unwrap();
+        assert_eq!(r.done, vec!["1"], "{r:?}");
+
+        // The step at work heard the overturn at once, in its own session.
+        let o = told.lock().unwrap().clone().unwrap();
+        assert!(o.told, "{o:?}");
+        let sent: Vec<String> = w.env.sent().into_iter().map(|(_, t)| t).collect();
+        assert!(
+            sent.iter()
+                .any(|t| t.contains("The owner's final word: one JSON row")
+                    && t.contains("one JSON row or a table for the settings?")
+                    && t.contains("(it was: a table)")),
+            "{sent:?}"
+        );
+
+        // The report: the question, the verdict, why, what it rested on and where from, and the overturn.
+        let rep = crate::plan::v2::report::report(&w.db, w.plan, Some(RUN), &w.root, &NoForge)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            rep.judged.len(),
+            1,
+            "only questions settled alone: {:?}",
+            rep.judged
+        );
+        let d = &rep.judged[0];
+        assert_eq!(d.step, "1");
+        assert_eq!(d.kind, "agent_question");
+        assert_eq!(d.about, "one JSON row or a table for the settings?");
+        assert_eq!(d.answer, "a table");
+        assert_eq!(d.why, "later steps query single settings");
+        assert_eq!(d.rests_on, "memory: the owner keeps settings in tables");
+        assert_eq!(d.from, "memory");
+        assert_eq!(d.by, "judge-big");
+        assert_eq!(d.overturned, "one JSON row");
+
+        // The owner's final word in the judge's log, as the learning reads it (need and word apart).
+        let owner: Vec<_> = crate::plan::v2::runjudge::log(&w.db, w.plan)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.kind == "owner")
+            .collect();
+        assert_eq!(owner.len(), 1, "{owner:?}");
+        assert_eq!(
+            owner[0].data["need"],
+            "one JSON row or a table for the settings?"
+        );
+        assert_eq!(owner[0].data["word"], "one JSON row");
+        assert_eq!(owner[0].data["overturns"], d.entry);
+        assert!(owner[0].line(&[]).contains("FINAL"));
+        let line = events(&w, crate::plan::v2::runjudge::OVERTURN_EVENT);
+        assert_eq!(line.len(), 1);
+        assert_eq!(line[0].data["told"], true);
+        let facts = db::facts(&w.db, w.plan).unwrap();
+        assert!(
+            facts.iter().any(|f| f.text.contains(
+                "The owner's answer: one JSON row or a table for the settings?: one JSON row"
+            )),
+            "{facts:?}"
+        );
+
+        // After the run: a step not at work is not told (its next session reads the log and the facts); the newest
+        // overturn is the one shown. Nothing to overturn, or no words, is refused.
+        let again = crate::plan::v2::runjudge::overturn(
+            &w.db,
+            w.plan,
+            d.entry,
+            "a table after all",
+            Some(&controls),
+        )
+        .unwrap();
+        assert!(!again.told);
+        let j = crate::plan::v2::runjudge::judged(&w.db, w.plan, None).unwrap();
+        assert_eq!(j[0].overturned, "a table after all");
+        assert!(crate::plan::v2::runjudge::overturn(&w.db, w.plan, d.entry, "  ", None).is_err());
+        assert!(crate::plan::v2::runjudge::overturn(&w.db, w.plan, 9999, "x", None).is_err());
+    }
 }

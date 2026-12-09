@@ -56,6 +56,8 @@ export interface RunScreen {
   lastEvent: number;
   /** The owner's remembered decisions that hold for this plan (newest first; missing from an older core). */
   decisions?: DecisionLine[];
+  /** What the plan's judge settled alone in the newest run (missing from an older core). */
+  judged?: import("./runReport").Judged[];
 }
 
 /** A remembered owner decision: a grant or a "no" the runner follows until the owner takes it back. */

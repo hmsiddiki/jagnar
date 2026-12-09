@@ -23,6 +23,7 @@
     type TimelineLine,
   } from "$lib/plan/runScreen";
   import { inbox } from "$lib/stores/inbox.svelte";
+  import JudgedList from "./JudgedList.svelte";
   import { v2Form } from "$lib/plan/v2Card";
   import { openQuestion } from "$lib/stores/questions.svelte";
 
@@ -141,6 +142,11 @@
         <p class="hint">Nothing.</p>
       {/if}
     </section>
+
+    <!-- While the run works; after it, the end report lists them. -->
+    {#if polling && screen.judged?.length}
+      <JudgedList {project} {file} items={screen.judged} onChanged={() => void refresh(false)} />
+    {/if}
 
     {#if screen.decisions?.length}
       <section>

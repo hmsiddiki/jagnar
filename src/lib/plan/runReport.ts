@@ -127,6 +127,55 @@ export interface RunReport {
   end: End;
   /** The plan's judge at the run's end: its model, its last verdict and what is still open. */
   judge?: JudgeEnd;
+  /** What the plan's judge settled alone in this run (missing from an older core). */
+  judged?: Judged[];
+}
+
+/** A question the plan's judge settled alone; the owner may overturn it. */
+export interface Judged {
+  /** The judge's log entry (what an overturn names). */
+  entry: number;
+  at: number;
+  /** The step's number ("" for the plan). */
+  step: string;
+  kind: string;
+  /** The question, in the owner's words. */
+  about: string;
+  answer: string;
+  why: string;
+  restsOn: string;
+  /** evidence, memory, knowledge, plan, owner ("" when it names nothing). */
+  from: string;
+  by: string;
+  /** The owner's own word that overturned it ("" while it stands). */
+  overturned: string;
+}
+
+const FROM_WORDS: Record<string, string> = {
+  memory: "your memory",
+  knowledge: "Jagnar's knowledge",
+  plan: "the plan",
+  owner: "your own words",
+  evidence: "what the runner ran and saw",
+};
+
+/** The judge's answer in one line: the question and what it decided. */
+export function judgedText(j: Judged): string {
+  const where = j.step ? `Step ${j.step}` : "The plan";
+  return `${where}: "${j.about}": ${j.answer}`;
+}
+
+/** Why the judge decided so and what it rested on, in one line ("" when it said neither). */
+export function judgedWhy(j: Judged): string {
+  const parts: string[] = [];
+  if (j.why) parts.push(`Why: ${j.why}.`);
+  if (j.restsOn) {
+    const from = FROM_WORDS[j.from];
+    parts.push(
+      `It rests on ${from ? `${from}: ` : ""}${j.restsOn.replace(/^(memory|knowledge|plan|owner)\s*:\s*/i, "").replace(/\.$/, "")}.`,
+    );
+  }
+  return parts.join(" ");
 }
 
 export interface JudgeEnd {

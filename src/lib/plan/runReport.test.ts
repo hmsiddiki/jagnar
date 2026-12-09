@@ -7,6 +7,8 @@ import {
   findingText,
   itemText,
   judgeLine,
+  judgedText,
+  judgedWhy,
   lists,
   reportHeadline,
   retroHeadline,
@@ -207,5 +209,31 @@ describe("the retro in the report", () => {
     );
     expect(open?.items.map(itemText)).toEqual(["The plan: docs"]);
     expect(lists(report()).find((l) => l.title === "Still open")?.items).toEqual([]);
+  });
+
+  it("says what the judge settled alone, why and what it rested on", () => {
+    const j = {
+      entry: 7,
+      at: 0,
+      step: "2",
+      kind: "agent_question",
+      about: "one JSON row or a table?",
+      answer: "a table",
+      why: "later steps query single settings",
+      restsOn: "memory: the owner keeps settings in tables.",
+      from: "memory",
+      by: "big",
+      overturned: "",
+    };
+    expect(judgedText(j)).toBe('Step 2: "one JSON row or a table?": a table');
+    expect(judgedWhy(j)).toBe(
+      "Why: later steps query single settings. It rests on your memory: the owner keeps settings in tables.",
+    );
+    expect(judgedText({ ...j, step: "" })).toBe('The plan: "one JSON row or a table?": a table');
+    expect(judgedWhy({ ...j, why: "", restsOn: "the test output", from: "evidence" })).toBe(
+      "It rests on what the runner ran and saw: the test output.",
+    );
+    expect(judgedWhy({ ...j, why: "", restsOn: "", from: "" })).toBe("");
+    expect(report({ judged: [j] }).judged).toHaveLength(1);
   });
 });

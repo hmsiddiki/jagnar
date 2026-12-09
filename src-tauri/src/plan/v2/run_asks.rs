@@ -112,12 +112,13 @@ impl Runner<'_> {
             for (i, o) in opts.iter().enumerate() {
                 evidence.push_str(&format!("Option {}: {o}\n", i + 1));
             }
-            let asked = self.judge().ask(
+            let asked = self.judge().ask_about(
                 Some(&self.cfg.run_id.clone()),
                 Some(step),
                 "agent_question",
                 &ask,
                 &evidence,
+                &question,
             );
             let a = match asked {
                 Ok(a) => a,
@@ -221,12 +222,13 @@ impl Runner<'_> {
             step.number
         );
         let evidence = format!("The command part: {target}\nWhy the step needs it: {why}\n");
-        let asked = self.judge().ask(
+        let asked = self.judge().ask_about(
             Some(&self.cfg.run_id.clone()),
             Some(step),
             GRANT_PROGRAM,
             &ask,
             &evidence,
+            &format!("may it run {target} on this machine"),
         );
         let (tried, cost) = match asked {
             Ok(a) => {

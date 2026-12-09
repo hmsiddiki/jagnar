@@ -892,7 +892,18 @@ fn judge_reads(
 ) -> Option<(Meaning, String)> {
     let evidence = reader_prompt_with(b, step, owner, chat, "");
     let a = j
-        .ask(run_id, Some(step), "reply", JUDGE_READS, &evidence)
+        .ask_about(
+            run_id,
+            Some(step),
+            "reply",
+            JUDGE_READS,
+            &evidence,
+            &format!(
+                "what your reply \"{}\" means for \"{}\"",
+                owner.trim(),
+                b.need
+            ),
+        )
         .ok()?;
     let m = match a.verdict {
         super::runjudge::Verdict::Decided { answer, .. } => judge_meaning(&answer, owner),

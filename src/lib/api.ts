@@ -891,6 +891,10 @@ export const api = {
     /** Takes back a remembered owner decision (the owner confirmed it on the run screen). */
     v2Forget: (projectId: string, file: string, id: number) =>
       invoke<{ takenBack: string }>("plan_run_v2_forget", { projectId, file, id }),
+    /** The owner overturns a question the plan's judge settled alone (`entry`) with their own words; a step at work
+     * hears it at once (`told`). */
+    v2Overturn: (projectId: string, file: string, entry: number, words: string) =>
+      invoke<{ instruction: string; told: boolean }>("plan_run_v2_overturn", { projectId, file, entry, words }),
     /** Runner v2's timeline lines after `after` (0: from the start) and before `before`; a page size only if given. */
     v2Timeline: (projectId: string, file: string, after = 0, before?: number, size?: number) =>
       invoke<import("$lib/plan/runScreen").TimelinePage>("plan_run_v2_timeline", {
