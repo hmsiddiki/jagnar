@@ -883,7 +883,14 @@ fn to_cover(judged: &[Judged], earlier: &[Earlier]) -> Vec<usize> {
     judged
         .iter()
         .enumerate()
-        .filter(|(_, j)| j.found == Found::Proved && j.proof != "the held diff")
+        // The step's own checks are what such a claim is about (stage a ran them); a check named by its place in the
+        // step ("check 1") reads as another check to a model, so they are never asked (Mac live run, step 42).
+        .filter(|(_, j)| {
+            j.found == Found::Proved
+                && j.proof != "the held diff"
+                && !j.proof.starts_with("check ")
+                && j.proof != Proof::Checks(None).words()
+        })
         .filter(|(_, j)| {
             !earlier.iter().any(|e| {
                 e.found == "proved" && e.proof == j.proof && same_claim(&e.claim, &j.claim)

@@ -1173,22 +1173,26 @@ fn a_proof_that_shows_less_than_its_claim_fails_with_the_gap() {
             "command `cat a.txt b.txt | wc -l`",
             "30",
         ),
-        proved(
-            "1.txt says done",
-            "check 1",
-            "file 1.txt contains \"done\": passed",
-        ),
+        proved("1.txt says done", "command `cat 1.txt`", "done"),
         proved(
             "the README is kept",
             "the held diff",
             "the held diff shows `x`",
         ),
+        // Mac live run (step 42): "Check 1 passed" proved by check 73 (the step's first) was failed by the model as
+        // "a different check". The step's own checks are never asked.
+        proved(
+            "Check 1 passed",
+            "check 73",
+            "check 73 (file `a.txt` contains \"two\") passed",
+        ),
+        proved("all checks pass", "the step's checks", "passed"),
     ];
     let asked = to_cover(&j, &[]);
     assert_eq!(
         asked,
         vec![0, 1],
-        "the held diff's quotes are not read again"
+        "the held diff's quotes and the step's own checks are not read again"
     );
     let items: Vec<&Judged> = asked.iter().map(|&i| &j[i]).collect();
     let q = cover_prompt(&s, &items);
@@ -1215,13 +1219,13 @@ fn a_proof_that_shows_less_than_its_claim_fails_with_the_gap() {
     // Found whole in an earlier round with the same proof: not asked again.
     let e = vec![Earlier {
         claim: "1.txt says done".into(),
-        proof: "check 1".into(),
+        proof: "command `cat 1.txt`".into(),
         found: "proved".into(),
         detail: String::new(),
         about: Some(About::Result),
         checkable: Some(true),
     }];
-    let j = vec![proved("1.txt says done", "check 1", "passed")];
+    let j = vec![proved("1.txt says done", "command `cat 1.txt`", "done")];
     assert!(to_cover(&j, &e).is_empty());
 }
 
@@ -1237,10 +1241,10 @@ fn v39_a_partial_proof_sends_the_step_back_with_the_gap() {
             if prompt.contains("shows the WHOLE claim") {
                 let partial = prompt.contains("cat a.txt b.txt | wc -l");
                 return Some(if partial {
-                    json!({"proofs": [{"n": 1, "whole": true}, {"n": 2, "whole": false, "missing": "each file's count"}]}).to_string()
-                } else {
-                    json!({"proofs": [{"n": 1, "whole": true}, {"n": 2, "whole": true}]})
+                    json!({"proofs": [{"n": 1, "whole": false, "missing": "each file's count"}]})
                         .to_string()
+                } else {
+                    json!({"proofs": [{"n": 1, "whole": true}]}).to_string()
                 });
             }
             model_list(prompt)
