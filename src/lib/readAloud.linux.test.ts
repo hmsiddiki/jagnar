@@ -4,8 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 const calls: { cmd: string; args?: unknown; done: () => void; fail: (e: string) => void }[] = [];
 vi.mock("$lib/platform.svelte", () => ({ platform: { os: "linux" } }));
 vi.mock("$lib/remote", () => ({
-  callThisPc: (cmd: string, args?: unknown) =>
-    new Promise<void>((done, fail) => calls.push({ cmd, args, done, fail })),
+  callThisPc: (cmd: string, args?: unknown) => new Promise<void>((done, fail) => calls.push({ cmd, args, done, fail })),
 }));
 
 const { readAloud } = await import("./readAloud.svelte");

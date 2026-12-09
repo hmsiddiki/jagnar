@@ -1776,8 +1776,8 @@ With the agent now: a message it has cannot be taken back.`}
         class:hearing={dictating && (systemHearing || voice.state === "listening")}
         style:--level={dictating && !systemHearing ? voice.level : 0}
         title={dictating
-            ? "Listening: what you say goes into the box. Click to stop"
-            : "Dictate: say your message, it goes into the box"}
+          ? "Listening: what you say goes into the box. Click to stop"
+          : "Dictate: say your message, it goes into the box"}
         aria-label={dictating ? "Stop dictating" : "Dictate"}
         aria-pressed={dictating}
         disabled={!project || project.missing}

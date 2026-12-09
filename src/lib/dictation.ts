@@ -24,7 +24,10 @@ type RecognitionClass = new () => Recognition;
 
 /** The window's speech recognition, when it has one (WebKitGTK on Linux has none). */
 export function systemRecognition(): RecognitionClass | null {
-  const w = globalThis as unknown as { SpeechRecognition?: RecognitionClass; webkitSpeechRecognition?: RecognitionClass };
+  const w = globalThis as unknown as {
+    SpeechRecognition?: RecognitionClass;
+    webkitSpeechRecognition?: RecognitionClass;
+  };
   return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
 }
 

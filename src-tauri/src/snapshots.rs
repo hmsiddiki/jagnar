@@ -684,6 +684,12 @@ pub fn exists(id: &str) -> bool {
 
 /// At most once an hour: removes old snapshots (keeping each project's latest) and texts no snapshot needs.
 fn prune_now_and_then() {
+    // Tests share one snapshot folder in the temp folder that every test process adds to and none cleans: pruning it
+    // read every manifest there (120 000 on a developer Mac), which made a run's first snapshot take tens of seconds
+    // (CI: v2_answer's "the run never went on"). No test needs the hourly prune; `prune` itself is plain.
+    if cfg!(test) {
+        return;
+    }
     let now = now_ms();
     {
         let Ok(mut last) = LAST_PRUNE.lock() else {
