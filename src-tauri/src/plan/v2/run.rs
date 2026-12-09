@@ -745,37 +745,14 @@ impl<'a> Runner<'a> {
                     json!({"kind": kind, "why": why, "reset_at": reset}),
                 )?;
             }
-            if reset.is_none()
-                && now - started >= crate::plan::health::GIVE_UP_AFTER.as_millis() as i64
-            {
-                let hours = crate::plan::health::GIVE_UP_AFTER.as_secs() / 3600;
-                self.line(
-                    step_id,
-                    JUDGE_WAIT_EVENT,
-                    &format!(
-                        "the plan's judge has not answered for {hours} hours ({}); the run pauses where it is",
-                        why.lines().next().unwrap_or("").trim()
-                    ),
-                    json!({"kind": kind, "why": why, "paused": true}),
-                )?;
-                let plan = db::plan_get(&self.db, self.plan_id)?;
-                let _ = self.env.inbox_add(&crate::inbox::NewItem {
-                    kind_of: "info".into(),
-                    kind: "run".into(),
-                    title: format!("{}: the plan's judge is not answering", plan.title),
-                    text: format!(
-                        "The plan's judge ({}) has not answered for {hours} hours: {}. The run is paused where it \
-                         was, and nothing went on without the judge. Resume the run when the model answers again, \
-                         or pick another judge model in the run window first.",
-                        self.judge_model(),
-                        why.lines().next().unwrap_or("").trim()
-                    ),
-                    key: Some(format!("judge-silent:{}", self.cfg.run_id)),
-                    open: Some(json!({"label": "Open the plan", "view": "plan", "projectId": self.env.project_id()})),
-                    form: None,
-                    source: None,
-                });
-                self.controls.pause();
+            // What waiting cannot fix (no model for the judge, its agent's program not installed) pauses the run at
+            // once; silence that is not a usage limit pauses it after `GIVE_UP_AFTER`. Either way the owner is told
+            // once in the Inbox what to do, and nothing went on without the judge.
+            let unfixable = self.judge_unfixable();
+            let long = reset.is_none()
+                && now - started >= crate::plan::health::GIVE_UP_AFTER.as_millis() as i64;
+            if unfixable.is_some() || long {
+                self.judge_pause(step_id, kind, &why, unfixable.as_deref())?;
                 return Ok(Err(Waited::Paused));
             }
             let how = match reset {
@@ -795,6 +772,72 @@ impl<'a> Runner<'a> {
                 return Ok(Err(how));
             }
         }
+    }
+
+    /// Why the plan's judge cannot answer however long the run waits (no model chosen anywhere, or its agent's program
+    /// not installed on this machine), else None.
+    fn judge_unfixable(&self) -> Option<String> {
+        let model = self.judge_model();
+        if model.trim().is_empty() {
+            return Some("no model is chosen for the plan's judge, and the run has none".into());
+        }
+        let (agent, _) = self.cfg.setup.route(&model);
+        self.env.agent_missing(&agent)
+    }
+
+    /// The run pauses where it is because the plan's judge does not answer: a timeline line and one Inbox notice
+    /// (`unfixable` says what waiting cannot fix; None = it was silent for `GIVE_UP_AFTER`).
+    fn judge_pause(
+        &mut self,
+        step_id: Option<i64>,
+        kind: &str,
+        why: &str,
+        unfixable: Option<&str>,
+    ) -> Res<()> {
+        let hours = crate::plan::health::GIVE_UP_AFTER.as_secs() / 3600;
+        let first = why.lines().next().unwrap_or("").trim().to_string();
+        let (line, text) = match unfixable {
+            Some(cause) => (
+                format!("the plan's judge cannot answer ({cause}); the run pauses where it is"),
+                format!(
+                    "The plan's judge cannot answer: {cause}. The run is paused where it was, and nothing went on \
+                     without the judge. Choose the judge's model in the run window (or set up its agent), then resume \
+                     the run."
+                ),
+            ),
+            None => (
+                format!(
+                    "the plan's judge has not answered for {hours} hours ({first}); the run pauses where it is"
+                ),
+                format!(
+                    "The plan's judge ({}) has not answered for {hours} hours: {first}. The run is paused where it \
+                     was, and nothing went on without the judge. Resume the run when the model answers again, or \
+                     pick another judge model in the run window first.",
+                    self.judge_model()
+                ),
+            ),
+        };
+        self.line(
+            step_id,
+            JUDGE_WAIT_EVENT,
+            &line,
+            json!({"kind": kind, "why": why, "paused": true, "unfixable": unfixable}),
+        )?;
+        let plan = db::plan_get(&self.db, self.plan_id)?;
+        let _ = self.env.inbox_add(&crate::inbox::NewItem {
+            kind_of: "info".into(),
+            kind: "run".into(),
+            title: format!("{}: the plan's judge is not answering", plan.title),
+            text,
+            key: Some(format!("judge-silent:{}", self.cfg.run_id)),
+            open: Some(
+                json!({"label": "Open the plan", "view": "plan", "projectId": self.env.project_id()}),
+            ),
+            form: None,
+            source: None,
+        });
+        self.controls.pause();
+        Ok(())
     }
 
     /// The plan's judge (`runjudge.rs`), on its model, with its log file kept beside the run's database.

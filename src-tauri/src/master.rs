@@ -6275,7 +6275,9 @@ mod tests {
         assert_eq!(k["resume"], Value::Null);
         let state = call(&m, "plan_run_state", json!({"projectId": id})).unwrap();
         assert_eq!(state["run"]["file"], "OTHER-PLAN.md");
-        assert_eq!(state["run"]["status"], "done");
+        // No model anywhere in this test: the plan's judge cannot give the last verdict, so the run pauses at the
+        // plan's end (step 52b) instead of finishing without it.
+        assert_eq!(state["run"]["status"], "paused");
 
         // A run of the plan paused in a step: the next kept start goes on in that step's session.
         let mut paused = state["run"].clone();

@@ -693,6 +693,56 @@ mod plan_end {
         assert!(!r.last_verdict.is_empty(), "{r:?}");
     }
 
+    /// What waiting cannot fix (no model for the judge anywhere) pauses the run at once with one Inbox notice that
+    /// says what to do; the run never sits waiting for a judge that cannot come.
+    #[test]
+    fn a_judge_with_no_model_pauses_the_run_at_once_and_says_what_to_do() {
+        let w = w();
+        // A real judge with no model gives no answer ("Choose a model."); the test world's stand-in would.
+        *w.env.judge_silent.lock().unwrap() = true;
+        script(&w, |_| None);
+        let started = w.env.now_ms();
+        let mut cfg = RunConfig::new(
+            &w.root,
+            &w.root.join(".data/jagnar.db"),
+            Path::new("/bin/jagnar"),
+            RUN,
+            "",
+        );
+        cfg.judge_model = String::new();
+        let r = run_plan(
+            &w.db,
+            w.plan,
+            cfg,
+            &w.env,
+            &Controls::default(),
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(r.status, "paused", "{r:?}");
+        assert!(
+            r.done.is_empty(),
+            "nothing is done without the judge: {r:?}"
+        );
+        assert!(
+            w.env.now_ms() - started < 60_000,
+            "no wait: {} ms",
+            w.env.now_ms() - started
+        );
+        let notice: Vec<_> = w
+            .env
+            .inbox()
+            .into_iter()
+            .filter(|i| i.key.as_deref() == Some(&format!("judge-silent:{RUN}")))
+            .collect();
+        assert_eq!(notice.len(), 1);
+        assert!(
+            notice[0].text.contains("no model is chosen"),
+            "{}",
+            notice[0].text
+        );
+    }
+
     #[test]
     fn a_run_learns_the_owners_answers_and_brings_the_keep_question_in_the_third_plan() {
         use crate::plan::v2::ways;
