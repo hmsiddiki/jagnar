@@ -268,6 +268,15 @@ impl Master {
         let accounts = accounts_for(dir, &machine_id, app_data);
         let remotes = crate::remote::Remotes::default();
         remotes.set_me(&machine_id);
+        // Step 59: the master runs each chat's handover: it looks at the chat when a turn ends, and one a restart cut
+        // short goes on from its stage.
+        let agents = Agents::default();
+        {
+            let (hub, hdb) = (agents.clone(), db.clone());
+            agents.on_turn_end(move |id| crate::chat_handover::turn_ended(&hub, &hdb, id));
+            let (hub, hdb) = (agents.clone(), db.clone());
+            std::thread::spawn(move || crate::chat_handover::resume_all(&hub, &hdb));
+        }
         Ok(Self {
             dir: dir.to_path_buf(),
             accounts,
@@ -276,7 +285,7 @@ impl Master {
             db,
             terminals: Terminals::default(),
             pipes: crate::pipes::Pipes::default(),
-            agents: Agents::default(),
+            agents,
             indexes: index::Indexes::default(),
             startup: crate::startup::Startup::default(),
             runs: Arc::default(),
@@ -1385,6 +1394,31 @@ impl Master {
             )),
             // PLAN-MOBILE step 10: a chat followed live from another device beside the window that runs it; the
             // session and its stored lines first.
+            // Step 59: the chat handover, run here. Hand over now (the owner's yes, or a starred chat reopened for its
+            // note), "Not now" (no offer until the chat has grown more), and a reopened chat's kept note taken on
+            // with the owner's message (or dropped).
+            "agent_handover" => to(crate::chat_handover::begin(
+                &self.agents,
+                db,
+                &s(args, "sessionId"),
+                b(args, "noteOnly"),
+            )),
+            "agent_handover_not_now" => {
+                let id = s(args, "sessionId");
+                crate::chat_handover::not_now(
+                    db,
+                    &id,
+                    crate::chat_handover::context(db, &id).max(1),
+                );
+                Ok(Value::Null)
+            }
+            "agent_handover_note" => to(crate::chat_handover::take_note(
+                &self.agents,
+                db,
+                &s(args, "sessionId"),
+                opt(args, "note").as_deref(),
+                &s(args, "message"),
+            )),
             "agent_watch" => {
                 let sink = stream(&s(args, "onEvent"));
                 let events = Sink::new(move |e: agent::AgentEvent| {
@@ -1422,9 +1456,16 @@ impl Master {
                             Ok(page)
                         }),
                 };
+                // Step 59: a handover under way (or a kept note) is told to an app as soon as it watches.
+                let handover = crate::chat_handover::of_chat(db, &id)
+                    .or_else(|| crate::chat_handover::get(db, &id))
+                    .map(|h| crate::chat_handover::shown(&h));
                 watched.map(|mut v| {
                     if let Some(c) = continued_by {
                         v["continuedBy"] = c;
+                    }
+                    if let Some(h) = handover {
+                        v["handover"] = h;
                     }
                     v
                 })

@@ -13,6 +13,7 @@ pub mod brief;
 pub mod browser;
 pub mod browser_hands;
 pub mod browser_mcp;
+pub mod chat_handover;
 pub mod checks;
 pub mod claude_update;
 pub mod compress;

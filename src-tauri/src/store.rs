@@ -688,6 +688,31 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              COMMIT;"
         ))?;
     }
+    if version < 26 {
+        // The chat handover runs in the master (PLAN-RUNNER-V2 step 59): each one under way with its stage, note and
+        // the messages held for the new session; and the size at which the owner said "Not now", per session.
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE IF NOT EXISTS chat_handovers (
+                 from_id TEXT PRIMARY KEY,
+                 stage TEXT NOT NULL,
+                 was INTEGER NOT NULL DEFAULT 0,
+                 request_at INTEGER NOT NULL DEFAULT 0,
+                 note_only INTEGER NOT NULL DEFAULT 0,
+                 note TEXT NOT NULL DEFAULT '',
+                 request TEXT NOT NULL DEFAULT '',
+                 held TEXT NOT NULL DEFAULT '[]',
+                 to_id TEXT,
+                 started_at INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE TABLE IF NOT EXISTS chat_not_now (
+                 session_id TEXT PRIMARY KEY,
+                 at INTEGER NOT NULL
+             );
+             PRAGMA user_version = 26;
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -710,7 +735,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 25);
+        assert_eq!(version, 26);
         migrate(&conn).unwrap();
         let tables: i64 = conn
             .query_row(

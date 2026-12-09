@@ -219,6 +219,10 @@ pub enum AgentEvent {
     Exit {
         code: Option<i32>,
     },
+    /// Where the chat's handover is (step 59): run by the master, shown by every app; null when none is under way.
+    Handover {
+        handover: Value,
+    },
 }
 
 struct Running {
@@ -587,7 +591,7 @@ fn emit(
         .send(event);
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Agents {
     map: Arc<Mutex<HashMap<String, Running>>>,
     grants: Grants,
@@ -596,6 +600,22 @@ pub struct Agents {
     watchers: Watchers,
     screen_approvals: ScreenApprovals,
     job_grants: JobGrants,
+    /// Called (on its own thread) with a session's id each time one of its turns ends (step 59: the chat handover).
+    turn_end: TurnEnd,
+    /// How each session was last started (step 59: the handover writes into it, and starts its next, the same way).
+    opts: Arc<Mutex<HashMap<String, StartOpts>>>,
+}
+
+type TurnEnd = Arc<Mutex<Option<Arc<dyn Fn(&str) + Send + Sync>>>>;
+
+/// How a session was started: what its next prompt from the master itself is sent with.
+#[derive(Clone, Debug, Default)]
+pub struct StartOpts {
+    pub base_url: Option<String>,
+    pub effort: Option<String>,
+    pub index_tools: bool,
+    pub browser_tools: bool,
+    pub setup: Option<String>,
 }
 
 fn deny_line(request_id: &str, message: &str) -> String {
@@ -1981,6 +2001,122 @@ impl Agents {
         servers: &[(String, Value)],
         sender: Option<&str>,
     ) -> Result<Session, String> {
+        // Step 59: while the chat hands over, a message for it (from any app) is held for the new session.
+        let via = VIA.with(|v| v.borrow().clone());
+        if let Some(id) = session_id.map(|id| newest(db, id))
+            && via != crate::chat_handover::VIA
+            && !prompt.trim().is_empty()
+            && crate::chat_handover::hold(db, &id, prompt.trim())
+        {
+            if let Some(h) = crate::chat_handover::of_chat(db, &id) {
+                tell(
+                    &self.watchers,
+                    &id,
+                    &AgentEvent::Handover {
+                        handover: crate::chat_handover::shown(&h),
+                    },
+                );
+            }
+            return get(db, &id);
+        }
+        let session = self.start_inner(
+            db,
+            project,
+            session_id,
+            prompt,
+            model,
+            mode,
+            base_url,
+            effort,
+            lean,
+            index_tools,
+            browser_tools,
+            context,
+            files,
+            kind,
+            setup,
+            policy,
+            channel,
+            servers,
+            sender,
+        )?;
+        self.opts.lock().unwrap_or_else(|e| e.into_inner()).insert(
+            session.id.clone(),
+            StartOpts {
+                base_url: base_url.map(str::to_string),
+                effort: effort.map(str::to_string),
+                index_tools,
+                browser_tools,
+                setup: setup.map(str::to_string),
+            },
+        );
+        Ok(session)
+    }
+
+    /// How session `id` was last started here; after a restart, the agent's settings (no set-up: none is kept).
+    pub fn opts_of(&self, db: &Db, id: &str, kind: &str) -> StartOpts {
+        if let Some(o) = self.opts.lock().unwrap_or_else(|e| e.into_inner()).get(id) {
+            return o.clone();
+        }
+        let all = crate::settings::get_all(db).unwrap_or_default();
+        let a = all
+            .get("agents")
+            .and_then(|a| a.get(kind))
+            .cloned()
+            .unwrap_or(Value::Null);
+        StartOpts {
+            base_url: a["baseUrl"]
+                .as_str()
+                .filter(|u| !u.trim().is_empty())
+                .map(str::to_string),
+            effort: None,
+            index_tools: a["indexTools"].as_bool().unwrap_or(true),
+            browser_tools: a["browserTools"].as_bool().unwrap_or(true),
+            setup: None,
+        }
+    }
+
+    /// `f` is called with a session's id each time one of its turns ends.
+    pub fn on_turn_end(&self, f: impl Fn(&str) + Send + Sync + 'static) {
+        *self.turn_end.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(f));
+    }
+
+    /// Whether a plan run has worked in session `id` since this master started (its turns had run rules).
+    pub fn ruled(&self, id: &str) -> bool {
+        self.policies
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(id)
+    }
+
+    /// Tells everyone watching session `id`'s chat.
+    pub fn tell_watchers(&self, id: &str, event: &AgentEvent) {
+        tell(&self.watchers, id, event);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_inner(
+        &self,
+        db: &Db,
+        project: &Project,
+        session_id: Option<&str>,
+        prompt: &str,
+        model: &str,
+        mode: &str,
+        base_url: Option<&str>,
+        effort: Option<&str>,
+        lean: bool,
+        index_tools: bool,
+        browser_tools: bool,
+        context: Option<&str>,
+        files: &[Attachment],
+        kind: &str,
+        setup: Option<&str>,
+        policy: Option<Arc<crate::run_rules::Policy>>,
+        channel: Option<Sink<AgentEvent>>,
+        servers: &[(String, Value)],
+        sender: Option<&str>,
+    ) -> Result<Session, String> {
         let context = context_with(context, files);
         let context = context.as_deref();
         let own = kind == OWN_AGENT;
@@ -2358,6 +2494,7 @@ impl Agents {
         let thread_db = db.clone();
         let screen_approvals = self.screen_approvals.clone();
         let job_grants = self.job_grants.clone();
+        let turn_end = self.turn_end.clone();
         std::thread::spawn(move || {
             let db = &thread_db;
             // The skill this turn follows (its earned screen acts go ahead without a question); it ends with the turn.
@@ -2579,6 +2716,13 @@ impl Agents {
                     send(AgentEvent::Session {
                         session: Box::new(s),
                     });
+                }
+                // Step 59: a turn ended; the master looks at the chat's handover.
+                if kind == "result"
+                    && let Some(f) = turn_end.lock().unwrap_or_else(|e| e.into_inner()).clone()
+                {
+                    let id = session_id.clone();
+                    std::thread::spawn(move || f(&id));
                 }
             }
             // The process ended, and with it any "Allow for this job".

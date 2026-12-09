@@ -736,7 +736,7 @@ impl RunEnv for CoreEnv<'_> {
                     }
                     break;
                 }
-                AgentEvent::Error { .. } => {}
+                AgentEvent::Error { .. } | AgentEvent::Handover { .. } => {}
             }
         }
         // The turn is over: the user answers this session's requests again (the next run turn sets the rules anew).

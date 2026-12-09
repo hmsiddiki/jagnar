@@ -837,7 +837,7 @@ pub fn turn(
                 exited = true;
                 Flow::Go
             }
-            Some(AgentEvent::Error { .. }) => Flow::Go,
+            Some(AgentEvent::Error { .. } | AgentEvent::Handover { .. }) => Flow::Go,
         }
     });
 
