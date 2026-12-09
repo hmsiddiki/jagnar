@@ -1803,4 +1803,178 @@ mod agent_asks {
         assert!(crate::plan::v2::runjudge::overturn(&w.db, w.plan, d.entry, "  ", None).is_err());
         assert!(crate::plan::v2::runjudge::overturn(&w.db, w.plan, 9999, "x", None).is_err());
     }
+
+    /// Step 52a: what the owner says in the run chat reaches the plan's judge: its answer the words go against shows
+    /// overturned, and what the plan's other steps must follow reaches the next step's packet as the owner's final
+    /// word for the whole plan.
+    #[test]
+    fn the_owners_run_chat_words_reach_the_judge_which_overturns_its_answer_and_passes_them_on() {
+        let w = w(&["1", "2"]);
+        let root = w.root.clone();
+        let controls = Arc::new(Controls::default());
+        let (db, plan, cc) = (w.db.clone(), w.plan, controls.clone());
+        let jdb = w.db.clone();
+        let chat_seen = Arc::new(AtomicBool::new(false));
+        let seen = chat_seen.clone();
+        let step2_prompt = Arc::new(std::sync::Mutex::new(String::new()));
+        let p2 = step2_prompt.clone();
+        w.env.set_agent(move |call| {
+            if call.mode == "plan" {
+                let result = if call.prompt.contains("QUESTION (owner_chat)") {
+                    seen.store(true, Ordering::SeqCst);
+                    let j = crate::plan::v2::runjudge::judged(&jdb, plan, None).unwrap();
+                    assert!(call.prompt.contains("keep the settings in one JSON row"), "{}", call.prompt);
+                    assert!(call.prompt.contains(&format!("#{} step 1", j[0].entry)), "{}", call.prompt);
+                    Some(
+                        json!({"verdict": "decided", "answer": "one JSON row, not a table",
+                               "overturns": [j[0].entry],
+                               "pass_on": "keep the settings in one JSON row in every step"})
+                        .to_string(),
+                    )
+                } else if call.prompt.contains(ASKED) {
+                    Some(
+                        json!({"verdict": "decided", "answer": "a table", "why": "later steps query settings",
+                               "rests_on": "step 2's goal"})
+                        .to_string(),
+                    )
+                } else {
+                    None
+                };
+                return AgentReply {
+                    cost: Some(0.01),
+                    result,
+                    ..Default::default()
+                };
+            }
+            let step = db::steps(&db, plan)
+                .unwrap()
+                .into_iter()
+                .find(|s| s.status == Status::Working)
+                .unwrap();
+            let t = RunTools::new(db.clone(), &root, RUN, step.id, call.session_id).unwrap();
+            if step.number == "1" && call.turn == 1 {
+                t.run_tool(
+                    "ask_judge",
+                    &json!({"question": "one JSON row or a table for the settings?", "checked": "the brief"}),
+                )
+                .unwrap();
+                return AgentReply::default();
+            }
+            if step.number == "1" {
+                cc.owner_message("no, keep the settings in one JSON row, in every step");
+                ready("1", &t, &root);
+                return AgentReply {
+                    ticks: 2,
+                    result: Some("Done.".into()),
+                    ..Default::default()
+                };
+            }
+            if p2.lock().unwrap().is_empty() {
+                *p2.lock().unwrap() = t.run_tool("step_get", &json!({})).unwrap();
+            }
+            ready(&step.number, &t, &root);
+            AgentReply {
+                result: Some("Done.".into()),
+                ..Default::default()
+            }
+        });
+        let mut cfg = RunConfig::new(
+            &w.root,
+            &w.root.join(".data/jagnar.db"),
+            Path::new("/bin/jagnar"),
+            RUN,
+            "test-model",
+        );
+        cfg.judge_model = "judge-big".into();
+        let r = run_plan(&w.db, w.plan, cfg, &w.env, &controls, &mut |_| {}).unwrap();
+        assert_eq!(r.done, vec!["1", "2"], "{r:?}");
+        assert!(
+            chat_seen.load(Ordering::SeqCst),
+            "the judge read the chat words"
+        );
+
+        // The words are the owner's final word in the judge's log, kept as the learning reads them.
+        let owner: Vec<_> = crate::plan::v2::runjudge::log(&w.db, w.plan)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.kind == "owner")
+            .collect();
+        assert_eq!(owner.len(), 1, "{owner:?}");
+        assert_eq!(
+            owner[0].data["word"],
+            "no, keep the settings in one JSON row, in every step"
+        );
+        assert_eq!(owner[0].data["chat"], true);
+
+        // The judge's own answer shows overturned by the chat words; the chat question itself is not listed.
+        let j = crate::plan::v2::runjudge::judged(&w.db, w.plan, Some(RUN)).unwrap();
+        assert_eq!(j.len(), 1, "{j:?}");
+        assert_eq!(j[0].answer, "a table");
+        assert_eq!(
+            j[0].overturned,
+            "no, keep the settings in one JSON row, in every step"
+        );
+
+        // Passed on: step 2's packet (step_get) has it as the owner's word for the whole plan.
+        let p = step2_prompt.lock().unwrap().clone();
+        assert!(
+            p.contains("the owner's own words for the whole plan, given in the run chat")
+                && p.contains("keep the settings in one JSON row in every step"),
+            "{p}"
+        );
+        let read = events(&w, crate::plan::v2::runjudge::CHAT_READ_EVENT);
+        assert_eq!(read.len(), 1);
+        assert_eq!(read[0].data["given"], true);
+        assert_eq!(
+            events(&w, crate::plan::v2::runjudge::PASSED_ON_EVENT).len(),
+            1
+        );
+    }
+
+    /// With no answer from the judge, the chat words still wait in its log and the run goes on.
+    #[test]
+    fn with_no_judge_the_chat_words_wait_in_its_log() {
+        let w = w(&["1"]);
+        let root = w.root.clone();
+        let controls = Arc::new(Controls::default());
+        let (db, plan, cc) = (w.db.clone(), w.plan, controls.clone());
+        w.env.set_agent(move |call| {
+            if call.mode == "plan" {
+                return AgentReply::default();
+            }
+            let step = db::steps(&db, plan)
+                .unwrap()
+                .into_iter()
+                .find(|s| s.status == Status::Working)
+                .unwrap();
+            let t = RunTools::new(db.clone(), &root, RUN, step.id, call.session_id).unwrap();
+            cc.owner_message("use tabs, not spaces");
+            ready("1", &t, &root);
+            AgentReply {
+                ticks: 2,
+                result: Some("Done.".into()),
+                ..Default::default()
+            }
+        });
+        let mut cfg = RunConfig::new(
+            &w.root,
+            &w.root.join(".data/jagnar.db"),
+            Path::new("/bin/jagnar"),
+            RUN,
+            "test-model",
+        );
+        cfg.judge_model = "judge-big".into();
+        let r = run_plan(&w.db, w.plan, cfg, &w.env, &controls, &mut |_| {}).unwrap();
+        assert_eq!(r.done, vec!["1"], "{r:?}");
+        let owner: Vec<_> = crate::plan::v2::runjudge::log(&w.db, w.plan)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.kind == "owner")
+            .collect();
+        assert_eq!(owner.len(), 1);
+        let read = events(&w, crate::plan::v2::runjudge::CHAT_READ_EVENT);
+        assert_eq!(read.len(), 1);
+        assert_eq!(read[0].data["given"], false);
+        assert!(events(&w, crate::plan::v2::runjudge::PASSED_ON_EVENT).is_empty());
+    }
 }

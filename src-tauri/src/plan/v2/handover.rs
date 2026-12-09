@@ -236,6 +236,11 @@ fn facts_for(db: &Db, plan_id: i64, step: &Step) -> Res<Vec<String>> {
                 f.for_step, f.text
             ),
             "promise" => format!("- promise for step {}: {}", f.for_step, f.text),
+            super::runjudge::OWNER_FACT => format!(
+                "- the owner's own words for the whole plan, given in the run chat (settled: follow them; never ask \
+                 the owner for this again): {}",
+                f.text
+            ),
             k => format!("- {k}: {}", f.text),
         })
         .collect())

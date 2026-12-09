@@ -781,7 +781,13 @@ fn entry_data(verdict: &Verdict, kind: &str, about: &str, evidence: &str, fresh:
 /// Questions whose "decided" is not a question settled for the owner: the step's and the plan's verdicts (the report
 /// has them as the steps and the judge's last verdict), the judge's own reading for learning, and its answers to the
 /// owner's questions back (the owner still picks).
-const NOT_SETTLED_ALONE: &[&str] = &["step_verdict", "plan_end", "learn", "consultation"];
+const NOT_SETTLED_ALONE: &[&str] = &[
+    "step_verdict",
+    "plan_end",
+    "learn",
+    "consultation",
+    "owner_chat",
+];
 
 /// A question the plan's judge settled alone (step 52): shown in the report and the run screen, and the owner may
 /// overturn it.
@@ -864,7 +870,10 @@ pub fn judged(db: &Db, plan_id: i64, run_id: Option<&str>) -> Res<Vec<Judged>> {
         let overturned = entries
             .iter()
             .rev()
-            .find(|o| o.kind == "owner" && o.data["overturns"].as_i64() == Some(e.id))
+            .find(|o| {
+                (o.kind == "owner" || o.data["chat"] == true)
+                    && o.data["overturns"].as_i64() == Some(e.id)
+            })
             .map(|o| text(&o.data, "word"))
             .unwrap_or_default();
         out.push(Judged {
@@ -991,6 +1000,182 @@ pub fn overturn(
     )
     .map_err(e)?;
     Ok(Overturned { instruction, told })
+}
+
+/// The fact kind of the owner's words the judge passes on to the plan's other steps (step 52a): every step's case reads
+/// it as the owner's final word for the whole plan.
+pub const OWNER_FACT: &str = "owner";
+/// The timeline line when the judge passes the owner's chat words on to the plan's other steps.
+pub const PASSED_ON_EVENT: &str = "judge_passed_on";
+/// The timeline line when the judge read the owner's chat words (or could not).
+pub const CHAT_READ_EVENT: &str = "judge_read_chat";
+
+/// The judge's question about the owner's words in the run chat (step 52a).
+pub const CHAT_QUESTION: &str = "The owner said this in the run chat while a step worked; the step's agent already \
+has it and acts on it. It is the owner's own word, final. Answer \"decided\" with: \"answer\" (what it means for the \
+plan, in a line), \"overturns\" (the ids of your earlier answers below that it goes against, else []), and \
+\"pass_on\" (what the plan's other steps must follow from now on, in the owner's sense and as one clear line; \"\" \
+when it only concerns the step at work). Never guess: when the words are unclear, take only what is clear, and ask \
+the owner when one of your later questions needs more.";
+
+/// What the judge did with the owner's chat words.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ChatTaken {
+    /// The judge's answers the words overturned (log entries).
+    pub overturned: Vec<i64>,
+    /// What the plan's other steps follow from now on ("" when nothing).
+    pub pass_on: String,
+    pub cost: f64,
+}
+
+/// Step 52a: the owner's words in the run chat reach the plan's judge. Each is the owner's final word in the judge's
+/// log at once (read with its next question, and learned from as the owner's way); then the judge reads them: earlier
+/// answers of its own they go against are overturned (shown in "Decided by the judge"), and what the plan's other steps
+/// must follow becomes a fact every step's case reads. With no answer from the judge the words stay in its log; it
+/// asks the owner later only when one of its questions needs more (Err says why it did not read them).
+pub fn chat_words(
+    j: &Judge,
+    run_id: Option<&str>,
+    step: &Step,
+    words: &[String],
+) -> Result<ChatTaken, String> {
+    let e = |x: rusqlite::Error| x.to_string();
+    let words: Vec<&str> = words
+        .iter()
+        .map(|w| w.trim())
+        .filter(|w| !w.is_empty())
+        .collect();
+    if words.is_empty() {
+        return Ok(ChatTaken::default());
+    }
+    let need = format!(
+        "what the owner said in the run chat during step {}",
+        step.number
+    );
+    for w in &words {
+        add(
+            j.db,
+            j.plan_id,
+            run_id,
+            Some(step.id),
+            "owner",
+            &format!(
+                "the owner said in the run chat during step {}: {w}",
+                step.number
+            ),
+            "",
+            &json!({"need": need, "word": w, "chat": true}),
+            "",
+            0.0,
+        )
+        .map_err(e)?;
+    }
+    let said = words.join("\n");
+    let standing: Vec<Judged> = judged(j.db, j.plan_id, None)
+        .map_err(e)?
+        .into_iter()
+        .filter(|d| d.overturned.is_empty())
+        .collect();
+    let mut evidence = format!(
+        "The owner's words (step {} was at work):\n{said}\n",
+        step.number
+    );
+    evidence.push_str("\nYour earlier answers that stand (id, step, question: answer):\n");
+    if standing.is_empty() {
+        evidence.push_str("none\n");
+    }
+    for d in &standing {
+        evidence.push_str(&format!(
+            "#{} step {}: \"{}\": {}\n",
+            d.entry,
+            if d.step.is_empty() { "-" } else { &d.step },
+            d.about,
+            d.answer
+        ));
+    }
+    let a = j.ask_about(
+        run_id,
+        Some(step),
+        "owner_chat",
+        CHAT_QUESTION,
+        &evidence,
+        &said,
+    )?;
+    let mut taken = ChatTaken {
+        cost: a.cost,
+        ..Default::default()
+    };
+    if !matches!(a.verdict, Verdict::Decided { .. }) {
+        return Ok(taken);
+    }
+    let ids: Vec<i64> = a.raw["overturns"]
+        .as_array()
+        .map(|v| {
+            v.iter()
+                .filter_map(|x| {
+                    x.as_i64().or_else(|| {
+                        x.as_str()
+                            .and_then(|s| s.trim_start_matches('#').parse().ok())
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    for d in standing.iter().filter(|d| ids.contains(&d.entry)) {
+        let at = log(j.db, j.plan_id)
+            .map_err(e)?
+            .into_iter()
+            .find(|x| x.id == d.entry);
+        let (run, step_id) = at.map(|x| (x.run_id, x.step_id)).unwrap_or((None, None));
+        add(
+            j.db,
+            j.plan_id,
+            run.as_deref(),
+            step_id,
+            "event",
+            &format!(
+                "the owner's chat words overturn your answer #{} to \"{}\" ({}): {said}",
+                d.entry, d.about, d.answer
+            ),
+            "",
+            &json!({"word": said, "overturns": d.entry, "chat": true}),
+            "",
+            0.0,
+        )
+        .map_err(e)?;
+        db::timeline_add(
+            j.db,
+            j.plan_id,
+            run_id,
+            Some(step.id),
+            "judge",
+            OVERTURN_EVENT,
+            &format!(
+                "the owner's words in the run chat overturn the judge's answer to \"{}\": {said}",
+                d.about
+            ),
+            &json!({"entry": d.entry, "chat": true, "told": true}),
+        )
+        .map_err(e)?;
+        taken.overturned.push(d.entry);
+    }
+    let pass_on = text(&a.raw, "pass_on");
+    if !pass_on.is_empty() {
+        db::fact_add(j.db, j.plan_id, None, OWNER_FACT, &pass_on, "").map_err(e)?;
+        db::timeline_add(
+            j.db,
+            j.plan_id,
+            run_id,
+            Some(step.id),
+            "judge",
+            PASSED_ON_EVENT,
+            &format!("the judge passes the owner's words on to the plan's other steps: {pass_on}"),
+            &json!({"pass_on": pass_on, "said": said}),
+        )
+        .map_err(e)?;
+        taken.pass_on = pass_on;
+    }
+    Ok(taken)
 }
 
 /// The last owner entry of the plan's judge log already learned from (step 51).

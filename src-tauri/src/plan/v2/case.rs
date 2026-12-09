@@ -129,6 +129,11 @@ pub fn packet(db: &Db, step: &Step, root: Option<&Path>, setup: &TurnSetup) -> R
                     "FINAL, the owner's own words for this step (never ask again): {}",
                     f.text
                 )
+            } else if f.kind == super::runjudge::OWNER_FACT {
+                format!(
+                    "FINAL, the owner's own words for the whole plan (never ask again): {}",
+                    f.text
+                )
             } else if f.kind == "promise" {
                 format!("promise for this step: {}", f.text)
             } else {

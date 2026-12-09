@@ -2407,7 +2407,64 @@ impl<'a> Runner<'a> {
             }
             grants::ungate_session(id);
         }
+        self.chat_to_judge(step, &watch.messages)?;
         Ok((t, watch.handover))
+    }
+
+    /// Step 52a: the owner's words in the run chat during this turn (not a stop or pause) go to the plan's judge, which
+    /// overturns its own answers they go against and passes on what the plan's other steps must follow. No answer
+    /// from the judge is a timeline line; the words are in its log either way.
+    fn chat_to_judge(
+        &mut self,
+        step: &Step,
+        messages: &[crate::plan::ownermsg::Record],
+    ) -> Res<()> {
+        use crate::plan::ownermsg::Kind;
+        let words: Vec<String> = messages
+            .iter()
+            .filter(|m| !matches!(m.kind, Kind::Stop | Kind::Pause))
+            .map(|m| m.text.clone())
+            .collect();
+        if words.is_empty() {
+            return Ok(());
+        }
+        let run_id = self.cfg.run_id.clone();
+        match runjudge::chat_words(&self.judge(), Some(&run_id), step, &words) {
+            Ok(t) => {
+                self.audit_cost += t.cost;
+                let mut l = format!(
+                    "step {}: the judge read your words in the run chat",
+                    step.number
+                );
+                if !t.overturned.is_empty() {
+                    l.push_str(&format!(
+                        "; they overturn {} of its answers",
+                        t.overturned.len()
+                    ));
+                }
+                if !t.pass_on.is_empty() {
+                    l.push_str(&format!("; the plan's other steps follow: {}", t.pass_on));
+                }
+                self.line(
+                    Some(step.id),
+                    runjudge::CHAT_READ_EVENT,
+                    &l,
+                    json!({"given": true, "overturned": t.overturned, "pass_on": t.pass_on, "cost": t.cost}),
+                )?;
+            }
+            Err(why) => {
+                self.line(
+                    Some(step.id),
+                    runjudge::CHAT_READ_EVENT,
+                    &format!(
+                        "step {}: your words in the run chat are in the judge's log; it did not read them now ({why})",
+                        step.number
+                    ),
+                    json!({"given": false}),
+                )?;
+            }
+        }
+        Ok(())
     }
 
     /// Stages a-g, stopping at the first that fails. `last` is the agent's last message (the claims audit reads it).
