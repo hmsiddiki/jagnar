@@ -21,6 +21,7 @@ import 'runs.dart' show costText;
 import 'text_size.dart';
 import 'attach.dart';
 import 'read_aloud.dart';
+import 'pictures.dart' show PictureScreen, pictureBytes;
 
 /// A chat as the master keeps it.
 class ChatSession {
@@ -104,8 +105,14 @@ sealed class ChatItem {
 
 /// A message to the agent (from here, the window or a plan run).
 class Said extends ChatItem {
-  const Said(this.text, {this.during = false});
+  const Said(this.text, {this.during = false, this.images = const [], this.files = const []});
   final String text;
+
+  /// Images sent with it: (name, the master's stored file), shown from the master's `attachment_image`.
+  final List<(String, String)> images;
+
+  /// The other files sent with it (text and code), by name.
+  final List<String> files;
 
   /// Sent while the agent worked: it joined the task.
   final bool during;
@@ -237,7 +244,16 @@ class ChatReader {
             items.add(Said((e >= 0 ? rest.substring(0, e) : rest).trim()));
           }
         } else {
-          items.add(Said(text, during: v['during'] == true));
+          final images = <(String, String)>[
+            for (final i in (v['images'] is List ? v['images'] as List : const []))
+              if (i is Map && '${i['file'] ?? ''}'.isNotEmpty) ('${i['name'] ?? ''}', '${i['file']}'),
+          ];
+          final shown = {for (final i in images) i.$1};
+          final files = <String>[
+            for (final n in (v['attachments'] is List ? v['attachments'] as List : const []))
+              if ('$n'.isNotEmpty && !shown.contains('$n')) '$n',
+          ];
+          items.add(Said(text, during: v['during'] == true, images: images, files: files));
         }
       case 'assistant':
         live = '';
@@ -882,11 +898,48 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
+  /// Images sent with messages, loaded once each from the master.
+  final _sentImages = <String, Future<Object?>>{};
+
+  Future<Object?> _sentImage(String file) =>
+      _sentImages[file] ??= widget.links.call(_id, 'attachment_image', {'file': file});
+
+  /// An image sent with a message: small in the bubble, full screen on a tap.
+  Widget _attachedImage(String name, String file) {
+    return InkWell(
+      key: Key('sent-image-$file'),
+      onTap: () => Navigator.of(context).push(
+        MaterialPageRoute<void>(builder: (_) => PictureScreen(title: name, load: () => _sentImage(file))),
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(Space.s2),
+        child: FutureBuilder<Object?>(
+          future: _sentImage(file),
+          builder: (context, snap) {
+            final bytes = pictureBytes(snap.data);
+            if (bytes != null) {
+              return Image.memory(bytes, width: 120, height: 120, fit: BoxFit.cover, semanticLabel: name);
+            }
+            return SizedBox(
+              width: 120,
+              height: 120,
+              child: Center(
+                child: snap.connectionState == ConnectionState.done
+                    ? Tooltip(message: name, child: const Icon(Icons.broken_image_outlined))
+                    : const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
   Widget _item(ChatItem item, ChatSession? s) {
     final t = Theme.of(context).textTheme;
     final c = Theme.of(context).colorScheme;
     switch (item) {
-      case Said(:final text, :final during):
+      case Said(:final text, :final during, :final images, :final files):
         return Align(
           alignment: Alignment.centerRight,
           child: Container(
@@ -896,7 +949,27 @@ class _ChatScreenState extends State<ChatScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
-                SelectableText(text, style: t.bodyMedium?.copyWith(color: c.onPrimaryContainer)),
+                if (images.isNotEmpty || files.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: Space.s2),
+                    child: Wrap(
+                      alignment: WrapAlignment.end,
+                      spacing: Space.s2,
+                      runSpacing: Space.s2,
+                      children: [
+                        for (final (name, file) in images) _attachedImage(name, file),
+                        for (final name in files)
+                          Chip(
+                            key: Key('sent-file-$name'),
+                            avatar: const Icon(Icons.description_outlined, size: 16),
+                            label: Text(name),
+                            visualDensity: VisualDensity.compact,
+                          ),
+                      ],
+                    ),
+                  ),
+                if (text.trim().isNotEmpty)
+                  SelectableText(text, style: t.bodyMedium?.copyWith(color: c.onPrimaryContainer)),
                 if (during) Text('Added while it worked', style: t.labelSmall),
               ],
             ),

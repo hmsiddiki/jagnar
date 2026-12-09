@@ -248,6 +248,31 @@ void main() {
       expect(find.text('shot.png'), findsNothing, reason: 'sent: the next message starts empty');
     });
 
+    testWidgets('a sent message shows its images and file names, the images loaded from the master', (tester) async {
+      final core = await open(tester);
+      core.chatLines['s1'] = [
+        line({
+          'type': 'jagnar_user',
+          'text': 'Why is the Mac unnamed?',
+          'attachments': ['phone.png', 'notes.php'],
+          'images': [
+            {'name': 'phone.png', 'file': 'ab12.png'},
+          ],
+        }),
+      ];
+      await tester.tap(find.byKey(const Key('chat-s1')));
+      await moving(tester);
+      expect(find.text('Why is the Mac unnamed?'), findsOneWidget);
+      expect(find.byKey(const Key('sent-image-ab12.png')), findsOneWidget);
+      expect(find.byKey(const Key('sent-file-notes.php')), findsOneWidget);
+      expect(find.byKey(const Key('sent-file-phone.png')), findsNothing, reason: 'an image is shown, not named');
+      expect(core.sent.where((c) => c.$1 == 'attachment_image').map((c) => c.$2), [
+        {'file': 'ab12.png'},
+      ]);
+      // The master no longer has it: a sign, not an error.
+      expect(find.byIcon(Icons.broken_image_outlined), findsOneWidget);
+    });
+
     testWidgets('a question for permission is answered from the phone', (tester) async {
       final core = await open(tester);
       core.chats = [
