@@ -1,0 +1,223 @@
+//! PLAN-RUNNER-V2 step 43: the case packet. Every model that judges a step (the reviews, the reproducing pass, the
+//! claim lister, the handover check, the reader of the owner's replies) gets the whole case first, as a doctor asked
+//! for a verdict first reads what happened to the patient: the brief, the plan around the step, the step in full,
+//! the facts with the owner's own answers marked final, what happened in the step so far (every run), the project's
+//! rules and its files. One text per verification, put first in every question, so the agent's prompt cache serves it
+//! after the first judge.
+
+use super::db::{self, Res, Step};
+use crate::plan::turn::TurnSetup;
+use crate::store::Db;
+use std::path::Path;
+
+/// The most history lines kept (the newest).
+pub const HISTORY_LINES: usize = 60;
+/// The most characters of one history line.
+const HISTORY_LINE_CHARS: usize = 400;
+/// The most files named in the file map.
+pub const MAP_FILES: usize = 300;
+/// The most characters of the project's rules.
+const RULES_CHARS: usize = 6000;
+
+/// What every judge is told after the case: look things up before judging.
+pub const LOOK_FIRST: &str = "You run in the project's folder, read-only. Before you call anything missing, wrong, \
+unsafe or a guess, look: read the files, search the code, and read the case above (the plan, what happened in the \
+step, the owner's answers). The owner's own answers and notes are final: work that uses them as given is right, and \
+nothing they settled is asked again. Judge from what you found, not from what you assume.";
+
+/// The timeline events that tell what happened in a step (the rest is the runner's own bookkeeping).
+const HISTORY_EVENTS: [&str; 22] = [
+    "step_started",
+    "step_ready",
+    "ready_asked",
+    "not_yet",
+    "sent_back",
+    "step_blocked",
+    "blocker_asked",
+    "blocker_sent_back",
+    "owner_reply_read",
+    "blocker_resolved",
+    "handover_taken",
+    "handed_over",
+    "step_set_aside",
+    "step_paused",
+    "step_stopped",
+    "step_done",
+    "finding_confirmed",
+    "claim_failed",
+    "decision_followed",
+    "doctor_decided",
+    "fact_added",
+    "plan_change_applied",
+];
+
+/// The case of `step`, for its judges. `root` is the project's folder.
+///
+/// With no `root` (a reader that only has the run's world), the rules and the file map are left out: the judge's
+/// session runs in the project's folder and can look there itself.
+pub fn packet(db: &Db, step: &Step, root: Option<&Path>, setup: &TurnSetup) -> Res<String> {
+    let plan = db::plan_get(db, step.plan_id)?;
+    let mut p = String::from(
+        "THE CASE (what the runner knows about this step; read it before you judge)\n",
+    );
+
+    let b = &plan.brief;
+    let mut brief = Vec::new();
+    if !b.goal.is_empty() {
+        brief.push(format!("Goal: {}", b.goal));
+    }
+    for d in &b.done_when {
+        brief.push(format!("Done when: {d}"));
+    }
+    for d in &b.design {
+        brief.push(if d.why.is_empty() {
+            format!("Design: {}", d.text)
+        } else {
+            format!("Design: {} (why: {})", d.text, d.why)
+        });
+    }
+    for d in &b.not_doing {
+        brief.push(format!("Not doing: {d}"));
+    }
+    for d in &b.constraints {
+        brief.push(format!("Constraint: {d}"));
+    }
+    section(&mut p, &format!("The plan's brief ({})", plan.file), &brief);
+
+    let outline: Vec<String> = db::steps(db, step.plan_id)?
+        .iter()
+        .map(|s| {
+            let here = if s.id == step.id {
+                "  <- this step"
+            } else {
+                ""
+            };
+            format!("{} {} [{}]{here}", s.number, s.title, s.status.as_str())
+        })
+        .collect();
+    section(&mut p, "The plan's steps", &outline);
+
+    let mut this = vec![format!("{} {}", step.number, step.title)];
+    if !step.note.is_empty() {
+        this.push(format!("Note: {}", step.note));
+    }
+    if !step.goal.is_empty() {
+        this.push(format!("Goal: {}", step.goal));
+    }
+    for (i, r) in step.requirements.iter().enumerate() {
+        this.push(format!("Requirement {}: {r}", i + 1));
+    }
+    if !step.design.is_empty() {
+        this.push(format!("Design: {}", step.design));
+    }
+    this.extend(step.details.iter().map(|d| format!("- {d}")));
+    for c in db::checks(db, step.plan_id, Some(step.id))? {
+        this.push(format!("Check {}: {}", c.id, super::view::check_words(&c)));
+    }
+    section(&mut p, "This step", &this);
+
+    let facts: Vec<String> = db::facts(db, step.plan_id)?
+        .iter()
+        .filter(|f| f.kind != "secret-ref")
+        .filter(|f| f.kind != "promise" || f.for_step == step.number || f.step_id == Some(step.id))
+        .map(|f| {
+            if super::blockers::owner_said(f) {
+                format!(
+                    "FINAL, the owner's own words for this step (never ask again): {}",
+                    f.text
+                )
+            } else if f.kind == "promise" {
+                format!("promise for this step: {}", f.text)
+            } else {
+                format!("{}: {}", f.kind, f.text)
+            }
+        })
+        .collect();
+    section(&mut p, "Facts", &facts);
+
+    section(
+        &mut p,
+        "What happened in this step so far (oldest first)",
+        &history(db, step)?,
+    );
+
+    let Some(root) = root else {
+        p.push_str("END OF THE CASE\n");
+        return Ok(p);
+    };
+    let rules = super::review::project_rules(root, setup);
+    if !rules.is_empty() {
+        p.push_str(&format!(
+            "\nThe project's own rules:\n{}\n",
+            super::checks::tail(&rules, RULES_CHARS)
+        ));
+    }
+    section(&mut p, "The project's files", &file_map(root));
+    p.push_str("END OF THE CASE\n");
+    Ok(p)
+}
+
+/// The packet followed by `LOOK_FIRST`, then the judge's own question.
+pub fn with_case(case: &str, question: &str) -> String {
+    if case.is_empty() {
+        return question.to_string();
+    }
+    format!("{case}\n{LOOK_FIRST}\n\n{question}")
+}
+
+/// What happened in the step, every run: its events in order, the newest `HISTORY_LINES`.
+fn history(db: &Db, step: &Step) -> Res<Vec<String>> {
+    let lines: Vec<String> = db::timeline(db, step.plan_id, 0)?
+        .into_iter()
+        .filter(|e| e.step_id == Some(step.id))
+        .filter(|e| e.actor == "owner" || HISTORY_EVENTS.contains(&e.event.as_str()))
+        .map(|e| {
+            let r: String = e.reason.chars().take(HISTORY_LINE_CHARS).collect();
+            format!("{} ({}): {}", e.event, e.actor, r.replace('\n', " "))
+        })
+        .collect();
+    let skip = lines.len().saturating_sub(HISTORY_LINES);
+    let mut out = Vec::new();
+    if skip > 0 {
+        out.push(format!("({skip} earlier lines left out)"));
+    }
+    out.extend(lines.into_iter().skip(skip));
+    Ok(out)
+}
+
+/// The project's files (as git and its ignore files see them), at most `MAP_FILES`.
+pub fn file_map(root: &Path) -> Vec<String> {
+    let mut files: Vec<String> = ignore::WalkBuilder::new(root)
+        .hidden(true)
+        .build()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
+        .filter_map(|e| {
+            e.path()
+                .strip_prefix(root)
+                .ok()
+                .map(|r| r.to_string_lossy().replace('\\', "/"))
+        })
+        .collect();
+    files.sort();
+    let more = files.len().saturating_sub(MAP_FILES);
+    files.truncate(MAP_FILES);
+    if more > 0 {
+        files.push(format!("({more} more files)"));
+    }
+    files
+}
+
+fn section(p: &mut String, title: &str, lines: &[String]) {
+    p.push_str(&format!("\n{title}:\n"));
+    if lines.is_empty() {
+        p.push_str("(none)\n");
+    }
+    for l in lines {
+        p.push_str(&format!("{l}\n"));
+    }
+}
+
+#[cfg(test)]
+#[path = "case_tests.rs"]
+mod tests;

@@ -165,7 +165,7 @@ fn chat_agent(
     work: Handler,
 ) {
     w.env.set_agent(move |call| {
-        if call.mode == "plan" && call.prompt.starts_with(READER_SYSTEM) {
+        if call.mode == "plan" && call.prompt.contains(READER_SYSTEM) {
             return AgentReply {
                 result: meaning(&owner_said(call.prompt), call.prompt),
                 ..Default::default()
@@ -314,9 +314,7 @@ fn v7_the_chat_talks_under_the_runs_gate_and_writes_the_timeline() {
     let talks: Vec<_> = reqs
         .iter()
         .filter(|r| {
-            r.mode == TALK_MODE
-                && !r.prompt.starts_with(READER_SYSTEM)
-                && r.title.as_deref() != retro
+            r.mode == TALK_MODE && !r.prompt.contains(READER_SYSTEM) && r.title.as_deref() != retro
         })
         .collect();
     assert_eq!(talks.len(), 2);

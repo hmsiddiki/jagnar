@@ -500,16 +500,46 @@ pub(super) fn ask_small(
     title: &str,
     prompt: &str,
 ) -> Result<(String, String, f64), String> {
+    ask(env, setup, model, system, title, prompt, "")
+}
+
+/// A judge's question (step 44): the case packet first (`case`), the rule to look things up before judging, then the
+/// question; its read-only session also gets the index tools to find code cheaply.
+pub(super) fn ask_judge(
+    env: &dyn RunEnv,
+    setup: &TurnSetup,
+    model: &str,
+    system: &str,
+    title: &str,
+    case: &str,
+    prompt: &str,
+) -> Result<(String, String, f64), String> {
+    ask(env, setup, model, system, title, prompt, case)
+}
+
+fn ask(
+    env: &dyn RunEnv,
+    setup: &TurnSetup,
+    model: &str,
+    system: &str,
+    title: &str,
+    prompt: &str,
+    case: &str,
+) -> Result<(String, String, f64), String> {
     let (agent, agent_model) = setup.route(model);
+    // The case first, the same text for every judge of one verification, so the prompt cache serves it after the
+    // first; then the judge's role line and its question.
+    let index_tools = !case.is_empty();
+    let asked = super::case::with_case(case, &format!("{system}\n\n{prompt}"));
     let a = PlannerAsk {
-        prompt: format!("{system}\n\n{prompt}"),
+        prompt: asked,
         model: agent_model.clone(),
         title: title.to_string(),
         agent: agent.clone(),
         base_url: setup.base_url.clone(),
         effort: None,
         lean: true,
-        index_tools: false,
+        index_tools,
         setup: setup.setups.get(&agent).cloned(),
     };
     match ask_planner(env, MemoryUse::default(), &a, &mut |_| {}) {
@@ -518,7 +548,7 @@ pub(super) fn ask_small(
             let free = setup.setups.get("jagnar").ok_or(format!(
                 "{model} could not answer ({paid}) and no free models are set up"
             ))?;
-            env.free_decide(free, system, prompt)
+            env.free_decide(free, system, &super::case::with_case(case, prompt))
                 .map(|(who, text)| (format!("{who} (free, {model} could not answer)"), text, 0.0))
                 .map_err(|e| format!("{model} could not answer ({paid}); free models: {e}"))
         }
@@ -537,6 +567,7 @@ pub fn review(
     body: &Value,
     rec: &Record,
     diff_text: &str,
+    case: &str,
 ) -> Review {
     if let Some(gap) = missing_parts(body) {
         return Review {
@@ -549,7 +580,7 @@ pub fn review(
     }
     let prompt = check_prompt(brief, step, body, rec, diff_text);
     let title = format!("Runner: handover check, step {}", step.number);
-    match ask_small(env, setup, model, CHECK_SYSTEM, &title, &prompt) {
+    match ask_judge(env, setup, model, CHECK_SYSTEM, &title, case, &prompt) {
         Ok((by, text, cost)) => match parse_check(&text) {
             Some((ok, gap)) => Review {
                 ok,

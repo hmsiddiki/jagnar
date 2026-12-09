@@ -338,7 +338,7 @@ fn v6_a_reply_in_any_language_is_read_by_its_meaning() {
     set_aside(&w, &s);
     sync(&w.db, &w.db, w.plan, Some(RUN)).unwrap();
     model(&w, |p| {
-        assert!(p.starts_with(READER_SYSTEM), "{p}");
+        assert!(p.contains(READER_SYSTEM), "{p}");
         let said = owner_said(p);
         Some(match said.as_str() {
             "Gib es für den ganzen Plan frei" => {

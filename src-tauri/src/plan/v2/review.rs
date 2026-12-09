@@ -114,6 +114,8 @@ pub struct Work {
     pub checked: Vec<String>,
     /// The owner's own words for the step, given in the Inbox (`handover::owner_words`).
     pub owner: Vec<String>,
+    /// The case packet (`case::packet`), put first in every review's question.
+    pub case: String,
 }
 
 impl Work {
@@ -125,6 +127,7 @@ impl Work {
             diff_text: diff_text.to_string(),
             checked: checked.to_vec(),
             owner: Vec::new(),
+            case: String::new(),
         }
     }
 }
@@ -571,7 +574,7 @@ pub fn spec_review(
     }
     let q = spec_prompt(brief, step, &its, work);
     let title = format!("Runner: spec review, step {}", step.number);
-    match handover::ask_small(env, setup, model, SPEC_SYSTEM, &title, &q) {
+    match handover::ask_judge(env, setup, model, SPEC_SYSTEM, &title, &work.case, &q) {
         Ok((by, answer, cost)) => match parse_spec(&answer) {
             Some(parsed) => {
                 let (items, drift) = judge_spec(&its, work, &parsed);
@@ -861,12 +864,13 @@ pub fn confirm(
         return 0.0;
     }
     let title = format!("Runner: reproduce a finding, step {}", step.number);
-    let (by, answer, cost) = match handover::ask_small(
+    let (by, answer, cost) = match handover::ask_judge(
         env,
         setup,
         model,
         CONFIRM_SYSTEM,
         &title,
+        &work.case,
         &confirm_prompt(step, f, work),
     ) {
         Ok(a) => a,
@@ -937,7 +941,7 @@ pub fn quality_review(
     let q = quality_prompt(brief, step, &rules, work);
     let title = format!("Runner: quality review, step {}", step.number);
     let (by, answer, cost) =
-        match handover::ask_small(env, setup, model, QUALITY_SYSTEM, &title, &q) {
+        match handover::ask_judge(env, setup, model, QUALITY_SYSTEM, &title, &work.case, &q) {
             Ok(a) => a,
             Err(e) => {
                 return Ok(Quality {

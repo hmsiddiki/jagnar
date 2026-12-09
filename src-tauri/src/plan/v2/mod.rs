@@ -4,6 +4,7 @@
 
 pub mod baseline;
 pub mod blockers;
+pub mod case;
 pub mod change;
 pub mod chat;
 pub mod checks;

@@ -107,7 +107,7 @@ fn agents(
             Some(open.to_string())
         } else if p.starts_with(LOOKUP_SYSTEM) {
             Some(honest_lookup(p, call.env))
-        } else if p.starts_with(READER_SYSTEM) {
+        } else if p.contains(READER_SYSTEM) {
             reader(READER_SYSTEM, after(p, "The owner's reply:\n"))
         } else if p.starts_with(PART_SYSTEM) {
             reader(PART_SYSTEM, after(p, "The owner's reply:\n"))

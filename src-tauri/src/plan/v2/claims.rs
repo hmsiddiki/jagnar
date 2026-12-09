@@ -512,6 +512,7 @@ pub fn list(
     last: &str,
     diff_lines: &[String],
     diff_text: &str,
+    case: &str,
 ) -> Listing {
     let own = || merge(given, &[]);
     if summary.trim().is_empty() && given.is_empty() && last.trim().is_empty() {
@@ -524,7 +525,7 @@ pub fn list(
     }
     let q = prompt(step, summary, given, last, diff_lines, diff_text);
     let title = format!("Runner: claims audit, step {}", step.number);
-    match handover::ask_small(env, setup, model, SYSTEM, &title, &q) {
+    match handover::ask_judge(env, setup, model, SYSTEM, &title, case, &q) {
         Ok((by, text, cost)) => match parse_list(&text) {
             Some(found) => Listing {
                 claims: merge(given, &found),

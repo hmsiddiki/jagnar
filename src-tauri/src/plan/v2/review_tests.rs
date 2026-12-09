@@ -220,6 +220,7 @@ fn the_question_holds_the_brief_the_requirements_and_the_diff_in_order() {
         diff_text: "+php -S localhost:8000".into(),
         checked: vec!["check 1 (1.txt contains done) passed".into()],
         owner: vec![],
+        case: String::new(),
     };
     let q = spec_prompt(&brief, &s, &items(&s), &work);
     let order = [
@@ -903,5 +904,67 @@ fn the_reviews_see_the_owners_own_answers_for_the_step() {
     assert!(
         !quality_prompt(&brief, &s, "", &work_with(&["fruit.txt"], "+mango"))
             .contains("What the owner said")
+    );
+}
+
+/// Step 44 (owner 2026-12-09: "you are asking a verdict from a judge who does not know what is happening"): every
+/// judge of a step's verification reads the same case first (the plan, the step, what happened, the owner's answers),
+/// then the rule to look things up, then its own question; its session gets the index tools.
+#[test]
+fn every_judge_reads_the_case_first_and_the_same_case() {
+    let w = world();
+    let s = add_step(&w, &["1.txt says done"]);
+    db::fact_add(
+        &w.db,
+        w.plan,
+        Some(s.id),
+        "promise",
+        "The owner's answer: done",
+        &s.number,
+    )
+    .unwrap();
+    script(
+        &w,
+        |title, prompt| {
+            if title.contains("spec review") {
+                return Some(all_met(prompt));
+            }
+            title
+                .contains("quality review")
+                .then(|| NOTHING_FOUND.to_string())
+        },
+        |_, root, t| {
+            std::fs::write(root.join("1.txt"), "done\n").unwrap();
+            ready(t);
+        },
+    );
+    let report = run(&w);
+    assert_eq!(report.done, vec!["1"], "{report:?}");
+    let mut cases = Vec::new();
+    for title in ["claims audit", "spec review", "quality review"] {
+        let asks = asked(&w, title);
+        assert_eq!(asks.len(), 1, "{title}");
+        let p = &asks[0].prompt;
+        assert!(p.starts_with("THE CASE"), "{title}: {p}");
+        assert!(
+            p.contains("FINAL, the owner's own words for this step (never ask again): The owner's answer: done"),
+            "{title}: {p}"
+        );
+        assert!(
+            p.contains("1 Settings page [working]  <- this step"),
+            "{title}: {p}"
+        );
+        assert!(p.contains("README.txt"), "the file map: {p}");
+        let end = p.find("END OF THE CASE").unwrap();
+        assert!(
+            p[end..].contains("read-only"),
+            "the rule to look things up follows the case: {p}"
+        );
+        assert!(asks[0].index_tools, "{title}: the index tools");
+        cases.push(p[..end].to_string());
+    }
+    assert!(
+        cases.windows(2).all(|c| c[0] == c[1]),
+        "one case text for every judge (the cache serves it)"
     );
 }

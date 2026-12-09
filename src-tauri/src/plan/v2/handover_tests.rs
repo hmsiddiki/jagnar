@@ -317,6 +317,7 @@ fn review_of(w: &World, body: &Value) -> Review {
         body,
         &rec,
         "+half\n",
+        "",
     )
 }
 
@@ -407,6 +408,7 @@ fn free_models_check_when_the_small_model_cannot_and_nothing_answering_does_not_
         &s,
         &body,
         &Record::default(),
+        "",
         "",
     );
     assert!(

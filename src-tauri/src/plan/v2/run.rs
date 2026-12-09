@@ -343,6 +343,8 @@ pub struct Runner<'a> {
     audit_cost: f64,
     /// The last check's review findings that do not hold the step (kept for the report when the step is done).
     review_notes: Vec<String>,
+    /// The case packet of the step being verified (`case::packet`), for every judge of that verification.
+    case: String,
 }
 
 /// Runs a plan with runner v2 (called when the `runner_v2` setting is on): clean start, every step it can, the
@@ -383,6 +385,7 @@ impl<'a> Runner<'a> {
             not_verified: Vec::new(),
             audit_cost: 0.0,
             review_notes: Vec::new(),
+            case: String::new(),
         })
     }
 
@@ -1706,6 +1709,7 @@ impl<'a> Runner<'a> {
             &body,
             &rec,
             &diff_text,
+            &self.case_of(step),
         );
         let reason = match (r.ok, r.compared) {
             (true, true) => format!(
@@ -2053,6 +2057,9 @@ impl<'a> Runner<'a> {
         let mut v = Verdict::default();
         self.not_verified.clear();
         self.review_notes.clear();
+        // Step 44: every judge of this verification reads the same case first (one text, so the prompt cache serves
+        // it after the first judge).
+        self.case = self.case_of(step);
         let (mut env, mut page) = self.check_env();
         env.page = page.as_deref_mut().map(|p| p as &mut dyn PageReader);
         let r = self
@@ -2253,6 +2260,7 @@ impl<'a> Runner<'a> {
             &last,
             &diff_lines,
             &diff_text,
+            &self.case,
         );
         self.audit_cost += listing.cost;
         // A proof command the parser does not know is read by the same small model (the verdict stays the gate's).
@@ -2323,6 +2331,13 @@ impl<'a> Runner<'a> {
         Ok(())
     }
 
+    /// The step's case for its judges (empty when it cannot be built: the judges are still asked, without it).
+    fn case_of(&self, step: &Step) -> String {
+        let step = db::step_get(&self.db, step.id).unwrap_or_else(|_| step.clone());
+        super::case::packet(&self.db, &step, Some(&self.cfg.root), &self.cfg.setup)
+            .unwrap_or_default()
+    }
+
     /// f. The spec review, then g. the quality review (sections 5f, 5g, 10b; `review.rs`). A requirement not met or a
     /// drift the diff shows fails stage f; a critical finding the runner reproduced fails stage g; each names exactly
     /// what. Everything else they find is kept for the report.
@@ -2358,6 +2373,7 @@ impl<'a> Runner<'a> {
             &diff_text,
             &v.evidence,
         );
+        work.case = self.case.clone();
         work.owner = handover::owner_words(&self.db, step)?
             .iter()
             .map(|w| checks::hide(w, &self.cfg.vars))

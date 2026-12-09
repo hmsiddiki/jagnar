@@ -1105,12 +1105,15 @@ pub fn read(
         .unwrap_or_default();
     let prompt = reader_prompt_with(b, step, owner, chat, &decisions);
     let title = format!("Runner: reading your reply, step {}", step.number);
-    let read = super::handover::ask_small(
+    // The reader knows the case too (step 44): what the step is, what happened in it, what the owner said before.
+    let case = super::case::packet(db, step, None, reader.setup).unwrap_or_default();
+    let read = super::handover::ask_judge(
         reader.env,
         reader.setup,
         reader.model,
         READER_SYSTEM,
         &title,
+        &case,
         &prompt,
     );
     let (by, mut m) = match read {
@@ -1148,12 +1151,13 @@ pub fn read(
         .is_some_and(|v| v["takes_back"] == false);
         if answers_now {
             let again = reader_prompt_with(b, step, owner, chat, "");
-            m = super::handover::ask_small(
+            m = super::handover::ask_judge(
                 reader.env,
                 reader.setup,
                 reader.model,
                 READER_SYSTEM,
                 &title,
+                &case,
                 &again,
             )
             .ok()
