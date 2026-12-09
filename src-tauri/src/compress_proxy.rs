@@ -62,18 +62,26 @@ fn start(data_dir: PathBuf) -> std::io::Result<u16> {
     let port = listener.local_addr()?.port();
     std::thread::Builder::new()
         .name("compress-proxy".into())
-        .spawn(move || {
-            for conn in listener.incoming().flatten() {
-                let dir = data_dir.clone();
-                let _ = std::thread::Builder::new()
-                    .name("compress-proxy-conn".into())
-                    .spawn(move || {
-                        let _ = serve(conn, &dir);
-                    });
-            }
-        })?;
+        .spawn(move || accept(listener, data_dir))?;
     Ok(port)
 }
+
+/// Serves every connection to `listener`, each on its own thread.
+fn accept(listener: TcpListener, data_dir: PathBuf) {
+    for conn in listener.incoming().flatten() {
+        let dir = data_dir.clone();
+        let _ = std::thread::Builder::new()
+            .name("compress-proxy-conn".into())
+            .spawn(move || {
+                let _ = serve(conn, &dir);
+            });
+    }
+}
+
+/// Measuring only (tests): requests are logged but sent as they came, to measure another compressor behind the same
+/// log.
+#[cfg(test)]
+static MEASURE_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// One client connection, request after request (keep-alive).
 fn serve(conn: TcpStream, data_dir: &Path) -> std::io::Result<()> {
@@ -283,6 +291,10 @@ fn rewrite_read(body: &[u8], data_dir: &Path) -> (Vec<u8>, Option<Value>) {
     let Ok(mut v) = serde_json::from_slice::<Value>(body) else {
         return (body.to_vec(), None);
     };
+    #[cfg(test)]
+    if MEASURE_ONLY.load(std::sync::atomic::Ordering::Relaxed) {
+        return (body.to_vec(), Some(v));
+    }
     let store = crate::compress::Store::new(data_dir);
     let tools = compact_tools(&mut v);
     if !(compress_messages(&mut v, Some(&store)) | tools) {
@@ -1100,5 +1112,22 @@ mod tests {
         let p = &v["messages"][1]["content"][0]["content"][1];
         assert_eq!(p["type"], "text");
         assert_eq!(p["cache_control"]["type"], "ephemeral");
+    }
+
+    /// PLAN-COMPRESS step 5's measuring proxy: serves on JAGNAR_MEASURE_PORT until stopped, logging to
+    /// JAGNAR_MEASURE_DIR/compress/usage.jsonl; with JAGNAR_MEASURE_ONLY=1 it compresses nothing (another compressor in
+    /// front of it is measured by the same log).
+    #[test]
+    #[ignore]
+    fn measure_serve() {
+        let port: u16 = std::env::var("JAGNAR_MEASURE_PORT")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let dir = PathBuf::from(std::env::var("JAGNAR_MEASURE_DIR").unwrap());
+        if std::env::var("JAGNAR_MEASURE_ONLY").is_ok_and(|v| v == "1") {
+            MEASURE_ONLY.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        accept(TcpListener::bind(("127.0.0.1", port)).unwrap(), dir);
     }
 }
