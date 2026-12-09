@@ -45,6 +45,9 @@
   import Minus from "@lucide/svelte/icons/minus";
   import Plus from "@lucide/svelte/icons/plus";
   import { chatTextSize } from "$lib/chatTextSize.svelte";
+  import Volume2 from "@lucide/svelte/icons/volume-2";
+  import { readAloud } from "$lib/readAloud.svelte";
+  import { lastAnswer } from "$lib/agent/speakable";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { api, errorText } from "$lib/api";
   import { tick, untrack } from "svelte";
@@ -174,6 +177,12 @@
     agent.error = errors.join(" ");
     agent.input?.focus();
   }
+  // Step 56: reading aloud stops when another chat is shown or the pane closes.
+  $effect(() => {
+    void agent.selectedId;
+    return () => readAloud.stop();
+  });
+
   $effect(() => {
     let stop: (() => void) | null = null;
     let gone = false;
@@ -1367,7 +1376,22 @@
   {/if}
   <div class="conversation-wrap">
     <!-- Step 54: the chat's own text size, kept by this device. -->
-    <div class="text-size" role="group" aria-label="Chat text size">
+    <div class="text-size" role="group" aria-label="Chat text size and reading aloud">
+      <!-- Step 56: reads the last answer with the window's own speech; pressed again it stops. -->
+      <button
+        type="button"
+        class:on={readAloud.speaking}
+        title={!readAloud.available
+          ? "This system gives the window no speech"
+          : readAloud.speaking
+            ? "Stop reading"
+            : "Read the last answer aloud"}
+        aria-label={readAloud.speaking ? "Stop reading" : "Read the last answer aloud"}
+        aria-pressed={readAloud.speaking}
+        disabled={!readAloud.available || (!readAloud.speaking && !lastAnswer(agent.items).trim())}
+        onclick={() => readAloud.toggle(lastAnswer(agent.items))}
+        >{#if readAloud.speaking}<Square size={12} />{:else}<Volume2 size={12} />{/if}</button
+      >
       <button
         type="button"
         title="Smaller chat text"
@@ -2175,12 +2199,6 @@ With the agent now: a message it has cannot be taken back.`}
     z-index: 3;
     display: inline-flex;
     gap: 2px;
-    opacity: 0.55;
-    transition: opacity 0.15s;
-  }
-  .text-size:hover,
-  .text-size:focus-within {
-    opacity: 1;
   }
   .text-size button {
     display: inline-flex;
@@ -2194,8 +2212,13 @@ With the agent now: a message it has cannot be taken back.`}
   .text-size button:hover:not(:disabled) {
     color: var(--qx-text);
   }
+  .text-size button.on {
+    color: var(--qx-accent);
+  }
+  /* Solid buttons: a faded group let the chat's words show through them. A button that cannot be used now only dims
+     its icon. */
   .text-size button:disabled {
-    opacity: 0.4;
+    color: color-mix(in srgb, var(--qx-text-secondary) 40%, transparent);
     cursor: default;
   }
   .conversation {

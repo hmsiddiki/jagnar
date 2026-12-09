@@ -20,6 +20,7 @@ import 'projects.dart' show RoadDot, roadText;
 import 'runs.dart' show costText;
 import 'text_size.dart';
 import 'attach.dart';
+import 'read_aloud.dart';
 
 /// A chat as the master keeps it.
 class ChatSession {
@@ -538,6 +539,8 @@ class _ChatScreenState extends State<ChatScreen> {
         widget.links.call(_id, 'agent_unwatch', {'sessionId': s.id, 'watchId': _watchId}).catchError((_) => null),
       );
     }
+    // Step 56: leaving the chat stops its reading.
+    unawaited(ReadAloud.instance.stop());
     _text.dispose();
     _scroll.dispose();
     super.dispose();
@@ -1129,11 +1132,18 @@ class _ChatScreenState extends State<ChatScreen> {
                             ),
                     ),
                   ),
-                  // Step 54: the chat's own text size, kept by this phone.
+                  // Step 54: the chat's own text size, kept by this phone; step 56: its speaker beside it.
                   Positioned(
                     top: Space.s1,
                     right: Space.s2,
-                    child: ChatTextSizeButtons(size: ChatTextSize.instance),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        ReadAloudButton(read: ReadAloud.instance, answer: lastAnswer(items)),
+                        const SizedBox(width: 2),
+                        ChatTextSizeButtons(size: ChatTextSize.instance),
+                      ],
+                    ),
                   ),
                 ],
               ),
