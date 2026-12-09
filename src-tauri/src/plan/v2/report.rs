@@ -639,7 +639,12 @@ pub fn assemble(
     let risk = judge(&changed, &facts);
     let end = end_of(&in_run, ended, copy, github);
     let retro = retro::load(db, run_id)?;
-    let judged = runjudge::judged(db, plan_id, Some(run_id))?;
+    // What the judge settled alone in this stretch of the plan: a plan that waited for the owner went on in a new run,
+    // and the decisions of the runs before it belong in this report too.
+    let mut judged = Vec::new();
+    for r in db::runs_since_finished(db, plan_id, run_id)? {
+        judged.extend(runjudge::judged(db, plan_id, Some(&r))?);
+    }
 
     Ok(Report {
         judged,

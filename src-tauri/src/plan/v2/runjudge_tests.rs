@@ -331,6 +331,29 @@ fn an_unreadable_answer_rebuilds_the_judges_session_at_once_and_it_stays_one_jud
     assert_eq!(judges, 1, "one judge for the plan");
 }
 
+/// Step 53 (found live): a plan that waited for the owner ends in one run and is finished in the next; the end report
+/// lists what the judge settled alone in both, and not what an earlier finished stretch already reported.
+#[test]
+fn the_end_report_reads_every_run_since_the_plan_last_finished() {
+    let w = world();
+    for (r, status) in [("r1", "finished"), ("r2", "waiting"), ("r3", "finished")] {
+        db::run_start(&w.db, w.plan, r).unwrap();
+        db::run_end(&w.db, r, status).unwrap();
+    }
+    assert_eq!(
+        db::runs_since_finished(&w.db, w.plan, "r3").unwrap(),
+        vec!["r2", "r3"]
+    );
+    assert_eq!(
+        db::runs_since_finished(&w.db, w.plan, "r2").unwrap(),
+        vec!["r2"]
+    );
+    assert_eq!(
+        db::runs_since_finished(&w.db, w.plan, "r1").unwrap(),
+        vec!["r1"]
+    );
+}
+
 #[test]
 fn a_model_switch_starts_a_fresh_session() {
     let w = world();
@@ -1819,6 +1842,41 @@ mod agent_asks {
         assert_eq!(events(&w, crate::plan::v2::run::JUDGE_WAIT_EVENT).len(), 1);
         assert_eq!(events(&w, crate::plan::v2::run::JUDGE_BACK_EVENT).len(), 1);
         assert!(w.env.inbox().is_empty());
+    }
+
+    /// Step 53 (found live on Zorin): the owner answered the step's question while its turn was still ending; the
+    /// step is not set aside with the answer in hand, it goes on with it in the same run.
+    #[test]
+    fn an_answer_given_while_the_turn_ends_lets_the_step_go_on_in_the_same_run() {
+        let w = w(&["1"]);
+        let root = w.root.clone();
+        let db2 = w.db.clone();
+        let turns = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        script(
+            &w,
+            |_| None,
+            move |n, _, _, t| {
+                if turns.fetch_add(1, Ordering::SeqCst) == 0 {
+                    t.run_tool(
+                        "step_blocked",
+                        &json!({"kind": "owner_action", "need": "the owner's fruit", "tried": "the brief",
+                                "asks": "Which fruit do you pick?"}),
+                    )
+                    .unwrap();
+                    // The owner answers at once, before the run reads the turn's end.
+                    let b = db::blockers_open(&db2, 1).unwrap().pop().unwrap();
+                    crate::plan::v2::blockers::choose(&db2, &db2, b.id, 0, "mango", Some(RUN))
+                        .unwrap();
+                    return;
+                }
+                ready(n, t, &root);
+            },
+        );
+        let r = run(&w);
+        assert_eq!(r.done, vec!["1"], "{r:?}");
+        assert!(r.set_aside.is_empty(), "{r:?}");
+        assert_eq!(outcomes(&w, "1"), vec!["blocked", "done"]);
+        assert_eq!(events(&w, "step_goes_on").len(), 1);
     }
 
     struct NoForge;

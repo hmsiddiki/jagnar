@@ -825,6 +825,21 @@ pub fn run_status(db: &Db, run_id: &str) -> Res<Option<String>> {
         .optional()
 }
 
+/// The runs that make up this one's stretch of the plan, oldest first: every run of the plan since its last finished run
+/// before this one, up to this one (a plan that waited for the owner ends in one run and goes on in the next).
+pub fn runs_since_finished(db: &Db, plan_id: i64, run_id: &str) -> Res<Vec<String>> {
+    let c = db.conn();
+    let mut q = c.prepare(
+        "SELECT id FROM v2_runs WHERE plan_id = ?1
+           AND rowid <= (SELECT rowid FROM v2_runs WHERE id = ?2)
+           AND rowid > COALESCE((SELECT MAX(rowid) FROM v2_runs WHERE plan_id = ?1 AND status = 'finished'
+                                   AND rowid < (SELECT rowid FROM v2_runs WHERE id = ?2)), 0)
+         ORDER BY rowid",
+    )?;
+    let rows = q.query_map(params![plan_id, run_id], |r| r.get(0))?;
+    rows.collect()
+}
+
 // --- blockers ------------------------------------------------------------------------------------------------------
 
 fn blocker_row(r: &Row) -> Res<Blocker> {

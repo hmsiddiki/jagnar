@@ -1548,6 +1548,28 @@ impl<'a> Runner<'a> {
             }
             if blocked || (!ready && open_blocker.is_some()) {
                 db::attempt_finish(&self.db, attempt.id, "blocked", checks_before, "", cost)?;
+                // Step 53 (found live on Zorin): the owner answered this turn's blocker while the turn was still
+                // ending. The answer is in: the step stays open and the run takes it up again with it.
+                let answered = open_blocker.is_none()
+                    && db::step_get(&self.db, step.id)?.status == Status::Working
+                    && db::blockers(&self.db, self.plan_id)?.iter().any(|b| {
+                        b.step_id == Some(step.id)
+                            && b.status == "resolved"
+                            && !open_before.contains(&b.id)
+                    });
+                if answered {
+                    db::step_set_status(&self.db, step.id, Status::Open)?;
+                    self.line(
+                        Some(step.id),
+                        "step_goes_on",
+                        &format!(
+                            "step {}: your answer came while its turn was ending; the step goes on with it",
+                            step.number
+                        ),
+                        json!({}),
+                    )?;
+                    return Ok(Worked::Held);
+                }
                 let why = match &open_blocker {
                     Some(b) => format!("blocked ({}): {}", b.kind, b.need),
                     None => "blocked".to_string(),
