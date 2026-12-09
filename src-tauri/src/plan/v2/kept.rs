@@ -55,6 +55,29 @@ fn proxy_url(env: &dyn RunEnv, setup: &TurnSetup) -> Option<String> {
 
 /// What a session's last lines say the run waits for, or None. Only the agent's own error end counts (never what a
 /// step's work says or reads); a usage limit first, then an outage, then an error the knowledge release says to wait out.
+/// The model provider's own address, probed when a turn failed with nothing in its lines (None: not known).
+const CLAUDE_API: &str = "https://api.anthropic.com";
+
+/// A turn that failed with no limit or outage in its lines (the agent's process ended, or never started): its error
+/// text names an outage, or the proxy or the provider cannot be reached (the network is down). Then the run waits as
+/// for an outage, instead of counting the failure against the step.
+pub fn down_after_error(env: &dyn RunEnv, setup: &TurnSetup, note: &str) -> Option<Wait> {
+    let note = note.trim();
+    if !note.is_empty() && note.len() <= NOTICE_MAX * 4 && health::is_outage(note) {
+        return Some(Wait::Down(Down::Provider(note.to_string())));
+    }
+    if let Some(url) = proxy_url(env, setup) {
+        return (!env.reachable(&url)).then_some(Wait::Down(Down::Proxy(url)));
+    }
+    let api = (setup.provider == "claude-code" && setup.agent_override.is_none())
+        .then_some(CLAUDE_API)?;
+    (!env.reachable(api)).then(|| {
+        Wait::Down(Down::Provider(
+            "the model provider cannot be reached (the network may be down)".into(),
+        ))
+    })
+}
+
 pub fn detect(env: &dyn RunEnv, setup: &TurnSetup, session_id: &str, from: usize) -> Option<Wait> {
     if session_id.is_empty() {
         return None;

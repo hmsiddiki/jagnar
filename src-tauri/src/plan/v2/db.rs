@@ -817,6 +817,34 @@ pub fn run_end(db: &Db, run_id: &str, status: &str) -> Res<()> {
     Ok(())
 }
 
+/// At the master's start: the v2 runs a master that ended left at work are closed as stopped (no run outlives its
+/// master). Their open tries end as paused, no failed try; their steps at work are open again; their plans stopped.
+/// Without this a run stays "running" for good: no retro, the screen shows the step at work, its session counts as
+/// a run's.
+pub fn close_cut_off(db: &Db) -> Res<usize> {
+    let c = db.conn();
+    let at = now();
+    c.execute(
+        "UPDATE v2_attempts SET outcome = 'paused', ended_at = ?1 WHERE ended_at IS NULL
+           AND run_id IN (SELECT id FROM v2_runs WHERE status = 'running')",
+        [at],
+    )?;
+    c.execute(
+        "UPDATE v2_steps SET status = 'open' WHERE status = 'working'
+           AND plan_id IN (SELECT plan_id FROM v2_runs WHERE status = 'running')",
+        [],
+    )?;
+    c.execute(
+        "UPDATE v2_plans SET status = 'stopped', updated_at = ?1
+         WHERE id IN (SELECT plan_id FROM v2_runs WHERE status = 'running')",
+        [at],
+    )?;
+    c.execute(
+        "UPDATE v2_runs SET status = 'stopped', ended_at = ?1 WHERE status = 'running'",
+        [at],
+    )
+}
+
 pub fn run_status(db: &Db, run_id: &str) -> Res<Option<String>> {
     db.conn()
         .query_row("SELECT status FROM v2_runs WHERE id = ?1", [run_id], |r| {
@@ -1295,6 +1323,31 @@ mod tests {
             model: "claude-sonnet-5-5".into(),
             ..Default::default()
         }
+    }
+
+    // A master that ended in a run (a crash, a restart) left it "running": the next start closes it, its try ends as
+    // paused (no failed try), its step is open again, and a finished run is left as it was.
+    #[test]
+    fn a_run_cut_off_by_its_master_is_closed_at_the_next_start() {
+        let db = Db::open_in_memory().unwrap();
+        let p = plan_open(&db, "proj", "PLAN.md", "Plan").unwrap();
+        let s = step_add(&db, p.id, &step("1", "One")).unwrap();
+        run_start(&db, p.id, "old").unwrap();
+        run_end(&db, "old", "finished").unwrap();
+        run_start(&db, p.id, "run1").unwrap();
+        plan_set_status(&db, p.id, "running").unwrap();
+        step_set_status(&db, s.id, Status::Working).unwrap();
+        let a = attempt_start(&db, s.id, "run1", "m", "sess1", "", 0).unwrap();
+
+        assert_eq!(close_cut_off(&db).unwrap(), 1);
+        assert_eq!(run_status(&db, "run1").unwrap().as_deref(), Some("stopped"));
+        assert_eq!(run_status(&db, "old").unwrap().as_deref(), Some("finished"));
+        let tried = &attempts(&db, s.id).unwrap()[0];
+        assert_eq!((tried.id, tried.outcome.as_str()), (a.id, "paused"));
+        assert!(tried.ended_at.is_some());
+        assert_eq!(step_get(&db, s.id).unwrap().status, Status::Open);
+        assert_eq!(plan_get(&db, p.id).unwrap().status, "stopped");
+        assert_eq!(close_cut_off(&db).unwrap(), 0, "nothing left to close");
     }
 
     #[test]

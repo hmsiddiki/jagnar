@@ -618,6 +618,56 @@ fn v2_a_proxy_that_does_not_answer_holds_the_try_until_it_is_back() {
     );
 }
 
+// The agent's session ended in an error with nothing in its lines (its process ended) while the network was down:
+// the run waits for the provider instead of setting the step aside, then the step goes on. With the provider up, the
+// same error is the step's failure as before.
+#[test]
+fn v2_a_failed_turn_while_the_network_is_down_waits_instead_of_setting_the_step_aside() {
+    let w = world();
+    let s = add_step(&w, "1", &[], "done");
+    // Unreachable when the failure is read, then back.
+    *w.env.up.lock().unwrap() = vec![false, true];
+    agent_or(
+        &w,
+        |_, c| {
+            (c.env.prompts().len() == 1).then(|| AgentReply {
+                status: Some("error"),
+                ..Default::default()
+            })
+        },
+        work_file,
+    );
+    let report = run(&w);
+    assert_eq!(report.status, "finished", "{report:?}");
+    assert_eq!(outcomes(&w, &s), vec!["waited", "done"]);
+    assert!(events(&w, "step_set_aside").is_empty());
+    let said = events(&w, "outage_wait");
+    assert_eq!(said.len(), 1);
+    assert!(
+        said[0]
+            .reason
+            .starts_with("The model provider is not answering"),
+        "{}",
+        said[0].reason
+    );
+
+    let w = world();
+    let s = add_step(&w, "1", &[], "done");
+    agent_or(
+        &w,
+        |_, _| {
+            Some(AgentReply {
+                status: Some("error"),
+                ..Default::default()
+            })
+        },
+        work_file,
+    );
+    run(&w);
+    assert_eq!(db::step_get(&w.db, s.id).unwrap().status, Status::SetAside);
+    assert_eq!(outcomes(&w, &s), vec!["error"]);
+}
+
 #[test]
 fn v2_an_outage_that_never_goes_away_sets_the_step_aside_and_the_run_goes_on() {
     let w = world();

@@ -253,6 +253,9 @@ fn first_prompt(step: &Step, plan_file: &str) -> String {
     )
 }
 
+/// A step verdict's stage when the run was paused or stopped while it waited for the judge (no verdict came).
+const VERDICT_CUT: &str = "cut";
+
 fn fix_prompt(step: &Step, v: &Verdict) -> String {
     let answer = if v.stage == Some("judge") {
         " If you are sure the work is right as it is, you may answer this once instead: call step_ready again \
@@ -1497,9 +1500,16 @@ impl<'a> Runner<'a> {
             }
             // A usage limit or a provider outage is no failure and no try: the run waits (saying so once), then the
             // same prompt goes again.
-            if matches!(t.outcome, TurnOutcome::Error | TurnOutcome::Idle)
-                && let Some(w) = kept::detect(self.env, &self.cfg.setup, &sid, lines_before)
-            {
+            let waits = if matches!(t.outcome, TurnOutcome::Error | TurnOutcome::Idle) {
+                kept::detect(self.env, &self.cfg.setup, &sid, lines_before).or_else(|| {
+                    (t.outcome == TurnOutcome::Error)
+                        .then(|| kept::down_after_error(self.env, &self.cfg.setup, &t.note))
+                        .flatten()
+                })
+            } else {
+                None
+            };
+            if let Some(w) = waits {
                 if let Some(worked) = self.wait_out(step, w, attempt.id, checks_before, cost)? {
                     return Ok(worked);
                 }
@@ -1940,6 +1950,18 @@ impl<'a> Runner<'a> {
                 db::attempt_finish(&self.db, attempt.id, "done", checks_after, "", cost)?;
                 self.mark_done(step, &v.evidence)?;
                 return Ok(Worked::Done);
+            }
+            // Paused or stopped while the judge's verdict was awaited: no verdict came, so no failed try and nothing
+            // for the loop guard; the step is checked again when the run goes on.
+            if v.stage == Some(VERDICT_CUT) {
+                let stop = self.stop_asked();
+                let how = if stop { "stopped" } else { "paused" };
+                db::attempt_finish(&self.db, attempt.id, how, checks_after, "", cost)?;
+                return if stop {
+                    self.stopped_in(step)
+                } else {
+                    self.paused_in(step)
+                };
             }
             // The loop guard: progress (checks passing), the fingerprint, the earlier tries.
             let judged = loopguard::judge(
@@ -3045,8 +3067,8 @@ impl<'a> Runner<'a> {
             Ok(a) => a,
             Err(_) => {
                 // Stopped or paused while it waited for the judge: the step is not done; it is checked again when
-                // the run goes on.
-                v.stage = Some("judge");
+                // the run goes on. No failed try: the caller ends the try as paused or stopped (stage `cut`).
+                v.stage = Some(VERDICT_CUT);
                 v.failures.push(
                     "the run stopped while it waited for the plan's judge; the step is checked again when the run \
                      goes on"

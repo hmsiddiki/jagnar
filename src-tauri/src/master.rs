@@ -216,6 +216,7 @@ impl Master {
         // Sessions and plan runs left running by a master that ended (M5a: This PC's too, they are all here now). The
         // runs say why when the last master said (an update, Quit, a restart).
         agent::mark_interrupted(&db);
+        let _ = crate::plan::v2::db::close_cut_off(&db);
         let why = std::fs::read_to_string(stop_note_file(dir)).ok();
         let _ = std::fs::remove_file(stop_note_file(dir));
         // M5b: a master that left no note ended by a shutdown (the computer started again after its last state

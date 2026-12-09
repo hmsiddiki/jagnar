@@ -1215,6 +1215,66 @@ mod step_verdict {
         assert!(w.env.inbox().is_empty());
     }
 
+    /// Paused while the run waited for the judge's step verdict: no verdict came, so the try is paused, not failed,
+    /// and the loop guard keeps no fingerprint of it; Resume asks for the verdict again and the step is done.
+    #[test]
+    fn a_pause_while_the_step_verdict_waits_is_no_failed_try() {
+        let w = w();
+        *w.env.judge_silent.lock().unwrap() = true;
+        let controls = Arc::new(Controls::default());
+        let (cc, asked) = (
+            controls.clone(),
+            Arc::new(std::sync::atomic::AtomicU32::new(0)),
+        );
+        let a = asked.clone();
+        script(
+            &w,
+            move |p| {
+                if !p.contains(ASKED) {
+                    return p.contains("QUESTION (").then(|| {
+                        json!({"verdict": "decided", "answer": "go on", "why": "test"}).to_string()
+                    });
+                }
+                if a.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+                    cc.pause();
+                }
+                None
+            },
+            |_, _, _| ("wrote 1.txt".into(), failing_proof()),
+        );
+        let mut cfg = RunConfig::new(
+            &w.root,
+            &w.root.join(".data/jagnar.db"),
+            Path::new("/bin/jagnar"),
+            RUN,
+            "test-model",
+        );
+        cfg.judge_model = "judge-big".into();
+        let r = run_plan(&w.db, w.plan, cfg, &w.env, &controls, &mut |_| {}).unwrap();
+        assert_eq!(r.status, "paused", "{r:?}");
+        assert_eq!(outcomes(&w), vec!["paused"]);
+        let tries = db::attempts(&w.db, w.step).unwrap();
+        assert!(
+            tries[0].fingerprint.is_empty(),
+            "no failure for the loop guard"
+        );
+        assert_eq!(db::step_get(&w.db, w.step).unwrap().status, Status::Open);
+
+        *w.env.judge_silent.lock().unwrap() = false;
+        script(
+            &w,
+            |p| {
+                p.contains("QUESTION (").then(|| {
+                    json!({"verdict": "decided", "answer": "done", "why": "test"}).to_string()
+                })
+            },
+            |_, _, _| ("wrote 1.txt".into(), failing_proof()),
+        );
+        let r = run_as(&w, "run-verdict-2");
+        assert_eq!(r.status, "finished", "{r:?}");
+        assert_eq!(outcomes(&w), vec!["paused", "done"]);
+    }
+
     /// A usage limit on the judge is waited out until its reset, however long, and the judge is asked again.
     #[test]
     fn a_usage_limit_on_the_judge_waits_for_its_reset() {
