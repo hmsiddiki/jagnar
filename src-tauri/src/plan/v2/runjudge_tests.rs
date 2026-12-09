@@ -308,6 +308,7 @@ fn a_model_switch_starts_a_fresh_session() {
 #[test]
 fn no_answer_is_an_error_so_the_caller_falls_back() {
     let w = world();
+    *w.env.judge_silent.lock().unwrap() = true;
     let one = step(&w, "1");
     w.env.set_agent(|_| AgentReply {
         is_error: true,
@@ -631,8 +632,8 @@ mod plan_end {
     }
 
     #[test]
-    fn a_report_or_an_owner_question_goes_on_the_still_open_list_and_silence_leaves_the_end_standing()
-     {
+    fn a_report_or_an_owner_question_goes_on_the_still_open_list_and_a_silent_judge_pauses_the_end()
+    {
         let w = w();
         script(&w, |p| {
             p.contains("QUESTION (plan_end)").then(|| {
@@ -647,18 +648,49 @@ mod plan_end {
         );
         assert!(r.last_verdict.starts_with("ask the owner"));
 
+        // A judge silent for hours at the plan's end: the run pauses there, the end is not decided without it.
         let w2 = super::plan_end::w();
-        script(&w2, |_| None);
+        *w2.env.judge_silent.lock().unwrap() = true;
+        script(&w2, |p| {
+            (p.contains("QUESTION (") && !p.contains("QUESTION (plan_end)")).then(|| {
+                json!({"verdict": "decided", "answer": "go on", "why": "test"}).to_string()
+            })
+        });
         let r = run(&w2, "judge-big");
-        assert_eq!(r.status, "finished");
+        assert_eq!(r.status, "paused", "{r:?}");
         assert!(r.last_verdict.is_empty());
         let v = events(&w2, PLAN_VERDICT_EVENT);
         assert_eq!(v.len(), 1);
-        assert!(
-            v[0].reason.starts_with("the judge gave no last verdict"),
-            "{}",
-            v[0].reason
+        assert_eq!(v[0].data["given"], false);
+        assert_eq!(
+            w2.env
+                .inbox()
+                .iter()
+                .filter(|i| i.key.as_deref() == Some(&format!("judge-silent:{RUN}")))
+                .count(),
+            1
         );
+        // Resumed with the judge back: the run asks for the last verdict again, and the plan is finished.
+        *w2.env.judge_silent.lock().unwrap() = false;
+        let mut cfg = RunConfig::new(
+            &w2.root,
+            &w2.root.join(".data/jagnar.db"),
+            Path::new("/bin/jagnar"),
+            "run-end-2",
+            "test-model",
+        );
+        cfg.judge_model = "judge-big".into();
+        let r = run_plan(
+            &w2.db,
+            w2.plan,
+            cfg,
+            &w2.env,
+            &Controls::default(),
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(r.status, "finished", "{r:?}");
+        assert!(!r.last_verdict.is_empty(), "{r:?}");
     }
 
     #[test]
@@ -1041,35 +1073,128 @@ mod step_verdict {
         );
     }
 
+    fn events(w: &W, name: &str) -> Vec<db::Event> {
+        db::timeline_of_run(&w.db, RUN)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.event == name)
+            .collect()
+    }
+
+    /// Step 52b: the plan never goes on without its judge. A judge that does not answer is waited for (said once in
+    /// the timeline) and asked again; when it answers, the run goes on from its answer.
     #[test]
-    fn with_no_answer_from_the_judge_only_hard_evidence_holds() {
+    fn a_judge_that_does_not_answer_is_waited_for_and_asked_again() {
         let w = w();
+        *w.env.judge_silent.lock().unwrap() = true;
+        let asked = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let a = asked.clone();
+        script(
+            &w,
+            move |p| {
+                if !p.contains(ASKED) {
+                    return p.contains("QUESTION (").then(|| {
+                        json!({"verdict": "decided", "answer": "go on", "why": "test"}).to_string()
+                    });
+                }
+                // Silent twice (an answer it cannot read), then back.
+                (a.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 2).then(|| {
+                    json!({"verdict": "decided", "answer": "done", "why": "2.txt belongs to step 2",
+                           "rests_on": "the plan's steps"})
+                    .to_string()
+                })
+            },
+            |_, _, _| ("wrote 1.txt".into(), failing_proof()),
+        );
+        let r = run(&w);
+        assert_eq!(r.status, "finished", "{r:?}");
+        assert_eq!(r.done, vec!["1"], "{r:?}");
+        assert_eq!(outcomes(&w), vec!["done"]);
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 3);
+        let v = verdicts(&w);
+        assert_eq!((v.len(), &v[0]["given"]), (1, &json!(true)), "{v:?}");
+        let waits = events(&w, crate::plan::v2::run::JUDGE_WAIT_EVENT);
+        assert_eq!(waits.len(), 1, "said once: {waits:?}");
+        assert_eq!(events(&w, crate::plan::v2::run::JUDGE_BACK_EVENT).len(), 1);
+        assert!(w.env.inbox().is_empty());
+    }
+
+    /// A judge silent for `GIVE_UP_AFTER` (not a usage limit): the run pauses where it is with one Inbox notice, and the
+    /// step is not done.
+    #[test]
+    fn a_judge_silent_for_hours_pauses_the_run_with_one_inbox_notice() {
+        let w = w();
+        *w.env.judge_silent.lock().unwrap() = true;
         script(
             &w,
             |_| None,
-            |turn, prompt, root| {
-                if turn > 1 {
-                    assert!(
-                        prompt.contains("claim \"2.txt is there\": its proof"),
-                        "{prompt}"
-                    );
-                    std::fs::write(root.join("2.txt"), "two\n").unwrap();
+            |_, _, _| ("wrote 1.txt".into(), failing_proof()),
+        );
+        let started = w.env.now_ms();
+        let r = run(&w);
+        assert_eq!(r.status, "paused", "{r:?}");
+        assert!(r.done.is_empty(), "{r:?}");
+        assert!(
+            w.env.now_ms() - started >= crate::plan::health::GIVE_UP_AFTER.as_millis() as i64,
+            "waited {} ms",
+            w.env.now_ms() - started
+        );
+        let notice: Vec<_> = w
+            .env
+            .inbox()
+            .into_iter()
+            .filter(|i| i.key.as_deref() == Some(&format!("judge-silent:{RUN}")))
+            .collect();
+        assert_eq!(notice.len(), 1, "{:?}", w.env.inbox());
+        assert!(
+            notice[0]
+                .title
+                .contains("the plan's judge is not answering")
+        );
+        let step = db::step_get(&w.db, w.step).unwrap();
+        assert_ne!(step.status, Status::Done);
+        let waits = events(&w, crate::plan::v2::run::JUDGE_WAIT_EVENT);
+        assert!(waits.iter().any(|e| e.data["paused"] == true), "{waits:?}");
+    }
+
+    /// A usage limit on the judge is waited out until its reset, however long, and the judge is asked again.
+    #[test]
+    fn a_usage_limit_on_the_judge_waits_for_its_reset() {
+        let w = w();
+        *w.env.judge_silent.lock().unwrap() = true;
+        let asked = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let a = asked.clone();
+        script(
+            &w,
+            move |p| {
+                if !p.contains(ASKED) {
+                    return p.contains("QUESTION (").then(|| {
+                        json!({"verdict": "decided", "answer": "go on", "why": "test"}).to_string()
+                    });
                 }
-                ("wrote 1.txt".into(), failing_proof())
+                Some(
+                    if a.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                        "You've hit your usage limit · resets 11pm (UTC)".into()
+                    } else {
+                        json!({"verdict": "decided", "answer": "done", "why": "2.txt belongs to step 2",
+                           "rests_on": "the plan's steps"})
+                    .to_string()
+                    },
+                )
             },
+            |_, _, _| ("wrote 1.txt".into(), failing_proof()),
         );
         let r = run(&w);
         assert_eq!(r.done, vec!["1"], "{r:?}");
-        assert_eq!(outcomes(&w), vec!["not_yet", "done"]);
-        let v = verdicts(&w);
-        assert_eq!(v[0]["given"], json!(false), "{v:?}");
-        let not_yet: Vec<Value> = db::timeline_of_run(&w.db, RUN)
-            .unwrap()
-            .into_iter()
-            .filter(|e| e.event == "not_yet")
-            .map(|e| e.data)
-            .collect();
-        assert_eq!(not_yet[0]["stage"], "claims");
+        let waits = events(&w, crate::plan::v2::run::JUDGE_WAIT_EVENT);
+        assert_eq!(waits.len(), 1, "{waits:?}");
+        assert!(waits[0].data["reset_at"].is_i64(), "{waits:?}");
+        assert!(
+            w.env.now_ms() >= waits[0].data["reset_at"].as_i64().unwrap(),
+            "the clock stands at the reset"
+        );
+        assert_eq!(events(&w, crate::plan::v2::run::JUDGE_BACK_EVENT).len(), 1);
+        assert!(w.env.inbox().is_empty());
     }
 }
 
@@ -1412,7 +1537,7 @@ mod agent_asks {
     }
 
     #[test]
-    fn with_no_judge_a_command_part_is_asked_as_before_and_a_host_grant_never_goes_to_the_judge() {
+    fn a_host_grant_never_goes_to_the_judge_and_a_command_part_it_brings_to_the_owner_is_asked() {
         let w = w(&["1", "2"]);
         script(
             &w,
@@ -1421,7 +1546,11 @@ mod agent_asks {
                     !p.contains("The command part: basevm999"),
                     "a host grant is never the judge's: {p}"
                 );
-                None
+                p.contains("QUESTION (grant_").then(|| {
+                    json!({"verdict": "ask_owner", "problem": "may it run this program?", "checked": "the case",
+                           "options": ["yes", "no"], "recommended": 1})
+                    .to_string()
+                })
             },
             |n, _, _, t| {
                 let (args, said) = if n == "1" {
@@ -1453,16 +1582,11 @@ mod agent_asks {
                 )
             })
             .collect();
-        assert_eq!(
-            asked,
-            vec![("grant", "agent", "basevm999"), ("grant", "agent", PART)]
-        );
+        assert_eq!(asked.len(), 2, "{asked:?}");
+        assert_eq!(asked[0], ("grant", "agent", "basevm999"));
+        assert_eq!(asked[1].2, PART);
         assert!(db::grants_for(&w.db, w.plan, None).unwrap().is_empty());
-        let answered = events(&w, JUDGE_ANSWERED_EVENT);
-        assert_eq!(
-            (answered.len(), &answered[0].data["given"]),
-            (1, &json!(false))
-        );
+        assert!(events(&w, crate::plan::v2::run::JUDGE_WAIT_EVENT).is_empty());
     }
 
     /// Step 50: the judge's consultation in the Inbox, answered by the owner (`reply`, with the plan's judge).
@@ -1492,16 +1616,19 @@ mod agent_asks {
         use crate::plan::v2::blockers::{self, Reply};
         let w = w(&["1"]);
         let root = w.root.clone();
+        let (jdb, jplan) = (w.db.clone(), w.plan);
         script(
             &w,
-            |p| {
+            move |p| {
                 if p.contains(ASKED) {
-                    // Asked again after the owner settled it: the owner's final word is in front of the judge.
-                    if p.contains("(FINAL, the owner's own words)") {
-                        assert!(
-                            p.contains("the owner settled \"keep the old orders or start clean\""),
-                            "{p}"
-                        );
+                    // Asked again after the owner settled it: the owner's final word is in the judge's log (in this
+                    // prompt, or told it in an earlier one of the same session).
+                    if log(&jdb, jplan).unwrap().iter().any(|e| {
+                        e.kind == "owner"
+                            && e.text.contains(
+                                "the owner settled \"keep the old orders or start clean\"",
+                            )
+                    }) {
                         return Some(
                             json!({"verdict": "decided", "answer": "start clean", "why": "the owner's final word",
                                    "rests_on": "the owner's answer in the log"})
@@ -1611,13 +1738,32 @@ mod agent_asks {
         );
     }
 
+    /// Step 52b: an agent's question waits for a judge that does not answer; when it is back, its answer goes to the
+    /// step's session and the step goes on (the agent never decides alone, and nothing goes to the owner).
     #[test]
-    fn with_no_judge_the_agent_decides_what_can_be_undone_and_goes_on() {
+    fn an_agents_question_waits_for_the_judge_and_goes_on_with_its_answer() {
         let w = w(&["1"]);
+        *w.env.judge_silent.lock().unwrap() = true;
         let root = w.root.clone();
+        let silent = Arc::new(AtomicBool::new(true));
+        let s2 = silent.clone();
         script(
             &w,
-            |_| None,
+            move |p| {
+                if !p.contains(ASKED) {
+                    return p.contains("QUESTION (").then(|| {
+                        json!({"verdict": "decided", "answer": "go on", "why": "test"}).to_string()
+                    });
+                }
+                if s2.swap(false, Ordering::SeqCst) {
+                    return None;
+                }
+                Some(
+                    json!({"verdict": "decided", "answer": "green", "why": "the brand colour",
+                           "rests_on": "the brief"})
+                    .to_string(),
+                )
+            },
             move |n, turn, prompt, t| {
                 if turn == 1 {
                     t.run_tool(
@@ -1627,10 +1773,7 @@ mod agent_asks {
                     .unwrap();
                     return;
                 }
-                assert!(
-                    prompt.contains("No judge answered. A choice the brief does not settle"),
-                    "{prompt}"
-                );
+                assert!(prompt.contains("green"), "{prompt}");
                 ready(n, t, &root);
             },
         );
@@ -1638,10 +1781,9 @@ mod agent_asks {
         assert_eq!(r.done, vec!["1"], "{r:?}");
         assert_eq!(outcomes(&w, "1"), vec!["asked_judge", "done"]);
         assert!(db::blockers(&w.db, w.plan).unwrap().is_empty());
-        assert_eq!(
-            events(&w, JUDGE_ANSWERED_EVENT)[0].data["given"],
-            json!(false)
-        );
+        assert_eq!(events(&w, crate::plan::v2::run::JUDGE_WAIT_EVENT).len(), 1);
+        assert_eq!(events(&w, crate::plan::v2::run::JUDGE_BACK_EVENT).len(), 1);
+        assert!(w.env.inbox().is_empty());
     }
 
     struct NoForge;
@@ -1931,16 +2073,47 @@ mod agent_asks {
         );
     }
 
-    /// With no answer from the judge, the chat words still wait in its log and the run goes on.
+    /// Step 52b: the owner's chat words are in the judge's log at once; a judge that does not answer is waited for,
+    /// and it reads them when it is back (each word read once).
     #[test]
-    fn with_no_judge_the_chat_words_wait_in_its_log() {
+    fn the_chat_words_wait_for_the_judge_and_are_read_when_it_is_back() {
         let w = w(&["1"]);
+        *w.env.judge_silent.lock().unwrap() = true;
         let root = w.root.clone();
         let controls = Arc::new(Controls::default());
         let (db, plan, cc) = (w.db.clone(), w.plan, controls.clone());
+        let chat_asks = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let ca = chat_asks.clone();
         w.env.set_agent(move |call| {
             if call.mode == "plan" {
-                return AgentReply::default();
+                if !call.prompt.contains("QUESTION (owner_chat)") {
+                    return AgentReply {
+                        cost: Some(0.01),
+                        result: call.prompt.contains("QUESTION (").then(|| {
+                            json!({"verdict": "decided", "answer": "go on", "why": "test"})
+                                .to_string()
+                        }),
+                        ..Default::default()
+                    };
+                }
+                let result = call.prompt.contains("QUESTION (owner_chat)").then(|| {
+                    assert!(
+                        call.prompt.contains("use tabs, not spaces"),
+                        "{}",
+                        call.prompt
+                    );
+                    if ca.fetch_add(1, Ordering::SeqCst) == 0 {
+                        return String::new();
+                    }
+                    json!({"verdict": "decided", "answer": "tabs", "overturns": [],
+                           "pass_on": "use tabs, not spaces, in every step"})
+                    .to_string()
+                });
+                return AgentReply {
+                    cost: Some(0.01),
+                    result,
+                    ..Default::default()
+                };
             }
             let step = db::steps(&db, plan)
                 .unwrap()
@@ -1966,15 +2139,27 @@ mod agent_asks {
         cfg.judge_model = "judge-big".into();
         let r = run_plan(&w.db, w.plan, cfg, &w.env, &controls, &mut |_| {}).unwrap();
         assert_eq!(r.done, vec!["1"], "{r:?}");
+        assert_eq!(chat_asks.load(Ordering::SeqCst), 2);
         let owner: Vec<_> = crate::plan::v2::runjudge::log(&w.db, w.plan)
             .unwrap()
             .into_iter()
             .filter(|e| e.kind == "owner")
             .collect();
         assert_eq!(owner.len(), 1);
+        assert!(
+            crate::plan::v2::runjudge::chat_unread(&w.db, w.plan)
+                .unwrap()
+                .is_empty(),
+            "read once"
+        );
         let read = events(&w, crate::plan::v2::runjudge::CHAT_READ_EVENT);
         assert_eq!(read.len(), 1);
-        assert_eq!(read[0].data["given"], false);
-        assert!(events(&w, crate::plan::v2::runjudge::PASSED_ON_EVENT).is_empty());
+        assert_eq!(read[0].data["given"], true);
+        assert_eq!(
+            events(&w, crate::plan::v2::runjudge::PASSED_ON_EVENT).len(),
+            1
+        );
+        assert_eq!(events(&w, crate::plan::v2::run::JUDGE_WAIT_EVENT).len(), 1);
+        assert_eq!(events(&w, crate::plan::v2::run::JUDGE_BACK_EVENT).len(), 1);
     }
 }

@@ -1415,6 +1415,8 @@ fn an_unreadable_reply_is_read_by_the_plans_judge_and_never_guessed() {
     let b = grant_blocker(&w, &s);
     set_aside(&w, &s);
     sync(&w.db, &w.db, w.plan, Some(RUN)).unwrap();
+    // The reply is read outside the run: a judge with no answer leaves the reader asking again.
+    *w.env.judge_silent.lock().unwrap() = true;
     let judged = Arc::new(Mutex::new(None::<String>));
     let j = judged.clone();
     model(&w, move |p| {

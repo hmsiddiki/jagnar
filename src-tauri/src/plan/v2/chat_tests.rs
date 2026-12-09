@@ -818,6 +818,8 @@ fn v7_an_owner_action_is_done_on_the_screen_after_the_owners_confirm() {
 fn v7_unclear_words_are_asked_again_and_answers_go_to_the_blocker() {
     let w = world("chat-read-");
     let b = blocked_run(&w, grant_blocker());
+    // The chat is read outside the run: the judge gives no answer here, as the test's text is not one.
+    *w.env.judge_silent.lock().unwrap() = true;
     let reads: Arc<Mutex<Vec<String>>> = Arc::default();
     let r2 = reads.clone();
     let answer: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(Some(r#"{"meaning": "unclear", "plainer": "Should I work on it here now, or do you want to answer the question first?"}"#.into())));

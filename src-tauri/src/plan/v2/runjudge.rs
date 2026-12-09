@@ -1029,30 +1029,13 @@ pub struct ChatTaken {
 }
 
 /// Step 52a: the owner's words in the run chat reach the plan's judge. Each is the owner's final word in the judge's
-/// log at once (read with its next question, and learned from as the owner's way); then the judge reads them: earlier
-/// answers of its own they go against are overturned (shown in "Decided by the judge"), and what the plan's other steps
-/// must follow becomes a fact every step's case reads. With no answer from the judge the words stay in its log; it
-/// asks the owner later only when one of its questions needs more (Err says why it did not read them).
-pub fn chat_words(
-    j: &Judge,
-    run_id: Option<&str>,
-    step: &Step,
-    words: &[String],
-) -> Result<ChatTaken, String> {
-    let e = |x: rusqlite::Error| x.to_string();
-    let words: Vec<&str> = words
-        .iter()
-        .map(|w| w.trim())
-        .filter(|w| !w.is_empty())
-        .collect();
-    if words.is_empty() {
-        return Ok(ChatTaken::default());
-    }
+/// log at once (read with its next question, and learned from as the owner's way).
+pub fn chat_record(j: &Judge, run_id: Option<&str>, step: &Step, words: &[String]) -> Res<()> {
     let need = format!(
         "what the owner said in the run chat during step {}",
         step.number
     );
-    for w in &words {
+    for w in words.iter().map(|w| w.trim()).filter(|w| !w.is_empty()) {
         add(
             j.db,
             j.plan_id,
@@ -1067,19 +1050,60 @@ pub fn chat_words(
             &json!({"need": need, "word": w, "chat": true}),
             "",
             0.0,
-        )
-        .map_err(e)?;
+        )?;
     }
-    let said = words.join("\n");
-    let standing: Vec<Judged> = judged(j.db, j.plan_id, None)
-        .map_err(e)?
+    Ok(())
+}
+
+/// Step 52b: the owner's chat words the judge has not read yet (after the last `chat_read_upto` mark), oldest first.
+/// Words left unread by a stop or pause are read with the next turn's.
+pub fn chat_unread(db: &Db, plan_id: i64) -> Res<Vec<Entry>> {
+    let all = log(db, plan_id)?;
+    let upto = all
+        .iter()
+        .filter_map(|e| e.data["chat_read_upto"].as_i64())
+        .max()
+        .unwrap_or(0);
+    Ok(all
+        .into_iter()
+        .filter(|e| e.id > upto && e.kind == "owner" && e.data["chat"] == true)
+        .collect())
+}
+
+/// The judge's question about unread chat words: what it reads and its earlier answers they may overturn.
+#[derive(Clone, Debug, Default)]
+pub struct ChatAsk {
+    /// The last owner entry this question reads.
+    pub upto: i64,
+    /// The owner's words, one a line.
+    pub said: String,
+    pub evidence: String,
+    standing: Vec<Judged>,
+}
+
+pub fn chat_ask(db: &Db, plan_id: i64, unread: &[Entry]) -> Res<ChatAsk> {
+    let steps = db::steps(db, plan_id)?;
+    let said = unread
+        .iter()
+        .filter_map(|e| e.data["word"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let standing: Vec<Judged> = judged(db, plan_id, None)?
         .into_iter()
         .filter(|d| d.overturned.is_empty())
         .collect();
-    let mut evidence = format!(
-        "The owner's words (step {} was at work):\n{said}\n",
-        step.number
-    );
+    let mut evidence = String::from("The owner's words:\n");
+    for e in unread {
+        let step = e
+            .step_id
+            .and_then(|id| steps.iter().find(|s| s.id == id))
+            .map(|s| format!("step {} was at work", s.number))
+            .unwrap_or_else(|| "no step at work".into());
+        evidence.push_str(&format!(
+            "({step}) {}\n",
+            e.data["word"].as_str().unwrap_or(&e.text)
+        ));
+    }
     evidence.push_str("\nYour earlier answers that stand (id, step, question: answer):\n");
     if standing.is_empty() {
         evidence.push_str("none\n");
@@ -1093,39 +1117,49 @@ pub fn chat_words(
             d.answer
         ));
     }
-    let a = j.ask_about(
-        run_id,
-        Some(step),
-        "owner_chat",
-        CHAT_QUESTION,
-        &evidence,
-        &said,
-    )?;
+    Ok(ChatAsk {
+        upto: unread.iter().map(|e| e.id).max().unwrap_or(0),
+        said,
+        evidence,
+        standing,
+    })
+}
+
+/// Applies the judge's answer to the chat words: earlier answers of its own they go against are overturned (shown in
+/// "Decided by the judge"), and what the plan's other steps must follow becomes a fact every step's case reads. The
+/// words are marked read either way (an answer other than "decided" takes nothing from them).
+pub fn chat_apply(
+    j: &Judge,
+    run_id: Option<&str>,
+    step: &Step,
+    ask: &ChatAsk,
+    a: &Asked,
+) -> Res<ChatTaken> {
+    let said = &ask.said;
     let mut taken = ChatTaken {
         cost: a.cost,
         ..Default::default()
     };
-    if !matches!(a.verdict, Verdict::Decided { .. }) {
-        return Ok(taken);
-    }
-    let ids: Vec<i64> = a.raw["overturns"]
-        .as_array()
-        .map(|v| {
-            v.iter()
-                .filter_map(|x| {
-                    x.as_i64().or_else(|| {
-                        x.as_str()
-                            .and_then(|s| s.trim_start_matches('#').parse().ok())
+    let decided = matches!(a.verdict, Verdict::Decided { .. });
+    let ids: Vec<i64> = if decided {
+        a.raw["overturns"]
+            .as_array()
+            .map(|v| {
+                v.iter()
+                    .filter_map(|x| {
+                        x.as_i64().or_else(|| {
+                            x.as_str()
+                                .and_then(|s| s.trim_start_matches('#').parse().ok())
+                        })
                     })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    for d in standing.iter().filter(|d| ids.contains(&d.entry)) {
-        let at = log(j.db, j.plan_id)
-            .map_err(e)?
-            .into_iter()
-            .find(|x| x.id == d.entry);
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    for d in ask.standing.iter().filter(|d| ids.contains(&d.entry)) {
+        let at = log(j.db, j.plan_id)?.into_iter().find(|x| x.id == d.entry);
         let (run, step_id) = at.map(|x| (x.run_id, x.step_id)).unwrap_or((None, None));
         add(
             j.db,
@@ -1141,8 +1175,7 @@ pub fn chat_words(
             &json!({"word": said, "overturns": d.entry, "chat": true}),
             "",
             0.0,
-        )
-        .map_err(e)?;
+        )?;
         db::timeline_add(
             j.db,
             j.plan_id,
@@ -1155,13 +1188,16 @@ pub fn chat_words(
                 d.about
             ),
             &json!({"entry": d.entry, "chat": true, "told": true}),
-        )
-        .map_err(e)?;
+        )?;
         taken.overturned.push(d.entry);
     }
-    let pass_on = text(&a.raw, "pass_on");
+    let pass_on = if decided {
+        text(&a.raw, "pass_on")
+    } else {
+        String::new()
+    };
     if !pass_on.is_empty() {
-        db::fact_add(j.db, j.plan_id, None, OWNER_FACT, &pass_on, "").map_err(e)?;
+        db::fact_add(j.db, j.plan_id, None, OWNER_FACT, &pass_on, "")?;
         db::timeline_add(
             j.db,
             j.plan_id,
@@ -1171,10 +1207,21 @@ pub fn chat_words(
             PASSED_ON_EVENT,
             &format!("the judge passes the owner's words on to the plan's other steps: {pass_on}"),
             &json!({"pass_on": pass_on, "said": said}),
-        )
-        .map_err(e)?;
+        )?;
         taken.pass_on = pass_on;
     }
+    add(
+        j.db,
+        j.plan_id,
+        run_id,
+        Some(step.id),
+        "event",
+        "the judge read the owner's chat words",
+        "",
+        &json!({"chat_read_upto": ask.upto}),
+        "",
+        0.0,
+    )?;
     Ok(taken)
 }
 

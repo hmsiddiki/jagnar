@@ -14,20 +14,14 @@ use serde_json::{Value, json};
 /// The timeline line for the judge's answer to a step's question.
 pub const JUDGE_ANSWERED_EVENT: &str = "judge_answered";
 
-/// What the agent is told when no judge answered its question about a choice.
-const DECIDE_YOURSELF: &str = "No judge answered. A choice the brief does not settle and that can be undone is yours: \
-decide it, record it with fact_add (kind decision: what you chose, and why) and go on; the run's report lists it, and \
-the owner can change it with a word in the chat.";
-/// What the agent is told when no judge answered about a stuck step.
-const KEEP_WORKING: &str = "No judge answered. Keep working the step: when it stops moving, the runner brings fresh \
-eyes and then the doctor.";
-
 /// What the judge's answers to this turn's questions came to.
 pub enum Answered {
     /// The session goes on with this message.
     GoOn(String),
     /// A question went to the owner as a blocker: the step waits.
     Owner(String),
+    /// The owner stopped or paused the run while it waited for the plan's judge (step 52b).
+    Halted,
 }
 
 fn text(v: &Value, k: &str) -> String {
@@ -82,7 +76,9 @@ impl Runner<'_> {
             let d = &e.data;
             let kind = text(d, "kind");
             if kind == GRANT_PROGRAM {
-                let (answer, c) = self.judge_grant(step, d)?;
+                let Some((answer, c)) = self.judge_grant(step, d)? else {
+                    return Ok((Answered::Halted, cost));
+                };
                 cost += c;
                 match answer {
                     Ok(l) => said.push(l),
@@ -112,40 +108,12 @@ impl Runner<'_> {
             for (i, o) in opts.iter().enumerate() {
                 evidence.push_str(&format!("Option {}: {o}\n", i + 1));
             }
-            let asked = self.judge().ask_about(
-                Some(&self.cfg.run_id.clone()),
-                Some(step),
-                "agent_question",
-                &ask,
-                &evidence,
-                &question,
-            );
+            let asked = self.ask_judge(Some(step), "agent_question", &ask, &evidence, &question)?;
             let a = match asked {
                 Ok(a) => a,
-                Err(why) => {
-                    self.line(
-                        Some(step.id),
-                        JUDGE_ANSWERED_EVENT,
-                        &format!(
-                            "step {}: no judge answered \"{question}\" ({why})",
-                            step.number
-                        ),
-                        json!({"given": false, "kind": kind, "question": question}),
-                    )?;
-                    if doctor {
-                        // The doctor's question went to the owner before the judge: it still does.
-                        return self.raise_to_owner(step, &doctor_raise(d), cost);
-                    }
-                    said.push(format!(
-                        "Your question (\"{question}\"): {}",
-                        if kind == "stuck" {
-                            KEEP_WORKING
-                        } else {
-                            DECIDE_YOURSELF
-                        }
-                    ));
-                    continue;
-                }
+                // Stopped or paused while the run waited for the judge (it never goes on without it): the session
+                // keeps its question, asked again when the step goes on.
+                Err(_) => return Ok((Answered::Halted, cost)),
             };
             cost += a.cost;
             self.line(
@@ -209,7 +177,7 @@ impl Runner<'_> {
         &mut self,
         step: &Step,
         d: &Value,
-    ) -> Res<(Result<String, blockers::Raise>, f64)> {
+    ) -> Res<Option<(Result<String, blockers::Raise>, f64)>> {
         let need = text(d, "question");
         let why = text(d, "checked");
         let target = text(&d["detail"], "target");
@@ -222,16 +190,13 @@ impl Runner<'_> {
             step.number
         );
         let evidence = format!("The command part: {target}\nWhy the step needs it: {why}\n");
-        let asked = self.judge().ask_about(
-            Some(&self.cfg.run_id.clone()),
-            Some(step),
-            GRANT_PROGRAM,
-            &ask,
-            &evidence,
-            &format!("may it run {target} on this machine"),
-        );
-        let (tried, cost) = match asked {
-            Ok(a) => {
+        let about = format!("may it run {target} on this machine");
+        let Ok(asked) = self.ask_judge(Some(step), GRANT_PROGRAM, &ask, &evidence, &about)? else {
+            return Ok(None);
+        };
+        let (tried, cost) = {
+            let a = asked;
+            {
                 self.line(
                     Some(step.id),
                     JUDGE_ANSWERED_EVENT,
@@ -251,7 +216,7 @@ impl Runner<'_> {
                             .eq_ignore_ascii_case("allow");
                         if allow {
                             self.judge_allows(step, d, &target, &jwhy)?;
-                            return Ok((
+                            return Ok(Some((
                                 Ok(format!(
                                     "The plan's judge allowed `{target}` for this step{}. Run it now.",
                                     if jwhy.is_empty() {
@@ -261,7 +226,7 @@ impl Runner<'_> {
                                     }
                                 )),
                                 a.cost,
-                            ));
+                            )));
                         }
                         let mut l = format!(
                             "The plan's judge answers your request to run `{target}`: {answer}"
@@ -272,30 +237,18 @@ impl Runner<'_> {
                         if !rests_on.is_empty() {
                             l.push_str(&format!("\nIt rests on: {rests_on}"));
                         }
-                        return Ok((Ok(l), a.cost));
+                        return Ok(Some((Ok(l), a.cost)));
                     }
                     Verdict::Report { line } | Verdict::SendBack { what: line, .. } => {
-                        return Ok((
+                        return Ok(Some((
                             Ok(format!(
                                 "The plan's judge answers your request to run `{target}`: {line}"
                             )),
                             a.cost,
-                        ));
+                        )));
                     }
                     Verdict::AskOwner { checked, .. } => (checked, a.cost),
                 }
-            }
-            Err(e) => {
-                self.line(
-                    Some(step.id),
-                    JUDGE_ANSWERED_EVENT,
-                    &format!(
-                        "step {}: no judge answered whether `{target}` may run ({e})",
-                        step.number
-                    ),
-                    json!({"given": false, "kind": GRANT_PROGRAM, "question": need}),
-                )?;
-                (String::new(), 0.0)
             }
         };
         // As before the judge: the grant is asked once in the owner's Inbox, and the step waits for it.
@@ -311,7 +264,7 @@ impl Runner<'_> {
             detail: d["detail"].clone(),
             by: "agent".into(),
         };
-        Ok((Err(r), cost))
+        Ok(Some((Err(r), cost)))
     }
 
     /// The judge's "allow": a grant by the judge for this step, one per part, seen at once by the waiting session.

@@ -697,7 +697,11 @@ fn v16_a_missing_requirement_holds_the_step_and_a_style_remark_does_not() {
             ready(t);
         },
     );
-    let report = run(&w);
+    let mut report = run(&w);
+    // The test world's stand-in judge holds what hard evidence holds, with a note of its own.
+    report
+        .review_findings
+        .retain(|(_, f)| !f.contains("stand-in judge"));
 
     assert_eq!(report.done, vec!["1"], "{report:?}");
     let outcomes: Vec<String> = db::attempts(&w.db, s.id)
@@ -779,7 +783,11 @@ fn v22_a_critical_finding_holds_only_while_the_runner_reproduces_it() {
             ready(t);
         },
     );
-    let report = run(&w);
+    let mut report = run(&w);
+    // The test world's stand-in judge holds what hard evidence holds, with a note of its own.
+    report
+        .review_findings
+        .retain(|(_, f)| !f.contains("stand-in judge"));
 
     assert_eq!(report.done, vec!["1"], "{report:?}");
     let a = db::attempts(&w.db, s.id).unwrap();
@@ -830,7 +838,11 @@ fn with_no_model_the_reviews_hold_nothing_and_the_report_says_they_were_not_done
             ready(t);
         },
     );
-    let report = run(&w);
+    let mut report = run(&w);
+    // The test world's stand-in judge holds what hard evidence holds, with a note of its own.
+    report
+        .review_findings
+        .retain(|(_, f)| !f.contains("stand-in judge"));
     assert_eq!(report.done, vec!["1"]);
     assert_eq!(db::step_get(&w.db, s.id).unwrap().status, Status::Done);
     let found: Vec<&str> = report

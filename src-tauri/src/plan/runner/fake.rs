@@ -129,6 +129,10 @@ pub struct FakeEnv {
     /// What new session ids start with ("s": s1, s2 ...). Tests that look at a session's gate (a table shared by the
     /// whole process) give their own, so tests running at the same time never share a session id.
     pub session_prefix: Mutex<String>,
+    /// The plan's judge (a turn titled "Judge: ...") answers by itself when the script gives it no judge answer (step
+    /// 52b: a run never goes on without its judge). Tests of a silent or unreadable judge set this: the script's
+    /// judge replies then go as they are.
+    pub judge_silent: Mutex<bool>,
 }
 
 impl Default for FakeEnv {
@@ -169,6 +173,7 @@ impl FakeEnv {
             test_builds: Mutex::new(Vec::new()),
             responses: Mutex::new(Vec::new()),
             session_prefix: Mutex::new("s".into()),
+            judge_silent: Mutex::new(false),
         }
     }
 
@@ -620,7 +625,7 @@ impl RunEnv for FakeEnv {
                 }
                 turn
             };
-            let reply = script(&AgentCall {
+            let mut reply = script(&AgentCall {
                 prompt: &prompt,
                 model: &req.model,
                 agent: &req.agent,
@@ -631,6 +636,30 @@ impl RunEnv for FakeEnv {
                 env: self,
                 delete_inside: req.plan_rules.as_ref().is_some_and(|r| r.delete_inside),
             });
+            // The stand-in judge: a judge turn the script gives no judge answer (none, or text that is not one)
+            // is answered here; a step verdict holds what hard evidence holds (as "ask the owner" does), anything
+            // else is "decided".
+            if !reply.is_error
+                && reply.status.is_none()
+                && req
+                    .title
+                    .as_deref()
+                    .is_some_and(|t| t.starts_with("Judge:"))
+                && !reply
+                    .result
+                    .as_deref()
+                    .is_some_and(|r| r.contains("\"verdict\""))
+                && !*self.judge_silent.lock().unwrap()
+            {
+                reply.result = Some(if prompt.contains("QUESTION (step_verdict)") {
+                    serde_json::json!({"verdict": "ask_owner", "problem": "hard evidence decides (stand-in judge)",
+                                       "options": ["hold", "pass"], "recommended": 1})
+                    .to_string()
+                } else {
+                    serde_json::json!({"verdict": "decided", "answer": "go on", "why": "stand-in judge"})
+                        .to_string()
+                });
+            }
             let (cost, tokens) = {
                 let mut w = self.w();
                 let c = w.costs.entry(id.clone()).or_insert(0.0);

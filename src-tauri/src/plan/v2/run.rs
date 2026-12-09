@@ -37,6 +37,10 @@ use std::time::Duration;
 
 /// The setting that sends plan runs to runner v2 (on by default since PLAN-RUNNER-V2 step 33; false sends them to
 /// the v1 runner, kept one release behind this setting).
+/// The run waits for the plan's judge (step 52b).
+pub const JUDGE_WAIT_EVENT: &str = "judge_wait";
+/// The plan's judge answers again after a wait.
+pub const JUDGE_BACK_EVENT: &str = "judge_back";
 pub const SETTING: &str = "runner_v2";
 
 /// The timeline line with the results of the plan's own Done-when checks at the end of a run.
@@ -602,8 +606,23 @@ impl<'a> Runner<'a> {
         self.report.judge_model = self.judge_model();
         self.report.judge_free = runjudge::on_free(&self.cfg.setup, &self.report.judge_model);
         let mut end_cost = 0.0;
+        let mut status = status;
         if status == "finished" && !self.stop_asked() {
             end_cost = self.last_verdict(forward)?;
+            // Step 52b: the plan is not finished without its judge's last verdict; stopped or paused while it waited
+            // for the judge, the run ends so, and the next run asks for the verdict again.
+            if self.stop_asked() {
+                status = "stopped";
+                ended = Some(("stopped", "Stopped by you.".into()));
+            } else if self.controls.pausing() {
+                self.controls.clear_pause();
+                status = "paused";
+                ended = Some((
+                    "paused",
+                    "Paused at the plan's end, before the judge's last verdict. Resume to go on."
+                        .into(),
+                ));
+            }
         }
         self.report.status = status.to_string();
         self.report.message = ended.map(|(_, m)| m).unwrap_or_default();
@@ -670,6 +689,114 @@ impl<'a> Runner<'a> {
         Ok(())
     }
 
+    /// Step 52b: asks the plan's judge and waits for it. The plan never goes on without its judge: when it does not
+    /// answer (a usage limit, the provider or network down, an answer it could not read), the run says so once, waits
+    /// (until a usage limit resets, else for a while that grows) and asks again; the judge comes back in its own
+    /// session or, when that is lost, in a new one built from its record and everything logged since. Only the
+    /// owner's Stop or Pause ends the wait (Err); after `GIVE_UP_AFTER` of silence without a usage limit, the run
+    /// pauses where it is and the owner is told in the Inbox.
+    pub(super) fn ask_judge(
+        &mut self,
+        step: Option<&Step>,
+        kind: &str,
+        question: &str,
+        evidence: &str,
+        about: &str,
+    ) -> Res<Result<runjudge::Asked, Waited>> {
+        let run_id = self.cfg.run_id.clone();
+        let step_id = step.map(|s| s.id);
+        let started = self.env.now_ms();
+        let mut in_a_row = 0u32;
+        let mut said = false;
+        loop {
+            let why =
+                match self
+                    .judge()
+                    .ask_about(Some(&run_id), step, kind, question, evidence, about)
+                {
+                    Ok(a) => {
+                        if said {
+                            self.line(
+                                step_id,
+                                JUDGE_BACK_EVENT,
+                                "the plan's judge answers again; the run goes on",
+                                json!({"kind": kind}),
+                            )?;
+                        }
+                        return Ok(Ok(a));
+                    }
+                    Err(why) => why,
+                };
+            in_a_row += 1;
+            let now = self.env.now_ms();
+            let reset = crate::plan::limits::limit_reset_at(
+                &why,
+                jiff::Timestamp::from_millisecond(now).unwrap_or_else(|_| jiff::Timestamp::now()),
+            );
+            if !said {
+                said = true;
+                self.line(
+                    step_id,
+                    JUDGE_WAIT_EVENT,
+                    &format!(
+                        "the plan's judge is not answering ({}); the run waits for it and goes on by itself when it is back",
+                        why.lines().next().unwrap_or("").trim()
+                    ),
+                    json!({"kind": kind, "why": why, "reset_at": reset}),
+                )?;
+            }
+            if reset.is_none()
+                && now - started >= crate::plan::health::GIVE_UP_AFTER.as_millis() as i64
+            {
+                let hours = crate::plan::health::GIVE_UP_AFTER.as_secs() / 3600;
+                self.line(
+                    step_id,
+                    JUDGE_WAIT_EVENT,
+                    &format!(
+                        "the plan's judge has not answered for {hours} hours ({}); the run pauses where it is",
+                        why.lines().next().unwrap_or("").trim()
+                    ),
+                    json!({"kind": kind, "why": why, "paused": true}),
+                )?;
+                let plan = db::plan_get(&self.db, self.plan_id)?;
+                let _ = self.env.inbox_add(&crate::inbox::NewItem {
+                    kind_of: "info".into(),
+                    kind: "run".into(),
+                    title: format!("{}: the plan's judge is not answering", plan.title),
+                    text: format!(
+                        "The plan's judge ({}) has not answered for {hours} hours: {}. The run is paused where it \
+                         was, and nothing went on without the judge. Resume the run when the model answers again, \
+                         or pick another judge model in the run window first.",
+                        self.judge_model(),
+                        why.lines().next().unwrap_or("").trim()
+                    ),
+                    key: Some(format!("judge-silent:{}", self.cfg.run_id)),
+                    open: Some(json!({"label": "Open the plan", "view": "plan", "projectId": self.env.project_id()})),
+                    form: None,
+                    source: None,
+                });
+                self.controls.pause();
+                return Ok(Err(Waited::Paused));
+            }
+            let how = match reset {
+                Some(at) => kept::wait_until(self.env, self.controls, at),
+                None => {
+                    let down = crate::plan::health::Down::Provider(why.clone());
+                    kept::wait_healthy(self.env, self.controls, &self.cfg.setup, &down, in_a_row).0
+                }
+            };
+            if how != Waited::Back {
+                self.line(
+                    step_id,
+                    JUDGE_WAIT_EVENT,
+                    "the run stopped while it waited for the plan's judge",
+                    json!({"kind": kind, "ended": format!("{how:?}")}),
+                )?;
+                return Ok(Err(how));
+            }
+        }
+    }
+
     /// The plan's judge (`runjudge.rs`), on its model, with its log file kept beside the run's database.
     pub(super) fn judge(&self) -> runjudge::Judge<'_> {
         let dir = self
@@ -692,25 +819,23 @@ impl<'a> Runner<'a> {
     /// The judge's last verdict on the plan, once every step is done (step 47a; it folds in the old finishing pass):
     /// the runner runs the project's full checks and hands the judge them with the run's whole diff; the judge
     /// decides, sends fixes to a worker session it directs (the checks and diff are taken again after each), and ends
-    /// with the still-open list. No answer from the judge is a timeline line; the run's end stands. Answers the cost.
+    /// with the still-open list. The run waits for the judge (`ask_judge`); stopped or paused while it waited is a
+    /// timeline line. Answers the cost.
     fn last_verdict(&mut self, forward: &mut dyn FnMut(&AgentEvent)) -> Res<f64> {
         let mut cost = 0.0;
         for round in 1..=END_ROUNDS {
             let evidence = self.end_evidence();
-            let asked = self.judge().ask(
-                Some(&self.cfg.run_id),
-                None,
-                "plan_end",
-                runjudge::END_QUESTION,
-                &evidence,
-            );
+            let asked = self.ask_judge(None, "plan_end", runjudge::END_QUESTION, &evidence, "")?;
             let a = match asked {
                 Ok(a) => a,
-                Err(e) => {
+                Err(how) => {
                     self.line(
                         None,
                         PLAN_VERDICT_EVENT,
-                        &format!("the judge gave no last verdict: {e}"),
+                        &format!(
+                            "the judge gave no last verdict: the run was {} while it waited for the judge",
+                            if how == Waited::Paused { "paused" } else { "stopped" }
+                        ),
                         json!({"given": false}),
                     )?;
                     return Ok(cost);
@@ -1479,6 +1604,14 @@ impl<'a> Runner<'a> {
                         prompt = p;
                         continue;
                     }
+                    asks::Answered::Halted => {
+                        let passing = self.checks_passing(step)?;
+                        db::attempt_finish(&self.db, attempt.id, "asked_judge", passing, "", cost)?;
+                        if self.controls.pausing() {
+                            return self.paused_in(step);
+                        }
+                        return self.stopped_in(step);
+                    }
                     asks::Answered::Owner(why) => {
                         db::attempt_finish(
                             &self.db,
@@ -1844,6 +1977,9 @@ impl<'a> Runner<'a> {
             // Stopped while the step was checked: it is not sent back, handed over or given to the doctor.
             if self.stop_asked() {
                 return self.stopped_in(step);
+            }
+            if self.controls.pausing() {
+                return self.paused_in(step);
             }
             if !judged.moving {
                 if stage != Stage::First {
@@ -2412,8 +2548,9 @@ impl<'a> Runner<'a> {
     }
 
     /// Step 52a: the owner's words in the run chat during this turn (not a stop or pause) go to the plan's judge, which
-    /// overturns its own answers they go against and passes on what the plan's other steps must follow. No answer
-    /// from the judge is a timeline line; the words are in its log either way.
+    /// overturns its own answers they go against and passes on what the plan's other steps must follow. Step 52b: the
+    /// words are in its log at once; the judge reads every word it has not read yet (earlier ones a stop or pause left
+    /// unread too), and the run waits for it when it does not answer.
     fn chat_to_judge(
         &mut self,
         step: &Step,
@@ -2425,45 +2562,45 @@ impl<'a> Runner<'a> {
             .filter(|m| !matches!(m.kind, Kind::Stop | Kind::Pause))
             .map(|m| m.text.clone())
             .collect();
-        if words.is_empty() {
+        let run_id = self.cfg.run_id.clone();
+        runjudge::chat_record(&self.judge(), Some(&run_id), step, &words)?;
+        let unread = runjudge::chat_unread(&self.db, self.plan_id)?;
+        if unread.is_empty() {
             return Ok(());
         }
-        let run_id = self.cfg.run_id.clone();
-        match runjudge::chat_words(&self.judge(), Some(&run_id), step, &words) {
-            Ok(t) => {
-                self.audit_cost += t.cost;
-                let mut l = format!(
-                    "step {}: the judge read your words in the run chat",
-                    step.number
-                );
-                if !t.overturned.is_empty() {
-                    l.push_str(&format!(
-                        "; they overturn {} of its answers",
-                        t.overturned.len()
-                    ));
-                }
-                if !t.pass_on.is_empty() {
-                    l.push_str(&format!("; the plan's other steps follow: {}", t.pass_on));
-                }
-                self.line(
-                    Some(step.id),
-                    runjudge::CHAT_READ_EVENT,
-                    &l,
-                    json!({"given": true, "overturned": t.overturned, "pass_on": t.pass_on, "cost": t.cost}),
-                )?;
-            }
-            Err(why) => {
-                self.line(
-                    Some(step.id),
-                    runjudge::CHAT_READ_EVENT,
-                    &format!(
-                        "step {}: your words in the run chat are in the judge's log; it did not read them now ({why})",
-                        step.number
-                    ),
-                    json!({"given": false}),
-                )?;
-            }
+        let ask = runjudge::chat_ask(&self.db, self.plan_id, &unread)?;
+        let a = match self.ask_judge(
+            Some(step),
+            "owner_chat",
+            runjudge::CHAT_QUESTION,
+            &ask.evidence,
+            &ask.said,
+        )? {
+            Ok(a) => a,
+            // Stopped or paused while it waited: the words stay unread in its log, read in the next run.
+            Err(_) => return Ok(()),
+        };
+        let t = runjudge::chat_apply(&self.judge(), Some(&run_id), step, &ask, &a)?;
+        self.audit_cost += t.cost;
+        let mut l = format!(
+            "step {}: the judge read your words in the run chat",
+            step.number
+        );
+        if !t.overturned.is_empty() {
+            l.push_str(&format!(
+                "; they overturn {} of its answers",
+                t.overturned.len()
+            ));
         }
+        if !t.pass_on.is_empty() {
+            l.push_str(&format!("; the plan's other steps follow: {}", t.pass_on));
+        }
+        self.line(
+            Some(step.id),
+            runjudge::CHAT_READ_EVENT,
+            &l,
+            json!({"given": true, "overturned": t.overturned, "pass_on": t.pass_on, "cost": t.cost}),
+        )?;
         Ok(())
     }
 
@@ -2912,13 +3049,7 @@ impl<'a> Runner<'a> {
              back. When the agent answered an earlier send-back of yours with its reasons, keep it or withdraw it.",
             step.number
         );
-        let asked = self.judge().ask(
-            Some(&run_id),
-            Some(step),
-            "step_verdict",
-            &question,
-            &evidence,
-        );
+        let asked = self.ask_judge(Some(step), "step_verdict", &question, &evidence, "")?;
         let mechanical = |v: &mut Verdict, held: &[String]| {
             if !held.is_empty() {
                 v.stage = stage;
@@ -2927,17 +3058,15 @@ impl<'a> Runner<'a> {
         };
         let a = match asked {
             Ok(a) => a,
-            Err(e) => {
-                self.line(
-                    Some(step.id),
-                    JUDGE_VERDICT_EVENT,
-                    &format!(
-                        "step {}: no judge answered ({e}); only hard evidence holds the step",
-                        step.number
-                    ),
-                    json!({"given": false, "held": held}),
-                )?;
-                mechanical(v, &held);
+            Err(_) => {
+                // Stopped or paused while it waited for the judge: the step is not done; it is checked again when
+                // the run goes on.
+                v.stage = Some("judge");
+                v.failures.push(
+                    "the run stopped while it waited for the plan's judge; the step is checked again when the run \
+                     goes on"
+                        .into(),
+                );
                 return Ok(());
             }
         };
