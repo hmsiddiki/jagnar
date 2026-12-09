@@ -289,10 +289,10 @@ impl Master {
         self.v2_go_on_when_free(project_id, plan_file, None)
     }
 
-    /// Waits (up to a minute) for the project's run handle to be let go, then goes on as `v2_run_goes_on`. With
-    /// `open` set (an answer that came while a run was going), only when that step (`Some(None)`: any step of the
-    /// plan) is still open then: a step the run took up itself needs nothing more. None (the thread's answer) when
-    /// nothing was tried.
+    /// Waits (as long as it takes, while the master lives) for the project's run handle to be let go, then goes on as
+    /// `v2_run_goes_on`. With `open` set (an answer that came while a run was going), only when that step
+    /// (`Some(None)`: any step of the plan) is still open then: a step the run took up itself needs nothing more. None
+    /// (the thread's answer) when nothing was tried.
     pub(super) fn v2_go_on_when_free(
         self: &std::sync::Arc<Self>,
         project_id: String,
@@ -303,7 +303,10 @@ impl Master {
         std::thread::Builder::new()
             .name(format!("jagnar-go-on-{project_id}"))
             .spawn(move || {
-                for _ in 0..600 {
+                // No time limit: a run's end (its retro and proposals, model calls) can take longer than a minute,
+                // and an answer given then must not be lost. While the master lives, the handle is looked at every
+                // 100 ms for the first minute, then every second.
+                for i in 0u64.. {
                     let m = me.upgrade()?;
                     if !m.runs.busy(&project_id) {
                         if let Some(step) = open
@@ -316,7 +319,8 @@ impl Master {
                         return Some(out);
                     }
                     drop(m);
-                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    let ms = if i < 600 { 100 } else { 1000 };
+                    std::thread::sleep(std::time::Duration::from_millis(ms));
                 }
                 None
             })
