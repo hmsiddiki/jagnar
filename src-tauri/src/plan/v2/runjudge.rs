@@ -371,6 +371,25 @@ pub fn note(
     )
 }
 
+/// Tells the judge the plan changed (a confirmed plan change): a `plan_change` entry it reads with its next question,
+/// and the touched steps' cases are read again by its session the next time each is asked about.
+pub fn plan_changed(
+    db: &Db,
+    plan_id: i64,
+    run_id: Option<&str>,
+    touched: &[i64],
+    text: &str,
+) -> Res<i64> {
+    let id = note(db, plan_id, run_id, None, "plan_change", text)?;
+    let mut rec = record(db, plan_id)?;
+    if rec.session_id.is_empty() && rec.cases.is_empty() {
+        return Ok(id);
+    }
+    rec.cases.retain(|c| !touched.contains(c));
+    save(db, &rec)?;
+    Ok(id)
+}
+
 /// Part 1: the plan as the judge understands it, built from the plan's own records so it always reads as now.
 pub fn understanding(db: &Db, plan_id: i64) -> Res<String> {
     let plan = db::plan_get(db, plan_id)?;

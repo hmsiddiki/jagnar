@@ -332,3 +332,41 @@ fn no_answer_is_an_error_so_the_caller_falls_back() {
             .all(|e| e.kind != "question")
     );
 }
+
+#[test]
+fn a_confirmed_plan_change_is_told_to_the_judge_and_the_changed_step_is_read_again() {
+    use crate::plan::v2::change;
+    let w = world();
+    let (one, two) = (step(&w, "1"), step(&w, "2"));
+    let j = judge(&w, "m-big");
+    j.ask(Some("run-1"), Some(&one), "step_done", "done?", "")
+        .unwrap();
+    j.ask(Some("run-1"), Some(&two), "blocked", "which fruit?", "")
+        .unwrap();
+    let edits: Vec<change::Edit> = serde_json::from_value(json!([
+        {"op": "change_step", "step": "2", "title": "The owner's two fruits"}
+    ]))
+    .unwrap();
+    let c =
+        change::propose_edits(&w.db, w.plan, Some("run-1"), "owner", "two fruits", edits).unwrap();
+    change::apply(&w.db, c.id, Some("run-1")).unwrap();
+    let e = log(&w.db, w.plan).unwrap();
+    assert!(
+        e.iter()
+            .any(|e| e.kind == "plan_change" && e.text.contains("plan change"))
+    );
+    assert_eq!(
+        record(&w.db, w.plan).unwrap().cases,
+        vec![one.id],
+        "step 2's case is read again"
+    );
+    let two = step(&w, "2");
+    j.ask(Some("run-1"), Some(&two), "step_done", "done?", "")
+        .unwrap();
+    let p = &w.env.requests()[2].prompt;
+    assert!(
+        p.contains("Since your last answer:") && p.contains("[plan_change]"),
+        "{p}"
+    );
+    assert!(p.contains("\nThis step:\n2 The owner's two fruits"), "{p}");
+}

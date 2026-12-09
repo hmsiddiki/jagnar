@@ -1265,6 +1265,13 @@ pub fn apply(db: &Db, id: i64, run_id: Option<&str>) -> Res<Vec<String>> {
         }
     }
     close(db, id, "applied")?;
+    super::runjudge::plan_changed(
+        db,
+        pc.plan_id,
+        run_id,
+        &touched,
+        &format!("the owner confirmed plan change {id}: {}", done.join("; ")),
+    )?;
     db::timeline_add(
         db,
         pc.plan_id,
