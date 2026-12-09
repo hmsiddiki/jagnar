@@ -4,13 +4,14 @@ import {
   type AgentEvent,
   type AgentInfo,
   type Attachment,
+  type ChatHandover,
   type Grant,
   type HistoryPage,
   type Session,
 } from "$lib/api";
 import { untrack } from "svelte";
 import { callOn, isLinkError, onCallOk, onLinkEnd, shownMachine } from "$lib/remote";
-import { reduce, reduceAll, type Item } from "$lib/agent/events";
+import { itemsToMarkdown, reduce, reduceAll, type Item } from "$lib/agent/events";
 import { HOLD_MS, withdrawnNote } from "$lib/agent/waiting";
 
 const nowSeconds = () => Math.floor(Date.now() / 1000);
@@ -22,7 +23,6 @@ import { workspace } from "./workspace.svelte";
 import { memoryContext } from "./memory.svelte";
 import { modelLabel, paidAgent, providerById, type AgentProvider } from "$lib/agents/providers";
 import { chatModelPrompt, deciderSeat, overruleNote, parseChatModel, strongerModel } from "$lib/core/decider";
-import { itemsToMarkdown } from "$lib/agent/events";
 import { asksToShowLive, previewLive } from "./previewLive.svelte";
 import { ui } from "./ui.svelte";
 import { freeDecide, ownSetup, setupFor } from "./brain.svelte";
@@ -31,24 +31,13 @@ import { branchPreamble } from "$lib/agent/sessionTools";
 import { contextSize } from "$lib/plan/guidance";
 import {
   chainOf,
-  chatHandoverDue,
   contextLimit,
   planInfoOf,
   TurnUsage,
   type PlanSessionInfo,
-  chatHandoverRequest,
-  chatResumePrompt,
   chatsOnly,
-  forgetNote,
-  keepNote,
-  keptNote,
-  lastRequest,
-  noteAfter,
   reopenFresh,
 } from "$lib/agent/handover";
-
-/** An agent that does not answer the handover request within this time is stopped; its last words stand in. */
-const HANDOVER_WAIT_MS = 180_000;
 
 /** Agent sessions of the current project and the conversation of the selected one. */
 /** The chat followed live: its session, the watch's name there, its machine, events held until its part shows. */
@@ -149,11 +138,13 @@ class AgentStore {
   context = $state(0);
   /** The bar "This chat is heavy, hand over now?" shows (Chat handover: Ask me first). */
   offer = $state(false);
-  /** A handover in progress: the session handing over, its size, where the request is, messages held for the new one. */
+  /**
+   * A handover under way, as the master runs it (step 59): the session handing over, its stage, the messages held
+   * for the new session. The window only shows it.
+   */
   handover = $state<{
     fromId: string;
-    was: number;
-    requestAt: number;
+    stage: string;
     queued: string[];
     /** Reopening a starred chat (24s part 3): only the note is wanted; a new session starts when a message is sent. */
     noteOnly?: boolean;
@@ -163,14 +154,6 @@ class AgentStore {
    * when they like) instead of re-reading the old session. `note` is null until it is written; `lines` stamps it.
    */
   reopened = $state<{ id: string; was: number; note: string | null; lines: number } | null>(null);
-  /** Per session: the context size at which the owner said "Not now". */
-  #notNow = new Map<string, number>();
-  /**
-   * A session that just took a chat over: its first measured size (the agent's own start plus the note) is where it
-   * counts from, so a low limit does not offer a handover again at once, over and over.
-   */
-  #fromHandover = false;
-  #handoverTimer: ReturnType<typeof setTimeout> | null = null;
   /** The running turn's usage so far, for the stats line (null: none counted). */
   turnUsage = $state<{ sessionId: string; inn: number; cache: number; out: number } | null>(null);
   #turn = new TurnUsage();
@@ -191,26 +174,32 @@ class AgentStore {
     return contextLimit(plan.limit, settings.value.chatHandover, !!s.handover_off);
   }
 
-  /** Whether to offer or start a handover now (after a model call's size is known, or a turn's end). */
-  #checkHandover(): void {
+  /** The master's word on the shown chat's handover (step 59): an offer, a handover under way, a kept note, or none. */
+  #showHandover(h: ChatHandover | null): void {
     const s = this.selected;
-    if (!s || this.handover || this.planSessionId === s.id || !this.#projectId) return;
-    // The runner hands over its own working session (at the run's limit); a step's chat otherwise follows the run's
-    // limit, every other chat the default one.
-    const plan = planInfoOf(s, this.sessions, this.planSessionInfo);
-    if (plan.busy) return;
-    if (this.#fromHandover && this.context > 0) {
-      this.#fromHandover = false;
-      this.#notNow.set(s.id, this.context);
-    }
-    const base = settings.value.chatHandover;
-    const setting = plan.limit === null ? base : { ...base, limit: plan.limit };
-    if (!chatHandoverDue(this.context, setting, !!s.handover_off, this.#notNow.get(s.id) ?? 0)) {
-      this.offer = false;
+    if (!h || h.stage === "offer") {
+      this.handover = null;
+      this.offer = !!h && !!s && s.id === h.from && !this.reopened && this.planSessionId !== s.id;
       return;
     }
-    if (setting.when === "auto") void this.handOver();
-    else this.offer = true;
+    this.offer = false;
+    if (h.stage === "failed") {
+      this.handover = null;
+      this.busy = false;
+      this.error = h.error || "The handover did not go through; the chat stays as it was.";
+      return;
+    }
+    if (h.stage === "noted") {
+      // A starred chat's note, kept by the master for the owner to read and change before the next message.
+      this.handover = null;
+      this.busy = false;
+      const r = this.reopened;
+      const mine = r && r.id === h.from && r.note !== null;
+      this.reopened = { id: h.from, was: r?.was ?? this.context, note: mine ? r.note : (h.note ?? ""), lines: 0 };
+      return;
+    }
+    this.handover = { fromId: h.from, stage: h.stage, queued: h.held ?? [], noteOnly: !!h.noteOnly };
+    this.busy = true;
   }
 
   /**
@@ -219,10 +208,11 @@ class AgentStore {
    */
   planSessionInfo: (sessionId: string) => PlanSessionInfo = () => ({ busy: false, limit: null });
 
-  /** "Not now": the bar goes until the context has grown a good deal more. */
+  /** "Not now": the bar goes until the context has grown a good deal more (kept by the master). */
   notNow(): void {
-    if (this.selectedId) this.#notNow.set(this.selectedId, this.context);
+    const id = this.selectedId;
     this.offer = false;
+    if (id) api.agent.handoverNotNow(id).catch((e) => (this.error = errorText(e)));
   }
 
   /** "Never in this chat": this chat no longer hands over by itself. */
@@ -239,158 +229,36 @@ class AgentStore {
   }
 
   /**
-   * Hands the chat over (24s): the agent finishes the edit in hand and answers with a note; when its turn ends, a new
-   * session starts from the note and the last request and goes on in the same chat.
+   * Hands the chat over (24s; run by the master, step 59): the agent finishes the edit in hand and answers with a
+   * note; a new session starts from the note and the last request and goes on in the same chat.
    */
   async handOver(noteOnly = false): Promise<void> {
     const s = this.selected;
-    const projectId = this.#projectId;
-    if (!s || !projectId || this.handover) return;
+    if (!s || this.handover) return;
     this.offer = false;
-    const was = this.context;
-    this.handover = { fromId: s.id, was, requestAt: this.items.length, queued: [], noteOnly };
+    this.handover = { fromId: s.id, stage: "asking", queued: [], noteOnly };
+    this.busy = true;
     try {
-      await this.#write(projectId, s, chatHandoverRequest(was));
-      this.busy = true;
-      if (this.#handoverTimer) clearTimeout(this.#handoverTimer);
-      this.#handoverTimer = setTimeout(() => {
-        if (this.handover?.fromId !== s.id) return;
-        api.agent.stop(s.id).catch(() => {});
-        void this.#finishHandover();
-      }, HANDOVER_WAIT_MS);
+      await api.agent.handover(s.id, noteOnly);
     } catch (e) {
       this.handover = null;
+      this.busy = false;
       this.error = errorText(e);
     }
   }
 
-  /** Writes Jagnar's words into a session (a handover request): its own model and mode, nothing else added. */
-  async #write(projectId: string, s: Session, text: string): Promise<void> {
-    const a = settings.agent(s.agent);
-    await api.agent.start(
-      projectId,
-      s.id,
-      text,
-      s.model,
-      s.mode,
-      a.baseUrl,
-      this.effort,
-      this.handler(() => s.id),
-      false,
-      a.indexTools,
-      a.browserTools,
-      null,
-      s.agent,
-      setupFor(s.agent),
-      [],
-    );
-  }
-
-  /** The old session answered with its note (or was stopped): the new session starts in the same chat. */
-  async #finishHandover(): Promise<void> {
-    const h = this.handover;
-    const projectId = this.#projectId;
-    if (!h || !projectId) return;
-    if (this.#handoverTimer) clearTimeout(this.#handoverTimer);
-    this.#handoverTimer = null;
-    const from = this.sessions.find((x) => x.id === h.fromId);
-    // The chat moved on meanwhile (another chat was opened): nothing is started behind the owner's back.
-    if (this.selectedId !== h.fromId || !from) {
-      this.handover = null;
-      return;
-    }
-    const note = noteAfter(this.items, h.requestAt, () =>
-      itemsToMarkdown("The end of the earlier session", this.items.slice(0, h.requestAt)).slice(-6000),
-    );
-    // Reopening a starred chat, nothing sent yet: the note is kept and shown for reading and editing (24s part 3).
-    if (h.noteOnly && !h.queued.length) {
-      const lines = (await readPage(from.id, { limit: 1 }).catch(() => null))?.total ?? 0;
-      keepNote(localStorage, from.id, lines, note);
-      this.handover = null;
-      this.busy = false;
-      if (this.selectedId === from.id) this.reopened = { id: from.id, was: h.was, note, lines };
-      return;
-    }
-    // A reopened chat's old last request is done or stale; the owner's new message says what comes next.
-    await this.#goOnFresh(
-      from,
-      note,
-      h.noteOnly ? "" : lastRequest(this.items, h.requestAt),
-      h.was,
-      h.queued,
-      h.requestAt,
-      h.noteOnly,
-    );
-  }
-
-  /** Edits the note a reopened starred chat goes on from (kept with the same stamp). */
+  /** Edits the note a reopened starred chat goes on from (sent with the next message). */
   editReopenNote(note: string): void {
     const r = this.reopened;
     if (!r || r.note === null) return;
     r.note = note;
-    keepNote(localStorage, r.id, r.lines, note);
   }
 
-  /** "Resume as it was": the reopened chat goes on in its old session, re-reading all of it. */
+  /** "Resume as it was": the reopened chat goes on in its old session, re-reading all of it (a kept note goes). */
   resumeAsItWas(): void {
+    const r = this.reopened;
     this.reopened = null;
-    this.#checkHandover();
-  }
-
-  /** The chat goes on in a new session that starts from `note`; `queued` messages join its first turn. */
-  async #goOnFresh(
-    from: Session,
-    note: string,
-    request: string,
-    was: number,
-    queued: string[],
-    requestAt = this.items.length,
-    joinFirst = false,
-  ): Promise<void> {
-    const projectId = this.#projectId;
-    if (!projectId) return;
-    // A reopened starred chat: the owner's message goes in the first turn with the note (joinFirst), so the new
-    // session answers it instead of first checking and going on with the note by itself.
-    const next = joinFirst ? queued.join("\n\n") : "";
-    // A plan step's chat keeps the plan's logins in its new session (at the end: not part of the shown note).
-    const prompt = chatResumePrompt(note, request, was, next) + ((await this.privateNote?.(projectId, from.id)) ?? "");
-    // The earlier part stays on screen, read only; the new session's lines follow it. Messages held for the new
-    // session leave the old part: they are sent again below.
-    const held = new Set(queued);
-    this.items = this.items
-      .filter((i, k) => k < requestAt || !(i.kind === "user" && i.waiting && held.has(i.text)))
-      .map((i) => ({ ...i, older: true }));
-    this.selectedId = null;
-    this.providerId = from.agent;
-    this.model = from.model;
-    this.mode = from.mode;
-    this.context = 0;
-    this.#fromHandover = true;
-    const ok = await this.send(projectId, prompt);
-    const id = this.selectedId as string | null;
-    if (!ok || !id) {
-      this.#fromHandover = false;
-      this.handover = null;
-      this.busy = false;
-      await this.select(from.id);
-      this.error ||= "The new session did not start; the chat stays as it was.";
-      return;
-    }
-    await api.agent.link(id, from.id).catch((e) => (this.error = errorText(e)));
-    await this.rename(id, from.title).catch(() => {});
-    const now = this.sessions.find((x) => x.id === id);
-    if (now) {
-      now.continues_from = from.id;
-      now.handover_off = from.handover_off;
-      // The star moves to the new session (agent::link does the same in the database).
-      now.saved = !!(now.saved || from.saved);
-    }
-    from.saved = false;
-    this.handover = null;
-    // The old session is read only from now on: its agent process is ended to free its memory.
-    if (["running", "waiting", "idle"].includes(from.status)) api.agent.stop(from.id).catch(() => {});
-    // Messages written during the handover go to the new session, in order (they join its first turn).
-    if (!joinFirst) for (const text of queued) await this.send(projectId, text);
+    if (r && r.note !== null) api.agent.handoverNote(r.id, null, "").catch(() => {});
   }
 
   /** Adds text to the message box (after what is there), for example a page or an element from the preview. */
@@ -551,7 +419,7 @@ ${text}`
   async #follow(
     id: string,
     at: { from?: number } = {},
-  ): Promise<{ page: HistoryPage; release: () => void; continuedBy?: Session } | null> {
+  ): Promise<{ page: HistoryPage; release: () => void; continuedBy?: Session; handover?: ChatHandover } | null> {
     this.#unfollow();
     this.#followTried.add(id);
     const machine = shownMachine();
@@ -596,7 +464,7 @@ ${text}`
       }
     };
     // Step 58: the chat was handed over elsewhere (the phone) and goes on in a newer session the master names.
-    return { page, release, continuedBy: r.continuedBy };
+    return { page, release, continuedBy: r.continuedBy, handover: r.handover };
   }
 
   /** Stops following the chat followed (left for another, or for none). */
@@ -622,6 +490,7 @@ ${text}`
       await this.select(f.continuedBy.id);
       return;
     }
+    this.#showHandover(f.handover ?? null);
     await this.#readChatAgain(id, f.page);
     f.release();
   }
@@ -699,7 +568,6 @@ ${text}`
     this.errors = [];
     this.context = 0;
     this.offer = false;
-    this.#fromHandover = false;
     // Read from settings, never back from this.providerId: an effect that calls this must not come to depend on
     // the session's agent (that made a loop between this and select(), 2026-11-11).
     const providerId = settings.value.agent;
@@ -715,7 +583,6 @@ ${text}`
     this.selectedId = id;
     this.reopened = null;
     this.error = "";
-    this.#fromHandover = false;
     this.loadGrants();
     this.errors = [];
     const s = this.selected;
@@ -748,9 +615,10 @@ ${text}`
         const now = this.selected;
         this.reopened =
           now && reopenFresh(now, this.context, now.id === this.planSessionId, settings.value.chatHandover.when)
-            ? { id, was: this.context, note: keptNote(localStorage, id, page.total), lines: page.total }
+            ? { id, was: this.context, note: null, lines: page.total }
             : null;
-        if (!this.reopened) this.#checkHandover();
+        // Step 59: the master says whether a handover is offered, under way, or a kept note waits.
+        this.#showHandover(followed?.handover ?? null);
         followed?.release();
         // A session just handed over has little of its own yet: the end of the one before shows above it at once.
         if (page.lines.length < 100 && this.olderLeft) await this.loadOlder();
@@ -828,13 +696,15 @@ ${text}`
           this.model = event.session.model;
           this.mode = event.session.mode;
         }
+        // Step 59: the master handed the shown chat over: it goes on here, in the new session.
+        if (event.session.continues_from && event.session.continues_from === this.selectedId) {
+          this.handover = null;
+          void this.select(sid);
+          return;
+        }
         if (["idle", "ended", "failed", "stopped"].includes(event.session.status)) {
-          // The turn that answered the handover request ended: the new session takes over.
-          const h = this.handover;
-          if (h && event.session.id === h.fromId && this.items.slice(h.requestAt).some((i) => i.kind === "text")) {
-            void this.#finishHandover();
-            return;
-          }
+          // The old session's turn that wrote the note ended: the master goes on with the handover.
+          if (this.handover?.fromId === event.session.id) return;
           this.busy = false;
           this.turnsEnded++;
           // The turn ended while a message was kept back: it goes now, as the next message.
@@ -843,6 +713,10 @@ ${text}`
         return;
       }
       if (id !== this.selectedId) return;
+      if (event.kind === "handover") {
+        this.#showHandover(event.handover);
+        return;
+      }
       if (event.kind === "line") {
         if (event.line.includes('"jagnar_interrupted"')) this.interrupting = false;
         this.items = reduce(this.items, event.line, ++this.#seq, Math.floor(Date.now() / 1000));
@@ -854,13 +728,10 @@ ${text}`
         // The stats line counts this turn's model calls as they come (the session's totals come at the turn's end).
         if (this.turnUsage && this.turnUsage.sessionId !== id) this.#clearTurn();
         if (id && this.#turn.take(event.line)) this.turnUsage = { sessionId: id, ...this.#turn.sums() };
-        // Each model call's size is in its answer (no extra reads): past the limit, the chat offers a handover.
+        // Each model call's size is in its answer (no extra reads), for the stats line; the master offers a handover.
         if (event.line.includes('"usage"') && event.line.includes('"assistant"')) {
           const size = contextSize([event.line]);
-          if (size) {
-            this.context = size;
-            this.#checkHandover();
-          }
+          if (size) this.context = size;
         }
         // An approval answered by a standing one: the minutes left change.
         if (event.line.includes('"auto":true')) this.loadGrants();
@@ -894,31 +765,21 @@ ${text}`
     // note yet, the old session writes it once now and the message waits for the new session.
     const r = this.reopened;
     if (r && this.selectedId === r.id && !note && !before && !this.handover) {
-      const from = this.selected;
       this.reopened = null;
-      if (from && r.note !== null) {
-        forgetNote(localStorage, r.id);
+      if (r.note !== null) {
+        // The kept note, as the owner left it, and this message start the new session (in the master).
         this.busy = true;
-        this.#starting++;
         try {
-          await this.#goOnFresh(from, r.note, "", r.was, [text], this.items.length, true);
-        } finally {
-          this.#starting--;
+          await api.agent.handoverNote(r.id, r.note, text);
+          return true;
+        } catch (e) {
+          this.busy = false;
+          this.error = errorText(e);
+          return false;
         }
-        return true;
       }
-      if (from) await this.handOver(true);
-    }
-    // During a handover the message waits and goes to the new session (24s).
-    if (this.handover && this.selectedId === this.handover.fromId && !note && !before) {
-      this.handover.queued.push(text);
-      this.items = reduce(
-        this.items,
-        JSON.stringify({ type: "jagnar_user", text, during: true }),
-        ++this.#seq,
-        nowSeconds(),
-      );
-      return true;
+      // No note yet: the old session writes it now; this message is held by the master for the new session.
+      await this.handOver(true);
     }
     // Sent while the agent works: it joins the task (the agent takes it in before its next step).
     const during = !!this.selectedId && (this.busy || ["running", "waiting"].includes(this.selected?.status ?? ""));

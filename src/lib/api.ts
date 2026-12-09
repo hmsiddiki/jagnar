@@ -164,6 +164,22 @@ export type DapEvent =
   | { kind: "closed"; conn: number }
   | { kind: "exit"; code: number | null };
 
+/**
+ * A chat's handover as the master tells it (step 59): offered (the setting asks first), asking the old session for
+ * its note, starting / linking the new session, sending it the messages held meanwhile, a starred chat's note kept
+ * for the owner (noted), or failed (the chat stays as it was).
+ */
+export interface ChatHandover {
+  from: string;
+  stage: "offer" | "asking" | "starting" | "linking" | "sending" | "noted" | "failed";
+  held?: string[];
+  to?: string | null;
+  noteOnly?: boolean;
+  note?: string | null;
+  context?: number;
+  error?: string;
+}
+
 /** A debugger Jagnar knows, and whether it is installed. */
 export interface DapStatus {
   id: string;
@@ -313,7 +329,9 @@ export type AgentEvent =
   | { kind: "line"; line: string }
   | { kind: "session"; session: Session }
   | { kind: "error"; text: string }
-  | { kind: "exit"; code: number | null };
+  | { kind: "exit"; code: number | null }
+  /** Where the chat's handover is (run by the master, step 59); null when none is under way. */
+  | { kind: "handover"; handover: ChatHandover | null };
 
 /** Errors from the core arrive as plain strings; make sure callers always get readable text. */
 export function errorText(e: unknown): string {
@@ -633,15 +651,19 @@ export const api = {
     ) => {
       const channel = new Channel<AgentEvent>();
       channel.onmessage = onEvent;
-      return invoke<Partial<HistoryPage> & { session?: Session; lines?: string[]; continuedBy?: Session }>(
-        "agent_watch",
-        {
-          sessionId,
-          watchId,
-          ...at,
-          onEvent: channel,
-        },
-      );
+      return invoke<
+        Partial<HistoryPage> & {
+          session?: Session;
+          lines?: string[];
+          continuedBy?: Session;
+          handover?: ChatHandover;
+        }
+      >("agent_watch", {
+        sessionId,
+        watchId,
+        ...at,
+        onEvent: channel,
+      });
     },
     /** The sessions that changed a file, newest first (the project panel's Timeline). */
     fileHistory: (projectId: string, path: string) => invoke<FileTouch[]>("agent_file_history", { projectId, path }),
@@ -724,6 +746,13 @@ export const api = {
     /** Records that a session goes on from an earlier one after a chat handover (24s). */
     link: (sessionId: string, from: string) => invoke<void>("agent_link", { sessionId, from }),
     handoverOff: (sessionId: string, off: boolean) => invoke<void>("agent_handover_off", { sessionId, off }),
+    /** Hands the chat over now (the master runs it, step 59); `noteOnly`: a starred chat's note, kept to read first. */
+    handover: (sessionId: string, noteOnly = false) => invoke<void>("agent_handover", { sessionId, noteOnly }),
+    /** "Not now": no handover offer until the chat has grown a good deal more. */
+    handoverNotNow: (sessionId: string) => invoke<void>("agent_handover_not_now", { sessionId }),
+    /** A starred chat's kept note goes on in a new session with `message` (the owner's edit of it); null drops it. */
+    handoverNote: (sessionId: string, note: string | null, message: string) =>
+      invoke<void>("agent_handover_note", { sessionId, note, message }),
     /** Stars or unstars a chat (24s part 2). */
     saved: (sessionId: string, saved: boolean) => invoke<void>("agent_saved", { sessionId, saved }),
     remove: (sessionId: string) => invoke<void>("agent_delete", { sessionId }),

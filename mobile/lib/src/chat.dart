@@ -498,6 +498,16 @@ class _ChatScreenState extends State<ChatScreen> {
   bool _sending = false;
   String? _error;
 
+  /// The chat's handover as the master tells it (step 60): offered, under way (with the messages it holds for the
+  /// new session), or a starred chat's kept note; null when none.
+  Map<String, dynamic>? _handover;
+
+  /// The handover shown for the open session, and only for it.
+  Map<String, dynamic>? get _shownHandover {
+    final h = _handover;
+    return h != null && h['from'] == _session?.id ? h : null;
+  }
+
   String get _id => widget.picked.machine.id;
 
   @override
@@ -553,6 +563,7 @@ class _ChatScreenState extends State<ChatScreen> {
                 _lines = lines;
                 _reader = _read([..._before, ...lines]);
                 if (m['session'] != null) _session = _known(ChatSession.fromJson(m['session']));
+                _handover = m['handover'] is Map<String, dynamic> ? m['handover'] : null;
                 _error = null;
               });
               // Step 58: the chat was handed over while this phone was away: it goes on in the newer session.
@@ -568,6 +579,14 @@ class _ChatScreenState extends State<ChatScreen> {
             }
             if (v is! Map<String, dynamic>) return;
             switch (v['kind']) {
+              case 'handover':
+                final h = v['handover'];
+                setState(() {
+                  _handover = h is Map<String, dynamic> && h['stage'] != 'failed' ? h : null;
+                  if (h is Map<String, dynamic> && h['stage'] == 'failed') {
+                    _error = '${h['error'] ?? 'The handover did not go through; the chat stays as it was.'}';
+                  }
+                });
               case 'line':
                 final line = '${v['line'] ?? ''}';
                 // Only a reader at the end follows new lines; one scrolled up to read stays where they are.
@@ -692,7 +711,18 @@ class _ChatScreenState extends State<ChatScreen> {
       _error = null;
     });
     final s = _session;
+    final h = _shownHandover;
     try {
+      if (h != null && h['stage'] == 'noted') {
+        // A starred chat's kept note and this message start the new session (in the master).
+        await widget.links.call(_id, 'agent_handover_note', {
+          'sessionId': s!.id,
+          'note': '${h['note'] ?? ''}',
+          'message': prompt,
+        });
+        if (mounted) _text.clear();
+        return;
+      }
       final started = await widget.links.call(_id, 'agent_start', {
         'projectId': widget.picked.project.id,
         'sessionId': ?s?.id,
@@ -921,6 +951,48 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
+  /// The handover line: an offer (hand over now or not now), one under way, or a kept note the next message uses.
+  Widget _handoverBar(Map<String, dynamic> h, TextTheme t, bool up) {
+    final held = (h['held'] as List?)?.length ?? 0;
+    final Widget body = switch (h['stage']) {
+      'offer' => Row(
+        children: [
+          Expanded(child: Text('This chat is long. Hand it over to a new session?', style: t.bodySmall)),
+          TextButton(
+            key: const Key('chat-handover-not-now'),
+            onPressed: up ? () => _handoverCall('agent_handover_not_now', {}) : null,
+            child: const Text('Not now'),
+          ),
+          TextButton(
+            key: const Key('chat-handover-now'),
+            onPressed: up ? () => _handoverCall('agent_handover', {'noteOnly': false}) : null,
+            child: const Text('Hand over now'),
+          ),
+        ],
+      ),
+      'noted' => Text(
+        'A handover note is kept for this chat: your next message starts a new session from it.',
+        style: t.bodySmall,
+      ),
+      _ => Text(
+        held == 0
+            ? 'Handing over to a new session…'
+            : 'Handing over to a new session · $held ${held == 1 ? 'message waits' : 'messages wait'} for it',
+        style: t.bodySmall,
+      ),
+    };
+    return Padding(
+      key: const Key('chat-handover'),
+      padding: const EdgeInsets.symmetric(horizontal: Space.edge),
+      child: body,
+    );
+  }
+
+  Future<void> _handoverCall(String cmd, Map<String, Object?> args) async {
+    if (cmd == 'agent_handover_not_now') setState(() => _handover = null);
+    await _do(cmd, args);
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
@@ -1007,6 +1079,7 @@ class _ChatScreenState extends State<ChatScreen> {
                       ],
                     ),
             ),
+            if (_shownHandover case final h?) _handoverBar(h, t, up),
             if (_error != null)
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: Space.edge),

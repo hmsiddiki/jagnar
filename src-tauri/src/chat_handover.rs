@@ -544,6 +544,22 @@ pub fn turn_ended<H: Hub>(hub: &H, db: &Db, id: &str) {
     }
 }
 
+/// What an app opening session `id`'s chat is told: the handover under way (or its kept note), or an offer when one
+/// is due and the setting asks first; None when there is nothing to show.
+pub fn state<H: Hub>(hub: &H, db: &Db, id: &str) -> Option<Value> {
+    if let Some(h) = of_chat(db, id).or_else(|| get(db, id)) {
+        return Some(shown(&h));
+    }
+    let s = agent::get(db, id).ok()?;
+    if agent::newest(db, id) != id || hub.in_run(id) || in_a_run(db, id) {
+        return None;
+    }
+    let size = context(db, id);
+    let set = setting(db);
+    (set.when == "ask" && due(size, &set, s.handover_off, not_now_at(db, id)))
+        .then(|| json!({"from": id, "stage": "offer", "context": size}))
+}
+
 /// After a restart: every handover goes on from the stage it was at (no agent process outlived the master).
 pub fn resume_all<H: Hub>(hub: &H, db: &Db) {
     let ids: Vec<(String, String)> = {

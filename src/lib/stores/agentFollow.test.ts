@@ -211,3 +211,68 @@ describe("a chat handed over elsewhere goes on in its newest session (step 58)",
     expect(watches.at(-1)?.id).toBe("s2");
   });
 });
+
+describe("the window only shows the master's handover (step 60)", () => {
+  const s2 = { ...session("s2"), continues_from: "s1" } as Session;
+
+  it("shows an offer the master makes when the chat opens, and Not now goes to the master", async () => {
+    vi.mocked(api.agent.watch).mockImplementation(async (id, key, at, on) => {
+      watches.push({ id, key, at, on });
+      return { ...pageOf(lines, at), session: session(id), handover: { from: id, stage: "offer", context: 160_000 } };
+    });
+    const notNow = vi.spyOn(api.agent, "handoverNotNow").mockResolvedValue();
+    await agent.loadProject("p1");
+    await agent.select("s1");
+    expect(agent.offer).toBe(true);
+    agent.notNow();
+    expect(agent.offer).toBe(false);
+    expect(notNow).toHaveBeenCalledWith("s1");
+  });
+
+  it("Hand over now asks the master and shows its stages; the chat moves when the new session takes over", async () => {
+    const asked = vi.spyOn(api.agent, "handover").mockResolvedValue();
+    const start = vi.spyOn(api.agent, "start");
+    await agent.loadProject("p1");
+    await agent.select("s1");
+    await agent.handOver();
+    expect(asked).toHaveBeenCalledWith("s1", false);
+    expect(start).not.toHaveBeenCalled();
+    expect(agent.handover?.stage).toBe("asking");
+    watches[0].on({ kind: "handover", handover: { from: "s1", stage: "asking", held: ["From the phone"] } });
+    expect(agent.handover?.queued).toEqual(["From the phone"]);
+    // The old session's turn that wrote the note ends: the window starts nothing itself.
+    watches[0].on({ kind: "session", session: session("s1", "idle") });
+    expect(start).not.toHaveBeenCalled();
+    vi.mocked(api.agent.sessions).mockImplementation(async () => [session("s1"), s2]);
+    watches[0].on({ kind: "session", session: s2 });
+    await vi.waitFor(() => expect(agent.selectedId).toBe("s2"));
+    expect(agent.handover).toBeNull();
+  });
+
+  it("a starred chat's kept note goes to the master with the owner's message", async () => {
+    vi.mocked(api.agent.watch).mockImplementation(async (id, key, at, on) => {
+      watches.push({ id, key, at, on });
+      return {
+        ...pageOf(lines, at),
+        session: session(id),
+        handover: { from: id, stage: "noted", note: "Handover note\n\nThe goal." },
+      };
+    });
+    const take = vi.spyOn(api.agent, "handoverNote").mockResolvedValue();
+    await agent.loadProject("p1");
+    await agent.select("s1");
+    expect(agent.reopened?.note).toBe("Handover note\n\nThe goal.");
+    agent.editReopenNote("Handover note\n\nThe goal, edited.");
+    await agent.send("p1", "Go on with the totals");
+    expect(take).toHaveBeenCalledWith("s1", "Handover note\n\nThe goal, edited.", "Go on with the totals");
+  });
+
+  it("a failed handover says why and the chat stays as it was", async () => {
+    await agent.loadProject("p1");
+    await agent.select("s1");
+    watches[0].on({ kind: "handover", handover: { from: "s1", stage: "failed", error: "No agent." } });
+    expect(agent.handover).toBeNull();
+    expect(agent.error).toBe("No agent.");
+    expect(agent.selectedId).toBe("s1");
+  });
+});

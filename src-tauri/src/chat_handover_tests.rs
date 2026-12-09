@@ -289,11 +289,17 @@ fn a_turn_end_offers_or_starts_a_handover_by_the_setting_and_leaves_run_sessions
             .iter()
             .any(|(_, v)| v["stage"] == "offer")
     );
+    assert_eq!(
+        state(&hub, &db, "s1").unwrap()["stage"],
+        "offer",
+        "an app opening the chat sees the offer"
+    );
     // Not now: no offer until the chat has grown 50k more.
     not_now(&db, "s1", context(&db, "s1"));
     hub.told.lock().unwrap().clear();
     turn_ended(&hub, &db, "s1");
     assert!(hub.told.lock().unwrap().is_empty());
+    assert!(state(&hub, &db, "s1").is_none());
     // A run works in the session: the runner hands it over, not the chat.
     let (db, _dir) = chat();
     let mut all = serde_json::Map::new();

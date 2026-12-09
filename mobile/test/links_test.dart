@@ -76,6 +76,9 @@ class FakeCore {
   final continuedBy = <String, Map<String, Object?>>{};
   Map<String, Object?>? startedOn;
 
+  /// Step 60: a chat's handover as the master tells it, in agent_watch's answer for that session.
+  final handovers = <String, Map<String, Object?>>{};
+
   /// agent_session_page over [chatLines]: `from` to the end, or `limit` lines before `before`.
   Map<String, Object?> _page(Map<String, dynamic> a) {
     final all = chatLines[a['sessionId']] ?? const <String>[];
@@ -141,6 +144,7 @@ class FakeCore {
         'agent_sessions' => jsonEncode(chats),
         'agent_start' => jsonEncode(_arg(args, 'sessionId') == null ? started : startedOn ?? chats.first),
         'agent_respond' || 'agent_interrupt' || 'agent_unwatch' => 'null',
+        'agent_handover' || 'agent_handover_not_now' || 'agent_handover_note' => 'null',
         'agent_session_page' => jsonEncode(_page(jsonDecode(args) as Map<String, dynamic>)),
         _ => throw 'Unknown command',
       };
@@ -163,7 +167,7 @@ class FakeCore {
           jsonEncode({
             'answer': a['watchId'] == null || wholeChats
                 ? {'session': session, 'lines': chatLines[sid] ?? const []}
-                : {..._page(a), 'session': session, 'continuedBy': ?continuedBy[sid]},
+                : {..._page(a), 'session': session, 'continuedBy': ?continuedBy[sid], 'handover': ?handovers[sid]},
           }),
         );
       } else {

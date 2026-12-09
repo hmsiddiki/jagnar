@@ -492,6 +492,68 @@ void main() {
       expect(core.sent.lastWhere((c) => c.$1 == 'agent_watch').$2['sessionId'], 's2');
     });
 
+    // Step 60: the master runs the handover; the phone shows its offer, what waits for the new session, and sends a
+    // kept note's first message through the master.
+    testWidgets('a handover the master offers, runs or keeps a note for shows on the phone', (tester) async {
+      final core = await open(tester);
+      core.handovers['s1'] = {'from': 's1', 'stage': 'offer', 'context': 160000};
+      await tester.tap(find.byKey(const Key('chat-s1')));
+      await tester.pumpAndSettle();
+      expect(find.text('This chat is long. Hand it over to a new session?'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('chat-handover-now')));
+      await tester.pumpAndSettle();
+      final asked = core.sent.lastWhere((c) => c.$1 == 'agent_handover').$2;
+      expect((asked['sessionId'], asked['noteOnly']), ('s1', false));
+
+      core.chatEvent('s1', {
+        'kind': 'handover',
+        'handover': {
+          'from': 's1',
+          'stage': 'asking',
+          'held': ['one', 'two'],
+        },
+      });
+      await tester.pump();
+      expect(find.text('Handing over to a new session · 2 messages wait for it'), findsOneWidget);
+
+      core.chatEvent('s1', {'kind': 'handover', 'handover': null});
+      await tester.pump();
+      expect(find.byKey(const Key('chat-handover')), findsNothing);
+
+      // "Not now" goes to the master and the bar goes.
+      core.chatEvent('s1', {
+        'kind': 'handover',
+        'handover': {'from': 's1', 'stage': 'offer'},
+      });
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('chat-handover-not-now')));
+      await tester.pumpAndSettle();
+      expect(core.sent.last.$1, 'agent_handover_not_now');
+      expect(find.byKey(const Key('chat-handover')), findsNothing);
+
+      // A starred chat's kept note: the next message starts the new session from it, not in the old one.
+      core.chatEvent('s1', {
+        'kind': 'handover',
+        'handover': {'from': 's1', 'stage': 'noted', 'note': 'Where we are.'},
+      });
+      await tester.pump();
+      final before = starts(core).length;
+      await tester.enterText(find.byKey(const Key('chat-input')), 'Go on');
+      await tester.tap(find.byKey(const Key('chat-send')));
+      await tester.pumpAndSettle();
+      final note = core.sent.lastWhere((c) => c.$1 == 'agent_handover_note').$2;
+      expect((note['sessionId'], note['note'], note['message']), ('s1', 'Where we are.', 'Go on'));
+      expect(starts(core).length, before);
+
+      // A failed handover says why.
+      core.chatEvent('s1', {
+        'kind': 'handover',
+        'handover': {'from': 's1', 'stage': 'failed', 'error': 'No note came.'},
+      });
+      await tester.pump();
+      expect(find.text('No note came.'), findsOneWidget);
+    });
+
     // Owner report: a handover made a new chat; the phone stayed in the old one. A chat handed over is one chat.
     testWidgets('a chat handed over goes on in the same screen and is listed once', (tester) async {
       final core = await open(tester);

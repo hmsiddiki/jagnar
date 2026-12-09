@@ -1457,9 +1457,7 @@ impl Master {
                         }),
                 };
                 // Step 59: a handover under way (or a kept note) is told to an app as soon as it watches.
-                let handover = crate::chat_handover::of_chat(db, &id)
-                    .or_else(|| crate::chat_handover::get(db, &id))
-                    .map(|h| crate::chat_handover::shown(&h));
+                let handover = crate::chat_handover::state(&self.agents, db, &id);
                 watched.map(|mut v| {
                     if let Some(c) = continued_by {
                         v["continuedBy"] = c;
