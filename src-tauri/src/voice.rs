@@ -177,8 +177,7 @@ pub fn all_fetched(data: &Path, settings: &Value) -> bool {
         listen_models_ready(data)
     } else {
         models_ready(data)
-    })
-        && (!wants_extended(settings) || extended_ready(data, settings))
+    }) && (!wants_extended(settings) || extended_ready(data, settings))
         && (!wants_strong_noise(settings) || strong_noise_ready(data))
         && (!wants_mood(settings) || mood_ready(data))
 }

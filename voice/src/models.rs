@@ -460,6 +460,9 @@ mod tests {
 
     #[test]
     fn the_whole_voice_keeps_every_model() {
-        assert_eq!(dirs(&want(false, false)), vec!["vad", "whisper", "tts", "kws", "spk"]);
+        assert_eq!(
+            dirs(&want(false, false)),
+            vec!["vad", "whisper", "tts", "kws", "spk"]
+        );
     }
 }
