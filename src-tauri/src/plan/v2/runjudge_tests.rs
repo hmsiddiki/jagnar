@@ -776,11 +776,15 @@ mod step_verdict {
     }
 
     fn run(w: &W) -> RunReport {
+        run_as(w, RUN)
+    }
+
+    fn run_as(w: &W, id: &str) -> RunReport {
         let mut cfg = RunConfig::new(
             &w.root,
             &w.root.join(".data/jagnar.db"),
             Path::new("/bin/jagnar"),
-            RUN,
+            id,
             "test-model",
         );
         cfg.judge_model = "judge-big".into();
@@ -1082,7 +1086,14 @@ mod agent_asks {
                 .into_iter()
                 .find(|s| s.status == Status::Working)
                 .unwrap();
-            let t = RunTools::new(db.clone(), &root, RUN, step.id, call.session_id).unwrap();
+            // The run at work: the newest line's (a test may run the plan again under a new id).
+            let run = db::timeline(&db, plan, 0)
+                .unwrap()
+                .into_iter()
+                .rev()
+                .find_map(|e| e.run_id)
+                .unwrap_or_else(|| RUN.into());
+            let t = RunTools::new(db.clone(), &root, &run, step.id, call.session_id).unwrap();
             work(&step.number, call.turn, call.prompt, &t);
             AgentReply {
                 result: Some("Done.".into()),
@@ -1101,11 +1112,15 @@ mod agent_asks {
     }
 
     fn run(w: &W) -> RunReport {
+        run_as(w, RUN)
+    }
+
+    fn run_as(w: &W, id: &str) -> RunReport {
         let mut cfg = RunConfig::new(
             &w.root,
             &w.root.join(".data/jagnar.db"),
             Path::new("/bin/jagnar"),
-            RUN,
+            id,
             "test-model",
         );
         cfg.judge_model = "judge-big".into();
@@ -1382,6 +1397,152 @@ mod agent_asks {
         assert_eq!(
             (answered.len(), &answered[0].data["given"]),
             (1, &json!(false))
+        );
+    }
+
+    /// Step 50: the judge's consultation in the Inbox, answered by the owner (`reply`, with the plan's judge).
+    fn owner_says(w: &W, words: &str) -> crate::plan::v2::blockers::Reply {
+        use crate::plan::v2::blockers::{self, EnvInbox, Reader};
+        let setup = crate::plan::turn::TurnSetup::default();
+        let reader = Reader {
+            env: &w.env,
+            setup: &setup,
+            model: "small",
+            judge: Some(Judge {
+                db: &w.db,
+                env: &w.env,
+                setup: &setup,
+                plan_id: w.plan,
+                model: "judge-big".into(),
+                root: w.root.clone(),
+                log_file: None,
+            }),
+        };
+        let b = db::blockers_open(&w.db, w.plan).unwrap().pop().unwrap();
+        blockers::reply(&w.db, &EnvInbox(&w.env), &reader, b.id, words, Some(RUN)).unwrap()
+    }
+
+    #[test]
+    fn the_owner_settles_the_judges_consultation_and_the_step_goes_on_in_its_own_session() {
+        use crate::plan::v2::blockers::{self, Reply};
+        let w = w(&["1"]);
+        let root = w.root.clone();
+        script(
+            &w,
+            |p| {
+                if p.contains(ASKED) {
+                    // Asked again after the owner settled it: the owner's final word is in front of the judge.
+                    if p.contains("(FINAL, the owner's own words)") {
+                        assert!(
+                            p.contains("the owner settled \"keep the old orders or start clean\""),
+                            "{p}"
+                        );
+                        return Some(
+                            json!({"verdict": "decided", "answer": "start clean", "why": "the owner's final word",
+                                   "rests_on": "the owner's answer in the log"})
+                            .to_string(),
+                        );
+                    }
+                    return Some(
+                        json!({"verdict": "ask_owner", "problem": "keep the old orders or start clean",
+                               "checked": "the brief and the database", "options": ["keep them", "start clean"],
+                               "recommended": 2})
+                        .to_string(),
+                    );
+                }
+                if p.contains("QUESTION (consultation)") {
+                    assert!(
+                        p.contains("The owner asks:\nwhat does keeping them break?"),
+                        "{p}"
+                    );
+                    return Some(
+                        json!({"verdict": "decided", "answer": "Keeping them leaves 40 test orders in the reports.",
+                               "why": "the reports count every order"})
+                        .to_string(),
+                    );
+                }
+                if p.contains("QUESTION (") {
+                    return None;
+                }
+                // The reader of the owner's replies.
+                if p.contains("The owner's reply:\nwhat does keeping them break?") {
+                    return Some(r#"{"meaning": "talk"}"#.into());
+                }
+                if p.contains("The owner's reply:\nthe clean one") {
+                    return Some(r#"{"meaning": "answer", "answer": 1}"#.into());
+                }
+                if p.contains("The owner's reply:\nyes") {
+                    return Some(r#"{"meaning": "confirm"}"#.into());
+                }
+                None
+            },
+            move |n, _, prompt, t| {
+                if prompt.contains("The plan's judge answers your question") {
+                    assert!(prompt.contains("start clean"), "{prompt}");
+                    ready(n, t, &root);
+                    return;
+                }
+                if prompt.contains("This is the owner's final word") {
+                    assert!(prompt.contains("pick: start clean"), "{prompt}");
+                }
+                t.run_tool("ask_judge", &json!({"question": "keep the old orders?"}))
+                    .unwrap();
+            },
+        );
+        let r = run(&w);
+        assert_eq!(r.set_aside.len(), 1, "{r:?}");
+        let b = db::blockers_open(&w.db, w.plan).unwrap().pop().unwrap();
+        // The card: the judge's pick first, what it checked.
+        assert_eq!(b.detail["options"], json!(["start clean", "keep them"]));
+        let step = db::steps(&w.db, w.plan).unwrap().pop().unwrap();
+        let q = blockers::question(&b, &step);
+        assert!(
+            q.contains("1) pick: start clean (recommended)  2) pick: keep them"),
+            "{q}"
+        );
+        assert!(q.contains("The plan's judge already checked: "), "{q}");
+
+        // The owner asks back: the judge answers; nothing changes.
+        assert_eq!(
+            owner_says(&w, "what does keeping them break?"),
+            Reply::Ask("Keeping them leaves 40 test orders in the reports.".into())
+        );
+        // The owner picks, and confirms the card.
+        assert!(matches!(owner_says(&w, "the clean one"), Reply::Card(_)));
+        let done = owner_says(&w, "yes");
+        assert!(matches!(done, Reply::Resolved(_)), "{done:?}");
+        assert!(db::blockers_open(&w.db, w.plan).unwrap().is_empty());
+        // The owner's final word: in the judge's log, in the step's facts.
+        let log = log(&w.db, w.plan).unwrap();
+        assert!(
+            log.iter()
+                .any(|e| e.kind == "owner" && e.text.contains("pick: start clean")),
+            "{log:?}"
+        );
+        let facts = db::facts(&w.db, w.plan).unwrap();
+        assert!(
+            facts
+                .iter()
+                .any(|f| blockers::owner_said(f) && f.text.contains("start clean")),
+            "{facts:?}"
+        );
+
+        // The next run: the step goes on in the session that waited, with the owner's word; the same question
+        // asked again is answered by the judge from it.
+        let blocked = db::attempts(&w.db, step.id).unwrap().pop().unwrap();
+        assert_eq!(blocked.outcome, "blocked");
+        let before = w.env.requests().len();
+        let r = run_as(&w, "run-asks-2");
+        assert_eq!(r.done, vec!["1"], "{r:?}");
+        let work: Vec<_> = w.env.requests()[before..]
+            .iter()
+            .filter(|r| r.mode != "plan")
+            .cloned()
+            .collect();
+        assert_eq!(
+            work[0].session_id.as_deref(),
+            Some(blocked.session_id.as_str()),
+            "{work:?}"
         );
     }
 

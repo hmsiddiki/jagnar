@@ -116,7 +116,19 @@ pub fn say(
     };
     let out = match m.as_ref().map(|m| m.meaning.as_str()) {
         Some("work") => Said::Worked(attempt(&mut r, &b, &step, &said, false, forward)?),
-        Some("talk") => Said::Answer(talk(&mut r, &b, &step, &said, forward)?),
+        Some("talk") => {
+            // A question back about the judge's consultation is the judge's to answer (step 50).
+            let judged = (b.raised_by == "judge")
+                .then(|| blockers::consult(&r.judge(), &b, &step, &said, &history, Some(&run_id)))
+                .flatten();
+            match judged {
+                Some(t) => {
+                    say_back(&r, &b, &step, &t)?;
+                    Said::Answer(t)
+                }
+                None => Said::Answer(talk(&mut r, &b, &step, &said, forward)?),
+            }
+        }
         _ => match blockers::act_on(db, &EnvInbox(env), &b, m, Some(&run_id))? {
             Reply::DoHere(done) => {
                 say_back(&r, &b, &step, &Reply::DoHere(done.clone()).words())?;

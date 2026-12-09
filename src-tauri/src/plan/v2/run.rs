@@ -1279,6 +1279,11 @@ impl<'a> Runner<'a> {
         let (mut session, mut prompt, mut carry, mut spent) = match chat {
             // The blocker's chat goes on in its own session: its first message is the go-ahead with the packet.
             Some(c) => (c.session, c.prompt, 0.0, c.spent),
+            // The owner settled the judge's question this step waited on: its own session goes on with the owner's
+            // final word (step 50).
+            None if let Some((sid, instruction)) = self.settled_start(step, since)? => {
+                (Some(sid), instruction, 0.0, 0.0f64)
+            }
             None => {
                 // A step that has a handover (an earlier run's session wrote one) starts from it, as after a handover.
                 let (start, carry) = self.handover_start(step, &return_point)?;

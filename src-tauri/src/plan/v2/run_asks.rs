@@ -46,6 +46,16 @@ fn options(v: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The options with the judge's recommendation first, and whether the first is its pick (1) or none was named (0).
+pub fn recommended_first(mut options: Vec<String>, recommended: usize) -> (Vec<String>, usize) {
+    if recommended == 0 || recommended > options.len() {
+        return (options, 0);
+    }
+    let pick = options.remove(recommended - 1);
+    options.insert(0, pick);
+    (options, 1)
+}
+
 /// The blocker a doctor's question becomes when no judge answers it (as the doctor raised it before step 49), from
 /// its `judge_asked` event's data.
 pub fn doctor_raise(d: &Value) -> blockers::Raise {
@@ -161,15 +171,18 @@ impl Runner<'_> {
                 Verdict::SendBack { what, rests_on } => said.push(format!(
                     "The plan's judge answers your question (\"{question}\"): {what}\nIt rests on: {rests_on}"
                 )),
-                Verdict::AskOwner { problem, checked: judged, options, .. } => {
-                    // Options make it a decision; without them the owner answers in words.
+                Verdict::AskOwner { problem, checked: judged, options, recommended } => {
+                    // Options make it a decision (the judge's pick first, step 50); without them the owner answers
+                    // in words.
+                    let kind = if options.is_empty() { "owner_action" } else { "decision" };
                     let detail = if options.is_empty() {
                         json!({"asks": problem})
                     } else {
-                        json!({"options": options})
+                        let (options, first) = recommended_first(options, recommended);
+                        json!({"options": options, "recommended": first})
                     };
                     let r = blockers::Raise {
-                        kind: if options.is_empty() { "owner_action" } else { "decision" }.into(),
+                        kind: kind.into(),
                         need: problem,
                         tried: [checked.as_str(), judged.as_str()]
                             .iter()
@@ -320,6 +333,49 @@ impl Runner<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Step 50: the owner settled the judge's consultation this step was set aside on (since it last started, before
+    /// `mark`): the session that waited and the owner's final word for it. None when there is none, or no session.
+    pub(super) fn settled_start(
+        &mut self,
+        step: &Step,
+        mark: i64,
+    ) -> Res<Option<(String, String)>> {
+        let events: Vec<db::Event> = db::timeline(&self.db, self.plan_id, 0)?
+            .into_iter()
+            .filter(|e| e.step_id == Some(step.id) && e.id <= mark)
+            .collect();
+        let started = events
+            .iter()
+            .filter(|e| e.event == "step_started")
+            .map(|e| e.id)
+            .max()
+            .unwrap_or(0);
+        let Some(settled) = events
+            .iter()
+            .rev()
+            .find(|e| e.event == blockers::JUDGE_SETTLED_EVENT && e.id > started)
+        else {
+            return Ok(None);
+        };
+        let Some(sid) = db::attempts(&self.db, step.id)?
+            .into_iter()
+            .rev()
+            .find(|a| a.outcome == "blocked")
+            .map(|a| a.session_id)
+            .filter(|s| !s.is_empty())
+        else {
+            return Ok(None);
+        };
+        let instruction = text(&settled.data, "instruction");
+        self.line(
+            Some(step.id),
+            JUDGE_ANSWERED_EVENT,
+            &format!("step {}: its session goes on with the owner's final word", step.number),
+            json!({"given": true, "kind": "settled", "blocker_id": settled.data["blocker_id"], "session_id": sid}),
+        )?;
+        Ok(Some((sid, instruction)))
     }
 
     /// Raises a question to the owner as a blocker (one Inbox item); the step waits for the answer.

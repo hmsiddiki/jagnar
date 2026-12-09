@@ -280,6 +280,12 @@ pub fn answers(kind: &str, detail: &Value) -> Vec<(Act, String)> {
                 .into_iter()
                 .map(|o| (Act::Pick(o.clone()), format!("pick: {o}")))
                 .collect();
+            // The judge's consultation names its pick first (step 50).
+            if detail["recommended"].as_u64() == Some(1)
+                && let Some((_, w)) = out.first_mut()
+            {
+                w.push_str(" (recommended)");
+            }
             out.push(a(Act::OwnChoice, "my own choice"));
             out.push(a(Act::JagnarPicks, "let Jagnar pick"));
             out
@@ -566,7 +572,11 @@ pub fn question(b: &Blocker, step: &Step) -> String {
         lines.push(format!("Suggested: {}", suggested.join("; ")));
     }
     if !b.tried.is_empty() {
-        lines.push(format!("Tried first: {}", b.tried));
+        if b.raised_by == "judge" {
+            lines.push(format!("The plan's judge already checked: {}", b.tried));
+        } else {
+            lines.push(format!("Tried first: {}", b.tried));
+        }
     }
     lines.push(format!("Answers: {}", numbered(b)));
     lines.join("\n")
@@ -1154,6 +1164,14 @@ pub fn reply(
 ) -> Result<Reply, String> {
     let (b, step) = open_blocker(db, blocker_id)?;
     let m = read(db, reader, &b, &step, owner, "", run_id)?;
+    // A question back about the judge's consultation is the judge's to answer (step 50).
+    if b.raised_by == "judge"
+        && m.as_ref().is_some_and(|m| m.meaning == "talk")
+        && let Some(j) = &reader.judge
+        && let Some(t) = consult(j, &b, &step, owner, "", run_id)
+    {
+        return Ok(Reply::Ask(t));
+    }
     act_on(db, inbox, &b, m, run_id)
 }
 
@@ -2101,11 +2119,96 @@ fn resolve(
         &json!({"blocker_id": b.id, "kind": b.kind, "answer": answer, "done": done}),
     )
     .map_err(|e| e.to_string())?;
+    if b.raised_by == "judge" {
+        settled(db, b, step, answer, done, run_id).map_err(|e| e.to_string())?;
+    }
     gone.map(|_| ()).map_err(|e| {
         format!(
             "blocker {} resolved; its Inbox item could not be removed: {e}",
             b.id
         )
+    })
+}
+
+/// The timeline line of a consultation the owner settled (step 50): its data's `instruction` goes into the step's
+/// waiting session when the step goes on.
+pub const JUDGE_SETTLED_EVENT: &str = "judge_settled";
+
+/// The owner settled the plan's judge's consultation: the owner's final word in the judge's log (never asked again in
+/// the plan) and in the step's facts, and the instruction for the step's session.
+fn settled(
+    db: &Db,
+    b: &Blocker,
+    step: &Step,
+    answer: &str,
+    done: &[String],
+    run_id: Option<&str>,
+) -> Res<()> {
+    let word = format!("{answer} ({})", done.join("; "));
+    super::runjudge::note(
+        db,
+        b.plan_id,
+        run_id,
+        Some(step.id),
+        "owner",
+        &format!("the owner settled \"{}\": {word}", b.need),
+    )?;
+    note(db, step, &format!("The owner's answer: {}: {word}", b.need))?;
+    let instruction = format!(
+        "The owner settled the question the plan's judge brought them (\"{}\"): {word}. This is the owner's final \
+         word: follow it, and go on with the step from here.",
+        b.need
+    );
+    db::timeline_add(
+        db,
+        b.plan_id,
+        run_id,
+        Some(step.id),
+        "owner",
+        JUDGE_SETTLED_EVENT,
+        &format!(
+            "blocker {}: the owner settled the judge's question: {word}",
+            b.id
+        ),
+        &json!({"blocker_id": b.id, "instruction": instruction}),
+    )?;
+    Ok(())
+}
+
+/// The plan's judge's question when the owner asks back about its consultation (step 50).
+pub const JUDGE_CONSULTS: &str = "The owner asks back about the question you brought them in the Inbox. Answer the \
+owner plainly and briefly in \"decided\": the answer is your reply to them (what an option means, what it would \
+break, why you recommend one), with why. Do not settle the question for them: they pick, or give their own answer.";
+
+/// The plan's judge answers the owner's question back about its consultation (raised by the judge). None with no
+/// answer: the chat goes on as before.
+pub fn consult(
+    j: &super::runjudge::Judge,
+    b: &Blocker,
+    step: &Step,
+    said: &str,
+    chat: &str,
+    run_id: Option<&str>,
+) -> Option<String> {
+    let mut evidence = format!("Your consultation in the Inbox:\n{}\n", question(b, step));
+    if !chat.trim().is_empty() {
+        evidence.push_str(&format!("\nThe chat so far:\n{}\n", chat.trim()));
+    }
+    evidence.push_str(&format!("\nThe owner asks:\n{said}\n"));
+    let a = j
+        .ask(
+            run_id,
+            Some(step),
+            "consultation",
+            JUDGE_CONSULTS,
+            &evidence,
+        )
+        .ok()?;
+    Some(match a.verdict {
+        super::runjudge::Verdict::Decided { answer, .. } => answer,
+        super::runjudge::Verdict::AskOwner { problem, .. } => problem,
+        super::runjudge::Verdict::Report { line } => line,
+        super::runjudge::Verdict::SendBack { what, .. } => what,
     })
 }
 

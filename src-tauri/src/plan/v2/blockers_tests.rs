@@ -1507,3 +1507,54 @@ fn the_judges_reading_of_a_reply_is_a_number_a_confirm_or_unclear() {
         assert_eq!(judge_meaning(a, "x").meaning, "unclear", "{a}");
     }
 }
+
+#[test]
+fn the_owners_own_answer_to_the_judges_consultation_is_the_final_word() {
+    let w = world();
+    let s = add_step(&w, "3");
+    let r = Raise {
+        kind: "decision".into(),
+        need: "keep the old orders or start clean".into(),
+        tried: "the brief and the database".into(),
+        detail: json!({"options": ["start clean", "keep them"], "recommended": 1}),
+        by: "judge".into(),
+    };
+    let b = raise(&w.db, &s, Some(RUN), &r).unwrap();
+    set_aside(&w, &s);
+    // 1) start clean (recommended)  2) keep them  3) my own choice
+    let c = choose(
+        &w.db,
+        &w.db,
+        b.id,
+        2,
+        "keep only this year's orders",
+        Some(RUN),
+    )
+    .unwrap();
+    assert!(matches!(c, Reply::Card(_)), "{c:?}");
+    assert!(matches!(
+        confirm(&w.db, &w.db, b.id, Some(RUN)).unwrap(),
+        Reply::Resolved(_)
+    ));
+    let log = crate::plan::v2::runjudge::log(&w.db, w.plan).unwrap();
+    assert!(
+        log.iter()
+            .any(|e| e.kind == "owner" && e.text.contains("keep only this year's orders")),
+        "{log:?}"
+    );
+    let settled = events(&w, JUDGE_SETTLED_EVENT);
+    assert_eq!(settled.len(), 1);
+    assert!(
+        settled[0].data["instruction"]
+            .as_str()
+            .unwrap()
+            .contains("keep only this year's orders"),
+        "{:?}",
+        settled[0].data
+    );
+    // An answer to a blocker the judge did not raise is no consultation.
+    let b2 = grant_blocker(&w, &add_step(&w, "4"));
+    choose(&w.db, &w.db, b2.id, 0, "", Some(RUN)).unwrap();
+    confirm(&w.db, &w.db, b2.id, Some(RUN)).unwrap();
+    assert_eq!(events(&w, JUDGE_SETTLED_EVENT).len(), 1);
+}
