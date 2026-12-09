@@ -1,7 +1,9 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jagnar/app.dart';
+import 'package:jagnar/src/attach.dart';
 import 'package:jagnar/src/chat.dart';
 import 'package:jagnar/src/lock.dart';
 import 'package:jagnar/src/machines.dart';
@@ -206,6 +208,43 @@ void main() {
       await tester.pump();
       expect(core.sent.last.$1, 'agent_interrupt');
       expect(core.sent.last.$2['sessionId'], 's1');
+    });
+
+    testWidgets('picked images and text files go with the message; zip and big files are refused', (tester) async {
+      PickedFile file(String name, List<int> b, {int? size}) =>
+          (name: name, size: size ?? b.length, read: () async => Uint8List.fromList(b));
+      final png = [0x89, 0x50, 0x4e, 0x47];
+      pickFiles = () async => [
+        file('shot.png', png),
+        file('index.php', utf8.encode('<?php echo 1;')),
+        file('site.zip', [0x50, 0x4b]),
+        file('dump.sql', [], size: maxTextBytes + 1),
+      ];
+      final core = await open(tester);
+      await tester.tap(find.byKey(const Key('chat-s1')));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('chat-attach')));
+      await tester.pumpAndSettle();
+      expect(find.text('shot.png'), findsOneWidget);
+      expect(find.text('index.php'), findsOneWidget);
+      final said = tester.widget<Text>(find.byKey(const Key('chat-error'))).data!;
+      expect(said, contains('site.zip is an archive'));
+      expect(said, contains('dump.sql is over 200 KB'));
+
+      // One taken back before sending.
+      await tester.tap(find.descendant(of: find.byKey(const Key('chat-file-1')), matching: find.byTooltip('Remove')));
+      await tester.pumpAndSettle();
+      expect(find.text('index.php'), findsNothing);
+
+      await tester.enterText(find.byKey(const Key('chat-input')), 'What is on this screen?');
+      await tester.tap(find.byKey(const Key('chat-send')));
+      await tester.pumpAndSettle();
+      final files = starts(core).single['files'] as List;
+      expect(files, [
+        {'name': 'shot.png', 'kind': 'image', 'mediaType': 'image/png', 'data': base64Encode(png)},
+      ]);
+      expect(find.text('shot.png'), findsNothing, reason: 'sent: the next message starts empty');
     });
 
     testWidgets('a question for permission is answered from the phone', (tester) async {

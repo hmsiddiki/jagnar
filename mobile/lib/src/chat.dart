@@ -19,6 +19,7 @@ import 'markdown.dart';
 import 'projects.dart' show RoadDot, roadText;
 import 'runs.dart' show costText;
 import 'text_size.dart';
+import 'attach.dart';
 
 /// A chat as the master keeps it.
 class ChatSession {
@@ -504,6 +505,9 @@ class _ChatScreenState extends State<ChatScreen> {
   bool _sending = false;
   String? _error;
 
+  /// Step 55: files going with the next message (picked, or images pasted from the keyboard).
+  final List<Attachment> _files = [];
+
   /// The chat's handover as the master tells it (step 60): offered, under way (with the messages it holds for the
   /// new session), or a starred chat's kept note; null when none.
   Map<String, dynamic>? _handover;
@@ -739,10 +743,12 @@ class _ChatScreenState extends State<ChatScreen> {
         'agent': s?.agent ?? 'claude-code',
         'indexTools': true,
         'browserTools': true,
+        if (_files.isNotEmpty) 'files': [for (final f in _files) f.toJson()],
         'via': 'phone',
       });
       if (!mounted) return;
       _text.clear();
+      setState(_files.clear);
       if (s == null) {
         setState(() => _session = ChatSession.fromJson(started));
         _watch();
@@ -755,6 +761,37 @@ class _ChatScreenState extends State<ChatScreen> {
     } finally {
       if (mounted) setState(() => _sending = false);
     }
+  }
+
+  /// Adds files to the next message; the ones that cannot go are said in plain words.
+  void _take(Iterable<Attached> got) {
+    final refused = [for (final a in got) ?a.refused];
+    setState(() {
+      _files.addAll([for (final a in got) ?a.attachment]);
+      _error = refused.isEmpty ? null : refused.join('\n');
+    });
+  }
+
+  Future<void> _attach() async {
+    try {
+      final picked = await pickFiles();
+      final got = <Attached>[];
+      for (final f in picked) {
+        final early = f.size == null ? null : refusedBySize(f.name, f.size!);
+        got.add(early != null ? (attachment: null, refused: early) : attachmentOf(f.name, await f.read()));
+      }
+      if (mounted && got.isNotEmpty) _take(got);
+    } catch (e) {
+      if (mounted) setState(() => _error = 'The files could not be read: $e');
+    }
+  }
+
+  /// An image put in the message box from the keyboard (Gboard's clipboard or its image picker).
+  void _inserted(KeyboardInsertedContent c) {
+    final data = c.data;
+    if (data == null) return;
+    final name = pastedName(c.uri, c.mimeType, _files.where((f) => f.kind == 'image').length + 1);
+    _take([attachmentOf(name, data, mediaType: c.mimeType)]);
   }
 
   Future<void> _do(String cmd, Map<String, Object?> args) async {
@@ -1127,13 +1164,40 @@ class _ChatScreenState extends State<ChatScreen> {
                     icon: const Icon(Icons.tune, size: 16),
                     label: Text('${modelName(_model)} · ${modeName(_mode)}'),
                   ),
+                  if (_files.isNotEmpty)
+                    Wrap(
+                      spacing: Space.s1,
+                      children: [
+                        for (final (i, f) in _files.indexed)
+                          InputChip(
+                            key: Key('chat-file-$i'),
+                            avatar: Icon(
+                              f.kind == 'image' ? Icons.image_outlined : Icons.description_outlined,
+                              size: 16,
+                            ),
+                            label: Text(f.name, overflow: TextOverflow.ellipsis),
+                            onDeleted: () => setState(() => _files.removeAt(i)),
+                            deleteButtonTooltipMessage: 'Remove',
+                          ),
+                      ],
+                    ),
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
+                      IconButton(
+                        key: const Key('chat-attach'),
+                        tooltip: 'Attach images or text files',
+                        onPressed: _sending ? null : _attach,
+                        icon: const Icon(Icons.attach_file),
+                      ),
                       Expanded(
                         child: TextField(
                           key: const Key('chat-input'),
                           controller: _text,
+                          contentInsertionConfiguration: ContentInsertionConfiguration(
+                            onContentInserted: _inserted,
+                            allowedMimeTypes: const ['image/png', 'image/jpeg', 'image/gif', 'image/webp'],
+                          ),
                           minLines: 1,
                           maxLines: 6,
                           textCapitalization: TextCapitalization.sentences,
