@@ -525,6 +525,8 @@ struct Taking<'a> {
     plan_file: PathBuf,
     steps: Vec<Step>,
     out: Vec<New>,
+    /// The owner asked for this change in the start form's chat: a step that has a check already may get another.
+    owner_asked: bool,
 }
 
 impl Taking<'_> {
@@ -758,6 +760,7 @@ pub fn take(db: &Db, plan_id: i64, known: &Known, answer: &str) -> Result<Form, 
         plan_file: known.root.join(&plan.file),
         steps: open_steps(db, plan_id).map_err(e)?,
         out: Vec::new(),
+        owner_asked: false,
     };
 
     // The steps' own Allowed lines, read by code; what it cannot read the plan agent was shown and proposes.
@@ -979,7 +982,7 @@ fn proposals(t: &mut Taking, raw: &Value) -> Result<(), String> {
             continue;
         };
         let (runnable, eyes) = has_check(db, plan_id, &step).map_err(e)?;
-        if runnable || eyes {
+        if (runnable || eyes) && !t.owner_asked {
             t.not_taken(
                 &what,
                 &format!("step {number} has a check already"),
@@ -1340,6 +1343,7 @@ fn apply(
                 plan_file: known.root.join(&plan.file),
                 steps: open_steps(db, plan_id).map_err(e)?,
                 out: Vec::new(),
+                owner_asked: true,
             };
             proposals(&mut t, &json!({ format!("{kind}s"): [proposal] }))?;
             if t.out.is_empty() {

@@ -606,7 +606,8 @@ pub struct Agents {
     opts: Arc<Mutex<HashMap<String, StartOpts>>>,
 }
 
-type TurnEnd = Arc<Mutex<Option<Arc<dyn Fn(&str) + Send + Sync>>>>;
+/// Called with a session's id and, in the middle of a turn, the model call's line (None: the turn ended).
+type TurnEnd = Arc<Mutex<Option<Arc<dyn Fn(&str, Option<&str>) + Send + Sync>>>>;
 
 /// How a session was started: what its next prompt from the master itself is sent with.
 #[derive(Clone, Debug, Default)]
@@ -2125,8 +2126,9 @@ impl Agents {
         }
     }
 
-    /// `f` is called with a session's id each time one of its turns ends.
-    pub fn on_turn_end(&self, f: impl Fn(&str) + Send + Sync + 'static) {
+    /// `f` is called with a session's id each time one of its turns ends (None), and with each model call's line that
+    /// tells its context size while a turn goes on (Some).
+    pub fn on_turn_end(&self, f: impl Fn(&str, Option<&str>) + Send + Sync + 'static) {
         *self.turn_end.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(f));
     }
 
@@ -2732,6 +2734,11 @@ impl Agents {
                     }
                     _ => {}
                 }
+                let line_for_hook = if kind == "assistant" {
+                    line.clone()
+                } else {
+                    String::new()
+                };
                 send(AgentEvent::Line { line });
                 if let Some((answer, note)) = ruled.take() {
                     let sent = map
@@ -2766,12 +2773,20 @@ impl Agents {
                         session: Box::new(s),
                     });
                 }
-                // Step 59: a turn ended; the master looks at the chat's handover.
+                // Step 59: a turn ended; the master looks at the chat's handover. A model call's size is looked at
+                // too, so one long turn hands over in its middle.
                 if kind == "result"
                     && let Some(f) = turn_end.lock().unwrap_or_else(|e| e.into_inner()).clone()
                 {
                     let id = session_id.clone();
-                    std::thread::spawn(move || f(&id));
+                    std::thread::spawn(move || f(&id, None));
+                } else if kind == "assistant"
+                    && line_for_hook.contains("\"usage\"")
+                    && let Some(f) = turn_end.lock().unwrap_or_else(|e| e.into_inner()).clone()
+                {
+                    let id = session_id.clone();
+                    let l = line_for_hook.clone();
+                    std::thread::spawn(move || f(&id, Some(&l)));
                 }
             }
             // The process ended, and with it any "Allow for this job".

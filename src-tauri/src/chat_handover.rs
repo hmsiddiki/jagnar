@@ -158,6 +158,11 @@ fn user_text(line: &str) -> Option<String> {
 
 /// The note the agent wrote after the request (from its "Handover note" line when there is one). Without one (it did
 /// not answer, or was stopped), the end of the conversation before the request stands in for it.
+/// Whether the agent's words in `after` hold its handover note.
+fn has_note(after: &[String]) -> bool {
+    assistant_texts(after).iter().any(|t| t.contains(NOTE_HEAD))
+}
+
 pub fn note_from(after: &[String], before: &[String]) -> String {
     let all = assistant_texts(after).join("\n\n");
     let note = match all.rfind(NOTE_HEAD) {
@@ -380,6 +385,16 @@ fn in_a_run(db: &Db, id: &str) -> bool {
 /// Hands session `from`'s chat over: asks it for its note now. `note_only`: a starred chat reopened, whose note is
 /// kept for the owner to read unless a message comes first.
 pub fn begin<H: Hub>(hub: &H, db: &Db, from: &str, note_only: bool) -> Result<(), String> {
+    begin_waiting(hub, db, from, note_only, WAIT_SECS.load(Ordering::Relaxed))
+}
+
+fn begin_waiting<H: Hub>(
+    hub: &H,
+    db: &Db,
+    from: &str,
+    note_only: bool,
+    wait_secs: u64,
+) -> Result<(), String> {
     let s = agent::get(db, from)?;
     if agent::newest(db, from) != from {
         return Err("This chat already goes on in a newer session.".into());
@@ -405,7 +420,7 @@ pub fn begin<H: Hub>(hub: &H, db: &Db, from: &str, note_only: bool) -> Result<()
     }
     told(hub, db, from);
     // No answer in time: the agent is stopped and the end of the conversation stands in for its note.
-    let wait = Duration::from_secs(WAIT_SECS.load(Ordering::Relaxed));
+    let wait = Duration::from_secs(wait_secs);
     let (hub, db, from) = (hub.clone(), db.clone(), from.to_string());
     std::thread::spawn(move || {
         std::thread::sleep(wait);
@@ -450,6 +465,7 @@ pub fn finish<H: Hub>(hub: &H, db: &Db, from: &str) {
         )
         .unwrap_or(0);
     if moved > 0 {
+        set_mid_turn(from, false);
         go_on(hub, db, from);
     }
 }
@@ -558,7 +574,11 @@ fn set_stage(db: &Db, from: &str, stage: &str, to: Option<&str>) {
 
 /// A turn of session `id` ended: the note it wrote is taken, or a handover is offered or started when it is due.
 pub fn turn_ended<H: Hub>(hub: &H, db: &Db, id: &str) {
-    if get(db, id).is_some_and(|h| h.stage == "asking") {
+    if let Some(h) = get(db, id).filter(|h| h.stage == "asking") {
+        // Asked in the middle of a turn: that turn's end may come before the agent read the request.
+        if mid_turn(id) && !has_note(&lines(db, id, h.request_at, None)) {
+            return;
+        }
         finish(hub, db, id);
         return;
     }
@@ -584,6 +604,65 @@ pub fn turn_ended<H: Hub>(hub: &H, db: &Db, id: &str) {
         let _ = begin(hub, db, id, false);
     } else {
         hub.tell(id, json!({"from": id, "stage": "offer", "context": size}));
+    }
+}
+
+/// Sessions whose handover request went in while their turn was still going (`grew`): the turn's own end is not the
+/// note's, so only the note (or the timer) finishes them.
+static MID_TURN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// How long an agent asked in the middle of its work has to finish the edit in hand and write its note: longer than at
+/// a turn's end (10 minutes for the usual 3).
+fn mid_turn_wait_secs() -> u64 {
+    WAIT_SECS.load(Ordering::Relaxed).saturating_mul(10) / 3
+}
+
+fn mid_turn(id: &str) -> bool {
+    MID_TURN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|m| m == id)
+}
+
+fn set_mid_turn(id: &str, on: bool) {
+    let mut m = MID_TURN.lock().unwrap_or_else(|e| e.into_inner());
+    m.retain(|x| x != id);
+    if on {
+        m.push(id.to_string());
+    }
+}
+
+/// A model call of session `id` read `line`'s context while its turn still goes on. One long turn (an agent working
+/// by itself for an hour) never reaches `turn_ended`, so with the setting on Auto the handover starts here, as a plan
+/// step's does: the agent is asked for its note in the middle of its work.
+pub fn grew<H: Hub>(hub: &H, db: &Db, id: &str, line: &str) {
+    let size = crate::plan::guidance::context_size(&[line.to_string()]);
+    if size == 0 {
+        return;
+    }
+    let set = setting(db);
+    if set.when != "auto" || set.limit == 0 || size < set.limit {
+        return;
+    }
+    if get(db, id).is_some() || of_chat(db, id).is_some() {
+        return;
+    }
+    let Ok(s) = agent::get(db, id) else { return };
+    if agent::newest(db, id) != id || hub.in_run(id) || in_a_run(db, id) {
+        return;
+    }
+    // A session that took a chat over and has not ended a turn yet: its first size is its start.
+    if s.continues_from.is_some() && not_now_at(db, id) == 0 {
+        not_now(db, id, size.max(1));
+        return;
+    }
+    if !due(size, &set, s.handover_off, not_now_at(db, id)) {
+        return;
+    }
+    set_mid_turn(id, true);
+    // Two model calls can meet here: only the one whose handover is not under way forgets the mark.
+    if begin_waiting(hub, db, id, false, mid_turn_wait_secs()).is_err() && get(db, id).is_none() {
+        set_mid_turn(id, false);
     }
 }
 

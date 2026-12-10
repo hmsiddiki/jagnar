@@ -276,7 +276,10 @@ impl Master {
         let agents = Agents::default();
         {
             let (hub, hdb) = (agents.clone(), db.clone());
-            agents.on_turn_end(move |id| crate::chat_handover::turn_ended(&hub, &hdb, id));
+            agents.on_turn_end(move |id, line| match line {
+                None => crate::chat_handover::turn_ended(&hub, &hdb, id),
+                Some(l) => crate::chat_handover::grew(&hub, &hdb, id, l),
+            });
             let (hub, hdb) = (agents.clone(), db.clone());
             std::thread::spawn(move || crate::chat_handover::resume_all(&hub, &hdb));
         }

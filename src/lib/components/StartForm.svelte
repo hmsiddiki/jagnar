@@ -226,8 +226,7 @@
                 e.preventDefault();
                 void send();
               }
-            }}
-          ></textarea>
+            }}></textarea>
           <button type="button" onclick={send} disabled={chatting || busy || !said.trim()}>
             {chatting ? "Answering…" : "Send"}
           </button>

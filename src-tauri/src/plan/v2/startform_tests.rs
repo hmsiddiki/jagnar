@@ -1176,3 +1176,46 @@ fn a_no_drops_the_held_changes_and_changed_answers_show_after_a_yes() {
     let f4 = propose(&iv(&w), w.plan, &known(&w)).unwrap();
     assert!(f4.chat.is_empty() && f4.held.is_empty());
 }
+
+/// Live 2026-12-10 (the Mac test window): the owner asked in the chat for a check on step 1, agreed to the agent's
+/// wording, and the change was "not taken: step 1 has a check already". A check the owner asks for joins the step's
+/// own; only the plan agent's first proposal keeps to steps without one.
+#[test]
+fn a_check_the_owner_asks_for_joins_a_step_that_has_one() {
+    let w = world();
+    plan(&w);
+    let _ = proposed(&w);
+    let first = json!({
+        "reply": "I can add a check to step 1 that the second file is there. Shall I?",
+        "agreed": "none",
+        "changes": [
+            {"op": "add", "item": "check", "step": "1", "check": "file `2.txt` exists", "why": "the owner asked"}
+        ]
+    });
+    let agreed = json!({"reply": "Added.", "agreed": "yes", "changes": []});
+    let _asked = chat_agent(&w, vec![first.to_string(), agreed.to_string()]);
+    let f1 = chat(
+        &iv(&w),
+        w.plan,
+        &known(&w),
+        "Please also check that 2.txt is made in step 1.",
+    )
+    .unwrap();
+    assert_eq!(f1.held.len(), 1, "{:#?}", f1.chat);
+    let f2 = chat(&iv(&w), w.plan, &known(&w), "Yes, add it.").unwrap();
+    assert!(
+        f2.items
+            .iter()
+            .any(|i| i.kind == "check" && i.words.contains("2.txt")),
+        "{:#?}\n{:#?}",
+        f2.items,
+        f2.chat
+    );
+    assert!(
+        !f2.chat
+            .iter()
+            .any(|c| c.words.contains("has a check already")),
+        "{:#?}",
+        f2.chat
+    );
+}

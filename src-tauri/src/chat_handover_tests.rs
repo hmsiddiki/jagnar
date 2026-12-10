@@ -436,3 +436,104 @@ fn the_masters_start_holds_a_message_for_a_chat_handing_over_and_starts_nothing(
         "nothing was sent into the old session"
     );
 }
+
+/// Live on Windows 2026-12-10: a chat that took over at about 60k worked on in one long turn to 305k with the limit at
+/// 150k, because the handover was looked at only when a turn ended. On Auto it now starts in the middle of the turn,
+/// at the first model call past the limit; the turn's own end (before the agent read the request) does not take its
+/// last words as the note; the note finishes it.
+#[test]
+fn one_long_turn_hands_over_in_its_middle_on_auto() {
+    let (db, _dir) = chat();
+    // Its own id: the mark of a mid-turn request is kept by id across the process.
+    db.conn()
+        .execute_batch("PRAGMA foreign_keys = OFF")
+        .unwrap();
+    for t in ["sessions SET id", "session_events SET session_id"] {
+        db.conn()
+            .execute(&format!("UPDATE {t} = 'long1'"), [])
+            .unwrap();
+    }
+    db.conn().execute_batch("PRAGMA foreign_keys = ON").unwrap();
+    let call = |n: u64| {
+        json!({"type": "assistant", "message": {"content": [], "usage": {"input_tokens": 5, "cache_read_input_tokens": n}}})
+            .to_string()
+    };
+    let hub = Fake::default();
+    // Ask me first: nothing in the middle of a turn (the offer waits for the turn's end).
+    grew(&hub, &db, "long1", &call(200_000));
+    assert!(hub.writes().is_empty() && hub.told.lock().unwrap().is_empty());
+    let mut all = serde_json::Map::new();
+    all.insert(
+        "chatHandover".into(),
+        json!({"when": "auto", "limit": 150_000}),
+    );
+    crate::settings::set_many(&db, &all).unwrap();
+    grew(&hub, &db, "long1", &call(120_000));
+    assert!(hub.writes().is_empty(), "under the limit");
+    hub.runs.lock().unwrap().push("long1".into());
+    grew(&hub, &db, "long1", &call(160_000));
+    assert!(hub.writes().is_empty(), "a run's session is the runner's");
+    hub.runs.lock().unwrap().clear();
+    grew(&hub, &db, "long1", &call(160_000));
+    let w = hub.writes();
+    assert_eq!(w.len(), 1);
+    assert_eq!(w[0].0, "long1");
+    assert!(w[0].1.starts_with(HANDOVER_MARK));
+    assert_eq!(get(&db, "long1").unwrap().stage, "asking");
+    grew(&hub, &db, "long1", &call(170_000));
+    assert_eq!(hub.writes().len(), 1, "asked once");
+    // The turn that was going on ends before the agent read the request: still asking.
+    agent::append_event(
+        &db,
+        "long1",
+        &said("Edited cart.js; the totals are next.").to_string(),
+    );
+    agent::append_event(&db, "long1", &json!({"type": "result"}).to_string());
+    turn_ended(&hub, &db, "long1");
+    assert_eq!(get(&db, "long1").unwrap().stage, "asking");
+    // Its note comes: the chat goes on in a new session from it.
+    agent::append_event(&db, "long1", &said(NOTE).to_string());
+    turn_ended(&hub, &db, "long1");
+    let w = hub.writes();
+    assert_eq!(w.len(), 2, "{w:#?}");
+    assert!(w[1].1.starts_with(RESUME_MARK) && w[1].1.contains(NOTE));
+}
+
+/// A session that took a chat over counts from its first model call in the middle of its first turn too.
+#[test]
+fn a_session_that_took_over_counts_from_its_first_call_in_the_middle_of_a_turn() {
+    let (db, _dir) = chat();
+    db.conn()
+        .execute_batch("PRAGMA foreign_keys = OFF")
+        .unwrap();
+    for t in ["sessions SET id", "session_events SET session_id"] {
+        db.conn()
+            .execute(&format!("UPDATE {t} = 'long2'"), [])
+            .unwrap();
+    }
+    db.conn().execute_batch("PRAGMA foreign_keys = ON").unwrap();
+    db.conn()
+        .execute(
+            "UPDATE sessions SET continues_from = 'older' WHERE id = 'long2'",
+            [],
+        )
+        .unwrap();
+    let mut all = serde_json::Map::new();
+    all.insert(
+        "chatHandover".into(),
+        json!({"when": "auto", "limit": 150_000}),
+    );
+    crate::settings::set_many(&db, &all).unwrap();
+    let call = |n: u64| {
+        json!({"type": "assistant", "message": {"content": [], "usage": {"input_tokens": 5, "cache_read_input_tokens": n}}})
+            .to_string()
+    };
+    let hub = Fake::default();
+    grew(&hub, &db, "long2", &call(160_000));
+    assert!(hub.writes().is_empty(), "its start");
+    assert_eq!(not_now_at(&db, "long2"), 160_005);
+    grew(&hub, &db, "long2", &call(205_000));
+    assert!(hub.writes().is_empty(), "under its start + 50k");
+    grew(&hub, &db, "long2", &call(211_000));
+    assert_eq!(hub.writes().len(), 1);
+}
