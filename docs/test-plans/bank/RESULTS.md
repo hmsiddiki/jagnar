@@ -1,0 +1,41 @@
+# Test bank results
+
+## Round 1, 2026-12-10 (build 0.1.90; Mac test build from main)
+
+| Machine | Plan | Result | Cost | Notes |
+| --- | --- | --- | --- | --- |
+| Zorin | b1 node-shortlinks | 3/3 done, 7 min | $2.61 | budget field said $1 (v2 has no budget check); Opus 5.5 on every step |
+| Mac | b1 node-shortlinks | 3/3 done, 6 min | $1.94 | owner's "add step 4" from the run chat: row written to PLAN.md but never run as a step (F2) |
+| Zorin | b2 py-invoice | 3/3 done | | currency asked once in the start form, but as two "secrets": the agent made the script read the sign from the project's secrets, so the delivered script prints no sign without them (F4) |
+| Mac | b2 py-invoice | form only | | b1's form showed here (F1); the owner's answer in the form chat was agreed, then its two checks were refused and the answer lost (F10); rerun after the fixes |
+| Mac | b3 rust-wordfreq | 2/2 done, 3 min | $4.52 (report $3.08) | agent made the flaky test deterministic; step 2 check failed once, then passed |
+| Zorin | b3 rust-wordfreq | stop + resume worked | | Stop let step 1 finish, run ended "1 done, 1 waiting"; Resume (two clicks: header, then the panel) went on at step 2; the agent removed the flaky assertion (outside the step) and said so |
+| Windows | b1 node-shortlinks | running | | form: nothing to ask |
+
+## Findings
+
+- **F1 (fixed, d10c19f)**: the start form saved one project's prepared form into another project when the owner
+  switched projects while the plan agent answered (b1's temp-folder grant showed up as b2's form).
+- **F2 (fixed, 11af7ab)**: a step the owner adds in the run chat is written into PLAN.md as `[ ]` but never imported or run;
+  the judge said "the plan now has a step 4", the work was done by the plan-end fix without step checks, and the
+  report counted 3 done with nothing left. The owner was not shown the change to agree to.
+- **F3 (question for the owner)**: runner v2 ignores the run panel's "Budget for the run" (only v1 reads it); the
+  panel shows $1 while the run spends $2.61.
+- **F4 (proposal)**: the start form has no kind for a plain owner choice; the currency question came as two "secrets"
+  with password boxes.
+- **F5 (fixed, 7f36b18)**: on Linux the run panel says logins are kept in "Windows' credential store".
+- **F6 (fixed, 7f36b18)**: after signing the start form, "This run" still says the form is not signed until the run starts.
+- **F7 (fixed, 7f36b18)**: the end report's "not proved" list counts claims the runner itself said do not hold the step
+  (about the diff, setup facts): 22 "not proved" on the trivial b1 plan, 11 of them that kind.
+- **F8 (proposal)**: one window follows one plan run at a time; every other project's Run is greyed out meanwhile.
+- **F9 (open)**: the end report's cost is lower than the run's end line (Mac b1 $1.48 vs $1.94; Mac b3 $3.08 vs
+  $4.52): the report counts only the steps.
+- **F10 (fixed, af74b2e)**: checks agreed in the start form's chat were refused when written without backticks; the
+  drops went in anyway and the agent told the owner the checks were added. Now plain commands are taken, and an
+  agreed set that cannot be taken whole changes nothing and says so.
+- **F11 (open)**: on a plan never run before, the first Run click imports the plan and the run panel closes again; a
+  second click opens it (Mac b2, b3).
+- **F12 (open)**: when a run is stopped with steps waiting, its proposed plan changes are marked "no longer needed:
+  the steps it is about are done".
+- **F13 (open)**: cost of small plans: 1-minute Sonnet steps cost $1.3-1.7 each with reviews and judge (Mac b3).
+- **F14 (check)**: Windows b1's form said the system temp folder is "already allowed (inside the project)".
