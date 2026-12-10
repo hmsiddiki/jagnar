@@ -915,6 +915,46 @@ pub fn run_alone(
     st
 }
 
+/// A job a plan run's agent sends (lanes plan step 11a): the small model does the clicking, the agent gets text back.
+/// Nobody is asked here (the job is unattended): a question the loop would put to the owner ends the job and comes
+/// back as the answer, for the calling agent to settle; no picture goes to the agent.
+#[allow(clippy::too_many_arguments)]
+pub fn do_for_agent(
+    data: &Path,
+    job: &str,
+    language: &str,
+    thinker: &Thinker,
+    hands: &Hands,
+    sign_ins: Vec<String>,
+    also_stop: Box<dyn Fn() -> bool + Send + Sync>,
+) -> String {
+    let end = run_alone(data, job, language, thinker, hands, None, sign_ins, also_stop);
+    agent_text(&end)
+}
+
+/// How a job's end reads to the calling agent: its state, what it said, a question if one was left, what it did.
+pub fn agent_text(end: &Value) -> String {
+    let say = end["say"].as_str().unwrap_or("").trim();
+    let asking = end["asking"].as_str().unwrap_or("").trim();
+    let mut out = match end["state"].as_str().unwrap_or("") {
+        "done" => format!("DONE: {say}"),
+        "stopped" => format!("STOPPED: {say}"),
+        _ if !asking.is_empty() => format!(
+            "QUESTION (nothing was done after it; answer it in a new job): {asking}\n{say}"
+        ),
+        _ => format!("STUCK: {say}"),
+    };
+    let story: Vec<&str> = end["story"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|s| s.as_str()).collect())
+        .unwrap_or_default();
+    if !story.is_empty() {
+        out.push_str("\n\nWhat it did:\n");
+        out.push_str(&story.join("\n"));
+    }
+    out
+}
+
 /// Stops the running job (the owner said stop). Gives whether one was running.
 pub fn stop() -> bool {
     match current().lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
@@ -2315,6 +2355,64 @@ mod skill_runs {
         let (end, acts) = run(&[ask], None, true);
         assert_eq!(end["state"], "stopped");
         assert!(acts.is_empty());
+    }
+
+    /// Lanes plan step 11a: what a plan run's agent gets back from a job is text only.
+    #[test]
+    fn a_job_for_an_agent_comes_back_as_text() {
+        let run = |answers: Vec<String>| {
+            let seen = serde_json::to_value(look(vec![part("Send list", "button", false, false)]))
+                .unwrap();
+            let hands = Hands {
+                screen: Box::new(move |op, _| {
+                    if op == "see" {
+                        Ok(seen.clone())
+                    } else {
+                        Ok(Value::Null)
+                    }
+                }),
+                speak: Box::new(|_, _| {}),
+                tell: Box::new(|_| {}),
+                admin_on: Box::new(|| Ok(Value::Null)),
+                ended: Box::new(|_| {}),
+            };
+            let thinker = Thinker::Scripted {
+                answers: Arc::new(Mutex::new(answers)),
+                prompts: Arc::new(Mutex::new(Vec::new())),
+            };
+            do_for_agent(
+                &std::env::temp_dir(),
+                "open the list",
+                "",
+                &thinker,
+                &hands,
+                vec![],
+                Box::new(|| false),
+            )
+        };
+        // A job ends done with a text answer and what it did.
+        let text = run(vec![
+            r#"{"say":"Opening.","act":{"act":"click","part":0}}"#.into(),
+            r#"{"say":"The list shows 3 items.","done":true}"#.into(),
+        ]);
+        assert!(text.starts_with("DONE: The list shows 3 items."), "{text}");
+        assert!(text.contains("What it did:"), "{text}");
+        // A question from the loop comes back as the answer; nothing was clicked.
+        let text = run(vec![
+            r#"{"say":"Send the list?","ask":true,"why":"send","act":{"act":"click","part":0}}"#
+                .into(),
+        ]);
+        assert!(
+            text.starts_with("QUESTION (nothing was done after it; answer it in a new job): Send the list?"),
+            "{text}"
+        );
+        // MAX_STEPS stops a stuck job.
+        let text = run(
+            (0..MAX_STEPS + 5)
+                .map(|_| r#"{"say":"","act":{"act":"click","part":0}}"#.to_string())
+                .collect(),
+        );
+        assert!(text.starts_with("STUCK: I stopped after 40 steps"), "{text}");
     }
 
     // One test: jobs are one at a time (a new one stops the one before), so they run in order here.

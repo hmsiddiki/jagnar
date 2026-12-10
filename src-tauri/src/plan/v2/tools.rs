@@ -124,6 +124,68 @@ pub trait DocsSource {
     fn lookup(&self, library: &str, topic: &str) -> Result<(String, String), String>;
 }
 
+/// Who does a screen or browser job for a step agent (lanes plan step 11a): the screen loop with a small model.
+pub trait ScreenDoer {
+    /// Does the job (`browser`: in Jagnar's own headless browser, else on the screen) and gives its answer as text.
+    fn run(&self, browser: bool, job: &str) -> Result<String, String>;
+}
+
+/// The screen loop (`screen_loop.rs`) with the owner's chosen screen reader, or a small model when none is chosen.
+pub struct LoopDoer {
+    pub db: Db,
+    pub master: Option<PathBuf>,
+    pub plan_id: i64,
+}
+
+impl ScreenDoer for LoopDoer {
+    fn run(&self, browser: bool, job: &str) -> Result<String, String> {
+        use crate::screen_loop as sl;
+        let data = self.master.clone().ok_or("No data folder for the screen loop.")?;
+        let voice = crate::voice::settings_of(&crate::settings::get_all(&self.db).unwrap_or_default());
+        let choice = voice["screen_reader"].as_str().unwrap_or("");
+        let args = if let Some(m) = choice.strip_prefix("local:") {
+            json!({"via": "local", "model": m})
+        } else if let Some(m) = choice.strip_prefix("claude:") {
+            json!({"via": "claude", "model": m})
+        } else {
+            json!({"via": "claude", "model": SMALL_MODEL})
+        };
+        let thinker = sl::Thinker::from_args(&args)?;
+        let screen: sl::ScreenFn = if browser {
+            crate::browser_hands::screen(crate::browser_hands::profile_for(
+                &data,
+                &format!("run-{}", self.plan_id),
+            ))
+        } else {
+            Box::new(crate::screen::run)
+        };
+        let hands = sl::Hands {
+            screen,
+            speak: Box::new(|_, _| {}),
+            tell: Box::new(|_| {}),
+            admin_on: Box::new(|| Err("A run does not turn on administrator windows.".into())),
+            ended: Box::new(|_| {}),
+        };
+        let sign_ins: Vec<String> = crate::skills::logins()
+            .iter()
+            .filter_map(|l| l["site"].as_str().map(str::to_string))
+            .collect();
+        let language = voice["speak_lang"].as_str().unwrap_or("");
+        Ok(sl::do_for_agent(
+            &data,
+            job,
+            language,
+            &thinker,
+            &hands,
+            sign_ins,
+            Box::new(|| false),
+        ))
+    }
+}
+
+/// The model a screen or browser job uses when the owner chose none.
+const SMALL_MODEL: &str = "haiku";
+
 /// Context7's public service first; the owner's web search (through the master) when that has nothing.
 pub struct Docs {
     pub master: Option<PathBuf>,
@@ -198,6 +260,8 @@ pub struct RunTools {
     /// The project's secrets, given to checks and never shown.
     pub vars: Vec<(String, String)>,
     docs: Box<dyn DocsSource>,
+    /// Lanes plan step 11a: who does `screen_do` and `browser_do` jobs.
+    screen: Box<dyn ScreenDoer>,
     /// Lanes plan step 5: the number of the step's piece this session does (None: the step's own session). A piece
     /// session has its own short list of tools (`PIECE_TOOLS`), with `piece_done` to end it.
     piece: Option<i64>,
@@ -214,6 +278,8 @@ pub const PIECE_TOOLS: &[&str] = &[
     "check_run",
     "grant_request",
     "docs_lookup",
+    "screen_do",
+    "browser_do",
 ];
 
 fn s(args: &Value, k: &str) -> String {
@@ -238,7 +304,7 @@ impl RunTools {
     pub fn new(db: Db, root: &Path, run_id: &str, step_id: i64, session_id: &str) -> Res<RunTools> {
         let step = db::step_get(&db, step_id)?;
         Ok(RunTools {
-            db,
+            db: db.clone(),
             root: root.to_path_buf(),
             plan_id: step.plan_id,
             run_id: run_id.to_string(),
@@ -246,12 +312,22 @@ impl RunTools {
             session_id: session_id.to_string(),
             vars: Vec::new(),
             docs: Box::new(Docs { master: None }),
+            screen: Box::new(LoopDoer {
+                db: db.clone(),
+                master: None,
+                plan_id: step.plan_id,
+            }),
             piece: None,
         })
     }
 
     pub fn with_docs(mut self, docs: Box<dyn DocsSource>) -> RunTools {
         self.docs = docs;
+        self
+    }
+
+    pub fn with_screen(mut self, screen: Box<dyn ScreenDoer>) -> RunTools {
+        self.screen = screen;
         self
     }
 
@@ -904,6 +980,18 @@ impl RunTools {
         Ok("Handover kept. The next session starts from it.".into())
     }
 
+    /// `screen_do` / `browser_do` (lanes plan step 11a): a small model does the job; the agent gets text.
+    fn screen_do(&self, browser: bool, args: &Value) -> Result<String, String> {
+        let job = s(args, "job");
+        if job.is_empty() {
+            return Err("Say what to do (job), in plain words.".into());
+        }
+        let text = self.screen.run(browser, &job)?;
+        let name = if browser { "browser_do" } else { "screen_do" };
+        self.event("agent", name, &checks::tail(&job, 200), json!({}))?;
+        Ok(text)
+    }
+
     fn docs_lookup(&self, args: &Value) -> Result<String, String> {
         let library = s(args, "library");
         if library.is_empty() {
@@ -967,6 +1055,8 @@ impl RunTools {
             "ask_judge" => self.ask_judge(args),
             "handover_write" => self.handover_write(args),
             "docs_lookup" => self.docs_lookup(args),
+            "screen_do" => self.screen_do(false, args),
+            "browser_do" => self.screen_do(true, args),
             "piece_done" => Err("piece_done is only for a piece's session.".into()),
             other => Err(format!("No tool {other}.")),
         }
@@ -1167,6 +1257,18 @@ pub fn definitions() -> Value {
             &["goal_check", "next_action"]
         ),
         tool(
+            "screen_do",
+            "Have a small model do a job on the owner's screen (windows, apps, anything outside the browser) with the mouse and keyboard, and tell you in text what it did and saw. Say the job in plain words, with what you want to know. You get no picture. If the job needs the owner's yes, it stops and the answer holds the question.",
+            json!({"job": str_prop("What to do and what to report back, in plain words")}),
+            &["job"],
+        ),
+        tool(
+            "browser_do",
+            "Have a small model do a job in Jagnar's own browser (open a page, click, fill a form, read what is there) and tell you in text what it did and saw. Say the job in plain words, with what you want to know. You get no picture. If the job needs the owner's yes, it stops and the answer holds the question.",
+            json!({"job": str_prop("What to do and what to report back, in plain words")}),
+            &["job"],
+        ),
+        tool(
             "docs_lookup",
             "Current documentation for a library or API. Check a library's current API before using it.",
             json!({"library": str_prop("The library or API"), "topic": str_prop("The part of it")}),
@@ -1289,7 +1391,12 @@ pub fn serve_from_args(args: &[String]) -> Result<(), String> {
     let master = Path::new(&db_file).parent().map(Path::to_path_buf);
     let mut tools = RunTools::new(db, &root, &run, step, &session)
         .map_err(|e| format!("step {step} is not in the database {db_file}: {e}"))?
-        .with_docs(Box::new(Docs { master }));
+        .with_docs(Box::new(Docs { master: master.clone() }));
+    tools.screen = Box::new(LoopDoer {
+        db: tools.db.clone(),
+        master,
+        plan_id: tools.plan_id,
+    });
     if let Some(n) = at("--piece").and_then(|s| s.parse().ok()) {
         tools = tools.for_piece(n);
     }
@@ -1311,6 +1418,16 @@ mod tests {
             Ok((
                 "fake docs".into(),
                 format!("{library} {topic}: use open_v2(path) since 2.0\nmore lines"),
+            ))
+        }
+    }
+
+    struct FakeScreen;
+    impl ScreenDoer for FakeScreen {
+        fn run(&self, browser: bool, job: &str) -> Result<String, String> {
+            Ok(format!(
+                "DONE: {} did {job}",
+                if browser { "browser" } else { "screen" }
             ))
         }
     }
@@ -1355,7 +1472,8 @@ mod tests {
         .unwrap();
         let tools = RunTools::new(db.clone(), dir.path(), "run1", s.id, "sess1")
             .unwrap()
-            .with_docs(Box::new(FakeDocs));
+            .with_docs(Box::new(FakeDocs))
+            .with_screen(Box::new(FakeScreen));
         Setup {
             db,
             dir,
@@ -1385,7 +1503,7 @@ mod tests {
     }
 
     #[test]
-    fn lists_the_fifteen_tools() {
+    fn lists_the_run_tools() {
         let mut st = setup();
         let r = answer(
             &mut st.tools,
@@ -1415,6 +1533,8 @@ mod tests {
                 "ask_judge",
                 "diagnosis_write",
                 "handover_write",
+                "screen_do",
+                "browser_do",
                 "docs_lookup"
             ]
         );
@@ -1655,6 +1775,31 @@ mod tests {
         let (sess, body) = db::handover_latest(&st.db, st.step_id).unwrap().unwrap();
         assert_eq!(sess, "sess1");
         assert_eq!(body["traps"], "port 8080 is old");
+    }
+
+    #[test]
+    fn screen_and_browser_jobs_give_text_back_and_are_noted() {
+        let mut st = setup();
+        let (t, e) = call(&mut st.tools, "browser_do", json!({"job": "read the title"}));
+        assert!(!e && t == "DONE: browser did read the title", "{t}");
+        let (t, e) = call(&mut st.tools, "screen_do", json!({"job": "open Notes"}));
+        assert!(!e && t == "DONE: screen did open Notes", "{t}");
+        let (t, e) = call(&mut st.tools, "screen_do", json!({}));
+        assert!(e && t.contains("Say what to do"), "{t}");
+        let names: Vec<String> = definitions()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["name"].as_str().unwrap().to_string())
+            .collect();
+        assert!(names.contains(&"screen_do".into()) && names.contains(&"browser_do".into()));
+        let piece: Vec<String> = piece_definitions()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["name"].as_str().unwrap().to_string())
+            .collect();
+        assert!(piece.contains(&"browser_do".into()));
     }
 
     #[test]

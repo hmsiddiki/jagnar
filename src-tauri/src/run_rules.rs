@@ -11,6 +11,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Component, Path, PathBuf};
 
+/// The tools that act on the owner's screen: never a plan run's own call, judged like any unlisted tool (`screen_act`
+/// in a chat, `screen_do` of a step's agent, lanes plan step 11a). `browser_do` works in Jagnar's own browser and goes
+/// with the browser tools.
+pub fn screen_tool(tool: &str) -> bool {
+    tool == "mcp__jagnar__screen_act" || tool == "mcp__jagnar-run__screen_do"
+}
+
 /// The project's run rules, as the user set them on the card before the run (or under its Details).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -368,7 +375,7 @@ impl Policy {
         }
         // Acting on the user's screen is never a plan run's own call: it is judged like any unlisted tool.
         if READ_TOOLS.contains(&tool)
-            || (tool.starts_with("mcp__jagnar") && tool != "mcp__jagnar__screen_act")
+            || (tool.starts_with("mcp__jagnar") && !screen_tool(tool))
         {
             return Verdict::Allow;
         }
@@ -1436,6 +1443,14 @@ curl -s -c $J -b $J -o /dev/null -w "login %{http_code}\n" --data-urlencode "use
         assert_eq!(
             p.decide("mcp__jagnar__screen_act", &json!({})),
             Verdict::Unlisted
+        );
+        assert_eq!(
+            p.decide("mcp__jagnar-run__screen_do", &json!({})),
+            Verdict::Unlisted
+        );
+        assert_eq!(
+            p.decide("mcp__jagnar-run__browser_do", &json!({})),
+            Verdict::Allow
         );
         assert_eq!(p.decide("mcp__other__thing", &json!({})), Verdict::Unlisted);
     }

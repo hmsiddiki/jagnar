@@ -305,7 +305,7 @@ impl Gate {
                 }
                 Decision::Allow("reading".into())
             }
-            t if t.starts_with("mcp__jagnar") && t != "mcp__jagnar__screen_act" => {
+            t if t.starts_with("mcp__jagnar") && !crate::run_rules::screen_tool(t) => {
                 Decision::Allow("runner tool".into())
             }
             t => self.need_or_grant(

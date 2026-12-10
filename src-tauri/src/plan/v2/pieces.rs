@@ -58,7 +58,9 @@ pub fn size_rule() -> String {
 
 /// Told to every step's and piece's session: text first, a picture only when text cannot answer.
 pub const TEXT_FIRST_RULE: &str = "Read a page or the screen as text first (browser_read, browser_fields, the text \
-describe gives); take a screenshot only when the text cannot answer the question.";
+describe gives); take a screenshot only when the text cannot answer the question. For work on a page or the \
+screen (clicking, filling forms, looking something up), send the job in plain words to browser_do or screen_do: a \
+small model does it and you get text back, never a picture.";
 
 /// The model each piece is suggested (a suggestion only; the owner's settings decide).
 pub const MODEL_RULE: &str = "Suggest a model for each piece: a small one for docs and small edits, a mid one for \
