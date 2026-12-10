@@ -672,6 +672,8 @@ impl RunEnv for CoreEnv<'_> {
         if let Some(title) = &req.title {
             let _ = crate::agent::rename(&self.db, &started.id, title);
         }
+        // Followed by this turn until it ends: idle to the chat is not idle to the run (F28).
+        self.agents.hold(&started.id, true);
         // Requests that came before the session's id was known are answered now too.
         if policy.is_some() {
             self.agents
@@ -774,6 +776,7 @@ impl RunEnv for CoreEnv<'_> {
                 AgentEvent::Error { .. } | AgentEvent::Handover { .. } => {}
             }
         }
+        self.agents.hold(&end.session_id, false);
         // The turn is over: the user answers this session's requests again (the next run turn sets the rules anew).
         if req.ruled {
             self.agents.set_policy(&self.db, &end.session_id, None);

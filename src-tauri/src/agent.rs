@@ -7,7 +7,7 @@ use crate::store::{Db, now};
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -604,6 +604,9 @@ pub struct Agents {
     turn_end: TurnEnd,
     /// How each session was last started (step 59: the handover writes into it, and starts its next, the same way).
     opts: Arc<Mutex<HashMap<String, StartOpts>>>,
+    /// Sessions a plan run's turn follows right now: idle to the chat, but the turn may still wait for them (the
+    /// agent's background command), so the idle closing leaves them alone (F28, Windows b8 2026-12-10).
+    held: Arc<Mutex<HashSet<String>>>,
 }
 
 /// Called with a session's id and, in the middle of a turn, the model call's line (None: the turn ended).
@@ -3170,8 +3173,12 @@ impl Agents {
             .keys()
             .cloned()
             .collect();
+        let held = self.held.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let mut closed = 0;
         for id in ids {
+            if held.contains(&id) {
+                continue;
+            }
             if let Ok(s) = get(db, &id)
                 && s.status == "idle"
                 && now() - s.updated_at > secs
@@ -3181,6 +3188,16 @@ impl Agents {
             }
         }
         closed
+    }
+
+    /// A plan run's turn follows the session (true) or no longer does (false): see `held`.
+    pub fn hold(&self, session_id: &str, on: bool) {
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        if on {
+            held.insert(session_id.to_string());
+        } else {
+            held.remove(session_id);
+        }
     }
 
     pub fn stop(&self, session_id: &str) {
@@ -4083,6 +4100,7 @@ mod tests {
             ("old", "idle", old),
             ("new", "idle", now()),
             ("busy", "running", old),
+            ("held", "idle", old),
         ] {
             db.conn()
                 .execute(
@@ -4093,7 +4111,7 @@ mod tests {
                 .unwrap();
         }
         let agents = Agents::default();
-        for id in ["old", "new", "busy"] {
+        for id in ["old", "new", "busy", "held"] {
             let mut cmd = if cfg!(windows) {
                 let mut c = Command::new("cmd");
                 c.args(["/c", "ping -n 30 127.0.0.1 >NUL"]);
@@ -4117,10 +4135,14 @@ mod tests {
                 },
             );
         }
+        // A plan run's turn still follows "held" (it waits for the agent's background command): never closed (F28).
+        agents.hold("held", true);
         assert_eq!(agents.close_idle(&db, IDLE_CLOSE_SECS), 1);
         let mut left: Vec<String> = agents.map.lock().unwrap().keys().cloned().collect();
         left.sort();
-        assert_eq!(left, vec!["busy", "new"]);
+        assert_eq!(left, vec!["busy", "held", "new"]);
+        agents.hold("held", false);
+        assert_eq!(agents.close_idle(&db, IDLE_CLOSE_SECS), 1);
         // The closed chat stays a chat: its next message opens it again.
         assert_eq!(get(&db, "old").unwrap().status, "idle");
         for id in ["new", "busy"] {

@@ -14,6 +14,10 @@ use crate::store::Db;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
+/// How the answer to a step_ready the runner took starts: a turn that saw it no longer waits for the agent's background
+/// commands, as the step is with the runner now (F28).
+pub const READY_TAKEN: &str = "The runner checks the step now:";
+
 pub const SERVER_NAME: &str = "jagnar-run";
 
 const INSTRUCTIONS: &str = "The runner's tools for this plan step. Start with step_get: the brief, the step's \
@@ -291,10 +295,11 @@ impl RunTools {
             &summary,
             json!({"claims": given, "session_id": self.session_id}),
         )?;
-        let mut answer = "The runner checks the step now: its checks, the red proof, static checks and the secret \
-                          scan, the whole project's tests, then each claim's proof (it runs them itself). Stop here; \
-                          any failure comes back to this session with what failed."
-            .to_string();
+        let mut answer = format!(
+            "{READY_TAKEN} its checks, the red proof, static checks and the secret scan, the whole project's tests, \
+             then each claim's proof (it runs them itself). Stop here; any failure comes back to this session with what \
+             failed."
+        );
         if !unproved.is_empty() {
             answer.push_str(&format!(
                 " These claims have no proof: {}. A claim the runner can check is not done without one; a claim only a \

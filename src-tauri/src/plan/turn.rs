@@ -586,6 +586,9 @@ pub fn turn(
     let mut background = 0usize;
     let mut background_since: Option<i64> = None;
     let mut background_given_up = false;
+    // Runner v2: the agent's step_ready was taken in this turn. The step is with the runner then, and a command the
+    // agent left running (one its CLI put in the background by itself) no longer holds the turn (F28, b8 2026-12-10).
+    let mut ready_taken = false;
     let mut last_limit_check = env.now_ms();
     let mut cost_seen = 0.0f64;
     let mut exited = false;
@@ -617,6 +620,13 @@ pub fn turn(
             && let Some(n) = background_tasks(line)
         {
             background = n;
+        }
+        if watch.plan_view
+            && let Some(AgentEvent::Line { line }) = event
+            && line.contains("\"tool_result\"")
+            && line.contains(crate::plan::v2::tools::READY_TAKEN)
+        {
+            ready_taken = true;
         }
         match stop {
             Some(StopAsk::Now) => return Flow::Stop,
@@ -853,6 +863,7 @@ pub fn turn(
                 if st == "idle"
                     && background > 0
                     && !background_given_up
+                    && !ready_taken
                     && !step_ticked(env, watch)
                     && !watch.pause_now
                     && watch.handover == 0

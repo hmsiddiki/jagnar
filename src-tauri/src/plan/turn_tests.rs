@@ -629,6 +629,46 @@ fn a_ticked_step_is_not_held_for_a_background_command_left_behind() {
 }
 
 #[test]
+fn a_v2_step_whose_ready_was_taken_is_not_held_for_a_background_command_left_behind() {
+    // F28 (Windows b8 2026-12-10): the CLI put a slow `find` in the background, the runner took the agent's step_ready
+    // and the agent ended its turn; the turn was held for the command until the master closed the idle agent, and
+    // step 1 was set aside as a failed session.
+    let ready = json!({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result",
+        "tool_use_id": "t1", "content": format!("{} its checks ... Stop here.", crate::plan::v2::tools::READY_TAKEN)}]}})
+    .to_string();
+    let env = FakeEnv::new();
+    env.set_agent(move |_| AgentReply {
+        lines: vec![background(1), ready.clone()],
+        result: Some("Step 1 is ready for the runner's check.".into()),
+        ..Default::default()
+    });
+    let c = Controls::default();
+    let mut w = watch(&env);
+    w.plan_view = true;
+    let started = env.now_ms();
+    let end = run(&env, &c, &mut w, &ask(""));
+    assert!(
+        env.now_ms() - started < 60_000,
+        "held {} ms",
+        env.now_ms() - started
+    );
+    assert!(env.sent().is_empty(), "{:?}", env.sent());
+    assert_eq!(env.prompts().len(), 1);
+    assert!(end.idle);
+    // No ready taken: still held for it, as before (z4).
+    env.set_agent(|_| AgentReply {
+        lines: vec![background(1)],
+        result: Some("working".into()),
+        ..Default::default()
+    });
+    let mut w = watch(&env);
+    w.plan_view = true;
+    let started = env.now_ms();
+    run(&env, &c, &mut w, &ask(""));
+    assert!(env.now_ms() - started >= BACKGROUND_WAIT_MS);
+}
+
+#[test]
 fn the_window_hears_when_the_tests_and_the_test_build_start_and_end() {
     let c = Controls::default();
     let heard = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
