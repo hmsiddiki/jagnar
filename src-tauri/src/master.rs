@@ -6076,14 +6076,20 @@ mod tests {
         // The old connection's end comes now: nothing changes.
         assert_eq!(terms.orphan(&id, old), None);
         while rx2.try_recv().is_ok() {}
-        terms.write(&id, "echo late-end-check\r\n").unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
+        // Typed again every few seconds until it shows: a shell still starting may drop what is typed before its
+        // prompt (PowerShell 7 on the Windows CI runner), and a slow start must not read as no output.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut typed: Option<Instant> = None;
         let mut seen = String::new();
         while !seen.contains("late-end-check") {
             assert!(
                 Instant::now() < deadline,
                 "the new connection got no output: {seen}"
             );
+            if typed.is_none_or(|t| t.elapsed() > Duration::from_secs(3)) {
+                terms.write(&id, "echo late-end-check\r").unwrap();
+                typed = Some(Instant::now());
+            }
             if let Ok(terminal::TermEvent::Data { data }) =
                 rx2.recv_timeout(Duration::from_millis(200))
             {

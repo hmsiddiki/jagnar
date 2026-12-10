@@ -2299,10 +2299,12 @@ mod tests {
         g.run_id = run.clone();
         let id = format!("s-{run}");
         gate_session(&id, g, None);
+        // As a Bash command names them: with forward slashes (in Git Bash on Windows a backslash is an escape).
+        let slash = |p: std::path::PathBuf| p.display().to_string().replace('\\', "/");
         let cmd = format!(
             "echo after > {} && echo new > {}",
-            out.join("conf.ini").display(),
-            out.join("new.txt").display()
+            slash(out.join("conf.ini")),
+            slash(out.join("new.txt"))
         );
         let d = session_decide(&id, "Bash", &serde_json::json!({ "command": cmd })).unwrap();
         assert!(d.allowed(), "{d:?}");

@@ -2123,6 +2123,8 @@ mod tests {
             l.contains(&format!("process {}", std::process::id())),
             "{l}"
         );
-        assert!(l.contains("Program /"), "{l}");
+        // The program's full path (a Windows path starts with a drive letter, not "/").
+        let program = std::env::current_exe().unwrap().display().to_string();
+        assert!(l.contains(&format!("Program {program},")), "{l}");
     }
 }
