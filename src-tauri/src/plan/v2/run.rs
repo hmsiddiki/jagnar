@@ -15,6 +15,7 @@
 //! (off by default); v1 (`plan/run.rs`) stays the default path until the switch-over.
 
 use super::checks::{self, Env, PageReader};
+use super::copysite;
 use super::db::{self, Res, Status, Step};
 use super::handover::{self, outcome_words};
 use super::interview::Interviewer;
@@ -385,6 +386,8 @@ pub struct Runner<'a> {
     pub controls: &'a Controls,
     /// The headless test browser for `page` checks (None: page checks fail with "no test browser here").
     pub page: Option<Box<dyn PageReader + Send>>,
+    /// A copy-first run's check addresses moved to the copy, and its servers for the copy (`copysite.rs`).
+    copy_site: Option<copysite::CopySite>,
     plan_file: String,
     skipped: HashSet<i64>,
     /// Steps the run skipped for a waiting plan change (step and change), said once each.
@@ -455,6 +458,7 @@ impl<'a> Runner<'a> {
             env,
             controls,
             page: None,
+            copy_site: None,
             plan_file: plan.file,
             skipped: HashSet::new(),
             held: HashSet::new(),
@@ -501,6 +505,11 @@ impl<'a> Runner<'a> {
         let mut e = Env::new(&self.cfg.root);
         e.vars = self.cfg.vars.clone();
         e.timeout = self.cfg.timeout;
+        e.urls = self
+            .copy_site
+            .as_ref()
+            .map(|c| c.moves())
+            .unwrap_or_default();
         (e, self.page.take())
     }
 
@@ -692,6 +701,7 @@ impl<'a> Runner<'a> {
         self.report.message = ended.map(|(_, m)| m).unwrap_or_default();
         self.report.cost_usd = self.run_cost()? + end_cost;
         self.report.decisions = decisions(&self.db, self.plan_id, &self.cfg.run_id)?;
+        self.stop_copy_site()?;
         let reason = format!(
             "{} done, {} set aside, {} waiting, ${:.4} spent",
             self.report.done.len(),
@@ -1137,6 +1147,7 @@ impl<'a> Runner<'a> {
         if db::checks(&self.db, self.plan_id, None)?.is_empty() {
             return Ok(None);
         }
+        self.find_copy_site(None)?;
         let (mut env, mut page) = self.check_env();
         env.page = page.as_deref_mut().map(|p| p as &mut dyn PageReader);
         let ran = checks::run_all(
@@ -1485,6 +1496,9 @@ impl<'a> Runner<'a> {
         chat: Option<ChatStart>,
         forward: &mut dyn FnMut(&AgentEvent),
     ) -> Res<Worked> {
+        // The copy's addresses are found before the servers are listed, so the runner's own server for the copy is
+        // not taken for one the step left running.
+        self.find_copy_site(Some(step))?;
         let listening = self.env.servers_listening();
         let r = self.work_inner(step, chat, forward);
         // A run that waits (for the owner, a reset or the provider) holds no agent: the step's session is closed when
@@ -1498,6 +1512,69 @@ impl<'a> Runner<'a> {
             self.stop_left_servers(step, &listening)?;
         }
         r
+    }
+
+    /// A copy-first run (F18, Zorin 2026-12-10): the url and page checks of the step (or the plan's own with `None`)
+    /// that name the original project's site are moved to where the copy is served. Each address moved and each
+    /// server started for the copy is one timeline line; the step's packet reads them (`handover::packet`). A run not
+    /// on a copy moves nothing.
+    fn find_copy_site(&mut self, step: Option<&Step>) -> Res<()> {
+        let Some(real) = self.cfg.real_root.clone() else {
+            return Ok(());
+        };
+        if real == self.cfg.root {
+            return Ok(());
+        }
+        let urls: Vec<String> = db::checks(&self.db, self.plan_id, step.map(|s| s.id))?
+            .iter()
+            .filter(|c| matches!(c.kind.as_str(), "url" | "page"))
+            .filter_map(|c| c.spec["url"].as_str().map(str::to_string))
+            .collect();
+        if urls.is_empty() {
+            return Ok(());
+        }
+        let site = self
+            .copy_site
+            .get_or_insert_with(|| copysite::CopySite::new(&real, &self.cfg.root));
+        let found = site.find(&urls, self.env);
+        for m in found {
+            if let Some((port, dir)) = &m.served {
+                self.line(
+                    step.map(|s| s.id),
+                    copysite::SERVER_STARTED_EVENT,
+                    &format!(
+                        "serving the copy's {} on port {port} for this run's url checks",
+                        dir.display()
+                    ),
+                    json!({"port": port, "dir": dir}),
+                )?;
+            }
+            self.line(
+                step.map(|s| s.id),
+                copysite::EVENT,
+                &m.why,
+                json!({"from": m.from, "to": m.to, "note": copysite::note(&m.from, &m.to)}),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// The runner's servers for a copy-first run's copy are stopped when the run ends, each with a timeline line.
+    fn stop_copy_site(&mut self) -> Res<()> {
+        let ports = self
+            .copy_site
+            .as_mut()
+            .map(|c| c.stop())
+            .unwrap_or_default();
+        for port in ports {
+            self.line(
+                None,
+                copysite::SERVER_STOPPED_EVENT,
+                &format!("stopped the copy's server on port {port}: the run ended"),
+                json!({"port": port}),
+            )?;
+        }
+        Ok(())
     }
 
     /// Step 64: the test servers the step started and left running are stopped when it ends (a pause keeps them), so

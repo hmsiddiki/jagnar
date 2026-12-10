@@ -88,6 +88,8 @@ pub struct Env<'a> {
     pub vars: Vec<(String, String)>,
     pub timeout: Duration,
     pub page: Option<&'a mut dyn PageReader>,
+    /// Copy-first runs: check addresses under the first of each pair go under the second (`copysite.rs`).
+    pub urls: Vec<(String, String)>,
 }
 
 impl<'a> Env<'a> {
@@ -97,7 +99,20 @@ impl<'a> Env<'a> {
             vars: Vec::new(),
             timeout: Duration::from_secs(30 * 60),
             page: None,
+            urls: Vec::new(),
         }
+    }
+
+    /// A url or page check's spec with its address moved to the run's copy (None: nothing to move).
+    fn moved(&self, kind: &str, spec: &Value) -> Option<Value> {
+        let u = spec["url"].as_str()?;
+        let to = super::copysite::rewrite(&self.urls, u);
+        if !matches!(kind, "url" | "page") || to == u {
+            return None;
+        }
+        let mut spec = spec.clone();
+        spec["url"] = json!(to);
+        Some(spec)
     }
 }
 
@@ -127,6 +142,8 @@ pub fn hide(text: &str, vars: &[(String, String)]) -> String {
 
 /// Runs a check by its kind and spec.
 pub fn run_spec(kind: &str, spec: &Value, env: &mut Env) -> Outcome {
+    let moved = env.moved(kind, spec);
+    let spec = moved.as_ref().unwrap_or(spec);
     let s = |k: &str| spec[k].as_str().unwrap_or("").trim().to_string();
     match kind {
         "command" | "tests" => {
@@ -417,6 +434,9 @@ pub fn run_check(db: &Db, check: &Check, run_id: Option<&str>, env: &mut Env) ->
         None => ("check_not_runnable", words.clone()),
     };
     let mut data = json!({"check_id": check.id, "kind": check.kind, "tail": tail(&o.output, 600)});
+    if let Some(moved) = env.moved(&check.kind, &check.spec) {
+        data["url_for_copy"] = moved["url"].clone();
+    }
     if let Some((ran, failed)) = o.count {
         data["ran"] = json!(ran);
         data["failed"] = json!(failed);

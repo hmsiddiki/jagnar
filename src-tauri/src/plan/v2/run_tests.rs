@@ -1395,3 +1395,222 @@ fn the_chats_model_pick_during_a_step_goes_to_its_next_turn_and_the_judge_keeps_
         "the judge keeps its model"
     );
 }
+
+use std::sync::Mutex;
+
+/// A static site and its run copy beside it, both with the original menu page (the copy is made from the project).
+fn bakery() -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let holder = tempfile::tempdir().unwrap();
+    let parent = holder.path().canonicalize().unwrap();
+    let real = parent.join("bakery");
+    let copy = parent.join("bakery-jagnar-copy");
+    for d in [&real, &copy] {
+        std::fs::create_dir_all(d).unwrap();
+        std::fs::write(d.join("index.html"), "<h1>Bakery</h1>\n").unwrap();
+        std::fs::write(d.join("menu.html"), "<p>Menu coming soon</p>\n").unwrap();
+    }
+    (holder, real, copy)
+}
+
+/// One step whose only check is a url check; its agent writes the menu table in the folder it works in and keeps
+/// what step_get gave it.
+fn menu_step(w: &World, url: &str) -> Arc<Mutex<String>> {
+    let s = db::step_add(
+        &w.db,
+        w.plan,
+        &NewStep {
+            number: "1".into(),
+            title: "Menu table".into(),
+            goal: "menu.html shows the table of breads".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    db::check_add(
+        &w.db,
+        w.plan,
+        Some(s.id),
+        "url",
+        &json!({"url": url, "contains": "Croissant"}),
+    )
+    .unwrap();
+    let packet = Arc::new(Mutex::new(String::new()));
+    let kept = packet.clone();
+    agent(w, move |_, _, root, t| {
+        *kept.lock().unwrap() = t.run_tool("step_get", &json!({})).unwrap();
+        std::fs::write(
+            root.join("menu.html"),
+            "<table><tr><td>Croissant</td></tr></table>\n",
+        )
+        .unwrap();
+        ready(t);
+    });
+    packet
+}
+
+fn answers(url: &str) -> bool {
+    ureq::get(url).call().is_ok()
+}
+
+/// Zorin 2026-12-10, plan "Bakery site": the owner keeps `python3 -m http.server 4300` running in the project, the run
+/// worked on its copy, and the url check on that port could never see the copy's work (step set aside). The runner
+/// now serves the copy itself on a free port, checks there, says so in the timeline and the step's brief, and stops
+/// that server when the run ends. The owner's folder and server are untouched.
+#[test]
+fn v2_a_copy_runs_url_check_on_the_owners_server_for_the_project_goes_to_a_server_the_runner_starts_on_the_copy()
+ {
+    let (holder, real, copy) = bakery();
+    let owner = crate::static_server::StaticServer::start(&real).unwrap();
+    let port = owner.port();
+    let w = world_in(holder, copy.clone());
+    w.env.serve_folder(
+        port,
+        crate::step_servers::ServedBy {
+            pid: 4300,
+            cwd: Some(real.clone()),
+            command: vec![
+                "python3".into(),
+                "-m".into(),
+                "http.server".into(),
+                port.to_string(),
+            ],
+        },
+    );
+    let url = format!("http://127.0.0.1:{port}/menu.html");
+    let packet = menu_step(&w, &url);
+    let report = run_as(&w, "run-bakery", &Controls::default(), |c| {
+        c.real_root = Some(real.clone())
+    });
+
+    assert_eq!(report.status, "finished", "{report:?}");
+    assert!(
+        std::fs::read_to_string(real.join("menu.html"))
+            .unwrap()
+            .contains("coming soon"),
+        "the owner's folder is untouched"
+    );
+    let ev = |name: &str| -> Vec<db::Event> {
+        db::timeline_of_run(&w.db, "run-bakery")
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.event == name)
+            .collect()
+    };
+    let rewrites = ev(copysite::EVENT);
+    assert_eq!(rewrites.len(), 1, "{rewrites:?}");
+    let to = rewrites[0].data["to"].as_str().unwrap().to_string();
+    assert_eq!(rewrites[0].data["from"], format!("http://127.0.0.1:{port}"));
+    assert!(
+        to.starts_with("http://127.0.0.1:") && to != format!("http://127.0.0.1:{port}"),
+        "{to}"
+    );
+    assert!(
+        rewrites[0].reason.contains("serves the original folder"),
+        "{}",
+        rewrites[0].reason
+    );
+    // The check passed at the copy's address.
+    let passed = ev("check_passed");
+    assert!(
+        passed
+            .iter()
+            .any(|e| e.data["url_for_copy"].as_str().unwrap_or("") == format!("{to}/menu.html")),
+        "{passed:?}"
+    );
+    // The step was told where the copy is served.
+    let p = packet.lock().unwrap().clone();
+    assert!(
+        p.contains(&format!("served from the copy at {to}/"))
+            && p.contains(&format!("http://127.0.0.1:{port}/")),
+        "{p}"
+    );
+    // The runner's server was started and stopped with the run; the owner's still answers.
+    assert_eq!(ev(copysite::SERVER_STARTED_EVENT).len(), 1);
+    assert_eq!(ev(copysite::SERVER_STOPPED_EVENT).len(), 1);
+    assert!(
+        !answers(&format!("{to}/menu.html")),
+        "stopped at the run's end"
+    );
+    assert!(answers(&url), "the owner's server is left alone");
+    drop(owner);
+}
+
+/// Windows, WNMP (the owner's qp-auth run): nginx serves its www folder, the project at /bank-guestbook/ and the run's
+/// copy beside it at /bank-guestbook-jagnar-copy/. A url check under the project's path is checked at the copy's path
+/// on the same server, once one GET proved the copy answers there; no server is started.
+#[test]
+fn v2_a_copy_runs_url_check_under_a_shared_web_root_goes_to_the_copys_sibling_path() {
+    let (holder, real, copy) = bakery();
+    let parent = real.parent().unwrap().to_path_buf();
+    // The web root holds both folders (what nginx is to www); nothing tells which folder the process runs in.
+    let web = crate::static_server::StaticServer::start(&parent).unwrap();
+    let port = web.port();
+    let w = world_in(holder, copy.clone());
+    let url = format!("http://localhost:{port}/bakery/menu.html");
+    let packet = menu_step(&w, &url);
+    let report = run_as(&w, "run-www", &Controls::default(), |c| {
+        c.real_root = Some(real.clone())
+    });
+
+    assert_eq!(report.status, "finished", "{report:?}");
+    let all = db::timeline_of_run(&w.db, "run-www").unwrap();
+    let rewrites: Vec<_> = all.iter().filter(|e| e.event == copysite::EVENT).collect();
+    assert_eq!(rewrites.len(), 1, "{rewrites:?}");
+    assert_eq!(
+        rewrites[0].data["from"],
+        format!("http://localhost:{port}/bakery")
+    );
+    assert_eq!(
+        rewrites[0].data["to"],
+        format!("http://localhost:{port}/bakery-jagnar-copy")
+    );
+    assert!(
+        all.iter()
+            .all(|e| e.event != copysite::SERVER_STARTED_EVENT),
+        "the web server serves the copy already"
+    );
+    assert!(
+        packet
+            .lock()
+            .unwrap()
+            .contains(&format!("http://localhost:{port}/bakery-jagnar-copy/")),
+    );
+    // The probe the runner used to prove the copy answers is gone from the copy.
+    assert!(
+        std::fs::read_dir(&copy)
+            .unwrap()
+            .flatten()
+            .all(|e| !e.file_name().to_string_lossy().contains("probe")),
+    );
+    drop(web);
+}
+
+/// A run not on a copy keeps its url checks as written: nothing is moved and no server is started.
+#[test]
+fn v2_a_run_not_on_a_copy_keeps_its_url_checks_as_written() {
+    let (holder, real, _copy) = bakery();
+    let site = crate::static_server::StaticServer::start(&real).unwrap();
+    let port = site.port();
+    let w = world_in(holder, real.clone());
+    w.env.serve_folder(
+        port,
+        crate::step_servers::ServedBy {
+            pid: 4300,
+            cwd: Some(real.clone()),
+            command: vec!["python3".into(), "-m".into(), "http.server".into()],
+        },
+    );
+    let packet = menu_step(&w, &format!("http://127.0.0.1:{port}/menu.html"));
+    let report = run_as(&w, "run-plain", &Controls::default(), |_| {});
+
+    assert_eq!(report.status, "finished", "{report:?}");
+    let all = db::timeline_of_run(&w.db, "run-plain").unwrap();
+    assert!(
+        all.iter().all(|e| e.event != copysite::EVENT
+            && e.event != copysite::SERVER_STARTED_EVENT
+            && e.data.get("url_for_copy").is_none()),
+        "{all:?}"
+    );
+    assert!(!packet.lock().unwrap().contains("served from the copy"));
+    drop(site);
+}

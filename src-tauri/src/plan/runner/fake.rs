@@ -88,6 +88,8 @@ struct World {
     /// Servers listening now (step 64) and the ones the runner stopped.
     listeners: Vec<crate::step_servers::Listener>,
     servers_stopped: Vec<u32>,
+    /// What serves a port (a server the owner keeps running, with its folder).
+    served: HashMap<u16, crate::step_servers::ServedBy>,
     n: u64,
     clock: i64,
 }
@@ -288,6 +290,11 @@ impl FakeEnv {
             .push(crate::step_servers::Listener { pid, port });
     }
 
+    /// A server the owner keeps running serves `port` from its folder (copy-first runs).
+    pub fn serve_folder(&self, port: u16, served: crate::step_servers::ServedBy) {
+        self.w().served.insert(port, served);
+    }
+
     /// The servers the runner stopped, in order.
     pub fn servers_stopped(&self) -> Vec<u32> {
         self.w().servers_stopped.clone()
@@ -447,6 +454,10 @@ impl RunEnv for FakeEnv {
 
     fn servers_listening(&self) -> Vec<crate::step_servers::Listener> {
         self.w().listeners.clone()
+    }
+
+    fn server_on_port(&self, port: u16) -> Option<crate::step_servers::ServedBy> {
+        self.w().served.get(&port).cloned()
     }
 
     fn stop_step_server(&self, pid: u32) -> bool {
