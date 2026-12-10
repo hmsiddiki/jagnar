@@ -734,3 +734,60 @@ fn the_real_forge_offers_no_pr_for_a_folder_without_git_or_without_a_github_remo
         assert!(err.contains("no GitHub remote"), "{err}");
     }
 }
+
+/// The report's cost is what the run really spent, the same total its run_ended line gives: spend outside the steps
+/// (the plan's judge, its end fixes) is its own line, so the parts add up. (Mac 2026-12-10, plan "Short links": the
+/// timeline said $1.9407 spent, the report $1.48.)
+#[test]
+fn the_reports_cost_is_the_runs_own_total_with_the_spend_outside_the_steps_as_its_own_line() {
+    let w = world();
+    let s1 = step(&w, "1", "Count the words");
+    let s2 = step(&w, "2", "Show the top ten");
+    let attempt = |s: &Step, run: &str, cost: f64| {
+        let a = db::attempt_start(&w.db, s.id, run, "m", "", "", 0).unwrap();
+        db::attempt_finish(&w.db, a.id, "done", 1, "", cost).unwrap();
+    };
+    db::run_start(&w.db, w.plan, "r0").unwrap();
+    attempt(&s1, "r0", 0.5);
+    line(
+        &w,
+        "r0",
+        None,
+        "runner",
+        "run_ended",
+        "0 done, 0 set aside, 2 waiting, $0.7000 spent",
+        json!({"status": "stopped", "message": "Stopped by you.", "cost_usd": 0.7}),
+    );
+    db::run_end(&w.db, "r0", "stopped").unwrap();
+
+    db::run_start(&w.db, w.plan, "r1").unwrap();
+    attempt(&s1, "r1", 1.345);
+    attempt(&s2, "r1", 1.731);
+    line(
+        &w,
+        "r1",
+        None,
+        "runner",
+        "run_ended",
+        "2 done, 0 set aside, 0 waiting, $4.5212 spent",
+        json!({"status": "finished", "message": "", "cost_usd": 4.5212}),
+    );
+    db::run_end(&w.db, "r1", "finished").unwrap();
+
+    let r = assemble(&w.db, w.plan, "r1", files(&[]), None, no_github()).unwrap();
+    assert!((r.run_usd - 4.5212).abs() < 1e-9, "{}", r.run_usd);
+    assert!((r.usd - (0.7 + 4.5212)).abs() < 1e-9, "{}", r.usd);
+    assert_eq!(r.spend.len(), 3, "{:?}", r.spend);
+    let rest = &r.spend[2];
+    assert_eq!(rest.title, "judge and reviews outside the steps");
+    assert!(rest.step.is_empty());
+    assert!((rest.run_usd - (4.5212 - 1.345 - 1.731)).abs() < 1e-9);
+    assert!((rest.usd - (0.2 + 4.5212 - 1.345 - 1.731)).abs() < 1e-9);
+    let parts: f64 = r.spend.iter().map(|p| p.run_usd).sum();
+    assert!((parts - r.run_usd).abs() < 1e-9, "the parts add up");
+    let all: f64 = r.spend.iter().map(|p| p.usd).sum();
+    assert!(
+        (all - r.usd).abs() < 1e-9,
+        "the parts add up in all runs too"
+    );
+}

@@ -409,6 +409,27 @@ fn number_of(steps: &[Step], id: Option<i64>) -> String {
         .unwrap_or_default()
 }
 
+/// What each ended run spent outside its steps: the cost its run_ended line gives less what the steps' tries of that
+/// run spent (counted as `screen::spend` counts them), never below nothing.
+fn outside_steps(db: &Db, steps: &[Step], events: &[Event]) -> Res<HashMap<String, f64>> {
+    let mut in_steps: HashMap<String, f64> = HashMap::new();
+    for s in steps.iter().filter(|s| !s.archived) {
+        for a in db::attempts(db, s.id)? {
+            *in_steps.entry(a.run_id).or_default() += a.cost;
+        }
+    }
+    let mut out = HashMap::new();
+    for e in events.iter().filter(|e| e.event == "run_ended") {
+        let (Some(run), Some(total)) = (e.run_id.as_ref(), e.data["cost_usd"].as_f64()) else {
+            continue;
+        };
+        let rest = (total - in_steps.get(run).copied().unwrap_or(0.0)).max(0.0);
+        // A run that ended twice counts its newest line.
+        out.insert(run.clone(), rest);
+    }
+    Ok(out)
+}
+
 /// Builds the report from the rows, with what changed (`changed`), the run's copy and whether a PR can be opened
 /// (`github`: the remote, or why not). Read only: nothing here writes a row.
 pub fn assemble(
@@ -625,7 +646,24 @@ pub fn assemble(
         .map(|e| screen::words(e))
         .unwrap_or_else(|| "no clean start was taken in this run".into());
 
-    let (spend, run_usd, usd) = screen::spend(db, &steps, Some(run_id), !ended)?;
+    let (mut spend, mut run_usd, mut usd) = screen::spend(db, &steps, Some(run_id), !ended)?;
+    // What a run spent outside its steps (the plan's judge, its end fixes): its run_ended total less its steps' tries,
+    // per run. Its own line, so the report's total is the run's own and the parts add up.
+    let outside = outside_steps(db, &steps, &events)?;
+    let all_outside: f64 = outside.values().sum();
+    if all_outside > 0.0 {
+        let this = outside.get(run_id).copied().unwrap_or(0.0);
+        spend.push(Spend {
+            step: String::new(),
+            title: "judge and reviews outside the steps".into(),
+            status: String::new(),
+            run_usd: this,
+            usd: all_outside,
+            at_work: false,
+        });
+        run_usd += this;
+        usd += all_outside;
+    }
     let secs = (run.ended_at.unwrap_or(now) - run.started_at).max(0);
 
     let facts = Facts {
