@@ -108,10 +108,13 @@
 - **F30 (fixed)**: runner v2 ignored the steps range, "only one step" and the start line: b8 with "1-2" went on to
   steps 4 and 5 (stopped by hand). The run now works only on the chosen steps (a sub-step goes with its parent), a step
   that is not found runs nothing, and a run that did its chosen steps ends with the steps left for a later run named.
-- **F31 (open)**: the red proof links the project's `target/` into its temp copy, so the old code it builds there
+- **F31 (fixed)**: the red proof links the project's `target/` into its temp copy, so the old code it builds there
   lands in the shared Rust build cache, and the project's next build can take it. b3 on the Mac and on Zorin (lanes
   baseline, f919c34): after step 1's red proof, step 2's `cargo test` failed with "cannot find function `count` in
   crate `wordfreq`" although `src/lib.rs` had it (Mac: a send-back, the agent ran `cargo clean` and found nothing to
   fix; Zorin: two failed packet test runs in the turn, then green). Round 1's "Mac b3: step 2 check failed once, then
   passed" was most likely the same. A fix could give the red proof its own build folder (`CARGO_TARGET_DIR` in the temp
-  copy, or copy instead of link for Rust) or touch the restored files' times.
+  copy, or copy instead of link for Rust) or touch the restored files' times. Fixed: build folders (`target`, `.dart_tool`, `.gradle`) are no
+  longer linked; the copy gets a copy-on-write clone where the disk offers one (APFS, btrfs, XFS), else builds
+  from scratch, and a `CARGO_TARGET_DIR` set for all projects is pointed at the copy's own folder for its run.
+  Dependency folders (`node_modules`, `vendor`, `.venv`, `venv`, `Pods`) stay linked.

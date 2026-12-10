@@ -2,8 +2,9 @@
 //! changed must **fail on the code from before the step** and pass now. A test that passes either way proves nothing,
 //! and the step is not done.
 //!
-//! How: the project is copied to a temp folder (bulky folders such as node_modules and target are linked, not
-//! copied), every code file the step changed is put back as it was at the step's return point while the step's test
+//! How: the project is copied to a temp folder (dependency folders such as node_modules are linked, not copied;
+//! build folders such as target get a copy-on-write clone where the disk offers one, else start empty, so the old
+//! code's build never lands in the project's own build folder: bank F31), every code file the step changed is put back as it was at the step's return point while the step's test
 //! files keep their new content, and the project's test command runs there and in the project. Rust files that keep
 //! their tests inside (`#[cfg(test)]`) get the old code with the new tests. Steps that change no code skip this.
 
@@ -81,17 +82,12 @@ const CODE_EXT: &[&str] = &[
     "exs", "lua",
 ];
 
-/// Folders linked into the copy rather than copied (dependencies and build caches).
-const LINKED: &[&str] = &[
-    "node_modules",
-    "vendor",
-    "target",
-    ".venv",
-    "venv",
-    ".dart_tool",
-    "Pods",
-    ".gradle",
-];
+/// Folders linked into the copy rather than copied: dependencies, which the test command reads but does not build.
+const LINKED: &[&str] = &["node_modules", "vendor", ".venv", "venv", "Pods"];
+/// Build folders the test command writes (Rust's target, Dart's and Gradle's build caches). Never linked: the
+/// old code built there would be taken by the project's next build as up to date (bank F31). The copy gets its
+/// own: a copy-on-write clone where the disk offers one (fast), else none and the build starts from scratch.
+const BUILT: &[&str] = &["target", ".dart_tool", ".gradle"];
 /// Folders left out of the copy.
 const LEFT_OUT: &[&str] = &[".git", "dist", "build", ".jagnar"];
 
@@ -188,7 +184,7 @@ impl TempCopy {
 
 impl Drop for TempCopy {
     fn drop(&mut self) {
-        // Links (node_modules, target) are removed as links; what they point to stays.
+        // Links (node_modules) are removed as links; what they point to stays.
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
@@ -213,6 +209,10 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
                 link_dir(&src, &dst);
                 continue;
             }
+            if BUILT.contains(&n.as_ref()) {
+                clone_dir(&src, &dst);
+                continue;
+            }
             copy_tree(&src, &dst)?;
         } else if ft.is_file() {
             std::fs::copy(&src, &dst)?;
@@ -223,6 +223,30 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// A copy-on-write clone of a build folder (APFS on the Mac; btrfs or XFS on Linux). Where the disk cannot clone,
+/// nothing is left behind and the copy builds from scratch: a full copy of a build folder could be gigabytes.
+fn clone_dir(src: &Path, dst: &Path) {
+    let args: &[&str] = if cfg!(target_os = "macos") {
+        &["-c", "-R"]
+    } else if cfg!(target_os = "linux") {
+        &["-R", "--reflink=always"]
+    } else {
+        return;
+    };
+    let ok = std::process::Command::new("cp")
+        .args(args)
+        .arg(src)
+        .arg(dst)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if !ok {
+        let _ = std::fs::remove_dir_all(dst);
+    }
 }
 
 #[cfg(unix)]
@@ -284,8 +308,9 @@ fn put_back(copy: &Path, changes: &[Changed], before: Before) -> Result<(), Stri
     Ok(())
 }
 
-fn run(dir: &Path, command: &str, env: &Env) -> (bool, String) {
-    match crate::checks::run_with_env(dir, command, env.timeout, &env.vars) {
+fn run(dir: &Path, command: &str, env: &Env, extra: &[(String, String)]) -> (bool, String) {
+    let vars: Vec<(String, String)> = env.vars.iter().chain(extra).cloned().collect();
+    match crate::checks::run_with_env(dir, command, env.timeout, &vars) {
         Ok(r) => (r.ok && !r.timed_out, hide(&r.output, &env.vars)),
         Err(e) => (false, format!("could not run `{command}`: {e}")),
     }
@@ -343,8 +368,19 @@ pub fn prove(env: &Env, changes: &[Changed], before: Before, command: &str) -> R
             format!("could not put the code from before the step back: {e}"),
         );
     }
-    let (before_ok, before_out) = run(&copy, command, env);
-    let (now_ok, now_out) = run(&env.root, command, env);
+    // A Cargo build folder set for all projects (CARGO_TARGET_DIR) would be shared again: the copy gets its own.
+    let shared_target = env.vars.iter().any(|(k, _)| k == "CARGO_TARGET_DIR")
+        || std::env::var_os("CARGO_TARGET_DIR").is_some();
+    let extra = if shared_target {
+        vec![(
+            "CARGO_TARGET_DIR".to_string(),
+            tmp.0.join("cargo-target").to_string_lossy().to_string(),
+        )]
+    } else {
+        Vec::new()
+    };
+    let (before_ok, before_out) = run(&copy, command, env, &extra);
+    let (now_ok, now_out) = run(&env.root, command, env, &[]);
     let (b, n) = (per_test(&before_out), per_test(&now_out));
     let mut proof = RedProof::new("proved", "");
     proof.before_tail = tail(&before_out, 2000);
@@ -562,6 +598,48 @@ mod tests {
             "TOTAL=4\n"
         );
         assert!(dir.path().join("node_modules/dep").is_dir());
+    }
+
+    /// Bank F31 (Mac and Zorin, b3 rust-wordfreq, 2026-12-11): the copy from before the step had the project's
+    /// `target/` linked in, so building the old code there wrote the old build into the project's own build folder,
+    /// and the step's next `cargo test` failed on it ("cannot find function `count`") until `cargo clean`.
+    /// The fake build logs each build into the build folder (cargo's `CARGO_TARGET_DIR`, else `target`).
+    #[test]
+    fn f31_the_build_from_before_the_step_never_writes_into_the_projects_build_folders() {
+        let build = "for d in \"${CARGO_TARGET_DIR:-target}\" .dart_tool .gradle; do mkdir -p \"$d\"; echo \"$TOTAL\" >> \"$d/built.log\"; done; ";
+        let test = format!(
+            ". ./src/lib.py; {build}if [ \"$TOTAL\" = 4 ]; then echo 'test cart::total_four ... ok'; else echo 'test cart::total_four ... FAILED'; f=1; fi\n"
+        );
+        let (dir, changes) = project("TOTAL=3\n", "TOTAL=4\n", &test);
+        for d in ["target", ".dart_tool", ".gradle"] {
+            write(dir.path(), &format!("{d}/built.log"), "4\n");
+        }
+        let p = prove(&Env::new(dir.path()), &changes, &old_code, RUNNER);
+        assert_eq!(p.status, "proved", "{p:?}");
+        for d in ["target", ".dart_tool", ".gradle"] {
+            assert_eq!(
+                fs::read_to_string(dir.path().join(d).join("built.log")).unwrap(),
+                "4\n4\n",
+                "{d}: only the project's own builds land in its build folder"
+            );
+        }
+        // Dependencies stay linked, not copied.
+        assert!(dir.path().join("node_modules/dep").is_dir());
+
+        // A build folder set for all projects (CARGO_TARGET_DIR) is not shared with the copy either.
+        let (dir, changes) = project("TOTAL=3\n", "TOTAL=4\n", &test);
+        let shared = tempfile::tempdir().unwrap();
+        let mut env = Env::new(dir.path());
+        env.vars.push((
+            "CARGO_TARGET_DIR".into(),
+            shared.path().to_string_lossy().to_string(),
+        ));
+        let p = prove(&env, &changes, &old_code, RUNNER);
+        assert_eq!(p.status, "proved", "{p:?}");
+        assert_eq!(
+            fs::read_to_string(shared.path().join("built.log")).unwrap(),
+            "4\n"
+        );
     }
 
     #[test]
