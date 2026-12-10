@@ -31,6 +31,7 @@ use super::change::CHECK_KINDS;
 use super::commands::{Action, Kind, Op};
 use super::db::{self, Grant, NewGrant, Res, Status, Step};
 use super::grants::{Decision, Gate, grants_from_words};
+use super::import;
 use super::interview::{self, Interviewer};
 use super::slices;
 use super::view;
@@ -990,7 +991,16 @@ fn proposals(t: &mut Taking, raw: &Value) -> Result<(), String> {
             )?;
             continue;
         }
-        let (kind, spec) = slices::check_of(&words);
+        let (mut kind, mut spec) = slices::check_of(&words);
+        // A check proposed on its own is one Done when line: a plain shell command without backticks (as the agent
+        // writes it in the chat) is that command, not words (live 2026-12-10, Mac: two agreed checks were refused).
+        let mut words = words;
+        if kind == "words"
+            && let Some(command) = import::plain_command(&words)
+        {
+            words = format!("`{command}`");
+            (kind, spec) = slices::check_of(&words);
+        }
         if !CHECK_KINDS.contains(&kind.as_str()) {
             t.not_taken(&what, "it names nothing the runner can run", c.clone())?;
             continue;
@@ -1060,7 +1070,9 @@ and your reply asks again, plainly. Answer with JSON only: {\"reply\": \"<what y
 \"id\": <item id>, \"words\": \"<the new words>\", \"why\": \"<the new why, or empty to keep it>\"}, {\"op\": \"drop\", \
 \"id\": <item id>}, {\"op\": \"add\", \"item\": \"grant | login | secret | check\", ...the fields the start form's \
 proposal of that kind has (a grant: step, kind, target, host, action, why; a login: name, site, what, steps, why, \
-found_in; a secret: name, what, example, steps, why, found_in; a check: step, check, why)}, {\"op\": \"answers\", \
+found_in; a secret: name, what, example, steps, why, found_in; a check: step, check, why, where check is one Done \
+when line: a command in backticks (a test command with at least <n> tests), GET <url> contains \\\"<text>\\\", or file \
+`<path>` exists)}, {\"op\": \"answers\", \
 \"id\": <item id>, \"pick\": \"<the answer the form picks for the owner: yes | no for a grant or check, given | skip | \
 found for a login or secret; empty for none>\", \"found_in\": \"<a login or secret only: the project file that holds \
 its value, empty to offer none; leave it out to keep it>\"}]}. changes lists only the new changes you propose now (they \
@@ -1306,19 +1318,29 @@ fn update(db: &Db, id: i64, body: &Value, why: &str) -> Result<(), String> {
         .map_err(e)
 }
 
-/// Makes the held changes the owner agreed to in the form: what was made and what could not be, in plain words. An
-/// added item goes through the same reading as a proposed one (the gate first; a known secret is not asked).
+/// The held changes the owner agreed to, as one set: what was made in the form and what could not be, in plain
+/// words, and whether the set was held back. An added item goes through the same reading as a proposed one (the gate
+/// first; a known secret is not asked). Every change is read before any is made: when one cannot be taken, none is
+/// made and the set stays held, so an answer the owner gave (a drop that makes room for a check) is never half made
+/// and lost (live 2026-12-10, Mac: two secrets were dropped for two checks that were refused). A change that is no
+/// longer needed (an added item in the form already, a dropped item gone already) does not hold the set.
 fn apply(
     db: &Db,
     plan_id: i64,
     known: &Known,
     changes: &[Value],
-) -> Result<(Vec<String>, Vec<String>), String> {
-    let (mut done, mut not) = (Vec::new(), Vec::new());
+) -> Result<(Vec<String>, Vec<String>, bool), String> {
+    enum Make {
+        Add(New),
+        Update(i64, Value, String),
+        Drop(i64),
+    }
+    let (mut made, mut not, mut blocked) = (Vec::new(), Vec::new(), false);
     let plan = db::plan_get(db, plan_id).map_err(e)?;
+    // The form as the changes read so far leave it, so two changes to one item build on each other.
+    let mut current = items(db, plan_id).map_err(e)?;
     for c in changes {
         let said = text(c, "said");
-        let current = items(db, plan_id).map_err(e)?;
         let op = text(c, "op");
         if op == "add" {
             let kind = text(c, "item");
@@ -1351,43 +1373,58 @@ fn apply(
                     .map_err(e)?
                     .into_iter()
                     .last()
-                    .map(|ev| ev.reason)
+                    .map(|ev| match ev.reason.split_once(" was not taken: ") {
+                        Some((_, why)) => why.to_string(),
+                        None => ev.reason,
+                    })
                     .unwrap_or_else(|| "the form does not take it".into());
-                not.push(format!("{said} ({why})"));
+                // A secret the project has already is not asked: nothing is missing, so it holds nothing.
+                let known_already = db::timeline(db, plan_id, before)
+                    .map_err(e)?
+                    .iter()
+                    .any(|ev| ev.event == KNOWN_EVENT);
+                if !known_already {
+                    blocked = true;
+                }
+                not.push((said.clone(), why));
             }
             for n in t.out {
-                if current
+                let twice = current
                     .iter()
                     .any(|i| i.kind == n.kind && i.body["key"] == n.body["key"])
-                {
-                    not.push(format!("{said} (it is in the form already)"));
+                    || made.iter().any(|(_, m)| {
+                        matches!(m, Make::Add(o) if o.kind == n.kind && o.body["key"] == n.body["key"])
+                    });
+                if twice {
+                    not.push((said.clone(), "it is in the form already".into()));
                     continue;
                 }
-                insert(db, plan_id, &n)?;
-                done.push(said.clone());
+                made.push((said.clone(), Make::Add(n)));
             }
             continue;
         }
-        let Some(i) = item_id(c).and_then(|id| current.iter().find(|i| i.id == id)) else {
-            not.push(format!("{said} (the item is no longer in the form)"));
+        let Some(at) = item_id(c).and_then(|id| current.iter().position(|i| i.id == id)) else {
+            if op != "drop" {
+                blocked = true;
+            }
+            not.push((said, "the item is no longer in the form".into()));
             continue;
         };
+        let i = &mut current[at];
         match op.as_str() {
             "reword" => {
-                let mut body = i.body.clone();
-                body["words"] = json!(text(c, "words"));
-                let why = Some(text(c, "why"))
-                    .filter(|w| !w.is_empty())
-                    .unwrap_or_else(|| i.why.clone());
-                update(db, i.id, &body, &why)?;
+                i.body["words"] = json!(text(c, "words"));
+                if !text(c, "why").is_empty() {
+                    i.why = text(c, "why");
+                }
+                made.push((said, Make::Update(i.id, i.body.clone(), i.why.clone())));
             }
             "drop" => {
-                db.conn()
-                    .execute("DELETE FROM v2_start_items WHERE id = ?1", [i.id])
-                    .map_err(e)?;
+                made.push((said, Make::Drop(i.id)));
+                current.remove(at);
             }
             "answers" => {
-                let mut body = i.body.clone();
+                let body = &mut i.body;
                 if c.get("found_in").is_some() {
                     body["found_in"] = c["found_in"].clone();
                     if text(c, "found_in").is_empty() && body["picked"] == json!("found") {
@@ -1398,16 +1435,41 @@ fn apply(
                 if !pick.is_empty() {
                     body["picked"] = json!(pick);
                 }
-                update(db, i.id, &body, &i.why)?;
+                made.push((said, Make::Update(i.id, i.body.clone(), i.why.clone())));
             }
             _ => {
-                not.push(format!("{said} (no change the form knows)"));
-                continue;
+                blocked = true;
+                not.push((said, "no change the form knows".into()));
+            }
+        }
+    }
+    let not = not
+        .into_iter()
+        .map(|(said, why)| {
+            if blocked {
+                format!("{said} was not taken ({why})")
+            } else {
+                format!("{said} ({why})")
+            }
+        })
+        .collect();
+    if blocked {
+        return Ok((Vec::new(), not, true));
+    }
+    let mut done = Vec::new();
+    for (said, m) in made {
+        match m {
+            Make::Add(n) => insert(db, plan_id, &n)?,
+            Make::Update(id, body, why) => update(db, id, &body, &why)?,
+            Make::Drop(id) => {
+                db.conn()
+                    .execute("DELETE FROM v2_start_items WHERE id = ?1", [id])
+                    .map_err(e)?;
             }
         }
         done.push(said);
     }
-    Ok((done, not))
+    Ok((done, not, false))
 }
 
 /// Takes the plan agent's answer in the start form's chat. The owner's message and the reply go to the chat; when
@@ -1446,9 +1508,18 @@ pub fn chat_take(
     let agreed = text(&v, "agreed").to_lowercase();
     let mut reply = text(&v, "reply");
     let (mut keep, mut applied, mut not) = (Vec::new(), Vec::new(), Vec::new());
+    let mut held_back = Vec::new();
     if !waiting.is_empty() {
         match agreed.as_str() {
-            "yes" => (applied, not) = apply(db, plan_id, known, &waiting)?,
+            "yes" => {
+                let blocked;
+                (applied, held_back, blocked) = apply(db, plan_id, known, &waiting)?;
+                if blocked {
+                    keep = waiting.clone();
+                } else {
+                    not = std::mem::take(&mut held_back);
+                }
+            }
             "no" => {}
             // Not clearly yes or no: the changes stay held and the owner is asked again; never guessed.
             _ => keep = waiting.clone(),
@@ -1462,7 +1533,8 @@ pub fn chat_take(
             Err(w) => not.push(w),
         }
     }
-    if !proposed.is_empty() {
+    let fresh = !proposed.is_empty();
+    if fresh {
         keep = proposed;
     }
     if reply.is_empty() && !keep.is_empty() {
@@ -1481,7 +1553,21 @@ pub fn chat_take(
             json!({"changes": applied}),
         )?;
     }
-    let mut words = vec![reply];
+    let mut words = Vec::new();
+    if !held_back.is_empty() {
+        // The core's own words come first: the agent wrote its reply before the form was changed, and it may say the
+        // agreed changes were made. When it proposes nothing new, that reply was only about them and is left out.
+        words.push(format!(
+            "Nothing was changed in the form: {}. Your answer is kept here and the changes you agreed to still wait; \
+             say how the change that was not taken should read instead.",
+            held_back.join("; ")
+        ));
+        if fresh {
+            words.push(reply);
+        }
+    } else {
+        words.push(reply);
+    }
     if !applied.is_empty() {
         words.push(format!("Changed in the form: {}.", applied.join("; ")));
     }
@@ -1499,7 +1585,7 @@ pub fn chat_take(
         "agent",
         CHAT_EVENT,
         &words,
-        json!({"held": keep, "agreed": agreed, "applied": applied, "not_taken": not}),
+        json!({"held": keep, "agreed": agreed, "applied": applied, "not_taken": not, "held_back": held_back}),
     )?;
     open_form(db, plan_id)
 }

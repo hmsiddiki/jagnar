@@ -104,6 +104,43 @@ fn is_file_name(w: &str) -> bool {
         && !name.chars().next().is_some_and(|c| c.is_ascii_digit())
 }
 
+/// A Done when line that is one shell command written without backticks (`python3 x.py a.csv | tail -n 1`), as a
+/// plan agent writes a check it proposes on its own line: the command, without a leading "Done when". None for words.
+/// It reads as a command when its first word is shaped like a program (lower case, no sentence signs) and the line
+/// has a shell sign (a pipe, `&&`, `;`, a redirect), a flag, a file argument, or runs a script by its path. Prose
+/// ("the page looks right", "npm test passes") stays words.
+pub fn plain_command(text: &str) -> Option<String> {
+    let mut t = text.trim();
+    if t.get(..9)
+        .is_some_and(|p| p.eq_ignore_ascii_case("done when"))
+    {
+        t = t[9..].trim_start_matches(':').trim();
+    }
+    if t.is_empty() || t.contains(['`', '\n']) {
+        return None;
+    }
+    let mut words = t.split_whitespace();
+    let first = words.next()?;
+    let program = first.chars().all(|c| {
+        c.is_ascii_lowercase()
+            || c.is_ascii_digit()
+            || matches!(c, '.' | '_' | '-' | '/' | '~' | '+')
+    }) && first
+        .starts_with(|c: char| c.is_ascii_lowercase() || matches!(c, '.' | '/' | '~'))
+        && !first.ends_with('.');
+    if !program {
+        return None;
+    }
+    let by_path = first.starts_with("./") || first.starts_with('/') || first.starts_with("~/");
+    let sign = [" | ", " && ", " || ", "; ", " > ", " >> ", " < ", " 2>"]
+        .iter()
+        .any(|s| t.contains(s));
+    let rest: Vec<&str> = words.collect();
+    let flag = rest.iter().any(|w| w.len() > 1 && w.starts_with('-'));
+    let file = rest.first().is_some_and(|w| is_file_name(w));
+    (by_path || sign || flag || file).then(|| t.to_string())
+}
+
 /// A command that runs a test suite (its count is read, and 0 tests ran is a failure).
 pub fn is_test_command(command: &str) -> bool {
     let c = command.to_lowercase();
