@@ -1219,3 +1219,145 @@ fn a_check_the_owner_asks_for_joins_a_step_that_has_one() {
         f2.chat
     );
 }
+
+const CURRENCY_ANSWER: &str = r#"```json
+{"grants": [], "logins": [],
+"secrets": [
+  {"name": "CURRENCY_SIGN", "what": "the sign the totals use", "example": "$", "steps": ["2"], "why": "step 2 asks the owner"},
+  {"name": "CURRENCY_SIGN_POSITION", "what": "before or after the number", "example": "before", "steps": ["2"], "why": "step 2 asks the owner"}
+],
+"checks": []}
+```"#;
+
+const TOTAL_CHECK: &str = "python3 invoice.py sample.csv | tail -n 1 | grep -Fx 'Total: ৳42.50'";
+const HTML_CHECK: &str =
+    "python3 invoice.py sample.csv --html report.html && grep -F '৳42.50' report.html";
+
+/// The form with the two currency items the plan agent took for secrets, and the chat agent's proposal: drop both,
+/// add a check on steps 2 and 3 with `checks` as the agent wrote them.
+fn currency_form(w: &World, checks: [&str; 2]) -> (Form, Value) {
+    plan(w);
+    planner(w, Some(CURRENCY_ANSWER));
+    let f = propose(&iv(w), w.plan, &known(w)).unwrap();
+    let sign = item(&f, "secret", "CURRENCY_SIGN:").clone();
+    let pos = item(&f, "secret", "CURRENCY_SIGN_POSITION").clone();
+    let first = json!({
+        "reply": "These are your choices, not secrets: I drop items 3 and 4 and add a check on steps 2 and 3. Shall I?",
+        "agreed": "none",
+        "changes": [
+            {"op": "drop", "id": sign.id},
+            {"op": "drop", "id": pos.id},
+            {"op": "add", "item": "check", "step": "2", "check": checks[0], "why": "the owner's sign, before the number"},
+            {"op": "add", "item": "check", "step": "3", "check": checks[1], "why": "the report shows it too"}
+        ]
+    });
+    (f, first)
+}
+
+/// Live 2026-12-10 (Mac test build, "Invoice totals"): the owner said the currency sign is not a secret but a choice
+/// (৳, before the number); the agent proposed dropping both secret items and adding two checks as plain shell commands
+/// (no backticks); after the owner's yes the drops were made and both checks were refused as "naming nothing the
+/// runner can run", while the reply said they were added. A plain command the owner agreed to is a command check.
+#[test]
+fn an_agreed_check_written_as_a_plain_command_is_taken_as_a_command() {
+    let w = world();
+    let (_, first) = currency_form(&w, [TOTAL_CHECK, HTML_CHECK]);
+    let agreed = json!({"reply": "Step 2 gets a check that the last line printed is exactly `Total: ৳42.50`, and step 3 gets a check that report.html holds ৳42.50.", "agreed": "yes", "changes": []});
+    chat_agent(&w, vec![first.to_string(), agreed.to_string()]);
+    let said = "These two are not secrets, just my choice: the sign is ৳ (Taka) and it goes before the number. Put them straight in the code.";
+    let f1 = chat(&iv(&w), w.plan, &known(&w), said).unwrap();
+    assert_eq!(
+        f1.held,
+        vec![
+            "drop \"CURRENCY_SIGN: the sign the totals use\"".to_string(),
+            "drop \"CURRENCY_SIGN_POSITION: before or after the number\"".to_string(),
+            format!("add a check: step 2: Done when {TOTAL_CHECK}"),
+            format!("add a check: step 3: Done when {HTML_CHECK}"),
+        ]
+    );
+    let f2 = chat(
+        &iv(&w),
+        w.plan,
+        &known(&w),
+        "Yes, agreed. No space is fine.",
+    )
+    .unwrap();
+    assert!(f2.held.is_empty(), "{:#?}", f2.held);
+    assert!(
+        events(&w, NOT_TAKEN_EVENT).is_empty(),
+        "{:#?}",
+        events(&w, NOT_TAKEN_EVENT)
+    );
+    assert!(
+        !f2.items.iter().any(|i| i.kind == "secret"),
+        "{:#?}",
+        f2.items
+    );
+    for (step, command) in [("2", TOTAL_CHECK), ("3", HTML_CHECK)] {
+        let c = f2
+            .items
+            .iter()
+            .find(|i| i.kind == "check" && i.steps == vec![step.to_string()])
+            .unwrap_or_else(|| panic!("no check on step {step}: {:#?}", f2.items));
+        assert_eq!(c.body["check_kind"], json!("command"), "{:#?}", c.body);
+        assert_eq!(c.body["spec"]["command"], json!(command), "{:#?}", c.body);
+    }
+    let last = &f2.chat.last().unwrap().words;
+    assert!(!last.contains("Not taken"), "{last}");
+
+    // Prose stays words: only a line that reads as a command is run.
+    for prose in [
+        "the page looks right",
+        "npm test passes",
+        "it prints Total: ৳42.50",
+    ] {
+        assert_eq!(slices::check_of(prose).0, "words", "{prose}");
+        assert_eq!(import::plain_command(prose), None, "{prose}");
+    }
+    for cmd in [
+        TOTAL_CHECK,
+        HTML_CHECK,
+        "pytest -q",
+        "./check.sh",
+        "Done when: python3 invoice.py sample.csv",
+    ] {
+        assert!(import::plain_command(cmd).is_some(), "{cmd}");
+    }
+}
+
+/// When an agreed change still cannot be taken, the owner is not told it was made: nothing of that set is made (the
+/// drops that make room for the refused check are not done, so the owner's answer is not lost), the changes stay
+/// held, and the chat says first, in the core's own words, which change was not taken and why.
+#[test]
+fn an_agreed_change_that_cannot_be_taken_keeps_the_set_held_and_says_so() {
+    let w = world();
+    let (f, first) = currency_form(&w, [TOTAL_CHECK, "the report shows ৳42.50"]);
+    let agreed =
+        json!({"reply": "Step 2 and step 3 get their checks now.", "agreed": "yes", "changes": []});
+    chat_agent(&w, vec![first.to_string(), agreed.to_string()]);
+    let f1 = chat(
+        &iv(&w),
+        w.plan,
+        &known(&w),
+        "These are not secrets: ৳, before the number.",
+    )
+    .unwrap();
+    assert_eq!(f1.held.len(), 4, "{:#?}", f1.held);
+    let f2 = chat(&iv(&w), w.plan, &known(&w), "Yes, agreed.").unwrap();
+    assert_eq!(
+        f2.items, f.items,
+        "nothing of the agreed set is made: {:#?}",
+        f2.items
+    );
+    assert_eq!(f2.held, f1.held, "the agreed changes still wait");
+    assert!(events(&w, CHANGED_EVENT).is_empty());
+    let last = &f2.chat.last().unwrap().words;
+    assert!(
+        last.starts_with(
+            "Nothing was changed in the form: add a check: step 3: Done when the report shows ৳42.50 was not taken \
+             (it names nothing the runner can run)."
+        ),
+        "{last}"
+    );
+    assert!(last.contains("still wait"), "{last}");
+}
