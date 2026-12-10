@@ -1392,3 +1392,165 @@ fn a_retro_lesson_holds_no_step_and_closes_once_its_steps_are_done() {
     assert_eq!(left.len(), 2);
     assert!(!left.contains(&key(about_1.id)), "its Inbox item went");
 }
+
+/// What the plan's judge answers when it reads the owner's run-chat words: they ask a plan change (a step added) or
+/// answer the plan change card that waits, so they go to the plan agent.
+const CHAT_IS_PLAN_CHANGE: &str = r#"{"verdict": "decided", "answer": "the owner asks a plan change", "overturns": [], "pass_on": "", "plan_change": true}"#;
+
+/// The step's agent in the run tests below: the owner says `said(step number)` in the run chat while the step works
+/// (none: nothing), then the step writes its file and is ready.
+fn work_saying(
+    w: &World,
+    controls: &Arc<Controls>,
+    planner: impl Fn(&str) -> String + Send + Sync + 'static,
+    said: impl Fn(&str) -> Option<&'static str> + Send + Sync + 'static,
+) {
+    let ctl = controls.clone();
+    let (db, root, plan) = (w.db.clone(), w.root.clone(), w.plan);
+    w.env.set_agent(move |call| {
+        if call.mode == "plan" {
+            let result = if call.prompt.starts_with(PLANNER_SYSTEM) {
+                planner(&owner_said(call.prompt))
+            } else if call.prompt.contains("QUESTION (owner_chat)") {
+                CHAT_IS_PLAN_CHANGE.to_string()
+            } else {
+                r#"{"ok": true}"#.to_string()
+            };
+            return AgentReply {
+                result: Some(result),
+                ..Default::default()
+            };
+        }
+        let step = db::steps(&db, plan)
+            .unwrap()
+            .into_iter()
+            .find(|s| s.status == Status::Working)
+            .unwrap();
+        let t = RunTools::new(db.clone(), &root, RUN, step.id, call.session_id).unwrap();
+        if let Some(words) = said(&step.number) {
+            ctl.owner_message(words);
+        }
+        std::fs::write(root.join(format!("{}.txt", step.number)), "done\n").unwrap();
+        ready(&t);
+        AgentReply {
+            ticks: 2,
+            result: Some("Done.".into()),
+            ..Default::default()
+        }
+    });
+}
+
+const ASK_STEP: &str = "Please add one more step to the plan: 3. A /health route that answers 200 with {\"ok\": true}, with a test.";
+const ADD_HEALTH: &str = r#"{"meaning": "change", "why": "the owner wants a health route", "edits": [{"op": "add_step", "title": "Health route", "goal": "GET /health answers 200 with {\"ok\": true}", "requirements": ["a test for /health"], "checks": [{"kind": "file", "spec": {"path": "3.txt", "contains": "done"}}]}]}"#;
+
+/// Live on the Mac (plan "Short links"): while a step ran, the owner asked in the run chat for one more step. It never
+/// ran as a step: the words were only passed on as a fact, the plan's rows never got it and the report did not count
+/// it. Now the owner's words reach the plan agent: a card for the added step waits, the owner's yes in the run chat
+/// applies it, and the added step runs in this run as a real step (its own check), counted in the report and ticked
+/// in the view.
+#[test]
+fn a_step_asked_in_the_run_chat_is_a_card_and_once_confirmed_runs_as_a_step_of_this_run() {
+    let w = world();
+    add_step(&w, "1", "Short links", &[]);
+    add_step(&w, "2", "Redirects", &[]);
+    let controls = Arc::new(Controls::default());
+    work_saying(
+        &w,
+        &controls,
+        |said| match said {
+            ASK_STEP => ADD_HEALTH.into(),
+            "yes, add it" => r#"{"meaning": "confirm"}"#.into(),
+            other => panic!("the plan agent read unexpected words: {other}"),
+        },
+        |n| match n {
+            "1" => Some(ASK_STEP),
+            "2" => Some("yes, add it"),
+            _ => None,
+        },
+    );
+    let report = run_with(&w, RUN, &controls);
+
+    // The owner's words were read as a plan change: a card, then the yes applied it.
+    assert_eq!(
+        events(&w, PROPOSED_EVENT).len(),
+        1,
+        "one card for the asked step"
+    );
+    assert_eq!(
+        events(&w, APPLIED_EVENT).len(),
+        1,
+        "applied on the owner's yes"
+    );
+    assert!(
+        env_items(&w).is_empty(),
+        "the card's item went with the yes"
+    );
+    // The added step is a real step of the plan, with its own check, worked and done in this run.
+    let s3 = db::step_by_number(&w.db, w.plan, "3")
+        .unwrap()
+        .expect("step 3 is in the plan's rows");
+    assert_eq!(s3.title, "Health route");
+    assert_eq!(db::checks(&w.db, w.plan, Some(s3.id)).unwrap().len(), 1);
+    assert_eq!(s3.status, Status::Done);
+    assert!(!db::attempts(&w.db, s3.id).unwrap().is_empty());
+    assert_eq!(report.done, vec!["1", "2", "3"], "{report:?}");
+    assert_eq!(report.status, "finished");
+    assert!(report.waiting.is_empty(), "{report:?}");
+    let view = std::fs::read_to_string(w.root.join("PLAN.md")).unwrap();
+    assert!(view.contains("- [x] **3. Health route**"), "{view}");
+    // The step at work was not told to write the asked step into the plan file (it is only a view).
+    let told: Vec<String> = w
+        .env
+        .sent()
+        .into_iter()
+        .map(|(_, t)| t)
+        .filter(|t| t.contains(ASK_STEP))
+        .collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(
+        told[0].contains("do not write it into the plan file")
+            && !told[0].contains("add it to the plan file"),
+        "{}",
+        told[0]
+    );
+}
+
+/// The owner asked for a step in the run chat and the run went through its other steps before he answered the card:
+/// the run does not end as finished. It waits for the card, which the report names, and the plan's last verdict waits
+/// for the run that works the added step.
+#[test]
+fn a_step_asked_in_the_run_chat_and_not_yet_confirmed_keeps_the_run_waiting() {
+    let w = world();
+    add_step(&w, "1", "Short links", &[]);
+    add_step(&w, "2", "Redirects", &[]);
+    let controls = Arc::new(Controls::default());
+    work_saying(
+        &w,
+        &controls,
+        |said| {
+            assert_eq!(said, ASK_STEP);
+            ADD_HEALTH.into()
+        },
+        |n| (n == "2").then_some(ASK_STEP),
+    );
+    let report = run_with(&w, RUN, &controls);
+    let c = pending(&w.db, w.plan)
+        .unwrap()
+        .pop()
+        .expect("the card waits");
+    assert_eq!(report.done, vec!["1", "2"]);
+    assert_eq!(report.status, "waiting", "{report:?}");
+    assert_eq!(report.waiting.len(), 1, "{report:?}");
+    assert!(
+        report.waiting[0]
+            .1
+            .contains(&format!("plan change {}", c.id))
+            && report.waiting[0].1.contains("Health route"),
+        "{report:?}"
+    );
+    assert_eq!(env_items(&w).len(), 1, "the card waits in the Inbox");
+    assert!(
+        events(&w, crate::plan::v2::run::PLAN_VERDICT_EVENT).is_empty(),
+        "no last verdict while a step the owner asked for waits"
+    );
+}

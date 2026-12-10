@@ -798,6 +798,21 @@ pub fn touches(db: &Db, c: &PlanChange) -> Res<Vec<i64>> {
     Ok(out)
 }
 
+/// The steps a change adds (number, title): until it is decided they are in no row of the plan, so a run that ends
+/// with it waiting names them.
+pub fn added(c: &PlanChange) -> Vec<(String, String)> {
+    match &c.change {
+        Change::Edits { edits } => edits
+            .iter()
+            .filter_map(|e| match e {
+                Edit::AddStep { number, title, .. } => Some((number.clone(), title.clone())),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn insert(
     db: &Db,

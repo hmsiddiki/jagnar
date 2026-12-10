@@ -327,6 +327,9 @@ pub struct StepWatch {
     pub note_only: bool,
     /// Set by the turn: the agent was asked for its note because of a Pause or a Stop in this turn.
     pub note_asked: bool,
+    /// Runner v2: the plan file is only a view of the plan's database, and a plan change goes through the plan's
+    /// change card; the owner's words never tell the agent to write a step into the file.
+    pub plan_view: bool,
 }
 
 impl StepWatch {
@@ -720,6 +723,9 @@ pub fn turn(
                         line: told(handled),
                     });
                     return Flow::Send(match sorted.kind {
+                        Kind::Note | Kind::Change if watch.plan_view => {
+                            ownermsg::note_message_v2(&text)
+                        }
                         Kind::Note | Kind::Change => ownermsg::note_message(&text),
                         Kind::Rule => ownermsg::rule_message(&text),
                         _ => ownermsg::question_message(&text),

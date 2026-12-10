@@ -288,6 +288,18 @@ pub fn note_message(text: &str) -> String {
     )
 }
 
+/// Runner v2: the plan file is only a view, and a change of the plan (a step added, changed or dropped) goes through
+/// the plan's change card, which the owner confirms; the step's agent neither writes it into the file nor does it.
+pub fn note_message_v2(text: &str) -> String {
+    format!(
+        "(Jagnar: the owner wrote in this step's chat: \"{text}\". Read what they mean and decide yourself, without \
+         stopping the step: information, use it; an instruction for this step, do it as part of the step. A change \
+         of the plan itself (a new step, a step changed or dropped) is not yours to make: do not do that work in this \
+         step and do not write it into the plan file. Jagnar's plan agent shows the owner a plan change card, and a \
+         step he confirms runs as a step of its own. Finish this step. Say in your summary what you did with it.)"
+    )
+}
+
 pub fn rule_message(text: &str) -> String {
     format!(
         "(Jagnar: a standing rule from the owner for the whole plan: \"{text}\". Follow it from now on, in this step \
