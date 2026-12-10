@@ -193,7 +193,7 @@ fn code_symbols(path: &str, text: &str) -> Vec<Symbol> {
         .collect()
 }
 
-fn file_map(root: &Path, path: &str) -> FileMap {
+pub(crate) fn file_map(root: &Path, path: &str) -> FileMap {
     let mut m = FileMap {
         path: path.to_string(),
         ..Default::default()
@@ -268,7 +268,7 @@ fn folder(path: &str) -> &str {
 }
 
 /// The project's files (empty when the folder cannot be read).
-fn project_paths(root: &Path) -> Vec<String> {
+pub(crate) fn project_paths(root: &Path) -> Vec<String> {
     let mut pi = ProjectIndex::default();
     if pi.refresh(root).is_err() {
         return Vec::new();
@@ -409,7 +409,7 @@ fn number_of(steps: &[Step], id: i64) -> String {
         .map_or_else(|| "?".into(), |s| s.number.clone())
 }
 
-fn map_line(m: &FileMap, cap: usize) -> String {
+pub(crate) fn map_line(m: &FileMap, cap: usize) -> String {
     if m.symbols.is_empty() {
         return format!("- {}", m.path);
     }
@@ -688,7 +688,7 @@ pub fn render(db: &Db, plan_id: i64, ix: &Index) -> Result<(), String> {
     write_read_only(&path, &body)
 }
 
-fn write_read_only(path: &Path, body: &str) -> Result<(), String> {
+pub(crate) fn write_read_only(path: &Path, body: &str) -> Result<(), String> {
     let e = |x: std::io::Error| format!("{}: {x}", path.display());
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(e)?;

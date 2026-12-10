@@ -135,6 +135,8 @@ export interface Settings {
    * a handover note. ask: a bar asks first; auto: it happens by itself; off: never.
    */
   chatHandover: { when: "ask" | "auto" | "off"; limit: number };
+  /** Project index for chats (lanes plan step 5a): chats read index slices, and the handover note stays short. Off by default. */
+  projectIndexChats: boolean;
   /** Chat clean-up (24t): chats not opened for this many days are deleted at start-up (0 = off). */
   chatCleanupDays: 0 | 30 | 60 | 90;
   /**
@@ -309,6 +311,7 @@ const DEFAULTS: Settings = {
   updates: { autoDownload: false },
   languages: { off: [], never: [], idleMinutes: 10, formatOnSave: false, xdebugFile: "", toolsOff: false },
   chatHandover: { when: "ask", limit: CHAT_HANDOVER_LIMIT },
+  projectIndexChats: false,
   chatCleanupDays: 60,
   notifications: DEFAULT_NOTIFICATIONS,
   startup: [],
@@ -402,6 +405,7 @@ export function parseSettings(json: string | null): Settings {
       limit: Math.min(1_000_000, Math.max(0, Math.round(limit))),
     };
   }
+  s.projectIndexChats = raw.projectIndexChats === true;
   s.chatCleanupDays = ([0, 30, 60, 90] as const).find((d) => d === raw.chatCleanupDays) ?? 60;
   s.notifications = parseNotifications(raw.notifications);
   if (Array.isArray(raw.omniMuted))

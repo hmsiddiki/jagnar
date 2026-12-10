@@ -277,7 +277,10 @@ impl Master {
         {
             let (hub, hdb) = (agents.clone(), db.clone());
             agents.on_turn_end(move |id, line| match line {
-                None => crate::chat_handover::turn_ended(&hub, &hdb, id),
+                None => {
+                    crate::project_index::turn_ended(&hdb, id);
+                    crate::chat_handover::turn_ended(&hub, &hdb, id)
+                }
                 Some(l) => crate::chat_handover::grew(&hub, &hdb, id, l),
             });
             let (hub, hdb) = (agents.clone(), db.clone());

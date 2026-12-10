@@ -309,6 +309,27 @@
     <section class="card">
       <header>
         <div class="title">
+          <strong>Project index for chats</strong>
+          <span>Every agent</span>
+        </div>
+      </header>
+      <p class="note">
+        Keeps an index of the project (files and their definitions) that chats read in slices with index_get instead of
+        whole files. With it on, a chat handover note holds only the goal, the next step, open questions and pointers
+        into the index, so it stays short. Off: chats and handovers work as before.
+      </p>
+      <label class="check">
+        <input
+          type="checkbox"
+          checked={settings.value.projectIndexChats}
+          onchange={(e) => settings.set("projectIndexChats", e.currentTarget.checked)}
+        />
+        Use the project index in chats
+      </label>
+    </section>
+    <section class="card">
+      <header>
+        <div class="title">
           <strong>Chat clean-up</strong>
           <span>At start-up</span>
         </div>

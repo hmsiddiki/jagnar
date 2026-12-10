@@ -550,6 +550,13 @@ impl Server {
                 });
                 Ok(out)
             }
+            "index_get" => {
+                let (db, scope) = self
+                    .memory
+                    .as_ref()
+                    .ok_or("The project index is not available here.")?;
+                crate::project_index::get(db, &self.root, scope, &s("section"), &s("filter"))
+            }
             "decisions_list" => {
                 let (db, scope) = self
                     .memory
@@ -829,6 +836,19 @@ impl Tools for Server {
             && let Some(list) = all.as_array_mut()
         {
             list.extend(memory_tools());
+        }
+        if let Some((db, _)) = &self.memory
+            && crate::project_index::enabled(db)
+            && let Some(list) = all.as_array_mut()
+        {
+            list.push(json!({
+                "name": "index_get",
+                "description": "One section of this project's index: code_map (files with their definitions and lines), recent (files changed lately) or decisions. The filter is a piece of a path. Use it to find where things are, then outline and read_lines for just the lines you need.",
+                "inputSchema": {"type": "object", "properties": {
+                    "section": {"type": "string", "description": "code_map, recent or decisions."},
+                    "filter": {"type": "string", "description": "Optional: a piece of a path."}
+                }, "required": ["section"]}
+            }));
         }
         if self.retrieve.is_some()
             && let Some(list) = all.as_array_mut()

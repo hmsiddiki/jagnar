@@ -94,6 +94,15 @@ pub fn request(context: u64) -> String {
     )
 }
 
+/// The request for a note: with the setting "Project index for chats" on, a short one that points into the index.
+pub fn request_for(db: &Db, context: u64) -> String {
+    if crate::project_index::enabled(db) {
+        crate::project_index::request_text(&tokens_k(context), HANDOVER_MARK, NOTE_HEAD)
+    } else {
+        request(context)
+    }
+}
+
 const NEXT_START: &str = "\n\nThe user's new message, which says what comes next:\n\n";
 const NEXT_END: &str = "\n\nUse the note as your memory of the earlier session.";
 
@@ -412,7 +421,7 @@ fn begin_waiting<H: Hub>(
             params![from, was as i64, request_at, note_only as i64, started_at],
         )
         .map_err(|e| e.to_string())?;
-    if let Err(e) = hub.write(db, Some(from), &request(was), &s, VIA) {
+    if let Err(e) = hub.write(db, Some(from), &request_for(db, was), &s, VIA) {
         let _ = db
             .conn()
             .execute("DELETE FROM chat_handovers WHERE from_id = ?1", [from]);
@@ -449,7 +458,10 @@ pub fn finish<H: Hub>(hub: &H, db: &Db, from: &str) {
     let after = lines(db, from, h.request_at, None);
     let before_from = (h.request_at - 400).max(0);
     let before = lines(db, from, before_from, Some(h.request_at));
-    let note = note_from(&after, &before);
+    let mut note = note_from(&after, &before);
+    if crate::project_index::enabled(db) {
+        note = crate::project_index::compact_note(&note);
+    }
     let request = if h.note_only {
         String::new()
     } else {

@@ -801,6 +801,19 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              COMMIT;"
         ))?;
     }
+    if version < 31 {
+        // The project index for normal chats (PLAN-RUNNER-LANES step 5a): one JSON body per project folder.
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE IF NOT EXISTS project_index (
+                 root TEXT PRIMARY KEY,
+                 body TEXT NOT NULL DEFAULT '{}',
+                 updated_at INTEGER NOT NULL DEFAULT 0
+             );
+             PRAGMA user_version = 31;
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -823,7 +836,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 30);
+        assert_eq!(version, 31);
         migrate(&conn).unwrap();
         let tables: i64 = conn
             .query_row(
@@ -858,7 +871,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 30);
+        assert_eq!(version, 31);
         let row: (String, f64, String, i64, i64, i64, f64, i64) = conn
             .query_row(
                 "SELECT approach, cost, outcome, input_tokens, output_tokens, cache_read_tokens, seconds, start_tokens

@@ -14,6 +14,7 @@ pub mod browser;
 pub mod browser_hands;
 pub mod browser_mcp;
 pub mod chat_handover;
+pub mod project_index;
 pub mod checks;
 pub mod claude_update;
 pub mod compress;
