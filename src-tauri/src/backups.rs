@@ -44,6 +44,11 @@ const SKIP: [&str; 19] = [
     crate::secrets::file_store::FILE,
 ];
 
+/// What Jagnar downloads again by itself (speech models, the voice helper, language servers): never in a backup, and a
+/// restore leaves the ones on disk in place. They made every daily backup about 2 GB instead of under 1 (Windows
+/// 2026-12-11: 27 GB of backups in Documents, 1.1 GB of each the voice models). Paths below the data folder.
+const DOWNLOADS: [&str; 3] = ["voice/models", "voice/bin", "language-servers"];
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Config {
@@ -303,16 +308,32 @@ fn local_storage(webview: &Path) -> PathBuf {
 }
 
 fn copy_dir(from: &Path, to: &Path, skip: &[&str], tally: &mut (u64, u64)) -> std::io::Result<()> {
+    copy_below(from, to, "", skip, &[], tally)
+}
+
+/// `skip`: names left out at the top only; `skip_paths`: paths below `from` ("voice/models") left out.
+fn copy_below(
+    from: &Path,
+    to: &Path,
+    rel: &str,
+    skip: &[&str],
+    skip_paths: &[&str],
+    tally: &mut (u64, u64),
+) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;
     for e in std::fs::read_dir(from)?.flatten() {
         let name = e.file_name();
-        if skip.iter().any(|s| name == *s) || name.to_string_lossy().ends_with(".lock") {
+        let path = format!("{rel}{}", name.to_string_lossy());
+        if skip.iter().any(|s| name == *s)
+            || skip_paths.contains(&path.as_str())
+            || name.to_string_lossy().ends_with(".lock")
+        {
             continue;
         }
         let (src, dst) = (e.path(), to.join(&name));
         let Ok(t) = e.file_type() else { continue };
         let result = if t.is_dir() {
-            copy_dir(&src, &dst, &[], tally)
+            copy_below(&src, &dst, &format!("{path}/"), &[], skip_paths, tally)
         } else if t.is_file() {
             std::fs::copy(&src, &dst).map(|n| {
                 tally.0 += 1;
@@ -386,7 +407,7 @@ pub fn make(
     let _ = std::fs::remove_dir_all(&work);
     let result = (|| {
         let mut tally = (0u64, 0u64);
-        copy_dir(data, &work.join("data"), &SKIP, &mut tally)
+        copy_below(data, &work.join("data"), "", &SKIP, &DOWNLOADS, &mut tally)
             .map_err(|e| format!("copying {} failed: {e}", data.display()))?;
         let db = data.join("jagnar.db");
         if db.exists() {
@@ -584,12 +605,28 @@ pub fn cancel_restore(base: &Path) -> Result<(), String> {
 /// Removes everything in the data folder but the pointer, the backups settings, the machine's id and a backups folder
 /// inside it.
 fn clear_data(data: &Path) {
-    for e in std::fs::read_dir(data).into_iter().flatten().flatten() {
+    clear_below(data, "");
+}
+
+/// Clears a folder below the data folder, leaving what Jagnar downloads by itself (`DOWNLOADS`) and the folders
+/// that hold it.
+fn clear_below(dir: &Path, rel: &str) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = e.file_name();
-        if name == "data-location.json" || name == CONFIG || name == crate::machine::ID_FILE {
+        if rel.is_empty()
+            && (name == "data-location.json" || name == CONFIG || name == crate::machine::ID_FILE)
+        {
+            continue;
+        }
+        let path = format!("{rel}{}", name.to_string_lossy());
+        if DOWNLOADS.contains(&path.as_str()) {
             continue;
         }
         let p = e.path();
+        if p.is_dir() && DOWNLOADS.iter().any(|d| d.starts_with(&format!("{path}/"))) {
+            clear_below(&p, &format!("{path}/"));
+            continue;
+        }
         let _ = if p.is_dir() {
             std::fs::remove_dir_all(&p)
         } else {
@@ -863,6 +900,57 @@ mod tests {
         .unwrap();
         assert!(run_due(&data, None, None, false).is_err());
         assert!(read_config(&data).last_error.is_some());
+    }
+
+    #[test]
+    fn what_jagnar_downloads_again_is_not_backed_up_and_a_restore_keeps_it_on_disk() {
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path().join("base");
+        let data = base.clone();
+        let dest = root.path().join("backups");
+        drop(data_with_db(&data, &["old"]));
+        for (f, text) in [
+            ("voice/models/whisper/encoder.onnx", "model"),
+            ("voice/bin/jagnar-voice", "helper"),
+            ("voice/profile.json", "mine"),
+            ("language-servers/rust/server", "lsp"),
+        ] {
+            std::fs::create_dir_all(data.join(f).parent().unwrap()).unwrap();
+            std::fs::write(data.join(f), text).unwrap();
+        }
+        write_config(
+            &data,
+            &Config {
+                dir: Some(dest.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let backup = make(&data, None, &dest, Kind::Manual).unwrap();
+        let b = backup.join("data");
+        assert!(
+            b.join("voice/profile.json").exists(),
+            "the owner's own voice data is kept"
+        );
+        assert!(!b.join("voice/models").exists());
+        assert!(!b.join("voice/bin").exists());
+        assert!(!b.join("language-servers").exists());
+
+        std::fs::write(data.join("voice/profile.json"), "changed").unwrap();
+        plan_restore(&base, &dest, &backup).unwrap();
+        apply_pending(&base, &data, None, None).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(data.join("voice/profile.json")).unwrap(),
+            "mine"
+        );
+        assert_eq!(
+            std::fs::read_to_string(data.join("voice/models/whisper/encoder.onnx")).unwrap(),
+            "model"
+        );
+        assert!(
+            data.join("voice/bin/jagnar-voice").exists()
+                && data.join("language-servers/rust/server").exists()
+        );
     }
 
     #[test]
