@@ -457,7 +457,7 @@ impl<'a> Runner<'a> {
             cfg,
             env,
             controls,
-            page: None,
+            page: env.test_browser(),
             copy_site: None,
             plan_file: plan.file,
             skipped: HashSet::new(),

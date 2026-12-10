@@ -20,8 +20,8 @@
 | Mac | b2 py-invoice (fresh, new build) | 3/3 done | $0.72 | form chat answer recorded as a Design line (F22 proven); sign in the code, `Total: ৳42.50`; not asked again (F17 proven); end report says merge risk high, 8 still open (F13) |
 | Windows | b6 node-weather (new build) | 3/3 done | $2.77 | key from .env used; webhook got the posts |
 | Zorin | b4 static-site (new build) | 3/3 done | $1.55 | url checks went to the runner's own server for the copy (F18 proven); the check lines still print the original 4300 address (small) |
-| Mac | b5 flutter-tip | running (19:35) | | handover at 80k; form asked two sensible grants (pub cache, Flutter cache) |
-| Windows | b7 php-guestbook | running (19:42) | | form offered "Use the one found in config.php" for both the DB and admin passwords; run on copy DB bank_guestbook_jagnar_copy |
+| Mac | b5 flutter-tip | 2/2 done | $2.23 | handover at 80k; form asked two sensible grants (pub cache, Flutter cache); the review lines in PLAN.md's Done notes named the reviewer model and the judge paid a worker session to remove them (F24) |
+| Windows | b7 php-guestbook | 3/3 done | $2.09 | form offered "Use the one found in config.php" for both the DB and admin passwords; run on copy DB bank_guestbook_jagnar_copy |
 
 ## Findings
 
@@ -68,5 +68,11 @@
 - **F22 (fixed, 44a14e1, proven live)**: Mac b9's form caught the contradiction up front, but as a "secret" (F4). The owner's answer in the
   form chat ("ISO, change the old tests") was turned by the plan agent into a grant with an action the gate does not
   know, so the agreed set was refused and the yes did nothing; a second, plainer answer ("just drop item 7") went through.
-- **F23 (fixed on branch worktree-agent-adfeefcd605ab64cd, be2d95b; not merged yet)**: the Zorin window (This PC shown)
+- **F23 (fixed, be2d95b, merged 14aebe7)**: the Zorin window (This PC shown)
   showed a Windows step session in its chat pane: a master's link coming up let the run store take that master's run.
+- **F24 (fixed)**: the spec and quality review lines put "(by <model>)" into the step's Done note in the owner's
+  PLAN.md; Mac b5's judge then paid a worker session to take them out. The Done note now carries the verdict without the
+  reviewer; the run timeline still names it.
+- **F25 (fixed)**: the runner never had a test browser on any machine, so every page check and page proof failed
+  with "no test browser here" (Windows b7: the judge set two proofs aside for it). The run now takes the machine's
+  headless browser, started only at the first page check.

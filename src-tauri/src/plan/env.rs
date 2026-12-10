@@ -324,6 +324,11 @@ pub trait RunEnv: Send + Sync {
     fn local_trust(&self) -> Option<String> {
         None
     }
+    /// The headless test browser the runner's page checks and page proofs read with (None: they fail with "no test
+    /// browser here").
+    fn test_browser(&self) -> Option<Box<dyn crate::plan::v2::checks::PageReader + Send>> {
+        None
+    }
     /// The code index's outline of a file (empty when not indexed).
     fn outline(&self, path: &str) -> Vec<OutlineItem>;
     /// Definitions with this name in the code index.
@@ -939,6 +944,11 @@ impl RunEnv for CoreEnv<'_> {
 
     fn local_trust(&self) -> Option<String> {
         crate::local_trust::active().then(|| crate::local_trust::SAID.to_string())
+    }
+
+    fn test_browser(&self) -> Option<Box<dyn crate::plan::v2::checks::PageReader + Send>> {
+        // Started on the first page check, not before.
+        Some(Box::new(crate::plan::v2::checks::HeadlessPage::new()))
     }
 
     fn outline(&self, path: &str) -> Vec<OutlineItem> {

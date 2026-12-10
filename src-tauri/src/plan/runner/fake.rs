@@ -125,6 +125,8 @@ pub struct FakeEnv {
     pub up: Mutex<Vec<bool>>,
     /// Y7: the proxy Claude Code's settings name here (none by default).
     pub proxy: Mutex<Option<String>>,
+    /// The test browser's page text (None: no test browser here).
+    pub page_text: Mutex<Option<String>>,
     /// Y8: free memory answers in MB, one per look (the last one stays); empty: it cannot be read.
     pub free_mb: Mutex<Vec<u64>>,
     /// Y8: the test build recipes run, in order.
@@ -176,6 +178,7 @@ impl FakeEnv {
             never: Mutex::new(Vec::new()),
             up: Mutex::new(Vec::new()),
             proxy: Mutex::new(None),
+            page_text: Mutex::new(None),
             free_mb: Mutex::new(Vec::new()),
             test_builds: Mutex::new(Vec::new()),
             responses: Mutex::new(Vec::new()),
@@ -375,6 +378,11 @@ impl FakeEnv {
 impl RunEnv for FakeEnv {
     fn project_id(&self) -> &str {
         "p1"
+    }
+
+    fn test_browser(&self) -> Option<Box<dyn crate::plan::v2::checks::PageReader + Send>> {
+        let text = self.page_text.lock().unwrap().clone()?;
+        Some(Box::new(FakePage(text)))
     }
 
     fn agent_missing(&self, _provider: &str) -> Option<String> {
@@ -1074,6 +1082,15 @@ impl RunEnv for FakeEnv {
 
     fn list_all_runs(&self, _limit: usize) -> Result<Vec<RunRecord>, String> {
         Ok(self.runs())
+    }
+}
+
+/// A test browser that shows the same text at every address.
+struct FakePage(String);
+
+impl crate::plan::v2::checks::PageReader for FakePage {
+    fn read(&mut self, _url: &str) -> Result<(String, Vec<String>), String> {
+        Ok((self.0.clone(), Vec::new()))
     }
 }
 

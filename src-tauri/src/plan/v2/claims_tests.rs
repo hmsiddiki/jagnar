@@ -1253,3 +1253,35 @@ fn v39_a_partial_proof_sends_the_step_back_with_the_gap() {
         .collect();
     assert_eq!(verdicts[0], "send_back", "{verdicts:?}");
 }
+
+/// A step's page check reads the page with the machine's test browser: the runner takes it from its environment
+/// (Windows 2026-12-10, b7 php-guestbook: every page proof failed with "no test browser here" on every machine).
+#[test]
+fn a_page_check_reads_with_the_test_browser_the_machine_gives() {
+    let w = world();
+    *w.env.page_text.lock().unwrap() = Some("Guestbook\nPage 1 of 2".into());
+    let s = add_step(&w);
+    db::check_add(
+        &w.db,
+        w.plan,
+        Some(s.id),
+        "page",
+        &json!({"url": "http://localhost:4300/", "contains": "Page 1 of 2"}),
+    )
+    .unwrap();
+    script(
+        &w,
+        |_| None,
+        |_, root, t| {
+            std::fs::write(root.join("1.txt"), "done\n").unwrap();
+            t.run_tool("step_ready", &json!({"summary": "paged the guestbook"}))
+                .unwrap();
+            "Done.".into()
+        },
+    );
+    let report = run(&w);
+    let said = format!("{:?}", db::timeline_of_run(&w.db, RUN).unwrap());
+    assert!(!said.contains("no test browser here"), "{said}");
+    assert_eq!(report.done, vec!["1"], "{said}");
+    assert_eq!(db::step_get(&w.db, s.id).unwrap().status, Status::Done);
+}
