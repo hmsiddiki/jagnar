@@ -268,6 +268,24 @@ impl RunTools {
         )
     }
 
+    /// The step's agent splits a big step into pieces (lanes plan step 4): checked, kept in `v2_pieces` (replacing the
+    /// pieces nothing has started) and listed in the plan's index. Nothing runs them yet.
+    fn pieces_plan(&self, args: &Value) -> Result<String, String> {
+        let new = super::pieces::from_args(args)?;
+        let w = super::pieces::write(&self.db, self.plan_id, self.step_id, &new)?;
+        let step = db::step_get(&self.db, self.step_id).map_err(err)?;
+        let numbers: Vec<i64> = w.pieces.iter().map(|p| p.number).collect();
+        self.event(
+            "agent",
+            super::pieces::PLANNED_EVENT,
+            &format!("{} piece(s)", w.pieces.len()),
+            json!({"pieces": numbers, "kept_started": w.kept_started}),
+        )?;
+        // The index file shows the pieces; a failure to write it does not undo them.
+        let _ = super::index::rewrite(&self.db, self.plan_id);
+        Ok(super::pieces::answer(&step, &w))
+    }
+
     fn step_ready(&self, args: &Value) -> Result<String, String> {
         let summary = s(args, "summary");
         if summary.is_empty() {
@@ -878,6 +896,7 @@ impl RunTools {
         match name {
             "step_get" => self.step_get(),
             "index_get" => self.index_get(args),
+            "pieces_plan" => self.pieces_plan(args),
             "step_ready" => self.step_ready(args),
             "step_progress" => self.step_progress(args),
             "approach_name" => self.approach_name(args),
@@ -924,12 +943,30 @@ pub fn definitions() -> Value {
         ),
         tool(
             "index_get",
-            "One section of the plan's index: code_map (files of the folders the plan touches, with their symbols and lines), steps (state and files), decisions, interfaces (what finished steps added, path:line) or pieces.",
+            "One section of the plan's index: code_map (files of the folders the plan touches, with their symbols and lines), steps (state and files), decisions, interfaces (what finished steps added, path:line), step_pieces (the size rule and the pieces big steps were split into) or pieces (piece reports).",
             json!({
-                "section": {"type": "string", "enum": ["code_map", "steps", "decisions", "interfaces", "pieces"]},
+                "section": {"type": "string", "enum": ["code_map", "steps", "decisions", "interfaces", "step_pieces", "pieces"]},
                 "filter": str_prop("A step number, or a piece of a path"),
             }),
             &["section"],
+        ),
+        tool(
+            "pieces_plan",
+            &format!(
+                "Split a big step into pieces, each to be done by a fresh session. {} Writing again replaces the pieces nothing has started; an empty list keeps the step whole.",
+                super::pieces::size_rule()
+            ),
+            json!({
+                "pieces": {"type": "array", "items": {"type": "object", "properties": {
+                    "number": {"type": "integer", "description": "1, 2, 3 ... unique in the step"},
+                    "title": str_prop("What the piece does, in a line"),
+                    "files": {"type": "array", "items": {"type": "string"}, "description": "The files it works on (at least one)"},
+                    "needs": {"type": "array", "items": {"type": "integer"}, "description": "The numbers of the pieces it waits for (no loops)"},
+                    "mode": {"type": "string", "enum": super::pieces::MODES, "description": "together: beside the other ready pieces; in_order: after the pieces numbered before it; alone: with nothing else running"},
+                    "model": str_prop(super::pieces::MODEL_RULE),
+                }, "required": ["number", "title", "files"]}},
+            }),
+            &["pieces"],
         ),
         tool(
             "step_ready",
@@ -1231,7 +1268,7 @@ mod tests {
     }
 
     #[test]
-    fn lists_the_fourteen_tools() {
+    fn lists_the_fifteen_tools() {
         let mut st = setup();
         let r = answer(
             &mut st.tools,
@@ -1249,6 +1286,7 @@ mod tests {
             vec![
                 "step_get",
                 "index_get",
+                "pieces_plan",
                 "step_ready",
                 "step_progress",
                 "approach_name",

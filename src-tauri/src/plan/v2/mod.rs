@@ -22,6 +22,7 @@ pub mod judge;
 pub mod kept;
 pub mod loopguard;
 pub mod ownerstep;
+pub mod pieces;
 pub mod redproof;
 pub mod report;
 pub mod retro;

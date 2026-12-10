@@ -405,7 +405,7 @@ fn index_get_gives_one_section_filtered_by_step_or_path() {
     );
     let e = get(&w.db, w.plan, "everything", "").unwrap_err();
     assert!(
-        e.contains("code_map, steps, decisions, interfaces, pieces"),
+        e.contains("code_map, steps, decisions, interfaces, step_pieces, pieces"),
         "{e}"
     );
 }

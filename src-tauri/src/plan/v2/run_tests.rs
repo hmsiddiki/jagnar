@@ -1793,3 +1793,43 @@ fn each_turn_keeps_its_tokens_seconds_and_start_up_size() {
     assert_eq!(spend[0].run_tokens, 2 * 6100);
     assert!((spend[0].run_secs - 4.0).abs() < 1e-9);
 }
+
+/// Lanes plan step 4: every step's first message carries the size rule (split only a big step, what a piece session
+/// costs to start, the model suggestion), and a step whose agent keeps it whole, or writes one piece, runs as before.
+#[test]
+fn the_first_message_has_the_size_rule_and_a_one_piece_step_runs_as_before() {
+    let w = world();
+    add_step(&w, "1", &[], "done");
+    add_step(&w, "2", &[], "done");
+    agent(&w, |step, _, root, t| {
+        if step.number == "2" {
+            let one = t
+                .run_tool(
+                    "pieces_plan",
+                    &json!({"pieces": [{"number": 1, "title": "All of it", "files": ["2.txt"]}]}),
+                )
+                .unwrap();
+            assert!(one.starts_with("One piece: the step stays whole"), "{one}");
+        }
+        std::fs::write(root.join(format!("{}.txt", step.number)), "done\n").unwrap();
+        ready(t);
+    });
+    let report = run(&w);
+    assert_eq!(report.status, "finished");
+    assert_eq!(report.done, vec!["1", "2"]);
+    let reqs = step_requests(&w);
+    assert_eq!(reqs.len(), 2, "one session each, no piece sessions");
+    for r in &reqs {
+        assert!(
+            r.prompt.contains(&crate::plan::v2::pieces::size_rule()),
+            "{}",
+            r.prompt
+        );
+        assert!(
+            r.prompt.contains(crate::plan::v2::pieces::MODEL_RULE),
+            "{}",
+            r.prompt
+        );
+    }
+    assert_eq!(events(&w, crate::plan::v2::pieces::PLANNED_EVENT).len(), 1);
+}

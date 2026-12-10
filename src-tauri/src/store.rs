@@ -753,6 +753,32 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              COMMIT;",
         )?;
     }
+    if version < 29 {
+        // The pieces a step agent splits a big step into (PLAN-RUNNER-LANES step 4): each with its files, the pieces it
+        // needs, its run mode, a suggested model, its state and its report.
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE IF NOT EXISTS v2_pieces (
+                 id INTEGER PRIMARY KEY,
+                 plan_id INTEGER NOT NULL REFERENCES v2_plans(id) ON DELETE CASCADE,
+                 step_id INTEGER NOT NULL REFERENCES v2_steps(id) ON DELETE CASCADE,
+                 number INTEGER NOT NULL,
+                 title TEXT NOT NULL DEFAULT '',
+                 files TEXT NOT NULL DEFAULT '[]',
+                 needs TEXT NOT NULL DEFAULT '[]',
+                 mode TEXT NOT NULL DEFAULT 'in_order',
+                 model TEXT NOT NULL DEFAULT '',
+                 state TEXT NOT NULL DEFAULT 'planned',
+                 report TEXT NOT NULL DEFAULT '',
+                 created_at INTEGER NOT NULL DEFAULT 0,
+                 updated_at INTEGER NOT NULL DEFAULT 0,
+                 UNIQUE(step_id, number)
+             );
+             CREATE INDEX IF NOT EXISTS v2_pieces_plan ON v2_pieces(plan_id);
+             PRAGMA user_version = 29;
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -775,7 +801,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 28);
+        assert_eq!(version, 29);
         migrate(&conn).unwrap();
         let tables: i64 = conn
             .query_row(
@@ -809,7 +835,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 28);
+        assert_eq!(version, 29);
         let row: (String, f64, String, i64, i64, i64, f64, i64) = conn
             .query_row(
                 "SELECT approach, cost, outcome, input_tokens, output_tokens, cache_read_tokens, seconds, start_tokens

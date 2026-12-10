@@ -10,6 +10,8 @@
 //!   each (read live from the facts and the judge's log);
 //! - **interfaces**: the functions and types finished steps added, with path:line (the symbols of the files a step
 //!   changed, before and after it);
+//! - **step pieces**: the size rule (when a step is split, lanes plan step 4) and the pieces big steps were split into
+//!   (`pieces.rs`), read live;
 //! - **piece reports**: written by the pieces of a big step (lanes plan step 5).
 //!
 //! Built when a run starts and updated when a step ends. A session reads one section at a time with `index_get`, and
@@ -30,6 +32,7 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("steps", "Steps"),
     ("decisions", "Decisions"),
     ("interfaces", "Interfaces"),
+    ("step_pieces", "Step pieces"),
     ("pieces", "Piece reports"),
 ];
 /// The timeline line when the index could not be built or updated (the run goes on without it).
@@ -501,6 +504,7 @@ fn section_lines(
     filter: &str,
 ) -> Res<Vec<String>> {
     let steps = db::steps(db, plan_id)?;
+    let pieces = super::pieces::of_plan(db, plan_id)?;
     let f = filter.trim();
     let by_step = steps.iter().find(|s| !f.is_empty() && s.number == f);
     let fl = f.to_lowercase();
@@ -531,10 +535,34 @@ fn section_lines(
                     if !files.is_empty() {
                         l.push_str(&format!(" files: {}", files.join(", ")));
                     }
+                    if let Some(ps) = pieces.get(&s.id).filter(|ps| ps.len() > 1) {
+                        l.push_str(&format!(" pieces: {}", ps.len()));
+                    }
                     l
                 })
             })
             .collect(),
+        "step_pieces" => {
+            let mut out = vec![format!(
+                "Size rule: {} {}",
+                super::pieces::size_rule(),
+                super::pieces::MODEL_RULE
+            )];
+            for s in &steps {
+                if by_step.is_some_and(|b| b.id != s.id) {
+                    continue;
+                }
+                out.extend(
+                    pieces
+                        .get(&s.id)
+                        .into_iter()
+                        .flatten()
+                        .map(|p| super::pieces::line(&s.number, p))
+                        .filter(|l| by_step.is_some() || has(l)),
+                );
+            }
+            out
+        }
         "decisions" => decisions(db, plan_id, &steps)?
             .into_iter()
             .filter(|d| match by_step {
@@ -615,6 +643,14 @@ pub fn text(db: &Db, plan_id: i64, ix: &Index) -> Res<String> {
         }
     }
     Ok(out)
+}
+
+/// Writes the index file again from what the database keeps now (after a step wrote its pieces).
+pub fn rewrite(db: &Db, plan_id: i64) -> Result<(), String> {
+    let ix = load(db, plan_id)
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
+    render(db, plan_id, &ix)
 }
 
 /// Writes the index file (read-only) next to the database; a database in memory has none.

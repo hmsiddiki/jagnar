@@ -295,11 +295,13 @@ fn first_prompt(step: &Step, plan_file: &str) -> String {
          gives the brief, this step's contract, the handover so far, the facts, the checks and the grants. Work \
          towards the step's checks (check_run runs one now). When you think the step is done, finish with \
          step_ready, giving each claim and its proof; the runner then checks the step itself. {} If something only \
-         the owner can give stops you, call step_blocked with what you tried.{file}",
+         the owner can give stops you, call step_blocked with what you tried.{file}\n\n{} {}",
         step.number,
         step.title,
         tools::SERVER_NAME,
-        tools::DECIDE_RULE
+        tools::DECIDE_RULE,
+        super::pieces::size_rule(),
+        super::pieces::MODEL_RULE
     )
 }
 
