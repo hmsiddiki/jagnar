@@ -23,13 +23,16 @@
   let error = $state("");
 
   async function load() {
+    // The props are read before the first wait: a resumed run replaces this one and this point goes away meanwhile,
+    // and reading a prop after that warns (derived_inert, Windows b8 2026-12-10).
+    const [p, r, c] = [projectId, runId, copyId];
     try {
-      info = await api.planRun.returnPoint(projectId, runId);
+      info = await api.planRun.returnPoint(p, r);
     } catch {
       info = null;
     }
     try {
-      copy = copyId ? await api.planRun.copy(projectId, copyId) : null;
+      copy = c ? await api.planRun.copy(p, c) : null;
     } catch {
       copy = null;
     }
