@@ -1361,3 +1361,71 @@ fn an_agreed_change_that_cannot_be_taken_keeps_the_set_held_and_says_so() {
     );
     assert!(last.contains("still wait"), "{last}");
 }
+
+/// Live 2026-12-10 (Mac test build, "Invoice totals"): the agreed set dropped both currency items and also picked
+/// "Do without it" for each; the picks found the items gone and the whole set was refused, so the owner had to answer
+/// again. An answer for an item the same set drops is moot and holds nothing.
+#[test]
+fn an_answer_for_an_item_the_same_set_drops_does_not_hold_the_set() {
+    let w = world();
+    plan(&w);
+    planner(&w, Some(CURRENCY_ANSWER));
+    let f = propose(&iv(&w), w.plan, &known(&w)).unwrap();
+    let sign = item(&f, "secret", "CURRENCY_SIGN:").clone();
+    let pos = item(&f, "secret", "CURRENCY_SIGN_POSITION").clone();
+    let check = "`python3 invoice.py sample.csv | tail -n 1 | grep -qxF 'Total: ৳42.50'`";
+    let first = json!({
+        "reply": "These are your choices, not secrets: I drop both items and add a check on step 2. Shall I?",
+        "agreed": "none",
+        "changes": [
+            {"op": "drop", "id": sign.id},
+            {"op": "drop", "id": pos.id},
+            {"op": "add", "item": "check", "step": "2", "check": check, "why": "the owner's sign, before the number"},
+            {"op": "answers", "id": sign.id, "pick": "skip"},
+            {"op": "answers", "id": pos.id, "pick": "skip"}
+        ]
+    });
+    let agreed = json!({"reply": "Done.", "agreed": "yes", "changes": []});
+    chat_agent(&w, vec![first.to_string(), agreed.to_string()]);
+    let f1 = chat(
+        &iv(&w),
+        w.plan,
+        &known(&w),
+        "These two are not secrets: the sign is ৳ and it goes before the number.",
+    )
+    .unwrap();
+    assert_eq!(
+        f1.held,
+        vec![
+            "drop \"CURRENCY_SIGN: the sign the totals use\"".to_string(),
+            "drop \"CURRENCY_SIGN_POSITION: before or after the number\"".to_string(),
+            format!("add a check: step 2: Done when {check}"),
+            "\"CURRENCY_SIGN: the sign the totals use\": pick \"Do without it\" for you".to_string(),
+            "\"CURRENCY_SIGN_POSITION: before or after the number\": pick \"Do without it\" for you"
+                .to_string(),
+        ]
+    );
+    let f2 = chat(
+        &iv(&w),
+        w.plan,
+        &known(&w),
+        "Yes, agreed. No space is fine.",
+    )
+    .unwrap();
+    assert!(f2.held.is_empty(), "{:#?}", f2.held);
+    assert!(
+        !f2.items.iter().any(|i| i.kind == "secret"),
+        "{:#?}",
+        f2.items
+    );
+    let c = f2
+        .items
+        .iter()
+        .find(|i| i.kind == "check" && i.steps == vec!["2".to_string()])
+        .unwrap_or_else(|| panic!("no check on step 2: {:#?}", f2.items));
+    assert_eq!(c.body["check_kind"], json!("command"), "{:#?}", c.body);
+    assert_eq!(events(&w, CHANGED_EVENT).len(), 1);
+    let last = &f2.chat.last().unwrap().words;
+    assert!(!last.contains("Nothing was changed"), "{last}");
+    assert!(!last.contains("no longer in the form"), "{last}");
+}

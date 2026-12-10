@@ -1323,7 +1323,8 @@ fn update(db: &Db, id: i64, body: &Value, why: &str) -> Result<(), String> {
 /// first; a known secret is not asked). Every change is read before any is made: when one cannot be taken, none is
 /// made and the set stays held, so an answer the owner gave (a drop that makes room for a check) is never half made
 /// and lost (live 2026-12-10, Mac: two secrets were dropped for two checks that were refused). A change that is no
-/// longer needed (an added item in the form already, a dropped item gone already) does not hold the set.
+/// longer needed (an added item in the form already, a dropped item gone already, an answer for an item the set
+/// drops) does not hold the set.
 fn apply(
     db: &Db,
     plan_id: i64,
@@ -1339,9 +1340,19 @@ fn apply(
     let plan = db::plan_get(db, plan_id).map_err(e)?;
     // The form as the changes read so far leave it, so two changes to one item build on each other.
     let mut current = items(db, plan_id).map_err(e)?;
+    // Items the set drops: a reword or answer for one of them is moot, whatever its place in the set, and is left out
+    // (live 2026-12-10, Mac: two picks after the drops of their items held the whole agreed set).
+    let dropped: Vec<i64> = changes
+        .iter()
+        .filter(|c| text(c, "op") == "drop")
+        .filter_map(item_id)
+        .collect();
     for c in changes {
         let said = text(c, "said");
         let op = text(c, "op");
+        if op != "add" && op != "drop" && item_id(c).is_some_and(|id| dropped.contains(&id)) {
+            continue;
+        }
         if op == "add" {
             let kind = text(c, "item");
             let mut proposal = c.clone();
