@@ -23,6 +23,7 @@
     type Draft,
     type StartForm,
   } from "$lib/plan/startForm";
+  import { formRound, samePlan, type PlanAt } from "$lib/plan/startFormFlow";
 
   interface Props {
     project: Project;
@@ -40,23 +41,53 @@
 
   let form = $state<StartForm | null>(null);
   let draft = $state<Draft>(emptyDraft());
-  let busy = $state(false);
+  /** The plans (project id and file) whose form is being read or signed, and whose chat is being answered: kept per
+   * plan, since this form shows whichever plan is in view. */
+  let busyOn = $state<string[]>([]);
+  let chattingOn = $state<string[]>([]);
+  const keyOf = (at: PlanAt) => `${at.projectId}\n${at.file}`;
+  let busy = $derived(busyOn.includes(keyOf({ projectId: project.id, file })));
   let error = $state("");
   /** The owner's message in the form's chat, and whether the plan agent is answering it. */
   let said = $state("");
-  let chatting = $state(false);
+  let chatting = $derived(chattingOn.includes(keyOf({ projectId: project.id, file })));
   let left = $derived(form ? missing(form, draft) : []);
 
+  /** The plan in view now. A call that waits (the plan agent above all) keeps the plan it began for: the owner may
+   * open another project meanwhile, and its answer must not land in that one's form. */
+  const shown = (): PlanAt => ({ projectId: project.id, file });
+
   async function load() {
+    const at = shown();
     try {
-      const r = await api.planRun.startForm(project.id, file);
+      const r = await api.planRun.startForm(at.projectId, at.file);
+      if (!samePlan(at, shown())) return;
       isV2 = r.plan;
       form = r.form;
       if (form) draft = afterChange(null, form, draft);
     } catch {
+      if (!samePlan(at, shown())) return;
       isV2 = false;
       form = null;
     }
+  }
+
+  /** One round with the plan agent for the plan in view, `title` naming its session. */
+  function round(
+    title: string,
+    prompt: (at: PlanAt) => Promise<string>,
+    save: (at: PlanAt, text: string) => Promise<StartForm>,
+  ) {
+    const p = project;
+    return formRound(
+      shown(),
+      {
+        prompt,
+        ask: async (_at, text) => (await planner.ask(p, text, model, title, { agentId, lean: true, quiet: true })).text,
+        save,
+      },
+      shown,
+    );
   }
 
   $effect(() => {
@@ -67,21 +98,22 @@
   });
 
   async function propose() {
-    busy = true;
+    const key = keyOf(shown());
+    busyOn = [...busyOn, key];
     error = "";
     try {
-      const prompt = await api.planRun.startFormPrompt(project.id, file);
-      const r = await planner.ask(project, prompt, model, "Before the run: the start form", {
-        agentId,
-        lean: true,
-        quiet: true,
-      });
-      form = await api.planRun.startFormPropose(project.id, file, r.text);
+      const r = await round(
+        "Before the run: the start form",
+        (at) => api.planRun.startFormPrompt(at.projectId, at.file),
+        (at, text) => api.planRun.startFormPropose(at.projectId, at.file, text),
+      );
+      if (!r.stillShown) return;
+      form = r.form;
       draft = emptyDraft();
     } catch (e) {
       error = errorText(e);
     } finally {
-      busy = false;
+      busyOn = busyOn.filter((k) => k !== key);
     }
   }
 
@@ -89,39 +121,43 @@
   async function send() {
     const words = said.trim();
     if (!form || !words) return;
-    chatting = true;
+    const key = keyOf(shown());
+    chattingOn = [...chattingOn, key];
     error = "";
     try {
-      const prompt = await api.planRun.startFormChatPrompt(project.id, file, words);
-      const r = await planner.ask(project, prompt, model, "Before the run: the start form's chat", {
-        agentId,
-        lean: true,
-        quiet: true,
-      });
-      const after = await api.planRun.startFormChat(project.id, file, words, r.text);
-      draft = afterChange(form, after, draft);
-      form = after;
+      const r = await round(
+        "Before the run: the start form's chat",
+        (at) => api.planRun.startFormChatPrompt(at.projectId, at.file, words),
+        (at, text) => api.planRun.startFormChat(at.projectId, at.file, words, text),
+      );
+      if (!r.stillShown) return;
+      draft = afterChange(form, r.form, draft);
+      form = r.form;
       said = "";
     } catch (e) {
       error = errorText(e);
     } finally {
-      chatting = false;
+      chattingOn = chattingOn.filter((k) => k !== key);
     }
   }
 
   async function sign() {
     if (!form || left.length) return;
-    busy = true;
+    const key = keyOf(shown());
+    busyOn = [...busyOn, key];
     error = "";
     try {
-      form = await api.planRun.startFormSign(project.id, file, toAnswers(form, draft));
+      const at = shown();
+      const signed = await api.planRun.startFormSign(at.projectId, at.file, toAnswers(form, draft));
+      if (!samePlan(at, shown())) return;
+      form = signed;
       // The typed values are gone from the window once the core has them.
       draft = emptyDraft();
       onsigned?.();
     } catch (e) {
       error = errorText(e);
     } finally {
-      busy = false;
+      busyOn = busyOn.filter((k) => k !== key);
     }
   }
 </script>

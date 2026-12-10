@@ -1,0 +1,9 @@
+{
+  "name": "weather-brief",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "test": "node --test test/"
+  }
+}
