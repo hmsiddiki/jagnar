@@ -823,3 +823,46 @@ fn an_unsigned_form_holds_the_run_and_a_signed_one_lets_it_go() {
     let r = run("run-form-go");
     assert_eq!(r.done, vec!["1".to_string()], "{r:?}");
 }
+
+/// Step 64 (owner on Windows 2026-12-10: the start form asked about a PHP server and stopping its own processes): what
+/// the run does by itself is never put to the owner; a real service restart still is.
+#[test]
+fn the_form_never_asks_about_the_runs_own_test_servers_or_processes() {
+    let w = world();
+    plan(&w);
+    planner(
+        &w,
+        Some(
+            r#"{"grants": [
+                {"step": "1", "kind": "process", "target": "php -S 127.0.0.1:8765", "action": "run", "why": "a test server for the check"},
+                {"step": "1", "kind": "process", "target": "php", "action": "stop", "why": "stop the built-in server the step started"},
+                {"step": "1", "kind": "url", "target": "http://localhost:8765/login.php", "action": "write", "why": "post the login form to the test server"},
+                {"step": "1", "kind": "service", "target": "nginx", "action": "restart", "why": "the new site config"}
+            ], "logins": [], "secrets": [], "checks": []}"#,
+        ),
+    );
+    let f = propose(&iv(&w), w.plan, &known(&w)).unwrap();
+
+    let grants: Vec<&str> = f
+        .items
+        .iter()
+        .filter(|i| i.kind == "grant")
+        .map(|i| i.words.as_str())
+        .collect();
+    assert!(
+        !grants
+            .iter()
+            .any(|g| g.contains("8765") || g.contains("stop process") || g.contains("localhost")),
+        "{grants:#?}"
+    );
+    assert!(grants.iter().any(|g| g.contains("nginx")), "{grants:#?}");
+    let not_taken = events(&w, NOT_TAKEN_EVENT);
+    assert_eq!(
+        not_taken
+            .iter()
+            .filter(|e| e.reason.contains("the run does this itself"))
+            .count(),
+        3,
+        "{not_taken:#?}"
+    );
+}

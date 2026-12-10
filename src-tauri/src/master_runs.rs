@@ -411,6 +411,8 @@ impl Master {
                     let out = (|| {
                         let mut env = me.run_env(&p)?;
                         let mut setup = setup;
+                        // PLAN-RUNNER-V2 64: a v2 run works on its own copy unless the owner said otherwise.
+                        setup.options.copy_first = copy_first_default(v2, setup.options.copy_first);
                         let copy_id = copy_first_start(&mut env, &mut setup)?;
                         if v2 {
                             let place = v2_place(&env, copy_id);
@@ -904,8 +906,18 @@ pub(super) fn v2_place(
     }
 }
 
-/// Copy-first (the run's own option, never the default): the copy is made beside the project and the run's world
+/// Copy-first (the run's own option; the default for a runner v2 run since step 64): the copy is made beside the project and the run's world
 /// becomes the copy; the real project keeps the return point. Answers the copy's id.
+/// Whether a run works on a copy (step 64, owner 2026-12-10): a runner v2 run does unless the owner unticked it, so
+/// the owner's folder and database are never changed while it runs; a v1 run only when asked.
+pub(super) fn copy_first_default(v2: bool, asked: Option<bool>) -> Option<bool> {
+    if v2 {
+        Some(asked != Some(false))
+    } else {
+        asked
+    }
+}
+
 pub(super) fn copy_first_start(
     env: &mut CoreEnv<'_>,
     setup: &mut crate::plan::run::RunSetup,
@@ -935,7 +947,7 @@ pub(super) fn copy_first_start(
         .filter(|f| !f.is_empty())
         .collect();
     let st = crate::copy_first::make(&real, &id, &also).map_err(|e| {
-        format!("The copy for this run could not be made ({e}). Start again without \"Work on a copy first\".")
+        format!("The copy for this run could not be made ({e}). Untick \"Work on a copy\" (or \"Work on a copy first\") to run in the project itself.")
     })?;
     env.real_root = Some(real);
     env.scratch = Some(crate::copy_first::auto_mode_note(&st));
@@ -1031,6 +1043,16 @@ mod tests {
 
     fn no_stream(_: &str) -> Sink<Value> {
         Sink::new(|_: Value| true)
+    }
+
+    /// Step 64: a v2 run works on a copy unless the owner unticked it; a v1 run only when asked.
+    #[test]
+    fn a_v2_run_works_on_a_copy_unless_the_owner_said_no() {
+        assert_eq!(copy_first_default(true, None), Some(true));
+        assert_eq!(copy_first_default(true, Some(true)), Some(true));
+        assert_eq!(copy_first_default(true, Some(false)), Some(false));
+        assert_eq!(copy_first_default(false, None), None);
+        assert_eq!(copy_first_default(false, Some(true)), Some(true));
     }
 
     fn set_v2(m: &Master, on: bool) {

@@ -85,6 +85,9 @@ struct World {
     private: Vec<String>,
     /// What the run rules refused per session (24y), as the core's agents keep it.
     refused: HashMap<String, Vec<crate::run_rules::Refusal>>,
+    /// Servers listening now (step 64) and the ones the runner stopped.
+    listeners: Vec<crate::step_servers::Listener>,
+    servers_stopped: Vec<u32>,
     n: u64,
     clock: i64,
 }
@@ -278,6 +281,18 @@ impl FakeEnv {
         self.w().calls.clone()
     }
 
+    /// A scripted step starts a server on a port (step 64).
+    pub fn listen(&self, pid: u32, port: u16) {
+        self.w()
+            .listeners
+            .push(crate::step_servers::Listener { pid, port });
+    }
+
+    /// The servers the runner stopped, in order.
+    pub fn servers_stopped(&self) -> Vec<u32> {
+        self.w().servers_stopped.clone()
+    }
+
     /// Prompts sent to agents, in order: (model, prompt).
     pub fn prompts(&self) -> Vec<(String, String)> {
         self.w().prompts.clone()
@@ -428,6 +443,20 @@ impl RunEnv for FakeEnv {
     fn return_point_close(&self, _run_id: &str) -> Result<(), String> {
         self.call("return_point_close");
         Ok(())
+    }
+
+    fn servers_listening(&self) -> Vec<crate::step_servers::Listener> {
+        self.w().listeners.clone()
+    }
+
+    fn stop_step_server(&self, pid: u32) -> bool {
+        let mut w = self.w();
+        let had = w.listeners.iter().any(|l| l.pid == pid);
+        w.listeners.retain(|l| l.pid != pid);
+        if had {
+            w.servers_stopped.push(pid);
+        }
+        had
     }
 
     fn snapshot_undo(

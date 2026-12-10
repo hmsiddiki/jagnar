@@ -96,6 +96,7 @@ pub mod skill_watch;
 pub mod skills;
 pub mod snapshots;
 pub mod startup;
+pub mod step_servers;
 pub mod store;
 pub mod tasks;
 pub mod terminal;

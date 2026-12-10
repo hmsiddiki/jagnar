@@ -66,7 +66,10 @@ steps must do beyond the project folder (a path outside the project, a host they
 restart, a database they change, a program outside the project they run), each as a target and an action; logins and \
 secrets the steps cannot run without; and one real check for each step listed as having no check the runner can run. \
 Not a grant (always allowed): reading anything, writing inside the project, the project's own tests, builds and \
-scripts, read-only checks to hosts the plan names. A secret or login the project already has (listed below) is not \
+scripts, read-only checks to hosts the plan names, starting a test server inside the project on a free port \
+and stopping it, stopping any process the run started itself (the run works on its own copy of the project and \
+database and stops the servers a step leaves running). Never propose anything about servers the run starts or \
+processes it stops. A secret or login the project already has (listed below) is not \
 asked. Never guess: name only what a step clearly needs, and say why in plain words. Answer with JSON only: \
 {\"grants\": [{\"step\": \"<the step number, or empty for the whole plan>\", \"kind\": \"path | host | url | service | \
 database | repo | container | process | package | program\", \"target\": \"<the path, host, service, ...>\", \"host\": \
@@ -640,6 +643,37 @@ impl Taking<'_> {
 
 /// Reads the plan agent's answer and writes the form's proposals (the steps' own Allowed lines read by code too),
 /// replacing a form not yet signed. An answer that cannot be read keeps nothing.
+/// Step 64: a proposed grant for what the run does by itself (a test server in the project, stopping a process it
+/// started) is never put to the owner. A real service (nginx, a system database) stays a grant.
+fn run_does_it(kind: Option<Kind>, action: Option<Action>, target: &str, why: &str) -> bool {
+    let words = format!("{target} {why}").to_lowercase();
+    let test_server = [
+        "php -s",
+        "built-in server",
+        "test server",
+        "dev server",
+        "development server",
+        "http.server",
+        "localhost",
+        "127.0.0.1",
+        "own server",
+        "started by the run",
+        "the step started",
+        "it started",
+    ]
+    .iter()
+    .any(|w| words.contains(w));
+    test_server
+        && matches!(
+            kind,
+            Some(Kind::Process | Kind::Service | Kind::Program | Kind::Url)
+        )
+        && matches!(
+            action,
+            Some(Action::Run | Action::Restart | Action::Stop | Action::Read | Action::Write)
+        )
+}
+
 pub fn take(db: &Db, plan_id: i64, known: &Known, answer: &str) -> Result<Form, String> {
     if signed(db, plan_id).map_err(e)? {
         return Err("The start form was signed; nothing in it is asked again. A change goes through the plan's chat.".into());
@@ -711,6 +745,11 @@ pub fn take(db: &Db, plan_id: i64, known: &Known, answer: &str) -> Result<Form, 
             Some("it names no target".to_string())
         } else if !number.is_empty() && t.step(&number).is_none() {
             Some(format!("the plan has no open step {number}"))
+        } else if run_does_it(kind, action, &target, &why) {
+            Some(
+                "the run does this itself: it starts test servers in its own copy and stops what it started"
+                    .to_string(),
+            )
         } else {
             None
         };

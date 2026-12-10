@@ -48,6 +48,8 @@ pub const NOTE_EVENT: &str = "handover_note_asked";
 pub const OWN_SESSION_EVENT: &str = "own_session_resumed";
 /// A new session takes a step over from the runner's record: its earlier session is gone and left no handover.
 pub const LOST_SESSION_EVENT: &str = "lost_session_taken_over";
+/// Step 64: a test server the step left running was stopped when it ended.
+pub const SERVER_STOPPED_EVENT: &str = "server_stopped";
 /// The plan's judge kept failing: the run paused and the Inbox says why.
 pub const JUDGE_GAVE_UP_EVENT: &str = "judge_gave_up";
 pub const SETTING: &str = "runner_v2";
@@ -1471,6 +1473,7 @@ impl<'a> Runner<'a> {
         chat: Option<ChatStart>,
         forward: &mut dyn FnMut(&AgentEvent),
     ) -> Res<Worked> {
+        let listening = self.env.servers_listening();
         let r = self.work_inner(step, chat, forward);
         // A run that waits (for the owner, a reset or the provider) holds no agent: the step's session is closed when
         // the step ends, however it ends. Only a pause keeps it, for Resume.
@@ -1479,7 +1482,30 @@ impl<'a> Runner<'a> {
         {
             self.env.agent_stop(&id);
         }
+        if !matches!(r, Ok(Worked::Paused)) {
+            self.stop_left_servers(step, &listening)?;
+        }
         r
+    }
+
+    /// Step 64: the test servers the step started and left running are stopped when it ends (a pause keeps them), so
+    /// the next step and the owner find their ports free. Each stop is a timeline line.
+    fn stop_left_servers(&self, step: &Step, before: &[crate::step_servers::Listener]) -> Res<()> {
+        let now = self.env.servers_listening();
+        for l in crate::step_servers::new_since(before, &now) {
+            if self.env.stop_step_server(l.pid) {
+                self.line(
+                    Some(step.id),
+                    SERVER_STOPPED_EVENT,
+                    &format!(
+                        "step {}: stopped the test server it left running on port {}",
+                        step.number, l.port
+                    ),
+                    json!({"pid": l.pid, "port": l.port}),
+                )?;
+            }
+        }
+        Ok(())
     }
 
     fn work_inner(

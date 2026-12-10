@@ -98,6 +98,21 @@ pub fn belongs(pid: u32, root: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// A server a step left running that the runner may stop when the step ends (step 64): on Windows one started by an
+/// agent session (in the agent job, never Jagnar's own helpers); elsewhere one whose working folder is in the project.
+pub fn started_by_run(pid: u32, root: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let me = std::process::id();
+        let _ = root;
+        pid > 1 && pid != me && in_agent_job(pid)
+    }
+    #[cfg(not(windows))]
+    {
+        belongs(pid, root)
+    }
+}
+
 /// A stop command part whose every process belongs to the project or the run.
 pub fn stops_own(part: &str, root: &Path) -> bool {
     let part = part.trim().trim_start_matches(['(', '{', ' ']);

@@ -1301,3 +1301,38 @@ fn v2_a_done_steps_eyes_checks_go_on_the_plans_review_list_in_the_inbox() {
         lists[0].text
     );
 }
+
+/// Step 64 (owner on Windows 2026-12-10: a second PHP server was left behind): a server a step starts and leaves
+/// running is stopped when the step ends, with a timeline line; one that listened before the run is left alone.
+#[test]
+fn a_server_a_step_left_running_is_stopped_when_the_step_ends() {
+    let w = world();
+    add_step(&w, "1", &[], "done");
+    add_step(&w, "2", &["1"], "done");
+    w.env.listen(10, 80);
+    agent(&w, |step, call, root, t| {
+        if step.number == "1" {
+            call.env.listen(4242, 8765);
+        }
+        std::fs::write(root.join(format!("{}.txt", step.number)), "done\n").unwrap();
+        ready(t);
+    });
+    let report = run(&w);
+
+    assert_eq!(report.status, "finished", "{report:?}");
+    assert_eq!(
+        w.env.servers_stopped(),
+        vec![4242],
+        "only the step's own server"
+    );
+    let stopped = events(&w, SERVER_STOPPED_EVENT);
+    assert_eq!(stopped.len(), 1);
+    assert_eq!(number_of(&w, stopped[0].step_id), "1");
+    assert!(
+        stopped[0]
+            .reason
+            .contains("stopped the test server it left running on port 8765"),
+        "{}",
+        stopped[0].reason
+    );
+}

@@ -191,6 +191,14 @@ pub trait RunEnv: Send + Sync {
     fn return_point_close(&self, _run_id: &str) -> Result<(), String> {
         Ok(())
     }
+    /// Processes listening on a TCP port now (step 64: the servers a step leaves running are stopped at its end).
+    fn servers_listening(&self) -> Vec<crate::step_servers::Listener> {
+        Vec::new()
+    }
+    /// Stops a server a step left running, only when it belongs to the run; answers whether it was stopped.
+    fn stop_step_server(&self, _pid: u32) -> bool {
+        false
+    }
     /// Puts the project on the plan's own branch (24y Y3, only after the user's yes); answers what was done.
     fn plan_branch(&self, _name: &str) -> Result<String, String> {
         Err("the project is not in a git repository".into())
@@ -541,6 +549,14 @@ impl RunEnv for CoreEnv<'_> {
 
     fn return_point_close(&self, run_id: &str) -> Result<(), String> {
         crate::return_points::close(self.real_root.as_deref().unwrap_or(&self.root()), run_id)
+    }
+
+    fn servers_listening(&self) -> Vec<crate::step_servers::Listener> {
+        crate::step_servers::listening()
+    }
+
+    fn stop_step_server(&self, pid: u32) -> bool {
+        crate::own_process::started_by_run(pid, &self.root()) && crate::step_servers::stop(pid)
     }
 
     fn plan_branch(&self, name: &str) -> Result<String, String> {

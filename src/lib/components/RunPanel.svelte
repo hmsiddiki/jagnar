@@ -496,6 +496,8 @@
   let check = $state<Preflight | null>(null);
   /** Copy-first (owner 2026-12-02): offered by the check as one plain question, never the default, never kept. */
   let copyFirst = $state(false);
+  /** Runner v2 step 64: a v2 run works on a copy by default; unticked, it works in the project itself. */
+  let v2Copy = $state(true);
   let copySize = $state<{ files: number; bytes: number } | null>(null);
   $effect(() => {
     if (!check || copySize) return;
@@ -917,7 +919,7 @@
         carryAcrossSections: carryAcross,
         fullChecks,
         forgetPrivateWhenDone: forgetPrivate,
-        copyFirst: copyFirst || undefined,
+        copyFirst: v2Plan ? v2Copy : copyFirst || undefined,
         carryLimit: Math.max(20, Math.min(400, Number(carryK) || 150)) * 1000,
         handoverLimit: handoverOn ? Math.max(80, Math.min(800, Number(handoverK) || 200)) * 1000 : 0,
         waitBefore,
@@ -1423,6 +1425,15 @@
     {#key runnerSwitched}
       <StartForm {project} {file} agentId={provider.id} model={checkUses} bind:isV2={v2Plan} />
     {/key}
+    {#if v2Plan && !goingOn}
+      <label
+        class="check copy-first"
+        title="The run works on a copy of the project and of its database. Your folder and database stay as they are; at the end you try the finished work and take it over from the end report."
+      >
+        <input type="checkbox" bind:checked={v2Copy} /> Work on a copy (your folder and database stay as they are until you
+        take the work over)
+      </label>
+    {/if}
     {#if check}
       <div class="check-list">
         <strong>Before the run</strong>
