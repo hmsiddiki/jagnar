@@ -17,6 +17,7 @@ import { startup } from "./startup.svelte";
 import { claudeUpdate } from "./claudeUpdate.svelte";
 import { masterUpdate } from "./masterUpdate.svelte";
 import { agent } from "./agent.svelte";
+import { runner } from "./runner.svelte";
 import { omni } from "./omniroute.svelte";
 import { memoryDisk } from "./memoryDisk.svelte";
 import { remoteAccess } from "./remoteAccess.svelte";
@@ -74,6 +75,8 @@ export async function show(machine: string | null): Promise<void> {
   void terminals.loadShells();
   // The chat pane's "working" was the machine before's turn: the new machine's chat shows its own sessions' state.
   if (from !== machine) agent.busy = false;
+  // A plan run shown from the machine before goes on there; the new machine's plans show their own runs.
+  if (from !== machine) runner.switched();
   // The status bar, the setup guide's machine facts, Start-up and Claude Code's version are the new machine's.
   usage.switched();
   guides.switched();
