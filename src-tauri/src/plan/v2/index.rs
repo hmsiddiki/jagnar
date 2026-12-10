@@ -35,6 +35,7 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("interfaces", "Interfaces"),
     ("step_pieces", "Step pieces"),
     ("pieces", "Piece reports"),
+    ("lanes", "Lane order"),
 ];
 /// The timeline line when the index could not be built or updated (the run goes on without it).
 pub const FAILED_EVENT: &str = "index_failed";
@@ -90,6 +91,21 @@ pub struct Index {
     /// older body still reads).
     #[serde(default)]
     pub pieces: Vec<Value>,
+    /// Lanes plan step 8: the judge wrote its lane order (`runjudge::order_lanes`).
+    #[serde(default)]
+    pub ordered: bool,
+    /// The judge's lane order, by step id: the open steps that may not run beside it, each with why. An open step
+    /// not listed may run beside any other.
+    #[serde(default)]
+    pub apart: BTreeMap<i64, Vec<Apart>>,
+}
+
+/// A step that may not run beside another (lanes plan step 8).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Apart {
+    pub step_id: i64,
+    /// "needs step 2", "step 4 needs it", "both touch src/a.rs".
+    pub why: String,
 }
 
 impl Index {
@@ -543,6 +559,30 @@ fn section_lines(
                     l
                 })
             })
+            .collect(),
+        "lanes" if ix.ordered => steps
+            .iter()
+            .filter(|s| !s.archived && !matches!(s.status, Status::Done | Status::Dropped))
+            .filter(|s| by_step.is_none_or(|b| b.id == s.id))
+            .map(|s| {
+                let apart: Vec<String> = ix
+                    .apart
+                    .get(&s.id)
+                    .into_iter()
+                    .flatten()
+                    .map(|a| format!("{} ({})", number_of(&steps, a.step_id), a.why))
+                    .collect();
+                if apart.is_empty() {
+                    format!("- step {}: may run beside any other open step", s.number)
+                } else {
+                    format!(
+                        "- step {}: not beside step {}",
+                        s.number,
+                        apart.join(", step ")
+                    )
+                }
+            })
+            .filter(|l| by_step.is_some() || has(l))
             .collect(),
         "step_pieces" => {
             let mut out = vec![format!(

@@ -1,0 +1,704 @@
+//! PLAN-RUNNER-LANES step 8: lanes. With "Agents at a time" above 1 the run works that many steps side by side, each
+//! in its own lane: a runner of its own (its own session, controls and state) on a thread, all in the one run copy
+//! (D1). The judge orders the plan's steps (`runjudge::order_lanes`: from Needs and the files in the plan index); the
+//! run loop here only carries that order out (D5). Every lane start checks stop, range, budget and holds as the one-lane
+//! run does.
+//!
+//! What the lanes share (`LaneShared`): a whole-project check waits until no lane is in a turn, and no lane starts a
+//! turn while one waits or runs (D2); the files each step changed, found at each of its turn ends, so a step's checks,
+//! red proof and reviews see only its own files (D3); and the plan's one judge, asked by one lane at a time. A file
+//! written by an edit tool is taken by the per-file lock (step 6); a file a command wrote takes no lock, so each turn
+//! end compares the lane's changed files with the other lanes' and a clash is a timeline line.
+
+use super::*;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
+
+/// The run works with lanes: how many, said once at its start.
+pub const LANES_EVENT: &str = "lanes_started";
+/// A step starts in a lane (`data.lane`, from 1).
+pub const LANE_STARTED_EVENT: &str = "lane_started";
+/// A step waits for a step at work beside it that the judge's lane order keeps it apart from.
+pub const LANE_WAITS_EVENT: &str = "lane_waits";
+/// Two lanes changed the same file.
+pub const LANE_CLASH_EVENT: &str = "lane_clash";
+/// Owner words in the run chat that name a lane went to it.
+pub const LANE_WORDS_EVENT: &str = "lane_words";
+
+/// The lane a runner works its one step in.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct LaneCtx {
+    /// The lane's number, from 1.
+    pub n: i64,
+    pub step: i64,
+}
+
+/// Who changed a file, as the turn ends found it.
+#[derive(Clone, Debug)]
+struct Claim {
+    step: i64,
+    lane: i64,
+    /// The file's content when the claim was made (0: gone).
+    hash: u64,
+    /// The lane took the file at the lock (an edit tool wrote it), so no other lane wrote it in that turn.
+    sure: bool,
+    /// The step is no longer at work: its claim only tells whose change a file is, never a clash.
+    done: bool,
+}
+
+#[derive(Default)]
+struct LaneState {
+    /// The lanes in a turn now, each with the lanes that were in a turn at some time during it.
+    active: BTreeMap<i64, BTreeSet<i64>>,
+    /// Whole-project checks waiting for the turns to end, and whether one runs now.
+    checks_wanted: usize,
+    checking: bool,
+    /// The steps that changed each file in this run (relative path).
+    claims: BTreeMap<String, Vec<Claim>>,
+}
+
+/// Two lanes changed the same file.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Clash {
+    pub path: String,
+    pub other_step: i64,
+    pub other_lane: i64,
+    /// The lane waited for the file at the lock (an edit tool), or the turn's end found it (a command wrote it).
+    pub by_lock: bool,
+}
+
+/// What the lanes of one run share.
+#[derive(Default)]
+pub(super) struct LaneShared {
+    st: Mutex<LaneState>,
+    cv: Condvar,
+    judge: Mutex<()>,
+}
+
+impl LaneShared {
+    fn state(&self) -> MutexGuard<'_, LaneState> {
+        self.st.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn wait<'g>(&self, g: MutexGuard<'g, LaneState>) -> MutexGuard<'g, LaneState> {
+        self.cv.wait(g).unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The lane starts a turn: it waits while a whole-project check waits or runs.
+    pub fn turn_begin(&self, lane: i64) {
+        let mut s = self.state();
+        while s.checks_wanted > 0 || s.checking {
+            s = self.wait(s);
+        }
+        let others: BTreeSet<i64> = s.active.keys().copied().collect();
+        for o in s.active.values_mut() {
+            o.insert(lane);
+        }
+        s.active.insert(lane, others);
+    }
+
+    /// The lane's turn ended: `changed` are the files that changed during it with their content now, `mine` the files
+    /// the lane took at the lock and `others` those other lanes hold. Each file is claimed for the step unless
+    /// another lane holds it, or another step changed it and it has not changed since (when that lane was in a turn
+    /// while this one ran and wrote it without the lock, either can have written it, and both keep it). Answers the
+    /// clashes: a file the lane took at the lock that another step at work changed too, and a file another step at
+    /// work changed whose lane was in no turn while this one ran (only this lane can have changed it since).
+    pub fn turn_end(
+        &self,
+        ctx: LaneCtx,
+        changed: &[(String, u64)],
+        mine: &BTreeSet<String>,
+        others: &BTreeSet<String>,
+    ) -> Vec<Clash> {
+        let mut s = self.state();
+        let overlap = s.active.remove(&ctx.n).unwrap_or_default();
+        let mut clashes = Vec::new();
+        for (path, hash) in changed {
+            if others.contains(path) && !mine.contains(path) {
+                continue;
+            }
+            let claims = s.claims.entry(path.clone()).or_default();
+            let mut theirs = false;
+            for c in claims.iter().filter(|c| c.step != ctx.step) {
+                if mine.contains(path) {
+                    if !c.done {
+                        clashes.push(Clash {
+                            path: path.clone(),
+                            other_step: c.step,
+                            other_lane: c.lane,
+                            by_lock: true,
+                        });
+                    }
+                } else if c.hash == *hash && (c.sure || !overlap.contains(&c.lane)) {
+                    theirs = true;
+                } else if overlap.contains(&c.lane) || c.done {
+                    // Both lanes were in a turn and no lock tells who wrote it: both keep it. A done step's file
+                    // changed again is this step's change.
+                } else {
+                    clashes.push(Clash {
+                        path: path.clone(),
+                        other_step: c.step,
+                        other_lane: c.lane,
+                        by_lock: false,
+                    });
+                }
+            }
+            if theirs {
+                continue;
+            }
+            let sure = mine.contains(path);
+            match claims.iter_mut().find(|c| c.step == ctx.step) {
+                Some(c) => {
+                    c.hash = *hash;
+                    c.sure = sure;
+                }
+                None => claims.push(Claim {
+                    step: ctx.step,
+                    lane: ctx.n,
+                    hash: *hash,
+                    sure,
+                    done: false,
+                }),
+            }
+        }
+        self.cv.notify_all();
+        clashes
+    }
+
+    /// Runs a whole-project check once no lane is in a turn (D2); no turn starts until it is done.
+    pub fn check<T>(&self, f: impl FnOnce() -> T) -> T {
+        {
+            let mut s = self.state();
+            s.checks_wanted += 1;
+            while !s.active.is_empty() || s.checking {
+                s = self.wait(s);
+            }
+            s.checks_wanted -= 1;
+            s.checking = true;
+        }
+        struct Done<'s>(&'s LaneShared);
+        impl Drop for Done<'_> {
+            fn drop(&mut self) {
+                self.0.state().checking = false;
+                self.0.cv.notify_all();
+            }
+        }
+        let _done = Done(self);
+        f()
+    }
+
+    /// The files the step changed so far (D3).
+    pub fn own(&self, step: i64) -> BTreeSet<String> {
+        self.state()
+            .claims
+            .iter()
+            .filter(|(_, cs)| cs.iter().any(|c| c.step == step))
+            .map(|(p, _)| p.clone())
+            .collect()
+    }
+
+    /// The step left its lane: its claims only tell whose change a file is from now on.
+    pub fn step_done(&self, step: i64) {
+        let mut s = self.state();
+        for c in s.claims.values_mut().flatten().filter(|c| c.step == step) {
+            c.done = true;
+        }
+    }
+
+    /// One lane at a time asks the plan's judge.
+    pub fn judge_turn(&self) -> MutexGuard<'_, ()> {
+        self.judge.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// A file's content as a number (0: the file is gone).
+fn file_hash(root: &Path, rel: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    match std::fs::read(root.join(rel)) {
+        Ok(b) => {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            b.hash(&mut h);
+            h.finish().max(1)
+        }
+        Err(_) => 0,
+    }
+}
+
+/// What a lane's thread sends the run loop.
+enum Msg {
+    Event(AgentEvent),
+    Done {
+        lane: usize,
+        step: Box<Step>,
+        worked: Res<Worked>,
+        report: Box<RunReport>,
+        budget_stop: Option<String>,
+    },
+}
+
+/// Words the owner typed in the run chat that name a lane ("lane 2: ..." or "step 5: ..."), with the rest.
+pub(super) fn named_lane(words: &str, lanes: &[Option<String>]) -> Option<(usize, String)> {
+    let t = words.trim();
+    let lower = t.to_lowercase();
+    for (kind, by_step) in [("lane", false), ("step", true)] {
+        let Some(rest) = lower.strip_prefix(kind) else {
+            continue;
+        };
+        let rest_t = &t[t.len() - rest.len()..];
+        let r = rest_t.trim_start();
+        let end = r
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '.'))
+            .unwrap_or(r.len());
+        let name = r[..end].trim_end_matches('.');
+        if name.is_empty() {
+            continue;
+        }
+        let lane = if by_step {
+            lanes.iter().position(|n| n.as_deref() == Some(name))
+        } else {
+            name.parse::<usize>()
+                .ok()
+                .filter(|n| *n >= 1 && *n <= lanes.len() && lanes[*n - 1].is_some())
+                .map(|n| n - 1)
+        };
+        if let Some(i) = lane {
+            let said = r[end..]
+                .trim_start_matches(|c: char| c == ':' || c == ',' || c == '-' || c.is_whitespace())
+                .to_string();
+            return Some((i, if said.is_empty() { t.to_string() } else { said }));
+        }
+    }
+    None
+}
+
+impl<'a> Runner<'a> {
+    /// A runner for one step in lane `n`: the run's setup and judge, its own session, controls and state.
+    fn lane_runner<'b>(
+        &self,
+        ctx: LaneCtx,
+        controls: &'b Controls,
+        shared: Arc<LaneShared>,
+    ) -> Res<Runner<'b>>
+    where
+        'a: 'b,
+    {
+        let mut r = Runner::new(&self.db, self.plan_id, self.cfg.clone(), self.env, controls)?;
+        r.lane = Some(ctx);
+        r.shared = Some(shared);
+        Ok(r)
+    }
+
+    /// A lane's turn starts (`one_turn`): it waits for checks, then the project as it is now, to tell its own changes
+    /// at the turn's end. None for a one-lane run.
+    pub(super) fn lane_turn_begin(&self) -> Option<Option<String>> {
+        let (l, sh) = (self.lane?, self.shared.as_ref()?);
+        sh.turn_begin(l.n);
+        Some(self.snapshot().ok())
+    }
+
+    /// A lane's turn ended: its changed files are claimed for its step, and every clash with another lane is a
+    /// timeline line.
+    pub(super) fn lane_turn_end(
+        &self,
+        step: &Step,
+        session: Option<&str>,
+        begun: Option<Option<String>>,
+    ) -> Res<()> {
+        let (Some(begun), Some(l), Some(sh)) = (begun, self.lane, self.shared.clone()) else {
+            return Ok(());
+        };
+        let root = self.cfg.root.clone();
+        let rel = |p: &str| {
+            Path::new(p)
+                .strip_prefix(&root)
+                .map(|r| r.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|_| p.replace('\\', "/"))
+        };
+        let held = crate::plan::v2::locks::held(&self.db, &self.cfg.run_id).unwrap_or_default();
+        let mine: BTreeSet<String> = held
+            .iter()
+            .filter(|h| Some(h.session.as_str()) == session)
+            .map(|h| rel(&h.path))
+            .collect();
+        let others: BTreeSet<String> = held
+            .iter()
+            .filter(|h| Some(h.session.as_str()) != session)
+            .map(|h| rel(&h.path))
+            .collect();
+        let plan_file = self.plan_file.replace('\\', "/");
+        let mut paths: BTreeSet<String> = begun
+            .and_then(|snap| {
+                crate::snapshots::changes(&root, &snap, &[], false, &|p| p == plan_file).ok()
+            })
+            .map(|c| c.changes.iter().map(|c| c.path.clone()).collect())
+            .unwrap_or_default();
+        paths.extend(mine.iter().cloned());
+        let changed: Vec<(String, u64)> = paths
+            .into_iter()
+            .map(|p| {
+                let h = file_hash(&root, &p);
+                (p, h)
+            })
+            .collect();
+        let clashes = sh.turn_end(l, &changed, &mine, &others);
+        if clashes.is_empty() {
+            return Ok(());
+        }
+        let all = db::steps(&self.db, self.plan_id)?;
+        for c in clashes {
+            let other = all
+                .iter()
+                .find(|s| s.id == c.other_step)
+                .map_or_else(|| "?".to_string(), |s| s.number.clone());
+            let how = if c.by_lock {
+                "the lock held this lane's write until that turn ended".to_string()
+            } else {
+                "found at the turn's end (a command wrote it, which takes no lock)".to_string()
+            };
+            self.line(
+                Some(step.id),
+                LANE_CLASH_EVENT,
+                &format!(
+                    "step {} (lane {}) changed {}, which step {other} (lane {}) changed too; {how}",
+                    step.number, l.n, c.path, c.other_lane
+                ),
+                json!({"path": c.path, "lane": l.n, "other_step": c.other_step, "other_lane": c.other_lane, "by_lock": c.by_lock}),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// The owner's Stop, Pause and mode go to every lane.
+    fn mirror(&self, ctl: &[Controls]) {
+        let stop = self.controls.stop_asked();
+        let pausing = self.controls.pausing();
+        let mode = self.controls.mode();
+        for c in ctl {
+            match stop {
+                Some(StopAsk::Now) if c.stop_asked() != Some(StopAsk::Now) => c.stop_now(),
+                Some(StopAsk::Gentle) if c.stop_asked().is_none() => c.stop(),
+                _ => {}
+            }
+            if pausing && !c.pausing() {
+                c.pause();
+            }
+            if let Some(m) = &mode
+                && c.mode().as_ref() != Some(m)
+            {
+                c.set_mode(m);
+            }
+        }
+    }
+
+    /// The owner's words in the run chat: words that name a lane at work ("lane 2: ..." or "step 5: ...") go to that
+    /// lane's agent; any other words go to the plan's judge.
+    fn route_words(&mut self, ctl: &[Controls], busy: &[Option<Step>]) -> Res<()> {
+        let words = self.controls.take_all_said();
+        if words.is_empty() {
+            return Ok(());
+        }
+        let names: Vec<Option<String>> = busy
+            .iter()
+            .map(|b| b.as_ref().map(|s| s.number.clone()))
+            .collect();
+        let mut to_judge = Vec::new();
+        for w in words {
+            match named_lane(&w, &names) {
+                Some((i, said)) => {
+                    ctl[i].owner_message(&said);
+                    let step = busy[i].as_ref().map(|s| s.id);
+                    self.line(
+                        step,
+                        LANE_WORDS_EVENT,
+                        &format!(
+                            "your words went to lane {} (step {})",
+                            i + 1,
+                            names[i].clone().unwrap_or_default()
+                        ),
+                        json!({"lane": i + 1}),
+                    )?;
+                }
+                None => to_judge.push(w),
+            }
+        }
+        if to_judge.is_empty() {
+            return Ok(());
+        }
+        let all = db::steps(&self.db, self.plan_id)?;
+        let step = busy
+            .iter()
+            .flatten()
+            .next()
+            .cloned()
+            .or_else(|| all.iter().find(|s| !finished(s)).cloned())
+            .or_else(|| all.last().cloned());
+        if let Some(step) = step {
+            self.judge_reads_chat(&step, &to_judge)?;
+        }
+        Ok(())
+    }
+
+    /// The run with lanes: up to `cfg.lanes` steps at once, in the judge's lane order. Answers how the run ended
+    /// early (stopped, paused) as the one-lane loop does.
+    pub(super) fn run_lanes(
+        &mut self,
+        forward: &mut dyn FnMut(&AgentEvent),
+    ) -> Res<Option<(&'static str, String)>> {
+        let n = self.cfg.lanes.max(1) as usize;
+        let apart = match runjudge::order_lanes(&self.db, self.plan_id, Some(&self.cfg.run_id)) {
+            Ok(a) => a,
+            Err(e) => {
+                self.line(None, crate::plan::v2::index::FAILED_EVENT, &e, json!({}))?;
+                BTreeMap::new()
+            }
+        };
+        self.line(
+            None,
+            LANES_EVENT,
+            &format!("{n} agents at a time, in the judge's lane order (the plan index)"),
+            json!({"lanes": n}),
+        )?;
+        let shared = Arc::new(LaneShared::default());
+        self.shared = Some(shared.clone());
+        let ctl: Vec<Controls> = (0..n).map(|_| Controls::default()).collect();
+        let (tx, rx) = mpsc::channel::<Msg>();
+        let mut busy: Vec<Option<Step>> = vec![None; n];
+        let mut ended: Option<(&'static str, String)> = None;
+        let mut waits: HashSet<(i64, i64)> = HashSet::new();
+        let r = std::thread::scope(|s| -> Res<()> {
+            loop {
+                self.mirror(&ctl);
+                self.route_words(&ctl, &busy)?;
+                if ended.is_none() && self.stop_asked() {
+                    ended = Some(("stopped", "Stopped by you.".into()));
+                }
+                let mut started = false;
+                if ended.is_none() {
+                    let order = work_order(&db::steps(&self.db, self.plan_id)?);
+                    for id in order {
+                        let Some(free) = busy.iter().position(Option::is_none) else {
+                            break;
+                        };
+                        if self.stop_asked() {
+                            ended = Some(("stopped", "Stopped by you.".into()));
+                            break;
+                        }
+                        let all = db::steps(&self.db, self.plan_id)?;
+                        let Some(step) = all.iter().find(|s| s.id == id).cloned() else {
+                            continue;
+                        };
+                        if busy.iter().flatten().any(|b| b.id == step.id)
+                            || finished(&step)
+                            || matches!(step.status, Status::Dropped | Status::SetAside)
+                            || !self.cfg.covers(&step, &all)
+                        {
+                            continue;
+                        }
+                        if let Some(c) = change::holding(&self.db, &step)? {
+                            if self.held.insert((step.id, c.id)) {
+                                self.line(
+                                    Some(step.id),
+                                    change::HELD_EVENT,
+                                    &format!("step {}: waits for plan change {} (your confirm); every other step goes on", step.number, c.id),
+                                    json!({"change_id": c.id, "handover": false}),
+                                )?;
+                            }
+                            continue;
+                        }
+                        let subs: Vec<&Step> =
+                            all.iter().filter(|c| c.parent_id == Some(step.id)).collect();
+                        if subs
+                            .iter()
+                            .any(|c| !finished(c) && c.status != Status::Dropped)
+                        {
+                            continue;
+                        }
+                        if let Some(why) = unmet(&step, &all) {
+                            if self.skipped.insert(step.id) {
+                                self.line(
+                                    Some(step.id),
+                                    "step_skipped",
+                                    &format!("step {}: {why}", step.number),
+                                    json!({}),
+                                )?;
+                            }
+                            continue;
+                        }
+                        // The judge's lane order: a step kept apart from one at work waits for it.
+                        if let Some((other, why)) = busy.iter().flatten().find_map(|b| {
+                            apart
+                                .get(&step.id)
+                                .and_then(|v| v.iter().find(|a| a.step_id == b.id))
+                                .map(|a| (b.clone(), a.why.clone()))
+                        }) {
+                            if waits.insert((step.id, other.id)) {
+                                self.line(
+                                    Some(step.id),
+                                    LANE_WAITS_EVENT,
+                                    &format!(
+                                        "step {}: waits for step {} at work beside it ({why})",
+                                        step.number, other.number
+                                    ),
+                                    json!({"other_step": other.id}),
+                                )?;
+                            }
+                            continue;
+                        }
+                        if !subs.is_empty() {
+                            // A parent whose sub-steps are done: its own checks decide, here (D2 waits for the lanes).
+                            if self.parent_done(&step)? {
+                                started = true;
+                                if let Some(e) = self.pause_after(&step, true)? {
+                                    ended = Some(e);
+                                    break;
+                                }
+                                continue;
+                            }
+                        }
+                        if self.cfg.budget_usd > 0.0 {
+                            let spent = self.run_cost()?;
+                            if spent >= self.cfg.budget_usd {
+                                let m = format!(
+                                    "The run reached its budget of ${:.2} (spent ${spent:.2}) before step {}. Raise the budget and resume to go on.",
+                                    self.cfg.budget_usd, step.number
+                                );
+                                self.line(
+                                    Some(step.id),
+                                    "budget_reached",
+                                    &m,
+                                    json!({"budget_usd": self.cfg.budget_usd, "spent_usd": spent}),
+                                )?;
+                                self.report.budget_reached = Some(self.cfg.budget_usd);
+                                ended = Some(("stopped", m));
+                                break;
+                            }
+                        }
+                        started = true;
+                        let lane = free + 1;
+                        self.line(
+                            Some(step.id),
+                            LANE_STARTED_EVENT,
+                            &format!("step {} starts in lane {lane}", step.number),
+                            json!({"lane": lane}),
+                        )?;
+                        ctl[free].reset();
+                        self.mirror(&ctl[free..=free]);
+                        let ctx = LaneCtx {
+                            n: lane as i64,
+                            step: step.id,
+                        };
+                        let mut lr = self.lane_runner(ctx, &ctl[free], shared.clone())?;
+                        busy[free] = Some(step.clone());
+                        let tx = tx.clone();
+                        s.spawn(move || {
+                            let events = tx.clone();
+                            // A lane that panics still tells the run it ended, so the run never waits for it forever.
+                            let worked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                lr.work(&step, &mut |e: &AgentEvent| {
+                                    let _ = events.send(Msg::Event(e.clone()));
+                                })
+                            }))
+                            .unwrap_or_else(|p| {
+                                let why = p
+                                    .downcast_ref::<String>()
+                                    .cloned()
+                                    .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
+                                    .unwrap_or_else(|| "a lane stopped on an error".into());
+                                Err(rusqlite::Error::ToSqlConversionFailure(why.into()))
+                            });
+                            let _ = tx.send(Msg::Done {
+                                lane: free,
+                                step: Box::new(step),
+                                worked,
+                                budget_stop: lr.budget_stop.take(),
+                                report: Box::new(std::mem::take(&mut lr.report)),
+                            });
+                        });
+                    }
+                }
+                if busy.iter().all(Option::is_none) {
+                    if ended.is_some() {
+                        break;
+                    }
+                    if !started {
+                        // Nothing left to start: words the owner typed may still add a step (as the one-lane run).
+                        let before = db::steps(&self.db, self.plan_id)?.len();
+                        self.late_words()?;
+                        if db::steps(&self.db, self.plan_id)?.len() == before {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                match rx.recv_timeout(Duration::from_millis(50)) {
+                    Ok(Msg::Event(e)) => forward(&e),
+                    Ok(Msg::Done {
+                        lane,
+                        step,
+                        worked,
+                        report,
+                        budget_stop,
+                    }) => {
+                        busy[lane] = None;
+                        shared.step_done(step.id);
+                        self.take_report(*report);
+                        match worked? {
+                            Worked::Stopped => {
+                                if ended.is_none() {
+                                    ended = Some((
+                                        "stopped",
+                                        budget_stop.unwrap_or_else(|| "Stopped by you.".into()),
+                                    ));
+                                }
+                            }
+                            Worked::Paused => {
+                                if !matches!(ended, Some(("paused", _))) {
+                                    ended = Some((
+                                        "paused",
+                                        format!("Paused in step {}. Resume to go on.", step.number),
+                                    ));
+                                }
+                                for (c, b) in ctl.iter().zip(&busy) {
+                                    if b.is_some() {
+                                        c.pause();
+                                    }
+                                }
+                            }
+                            w => {
+                                if let Some(e) = self.pause_after(&step, w == Worked::Done)?
+                                    && ended.is_none()
+                                {
+                                    ended = Some(e);
+                                }
+                            }
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+            Ok(())
+        });
+        // Events sent after the last step ended are still shown.
+        while let Ok(Msg::Event(e)) = rx.try_recv() {
+            forward(&e);
+        }
+        if matches!(ended, Some(("paused", _))) {
+            self.controls.clear_pause();
+        }
+        self.shared = None;
+        r?;
+        Ok(ended)
+    }
+
+    /// What a lane's step gave goes into the run's report.
+    fn take_report(&mut self, r: RunReport) {
+        self.report.done.extend(r.done);
+        self.report.set_aside.extend(r.set_aside);
+        self.report.not_verified.extend(r.not_verified);
+        self.report.review_findings.extend(r.review_findings);
+        if r.budget_reached.is_some() {
+            self.report.budget_reached = r.budget_reached;
+        }
+    }
+}

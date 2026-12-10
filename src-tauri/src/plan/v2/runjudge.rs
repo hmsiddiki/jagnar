@@ -1615,6 +1615,70 @@ impl Judge<'_> {
     }
 }
 
+/// Lanes plan step 8: the judge orders the plan's open steps for lanes, from their Needs and the files each touches
+/// (the plan index): two steps where one needs the other, or that touch the same file, may not run beside each other.
+/// The order goes into the plan index (its "Lane order" section) and the judge's log; the runner only carries it out.
+/// Answers the order by step id.
+pub fn order_lanes(
+    db: &Db,
+    plan_id: i64,
+    run_id: Option<&str>,
+) -> Result<std::collections::BTreeMap<i64, Vec<super::index::Apart>>, String> {
+    use super::db::Status;
+    let e = |x: rusqlite::Error| x.to_string();
+    let steps = db::steps(db, plan_id).map_err(e)?;
+    let mut ix = super::index::load(db, plan_id)
+        .map_err(e)?
+        .unwrap_or_default();
+    let open: Vec<&Step> = steps
+        .iter()
+        .filter(|s| !s.archived && !matches!(s.status, Status::Done | Status::Dropped))
+        .collect();
+    let mut apart: std::collections::BTreeMap<i64, Vec<super::index::Apart>> = Default::default();
+    for a in &open {
+        let fa = ix.files_of(a.id);
+        for b in &open {
+            if a.id == b.id {
+                continue;
+            }
+            let why = if a.needs.contains(&b.number) {
+                Some(format!("needs step {}", b.number))
+            } else if b.needs.contains(&a.number) {
+                Some(format!("step {} needs it", b.number))
+            } else {
+                let fb = ix.files_of(b.id);
+                fa.iter()
+                    .find(|f| fb.contains(f))
+                    .map(|f| format!("both touch {f}"))
+            };
+            if let Some(why) = why {
+                apart
+                    .entry(a.id)
+                    .or_default()
+                    .push(super::index::Apart { step_id: b.id, why });
+            }
+        }
+    }
+    ix.ordered = true;
+    ix.apart = apart.clone();
+    super::index::save(db, plan_id, &ix).map_err(e)?;
+    super::index::render(db, plan_id, &ix)?;
+    let pairs: usize = apart.values().map(Vec::len).sum::<usize>() / 2;
+    note(
+        db,
+        plan_id,
+        run_id,
+        None,
+        "event",
+        &format!(
+            "lane order written into the plan index: {} open steps, {pairs} pairs that may not run beside each other",
+            open.len()
+        ),
+    )
+    .map_err(e)?;
+    Ok(apart)
+}
+
 #[cfg(test)]
 #[path = "runjudge_tests.rs"]
 mod tests;

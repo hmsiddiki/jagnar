@@ -48,6 +48,8 @@ pub struct Doing {
     pub at: Option<i64>,
     /// Lanes plan step 5: the piece of the step at work now, in one line ("Step 3 · piece 2/4: <title>").
     pub piece: Option<String>,
+    /// Lanes plan step 8: the lane the step works in (from 1), when the run works with lanes.
+    pub lane: Option<i64>,
 }
 
 /// One thing the run waits for.
@@ -244,6 +246,7 @@ pub fn screen(db: &Db, plan_id: i64) -> Res<Screen> {
     // The newest line of each step, in the run on the screen (any line when there is no run yet).
     let mut newest: HashMap<i64, &Event> = HashMap::new();
     let mut newest_set_aside: HashMap<i64, &Event> = HashMap::new();
+    let mut lanes: HashMap<i64, i64> = HashMap::new();
     for e in &events {
         let Some(id) = e.step_id else { continue };
         if run
@@ -251,6 +254,11 @@ pub fn screen(db: &Db, plan_id: i64) -> Res<Screen> {
             .is_none_or(|r| e.run_id.as_deref() == Some(r.id.as_str()))
         {
             newest.insert(id, e);
+            if e.event == "lane_started"
+                && let Some(n) = e.data["lane"].as_i64()
+            {
+                lanes.insert(id, n);
+            }
         }
         if e.event == "step_set_aside" {
             newest_set_aside.insert(id, e);
@@ -297,6 +305,7 @@ pub fn screen(db: &Db, plan_id: i64) -> Res<Screen> {
                         .find(|p| p.state == super::pieces::RUNNING)
                         .map(|p| super::pieces::label(&s.number, p, ps.len()))
                 },
+                lane: lanes.get(&s.id).copied(),
             });
             if let Some(e) = last
                 && let Some((_, kind)) = WAITS.iter().find(|(ev, _)| *ev == e.event)

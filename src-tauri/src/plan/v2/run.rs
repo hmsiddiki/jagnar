@@ -81,6 +81,7 @@ pub fn on(settings: &Map<String, Value>) -> bool {
 }
 
 /// How a v2 run works: where, with which agent setup, and the session's server.
+#[derive(Clone)]
 pub struct RunConfig {
     /// The project folder (or its copy in copy-first mode).
     pub root: PathBuf,
@@ -126,7 +127,8 @@ pub struct RunConfig {
     /// The run's own budget in dollars (0: none). Once this run's turns cost that much, the run stops before its
     /// next step and says so (F3, bank 2026-12-10: a $2 budget was never read by runner v2).
     pub budget_usd: f64,
-    /// Agents at a time (the "Agents at a time" setting, at least 1). Nothing reads it yet.
+    /// Agents at a time (the "Agents at a time" setting, at least 1): above 1 the run works that many steps side by
+    /// side in lanes (`lanerun.rs`, lanes plan step 8).
     pub lanes: u32,
 }
 
@@ -477,6 +479,10 @@ pub struct Runner<'a> {
     piece: Option<(super::pieces::Piece, usize)>,
     /// Lanes plan step 5: the run reached its budget between two pieces of a step (what the owner reads).
     budget_stop: Option<String>,
+    /// Lanes plan step 8: the lane this runner works one step in (None: the run itself, or a one-lane run).
+    lane: Option<lanerun::LaneCtx>,
+    /// Lanes plan step 8: what the lanes of the run share (None: a one-lane run).
+    shared: Option<std::sync::Arc<lanerun::LaneShared>>,
 }
 
 /// The step's latest turn, for the note a Pause or a Stop asks for (`ask_note`).
@@ -539,6 +545,8 @@ impl<'a> Runner<'a> {
             owner_model: None,
             piece: None,
             budget_stop: None,
+            lane: None,
+            shared: None,
         })
     }
 
@@ -613,6 +621,11 @@ impl<'a> Runner<'a> {
         // Passes over the plan until one does nothing more: a step skipped for its Needs runs in a later pass once the
         // step it needs is done.
         'passes: loop {
+            // More than one agent at a time: the lanes carry the run (lanes plan step 8); one lane runs as below.
+            if self.cfg.lanes > 1 {
+                ended = self.run_lanes(forward)?;
+                break 'passes;
+            }
             let mut moved = false;
             let all = db::steps(&self.db, self.plan_id)?;
             for id in work_order(&all) {
@@ -901,10 +914,15 @@ impl<'a> Runner<'a> {
         let mut said = false;
         let mut errors = 0u32;
         loop {
-            let why =
-                match self
-                    .judge()
+            // Lanes ask the plan's one judge in turn (its session is resumed for every question).
+            let shared = self.shared.clone();
+            let asked = {
+                let _turn = shared.as_ref().map(|sh| sh.judge_turn());
+                self.judge()
                     .ask_about(Some(&run_id), step, kind, question, evidence, about)
+            };
+            let why =
+                match asked
                 {
                     Ok(a) => {
                         if said {
@@ -1413,13 +1431,21 @@ impl<'a> Runner<'a> {
     fn parent_done(&mut self, step: &Step) -> Res<bool> {
         let (mut env, mut page) = self.check_env();
         env.page = page.as_deref_mut().map(|p| p as &mut dyn PageReader);
-        let (ok, results) = checks::run_all(
-            &self.db,
-            self.plan_id,
-            Some(step.id),
-            Some(&self.cfg.run_id),
-            &mut env,
-        )?;
+        let shared = self.shared.clone();
+        let mut all = || {
+            checks::run_all(
+                &self.db,
+                self.plan_id,
+                Some(step.id),
+                Some(&self.cfg.run_id),
+                &mut env,
+            )
+        };
+        // With lanes, the checks wait until no lane is in a turn (D2).
+        let (ok, results) = match &shared {
+            Some(sh) => sh.check(all),
+            None => all(),
+        }?;
         drop(env);
         self.page = page;
         if !ok {
@@ -1587,7 +1613,13 @@ impl<'a> Runner<'a> {
     fn changes_since(&self, snap: &str) -> Result<(Vec<Changed>, String), String> {
         let plan_file = self.plan_file.replace('\\', "/");
         let c = crate::snapshots::changes(&self.cfg.root, snap, &[], false, &|p| p == plan_file)?;
-        Ok((c.changes.iter().map(Changed::from).collect(), c.after))
+        let mut out: Vec<Changed> = c.changes.iter().map(Changed::from).collect();
+        // A step in a lane sees only its own files (D3): the other lanes' work is not its change.
+        if let (Some(l), Some(sh)) = (&self.lane, &self.shared) {
+            let own = sh.own(l.step);
+            out.retain(|c| own.contains(&c.path));
+        }
+        Ok((out, c.after))
     }
 
     /// A step's attempts: turns until the runner's check passes or the step is blocked. A failure goes back to the same
@@ -3266,15 +3298,25 @@ impl<'a> Runner<'a> {
         };
         let mut gated: Option<String> = None;
         let watch_db = self.db.clone();
-        if let Some(id) = session {
-            grants::gate_session(id, gate.clone(), new_judge(&judge_tx));
-            grants::session_watch(id, self.db.clone());
-            gated = Some(id.to_string());
-        }
         let title = match &self.piece {
             Some((p, count)) => super::pieces::label(&step.number, p, *count),
             None => format!("Step {}: {}", step.number, step.title),
         };
+        // A lane's session writes under the per-file lock (lanes plan step 6): its first write to a file takes it.
+        let lane_lock = self
+            .lane
+            .map(|l| (self.db.clone(), self.cfg.run_id.clone(), l.n, title.clone()));
+        let lock_session = |id: &str| {
+            if let Some((db, run, n, why)) = &lane_lock {
+                grants::session_lock(id, db.clone(), run, *n, why);
+            }
+        };
+        if let Some(id) = session {
+            grants::gate_session(id, gate.clone(), new_judge(&judge_tx));
+            grants::session_watch(id, self.db.clone());
+            lock_session(id);
+            gated = Some(id.to_string());
+        }
         let (pause_ask, stop_ask) = if self.piece.is_some() {
             (
                 super::pieces::PAUSE_ASK.to_string(),
@@ -3300,6 +3342,8 @@ impl<'a> Runner<'a> {
         let env = self.env;
         let served = std::sync::atomic::AtomicBool::new(false);
         let readings = std::sync::Mutex::new(Vec::<judge::Reading>::new());
+        // A lane's turn waits while another lane's checks run, and notes what the project looked like (D2).
+        let lane_snap = self.lane_turn_begin();
         let t = std::thread::scope(|s| {
             s.spawn(|| {
                 judge::serve(judge_rx, &served, |command| {
@@ -3309,17 +3353,26 @@ impl<'a> Runner<'a> {
                     ops
                 })
             });
+            // The judge's server ends with the turn, even one that panics (else the scope waits for it forever).
+            struct Served<'s>(&'s std::sync::atomic::AtomicBool);
+            impl Drop for Served<'_> {
+                fn drop(&mut self) {
+                    self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+            let _served = Served(&served);
             let mut outer = |e: &AgentEvent| {
                 if let AgentEvent::Session { session } = e
                     && gated.is_none()
                 {
                     grants::gate_session(&session.id, gate.clone(), new_judge(&judge_tx));
                     grants::session_watch(&session.id, watch_db.clone());
+                    lock_session(&session.id);
                     gated = Some(session.id.clone());
                 }
                 forward(e);
             };
-            let t = turn(
+            turn(
                 self.env,
                 self.controls,
                 &mut watch,
@@ -3330,10 +3383,9 @@ impl<'a> Runner<'a> {
                 mode,
                 &title,
                 &mut outer,
-            );
-            served.store(true, std::sync::atomic::Ordering::SeqCst);
-            t
+            )
         });
+        self.lane_turn_end(step, gated.as_deref(), lane_snap)?;
         for r in readings.into_inner().unwrap_or_else(|e| e.into_inner()) {
             self.audit_cost += r.cost;
             self.line(
@@ -3534,8 +3586,13 @@ impl<'a> Runner<'a> {
         self.case = self.case_of(step);
         let (mut env, mut page) = self.check_env();
         env.page = page.as_deref_mut().map(|p| p as &mut dyn PageReader);
-        let r = self
-            .stages(step, return_point, &mut env, &mut v)
+        // With lanes, the step's checks wait until no other lane is in a turn (D2).
+        let shared = self.shared.clone();
+        let staged = match &shared {
+            Some(sh) => sh.check(|| self.stages(step, return_point, &mut env, &mut v)),
+            None => self.stages(step, return_point, &mut env, &mut v),
+        };
+        let r = staged
             .and_then(|passed| match passed {
                 Some((results, changes)) => {
                     // Step 48: the claims audit and the reviews are evidence; the plan's judge decides from them.
@@ -4079,6 +4136,9 @@ impl<'a> Runner<'a> {
 #[path = "run_asks.rs"]
 pub mod asks;
 
+#[path = "lanerun.rs"]
+mod lanerun;
+
 #[cfg(test)]
 #[path = "run_tests.rs"]
 mod tests;
@@ -4094,3 +4154,7 @@ mod resume_tests;
 #[cfg(test)]
 #[path = "pieces_run_tests.rs"]
 mod pieces_run_tests;
+
+#[cfg(test)]
+#[path = "lanes_run_tests.rs"]
+mod lanes_run_tests;
