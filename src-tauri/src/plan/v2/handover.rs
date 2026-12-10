@@ -424,6 +424,15 @@ pub fn packet(db: &Db, step_id: i64) -> Res<String> {
         section("Handover from the last session", lines);
     }
     section("Facts", facts_for(db, step.plan_id, &step)?);
+    // A copy-first run's site addresses moved to the copy (`copysite.rs`), from the newest run only: an older run's
+    // server and port are gone.
+    section(
+        "This run's copy is served here",
+        db::newest_run_events(db, step.plan_id, super::copysite::EVENT)?
+            .iter()
+            .filter_map(|e| e.data["note"].as_str().map(|n| format!("- {n}")))
+            .collect(),
+    );
     let checks = db::checks(db, step.plan_id, Some(step_id))?;
     section(
         "Done when (the runner checks these itself; check_run runs one now)",

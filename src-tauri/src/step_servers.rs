@@ -109,6 +109,97 @@ pub fn new_since(before: &[Listener], now: &[Listener]) -> Vec<Listener> {
     out
 }
 
+/// The process behind a listening port and what it was started with: which folder it runs in and its command line
+/// (copy-first runs: a server the owner keeps for the project serves the original folder, not the run's copy).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ServedBy {
+    pub pid: u32,
+    /// Its working folder (None where the system does not tell, as on Windows).
+    pub cwd: Option<std::path::PathBuf>,
+    /// Its command line, one argument each (empty when it could not be read).
+    pub command: Vec<String>,
+}
+
+/// The process listening on `port` on this computer, with its folder and command line.
+pub fn served_by(port: u16) -> Option<ServedBy> {
+    let l = listening().into_iter().find(|l| l.port == port)?;
+    Some(ServedBy {
+        pid: l.pid,
+        cwd: process_cwd(l.pid),
+        command: process_command(l.pid),
+    })
+}
+
+/// A process's working folder (Linux: /proc; macOS: lsof; Windows: not told).
+pub fn process_cwd(pid: u32) -> Option<std::path::PathBuf> {
+    if cfg!(target_os = "linux") {
+        return std::fs::read_link(format!("/proc/{pid}/cwd")).ok();
+    }
+    if cfg!(windows) {
+        return None;
+    }
+    let out = run("lsof", &["-a", "-p", &pid.to_string(), "-d", "cwd", "-Fn"])?;
+    out.lines()
+        .find_map(|l| l.strip_prefix('n'))
+        .map(std::path::PathBuf::from)
+}
+
+/// A process's command line, one argument each.
+pub fn process_command(pid: u32) -> Vec<String> {
+    if cfg!(target_os = "linux")
+        && let Ok(b) = std::fs::read(format!("/proc/{pid}/cmdline"))
+    {
+        return b
+            .split(|c| *c == 0)
+            .filter(|a| !a.is_empty())
+            .map(|a| String::from_utf8_lossy(a).into_owned())
+            .collect();
+    }
+    let line = if cfg!(windows) {
+        run(
+            "powershell",
+            &[
+                "-NoProfile",
+                "-Command",
+                &format!("(Get-CimInstance Win32_Process -Filter \"ProcessId={pid}\").CommandLine"),
+            ],
+        )
+    } else {
+        run("ps", &["-ww", "-o", "command=", "-p", &pid.to_string()])
+    };
+    split_command_line(line.unwrap_or_default().trim())
+}
+
+/// A command line split into its arguments; double quotes keep spaces in one argument.
+pub fn split_command_line(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quoted = false;
+    let mut any = false;
+    for c in line.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                any = true;
+            }
+            c if c.is_whitespace() && !quoted => {
+                if any {
+                    out.push(std::mem::take(&mut cur));
+                    any = false;
+                }
+            }
+            c => {
+                cur.push(c);
+                any = true;
+            }
+        }
+    }
+    if any {
+        out.push(cur);
+    }
+    out
+}
+
 /// Stops a process and what it started (Windows: the whole tree).
 pub fn stop(pid: u32) -> bool {
     if cfg!(windows) {
@@ -191,6 +282,21 @@ mod tests {
             new_since(&before, &now),
             vec![Listener { pid: 2, port: 8765 }]
         );
+    }
+
+    #[test]
+    fn command_lines_split_with_quotes() {
+        assert_eq!(
+            split_command_line(r#"C:\php\php.exe -S "127.0.0.1:8000" -t "E:\Wnmp\my site""#),
+            vec![
+                r"C:\php\php.exe",
+                "-S",
+                "127.0.0.1:8000",
+                "-t",
+                r"E:\Wnmp\my site"
+            ]
+        );
+        assert!(split_command_line("  ").is_empty());
     }
 
     /// A real server started in a folder, found listening, stopped, and its port free again.

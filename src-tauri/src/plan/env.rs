@@ -199,6 +199,11 @@ pub trait RunEnv: Send + Sync {
     fn stop_step_server(&self, _pid: u32) -> bool {
         false
     }
+    /// The process listening on a local port, with its folder and command line (a copy-first run tells whether the
+    /// owner's server serves the original project).
+    fn server_on_port(&self, _port: u16) -> Option<crate::step_servers::ServedBy> {
+        None
+    }
     /// Puts the project on the plan's own branch (24y Y3, only after the user's yes); answers what was done.
     fn plan_branch(&self, _name: &str) -> Result<String, String> {
         Err("the project is not in a git repository".into())
@@ -557,6 +562,10 @@ impl RunEnv for CoreEnv<'_> {
 
     fn stop_step_server(&self, pid: u32) -> bool {
         crate::own_process::started_by_run(pid, &self.root()) && crate::step_servers::stop(pid)
+    }
+
+    fn server_on_port(&self, port: u16) -> Option<crate::step_servers::ServedBy> {
+        crate::step_servers::served_by(port)
     }
 
     fn plan_branch(&self, name: &str) -> Result<String, String> {

@@ -10,6 +10,7 @@ pub mod chat;
 pub mod checks;
 pub mod claims;
 pub mod commands;
+pub mod copysite;
 pub mod db;
 pub mod doctor;
 pub mod grants;

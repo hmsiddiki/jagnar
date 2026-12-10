@@ -1212,6 +1212,17 @@ pub fn timeline_of_run(db: &Db, run_id: &str) -> Res<Vec<Event>> {
     rows.collect()
 }
 
+/// The lines named `event` of the plan's newest run (the run whose `run_started` line is the newest), oldest first.
+pub fn newest_run_events(db: &Db, plan_id: i64, event: &str) -> Res<Vec<Event>> {
+    let c = db.conn();
+    let mut q = c.prepare(&format!(
+        "SELECT {EVENT_COLS} FROM v2_timeline WHERE plan_id = ?1 AND event = ?2 AND run_id = (SELECT run_id FROM \
+         v2_timeline WHERE plan_id = ?1 AND event = 'run_started' ORDER BY id DESC LIMIT 1) ORDER BY id"
+    ))?;
+    let rows = q.query_map(params![plan_id, event], event_row)?;
+    rows.collect()
+}
+
 // --- attempts ------------------------------------------------------------------------------------------------------
 
 fn attempt_row(r: &Row) -> Res<Attempt> {
