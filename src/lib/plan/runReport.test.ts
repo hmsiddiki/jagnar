@@ -129,6 +129,10 @@ describe("run report helpers", () => {
     expect(riskTitle(report().risk)).toBe("Merge risk: medium");
     expect(stepCost(report().steps[0])).toBe("$0.25 · 5 min");
     expect(stepCost({ ...report().steps[0], tokens: 4_500 })).toBe("$0.25 · 5 min · 4.5k tokens");
+    const review = { usd: 0.04, tokens: 3_000, secs: 120, turns: 2 };
+    expect(stepCost({ ...report().steps[0], review })).toBe(
+      "$0.25 · 5 min (reviews $0.04 · 3.0k tokens · 2 min)",
+    );
     expect(chosenText(null)).toBe("");
     expect(chosenText({ choice: "keep", said: "Kept the work on the copy.", url: "", at: 1 })).toBe(
       "Your choice: Kept the work on the copy.",

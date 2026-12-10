@@ -652,7 +652,20 @@ fn ask(
         setup: setup.setups.get(&agent).cloned(),
     };
     match ask_planner(env, MemoryUse::default(), &a, &mut |_| {}) {
-        Ok(ans) => Ok((agent_model, ans.text, ans.cost_usd)),
+        Ok(ans) => {
+            super::audit::meter(
+                super::audit::REVIEW,
+                db::TurnUse {
+                    input_tokens: ans.input_tokens,
+                    output_tokens: ans.output_tokens,
+                    cache_read_tokens: ans.cache_read_tokens,
+                    seconds: ans.duration_ms as f64 / 1000.0,
+                    start_tokens: 0,
+                },
+                ans.cost_usd,
+            );
+            Ok((agent_model, ans.text, ans.cost_usd))
+        }
         Err(paid) => {
             let free = setup.setups.get("jagnar").ok_or(format!(
                 "{model} could not answer ({paid}) and no free models are set up"

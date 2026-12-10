@@ -1002,3 +1002,61 @@ fn every_judge_reads_the_case_first_and_the_same_case() {
         "one case text for every judge (the cache serves it)"
     );
 }
+
+/// Lanes plan step 11b: the reviewers' turns and the judge's are stored per step with their tokens, seconds and cost,
+/// and the report shows them beside the step's own cost.
+#[test]
+fn the_reviewers_and_the_judge_are_counted_per_step_and_the_report_sums_match() {
+    let w = world();
+    let s = add_step(&w, &["1.txt says done"]);
+    script(
+        &w,
+        |title, prompt| {
+            if title.contains("spec review") {
+                return Some(all_met(prompt));
+            }
+            title
+                .contains("quality review")
+                .then(|| NOTHING_FOUND.to_string())
+        },
+        |_, root, t| {
+            std::fs::write(root.join("1.txt"), "done\n").unwrap();
+            ready(t);
+        },
+    );
+    let report = run(&w);
+    assert_eq!(report.done, vec!["1"]);
+    let rows = crate::plan::v2::audit::sums(&w.db, RUN).unwrap();
+    let of = |kind: &str| {
+        rows.iter()
+            .filter(|(id, k, _)| *id == Some(s.id) && k == kind)
+            .map(|(_, _, sum)| *sum)
+            .next()
+            .unwrap_or_default()
+    };
+    let review = of("review");
+    assert!(review.turns >= 2, "spec and quality: {rows:?}");
+    assert!((review.cost - 0.01 * review.turns as f64).abs() < 1e-9, "{review:?}");
+    assert!(review.tokens > 0 && review.seconds > 0.0, "{review:?}");
+    let judge = of("judge");
+
+    let rep = crate::plan::v2::report::assemble(
+        &w.db,
+        w.plan,
+        RUN,
+        Default::default(),
+        None,
+        Err("no remote".into()),
+    )
+    .unwrap();
+    let line = &rep.steps[0];
+    assert_eq!(line.review.turns, review.turns);
+    assert!((line.review.usd - review.cost).abs() < 1e-9);
+    assert_eq!(line.review.tokens, review.tokens);
+    assert_eq!(line.judge.turns, judge.turns);
+    // The totals add up over the stored rows, and the step's cost holds what its verification spent.
+    let all: f64 = rows.iter().map(|(_, _, s)| s.cost).sum();
+    assert!((rep.judge_total.usd + rep.review_total.usd - all).abs() < 1e-9);
+    assert!(line.usd + 1e-9 >= line.review.usd, "{line:?}");
+    assert!(report.cost_usd + 1e-9 >= all, "{} < {all}", report.cost_usd);
+}

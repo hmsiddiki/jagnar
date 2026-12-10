@@ -396,6 +396,11 @@ pub struct PlannerAnswer {
     pub text: String,
     pub cost_usd: f64,
     pub session_id: String,
+    /// What the turn used (the session was new, so these are the turn's own).
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub duration_ms: i64,
 }
 
 /// Asks the planner and answers its final text. The session is read-only, gets the memory slice for the question,
@@ -449,6 +454,10 @@ pub fn ask_planner(
         text,
         cost_usd: end.cost_usd,
         session_id: end.session_id,
+        input_tokens: end.input_tokens,
+        output_tokens: end.output_tokens,
+        cache_read_tokens: end.cache_read_tokens,
+        duration_ms: end.duration_ms,
     })
 }
 

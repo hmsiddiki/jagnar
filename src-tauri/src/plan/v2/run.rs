@@ -558,6 +558,7 @@ impl<'a> Runner<'a> {
         reason: &str,
         data: Value,
     ) -> Res<()> {
+        self.flush_audit(step_id)?;
         db::timeline_add(
             &self.db,
             self.plan_id,
@@ -569,6 +570,16 @@ impl<'a> Runner<'a> {
             &data,
         )?;
         Ok(())
+    }
+
+    /// Stores what the judge's and the reviewers' turns on this thread used since the last time, under the step
+    /// (lanes plan step 11b).
+    pub(super) fn flush_audit(&self, step_id: Option<i64>) -> Res<()> {
+        let rows = super::audit::take();
+        if rows.is_empty() {
+            return Ok(());
+        }
+        super::audit::store(&self.db, self.plan_id, &self.cfg.run_id, step_id, &rows)
     }
 
     fn stop_asked(&self) -> bool {
@@ -922,6 +933,7 @@ impl<'a> Runner<'a> {
                 self.judge()
                     .ask_about(Some(&run_id), step, kind, question, evidence, about)
             };
+            self.flush_audit(step_id)?;
             let why =
                 match asked
                 {

@@ -852,6 +852,42 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              COMMIT;"
         ))?;
     }
+    if version < 34 {
+        // What the judge's and the reviewers' turns used, per step (PLAN-RUNNER-LANES step 11b), and the judge session's
+        // token totals so far (a turn's use is the difference).
+        let has: bool = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('v2_judge') WHERE name = 'session_use'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| n > 0)?;
+        let col = if has {
+            ""
+        } else {
+            "ALTER TABLE v2_judge ADD COLUMN session_use TEXT NOT NULL DEFAULT '';"
+        };
+        conn.execute_batch(&format!(
+            "BEGIN;
+             {col}
+             CREATE TABLE IF NOT EXISTS v2_audit_use (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 plan_id INTEGER NOT NULL,
+                 run_id TEXT NOT NULL,
+                 step_id INTEGER,
+                 kind TEXT NOT NULL,
+                 input_tokens INTEGER NOT NULL DEFAULT 0,
+                 output_tokens INTEGER NOT NULL DEFAULT 0,
+                 cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+                 seconds REAL NOT NULL DEFAULT 0,
+                 cost REAL NOT NULL DEFAULT 0,
+                 at INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE INDEX IF NOT EXISTS v2_audit_use_run ON v2_audit_use(run_id);
+             PRAGMA user_version = 34;
+             COMMIT;"
+        ))?;
+    }
     Ok(())
 }
 
@@ -874,7 +910,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 33);
+        assert_eq!(version, 34);
         migrate(&conn).unwrap();
         let tables: i64 = conn
             .query_row(
@@ -909,7 +945,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 33);
+        assert_eq!(version, 34);
         let row: (String, f64, String, i64, i64, i64, f64, i64) = conn
             .query_row(
                 "SELECT approach, cost, outcome, input_tokens, output_tokens, cache_read_tokens, seconds, start_tokens

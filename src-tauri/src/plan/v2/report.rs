@@ -19,7 +19,7 @@
 
 use super::db::{self, Check, Event, Res, Status, Step};
 use super::screen::{self, RunLine, Spend};
-use super::{baseline, blockers, claims, retro, review, run as v2run, runjudge, view};
+use super::{audit, baseline, blockers, claims, retro, review, run as v2run, runjudge, view};
 use crate::store::Db;
 use rusqlite::OptionalExtension;
 use serde::Serialize;
@@ -70,6 +70,30 @@ pub struct StepReport {
     pub secs: i64,
     /// The tokens its turns used in this run.
     pub tokens: i64,
+    /// What the plan's judge used on this step in this run (lanes plan step 11b); the cost is part of the step's
+    /// own when the judge was asked while the step was verified, else it shows in the run's total only.
+    pub judge: AuditUse,
+    /// What the reviewers used on this step in this run (the handover, spec and quality reviews, the readers).
+    pub review: AuditUse,
+}
+
+/// What the judge's or the reviewers' turns used for one step or the whole plan.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditUse {
+    pub usd: f64,
+    pub tokens: i64,
+    pub secs: f64,
+    pub turns: i64,
+}
+
+impl AuditUse {
+    fn add(&mut self, s: &audit::Sum) {
+        self.usd += s.cost;
+        self.tokens += s.tokens;
+        self.secs += s.seconds;
+        self.turns += s.turns;
+    }
 }
 
 /// A line of the report that belongs to a step ("" for the whole plan).
@@ -184,6 +208,9 @@ pub struct Report {
     /// The plan's own Done-when checks and their last results.
     pub plan_checks: Vec<CheckLine>,
     pub spend: Vec<Spend>,
+    /// The judge's and the reviewers' use in this run over all steps and the plan's own questions.
+    pub judge_total: AuditUse,
+    pub review_total: AuditUse,
     pub run_usd: f64,
     pub usd: f64,
     /// How long the run took (seconds; so far, while it is at work).
@@ -473,6 +500,16 @@ pub fn assemble(
         }
     }
 
+    // What the judge and the reviewers used, per step (lanes plan step 11b).
+    let audited = audit::sums(db, run_id)?;
+    let (mut judge_total, mut review_total) = (AuditUse::default(), AuditUse::default());
+    for (_, kind, sum) in &audited {
+        match kind.as_str() {
+            audit::JUDGE => judge_total.add(sum),
+            _ => review_total.add(sum),
+        }
+    }
+
     // Each step: evidence, checks, cost and time in this run.
     let mut out_steps = Vec::new();
     let mut eyes = Vec::new();
@@ -514,6 +551,15 @@ pub fn assemble(
             .into_iter()
             .filter(|a| a.run_id == run_id)
             .collect();
+        let (mut judge, mut review) = (AuditUse::default(), AuditUse::default());
+        for (sid, kind, sum) in &audited {
+            if *sid == Some(s.id) {
+                match kind.as_str() {
+                    audit::JUDGE => judge.add(sum),
+                    _ => review.add(sum),
+                }
+            }
+        }
         let usd = attempts.iter().map(|a| a.cost).sum();
         let tokens = attempts.iter().map(|a| a.usage.tokens()).sum();
         let secs = attempts
@@ -530,6 +576,8 @@ pub fn assemble(
             usd,
             secs,
             tokens,
+            judge,
+            review,
         });
     }
     let plan_checks: Vec<CheckLine> = db::checks(db, plan_id, None)?
@@ -722,6 +770,8 @@ pub fn assemble(
         eyes,
         plan_checks,
         spend,
+        judge_total,
+        review_total,
         run_usd,
         usd,
         secs,

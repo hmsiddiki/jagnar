@@ -299,6 +299,40 @@ pub struct Record {
     pub told_upto: i64,
     /// The last log entry the judge's index (`index.md`) covers (lanes plan step 9).
     pub index_upto: i64,
+    /// The session's token totals and working time so far, as JSON (a turn's use is the difference; lanes plan 11b).
+    pub session_use: String,
+}
+
+/// A session's totals as the record keeps them.
+fn use_of(json: &str) -> db::TurnUse {
+    let v: Value = serde_json::from_str(json).unwrap_or(Value::Null);
+    db::TurnUse {
+        input_tokens: v["i"].as_i64().unwrap_or(0),
+        output_tokens: v["o"].as_i64().unwrap_or(0),
+        cache_read_tokens: v["c"].as_i64().unwrap_or(0),
+        seconds: v["s"].as_f64().unwrap_or(0.0),
+        start_tokens: 0,
+    }
+}
+
+fn use_json(u: &db::TurnUse) -> String {
+    json!({"i": u.input_tokens, "o": u.output_tokens, "c": u.cache_read_tokens, "s": u.seconds}).to_string()
+}
+
+/// What a turn used: the session's totals less what the record held before (the whole when the session is new).
+fn use_delta(total: &db::TurnUse, before: &db::TurnUse) -> db::TurnUse {
+    let sub = |t: i64, b: i64| if t >= b { t - b } else { t };
+    db::TurnUse {
+        input_tokens: sub(total.input_tokens, before.input_tokens),
+        output_tokens: sub(total.output_tokens, before.output_tokens),
+        cache_read_tokens: sub(total.cache_read_tokens, before.cache_read_tokens),
+        seconds: if total.seconds >= before.seconds {
+            total.seconds - before.seconds
+        } else {
+            total.seconds
+        },
+        start_tokens: 0,
+    }
 }
 
 /// The model of the plan's judge as last known outside a run (the Inbox, step 49b): its record's, else the one the
@@ -326,7 +360,7 @@ pub fn record(db: &Db, plan_id: i64) -> Res<Record> {
     let c = db.conn();
     let r = c
         .query_row(
-            "SELECT session_id, model, cases, session_cost, understanding, ways, told_upto, index_upto FROM v2_judge
+            "SELECT session_id, model, cases, session_cost, understanding, ways, told_upto, index_upto, session_use FROM v2_judge
              WHERE plan_id = ?1",
             params![plan_id],
             |r| {
@@ -340,6 +374,7 @@ pub fn record(db: &Db, plan_id: i64) -> Res<Record> {
                     ways: r.get(5)?,
                     told_upto: r.get(6)?,
                     index_upto: r.get(7)?,
+                    session_use: r.get(8)?,
                 })
             },
         )
@@ -353,10 +388,10 @@ pub fn record(db: &Db, plan_id: i64) -> Res<Record> {
 fn save(db: &Db, r: &Record) -> Res<()> {
     db.conn().execute(
         "INSERT INTO v2_judge (plan_id, session_id, model, cases, session_cost, understanding, ways, told_upto,
-             index_upto, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             index_upto, session_use, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?11, ?10)
          ON CONFLICT(plan_id) DO UPDATE SET session_id = ?2, model = ?3, cases = ?4, session_cost = ?5,
-             understanding = ?6, ways = ?7, told_upto = ?8, index_upto = ?9, updated_at = ?10",
+             understanding = ?6, ways = ?7, told_upto = ?8, index_upto = ?9, session_use = ?11, updated_at = ?10",
         params![
             r.plan_id,
             r.session_id,
@@ -367,7 +402,8 @@ fn save(db: &Db, r: &Record) -> Res<()> {
             r.ways,
             r.told_upto,
             r.index_upto,
-            now()
+            now(),
+            r.session_use
         ],
     )?;
     Ok(())
@@ -1371,20 +1407,27 @@ impl Judge<'_> {
             if fresh {
                 rec.cases.clear();
                 rec.session_cost = 0.0;
+                rec.session_use.clear();
                 rec.told_upto = 0;
             }
             let prompt = self
                 .prompt(&mut rec, step, kind, question, evidence)
                 .map_err(e)?;
             match self.turn(&rec, &prompt) {
-                Ok((sid, text, total)) => {
+                Ok((sid, text, total, used)) => {
                     let cost = if total >= rec.session_cost {
                         total - rec.session_cost
                     } else {
                         total
                     };
+                    super::audit::meter(
+                        super::audit::JUDGE,
+                        use_delta(&used, &use_of(&rec.session_use)),
+                        cost,
+                    );
                     rec.session_id = sid;
                     rec.session_cost = total;
+                    rec.session_use = use_json(&used);
                     let Some(verdict) = parse_verdict(&text) else {
                         last_err = format!("the judge's answer could not be read: {}", text.trim());
                         if !fresh {
@@ -1579,7 +1622,7 @@ impl Judge<'_> {
 
     /// One turn of the judge's session (resumed when it has one), read-only; the session is let go afterwards and
     /// resumed by its id next time. Answers the session id, the text and the session's cost so far.
-    fn turn(&self, rec: &Record, prompt: &str) -> Result<(String, String, f64), String> {
+    fn turn(&self, rec: &Record, prompt: &str) -> Result<(String, String, f64, db::TurnUse), String> {
         let (agent, agent_model) = self.setup.route(&self.model);
         let plan = db::plan_get(self.db, self.plan_id)
             .map(|p| p.file)
@@ -1618,7 +1661,14 @@ impl Judge<'_> {
         if text.trim().is_empty() {
             return Err("the judge did not answer".into());
         }
-        Ok((end.session_id, text, end.cost_usd))
+        let used = db::TurnUse {
+            input_tokens: end.input_tokens,
+            output_tokens: end.output_tokens,
+            cache_read_tokens: end.cache_read_tokens,
+            seconds: end.duration_ms as f64 / 1000.0,
+            start_tokens: 0,
+        };
+        Ok((end.session_id, text, end.cost_usd, used))
     }
 
     /// The plain-text copy of the whole log and the judge's index beside it (best effort: the database is the

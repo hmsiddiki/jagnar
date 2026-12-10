@@ -16,6 +16,14 @@ export interface CheckLine {
   at: number | null;
 }
 
+/** What the judge's or the reviewers' turns used (cost, tokens, seconds). */
+export interface AuditUse {
+  usd: number;
+  tokens: number;
+  secs: number;
+  turns: number;
+}
+
 export interface StepReport {
   step: string;
   title: string;
@@ -27,6 +35,9 @@ export interface StepReport {
   secs: number;
   /** The tokens its turns used in this run (missing from an older core). */
   tokens?: number;
+  /** What the plan's judge and the reviewers used on this step (missing from an older core). */
+  judge?: AuditUse;
+  review?: AuditUse;
 }
 
 export interface Item {
@@ -247,10 +258,14 @@ export function lists(r: RunReport): { title: string; items: Item[] }[] {
   ];
 }
 
-/** A step's cost and time in this run. */
+/** A step's cost and time in this run, with the judge's and the reviewers' share when they worked on it. */
 export function stepCost(s: StepReport): string {
   const tokens = s.tokens ? ` · ${formatTokens(s.tokens)} tokens` : "";
-  return `${formatCost(s.usd)} · ${duration(s.secs)}${tokens}`;
+  const own = `${formatCost(s.usd)} · ${duration(s.secs)}${tokens}`;
+  const part = (name: string, a?: AuditUse) =>
+    a && a.turns > 0 ? [`${name} ${formatCost(a.usd)} · ${formatTokens(a.tokens)} tokens · ${duration(a.secs)}`] : [];
+  const audit = [...part("judge", s.judge), ...part("reviews", s.review)];
+  return audit.length ? `${own} (${audit.join("; ")})` : own;
 }
 
 /** The merge risk's title. */
