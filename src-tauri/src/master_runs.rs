@@ -1030,6 +1030,22 @@ pub(super) fn last_copy_id(db: &crate::store::Db, project_id: &str, file: &str) 
         .and_then(|d| d["options"]["copyId"].as_str().map(str::to_string))
 }
 
+/// Where a v2 plan's view (its plan file) is written outside a run: in the copy that holds the plan's unfinished
+/// copy-first work, else in the project `real`. The run goes on in that copy and checks its view there; the real
+/// project gets the plan file only when the copy's work is applied (Zorin 2026-12-10, F20: an answer written to the
+/// real PLAN.md made the run that went on find the copy's PLAN.md "changed outside Jagnar").
+pub(super) fn v2_view_root(
+    db: &crate::store::Db,
+    project_id: &str,
+    file: &str,
+    real: &std::path::Path,
+) -> std::path::PathBuf {
+    last_copy_id(db, project_id, file)
+        .and_then(|id| crate::copy_first::unfinished(&id, real))
+        .map(|st| crate::copy_first::plain(std::path::Path::new(&st.copy)))
+        .unwrap_or_else(|| real.to_path_buf())
+}
+
 /// The copy a run of `file` would go on in (its unfinished work), for the window's check before the run: the copy,
 /// its address, what is said about it and the plan file as it is on the copy. None when the run would start fresh.
 pub(super) fn copy_next(
