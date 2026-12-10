@@ -2893,8 +2893,9 @@ mod tests {
         writer.join().unwrap();
         times.sort();
         let median = times[times.len() / 2];
+        // The old wait was ~50 ms a call; a shared CI Mac takes 13-23 ms even without it (median 23 ms, 2026-12-10).
         assert!(
-            median < Duration::from_millis(20),
+            median < Duration::from_millis(35),
             "calls still wait: median {median:?}, all {times:?}"
         );
         rm.configure(&relay, "Home PC", false, master).unwrap();

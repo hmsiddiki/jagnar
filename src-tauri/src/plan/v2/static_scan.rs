@@ -412,6 +412,7 @@ pub fn scan_step(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::plan::v2::baseline::clean_start;
     use crate::plan::v2::db::{NewStep, plan_open, step_add, timeline};
 

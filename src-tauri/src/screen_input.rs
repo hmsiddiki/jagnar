@@ -223,8 +223,11 @@ mod imp {
     use x11rb::protocol::xproto::{ConnectionExt, KeyButMask};
     use x11rb::rust_connection::RustConnection;
 
+    /// The X connection, its screen, and the keys looked up (key code, name).
+    type Kept = (RustConnection, usize, Vec<(u8, &'static str)>);
+
     /// One connection kept while lessons poll (connecting many times a second would be wasteful).
-    static CONN: Mutex<Option<(RustConnection, usize, Vec<(u8, &'static str)>)>> = Mutex::new(None);
+    static CONN: Mutex<Option<Kept>> = Mutex::new(None);
 
     const SYMS: [(u32, &str); 14] = [
         (0xff0d, "enter"),
