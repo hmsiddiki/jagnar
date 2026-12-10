@@ -13,6 +13,9 @@
 //!   as such, never as a question; a secret or login the project already has is not asked; a check must be one the
 //!   runner can run, for a step that has none. An answer that cannot be read, or no model, keeps nothing (never
 //!   guessed). The proposals are rows in `v2_start_items`, never grants before the owner signs.
+//! - **Talked about before signing** (`chat_prompt` + `chat_take`, step 66). The owner talks about the items in a chat
+//!   on the card; the plan agent answers and proposes changes (reword, drop, add, change an item's answers), which are
+//!   held until the model judges that the owner agreed in the chat.
 //! - **Signed once** (`sign`). Every item has the owner's answer (yes or no; a login or secret given or skipped) or
 //!   nothing is written. Then every answer is a row: a grant in `v2_grants` (for the whole plan: an answer covers its
 //!   whole kind for the whole plan), a check in `v2_checks`, a secret's name as a `secret-ref` fact. A secret's value
@@ -150,6 +153,19 @@ pub struct Form {
     pub signed_at: Option<i64>,
     pub items: Vec<Item>,
     pub steps: Vec<StepView>,
+    /// Step 66: the chat about the form since it was proposed, oldest first.
+    pub chat: Vec<ChatLine>,
+    /// The changes the plan agent proposed in the chat that wait for the owner's yes there, in plain words.
+    pub held: Vec<String>,
+}
+
+/// One line of the start form's chat.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatLine {
+    /// owner / agent
+    pub who: String,
+    pub words: String,
 }
 
 /// The owner's answer to one item. `values` holds a given secret's value by its name, only on its way to the
@@ -309,6 +325,11 @@ pub fn form(db: &Db, plan_id: i64) -> Res<Option<Form>> {
         signed_at,
         items: items(db, plan_id)?,
         steps: step_views(db, plan_id)?,
+        chat: chat_lines(db, plan_id)?
+            .into_iter()
+            .map(|(line, _)| line)
+            .collect(),
+        held: held(db, plan_id)?.iter().map(|c| text(c, "said")).collect(),
     }))
 }
 
@@ -333,6 +354,15 @@ pub fn prompt(db: &Db, plan_id: i64, known: &Known) -> Result<String, String> {
     if signed(db, plan_id).map_err(e)? {
         return Err("The start form was signed; nothing in it is asked again. A change goes through the plan's chat.".into());
     }
+    Ok(format!(
+        "{SYSTEM}\n\n{}",
+        plan_lines(db, plan_id, known)?.join("\n")
+    ))
+}
+
+/// What the plan agent reads about the plan: the brief, every open step with its parts, the steps that need a check,
+/// the secrets the project has (names only) and its memory.
+fn plan_lines(db: &Db, plan_id: i64, known: &Known) -> Result<Vec<String>, String> {
     let plan = db::plan_get(db, plan_id).map_err(e)?;
     let steps = open_steps(db, plan_id).map_err(e)?;
     if steps.is_empty() {
@@ -408,7 +438,7 @@ pub fn prompt(db: &Db, plan_id: i64, known: &Known) -> Result<String, String> {
             super::checks::tail(&all, MEMORY_TEXT)
         ));
     }
-    Ok(format!("{SYSTEM}\n\n{}", lines.join("\n")))
+    Ok(lines)
 }
 
 fn text(v: &Value, k: &str) -> String {
@@ -753,7 +783,52 @@ pub fn take(db: &Db, plan_id: i64, known: &Known, answer: &str) -> Result<Form, 
             }
         }
     }
+    proposals(&mut t, &raw)?;
 
+    // Written in one go, in place of a form not yet signed.
+    let out = t.out;
+    {
+        let c = db.conn();
+        c.execute("DELETE FROM v2_start_items WHERE plan_id = ?1", [plan_id])
+            .map_err(e)?;
+        let at = now();
+        drop(c);
+        for n in &out {
+            insert(db, plan_id, n)?;
+        }
+        let c = db.conn();
+        c.execute(
+            "INSERT INTO v2_start_forms (plan_id, status, proposed_at, signed_at) VALUES (?1, 'proposed', ?2, NULL)
+             ON CONFLICT (plan_id) DO UPDATE SET status = 'proposed', proposed_at = ?2, signed_at = NULL",
+            params![plan_id, at],
+        )
+        .map_err(e)?;
+    }
+    let said: Vec<String> = out
+        .iter()
+        .map(|n| format!("{}: {}", n.kind, n.body["words"].as_str().unwrap_or("")))
+        .collect();
+    note(
+        db,
+        plan_id,
+        "runner",
+        PROPOSED_EVENT,
+        &if said.is_empty() {
+            "the start form was proposed: nothing to ask; sign it to start".to_string()
+        } else {
+            format!("the start form was proposed: {}", said.join("; "))
+        },
+        json!({"items": said}),
+    )?;
+    form(db, plan_id)
+        .map_err(e)?
+        .ok_or_else(|| "The start form was not kept.".to_string())
+}
+
+/// The plan agent's proposals (its four lists) as the form's items, read by code: what the code cannot take is noted
+/// with why. Used when the form is proposed and when the chat adds an item.
+fn proposals(t: &mut Taking, raw: &Value) -> Result<(), String> {
+    let (db, plan_id, known) = (t.db, t.plan_id, t.known);
     for g in raw["grants"].as_array().into_iter().flatten() {
         let number = text(g, "step");
         let what = format!(
@@ -930,47 +1005,7 @@ pub fn take(db: &Db, plan_id: i64, known: &Known, answer: &str) -> Result<Form, 
             &number,
         );
     }
-
-    // Written in one go, in place of a form not yet signed.
-    let out = t.out;
-    {
-        let c = db.conn();
-        c.execute("DELETE FROM v2_start_items WHERE plan_id = ?1", [plan_id])
-            .map_err(e)?;
-        let at = now();
-        for n in &out {
-            c.execute(
-                "INSERT INTO v2_start_items (plan_id, step_id, kind, body, why, source) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![plan_id, n.step_id, n.kind, n.body.to_string(), n.why, n.source],
-            )
-            .map_err(e)?;
-        }
-        c.execute(
-            "INSERT INTO v2_start_forms (plan_id, status, proposed_at, signed_at) VALUES (?1, 'proposed', ?2, NULL)
-             ON CONFLICT (plan_id) DO UPDATE SET status = 'proposed', proposed_at = ?2, signed_at = NULL",
-            params![plan_id, at],
-        )
-        .map_err(e)?;
-    }
-    let said: Vec<String> = out
-        .iter()
-        .map(|n| format!("{}: {}", n.kind, n.body["words"].as_str().unwrap_or("")))
-        .collect();
-    note(
-        db,
-        plan_id,
-        "runner",
-        PROPOSED_EVENT,
-        &if said.is_empty() {
-            "the start form was proposed: nothing to ask; sign it to start".to_string()
-        } else {
-            format!("the start form was proposed: {}", said.join("; "))
-        },
-        json!({"items": said}),
-    )?;
-    form(db, plan_id)
-        .map_err(e)?
-        .ok_or_else(|| "The start form was not kept.".to_string())
+    Ok(())
 }
 
 /// Proposes the start form: the plan agent (read-only) reads the brief and every open step; `take` keeps what the code
@@ -993,6 +1028,486 @@ pub fn propose(iv: &Interviewer, plan_id: i64, known: &Known) -> Result<Form, St
             ))
         }
     }
+}
+
+// --- the chat on the form (step 66) ----------------------------------------------------------------------------------
+//
+// The owner talks about the items; the plan agent answers what it can settle, says which items the owner should pick
+// and why, and proposes changes to the form (reword, drop, add, change an item's answers) as structured JSON. Its
+// changes are held; the model judges the owner's next message (by meaning, in any language: never by word lists)
+// and only when it says the owner agreed are the held changes made in the form. Unclear: they stay held and the agent
+// asks again. The chat lives in the timeline (`CHAT_EVENT`), from the form's latest proposal on.
+
+/// A line of the start form's chat: the owner's words, or the plan agent's reply (with the changes it holds).
+pub const CHAT_EVENT: &str = "start_form_chat";
+/// The changes from the chat the owner agreed to, made in the form.
+pub const CHANGED_EVENT: &str = "start_form_changed";
+
+/// The plan agent's role in the start form's chat (tests find its question by these words).
+pub const CHAT_SYSTEM: &str = "You are the plan agent, talking with the owner about the start form of an unattended \
+run of the plan below (read the project's files read-only if it helps; change nothing). Answer what you can settle \
+yourself from the plan and the project; say which items the owner should pick themselves and why, in plain words. You \
+may change the form, but only by proposing changes: reword an item, drop one that is not needed, add one, or change \
+its answers (the answer the form picks for the owner, or the project file that already holds a login's or secret's \
+value). A change is made only after the owner agrees in this chat: never say it was made before that. Read the \
+owner's words by their meaning, in any language. When changes wait for the owner's yes, judge whether the owner's new \
+message agrees to exactly those: agreed is yes or no only when the message clearly says so; otherwise it is unclear \
+and your reply asks again, plainly. Answer with JSON only: {\"reply\": \"<what you say to the owner>\", \"agreed\": \
+\"yes | no | unclear (about the changes that wait; none when nothing waits)\", \"changes\": [{\"op\": \"reword\", \
+\"id\": <item id>, \"words\": \"<the new words>\", \"why\": \"<the new why, or empty to keep it>\"}, {\"op\": \"drop\", \
+\"id\": <item id>}, {\"op\": \"add\", \"item\": \"grant | login | secret | check\", ...the fields the start form's \
+proposal of that kind has (a grant: step, kind, target, host, action, why; a login: name, site, what, steps, why, \
+found_in; a secret: name, what, example, steps, why, found_in; a check: step, check, why)}, {\"op\": \"answers\", \
+\"id\": <item id>, \"pick\": \"<the answer the form picks for the owner: yes | no for a grant or check, given | skip | \
+found for a login or secret; empty for none>\", \"found_in\": \"<a login or secret only: the project file that holds \
+its value, empty to offer none; leave it out to keep it>\"}]}. changes lists only the new changes you propose now (they \
+replace any that wait) and is empty when you propose none.";
+
+/// The chat lines since the form was last proposed, each with its data (an agent line: the changes it holds).
+fn chat_lines(db: &Db, plan_id: i64) -> Res<Vec<(ChatLine, Value)>> {
+    let rows: Vec<(String, String, String, String)> = {
+        let c = db.conn();
+        let mut st = c.prepare(
+            "SELECT event, actor, reason, data FROM v2_timeline WHERE plan_id = ?1 AND event IN (?2, ?3) ORDER BY id",
+        )?;
+        st.query_map(params![plan_id, PROPOSED_EVENT, CHAT_EVENT], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?
+        .collect::<Res<Vec<_>>>()?
+    };
+    let mut out = Vec::new();
+    for (event, who, words, data) in rows {
+        if event == PROPOSED_EVENT {
+            out.clear();
+            continue;
+        }
+        let data = serde_json::from_str(&data).unwrap_or(Value::Null);
+        out.push((ChatLine { who, words }, data));
+    }
+    Ok(out)
+}
+
+/// The changes waiting for the owner's yes: those the plan agent's latest chat line holds.
+fn held(db: &Db, plan_id: i64) -> Res<Vec<Value>> {
+    Ok(chat_lines(db, plan_id)?
+        .into_iter()
+        .rev()
+        .find(|(l, _)| l.who == "agent")
+        .and_then(|(_, d)| d["held"].as_array().cloned())
+        .unwrap_or_default())
+}
+
+/// The answers an item offers, with the words the form shows for them.
+fn offered(kind: &str, found: &str) -> Vec<(&'static str, String)> {
+    match kind {
+        "grant" => vec![("yes", "Allow".into()), ("no", "No".into())],
+        "check" => vec![("yes", "Use this check".into()), ("no", "No".into())],
+        "login" | "secret" => {
+            let mut v = Vec::new();
+            if !found.is_empty() {
+                v.push(("found", format!("Use the one found in {found}")));
+            }
+            v.push(("given", "Enter it now".into()));
+            v.push(("skip", "Do without it".into()));
+            v
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// An item as the chat's plan agent reads it: its id, kind, steps, words, why, answers and the one picked for the owner.
+fn item_line(i: &Item) -> String {
+    let mut s = format!("- item {} ({}", i.id, i.kind);
+    if !i.steps.is_empty() {
+        s.push_str(&format!(", step {}", i.steps.join(", ")));
+    }
+    s.push_str(&format!("): {}", i.words));
+    if !i.why.is_empty() {
+        s.push_str(&format!(". Why: {}", i.why));
+    }
+    let o = offered(&i.kind, &item_found_in(i));
+    if !o.is_empty() {
+        let o: Vec<String> = o.iter().map(|(a, w)| format!("{a} ({w})")).collect();
+        s.push_str(&format!(". Answers: {}", o.join(", ")));
+    }
+    let picked = i.body["picked"].as_str().unwrap_or_default();
+    if !picked.is_empty() {
+        s.push_str(&format!(". Picked for the owner: {picked}"));
+    }
+    s
+}
+
+/// The form the chat talks about: proposed and not signed.
+fn open_form(db: &Db, plan_id: i64) -> Result<Form, String> {
+    match form(db, plan_id).map_err(e)? {
+        None => Err("No start form was proposed for this plan; prepare it first.".into()),
+        Some(f) if f.status == "signed" => Err(
+            "The start form was signed; nothing in it is asked again. A change goes through the plan's chat.".into(),
+        ),
+        Some(f) => Ok(f),
+    }
+}
+
+/// The plan agent's question in the start form's chat: the plan, the form with its item ids, the chat so far, the
+/// changes that wait for the owner's yes and the owner's new message.
+pub fn chat_prompt(db: &Db, plan_id: i64, known: &Known, said: &str) -> Result<String, String> {
+    let f = open_form(db, plan_id)?;
+    let said = said.trim();
+    if said.is_empty() {
+        return Err("Write something about the form first.".into());
+    }
+    let mut lines = plan_lines(db, plan_id, known)?;
+    lines.push(String::new());
+    if f.items.is_empty() {
+        lines.push("The start form now: no items.".into());
+    } else {
+        lines.push("The start form now:".into());
+        lines.extend(f.items.iter().map(item_line));
+    }
+    lines.push(String::new());
+    if f.chat.is_empty() {
+        lines.push("The chat so far: nothing yet.".into());
+    } else {
+        lines.push("The chat so far:".into());
+        for l in &f.chat {
+            let who = if l.who == "owner" { "Owner" } else { "You" };
+            lines.push(format!("{who}: {}", l.words));
+        }
+    }
+    if f.held.is_empty() {
+        lines.push("No changes wait for the owner's yes.".into());
+    } else {
+        lines.push(
+            "The changes you proposed that wait for the owner's yes (judge the owner's new message against exactly \
+             these):"
+                .into(),
+        );
+        lines.extend(f.held.iter().map(|h| format!("- {h}")));
+    }
+    lines.push(String::new());
+    lines.push(format!("The owner now says: {said}"));
+    Ok(format!("{CHAT_SYSTEM}\n\n{}", lines.join("\n")))
+}
+
+fn item_id(c: &Value) -> Option<i64> {
+    c["id"].as_i64().or_else(|| text(c, "id").parse().ok())
+}
+
+/// A change the plan agent proposed, checked against the form: the change with its plain words (`said`), or why it
+/// is not taken.
+fn check_change(f: &Form, root: &Path, c: &Value) -> Result<Value, String> {
+    if !c.is_object() {
+        return Err("a change that is no object".into());
+    }
+    let op = text(c, "op");
+    let id = item_id(c);
+    let item = || {
+        id.and_then(|id| f.items.iter().find(|i| i.id == id))
+            .ok_or_else(|| format!("{op}: the form has no item {}", text(c, "id")))
+    };
+    let mut c = c.clone();
+    let said = match op.as_str() {
+        "reword" => {
+            let i = item()?;
+            let words = text(&c, "words");
+            if words.is_empty() {
+                return Err(format!("reword \"{}\": no new words", i.words));
+            }
+            format!("reword \"{}\" to \"{words}\"", i.words)
+        }
+        "drop" => format!("drop \"{}\"", item()?.words),
+        "answers" => {
+            let i = item()?;
+            let mut parts = Vec::new();
+            let mut found = item_found_in(i);
+            if c.get("found_in").is_some() {
+                if !matches!(i.kind.as_str(), "login" | "secret") {
+                    return Err(format!(
+                        "\"{}\": only a login or secret is found in a file",
+                        i.words
+                    ));
+                }
+                let asked = text(&c, "found_in");
+                found = found_in(root, &c);
+                if !asked.is_empty() && found.is_empty() {
+                    return Err(format!(
+                        "\"{}\": {asked} is no file in the project",
+                        i.words
+                    ));
+                }
+                c["found_in"] = json!(found);
+                parts.push(if found.is_empty() {
+                    "offer no value found in the project".to_string()
+                } else {
+                    format!("offer the one found in {found}")
+                });
+            }
+            let pick = text(&c, "pick").to_lowercase();
+            if !pick.is_empty() {
+                let Some((_, label)) = offered(&i.kind, &found)
+                    .into_iter()
+                    .find(|(a, _)| *a == pick)
+                else {
+                    return Err(format!("\"{}\" has no answer {pick}", i.words));
+                };
+                c["pick"] = json!(pick);
+                parts.push(format!("pick \"{label}\" for you"));
+            }
+            if parts.is_empty() {
+                return Err(format!("\"{}\": no answer changed", i.words));
+            }
+            format!("\"{}\": {}", i.words, parts.join(" and "))
+        }
+        "add" => {
+            let kind = text(&c, "item");
+            let what = match kind.as_str() {
+                "grant" => format!(
+                    "{} {} {}",
+                    text(&c, "action"),
+                    text(&c, "kind"),
+                    text(&c, "target")
+                ),
+                "login" => format!("{} {}", text(&c, "name"), text(&c, "site")),
+                "secret" => text(&c, "name"),
+                "check" => format!("step {}: Done when {}", text(&c, "step"), text(&c, "check")),
+                _ => return Err(format!("add: \"{kind}\" is no kind of item the form has")),
+            };
+            format!("add a {kind}: {}", what.trim())
+        }
+        _ => return Err(format!("\"{op}\" is no change the form knows")),
+    };
+    if let Some(id) = id {
+        c["id"] = json!(id);
+    }
+    c["said"] = json!(said);
+    Ok(c)
+}
+
+fn insert(db: &Db, plan_id: i64, n: &New) -> Result<(), String> {
+    db.conn()
+        .execute(
+            "INSERT INTO v2_start_items (plan_id, step_id, kind, body, why, source) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![plan_id, n.step_id, n.kind, n.body.to_string(), n.why, n.source],
+        )
+        .map(|_| ())
+        .map_err(e)
+}
+
+fn update(db: &Db, id: i64, body: &Value, why: &str) -> Result<(), String> {
+    db.conn()
+        .execute(
+            "UPDATE v2_start_items SET body = ?2, why = ?3 WHERE id = ?1",
+            params![id, body.to_string(), why],
+        )
+        .map(|_| ())
+        .map_err(e)
+}
+
+/// Makes the held changes the owner agreed to in the form: what was made and what could not be, in plain words. An
+/// added item goes through the same reading as a proposed one (the gate first; a known secret is not asked).
+fn apply(
+    db: &Db,
+    plan_id: i64,
+    known: &Known,
+    changes: &[Value],
+) -> Result<(Vec<String>, Vec<String>), String> {
+    let (mut done, mut not) = (Vec::new(), Vec::new());
+    let plan = db::plan_get(db, plan_id).map_err(e)?;
+    for c in changes {
+        let said = text(c, "said");
+        let current = items(db, plan_id).map_err(e)?;
+        let op = text(c, "op");
+        if op == "add" {
+            let kind = text(c, "item");
+            let mut proposal = c.clone();
+            if let Some(o) = proposal.as_object_mut() {
+                for k in ["op", "item", "said"] {
+                    o.remove(k);
+                }
+            }
+            let before: i64 = db
+                .conn()
+                .query_row(
+                    "SELECT COALESCE(MAX(id), 0) FROM v2_timeline WHERE plan_id = ?1",
+                    [plan_id],
+                    |r| r.get(0),
+                )
+                .map_err(e)?;
+            let mut t = Taking {
+                db,
+                plan_id,
+                known,
+                plan_file: known.root.join(&plan.file),
+                steps: open_steps(db, plan_id).map_err(e)?,
+                out: Vec::new(),
+            };
+            proposals(&mut t, &json!({ format!("{kind}s"): [proposal] }))?;
+            if t.out.is_empty() {
+                let why = db::timeline(db, plan_id, before)
+                    .map_err(e)?
+                    .into_iter()
+                    .last()
+                    .map(|ev| ev.reason)
+                    .unwrap_or_else(|| "the form does not take it".into());
+                not.push(format!("{said} ({why})"));
+            }
+            for n in t.out {
+                if current
+                    .iter()
+                    .any(|i| i.kind == n.kind && i.body["key"] == n.body["key"])
+                {
+                    not.push(format!("{said} (it is in the form already)"));
+                    continue;
+                }
+                insert(db, plan_id, &n)?;
+                done.push(said.clone());
+            }
+            continue;
+        }
+        let Some(i) = item_id(c).and_then(|id| current.iter().find(|i| i.id == id)) else {
+            not.push(format!("{said} (the item is no longer in the form)"));
+            continue;
+        };
+        match op.as_str() {
+            "reword" => {
+                let mut body = i.body.clone();
+                body["words"] = json!(text(c, "words"));
+                let why = Some(text(c, "why"))
+                    .filter(|w| !w.is_empty())
+                    .unwrap_or_else(|| i.why.clone());
+                update(db, i.id, &body, &why)?;
+            }
+            "drop" => {
+                db.conn()
+                    .execute("DELETE FROM v2_start_items WHERE id = ?1", [i.id])
+                    .map_err(e)?;
+            }
+            "answers" => {
+                let mut body = i.body.clone();
+                if c.get("found_in").is_some() {
+                    body["found_in"] = c["found_in"].clone();
+                    if text(c, "found_in").is_empty() && body["picked"] == json!("found") {
+                        body["picked"] = json!("");
+                    }
+                }
+                let pick = text(c, "pick");
+                if !pick.is_empty() {
+                    body["picked"] = json!(pick);
+                }
+                update(db, i.id, &body, &i.why)?;
+            }
+            _ => {
+                not.push(format!("{said} (no change the form knows)"));
+                continue;
+            }
+        }
+        done.push(said);
+    }
+    Ok((done, not))
+}
+
+/// Takes the plan agent's answer in the start form's chat. The owner's message and the reply go to the chat; when
+/// changes waited and the model judged that the owner agreed, they are made in the form; when it judged no, they are
+/// dropped; otherwise they stay held and the reply asks again. New changes the agent proposes are held for the owner's
+/// yes, never made now. An answer that cannot be read changes nothing.
+pub fn chat_take(
+    db: &Db,
+    plan_id: i64,
+    known: &Known,
+    said: &str,
+    answer: &str,
+) -> Result<Form, String> {
+    open_form(db, plan_id)?;
+    let said = said.trim();
+    if said.is_empty() {
+        return Err("Write something about the form first.".into());
+    }
+    let Some(v) = crate::plan::js::json_in(answer)
+        .filter(|v| v.is_object() && (v["reply"].is_string() || v["changes"].is_array()))
+    else {
+        note(
+            db,
+            plan_id,
+            "runner",
+            UNREADABLE_EVENT,
+            "the plan agent's answer in the start form's chat could not be read; nothing changed",
+            json!({}),
+        )?;
+        return Err(
+            "The plan agent's answer could not be read, so nothing in the form changed. Say it again.".into(),
+        );
+    };
+    let waiting = held(db, plan_id).map_err(e)?;
+    note(db, plan_id, "owner", CHAT_EVENT, said, json!({}))?;
+    let agreed = text(&v, "agreed").to_lowercase();
+    let mut reply = text(&v, "reply");
+    let (mut keep, mut applied, mut not) = (Vec::new(), Vec::new(), Vec::new());
+    if !waiting.is_empty() {
+        match agreed.as_str() {
+            "yes" => (applied, not) = apply(db, plan_id, known, &waiting)?,
+            "no" => {}
+            // Not clearly yes or no: the changes stay held and the owner is asked again; never guessed.
+            _ => keep = waiting.clone(),
+        }
+    }
+    let now_form = open_form(db, plan_id)?;
+    let mut proposed = Vec::new();
+    for c in v["changes"].as_array().into_iter().flatten() {
+        match check_change(&now_form, &known.root, c) {
+            Ok(c) => proposed.push(c),
+            Err(w) => not.push(w),
+        }
+    }
+    if !proposed.is_empty() {
+        keep = proposed;
+    }
+    if reply.is_empty() && !keep.is_empty() {
+        reply = "Shall I make these changes in the form?".into();
+    }
+    if !applied.is_empty() {
+        note(
+            db,
+            plan_id,
+            "owner",
+            CHANGED_EVENT,
+            &format!(
+                "the owner agreed in the chat; the start form changed: {}",
+                applied.join("; ")
+            ),
+            json!({"changes": applied}),
+        )?;
+    }
+    let mut words = vec![reply];
+    if !applied.is_empty() {
+        words.push(format!("Changed in the form: {}.", applied.join("; ")));
+    }
+    if !not.is_empty() {
+        words.push(format!("Not taken: {}.", not.join("; ")));
+    }
+    let words = words
+        .into_iter()
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    note(
+        db,
+        plan_id,
+        "agent",
+        CHAT_EVENT,
+        &words,
+        json!({"held": keep, "agreed": agreed, "applied": applied, "not_taken": not}),
+    )?;
+    open_form(db, plan_id)
+}
+
+/// The start form's chat through the plan agent (read-only), as the window does it with `chat_prompt` + `chat_take`.
+pub fn chat(iv: &Interviewer, plan_id: i64, known: &Known, said: &str) -> Result<Form, String> {
+    let p = chat_prompt(iv.db, plan_id, known, said)?;
+    let answer =
+        interview::ask_plan_agent(iv, "", "Plan: the start form's chat", &p).map_err(|err| {
+            format!("The plan agent did not answer ({err}); nothing in the form changed.")
+        })?;
+    chat_take(iv.db, plan_id, known, said, &answer)
 }
 
 // --- signing ---------------------------------------------------------------------------------------------------------

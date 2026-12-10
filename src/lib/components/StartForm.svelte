@@ -6,10 +6,13 @@
   import { api, errorText, type Project } from "$lib/api";
   import { planner } from "$lib/stores/planner.svelte";
   import {
+    afterChange,
     allowAll,
+    chatWho,
     choicesFor,
     foundIn,
     emptyDraft,
+    heldLine,
     missing,
     sections,
     signedLine,
@@ -39,6 +42,9 @@
   let draft = $state<Draft>(emptyDraft());
   let busy = $state(false);
   let error = $state("");
+  /** The owner's message in the form's chat, and whether the plan agent is answering it. */
+  let said = $state("");
+  let chatting = $state(false);
   let left = $derived(form ? missing(form, draft) : []);
 
   async function load() {
@@ -46,6 +52,7 @@
       const r = await api.planRun.startForm(project.id, file);
       isV2 = r.plan;
       form = r.form;
+      if (form) draft = afterChange(null, form, draft);
     } catch {
       isV2 = false;
       form = null;
@@ -75,6 +82,30 @@
       error = errorText(e);
     } finally {
       busy = false;
+    }
+  }
+
+  /** The owner's message in the form's chat: the plan agent answers; a change it proposes waits for a yes there. */
+  async function send() {
+    const words = said.trim();
+    if (!form || !words) return;
+    chatting = true;
+    error = "";
+    try {
+      const prompt = await api.planRun.startFormChatPrompt(project.id, file, words);
+      const r = await planner.ask(project, prompt, model, "Before the run: the start form's chat", {
+        agentId,
+        lean: true,
+        quiet: true,
+      });
+      const after = await api.planRun.startFormChat(project.id, file, words, r.text);
+      draft = afterChange(form, after, draft);
+      form = after;
+      said = "";
+    } catch (e) {
+      error = errorText(e);
+    } finally {
+      chatting = false;
     }
   }
 
@@ -171,6 +202,37 @@
       {#if left.length}
         <p class="hint">Before signing: {left.join("; ")}</p>
       {/if}
+      <section class="chat">
+        <h4>Talk about the form</h4>
+        <p class="hint">
+          Ask about any item. The plan agent answers what it can settle, says which ones are yours to pick and why, and
+          can reword, drop or add an item or change its answers; a change shows in the form after you say yes here.
+        </p>
+        {#each form.chat as line, i (i)}
+          <div class="line" class:owner={line.who === "owner"}>
+            <span class="who">{chatWho(line)}:</span>
+            {line.words}
+          </div>
+        {/each}
+        {#if heldLine(form)}<p class="hint held">{heldLine(form)}</p>{/if}
+        <div class="say">
+          <textarea
+            rows="2"
+            placeholder="Ask about an item, or say what to change"
+            bind:value={said}
+            disabled={chatting}
+            onkeydown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                void send();
+              }
+            }}
+          ></textarea>
+          <button type="button" onclick={send} disabled={chatting || busy || !said.trim()}>
+            {chatting ? "Answering…" : "Send"}
+          </button>
+        </div>
+      </section>
     {/if}
     {#if error}<p class="error">{error}</p>{/if}
   </div>
@@ -218,5 +280,27 @@
   }
   .error {
     color: var(--qx-danger, #c33);
+  }
+  .chat .line {
+    margin: var(--qx-space-2) 0;
+    white-space: pre-wrap;
+  }
+  .chat .who {
+    color: var(--qx-text-secondary);
+  }
+  .chat .line.owner .who {
+    color: var(--qx-accent);
+  }
+  .held {
+    font-style: italic;
+  }
+  .say {
+    display: flex;
+    gap: var(--qx-space-2);
+    align-items: flex-end;
+  }
+  .say textarea {
+    flex: 1;
+    resize: vertical;
   }
 </style>

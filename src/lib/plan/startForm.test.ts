@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
+  afterChange,
   allowAll,
   askable,
+  chatWho,
   choicesFor,
   emptyDraft,
   foundIn,
+  heldLine,
   missing,
+  picked,
   sections,
   signedLine,
   stepsWithoutCheck,
@@ -65,6 +69,8 @@ function form(): StartForm {
         runnable: true,
       },
     ],
+    chat: [],
+    held: [],
   };
 }
 
@@ -158,5 +164,57 @@ describe("the start form", () => {
     expect(line).toContain("given: SHOP_ADMIN_USER, SHOP_ADMIN_PASSWORD");
     expect(line).toContain("done without: STRIPE_TEST_KEY");
     expect(line).toContain("checks added: step 3");
+  });
+});
+
+describe("the chat on the start form", () => {
+  const withBody = (i: StartItem, body: Record<string, unknown>): StartItem => ({ ...i, body: { ...i.body, ...body } });
+
+  it("shows who said what and the changes that wait for a yes", () => {
+    const f = form();
+    expect(heldLine(f)).toBe("");
+    f.chat = [
+      { who: "owner", words: "Is the deploy needed?" },
+      { who: "agent", words: "Yes; shall I reword it?" },
+    ];
+    f.held = ['reword "write path /var/www/site on basevm376" to "deploy the theme"'];
+    expect(f.chat.map(chatWho)).toEqual(["You", "Plan agent"]);
+    expect(heldLine(f)).toBe(
+      'Waiting for your yes in the chat: reword "write path /var/www/site on basevm376" to "deploy the theme".',
+    );
+  });
+
+  it("reads the answer the chat picked only when the item offers it", () => {
+    const f = form();
+    expect(picked(f.items[0])).toBe("");
+    expect(picked(withBody(f.items[0], { picked: "no" }))).toBe("no");
+    expect(picked(withBody(f.items[0], { picked: "given" }))).toBe("");
+    expect(picked(withBody(f.items[3], { picked: "found" }))).toBe("");
+    expect(picked(withBody(f.items[3], { picked: "found", found_in: "keys.php" }))).toBe("found");
+  });
+
+  it("keeps the owner's answers through a change, forgets dropped items and shows a new pick", () => {
+    const before = form();
+    before.items = before.items.map((i) => withBody(i, { key: `k${i.id}` }));
+    let draft = withChoice(emptyDraft(), 1, "yes");
+    draft = withChoice(draft, 2, "yes");
+    draft = withValue(withChoice(draft, 4, "given"), 4, "STRIPE_TEST_KEY", "v");
+    draft = withChoice(draft, 5, "yes");
+
+    const after = structuredClone(before);
+    // Item 1 reworded (same key), item 2 picked "no" by the chat, item 5 dropped and its id back for a new secret.
+    after.items[0] = { ...after.items[0], words: "restart php-fpm on the test site" };
+    after.items[1] = withBody(after.items[1], { picked: "no" });
+    after.items[4] = { ...item(5, "secret", "MAIL_KEY", ["MAIL_KEY"]), body: { key: "secret:MAIL_KEY" } };
+    const d = afterChange(before, after, draft);
+    expect(d.choices[1]).toBe("yes");
+    expect(d.choices[2]).toBe("no");
+    expect(d.choices[4]).toBe("given");
+    expect(d.values[4]).toEqual({ STRIPE_TEST_KEY: "v" });
+    expect(d.choices[5]).toBeUndefined();
+    expect(missing(after, d)).toContain('"MAIL_KEY": choose an answer');
+
+    // A form loaded fresh shows the chat's picks as chosen.
+    expect(afterChange(null, after, emptyDraft()).choices).toEqual({ 2: "no" });
   });
 });

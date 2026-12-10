@@ -678,6 +678,27 @@ impl Master {
                     &s(args, "answer"),
                 ))
             }
+            // The start form's chat (step 66): the plan agent's question for the owner's message (the window asks it
+            // as it asks for the form), then its answer taken: changes are held until the owner agrees in the chat.
+            "plan_run_start_form_chat_prompt" => {
+                let (plan_id, known) = self.start_form_plan(&pid, &s(args, "file"))?;
+                to(crate::plan::v2::startform::chat_prompt(
+                    &self.db,
+                    plan_id,
+                    &known,
+                    &s(args, "said"),
+                ))
+            }
+            "plan_run_start_form_chat" => {
+                let (plan_id, known) = self.start_form_plan(&pid, &s(args, "file"))?;
+                to(crate::plan::v2::startform::chat_take(
+                    &self.db,
+                    plan_id,
+                    &known,
+                    &s(args, "said"),
+                    &s(args, "answer"),
+                ))
+            }
             "plan_run_start_form_sign" => {
                 use crate::plan::v2::startform::{self, Answer};
                 let (plan_id, _) = self.start_form_plan(&pid, &s(args, "file"))?;

@@ -46,6 +46,16 @@ export interface StartForm {
   signedAt: number | null;
   items: StartItem[];
   steps: StartStep[];
+  /** The chat about the form since it was proposed (step 66), oldest first. */
+  chat: ChatLine[];
+  /** Changes the plan agent proposed in the chat that wait for the owner's yes there, in plain words. */
+  held: string[];
+}
+
+/** One line of the start form's chat. */
+export interface ChatLine {
+  who: "owner" | "agent";
+  words: string;
 }
 
 /** One answer for the core: yes / no for a grant or check, given / skip for a login or secret. */
@@ -210,4 +220,44 @@ export function signedLine(form: StartForm): string {
 export function foundIn(item: StartItem): string {
   const f = item.body?.found_in;
   return typeof f === "string" ? f : "";
+}
+
+// --- the chat on the form (step 66) ---------------------------------------------------------------------------------
+
+/** The answer the chat picked for the owner, or "" (the owner still signs). */
+export function picked(item: StartItem): Choice | "" {
+  const p = item.body?.picked;
+  return typeof p === "string" && choicesFor(item.kind, foundIn(item)).some(([c]) => c === p) ? (p as Choice) : "";
+}
+
+/** Whether two items are the same proposal (an id the core frees can come back for a new item). */
+const same = (a: StartItem | undefined, b: StartItem) => !!a && a.kind === b.kind && a.body?.key === b.body?.key;
+
+/**
+ * The owner's draft after the form changed from the chat: answers for items that are gone (or whose id now holds
+ * another item) are forgotten; an answer the chat picked shows as chosen when it is new or nothing was chosen yet.
+ */
+export function afterChange(before: StartForm | null, after: StartForm, draft: Draft): Draft {
+  const choices: Draft["choices"] = {};
+  const values: Draft["values"] = {};
+  for (const it of after.items) {
+    const old = before?.items.find((i) => i.id === it.id);
+    const kept = same(old, it);
+    let choice = kept ? draft.choices[it.id] : undefined;
+    const p = picked(it);
+    if (p && (!choice || !kept || (old && picked(old) !== p))) choice = p;
+    if (choice) choices[it.id] = choice;
+    if (kept && choice === "given" && draft.values[it.id]) values[it.id] = draft.values[it.id];
+  }
+  return { choices, values };
+}
+
+/** Who said a chat line, in the card's words. */
+export function chatWho(line: ChatLine): string {
+  return line.who === "owner" ? "You" : "Plan agent";
+}
+
+/** What the card says about changes that wait for the owner's yes in the chat ("" when none). */
+export function heldLine(form: StartForm): string {
+  return form.held?.length ? `Waiting for your yes in the chat: ${form.held.join("; ")}.` : "";
 }
