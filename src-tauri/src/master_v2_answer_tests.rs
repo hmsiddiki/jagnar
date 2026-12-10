@@ -293,9 +293,11 @@ fn an_answer_while_the_run_is_ending_goes_on_once_the_run_lets_go_if_its_step_is
     let w = world();
     let kept = w.m.dir.join("run-starts");
     std::fs::create_dir_all(&kept).unwrap();
+    // Jagnar's own agent, which every machine has: with Claude Code the start is refused where `claude` is not
+    // installed (CI), the step stays open and the run never goes on.
     std::fs::write(
         kept.join(format!("{}.json", w.pid)),
-        json!({"file": "PLAN.md", "resume": {"step": "2"}}).to_string(),
+        json!({"file": "PLAN.md", "provider": "jagnar", "resume": {"step": "2"}}).to_string(),
     )
     .unwrap();
     let b = grant_blocker(&w);
