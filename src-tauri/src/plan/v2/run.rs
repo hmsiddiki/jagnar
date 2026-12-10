@@ -615,24 +615,18 @@ impl<'a> Runner<'a> {
                 }
             }
             if !moved {
-                break;
+                // Words the owner typed after the last turns are read before the run ends: a step they add (his
+                // confirm of its plan change card) runs in this run.
+                let before = db::steps(&self.db, self.plan_id)?.len();
+                self.late_words()?;
+                if db::steps(&self.db, self.plan_id)?.len() == before {
+                    break;
+                }
             }
         }
 
+        self.late_words()?;
         let all = db::steps(&self.db, self.plan_id)?;
-        // Step 61: words the owner typed after the last step's turns (no turn came to take them) are not lost: the
-        // plan's judge reads them now, with the step done last in this run, so the plan's end and the next run follow.
-        let last = self
-            .report
-            .done
-            .last()
-            .and_then(|n| all.iter().find(|s| &s.number == n))
-            .or_else(|| all.iter().find(|s| !finished(s)))
-            .or(all.last())
-            .cloned();
-        if let Some(step) = last {
-            self.words_waiting(&step)?;
-        }
         // A step done in this run no longer needs what it asked for: its open blockers go, with their items.
         self.sync_blockers()?;
         for s in &all {
@@ -645,11 +639,24 @@ impl<'a> Runner<'a> {
             };
             self.report.waiting.push((s.number.clone(), why));
         }
+        // A step the owner asked for whose card still waits is in no row yet: the run waits for it all the same.
+        for c in change::pending(&self.db, self.plan_id)? {
+            for (n, title) in change::added(&c) {
+                self.report.waiting.push((
+                    n.clone(),
+                    format!(
+                        "step {n} ({title}) waits for plan change {} (your confirm)",
+                        c.id
+                    ),
+                ));
+            }
+        }
         let status = match &ended {
             Some((status, _)) => *status,
-            None if all
-                .iter()
-                .all(|s| finished(s) || s.status == Status::Dropped) =>
+            None if self.report.waiting.is_empty()
+                && all
+                    .iter()
+                    .all(|s| finished(s) || s.status == Status::Dropped) =>
             {
                 "finished"
             }
@@ -2813,6 +2820,7 @@ impl<'a> Runner<'a> {
             pause_ask: Some(handover::pause_request()),
             stop_ask: Some(handover::stop_request()),
             note_only: self.note_only,
+            plan_view: true,
             ..StepWatch::default()
         };
         if ask_handover {
@@ -2938,6 +2946,24 @@ impl<'a> Runner<'a> {
         self.judge_reads_chat(step, &words)
     }
 
+    /// Step 61: words the owner typed after the last step's turns (no turn came to take them) are not lost: the plan's
+    /// judge reads them now, with the step done last in this run, so the plan's end and the next run follow.
+    fn late_words(&mut self) -> Res<()> {
+        let all = db::steps(&self.db, self.plan_id)?;
+        let last = self
+            .report
+            .done
+            .last()
+            .and_then(|n| all.iter().find(|s| &s.number == n))
+            .or_else(|| all.iter().find(|s| !finished(s)))
+            .or(all.last())
+            .cloned();
+        if let Some(step) = last {
+            self.words_waiting(&step)?;
+        }
+        Ok(())
+    }
+
     /// Step 61: the owner's words waiting in the run's controls, typed after the step's last turn ended (during its
     /// checks, or while the judge decided). The judge reads them at once, as words from a turn; answers the words.
     fn words_waiting(&mut self, step: &Step) -> Res<Vec<String>> {
@@ -2983,12 +3009,49 @@ impl<'a> Runner<'a> {
         if !t.pass_on.is_empty() {
             l.push_str(&format!("; the plan's other steps follow: {}", t.pass_on));
         }
+        if t.plan_change {
+            l.push_str("; they are about the plan itself, so the plan agent reads them");
+        }
         self.line(
             Some(step.id),
             runjudge::CHAT_READ_EVENT,
             &l,
-            json!({"given": true, "overturned": t.overturned, "pass_on": t.pass_on, "cost": t.cost}),
+            json!({"given": true, "overturned": t.overturned, "pass_on": t.pass_on, "plan_change": t.plan_change, "cost": t.cost}),
         )?;
+        if t.plan_change {
+            self.plan_chat(&ask.said)?;
+        }
+        Ok(())
+    }
+
+    /// The owner's run-chat words about the plan itself go to the plan's chat (`change::say`, docs/RUNNER-V2.md
+    /// section 1): a change becomes its card, pausing only the steps it touches, and waits for the owner's confirm; a
+    /// confirm applies it (a step it adds runs in this run), a decline leaves the plan as it is.
+    fn plan_chat(&mut self, said: &str) -> Res<()> {
+        let model = handover::small_model(&self.cfg.setup, &self.cfg.model);
+        let inbox = blockers::EnvInbox(self.env);
+        let run_id = self.cfg.run_id.clone();
+        let chat = change::Chat {
+            db: &self.db,
+            inbox: &inbox,
+            reader: blockers::Reader {
+                env: self.env,
+                setup: &self.cfg.setup,
+                model: &model,
+                judge: None,
+            },
+            controls: Some(self.controls),
+            run_id: Some(&run_id),
+            view: (!self.plan_file.is_empty()).then(|| self.cfg.root.join(&self.plan_file)),
+        };
+        if let Err(why) = change::say(&chat, self.plan_id, None, said) {
+            self.line(
+                None,
+                change::ANSWER_EVENT,
+                &format!("your words about the plan could not be read ({why}); say them again in the run chat"),
+                json!({"error": why}),
+            )?;
+        }
         Ok(())
     }
 

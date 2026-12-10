@@ -1015,8 +1015,11 @@ pub const CHAT_QUESTION: &str = "The owner said this in the run chat while a ste
 has it and acts on it. It is the owner's own word, final. Answer \"decided\" with: \"answer\" (what it means for the \
 plan, in a line), \"overturns\" (the ids of your earlier answers below that it goes against, else []), and \
 \"pass_on\" (what the plan's other steps must follow from now on, in the owner's sense and as one clear line; \"\" \
-when it only concerns the step at work). Never guess: when the words are unclear, take only what is clear, and ask \
-the owner when one of your later questions needs more.";
+when it only concerns the step at work), and \"plan_change\" (true when the words ask to change the plan itself: add, \
+change, split or drop a step, or change the brief; or when they answer a plan change card that waits, listed below; \
+else false). A plan change is not made by you or by the step at work: the plan agent shows the owner its card and it \
+takes effect only on the owner's confirm, so \"pass_on\" never says the plan has it. Never guess: when the words are \
+unclear, take only what is clear, and ask the owner when one of your later questions needs more.";
 
 /// What the judge did with the owner's chat words.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1025,6 +1028,8 @@ pub struct ChatTaken {
     pub overturned: Vec<i64>,
     /// What the plan's other steps follow from now on ("" when nothing).
     pub pass_on: String,
+    /// The words ask a plan change or answer a waiting card: they go to the plan agent (`change::say`).
+    pub plan_change: bool,
     pub cost: f64,
 }
 
@@ -1115,6 +1120,18 @@ pub fn chat_ask(db: &Db, plan_id: i64, unread: &[Entry]) -> Res<ChatAsk> {
             if d.step.is_empty() { "-" } else { &d.step },
             d.about,
             d.answer
+        ));
+    }
+    evidence.push_str("\nPlan change cards waiting for the owner's confirm:\n");
+    let cards = super::change::pending(db, plan_id)?;
+    if cards.is_empty() {
+        evidence.push_str("none\n");
+    }
+    for c in &cards {
+        evidence.push_str(&format!(
+            "change {}: {}\n",
+            c.id,
+            c.card.replace('\n', "; ")
         ));
     }
     Ok(ChatAsk {
@@ -1210,6 +1227,7 @@ pub fn chat_apply(
         )?;
         taken.pass_on = pass_on;
     }
+    taken.plan_change = decided && a.raw["plan_change"].as_bool() == Some(true);
     add(
         j.db,
         j.plan_id,
