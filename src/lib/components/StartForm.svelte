@@ -8,6 +8,7 @@
   import {
     allowAll,
     choicesFor,
+    foundIn,
     emptyDraft,
     missing,
     sections,
@@ -116,9 +117,9 @@
                 {it.words}{#if it.steps.length}<span class="steps"> · step {it.steps.join(", ")}</span>{/if}
               </div>
               {#if it.why}<div class="hint why">{it.why}</div>{/if}
-              {#if choicesFor(it.kind).length}
+              {#if choicesFor(it.kind, foundIn(it)).length}
                 <div class="choices">
-                  {#each choicesFor(it.kind) as [choice, label] (choice)}
+                  {#each choicesFor(it.kind, foundIn(it)) as [choice, label] (choice)}
                     <label>
                       <input
                         type="radio"

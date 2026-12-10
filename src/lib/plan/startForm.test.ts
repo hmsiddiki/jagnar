@@ -4,6 +4,7 @@ import {
   askable,
   choicesFor,
   emptyDraft,
+  foundIn,
   missing,
   sections,
   signedLine,
@@ -84,6 +85,20 @@ describe("the start form", () => {
     expect(choicesFor("grant").map(([c]) => c)).toEqual(["yes", "no"]);
     expect(choicesFor("secret").map(([c]) => c)).toEqual(["given", "skip"]);
     expect(choicesFor("never")).toEqual([]);
+  });
+
+  it("offers the value the project already holds first (step 65)", () => {
+    expect(choicesFor("secret", "theme/config.php")).toEqual([
+      ["found", "Use the one found in theme/config.php"],
+      ["given", "Enter it now"],
+      ["skip", "Do without it"],
+    ]);
+    expect(choicesFor("grant", "x.php").map(([c]) => c)).toEqual(["yes", "no"]);
+    const sms = { ...item(9, "secret", "SMS_KEY", ["SMS_KEY"]), body: { found_in: "theme/config.php" } };
+    expect(foundIn(sms)).toBe("theme/config.php");
+    expect(foundIn(item(8, "secret", "MAIL_KEY", ["MAIL_KEY"]))).toBe("");
+    const f = { ...form(), items: [sms] };
+    expect(missing(f, withChoice(emptyDraft(), 9, "found"))).toEqual([]);
   });
 
   it("names what is left before it can be signed", () => {

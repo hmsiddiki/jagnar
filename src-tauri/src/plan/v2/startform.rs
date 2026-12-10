@@ -70,14 +70,16 @@ scripts, read-only checks to hosts the plan names, starting a test server inside
 and stopping it, stopping any process the run started itself (the run works on its own copy of the project and \
 database and stops the servers a step leaves running). Never propose anything about servers the run starts or \
 processes it stops. A secret or login the project already has (listed below) is not \
-asked. Never guess: name only what a step clearly needs, and say why in plain words. Answer with JSON only: \
+asked. A value the project already holds in its files (a key in a theme or config file, a site URL in config) is \
+proposed with found_in, the file that holds it, so the owner can pick that one; never copy the value itself. Never \
+guess: name only what a step clearly needs, and say why in plain words (what the step does with it). Answer with JSON only: \
 {\"grants\": [{\"step\": \"<the step number, or empty for the whole plan>\", \"kind\": \"path | host | url | service | \
 database | repo | container | process | package | program\", \"target\": \"<the path, host, service, ...>\", \"host\": \
 \"<the machine it is on, when not this one>\", \"action\": \"read | run | write | restart | stop | deploy | delete\", \
 \"why\": \"...\"}], \"logins\": [{\"name\": \"<an environment name, for example SHOP_ADMIN>\", \"site\": \"<where it \
-signs in>\", \"what\": \"<what it is, in plain words>\", \"steps\": [\"<step number>\"], \"why\": \"...\"}], \"secrets\": \
+signs in>\", \"what\": \"<what it is, in plain words>\", \"steps\": [\"<step number>\"], \"why\": \"...\", \"found_in\": \"<the project file that already holds it, or empty>\"}], \"secrets\": \
 [{\"name\": \"<ENV_NAME>\", \"what\": \"<what it is, in plain words>\", \"example\": \"<an example, never a real value>\", \
-\"steps\": [\"<step number>\"], \"why\": \"...\"}], \"checks\": [{\"step\": \"<step number>\", \"check\": \"<one Done when \
+\"steps\": [\"<step number>\"], \"why\": \"...\", \"found_in\": \"<the project file that already holds it, or empty>\"}], \"checks\": [{\"step\": \"<step number>\", \"check\": \"<one Done when \
 line: a command in backticks (a test command with at least <n> tests), GET <url> contains \\\"<text>\\\", or file \
 `<path>` exists>\", \"why\": \"...\"}]}, with empty lists when nothing is needed.";
 
@@ -643,6 +645,33 @@ impl Taking<'_> {
 
 /// Reads the plan agent's answer and writes the form's proposals (the steps' own Allowed lines read by code too),
 /// replacing a form not yet signed. An answer that cannot be read keeps nothing.
+/// Step 65: the project file the plan agent says already holds a secret or login (`found_in`), when it is a file
+/// inside the project; else empty. Only the file is kept, never the value.
+fn found_in(root: &Path, v: &Value) -> String {
+    let f = text(v, "found_in");
+    if f.is_empty() {
+        return String::new();
+    }
+    let p = Path::new(&f);
+    let full = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        root.join(p)
+    };
+    match (std::fs::canonicalize(&full), std::fs::canonicalize(root)) {
+        (Ok(c), Ok(r)) if c.is_file() && c.starts_with(&r) => c
+            .strip_prefix(&r)
+            .map(|x| x.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+/// The file a form item's value was found in ("" when none).
+fn item_found_in(i: &Item) -> String {
+    i.body["found_in"].as_str().unwrap_or_default().to_string()
+}
+
 /// Step 64: a proposed grant for what the run does by itself (a test server in the project, stopping a process it
 /// started) is never put to the owner. A real service (nginx, a system database) stays a grant.
 fn run_does_it(kind: Option<Kind>, action: Option<Action>, target: &str, why: &str) -> bool {
@@ -815,7 +844,7 @@ pub fn take(db: &Db, plan_id: i64, known: &Known, answer: &str) -> Result<Form, 
             "login",
             names,
             words,
-            json!({"name": name, "site": site, "what": text(l, "what")}),
+            json!({"name": name, "site": site, "what": text(l, "what"), "found_in": found_in(&known.root, l)}),
             steps,
             &text(l, "why"),
         );
@@ -856,7 +885,7 @@ pub fn take(db: &Db, plan_id: i64, known: &Known, answer: &str) -> Result<Form, 
             "secret",
             vec![name.clone()],
             words,
-            json!({"name": name, "what": about, "example": text(s, "example")}),
+            json!({"name": name, "what": about, "example": text(s, "example"), "found_in": found_in(&known.root, s)}),
             steps,
             &text(s, "why"),
         );
@@ -1007,7 +1036,11 @@ pub fn sign(
             .map(|a| a.answer.trim().to_lowercase())
             .unwrap_or_default();
         let ok = match i.kind.as_str() {
-            "login" | "secret" => given == "given" || given == "skip",
+            "login" | "secret" => {
+                given == "given"
+                    || given == "skip"
+                    || (given == "found" && !item_found_in(i).is_empty())
+            }
             _ => given == "yes" || given == "no",
         };
         if !ok {
@@ -1062,8 +1095,8 @@ pub fn sign(
         }
     }
 
-    let (mut granted, mut declined, mut given_names, mut skipped, mut checks) =
-        (vec![], vec![], vec![], vec![], vec![]);
+    let (mut granted, mut declined, mut given_names, mut skipped, mut checks, mut found) =
+        (vec![], vec![], vec![], vec![], vec![], vec![]);
     for (i, given, _) in &chosen {
         let steps = if i.steps.is_empty() {
             String::new()
@@ -1106,6 +1139,16 @@ pub fn sign(
                 checks.push(format!("check {}: {}", c.id, i.words));
             }
             ("check", _) => declined.push(i.words.clone()),
+            (_, "found") => {
+                let file = item_found_in(i);
+                for n in &i.secrets {
+                    let text = format!(
+                        "{n}: use the value the project already holds in {file} (the owner's pick on the start form)"
+                    );
+                    db::fact_add(db, plan_id, i.step_id, "secret-ref", &text, "").map_err(e)?;
+                }
+                found.push(format!("{} (in {file})", i.words));
+            }
             (_, "given") => {
                 for n in &i.secrets {
                     let about = i.body["what"].as_str().unwrap_or_default();
@@ -1137,6 +1180,7 @@ pub fn sign(
         ("granted", &granted),
         ("said no to", &declined),
         ("given", &given_names),
+        ("the project's own", &found),
         ("skipped", &skipped),
         ("checks added", &checks),
     ] {
@@ -1154,7 +1198,7 @@ pub fn sign(
         } else {
             format!("the owner signed the start form: {}", said.join("; "))
         },
-        json!({"granted": granted, "declined": declined, "given": given_names, "skipped": skipped, "checks": checks}),
+        json!({"granted": granted, "declined": declined, "given": given_names, "found": found, "skipped": skipped, "checks": checks}),
     )?;
     form(db, plan_id)
         .map_err(e)?
@@ -1235,6 +1279,12 @@ pub fn secret_answered(db: &Db, plan_id: i64, name: &str) -> Res<Option<String>>
             format!(
                 "{name} was given in the start form: every step has it in its environment as ${name}. Use it; it is \
                  not asked again."
+            )
+        } else if i.answer == "found" {
+            format!(
+                "The owner chose the value the project already holds in {} for {name}: read it from there and use \
+                 it; it is not asked again.",
+                item_found_in(&i)
             )
         } else {
             format!(

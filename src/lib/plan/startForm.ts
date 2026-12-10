@@ -55,7 +55,7 @@ export interface StartAnswer {
   values: Record<string, string>;
 }
 
-export type Choice = "yes" | "no" | "given" | "skip";
+export type Choice = "yes" | "no" | "given" | "skip" | "found";
 
 /** The owner's answers while the form is open: a choice per item and the values typed for a given secret. */
 export interface Draft {
@@ -84,7 +84,8 @@ export function askable(item: StartItem): boolean {
 }
 
 /** The answers an item offers, with their words. */
-export function choicesFor(kind: StartKind): [Choice, string][] {
+/** The answers an item offers; a login or secret the project already holds (`foundIn`, step 65) offers that one first. */
+export function choicesFor(kind: StartKind, foundIn = ""): [Choice, string][] {
   switch (kind) {
     case "grant":
       return [
@@ -99,6 +100,7 @@ export function choicesFor(kind: StartKind): [Choice, string][] {
     case "login":
     case "secret":
       return [
+        ...(foundIn ? ([["found", `Use the one found in ${foundIn}`]] as [Choice, string][]) : []),
         ["given", "Enter it now"],
         ["skip", "Do without it"],
       ];
@@ -119,7 +121,7 @@ export function missing(form: StartForm, draft: Draft): string[] {
   const out: string[] = [];
   for (const item of form.items.filter(askable)) {
     const choice = draft.choices[item.id];
-    const offered = choicesFor(item.kind).map(([c]) => c);
+    const offered = choicesFor(item.kind, foundIn(item)).map(([c]) => c);
     if (!choice || !offered.includes(choice)) {
       out.push(`"${item.words}": choose an answer`);
       continue;
@@ -202,4 +204,10 @@ export function signedLine(form: StartForm): string {
   if (checks.length) parts.push(`checks added: ${checks.map((i) => i.words).join("; ")}`);
   const head = "Start form signed; nothing in it is asked again";
   return parts.length ? `${head}. ${parts.join(" · ")}` : `${head}.`;
+}
+
+/** The project file an item's value was found in (step 65), or "". */
+export function foundIn(item: StartItem): string {
+  const f = item.body?.found_in;
+  return typeof f === "string" ? f : "";
 }

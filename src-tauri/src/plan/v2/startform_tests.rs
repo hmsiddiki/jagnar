@@ -866,3 +866,84 @@ fn the_form_never_asks_about_the_runs_own_test_servers_or_processes() {
         "{not_taken:#?}"
     );
 }
+
+/// Step 65 (owner on Windows 2026-12-10: the form asked to type the theme's SMS key that the project already held): a
+/// value the project holds is an answer to pick, "Use the one found in <file>"; a file outside the project is not.
+#[test]
+fn a_value_the_project_already_holds_is_offered_as_the_found_one() {
+    let w = world();
+    plan(&w);
+    std::fs::create_dir_all(w.root.join("theme")).unwrap();
+    std::fs::write(
+        w.root.join("theme/config.php"),
+        "<?php define('SMS_KEY', 'x');\n",
+    )
+    .unwrap();
+    planner(
+        &w,
+        Some(
+            r#"{"grants": [], "logins": [], "checks": [], "secrets": [
+                {"name": "SMS_KEY", "what": "the SMS gateway key", "steps": ["1"], "why": "step 1 sends the login code by SMS", "found_in": "theme/config.php"},
+                {"name": "MAIL_KEY", "what": "the mail key", "steps": ["1"], "why": "step 1 mails the code", "found_in": "../outside.php"}
+            ]}"#,
+        ),
+    );
+    let f = propose(&iv(&w), w.plan, &known(&w)).unwrap();
+    let sms = item(&f, "secret", "SMS_KEY");
+    assert_eq!(sms.body["found_in"], json!("theme/config.php"));
+    let mail = item(&f, "secret", "MAIL_KEY");
+    assert_eq!(mail.body["found_in"], json!(""), "outside the project");
+
+    let (kept, put) = store();
+    // "found" is no answer for an item without a found file.
+    let err = sign(
+        &w.db,
+        w.plan,
+        &[
+            Answer {
+                id: sms.id,
+                answer: "found".into(),
+                ..Default::default()
+            },
+            Answer {
+                id: mail.id,
+                answer: "found".into(),
+                ..Default::default()
+            },
+        ],
+        &put,
+    )
+    .err()
+    .unwrap();
+    assert!(err.contains("MAIL_KEY"), "{err}");
+    let answers: Vec<Answer> = f
+        .items
+        .iter()
+        .filter(|i| i.kind != "never")
+        .map(|i| Answer {
+            id: i.id,
+            answer: if i.id == sms.id {
+                "found"
+            } else if i.id == mail.id {
+                "skip"
+            } else {
+                "no"
+            }
+            .into(),
+            ..Default::default()
+        })
+        .collect();
+    sign(&w.db, w.plan, &answers, &put).unwrap();
+    assert!(
+        kept.lock().unwrap().is_empty(),
+        "nothing typed, nothing stored"
+    );
+    let told = secret_answered(&w.db, w.plan, "SMS_KEY").unwrap().unwrap();
+    assert!(told.contains("already holds in theme/config.php"), "{told}");
+    let signed = events(&w, SIGNED_EVENT);
+    assert!(
+        signed[0].reason.contains("the project's own: SMS_KEY"),
+        "{}",
+        signed[0].reason
+    );
+}
