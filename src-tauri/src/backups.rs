@@ -58,6 +58,10 @@ pub struct Config {
     /// Daily backups switched off by the user.
     #[serde(default)]
     pub off: bool,
+    /// A test build's daily backups switched on by the user: a test build makes none unless asked (owner, 2026-12-11:
+    /// test builds' backups filled 13 GB of Documents on Windows).
+    #[serde(default)]
+    pub on: bool,
     /// Seconds since 1970 of the last good backup.
     #[serde(default)]
     pub last_at: u64,
@@ -227,8 +231,22 @@ pub fn set(data: &Path, folder: &str, off: bool) -> Result<(), String> {
             .map_err(|e| format!("{} cannot be created: {e}", p.display()))?;
         Some(p)
     };
-    c.off = off;
+    if test_build() {
+        c.on = !off;
+    } else {
+        c.off = off;
+    }
     write_config(data, &c)
+}
+
+/// A test build (run from the source tree). Unit tests run from it too and keep the installed app's rules.
+fn test_build() -> bool {
+    !cfg!(test) && crate::data_location::from_source()
+}
+
+/// Whether daily backups are off: the user's switch, and on a test build off until switched on.
+fn daily_off(c: &Config, test_build: bool) -> bool {
+    if test_build { !c.on } else { c.off }
 }
 
 /// "Back up now". Answers the new backup's folder.
@@ -308,7 +326,7 @@ pub fn info(data: &Path, base: &Path, default: Option<&Path>) -> Info {
         dir: dir.as_deref().map(s).unwrap_or_default(),
         default_dir: default.map(s).unwrap_or_default(),
         custom: c.dir.is_some(),
-        off: c.off,
+        off: daily_off(&c, test_build()),
         last_at: c.last_at,
         last_error: c.last_error,
         keep: KEEP,
@@ -558,7 +576,7 @@ pub fn run_due(
     force: bool,
 ) -> Result<Option<PathBuf>, String> {
     let mut c = read_config(data);
-    if !force && (c.off || now().saturating_sub(c.last_at) < DAY) {
+    if !force && (daily_off(&c, test_build()) || now().saturating_sub(c.last_at) < DAY) {
         return Ok(None);
     }
     let Some(dest) = folder(data, default) else {
@@ -949,6 +967,20 @@ mod tests {
             ),
             mac.join("Documents")
         );
+    }
+
+    #[test]
+    fn a_test_build_makes_no_daily_backups_until_switched_on() {
+        let mut c = Config::default();
+        assert!(
+            !daily_off(&c, false),
+            "an installed app backs up daily by default"
+        );
+        assert!(daily_off(&c, true), "a test build does not");
+        c.on = true;
+        assert!(!daily_off(&c, true));
+        c.off = true;
+        assert!(daily_off(&c, false));
     }
 
     #[test]
