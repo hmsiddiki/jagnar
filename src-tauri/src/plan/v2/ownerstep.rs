@@ -120,9 +120,13 @@ mod tests {
     fn f27_a_step_the_import_set_aside_can_be_tried_again_and_the_file_follows_the_row() {
         let (_d, db, plan, path) = world();
         assert_eq!(status(&db, plan, "1"), Status::SetAside);
+        // The run screen tells the Plan view which steps get Try again and Skip, from the rows.
+        let screen = |db: &Db| super::super::screen::screen(db, plan).unwrap().set_aside;
+        assert_eq!(screen(&db), vec!["1".to_string()]);
         let said = apply(&db, plan, "1", Act::Again, &path).unwrap();
         assert!(said.contains("try again"), "{said}");
         assert_eq!(status(&db, plan, "1"), Status::Open);
+        assert!(screen(&db).is_empty());
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("- [ ] **1. Port the plugin**"), "{text}");
         let t = db::timeline(&db, plan, 0).unwrap();

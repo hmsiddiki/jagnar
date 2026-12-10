@@ -58,6 +58,8 @@ export interface RunScreen {
   decisions?: DecisionLine[];
   /** What the plan's judge settled alone in the newest run (missing from an older core). */
   judged?: import("./runReport").Judged[];
+  /** Steps set aside that wait for no answer: the Plan view offers Try again and Skip on them (missing from an older core). */
+  setAside?: string[];
 }
 
 /** A remembered owner decision: a grant or a "no" the runner follows until the owner takes it back. */

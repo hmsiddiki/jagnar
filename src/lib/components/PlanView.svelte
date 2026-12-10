@@ -136,7 +136,8 @@
   /** The plan is run by runner v2: its rows are the truth and the file is their view, so the status dot only shows the
    * status; a step set aside is tried again or skipped through the run (F27, b8 2026-12-10). */
   let v2 = $state(false);
-  let v2File = "";
+  /** The v2 steps set aside with no question open, by number, from the run's rows (the file may be a copy's view). */
+  let setAside = $state<string[]>([]);
   let hash = $state("");
   let error = $state("");
   let filter = $state<"all" | "open" | "done">("all");
@@ -273,16 +274,13 @@
       return;
     }
     try {
-      // A plan becomes v2 when a run imports it and stays so: asked again only until it is.
-      if (!v2 || v2File !== file) {
+      // Whether the plan is v2 and which of its steps are set aside: the run's rows say, not the file.
+      {
         const asked = file;
-        const is = await api.planRun
-          .v2Screen(project.id, asked)
-          .then((r) => r.plan)
-          .catch(() => false);
+        const r = await api.planRun.v2Screen(project.id, asked).catch(() => null);
         if (asked === file) {
-          v2 = is;
-          v2File = asked;
+          v2 = !!r?.plan;
+          setAside = r?.screen?.setAside ?? [];
         }
       }
       const c = await api.planRun.copyNext(project.id, file).catch(() => null);
@@ -780,7 +778,7 @@
                       {step.title}
                     </button>
                   {/if}
-                  {#if v2 && step.status === "!" && step.number}
+                  {#if v2 && step.number && setAside.includes(step.number)}
                     <button
                       type="button"
                       class="owner-act primary"

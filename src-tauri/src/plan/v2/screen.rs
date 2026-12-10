@@ -98,6 +98,8 @@ pub struct Screen {
     pub decisions: Vec<DecisionLine>,
     /// What the plan's judge settled alone in the newest run (step 52), each one the owner may overturn.
     pub judged: Vec<super::runjudge::Judged>,
+    /// Steps set aside with no question to the owner open: the Plan view offers Try again and Skip on them (F27).
+    pub set_aside: Vec<String>,
 }
 
 /// One remembered owner decision as the window lists it.
@@ -387,7 +389,21 @@ pub fn screen(db: &Db, plan_id: i64) -> Res<Screen> {
         last_event,
         decisions: decisions(db, plan_id)?,
         judged,
+        set_aside: set_aside(db, plan_id)?,
     })
+}
+
+/// The numbers of the steps set aside that wait for no answer of the owner's (those are answered in the Inbox).
+fn set_aside(db: &Db, plan_id: i64) -> Res<Vec<String>> {
+    let asked: Vec<i64> = db::blockers_open(db, plan_id)?
+        .iter()
+        .filter_map(|b| b.step_id)
+        .collect();
+    Ok(db::steps(db, plan_id)?
+        .into_iter()
+        .filter(|s| s.status == Status::SetAside && !asked.contains(&s.id))
+        .map(|s| s.number)
+        .collect())
 }
 
 /// What each step has spent, in the run `run_id` and in every run of the plan, with the totals (run, all): information
