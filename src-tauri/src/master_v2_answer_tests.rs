@@ -540,3 +540,88 @@ fn a_settled_blocker_of_a_run_that_ended_waiting_goes_on_with_the_plans_kept_sta
     assert_eq!(r["kind"], "resolved", "{r}");
     assert!(r.get("goesOn").is_none(), "{r}");
 }
+
+/// Zorin 2026-12-10 (b9-py-dates, F20): run 1 worked on a copy and ended with step 1 set aside on a decision. The
+/// owner's answer wrote the plan's view to the real project's PLAN.md (and kept that text's hash as the view's), so
+/// the run that went on in the copy found the copy's PLAN.md "changed outside Jagnar". While a copy holds the plan's
+/// unfinished work, the view an answer writes is the copy's, and the real project is not touched.
+#[test]
+fn a_decision_answered_after_a_copy_run_is_written_to_the_copys_plan_not_the_projects() {
+    use crate::plan::v2::view;
+    let data = tempfile::tempdir().unwrap();
+    let m = Master::open(data.path()).unwrap().shared();
+    let holder = tempfile::tempdir().unwrap();
+    let real = holder.path().canonicalize().unwrap().join("dates");
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::write(real.join("PLAN.md"), PLAN).unwrap();
+    let p = crate::projects::add(&m.db, &real.to_string_lossy()).unwrap();
+    let plan = import::import_v1(&m.db, &p.id, "PLAN.md", PLAN, None).unwrap();
+    view::write(&m.db, plan.id, &real.join("PLAN.md"), None).unwrap();
+    let real_before = std::fs::read_to_string(real.join("PLAN.md")).unwrap();
+
+    // Run 1 worked on a copy, kept with the step set aside; its views went to the copy's plan file.
+    let copy_id = format!("c{}", uuid::Uuid::new_v4().simple());
+    let st = crate::copy_first::make(&real, &copy_id, &[]).unwrap();
+    let copy = std::path::PathBuf::from(&st.copy);
+    crate::runs::save(
+        &m.db,
+        &p.id,
+        "run-1",
+        "PLAN.md",
+        "done",
+        &json!({"options": {"copyFirst": true, "copyId": copy_id}}).to_string(),
+    )
+    .unwrap();
+    view::write(&m.db, plan.id, &copy.join("PLAN.md"), Some("run-1")).unwrap();
+
+    let w = World {
+        _data: data,
+        _project: holder,
+        m,
+        pid: p.id,
+        plan: plan.id,
+    };
+    let b = blockers::raise(
+        &w.m.db,
+        &step(&w, "1"),
+        Some("run-1"),
+        &blockers::Raise {
+            kind: "decision".into(),
+            need: "which date format the report uses".into(),
+            tried: "the brief".into(),
+            detail: json!({"options": ["ISO dates", "local dates"]}),
+            by: "judge".into(),
+        },
+    )
+    .unwrap();
+    call(
+        &w,
+        "plan_run_v2_answer",
+        json!({"projectId": w.pid, "blockerId": b.id, "act": "choose", "index": 0}),
+    )
+    .unwrap();
+    let r = call(
+        &w,
+        "plan_run_v2_answer",
+        json!({"projectId": w.pid, "blockerId": b.id, "act": "confirm"}),
+    )
+    .unwrap();
+    assert_eq!(r["kind"], "resolved", "{r}");
+
+    // The answer is in the copy's view; the real project's plan file is as it was.
+    let copy_view = std::fs::read_to_string(copy.join("PLAN.md")).unwrap();
+    assert!(copy_view.contains("ISO dates"), "{copy_view}");
+    assert_eq!(
+        std::fs::read_to_string(real.join("PLAN.md")).unwrap(),
+        real_before
+    );
+    // The run goes on in the copy: its view write finds nothing changed outside Jagnar.
+    view::write(&w.m.db, w.plan, &copy.join("PLAN.md"), Some("run-2")).unwrap();
+    let outside: Vec<_> = v2db::timeline(&w.m.db, w.plan, 0)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.event == "outside_edit")
+        .collect();
+    assert!(outside.is_empty(), "{outside:?}");
+    let _ = crate::copy_first::throw_away(&copy_id);
+}

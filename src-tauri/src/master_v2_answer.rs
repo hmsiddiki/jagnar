@@ -129,7 +129,9 @@ impl Master {
                 other => return Err(format!("A blocker is not answered with \"{other}\".")),
             };
             if matches!(reply, Reply::Resolved(_) | Reply::DoHere(_)) {
-                let _ = view::write(&self.db, plan.id, &root.join(&plan.file), run);
+                // In the copy the plan's run works in, when it has one: the run checks its view there.
+                let at = super::plan_runs::v2_view_root(&self.db, project_id, &plan.file, &root);
+                let _ = view::write(&self.db, plan.id, &at.join(&plan.file), run);
             }
             let mut out = reply_json(&reply);
             // The run this blocker came from ended waiting for it (only set-aside steps were left): settled, the run
@@ -162,7 +164,10 @@ impl Master {
                 },
                 controls: shared.as_ref().map(|s| &s.controls),
                 run_id: c.run_id.as_deref(),
-                view: Some(root.join(&plan.file)),
+                view: Some(
+                    super::plan_runs::v2_view_root(&self.db, project_id, &plan.file, &root)
+                        .join(&plan.file),
+                ),
             };
             let answer = match act.as_str() {
                 "confirm" => change::confirm(&chat, id)?,
@@ -230,7 +235,15 @@ impl Master {
             },
             controls: shared.as_ref().map(|s| &s.controls),
             run_id: None,
-            view: Some(PathBuf::from(project.path).join(&plan.file)),
+            view: Some(
+                super::plan_runs::v2_view_root(
+                    &self.db,
+                    &pid,
+                    &plan.file,
+                    &PathBuf::from(project.path),
+                )
+                .join(&plan.file),
+            ),
         };
         // A change card reaches the Inbox by itself; a question back or talk is said there too, so the owner sees it.
         let back = match change::say(&chat, plan.id, None, &said) {
