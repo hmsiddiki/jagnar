@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { CLAUDE_CODE } from "$lib/agents/providers";
-import { FREE_MODEL, costRatio, freeSavings, keptRange, paidPerStep, runTotals, parseRanges } from "./runner";
+import { FREE_MODEL, costRatio, freeSavings, keptLanes, keptRange, paidPerStep, runTotals, parseRanges } from "./runner";
 
 describe("runTotals", () => {
   it("adds up cost and tokens per model", () => {
@@ -111,6 +111,25 @@ describe("run settings: one model, Team per run", () => {
     expect(costRatio(models, ["claude-sonnet-5-5"], "claude-fable-5-2")).toBe(4);
     expect(costRatio(models, ["unknown"], "claude-fable-5-2")).toBeNull();
     expect(costRatio(models, [], "claude-fable-5-2")).toBeNull();
+  });
+});
+
+describe("keptLanes", () => {
+  it("gives back the kept number, whole and at least 1", () => {
+    expect(keptLanes({ lanes: 3 })).toBe(3);
+    expect(keptLanes({ lanes: 2.6 })).toBe(3);
+    expect(keptLanes({ lanes: 0 })).toBe(1);
+  });
+
+  it("is 1 for settings kept before lanes, or odd values", () => {
+    expect(keptLanes({})).toBe(1);
+    expect(keptLanes(null)).toBe(1);
+    expect(keptLanes({ lanes: "4" })).toBe(1);
+    expect(keptLanes({ lanes: Number.NaN })).toBe(1);
+  });
+
+  it("survives the JSON the plan keeps its settings in", () => {
+    expect(keptLanes(JSON.parse(JSON.stringify({ lanes: 4 })))).toBe(4);
   });
 });
 

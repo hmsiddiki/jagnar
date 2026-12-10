@@ -55,6 +55,10 @@ pub struct StepWhy {
     pub why: String,
 }
 
+fn one_lane() -> u32 {
+    1
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunOptions {
@@ -66,6 +70,9 @@ pub struct RunOptions {
     pub mode: String,
     /// Stop when the run has cost this much (US dollars); 0 means no limit.
     pub budget_usd: f64,
+    /// How many agents work at the same time (the "Agents at a time" setting); 1 is one after the other. Missing: 1.
+    #[serde(default = "one_lane")]
+    pub lanes: u32,
     /// Failed attempts on one model before the step moves to a stronger model.
     pub attempts_per_model: u32,
     /// Sessions without MCP servers and with only the file and command tools: cheaper, and cached between steps.

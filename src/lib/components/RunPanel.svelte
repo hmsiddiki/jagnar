@@ -1,6 +1,7 @@
 <script lang="ts">
   import { shownError } from "$lib/stores/linkState.svelte";
   import { platform } from "$lib/platform.svelte";
+  import { routed as invoke } from "$lib/remote";
   import { credentialStoreLabel } from "$lib/platform";
   import { agent } from "$lib/stores/agent.svelte";
   import { editor } from "$lib/stores/editor.svelte";
@@ -41,6 +42,7 @@
     isFree,
     DECIDER,
     parseRanges,
+    keptLanes,
     keptRange,
     inRanges,
     type PauseMode,
@@ -168,6 +170,13 @@
    * about steps already done on the copy). The check then reads the copy's plan and works inside the copy.
    */
   let goingOn = $state<{ copyId: string; copy: string; said: string; plan: string; note: string } | null>(null);
+  // The suggestion for agents at a time, asked when the settings open; only shown (lanes plan step 7).
+  $effect(() => {
+    if (!setup) return;
+    invoke<{ lanes: number; why: string }>("plan_lanes_suggestion")
+      .then((s) => (lanesHint = s))
+      .catch(() => (lanesHint = null));
+  });
   $effect(() => {
     const id = project.id;
     const f = file;
@@ -191,6 +200,10 @@
   let pause = $state<PauseMode>("never");
   let mode = $state("");
   let budget = $state(1);
+  /** Agents at a time (the runner does not use it yet). */
+  let lanes = $state(1);
+  /** What Jagnar suggests for lanes: free memory and the usage-limit history. Shown, never set by itself. */
+  let lanesHint = $state<{ lanes: number; why: string } | null>(null);
   let perModel = $state(2);
   let lean = $state(true);
   let indexTools = $state(settings.agent(agent.runProviderId).indexTools);
@@ -228,6 +241,7 @@
     strongerOnFail: boolean;
     team: "settings" | TeamMode;
     budget: number;
+    lanes?: number;
     perModel: number;
     pause: PauseMode;
     mode: string;
@@ -263,6 +277,7 @@
       checkModel = k.checkModel && p.models.some((m) => m.id === k.checkModel) ? k.checkModel : "";
       if (k.team === "settings" || (typeof k.team === "string" && k.team in TEAM_LABELS)) team = k.team;
       if (typeof k.budget === "number") budget = k.budget;
+      lanes = keptLanes(k);
       if (typeof k.perModel === "number") perModel = k.perModel;
       // "Only where a decision is needed" is gone (24u): held steps are set aside and asked about, the run goes on.
       if (k.pause) pause = k.pause === "decisions" ? "never" : k.pause;
@@ -297,6 +312,7 @@
       strongerOnFail,
       team,
       budget,
+      lanes: Math.max(1, Math.round(Number(lanes) || 1)),
       perModel,
       pause,
       mode,
@@ -917,6 +933,7 @@
         pause,
         mode,
         budgetUsd: Math.max(0, Number(budget) || 0),
+        lanes: Math.max(1, Math.round(Number(lanes) || 1)),
         attemptsPerModel: Math.min(3, Math.max(1, Math.round(perModel))),
         lean,
         indexTools,
@@ -1162,6 +1179,11 @@
       <label>
         Budget for the run (USD, 0 = none)
         <input type="number" min="0" step="0.01" bind:value={budget} bind:this={budgetInput} />
+      </label>
+      <label title="How many agents work at the same time. 1 is one after the other.">
+        Agents at a time
+        <input type="number" min="1" step="1" bind:value={lanes} />
+        {#if lanesHint}<span class="dim">Suggested: {lanesHint.lanes} ({lanesHint.why})</span>{/if}
       </label>
       <label title="A step that goes over pauses the run, so a runaway step cannot eat your limit. 0: no limit.">
         Per step at most (USD / minutes, 0 = none)

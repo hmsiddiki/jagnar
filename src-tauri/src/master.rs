@@ -1074,6 +1074,8 @@ impl Master {
                 crate::mac_permissions::open_page(&s(args, "which")).map(|()| Value::Null)
             }
             "mac_permissions_reveal" => crate::mac_permissions::reveal().map(|()| Value::Null),
+            // The "Agents at a time" suggestion: free memory and the usage-limit history (lanes plan step 7).
+            "plan_lanes_suggestion" => to(Ok(crate::plan::v2::lanes::suggestion_now(db))),
             "machine_room" => to(Ok(
                 crate::machine::room().map(|r| (r.free_ram_gb, r.free_vram_gb))
             )),

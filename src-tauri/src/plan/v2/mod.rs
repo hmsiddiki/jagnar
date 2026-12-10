@@ -20,6 +20,7 @@ pub mod index;
 pub mod interview;
 pub mod judge;
 pub mod kept;
+pub mod lanes;
 pub mod locks;
 pub mod loopguard;
 pub mod ownerstep;

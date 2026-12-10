@@ -103,6 +103,7 @@ pub fn config(setup: &RunSetup, place: &Place, run_id: &str, plan_text: &str) ->
         cfg.handover_limit = limit.max(0.0) as u64;
     }
     cfg.budget_usd = setup.options.budget_usd.max(0.0);
+    cfg.lanes = setup.options.lanes.max(1);
     // The steps the owner chose in the window (F30): a range, or only the step at the start line.
     if setup.options.only_one {
         cfg.only_step = crate::plan::tasklist::parse_plan(plan_text)

@@ -126,6 +126,8 @@ pub struct RunConfig {
     /// The run's own budget in dollars (0: none). Once this run's turns cost that much, the run stops before its
     /// next step and says so (F3, bank 2026-12-10: a $2 budget was never read by runner v2).
     pub budget_usd: f64,
+    /// Agents at a time (the "Agents at a time" setting, at least 1). Nothing reads it yet.
+    pub lanes: u32,
 }
 
 impl RunConfig {
@@ -155,6 +157,7 @@ impl RunConfig {
             ranges: Vec::new(),
             only_step: None,
             budget_usd: 0.0,
+            lanes: 1,
         }
     }
 

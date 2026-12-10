@@ -15,6 +15,8 @@ export interface RunOptions {
   mode: string;
   /** Stop when the run has cost this much (US dollars); 0 means no limit. */
   budgetUsd: number;
+  /** How many agents work at the same time; 1 (or missing) is one after the other. */
+  lanes?: number;
   /** Failed attempts on one model before the step moves to a stronger model. */
   attemptsPerModel: number;
   /** Sessions without MCP servers and with only the file and command tools: cheaper, and cached between steps. */
@@ -261,6 +263,12 @@ export function keptRange(kept: { ranges?: unknown; onlyOne?: unknown } | null |
     ranges: typeof kept?.ranges === "string" ? kept.ranges.trim() : "",
     onlyOne: kept?.onlyOne === true,
   };
+}
+
+/** The "Agents at a time" number from a plan's kept run settings: a whole number from 1 up, else the default 1. */
+export function keptLanes(kept: { lanes?: unknown } | null | undefined): number {
+  const n = kept?.lanes;
+  return typeof n === "number" && Number.isFinite(n) ? Math.max(1, Math.round(n)) : 1;
 }
 
 /** Whether a step number (such as "12" or "12b") falls in the ranges. Steps without a number never do. */

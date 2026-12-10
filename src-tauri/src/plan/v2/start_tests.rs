@@ -454,4 +454,9 @@ fn the_steps_chosen_in_the_window_reach_the_v2_run() {
         2.0,
         "the run's budget reaches runner v2 (F3)"
     );
+    assert_eq!(config(&s, &p, "r1", plan).lanes, 1, "no setting: one agent at a time");
+    s.options.lanes = 3;
+    assert_eq!(config(&s, &p, "r1", plan).lanes, 3);
+    s.options.lanes = 0;
+    assert_eq!(config(&s, &p, "r1", plan).lanes, 1, "never below one");
 }

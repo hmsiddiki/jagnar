@@ -92,6 +92,7 @@ fn options() -> RunOptions {
         only_one: false,
         mode: "auto".into(),
         budget_usd: 0.0,
+        lanes: 1,
         attempts_per_model: 1,
         lean: true,
         index_tools: false,
@@ -311,6 +312,7 @@ fn b1_a_run_stopped_by_its_budget_says_so_on_the_record() {
         &env,
         RunOptions {
             budget_usd: 1.0,
+            lanes: 1,
             ..options()
         },
     );
