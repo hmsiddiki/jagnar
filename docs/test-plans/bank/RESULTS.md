@@ -10,7 +10,11 @@
 | Mac | b2 py-invoice | form only | | b1's form showed here (F1); the owner's answer in the form chat was agreed, then its two checks were refused and the answer lost (F10); rerun after the fixes |
 | Mac | b3 rust-wordfreq | 2/2 done, 3 min | $4.52 (report $3.08) | agent made the flaky test deterministic; step 2 check failed once, then passed |
 | Zorin | b3 rust-wordfreq | stop + resume worked | | Stop let step 1 finish, run ended "1 done, 1 waiting"; Resume (two clicks: header, then the panel) went on at step 2; the agent removed the flaky assertion (outside the step) and said so |
-| Windows | b1 node-shortlinks | running | | form: nothing to ask |
+| Windows | b1 node-shortlinks | 3/3 done, 7 min | $2.85 | form: nothing to ask; Git Bash paths caused no trouble |
+| Zorin | b4 static-site | 2 done, 1 set aside | $3.08 | the owner's server on 4300 serves the original folder, the run works on a copy: the url check could never pass (F18) |
+| Mac | b2 py-invoice (rerun) | 1 done, 1 set aside | $0.37 | answer agreed in the form chat (after F10 fix + a drop/pick snag, fixed 47768b0); step 2 still raised an owner blocker asking the same thing (F17) |
+| Zorin | b9 py-dates | running (18:00) | | |
+| Windows | b3 rust-wordfreq | running (18:01) | | |
 
 ## Findings
 
@@ -28,14 +32,22 @@
 - **F7 (fixed, 7f36b18)**: the end report's "not proved" list counts claims the runner itself said do not hold the step
   (about the diff, setup facts): 22 "not proved" on the trivial b1 plan, 11 of them that kind.
 - **F8 (proposal)**: one window follows one plan run at a time; every other project's Run is greyed out meanwhile.
-- **F9 (open)**: the end report's cost is lower than the run's end line (Mac b1 $1.48 vs $1.94; Mac b3 $3.08 vs
+- **F9 (fixed, 3540b76)**: the end report's cost is lower than the run's end line (Mac b1 $1.48 vs $1.94; Mac b3 $3.08 vs
   $4.52): the report counts only the steps.
 - **F10 (fixed, af74b2e)**: checks agreed in the start form's chat were refused when written without backticks; the
   drops went in anyway and the agent told the owner the checks were added. Now plain commands are taken, and an
   agreed set that cannot be taken whole changes nothing and says so.
-- **F11 (open)**: on a plan never run before, the first Run click imports the plan and the run panel closes again; a
+- **F11 (fixed, be60a47)**: on a plan never run before, the first Run click imports the plan and the run panel closes again; a
   second click opens it (Mac b2, b3).
-- **F12 (open)**: when a run is stopped with steps waiting, its proposed plan changes are marked "no longer needed:
+- **F12 (fixed, 38f4adf)**: when a run is stopped with steps waiting, its proposed plan changes are marked "no longer needed:
   the steps it is about are done".
 - **F13 (open)**: cost of small plans: 1-minute Sonnet steps cost $1.3-1.7 each with reviews and judge (Mac b3).
 - **F14 (check)**: Windows b1's form said the system temp folder is "already allowed (inside the project)".
+- **F15 (open)**: a check the owner agreed to in the form chat still needs "Use this check" picked before signing.
+- **F16 (proposal)**: a chat that hits the usage limit does not wait for the reset and go on (only plan runs do); this
+  session's chat and helpers stopped at ~10:40 and nothing resumed them at 13:10.
+- **F17 (fixing)**: the owner's answer given in the start form chat does not reach the step: step 2 raised an
+  owner blocker asking the same question again.
+- **F18 (fixing)**: url checks of a copy run go to the owner's server, which serves the original folder (static site
+  on 4300; WNMP sites under www); they can never pass. The runner should serve the copy (sibling path under a shared
+  web root, or its own server on the copy) and point the checks there.
