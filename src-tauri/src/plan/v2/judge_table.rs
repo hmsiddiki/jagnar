@@ -142,6 +142,7 @@ fn the_owners_table_matches_under_auto() {
             Decision::Allow(_) => Go,
             Decision::Need(_) => Grant,
             Decision::Never(_) => Never,
+            Decision::Wait(_) => Never,
         };
         let mark = if got == *want { "ok " } else { "BAD" };
         println!("{mark} {:<6} {c}\n    {}", format!("{want:?}"), d.message());

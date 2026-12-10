@@ -597,6 +597,7 @@ impl Taking<'_> {
                 );
                 Ok(())
             }
+            Decision::Wait(_) => Ok(()),
             Decision::Need(n) => {
                 let host = n.host.clone().unwrap_or_default();
                 let key = format!(

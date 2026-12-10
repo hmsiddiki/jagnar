@@ -814,6 +814,23 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              COMMIT;",
         )?;
     }
+    if version < 32 {
+        // The per-file lock of the runner lanes (PLAN-RUNNER-LANES step 6).
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE IF NOT EXISTS v2_locks (
+                 run TEXT NOT NULL,
+                 path TEXT NOT NULL,
+                 lane INTEGER NOT NULL DEFAULT 0,
+                 session TEXT NOT NULL DEFAULT '',
+                 why TEXT NOT NULL DEFAULT '',
+                 since INTEGER NOT NULL DEFAULT 0,
+                 PRIMARY KEY (run, path)
+             );
+             PRAGMA user_version = 32;
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -836,7 +853,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 31);
+        assert_eq!(version, 32);
         migrate(&conn).unwrap();
         let tables: i64 = conn
             .query_row(
@@ -871,7 +888,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 31);
+        assert_eq!(version, 32);
         let row: (String, f64, String, i64, i64, i64, f64, i64) = conn
             .query_row(
                 "SELECT approach, cost, outcome, input_tokens, output_tokens, cache_read_tokens, seconds, start_tokens

@@ -318,7 +318,9 @@ impl RunTools {
             .map_err(err)?
             .into_iter()
             .find(|p| p.number == number)
-            .ok_or(format!("Piece {number} is not one of this step's pieces now."))?;
+            .ok_or(format!(
+                "Piece {number} is not one of this step's pieces now."
+            ))?;
         super::pieces::set_state(&self.db, self.step_id, number, &p.state, &report).map_err(err)?;
         self.event(
             "agent",
@@ -660,6 +662,7 @@ impl RunTools {
                     "Never during a run: {w}. Find another way within the grants."
                 ))
             }
+            Decision::Wait(w) => Err(w),
             Decision::Need(n) => {
                 let need = n.words();
                 // Answered in the start form (the owner said no): answered from it, never asked again.
@@ -1245,7 +1248,14 @@ pub fn piece_entry(
     step_id: i64,
     piece: i64,
 ) -> Value {
-    let mut e = server_entry(exe, root, db_file, run_id, step_id, crate::agent::SESSION_ARG);
+    let mut e = server_entry(
+        exe,
+        root,
+        db_file,
+        run_id,
+        step_id,
+        crate::agent::SESSION_ARG,
+    );
     if let Some(a) = e["args"].as_array_mut() {
         a.push(json!("--piece"));
         a.push(json!(piece.to_string()));

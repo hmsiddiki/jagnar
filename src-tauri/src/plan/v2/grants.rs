@@ -25,6 +25,8 @@ pub enum Decision {
     Need(Needed),
     /// Never during a run, whatever the grants say.
     Never(String),
+    /// Another lane holds the file this write needs (runner lanes, per-file lock); the write waited and gave up.
+    Wait(String),
 }
 
 impl Decision {
@@ -49,6 +51,9 @@ impl Decision {
                     .unwrap_or_default()
             ),
             Decision::Never(w) => format!("refused, never during a run: {w}"),
+            Decision::Wait(w) => {
+                format!("refused for now: {w}. Go on with other work and come back to this file")
+            }
         }
     }
 }
@@ -1308,7 +1313,7 @@ fn followed_ids(d: &Decision) -> Vec<i64> {
     let (w, mark) = match d {
         Decision::Allow(w) => (w, "grant "),
         Decision::Never(w) => (w, "decision "),
-        Decision::Need(_) => return Vec::new(),
+        Decision::Need(_) | Decision::Wait(_) => return Vec::new(),
     };
     w.split("; ")
         .filter_map(|part| {
@@ -1340,6 +1345,17 @@ pub struct SessionGate {
     db: std::sync::Mutex<Option<Db>>,
     /// The model's reading of each unknown command, by its text: one model call per command in a session.
     readings: std::sync::Mutex<std::collections::HashMap<String, Option<Vec<Op>>>>,
+    /// The per-file lock this session writes under (none with one lane: no lock is taken).
+    lock: std::sync::Mutex<Option<LaneLock>>,
+}
+
+/// Where a lane takes its files: the database, the run, the lane and why it works (for the others to read).
+struct LaneLock {
+    db: Db,
+    run: String,
+    lane: i64,
+    why: String,
+    wait: std::time::Duration,
 }
 
 /// A reading already made, handed to the gate as its judge (the gate's lock is not held while a model reads).
@@ -1394,6 +1410,7 @@ pub fn gate_session(session_id: &str, gate: Gate, judge: Option<Box<dyn Judge + 
         followed: Default::default(),
         db: Default::default(),
         readings: Default::default(),
+        lock: Default::default(),
     };
     sessions()
         .lock()
@@ -1402,10 +1419,95 @@ pub fn gate_session(session_id: &str, gate: Gate, judge: Option<Box<dyn Judge + 
 }
 
 pub fn ungate_session(session_id: &str) {
-    sessions()
+    let gone = sessions()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(session_id);
+    // The turn or piece ended: its files go back to the other lanes.
+    if let Some(sg) = gone
+        && let Some(l) = sg.lock.lock().unwrap_or_else(|e| e.into_inner()).take()
+    {
+        super::locks::release_session(&l.db, session_id).ok();
+    }
+}
+
+/// Puts the session under the per-file lock as `lane` of `run` (lanes plan step 6): its first write to a file takes
+/// the file, a write to a file another live lane holds waits, and the files go back when the session is ungated.
+pub fn session_lock(session_id: &str, db: Db, run: &str, lane: i64, why: &str) {
+    if let Some(sg) = sessions()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(session_id)
+    {
+        *sg.lock.lock().unwrap_or_else(|e| e.into_inner()) = Some(LaneLock {
+            db,
+            run: run.to_string(),
+            lane,
+            why: why.to_string(),
+            wait: super::locks::MAX_WAIT,
+        });
+    }
+}
+
+/// How long a write waits for a file another lane holds (tests make it short).
+pub fn session_set_wait(session_id: &str, wait: std::time::Duration) {
+    if let Some(sg) = sessions()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(session_id)
+        && let Some(l) = sg.lock.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
+    {
+        l.wait = wait;
+    }
+}
+
+/// Takes the file an allowed edit writes, waiting while another live lane holds it. `Some(words)` when it never
+/// came free. Without a lock (one lane) nothing is taken.
+fn take_file(
+    sg: &SessionGate,
+    session_id: &str,
+    tool: &str,
+    input: &serde_json::Value,
+) -> Option<String> {
+    if !matches!(tool, "Write" | "Edit" | "MultiEdit" | "NotebookEdit") {
+        return None;
+    }
+    let (db, run, lane, why, wait) = {
+        let l = sg.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let l = l.as_ref()?;
+        (l.db.clone(), l.run.clone(), l.lane, l.why.clone(), l.wait)
+    };
+    let f = input["file_path"]
+        .as_str()
+        .or_else(|| input["notebook_path"].as_str())?;
+    let path = sg
+        .gate
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .abs(f)
+        .to_string_lossy()
+        .to_string();
+    let live = |s: &str| {
+        sessions()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(s)
+    };
+    match super::locks::acquire(
+        &db,
+        &run,
+        &path,
+        lane,
+        session_id,
+        &why,
+        &live,
+        super::locks::default_poll(),
+        wait,
+    ) {
+        Ok(Ok(())) => None,
+        Ok(Err(h)) => Some(h.words()),
+        Err(_) => None,
+    }
 }
 
 /// The runner tracks a process the step started (its own; it may stop it).
@@ -1555,7 +1657,7 @@ pub fn session_decide_with(
         }
         _ => None,
     };
-    let (d, outside, run_id) = {
+    let (mut d, outside, run_id) = {
         let mut g = sg.gate.lock().unwrap_or_else(|e| e.into_inner());
         let d = g.tool(tool, input, read.as_ref().map(|j| j as &dyn Judge));
         let outside = if d.allowed() {
@@ -1577,6 +1679,12 @@ pub fn session_decide_with(
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push((p, said));
+    }
+    // The file goes to this lane at its first write; one held by another live lane is waited for.
+    if d.allowed()
+        && let Some(words) = take_file(&sg, session_id, tool, input)
+    {
+        d = Decision::Wait(words);
     }
     for id in followed_ids(&d) {
         let owner = {

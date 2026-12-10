@@ -2060,7 +2060,8 @@ impl<'a> Runner<'a> {
             }
             // Lanes plan step 5: the turn split the step into pieces (or left some not run): they run before the step
             // goes on (at the top of the loop), and this session then hears their reports. Nothing is checked yet.
-            if handing.is_none() && super::pieces::due(&super::pieces::of_step(&self.db, step.id)?) {
+            if handing.is_none() && super::pieces::due(&super::pieces::of_step(&self.db, step.id)?)
+            {
                 let passing = self.checks_passing(step)?;
                 db::attempt_finish(&self.db, attempt.id, PIECES_OUTCOME, passing, "", cost)?;
                 (prompt, ready_asked) = (String::new(), false);
@@ -2898,7 +2899,10 @@ impl<'a> Runner<'a> {
                     self.line(
                         Some(step.id),
                         "step_stopped",
-                        &format!("step {}: the run reached its budget between its pieces", step.number),
+                        &format!(
+                            "step {}: the run reached its budget between its pieces",
+                            step.number
+                        ),
                         json!({"budget": true}),
                     )?;
                     self.budget_stop = Some(m);
@@ -2961,7 +2965,11 @@ impl<'a> Runner<'a> {
             // Cut by a Stop or a Pause: the piece stays unfinished (what it reported is kept for its next session).
             let cut = self.stop_asked() || self.controls.pausing();
             if cut && t.outcome != TurnOutcome::Error {
-                let how = if self.stop_asked() { "stopped" } else { "paused" };
+                let how = if self.stop_asked() {
+                    "stopped"
+                } else {
+                    "paused"
+                };
                 db::attempt_finish(&self.db, attempt.id, how, passing, "", cost)?;
                 continue;
             }
@@ -3356,6 +3364,7 @@ impl<'a> Runner<'a> {
                 let refused = match &d {
                     grants::Decision::Need(_) => "need",
                     grants::Decision::Never(_) => "never",
+                    grants::Decision::Wait(_) => "wait",
                     grants::Decision::Allow(_) => "allow",
                 };
                 self.line(
