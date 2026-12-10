@@ -47,7 +47,7 @@ pub struct TestProof {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RedProof {
     /// `skipped` (no code changed), `proved`, `refused` (a test passes both ways, or does not pass now), `no_tests`
-    /// (code changed, no test added or changed) or `not_run` (the copy from before could not be made or run).
+    /// (code changed, no test added or changed), `no_command` (the project has no test command) or `not_run` (the copy from before could not be made or run).
     pub status: &'static str,
     pub reason: String,
     pub tests: Vec<TestProof>,
@@ -69,7 +69,7 @@ impl RedProof {
     pub fn passes(&self, tests_required: bool) -> bool {
         match self.status {
             "skipped" | "proved" => true,
-            "no_tests" => !tests_required,
+            "no_tests" | "no_command" => !tests_required,
             _ => false,
         }
     }
@@ -326,7 +326,10 @@ pub fn prove(env: &Env, changes: &[Changed], before: Before, command: &str) -> R
         return RedProof::new("no_tests", "code changed, no test added or changed");
     }
     if command.trim().is_empty() {
-        return RedProof::new("not_run", "the project has no test command");
+        return RedProof::new(
+            "no_command",
+            "the project has no test command; the step is judged by its own checks",
+        );
     }
 
     let tmp = TempCopy::new();
@@ -415,7 +418,7 @@ pub fn prove_step(
     let proof = prove(env, changes, &before, command);
     let event = match proof.status {
         "proved" => "red_proof_passed",
-        "skipped" | "no_tests" => "red_proof_skipped",
+        "skipped" | "no_tests" | "no_command" => "red_proof_skipped",
         "refused" => "red_proof_failed",
         _ => "red_proof_not_run",
     };
@@ -504,6 +507,23 @@ mod tests {
         );
         assert_eq!(p.status, "no_tests");
         assert!(p.passes(false) && !p.passes(true));
+    }
+
+    /// Live on Windows 2026-12-10 (qpfixbase, qp-auth step 1): the step's own checks passed, but the project has no
+    /// test command, so the red proof could not run and the step was failed again and again — nothing the step's
+    /// agent could do about it, ten tries and a doctor. Without a test command the step is judged by its own checks.
+    #[test]
+    fn no_test_command_leaves_the_step_to_its_own_checks() {
+        let (dir, changes) = project("x=1\n", "x=2\n", "t=1\n");
+        let env = Env::new(dir.path());
+        let none = |_: &str| Ok(None);
+        let p = prove(&env, &changes, &none, "");
+        assert_eq!(p.status, "no_command");
+        assert!(p.passes(false), "a step whose checks name no tests passes");
+        assert!(
+            !p.passes(true),
+            "a step whose checks name tests still needs them run"
+        );
     }
 
     fn project(code_before: &str, code_now: &str, test: &str) -> (tempfile::TempDir, Vec<Changed>) {

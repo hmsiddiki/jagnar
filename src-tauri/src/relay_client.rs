@@ -2892,11 +2892,13 @@ mod tests {
         drop(tx);
         writer.join().unwrap();
         times.sort();
-        let median = times[times.len() / 2];
-        // The old wait was ~50 ms a call; a shared CI Mac takes 13-23 ms even without it (median 23 ms, 2026-12-10).
+        // The old wait held each call until the reader's 50 ms read ended: with the 20 ms pause above, never under
+        // ~30 ms a call. A shared CI Mac is noisy (median 23 ms one run, 39 ms the next, 2026-12-10), but its fastest
+        // quarter stays near 20 ms, so the check is on that quarter, not the median.
+        let quick = times[times.len() / 4];
         assert!(
-            median < Duration::from_millis(35),
-            "calls still wait: median {median:?}, all {times:?}"
+            quick < Duration::from_millis(30),
+            "calls still wait: fastest quarter {quick:?}, all {times:?}"
         );
         rm.configure(&relay, "Home PC", false, master).unwrap();
     }

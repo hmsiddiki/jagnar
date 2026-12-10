@@ -561,6 +561,102 @@ fn v9_fresh_eyes_that_stop_moving_bring_the_doctor_whose_evidenced_approach_fini
     );
 }
 
+/// Live on Windows 2026-12-10: the owner's run went sonnet → opus → fable on one stuck step although the run window's
+/// "A step that keeps failing moves to a stronger model" was off (runner v2 never read it). Off: fresh eyes and the
+/// doctor are new sessions on the step's own model; nothing climbs.
+#[test]
+fn with_stronger_models_off_fresh_eyes_and_the_doctor_keep_the_steps_model() {
+    let w = world();
+    let s = add_step(&w, "1", "done");
+    let (db, root, plan) = (w.db.clone(), w.root.clone(), w.plan);
+    w.env.set_agent(move |call| {
+        if call.mode == "plan" {
+            return AgentReply {
+                result: Some(r#"{"ok": true}"#.into()),
+                ..Default::default()
+            };
+        }
+        let step = db::steps(&db, plan)
+            .unwrap()
+            .into_iter()
+            .find(|s| s.status == Status::Working)
+            .unwrap();
+        let t = RunTools::new(db.clone(), &root, RUN, step.id, call.session_id).unwrap();
+        let file = root.join("1.txt");
+        if call.prompt.contains(PROMPT_MARK) {
+            t.run_tool(
+                "diagnosis_write",
+                &with(
+                    evidenced("1", "approach"),
+                    json!({"approach": "write the exact word the check wants"}),
+                ),
+            )
+            .unwrap();
+            std::fs::write(&file, "done\n").unwrap();
+        } else if call.turn > 2 {
+            t.run_tool(
+                "handover_write",
+                &json!({"goal_check": "the file says done", "tried_and_failed": "type the file by hand: it never says done", "next_action": "look at the check"}),
+            )
+            .unwrap();
+            return AgentReply::default();
+        } else {
+            let _ = t.run_tool(
+                "approach_name",
+                &json!({"approach": "rewrite the file from the step's goal"}),
+            );
+            std::fs::write(&file, format!("wrong {}\n", call.turn)).unwrap();
+            // Fresh eyes whose approach is refused are told so; the runner brings the doctor then.
+            let _ = ready(&t);
+            return AgentReply::default();
+        }
+        ready(&t).unwrap();
+        AgentReply::default()
+    });
+    let mut cfg = RunConfig::new(
+        &w.root,
+        &w.root.join("jagnar.db"),
+        Path::new("/bin/jagnar"),
+        RUN,
+        MODEL,
+    );
+    cfg.stronger_on_fail = false;
+    let report = run_plan(
+        &w.db,
+        w.plan,
+        cfg,
+        &w.env,
+        &Controls::default(),
+        &mut |_| {},
+    )
+    .unwrap();
+
+    assert_eq!(report.status, "finished", "{report:?}");
+    let called = events(&w, RUN, CALLED_EVENT);
+    assert_eq!(called.len(), 1, "the doctor was still called");
+    assert_eq!(called[0].data["model"], json!(MODEL));
+    let a = db::attempts(&w.db, s.id).unwrap();
+    assert!(a.len() > 3, "{a:?}");
+    assert!(
+        a.iter().all(|x| x.model == MODEL),
+        "{:?}",
+        a.iter().map(|x| x.model.as_str()).collect::<Vec<_>>()
+    );
+    assert!(
+        w.env
+            .requests()
+            .iter()
+            .filter(|r| r.model != "")
+            .all(|r| r.model == MODEL || r.model.contains("haiku")),
+        "no session climbed: {:?}",
+        w.env
+            .requests()
+            .iter()
+            .map(|r| r.model.clone())
+            .collect::<Vec<_>>()
+    );
+}
+
 /// The doctor is called again when its approach stops moving, in a new session that sees every earlier diagnosis and
 /// cannot hand out the same idea twice; deciding "cannot be done" sets the step aside with the diagnosis while the run
 /// goes on. Nothing counted.
