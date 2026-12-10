@@ -22,6 +22,7 @@
 | Zorin | b4 static-site (new build) | 3/3 done | $1.55 | url checks went to the runner's own server for the copy (F18 proven); the check lines still print the original 4300 address (small) |
 | Mac | b5 flutter-tip | 2/2 done | $2.23 | handover at 80k; form asked two sensible grants (pub cache, Flutter cache); the review lines in PLAN.md's Done notes named the reviewer model and the judge paid a worker session to remove them (F24) |
 | Windows | b7 php-guestbook | 3/3 done | $2.09 | form offered "Use the one found in config.php" for both the DB and admin passwords; run on copy DB bank_guestbook_jagnar_copy |
+| Windows | b8 qp-auth (steps 1-2, new build 660ef85) | 0 done, ended at once | $0 | step 1 was `[!]` in the owner's plan; cleared with the status dot after the import, but the run kept the imported "set aside" row and every step waited (F27); the form asked 26 items for steps 5 and 12 in a steps 1-2 run (F26); the owner's test admin login and SMS keys were copied in from the qpfixbase project (the bank's copy is a separate project) |
 
 ## Findings
 
@@ -76,3 +77,12 @@
 - **F25 (fixed)**: the runner never had a test browser on any machine, so every page check and page proof failed
   with "no test browser here" (Windows b7: the judge set two proofs aside for it). The run now takes the machine's
   headless browser, started only at the first page check.
+- **F26 (proposal)**: the start form covers the whole plan even when the run is limited to some steps: b8 (steps 1-2)
+  was asked 26 grants, logins and secrets for steps 5 and 12 (live site, OAuth, Twilio, Telegram, WhatsApp). Proposal:
+  items only for steps outside the run's range are shown folded as "for later steps", need no answer to sign, and are
+  asked by the form of the first run that reaches them.
+- **F27 (open, owner's call)**: a step the import took as set aside (`[!]` in the file) cannot be retried: no held
+  record, so no "Try again", and the status dot only writes the file, which a v2 plan treats as a view. The dot showed
+  `[ ]`, the run still skipped step 1 and all that needs it (b8: 0 done, 13 waiting), and the retro wrote a runner
+  mistake into the copy's DEVELOPMENT-TASKLIST.md. Proposal: on a v2 plan the dot is the owner's own word and sets the
+  step's row (timeline: "the owner marked step 1 not started"), never a silent file edit.
