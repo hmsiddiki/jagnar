@@ -23,6 +23,7 @@
 | Mac | b5 flutter-tip | 2/2 done | $2.23 | handover at 80k; form asked two sensible grants (pub cache, Flutter cache); the review lines in PLAN.md's Done notes named the reviewer model and the judge paid a worker session to remove them (F24) |
 | Windows | b7 php-guestbook | 3/3 done | $2.09 | form offered "Use the one found in config.php" for both the DB and admin passwords; run on copy DB bank_guestbook_jagnar_copy |
 | Windows | b8 qp-auth (steps 1-2, new build 660ef85) | 0 done, ended at once | $0 | step 1 was `[!]` in the owner's plan; cleared with the status dot after the import, but the run kept the imported "set aside" row and every step waited (F27); the form asked 26 items for steps 5 and 12 in a steps 1-2 run (F26); the owner's test admin login and SMS keys were copied in from the qpfixbase project (the bank's copy is a separate project) |
+| Windows | b8 qp-auth (steps 1-2, F27 build) | Try again opened step 1 (F27 proven); step 1 ready in 3 min, then set aside as a failed session | $0.18 | the agent's CLI put a slow `find` over www in the background by itself; the turn waited for it after step_ready, and the master closed the "idle" agent 10 minutes later (F28); a Svelte derived_inert warning on Resume came from the return point reading its props after a wait (fixed e8c57e2) |
 
 ## Findings
 
@@ -81,8 +82,16 @@
   was asked 26 grants, logins and secrets for steps 5 and 12 (live site, OAuth, Twilio, Telegram, WhatsApp). Proposal:
   items only for steps outside the run's range are shown folded as "for later steps", need no answer to sign, and are
   asked by the form of the first run that reaches them.
-- **F27 (open, owner's call)**: a step the import took as set aside (`[!]` in the file) cannot be retried: no held
-  record, so no "Try again", and the status dot only writes the file, which a v2 plan treats as a view. The dot showed
-  `[ ]`, the run still skipped step 1 and all that needs it (b8: 0 done, 13 waiting), and the retro wrote a runner
-  mistake into the copy's DEVELOPMENT-TASKLIST.md. Proposal: on a v2 plan the dot is the owner's own word and sets the
-  step's row (timeline: "the owner marked step 1 not started"), never a silent file edit.
+- **F27 (fixed, 7dea833 + f55e0e1, proven live)**: a step the import took as set aside (`[!]` in the file) could not be
+  retried: no held record, so no "Try again", and the status dot only wrote the file, which a v2 plan treats as a view
+  (b8: 0 done, 13 waiting). Now on a v2 plan the dot only shows the status, and a step the run's rows have set aside
+  with no question open has "Try again" and "Skip this step", which change the rows and write the file again, with the
+  owner's word in the timeline. Windows b8: Try again opened step 1 and the resumed run worked on it.
+- **F28 (fixed, 2ce9a23)**: a step was set aside as "the agent's session failed" after it was ready. The agent's CLI
+  moved a slow foreground `find` to the background by itself; after step_ready the turn kept waiting for it (z4), and
+  the master's idle closing (10 minutes) killed the agent, which the turn read as a failure. Now a v2 turn whose
+  step_ready was taken does not wait for background commands (as a ticked step in v1, bg1), and the idle closing
+  leaves alone any session a run turn still follows.
+- **F29 (fixed)**: the run panel opened for Resume had lost the steps range of the run it resumes (b8: "1-2" gone, a
+  Resume as shown would have run all 13 steps). The panel is closed while a run goes, and the range lived only in it;
+  the range and "only one step" are now kept with the plan's other run settings and come back when it opens again.

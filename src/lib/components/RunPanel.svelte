@@ -41,6 +41,7 @@
     isFree,
     DECIDER,
     parseRanges,
+    keptRange,
     inRanges,
     type PauseMode,
     type StepRun,
@@ -246,6 +247,10 @@
     stepUsd: number;
     stepMin: number;
     finishAuto: FinishAuto;
+    /** The steps the last run was limited to, so Resume opens with them (b8: the panel is closed while a run goes, and
+     * reopened it had lost "1-2"). Kept per plan: another plan still starts with no range (pm1). */
+    ranges?: string;
+    onlyOne?: boolean;
   }
   function restore(): boolean {
     try {
@@ -278,6 +283,7 @@
       if (typeof k.stepUsd === "number") stepUsd = k.stepUsd;
       if (typeof k.stepMin === "number") stepMin = k.stepMin;
       if (k.finishAuto === "ask" || k.finishAuto === "light" || k.finishAuto === "full") finishAuto = k.finishAuto;
+      ({ ranges, onlyOne } = keptRange(k));
       return true;
     } catch {
       return false;
@@ -310,6 +316,8 @@
       stepUsd,
       stepMin,
       finishAuto,
+      ranges: ranges.trim(),
+      onlyOne,
     };
     planData.setItem(KEY(), JSON.stringify(k));
   }
@@ -420,7 +428,7 @@
   let changeDone = $state("");
 
   /** The plan the step range was typed for: another plan starts with no range (pm1: "6" from one plan ran nothing in
-   * a one-step plan). Reopening the same plan keeps it. */
+   * a one-step plan). Reopening the same plan keeps it: the range of its last run comes back with `restore()`. */
   let rangesFile = "";
   $effect(() => {
     if (setup) {

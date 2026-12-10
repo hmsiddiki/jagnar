@@ -248,6 +248,21 @@ export function parseRanges(text: string | undefined): { ranges: [number, number
   return { ranges, error: bad.length ? `Not a step range: ${bad.join(", ")}` : "" };
 }
 
+/**
+ * The step range a plan's last run was limited to, from the plan's kept run settings, so the run panel opened again
+ * (Resume) starts with it (b8 2026-12-10: the panel closes while a run goes, and reopened it had lost "1-2"). Settings
+ * kept before ranges were kept, or odd values, give no range.
+ */
+export function keptRange(kept: { ranges?: unknown; onlyOne?: unknown } | null | undefined): {
+  ranges: string;
+  onlyOne: boolean;
+} {
+  return {
+    ranges: typeof kept?.ranges === "string" ? kept.ranges.trim() : "",
+    onlyOne: kept?.onlyOne === true,
+  };
+}
+
 /** Whether a step number (such as "12" or "12b") falls in the ranges. Steps without a number never do. */
 export function inRanges(number: string | null, ranges: [number, number][]): boolean {
   const n = number ? parseInt(number, 10) : NaN;

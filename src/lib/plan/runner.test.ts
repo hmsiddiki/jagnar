@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { CLAUDE_CODE } from "$lib/agents/providers";
-import { FREE_MODEL, costRatio, freeSavings, paidPerStep, runTotals, parseRanges } from "./runner";
+import { FREE_MODEL, costRatio, freeSavings, keptRange, paidPerStep, runTotals, parseRanges } from "./runner";
 
 describe("runTotals", () => {
   it("adds up cost and tokens per model", () => {
@@ -111,5 +111,18 @@ describe("run settings: one model, Team per run", () => {
     expect(costRatio(models, ["claude-sonnet-5-5"], "claude-fable-5-2")).toBe(4);
     expect(costRatio(models, ["unknown"], "claude-fable-5-2")).toBeNull();
     expect(costRatio(models, [], "claude-fable-5-2")).toBeNull();
+  });
+});
+
+describe("keptRange", () => {
+  it("gives back the range the plan's last run was limited to (b8: Resume had lost 1-2)", () => {
+    expect(keptRange({ ranges: " 1-2 ", onlyOne: false })).toEqual({ ranges: "1-2", onlyOne: false });
+    expect(keptRange({ ranges: "", onlyOne: true })).toEqual({ ranges: "", onlyOne: true });
+  });
+
+  it("gives no range for settings kept before ranges were kept, or odd values", () => {
+    expect(keptRange({})).toEqual({ ranges: "", onlyOne: false });
+    expect(keptRange(null)).toEqual({ ranges: "", onlyOne: false });
+    expect(keptRange({ ranges: 12, onlyOne: "yes" })).toEqual({ ranges: "", onlyOne: false });
   });
 });
