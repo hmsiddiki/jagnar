@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  afterFailedRead,
   clock,
+  FOLDED_LINES,
+  latestLines,
+  PLAIN_MAX,
+  plainLine,
+  plainText,
+  viewShown,
   doingLine,
   groups,
   headline,
@@ -74,8 +81,8 @@ describe("run screen", () => {
       actor: "agent",
       at: 1,
     };
-    expect(doingLine(d)).toBe("Step 2 · Release list · fast: writing the template");
-    expect(doingLine({ ...d, model: "" })).toBe("Step 2 · Release list: writing the template");
+    expect(doingLine(d)).toBe("Step 2 · Release list · fast: Writing the template");
+    expect(doingLine({ ...d, model: "" })).toBe("Step 2 · Release list: Writing the template");
   });
 
   it("titles waiting lines and says when there is nothing for the owner to do", () => {
@@ -130,5 +137,115 @@ describe("run screen", () => {
     const l = { ...line(1, "r1", "step 12 started", "12"), at: 14 * 3600 + 2 * 60 };
     expect(lineText(l, "UTC")).toBe("14:02  runner · step 12  step 12 started");
     expect(lineText({ ...l, step: "" }, "UTC")).toBe("14:02  runner  step 12 started");
+  });
+
+  it("keeps the run's lines in one group when a plan line comes in the middle", () => {
+    const g = groups([line(1, "run-a"), line(2, null), line(3, "run-a"), line(4, null)], "run-a");
+    expect(g.map((x) => [x.title, x.lines.map((l) => l.id)])).toEqual([
+      ["This run", [1, 3]],
+      ["Plan", [2, 4]],
+    ]);
+  });
+});
+
+describe("the folded run view", () => {
+  it("shows the newest few lines of the run at work", () => {
+    const lines = [line(1, null), ...Array.from({ length: 9 }, (_, i) => line(i + 2, "run-a")), line(11, null)];
+    expect(FOLDED_LINES).toBeGreaterThanOrEqual(4);
+    expect(FOLDED_LINES).toBeLessThanOrEqual(5);
+    expect(latestLines(lines, "run-a").map((l) => l.id)).toEqual([6, 7, 8, 9, 10]);
+    expect(latestLines(lines.slice(0, 3), "run-a").map((l) => l.id)).toEqual([2, 3]);
+  });
+
+  it("falls back to the newest lines of all when no run has lines", () => {
+    const lines = [line(1, null), line(2, "old"), line(3, null)];
+    expect(latestLines(lines, null).map((l) => l.id)).toEqual([1, 2, 3]);
+    expect(latestLines(lines, "run-new", 2).map((l) => l.id)).toEqual([2, 3]);
+    expect(latestLines([], "run-a")).toEqual([]);
+  });
+
+  it("stays shown while a run works, folded or not, even before its first line", () => {
+    expect(viewShown(true, screen(), [])).toBe(true);
+    expect(viewShown(true, screen({ run: null }), [line(1, null)])).toBe(true);
+    expect(viewShown(true, screen({ run: null }), [])).toBe(false);
+    expect(viewShown(false, screen(), [line(1, "r")])).toBe(false);
+    expect(viewShown(true, null, [])).toBe(false);
+  });
+
+  it("keeps what it showed after one failed read in a run, and clears it for another plan", () => {
+    const s = screen();
+    expect(afterFailedRead(s, false, null)).toBe(s);
+    expect(afterFailedRead(true, false, false)).toBe(true);
+    expect(afterFailedRead(s, true, null)).toBeNull();
+  });
+});
+
+describe("timeline lines in plain words", () => {
+  const at = 14 * 3600 + 2 * 60;
+  const ev = (event: string, text: string, step = "", actor = "runner"): TimelineLine => ({
+    id: 1,
+    at,
+    runId: "r",
+    actor,
+    event,
+    step,
+    text,
+  });
+
+  it("leaves the step's number out of the words when the row shows it", () => {
+    expect(plainLine(ev("step_started", "step 3 started (claude-sonnet-5-5)", "3"), "UTC")).toBe(
+      "14:02  Step 3 · Started (Sonnet 5.5)",
+    );
+    expect(plainLine(ev("step_done", "step 3 done", "3"), "UTC")).toBe("14:02  Step 3 · Done");
+    expect(plainLine(ev("run_started", "runner v2"), "UTC")).toBe("14:02  The run started");
+  });
+
+  it("names who did it when it is not the runner", () => {
+    expect(plainLine(ev("chat_owner", "use the staging key", "2", "owner"), "UTC")).toBe(
+      "14:02  Step 2 · You: Use the staging key",
+    );
+    expect(plainLine(ev("judge_verdict", "the step is done", "2", "judge"), "UTC")).toBe(
+      "14:02  Step 2 · Judge: The step is done",
+    );
+  });
+
+  it("drops file paths, keeping only a file's name", () => {
+    expect(plainText("wrote /e/Wnmp/www/qp-auth/includes/login.php and the test", "", "")).toBe(
+      "Wrote login.php and the test",
+    );
+    expect(plainText("could not read E:\\Wnmp\\www\\qpfixbase\\config.php")).toBe("Could not read config.php");
+    expect(plainText("cleaned /tmp/jagnar-run/scratch/")).toBe("Cleaned a folder");
+    expect(plainText("read and/or write the form")).toBe("Read and/or write the form");
+  });
+
+  it("drops ids and long hashes", () => {
+    expect(plainText("session 3f2a9c1d7b8e resumed")).toBe("Session resumed");
+    expect(plainText("copy 123e4567-e89b-12d3-a456-426614174000 made")).toBe("Copy made");
+    expect(plainText("return point at 1733822400 kept")).toBe("Return point kept");
+  });
+
+  it("says a local test page plainly and keeps a short command", () => {
+    expect(plainText("opened http://localhost:8080/wp-admin/login.php")).toBe("Opened a local page");
+    expect(plainText("may `php -S 127.0.0.1:8000` run? yes")).toBe("May php -S 127.0.0.1:8000 run? yes");
+    expect(plainText("may `cp /e/Wnmp/www/a/b.php $T && rm -rf /e/Wnmp/www/a/tmp` run? no")).toBe(
+      "May a command run? no",
+    );
+  });
+
+  it("keeps only what happened, short, with the rest behind details", () => {
+    expect(
+      plainText("step 4: plan change 2 touches it; at this safe point its session writes its handover", "", "4"),
+    ).toBe("Plan change 2 touches it");
+    const long = plainText("the checks ran ".repeat(20));
+    expect(long.length).toBeLessThanOrEqual(PLAIN_MAX);
+    expect(long.endsWith("…")).toBe(true);
+  });
+
+  it("gives plain words for record-only lines", () => {
+    expect(plainText("saved files and DB; kept before every run", "return_point")).toBe(
+      "Saved an undo point for the whole run",
+    );
+    expect(plainText("none for this run: no disk", "return_point")).toBe("No undo point this time; the run goes on");
+    expect(plainText("", "gate_read")).toBe("Gate read");
   });
 });

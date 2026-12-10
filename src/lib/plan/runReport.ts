@@ -284,6 +284,53 @@ export function scenarioText(s: Scenario): string {
   return `${s.id}${step}: ${s.happened} Must hold: ${s.mustHold} Timeline ${s.evidence.join(", ")}.`;
 }
 
+/** How the run ended, in a few words, beside the report's title. */
+export function endedText(r: RunReport): string {
+  return r.ended ? `The run ended: ${r.status.replace(/_/g, " ")}.` : "The run is still at work.";
+}
+
+/** One short line of the report's opening glance. */
+export interface GlanceLine {
+  kind: "done" | "waiting" | "yours" | "cost";
+  text: string;
+}
+
+/**
+ * The report's opening: a few short lines (what is done, what waits, what the owner must do, what it cost), so a
+ * glance is enough to start reading; every detail is folded below them.
+ */
+export function glance(r: RunReport): GlanceLine[] {
+  const out: GlanceLine[] = [];
+  const total = r.steps.length;
+  const done = r.steps.filter((s) => s.doneHere).length;
+  out.push({
+    kind: "done",
+    text: total ? `Done: ${done} of ${total} step${total === 1 ? "" : "s"} in this run.` : "Done: no steps ran.",
+  });
+
+  const waits: string[] = [];
+  if (r.setAside.length) waits.push(`${r.setAside.length} set aside`);
+  if (r.left.length) waits.push(`${r.left.length} not done yet`);
+  if (r.notVerified.length) waits.push(`${r.notVerified.length} not proved`);
+  out.push({ kind: "waiting", text: waits.length ? `Waiting: ${waits.join(", ")}.` : "Waiting: nothing." });
+
+  const yours: string[] = [];
+  if (r.eyes.length) yours.push(`check ${r.eyes.length} thing${r.eyes.length === 1 ? "" : "s"} by hand`);
+  const open = r.judge?.stillOpen.length ?? 0;
+  if (open) yours.push(`look at ${open} open point${open === 1 ? "" : "s"}`);
+  if (!r.end.chosen && r.end.choices.length) yours.push("choose what happens to the work (below)");
+  let mine = "For you: nothing.";
+  if (yours.length) mine = `For you: ${yours.join(", ")}.`;
+  else if (r.end.chosen) mine = `For you: nothing. ${chosenText(r.end.chosen)}`;
+  out.push({ kind: "yours", text: mine });
+
+  out.push({
+    kind: "cost",
+    text: `Cost: ${formatCost(r.runUsd)} · took ${duration(r.secs)} · merge risk ${r.risk.level}.`,
+  });
+  return out;
+}
+
 /** The retro's summary line. */
 export function retroHeadline(r: Retro): string {
   if (!r.project.length && !r.scenarios.length) return "Nothing to learn from this run.";

@@ -4,7 +4,9 @@ import {
   checkText,
   chosenText,
   duration,
+  endedText,
   findingText,
+  glance,
   itemText,
   judgeLine,
   judgedText,
@@ -235,5 +237,66 @@ describe("the retro in the report", () => {
     );
     expect(judgedWhy({ ...j, why: "", restsOn: "", from: "" })).toBe("");
     expect(report({ judged: [j] }).judged).toHaveLength(1);
+  });
+});
+
+describe("the report's opening glance", () => {
+  const choices = [
+    { id: "apply" as const, label: "Apply", text: "copy the work into your folder" },
+    { id: "keep" as const, label: "Keep", text: "leave it as it is" },
+  ];
+
+  it("opens with four short lines: done, waiting, yours and cost", () => {
+    const g = glance(report({ end: { choices, chosen: null, copy: null, git: "" } }));
+    expect(g.map((l) => l.kind)).toEqual(["done", "waiting", "yours", "cost"]);
+    expect(g.map((l) => l.text)).toEqual([
+      "Done: 1 of 2 steps in this run.",
+      "Waiting: 1 set aside.",
+      "For you: check 1 thing by hand, choose what happens to the work (below).",
+      "Cost: $0.25 · took 10 min · merge risk medium.",
+    ]);
+    // A glance: every line stays short, whatever the run held.
+    for (const l of g) expect(l.text.length).toBeLessThanOrEqual(90);
+  });
+
+  it("counts what waits and what is open for the owner", () => {
+    const g = glance(
+      report({
+        left: [{ step: "3", text: "x" }],
+        notVerified: [
+          { step: "1", text: "y" },
+          { step: "1", text: "z" },
+        ],
+        eyes: [],
+        judge: { model: "big", free: false, verdict: "ok", stillOpen: ["a", "b"] },
+      }),
+    );
+    expect(g[1].text).toBe("Waiting: 1 set aside, 1 not done yet, 2 not proved.");
+    expect(g[2].text).toBe("For you: look at 2 open points.");
+  });
+
+  it("says nothing waits and nothing is for the owner once all is done and chosen", () => {
+    const g = glance(
+      report({
+        steps: [report().steps[0]],
+        setAside: [],
+        eyes: [],
+        end: {
+          choices,
+          chosen: { choice: "apply", said: "applied to your folder", url: "", at: 1 },
+          copy: null,
+          git: "",
+        },
+      }),
+    );
+    expect(g[0].text).toBe("Done: 1 of 1 step in this run.");
+    expect(g[1].text).toBe("Waiting: nothing.");
+    expect(g[2].text).toBe("For you: nothing. Your choice: applied to your folder");
+    expect(glance(report({ steps: [] }))[0].text).toBe("Done: no steps ran.");
+  });
+
+  it("says how the run ended beside the title", () => {
+    expect(endedText(report())).toBe("The run ended: waiting.");
+    expect(endedText(report({ ended: false }))).toBe("The run is still at work.");
   });
 });

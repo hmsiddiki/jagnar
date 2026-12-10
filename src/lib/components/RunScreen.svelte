@@ -3,23 +3,32 @@
    * Runner v2's run screen (docs/RUNNER-V2.md section 10): what the runner is doing now, what it is waiting for (with
    * the blocker), the spend of each step as information only, and the timeline. Everything is read from the core's
    * v2 tables; nothing here keeps a second record. Shown only for a plan the core keeps as a v2 plan; for any other
-   * plan file it shows nothing.
+   * plan file it shows nothing. Titled "This run" and folded by default to its newest few lines in plain words (the
+   * core's full wording is behind "Show details"); folding only folds, it never takes the view away during a run.
    */
+  import ChevronDown from "@lucide/svelte/icons/chevron-down";
+  import ChevronRight from "@lucide/svelte/icons/chevron-right";
   import { api, type Project } from "$lib/api";
   import {
+    afterFailedRead,
     doingLine,
     groups,
     headline,
+    latestLines,
     lineText,
     live,
     mergeLines,
     newestId,
+    plainLine,
+    plainText,
     since,
     spendLine,
     spendTotal,
+    viewShown,
     waitingTitle,
     waitingYours,
     type RunScreen,
+    type TimelineGroup,
     type TimelineLine,
   } from "$lib/plan/runScreen";
   import { inbox } from "$lib/stores/inbox.svelte";
@@ -45,12 +54,18 @@
   let lines = $state<TimelineLine[]>([]);
   let now = $state(Date.now() / 1000);
   let polling = $derived(running || live(screen));
-  let shown = $derived(
-    isV2 &&
-      screen !== null &&
-      (screen.run !== null || screen.waiting.length > 0 || lines.length > 0 || (screen.decisions?.length ?? 0) > 0),
-  );
+  let shown = $derived(viewShown(isV2, screen, lines));
   let parts = $derived(groups(lines, screen?.run?.id ?? null));
+  let latest = $derived(latestLines(lines, screen?.run?.id ?? null));
+
+  /** Folded by default: the newest lines only. Folding only folds; the view stays while a run works. */
+  let open = $state(false);
+  /** The timeline rows with every word the core wrote (paths, ids), only when asked. */
+  let details = $state(false);
+  /** The timeline groups the owner opened or folded, by run id; untouched ones follow `groupOpen`. */
+  let groupFold = $state<Record<string, boolean>>({});
+  const groupOpen = (g: TimelineGroup) => groupFold[g.runId] ?? g.runId === (screen?.run?.id ?? parts.at(-1)?.runId);
+  const row = (l: TimelineLine) => (details ? lineText(l) : plainLine(l));
 
   async function refresh(fresh: boolean) {
     const key = `${project.id}\n${file}`;
@@ -71,8 +86,9 @@
       }
       now = Date.now() / 1000;
     } catch {
-      isV2 = false;
-      screen = null;
+      // One failed read in the middle of a run keeps what the view showed.
+      isV2 = afterFailedRead(isV2, fresh, false);
+      screen = afterFailedRead(screen, fresh, null);
     }
   }
 
@@ -95,6 +111,9 @@
     void project.id;
     void file;
     lines = [];
+    open = false;
+    details = false;
+    groupFold = {};
     void refresh(true);
   });
 
@@ -106,95 +125,128 @@
 </script>
 
 {#if shown && screen}
-  <div class="run-screen">
+  <div class="run-screen" class:folded={!open}>
     <div class="head">
-      <strong>Run screen</strong>
+      <button type="button" class="fold" aria-expanded={open} onclick={() => (open = !open)}>
+        {#if open}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
+        <strong>This run</strong>
+      </button>
       <span class="hint">{headline(screen, now)}</span>
+      {#if lines.length}
+        <button type="button" class="link" onclick={() => (details = !details)}
+          >{details ? "Hide details" : "Show details"}</button
+        >
+      {/if}
     </div>
 
-    <section>
-      <h4>Doing now</h4>
-      {#if screen.doing.length}
-        {#each screen.doing as d (d.step)}
-          <p class="row">
-            {doingLine(d)}{#if d.since}<span class="hint"> · at work for {since(d.since, now)}</span>{/if}
-          </p>
-        {/each}
+    {#if !open}
+      <!-- Folded: what waits, and the newest few lines; everything else is one click away. -->
+      {#each screen.waiting as w, i (i)}
+        <div class="wait {w.kind}">
+          <strong>{waitingTitle(w)}</strong>: {details ? w.text : plainText(w.text)}
+          {#if w.inbox && cardOf(w.inbox)}
+            <button type="button" class="answer" onclick={() => openQuestion(w.inbox!)}>Answer it</button>
+          {/if}
+        </div>
+      {/each}
+      {#if latest.length}
+        <ol class="timeline">
+          {#each latest as l (l.id)}
+            <li class="actor-{l.actor}">{row(l)}</li>
+          {/each}
+        </ol>
       {:else}
-        <p class="hint">{live(screen) ? "Between steps." : "Nothing: no run is at work."}</p>
+        {#each screen.doing as d (d.step)}<p class="row">{doingLine(d)}</p>{/each}
       {/if}
-    </section>
-
-    <section>
-      <h4>Waiting for</h4>
-      {#if screen.waiting.length}
-        {#each screen.waiting as w, i (i)}
-          <div class="wait {w.kind}">
-            <div><strong>{waitingTitle(w)}</strong>: {w.text}</div>
-            {#if waitingYours(w)}<div class="hint">{waitingYours(w)}</div>{/if}
-            {#if w.inbox && cardOf(w.inbox)}
-              <!-- Answered in the question bubble over the plan view, not in this card. -->
-              <button type="button" class="answer" onclick={() => openQuestion(w.inbox!)}>Answer it</button>
-            {/if}
-          </div>
-        {/each}
-      {:else}
-        <p class="hint">Nothing.</p>
-      {/if}
-    </section>
-
-    <!-- While the run works; after it, the end report lists them. -->
-    {#if polling && screen.judged?.length}
-      <JudgedList {project} {file} items={screen.judged} onChanged={() => void refresh(false)} />
-    {/if}
-
-    {#if screen.decisions?.length}
+      <button type="button" class="link more" onclick={() => (open = true)}>Show all of it</button>
+    {:else}
       <section>
-        <h4>Your remembered decisions</h4>
-        <p class="hint">The runner follows these without asking; take one back and it asks again.</p>
-        {#each screen.decisions as d (d.id)}
-          <div class="decision" class:no={d.saidNo}>
-            <div>
-              {d.text}{#if d.otherPlan}<span class="hint"> · given in another plan</span>{/if}
+        <h4>Doing now</h4>
+        {#if screen.doing.length}
+          {#each screen.doing as d (d.step)}
+            <p class="row">
+              {doingLine(d)}{#if d.since}<span class="hint"> · at work for {since(d.since, now)}</span>{/if}
+            </p>
+          {/each}
+        {:else}
+          <p class="hint">{live(screen) ? "Between steps." : "Nothing: no run is at work."}</p>
+        {/if}
+      </section>
+
+      <section>
+        <h4>Waiting for</h4>
+        {#if screen.waiting.length}
+          {#each screen.waiting as w, i (i)}
+            <div class="wait {w.kind}">
+              <div><strong>{waitingTitle(w)}</strong>: {w.text}</div>
+              {#if waitingYours(w)}<div class="hint">{waitingYours(w)}</div>{/if}
+              {#if w.inbox && cardOf(w.inbox)}
+                <!-- Answered in the question bubble over the plan view, not in this card. -->
+                <button type="button" class="answer" onclick={() => openQuestion(w.inbox!)}>Answer it</button>
+              {/if}
             </div>
-            {#if d.words}<div class="hint">Your words: "{d.words}"</div>{/if}
-            {#if asking === d.id}
-              <span class="hint">Take this back?</span>
-              <button type="button" class="answer" onclick={() => void forget(d.id)}>Yes, take it back</button>
-              <button type="button" class="plain" onclick={() => (asking = null)}>No</button>
-            {:else}
-              <button type="button" class="plain" onclick={() => (asking = d.id)}>Take back</button>
-            {/if}
-          </div>
-        {/each}
-        {#if forgetSaid}<p class="hint">{forgetSaid}</p>{/if}
+          {/each}
+        {:else}
+          <p class="hint">Nothing.</p>
+        {/if}
       </section>
-    {/if}
 
-    {#if screen.spend.length}
-      <section>
-        <h4>Spend</h4>
-        <p class="hint">{spendTotal(screen)}</p>
-        {#each screen.spend as p (p.step)}
-          <p class="row small">{spendLine(p)}</p>
-        {/each}
-      </section>
-    {/if}
+      <!-- While the run works; after it, the end report lists them. -->
+      {#if polling && screen.judged?.length}
+        <JudgedList {project} {file} items={screen.judged} onChanged={() => void refresh(false)} />
+      {/if}
 
-    {#if lines.length}
-      <section>
-        <h4>Timeline</h4>
-        {#each parts as g, i (`${g.runId}-${g.lines[0].id}`)}
-          <details open={i === parts.length - 1}>
-            <summary>{g.title}</summary>
-            <ol class="timeline">
-              {#each g.lines as l (l.id)}
-                <li class="actor-{l.actor}">{lineText(l)}</li>
-              {/each}
-            </ol>
-          </details>
-        {/each}
-      </section>
+      {#if screen.decisions?.length}
+        <section>
+          <h4>Your remembered decisions</h4>
+          <p class="hint">The runner follows these without asking; take one back and it asks again.</p>
+          {#each screen.decisions as d (d.id)}
+            <div class="decision" class:no={d.saidNo}>
+              <div>
+                {d.text}{#if d.otherPlan}<span class="hint"> · given in another plan</span>{/if}
+              </div>
+              {#if d.words}<div class="hint">Your words: "{d.words}"</div>{/if}
+              {#if asking === d.id}
+                <span class="hint">Take this back?</span>
+                <button type="button" class="answer" onclick={() => void forget(d.id)}>Yes, take it back</button>
+                <button type="button" class="plain" onclick={() => (asking = null)}>No</button>
+              {:else}
+                <button type="button" class="plain" onclick={() => (asking = d.id)}>Take back</button>
+              {/if}
+            </div>
+          {/each}
+          {#if forgetSaid}<p class="hint">{forgetSaid}</p>{/if}
+        </section>
+      {/if}
+
+      {#if screen.spend.length}
+        <section>
+          <h4>Spend</h4>
+          <p class="hint">{spendTotal(screen)}</p>
+          {#each screen.spend as p (p.step)}
+            <p class="row small">{spendLine(p)}</p>
+          {/each}
+        </section>
+      {/if}
+
+      {#if lines.length}
+        <section>
+          <h4>Timeline</h4>
+          {#each parts as g (g.runId)}
+            <details
+              open={groupOpen(g)}
+              ontoggle={(e) => (groupFold = { ...groupFold, [g.runId]: e.currentTarget.open })}
+            >
+              <summary>{g.title} <span class="hint">· {g.lines.length} lines</span></summary>
+              <ol class="timeline">
+                {#each g.lines as l (l.id)}
+                  <li class="actor-{l.actor}">{row(l)}</li>
+                {/each}
+              </ol>
+            </details>
+          {/each}
+        </section>
+      {/if}
     {/if}
   </div>
 {/if}
@@ -210,6 +262,35 @@
     display: flex;
     gap: var(--qx-space-2);
     align-items: baseline;
+  }
+  .fold {
+    display: inline-flex;
+    gap: 4px;
+    align-items: center;
+    padding: 0;
+    border: none;
+    background: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+  .link {
+    margin-left: auto;
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--qx-accent);
+    font: inherit;
+    font-size: var(--qx-text-small);
+    cursor: pointer;
+  }
+  .link.more {
+    display: block;
+    margin: var(--qx-space-2) 0 0;
+  }
+  .folded .wait {
+    padding: var(--qx-space-1) 0;
+    border-top: none;
   }
   h4 {
     margin: var(--qx-space-3) 0 var(--qx-space-1);

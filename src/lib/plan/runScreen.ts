@@ -116,7 +116,7 @@ export function headline(s: RunScreen, now: number): string {
 /** One "doing now" line. */
 export function doingLine(d: Doing): string {
   const model = d.model ? ` · ${d.model}` : "";
-  return `Step ${d.step} · ${d.title}${model}: ${d.now}`;
+  return `Step ${d.step} · ${d.title}${model}: ${plainText(d.now, "", d.step)}`;
 }
 
 const WAITING_TITLES: Record<WaitingKind, string> = {
@@ -174,16 +174,22 @@ export interface TimelineGroup {
   lines: TimelineLine[];
 }
 
-/** The lines in groups, one per run in the order they came (lines outside a run make their own group). */
+/**
+ * The lines in groups, one per run in the order the runs first came; lines outside a run make one "Plan" group. A
+ * plan line written while a run works joins the Plan group, so the run's own group never splits in two.
+ */
 export function groups(lines: TimelineLine[], current: string | null): TimelineGroup[] {
   const out: TimelineGroup[] = [];
+  const byId = new Map<string, TimelineGroup>();
   for (const l of lines) {
     const id = l.runId ?? "";
-    const last = out[out.length - 1];
-    if (last && last.runId === id) {
-      last.lines.push(l);
+    const known = byId.get(id);
+    if (known) {
+      known.lines.push(l);
     } else {
-      out.push({ runId: id, title: groupTitle(id, current), lines: [l] });
+      const g = { runId: id, title: groupTitle(id, current), lines: [l] };
+      byId.set(id, g);
+      out.push(g);
     }
   }
   return out;
@@ -194,8 +200,122 @@ function groupTitle(runId: string, current: string | null): string {
   return runId === current ? "This run" : `Run ${runId.slice(0, 8)}`;
 }
 
-/** A timeline line as one row: time, who, step and what happened. */
+/** A timeline line as one row with everything the core wrote: time, who, step and what happened. */
 export function lineText(l: TimelineLine, tz?: string): string {
   const step = l.step ? ` · step ${l.step}` : "";
   return `${clock(l.at, tz)}  ${l.actor}${step}  ${l.text}`;
+}
+
+/** How many of the newest lines the folded run view shows. */
+export const FOLDED_LINES = 5;
+
+/** The newest lines of the run at work (or of the whole timeline when there is no run), for the folded view. */
+export function latestLines(lines: TimelineLine[], current: string | null, n: number = FOLDED_LINES): TimelineLine[] {
+  const own = current ? lines.filter((l) => l.runId === current) : [];
+  const from = own.length ? own : lines;
+  return from.slice(Math.max(0, from.length - n));
+}
+
+/**
+ * Whether the run view shows at all. Folding never takes part: a folded view still shows its newest lines, and a
+ * run at work keeps the view even before its first line.
+ */
+export function viewShown(isV2: boolean, screen: RunScreen | null, lines: TimelineLine[]): boolean {
+  if (!isV2 || !screen) return false;
+  return screen.run !== null || screen.waiting.length > 0 || lines.length > 0 || (screen.decisions?.length ?? 0) > 0;
+}
+
+/**
+ * What the view keeps after a failed read: while it reads again and again (a run at work), one failed read keeps
+ * what it showed, so the view never disappears in the middle of a run; a fresh read (another plan) shows nothing.
+ */
+export function afterFailedRead<T>(shown: T, fresh: boolean, empty: T): T {
+  return fresh ? empty : shown;
+}
+
+const WHO: Record<string, string> = {
+  owner: "You",
+  judge: "Judge",
+  agent: "Agent",
+  doctor: "Doctor",
+};
+
+/** Lines whose core wording is for the record: the owner reads these words instead. */
+const PLAIN_EVENTS: Record<string, (text: string) => string> = {
+  run_started: () => "The run started",
+  step_done: () => "Done",
+  return_point: (t) =>
+    /^none\b/i.test(t) ? "No undo point this time; the run goes on" : "Saved an undo point for the whole run",
+  copy_first: () => "Works on a copy first",
+  inbox_failed: () => "Could not add an item to the Inbox",
+};
+
+/** The longest plain line, in characters. */
+export const PLAIN_MAX = 90;
+
+const MODEL = /\bclaude-(opus|sonnet|haiku|fable)-(\d+)-(\d+)(?:-\d{6,8})?\b/gi;
+const URL_RE = /\bhttps?:\/\/[^\s)`'"]+/gi;
+const PATH = /(?:[A-Za-z]:[\\/]|~[\\/]|\.{1,2}[\\/]|[\\/])?(?:[\w.@+-]+[\\/])+[\w.@+-]*/g;
+const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
+const HEX = /\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,}\b/gi;
+const LONG_DIGITS = /(?:\b(?:at|id)\s+)?\b\d{6,}\b/gi;
+
+/** A path as the owner says it: the file's name, or "a folder". Words like "and/or" stay as they are. */
+function pathWords(p: string): string {
+  const rooted = /^(?:[A-Za-z]:[\\/]|~[\\/]|\.{1,2}[\\/]|[\\/])/.test(p);
+  const parts = p.split(/[\\/]/).filter(Boolean);
+  const last = parts[parts.length - 1] ?? "";
+  const file = /\.[A-Za-z0-9]{1,8}$/.test(last);
+  if (!rooted && parts.length < 3 && !file) return p;
+  return file ? last : "a folder";
+}
+
+/** A web address as the owner says it: "a local page" for the computer's own test server, else its site name. */
+function urlWords(u: string): string {
+  const host = u.replace(/^https?:\/\//i, "").split(/[/:?#]/)[0] ?? "";
+  return /^(localhost|127\.|0\.0\.0\.0|\[::1\])/i.test(host) ? "a local page" : host;
+}
+
+/**
+ * A timeline reason in short, plain words: no file paths (the file's name at most), no ids, a model by its name, the
+ * step's number left out when the row shows it, the first part of the sentence only and at most PLAIN_MAX characters.
+ * The full words stay a click away ("Show details").
+ */
+export function plainText(text: string, event = "", step = ""): string {
+  const fixed = PLAIN_EVENTS[event];
+  if (fixed) return fixed(text.trim());
+  let t = text.trim();
+  if (step) t = t.replace(/^step\s+[\w.]+\s*[:,]?\s*/i, "");
+  // A command in backticks: kept when short, else named (it may hold paths and its own ";").
+  t = t.replace(/`([^`]*)`/g, (_m, code: string) => (code.length <= 30 ? code : "a command"));
+  // Only the first part: what happened. The rest (why, what follows) is in the details.
+  t = t.split(/;\s+/)[0];
+  t = t.replace(
+    MODEL,
+    (_m, name: string, a: string, b: string) => `${name[0].toUpperCase()}${name.slice(1)} ${a}.${b}`,
+  );
+  t = t.replace(URL_RE, urlWords);
+  t = t.replace(PATH, pathWords);
+  t = t.replace(UUID, "").replace(HEX, "").replace(LONG_DIGITS, "");
+  t = t
+    .replace(/\(\s*\)/g, "")
+    .replace(/\s+([,.:)])/g, "$1")
+    .replace(/\(\s+/g, "(")
+    .replace(/\s{2,}/g, " ")
+    .trim()
+    .replace(/[,:;]$/, "");
+  if (!t) t = event.replace(/_/g, " ");
+  if (t.length > PLAIN_MAX) {
+    const cut = t.slice(0, PLAIN_MAX - 1);
+    const space = cut.lastIndexOf(" ");
+    t = `${(space > PLAIN_MAX / 2 ? cut.slice(0, space) : cut).replace(/[,:;.]$/, "")}…`;
+  }
+  return t ? t[0].toUpperCase() + t.slice(1) : t;
+}
+
+/** A timeline line as one short, plain row: time, who (when not the runner), step and what happened. */
+export function plainLine(l: TimelineLine, tz?: string): string {
+  const who = WHO[l.actor] ? `${WHO[l.actor]}: ` : "";
+  const step = l.step ? `Step ${l.step} · ` : "";
+  return `${clock(l.at, tz)}  ${step}${who}${plainText(l.text, l.event, l.step)}`;
 }
