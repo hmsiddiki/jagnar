@@ -313,7 +313,12 @@ impl Spec {
         out
     }
 
-    /// The review's verdict in a line (evidence and the timeline).
+    /// The review's verdict in a line for the step's done note, which goes into the owner's plan: no reviewer named.
+    pub fn evidence(&self) -> String {
+        without_reviewer(self.summary(), &self.by)
+    }
+
+    /// The review's verdict in a line (the timeline).
     pub fn summary(&self) -> String {
         if self.skipped {
             return "spec review: nothing to review against (no requirements, goal or brief direction)".into();
@@ -333,6 +338,16 @@ impl Spec {
             self.by
         )
     }
+}
+
+/// A review line without its " (by <model>)" or " (<model>)" ending.
+fn without_reviewer(line: String, by: &str) -> String {
+    for end in [format!(" (by {by})"), format!(" ({by})")] {
+        if let Some(cut) = line.strip_suffix(&end) {
+            return cut.to_string();
+        }
+    }
+    line
 }
 
 /// The question to the spec reviewer.
@@ -841,6 +856,11 @@ impl Quality {
                 .map(|f| format!("quality review: {}", f.report_line())),
         );
         out
+    }
+
+    /// The review's verdict in a line for the step's done note, which goes into the owner's plan: no reviewer named.
+    pub fn evidence(&self) -> String {
+        without_reviewer(self.summary(), &self.by)
     }
 
     pub fn summary(&self) -> String {

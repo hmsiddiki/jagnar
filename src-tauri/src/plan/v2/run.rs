@@ -3485,7 +3485,7 @@ impl<'a> Runner<'a> {
             self.review_notes = spec.report();
             return Ok((Some("spec"), held));
         }
-        v.evidence.push(spec.summary());
+        v.evidence.push(spec.evidence());
         let mut notes = spec.report();
 
         let quality = review::quality_review(
@@ -3507,7 +3507,7 @@ impl<'a> Runner<'a> {
         if !held.is_empty() {
             return Ok((Some("quality"), held));
         }
-        v.evidence.push(quality.summary());
+        v.evidence.push(quality.evidence());
         Ok((None, Vec::new()))
     }
 

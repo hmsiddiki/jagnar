@@ -656,6 +656,9 @@ fn v5_a_diff_that_adds_its_own_server_is_sent_back_by_the_judge_with_the_clash_n
         note.contains("quality review: 0 confirmed critical, 0 for the report"),
         "{note}"
     );
+    // The done note goes into the owner's PLAN.md: no model name in it (Mac 2026-12-10, b5 flutter-tip: the
+    // plan's judge paid a worker session to take "(by <model>)" out of the Done notes).
+    assert!(!note.contains(MODEL) && !note.contains("(by "), "{note}");
 }
 
 #[test]
