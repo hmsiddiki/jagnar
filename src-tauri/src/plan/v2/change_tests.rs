@@ -1306,7 +1306,7 @@ fn v11_a_change_left_as_it_was_lets_the_working_step_go_on_in_its_session() {
 }
 
 /// A retro's lesson (a brief line about a step) waits for the owner's confirm but holds no step; it closes by itself,
-/// with its Inbox item, once every step it is about is done. A lesson about the whole plan stays; a change from
+/// with its Inbox item, once no step of the plan is left to run. A lesson about the whole plan stays; a change from
 /// anyone else still holds its steps. (Windows live proof, step 32: a retro line about step 12's check paused the
 /// already-fixed step once more.)
 #[test]
@@ -1372,7 +1372,16 @@ fn a_retro_lesson_holds_no_step_and_closes_once_its_steps_are_done() {
             .is_empty()
     );
 
+    // Step 1 done, step 2 still to run: the brief line still bears on it.
     db::step_set_status(&w.db, s1.id, Status::Done).unwrap();
+    assert!(
+        close_stale_lessons(&w.db, w.plan, Some(RUN))
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(get(&w.db, about_1.id).unwrap().status, "proposed");
+
+    db::step_set_status(&w.db, s2.id, Status::Done).unwrap();
     assert!(sync(&w.db, &inbox, w.plan, Some(RUN)).unwrap().is_empty());
     assert_eq!(get(&w.db, about_1.id).unwrap().status, "superseded");
     assert_eq!(
@@ -1553,4 +1562,49 @@ fn a_step_asked_in_the_run_chat_and_not_yet_confirmed_keeps_the_run_waiting() {
         events(&w, crate::plan::v2::run::PLAN_VERDICT_EVENT).is_empty(),
         "no last verdict while a step the owner asked for waits"
     );
+}
+
+/// A brief line holds for every step still to run, whatever step the retro saw it in: a run stopped after step 1 with
+/// step 2 waiting keeps its lessons about step 1 waiting for the owner; they close only once no step is left to run.
+/// (Zorin 2026-12-10, plan "Word frequency": changes 6 and 7, about step 1, were closed as "no longer needed" at the
+/// stop, before step 2 ran.)
+#[test]
+fn a_retro_lesson_stays_while_a_step_still_waits_to_run() {
+    let w = world();
+    let s1 = add_step(&w, "1", "Count the words", &[]);
+    let s2 = add_step(&w, "2", "Show the top ten", &["1"]);
+    let lesson = propose_edits(
+        &w.db,
+        w.plan,
+        Some(RUN),
+        crate::plan::v2::retro::PROPOSED_BY,
+        "the run's retro: it would have saved work",
+        vec![Edit::Brief {
+            part: "constraints".into(),
+            add: "Existing tests outside this step's goal are not edited".into(),
+            remove: String::new(),
+            why: "it would have saved work".into(),
+            steps: vec!["1".into()],
+        }],
+    )
+    .unwrap();
+
+    // The run was stopped: step 1 is done, step 2 waits.
+    db::step_set_status(&w.db, s1.id, Status::Done).unwrap();
+    assert!(
+        close_stale_lessons(&w.db, w.plan, Some(RUN))
+            .unwrap()
+            .is_empty(),
+        "step 2 still waits to run"
+    );
+    assert_eq!(get(&w.db, lesson.id).unwrap().status, "proposed");
+    assert!(events(&w, SUPERSEDED_EVENT).is_empty());
+
+    // Once step 2 is done too, nothing is left for it to bear on.
+    db::step_set_status(&w.db, s2.id, Status::Done).unwrap();
+    assert_eq!(
+        close_stale_lessons(&w.db, w.plan, Some(RUN)).unwrap(),
+        vec![lesson.id]
+    );
+    assert_eq!(get(&w.db, lesson.id).unwrap().status, "superseded");
 }
