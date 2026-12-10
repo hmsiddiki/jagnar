@@ -749,6 +749,28 @@ impl Master {
                 .ok_or("That decision is not in force in this project.")?;
                 Ok(json!({"takenBack": g.reminder()}))
             }
+            // The owner's own word on a step from the Plan view (plan/v2/ownerstep.rs): "again" opens a step set
+            // aside or skipped, "skip" leaves one. The rows change and the plan file is written again from them.
+            "plan_run_v2_step" => {
+                use crate::plan::v2::{db as v2db, ownerstep};
+                let file = s(args, "file");
+                let Some(plan) =
+                    v2db::plan_find(&self.db, &pid, &file).map_err(|e| e.to_string())?
+                else {
+                    return Err("This plan is not a v2 plan.".into());
+                };
+                let act =
+                    ownerstep::Act::parse(&s(args, "act")).ok_or("The act is again or skip.")?;
+                // The plan file the window shows: the run's copy while one waits for Apply, else the owner's file.
+                let root = projects::get(&self.db, &pid)?.path;
+                let path = last_copy_id(&self.db, &pid, &file)
+                    .and_then(|id| crate::copy_first::unfinished(&id, std::path::Path::new(&root)))
+                    .map(|st| crate::copy_first::plain(&std::path::PathBuf::from(&st.copy)))
+                    .unwrap_or_else(|| std::path::PathBuf::from(&root))
+                    .join(&file);
+                let said = ownerstep::apply(&self.db, plan.id, &s(args, "number"), act, &path)?;
+                Ok(json!({"said": said}))
+            }
             "plan_run_v2_timeline" => {
                 use crate::plan::v2::{db as v2db, screen};
                 let Some(plan) =
@@ -1125,6 +1147,51 @@ mod tests {
     }
 
     use std::time::{Duration, Instant};
+
+    /// F27 (b8, Windows 2026-12-10): a step the import took as set aside is tried again from the Plan view through
+    /// the run's rows, and the plan file follows them; a step skipped there is left by the run.
+    #[test]
+    fn the_owners_try_again_and_skip_on_a_step_change_the_rows_and_the_file() {
+        let (_data, m) = master();
+        let folder = tempfile::tempdir().unwrap();
+        let plan_text = "# Auth\n\n## A\n\n- [!] **1. Port the plugin**\n- [ ] **2. Settings**\n";
+        std::fs::write(folder.path().join("PLAN.md"), plan_text).unwrap();
+        let p = projects::add(&m.db, &folder.path().to_string_lossy()).unwrap();
+        let plan =
+            crate::plan::v2::import::import_v1(&m.db, &p.id, "PLAN.md", plan_text, None).unwrap();
+        let call = |number: &str, act: &str| {
+            m.plan_run(
+                "plan_run_v2_step",
+                &json!({"projectId": p.id, "file": "PLAN.md", "number": number, "act": act}),
+                &no_stream,
+            )
+        };
+        let r = call("1", "again").unwrap();
+        assert!(r["said"].as_str().unwrap().contains("try again"), "{r}");
+        let status = |n: &str| {
+            v2db::steps(&m.db, plan.id)
+                .unwrap()
+                .into_iter()
+                .find(|s| s.number == n)
+                .unwrap()
+                .status
+        };
+        assert_eq!(status("1"), v2db::Status::Open);
+        let text = std::fs::read_to_string(folder.path().join("PLAN.md")).unwrap();
+        assert!(text.contains("- [ ] **1. Port the plugin**"), "{text}");
+        call("2", "skip").unwrap();
+        assert_eq!(status("2"), v2db::Status::Dropped);
+        assert!(call("1", "sideways").is_err());
+        assert!(
+            m.plan_run(
+                "plan_run_v2_step",
+                &json!({"projectId": p.id, "file": "OTHER.md", "number": "1", "act": "again"}),
+                &no_stream,
+            )
+            .unwrap_err()
+            .contains("not a v2 plan")
+        );
+    }
 
     #[test]
     fn with_runner_v2_on_a_plan_run_goes_to_v2_once_imported_and_its_copy_waits_for_the_owner() {

@@ -133,6 +133,10 @@
    * project's plan): the list shows the plan as it is there, and step edits wait until the copy is applied or thrown away.
    */
   let copyOf = $state<{ copy: string; copyId: string } | null>(null);
+  /** The plan is run by runner v2: its rows are the truth and the file is their view, so the status dot only shows the
+   * status; a step set aside is tried again or skipped through the run (F27, b8 2026-12-10). */
+  let v2 = $state(false);
+  let v2File = "";
   let hash = $state("");
   let error = $state("");
   let filter = $state<"all" | "open" | "done">("all");
@@ -224,6 +228,7 @@
 
   /** The status dot: next status. Marking a step done by hand asks first (a stray click must not skip work). */
   async function cycleStatus(step: Step) {
+    if (v2) return;
     const next = nextStatus(step.status);
     if (
       next === "x" &&
@@ -268,6 +273,18 @@
       return;
     }
     try {
+      // A plan becomes v2 when a run imports it and stays so: asked again only until it is.
+      if (!v2 || v2File !== file) {
+        const asked = file;
+        const is = await api.planRun
+          .v2Screen(project.id, asked)
+          .then((r) => r.plan)
+          .catch(() => false);
+        if (asked === file) {
+          v2 = is;
+          v2File = asked;
+        }
+      }
       const c = await api.planRun.copyNext(project.id, file).catch(() => null);
       if (c?.plan) {
         copyOf = { copy: c.copy, copyId: c.copyId };
@@ -307,6 +324,23 @@
    * moved steps since (there is no file watcher). Tries twice in case the file changes between reading and writing;
    * returns whether the edit was saved. A failure stays on screen and the list shows the file as it is.
    */
+  let ownerBusy = $state(false);
+
+  /** The owner's Try again / Skip on a v2 step: the run's rows change and the file is written again from them. */
+  async function ownerStep(step: Step, act: "again" | "skip") {
+    if (!step.number || ownerBusy) return;
+    ownerBusy = true;
+    try {
+      await api.planRun.v2Step(project.id, file, step.number, act);
+      error = "";
+    } catch (e) {
+      error = `Not changed: ${errorText(e)}`;
+    } finally {
+      ownerBusy = false;
+    }
+    await load();
+  }
+
   async function applyToStep(step: Step, edit: (current: string, line: number, title: string) => string) {
     if (copyOf) {
       error = "The run works on a copy of this project: change the plan once its work is applied or thrown away.";
@@ -706,9 +740,12 @@
                       // A step chat working outside a run: one of this plan's sessions for this very step, by the
                       // run record's session ids (a title like "Step 4:" also fits other plans' step 4).
                       (!thisRunning && stepChatWorking(step))}
+                    class:fixed={v2}
                     title="{openOf(step).length
                       ? `Done, with things open: ${openOf(step).join('; ')}`
-                      : STATUS_LABELS[step.status]} (click to change)"
+                      : STATUS_LABELS[step.status]}{v2
+                      ? " (set by the plan run: a step set aside has Try again and Skip, anything else goes through the plan's chat)"
+                      : ' (click to change)'}"
                     aria-label="Status: {STATUS_LABELS[step.status]}"
                     onclick={() => cycleStatus(step)}
                   ></button>
@@ -742,6 +779,22 @@
                     >
                       {step.title}
                     </button>
+                  {/if}
+                  {#if v2 && step.status === "!" && step.number}
+                    <button
+                      type="button"
+                      class="owner-act primary"
+                      disabled={ownerBusy}
+                      title="Open this step again: the next run works on it"
+                      onclick={() => ownerStep(step, "again")}>Try again</button
+                    >
+                    <button
+                      type="button"
+                      class="owner-act"
+                      disabled={ownerBusy}
+                      title="Leave this step: the run does not work on it, and the steps that need it wait"
+                      onclick={() => ownerStep(step, "skip")}>Skip this step</button
+                    >
                   {/if}
                   {#if info}
                     <span
@@ -891,6 +944,33 @@
   }
 
   .run-btn:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  /* A v2 plan's status dot only shows the status (the run sets it). */
+  .status.fixed {
+    cursor: default;
+  }
+
+  .owner-act {
+    flex: none;
+    padding: 1px 8px;
+    border: 1px solid var(--qx-border);
+    border-radius: 4px;
+    background: transparent;
+    color: var(--qx-text-secondary);
+    font-size: 11px;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .owner-act.primary {
+    border-color: var(--qx-accent);
+    color: var(--qx-accent);
+  }
+
+  .owner-act:disabled {
     opacity: 0.5;
     cursor: default;
   }

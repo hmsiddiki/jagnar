@@ -1,0 +1,173 @@
+//! The owner's own word on one step of a v2 plan, from the Plan view: "Try again" for a step set aside, "Skip this
+//! step" for one he leaves. The plan's rows are the truth, so this changes the row and says so in the timeline; the
+//! file is written again from the rows. A step that waits for his answer in the Inbox is answered there, and a step at
+//! work is not touched (b8 2026-12-10, F27: a step the import took as set aside could not be tried again, and the
+//! status dot only edited the file, which the run does not read).
+
+use super::db::{self, Res, Status};
+use crate::store::Db;
+use serde_json::json;
+use std::path::Path;
+
+/// What the owner asked for a step.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Act {
+    /// A step set aside (or skipped before) is open again; the next run works on it.
+    Again,
+    /// The step is left: the run does not work on it, and the steps that need it wait.
+    Skip,
+}
+
+impl Act {
+    pub fn parse(s: &str) -> Option<Act> {
+        match s {
+            "again" => Some(Act::Again),
+            "skip" => Some(Act::Skip),
+            _ => None,
+        }
+    }
+}
+
+/// The event the timeline gets.
+pub const EVENT: &str = "owner_step";
+
+/// Applies the owner's act to step `number` and writes the plan file at `path` again. Ok: the line for the window;
+/// Err: why nothing was changed, in plain words.
+pub fn apply(db: &Db, plan_id: i64, number: &str, act: Act, path: &Path) -> Result<String, String> {
+    let e = |x: rusqlite::Error| x.to_string();
+    let steps = db::steps(db, plan_id).map_err(e)?;
+    let step = steps
+        .iter()
+        .find(|s| s.number == number)
+        .ok_or_else(|| format!("Step {number} is not in this plan."))?;
+    if step.status == Status::Working {
+        return Err(format!(
+            "Step {number} is at work now: tell its chat instead."
+        ));
+    }
+    if db::blockers_open(db, plan_id)
+        .map_err(e)?
+        .iter()
+        .any(|b| b.step_id == Some(step.id))
+    {
+        return Err(format!(
+            "Step {number} waits for your answer in the Inbox: answer it there."
+        ));
+    }
+    let (to, said) = match (act, step.status) {
+        (Act::Again, Status::SetAside | Status::Dropped) => (
+            Status::Open,
+            format!("You let step {number} try again: the next run works on it."),
+        ),
+        (Act::Again, Status::Open) => return Ok(format!("Step {number} is open already.")),
+        (Act::Skip, Status::Open | Status::SetAside) => (
+            Status::Dropped,
+            format!(
+                "You skipped step {number}: the run leaves it, and the steps that need it wait."
+            ),
+        ),
+        (Act::Skip, Status::Dropped) => return Ok(format!("Step {number} is skipped already.")),
+        (_, Status::Done) => return Err(format!("Step {number} is done.")),
+        (_, Status::Working) => unreachable!(),
+    };
+    change(db, plan_id, step.id, to, &said, act).map_err(e)?;
+    super::view::write(db, plan_id, path, None).map_err(e)?;
+    Ok(said)
+}
+
+fn change(db: &Db, plan_id: i64, step_id: i64, to: Status, said: &str, act: Act) -> Res<()> {
+    db::step_set_status(db, step_id, to)?;
+    db::timeline_add(
+        db,
+        plan_id,
+        None,
+        Some(step_id),
+        "owner",
+        EVENT,
+        said,
+        &json!({"act": if act == Act::Again { "again" } else { "skip" }, "status": to.as_str()}),
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plan::v2::import::import_v1;
+
+    const PLAN: &str = "# Auth\n\n## A. Accounts\n\n- [!] **1. Port the plugin**\n- [ ] **2. Settings page**\n  - Needs: 1\n- [x] **3. Old work**\n";
+
+    fn world() -> (tempfile::TempDir, Db, i64, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("PLAN.md");
+        std::fs::write(&path, PLAN).unwrap();
+        let db = Db::open_in_memory().unwrap();
+        let plan = import_v1(&db, "p1", "PLAN.md", PLAN, None).unwrap().id;
+        super::super::view::write(&db, plan, &path, None).unwrap();
+        (dir, db, plan, path)
+    }
+
+    fn status(db: &Db, plan: i64, n: &str) -> Status {
+        db::steps(db, plan)
+            .unwrap()
+            .into_iter()
+            .find(|s| s.number == n)
+            .unwrap()
+            .status
+    }
+
+    #[test]
+    fn f27_a_step_the_import_set_aside_can_be_tried_again_and_the_file_follows_the_row() {
+        let (_d, db, plan, path) = world();
+        assert_eq!(status(&db, plan, "1"), Status::SetAside);
+        let said = apply(&db, plan, "1", Act::Again, &path).unwrap();
+        assert!(said.contains("try again"), "{said}");
+        assert_eq!(status(&db, plan, "1"), Status::Open);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("- [ ] **1. Port the plugin**"), "{text}");
+        let t = db::timeline(&db, plan, 0).unwrap();
+        assert!(
+            t.iter().any(|l| l.event == EVENT && l.actor == "owner"),
+            "{t:?}"
+        );
+        // No outside edit is noted: the owner's act went through the rows.
+        assert!(!t.iter().any(|l| l.event == "outside_edit"), "{t:?}");
+    }
+
+    #[test]
+    fn a_skipped_step_is_dropped_and_can_be_tried_again() {
+        let (_d, db, plan, path) = world();
+        apply(&db, plan, "2", Act::Skip, &path).unwrap();
+        assert_eq!(status(&db, plan, "2"), Status::Dropped);
+        apply(&db, plan, "2", Act::Again, &path).unwrap();
+        assert_eq!(status(&db, plan, "2"), Status::Open);
+    }
+
+    #[test]
+    fn a_done_step_a_missing_one_and_one_at_work_are_not_touched() {
+        let (_d, db, plan, path) = world();
+        assert!(
+            apply(&db, plan, "3", Act::Again, &path)
+                .unwrap_err()
+                .contains("done")
+        );
+        assert!(
+            apply(&db, plan, "9", Act::Skip, &path)
+                .unwrap_err()
+                .contains("not in this plan")
+        );
+        let id = db::steps(&db, plan)
+            .unwrap()
+            .into_iter()
+            .find(|s| s.number == "2")
+            .unwrap()
+            .id;
+        db::step_set_status(&db, id, Status::Working).unwrap();
+        assert!(
+            apply(&db, plan, "2", Act::Skip, &path)
+                .unwrap_err()
+                .contains("at work")
+        );
+        assert_eq!(status(&db, plan, "2"), Status::Working);
+    }
+}

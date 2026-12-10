@@ -930,6 +930,10 @@ export const api = {
     /** Takes back a remembered owner decision (the owner confirmed it on the run screen). */
     v2Forget: (projectId: string, file: string, id: number) =>
       invoke<{ takenBack: string }>("plan_run_v2_forget", { projectId, file, id }),
+    /** The owner's own word on a step of a v2 plan: "again" opens a step set aside, "skip" leaves one. The run's rows
+     * change and the plan file is written again from them. */
+    v2Step: (projectId: string, file: string, number: string, act: "again" | "skip") =>
+      invoke<{ said: string }>("plan_run_v2_step", { projectId, file, number, act }),
     /** The owner overturns a question the plan's judge settled alone (`entry`) with their own words; a step at work
      * hears it at once (`told`). */
     v2Overturn: (projectId: string, file: string, entry: number, words: string) =>
