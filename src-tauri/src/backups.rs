@@ -142,7 +142,8 @@ pub fn default_dir(test_build: bool) -> PathBuf {
 /// own name, so a master on the same computer as a desktop app never lists or prunes the desktop's backups.
 /// Windows and macOS: Documents/"Jagnar master backups", where people look there. Linux and other systems, usually a
 /// server without a desktop: ~/jagnar-backups, in sight in the home folder and easy to copy off the machine (rsync,
-/// scp), with no Documents folder made on a server. Decided by the system only, so the default never moves.
+/// scp), with no Documents folder made on a server. On Windows, Jagnar installed on another drive than the user's
+/// folder puts them on that drive's top (see `documents`).
 pub fn master_default_dir(test_build: bool) -> PathBuf {
     master_default_for(cfg!(any(windows, target_os = "macos")), test_build)
 }
@@ -162,8 +163,28 @@ fn home() -> PathBuf {
         .unwrap_or_else(std::env::temp_dir)
 }
 
+/// Where the default backups folders go: the user's Documents, except on Windows when Jagnar is installed on another
+/// drive than the user's own folder: then on that drive's top ("D:\\Jagnar backups"). Installing away from C: shows the
+/// owner wants no big files there (owner, 2026-12-11).
 fn documents(name: &str) -> PathBuf {
-    home().join("Documents").join(name)
+    let exe = std::env::current_exe().ok();
+    backups_base(&home(), exe.as_deref(), cfg!(windows)).join(name)
+}
+
+fn backups_base(home: &Path, exe: Option<&Path>, windows: bool) -> PathBuf {
+    let drive = |p: &Path| {
+        let t = p.to_string_lossy();
+        let b = t.as_bytes();
+        (b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic())
+            .then(|| b[0].to_ascii_uppercase() as char)
+    };
+    if windows
+        && let Some(d) = exe.and_then(drive)
+        && drive(home) != Some(d)
+    {
+        return PathBuf::from(format!("{d}:\\"));
+    }
+    home.join("Documents")
 }
 
 pub fn read_config(data: &Path) -> Config {
@@ -900,6 +921,34 @@ mod tests {
         .unwrap();
         assert!(run_due(&data, None, None, false).is_err());
         assert!(read_config(&data).last_error.is_some());
+    }
+
+    #[test]
+    fn on_windows_the_backups_follow_the_drive_jagnar_is_installed_on() {
+        let home = Path::new(r"C:\Users\Neel");
+        assert_eq!(
+            backups_base(home, Some(Path::new(r"D:\jagnar\jagnar.exe")), true),
+            PathBuf::from(r"D:\")
+        );
+        assert_eq!(
+            backups_base(
+                home,
+                Some(Path::new(r"c:\Program Files\Jagnar\jagnar.exe")),
+                true
+            ),
+            home.join("Documents"),
+            "installed on the user's own drive: Documents"
+        );
+        assert_eq!(backups_base(home, None, true), home.join("Documents"));
+        let mac = Path::new("/Users/neel");
+        assert_eq!(
+            backups_base(
+                mac,
+                Some(Path::new("/Applications/Jagnar.app/Contents/MacOS/jagnar")),
+                false
+            ),
+            mac.join("Documents")
+        );
     }
 
     #[test]
