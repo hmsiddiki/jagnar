@@ -108,7 +108,7 @@
 - **F30 (fixed)**: runner v2 ignored the steps range, "only one step" and the start line: b8 with "1-2" went on to
   steps 4 and 5 (stopped by hand). The run now works only on the chosen steps (a sub-step goes with its parent), a step
   that is not found runs nothing, and a run that did its chosen steps ends with the steps left for a later run named.
-- **F31 (fixed)**: the red proof links the project's `target/` into its temp copy, so the old code it builds there
+- **F31 (fixed, 228c220)**: the red proof links the project's `target/` into its temp copy, so the old code it builds there
   lands in the shared Rust build cache, and the project's next build can take it. b3 on the Mac and on Zorin (lanes
   baseline, f919c34): after step 1's red proof, step 2's `cargo test` failed with "cannot find function `count` in
   crate `wordfreq`" although `src/lib.rs` had it (Mac: a send-back, the agent ran `cargo clean` and found nothing to
