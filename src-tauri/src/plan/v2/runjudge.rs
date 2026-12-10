@@ -27,6 +27,10 @@ use std::path::PathBuf;
 
 /// The newest log entries a new session reads in full (older ones are in the log file).
 pub const LOG_TAIL: usize = 40;
+/// The decisions the judge's index keeps (the newest; older ones are in the log file), so its size stays flat.
+const INDEX_DECISIONS: usize = 25;
+/// The open steps and lane-order lines the judge's index keeps.
+const INDEX_LINES: usize = 30;
 /// The most characters of one log entry in a prompt.
 const ENTRY_CHARS: usize = 1500;
 
@@ -293,6 +297,8 @@ pub struct Record {
     pub ways: String,
     /// The last log entry this session knows of.
     pub told_upto: i64,
+    /// The last log entry the judge's index (`index.md`) covers (lanes plan step 9).
+    pub index_upto: i64,
 }
 
 /// The model of the plan's judge as last known outside a run (the Inbox, step 49b): its record's, else the one the
@@ -320,7 +326,7 @@ pub fn record(db: &Db, plan_id: i64) -> Res<Record> {
     let c = db.conn();
     let r = c
         .query_row(
-            "SELECT session_id, model, cases, session_cost, understanding, ways, told_upto FROM v2_judge
+            "SELECT session_id, model, cases, session_cost, understanding, ways, told_upto, index_upto FROM v2_judge
              WHERE plan_id = ?1",
             params![plan_id],
             |r| {
@@ -333,6 +339,7 @@ pub fn record(db: &Db, plan_id: i64) -> Res<Record> {
                     understanding: r.get(4)?,
                     ways: r.get(5)?,
                     told_upto: r.get(6)?,
+                    index_upto: r.get(7)?,
                 })
             },
         )
@@ -346,10 +353,10 @@ pub fn record(db: &Db, plan_id: i64) -> Res<Record> {
 fn save(db: &Db, r: &Record) -> Res<()> {
     db.conn().execute(
         "INSERT INTO v2_judge (plan_id, session_id, model, cases, session_cost, understanding, ways, told_upto,
-             updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             index_upto, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
          ON CONFLICT(plan_id) DO UPDATE SET session_id = ?2, model = ?3, cases = ?4, session_cost = ?5,
-             understanding = ?6, ways = ?7, told_upto = ?8, updated_at = ?9",
+             understanding = ?6, ways = ?7, told_upto = ?8, index_upto = ?9, updated_at = ?10",
         params![
             r.plan_id,
             r.session_id,
@@ -359,6 +366,7 @@ fn save(db: &Db, r: &Record) -> Res<()> {
             r.understanding,
             r.ways,
             r.told_upto,
+            r.index_upto,
             now()
         ],
     )?;
@@ -1451,13 +1459,7 @@ impl Judge<'_> {
                 p.push_str(FREE_NOTE);
             }
             p.push_str("\n\nYOUR RECORD (you may be a new session of the same judge: this is everything so far)\n\n");
-            p.push_str(&rec.understanding);
-            p.push_str("\nHow the owner decides:\n");
-            p.push_str(if rec.ways.is_empty() {
-                "(nothing yet)\n"
-            } else {
-                &rec.ways
-            });
+            p.push_str(&understanding_and_ways(&rec.understanding, &rec.ways));
             let memory = memory_part(self.db, self.plan_id)?;
             if !memory.is_empty() {
                 p.push_str(
@@ -1474,28 +1476,34 @@ impl Judge<'_> {
                 );
                 p.push_str(&known);
             }
-            let skip = entries.len().saturating_sub(LOG_TAIL);
-            p.push_str("\nYour log, the newest entries:\n");
-            if entries.is_empty() {
-                p.push_str("(empty: this is the plan's first question)\n");
+            // A restart reads the judge's index (rewritten at each answer) and only the log since it was written.
+            p.push_str("\nYOUR INDEX, rewritten at each of your answers:\n\n");
+            p.push_str(&decisions_and_cases(self.db, self.plan_id)?);
+            let since: Vec<&Entry> = entries.iter().filter(|x| x.id > rec.index_upto).collect();
+            let skip = since.len().saturating_sub(LOG_TAIL);
+            p.push_str(&format!(
+                "\nYour log since the index was written (after #{}):\n",
+                rec.index_upto
+            ));
+            if since.is_empty() {
+                p.push_str(if entries.is_empty() {
+                    "(empty: this is the plan's first question)\n"
+                } else {
+                    "(nothing: the index is up to date)\n"
+                });
             }
             if skip > 0 {
-                p.push_str(&format!("({skip} older entries"));
-                match &self.log_file {
-                    Some(f) => p.push_str(&format!(
-                        " are in {}; read it for anything older)\n",
-                        f.display()
-                    )),
-                    None => p.push_str(" left out)\n"),
-                }
+                p.push_str(&format!("({skip} older entries left out)\n"));
             }
-            for x in entries.iter().skip(skip) {
+            for x in since.iter().skip(skip) {
                 p.push_str(&format!("{}\n", x.line(&steps)));
             }
-            if skip == 0
-                && let Some(f) = &self.log_file
-            {
-                p.push_str(&format!("(the whole log is also in {})\n", f.display()));
+            if let Some(f) = &self.log_file {
+                p.push_str(&format!(
+                    "(the whole log is in {}, the index in {}; read them for anything older)\n",
+                    f.display(),
+                    index_file(f).display()
+                ));
             }
             p.push_str("END OF YOUR RECORD\n\n");
         } else {
@@ -1596,7 +1604,8 @@ impl Judge<'_> {
         Ok((end.session_id, text, end.cost_usd))
     }
 
-    /// The plain-text copy of the whole log (best effort: the database is the record).
+    /// The plain-text copy of the whole log and the judge's index beside it (best effort: the database is the
+    /// record). The index covers the log up to its newest entry, which is kept in the record.
     fn write_log_file(&self) {
         let Some(f) = &self.log_file else { return };
         let (Ok(steps), Ok(entries)) =
@@ -1612,7 +1621,96 @@ impl Judge<'_> {
             let _ = std::fs::create_dir_all(dir);
         }
         let _ = std::fs::write(f, text);
+        let upto = entries.last().map(|x| x.id).unwrap_or(0);
+        let _ = self.db.conn().execute(
+            "UPDATE v2_judge SET index_upto = ?2 WHERE plan_id = ?1",
+            params![self.plan_id, upto],
+        );
+        if let (Ok(u), Ok(w), Ok(rest)) = (
+            understanding(self.db, self.plan_id),
+            ways(self.db, self.plan_id),
+            decisions_and_cases(self.db, self.plan_id),
+        ) {
+            let _ = std::fs::write(
+                index_file(f),
+                format!(
+                    "# The judge's index\n\nWritten by the runner after each answer of the plan's judge; read-only. \
+                     It covers the log up to #{upto}; the whole log is log.txt beside it.\n\n{}{rest}",
+                    understanding_and_ways(&u, &w)
+                ),
+            );
+        }
     }
+}
+
+/// Where the judge's index sits: beside its log file.
+pub fn index_file(log_file: &std::path::Path) -> PathBuf {
+    log_file.with_file_name("index.md")
+}
+
+fn understanding_and_ways(understanding: &str, ways: &str) -> String {
+    format!(
+        "{understanding}\nHow the owner decides:\n{}",
+        if ways.is_empty() {
+            "(nothing yet)\n"
+        } else {
+            ways
+        }
+    )
+}
+
+/// The decisions with their reasons (the newest ones), the open cases and the lane order, as the judge's index
+/// shows them. Its size is bounded, so a long plan does not grow a long restart.
+fn decisions_and_cases(db: &Db, plan_id: i64) -> Res<String> {
+    use super::db::Status;
+    let steps = db::steps(db, plan_id)?;
+    let decided: Vec<String> = log(db, plan_id)?
+        .iter()
+        .filter(|x| match x.kind.as_str() {
+            "question" => matches!(x.verdict.as_str(), "decided" | "send_back"),
+            "owner" | "plan_change" => true,
+            _ => false,
+        })
+        .map(|x| {
+            let mut l = x.line(&steps);
+            if let Some(w) = x.data["why"].as_str().filter(|w| !l.contains(w)) {
+                l.push_str(&format!(" (because {w})"));
+            }
+            l
+        })
+        .collect();
+    let mut out = String::from("\nDecisions, with their reasons:\n");
+    if decided.is_empty() {
+        out.push_str("(none yet)\n");
+    }
+    let skip = decided.len().saturating_sub(INDEX_DECISIONS);
+    if skip > 0 {
+        out.push_str(&format!("({skip} older ones are in the log)\n"));
+    }
+    for l in decided.iter().skip(skip) {
+        out.push_str(&format!("{l}\n"));
+    }
+    out.push_str("\nOpen cases (steps not done yet):\n");
+    let open: Vec<String> = steps
+        .iter()
+        .filter(|s| !s.archived && !matches!(s.status, Status::Done | Status::Dropped))
+        .map(|s| format!("- {}. {} [{}]", s.number, s.title, s.status.as_str()))
+        .collect();
+    if open.is_empty() {
+        out.push_str("(none)\n");
+    }
+    for l in open.iter().take(INDEX_LINES) {
+        out.push_str(&format!("{l}\n"));
+    }
+    if open.len() > INDEX_LINES {
+        out.push_str(&format!("(and {} more)\n", open.len() - INDEX_LINES));
+    }
+    out.push_str("\nLane order (which open steps may not run side by side):\n");
+    let lanes = super::index::get(db, plan_id, "lanes", "").unwrap_or_default();
+    for l in lanes.lines().skip(1).take(INDEX_LINES) {
+        out.push_str(&format!("{l}\n"));
+    }
+    Ok(out)
 }
 
 /// Lanes plan step 8: the judge orders the plan's open steps for lanes, from their Needs and the files each touches

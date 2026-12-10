@@ -284,6 +284,59 @@ fn a_lost_session_is_rebuilt_from_the_record_and_the_log_file() {
     assert!(file.contains("still done?"));
 }
 
+/// Lanes plan step 9: a restart reads the judge's index and the log since it was written; what was decided before
+/// the restart is still known.
+#[test]
+fn a_restart_rebuilds_from_the_index_and_the_log_since_it() {
+    let w = world();
+    let one = step(&w, "1");
+    let j = judge(&w, "m-big");
+    j.ask(Some("run-1"), Some(&one), "step_done", "is step 1 done?", "")
+        .unwrap();
+    note(&w.db, w.plan, Some("run-1"), None, "event", "the owner paused the run").unwrap();
+    let index = std::fs::read_to_string(w.root.join(".jagnar/index.md")).unwrap();
+    assert!(index.contains("is step 1 done?") && index.contains("the check passed"), "{index}");
+    let mut rec = record(&w.db, w.plan).unwrap();
+    assert!(rec.index_upto > 0);
+    rec.session_id.clear();
+    save(&w.db, &rec).unwrap();
+    j.ask(Some("run-2"), Some(&one), "step_done", "still done?", "")
+        .unwrap();
+    let reqs = w.env.requests();
+    let p = &reqs[1].prompt;
+    assert_eq!(reqs[1].session_id, None);
+    assert!(p.contains("YOUR INDEX"), "{p}");
+    assert!(p.contains("is step 1 done?") && p.contains("the check passed"), "decision known: {p}");
+    let since = p.split("Your log since the index was written").nth(1).unwrap();
+    assert!(since.contains("the owner paused the run"), "{p}");
+    assert!(
+        !since.split("QUESTION").next().unwrap().contains("is step 1 done?"),
+        "entries the index covers are not repeated: {p}"
+    );
+    assert!(p.contains("index.md"), "{p}");
+    assert!(std::fs::read_to_string(w.root.join(".jagnar/judge-log.txt")).unwrap().contains("still done?"));
+}
+
+/// Lanes plan step 9: over many steps the start of a fresh session stays flat.
+#[test]
+fn the_start_of_a_fresh_session_stays_flat_over_40_fake_steps() {
+    let w = world();
+    let one = step(&w, "1");
+    let j = judge(&w, "m-big");
+    let mut sizes = Vec::new();
+    for i in 10..50 {
+        let mut rec = record(&w.db, w.plan).unwrap();
+        rec.session_id.clear();
+        save(&w.db, &rec).unwrap();
+        j.ask(Some("run-1"), Some(&one), "step_done", &format!("is step {i} done?"), "")
+            .unwrap();
+        sizes.push(w.env.requests().last().unwrap().prompt.len());
+    }
+    let (early, late) = (sizes[30], sizes[39]);
+    assert!(late.abs_diff(early) < 100, "{early} vs {late}");
+    assert!(sizes[39] < sizes[0] * 3, "{sizes:?}");
+}
+
 /// Step 52b: an answer the judge's resumed session gives that cannot be read rebuilds the session at once: the same
 /// judge (one record for the plan), a new session that reads the record and everything logged since, the same
 /// question again.

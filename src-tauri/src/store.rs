@@ -831,6 +831,27 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              COMMIT;",
         )?;
     }
+    if version < 33 {
+        // The last log entry the judge's index covers (PLAN-RUNNER-LANES step 9).
+        let has: bool = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('v2_judge') WHERE name = 'index_upto'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| n > 0)?;
+        let col = if has {
+            ""
+        } else {
+            "ALTER TABLE v2_judge ADD COLUMN index_upto INTEGER NOT NULL DEFAULT 0;"
+        };
+        conn.execute_batch(&format!(
+            "BEGIN;
+             {col}
+             PRAGMA user_version = 33;
+             COMMIT;"
+        ))?;
+    }
     Ok(())
 }
 
@@ -853,7 +874,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 32);
+        assert_eq!(version, 33);
         migrate(&conn).unwrap();
         let tables: i64 = conn
             .query_row(
@@ -888,7 +909,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 32);
+        assert_eq!(version, 33);
         let row: (String, f64, String, i64, i64, i64, f64, i64) = conn
             .query_row(
                 "SELECT approach, cost, outcome, input_tokens, output_tokens, cache_read_tokens, seconds, start_tokens

@@ -1047,7 +1047,9 @@ impl<'a> Runner<'a> {
             plan_id: self.plan_id,
             model: self.judge_model(),
             root: self.cfg.root.clone(),
-            log_file: Some(dir.join("judge").join(format!("plan-{}.log", self.plan_id))),
+            log_file: Some(dir.join("judge")
+                    .join(format!("plan-{}", self.plan_id))
+                    .join("log.txt")),
         }
     }
 
