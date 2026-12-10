@@ -307,6 +307,8 @@ fn first_prompt(step: &Step, plan_file: &str) -> String {
 
 /// A step verdict's stage when the run was paused or stopped while it waited for the judge (no verdict came).
 const VERDICT_CUT: &str = "cut";
+/// Lanes plan step 5: the outcome of the step's turn after which its pieces ran in sessions of their own.
+const PIECES_OUTCOME: &str = "pieces";
 
 fn fix_prompt(step: &Step, v: &Verdict) -> String {
     let answer = if v.stage == Some("judge") {
@@ -468,6 +470,10 @@ pub struct Runner<'a> {
     note_only: bool,
     /// Step 67: the model the owner picked in the chat while the step ran; the step's next turn takes it.
     owner_model: Option<String>,
+    /// Lanes plan step 5: the piece whose fresh session the turn being run is, with the step's count of pieces.
+    piece: Option<(super::pieces::Piece, usize)>,
+    /// Lanes plan step 5: the run reached its budget between two pieces of a step (what the owner reads).
+    budget_stop: Option<String>,
 }
 
 /// The step's latest turn, for the note a Pause or a Stop asks for (`ask_note`).
@@ -528,6 +534,8 @@ impl<'a> Runner<'a> {
             note: NoteState::default(),
             note_only: false,
             owner_model: None,
+            piece: None,
+            budget_stop: None,
         })
     }
 
@@ -686,7 +694,11 @@ impl<'a> Runner<'a> {
                 let worked = self.work(&step, forward)?;
                 match worked {
                     Worked::Stopped => {
-                        ended = Some(("stopped", "Stopped by you.".into()));
+                        let why = self
+                            .budget_stop
+                            .take()
+                            .unwrap_or_else(|| "Stopped by you.".into());
+                        ended = Some(("stopped", why));
                         break 'passes;
                     }
                     Worked::Paused => {
@@ -1823,6 +1835,20 @@ impl<'a> Runner<'a> {
             if session.is_some() && self.controls.pausing() {
                 return self.paused_in(step, forward);
             }
+            // Lanes plan step 5: the step was split and a piece is ready (its turn just ended so, or a Stop or a Pause
+            // cut the pieces in an earlier run): the pieces run in sessions of their own, then this session goes on
+            // with their reports.
+            if super::pieces::due(&super::pieces::of_step(&self.db, step.id)?) {
+                let back = match self.run_pieces(step, &model, forward)? {
+                    Ok(back) => back,
+                    Err(worked) => return Ok(worked),
+                };
+                prompt = if prompt.trim().is_empty() {
+                    back
+                } else {
+                    format!("{prompt}\n\n{back}")
+                };
+            }
             let checks_before = self.checks_passing(step)?;
             let attempt = db::attempt_start(
                 &self.db,
@@ -2031,6 +2057,14 @@ impl<'a> Runner<'a> {
             if let Some(a) = loopguard::named(&events) {
                 approach = a;
                 db::attempt_set_approach(&self.db, attempt.id, &approach)?;
+            }
+            // Lanes plan step 5: the turn split the step into pieces (or left some not run): they run before the step
+            // goes on (at the top of the loop), and this session then hears their reports. Nothing is checked yet.
+            if handing.is_none() && super::pieces::due(&super::pieces::of_step(&self.db, step.id)?) {
+                let passing = self.checks_passing(step)?;
+                db::attempt_finish(&self.db, attempt.id, PIECES_OUTCOME, passing, "", cost)?;
+                (prompt, ready_asked) = (String::new(), false);
+                continue;
             }
 
             let (turn_changes, after) = match self.changes_since(&before_turn) {
@@ -2638,7 +2672,7 @@ impl<'a> Runner<'a> {
     /// ended the run before its next round (found live in step 62): what it was and its session, None for any other
     /// end.
     fn cut_try(&self, step: &Step) -> Res<Option<(&'static str, String)>> {
-        let Some(last) = db::attempts(&self.db, step.id)?.into_iter().last() else {
+        let Some(last) = db::own_attempts(&self.db, step.id)?.into_iter().last() else {
             return Ok(None);
         };
         let why = match last.outcome.as_str() {
@@ -2648,6 +2682,12 @@ impl<'a> Runner<'a> {
             "not_yet" => match self.last_step_end(step)?.as_deref() {
                 Some("step_paused") => "was paused after its checks failed",
                 Some("step_stopped") => "was stopped after its checks failed",
+                _ => return Ok(None),
+            },
+            // Lanes plan step 5: cut while the step's pieces ran in sessions of their own.
+            PIECES_OUTCOME => match self.last_step_end(step)?.as_deref() {
+                Some("step_paused") => "was paused while its pieces ran",
+                Some("step_stopped") => "was stopped while its pieces ran",
                 _ => return Ok(None),
             },
             _ => return Ok(None),
@@ -2811,6 +2851,169 @@ impl<'a> Runner<'a> {
             json!({}),
         )?;
         Ok(Worked::Stopped)
+    }
+
+    /// Lanes plan step 5: runs the step's pieces that are ready, one at a time (needs first, then in number order), each
+    /// in a fresh session of its own with the piece's model (its suggested one, else the step's) and its short brief
+    /// (`pieces::brief`), not the step's packet. Each turn is an attempt of the step marked with the piece, so its cost
+    /// and tokens count toward the step and the run's budget. Stop, Pause and the budget are checked before each piece;
+    /// a piece cut by one stays unfinished and runs again when the run goes on. Answers the message the step's own
+    /// session goes on with (every report, or the failed piece and why), or how the step ended.
+    fn run_pieces(
+        &mut self,
+        step: &Step,
+        step_model: &str,
+        forward: &mut dyn FnMut(&AgentEvent),
+    ) -> Res<Result<String, Worked>> {
+        use super::pieces as pc;
+        // The step's own session is idle while its pieces run: a Stop or a Pause asks it for no note (the pieces' state
+        // is the runner's record).
+        self.note.asked = true;
+        loop {
+            let all = pc::of_step(&self.db, step.id)?;
+            let Some(p) = pc::next(&all).cloned() else {
+                return Ok(Ok(pc::reports_prompt(step, &all)));
+            };
+            if self.stop_asked() {
+                return Ok(Err(self.stopped_in(step, forward)?));
+            }
+            if self.controls.pausing() {
+                return Ok(Err(self.paused_in(step, forward)?));
+            }
+            if self.cfg.budget_usd > 0.0 {
+                let spent = self.run_cost()?;
+                if spent >= self.cfg.budget_usd {
+                    let m = format!(
+                        "The run reached its budget of ${:.2} (spent ${spent:.2}) before piece {} of step {}. Raise the budget and resume to go on.",
+                        self.cfg.budget_usd, p.number, step.number
+                    );
+                    self.line(
+                        Some(step.id),
+                        "budget_reached",
+                        &m,
+                        json!({"budget_usd": self.cfg.budget_usd, "spent_usd": spent, "piece": p.number}),
+                    )?;
+                    self.report.budget_reached = Some(self.cfg.budget_usd);
+                    db::step_set_status(&self.db, step.id, Status::Open)?;
+                    self.line(
+                        Some(step.id),
+                        "step_stopped",
+                        &format!("step {}: the run reached its budget between its pieces", step.number),
+                        json!({"budget": true}),
+                    )?;
+                    self.budget_stop = Some(m);
+                    return Ok(Err(Worked::Stopped));
+                }
+            }
+            let model = if p.model.trim().is_empty() {
+                step_model.to_string()
+            } else {
+                p.model.trim().to_string()
+            };
+            let label = pc::label(&step.number, &p, all.len());
+            let brief = pc::brief(&self.db, step, &p, &all)?;
+            pc::set_state(&self.db, step.id, p.number, pc::RUNNING, &p.report)?;
+            self.line(
+                Some(step.id),
+                pc::STARTED_EVENT,
+                &format!("{label} ({model})"),
+                json!({"piece": p.number, "model": model, "count": all.len(), "again": p.state == pc::RUNNING}),
+            )?;
+            let checks_before = self.checks_passing(step)?;
+            let attempt = db::attempt_start_piece(
+                &self.db,
+                step.id,
+                &self.cfg.run_id,
+                &model,
+                p.number,
+                checks_before,
+            )?;
+            let mark = db::timeline(&self.db, self.plan_id, 0)?
+                .last()
+                .map_or(0, |e| e.id);
+            let mode = self.cfg.mode.clone();
+            self.piece = Some((p.clone(), all.len()));
+            let r = self.one_turn(step, None, &brief, &model, false, &mode, forward);
+            self.piece = None;
+            let (t, _) = r?;
+            let sid = t.session_id.clone().unwrap_or_default();
+            db::attempt_set_session(&self.db, attempt.id, &sid)?;
+            let cost = t.last.as_ref().map_or(0.0, |e| e.cost_usd).max(0.0)
+                + std::mem::take(&mut self.audit_cost);
+            if let Some(e) = &t.last {
+                let mut turn_use = session_use(e);
+                if !sid.is_empty() {
+                    turn_use.start_tokens =
+                        crate::plan::guidance::start_size(&self.env.session_lines(&sid)) as i64;
+                }
+                db::attempt_set_usage(&self.db, attempt.id, &turn_use)?;
+            }
+            // A piece's session does its one piece: it is closed when its turn ends, whatever comes next.
+            if !sid.is_empty() {
+                self.env.agent_stop(&sid);
+            }
+            let passing = self.checks_passing(step)?;
+            let reported = db::timeline(&self.db, self.plan_id, mark)?.iter().any(|e| {
+                e.step_id == Some(step.id)
+                    && e.event == pc::REPORTED_EVENT
+                    && e.data["piece"].as_i64() == Some(p.number)
+            });
+            // Cut by a Stop or a Pause: the piece stays unfinished (what it reported is kept for its next session).
+            let cut = self.stop_asked() || self.controls.pausing();
+            if cut && t.outcome != TurnOutcome::Error {
+                let how = if self.stop_asked() { "stopped" } else { "paused" };
+                db::attempt_finish(&self.db, attempt.id, how, passing, "", cost)?;
+                continue;
+            }
+            let now = pc::of_step(&self.db, step.id)?;
+            let report = now
+                .iter()
+                .find(|x| x.number == p.number)
+                .map(|x| x.report.clone())
+                .unwrap_or_default();
+            let failed = if t.outcome == TurnOutcome::Error {
+                Some(if t.note.is_empty() {
+                    "its session failed".to_string()
+                } else {
+                    format!("its session failed: {}", t.note)
+                })
+            } else if !reported {
+                Some("its session ended without piece_done (no report)".to_string())
+            } else {
+                None
+            };
+            match failed {
+                None => {
+                    db::attempt_finish(&self.db, attempt.id, "piece_done", passing, "", cost)?;
+                    pc::set_state(&self.db, step.id, p.number, pc::DONE, &report)?;
+                    self.line(
+                        Some(step.id),
+                        pc::DONE_EVENT,
+                        &format!("{label}: done"),
+                        json!({"piece": p.number, "session_id": sid, "cost_usd": cost}),
+                    )?;
+                    let _ = super::index::rewrite(&self.db, self.plan_id);
+                }
+                Some(why) => {
+                    db::attempt_finish(&self.db, attempt.id, "piece_failed", passing, "", cost)?;
+                    pc::set_state(&self.db, step.id, p.number, pc::FAILED, &report)?;
+                    self.line(
+                        Some(step.id),
+                        pc::FAILED_EVENT,
+                        &format!("{label}: failed, {why}; back to the step's session"),
+                        json!({"piece": p.number, "session_id": sid, "why": why, "cost_usd": cost}),
+                    )?;
+                    let _ = super::index::rewrite(&self.db, self.plan_id);
+                    let after = pc::of_step(&self.db, step.id)?;
+                    let failed = after
+                        .iter()
+                        .find(|x| x.number == p.number)
+                        .cloned()
+                        .unwrap_or(p);
+                    return Ok(Ok(pc::failed_prompt(step, &failed, &why, &after)));
+                }
+            }
+        }
     }
 
     fn paused_in(&mut self, step: &Step, forward: &mut dyn FnMut(&AgentEvent)) -> Res<Worked> {
@@ -3010,14 +3213,24 @@ impl<'a> Runner<'a> {
         forward: &mut dyn FnMut(&AgentEvent),
     ) -> Res<(crate::plan::turn::Turn, u64)> {
         let mut setup = self.cfg.setup.clone();
-        let entry = tools::server_entry(
-            &self.cfg.exe,
-            &self.cfg.root,
-            &self.cfg.db_file,
-            &self.cfg.run_id,
-            step.id,
-            session.unwrap_or(crate::agent::SESSION_ARG),
-        );
+        let entry = match &self.piece {
+            Some((p, _)) => tools::piece_entry(
+                &self.cfg.exe,
+                &self.cfg.root,
+                &self.cfg.db_file,
+                &self.cfg.run_id,
+                step.id,
+                p.number,
+            ),
+            None => tools::server_entry(
+                &self.cfg.exe,
+                &self.cfg.root,
+                &self.cfg.db_file,
+                &self.cfg.run_id,
+                step.id,
+                session.unwrap_or(crate::agent::SESSION_ARG),
+            ),
+        };
         setup.mcp_servers.retain(|(n, _)| n != tools::SERVER_NAME);
         setup
             .mcp_servers
@@ -3047,10 +3260,21 @@ impl<'a> Runner<'a> {
             grants::session_watch(id, self.db.clone());
             gated = Some(id.to_string());
         }
-        let title = format!("Step {}: {}", step.number, step.title);
+        let title = match &self.piece {
+            Some((p, count)) => super::pieces::label(&step.number, p, *count),
+            None => format!("Step {}: {}", step.number, step.title),
+        };
+        let (pause_ask, stop_ask) = if self.piece.is_some() {
+            (
+                super::pieces::PAUSE_ASK.to_string(),
+                super::pieces::STOP_ASK.to_string(),
+            )
+        } else {
+            (handover::pause_request(), handover::stop_request())
+        };
         let mut watch = StepWatch {
-            pause_ask: Some(handover::pause_request()),
-            stop_ask: Some(handover::stop_request()),
+            pause_ask: Some(pause_ask),
+            stop_ask: Some(stop_ask),
             note_only: self.note_only,
             plan_view: true,
             ..StepWatch::default()
@@ -3854,3 +4078,7 @@ mod decide_tests;
 #[cfg(test)]
 #[path = "resume_tests.rs"]
 mod resume_tests;
+
+#[cfg(test)]
+#[path = "pieces_run_tests.rs"]
+mod pieces_run_tests;

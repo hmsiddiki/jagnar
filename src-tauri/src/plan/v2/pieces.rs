@@ -1,6 +1,8 @@
 //! PLAN-RUNNER-LANES step 4: a big step is split into pieces by its own agent (`pieces_plan`). Each piece has a title,
 //! its files, the pieces it needs, a run mode and a suggested model, kept in `v2_pieces` and shown in the plan's index.
-//! A step with no piece or one piece runs as one session, as before; the runner starts pieces from step 5 on.
+//! A step with no piece or one piece runs as one session, as before. With more, the runner runs each piece in a fresh
+//! session of its own when the step's turn ends (step 5, `run_pieces` in run.rs): needs first, then in number order,
+//! one at a time. A piece ends with its report (`piece_done`); the step's own session then goes on with the reports.
 
 use super::db::{self, Res};
 use crate::store::{Db, now};
@@ -11,8 +13,32 @@ use std::collections::{BTreeMap, BTreeSet};
 /// How a piece may run beside the step's other pieces: `together` beside the other ready pieces, `in_order` after
 /// the pieces numbered before it, `alone` with nothing else running.
 pub const MODES: &[&str] = &["together", "in_order", "alone"];
-/// A piece nothing has started yet; only these are replaced when the agent writes its pieces again.
+/// A piece nothing has started yet; these (and failed ones) are replaced when the agent writes its pieces again.
 pub const PLANNED: &str = "planned";
+/// A piece whose session is at work, or was cut by a Stop or a Pause (it runs again when the run goes on).
+pub const RUNNING: &str = "running";
+/// A piece whose session ended with its report.
+pub const DONE: &str = "done";
+/// A piece whose session failed or ended without a report; it goes back to the step's agent.
+pub const FAILED: &str = "failed";
+/// The timeline lines of a piece's run.
+pub const STARTED_EVENT: &str = "piece_started";
+pub const DONE_EVENT: &str = "piece_done";
+pub const FAILED_EVENT: &str = "piece_failed";
+/// The piece's session wrote its report (`piece_done`).
+pub const REPORTED_EVENT: &str = "piece_reported";
+/// What a piece's session is told when the owner pauses or stops the run while it works: its piece stays unfinished
+/// and a fresh session does it when the run goes on.
+pub const PAUSE_ASK: &str = "(Jagnar: the owner pauses the run now. Finish only the edit you are making so no file is \
+left half-written; do not start anything new. Then call piece_done with what is done so far and what is left, and \
+stop. When the run goes on, a fresh session finishes this piece from your report.)";
+pub const STOP_ASK: &str = "(Jagnar: the owner stops the run now. Finish only the edit you are making so no file is \
+left half-written; do not start anything new. Then call piece_done with what is done so far and what is left, and \
+stop. When the run goes on, a fresh session finishes this piece from your report.)";
+/// The most characters of a piece's report the step's session is given (the whole one is in the index).
+const REPORT_CHARS: usize = 800;
+/// The most characters of the step's goal a piece's brief carries.
+const GOAL_CHARS: usize = 400;
 /// The timeline line when a step's agent wrote its pieces.
 pub const PLANNED_EVENT: &str = "pieces_planned";
 /// What a fresh piece session costs before it does anything, in tokens (docs/test-plans/bank/LANES-MEASURE.md: 21-22k
@@ -108,6 +134,11 @@ pub fn of_plan(db: &Db, plan_id: i64) -> Res<BTreeMap<i64, Vec<Piece>>> {
         out.entry(p.step_id).or_default().push(p);
     }
     Ok(out)
+}
+
+/// Whether a piece may be replaced when the agent writes its pieces again: nothing started it, or it failed.
+pub fn replaceable(state: &str) -> bool {
+    state == PLANNED || state == FAILED
 }
 
 /// Sets a piece's state and report (the runner, from step 5 on).
@@ -234,14 +265,15 @@ pub struct Written {
     pub kept_started: Vec<i64>,
 }
 
-/// Writes a step's pieces: the pieces nothing has started yet are replaced by `new`; a started piece is kept as it
-/// was, and the new list's entry with its number is left out. The list is checked first (`validate`).
+/// Writes a step's pieces: the pieces nothing has started yet, and the failed ones, are replaced by `new`; a running
+/// or done piece is kept as it was, and the new list's entry with its number is left out. The list is checked first
+/// (`validate`).
 pub fn write(db: &Db, plan_id: i64, step_id: i64, new: &[NewPiece]) -> Result<Written, String> {
     let e = |x: rusqlite::Error| format!("the runner's database: {x}");
     let kept: Vec<Piece> = of_step(db, step_id)
         .map_err(e)?
         .into_iter()
-        .filter(|p| p.state != PLANNED)
+        .filter(|p| !replaceable(&p.state))
         .collect();
     let started: BTreeSet<i64> = kept.iter().map(|p| p.number).collect();
     let kept_started: Vec<i64> = new
@@ -259,8 +291,8 @@ pub fn write(db: &Db, plan_id: i64, step_id: i64, new: &[NewPiece]) -> Result<Wr
         let mut c = db.conn();
         let tx = c.transaction().map_err(e)?;
         tx.execute(
-            "DELETE FROM v2_pieces WHERE step_id = ?1 AND state = ?2",
-            params![step_id, PLANNED],
+            "DELETE FROM v2_pieces WHERE step_id = ?1 AND state IN (?2, ?3)",
+            params![step_id, PLANNED, FAILED],
         )
         .map_err(e)?;
         let at = now();
@@ -359,8 +391,10 @@ pub fn answer(step: &db::Step, w: &Written) -> String {
         0 => "No pieces: the step stays whole and you do it in this session.".to_string(),
         1 => "One piece: the step stays whole and you do it in this session.".to_string(),
         n => format!(
-            "{n} pieces kept. Until the runner starts pieces in sessions of their own, do them yourself in this \
-             session, in the order their needs and modes give."
+            "{n} pieces kept. End your turn now and do not do them yourself: the runner then runs each piece not done \
+             yet in a fresh session of its own (needs first, then in number order), with its suggested model or else \
+             this step's, and each ends with its report. Then this session goes on with the reports: combine the work, \
+             run the step's checks and call step_ready."
         ),
     };
     for p in &w.pieces {
@@ -375,6 +409,164 @@ pub fn answer(step: &db::Step, w: &Written) -> String {
         ));
     }
     out
+}
+
+/// The piece the runner runs next, one at a time: of those not done (planned, or cut by a Stop or a Pause), the
+/// lowest-numbered whose needs are all done. None when every piece is done, or the rest wait for a failed one.
+pub fn next(pieces: &[Piece]) -> Option<&Piece> {
+    let done = |n: &i64| pieces.iter().any(|p| p.number == *n && p.state == DONE);
+    pieces
+        .iter()
+        .filter(|p| p.state == PLANNED || p.state == RUNNING)
+        .find(|p| p.needs.iter().all(done))
+}
+
+/// Whether the runner runs pieces of the step now: it was split (more than one piece) and one is ready to run.
+pub fn due(pieces: &[Piece]) -> bool {
+    pieces.len() > 1 && next(pieces).is_some()
+}
+
+/// The piece in a line for the run screen and the session's title: "Step 3 · piece 2/4: <title>".
+pub fn label(step_number: &str, p: &Piece, count: usize) -> String {
+    format!(
+        "Step {step_number} · piece {}/{count}: {}",
+        p.number, p.title
+    )
+}
+
+fn cut(text: &str, max: usize) -> String {
+    let t = text.trim();
+    match t.char_indices().nth(max) {
+        Some((i, _)) => format!("{}…", &t[..i]),
+        None => t.to_string(),
+    }
+}
+
+/// The first message of a piece's fresh session: the piece's entry (title, files, the reports of the pieces it needs),
+/// the index's lines for its files and where the rest of the index is. Not the step's packet: the step's own session
+/// keeps that and combines the pieces.
+pub fn brief(db: &Db, step: &db::Step, p: &Piece, all: &[Piece]) -> Res<String> {
+    let mut out = format!(
+        "Step {}: {}, piece {} of {}: {}\n\nYou do this one piece of the step in a fresh session, with the runner's tools \
+         ({}). The step's own session split it into pieces, and it combines them and runs the step's checks after \
+         them; work only on this piece.\nStep goal: {}\nFiles of this piece: {}",
+        step.number,
+        step.title,
+        p.number,
+        all.len(),
+        p.title,
+        super::tools::SERVER_NAME,
+        cut(&step.goal, GOAL_CHARS),
+        p.files.join(", ")
+    );
+    let needed: Vec<&Piece> = all.iter().filter(|x| p.needs.contains(&x.number)).collect();
+    if !needed.is_empty() {
+        out.push_str("\n\nThe pieces it needs, done before it:");
+        for x in needed {
+            out.push_str(&format!(
+                "\n- piece {}: {}: {}",
+                x.number,
+                x.title,
+                cut(&x.report, REPORT_CHARS)
+            ));
+        }
+    }
+    if p.state == RUNNING {
+        out.push_str(
+            "\n\nAn earlier session worked on this piece and was cut off by a Stop or a Pause; check what is in its \
+             files before you change them.",
+        );
+        if !p.report.trim().is_empty() {
+            out.push_str(&format!(" It said: {}", cut(&p.report, REPORT_CHARS)));
+        }
+    }
+    let lines = super::index::files_slice(db, step.plan_id, &p.files)?;
+    out.push_str("\n\nThe plan's index for these files:");
+    if lines.is_empty() {
+        out.push_str(" (nothing mapped yet)");
+    }
+    for l in lines {
+        out.push('\n');
+        out.push_str(&l);
+    }
+    out.push_str(&format!(
+        "\nMore of the index: index_get(section, filter), sections code_map, steps, decisions, interfaces, \
+         step_pieces, pieces (filter: a step number or a piece of a path).\n\nWhen this piece is done, call piece_done \
+         with what changed, the interfaces you added (path:line) and anything left, then end your turn. A session that \
+         ends without piece_done counts as failed. check_run runs one of step {}'s checks if it helps.",
+        step.number
+    ));
+    Ok(out)
+}
+
+/// What `piece_done` keeps as the piece's report: what changed, the interfaces it added and what is left.
+pub fn report_of(args: &Value) -> Result<String, String> {
+    let text = |k: &str| match &args[k] {
+        Value::String(t) => t.trim().to_string(),
+        Value::Array(a) => a
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .collect::<Vec<_>>()
+            .join("; "),
+        _ => String::new(),
+    };
+    let changed = text("changed");
+    if changed.is_empty() {
+        return Err("Say what the piece changed (changed); add the interfaces it added and anything left.".into());
+    }
+    let mut out = format!("Changed: {changed}");
+    let interfaces = text("interfaces");
+    if !interfaces.is_empty() {
+        out.push_str(&format!("\nInterfaces added: {interfaces}"));
+    }
+    let left = text("left");
+    if !left.is_empty() {
+        out.push_str(&format!("\nLeft: {left}"));
+    }
+    Ok(out)
+}
+
+fn report_lines(pieces: &[Piece]) -> String {
+    pieces
+        .iter()
+        .map(|p| {
+            let said = if p.report.trim().is_empty() {
+                String::new()
+            } else {
+                format!("\n  {}", cut(&p.report, REPORT_CHARS).replace('\n', "\n  "))
+            };
+            format!("- piece {}: {} [{}]{said}", p.number, p.title, p.state)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The step's own session goes on after every piece is done: the reports, then what it does now.
+pub fn reports_prompt(step: &db::Step, pieces: &[Piece]) -> String {
+    format!(
+        "The runner ran the pieces of step {} in fresh sessions of their own. Their reports:\n{}\n\nNow combine the \
+         work: read what the pieces changed, put right what does not fit together, run the step's checks (check_run) \
+         and call step_ready when the step is done. The reports are also in index_get(\"pieces\", \"{}\").",
+        step.number,
+        report_lines(pieces),
+        step.number
+    )
+}
+
+/// A piece failed: the step's own session hears why, with every piece's state, and decides.
+pub fn failed_prompt(step: &db::Step, failed: &Piece, why: &str, pieces: &[Piece]) -> String {
+    format!(
+        "Piece {} of step {} ({}) failed: {why}\nThe pieces now:\n{}\n\nYou decide what comes next: fix it yourself in \
+         this session; run it again (pieces_plan with it in the list: a failed piece and the pieces not started are \
+         replaced, done ones are kept); or split the rest differently (pieces_plan with a new list; an empty list \
+         drops the pieces not done and leaves the rest of the step with you). Pieces that need the failed one wait \
+         until it is done. When the step is done, call step_ready.",
+        failed.number,
+        step.number,
+        failed.title,
+        report_lines(pieces)
+    )
 }
 
 #[cfg(test)]

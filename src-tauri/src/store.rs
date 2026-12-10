@@ -779,6 +779,28 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              COMMIT;",
         )?;
     }
+    if version < 30 {
+        // A runner v2 turn of a step's piece (PLAN-RUNNER-LANES step 5) is kept with its step, marked with the piece's
+        // number; the step's own turns keep 0.
+        let has: bool = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('v2_attempts') WHERE name = 'piece'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| n > 0)?;
+        let col = if has {
+            ""
+        } else {
+            "ALTER TABLE v2_attempts ADD COLUMN piece INTEGER NOT NULL DEFAULT 0;"
+        };
+        conn.execute_batch(&format!(
+            "BEGIN;
+             {col}
+             PRAGMA user_version = 30;
+             COMMIT;"
+        ))?;
+    }
     Ok(())
 }
 
@@ -801,7 +823,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 29);
+        assert_eq!(version, 30);
         migrate(&conn).unwrap();
         let tables: i64 = conn
             .query_row(
@@ -825,6 +847,7 @@ mod tests {
              ALTER TABLE v2_attempts DROP COLUMN cache_read_tokens;
              ALTER TABLE v2_attempts DROP COLUMN seconds;
              ALTER TABLE v2_attempts DROP COLUMN start_tokens;
+             ALTER TABLE v2_attempts DROP COLUMN piece;
              INSERT INTO v2_attempts (id, step_id, run_id, try_no, model, session_id, approach, checks_before, cost,
                                       started_at, outcome)
                  VALUES (7, 3, 'run1', 1, 'm', 's1', 'first way', 0, 0.42, 100, 'done');
@@ -835,7 +858,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 29);
+        assert_eq!(version, 30);
         let row: (String, f64, String, i64, i64, i64, f64, i64) = conn
             .query_row(
                 "SELECT approach, cost, outcome, input_tokens, output_tokens, cache_read_tokens, seconds, start_tokens
@@ -859,6 +882,13 @@ mod tests {
             row,
             ("first way".into(), 0.42, "done".into(), 0, 0, 0, 0.0, 0)
         );
+        // Lanes plan step 5: an old row is the step's own turn (piece 0).
+        let piece: i64 = conn
+            .query_row("SELECT piece FROM v2_attempts WHERE id = 7", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(piece, 0);
         // Safe to run again.
         conn.execute_batch("PRAGMA user_version = 26;").unwrap();
         migrate(&conn).unwrap();

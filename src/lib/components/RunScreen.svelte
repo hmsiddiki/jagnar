@@ -172,6 +172,7 @@
             <p class="row">
               {doingLine(d)}{#if d.since}<span class="hint"> · at work for {since(d.since, now)}</span>{/if}
             </p>
+            {#if d.piece}<p class="row hint">{d.piece}</p>{/if}
           {/each}
         {:else}
           <p class="hint">{live(screen) ? "Between steps." : "Nothing: no run is at work."}</p>

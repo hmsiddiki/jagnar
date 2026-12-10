@@ -414,7 +414,7 @@ impl Runner<'_> {
         else {
             return Ok(None);
         };
-        let Some(sid) = db::attempts(&self.db, step.id)?
+        let Some(sid) = db::own_attempts(&self.db, step.id)?
             .into_iter()
             .rev()
             .find(|a| a.outcome == "blocked")

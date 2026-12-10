@@ -22,6 +22,8 @@ export interface Doing {
   now: string;
   actor: string;
   at: number | null;
+  /** The piece of the step at work now ("Step 3 · piece 2/4: <title>"), when the step was split. */
+  piece?: string | null;
 }
 
 export type WaitingKind = "start_form" | "blocker" | "change" | "limit" | "outage" | "set_aside";

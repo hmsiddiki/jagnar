@@ -487,7 +487,7 @@ fn attempt(
         spent,
     };
     let worked = r.chat_work(&step, start, forward).map_err(e)?;
-    let last = db::attempts(&r.db, step.id)
+    let last = db::own_attempts(&r.db, step.id)
         .map_err(e)?
         .into_iter()
         .rev()

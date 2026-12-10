@@ -46,6 +46,8 @@ pub struct Doing {
     /// Who wrote that line (runner / agent / doctor / owner) and when.
     pub actor: String,
     pub at: Option<i64>,
+    /// Lanes plan step 5: the piece of the step at work now, in one line ("Step 3 · piece 2/4: <title>").
+    pub piece: Option<String>,
 }
 
 /// One thing the run waits for.
@@ -289,6 +291,12 @@ pub fn screen(db: &Db, plan_id: i64) -> Res<Screen> {
                     .map(|e| e.actor.clone())
                     .unwrap_or_else(|| "runner".into()),
                 at: last.map(|e| e.at),
+                piece: {
+                    let ps = super::pieces::of_step(db, s.id)?;
+                    ps.iter()
+                        .find(|p| p.state == super::pieces::RUNNING)
+                        .map(|p| super::pieces::label(&s.number, p, ps.len()))
+                },
             });
             if let Some(e) = last
                 && let Some((_, kind)) = WAITS.iter().find(|(ev, _)| *ev == e.event)

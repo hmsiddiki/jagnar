@@ -12,7 +12,8 @@
 //!   changed, before and after it);
 //! - **step pieces**: the size rule (when a step is split, lanes plan step 4) and the pieces big steps were split into
 //!   (`pieces.rs`), read live;
-//! - **piece reports**: written by the pieces of a big step (lanes plan step 5).
+//! - **piece reports**: what each piece of a big step reported when its session ended (lanes plan step 5, read live
+//!   from `v2_pieces`).
 //!
 //! Built when a run starts and updated when a step ends. A session reads one section at a time with `index_get`, and
 //! its packet (`handover::packet`) carries only its own slice.
@@ -85,7 +86,8 @@ pub struct Index {
     pub learned: BTreeMap<i64, Vec<String>>,
     #[serde(default)]
     pub interfaces: Vec<Interface>,
-    /// Piece reports (lanes plan step 5).
+    /// Piece reports written into the body (none since lanes plan step 5 reads them live from `v2_pieces`; kept so an
+    /// older body still reads).
     #[serde(default)]
     pub pieces: Vec<Value>,
 }
@@ -580,15 +582,39 @@ fn section_lines(
             })
             .map(|i| interface_line(i, &steps))
             .collect(),
-        "pieces" => ix
-            .pieces
-            .iter()
-            .map(|p| match p.as_str() {
-                Some(t) => format!("- {t}"),
-                None => format!("- {p}"),
-            })
-            .filter(|l| has(l))
-            .collect(),
+        "pieces" => {
+            let mut out: Vec<String> = ix
+                .pieces
+                .iter()
+                .map(|p| match p.as_str() {
+                    Some(t) => format!("- {t}"),
+                    None => format!("- {p}"),
+                })
+                .filter(|l| by_step.is_none() && has(l))
+                .collect();
+            for s in &steps {
+                if by_step.is_some_and(|b| b.id != s.id) {
+                    continue;
+                }
+                for p in pieces.get(&s.id).into_iter().flatten() {
+                    if p.report.trim().is_empty() && p.state != super::pieces::FAILED {
+                        continue;
+                    }
+                    let l = format!(
+                        "- step {}, piece {}: {} [{}] {}",
+                        s.number,
+                        p.number,
+                        p.title,
+                        p.state,
+                        p.report.trim().replace('\n', " / ")
+                    );
+                    if by_step.is_some() || has(&l) {
+                        out.push(l.trim_end().to_string());
+                    }
+                }
+            }
+            out
+        }
         _ => Vec::new(),
     })
 }
@@ -705,6 +731,40 @@ pub fn slice(db: &Db, step: &Step) -> Res<Vec<String>> {
         ix.interfaces
             .iter()
             .filter(|i| needed.contains(&i.step_id) && !files.contains(&i.path))
+            .take(SLICE_INTERFACES)
+            .map(|i| interface_line(i, &steps)),
+    );
+    Ok(lines)
+}
+
+/// A piece's slice of the index for its brief (lanes plan step 5): the code map lines of its files (a file given as a
+/// part of a path matches the mapped paths that end with it) and the interfaces earlier steps added in them.
+pub fn files_slice(db: &Db, plan_id: i64, files: &[String]) -> Res<Vec<String>> {
+    let Some(ix) = load(db, plan_id)? else {
+        return Ok(Vec::new());
+    };
+    let wanted: Vec<String> = files
+        .iter()
+        .map(|f| f.trim().replace('\\', "/").trim_start_matches("./").to_string())
+        .filter(|f| !f.is_empty())
+        .collect();
+    let hit = |path: &str| {
+        wanted
+            .iter()
+            .any(|f| path == f || path.ends_with(&format!("/{f}")))
+    };
+    let mut lines: Vec<String> = ix
+        .code_map
+        .iter()
+        .filter(|m| hit(&m.path))
+        .take(SLICE_FILES)
+        .map(|m| map_line(m, SLICE_SYMBOLS))
+        .collect();
+    let steps = db::steps(db, plan_id)?;
+    lines.extend(
+        ix.interfaces
+            .iter()
+            .filter(|i| hit(&i.path))
             .take(SLICE_INTERFACES)
             .map(|i| interface_line(i, &steps)),
     );

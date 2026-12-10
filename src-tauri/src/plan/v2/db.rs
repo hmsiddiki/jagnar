@@ -259,6 +259,8 @@ pub struct Attempt {
     pub outcome: String,
     /// What the turn used (lanes plan step 1); 0 on rows from before it was kept.
     pub usage: TurnUse,
+    /// Lanes plan step 5: the number of the step's piece whose fresh session took this turn (0: the step's own turn).
+    pub piece: i64,
 }
 
 /// What one turn used: tokens (input counts cache writes too), the agent's working seconds, and `start_tokens`, the
@@ -1269,12 +1271,13 @@ fn attempt_row(r: &Row) -> Res<Attempt> {
             seconds: r.get(17)?,
             start_tokens: r.get(18)?,
         },
+        piece: r.get(19)?,
     })
 }
 
 const ATTEMPT_COLS: &str = "id, step_id, run_id, try_no, model, session_id, approach, fingerprint, checks_before, \
                             checks_after, cost, started_at, ended_at, outcome, input_tokens, output_tokens, \
-                            cache_read_tokens, seconds, start_tokens";
+                            cache_read_tokens, seconds, start_tokens, piece";
 
 /// Starts an attempt; its try number follows the step's earlier attempts (a record, never a limit).
 pub fn attempt_start(
@@ -1288,7 +1291,7 @@ pub fn attempt_start(
 ) -> Res<Attempt> {
     let c = db.conn();
     let try_no: i64 = c.query_row(
-        "SELECT COUNT(*) + 1 FROM v2_attempts WHERE step_id = ?1",
+        "SELECT COUNT(*) + 1 FROM v2_attempts WHERE step_id = ?1 AND piece = 0",
         [step_id],
         |r| r.get(0),
     )?;
@@ -1338,6 +1341,35 @@ pub fn attempt_finish(
     Ok(())
 }
 
+/// Starts the turn of a step's piece (lanes plan step 5): kept with the step, so its cost and tokens count toward the
+/// step and the run, and marked with the piece's number; its try number counts that piece's turns only.
+pub fn attempt_start_piece(
+    db: &Db,
+    step_id: i64,
+    run_id: &str,
+    model: &str,
+    piece: i64,
+    checks_before: i64,
+) -> Res<Attempt> {
+    let c = db.conn();
+    let try_no: i64 = c.query_row(
+        "SELECT COUNT(*) + 1 FROM v2_attempts WHERE step_id = ?1 AND piece = ?2",
+        params![step_id, piece],
+        |r| r.get(0),
+    )?;
+    c.execute(
+        "INSERT INTO v2_attempts (step_id, run_id, try_no, model, session_id, approach, checks_before, started_at, piece)
+         VALUES (?1, ?2, ?3, ?4, '', '', ?5, ?6, ?7)",
+        params![step_id, run_id, try_no, model, checks_before, now(), piece],
+    )?;
+    let id = c.last_insert_rowid();
+    c.query_row(
+        &format!("SELECT {ATTEMPT_COLS} FROM v2_attempts WHERE id = ?1"),
+        [id],
+        attempt_row,
+    )
+}
+
 /// Adds to an attempt's cost (the handover note its session wrote after the attempt ended, at a Pause or a Stop).
 pub fn attempt_add_cost(db: &Db, id: i64, cost: f64) -> Res<()> {
     db.conn().execute(
@@ -1364,6 +1396,7 @@ pub fn attempt_set_usage(db: &Db, id: i64, u: &TurnUse) -> Res<()> {
     Ok(())
 }
 
+/// Every turn of a step, its pieces' turns too (lanes plan step 5: their cost and tokens count toward the step).
 pub fn attempts(db: &Db, step_id: i64) -> Res<Vec<Attempt>> {
     let c = db.conn();
     let mut q = c.prepare(&format!(
@@ -1371,6 +1404,14 @@ pub fn attempts(db: &Db, step_id: i64) -> Res<Vec<Attempt>> {
     ))?;
     let rows = q.query_map([step_id], attempt_row)?;
     rows.collect()
+}
+
+/// The step's own turns, its pieces' turns left out (what a step's session, its tries and its resume are read from).
+pub fn own_attempts(db: &Db, step_id: i64) -> Res<Vec<Attempt>> {
+    Ok(attempts(db, step_id)?
+        .into_iter()
+        .filter(|a| a.piece == 0)
+        .collect())
 }
 
 #[cfg(test)]

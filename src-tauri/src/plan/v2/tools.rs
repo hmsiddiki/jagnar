@@ -198,7 +198,23 @@ pub struct RunTools {
     /// The project's secrets, given to checks and never shown.
     pub vars: Vec<(String, String)>,
     docs: Box<dyn DocsSource>,
+    /// Lanes plan step 5: the number of the step's piece this session does (None: the step's own session). A piece
+    /// session has its own short list of tools (`PIECE_TOOLS`), with `piece_done` to end it.
+    piece: Option<i64>,
 }
+
+/// The tools a piece's session has: what it needs to do its piece and report it, not the step's own (step_ready,
+/// pieces_plan, handovers, blockers, the judge, the doctor), which stay with the step's session.
+pub const PIECE_TOOLS: &[&str] = &[
+    "index_get",
+    "piece_done",
+    "step_progress",
+    "fact_add",
+    "facts_search",
+    "check_run",
+    "grant_request",
+    "docs_lookup",
+];
 
 fn s(args: &Value, k: &str) -> String {
     match &args[k] {
@@ -230,11 +246,18 @@ impl RunTools {
             session_id: session_id.to_string(),
             vars: Vec::new(),
             docs: Box::new(Docs { master: None }),
+            piece: None,
         })
     }
 
     pub fn with_docs(mut self, docs: Box<dyn DocsSource>) -> RunTools {
         self.docs = docs;
+        self
+    }
+
+    /// The tools of a piece's session (lanes plan step 5).
+    pub fn for_piece(mut self, number: i64) -> RunTools {
+        self.piece = Some(number);
         self
     }
 
@@ -269,7 +292,8 @@ impl RunTools {
     }
 
     /// The step's agent splits a big step into pieces (lanes plan step 4): checked, kept in `v2_pieces` (replacing the
-    /// pieces nothing has started) and listed in the plan's index. Nothing runs them yet.
+    /// pieces nothing has started, and failed ones) and listed in the plan's index. The runner runs them when the
+    /// turn ends (step 5).
     fn pieces_plan(&self, args: &Value) -> Result<String, String> {
         let new = super::pieces::from_args(args)?;
         let w = super::pieces::write(&self.db, self.plan_id, self.step_id, &new)?;
@@ -284,6 +308,26 @@ impl RunTools {
         // The index file shows the pieces; a failure to write it does not undo them.
         let _ = super::index::rewrite(&self.db, self.plan_id);
         Ok(super::pieces::answer(&step, &w))
+    }
+
+    /// A piece's session ends its piece with its report (lanes plan step 5): kept with the piece and shown in the plan's
+    /// index. The runner decides the piece's state when the session's turn ends.
+    fn piece_done(&self, number: i64, args: &Value) -> Result<String, String> {
+        let report = super::pieces::report_of(args)?;
+        let p = super::pieces::of_step(&self.db, self.step_id)
+            .map_err(err)?
+            .into_iter()
+            .find(|p| p.number == number)
+            .ok_or(format!("Piece {number} is not one of this step's pieces now."))?;
+        super::pieces::set_state(&self.db, self.step_id, number, &p.state, &report).map_err(err)?;
+        self.event(
+            "agent",
+            super::pieces::REPORTED_EVENT,
+            &format!("piece {number}: {}", report.lines().next().unwrap_or("")),
+            json!({"piece": number, "session_id": self.session_id}),
+        )?;
+        let _ = super::index::rewrite(&self.db, self.plan_id);
+        Ok("Report kept. End your turn now: the step's own session goes on with it.".into())
     }
 
     fn step_ready(&self, args: &Value) -> Result<String, String> {
@@ -893,6 +937,17 @@ impl RunTools {
     }
 
     pub fn run_tool(&self, name: &str, args: &Value) -> Result<String, String> {
+        if let Some(n) = self.piece {
+            if name == "piece_done" {
+                return self.piece_done(n, args);
+            }
+            if !PIECE_TOOLS.contains(&name) {
+                return Err(format!(
+                    "{name} is not for a piece's session: do your piece and end it with piece_done; the step's own \
+                     session does the rest."
+                ));
+            }
+        }
         match name {
             "step_get" => self.step_get(),
             "index_get" => self.index_get(args),
@@ -909,6 +964,7 @@ impl RunTools {
             "ask_judge" => self.ask_judge(args),
             "handover_write" => self.handover_write(args),
             "docs_lookup" => self.docs_lookup(args),
+            "piece_done" => Err("piece_done is only for a piece's session.".into()),
             other => Err(format!("No tool {other}.")),
         }
     }
@@ -953,7 +1009,7 @@ pub fn definitions() -> Value {
         tool(
             "pieces_plan",
             &format!(
-                "Split a big step into pieces, each to be done by a fresh session. {} Writing again replaces the pieces nothing has started; an empty list keeps the step whole.",
+                "Split a big step into pieces, each to be done by a fresh session the runner starts when your turn ends; your session then goes on with their reports. {} Writing again replaces the pieces nothing has started and the failed ones; an empty list keeps the step whole.",
                 super::pieces::size_rule()
             ),
             json!({
@@ -1116,6 +1172,33 @@ pub fn definitions() -> Value {
     ])
 }
 
+/// The tools of a piece's session (lanes plan step 5): `PIECE_TOOLS`, with `piece_done`.
+pub fn piece_definitions() -> Value {
+    let mut out: Vec<Value> = definitions()
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|t| t["name"].as_str().is_some_and(|n| PIECE_TOOLS.contains(&n)))
+        .collect();
+    out.insert(
+        1,
+        tool(
+            "piece_done",
+            "Your piece is done (or as far as it goes): give what changed, the interfaces you added and anything left. \
+             Then end your turn; the step's own session goes on with your report. A piece session that ends without \
+             it counts as failed.",
+            json!({
+                "changed": str_prop("What the piece changed: files and what in them"),
+                "interfaces": str_prop("Functions, types or commands you added, with path:line"),
+                "left": str_prop("Anything left undone or for the step's session to settle"),
+            }),
+            &["changed"],
+        ),
+    );
+    Value::Array(out)
+}
+
 impl Tools for RunTools {
     fn name(&self) -> &'static str {
         SERVER_NAME
@@ -1124,7 +1207,11 @@ impl Tools for RunTools {
         INSTRUCTIONS
     }
     fn list(&self) -> Value {
-        definitions()
+        if self.piece.is_some() {
+            piece_definitions()
+        } else {
+            definitions()
+        }
     }
     fn call(&mut self, name: &str, args: &Value) -> Value {
         text_result(self.run_tool(name, args))
@@ -1149,7 +1236,24 @@ pub fn server_entry(
     })
 }
 
-/// `jagnar --mcp-run <project folder> --db <database> --run <run id> --step <step id> [--session <id>]`.
+/// A piece session's entry (lanes plan step 5): the step's, with the piece's number.
+pub fn piece_entry(
+    exe: &Path,
+    root: &Path,
+    db_file: &Path,
+    run_id: &str,
+    step_id: i64,
+    piece: i64,
+) -> Value {
+    let mut e = server_entry(exe, root, db_file, run_id, step_id, crate::agent::SESSION_ARG);
+    if let Some(a) = e["args"].as_array_mut() {
+        a.push(json!("--piece"));
+        a.push(json!(piece.to_string()));
+    }
+    e
+}
+
+/// `jagnar --mcp-run <project folder> --db <database> --run <run id> --step <step id> [--session <id>] [--piece <n>]`.
 pub fn serve_from_args(args: &[String]) -> Result<(), String> {
     let at = |flag: &str| {
         args.iter()
@@ -1176,6 +1280,9 @@ pub fn serve_from_args(args: &[String]) -> Result<(), String> {
     let mut tools = RunTools::new(db, &root, &run, step, &session)
         .map_err(|e| format!("step {step} is not in the database {db_file}: {e}"))?
         .with_docs(Box::new(Docs { master }));
+    if let Some(n) = at("--piece").and_then(|s| s.parse().ok()) {
+        tools = tools.for_piece(n);
+    }
     crate::mcp::serve(&mut tools);
     Ok(())
 }
