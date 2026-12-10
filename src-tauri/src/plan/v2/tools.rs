@@ -258,6 +258,16 @@ impl RunTools {
         super::handover::packet(&self.db, self.step_id).map_err(err)
     }
 
+    /// One section of the plan's index (`index.rs`), filtered by a step number or a piece of a path.
+    fn index_get(&self, args: &Value) -> Result<String, String> {
+        super::index::get(
+            &self.db,
+            self.plan_id,
+            &s(args, "section"),
+            &s(args, "filter"),
+        )
+    }
+
     fn step_ready(&self, args: &Value) -> Result<String, String> {
         let summary = s(args, "summary");
         if summary.is_empty() {
@@ -867,6 +877,7 @@ impl RunTools {
     pub fn run_tool(&self, name: &str, args: &Value) -> Result<String, String> {
         match name {
             "step_get" => self.step_get(),
+            "index_get" => self.index_get(args),
             "step_ready" => self.step_ready(args),
             "step_progress" => self.step_progress(args),
             "approach_name" => self.approach_name(args),
@@ -910,6 +921,15 @@ pub fn definitions() -> Value {
             "The brief, this step's contract, the handover so far, the facts, the checks and the grants. Call it first.",
             json!({}),
             &[]
+        ),
+        tool(
+            "index_get",
+            "One section of the plan's index: code_map (files of the folders the plan touches, with their symbols and lines), steps (state and files), decisions, interfaces (what finished steps added, path:line) or pieces.",
+            json!({
+                "section": {"type": "string", "enum": ["code_map", "steps", "decisions", "interfaces", "pieces"]},
+                "filter": str_prop("A step number, or a piece of a path"),
+            }),
+            &["section"],
         ),
         tool(
             "step_ready",
@@ -1211,7 +1231,7 @@ mod tests {
     }
 
     #[test]
-    fn lists_the_thirteen_tools() {
+    fn lists_the_fourteen_tools() {
         let mut st = setup();
         let r = answer(
             &mut st.tools,
@@ -1228,6 +1248,7 @@ mod tests {
             names,
             vec![
                 "step_get",
+                "index_get",
                 "step_ready",
                 "step_progress",
                 "approach_name",

@@ -320,6 +320,13 @@ impl ProjectIndex {
         self.files.values().map(|e| e.symbols.len()).sum()
     }
 
+    /// Every indexed file (project-relative, `/`-separated), sorted.
+    pub fn paths(&self) -> Vec<&str> {
+        let mut p: Vec<&str> = self.files.keys().map(String::as_str).collect();
+        p.sort_unstable();
+        p
+    }
+
     pub fn outline(&self, path: &str) -> Option<&[Symbol]> {
         self.files.get(path).map(|e| e.symbols.as_slice())
     }

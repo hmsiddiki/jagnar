@@ -591,6 +591,10 @@ impl<'a> Runner<'a> {
         baseline::clean_start(&self.db, self.plan_id, &self.cfg.run_id, &env)?;
         self.page = page;
         self.start_snap = self.snapshot().ok();
+        // The plan's index (lanes plan step 3), built from the project as the run finds it.
+        if let Err(e) = super::index::build(&self.db, self.plan_id, &self.cfg.root) {
+            self.line(None, super::index::FAILED_EVENT, &e, json!({}))?;
+        }
 
         let mut ended: Option<(&'static str, String)> = None;
         // Passes over the plan until one does nothing more: a step skipped for its Needs runs in a later pass once the
@@ -1524,6 +1528,40 @@ impl<'a> Runner<'a> {
         Ok(())
     }
 
+    /// The plan's index learns what the step changed since it started in this run (its `step_started` snapshot) and,
+    /// for a done step, the functions and types it added. A failure is a timeline line; the run goes on.
+    fn index_step_end(&self, step: &Step) -> Res<()> {
+        let snap = db::timeline_of_run(&self.db, &self.cfg.run_id)?
+            .into_iter()
+            .rev()
+            .find(|e| e.step_id == Some(step.id) && e.event == "step_started")
+            .and_then(|e| e.data["snapshot"].as_str().map(str::to_string));
+        let touched = match snap.as_deref().map(|s| (s, self.changes_since(s))) {
+            Some((s, Ok((changes, _)))) => changes
+                .iter()
+                .map(|c| super::index::Touched {
+                    path: c.path.clone(),
+                    kind: c.kind.clone(),
+                    before: (c.kind != "added")
+                        .then(|| crate::snapshots::file_at(s, &c.path).ok().flatten())
+                        .flatten()
+                        .map(|b| String::from_utf8_lossy(&b).to_string()),
+                })
+                .collect(),
+            Some((_, Err(e))) => {
+                self.line(Some(step.id), super::index::FAILED_EVENT, &e, json!({}))?;
+                Vec::new()
+            }
+            None => Vec::new(),
+        };
+        if let Err(e) =
+            super::index::step_ended(&self.db, self.plan_id, step.id, &self.cfg.root, &touched)
+        {
+            self.line(Some(step.id), super::index::FAILED_EVENT, &e, json!({}))?;
+        }
+        Ok(())
+    }
+
     fn snapshot(&self) -> Result<String, String> {
         crate::snapshots::take(&self.cfg.root, &[]).map(|t| t.id)
     }
@@ -1593,6 +1631,9 @@ impl<'a> Runner<'a> {
         self.find_copy_site(Some(step))?;
         let listening = self.env.servers_listening();
         let r = self.work_inner(step, chat, forward);
+        if matches!(&r, Ok(w) if !matches!(w, Worked::Paused)) {
+            self.index_step_end(step)?;
+        }
         // A run that waits (for the owner, a reset or the provider) holds no agent: the step's session is closed when
         // the step ends, however it ends. Only a pause keeps it, for Resume.
         if !matches!(r, Ok(Worked::Paused))

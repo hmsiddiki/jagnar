@@ -733,3 +733,264 @@ fn the_owners_answer_reaches_the_agent_as_settled_and_the_reviews_as_the_owners_
         ["The owner's answer: mango"]
     );
 }
+
+/// A plan with a few steps as the bank plans have them: a small Node project, three steps with their files named, the
+/// first two done with the choices they recorded, the owner's words and a judge's decision; step 3 is next.
+struct FewSteps {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+    db: Db,
+    plan: i64,
+    steps: Vec<Step>,
+}
+
+fn few_steps() -> FewSteps {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::create_dir_all(root.join("test")).unwrap();
+    std::fs::write(
+        root.join("src/store.js"),
+        "export function load(file) {\n  return {};\n}\nexport function save(file, links) {}\nexport const newCode = () => 'abc123';\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("test/store.test.js"),
+        "import { load } from '../src/store.js';\nfunction roundTrip() {}\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("package.json"), "{\"type\": \"module\"}\n").unwrap();
+    let db = Db::open_in_memory().unwrap();
+    let plan = db::plan_open(&db, "p1", "PLAN.md", "Short links")
+        .unwrap()
+        .id;
+    let brief = db::Brief {
+        goal: "A small server that turns long urls into short links".into(),
+        done_when: vec!["npm test passes".into(), "GET /<code> redirects".into()],
+        design: vec![db::Decision {
+            text: "links are kept in one JSON file".into(),
+            why: "no database for a small tool".into(),
+        }],
+        not_doing: vec!["no accounts".into()],
+        constraints: vec!["Node 20, no framework".into()],
+    };
+    db::plan_set_brief(&db, plan, &brief).unwrap();
+    let mk = |number: &str, title: &str, goal: &str, details: &[&str], needs: &[&str]| {
+        db::step_add(
+            &db,
+            plan,
+            &NewStep {
+                number: number.into(),
+                title: title.into(),
+                goal: goal.into(),
+                details: details.iter().map(|d| d.to_string()).collect(),
+                needs: needs.iter().map(|d| d.to_string()).collect(),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    let s1 = mk(
+        "1",
+        "The link store",
+        "Links are saved and loaded",
+        &["Files: `src/store.js`, `test/store.test.js`"],
+        &[],
+    );
+    let s2 = mk(
+        "2",
+        "The routes",
+        "POST /links makes a code, GET /<code> redirects",
+        &[
+            "Files: `src/server.js`, `test/server.test.js`",
+            "Use the store from step 1",
+        ],
+        &["1"],
+    );
+    let s3 = mk(
+        "3",
+        "Readme and limits",
+        "The README says how to run it; long urls are refused",
+        &["Files: `README.md`, `src/server.js`"],
+        &["2"],
+    );
+    db::step_set_status(&db, s1.id, Status::Done).unwrap();
+    db::step_set_status(&db, s2.id, Status::Done).unwrap();
+    db::check_add(
+        &db,
+        plan,
+        Some(s3.id),
+        "command",
+        &json!({"command": "npm test"}),
+    )
+    .unwrap();
+    let fact = |step: Option<i64>, kind: &str, text: &str, for_step: &str| {
+        db::fact_add(&db, plan, step, kind, text, for_step).unwrap();
+    };
+    fact(
+        Some(s1.id),
+        "decision",
+        "decided for you: codes are 6 letters and digits, because they stay short and easy to type",
+        "",
+    );
+    fact(
+        Some(s1.id),
+        "decision",
+        "decided for you: the store writes the whole file on every save, because the file stays small",
+        "",
+    );
+    fact(
+        Some(s1.id),
+        "finding",
+        "node:test runs with `node --test`; no test library is needed",
+        "",
+    );
+    fact(
+        Some(s2.id),
+        "decision",
+        "decided for you: an unknown code answers 404 with a JSON body, because the API speaks JSON",
+        "",
+    );
+    fact(
+        Some(s2.id),
+        "decision",
+        "decided for you: the server listens on PORT or 3000, because tests pass port 0",
+        "",
+    );
+    fact(
+        Some(s2.id),
+        "promise",
+        "The owner's answer: keep http only",
+        "2",
+    );
+    fact(
+        None,
+        crate::plan::v2::runjudge::OWNER_FACT,
+        "keep it small",
+        "",
+    );
+    db.conn()
+        .execute(
+            "INSERT INTO v2_judge_log (plan_id, at, run_id, step_id, kind, text, verdict, data, by, cost)
+             VALUES (?1, 1, 'r1', ?2, 'question', 'agent_question: which status for a bad url', 'decided', ?3, 'judge', 0)",
+            rusqlite::params![
+                plan,
+                s2.id,
+                json!({"asked": "agent_question", "answer": "400 with a JSON error", "why": "the client sent it wrong", "about": "which status for a bad url"}).to_string()
+            ],
+        )
+        .unwrap();
+    FewSteps {
+        _dir: dir,
+        root,
+        db,
+        plan,
+        steps: vec![s1, s2, s3],
+    }
+}
+
+/// The packet of step 3 in `few_steps` before the plan index (lanes plan step 3), measured on 3ef61e1.
+const FEW_STEPS_PACKET_BEFORE: usize = 1226;
+
+#[test]
+fn a_packet_with_the_index_slice_is_not_bigger_for_a_plan_with_a_few_steps() {
+    let f = few_steps();
+    let index = crate::plan::v2::index::build(&f.db, f.plan, &f.root).unwrap();
+    assert!(index.code_map.iter().any(|m| m.path == "src/store.js"));
+    // Step 2 added the server; the runner learns it when the step ends.
+    std::fs::write(
+        f.root.join("src/server.js"),
+        "import { load } from './store.js';\nexport function createServer(file) {\n  return null;\n}\nexport function route(req) {}\n",
+    )
+    .unwrap();
+    let touched = vec![crate::plan::v2::index::Touched {
+        path: "src/server.js".into(),
+        kind: "added".into(),
+        before: None,
+    }];
+    crate::plan::v2::index::step_ended(&f.db, f.plan, f.steps[1].id, &f.root, &touched).unwrap();
+    let p = packet(&f.db, f.steps[2].id).unwrap();
+    println!(
+        "packet: {} bytes before, {} now\n{p}",
+        FEW_STEPS_PACKET_BEFORE,
+        p.len()
+    );
+    assert!(
+        p.len() <= FEW_STEPS_PACKET_BEFORE,
+        "the packet grew: {} > {FEW_STEPS_PACKET_BEFORE}\n{p}",
+        p.len()
+    );
+    // Its slice: its own file with its symbols, and the pointer to the rest.
+    assert!(p.contains("index_get(section, filter)"), "{p}");
+    assert!(
+        p.contains("- src/server.js: fn createServer:2, fn route:5"),
+        "{p}"
+    );
+    // The choices of the step it needs and the owner's words stay; step 1's choices are in the index only.
+    assert!(p.contains("answers 404 with a JSON body"), "{p}");
+    assert!(p.contains("keep it small"), "{p}");
+    assert!(!p.contains("codes are 6 letters"), "{p}");
+    let d = crate::plan::v2::index::get(&f.db, f.plan, "decisions", "1").unwrap();
+    assert!(d.contains("codes are 6 letters"), "{d}");
+}
+
+/// Lanes plan step 3: the run builds the plan's index when it starts and, when the step ends, learns the files it
+/// changed and the functions it added; the step's session reads its slice in step_get.
+#[test]
+fn a_run_builds_the_plan_index_and_a_done_step_adds_its_files_and_interfaces() {
+    let w = world();
+    let s = add_step(&w);
+    db::step_update(
+        &w.db,
+        s.id,
+        &NewStep {
+            number: "1".into(),
+            title: "Write the file".into(),
+            goal: "1.txt says done".into(),
+            details: vec!["Files: `src/words.rs`".into()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    std::fs::create_dir_all(w.root.join("src")).unwrap();
+    std::fs::write(w.root.join("src/words.rs"), "pub fn split() {}\n").unwrap();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let seen2 = seen.clone();
+    script(
+        &w,
+        |_| r#"{"ok": true}"#.into(),
+        move |_, root, t| {
+            *seen2.lock().unwrap() = t.run_tool("step_get", &json!({})).unwrap();
+            std::fs::write(
+                root.join("src/words.rs"),
+                "pub fn split() {}\npub fn count() {}\n",
+            )
+            .unwrap();
+            std::fs::write(root.join("1.txt"), "done\n").unwrap();
+            ready(t);
+            AgentReply::default()
+        },
+    );
+    let report = run(&w);
+    assert_eq!(report.done, vec!["1"]);
+    assert!(
+        seen.lock().unwrap().contains("- src/words.rs: fn split:1"),
+        "{}",
+        seen.lock().unwrap()
+    );
+    let ix = crate::plan::v2::index::load(&w.db, w.plan)
+        .unwrap()
+        .unwrap();
+    let learned = ix.learned.get(&s.id).unwrap();
+    assert!(
+        learned.contains(&"src/words.rs".to_string()) && learned.contains(&"1.txt".to_string()),
+        "{learned:?}"
+    );
+    let got: Vec<(String, String, usize)> = ix
+        .interfaces
+        .iter()
+        .map(|i| (i.name.clone(), i.path.clone(), i.line))
+        .collect();
+    assert_eq!(got, [("count".to_string(), "src/words.rs".to_string(), 2)]);
+    assert!(events(&w, crate::plan::v2::index::FAILED_EVENT).is_empty());
+}

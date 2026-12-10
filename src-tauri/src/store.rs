@@ -739,6 +739,20 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              COMMIT;"
         ))?;
     }
+    if version < 28 {
+        // One index per runner v2 plan (PLAN-RUNNER-LANES step 3): the code map of the folders its steps touch, the
+        // files each step touched, the interfaces finished steps added and the piece reports, as JSON.
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE IF NOT EXISTS v2_index (
+                 plan_id INTEGER PRIMARY KEY REFERENCES v2_plans(id) ON DELETE CASCADE,
+                 body TEXT NOT NULL DEFAULT '{}',
+                 updated_at INTEGER NOT NULL DEFAULT 0
+             );
+             PRAGMA user_version = 28;
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -761,7 +775,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 27);
+        assert_eq!(version, 28);
         migrate(&conn).unwrap();
         let tables: i64 = conn
             .query_row(
@@ -795,7 +809,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 27);
+        assert_eq!(version, 28);
         let row: (String, f64, String, i64, i64, i64, f64, i64) = conn
             .query_row(
                 "SELECT approach, cost, outcome, input_tokens, output_tokens, cache_read_tokens, seconds, start_tokens

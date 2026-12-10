@@ -305,10 +305,17 @@ pub fn diff_line(c: &Changed) -> String {
     format!("{} {} (+{add} -{del})", c.kind, c.path)
 }
 
+/// The facts a step's sessions are given: every finding, the promises for this step, the owner's words for it and
+/// for the whole plan, the choices recorded in this step and the steps it needs (the others are in the plan's index,
+/// `index_get decisions`), and the judge's decisions for this step.
 fn facts_for(db: &Db, plan_id: i64, step: &Step) -> Res<Vec<String>> {
-    Ok(db::facts(db, plan_id)?
+    let near = super::index::near_steps(db, step)?;
+    let mut lines: Vec<String> = db::facts(db, plan_id)?
         .iter()
         .filter(|f| f.kind != "promise" || f.for_step == step.number || f.step_id == Some(step.id))
+        .filter(|f| {
+            f.kind != super::tools::DECISION_KIND || f.step_id.is_none_or(|id| near.contains(&id))
+        })
         .map(|f| match f.kind.as_str() {
             // The live proof of step 42 (Zorin): shown as a plain promise, the owner's fruit answer was doubted by
             // the agent ("it came from a promise fact") and asked for again, four times.
@@ -325,7 +332,9 @@ fn facts_for(db: &Db, plan_id: i64, step: &Step) -> Res<Vec<String>> {
             ),
             k => format!("- {k}: {}", f.text),
         })
-        .collect())
+        .collect();
+    lines.extend(super::index::judge_lines(db, step)?);
+    Ok(lines)
 }
 
 /// The owner's own words for the step (answers and notes given in the Inbox), for its reviews: a reviewer that does
@@ -365,8 +374,8 @@ pub fn record(
     })
 }
 
-/// What a session reads first, always in this order: the brief, the step contract, the handover so far (the agent's
-/// eight parts and the runner's record), the facts, the check results, the grants. `step_get` answers it, and a new
+/// What a session reads first, always in this order: the brief, the step contract, its slice of the plan's index, the
+/// handover so far (the agent's eight parts and the runner's record), the facts, the check results, the grants. `step_get` answers it, and a new
 /// session after a handover starts with it.
 pub fn packet(db: &Db, step_id: i64) -> Res<String> {
     let step = db::step_get(db, step_id)?;
@@ -404,6 +413,10 @@ pub fn packet(db: &Db, step_id: i64) -> Res<String> {
         b.constraints.iter().map(|d| format!("- {d}")).collect(),
     );
     section("This step", contract(&step));
+    section(
+        "Plan index: your files, and what the steps you need added (index_get(section, filter) gives the rest)",
+        super::index::slice(db, &step)?,
+    );
     if let Some((_, h)) = db::handover_latest(db, step_id)? {
         let rec = Record::from_json(&h["runner"]);
         let mut lines = Vec::new();

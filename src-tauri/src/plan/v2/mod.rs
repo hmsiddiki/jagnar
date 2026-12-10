@@ -16,6 +16,7 @@ pub mod doctor;
 pub mod grants;
 pub mod handover;
 pub mod import;
+pub mod index;
 pub mod interview;
 pub mod judge;
 pub mod kept;
