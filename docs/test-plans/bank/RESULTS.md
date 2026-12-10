@@ -25,6 +25,15 @@
 | Windows | b8 qp-auth (steps 1-2, new build 660ef85) | 0 done, ended at once | $0 | step 1 was `[!]` in the owner's plan; cleared with the status dot after the import, but the run kept the imported "set aside" row and every step waited (F27); the form asked 26 items for steps 5 and 12 in a steps 1-2 run (F26); the owner's test admin login and SMS keys were copied in from the qpfixbase project (the bank's copy is a separate project) |
 | Windows | b8 qp-auth (steps 1-2, F27 build) | Try again opened step 1 (F27 proven); step 1 ready in 3 min, then set aside as a failed session | $0.18 | the agent's CLI put a slow `find` over www in the background by itself; the turn waited for it after step_ready, and the master closed the "idle" agent 10 minutes later (F28); a Svelte derived_inert warning on Resume came from the return point reading its props after a wait (fixed e8c57e2) |
 
+## Lanes baseline, 2026-12-11 (commit f919c34; numbers in LANES-MEASURE.md)
+
+| Machine | Plan | Result | Cost | Notes |
+| --- | --- | --- | --- | --- |
+| Mac | b3 rust-wordfreq | 2/2 done, 3.6 min | $4.77 | Sonnet steps; step 2 sent back once by a stale build (F31); plain session $0.15 |
+| Mac | b1 node-shortlinks | 3/3 done, 6.7 min | $1.36 | judge sent step 2 back for a non-Latin-1 url answering 500; plain session $0.13 shipped that bug |
+| Zorin | b1 node-shortlinks | 3/3 done, 6.3 min | $2.56 | Opus steps; same send-back as the Mac; plain session $0.29 |
+| Zorin | b3 rust-wordfreq | 2/2 done, 3.7 min | $4.28 | step 2's packet test runs failed twice on the stale build (F31); plain session $0.22 |
+
 ## Findings
 
 - **F1 (fixed, d10c19f)**: the start form saved one project's prepared form into another project when the owner
@@ -99,3 +108,10 @@
 - **F30 (fixed)**: runner v2 ignored the steps range, "only one step" and the start line: b8 with "1-2" went on to
   steps 4 and 5 (stopped by hand). The run now works only on the chosen steps (a sub-step goes with its parent), a step
   that is not found runs nothing, and a run that did its chosen steps ends with the steps left for a later run named.
+- **F31 (open)**: the red proof links the project's `target/` into its temp copy, so the old code it builds there
+  lands in the shared Rust build cache, and the project's next build can take it. b3 on the Mac and on Zorin (lanes
+  baseline, f919c34): after step 1's red proof, step 2's `cargo test` failed with "cannot find function `count` in
+  crate `wordfreq`" although `src/lib.rs` had it (Mac: a send-back, the agent ran `cargo clean` and found nothing to
+  fix; Zorin: two failed packet test runs in the turn, then green). Round 1's "Mac b3: step 2 check failed once, then
+  passed" was most likely the same. A fix could give the red proof its own build folder (`CARGO_TARGET_DIR` in the temp
+  copy, or copy instead of link for Rust) or touch the restored files' times.
