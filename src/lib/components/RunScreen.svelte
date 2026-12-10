@@ -92,6 +92,11 @@
     }
   }
 
+  /** Reads the run again now: something the window did changed what the run waits for (the start form signed). */
+  export function reload(): void {
+    void refresh(false);
+  }
+
   /** The decision whose "take back" waits for the owner's yes, and what the last take-back said. */
   let asking = $state<number | null>(null);
   let forgetSaid = $state("");

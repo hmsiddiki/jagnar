@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { platformLabel } from "./platform";
+import { credentialStoreLabel, platformLabel } from "./platform";
 
 describe("platformLabel", () => {
   it("names the desktop and mobile systems", () => {
@@ -13,5 +13,18 @@ describe("platformLabel", () => {
   it("shows an unknown system as reported and leaves out an empty architecture", () => {
     expect(platformLabel({ os: "freebsd", arch: "x86_64" })).toBe("freebsd x86_64");
     expect(platformLabel({ os: "linux", arch: "" })).toBe("Linux");
+  });
+});
+
+describe("credentialStoreLabel", () => {
+  it("names where this computer keeps logins and passwords", () => {
+    expect(credentialStoreLabel("windows")).toBe("Windows' credential store");
+    expect(credentialStoreLabel("linux")).toBe("the system keyring (Secret Service)");
+    expect(credentialStoreLabel("macos")).toBe("a file on this Mac that only your user can read");
+  });
+
+  it("names no system it does not know", () => {
+    expect(credentialStoreLabel("")).toBe("this computer's credential store");
+    expect(credentialStoreLabel("freebsd")).toBe("this computer's credential store");
   });
 });

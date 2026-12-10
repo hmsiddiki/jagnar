@@ -3,6 +3,7 @@
   import { contextMenu, copyText } from "$lib/stores/contextMenu.svelte";
   import { nativeSpellingMenu } from "$lib/spelling";
   import { platform } from "$lib/platform.svelte";
+  import { credentialStoreLabel } from "$lib/platform";
   import AttachMenu from "./AttachMenu.svelte";
   import { clipboardFiles, pasteMayHoldPicture, pastedAttachments, pngFile } from "$lib/agent/paste";
   import ChatImage from "./ChatImage.svelte";
@@ -859,7 +860,7 @@
       if (looksSecret(text)) {
         await runner.addPrivate(project.id, stopped.file, text);
         agent.notice(
-          'Kept as a private detail for this plan (Windows\' credential store, not sent to the chat): every later step gets it. Say "continue" when the run should go on.',
+          `Kept as a private detail for this plan (in ${credentialStoreLabel(platform.os)}, not sent to the chat): every later step gets it. Say "continue" when the run should go on.`,
         );
         return;
       }
@@ -883,7 +884,7 @@
     }
     if (step && looksSecret(text)) {
       const asSecret = await ask(
-        "This looks like a login or password. It will be kept for this plan, so every later step and run of it has it (in Windows' credential store, never in files). Better still: a project secret reaches every step and the tests as an environment variable, without any model seeing it.",
+        `This looks like a login or password. It will be kept for this plan, so every later step and run of it has it (in ${credentialStoreLabel(platform.os)}). Better still: a project secret reaches every step and the tests as an environment variable, without any model seeing it.`,
         {
           title: "A password in the chat",
           kind: "warning",

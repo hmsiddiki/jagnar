@@ -575,7 +575,9 @@ pub fn assemble(
 
     // Claims no proof could check and the review findings that hold nothing: as the run's end line has them; while the
     // run is at work, from their own timeline lines.
-    let (not_verified, findings) = match end_line {
+    // A claim the runner itself said does not hold the step (about the diff the report shows, or a fact about the
+    // setup) is not reported as not proved: it waits for nothing.
+    let (mut not_verified, findings) = match end_line {
         Some(e) => (
             pairs(&e.data["not_verified"]),
             pairs(&e.data["review_findings"]),
@@ -597,6 +599,7 @@ pub fn assemble(
             )
         }
     };
+    not_verified.retain(|i| !i.text.contains(claims::HOLDS_NOTHING));
     let decisions = v2run::decisions(db, plan_id, run_id)?
         .into_iter()
         .map(|(step, text)| Item { step, text })

@@ -734,3 +734,65 @@ fn the_real_forge_offers_no_pr_for_a_folder_without_git_or_without_a_github_remo
         assert!(err.contains("no GitHub remote"), "{err}");
     }
 }
+
+#[test]
+fn claims_the_runner_said_do_not_hold_the_step_are_not_reported_as_not_proved() {
+    let w = world();
+    let s = step(&w, "1", "Greeting");
+    db::run_start(&w.db, w.plan, "r1").unwrap();
+    db::step_set_status(&w.db, s.id, Status::Done).unwrap();
+    line(
+        &w,
+        "r1",
+        None,
+        "runner",
+        "run_ended",
+        "1 done",
+        json!({
+            "status": "finished", "message": "",
+            "not_verified": [
+                ["1", "the diff adds a greeting (about the diff itself, which the report shows; it does not hold the step)"],
+                ["1", "Node 20 is installed (a fact about the setup, not the step's work; it does not hold the step)"],
+                ["1", "the README explains the greeting (no proof given)"],
+            ],
+        }),
+    );
+    db::run_end(&w.db, "r1", "finished").unwrap();
+    let r = assemble(&w.db, w.plan, "r1", files(&[]), None, no_github()).unwrap();
+    assert_eq!(
+        r.not_verified,
+        vec![Item {
+            step: "1".into(),
+            text: "the README explains the greeting (no proof given)".into()
+        }]
+    );
+}
+
+#[test]
+fn while_at_work_claims_that_do_not_hold_the_step_are_not_reported_as_not_proved() {
+    let w = world();
+    let s = step(&w, "1", "Greeting");
+    db::run_start(&w.db, w.plan, "r1").unwrap();
+    db::step_set_status(&w.db, s.id, Status::Working).unwrap();
+    line(
+        &w,
+        "r1",
+        Some(s.id),
+        "runner",
+        claims::NOT_VERIFIED_EVENT,
+        "claim \"the diff adds a greeting\": not verified (about the diff itself, which the report shows; it does not hold the step)",
+        json!({}),
+    );
+    line(
+        &w,
+        "r1",
+        Some(s.id),
+        "runner",
+        claims::NOT_VERIFIED_EVENT,
+        "claim \"the page looks right\": not verified (only a person can judge it; no proof the runner can run)",
+        json!({}),
+    );
+    let r = assemble(&w.db, w.plan, "r1", files(&[]), None, no_github()).unwrap();
+    assert_eq!(r.not_verified.len(), 1, "{:?}", r.not_verified);
+    assert!(r.not_verified[0].text.contains("the page looks right"));
+}

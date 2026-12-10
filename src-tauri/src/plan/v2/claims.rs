@@ -41,6 +41,9 @@ pub const PROVED_EVENT: &str = "claim_proved";
 pub const FAILED_EVENT: &str = "claim_failed";
 /// A claim no proof covers that only a person can judge: written in the report as not verified.
 pub const NOT_VERIFIED_EVENT: &str = "claim_not_verified";
+/// Ends the reason of a claim the runner itself set aside as no matter for the step (one about the diff the report
+/// shows, or a fact about the setup): the report does not count it as not proved.
+pub const HOLDS_NOTHING: &str = "it does not hold the step";
 /// The system line for the small model that lists the claims.
 pub const SYSTEM: &str =
     "You list the concrete claims a coding agent makes about its work. Answer with JSON only.";
@@ -830,12 +833,12 @@ pub fn judge(
                 Some(true) if l.about == About::Diff => j(
                     words,
                     Found::NotVerified,
-                    "about the diff itself, which the report shows; it does not hold the step".into(),
+                    format!("about the diff itself, which the report shows; {HOLDS_NOTHING}"),
                 ),
                 Some(true) if l.about == About::Aside => j(
                     words,
                     Found::NotVerified,
-                    "a fact about the setup, not the step's work; it does not hold the step".into(),
+                    format!("a fact about the setup, not the step's work; {HOLDS_NOTHING}"),
                 ),
                 Some(true) => j(words, Found::NoProof, String::new()),
                 Some(false) => j(words, Found::NotVerified, "only a person can judge it; no proof the runner can run".into()),

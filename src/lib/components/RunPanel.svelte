@@ -1,5 +1,7 @@
 <script lang="ts">
   import { shownError } from "$lib/stores/linkState.svelte";
+  import { platform } from "$lib/platform.svelte";
+  import { credentialStoreLabel } from "$lib/platform";
   import { agent } from "$lib/stores/agent.svelte";
   import { editor } from "$lib/stores/editor.svelte";
   import { ANSWER_HINT } from "$lib/plan/holdask";
@@ -484,6 +486,8 @@
   let checkFirst = $state(true);
   // Runner v2: the plan's start form is its one check before the run, so the v1 check is not offered beside it.
   let v2Plan = $state(false);
+  /** The "This run" view: read again once the start form is signed, so its "not signed yet" line goes at once. */
+  let runScreen = $state<ReturnType<typeof RunScreen>>();
   /** Bumped once the runner switch reached the machine: the start form asks the core again (v2 plan or not). */
   let runnerSwitched = $state(0);
   async function setRunnerV2(on: boolean) {
@@ -1258,7 +1262,7 @@
     </label>
     <label
       class="check"
-      title="Logins and passwords given while this plan ran are kept for it in Windows' credential store. With this on they are deleted once every step of the plan is done."
+      title={`Logins and passwords given while this plan ran are kept for it in ${credentialStoreLabel(platform.os)}. With this on they are deleted once every step of the plan is done.`}
     >
       <input type="checkbox" bind:checked={forgetPrivate} /> Forget the plan's private details (logins) when the plan is finished
     </label>
@@ -1423,7 +1427,14 @@
     {/if}
     <!-- Runner v2: the one start form of a v2 plan (shows nothing for any other plan). -->
     {#key runnerSwitched}
-      <StartForm {project} {file} agentId={provider.id} model={checkUses} bind:isV2={v2Plan} />
+      <StartForm
+        {project}
+        {file}
+        agentId={provider.id}
+        model={checkUses}
+        bind:isV2={v2Plan}
+        onsigned={() => runScreen?.reload()}
+      />
     {/key}
     {#if v2Plan && !goingOn}
       <label
@@ -1607,7 +1618,7 @@
 {#if shownError(error)}<p class="error">{shownError(error)}</p>{/if}
 
 <!-- Runner v2: doing now, waiting for, spend and the timeline of a v2 plan (shows nothing for any other plan). -->
-<RunScreen {project} {file} running={run?.status === "running"} />
+<RunScreen bind:this={runScreen} {project} {file} running={run?.status === "running"} />
 <!-- Runner v2: the end report of the last run and the end choice (apply the copy, open a PR, keep). -->
 <RunReport
   {project}
