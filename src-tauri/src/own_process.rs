@@ -113,6 +113,12 @@ pub fn started_by_run(pid: u32, root: &Path) -> bool {
     }
 }
 
+/// `belongs` for a number that may be Windows' own or Git Bash's (`kill N` in Git Bash names Git Bash's number;
+/// `taskkill` and `netstat -ano` name Windows'): the v2 gate sees only the number.
+pub fn belongs_number(pid: u32, root: &Path) -> bool {
+    belongs(pid, root) || msys_winpid(pid).is_some_and(|w| w != pid && belongs(w, root))
+}
+
 /// A stop command part whose every process belongs to the project or the run.
 pub fn stops_own(part: &str, root: &Path) -> bool {
     let part = part.trim().trim_start_matches(['(', '{', ' ']);

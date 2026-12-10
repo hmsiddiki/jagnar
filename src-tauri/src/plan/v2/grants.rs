@@ -120,6 +120,12 @@ pub struct Gate {
     pub own_files: Vec<PathBuf>,
     /// Processes this run started, by process ID.
     pub own_pids: Vec<u32>,
+    /// Local test servers this session started (the words that started each, `php -S 127.0.0.1:8765 -t public`):
+    /// stopping one by its words or its port (`pkill -f "php -S 127.0.0.1:8765"`) is the step's own cleanup.
+    pub own_servers: Vec<String>,
+    /// Whether a process number is the run's own (started from the project, or by this Jagnar on Windows); the
+    /// system's answer from `Gate::new`, a fake in tests. None: only `own_pids` count.
+    pub belongs: Option<fn(u32, &Path) -> bool>,
     /// The system's temp folders (where a run may make its own temp files).
     pub temp_dirs: Vec<PathBuf>,
     /// The run is in Auto: what is not on the never-list and needs no grant (another machine, sending, publishing,
@@ -142,6 +148,7 @@ impl Gate {
             root: root.to_path_buf(),
             plan_file: plan_file.to_path_buf(),
             temp_dirs,
+            belongs: Some(crate::own_process::belongs_number),
             ..Default::default()
         }
     }
@@ -241,7 +248,16 @@ impl Gate {
                 }
             }
         }
-        self.ops(&ops, command)
+        let d = self.ops(&ops, command);
+        // A local test server the step starts is its own: stopping it later needs no grant.
+        if d.allowed() {
+            for s in parsed.servers {
+                if !self.own_servers.contains(&s) {
+                    self.own_servers.push(s);
+                }
+            }
+        }
+        d
     }
 
     /// Answers an agent's tool request (Bash, Write/Edit, reads, MCP tools).
@@ -371,7 +387,7 @@ impl Gate {
         }
         if o.host.is_none() && o.kind == Kind::Path && o.action == Action::Delete {
             let p = self.abs(&o.target);
-            let root_itself = same_path(&p, &self.root);
+            let root_itself = p == self.root_path();
             let made_here = made.iter().any(|m| p.starts_with(m));
             // Under Auto, cleaning up in the temp folders (a scratch database, a test file) is a basic.
             let temp_cleanup = self.auto && self.in_temp(&p);
@@ -504,12 +520,7 @@ impl Gate {
                 }
             }
             (Kind::Process, Action::Stop) => {
-                let own = o.target.starts_with('%')
-                    || o.target
-                        .parse::<u32>()
-                        .is_ok_and(|pid| self.own_pids.contains(&pid))
-                    || o.target == "$!";
-                if own && local {
+                if local && self.own_process(&o.target) {
                     Decision::Allow("a process this run started".into())
                 } else {
                     self.need(o, command)
@@ -617,17 +628,64 @@ impl Gate {
         }
     }
 
+    /// The project is on a Windows drive (`E:\Wnmp\site`): its commands come through Git Bash, where `/e/Wnmp` is
+    /// `E:\Wnmp` and `/tmp` is the user's temp folder.
+    fn on_drive(&self) -> bool {
+        commands::is_drive_path(&self.root.to_string_lossy())
+    }
+
+    /// A path as Windows knows it, for a project on a drive: `/e/Wnmp/x` → `E:/Wnmp/x`, `/tmp/x` → the temp folder,
+    /// `e:\x` → `E:/x` (forward slashes, the drive letter upper case). Other paths stay as they are.
+    fn windows_form(&self, p: &str) -> String {
+        let p = p.replace('\\', "/");
+        let b = p.as_bytes();
+        if b.len() >= 2
+            && b[0] == b'/'
+            && b[1].is_ascii_alphabetic()
+            && (b.len() == 2 || b[2] == b'/')
+        {
+            let rest = if b.len() == 2 { "/" } else { &p[2..] };
+            return format!("{}:{rest}", (b[1] as char).to_ascii_uppercase());
+        }
+        if (p == "/tmp" || p.starts_with("/tmp/"))
+            && let Some(t) = self.temp_dirs.first()
+        {
+            let t = t.to_string_lossy().replace('\\', "/");
+            return format!("{}{}", t.trim_end_matches('/'), &p[4..]);
+        }
+        if commands::is_drive_path(&p) {
+            return format!("{}{}", p[..1].to_ascii_uppercase(), &p[1..]);
+        }
+        p
+    }
+
+    /// The project folder, worked out (in its Windows form for a project on a drive).
+    fn root_path(&self) -> PathBuf {
+        if self.on_drive() {
+            normal(Path::new(&self.windows_form(&self.root.to_string_lossy())))
+        } else {
+            normal(&self.root)
+        }
+    }
+
     fn abs(&self, p: &str) -> PathBuf {
         let p = p.trim_matches(['"', '\'']);
+        let drive = self.on_drive();
+        let p = if drive {
+            self.windows_form(p)
+        } else {
+            p.to_string()
+        };
         let p = if let Some(rest) = p.strip_prefix("~/") {
             dirs_home().join(rest)
         } else {
             PathBuf::from(p)
         };
-        normal(&if p.is_absolute() {
+        let absolute = p.is_absolute() || (drive && commands::is_drive_path(&p.to_string_lossy()));
+        normal(&if absolute {
             p
         } else {
-            self.root.join(p)
+            self.root_path().join(p)
         })
     }
 
@@ -636,7 +694,7 @@ impl Gate {
             return false;
         }
         let a = self.abs(p);
-        let root = normal(&self.root);
+        let root = self.root_path();
         a.starts_with(&root) && a != root
     }
 
@@ -645,14 +703,49 @@ impl Gate {
         !p.trim().is_empty()
             && !p.contains('$')
             && !p.contains('`')
-            && self.abs(p) == normal(&self.root)
+            && self.abs(p) == self.root_path()
     }
 
     fn in_temp(&self, p: &Path) -> bool {
         self.temp_dirs.iter().any(|t| {
-            let t = normal(t);
+            let t = if self.on_drive() {
+                normal(Path::new(&self.windows_form(&t.to_string_lossy())))
+            } else {
+                normal(t)
+            };
             p.starts_with(&t) && p != t
         })
+    }
+
+    /// A process this run started: a job of the step's shell (`%1`, `$!`), a number the runner noted or the system
+    /// tells is the run's (`belongs`), or a local test server this session started, named by its words or its port.
+    fn own_process(&self, target: &str) -> bool {
+        let t = target.trim().trim_matches(['"', '\'']);
+        if t.starts_with('%') || t == "$!" {
+            return true;
+        }
+        if let Ok(pid) = t.parse::<u32>() {
+            return self.own_pids.contains(&pid)
+                || self.belongs.is_some_and(|b| b(pid, &self.root));
+        }
+        // `pkill -f "php -S 127.0.0.1:8765"`: the words of a server this session started (a program with its
+        // arguments, never a bare name like `php`, which would stop every PHP process).
+        if t.contains(' ') && self.own_servers.iter().any(|s| s.contains(t)) {
+            return true;
+        }
+        // `kill $(lsof -t -i:8765)`: the port of a server this session started.
+        let ports: Vec<&str> = t
+            .split(|c: char| !c.is_ascii_digit())
+            .filter(|n| n.len() >= 2 && n.len() <= 5)
+            .collect();
+        (t.starts_with("$(") || t.starts_with('`'))
+            && t.contains("lsof")
+            && !ports.is_empty()
+            && ports.iter().all(|p| {
+                self.own_servers
+                    .iter()
+                    .any(|s| s.contains(&format!(":{p}")) || s.split_whitespace().any(|w| w == *p))
+            })
     }
 
     fn is_own(&self, p: &Path) -> bool {
@@ -913,6 +1006,11 @@ pub fn touches_accounts(part: &str) -> bool {
         })
     {
         return true;
+    }
+    // A program that only reads (`grep -i login`, `ls admin`), and a fetch (`curl …/login`, judged by its address and
+    // method like any other), has no login subcommand: its words are what it looks for.
+    if commands::only_reads(name) || matches!(name, "curl" | "wget") {
+        return false;
     }
     // `gh auth login`, `npm login`, `docker login`, `aws configure`, `gcloud auth ...`.
     words.iter().skip(1).take(2).any(|w| {
@@ -2320,5 +2418,170 @@ mod tests {
         assert_eq!(kept.len(), 2);
         assert!(kept[0].kept.is_some() && kept[1].kept.is_none());
         ungate_session(&id);
+    }
+
+    /// The qp-auth run's project on Windows, as Git Bash commands name it; process 13344 is the step's own server.
+    fn drive_gate() -> Gate {
+        let mut g = Gate::new(
+            Path::new(r"E:\Wnmp\html\qpfixbase"),
+            Path::new(r"E:\Wnmp\html\qpfixbase\PLAN.md"),
+        );
+        g.temp_dirs = vec![PathBuf::from(r"C:\Users\Test\AppData\Local\Temp")];
+        g.belongs = Some(|pid, _| pid == 13344);
+        g
+    }
+
+    /// Step 69, from the qp-auth run on Windows: Git Bash's `/e/Wnmp/...` was read as `E:\e\Wnmp\...`, `$T` set
+    /// earlier in the command was left as it was, and `/tmp` (the user's temp folder in Git Bash) was `E:\tmp`, so
+    /// work inside the project and in temp files was logged as "outside the project" (and asked about when strict).
+    #[test]
+    fn git_bash_paths_on_a_windows_drive_are_read_as_windows_paths() {
+        let mut g = drive_gate();
+        for c in [
+            "cd /e/Wnmp/html/qpfixbase && cp a.php content/plugins/qp-auth/",
+            "cp a.php /e/Wnmp/html/qpfixbase/content/plugins/qp-auth/plugin.php",
+            "T=/e/Wnmp/html/qpfixbase/tmp; cp a.php $T/",
+            "cd /e/Wnmp/html; S=qanuvi/content/plugins/authenticate; D=qpfixbase/content/plugins/qp-auth; \
+             cp -r $S/plugin.php $S/inc $D/",
+            "cat > /tmp/st.php <<'EOF'\n<?php echo 1;\nEOF\nphp /tmp/st.php > /tmp/run_final.txt",
+        ] {
+            let d = g.command(c, None);
+            assert!(d.allowed(), "{c}: {d:?}");
+            assert!(g.outside.is_empty(), "{c}: {:?}", g.outside);
+        }
+        for (tool, f) in [
+            (
+                "Write",
+                r"E:\Wnmp\html\qpfixbase\content\plugins\qp-auth\plugin.php",
+            ),
+            ("Edit", "e:/Wnmp/html/qpfixbase/README.md"),
+            ("Write", "/e/Wnmp/html/qpfixbase/tmp/x.php"),
+        ] {
+            let d = g.tool(tool, &serde_json::json!({ "file_path": f }), None);
+            assert!(d.allowed(), "{f}: {d:?}");
+            assert!(g.outside.is_empty(), "{f}: {:?}", g.outside);
+        }
+        // Outside the project stays outside, with its real name (not E:\e\...).
+        let d = g.command("cp a.php /e/Wnmp/html/other/x.php", None);
+        assert!(
+            matches!(&d, Decision::Need(n) if n.action == "write"),
+            "{d:?}"
+        );
+        g.auto = true;
+        assert!(allowed(&mut g, "cp a.php /e/Wnmp/html/other/x.php"));
+        assert_eq!(g.outside, vec![PathBuf::from("E:/Wnmp/html/other/x.php")]);
+        g.outside.clear();
+        assert!(!allowed(&mut g, "rm -rf /e/Wnmp/html/other"));
+    }
+
+    /// Step 69, live line [57] of the qp-auth run: fetching the step's own local server and grepping the pages for
+    /// "login" and "password" was refused as "write service accounts". Reads and fetches name what they look for;
+    /// real account changes still need the grant.
+    #[test]
+    fn reading_the_steps_own_server_is_not_a_change_to_accounts() {
+        let live = r#"for u in admin/index.php admin/login.php wp-login.php; do curl -s -o /tmp/a.html -w "$u %{http_code}\n" http://127.0.0.1:8765/$u; done; grep -o 'name="password"' /tmp/a.html | head -1; ls admin | grep -i login"#;
+        for mut g in [gate(), drive_gate()] {
+            for c in [
+                live,
+                "curl -s http://127.0.0.1:8765/admin/login.php",
+                "curl -s http://localhost:8765/login | grep -c auth",
+                "ls admin | grep -i login",
+                "grep -rn 'auth' content/plugins/qp-auth",
+            ] {
+                let d = g.command(c, None);
+                assert!(d.allowed(), "{c}: {d:?}");
+            }
+            for c in ["gh auth login", "passwd admin", "npm login"] {
+                let d = g.command(c, None);
+                assert!(
+                    matches!(&d, Decision::Need(n) if n.target == ACCOUNTS),
+                    "{c}: {d:?}"
+                );
+            }
+        }
+    }
+
+    /// Step 69 (and 64): the qp-auth step started `php -S 127.0.0.1:8765` in the project, then waited in the Inbox
+    /// for a grant to stop it (process 13344). Starting a local test server in the project needs no grant, and
+    /// stopping one the step started (by its number, its job, its words or its port) needs none either; a process
+    /// the step did not start, every PHP process, and real system services stay guarded.
+    #[test]
+    fn the_steps_own_test_server_starts_and_stops_with_no_grant() {
+        let mut g = drive_gate();
+        for c in [
+            "cd /e/Wnmp/html/qpfixbase && nohup php -S 127.0.0.1:8765 -t . > /tmp/srv.log 2>&1 &",
+            "cd /e/Wnmp/html/qpfixbase && php -S 127.0.0.1:8765 -t . > /e/Wnmp/html/qpfixbase/tmp/srv.log 2>&1 &",
+            "curl -s http://127.0.0.1:8765/login",
+            "kill 13344",
+            "taskkill //PID 13344 //F",
+            "taskkill /PID 13344 /F",
+            "pkill -f 'php -S 127.0.0.1:8765'",
+            "kill $(lsof -t -i:8765)",
+            "php -S 127.0.0.1:8766 -t . & pid=$!; sleep 1; curl -s http://127.0.0.1:8766/; kill $pid",
+            "kill %1",
+        ] {
+            let d = g.command(c, None);
+            assert!(d.allowed(), "{c}: {d:?}");
+            assert!(g.outside.is_empty(), "{c}: {:?}", g.outside);
+        }
+        for c in [
+            "kill 999",
+            "taskkill //PID 999 //F",
+            "taskkill //IM php.exe //F",
+            "pkill php",
+            "kill $(lsof -t -i:3306)",
+            "pkill -f 'php -S 127.0.0.1:9999'",
+        ] {
+            let d = g.command(c, None);
+            assert!(
+                matches!(&d, Decision::Need(n) if n.kind == "process" && n.action == "stop"),
+                "{c}: {d:?}"
+            );
+        }
+    }
+
+    /// Step 64 / 69: local test servers in the project start with no grant and no question, on a Unix project and on
+    /// a Windows drive through Git Bash; the system's web server and services keep needing their grant.
+    #[test]
+    fn a_local_test_server_in_the_project_needs_no_grant_and_a_system_service_does() {
+        let mut g = gate();
+        for c in [
+            "cd /work/site && php -S localhost:8765 -t public &",
+            "php -S 127.0.0.1:8765 -t public > /tmp/srv.log 2>&1 &",
+            "python3 -m http.server 8000 &",
+            "npx serve -l 5000 &",
+            "npm run dev &",
+            "npm start",
+            "node server.js &",
+            "nohup node server.js > /tmp/node.log 2>&1 &",
+        ] {
+            let d = g.command(c, None);
+            assert!(d.allowed(), "{c}: {d:?}");
+        }
+        let mut w = drive_gate();
+        for c in [
+            "cd /e/Wnmp/html/qpfixbase && php -S 127.0.0.1:8765 -t public > tmp/srv.log 2>&1 &",
+            "cd /e/Wnmp/html/qpfixbase && nohup python -m http.server 8000 > /e/Wnmp/html/qpfixbase/tmp/py.log 2>&1 &",
+            "cd /e/Wnmp/html/qpfixbase && npm run dev > /tmp/dev.log 2>&1 &",
+            "cd /e/Wnmp/html/qpfixbase && node server.js > /e/Wnmp/html/qpfixbase/tmp/node.log &",
+        ] {
+            let d = w.command(c, None);
+            assert!(d.allowed(), "{c}: {d:?}");
+            assert!(w.outside.is_empty(), "{c}: {:?}", w.outside);
+        }
+        for c in [
+            "apachectl restart",
+            "nginx -s reload",
+            "systemctl restart php-fpm",
+        ] {
+            assert!(
+                matches!(g.command(c, None), Decision::Need(_)),
+                "{c} needs its grant"
+            );
+            assert!(
+                matches!(w.command(c, None), Decision::Need(_)),
+                "{c} needs its grant"
+            );
+        }
     }
 }
