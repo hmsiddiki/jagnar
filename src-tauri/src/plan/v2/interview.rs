@@ -324,7 +324,14 @@ pub fn proven(env: &dyn RunEnv, source: &str, quote: &str) -> Result<(), String>
         };
     }
     let path = source.trim_start_matches("./");
-    if std::path::Path::new(path).is_absolute() || path.split(['/', '\\']).any(|p| p == "..") {
+    // A rooted path ("/etc/hosts", "C:\\x") is outside: on Windows "/etc/hosts" has a root but is not absolute.
+    let p = std::path::Path::new(path);
+    if p.is_absolute()
+        || p.has_root()
+        || p.components()
+            .any(|c| matches!(c, std::path::Component::Prefix(_)))
+        || path.split(['/', '\\']).any(|p| p == "..")
+    {
         return Err(format!("{source} is outside the project"));
     }
     let file = env

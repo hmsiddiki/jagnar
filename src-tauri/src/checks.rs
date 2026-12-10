@@ -160,14 +160,16 @@ pub fn run_like_agent(dir: &Path, command: &str, timeout: Duration) -> Result<Ch
     run_in(dir, command, timeout, &[], true)
 }
 
-/// Runs the command with extra environment variables (the project's secrets).
+/// A v2 plan run's check, proof or test command, with extra environment variables (the project's secrets): in the
+/// agent's own shell, as [`run_like_agent`] (b11). In cmd on Windows, a check written as a shell command (`grep -q x
+/// f || exit 1`) could never pass, so every step failed its checks there.
 pub fn run_with_env(
     dir: &Path,
     command: &str,
     timeout: Duration,
     env: &[(String, String)],
 ) -> Result<CheckResult, String> {
-    run_in(dir, command, timeout, env, false)
+    run_in(dir, command, timeout, env, true)
 }
 
 fn run_in(
