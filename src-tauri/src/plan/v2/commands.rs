@@ -148,6 +148,9 @@ impl fmt::Display for Op {
 pub struct Parsed {
     pub ops: Vec<Op>,
     pub unknown: Vec<String>,
+    /// Local test servers the command starts (`php -S 127.0.0.1:8765`, `python -m http.server`, `npm run dev`,
+    /// `node server.js`), each as the words that start it: a later stop of one of them is the step's own.
+    pub servers: Vec<String>,
 }
 
 impl Parsed {
@@ -495,15 +498,58 @@ struct Simple {
 #[derive(Default)]
 struct Parser {
     out: Parsed,
-    /// Shell variables set from `mktemp` earlier in the command (`d=$(mktemp -d)`): their temp path.
-    temps: Vec<(String, String)>,
+    /// Shell variables set earlier in the command: a plain value (`T=/e/site/tmp`, `pid=$!`) or a `mktemp` temp path
+    /// (`d=$(mktemp -d)`), put in where `$name` comes later.
+    vars: Vec<(String, String)>,
     /// The folder a `cd` earlier in the command moved to: relative paths after it are under it, not the project.
     cwd: Option<String>,
 }
 
+/// A Windows path that starts with its drive (`E:\Wnmp`, `e:/Wnmp`, `E:`).
+pub fn is_drive_path(p: &str) -> bool {
+    let b = p.as_bytes();
+    b.len() >= 2
+        && b[0].is_ascii_alphabetic()
+        && b[1] == b':'
+        && (b.len() == 2 || matches!(b[2], b'/' | b'\\'))
+}
+
+/// Whether a simple command starts a local test server: PHP's built-in server, Python's http.server, a package
+/// script that serves (`npm run dev`, `npm start`), `npx serve`, or a Node/Deno/Bun script.
+fn starts_server(name: &str, args: &[String]) -> bool {
+    const SERVE: &[&str] = &["start", "dev", "serve", "preview"];
+    match name {
+        "php" => opt_value(args, &["-S"]).is_some(),
+        n if n.starts_with("python") => opt_value(args, &["-m"])
+            .is_some_and(|m| matches!(m.as_str(), "http.server" | "SimpleHTTPServer")),
+        "npm" | "pnpm" | "yarn" | "bun" => {
+            let p = plain(args, &["--prefix", "-C", "--dir", "--cwd"]);
+            let script = match p.first().map(String::as_str) {
+                Some("run" | "run-script") => p.get(1),
+                _ => p.first(),
+            };
+            script.is_some_and(|s| SERVE.contains(&s.as_str()))
+        }
+        "npx" | "pnpx" | "bunx" => plain(args, &[]).first().is_some_and(|s| {
+            matches!(s.as_str(), "serve" | "http-server" | "vite" | "live-server")
+        }),
+        "node" | "deno" | "nodemon" => plain(args, &[]).iter().any(|a| {
+            [".js", ".mjs", ".cjs", ".ts"]
+                .iter()
+                .any(|e| a.ends_with(e))
+        }),
+        _ => false,
+    }
+}
+
 /// `rel` as seen from `cwd`: an absolute or home path stays as it is.
 fn under(cwd: &str, rel: &str) -> String {
-    if rel.starts_with('/') || rel.starts_with('~') || rel == "-" || rel.is_empty() {
+    if rel.starts_with('/')
+        || rel.starts_with('~')
+        || rel == "-"
+        || rel.is_empty()
+        || is_drive_path(rel)
+    {
         return rel.to_string();
     }
     let rel = rel.trim_start_matches("./");
@@ -694,6 +740,13 @@ fn base(w: &str) -> &str {
     w.rsplit(['/', '\\']).next().unwrap_or(w)
 }
 
+/// A program that only reads, whatever its arguments (`grep -i login` searches for a word; it signs nobody in).
+pub fn only_reads(program: &str) -> bool {
+    let n = base(program).to_lowercase();
+    let n = n.strip_suffix(".exe").unwrap_or(&n);
+    READ_ONLY.contains(&n)
+}
+
 /// Plain words of `args` (options left out). `with_value` options take the next word as their value.
 fn plain(args: &[String], with_value: &[&str]) -> Vec<String> {
     let mut out = Vec::new();
@@ -873,8 +926,8 @@ impl Parser {
 
     fn pipeline(&mut self, cmds: Vec<Simple>, depth: usize) {
         for mut s in cmds {
-            // A variable set from mktemp before this part stands for its temp path.
-            for (name, value) in &self.temps {
+            // A variable set before this part stands for its value.
+            for (name, value) in &self.vars {
                 for w in s
                     .words
                     .iter_mut()
@@ -884,7 +937,7 @@ impl Parser {
                     *w = put_var(w, name, value);
                 }
             }
-            self.remember_temps(&s.words);
+            self.remember_vars(&s.words);
             self.follow_cd(&s.words);
             for f in &s.writes {
                 if !matches!(
@@ -930,8 +983,21 @@ impl Parser {
         }
     }
 
-    /// `d=$(mktemp -d)` in front of a command (or alone): `$d` in the parts after it is that temp path.
-    fn remember_temps(&mut self, words: &[String]) {
+    /// `T=/e/site/tmp` (alone, or after `export`/`local`/`declare`/`readonly`), `pid=$!`, and `d=$(mktemp -d)` (also
+    /// in front of a command): `$T` in the parts after it is that value. A value that still holds another variable or
+    /// a command's output is forgotten, so the gate never reads a guess.
+    fn remember_vars(&mut self, words: &[String]) {
+        let words = match words.first().map(String::as_str) {
+            Some("export" | "local" | "declare" | "readonly" | "typeset") => &words[1..],
+            _ => words,
+        };
+        let is_assign = |w: &String| {
+            w.split_once('=').is_some_and(|(n, _)| {
+                !n.is_empty() && n.chars().all(|c| c.is_alphanumeric() || c == '_')
+            })
+        };
+        // `T=x cmd $T` sets T for cmd only (and `$T` is read before it is set): a plain value counts only alone.
+        let alone = !words.is_empty() && words.iter().all(is_assign);
         for w in words {
             let Some((name, value)) = w.split_once('=') else {
                 break;
@@ -952,13 +1018,15 @@ impl Parser {
                         .collect()
                 })
                 .unwrap_or_default();
-            self.temps.retain(|(n, _)| n != name);
+            self.vars.retain(|(n, _)| n != name);
             if let Some(first) = words.first()
                 && matches!(base(first), "mktemp" | "gmktemp")
                 && words.len() == lex(inner.unwrap_or("")).toks.len()
             {
-                self.temps
+                self.vars
                     .push((name.to_string(), mktemp_target(&words[1..])));
+            } else if alone && (value == "$!" || !(value.contains('$') || value.contains('`'))) {
+                self.vars.push((name.to_string(), value.to_string()));
             }
         }
     }
@@ -1004,6 +1072,12 @@ impl Parser {
             || name.ends_with("()")
         {
             return;
+        }
+        if starts_server(&name, args) {
+            let w = words.join(" ");
+            if !self.out.servers.contains(&w) {
+                self.out.servers.push(w);
+            }
         }
         match name.as_str() {
             // Wrappers: the command after them is what runs.
@@ -3521,5 +3595,116 @@ mod tests {
         );
         assert!(!parse("cd \"$TARGET\" && rm -rf build").unknown.is_empty());
         assert!(!parse("cd - && touch x").unknown.is_empty());
+    }
+
+    /// Step 69, from the qp-auth run on Windows (Git Bash): variables set earlier in the same command were left as
+    /// `$T`, so `cp a.php $T/` wrote "outside the project". A plain value set alone (also after `export`), and
+    /// `pid=$!`, are filled in; a value that holds a command's output, or one set only in front of a command, is not.
+    #[test]
+    fn variables_set_earlier_in_the_command_are_filled_in() {
+        let ops = |c: &str| parse(c).ops;
+        assert!(
+            ops("T=/e/Wnmp/html/qpfixbase/tmp; cp a.php $T/").contains(&Op::new(
+                Path,
+                "/e/Wnmp/html/qpfixbase/tmp/",
+                Write
+            ))
+        );
+        let live = "cd /e/Wnmp/nginx-bins/default/www\nS=qanuvi/content/plugins/authenticate\n\
+                    D=qpfixbase/content/plugins/qp-auth\ncp -r $S/plugin.php $S/inc $D/";
+        let o = ops(live);
+        assert!(
+            o.contains(&Op::new(
+                Path,
+                "/e/Wnmp/nginx-bins/default/www/qanuvi/content/plugins/authenticate/plugin.php",
+                Read
+            )),
+            "{o:?}"
+        );
+        assert!(
+            o.contains(&Op::new(
+                Path,
+                "/e/Wnmp/nginx-bins/default/www/qpfixbase/content/plugins/qp-auth/",
+                Write
+            )),
+            "{o:?}"
+        );
+        assert!(
+            ops("export OUT=\"/e/Wnmp/html/qpfixbase/tmp\" && echo hi > \"$OUT/a.txt\"")
+                .contains(&Op::new(Path, "/e/Wnmp/html/qpfixbase/tmp/a.txt", Write))
+        );
+        assert!(ops("B=/e/site; T=$B/tmp; touch $T/x").contains(&Op::new(
+            Path,
+            "/e/site/tmp/x",
+            Write
+        )));
+        assert_eq!(
+            one("php -S 127.0.0.1:8765 & pid=$!; sleep 1; kill $pid"),
+            (Process, "$!".to_string(), Stop, None)
+        );
+        // Not filled: a command's output, and a value set only for the command after it.
+        assert!(ops("T=$(pwd)/tmp; cp a.php $T/").contains(&Op::new(Path, "$T/", Write)));
+        assert!(ops("D=/e/x cp a.php $D/").contains(&Op::new(Path, "$D/", Write)));
+    }
+
+    /// Step 69: a Windows drive path after a `cd` stays where it is (`E:/Wnmp/...` is not under the folder).
+    #[test]
+    fn a_drive_path_after_cd_is_not_put_under_the_folder() {
+        assert!(
+            parse("cd /e/Wnmp/html/qpfixbase && cp a.php E:/Wnmp/html/other/b.php")
+                .ops
+                .contains(&Op::new(Path, "E:/Wnmp/html/other/b.php", Write))
+        );
+        assert!(is_drive_path("E:/Wnmp") && is_drive_path("e:\\Wnmp") && is_drive_path("C:"));
+        assert!(!is_drive_path("/e/Wnmp") && !is_drive_path("host:path") && !is_drive_path("a"));
+    }
+
+    /// Step 69 / 64: starting a local test server is read as one the step starts (so stopping it later is its own),
+    /// also behind `cd`, `nohup` and `&`; a system web server or service is not.
+    #[test]
+    fn local_test_servers_the_step_starts_are_noted() {
+        for c in [
+            "cd /e/Wnmp/html/qpfixbase && php -S 127.0.0.1:8765 -t . > /tmp/srv.log 2>&1 &",
+            "php -S localhost:8765 -t public",
+            "nohup php -S 127.0.0.1:8765 router.php &",
+            "python3 -m http.server 8000 &",
+            "python -m http.server 8000 --bind 127.0.0.1",
+            "npx serve -l 5000 &",
+            "npm run dev &",
+            "npm start",
+            "pnpm dev",
+            "node server.js &",
+            "PORT=3000 nohup node server.js > /tmp/node.log 2>&1 &",
+        ] {
+            let p = parse(c);
+            assert_eq!(p.servers.len(), 1, "{c}: {p:?}");
+            assert!(p.unknown.is_empty(), "{c}: {p:?}");
+            assert!(
+                p.ops.iter().all(|o| o.kind != Service),
+                "{c}: not a service: {p:?}"
+            );
+        }
+        assert_eq!(
+            parse("php -S 127.0.0.1:8765 -t public").servers,
+            vec!["php -S 127.0.0.1:8765 -t public".to_string()]
+        );
+        for c in [
+            "apachectl restart",
+            "nginx -s reload",
+            "systemctl restart php-fpm",
+            "php tests/run.php",
+            "npm test",
+            "python3 -m pytest",
+        ] {
+            assert!(parse(c).servers.is_empty(), "{c}");
+        }
+        assert_eq!(
+            one("nginx -s reload"),
+            (Service, "nginx".into(), Restart, None)
+        );
+        assert_eq!(
+            one("systemctl restart php-fpm"),
+            (Service, "php-fpm".into(), Restart, None)
+        );
     }
 }
