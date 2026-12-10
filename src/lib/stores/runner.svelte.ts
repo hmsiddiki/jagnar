@@ -187,6 +187,10 @@ class RunnerStore {
       | { kind: "event"; event: string; value: unknown };
     const events = new Channel<Streamed>();
     events.onmessage = (m) => {
+      // The window shows only the machine picked in the machines dropdown (F23, Zorin 2026-12-10): a run heard from
+      // another machine (its stream goes on after the owner picked another) never drives the chat or the run panel.
+      // Its view is read again from that machine when it is shown.
+      if (m.kind !== "event" && owner !== shownMachine()) return;
       if (m.kind === "view") this.#take(m.view);
       else if (m.kind === "agent") this.#agentEvent({ projectId, sessionId: m.sessionId, event: m.event });
       // A master runner's plan data (holds, state, notes) as it changes there; its Inbox changes come on its own
@@ -204,9 +208,14 @@ class RunnerStore {
     }
   }
 
-  /** A master connected: a run going on there (started from any computer) is shown when nothing runs here. */
+  /**
+   * A master connected: a run going on there (started from any computer) is shown when nothing runs here, only while
+   * that master is the machine shown (F23, Zorin 2026-12-10: a master linked in the background put its step session
+   * into the chat of a window showing This PC).
+   */
   async masterConnected(master: string): Promise<void> {
     await this.#listen();
+    if (shownMachine() !== master) return;
     const active = await callOn<string[]>(master, "plan_run_active", {}).catch(() => [] as string[]);
     if (active.length && !this.#running && !this.finishing) await this.loadLast(active[0]);
   }
@@ -221,6 +230,23 @@ class RunnerStore {
     agent.planSessionId = null;
     this.#unhook();
     agent.notice("The connection to the server ended. The plan run goes on there; connect again to see it.");
+  }
+
+  /**
+   * Another machine picked in the machines dropdown: a run shown from the machine before leaves the window (it goes
+   * on there), so it neither drives the chat nor keeps the new machine's own run out. Its view is read from that
+   * machine again when it is shown.
+   */
+  switched(): void {
+    if (this.#shownOn === shownMachine()) return;
+    this.#unhook();
+    this.run = null;
+    this.#running = false;
+    this.finishing = false;
+    this.#project = null;
+    this.#shownOn = null;
+    this.#shape = "";
+    this.error = "";
   }
 
   /** The core's view of a project's run. */
