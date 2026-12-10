@@ -61,8 +61,10 @@
   import BrainCircuit from "@lucide/svelte/icons/brain-circuit";
   import { formatCost } from "$lib/agent/events";
   import { ui } from "$lib/stores/ui.svelte";
+  import { panelOpen, panelToggled, planKey } from "$lib/plan/runPanelOpen";
 
-  let showRun = $state(false);
+  /** The plan (project and file) the run panel is open for: another project or plan opens with it closed. */
+  let showRunFor = $state<string | null>(null);
   /** The start panel was opened by "Raise budget": its budget box gets the focus. */
   let raising = $state(false);
   /** The steps shown under the open start panel anyway ("Show steps"); folded again each time it opens. */
@@ -76,7 +78,7 @@
     ui.runWanted = false;
     if (!runner.running) {
       raising = false;
-      showRun = true;
+      showRunFor = planKey(project.id, file);
     }
   });
   // The plan's last run (also after a restart): the button says Resume, and a run paused in a step goes on in it.
@@ -125,6 +127,7 @@
   let candidates = $state<string[]>([]);
   let file = $state("");
   let text = $state("");
+  let showRun = $derived(panelOpen(showRunFor, project.id, file));
   /**
    * The copy this plan's run works in (owner 2026-12-03: steps done on the copy showed no tick, the list showed the
    * project's plan): the list shows the plan as it is there, and step edits wait until the copy is applied or thrown away.
@@ -513,7 +516,7 @@
             : "Run the plan"}
           onclick={() => {
             raising = false;
-            showRun = !showRun;
+            showRunFor = panelToggled(showRunFor, project.id, file);
           }}><Play size={12} /> {canResume ? "Resume" : "Run"}</button
         >
         {#if canResume && runner.run?.status === "stopped" && runner.run.budgetReached}
@@ -526,7 +529,7 @@
             )}: open the run's settings with the budget ready to change"
             onclick={() => {
               raising = true;
-              showRun = true;
+              showRunFor = planKey(project.id, file);
             }}>Raise budget</button
           >
         {/if}
@@ -648,7 +651,7 @@
         focusBudget={raising}
         resume={canResume}
         onclose={() => {
-          showRun = false;
+          showRunFor = null;
           raising = false;
         }}
         onchanged={load}
