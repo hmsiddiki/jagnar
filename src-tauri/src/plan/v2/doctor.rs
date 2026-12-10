@@ -21,7 +21,6 @@ use super::checks::{self, Env};
 use super::db::{self, Blocker, Event, Res, Step};
 use super::grants::{Decision, Gate};
 use super::{blockers, loopguard};
-use crate::plan::turn::TurnSetup;
 use crate::store::Db;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -109,17 +108,6 @@ impl Diagnosis {
             _ => format!("cannot be done in this plan: {}", self.reasons),
         }
     }
-}
-
-/// The model the doctor works with: the agent's strongest (the first in its list); else the run's model.
-pub fn strongest_model(setup: &TurnSetup, model: &str) -> String {
-    let agent = setup.agent_override.as_deref().unwrap_or(&setup.provider);
-    if agent == "claude-code"
-        && let Some(m) = crate::plan::prompts::CLAUDE_CODE_MODELS.first()
-    {
-        return m.to_string();
-    }
-    model.to_string()
 }
 
 fn text(args: &Value, k: &str) -> String {

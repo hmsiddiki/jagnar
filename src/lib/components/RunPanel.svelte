@@ -1156,14 +1156,17 @@
           <input type="number" min="0" step="5" bind:value={stepMin} />
         </span>
       </label>
-      <label>
-        {strongerOnFail ? "Failed tries before a stronger model" : "Failed tries before it stops for you"}
-        <select bind:value={perModel}>
-          <option value={1}>1</option>
-          <option value={2}>2</option>
-          <option value={3}>3</option>
-        </select>
-      </label>
+      <!-- Runner v2: a stuck step goes to the judge's model (step 63a); no tries count, no stronger model. -->
+      {#if !v2Plan}
+        <label>
+          {strongerOnFail ? "Failed tries before a stronger model" : "Failed tries before it stops for you"}
+          <select bind:value={perModel}>
+            <option value={1}>1</option>
+            <option value={2}>2</option>
+            <option value={3}>3</option>
+          </select>
+        </label>
+      {/if}
     </div>
     <div class="grid">
       <label title="Step numbers, for example 2-6, 10-15. Empty: from the start step to the end.">
@@ -1257,9 +1260,11 @@
     >
       <input type="checkbox" bind:checked={forgetPrivate} /> Forget the plan's private details (logins) when the plan is finished
     </label>
-    <label class="check" title="After the failed tries above, the step goes to the next stronger model.">
-      <input type="checkbox" bind:checked={strongerOnFail} /> A step that keeps failing moves to a stronger model
-    </label>
+    {#if !v2Plan}
+      <label class="check" title="After the failed tries above, the step goes to the next stronger model.">
+        <input type="checkbox" bind:checked={strongerOnFail} /> A step that keeps failing moves to a stronger model
+      </label>
+    {/if}
     <div class="grid team">
       <label>
         Team for this run

@@ -207,23 +207,6 @@ fn a_repeated_approach_is_found_by_code() {
     assert_eq!(approach_part(": only a reason"), ": only a reason");
 }
 
-#[test]
-fn fresh_eyes_take_one_model_up_when_the_agent_has_one() {
-    let cc = TurnSetup {
-        provider: "claude-code".into(),
-        ..Default::default()
-    };
-    assert_eq!(stronger_model(&cc, "claude-opus-5-5"), "claude-fable-5-2");
-    assert_eq!(stronger_model(&cc, "claude-haiku-5-5"), "claude-sonnet-5-5");
-    assert_eq!(stronger_model(&cc, "claude-fable-5-2"), "claude-fable-5-2");
-    assert_eq!(stronger_model(&cc, "test-model"), "test-model");
-    let other = TurnSetup {
-        provider: "codex".into(),
-        ..Default::default()
-    };
-    assert_eq!(stronger_model(&other, "claude-opus-5-5"), "claude-opus-5-5");
-}
-
 // ---------------------------------------------------------------------------------------------------------------
 // The tool and the tried list.
 // ---------------------------------------------------------------------------------------------------------------
@@ -561,8 +544,8 @@ fn v9_the_same_fingerprint_again_brings_fresh_eyes_which_must_name_a_new_approac
         "generate 1.txt from the check's expected text with a script"
     );
     assert_eq!(
-        a[3].model, "claude-fable-5-2",
-        "fresh eyes take one model up"
+        a[3].model, MODEL,
+        "fresh eyes work on the judge's model (none picked: the run's)"
     );
     assert_ne!(a[3].session_id, a[0].session_id);
 
@@ -590,7 +573,7 @@ fn v9_the_same_fingerprint_again_brings_fresh_eyes_which_must_name_a_new_approac
     assert_eq!(reqs.len(), 4);
     assert!(w.env.stopped().contains(&a[0].session_id));
     assert_eq!(reqs[3].session_id, None);
-    assert_eq!(reqs[3].model, "claude-fable-5-2");
+    assert_eq!(reqs[3].model, MODEL);
     in_order(
         &reqs[3].prompt,
         &[

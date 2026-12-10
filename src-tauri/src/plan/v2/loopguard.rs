@@ -18,7 +18,6 @@ use super::db::{self, Res, Step};
 use super::handover::part;
 use super::redproof::Changed;
 use super::run::Verdict;
-use crate::plan::turn::TurnSetup;
 use crate::store::Db;
 use regex::Regex;
 use serde_json::{Value, json};
@@ -431,21 +430,6 @@ pub fn naming_due(db: &Db, run_id: &str, step_id: i64) -> Res<bool> {
     Ok(!events[at..]
         .iter()
         .any(|e| e.event == NAMED_EVENT || e.event == super::doctor::CALLED_EVENT))
-}
-
-/// The model fresh eyes work with: one up from the stuck session's in the agent's list (strongest first), when the
-/// agent has a stronger one; else the same model.
-pub fn stronger_model(setup: &TurnSetup, model: &str) -> String {
-    let agent = setup.agent_override.as_deref().unwrap_or(&setup.provider);
-    if agent == "claude-code"
-        && let Some(i) = crate::plan::prompts::CLAUDE_CODE_MODELS
-            .iter()
-            .position(|m| *m == model)
-        && i > 0
-    {
-        return crate::plan::prompts::CLAUDE_CODE_MODELS[i - 1].to_string();
-    }
-    model.to_string()
 }
 
 /// What the stuck session is told: no further fix; its handover, with the approach it took and why it failed.

@@ -113,9 +113,6 @@ pub struct RunConfig {
     pub review_model: String,
     /// The plan's judge's model (`runjudge::pick_model`; empty: the run's model).
     pub judge_model: String,
-    /// The run window's "A step that keeps failing moves to a stronger model" (default on). Off: fresh eyes and the
-    /// doctor are new sessions on the step's own model.
-    pub stronger_on_fail: bool,
 }
 
 impl RunConfig {
@@ -142,7 +139,6 @@ impl RunConfig {
             claims_model: String::new(),
             review_model: String::new(),
             judge_model: String::new(),
-            stronger_on_fail: true,
         }
     }
 }
@@ -714,24 +710,10 @@ impl<'a> Runner<'a> {
         }
     }
 
-    /// The model fresh eyes take after `model`: one stronger when the owner allowed it, else the same.
-    fn fresh_eyes_model(&self, model: &str) -> String {
-        if self.cfg.stronger_on_fail {
-            loopguard::stronger_model(&self.cfg.setup, model)
-        } else {
-            model.to_string()
-        }
-    }
-
-    /// The doctor's model: the strongest when the owner allowed stronger models, else the step's own.
-    fn doctor_model(&self, step: &Step) -> String {
-        if self.cfg.stronger_on_fail {
-            doctor::strongest_model(&self.cfg.setup, &self.cfg.model)
-        } else if step.model.trim().is_empty() {
-            self.cfg.model.clone()
-        } else {
-            step.model.clone()
-        }
+    /// The model a stuck step's fresh eyes and doctor work with: the plan's judge's, the one picked on the start form
+    /// (owner 2026-12-10: no ladder of stronger models in v2). The next step goes back to its own model.
+    fn stuck_model(&self) -> String {
+        self.judge_model()
     }
 
     /// Learns how the owner decides from the answers they settled (`ways.rs`, step 51); a timeline line for each keep
@@ -1939,7 +1921,7 @@ impl<'a> Runner<'a> {
                     }
                     Handing::FreshEyes(why) => {
                         stage = Stage::FreshEyes;
-                        model = self.fresh_eyes_model(&model);
+                        model = self.stuck_model();
                         self.line(
                             Some(step.id),
                             "handover_taken",
@@ -1988,7 +1970,7 @@ impl<'a> Runner<'a> {
                 if naming_asked && !new_refusal {
                     let why = "fresh eyes named no approach the tried list does not already hold";
                     prompt = self.call_doctor(step, why, &return_point, &mut session)?;
-                    (stage, model, spent) = (Stage::Doctor, self.doctor_model(step), 0.0);
+                    (stage, model, spent) = (Stage::Doctor, self.stuck_model(), 0.0);
                     (approach, diagnosis_asked, handled_diagnosis) = (String::new(), false, 0);
                     rejected_seen.clear();
                     continue;
@@ -2144,7 +2126,7 @@ impl<'a> Runner<'a> {
                         format!("fresh eyes also stopped moving: {}", judged.why)
                     };
                     prompt = self.call_doctor(step, &why, &return_point, &mut session)?;
-                    (stage, model, spent) = (Stage::Doctor, self.doctor_model(step), 0.0);
+                    (stage, model, spent) = (Stage::Doctor, self.stuck_model(), 0.0);
                     (approach, diagnosis_asked, handled_diagnosis) = (String::new(), false, 0);
                     rejected_seen.clear();
                     continue;
@@ -2193,7 +2175,7 @@ impl<'a> Runner<'a> {
             self.env.agent_stop(&id);
         }
         self.open_session = None;
-        let model = self.doctor_model(step);
+        let model = self.stuck_model();
         let earlier = doctor::diagnoses(&self.db, step)?.len();
         let seen = if earlier == 0 {
             "no earlier diagnosis".to_string()

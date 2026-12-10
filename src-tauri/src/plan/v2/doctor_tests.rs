@@ -11,10 +11,29 @@ use crate::plan::v2::tools::RunTools;
 use std::path::PathBuf;
 
 const RUN: &str = "run-doctor-1";
-/// The run's model: fresh eyes take one up (opus), the doctor the strongest (fable).
+/// The run's (and each step's) model, and the plan's judge's: fresh eyes and the doctor work on the judge's.
 const MODEL: &str = "claude-sonnet-5-5";
-const FRESH: &str = "claude-opus-5-5";
-const DOCTOR: &str = "claude-fable-5-2";
+const JUDGE: &str = "claude-fable-5-2";
+
+/// Which part a scripted session plays, read from its first prompt (fresh eyes and the doctor share a model).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Part {
+    First,
+    Fresh,
+    Doctor,
+}
+
+impl Part {
+    fn of(prompt: &str) -> Part {
+        if prompt.contains(PROMPT_MARK) {
+            Part::Doctor
+        } else if prompt.contains("take it over with fresh eyes") {
+            Part::Fresh
+        } else {
+            Part::First
+        }
+    }
+}
 
 struct World {
     _dir: tempfile::TempDir,
@@ -78,14 +97,14 @@ fn ready(t: &RunTools) -> Result<String, String> {
 
 /// The first session and fresh eyes, both stuck: every try writes a wrong text into the same file (the same
 /// fingerprint), so the doctor is called. Step 2 is always done at once.
-fn stuck(step: &Step, call: &AgentCall, root: &Path, t: &RunTools) {
+fn stuck(step: &Step, call: &AgentCall, fresh: bool, root: &Path, t: &RunTools) {
     let file = root.join(format!("{}.txt", step.number));
     if step.number == "2" {
         std::fs::write(&file, "done\n").unwrap();
         ready(t).unwrap();
         return;
     }
-    if call.model == FRESH {
+    if fresh {
         t.run_tool(
             "approach_name",
             &json!({"approach": "rewrite the file from the step's goal"}),
@@ -107,13 +126,15 @@ fn stuck(step: &Step, call: &AgentCall, root: &Path, t: &RunTools) {
     ready(t).unwrap();
 }
 
-/// The scripted agent: handover checks (plan mode) pass; the doctor's sessions (the strongest model) run `doctor`.
+/// The scripted agent: handover checks (plan mode) pass; the doctor's sessions run `doctor`. A session's part is read
+/// from its first prompt, not from its model.
 fn script(
     w: &World,
     run_id: &'static str,
     doctor: impl Fn(&Step, &AgentCall, &Path, &RunTools) + Send + Sync + 'static,
 ) {
     let (db, root, plan) = (w.db.clone(), w.root.clone(), w.plan);
+    let parts = std::sync::Mutex::new(std::collections::HashMap::<String, Part>::new());
     w.env.set_agent(move |call| {
         if call.mode == "plan" {
             return AgentReply {
@@ -127,23 +148,29 @@ fn script(
             .find(|s| s.status == Status::Working)
             .unwrap();
         let t = RunTools::new(db.clone(), &root, run_id, step.id, call.session_id).unwrap();
-        if call.model == DOCTOR {
-            doctor(&step, call, &root, &t);
-        } else {
-            stuck(&step, call, &root, &t);
+        let part = *parts
+            .lock()
+            .unwrap()
+            .entry(call.session_id.to_string())
+            .or_insert_with(|| Part::of(call.prompt));
+        match part {
+            Part::Doctor => doctor(&step, call, &root, &t),
+            Part::Fresh => stuck(&step, call, true, &root, &t),
+            Part::First => stuck(&step, call, false, &root, &t),
         }
         AgentReply::default()
     });
 }
 
 fn run(w: &World, run_id: &str) -> RunReport {
-    let cfg = RunConfig::new(
+    let mut cfg = RunConfig::new(
         &w.root,
         &w.root.join("jagnar.db"),
         Path::new("/bin/jagnar"),
         run_id,
         MODEL,
     );
+    cfg.judge_model = JUDGE.into();
     run_plan(
         &w.db,
         w.plan,
@@ -438,20 +465,6 @@ fn decisions_are_checked_for_what_they_need() {
     assert!(m.is_empty(), "{m:?}");
 }
 
-#[test]
-fn the_doctor_takes_the_strongest_model() {
-    let cc = crate::plan::turn::TurnSetup {
-        provider: "claude-code".into(),
-        ..Default::default()
-    };
-    assert_eq!(strongest_model(&cc, "claude-haiku-5-5"), DOCTOR);
-    let other = crate::plan::turn::TurnSetup {
-        provider: "codex".into(),
-        ..Default::default()
-    };
-    assert_eq!(strongest_model(&other, "gpt-x"), "gpt-x");
-}
-
 // ---------------------------------------------------------------------------------------------------------------
 // The run loop.
 // ---------------------------------------------------------------------------------------------------------------
@@ -499,8 +512,12 @@ fn v9_fresh_eyes_that_stop_moving_bring_the_doctor_whose_evidenced_approach_fini
         ]
     );
     let a = db::attempts(&w.db, s.id).unwrap();
-    assert_eq!(a[3].model, FRESH);
-    assert_eq!(a[5].model, DOCTOR, "the doctor is the strongest model");
+    assert_eq!(
+        a[2].model, MODEL,
+        "the stuck session works on the step's own model"
+    );
+    assert_eq!(a[3].model, JUDGE, "fresh eyes work on the judge's model");
+    assert_eq!(a[5].model, JUDGE, "the doctor works on the judge's model");
     assert_eq!(a[4].session_id, a[5].session_id);
     assert_ne!(a[4].session_id, a[3].session_id, "a new session");
     assert_eq!(a[5].approach, "write the exact word the check wants");
@@ -536,7 +553,7 @@ fn v9_fresh_eyes_that_stop_moving_bring_the_doctor_whose_evidenced_approach_fini
         .env
         .requests()
         .into_iter()
-        .find(|r| r.model == DOCTOR)
+        .find(|r| r.prompt.contains(PROMPT_MARK))
         .unwrap();
     assert_eq!(doc.session_id, None);
     in_order(
@@ -561,100 +578,61 @@ fn v9_fresh_eyes_that_stop_moving_bring_the_doctor_whose_evidenced_approach_fini
     );
 }
 
-/// Live on Windows 2026-12-10: the owner's run went sonnet → opus → fable on one stuck step although the run window's
-/// "A step that keeps failing moves to a stronger model" was off (runner v2 never read it). Off: fresh eyes and the
-/// doctor are new sessions on the step's own model; nothing climbs.
+/// Live on Windows 2026-12-10: the owner's run went sonnet → opus → fable on one stuck step (runner v1's ladder, kept
+/// in v2). Owner: the judge has the strongest model, so a stuck step goes to the judge's model and nothing else. Fresh
+/// eyes and the doctor work on the judge's model; the stuck session and the next step keep the step's own.
 #[test]
-fn with_stronger_models_off_fresh_eyes_and_the_doctor_keep_the_steps_model() {
+fn a_stuck_step_goes_to_the_judges_model_and_the_next_step_keeps_its_own() {
     let w = world();
-    let s = add_step(&w, "1", "done");
-    let (db, root, plan) = (w.db.clone(), w.root.clone(), w.plan);
-    w.env.set_agent(move |call| {
-        if call.mode == "plan" {
-            return AgentReply {
-                result: Some(r#"{"ok": true}"#.into()),
-                ..Default::default()
-            };
-        }
-        let step = db::steps(&db, plan)
-            .unwrap()
-            .into_iter()
-            .find(|s| s.status == Status::Working)
-            .unwrap();
-        let t = RunTools::new(db.clone(), &root, RUN, step.id, call.session_id).unwrap();
-        let file = root.join("1.txt");
-        if call.prompt.contains(PROMPT_MARK) {
-            t.run_tool(
-                "diagnosis_write",
-                &with(
-                    evidenced("1", "approach"),
-                    json!({"approach": "write the exact word the check wants"}),
-                ),
-            )
-            .unwrap();
-            std::fs::write(&file, "done\n").unwrap();
-        } else if call.turn > 2 {
-            t.run_tool(
-                "handover_write",
-                &json!({"goal_check": "the file says done", "tried_and_failed": "type the file by hand: it never says done", "next_action": "look at the check"}),
-            )
-            .unwrap();
-            return AgentReply::default();
-        } else {
-            let _ = t.run_tool(
-                "approach_name",
-                &json!({"approach": "rewrite the file from the step's goal"}),
-            );
-            std::fs::write(&file, format!("wrong {}\n", call.turn)).unwrap();
-            // Fresh eyes whose approach is refused are told so; the runner brings the doctor then.
-            let _ = ready(&t);
-            return AgentReply::default();
-        }
-        ready(&t).unwrap();
-        AgentReply::default()
+    let s1 = add_step(&w, "1", "done");
+    let s2 = add_step(&w, "2", "done");
+    script(&w, RUN, |_, _, root, t| {
+        t.run_tool(
+            "diagnosis_write",
+            &with(
+                evidenced("1", "approach"),
+                json!({"approach": "write the exact word the check wants"}),
+            ),
+        )
+        .unwrap();
+        std::fs::write(root.join("1.txt"), "done\n").unwrap();
+        ready(t).unwrap();
     });
-    let mut cfg = RunConfig::new(
-        &w.root,
-        &w.root.join("jagnar.db"),
-        Path::new("/bin/jagnar"),
-        RUN,
-        MODEL,
-    );
-    cfg.stronger_on_fail = false;
-    let report = run_plan(
-        &w.db,
-        w.plan,
-        cfg,
-        &w.env,
-        &Controls::default(),
-        &mut |_| {},
-    )
-    .unwrap();
+    let report = run(&w, RUN);
 
     assert_eq!(report.status, "finished", "{report:?}");
     let called = events(&w, RUN, CALLED_EVENT);
-    assert_eq!(called.len(), 1, "the doctor was still called");
-    assert_eq!(called[0].data["model"], json!(MODEL));
-    let a = db::attempts(&w.db, s.id).unwrap();
-    assert!(a.len() > 3, "{a:?}");
-    assert!(
-        a.iter().all(|x| x.model == MODEL),
-        "{:?}",
-        a.iter().map(|x| x.model.as_str()).collect::<Vec<_>>()
+    assert_eq!(called.len(), 1, "the doctor was called");
+    assert_eq!(called[0].data["model"], json!(JUDGE));
+    let fresh = events(&w, RUN, crate::plan::v2::loopguard::FRESH_EYES_EVENT);
+    assert_eq!(fresh.len(), 1);
+    assert_eq!(fresh[0].data["model"], json!(JUDGE));
+
+    let models = |s: &Step| -> Vec<String> {
+        db::attempts(&w.db, s.id)
+            .unwrap()
+            .into_iter()
+            .map(|a| a.model)
+            .collect()
+    };
+    assert_eq!(
+        models(&s1),
+        vec![MODEL, MODEL, MODEL, JUDGE, JUDGE],
+        "the stuck session on the step's model, then fresh eyes and the doctor on the judge's"
     );
+    let m2 = models(&s2);
     assert!(
-        w.env
-            .requests()
-            .iter()
-            .filter(|r| r.model != "")
-            .all(|r| r.model == MODEL || r.model.contains("haiku")),
-        "no session climbed: {:?}",
-        w.env
-            .requests()
-            .iter()
-            .map(|r| r.model.clone())
-            .collect::<Vec<_>>()
+        !m2.is_empty() && m2.iter().all(|m| m == MODEL),
+        "the next step is back on its own model: {m2:?}"
     );
+    let asked: Vec<String> = w
+        .env
+        .requests()
+        .iter()
+        .map(|r| r.model.clone())
+        .filter(|m| !m.is_empty() && m != MODEL && m != JUDGE && !m.contains("haiku"))
+        .collect();
+    assert!(asked.is_empty(), "no other model was used: {asked:?}");
 }
 
 /// The doctor is called again when its approach stops moving, in a new session that sees every earlier diagnosis and
@@ -725,13 +703,15 @@ fn v9_the_doctor_is_called_again_and_sees_every_earlier_diagnosis() {
         "{}",
         called[1].reason
     );
-    let doctor_sessions: Vec<String> = db::attempts(&w.db, s1.id)
-        .unwrap()
-        .into_iter()
-        .filter(|a| a.model == DOCTOR)
-        .map(|a| a.session_id)
-        .collect();
-    assert_eq!(doctor_sessions.len(), 2);
+    // Fresh eyes and both doctors work on the judge's model, each in its own session (fresh eyes first).
+    let mut judge_sessions: Vec<String> = Vec::new();
+    for a in db::attempts(&w.db, s1.id).unwrap() {
+        if a.model == JUDGE && !judge_sessions.contains(&a.session_id) {
+            judge_sessions.push(a.session_id);
+        }
+    }
+    assert_eq!(judge_sessions.len(), 3, "{judge_sessions:?}");
+    let doctor_sessions = &judge_sessions[1..];
     assert_ne!(
         doctor_sessions[0], doctor_sessions[1],
         "the doctor again is a new session"

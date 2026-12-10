@@ -93,7 +93,6 @@ pub fn config(setup: &RunSetup, place: &Place, run_id: &str, plan_text: &str) ->
     cfg.pause = setup.options.pause;
     cfg.copy_id = place.copy_id.clone();
     cfg.real_root = place.real_root.clone();
-    cfg.stronger_on_fail = setup.options.stronger_on_fail != Some(false);
     cfg.judge_model = super::runjudge::pick_model(
         setup.options.judge_model.as_deref(),
         &setup.models,
