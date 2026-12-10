@@ -947,3 +947,232 @@ fn a_value_the_project_already_holds_is_offered_as_the_found_one() {
         signed[0].reason
     );
 }
+
+// --- step 66: the chat on the start form -----------------------------------------------------------------------------
+
+/// The plan agent in the chat: answers `replies` in turn; every question is kept.
+fn chat_agent(w: &World, replies: Vec<String>) -> Arc<Mutex<Vec<String>>> {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let kept = asked.clone();
+    let left = Arc::new(Mutex::new(std::collections::VecDeque::from(replies)));
+    w.env.set_agent(move |call| {
+        assert_eq!(call.mode, "plan", "the chat's plan agent is read-only");
+        kept.lock().unwrap().push(call.prompt.to_string());
+        AgentReply {
+            result: Some(
+                left.lock()
+                    .unwrap()
+                    .pop_front()
+                    .expect("one reply per message"),
+            ),
+            ..Default::default()
+        }
+    });
+    asked
+}
+
+fn proposed(w: &World) -> Form {
+    planner(w, Some(ANSWER));
+    propose(&iv(w), w.plan, &known(w)).unwrap()
+}
+
+/// The owner talks about the form; the agent proposes a reword, a drop and an add; nothing shows in the form until
+/// the owner agrees in the chat. A message that is neither yes nor no keeps them held and the agent asks again. The
+/// owner's words are judged by the model (its "agreed"), in any language.
+#[test]
+fn a_change_from_the_chat_shows_in_the_form_only_after_the_owners_yes() {
+    let w = world();
+    plan(&w);
+    let f = proposed(&w);
+    let deploy = item(&f, "grant", "/var/www/site").clone();
+    let check = item(&f, "check", "npm test").clone();
+    let first = json!({
+        "reply": "The deploy grant reads better as the site folder; the step 3 check is covered by step 2's build; step 2 also mails the order, so it needs the mail key. Shall I change these?",
+        "agreed": "none",
+        "changes": [
+            {"op": "reword", "id": deploy.id, "words": "write the theme into the test site's folder on basevm376", "why": ""},
+            {"op": "drop", "id": check.id},
+            {"op": "add", "item": "secret", "name": "MAIL_KEY", "what": "the mail service key", "steps": ["2"], "why": "step 2 mails the order"},
+            {"op": "drop", "id": 99999}
+        ]
+    });
+    let unclear = json!({"reply": "Do you want these three changes in the form, or not?", "agreed": "unclear", "changes": []});
+    let agreed = json!({"reply": "Done.", "agreed": "yes", "changes": []});
+    let asked = chat_agent(
+        &w,
+        vec![first.to_string(), unclear.to_string(), agreed.to_string()],
+    );
+
+    let said =
+        "The deploy item is hard to read; is the step 3 check needed? Step 2 mails the order too.";
+    let f1 = chat(&iv(&w), w.plan, &known(&w), said).unwrap();
+    assert_eq!(f1.items, f.items, "nothing changes before the owner's yes");
+    assert_eq!(f1.held.len(), 3, "{:#?}", f1.held);
+    assert!(f1.held[0].starts_with("reword \""), "{:#?}", f1.held);
+    assert!(f1.held[1].starts_with("drop \"step 3"), "{:#?}", f1.held);
+    assert_eq!(f1.held[2], "add a secret: MAIL_KEY");
+    assert_eq!(f1.chat.len(), 2);
+    assert_eq!(f1.chat[0].who, "owner");
+    assert_eq!(f1.chat[0].words, said);
+    assert_eq!(f1.chat[1].who, "agent");
+    assert!(
+        f1.chat[1]
+            .words
+            .contains("Not taken: drop: the form has no item 99999"),
+        "{}",
+        f1.chat[1].words
+    );
+
+    // Neither yes nor no: still held, asked again.
+    let f2 = chat(
+        &iv(&w),
+        w.plan,
+        &known(&w),
+        "Hmm, what was the mail key for again?",
+    )
+    .unwrap();
+    assert_eq!(f2.items, f.items);
+    assert_eq!(f2.held, f1.held);
+    assert!(f2.chat[3].words.contains("or not?"));
+
+    // Yes, in the owner's own language: the model judged it; the changes are made.
+    let f3 = chat(&iv(&w), w.plan, &known(&w), "ja, mach das so").unwrap();
+    assert!(f3.held.is_empty());
+    let reworded = f3.items.iter().find(|i| i.id == deploy.id).unwrap();
+    assert_eq!(
+        reworded.words,
+        "write the theme into the test site's folder on basevm376"
+    );
+    assert_eq!(reworded.why, deploy.why, "an empty why keeps the old one");
+    assert!(
+        !f3.items.iter().any(|i| i.kind == "check"),
+        "dropped: {:#?}",
+        f3.items
+    );
+    let mail = item(&f3, "secret", "MAIL_KEY");
+    assert_eq!(mail.secrets, vec!["MAIL_KEY".to_string()]);
+    assert_eq!(mail.steps, vec!["2".to_string()]);
+    assert_eq!(events(&w, CHANGED_EVENT).len(), 1);
+    assert!(
+        f3.chat[5].words.contains("Changed in the form:"),
+        "{}",
+        f3.chat[5].words
+    );
+
+    // What the agent read: the form with its ids, the chat so far, the held changes and the owner's message.
+    let asked = asked.lock().unwrap().clone();
+    assert!(asked[0].starts_with(CHAT_SYSTEM));
+    assert!(
+        asked[0].contains(&format!("- item {} (check, step 3)", check.id)),
+        "{}",
+        asked[0]
+    );
+    assert!(asked[0].contains("No changes wait for the owner's yes."));
+    assert!(
+        asked[2].contains("Owner: Hmm, what was the mail key for again?"),
+        "{}",
+        asked[2]
+    );
+    assert!(
+        asked[2].contains("- add a secret: MAIL_KEY"),
+        "{}",
+        asked[2]
+    );
+    assert!(
+        asked[2].ends_with("The owner now says: ja, mach das so"),
+        "{}",
+        asked[2]
+    );
+
+    // The changed form signs as any other; a signed form has no chat.
+    let (_, put) = store();
+    let answers: Vec<Answer> = f3
+        .items
+        .iter()
+        .filter(|i| i.kind != "never")
+        .map(|i| {
+            if matches!(i.kind.as_str(), "login" | "secret") {
+                skip(i)
+            } else {
+                no(i)
+            }
+        })
+        .collect();
+    sign(&w.db, w.plan, &answers, &put).unwrap();
+    assert!(chat_prompt(&w.db, w.plan, &known(&w), "one more thing").is_err());
+}
+
+/// A no drops the held changes; changed answers (the picked one, the file that holds a value) show after a yes; an
+/// answer that cannot be read changes nothing; reading the plan again starts a new chat.
+#[test]
+fn a_no_drops_the_held_changes_and_changed_answers_show_after_a_yes() {
+    let w = world();
+    plan(&w);
+    std::fs::write(
+        w.root.join("keys.php"),
+        "<?php define('STRIPE_TEST_KEY', 'x');\n",
+    )
+    .unwrap();
+    let f = proposed(&w);
+    let deploy = item(&f, "grant", "/var/www/site").clone();
+    let stripe = item(&f, "secret", "STRIPE_TEST_KEY").clone();
+    let first = json!({
+        "reply": "keys.php holds the Stripe test key; pick that one. The deploy is yours to allow.",
+        "agreed": "none",
+        "changes": [
+            {"op": "answers", "id": stripe.id, "found_in": "keys.php", "pick": "found"},
+            {"op": "answers", "id": deploy.id, "pick": "given"}
+        ]
+    });
+    let declined =
+        json!({"reply": "Fine, I leave the form as it is.", "agreed": "no", "changes": []});
+    let again = json!({"reply": "Shall I?", "agreed": "none", "changes": [{"op": "answers", "id": stripe.id, "found_in": "keys.php", "pick": "found"}]});
+    let agreed = json!({"reply": "Changed.", "agreed": "yes", "changes": []});
+    chat_agent(
+        &w,
+        vec![
+            first.to_string(),
+            declined.to_string(),
+            "no JSON here".to_string(),
+            again.to_string(),
+            agreed.to_string(),
+        ],
+    );
+
+    let f1 = chat(&iv(&w), w.plan, &known(&w), "Where is the Stripe key?").unwrap();
+    assert_eq!(
+        f1.held,
+        vec![format!(
+            "\"{}\": offer the one found in keys.php and pick \"Use the one found in keys.php\" for you",
+            stripe.words
+        )]
+    );
+    assert!(
+        f1.chat[1].words.contains("has no answer given"),
+        "a grant has no given: {}",
+        f1.chat[1].words
+    );
+
+    let f2 = chat(&iv(&w), w.plan, &known(&w), "nein").unwrap();
+    assert!(f2.held.is_empty());
+    assert_eq!(f2.items, f.items, "a no changes nothing");
+
+    let err = chat(&iv(&w), w.plan, &known(&w), "and now?").err().unwrap();
+    assert!(err.contains("nothing in the form changed"), "{err}");
+    assert_eq!(
+        form(&w.db, w.plan).unwrap().unwrap().chat.len(),
+        4,
+        "an answer that cannot be read adds no line"
+    );
+
+    chat(&iv(&w), w.plan, &known(&w), "Use the one in keys.php").unwrap();
+    let f3 = chat(&iv(&w), w.plan, &known(&w), "yes").unwrap();
+    let s = f3.items.iter().find(|i| i.id == stripe.id).unwrap();
+    assert_eq!(s.body["found_in"], json!("keys.php"));
+    assert_eq!(s.body["picked"], json!("found"));
+
+    // Reading the plan again proposes a new form, and its chat starts empty.
+    planner(&w, Some(ANSWER));
+    let f4 = propose(&iv(&w), w.plan, &known(&w)).unwrap();
+    assert!(f4.chat.is_empty() && f4.held.is_empty());
+}

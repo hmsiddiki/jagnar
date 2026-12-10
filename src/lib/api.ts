@@ -912,6 +912,12 @@ export const api = {
     /** The plan agent's answer, taken by the core as the form's proposals. */
     startFormPropose: (projectId: string, file: string, answer: string) =>
       invoke<import("$lib/plan/startForm").StartForm>("plan_run_start_form_propose", { projectId, file, answer }),
+    /** The plan agent's question for the owner's message in the start form's chat (step 66). */
+    startFormChatPrompt: (projectId: string, file: string, said: string) =>
+      invoke<string>("plan_run_start_form_chat_prompt", { projectId, file, said }),
+    /** The plan agent's chat answer taken by the core: changes it proposes wait for the owner's yes in the chat. */
+    startFormChat: (projectId: string, file: string, said: string, answer: string) =>
+      invoke<import("$lib/plan/startForm").StartForm>("plan_run_start_form_chat", { projectId, file, said, answer }),
     /** Signs the form once; a given secret's value goes to the credential store only. */
     startFormSign: (projectId: string, file: string, answers: import("$lib/plan/startForm").StartAnswer[]) =>
       invoke<import("$lib/plan/startForm").StartForm>("plan_run_start_form_sign", { projectId, file, answers }),
