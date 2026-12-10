@@ -319,3 +319,31 @@ fn the_timeline_reads_every_line_after_an_id_with_no_cap_and_pages_back_only_whe
     assert_eq!(oldest.lines.len(), 3);
     assert!(!oldest.more_before);
 }
+
+#[test]
+fn spend_per_step_shows_the_tokens_and_seconds_of_this_runs_turns() {
+    let w = world();
+    let s1 = step(&w, "1", "Settings page");
+    db::run_start(&w.db, w.plan, "old").unwrap();
+    let old = db::attempt_start(&w.db, s1.id, "old", "m", "", "", 0).unwrap();
+    let turn = |input, seconds| db::TurnUse {
+        input_tokens: input,
+        output_tokens: 100,
+        cache_read_tokens: 4000,
+        seconds,
+        start_tokens: 0,
+    };
+    db::attempt_set_usage(&w.db, old.id, &turn(9000, 60.0)).unwrap();
+    db::run_end(&w.db, "old", "stopped").unwrap();
+    db::run_start(&w.db, w.plan, "r1").unwrap();
+    for (input, seconds) in [(1000, 30.5), (2000, 90.0)] {
+        let a = db::attempt_start(&w.db, s1.id, "r1", "m", "", "", 0).unwrap();
+        db::attempt_set_usage(&w.db, a.id, &turn(input, seconds)).unwrap();
+    }
+    // A turn from before the usage was kept counts as nothing.
+    db::attempt_start(&w.db, s1.id, "r1", "m", "", "", 0).unwrap();
+
+    let s = screen(&w.db, w.plan).unwrap();
+    assert_eq!(s.spend[0].run_tokens, 1000 + 2000 + 2 * 4100);
+    assert!((s.spend[0].run_secs - 120.5).abs() < 1e-9);
+}

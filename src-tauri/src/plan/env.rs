@@ -67,6 +67,8 @@ pub struct TurnEnd {
     pub input_tokens: i64,
     pub output_tokens: i64,
     pub duration_ms: i64,
+    /// The session's cache-read tokens so far (all its turns; `input_tokens` counts cache writes).
+    pub cache_read_tokens: i64,
     /// The runner ended the turn itself (`Flow::Stop` or `Flow::End`), not the agent.
     pub cut_short: bool,
 }
@@ -686,6 +688,7 @@ impl RunEnv for CoreEnv<'_> {
             input_tokens: started.input_tokens,
             output_tokens: started.output_tokens,
             duration_ms: started.duration_ms,
+            cache_read_tokens: started.cache_read_tokens,
             ..Default::default()
         };
         let mut flow = on_event(Some(&AgentEvent::Session {
@@ -753,6 +756,7 @@ impl RunEnv for CoreEnv<'_> {
                     end.input_tokens = session.input_tokens;
                     end.output_tokens = session.output_tokens;
                     end.duration_ms = session.duration_ms;
+                    end.cache_read_tokens = session.cache_read_tokens;
                     // What the runner answered to the end still counts (it may keep waiting: an interrupt).
                     if turn_over(&session.status) && flow == Flow::Go {
                         if sent_during && session.status == "idle" && idle_since.is_none() {

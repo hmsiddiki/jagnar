@@ -1743,3 +1743,53 @@ fn v2_the_run_stops_at_its_budget_before_the_next_step_and_says_so() {
     );
     assert_eq!(events(&w, "budget_reached").len(), 1);
 }
+
+/// Lanes plan step 1: each turn keeps its tokens, its seconds and, for a fresh session, its start-up size.
+#[test]
+fn each_turn_keeps_its_tokens_seconds_and_start_up_size() {
+    let w = world();
+    let s = add_step(&w, "1", &[], "right");
+    let (db, root, plan) = (w.db.clone(), w.root.clone(), w.plan);
+    w.env.set_agent(move |call| {
+        if call.mode == "plan" {
+            return AgentReply {
+                cost: Some(0.0),
+                ..Default::default()
+            };
+        }
+        let step = working(&db, plan);
+        let t = tools(&db, &root, &step, call);
+        let text = if call.turn == 1 { "wrong\n" } else { "right\n" };
+        std::fs::write(root.join("1.txt"), text).unwrap();
+        ready(&t);
+        // The session's first model call reads 23k tokens; the next one more.
+        let size = if call.turn == 1 { 20_000 } else { 40_000 };
+        AgentReply {
+            lines: vec![json!({"type": "assistant", "message": {"usage": {
+                "input_tokens": 10, "cache_read_input_tokens": size, "cache_creation_input_tokens": 3000}}})
+            .to_string()],
+            ..Default::default()
+        }
+    });
+    let report = run(&w);
+
+    assert_eq!(report.done, vec!["1"]);
+    let a = db::attempts(&w.db, s.id).unwrap();
+    assert_eq!(a.len(), 2);
+    assert_eq!(a[0].session_id, a[1].session_id);
+    // Each turn of the stand-in agent adds 1000 input, 100 output and 5000 cache-read tokens and 2 seconds.
+    for tried in &a {
+        assert_eq!(tried.usage.input_tokens, 1000);
+        assert_eq!(tried.usage.output_tokens, 100);
+        assert_eq!(tried.usage.cache_read_tokens, 5000);
+        assert!((tried.usage.seconds - 2.0).abs() < 1e-9);
+    }
+    // The start-up size is the fresh session's first call; the turn that went on in it has none.
+    assert_eq!(a[0].usage.start_tokens, 23_010);
+    assert_eq!(a[1].usage.start_tokens, 0);
+
+    let steps = db::steps(&w.db, w.plan).unwrap();
+    let (spend, _, _) = crate::plan::v2::screen::spend(&w.db, &steps, Some(RUN), false).unwrap();
+    assert_eq!(spend[0].run_tokens, 2 * 6100);
+    assert!((spend[0].run_secs - 4.0).abs() < 1e-9);
+}

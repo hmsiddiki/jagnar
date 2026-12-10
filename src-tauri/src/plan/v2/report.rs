@@ -68,6 +68,8 @@ pub struct StepReport {
     /// What its attempts in this run cost and how long they worked (seconds).
     pub usd: f64,
     pub secs: i64,
+    /// The tokens its turns used in this run.
+    pub tokens: i64,
 }
 
 /// A line of the report that belongs to a step ("" for the whole plan).
@@ -513,6 +515,7 @@ pub fn assemble(
             .filter(|a| a.run_id == run_id)
             .collect();
         let usd = attempts.iter().map(|a| a.cost).sum();
+        let tokens = attempts.iter().map(|a| a.usage.tokens()).sum();
         let secs = attempts
             .iter()
             .map(|a| (a.ended_at.or(run.ended_at).unwrap_or(now) - a.started_at).max(0))
@@ -526,6 +529,7 @@ pub fn assemble(
             checks,
             usd,
             secs,
+            tokens,
         });
     }
     let plan_checks: Vec<CheckLine> = db::checks(db, plan_id, None)?
@@ -663,6 +667,8 @@ pub fn assemble(
             run_usd: this,
             usd: all_outside,
             at_work: false,
+            run_tokens: 0,
+            run_secs: 0.0,
         });
         run_usd += this;
         usd += all_outside;

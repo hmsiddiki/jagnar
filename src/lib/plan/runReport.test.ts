@@ -128,6 +128,7 @@ describe("run report helpers", () => {
   it("shows the risk, a step's cost and the owner's choice", () => {
     expect(riskTitle(report().risk)).toBe("Merge risk: medium");
     expect(stepCost(report().steps[0])).toBe("$0.25 · 5 min");
+    expect(stepCost({ ...report().steps[0], tokens: 4_500 })).toBe("$0.25 · 5 min · 4.5k tokens");
     expect(chosenText(null)).toBe("");
     expect(chosenText({ choice: "keep", said: "Kept the work on the copy.", url: "", at: 1 })).toBe(
       "Your choice: Kept the work on the copy.",

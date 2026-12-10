@@ -32,7 +32,7 @@ pub struct AgentCall<'a> {
 }
 
 /// How the scripted turn ended (defaults: idle, $0.01, no final answer). Each turn adds 1000 input and 100 output
-/// tokens and 2 seconds of work to its session.
+/// tokens (and 5000 read from the cache) and 2 seconds of work to its session.
 #[derive(Clone, Debug, Default)]
 pub struct AgentReply {
     pub status: Option<&'static str>,
@@ -72,8 +72,8 @@ struct World {
     stopped: Vec<String>,
     /// Messages sent into running turns: session and text.
     sent: Vec<(String, String)>,
-    /// Per session: input tokens, output tokens, working milliseconds.
-    tokens: HashMap<String, (i64, i64, i64)>,
+    /// Per session: input tokens, output tokens, working milliseconds, cache-read tokens.
+    tokens: HashMap<String, (i64, i64, i64, i64)>,
     runs: BTreeMap<String, RunRecord>,
     settings: ProjectSettings,
     calls: Vec<String>,
@@ -721,8 +721,8 @@ impl RunEnv for FakeEnv {
                 let c = w.costs.entry(id.clone()).or_insert(0.0);
                 *c += reply.cost.unwrap_or(0.01);
                 let c = *c;
-                let t = w.tokens.entry(id.clone()).or_insert((0, 0, 0));
-                *t = (t.0 + 1000, t.1 + 100, t.2 + 2000);
+                let t = w.tokens.entry(id.clone()).or_insert((0, 0, 0, 0));
+                *t = (t.0 + 1000, t.1 + 100, t.2 + 2000, t.3 + 5000);
                 (c, *t)
             };
             {
@@ -740,6 +740,7 @@ impl RunEnv for FakeEnv {
                 input_tokens: tokens.0,
                 output_tokens: tokens.1,
                 duration_ms: tokens.2,
+                cache_read_tokens: tokens.3,
                 ..Default::default()
             };
             let session = |status: &str| AgentEvent::Session {
@@ -750,6 +751,7 @@ impl RunEnv for FakeEnv {
                     input_tokens: tokens.0,
                     output_tokens: tokens.1,
                     duration_ms: tokens.2,
+                    cache_read_tokens: tokens.3,
                     model: req.model.clone(),
                     mode: req.mode.clone(),
                     ..Default::default()

@@ -125,6 +125,14 @@ fn finished_run(w: &World) -> (Step, Step, Step) {
     .unwrap();
     let a = db::attempt_start(&w.db, s1.id, "r1", "m", "", "", 0).unwrap();
     db::attempt_finish(&w.db, a.id, "done", 1, "", 0.25).unwrap();
+    let used = db::TurnUse {
+        input_tokens: 1500,
+        output_tokens: 500,
+        cache_read_tokens: 10_000,
+        seconds: 75.0,
+        start_tokens: 11_000,
+    };
+    db::attempt_set_usage(&w.db, a.id, &used).unwrap();
     let f = db::fact_add(
         &w.db,
         w.plan,
@@ -272,6 +280,10 @@ fn the_report_shows_evidence_set_aside_unproved_known_findings_decisions_eyes_an
     assert_eq!(r.plan_checks[0].result, "passed");
     assert!((r.run_usd - 0.25).abs() < 1e-9 && (r.usd - 0.25).abs() < 1e-9);
     assert_eq!(r.spend.len(), 1);
+    // Tokens and the agent's working time are shown beside the cost.
+    assert_eq!(r.steps[0].tokens, 12_000);
+    assert_eq!(r.spend[0].run_tokens, 12_000);
+    assert!((r.spend[0].run_secs - 75.0).abs() < 1e-9);
     // Unproved claims and eyes, with part of the plan left: not low.
     assert_eq!(r.risk.level, "medium", "{:?}", r.risk);
     assert!(r.risk.how.contains("Judged by code"));

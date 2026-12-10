@@ -3,7 +3,7 @@
  * and the pure helpers the window shows it with, and the owner's end choice (`plan_run_v2_end`): apply the copy, open
  * a PR (only offered when the project has a GitHub remote and gh works) or keep. Cost and time are information only.
  */
-import { formatCost } from "$lib/agent/events";
+import { formatCost, formatTokens } from "$lib/agent/events";
 import type { RunLine, Spend } from "./runScreen";
 
 export interface CheckLine {
@@ -25,6 +25,8 @@ export interface StepReport {
   checks: CheckLine[];
   usd: number;
   secs: number;
+  /** The tokens its turns used in this run (missing from an older core). */
+  tokens?: number;
 }
 
 export interface Item {
@@ -247,7 +249,8 @@ export function lists(r: RunReport): { title: string; items: Item[] }[] {
 
 /** A step's cost and time in this run. */
 export function stepCost(s: StepReport): string {
-  return `${formatCost(s.usd)} · ${duration(s.secs)}`;
+  const tokens = s.tokens ? ` · ${formatTokens(s.tokens)} tokens` : "";
+  return `${formatCost(s.usd)} · ${duration(s.secs)}${tokens}`;
 }
 
 /** The merge risk's title. */

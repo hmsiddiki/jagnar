@@ -161,30 +161,37 @@ pub fn reopened_steps<'a>(
 
 /// A session's context size now: what its last model call read (new, cached and cache-written tokens).
 pub fn context_size(lines: &[String]) -> u64 {
-    for l in lines.iter().rev() {
-        if !l.contains("\"usage\"") || !l.contains("\"assistant\"") {
-            continue;
-        }
-        // Not a JSON line: look further back.
-        let Ok(v) = serde_json::from_str::<Value>(l) else {
-            continue;
-        };
-        let u = &v["message"]["usage"];
-        let truthy = match u {
-            Value::Null => false,
-            Value::Bool(b) => *b,
-            Value::Number(n) => n.as_f64() != Some(0.0),
-            Value::String(s) => !s.is_empty(),
-            _ => true,
-        };
-        if truthy {
-            let n = |k: &str| u.get(k).and_then(Value::as_f64).unwrap_or(0.0);
-            return (n("input_tokens")
-                + n("cache_read_input_tokens")
-                + n("cache_creation_input_tokens")) as u64;
-        }
+    lines.iter().rev().find_map(|l| call_size(l)).unwrap_or(0)
+}
+
+/// A session's start-up size: what its first model call read (new, cached and cache-written tokens); 0 when none yet.
+pub fn start_size(lines: &[String]) -> u64 {
+    lines.iter().find_map(|l| call_size(l)).unwrap_or(0)
+}
+
+/// What one model call read, when the line is an assistant message with its usage.
+fn call_size(l: &str) -> Option<u64> {
+    if !l.contains("\"usage\"") || !l.contains("\"assistant\"") {
+        return None;
     }
-    0
+    // Not a JSON line: look further.
+    let v = serde_json::from_str::<Value>(l).ok()?;
+    let u = &v["message"]["usage"];
+    let truthy = match u {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64() != Some(0.0),
+        Value::String(s) => !s.is_empty(),
+        _ => true,
+    };
+    if !truthy {
+        return None;
+    }
+    let n = |k: &str| u.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+    Some(
+        (n("input_tokens") + n("cache_read_input_tokens") + n("cache_creation_input_tokens"))
+            as u64,
+    )
 }
 
 /// Default context size at which a step hands over to a new session in the middle of its work (24p).
@@ -884,6 +891,11 @@ mod tests {
         ];
         assert_eq!(context_size(&lines), 2005);
         assert_eq!(context_size(&[]), 0);
+        // The start-up size is the first model call's.
+        let started = ["x".into(), line(3, 0), line(10, 100)];
+        assert_eq!(start_size(&started[..]), 3);
+        assert_eq!(start_size(&lines), 110);
+        assert_eq!(start_size(&[]), 0);
         let one = json!({
             "type": "assistant",
             "message": { "usage": { "input_tokens": 10, "cache_read_input_tokens": 180_000, "cache_creation_input_tokens": 25_000 } },

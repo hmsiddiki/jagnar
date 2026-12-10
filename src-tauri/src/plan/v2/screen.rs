@@ -77,6 +77,9 @@ pub struct Spend {
     /// In every run of the plan.
     pub usd: f64,
     pub at_work: bool,
+    /// The tokens its turns used in the run on the screen, and the seconds its agent worked in it.
+    pub run_tokens: i64,
+    pub run_secs: f64,
 }
 
 /// The run screen of a v2 plan.
@@ -421,13 +424,11 @@ pub fn spend(
         let attempts = db::attempts(db, s.id)?;
         let at_work = s.status == Status::Working && running;
         let all: f64 = attempts.iter().map(|a| a.cost).sum();
-        let this: f64 = run_id.map_or(0.0, |r| {
-            attempts
-                .iter()
-                .filter(|a| a.run_id == r)
-                .map(|a| a.cost)
-                .sum()
-        });
+        let in_run: Vec<&db::Attempt> = attempts
+            .iter()
+            .filter(|a| run_id.is_some_and(|r| a.run_id == r))
+            .collect();
+        let this: f64 = in_run.iter().map(|a| a.cost).sum();
         usd += all;
         run_usd += this;
         if !attempts.is_empty() || at_work {
@@ -438,6 +439,8 @@ pub fn spend(
                 run_usd: this,
                 usd: all,
                 at_work,
+                run_tokens: in_run.iter().map(|a| a.usage.tokens()).sum(),
+                run_secs: in_run.iter().map(|a| a.usage.seconds).sum(),
             });
         }
     }

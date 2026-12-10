@@ -3,7 +3,8 @@
  * `plan_run_v2_timeline` give, and the pure helpers the window shows it with. Spend is information only: it is never
  * a question and never a limit.
  */
-import { formatCost } from "$lib/agent/events";
+import { formatCost, formatTokens } from "$lib/agent/events";
+import { duration } from "./runReport";
 
 export interface RunLine {
   id: string;
@@ -41,6 +42,9 @@ export interface Spend {
   runUsd: number;
   usd: number;
   atWork: boolean;
+  /** The tokens its turns used in this run, and the seconds its agent worked in it (missing from an older core). */
+  runTokens?: number;
+  runSecs?: number;
 }
 
 export interface RunScreen {
@@ -147,7 +151,15 @@ export function waitingYours(w: Waiting): string {
 export function spendLine(p: Spend): string {
   const now = p.atWork ? " (at work)" : "";
   const before = p.usd > p.runUsd ? ` · ${formatCost(p.usd)} in all runs` : "";
-  return `Step ${p.step} · ${p.title}${now}: ${formatCost(p.runUsd)} this run${before}`;
+  return `Step ${p.step} · ${p.title}${now}: ${formatCost(p.runUsd)} this run${used(p.runTokens, p.runSecs)}${before}`;
+}
+
+/** What turns used beside their cost: " · 12k tokens · 4 min" (nothing when none was kept). */
+export function used(tokens?: number, secs?: number): string {
+  const parts: string[] = [];
+  if (tokens) parts.push(`${formatTokens(tokens)} tokens`);
+  if (secs) parts.push(duration(secs));
+  return parts.map((p) => ` · ${p}`).join("");
 }
 
 /** The whole plan's spend, as information. */

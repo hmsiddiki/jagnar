@@ -100,6 +100,9 @@ describe("run screen", () => {
     const text = spendLine(p);
     expect(text).toBe("Step 3 · Mail (at work): $0.50 this run · $1.25 in all runs");
     expect(spendLine({ ...p, usd: 0.5, atWork: false })).toBe("Step 3 · Mail: $0.50 this run");
+    expect(spendLine({ ...p, usd: 0.5, atWork: false, runTokens: 12_400, runSecs: 185 })).toBe(
+      "Step 3 · Mail: $0.50 this run · 12k tokens · 3 min",
+    );
     expect(spendTotal(screen({ runUsd: 2, usd: 2 }))).toBe("Spent $2.00 this run");
     for (const t of [text, spendTotal(screen({ runUsd: 2, usd: 3 }))]) {
       expect(t).not.toMatch(/\?|limit|budget|left/i);

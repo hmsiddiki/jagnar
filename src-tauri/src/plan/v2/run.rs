@@ -331,6 +331,28 @@ fn fix_prompt(step: &Step, v: &Verdict) -> String {
 /// A turn ended without step_ready, a blocker or a handover: the runner checks nothing yet.
 pub const READY_ASKED_EVENT: &str = "ready_asked";
 
+/// What a session used so far (all its turns), as a turn's use.
+fn session_use(e: &crate::plan::env::TurnEnd) -> db::TurnUse {
+    db::TurnUse {
+        input_tokens: e.input_tokens,
+        output_tokens: e.output_tokens,
+        cache_read_tokens: e.cache_read_tokens,
+        seconds: e.duration_ms as f64 / 1000.0,
+        start_tokens: 0,
+    }
+}
+
+/// What a session used since `base` (its totals before the turn), never below nothing.
+fn use_since(total: &db::TurnUse, base: &db::TurnUse) -> db::TurnUse {
+    db::TurnUse {
+        input_tokens: (total.input_tokens - base.input_tokens).max(0),
+        output_tokens: (total.output_tokens - base.output_tokens).max(0),
+        cache_read_tokens: (total.cache_read_tokens - base.cache_read_tokens).max(0),
+        seconds: (total.seconds - base.seconds).max(0.0),
+        start_tokens: 0,
+    }
+}
+
 /// The session ended its turn without step_ready: go on, and say when the step is done.
 fn ready_prompt(step: &Step) -> String {
     format!(
@@ -1747,6 +1769,9 @@ impl<'a> Runner<'a> {
         let mut handled_diagnosis = 0i64;
         // Whether the session was told, after its last turn, that the step is checked only after step_ready.
         let mut ready_asked = false;
+        // The session whose totals the last turn ended with, and those totals (what the next turn of it used is the
+        // difference).
+        let mut used: (String, db::TurnUse) = (String::new(), db::TurnUse::default());
         loop {
             // Paused or stopped between two turns of the step (it was going back for another round): it ends here.
             if session.is_some() && self.stop_asked() {
@@ -1787,6 +1812,7 @@ impl<'a> Runner<'a> {
                 .map(|b| b.id)
                 .collect();
             let mode = self.cfg.mode.clone();
+            let fresh = session.is_none();
             let (t, asked) = self.one_turn(
                 step,
                 session.as_deref(),
@@ -1805,6 +1831,22 @@ impl<'a> Runner<'a> {
             }
             let sid = session.clone().unwrap_or_default();
             db::attempt_set_session(&self.db, attempt.id, &sid)?;
+            // What the turn used, and for a fresh session its start-up size (lanes plan step 1).
+            if let Some(e) = &t.last {
+                let total = session_use(e);
+                let base = if used.0 == sid {
+                    used.1
+                } else {
+                    db::TurnUse::default()
+                };
+                let mut turn_use = use_since(&total, &base);
+                if fresh && !sid.is_empty() {
+                    turn_use.start_tokens =
+                        crate::plan::guidance::start_size(&self.env.session_lines(&sid)) as i64;
+                }
+                used = (sid.clone(), total);
+                db::attempt_set_usage(&self.db, attempt.id, &turn_use)?;
+            }
             let total = t.last.as_ref().map_or(spent, |e| e.cost_usd);
             let cost = (total - spent).max(0.0) + std::mem::take(&mut carry);
             spent = spent.max(total);

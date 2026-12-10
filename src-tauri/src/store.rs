@@ -713,6 +713,32 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              COMMIT;",
         )?;
     }
+    if version < 27 {
+        // What each runner v2 turn used (PLAN-RUNNER-LANES step 1): its tokens, the agent's working seconds, and the
+        // context size a fresh session started with. Older rows keep 0.
+        let has: bool = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('v2_attempts') WHERE name = 'start_tokens'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| n > 0)?;
+        let cols = if has {
+            ""
+        } else {
+            "ALTER TABLE v2_attempts ADD COLUMN input_tokens INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE v2_attempts ADD COLUMN output_tokens INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE v2_attempts ADD COLUMN cache_read_tokens INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE v2_attempts ADD COLUMN seconds REAL NOT NULL DEFAULT 0;
+             ALTER TABLE v2_attempts ADD COLUMN start_tokens INTEGER NOT NULL DEFAULT 0;"
+        };
+        conn.execute_batch(&format!(
+            "BEGIN;
+             {cols}
+             PRAGMA user_version = 27;
+             COMMIT;"
+        ))?;
+    }
     Ok(())
 }
 
@@ -735,7 +761,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 26);
+        assert_eq!(version, 27);
         migrate(&conn).unwrap();
         let tables: i64 = conn
             .query_row(
@@ -745,6 +771,57 @@ mod tests {
             )
             .unwrap();
         assert_eq!(tables, 3);
+    }
+
+    #[test]
+    fn an_old_attempts_table_keeps_its_rows_and_gets_the_usage_columns() {
+        let db = Db::open_in_memory().unwrap();
+        let conn = db.conn();
+        // The table as it was before version 27, with a row in it.
+        conn.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             ALTER TABLE v2_attempts DROP COLUMN input_tokens;
+             ALTER TABLE v2_attempts DROP COLUMN output_tokens;
+             ALTER TABLE v2_attempts DROP COLUMN cache_read_tokens;
+             ALTER TABLE v2_attempts DROP COLUMN seconds;
+             ALTER TABLE v2_attempts DROP COLUMN start_tokens;
+             INSERT INTO v2_attempts (id, step_id, run_id, try_no, model, session_id, approach, checks_before, cost,
+                                      started_at, outcome)
+                 VALUES (7, 3, 'run1', 1, 'm', 's1', 'first way', 0, 0.42, 100, 'done');
+             PRAGMA user_version = 26;",
+        )
+        .unwrap();
+        migrate(&conn).unwrap();
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 27);
+        let row: (String, f64, String, i64, i64, i64, f64, i64) = conn
+            .query_row(
+                "SELECT approach, cost, outcome, input_tokens, output_tokens, cache_read_tokens, seconds, start_tokens
+                 FROM v2_attempts WHERE id = 7",
+                [],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            row,
+            ("first way".into(), 0.42, "done".into(), 0, 0, 0, 0.0, 0)
+        );
+        // Safe to run again.
+        conn.execute_batch("PRAGMA user_version = 26;").unwrap();
+        migrate(&conn).unwrap();
     }
 
     #[test]

@@ -257,6 +257,27 @@ pub struct Attempt {
     pub started_at: i64,
     pub ended_at: Option<i64>,
     pub outcome: String,
+    /// What the turn used (lanes plan step 1); 0 on rows from before it was kept.
+    pub usage: TurnUse,
+}
+
+/// What one turn used: tokens (input counts cache writes too), the agent's working seconds, and `start_tokens`, the
+/// context size of a fresh session's first model call (its start-up size; 0 when the turn went on in a session).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnUse {
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub seconds: f64,
+    pub start_tokens: i64,
+}
+
+impl TurnUse {
+    /// All the tokens the turn read and wrote.
+    pub fn tokens(&self) -> i64 {
+        self.input_tokens + self.cache_read_tokens + self.output_tokens
+    }
 }
 
 fn json_list(v: &[String]) -> String {
@@ -1241,11 +1262,19 @@ fn attempt_row(r: &Row) -> Res<Attempt> {
         started_at: r.get(11)?,
         ended_at: r.get(12)?,
         outcome: r.get(13)?,
+        usage: TurnUse {
+            input_tokens: r.get(14)?,
+            output_tokens: r.get(15)?,
+            cache_read_tokens: r.get(16)?,
+            seconds: r.get(17)?,
+            start_tokens: r.get(18)?,
+        },
     })
 }
 
 const ATTEMPT_COLS: &str = "id, step_id, run_id, try_no, model, session_id, approach, fingerprint, checks_before, \
-                            checks_after, cost, started_at, ended_at, outcome";
+                            checks_after, cost, started_at, ended_at, outcome, input_tokens, output_tokens, \
+                            cache_read_tokens, seconds, start_tokens";
 
 /// Starts an attempt; its try number follows the step's earlier attempts (a record, never a limit).
 pub fn attempt_start(
@@ -1314,6 +1343,23 @@ pub fn attempt_add_cost(db: &Db, id: i64, cost: f64) -> Res<()> {
     db.conn().execute(
         "UPDATE v2_attempts SET cost = cost + ?2 WHERE id = ?1",
         params![id, cost],
+    )?;
+    Ok(())
+}
+
+/// What the attempt's turn used (its tokens, seconds and start-up size).
+pub fn attempt_set_usage(db: &Db, id: i64, u: &TurnUse) -> Res<()> {
+    db.conn().execute(
+        "UPDATE v2_attempts SET input_tokens = ?2, output_tokens = ?3, cache_read_tokens = ?4, seconds = ?5,
+         start_tokens = ?6 WHERE id = ?1",
+        params![
+            id,
+            u.input_tokens,
+            u.output_tokens,
+            u.cache_read_tokens,
+            u.seconds,
+            u.start_tokens
+        ],
     )?;
     Ok(())
 }
@@ -1539,6 +1585,20 @@ mod tests {
         let a2 = attempt_start(&db, s.id, "run1", "m", "sess", "second way", 1).unwrap();
         assert_eq!(a2.try_no, 2);
         assert_eq!(attempts(&db, s.id).unwrap()[0].fingerprint, "fp");
+        // What a turn used is kept with its attempt; a new attempt starts at nothing.
+        assert_eq!(a2.usage, TurnUse::default());
+        let used = TurnUse {
+            input_tokens: 1200,
+            output_tokens: 300,
+            cache_read_tokens: 25_000,
+            seconds: 42.5,
+            start_tokens: 18_000,
+        };
+        attempt_set_usage(&db, a1.id, &used).unwrap();
+        let tried = attempts(&db, s.id).unwrap();
+        assert_eq!(tried[0].usage, used);
+        assert_eq!(tried[0].usage.tokens(), 26_500);
+        assert_eq!(tried[1].usage, TurnUse::default());
 
         handover_add(&db, s.id, "sess", &json!({"next_action": "write the form"})).unwrap();
         let (sess, body) = handover_latest(&db, s.id).unwrap().unwrap();
