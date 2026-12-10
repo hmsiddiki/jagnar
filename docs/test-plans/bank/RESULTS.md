@@ -16,6 +16,12 @@
 | Zorin | b9 py-dates | 2/2 done after the owner's answer | $1.57 ($0.42 + $1.15) | the contradiction was asked once (set aside, Inbox); the typed answer was read as the ISO pick and, after Confirm, written to the brief and the run went on; the retro's opposite lesson (change 11, day/month/year) stayed open until the plan ended (F19); a spurious "plan file changed outside Jagnar" line at the resumed run's start (F20) |
 | Windows | b3 rust-wordfreq | 2/2 done | $4.72 | |
 | Mac | b6 node-weather | 3/3 done, 6 min | $1.23 | key used from config.js, never typed; webhook got the real posts; the local webhook address was rightly not asked about; form offered "Use the one found in config.js" for the key (pass); webhook entered once |
+| Mac | b9 py-dates (new build a9d34fc) | 2/2 done | $0.58 | the form chat answer (ISO) reached the steps; nothing asked again (F17 proven) |
+| Mac | b2 py-invoice (fresh, new build) | 3/3 done | $0.72 | form chat answer recorded as a Design line (F22 proven); sign in the code, `Total: ৳42.50`; not asked again (F17 proven); end report says merge risk high, 8 still open (F13) |
+| Windows | b6 node-weather (new build) | 3/3 done | $2.77 | key from .env used; webhook got the posts |
+| Zorin | b4 static-site (new build) | 3/3 done | $1.55 | url checks went to the runner's own server for the copy (F18 proven); the check lines still print the original 4300 address (small) |
+| Mac | b5 flutter-tip | running (19:35) | | handover at 80k; form asked two sensible grants (pub cache, Flutter cache) |
+| Windows | b7 php-guestbook | running (19:42) | | form offered "Use the one found in config.php" for both the DB and admin passwords; run on copy DB bank_guestbook_jagnar_copy |
 
 ## Findings
 
@@ -47,18 +53,20 @@
 - **F15 (open)**: a check the owner agreed to in the form chat still needs "Use this check" picked before signing.
 - **F16 (proposal)**: a chat that hits the usage limit does not wait for the reset and go on (only plan runs do); this
   session's chat and helpers stopped at ~10:40 and nothing resumed them at 13:10.
-- **F17 (fixing)**: the owner's answer given in the start form chat does not reach the step: step 2 raised an
+- **F17 (fixed, 44a14e1, proven live)**: the owner's answer given in the start form chat does not reach the step: step 2 raised an
   owner blocker asking the same question again.
-- **F18 (fixed on a branch, c1a9ab5)**: url checks of a copy run go to the owner's server, which serves the original folder (static site
+- **F18 (fixed, c1a9ab5, proven live)**: url checks of a copy run go to the owner's server, which serves the original folder (static site
   on 4300; WNMP sites under www); they can never pass. The runner should serve the copy (sibling path under a shared
   web root, or its own server on the copy) and point the checks there.
-- **F19 (fixing)**: a retro lesson that contradicts the owner's later blocker answer stays open in the Inbox (Zorin b9:
+- **F19 (fixed, 44a14e1)**: a retro lesson that contradicts the owner's later blocker answer stays open in the Inbox (Zorin b9:
   change 11 "use day/month/year" stayed while the answer said ISO); it closed only when every step was done.
-- **F20 (fixed on a branch, b89a408)**: after a blocker answer was confirmed and the run resumed, the timeline said the plan file was changed
+- **F20 (fixed, b89a408)**: after a blocker answer was confirmed and the run resumed, the timeline said the plan file was changed
   outside Jagnar, though nothing outside touched it (Zorin b9, 18:18:22). Cause: the answer was written to the real
   project's PLAN.md while the run's unfinished work was in its copy; answers now go to the copy's plan.
 - **F21 (not a bug)**: a Run click that seemed lost on Mac b6 was the tester's second click closing the panel the prep
   script had opened; one click on a fresh plan (Mac b9) opens it.
-- **F22 (fixing)**: Mac b9's form caught the contradiction up front, but as a "secret" (F4). The owner's answer in the
+- **F22 (fixed, 44a14e1, proven live)**: Mac b9's form caught the contradiction up front, but as a "secret" (F4). The owner's answer in the
   form chat ("ISO, change the old tests") was turned by the plan agent into a grant with an action the gate does not
   know, so the agreed set was refused and the yes did nothing; a second, plainer answer ("just drop item 7") went through.
+- **F23 (fixed on branch worktree-agent-adfeefcd605ab64cd, be2d95b; not merged yet)**: the Zorin window (This PC shown)
+  showed a Windows step session in its chat pane: a master's link coming up let the run store take that master's run.
