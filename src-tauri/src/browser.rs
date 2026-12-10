@@ -824,23 +824,63 @@ impl Browser {
         full_page: bool,
         clip: Option<(f64, f64, f64, f64)>,
     ) -> Result<String, String> {
+        self.capture(full_page, clip, None).map(|(d, _, _)| d)
+    }
+
+    /// The same picture shrunk so its longest side is at most `max_side`, or None when it already fits.
+    pub fn screenshot_shrunk(
+        &mut self,
+        full_page: bool,
+        clip: Option<(f64, f64, f64, f64)>,
+        max_side: u32,
+    ) -> Result<Option<String>, String> {
+        let (_, w, h) = self.capture(full_page, clip, None)?;
+        let scale = shrink_scale(w, h, max_side);
+        if scale >= 1.0 {
+            return Ok(None);
+        }
+        self.capture(full_page, clip, Some(scale)).map(|(d, _, _)| Some(d))
+    }
+
+    /// Takes the picture; returns it with the page size it covers.
+    fn capture(
+        &mut self,
+        full_page: bool,
+        clip: Option<(f64, f64, f64, f64)>,
+        scale: Option<f64>,
+    ) -> Result<(String, f64, f64), String> {
         let mut p = json!({"format": "jpeg", "quality": 70, "captureBeyondViewport": full_page || clip.is_some()});
+        let (mut cx, mut cy, mut cw, mut ch) = (0.0, 0.0, WIDTH as f64, HEIGHT as f64);
+        let mut has_clip = false;
         if let Some((x, y, w, h)) = clip {
-            p["clip"] =
-                json!({"x": x, "y": y, "width": w.max(1.0), "height": h.max(1.0), "scale": 1});
+            (cx, cy, cw, ch) = (x, y, w.max(1.0), h.max(1.0));
+            has_clip = true;
         } else if full_page {
             let size = self.eval(
                 "[document.documentElement.scrollWidth, document.documentElement.scrollHeight]",
             )?;
-            let w = size[0].as_f64().unwrap_or(WIDTH as f64);
-            let h = size[1].as_f64().unwrap_or(HEIGHT as f64).min(8000.0);
-            p["clip"] = json!({"x": 0, "y": 0, "width": w, "height": h, "scale": 1});
+            cw = size[0].as_f64().unwrap_or(WIDTH as f64);
+            ch = size[1].as_f64().unwrap_or(HEIGHT as f64).min(8000.0);
+            has_clip = true;
+        }
+        if has_clip || scale.is_some() {
+            p["clip"] = json!({"x": cx, "y": cy, "width": cw, "height": ch, "scale": scale.unwrap_or(1.0)});
         }
         let r = self.call("Page.captureScreenshot", p)?;
         r["data"]
             .as_str()
-            .map(String::from)
+            .map(|d| (d.to_string(), cw, ch))
             .ok_or_else(|| "The browser gave no screenshot.".into())
+    }
+}
+
+/// The factor that brings a picture of this size to a longest side of `max_side` (1.0 when it already fits).
+pub(crate) fn shrink_scale(w: f64, h: f64, max_side: u32) -> f64 {
+    let longest = w.max(h);
+    if longest <= max_side as f64 || longest <= 0.0 {
+        1.0
+    } else {
+        max_side as f64 / longest
     }
 }
 
@@ -998,6 +1038,15 @@ pub fn save_jpeg(base64_data: &str, file: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shrink_scale_keeps_aspect_and_never_grows() {
+        assert_eq!(shrink_scale(1280.0, 800.0, 1568), 1.0);
+        let s = shrink_scale(1280.0, 8000.0, 1568);
+        assert!((8000.0 * s - 1568.0).abs() < 0.01);
+        assert!((1280.0 * s - 250.88).abs() < 0.01);
+        assert_eq!(shrink_scale(3136.0, 100.0, 1568), 0.5);
+    }
+
     use super::*;
 
     /// ST3: a start script with the browser program next to it is passed over for the program; anything else stays.

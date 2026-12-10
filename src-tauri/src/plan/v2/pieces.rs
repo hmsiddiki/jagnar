@@ -56,6 +56,10 @@ pub fn size_rule() -> String {
     )
 }
 
+/// Told to every step's and piece's session: text first, a picture only when text cannot answer.
+pub const TEXT_FIRST_RULE: &str = "Read a page or the screen as text first (browser_read, browser_fields, the text \
+describe gives); take a screenshot only when the text cannot answer the question.";
+
 /// The model each piece is suggested (a suggestion only; the owner's settings decide).
 pub const MODEL_RULE: &str = "Suggest a model for each piece: a small one for docs and small edits, a mid one for \
 code, the strongest for hard design. It is a suggestion only; the owner's settings decide.";
@@ -493,8 +497,8 @@ pub fn brief(db: &Db, step: &db::Step, p: &Piece, all: &[Piece]) -> Res<String> 
         "\nMore of the index: index_get(section, filter), sections code_map, steps, decisions, interfaces, \
          step_pieces, pieces (filter: a step number or a piece of a path).\n\nWhen this piece is done, call piece_done \
          with what changed, the interfaces you added (path:line) and anything left, then end your turn. A session that \
-         ends without piece_done counts as failed. check_run runs one of step {}'s checks if it helps.",
-        step.number
+         ends without piece_done counts as failed. check_run runs one of step {}'s checks if it helps.\n\n{}",
+        step.number, TEXT_FIRST_RULE
     ));
     Ok(out)
 }

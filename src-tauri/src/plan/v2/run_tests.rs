@@ -1830,6 +1830,11 @@ fn the_first_message_has_the_size_rule_and_a_one_piece_step_runs_as_before() {
             "{}",
             r.prompt
         );
+        assert!(
+            r.prompt.contains(crate::plan::v2::pieces::TEXT_FIRST_RULE),
+            "{}",
+            r.prompt
+        );
     }
     assert_eq!(events(&w, crate::plan::v2::pieces::PLANNED_EVENT).len(), 1);
 }
