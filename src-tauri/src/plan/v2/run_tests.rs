@@ -1336,3 +1336,62 @@ fn a_server_a_step_left_running_is_stopped_when_the_step_ends() {
         stopped[0].reason
     );
 }
+
+/// Step 67 (owner on Windows 2026-12-10): the model picked at the bottom of the chat while a step runs is the step's
+/// model from its next turn, with a timeline line; the plan's judge keeps the model picked on the start form.
+#[test]
+fn the_chats_model_pick_during_a_step_goes_to_its_next_turn_and_the_judge_keeps_its_own() {
+    let w = world();
+    let s = add_step(&w, "1", &[], "right");
+    let (db, root, plan) = (w.db.clone(), w.root.clone(), w.plan);
+    let controls = std::sync::Arc::new(Controls::default());
+    let c = controls.clone();
+    w.env.set_agent(move |call| {
+        if call.mode == "plan" {
+            return AgentReply {
+                cost: Some(0.0),
+                ..Default::default()
+            };
+        }
+        let step = working(&db, plan);
+        let t = tools(&db, &root, &step, call);
+        if call.turn == 1 {
+            c.switch_model("claude-opus-5-5");
+        }
+        let text = if call.turn == 1 { "wrong\n" } else { "right\n" };
+        std::fs::write(root.join(format!("{}.txt", step.number)), text).unwrap();
+        ready(&t);
+        AgentReply {
+            ticks: 2,
+            ..Default::default()
+        }
+    });
+    let mut cfg = RunConfig::new(
+        &w.root,
+        &w.root.join("jagnar.db"),
+        Path::new("/bin/jagnar"),
+        RUN,
+        "claude-sonnet-5-5",
+    );
+    cfg.judge_model = "claude-fable-5-2".into();
+    let report = run_plan(&w.db, w.plan, cfg, &w.env, &controls, &mut |_| {}).unwrap();
+
+    assert_eq!(report.done, vec!["1"], "{report:?}");
+    let models: Vec<String> = db::attempts(&w.db, s.id)
+        .unwrap()
+        .into_iter()
+        .map(|a| a.model)
+        .collect();
+    assert_eq!(models, vec!["claude-sonnet-5-5", "claude-opus-5-5"]);
+    let picked = events(&w, OWNER_MODEL_EVENT);
+    assert_eq!(picked.len(), 1);
+    assert!(
+        picked[0].reason.contains("you picked claude-opus-5-5"),
+        "{}",
+        picked[0].reason
+    );
+    assert_eq!(
+        report.judge_model, "claude-fable-5-2",
+        "the judge keeps its model"
+    );
+}

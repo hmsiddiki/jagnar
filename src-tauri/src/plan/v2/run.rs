@@ -50,6 +50,8 @@ pub const OWN_SESSION_EVENT: &str = "own_session_resumed";
 pub const LOST_SESSION_EVENT: &str = "lost_session_taken_over";
 /// Step 64: a test server the step left running was stopped when it ended.
 pub const SERVER_STOPPED_EVENT: &str = "server_stopped";
+/// Step 67: the owner picked another model in the chat while a step ran.
+pub const OWNER_MODEL_EVENT: &str = "owner_model";
 /// The plan's judge kept failing: the run paused and the Inbox says why.
 pub const JUDGE_GAVE_UP_EVENT: &str = "judge_gave_up";
 pub const SETTING: &str = "runner_v2";
@@ -407,6 +409,8 @@ pub struct Runner<'a> {
     note: NoteState,
     /// The turn being run only asks an idle session for its note (`ask_note`).
     note_only: bool,
+    /// Step 67: the model the owner picked in the chat while the step ran; the step's next turn takes it.
+    owner_model: Option<String>,
 }
 
 /// The step's latest turn, for the note a Pause or a Stop asks for (`ask_note`).
@@ -465,6 +469,7 @@ impl<'a> Runner<'a> {
             start_snap: None,
             note: NoteState::default(),
             note_only: false,
+            owner_model: None,
         })
     }
 
@@ -1637,6 +1642,10 @@ impl<'a> Runner<'a> {
                 &mode,
                 forward,
             )?;
+            // Step 67: the model the owner picked in the chat during the turn goes on from the step's next turn.
+            if let Some(m) = self.owner_model.take() {
+                model = m;
+            }
             if t.session_id.is_some() {
                 session = t.session_id.clone();
             }
@@ -2893,6 +2902,18 @@ impl<'a> Runner<'a> {
                 )?;
             }
             grants::ungate_session(id);
+        }
+        if let Some(m) = watch.switched.take().filter(|m| m != model) {
+            self.line(
+                Some(step.id),
+                OWNER_MODEL_EVENT,
+                &format!(
+                    "step {}: you picked {m}; its next turn works on it",
+                    step.number
+                ),
+                json!({"from": model, "to": m}),
+            )?;
+            self.owner_model = Some(m);
         }
         self.note.asked |= watch.note_asked;
         self.chat_to_judge(step, &watch.messages)?;
