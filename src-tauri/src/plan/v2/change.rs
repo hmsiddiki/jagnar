@@ -938,8 +938,8 @@ pub fn pending_for(db: &Db, step_id: i64) -> Res<Option<PlanChange>> {
 }
 
 /// Whether the change is a lesson of a run's retro (`retro.rs`): it waits for the owner's confirm like any other
-/// change, but holds no step (the step runs on its brief as it is), and it closes by itself once every step it is
-/// about is done (`close_stale_lessons`).
+/// change, but holds no step (the step runs on its brief as it is), and it closes by itself once no step of the plan
+/// is left to run (`close_stale_lessons`).
 pub fn is_lesson(c: &PlanChange) -> bool {
     c.proposed_by == super::retro::PROPOSED_BY
 }
@@ -1326,25 +1326,21 @@ fn end_unapplied(
     Ok(())
 }
 
-/// Closes the retro's waiting lessons that are no longer needed: every step a lesson is about is done or dropped (a
-/// lesson about the whole plan, naming no step, stays). Each is closed as superseded with a timeline line, so its
-/// Inbox item goes at the next `sync`. Answers the closed changes' ids.
+/// Closes the retro's waiting lessons that are no longer needed: no step of the plan is left to run (every step is
+/// done, dropped or archived). A lesson is a brief line, and a brief line bears on every step still to run, not only
+/// on the steps the retro saw it in, so a run stopped with steps waiting closes none. A lesson about the whole plan,
+/// naming no step, stays. Each is closed as superseded with a timeline line, so its Inbox item goes at the next
+/// `sync`. Answers the closed changes' ids.
 pub fn close_stale_lessons(db: &Db, plan_id: i64, run_id: Option<&str>) -> Res<Vec<i64>> {
     let mut closed = Vec::new();
+    let left_to_run = db::steps(db, plan_id)?
+        .iter()
+        .any(|s| !(matches!(s.status, Status::Done | Status::Dropped) || s.archived));
+    if left_to_run {
+        return Ok(closed);
+    }
     for c in pending(db, plan_id)?.iter().filter(|c| is_lesson(c)) {
-        let touched = touches(db, c)?;
-        if touched.is_empty() {
-            continue;
-        }
-        let mut finished = true;
-        for id in &touched {
-            let s = db::step_get(db, *id)?;
-            if !(matches!(s.status, Status::Done | Status::Dropped) || s.archived) {
-                finished = false;
-                break;
-            }
-        }
-        if finished {
+        if !touches(db, c)?.is_empty() {
             end_unapplied(
                 db,
                 c.id,
@@ -1352,7 +1348,7 @@ pub fn close_stale_lessons(db: &Db, plan_id: i64, run_id: Option<&str>) -> Res<V
                 "superseded",
                 SUPERSEDED_EVENT,
                 "runner",
-                "is no longer needed: the steps it is about are done",
+                "is no longer needed: every step of the plan is done",
             )?;
             closed.push(c.id);
         }
@@ -1631,7 +1627,7 @@ pub fn impacts(db: &Db, c: &PlanChange) -> Res<Vec<String>> {
         });
     }
     if c.status == "proposed" && is_lesson(c) {
-        lines.push("A lesson from a run's retro: no step waits for it; it closes by itself once the steps it is about are done.".into());
+        lines.push("A lesson from a run's retro: no step waits for it; it closes by itself once no step of the plan is left to run.".into());
     } else if c.status == "proposed" {
         lines.push(if paused.is_empty() {
             "No step is paused for it; every step goes on.".into()

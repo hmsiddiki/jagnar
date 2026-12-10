@@ -702,7 +702,6 @@ fn the_models_findings_are_taken_only_with_real_lines_of_the_run() {
   {{"kind": "fact", "text": "Made up", "evidence": [999999]}},
   {{"kind": "brief", "part": "constraints", "text": "Migrations only add columns", "steps": ["1"], "why": "a migration was rewritten", "evidence": ["{looked}"]}},
   {{"kind": "brief", "part": "constraints", "text": "Bad step", "steps": ["9"], "evidence": [{looked}]}},
-  {{"kind": "brief", "part": "constraints", "text": "The old form posts to old.php", "steps": ["2"], "evidence": [{looked}]}},
   {{"kind": "brief", "part": "goal", "text": "A new goal", "evidence": [{looked}]}}
 ],
 "runner": [
@@ -760,7 +759,6 @@ fn the_models_findings_are_taken_only_with_real_lines_of_the_run() {
     for why in [
         "the plan has this fact already",
         "Guessed with no proof: it names no timeline line",
-        "The old form posts to old.php: the steps it is about are done already",
         &format!("From another run: this run's timeline has no line {other_run}"),
         "Made up: this run's timeline has no line 999999",
         "Bad step: the plan has no step 9",
@@ -784,6 +782,61 @@ fn the_models_findings_are_taken_only_with_real_lines_of_the_run() {
             && text.contains("Must hold: A handover names only actions that still hold"),
         "{text}"
     );
+}
+
+/// A brief line bears on every step still to run: a lesson about a done step is kept while another step waits, and is
+/// closed at once only when every step of the plan is done already.
+#[test]
+fn a_brief_line_is_kept_while_a_step_waits_and_closed_when_all_are_done() {
+    let w = world();
+    let first = step(&w, "1", "Count");
+    let second = step(&w, "2", "Show");
+    db::step_set_status(&w.db, first.id, crate::plan::v2::db::Status::Done).unwrap();
+    db::run_start(&w.db, w.plan, "r1").unwrap();
+    let looked = w.line(
+        "r1",
+        Some(first.id),
+        "agent",
+        "progress",
+        "edited a test outside the step",
+        json!({}),
+    );
+    end(&w, "r1");
+    let answer = format!(
+        r#"{{"project": [{{"kind": "brief", "part": "constraints", "text": "Tests outside the step are not edited", "steps": ["1"], "evidence": [{looked}]}}], "runner": []}}"#
+    );
+    let r = w.retro("r1", Some(&answer)).unwrap();
+    assert_eq!(r.project.len(), 1, "{r:#?}");
+    assert_eq!(
+        change::pending(&w.db, w.plan).unwrap().len(),
+        1,
+        "step 2 waits"
+    );
+
+    db::step_set_status(&w.db, second.id, crate::plan::v2::db::Status::Done).unwrap();
+    db::run_start(&w.db, w.plan, "r2").unwrap();
+    let looked = w.line(
+        "r2",
+        Some(second.id),
+        "agent",
+        "progress",
+        "looked for the word list",
+        json!({}),
+    );
+    end(&w, "r2");
+    let answer = format!(
+        r#"{{"project": [{{"kind": "brief", "part": "design", "text": "The word list lives in data/words.txt", "steps": ["2"], "evidence": [{looked}]}}], "runner": []}}"#
+    );
+    let r = w.retro("r2", Some(&answer)).unwrap();
+    assert!(r.project.is_empty(), "{r:#?}");
+    let not_taken = r.not_taken.join("\n");
+    assert!(
+        not_taken.contains(
+            "The word list lives in data/words.txt: every step of the plan is done already"
+        ),
+        "{not_taken}"
+    );
+    assert!(change::pending(&w.db, w.plan).unwrap().is_empty());
 }
 
 #[test]

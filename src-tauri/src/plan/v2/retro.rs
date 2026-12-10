@@ -4,7 +4,7 @@
 //! - **The project's:** a fact or a brief line that would have saved work. A fact goes to the plan's facts; a brief
 //!   line is proposed as a plan change through the plan's own change cards (`change::propose_edits`), so it waits for
 //!   the owner's confirm like any other change, but holds no step (`change::is_lesson`) and closes by itself once
-//!   the steps it is about are done. Only a model can tell what is a project fact, so these come from the
+//!   no step of the plan is left to run. Only a model can tell what is a project fact, so these come from the
 //!   small model, and a model only suggests: a finding is taken only when it names real timeline lines of this run
 //!   (`take`); an answer that cannot be read, or no model at all, keeps nothing.
 //! - **The runner's own mistakes**, found by code wherever the timeline proves them (`mistakes`): the same question
@@ -738,10 +738,10 @@ fn take(
                     &format!("the run's retro: {why}"),
                     edits,
                 )?;
-                // A lesson only about steps that are done already is no longer needed: closed at once, not asked.
+                // A lesson when no step is left to run is no longer needed: closed at once, not asked.
                 if change::close_stale_lessons(db, plan_id, Some(run_id))?.contains(&pc.id) {
                     not_taken.push(format!(
-                        "{what}: the steps it is about are done already (by {by})"
+                        "{what}: every step of the plan is done already (by {by})"
                     ));
                     continue;
                 }
