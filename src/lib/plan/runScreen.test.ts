@@ -11,6 +11,7 @@ import {
   doingLine,
   groups,
   headline,
+  laneColumns,
   lineText,
   live,
   mergeLines,
@@ -250,5 +251,38 @@ describe("timeline lines in plain words", () => {
     );
     expect(plainText("none for this run: no disk", "return_point")).toBe("No undo point this time; the run goes on");
     expect(plainText("", "gate_read")).toBe("Gate read");
+  });
+
+  it("shows the lanes side by side, each with its step's own newest lines", () => {
+    const doing = (step: string, lane: number | null) => ({
+      step,
+      title: `Step ${step}`,
+      model: "",
+      since: null,
+      now: "working",
+      actor: "runner",
+      at: null,
+      lane,
+    });
+    const run = "run-abcdef123456";
+    const lines = [
+      line(1, run, "step 4 starts in lane 2", "4"),
+      line(2, run, "step 3 starts in lane 1", "3"),
+      line(3, "old", "an older run", "3"),
+      line(4, run, "the run", ""),
+      ...Array.from({ length: 7 }, (_, i) => line(5 + i, run, `work ${i}`, "3")),
+    ];
+    const cols = laneColumns(screen({ doing: [doing("4", 2), doing("3", 1)] }), lines, run);
+    expect(cols.map((c) => [c.lane, c.doing.step])).toEqual([
+      [1, "3"],
+      [2, "4"],
+    ]);
+    expect(cols[0].lines.length).toBe(FOLDED_LINES);
+    expect(cols[0].lines.every((l) => l.step === "3" && l.runId === run)).toBe(true);
+    expect(cols[1].lines.map((l) => l.id)).toEqual([1]);
+    // One step at work, or steps without lanes (an older core): the one-lane view stays.
+    expect(laneColumns(screen({ doing: [doing("3", 1)] }), lines, run)).toEqual([]);
+    expect(laneColumns(screen({ doing: [doing("3", null), doing("4", null)] }), lines, run)).toEqual([]);
+    expect(laneColumns(null, lines, run)).toEqual([]);
   });
 });

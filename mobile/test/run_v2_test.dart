@@ -106,6 +106,11 @@ void main() {
       expect(sinceText(100, 130), 'just now');
       expect(sinceText(100, 400), '5 min');
       expect(doingLine(s.doing.single), 'Step 1 · Shell · small-model: tests run');
+      // A run with several agents at a time names each step's lane.
+      expect(
+        doingLine(V2Doing.fromJson({'step': '3', 'title': 'Api', 'now': 'writing', 'lane': 2})),
+        'Lane 2 · Step 3 · Api: writing',
+      );
       expect(waitingTitle(s.waiting[0]), 'Needs you · step 2');
       expect(waitingTitle(s.waiting[1]), 'Plan change');
       expect(waitingTitle(const V2Waiting(kind: 'something_new')), 'something new');

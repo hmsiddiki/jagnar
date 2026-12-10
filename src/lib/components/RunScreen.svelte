@@ -14,6 +14,7 @@
     doingLine,
     groups,
     headline,
+    laneColumns,
     latestLines,
     lineText,
     live,
@@ -57,6 +58,8 @@
   let shown = $derived(viewShown(isV2, screen, lines));
   let parts = $derived(groups(lines, screen?.run?.id ?? null));
   let latest = $derived(latestLines(lines, screen?.run?.id ?? null));
+  /** Several agents at a time: the lanes side by side, each with its step's newest lines. */
+  let lanes = $derived(laneColumns(screen, lines, screen?.run?.id ?? null));
 
   /** Folded by default: the newest lines only. Folding only folds; the view stays while a run works. */
   let open = $state(false);
@@ -154,7 +157,9 @@
           {/if}
         </div>
       {/each}
-      {#if latest.length}
+      {#if lanes.length}
+        {@render laneView()}
+      {:else if latest.length}
         <ol class="timeline">
           {#each latest as l (l.id)}
             <li class="actor-{l.actor}">{row(l)}</li>
@@ -167,7 +172,9 @@
     {:else}
       <section>
         <h4>Doing now</h4>
-        {#if screen.doing.length}
+        {#if lanes.length}
+          {@render laneView()}
+        {:else if screen.doing.length}
           {#each screen.doing as d (d.step)}
             <p class="row">
               {doingLine(d)}{#if d.since}<span class="hint"> · at work for {since(d.since, now)}</span>{/if}
@@ -257,7 +264,43 @@
   </div>
 {/if}
 
+{#snippet laneView()}
+  <div class="lanes">
+    {#each lanes as c (c.lane)}
+      <div class="lane">
+        <div class="lane-head">Lane {c.lane}</div>
+        <p class="row">
+          {doingLine(c.doing)}{#if c.doing.since}<span class="hint"> · at work for {since(c.doing.since, now)}</span>{/if}
+        </p>
+        {#if c.doing.piece}<p class="row hint">{c.doing.piece}</p>{/if}
+        {#if c.lines.length}
+          <ol class="timeline">
+            {#each c.lines as l (l.id)}
+              <li class="actor-{l.actor}">{row(l)}</li>
+            {/each}
+          </ol>
+        {/if}
+      </div>
+    {/each}
+  </div>
+{/snippet}
+
 <style>
+  .lanes {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: var(--qx-space-2);
+  }
+  .lane {
+    min-width: 0;
+    padding: var(--qx-space-2);
+    border: 1px solid var(--qx-border);
+    border-radius: var(--qx-radius-card);
+  }
+  .lane-head {
+    font-size: var(--qx-text-small);
+    font-weight: 600;
+  }
   .run-screen {
     margin-top: var(--qx-space-3);
     padding: var(--qx-space-3);

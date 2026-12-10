@@ -55,6 +55,7 @@ class V2Doing {
     this.now = '',
     this.actor = '',
     this.at,
+    this.lane,
   });
   final String step;
   final String title;
@@ -66,6 +67,9 @@ class V2Doing {
   final String actor;
   final int? at;
 
+  /// The lane the step works in (from 1) when the run has several agents at a time.
+  final int? lane;
+
   static V2Doing fromJson(Map<String, dynamic> j) => V2Doing(
     step: _s(j['step']),
     title: _s(j['title']),
@@ -74,6 +78,7 @@ class V2Doing {
     now: _s(j['now']),
     actor: _s(j['actor']),
     at: _i(j['at']),
+    lane: _i(j['lane']),
   );
 }
 
@@ -242,7 +247,8 @@ String v2Headline(V2Screen s, int now) {
 /// One "doing now" line.
 String doingLine(V2Doing d) {
   final model = d.model.isNotEmpty ? ' · ${d.model}' : '';
-  return 'Step ${d.step} · ${d.title}$model: ${d.now}';
+  final lane = d.lane != null ? 'Lane ${d.lane} · ' : '';
+  return '${lane}Step ${d.step} · ${d.title}$model: ${d.now}';
 }
 
 const _waitingTitles = {

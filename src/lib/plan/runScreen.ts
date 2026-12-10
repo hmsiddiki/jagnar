@@ -24,6 +24,8 @@ export interface Doing {
   at: number | null;
   /** The piece of the step at work now ("Step 3 · piece 2/4: <title>"), when the step was split. */
   piece?: string | null;
+  /** The lane the step works in (from 1), when the run works with lanes (missing from an older core). */
+  lane?: number | null;
 }
 
 export type WaitingKind = "start_form" | "blocker" | "change" | "limit" | "outage" | "set_aside";
@@ -334,4 +336,31 @@ export function plainLine(l: TimelineLine, tz?: string): string {
   const who = WHO[l.actor] ? `${WHO[l.actor]}: ` : "";
   const step = l.step ? `Step ${l.step} · ` : "";
   return `${clock(l.at, tz)}  ${step}${who}${plainText(l.text, l.event, l.step)}`;
+}
+
+/** One lane of a run with several agents at a time: the step at work in it and that step's newest lines. */
+export interface LaneColumn {
+  lane: number;
+  doing: Doing;
+  lines: TimelineLine[];
+}
+
+/**
+ * The lanes side by side (lanes plan step 8): one column per step at work in a lane, in lane order, each with the
+ * step's newest `n` lines of the run at work. Empty when fewer than two steps work in lanes (the one-lane view stays).
+ */
+export function laneColumns(
+  s: RunScreen | null,
+  lines: TimelineLine[],
+  current: string | null,
+  n: number = FOLDED_LINES,
+): LaneColumn[] {
+  const inLanes = (s?.doing ?? []).filter((d) => d.lane != null);
+  if (inLanes.length < 2) return [];
+  return inLanes
+    .map((d) => {
+      const own = lines.filter((l) => l.step === d.step && (!current || l.runId === current));
+      return { lane: d.lane as number, doing: d, lines: own.slice(Math.max(0, own.length - n)) };
+    })
+    .sort((a, b) => a.lane - b.lane);
 }
