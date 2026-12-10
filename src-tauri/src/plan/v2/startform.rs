@@ -1075,7 +1075,11 @@ when line: a command in backticks (a test command with at least <n> tests), GET 
 `<path>` exists)}, {\"op\": \"answers\", \
 \"id\": <item id>, \"pick\": \"<the answer the form picks for the owner: yes | no for a grant or check, given | skip | \
 found for a login or secret; empty for none>\", \"found_in\": \"<a login or secret only: the project file that holds \
-its value, empty to offer none; leave it out to keep it>\"}]}. changes lists only the new changes you propose now (they \
+its value, empty to offer none; leave it out to keep it>\"}, {\"op\": \"decision\", \"text\": \"<the owner's choice in one \
+line, as he settled it>\", \"steps\": [\"<the step numbers it bears on>\"], \"why\": \"<why, in a line>\"}]}. A choice the \
+owner settles in this chat (which way, which format, what old tests should expect) is a decision: it goes into the \
+plan's brief as a Design line, his final word for every step; never record a choice as a grant, login, secret or check \
+(a grant is only for what the gate must allow: a path, host, service, database or program). changes lists only the new changes you propose now (they \
 replace any that wait) and is empty when you propose none.";
 
 /// The chat lines since the form was last proposed, each with its data (an agent line: the changes it holds).
@@ -1289,6 +1293,13 @@ fn check_change(f: &Form, root: &Path, c: &Value) -> Result<Value, String> {
             };
             format!("add a {kind}: {}", what.trim())
         }
+        "decision" => {
+            let t = text(&c, "text");
+            if t.is_empty() {
+                return Err("decision: no words for the owner's choice".into());
+            }
+            format!("record your decision: \"{t}\"")
+        }
         _ => return Err(format!("\"{op}\" is no change the form knows")),
     };
     if let Some(id) = id {
@@ -1335,6 +1346,7 @@ fn apply(
         Add(New),
         Update(i64, Value, String),
         Drop(i64),
+        Decide(String, String),
     }
     let (mut made, mut not, mut blocked) = (Vec::new(), Vec::new(), false);
     let plan = db::plan_get(db, plan_id).map_err(e)?;
@@ -1351,6 +1363,16 @@ fn apply(
         let said = text(c, "said");
         let op = text(c, "op");
         if op != "add" && op != "drop" && item_id(c).is_some_and(|id| dropped.contains(&id)) {
+            continue;
+        }
+        // The owner's choice is a Design line of the brief (live 2026-12-10, Mac, "py-dates": a date format he
+        // settled was proposed as a grant the gate could not read, and his agreed answer stayed stuck).
+        if op == "decision" {
+            let why = match text(c, "why") {
+                w if w.is_empty() => "the owner's decision in the start form's chat".to_string(),
+                w => format!("the owner's decision in the start form's chat: {w}"),
+            };
+            made.push((said, Make::Decide(text(c, "text"), why)));
             continue;
         }
         if op == "add" {
@@ -1476,6 +1498,13 @@ fn apply(
                 db.conn()
                     .execute("DELETE FROM v2_start_items WHERE id = ?1", [id])
                     .map_err(e)?;
+            }
+            Make::Decide(t, why) => {
+                let mut brief = db::plan_get(db, plan_id).map_err(e)?.brief;
+                if !brief.design.iter().any(|d| d.text == t) {
+                    brief.design.push(super::db::Decision { text: t, why });
+                    db::plan_set_brief(db, plan_id, &brief).map_err(e)?;
+                }
             }
         }
         done.push(said);
@@ -1784,6 +1813,22 @@ pub fn sign(
                 params![i.id, given, now()],
             )
             .map_err(e)?;
+    }
+    // What the owner said in the form's chat is his final word for the whole plan: every step reads it, and the plan's
+    // judge answers a step's question from it instead of asking him again (Mac 2026-12-10, "Invoice totals": he gave
+    // the currency sign in the chat and was asked for it again in the Inbox).
+    let said_in_chat: Vec<String> = chat_lines(db, plan_id)
+        .map_err(e)?
+        .into_iter()
+        .filter(|(l, _)| l.who == "owner" && !l.words.trim().is_empty())
+        .map(|(l, _)| format!("\"{}\"", l.words.trim()))
+        .collect();
+    if !said_in_chat.is_empty() {
+        let text = format!(
+            "In the start form's chat before the run, the owner said: {}",
+            said_in_chat.join(" Then: ")
+        );
+        db::fact_add(db, plan_id, None, super::runjudge::OWNER_FACT, &text, "").map_err(e)?;
     }
     db.conn()
         .execute(

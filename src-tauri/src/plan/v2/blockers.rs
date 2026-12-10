@@ -2248,6 +2248,125 @@ pub fn answer_secret(
     Ok(Reply::Resolved(done))
 }
 
+// --- answered from the record (F17, F19) --------------------------------------------------------------------------
+
+/// The plan's judge's question kind before an owner's question from a step reaches the Inbox: did the owner answer it
+/// already?
+pub const ON_RECORD: &str = "owner_on_record";
+/// The timeline line of an owner's question answered from the record instead of being asked.
+pub const FROM_RECORD_EVENT: &str = "answered_from_record";
+/// The plan's judge's question kind when the owner settled a blocker and retro lessons wait: which of them did his
+/// answer settle?
+pub const LESSONS_SETTLED: &str = "lessons_settled";
+
+/// What the owner already said and settled in this plan: his own words (the start form's chat, the run chat, his
+/// answers and notes in the Inbox) and the questions he answered. Empty when he has said nothing yet.
+pub fn owner_record(db: &Db, plan_id: i64) -> Res<Vec<String>> {
+    let steps = db::steps(db, plan_id)?;
+    let mut out: Vec<String> = db::facts(db, plan_id)?
+        .iter()
+        .filter(|f| owner_said(f) || f.kind == super::runjudge::OWNER_FACT)
+        .map(|f| format!("The owner's words: {}", f.text))
+        .collect();
+    for b in db::blockers(db, plan_id)?
+        .iter()
+        .filter(|b| b.status == "resolved" && !b.resolution.is_empty())
+    {
+        let number = steps
+            .iter()
+            .find(|s| Some(s.id) == b.step_id)
+            .map(|s| s.number.as_str())
+            .unwrap_or("?");
+        out.push(format!(
+            "Asked for step {number}: \"{}\"; the owner's answer: {}",
+            b.need, b.resolution
+        ));
+    }
+    Ok(out)
+}
+
+/// The record a question is checked against: the owner's record, the brief's Design lines and the step's checks (the
+/// start form adds the checks the owner agreed to there).
+pub fn record_text(db: &Db, step: &Step, owner: &[String]) -> Res<String> {
+    let mut lines = owner.to_vec();
+    for d in db::plan_get(db, step.plan_id)?.brief.design {
+        lines.push(format!("The brief's Design: {}", d.text));
+    }
+    for c in db::checks(db, step.plan_id, Some(step.id))? {
+        lines.push(format!(
+            "Step {}'s check: {}",
+            step.number,
+            super::view::check_words(&c)
+        ));
+    }
+    Ok(lines.join("\n"))
+}
+
+/// The owner settled a blocker: the retro lessons still waiting for his confirm that his answer settles (they are
+/// about the same question, either way) are closed as superseded, with their Inbox items at the next sync (Zorin
+/// 2026-12-10, plan "py-dates": change 11, "use day/month/year", stayed open after he answered ISO). The plan's judge
+/// reads each lesson beside his answer by meaning; a lesson about anything else stays. No answer from the judge closes
+/// nothing. Answers the closed changes' ids.
+pub fn close_settled_lessons(
+    j: &super::runjudge::Judge,
+    blocker_id: i64,
+    run_id: Option<&str>,
+) -> Result<Vec<i64>, String> {
+    let e = |x: rusqlite::Error| x.to_string();
+    let b = db::blocker_get(j.db, blocker_id).map_err(e)?;
+    if b.status != "resolved" {
+        return Ok(Vec::new());
+    }
+    let lessons: Vec<super::change::PlanChange> = super::change::pending(j.db, b.plan_id)
+        .map_err(e)?
+        .into_iter()
+        .filter(super::change::is_lesson)
+        .collect();
+    if lessons.is_empty() {
+        return Ok(Vec::new());
+    }
+    let step = b.step_id.and_then(|id| db::step_get(j.db, id).ok());
+    let question = "The owner just settled a question of this plan (below), and lessons from a run's retro still wait \
+        for his confirm. Read each lesson beside his answer by its meaning, in any language: a lesson about the same \
+        question (it would settle it, either way) is settled by his answer and is no longer his to confirm; a lesson \
+        about anything else is not. Answer \"decided\" and add \"superseded\": [the change numbers of the lessons his \
+        answer settles] (empty when none).";
+    let mut evidence = format!(
+        "The question: {}\nThe owner's answer: {}\n\nThe lessons waiting for his confirm:\n",
+        b.need, b.resolution
+    );
+    for c in &lessons {
+        evidence.push_str(&format!("change {}: {}\n", c.id, c.card));
+    }
+    let a = j.ask_about(
+        run_id,
+        step.as_ref(),
+        LESSONS_SETTLED,
+        question,
+        &evidence,
+        &b.need,
+    )?;
+    let named: Vec<i64> = a.raw["superseded"]
+        .as_array()
+        .map(|l| l.iter().filter_map(Value::as_i64).collect())
+        .unwrap_or_default();
+    let mut closed = Vec::new();
+    for c in lessons.iter().filter(|c| named.contains(&c.id)) {
+        super::change::supersede(
+            j.db,
+            c.id,
+            run_id,
+            &format!(
+                "is no longer needed: the owner's answer to \"{}\" settled it ({})",
+                b.need, b.resolution
+            ),
+        )
+        .map_err(e)?;
+        closed.push(c.id);
+    }
+    Ok(closed)
+}
+
 #[cfg(test)]
 #[path = "blockers_tests.rs"]
 mod tests;

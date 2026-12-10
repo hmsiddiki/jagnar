@@ -1341,6 +1341,19 @@ fn end_unapplied(
     Ok(())
 }
 
+/// Closes a waiting change as superseded by the runner, with `said` (after "plan change N") on its timeline line.
+pub fn supersede(db: &Db, id: i64, run_id: Option<&str>, said: &str) -> Res<()> {
+    end_unapplied(
+        db,
+        id,
+        run_id,
+        "superseded",
+        SUPERSEDED_EVENT,
+        "runner",
+        said,
+    )
+}
+
 /// Closes the retro's waiting lessons that are no longer needed: no step of the plan is left to run (every step is
 /// done, dropped or archived). A lesson is a brief line, and a brief line bears on every step still to run, not only
 /// on the steps the retro saw it in, so a run stopped with steps waiting closes none. A lesson about the whole plan,

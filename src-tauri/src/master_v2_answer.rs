@@ -128,6 +128,13 @@ impl Master {
                 }
                 other => return Err(format!("A blocker is not answered with \"{other}\".")),
             };
+            // Retro lessons the owner's answer settles no longer wait for his confirm (the plan's judge reads them
+            // by meaning; best effort: the answer stands either way).
+            if matches!(reply, Reply::Resolved(_))
+                && let Some(j) = &reader.judge
+            {
+                let _ = blockers::close_settled_lessons(j, id, run);
+            }
             if matches!(reply, Reply::Resolved(_) | Reply::DoHere(_)) {
                 let _ = view::write(&self.db, plan.id, &root.join(&plan.file), run);
             }
