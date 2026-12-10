@@ -488,6 +488,23 @@ pub fn note(
     )
 }
 
+/// The judge's log kind for a timeline event of the reviewers (`review`), the doctor (`doctor`) or fresh eyes
+/// (`fresh_eyes`): these are copied into the log as they happen, so the judge reads them with its next question.
+pub fn record_kind(event: &str) -> Option<&'static str> {
+    use super::{doctor, loopguard, review};
+    match event {
+        review::SPEC_EVENT
+        | review::MISSING_EVENT
+        | review::DRIFT_EVENT
+        | review::QUALITY_EVENT
+        | review::CONFIRMED_EVENT
+        | review::NOT_CONFIRMED_EVENT => Some("review"),
+        doctor::CALLED_EVENT | doctor::DIAGNOSIS_EVENT | doctor::REJECTED_EVENT => Some("doctor"),
+        loopguard::FRESH_EYES_EVENT => Some("fresh_eyes"),
+        _ => None,
+    }
+}
+
 /// Tells the judge the plan changed (a confirmed plan change): a `plan_change` entry it reads with its next question,
 /// and the touched steps' cases are read again by its session the next time each is asked about.
 pub fn plan_changed(

@@ -1198,7 +1198,14 @@ pub fn timeline_add(
             data.to_string()
         ],
     )?;
-    Ok(c.last_insert_rowid())
+    let id = c.last_insert_rowid();
+    drop(c);
+    if actor == "runner"
+        && let Some(kind) = super::runjudge::record_kind(event)
+    {
+        let _ = super::runjudge::note(db, plan_id, run_id, step_id, kind, reason);
+    }
+    Ok(id)
 }
 
 /// The plan's timeline after event `after_id` (0 = from the start), oldest first.

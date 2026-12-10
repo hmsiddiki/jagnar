@@ -2491,3 +2491,30 @@ mod agent_asks {
         assert_eq!(events(&w, crate::plan::v2::run::JUDGE_BACK_EVENT).len(), 1);
     }
 }
+
+#[test]
+fn review_doctor_and_fresh_eyes_lines_reach_the_judge_and_the_timeline_stays() {
+    let w = world();
+    let two = step(&w, "2");
+    let j = judge(&w, "m-big");
+    j.ask(Some("run-1"), Some(&two), "blocked", "which fruit?", "")
+        .unwrap();
+    let before = db::timeline(&w.db, w.plan, 0).unwrap().len();
+    for (ev, why) in [
+        (crate::plan::v2::review::MISSING_EVENT, "requirement 1 is not done: no test"),
+        (crate::plan::v2::doctor::DIAGNOSIS_EVENT, "the port is taken"),
+        (crate::plan::v2::loopguard::FRESH_EYES_EVENT, "a new session takes over"),
+    ] {
+        db::timeline_add(&w.db, w.plan, Some("run-1"), Some(two.id), "runner", ev, why, &json!({}))
+            .unwrap();
+    }
+    assert_eq!(db::timeline(&w.db, w.plan, 0).unwrap().len(), before + 3);
+    j.ask(Some("run-1"), Some(&two), "step_done", "is step 2 done?", "")
+        .unwrap();
+    let p = &w.env.requests()[1].prompt;
+    assert!(p.contains("[review step 2] requirement 1 is not done"), "{p}");
+    assert!(p.contains("[doctor step 2] the port is taken"), "{p}");
+    assert!(p.contains("[fresh_eyes step 2] a new session takes over"), "{p}");
+    let kinds: Vec<String> = log(&w.db, w.plan).unwrap().into_iter().map(|e| e.kind).collect();
+    assert!(kinds.contains(&"review".to_string()));
+}
