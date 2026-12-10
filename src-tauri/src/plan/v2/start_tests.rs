@@ -410,3 +410,48 @@ fn the_chat_of_a_closed_blocker_does_not_start() {
     .unwrap_err();
     assert!(err.contains("999"), "{err}");
 }
+
+#[test]
+fn the_steps_chosen_in_the_window_reach_the_v2_run() {
+    let plan = "# Plan\n\n## A\n\n- [ ] **1. One**\n  - x\n- [ ] **2. Two**\n  - x\n- [ ] **3. Three**\n  - x\n";
+    let line_of = |n: &str| {
+        plan.lines()
+            .position(|l| l.contains(&format!("**{n}.")))
+            .unwrap()
+    };
+    let p = Place::default();
+    let mut s = setup();
+    s.options.ranges = Some("1-2".into());
+    let cfg = config(&s, &p, "r1", plan);
+    assert_eq!(
+        (cfg.ranges.clone(), cfg.only_step.clone()),
+        (vec![(1, 2)], None)
+    );
+
+    s.options.ranges = None;
+    s.options.only_one = true;
+    s.options.from_line = line_of("2");
+    assert_eq!(config(&s, &p, "r1", plan).only_step.as_deref(), Some("2"));
+    s.options.from_line = 1;
+    assert_eq!(
+        config(&s, &p, "r1", plan).only_step.as_deref(),
+        Some(""),
+        "no step there: nothing runs"
+    );
+
+    s.options.only_one = false;
+    s.options.from_line = line_of("2");
+    assert_eq!(
+        config(&s, &p, "r1", plan).ranges,
+        vec![(2, u64::MAX)],
+        "from the start line's step on"
+    );
+    s.options.from_line = 0;
+    assert!(config(&s, &p, "r1", plan).ranges.is_empty());
+    s.options.budget_usd = 2.0;
+    assert_eq!(
+        config(&s, &p, "r1", plan).budget_usd,
+        2.0,
+        "the run's budget reaches runner v2 (F3)"
+    );
+}

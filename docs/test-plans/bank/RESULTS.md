@@ -32,8 +32,9 @@
 - **F2 (fixed, 11af7ab)**: a step the owner adds in the run chat is written into PLAN.md as `[ ]` but never imported or run;
   the judge said "the plan now has a step 4", the work was done by the plan-end fix without step checks, and the
   report counted 3 done with nothing left. The owner was not shown the change to agree to.
-- **F3 (question for the owner)**: runner v2 ignores the run panel's "Budget for the run" (only v1 reads it); the
-  panel shows $1 while the run spends $2.61.
+- **F3 (fixed)**: runner v2 ignored the run panel's "Budget for the run" (only v1 read it); the
+  panel showed $1 while the run spent $2.61. Runner v2 now stops before the next step once the run's turns cost the
+  budget, says so on the timeline and in the run's message, and the plan offers Raise budget.
 - **F4 (proposal)**: the start form has no kind for a plain owner choice; the currency question came as two "secrets"
   with password boxes.
 - **F5 (fixed, 7f36b18)**: on Linux the run panel says logins are kept in "Windows' credential store".
@@ -95,3 +96,6 @@
 - **F29 (fixed)**: the run panel opened for Resume had lost the steps range of the run it resumes (b8: "1-2" gone, a
   Resume as shown would have run all 13 steps). The panel is closed while a run goes, and the range lived only in it;
   the range and "only one step" are now kept with the plan's other run settings and come back when it opens again.
+- **F30 (fixed)**: runner v2 ignored the steps range, "only one step" and the start line: b8 with "1-2" went on to
+  steps 4 and 5 (stopped by hand). The run now works only on the chosen steps (a sub-step goes with its parent), a step
+  that is not found runs nothing, and a run that did its chosen steps ends with the steps left for a later run named.

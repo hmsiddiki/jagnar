@@ -1614,3 +1614,132 @@ fn v2_a_run_not_on_a_copy_keeps_its_url_checks_as_written() {
     assert!(!packet.lock().unwrap().contains("served from the copy"));
     drop(site);
 }
+
+#[test]
+fn v2_a_run_limited_to_steps_1_2_works_on_those_only_and_says_what_is_left() {
+    let w = world();
+    let s1 = add_step(&w, "1", &[], "done");
+    let s2 = add_step(&w, "2", &[], "done");
+    let s3 = add_step(&w, "3", &[], "done");
+    agent(&w, work_file_ref);
+    let report = run_as(&w, "run-range", &Controls::default(), |c| {
+        c.ranges = vec![(1, 2)]
+    });
+
+    assert_eq!(report.done, vec!["1", "2"], "{report:?}");
+    assert_eq!(db::step_get(&w.db, s1.id).unwrap().status, Status::Done);
+    assert_eq!(db::step_get(&w.db, s2.id).unwrap().status, Status::Done);
+    assert_eq!(db::step_get(&w.db, s3.id).unwrap().status, Status::Open);
+    assert!(!w.root.join("3.txt").exists());
+    assert!(report.waiting.is_empty(), "{:?}", report.waiting);
+    assert_eq!(report.status, "stopped");
+    assert!(
+        report.message.contains("Left for a later run: step 3"),
+        "{}",
+        report.message
+    );
+}
+
+#[test]
+fn v2_only_one_step_works_on_that_step_and_its_sub_steps() {
+    let w = world();
+    let s1 = add_step(&w, "1", &[], "done");
+    let s2 = add_step(&w, "2", &[], "done");
+    let sub = db::step_add(
+        &w.db,
+        w.plan,
+        &NewStep {
+            number: "2x".into(),
+            title: "Test sub-step".into(),
+            goal: "write 2x.txt".into(),
+            parent_id: Some(s2.id),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    db::check_add(
+        &w.db,
+        w.plan,
+        Some(sub.id),
+        "file",
+        &json!({"path": "2x.txt", "contains": "done"}),
+    )
+    .unwrap();
+    let s3 = add_step(&w, "3", &[], "done");
+    agent(&w, work_file_ref);
+    let report = run_as(&w, "run-one", &Controls::default(), |c| {
+        c.only_step = Some("2".into())
+    });
+
+    assert_eq!(
+        db::step_get(&w.db, s1.id).unwrap().status,
+        Status::Open,
+        "{report:?}"
+    );
+    assert_eq!(
+        db::step_get(&w.db, sub.id).unwrap().status,
+        Status::Done,
+        "{report:?}"
+    );
+    assert_eq!(
+        db::step_get(&w.db, s2.id).unwrap().status,
+        Status::Done,
+        "{report:?}"
+    );
+    assert_eq!(db::step_get(&w.db, s3.id).unwrap().status, Status::Open);
+    assert!(!w.root.join("1.txt").exists() && !w.root.join("3.txt").exists());
+}
+
+#[test]
+fn v2_a_chosen_step_that_is_not_in_the_plan_runs_nothing() {
+    let w = world();
+    let s1 = add_step(&w, "1", &[], "done");
+    agent(&w, work_file_ref);
+    let report = run_as(&w, "run-none", &Controls::default(), |c| {
+        c.only_step = Some(String::new())
+    });
+    assert_eq!(
+        db::step_get(&w.db, s1.id).unwrap().status,
+        Status::Open,
+        "{report:?}"
+    );
+    assert!(step_requests(&w).is_empty());
+}
+
+#[test]
+fn v2_the_run_stops_at_its_budget_before_the_next_step_and_says_so() {
+    let w = world();
+    let s1 = add_step(&w, "1", &[], "done");
+    let s2 = add_step(&w, "2", &[], "done");
+    let (db, root, plan) = (w.db.clone(), w.root.clone(), w.plan);
+    w.env.set_agent(move |call| {
+        if call.mode == "plan" {
+            return AgentReply {
+                cost: Some(0.0),
+                ..Default::default()
+            };
+        }
+        let step = working(&db, plan);
+        work_file(&step, call, &root, &tools(&db, &root, &step, call));
+        AgentReply {
+            cost: Some(1.5),
+            ..Default::default()
+        }
+    });
+    let report = run_as(&w, RUN, &Controls::default(), |c| c.budget_usd = 1.0);
+
+    assert_eq!(report.status, "stopped", "{report:?}");
+    assert_eq!(report.budget_reached, Some(1.0));
+    assert!(
+        report.message.contains("budget of $1.00"),
+        "{}",
+        report.message
+    );
+    assert_eq!(db::step_get(&w.db, s1.id).unwrap().status, Status::Done);
+    assert_eq!(
+        db::step_get(&w.db, s2.id).unwrap().status,
+        Status::Open,
+        "step 2 is not started"
+    );
+    assert_eq!(events(&w, "budget_reached").len(), 1);
+}

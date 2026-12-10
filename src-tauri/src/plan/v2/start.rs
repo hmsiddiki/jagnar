@@ -102,6 +102,37 @@ pub fn config(setup: &RunSetup, place: &Place, run_id: &str, plan_text: &str) ->
     if let Some(limit) = setup.options.handover_limit {
         cfg.handover_limit = limit.max(0.0) as u64;
     }
+    cfg.budget_usd = setup.options.budget_usd.max(0.0);
+    // The steps the owner chose in the window (F30): a range, or only the step at the start line.
+    if setup.options.only_one {
+        cfg.only_step = crate::plan::tasklist::parse_plan(plan_text)
+            .steps
+            .into_iter()
+            .find(|s| s.line == setup.options.from_line)
+            .and_then(|s| s.number)
+            // A chosen step that is not found runs nothing, never the whole plan.
+            .or(Some(String::new()));
+    } else {
+        cfg.ranges = crate::plan::runner::parse_ranges(setup.options.ranges.as_deref()).ranges;
+        // No range: the run starts at the start line's step (as the first runner did); from the top, every step.
+        if cfg.ranges.is_empty() && setup.options.from_line > 0 {
+            let from = crate::plan::tasklist::parse_plan(plan_text)
+                .steps
+                .into_iter()
+                .filter(|s| s.line >= setup.options.from_line)
+                .find_map(|s| s.number)
+                .and_then(|n| {
+                    n.chars()
+                        .take_while(|c| c.is_ascii_digit())
+                        .collect::<String>()
+                        .parse::<u64>()
+                        .ok()
+                });
+            if let Some(n) = from.filter(|n| *n > 1) {
+                cfg.ranges = vec![(n, u64::MAX)];
+            }
+        }
+    }
     cfg
 }
 
@@ -224,6 +255,7 @@ pub fn run_v2(
         Ok(r) => {
             run.status = status_of(&r);
             run.message = r.message;
+            run.budget_reached = r.budget_reached;
         }
         Err(e) => {
             run.status = RunStatus::Failed;

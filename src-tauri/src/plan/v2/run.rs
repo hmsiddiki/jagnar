@@ -118,6 +118,14 @@ pub struct RunConfig {
     pub review_model: String,
     /// The plan's judge's model (`runjudge::pick_model`; empty: the run's model).
     pub judge_model: String,
+    /// The step ranges the owner limited this run to ("1-2" is `[(1, 2)]`; empty: every open step). A sub-step goes
+    /// with its parent (F30, Windows b8 2026-12-10: a 1-2 run went on to steps 4 and 5).
+    pub ranges: Vec<(u64, u64)>,
+    /// "Only one step": the number of the one step this run works on (and its sub-steps).
+    pub only_step: Option<String>,
+    /// The run's own budget in dollars (0: none). Once this run's turns cost that much, the run stops before its
+    /// next step and says so (F3, bank 2026-12-10: a $2 budget was never read by runner v2).
+    pub budget_usd: f64,
 }
 
 impl RunConfig {
@@ -144,7 +152,27 @@ impl RunConfig {
             claims_model: String::new(),
             review_model: String::new(),
             judge_model: String::new(),
+            ranges: Vec::new(),
+            only_step: None,
+            budget_usd: 0.0,
         }
+    }
+
+    /// Whether this run works on the step: every step, unless the owner limited the run to some steps or to one
+    /// (a sub-step goes with its parent's number, "3a" with 3, or with its parent row).
+    pub fn covers(&self, step: &Step, all: &[Step]) -> bool {
+        let parent = step
+            .parent_id
+            .and_then(|p| all.iter().find(|s| s.id == p))
+            .map(|p| p.number.as_str());
+        let chosen = |n: &str| match &self.only_step {
+            Some(one) => n == one,
+            None => crate::plan::runner::in_ranges(Some(n), &self.ranges),
+        };
+        if self.only_step.is_none() && self.ranges.is_empty() {
+            return true;
+        }
+        chosen(&step.number) || parent.is_some_and(chosen)
     }
 }
 
@@ -185,6 +213,8 @@ pub struct RunReport {
     pub last_verdict: String,
     /// What is still open after the plan, as the judge sees it at its end.
     pub still_open: Vec<String>,
+    /// The run stopped at its own budget (this many dollars).
+    pub budget_reached: Option<f64>,
 }
 
 /// What the runner's check of a step found.
@@ -558,6 +588,10 @@ impl<'a> Runner<'a> {
                 if finished(&step) || matches!(step.status, Status::Dropped | Status::SetAside) {
                     continue;
                 }
+                // Outside the steps the owner chose for this run: left as it is, for a later run (F30).
+                if !self.cfg.covers(&step, &all) {
+                    continue;
+                }
                 // A plan change waiting for the owner's confirm touches it: it waits; every other step goes on.
                 if let Some(c) = change::holding(&self.db, &step)? {
                     if self.held.insert((step.id, c.id)) {
@@ -601,6 +635,25 @@ impl<'a> Runner<'a> {
                     }
                     continue;
                 }
+                // The run's own budget is used up: it stops before this step, with nothing half done (F3).
+                if self.cfg.budget_usd > 0.0 {
+                    let spent = self.run_cost()?;
+                    if spent >= self.cfg.budget_usd {
+                        let m = format!(
+                            "The run reached its budget of ${:.2} (spent ${spent:.2}) before step {}. Raise the budget and resume to go on.",
+                            self.cfg.budget_usd, step.number
+                        );
+                        self.line(
+                            Some(step.id),
+                            "budget_reached",
+                            &m,
+                            json!({"budget_usd": self.cfg.budget_usd, "spent_usd": spent}),
+                        )?;
+                        self.report.budget_reached = Some(self.cfg.budget_usd);
+                        ended = Some(("stopped", m));
+                        break 'passes;
+                    }
+                }
                 moved = true;
                 let worked = self.work(&step, forward)?;
                 match worked {
@@ -638,8 +691,14 @@ impl<'a> Runner<'a> {
         let all = db::steps(&self.db, self.plan_id)?;
         // A step done in this run no longer needs what it asked for: its open blockers go, with their items.
         self.sync_blockers()?;
+        // Open steps outside the owner's chosen steps are left for a later run: they wait for nothing here (F30).
+        let mut left_out: Vec<String> = Vec::new();
         for s in &all {
             if finished(s) || matches!(s.status, Status::Dropped | Status::SetAside) {
+                continue;
+            }
+            if !self.cfg.covers(s, &all) {
+                left_out.push(s.number.clone());
                 continue;
             }
             let why = match change::holding(&self.db, s)? {
@@ -668,6 +727,17 @@ impl<'a> Runner<'a> {
                     .all(|s| finished(s) || s.status == Status::Dropped) =>
             {
                 "finished"
+            }
+            None if self.report.waiting.is_empty() && !left_out.is_empty() => {
+                ended = Some((
+                    "stopped",
+                    format!(
+                        "The steps you chose are done. Left for a later run: step{} {}.",
+                        if left_out.len() == 1 { "" } else { "s" },
+                        left_out.join(", ")
+                    ),
+                ));
+                "stopped"
             }
             None => "waiting",
         };
