@@ -784,11 +784,30 @@ fn money_owner_action_and_stuck_answers() {
     );
     assert_eq!(db::step_get(&w.db, s.id).unwrap().status, Status::Open);
 
-    // owner_action: the guided steps in the item; done is noted for the step.
+    // owner_action: the guided steps in the item; done is noted for the step. The owner has answered something in
+    // this plan already, so the question goes to the plan's judge first; it is not on record, and the runner raises
+    // the step's own blocker.
     let s2 = add_step(&w, "4");
-    tools(&w, &s2)
+    let m = tools(&w, &s2)
         .run_tool("step_blocked", &json!({"kind": "owner_action", "need": "approve the 2FA prompt", "tried": "the saved sign-in", "steps": ["open the phone", "tap Approve"]}))
         .unwrap();
+    assert!(m.contains("the plan's judge"), "{m}");
+    let asked = events(&w, crate::plan::v2::tools::JUDGE_ASKED_EVENT);
+    let d = &asked.last().unwrap().data;
+    assert_eq!(d["kind"], json!(ON_RECORD));
+    raise(
+        &w.db,
+        &db::step_get(&w.db, s2.id).unwrap(),
+        Some(RUN),
+        &Raise {
+            kind: "owner_action".into(),
+            need: "approve the 2FA prompt".into(),
+            tried: "the saved sign-in".into(),
+            detail: d["detail"].clone(),
+            by: "agent".into(),
+        },
+    )
+    .unwrap();
     let b2 = blocker(&w);
     sync(&w.db, &w.db, w.plan, Some(RUN)).unwrap();
     let it = items(&w.db);
@@ -1559,4 +1578,105 @@ fn the_owners_own_answer_to_the_judges_consultation_is_the_final_word() {
     choose(&w.db, &w.db, b2.id, 0, "", Some(RUN)).unwrap();
     confirm(&w.db, &w.db, b2.id, Some(RUN)).unwrap();
     assert_eq!(events(&w, JUDGE_SETTLED_EVENT).len(), 1);
+}
+
+/// Live 2026-12-10 (Zorin, plan b9 "py-dates"): a run was set aside on a decision (which date format); the retro after
+/// it proposed lesson change 11, "use day/month/year". The owner then settled the blocker the other way (ISO, written
+/// to the brief as a Design line), and change 11 stayed open in the Inbox against his answer. When the owner settles a
+/// blocker, the plan's judge reads the waiting lessons beside his answer by meaning: one that touches the same
+/// question is closed as superseded, with its Inbox item; one about something else stays.
+#[test]
+fn a_settled_blocker_closes_the_waiting_lessons_on_the_same_question() {
+    use crate::plan::v2::change::{self, Edit};
+    let w = world();
+    let s = add_step(&w, "3");
+    let r = Raise {
+        kind: "decision".into(),
+        need: "Which date format do the printed dates use?".into(),
+        tried: "the brief and the tests".into(),
+        detail: json!({"options": ["day/month/year", "ISO (2026-12-10)"]}),
+        by: "agent".into(),
+    };
+    let b = raise(&w.db, &s, Some(RUN), &r).unwrap();
+    set_aside(&w, &s);
+    let lesson = |add: &str| {
+        change::propose_edits(
+            &w.db,
+            w.plan,
+            Some(RUN),
+            crate::plan::v2::retro::PROPOSED_BY,
+            "the run's retro: it would have saved work",
+            vec![Edit::Brief {
+                part: "design".into(),
+                add: add.into(),
+                remove: String::new(),
+                why: "it would have saved work".into(),
+                steps: vec!["3".into()],
+            }],
+        )
+        .unwrap()
+    };
+    let dates = lesson("Dates are printed day/month/year (10/12/2026)");
+    let other = lesson("Every script reads its input as UTF-8");
+
+    // 1) day/month/year  2) ISO  ...: the owner picks ISO and confirms.
+    assert!(matches!(
+        choose(&w.db, &w.db, b.id, 1, "", Some(RUN)).unwrap(),
+        Reply::Card(_)
+    ));
+    assert!(matches!(
+        confirm(&w.db, &w.db, b.id, Some(RUN)).unwrap(),
+        Reply::Resolved(_)
+    ));
+
+    let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen = asked.clone();
+    let id = dates.id;
+    model(&w, move |p| {
+        if !p.contains("QUESTION (lessons_settled)") {
+            return None;
+        }
+        seen.lock().unwrap().push(p.to_string());
+        Some(
+            json!({"verdict": "decided", "answer": "change 11 asks for the format the owner just settled the other way",
+                   "why": "the owner picked ISO", "rests_on": "the owner's answer", "superseded": [id]})
+            .to_string(),
+        )
+    });
+    let j = crate::plan::v2::runjudge::Judge {
+        db: &w.db,
+        env: &w.env,
+        setup: &w.setup,
+        plan_id: w.plan,
+        model: "judge-big".into(),
+        root: w.root.clone(),
+        log_file: None,
+    };
+    let closed = close_settled_lessons(&j, b.id, Some(RUN)).unwrap();
+    assert_eq!(closed, vec![dates.id]);
+    assert_eq!(change::get(&w.db, dates.id).unwrap().status, "superseded");
+    assert_eq!(change::get(&w.db, other.id).unwrap().status, "proposed");
+    {
+        let asked = asked.lock().unwrap();
+        assert_eq!(asked.len(), 1, "one question for all the waiting lessons");
+        assert!(asked[0].contains("ISO (2026-12-10)"), "{}", asked[0]);
+        assert!(asked[0].contains("Which date format"), "{}", asked[0]);
+        assert!(
+            asked[0].contains("Dates are printed day/month/year") && asked[0].contains("UTF-8"),
+            "the judge reads every waiting lesson: {}",
+            asked[0]
+        );
+    }
+    let sup = events(&w, crate::plan::v2::change::SUPERSEDED_EVENT);
+    assert_eq!(sup.len(), 1);
+    assert!(
+        sup[0].reason.contains("the owner's answer"),
+        "{}",
+        sup[0].reason
+    );
+
+    // Settled again: a lesson already closed is not closed twice, and the one about something else stays.
+    let closed = close_settled_lessons(&j, b.id, Some(RUN)).unwrap();
+    assert!(closed.is_empty());
+    assert_eq!(change::get(&w.db, other.id).unwrap().status, "proposed");
 }

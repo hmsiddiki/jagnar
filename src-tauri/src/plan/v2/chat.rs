@@ -136,6 +136,10 @@ pub fn say(
             }
             reply => {
                 say_back(&r, &b, &step, &reply.words())?;
+                // Retro lessons his answer settles no longer wait for his confirm (best effort: the answer stands).
+                if matches!(reply, Reply::Resolved(_)) {
+                    let _ = blockers::close_settled_lessons(&r.judge(), b.id, Some(&run_id));
+                }
                 Said::Blocker(reply)
             }
         },

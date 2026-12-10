@@ -1429,3 +1429,278 @@ fn an_answer_for_an_item_the_same_set_drops_does_not_hold_the_set() {
     assert!(!last.contains("Nothing was changed"), "{last}");
     assert!(!last.contains("no longer in the form"), "{last}");
 }
+
+const SIGN_SAID: &str = "These two are not secrets, just my choice: the sign is ৳ (Taka) and it goes before the number. Put them straight in the code.";
+const SIGN_CHECK: &str = "grep -qxF 'Total: ৳42.50' total.txt";
+const ON_RECORD_ASKED: &str = "QUESTION (owner_on_record)";
+
+/// The "Invoice totals" plan of the live case: step 2 says to ask the owner for the sign; in the start form's chat
+/// the owner answers it (৳, before the number) and agrees to drop the two secret items for a check on step 2. Signed.
+fn currency_signed(w: &World) {
+    step(
+        w,
+        "2",
+        "Currency sign",
+        "Ask the owner which currency sign the totals use, and whether it goes before or after the number.",
+    );
+    planner(w, Some(CURRENCY_ANSWER));
+    let f = propose(&iv(w), w.plan, &known(w)).unwrap();
+    let sign_item = item(&f, "secret", "CURRENCY_SIGN:").clone();
+    let pos = item(&f, "secret", "CURRENCY_SIGN_POSITION").clone();
+    let first = json!({
+        "reply": "These are your choices, not secrets: I drop items 1 and 2 and add a check on step 2. Shall I?",
+        "agreed": "none",
+        "changes": [
+            {"op": "drop", "id": sign_item.id},
+            {"op": "drop", "id": pos.id},
+            {"op": "add", "item": "check", "step": "2", "check": SIGN_CHECK, "why": "the owner's sign, before the number"}
+        ]
+    });
+    let agreed = json!({"reply": "Done.", "agreed": "yes", "changes": []});
+    chat_agent(w, vec![first.to_string(), agreed.to_string()]);
+    chat(&iv(w), w.plan, &known(w), SIGN_SAID).unwrap();
+    let f = chat(&iv(w), w.plan, &known(w), "Yes, agreed. No space is fine.").unwrap();
+    let check = item(&f, "check", "Total:").clone();
+    let (_, put) = store();
+    sign(&w.db, w.plan, &[yes(&check)], &put).unwrap();
+}
+
+/// The judge (read-only turns): `verdict` for the question whether the owner already answered (each such prompt is
+/// kept); nothing for other questions. The step's agent runs `work` (turn, prompt, tools).
+fn on_record_script(
+    w: &World,
+    run: &'static str,
+    verdict: Value,
+    work: impl Fn(u32, &str, &RunTools) + Send + Sync + 'static,
+) -> Arc<Mutex<Vec<String>>> {
+    let judged = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (db, root, plan, seen) = (w.db.clone(), w.root.clone(), w.plan, judged.clone());
+    w.env.set_agent(move |call| {
+        if call.mode == "plan" {
+            if !call.prompt.contains(ON_RECORD_ASKED) {
+                return AgentReply {
+                    cost: Some(0.0),
+                    ..Default::default()
+                };
+            }
+            seen.lock().unwrap().push(call.prompt.to_string());
+            return AgentReply {
+                cost: Some(0.01),
+                result: Some(verdict.to_string()),
+                ..Default::default()
+            };
+        }
+        let step = db::steps(&db, plan)
+            .unwrap()
+            .into_iter()
+            .find(|s| s.status == Status::Working)
+            .unwrap();
+        let t = RunTools::new(db.clone(), &root, run, step.id, call.session_id).unwrap();
+        work(call.turn, call.prompt, &t);
+        AgentReply {
+            result: Some("Done.".into()),
+            ..Default::default()
+        }
+    });
+    judged
+}
+
+fn run_once(w: &World, id: &str) -> crate::plan::v2::run::RunReport {
+    let cfg = RunConfig::new(
+        &w.root,
+        &w.root.join("jagnar.db"),
+        Path::new("/bin/jagnar"),
+        id,
+        MODEL,
+    );
+    run_plan(
+        &w.db,
+        w.plan,
+        cfg,
+        &w.env,
+        &Controls::default(),
+        &mut |_| {},
+    )
+    .unwrap()
+}
+
+/// Live 2026-12-10 (Mac test build, "Invoice totals"): the owner answered step 2's question in the start form's chat
+/// (৳, before the number, in the code) and agreed to a check for it; the step's agent still read the plan's "ask the
+/// owner" and raised an owner_action blocker, and the run asked him again in the Inbox. What the owner settled in the
+/// start form's chat reaches every step as his final word, and a question he already answered is answered from the
+/// record (judged by meaning) instead of being asked: no blocker, no Inbox item, the step goes on.
+#[test]
+fn an_answer_given_in_the_start_form_chat_is_never_asked_again_by_a_step() {
+    let w = world();
+    currency_signed(&w);
+    let root = w.root.clone();
+    let judged = on_record_script(
+        &w,
+        "run-sign-1",
+        json!({"verdict": "decided", "answer": "the sign is ৳, written before the number with no space, straight in the code",
+               "why": "the owner said so in the start form's chat", "rests_on": "the owner's words in the start form's chat"}),
+        move |turn, prompt, t| {
+            if turn == 1 {
+                let got = t.run_tool("step_get", &json!({})).unwrap();
+                assert!(
+                    got.contains(SIGN_SAID),
+                    "the owner's start form words reach the step: {got}"
+                );
+                assert!(got.contains("No space is fine."), "{got}");
+                let m = t
+                    .run_tool(
+                        "step_blocked",
+                        &json!({"kind": "owner_action",
+                                "need": "The owner's currency sign for the totals, and whether it goes before or after the number.",
+                                "tried": "the plan says to ask the owner",
+                                "asks": "Which currency sign, and before or after the number?"}),
+                    )
+                    .unwrap();
+                assert!(m.contains("End your turn now"), "{m}");
+                return;
+            }
+            assert!(prompt.contains("৳, written before the number"), "{prompt}");
+            std::fs::write(root.join("total.txt"), "Total: ৳42.50\n").unwrap();
+            t.run_tool(
+                "step_ready",
+                &json!({"summary": "the totals use the owner's sign",
+                        "claims": [{"claim": "the total reads Total: ৳42.50", "proof": "check"}]}),
+            )
+            .unwrap();
+        },
+    );
+    let r = run_once(&w, "run-sign-1");
+    assert_eq!(r.done, vec!["2".to_string()], "{r:?}");
+    assert!(r.set_aside.is_empty(), "{r:?}");
+    assert!(
+        db::blockers(&w.db, w.plan).unwrap().is_empty(),
+        "{:?}",
+        db::blockers(&w.db, w.plan)
+    );
+    assert!(w.env.inbox().is_empty(), "{:?}", w.env.inbox());
+    assert!(events(&w, crate::plan::v2::blockers::ASKED_EVENT).is_empty());
+    let asked = judged.lock().unwrap();
+    assert_eq!(asked.len(), 1, "the judge reads the record once");
+    assert!(
+        asked[0].contains(SIGN_SAID),
+        "the judge gets what the owner already said: {}",
+        asked[0]
+    );
+    assert!(
+        asked[0].contains(SIGN_CHECK),
+        "and the check he agreed to: {}",
+        asked[0]
+    );
+}
+
+/// A question the record does not answer still reaches the owner: the judge says only the owner can answer, and the
+/// step's own owner_action blocker is raised as before, with its question.
+#[test]
+fn an_owner_question_the_record_does_not_answer_still_reaches_the_owner() {
+    let w = world();
+    currency_signed(&w);
+    on_record_script(
+        &w,
+        "run-sign-2",
+        json!({"verdict": "ask_owner", "problem": "the owner's favourite fruit", "checked": "the start form's chat",
+               "options": [], "recommended": 0}),
+        |_, _, t| {
+            t.run_tool(
+                "step_blocked",
+                &json!({"kind": "owner_action", "need": "the owner's favourite fruit", "tried": "the brief and the facts",
+                        "asks": "Which fruit is your favourite? One word."}),
+            )
+            .unwrap();
+        },
+    );
+    let r = run_once(&w, "run-sign-2");
+    assert_eq!(r.set_aside.len(), 1, "{r:?}");
+    let b = db::blockers(&w.db, w.plan).unwrap();
+    assert_eq!(b.len(), 1, "{b:?}");
+    assert_eq!(
+        (b[0].kind.as_str(), b[0].raised_by.as_str()),
+        ("owner_action", "agent")
+    );
+    assert_eq!(
+        b[0].detail["asks"],
+        json!("Which fruit is your favourite? One word.")
+    );
+}
+
+const LABEL_ANSWER: &str = r#"```json
+{"grants": [], "logins": [],
+"secrets": [
+  {"name": "LABEL_FORMAT", "what": "the date format of the labels", "example": "ISO", "steps": ["2"], "why": "step 2 asks the owner"}
+],
+"checks": []}
+```"#;
+
+/// Live 2026-12-10 (Mac test build, plan "py-dates"): the form asked LABEL_FORMAT as a secret, though it is the
+/// owner's choice (ISO or day/month/year). He said in the chat it is no secret, the plan's ISO form is right, and the
+/// old tests change; the plan agent proposed to drop the item and to "add a grant" for rewriting the tests, the owner
+/// said yes, and the core refused the grant (no action the gate knows), so his settled answer stayed stuck and he
+/// could not sign. A choice the owner settles in the chat is recorded as his decision, a Design line of the brief that
+/// every step reads as his final word, never squeezed into a grant.
+#[test]
+fn a_decision_settled_in_the_start_form_chat_is_recorded_as_the_owners_word() {
+    let w = world();
+    step(
+        &w,
+        "2",
+        "Date labels",
+        "Print each date as a label; ask the owner which format the labels use.",
+    );
+    assert!(
+        CHAT_SYSTEM.contains("\"op\": \"decision\""),
+        "the plan agent is told how to record a decision"
+    );
+    planner(&w, Some(LABEL_ANSWER));
+    let f = propose(&iv(&w), w.plan, &known(&w)).unwrap();
+    let label = item(&f, "secret", "LABEL_FORMAT").clone();
+    let decided = "Labels use the ISO form (2026-12-10); the two old tests (test_label, test_label_single_digits) \
+                   are changed to expect it";
+    let first = json!({
+        "reply": "LABEL_FORMAT is your choice, not a secret: I drop item 7 and record your decision. Shall I?",
+        "agreed": "none",
+        "changes": [
+            {"op": "drop", "id": label.id},
+            {"op": "decision", "text": decided, "steps": ["2"], "why": "the owner's choice in the start form's chat"}
+        ]
+    });
+    let agreed = json!({"reply": "Done.", "agreed": "yes", "changes": []});
+    chat_agent(&w, vec![first.to_string(), agreed.to_string()]);
+    let f1 = chat(
+        &iv(&w),
+        w.plan,
+        &known(&w),
+        "LABEL_FORMAT is not a secret. The ISO form in the plan is right, change the old tests.",
+    )
+    .unwrap();
+    assert_eq!(f1.held.len(), 2, "{:#?}", f1.held);
+    assert!(f1.held[1].contains(decided), "{:#?}", f1.held);
+    let f2 = chat(&iv(&w), w.plan, &known(&w), "Yes.").unwrap();
+    let last = &f2.chat.last().unwrap().words;
+    assert!(f2.held.is_empty(), "{last}\n{:#?}", f2.held);
+    assert!(!last.contains("Nothing was changed"), "{last}");
+    assert!(
+        !f2.items.iter().any(|i| i.kind == "secret"),
+        "{:#?}",
+        f2.items
+    );
+    assert!(
+        !f2.items.iter().any(|i| i.kind == "grant"),
+        "{:#?}",
+        f2.items
+    );
+    let brief = db::plan_get(&w.db, w.plan).unwrap().brief;
+    let d = brief
+        .design
+        .iter()
+        .find(|d| d.text == decided)
+        .unwrap_or_else(|| panic!("no Design line for the decision: {:#?}", brief.design));
+    assert!(d.why.contains("start form"), "{}", d.why);
+    assert_eq!(events(&w, CHANGED_EVENT).len(), 1);
+    // Nothing is left to answer for it: the form signs as it is.
+    let (_, put) = store();
+    sign(&w.db, w.plan, &[], &put).unwrap();
+}

@@ -680,8 +680,9 @@ impl RunEnv for FakeEnv {
                 delete_inside: req.plan_rules.as_ref().is_some_and(|r| r.delete_inside),
             });
             // The stand-in judge: a judge turn the script gives no judge answer (none, or text that is not one)
-            // is answered here; a step verdict holds what hard evidence holds (as "ask the owner" does), anything
-            // else is "decided".
+            // is answered here; a step verdict holds what hard evidence holds (as "ask the owner" does), a question
+            // whether the owner already answered something is never answered for him (it goes to him), anything else
+            // is "decided".
             if !reply.is_error
                 && reply.status.is_none()
                 && req
@@ -697,6 +698,10 @@ impl RunEnv for FakeEnv {
                 reply.result = Some(if prompt.contains("QUESTION (step_verdict)") {
                     serde_json::json!({"verdict": "ask_owner", "problem": "hard evidence decides (stand-in judge)",
                                        "options": ["hold", "pass"], "recommended": 1})
+                    .to_string()
+                } else if prompt.contains("QUESTION (owner_on_record)") {
+                    serde_json::json!({"verdict": "ask_owner", "problem": "only the owner knows (stand-in judge)",
+                                       "options": []})
                     .to_string()
                 } else {
                     serde_json::json!({"verdict": "decided", "answer": "go on", "why": "stand-in judge"})

@@ -721,6 +721,24 @@ impl RunTools {
             self.event("runner", "grant_refused", &w, json!({}))?;
             return Err(format!("The owner said no: {w}."));
         }
+        // A question for the owner, once he has said or settled anything in this plan, goes to the plan's judge first:
+        // what he already answered (in the start form's chat, the run chat or an earlier Inbox answer) is answered
+        // from the record and never asked again (Mac 2026-12-10, "Invoice totals": the currency sign he gave in the
+        // start form's chat was asked for again in the Inbox).
+        if kind == "owner_action"
+            && !blockers::owner_record(&self.db, self.plan_id)
+                .map_err(err)?
+                .is_empty()
+        {
+            self.event(
+                "agent",
+                JUDGE_ASKED_EVENT,
+                &format!("{kind}: {need}"),
+                json!({"kind": blockers::ON_RECORD, "blocked_kind": kind, "question": need, "checked": tried,
+                       "detail": detail, "doctor": false, "session_id": self.session_id}),
+            )?;
+            return Ok(JUDGE_WAIT.into());
+        }
         let step = db::step_get(&self.db, self.step_id).map_err(err)?;
         let raise = blockers::Raise {
             kind: kind.clone(),

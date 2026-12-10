@@ -86,6 +86,17 @@ impl Runner<'_> {
                 }
                 continue;
             }
+            if kind == blockers::ON_RECORD {
+                let Some((answer, c)) = self.judge_on_record(step, d)? else {
+                    return Ok((Answered::Halted, cost));
+                };
+                cost += c;
+                match answer {
+                    Ok(l) => said.push(l),
+                    Err(r) => return self.raise_to_owner(step, &r, cost),
+                }
+                continue;
+            }
             let question = text(d, "question");
             let doctor = d["doctor"].as_bool() == Some(true);
             let opts = options(d);
@@ -107,6 +118,14 @@ impl Runner<'_> {
             }
             for (i, o) in opts.iter().enumerate() {
                 evidence.push_str(&format!("Option {}: {o}\n", i + 1));
+            }
+            // What the owner already said and settled is his final word: a decision he made is not made again.
+            let owner = blockers::owner_record(&self.db, self.plan_id)?;
+            if !owner.is_empty() {
+                evidence.push_str(&format!(
+                    "\nWhat the owner already said and settled in this plan (his final word):\n{}\n",
+                    blockers::record_text(&self.db, step, &owner)?
+                ));
             }
             let asked = self.ask_judge(Some(step), "agent_question", &ask, &evidence, &question)?;
             let a = match asked {
@@ -168,6 +187,87 @@ impl Runner<'_> {
         }
         said.push("Go on with the step from here.".into());
         Ok((Answered::GoOn(said.join("\n\n")), cost))
+    }
+
+    /// An owner's question from the step, checked against the record first: when the owner already answered it (the
+    /// start form's chat, the run chat, an earlier answer, the brief), judged by meaning, the step gets his answer and
+    /// goes on, and nothing is asked (Ok, the session's next message). Otherwise, or with no judge's answer that says
+    /// so, the step's own blocker goes to the owner as before (Err). None when the run stopped while it waited.
+    fn judge_on_record(
+        &mut self,
+        step: &Step,
+        d: &Value,
+    ) -> Res<Option<(Result<String, blockers::Raise>, f64)>> {
+        let need = text(d, "question");
+        let asks = blockers::asks(&d["detail"]);
+        let owner = blockers::owner_record(&self.db, self.plan_id)?;
+        let ask = format!(
+            "The agent of step {} would ask the owner something only he can give; its session waits. Before he is \
+             asked: did he already answer it in this plan? Check by meaning, in any language, the record below (his \
+             words in the start form's chat and the run chat, his answers to earlier questions, the brief's Design \
+             lines, the checks he agreed to) and the case. Answer \"decided\" with his answer as he gave it, and in \
+             rests_on where he gave it, only when the record answers the question; never answer it from a default or \
+             a guess of your own. Otherwise answer \"ask_owner\": the question goes to him as the agent asked it.",
+            step.number
+        );
+        let mut evidence = format!("What the step needs from the owner: {need}\n");
+        if !asks.is_empty() {
+            evidence.push_str(&format!("The question it would ask him: {asks}\n"));
+        }
+        let tried = text(d, "checked");
+        if !tried.is_empty() {
+            evidence.push_str(&format!("What it already tried: {tried}\n"));
+        }
+        evidence.push_str(&format!(
+            "\nThe record (what the owner already said and settled in this plan):\n{}\n",
+            blockers::record_text(&self.db, step, &owner)?
+        ));
+        let about = if asks.is_empty() {
+            need.clone()
+        } else {
+            asks.clone()
+        };
+        let Ok(a) = self.ask_judge(Some(step), blockers::ON_RECORD, &ask, &evidence, &about)?
+        else {
+            return Ok(None);
+        };
+        self.line(
+            Some(step.id),
+            JUDGE_ANSWERED_EVENT,
+            &format!("step {}: already answered? \"{need}\": {}", step.number, a.verdict.line()),
+            json!({"given": true, "kind": blockers::ON_RECORD, "question": need, "verdict": a.verdict.kind(),
+                   "by": a.by, "cost": a.cost, "entry": a.entry}),
+        )?;
+        if let Verdict::Decided {
+            answer, rests_on, ..
+        } = a.verdict
+        {
+            self.line(
+                Some(step.id),
+                blockers::FROM_RECORD_EVENT,
+                &format!(
+                    "step {}: \"{need}\" was answered from the record, not asked: {answer}",
+                    step.number
+                ),
+                json!({"question": need, "answer": answer, "rests_on": rests_on}),
+            )?;
+            let mut l = format!("The owner already answered this (\"{need}\"): {answer}");
+            if !rests_on.is_empty() {
+                l.push_str(&format!("\nWhere he said it: {rests_on}"));
+            }
+            l.push_str(
+                "\nThis is the owner's final word: use it as he gave it and do not ask him again.",
+            );
+            return Ok(Some((Ok(l), a.cost)));
+        }
+        let r = blockers::Raise {
+            kind: text(d, "blocked_kind"),
+            need,
+            tried,
+            detail: d["detail"].clone(),
+            by: "agent".into(),
+        };
+        Ok(Some((Err(r), a.cost)))
     }
 
     /// Step 49b: a command part the gate cannot read, asked by the step's agent. The judge's "allow" is a grant by the
