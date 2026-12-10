@@ -14,11 +14,12 @@
     changedText,
     checkText,
     chosenText,
+    endedText,
     findingText,
+    glance,
     itemText,
     judgeLine,
     lists,
-    reportHeadline,
     retroHeadline,
     riskTitle,
     scenarioText,
@@ -112,12 +113,31 @@
   <div class="run-report">
     <div class="head">
       <strong>End report</strong>
-      <span class="hint">{reportHeadline(report)}</span>
+      <span class="hint">{endedText(report)}</span>
     </div>
+    <!-- A glance first: done, waiting, what is yours, cost. Every detail is folded below. -->
+    <ul class="glance">
+      {#each glance(report) as g (g.kind)}<li class={g.kind}>{g.text}</li>{/each}
+    </ul>
     {#if report.message}<p class="hint">{report.message}</p>{/if}
 
-    <section class="risk {report.risk.level}">
-      <h4>{riskTitle(report.risk)}</h4>
+    <section>
+      <h4>What now</h4>
+      {#if report.end.chosen}<p class="row">{chosenText(report.end.chosen)}</p>{/if}
+      {#each report.end.choices as c (c.id)}
+        <div class="choice">
+          <button type="button" disabled={busy} onclick={() => choose(c)}>{c.label}</button>
+          <span class="hint">{c.text}</span>
+        </div>
+      {/each}
+      <p class="hint">{report.end.git}</p>
+      {#if error}<p class="error">{error}</p>{/if}
+    </section>
+
+    <h4>Details</h4>
+
+    <details class="part risk {report.risk.level}">
+      <summary>{riskTitle(report.risk)}</summary>
       <ul>
         {#each report.risk.reasons as reason, i (i)}<li>{reason}</li>{/each}
       </ul>
@@ -126,12 +146,12 @@
         <summary class="hint">How this is judged</summary>
         <p class="hint">{report.risk.how}</p>
       </details>
-    </section>
+    </details>
 
-    <section>
-      <h4>Steps</h4>
+    <details class="part">
+      <summary>Steps ({report.steps.length})</summary>
       {#each report.steps as s (s.step)}
-        <details open={s.doneHere}>
+        <details class="step">
           <summary>
             Step {s.step} · {s.title}: {s.status.replace(/_/g, " ")}{#if s.usd || s.secs}<span class="hint">
                 · {stepCost(s)}</span
@@ -151,23 +171,29 @@
         <p class="row small check {c.result}">The plan: {checkText(c)}</p>
       {/each}
       {#if judgeLine(report.judge)}<p class="row small">{judgeLine(report.judge)}</p>{/if}
-    </section>
+    </details>
 
-    <JudgedList {project} {file} items={report.judged ?? []} onChanged={() => void load()} />
+    {#if report.judged?.length}
+      <details class="part">
+        <summary>Settled by the judge ({report.judged.length})</summary>
+        <JudgedList {project} {file} items={report.judged} onChanged={() => void load()} />
+      </details>
+    {/if}
 
     {#each lists(report) as part (part.title)}
       {#if part.items.length}
-        <section>
-          <h4>{part.title}</h4>
+        <details class="part">
+          <summary>{part.title} ({part.items.length})</summary>
           {#each part.items as i, n (n)}<p class="row small">{itemText(i)}</p>{/each}
-        </section>
+        </details>
       {/if}
     {/each}
 
-    <section>
-      <h4>Retro</h4>
+    <details class="part">
+      <summary
+        >Retro{#if report.retro}<span class="hint"> · {retroHeadline(report.retro)}</span>{/if}</summary
+      >
       {#if report.retro}
-        <p class="hint">{retroHeadline(report.retro)}</p>
         {#each report.retro.project as p (p.kind + p.id)}<p class="row small">{findingText(p)}</p>{/each}
         {#each report.retro.scenarios as s (s.id)}<p class="row small">{scenarioText(s)}</p>{/each}
         {#if report.retro.notTaken.length}
@@ -180,26 +206,13 @@
       {:else if retroBusy}
         <p class="hint">Reading the run's timeline for what would have saved work…</p>
       {/if}
-    </section>
+    </details>
 
-    <section>
-      <h4>Before the run</h4>
+    <details class="part">
+      <summary>Before the run</summary>
       <p class="hint">{report.cleanStart}</p>
       {#each report.known as k, i (i)}<p class="row small">{k}</p>{/each}
-    </section>
-
-    <section>
-      <h4>What now</h4>
-      {#if report.end.chosen}<p class="row">{chosenText(report.end.chosen)}</p>{/if}
-      {#each report.end.choices as c (c.id)}
-        <div class="choice">
-          <button type="button" disabled={busy} onclick={() => choose(c)}>{c.label}</button>
-          <span class="hint">{c.text}</span>
-        </div>
-      {/each}
-      <p class="hint">{report.end.git}</p>
-      {#if error}<p class="error">{error}</p>{/if}
-    </section>
+    </details>
   </div>
 {/if}
 
@@ -214,6 +227,26 @@
     display: flex;
     gap: var(--qx-space-2);
     align-items: baseline;
+  }
+  .glance {
+    margin: var(--qx-space-2) 0;
+    padding: 0;
+    list-style: none;
+  }
+  .glance li {
+    margin: 2px 0;
+  }
+  .glance li.yours {
+    font-weight: 600;
+  }
+  .part {
+    margin: var(--qx-space-1) 0;
+  }
+  .part > summary {
+    cursor: pointer;
+  }
+  .step {
+    margin-left: var(--qx-space-3);
   }
   h4 {
     margin: var(--qx-space-3) 0 var(--qx-space-1);
@@ -234,10 +267,10 @@
     font-size: var(--qx-text-small);
   }
   .check.failed,
-  .risk.high h4 {
+  .risk.high > summary {
     color: var(--qx-danger);
   }
-  .risk.medium h4 {
+  .risk.medium > summary {
     color: var(--qx-warning);
   }
   .choice {
