@@ -245,3 +245,44 @@ fn any_plan_shape_and_any_judge_answer_leave_a_sound_plan() {
         assert!(!needs_read(&db, p).unwrap());
     }
 }
+
+#[test]
+fn steps_set_aside_on_questions_from_before_the_reading_open_again() {
+    let db = Db::open_in_memory().unwrap();
+    let p = plan(&db);
+    let (s2, s3, s4) = (
+        step(&db, p, "2").id,
+        step(&db, p, "3").id,
+        step(&db, p, "4").id,
+    );
+    for id in [s2, s3, s4] {
+        db::step_set_status(&db, id, Status::SetAside).unwrap();
+    }
+    // Step 2's question and step 3's first are from the old setup; step 4 has no question at all.
+    let old = db::blocker_add(&db, p, Some(s2), "decision", "check 28 is prose", "", &[]).unwrap();
+    let old3 =
+        db::blocker_add(&db, p, Some(s3), "grant", "write service accounts", "", &[]).unwrap();
+    db.conn()
+        .execute("UPDATE v2_blockers SET created_at = created_at - 100", [])
+        .unwrap();
+    let answer =
+        json!({"steps": [{"number": "2"}, {"number": "3"}, {"number": "3a"}, {"number": "4"}]});
+    let r = take(&db, p, PLAN, &answer.to_string()).unwrap();
+    assert_eq!(r.reopened, 2);
+    assert_eq!(step(&db, p, "2").status, Status::Open);
+    assert_eq!(db::blocker_get(&db, old.id).unwrap().status, "dropped");
+    assert_eq!(
+        step(&db, p, "4").status,
+        Status::SetAside,
+        "no question: stays"
+    );
+
+    // A question asked after the reading keeps its step set aside, at the run's start too.
+    db::step_set_status(&db, s3, Status::SetAside).unwrap();
+    let new3 =
+        db::blocker_add(&db, p, Some(s3), "grant", "write service accounts", "", &[]).unwrap();
+    assert!(reopen_set_aside(&db, p).unwrap().is_empty());
+    assert_eq!(step(&db, p, "3").status, Status::SetAside);
+    assert_eq!(db::blocker_get(&db, new3.id).unwrap().status, "open");
+    assert_eq!(db::blocker_get(&db, old3.id).unwrap().status, "dropped");
+}

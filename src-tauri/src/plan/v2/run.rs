@@ -398,15 +398,23 @@ fn finished(s: &Step) -> bool {
 /// Whether a parent waits for its sub-steps: some are unfinished and none of those needs the parent (directly or
 /// through other sub-steps' needs). A parent its sub-steps need is worked as a normal step first (else both wait).
 pub(super) fn waits_for_subs(step: &Step, all: &[Step]) -> bool {
-    let subs: Vec<&Step> = all.iter().filter(|c| c.parent_id == Some(step.id)).collect();
-    if !subs.iter().any(|c| !finished(c) && c.status != Status::Dropped) {
+    let subs: Vec<&Step> = all
+        .iter()
+        .filter(|c| c.parent_id == Some(step.id))
+        .collect();
+    if !subs
+        .iter()
+        .any(|c| !finished(c) && c.status != Status::Dropped)
+    {
         return false;
     }
     let mut reach: Vec<&str> = vec![step.number.as_str()];
     loop {
         let before = reach.len();
         for c in &subs {
-            if !reach.contains(&c.number.as_str()) && c.needs.iter().any(|n| reach.contains(&n.as_str())) {
+            if !reach.contains(&c.number.as_str())
+                && c.needs.iter().any(|n| reach.contains(&n.as_str()))
+            {
                 reach.push(c.number.as_str());
             }
         }
@@ -732,7 +740,9 @@ impl<'a> Runner<'a> {
                     continue;
                 }
                 if !subs.is_empty()
-                    && subs.iter().all(|c| finished(c) || c.status == Status::Dropped)
+                    && subs
+                        .iter()
+                        .all(|c| finished(c) || c.status == Status::Dropped)
                     && self.parent_done(&step)?
                 {
                     moved = true;
@@ -977,22 +987,20 @@ impl<'a> Runner<'a> {
                     .ask_about(Some(&run_id), step, kind, question, evidence, about)
             };
             self.flush_audit(step_id)?;
-            let why =
-                match asked
-                {
-                    Ok(a) => {
-                        if said {
-                            self.line(
-                                step_id,
-                                JUDGE_BACK_EVENT,
-                                "the plan's judge answers again; the run goes on",
-                                json!({"kind": kind}),
-                            )?;
-                        }
-                        return Ok(Ok(a));
+            let why = match asked {
+                Ok(a) => {
+                    if said {
+                        self.line(
+                            step_id,
+                            JUDGE_BACK_EVENT,
+                            "the plan's judge answers again; the run goes on",
+                            json!({"kind": kind}),
+                        )?;
                     }
-                    Err(why) => why,
-                };
+                    return Ok(Ok(a));
+                }
+                Err(why) => why,
+            };
             let now = self.env.now_ms();
             let reset = crate::plan::limits::limit_reset_at(
                 &why,
@@ -1106,9 +1114,11 @@ impl<'a> Runner<'a> {
                 .clone()
                 .unwrap_or_else(|| self.judge_model()),
             root: self.cfg.root.clone(),
-            log_file: Some(dir.join("judge")
+            log_file: Some(
+                dir.join("judge")
                     .join(format!("plan-{}", self.plan_id))
-                    .join("log.txt")),
+                    .join("log.txt"),
+            ),
         }
     }
 
@@ -1124,8 +1134,7 @@ impl<'a> Runner<'a> {
             let final_model = self.final_model();
             let cheaper = final_model != self.judge_model();
             self.verdict_model = cheaper.then(|| final_model.clone());
-            let mut asked =
-                self.ask_judge(None, "plan_end", runjudge::END_QUESTION, &evidence, "");
+            let mut asked = self.ask_judge(None, "plan_end", runjudge::END_QUESTION, &evidence, "");
             self.verdict_model = None;
             // A cheaper verdict never passes what the full one would hold: "decided" with a check the runner saw fail
             // is asked again of the plan's own judge.
@@ -1647,6 +1656,8 @@ impl<'a> Runner<'a> {
     /// not take is a timeline line; the run goes on.
     pub(super) fn sync_blockers(&self) -> Res<()> {
         let inbox = blockers::EnvInbox(self.env);
+        // Steps set aside on questions older than the judge's reading go back to open (their items go below).
+        super::judgeread::reopen_set_aside(&self.db, self.plan_id)?;
         for p in blockers::sync(&self.db, &inbox, self.plan_id, Some(&self.cfg.run_id))? {
             self.line(None, "inbox_failed", &p, json!({}))?;
         }
@@ -3694,21 +3705,19 @@ impl<'a> Runner<'a> {
             Some(sh) => sh.check(|| self.stages(step, return_point, &mut env, &mut v)),
             None => self.stages(step, return_point, &mut env, &mut v),
         };
-        let r = staged
-            .and_then(|passed| match passed {
-                Some((results, changes)) => {
-                    // Step 48: the claims audit and the reviews are evidence; the plan's judge decides from them.
-                    let held =
-                        self.claims_stage(step, last, &results, &changes, &mut env, &mut v)?;
-                    let (stage, held) = if held.is_empty() {
-                        self.review_stages(step, &changes, &mut env, &mut v)?
-                    } else {
-                        (Some("claims"), held)
-                    };
-                    self.step_verdict(step, stage, held, &mut v)
-                }
-                None => Ok(()),
-            });
+        let r = staged.and_then(|passed| match passed {
+            Some((results, changes)) => {
+                // Step 48: the claims audit and the reviews are evidence; the plan's judge decides from them.
+                let held = self.claims_stage(step, last, &results, &changes, &mut env, &mut v)?;
+                let (stage, held) = if held.is_empty() {
+                    self.review_stages(step, &changes, &mut env, &mut v)?
+                } else {
+                    (Some("claims"), held)
+                };
+                self.step_verdict(step, stage, held, &mut v)
+            }
+            None => Ok(()),
+        });
         drop(env);
         self.page = page;
         r?;
@@ -4044,8 +4053,13 @@ impl<'a> Runner<'a> {
         earlier.extend(held.iter().cloned());
         earlier.extend(spec.report());
         if !held.is_empty() {
-            self.last_review
-                .insert(step.id, review::Memo { diffs: now, earlier });
+            self.last_review.insert(
+                step.id,
+                review::Memo {
+                    diffs: now,
+                    earlier,
+                },
+            );
             self.review_notes = spec.report();
             return Ok((Some("spec"), held));
         }
@@ -4070,8 +4084,13 @@ impl<'a> Runner<'a> {
         earlier.push(quality.summary());
         earlier.extend(held.iter().cloned());
         earlier.extend(quality.report());
-        self.last_review
-            .insert(step.id, review::Memo { diffs: now, earlier });
+        self.last_review.insert(
+            step.id,
+            review::Memo {
+                diffs: now,
+                earlier,
+            },
+        );
         self.review_notes = notes;
         if !held.is_empty() {
             return Ok((Some("quality"), held));

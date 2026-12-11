@@ -24,6 +24,8 @@ use std::collections::{HashMap, HashSet};
 pub const READ_KIND: &str = "plan_read";
 /// The timeline line when the judge has read the plan.
 pub const READ_EVENT: &str = "judge_read_plan";
+/// The timeline line when a set-aside step is opened again after the judge's reading.
+pub const REOPENED_EVENT: &str = "step_reopened_after_read";
 
 /// Whether the plan's judge still has to read the plan.
 pub fn needs_read(db: &Db, plan_id: i64) -> db::Res<bool> {
@@ -46,6 +48,71 @@ fn check_lines(db: &Db, s: &Step) -> db::Res<Vec<String>> {
                 .unwrap_or_else(|| c.spec.to_string())
         })
         .collect())
+}
+
+/// Set-aside steps whose open questions were all asked before the judge's last reading of the plan go back to open,
+/// and those questions are closed: they were asked on the old setup (Windows b8 on 0.1.94: steps 3a and 7 stayed set
+/// aside on questions their old checks raised, so every step after them waited). A question that still stands is
+/// asked again by the step's next run. Called after a reading and at each run's start. Answers the steps opened.
+pub fn reopen_set_aside(db: &Db, plan_id: i64) -> db::Res<Vec<String>> {
+    let Some(read_at) = runjudge::log(db, plan_id)?
+        .iter()
+        .filter(|e| e.kind == READ_KIND)
+        .map(|e| e.at)
+        .max()
+    else {
+        return Ok(Vec::new());
+    };
+    let mut opened = Vec::new();
+    for s in db::steps(db, plan_id)? {
+        if s.status != Status::SetAside {
+            continue;
+        }
+        // The connection is held only for these reads: the writes below take it again.
+        let (newer, old) = {
+            let c = db.conn();
+            let newer: i64 = c.query_row(
+                "SELECT COUNT(*) FROM v2_blockers WHERE step_id = ?1 AND status = 'open' AND created_at >= ?2",
+                params![s.id, read_at],
+                |r| r.get(0),
+            )?;
+            let mut q =
+                c.prepare("SELECT id FROM v2_blockers WHERE step_id = ?1 AND status = 'open'")?;
+            let old: Vec<i64> = q.query_map([s.id], |r| r.get(0))?.collect::<db::Res<_>>()?;
+            (newer, old)
+        };
+        if newer > 0 {
+            continue;
+        }
+        // Set aside with no question (its checks kept failing): the reading does not make it worth another try.
+        if old.is_empty() {
+            continue;
+        }
+        for id in old {
+            db::blocker_close(
+                db,
+                id,
+                "dropped",
+                "superseded: the plan's judge set the step up again",
+            )?;
+        }
+        db::step_set_status(db, s.id, Status::Open)?;
+        db::timeline_add(
+            db,
+            plan_id,
+            None,
+            Some(s.id),
+            "judge",
+            REOPENED_EVENT,
+            &format!(
+                "step {} is open again: the plan's judge set it up again, so the questions asked on its old setup are closed",
+                s.number
+            ),
+            &json!({}),
+        )?;
+        opened.push(s.number);
+    }
+    Ok(opened)
 }
 
 /// The judge's question: the whole plan file and its open steps as the file lays them out.
@@ -100,6 +167,8 @@ pub struct Read {
     pub steps: usize,
     pub new_steps: usize,
     pub checks: usize,
+    /// Set-aside steps opened again (their old questions closed).
+    pub reopened: usize,
     pub notes: String,
 }
 
@@ -312,6 +381,7 @@ pub fn take(db: &Db, plan_id: i64, plan_text: &str, answer: &str) -> Result<Read
         }
     );
     runjudge::note(db, plan_id, None, None, READ_KIND, &line).map_err(e)?;
+    read.reopened = reopen_set_aside(db, plan_id).map_err(e)?.len();
     db::plan_set_md_hash(db, plan_id, &super::import::text_hash(plan_text)).map_err(e)?;
     db::timeline_add(
         db,
