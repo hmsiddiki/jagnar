@@ -50,6 +50,45 @@ export interface StartForm {
   chat: ChatLine[];
   /** Changes the plan agent proposed in the chat that wait for the owner's yes there, in plain words. */
   held: string[];
+  /** Ids of the unanswered items whose steps all lie outside the steps the run is limited to ("For later steps"). */
+  later?: number[];
+}
+
+/** The steps a run is limited to, as the core reads them: a range text ("1-2, 5") or one step ("only this one"). */
+export interface StartScope {
+  ranges: string;
+  /** The one step of an "Only this one step" run ("" when none was found: nothing is chosen); null: not that mode. */
+  onlyStep: string | null;
+}
+
+/** The scope the window's start settings give the form: the same steps the core will run (see `plan/v2/start.rs`). */
+export function startScope(
+  ranges: string,
+  onlyOne: boolean,
+  fromLine: number,
+  open: { line: number; number?: string | null }[],
+  coveredFirst: string | null | undefined,
+): StartScope {
+  if (onlyOne) return { ranges: "", onlyStep: coveredFirst ?? "" };
+  const text = ranges.trim();
+  if (text) return { ranges: text, onlyStep: null };
+  // No range: the run starts at the start line's step.
+  if (fromLine > 0) {
+    const first = open.filter((s) => s.line >= fromLine).find((s) => s.number)?.number;
+    const n = first ? parseInt(first, 10) : NaN;
+    if (Number.isFinite(n) && n > 1) return { ranges: `${n}-${Number.MAX_SAFE_INTEGER}`, onlyStep: null };
+  }
+  return { ranges: "", onlyStep: null };
+}
+
+/** The items the owner answers now: not a "never" one, not answered before, not left for later steps. */
+export function asked(form: StartForm): StartItem[] {
+  return form.items.filter((i) => askable(i) && !i.answer && !form.later?.includes(i.id));
+}
+
+/** The items left for later steps (folded under "For later steps"; they need no answer now). */
+export function laterItems(form: StartForm): StartItem[] {
+  return form.items.filter((i) => form.later?.includes(i.id));
 }
 
 /** One line of the start form's chat. */
@@ -142,7 +181,11 @@ export function choicesFor(kind: StartKind, foundIn = ""): [Choice, string][] {
 
 /** The form's non-empty parts, each with its items. */
 export function sections(form: StartForm): { kind: StartKind; title: string; hint: string; items: StartItem[] }[] {
-  return SECTIONS.map((s) => ({ ...s, items: form.items.filter((i) => i.kind === s.kind) })).filter(
+  // A form signed before shows only what is still unanswered; the "never" lines only the first time.
+  const shown = form.items.filter(
+    (i) => !form.later?.includes(i.id) && (i.kind === "never" ? form.signedAt == null : !i.answer),
+  );
+  return SECTIONS.map((s) => ({ ...s, items: shown.filter((i) => i.kind === s.kind) })).filter(
     (s) => s.items.length > 0,
   );
 }
@@ -150,7 +193,7 @@ export function sections(form: StartForm): { kind: StartKind; title: string; hin
 /** What is still left before the form can be signed, in plain words (empty: it can be signed). */
 export function missing(form: StartForm, draft: Draft): string[] {
   const out: string[] = [];
-  for (const item of form.items.filter(askable)) {
+  for (const item of asked(form)) {
     const choice = draft.choices[item.id];
     const offered = choicesFor(item.kind, foundIn(item)).map(([c]) => c);
     if (!choice || !offered.includes(choice)) {
@@ -167,7 +210,7 @@ export function missing(form: StartForm, draft: Draft): string[] {
 
 /** The answers the core signs with: a value only for a given secret, and only the names it asks for. */
 export function toAnswers(form: StartForm, draft: Draft): StartAnswer[] {
-  return form.items.filter(askable).flatMap((item) => {
+  return asked(form).flatMap((item) => {
     const answer = draft.choices[item.id];
     if (!answer) return [];
     const values: Record<string, string> = {};
@@ -192,7 +235,7 @@ export function toChatDraft(form: StartForm, draft: Draft): StartAnswer[] {
 /** "Allow all": every grant and check not answered yet gets yes (logins and secrets stay the owner's). */
 export function allowAll(form: StartForm, draft: Draft): Draft {
   const choices = { ...draft.choices };
-  for (const item of form.items)
+  for (const item of asked(form))
     if ((item.kind === "grant" || item.kind === "check") && !choices[item.id]) choices[item.id] = "yes";
   return { ...draft, choices };
 }

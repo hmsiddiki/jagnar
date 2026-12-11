@@ -903,10 +903,11 @@ export const api = {
         { projectId, file, answer, risky, mode, firstStep, apply },
       ),
     /** Runner v2's start form for a plan file: `plan` false when the file is not a v2 plan (nothing to show). */
-    startForm: (projectId: string, file: string) =>
+    startForm: (projectId: string, file: string, scope?: import("$lib/plan/startForm").StartScope) =>
       invoke<{ plan: boolean; form: import("$lib/plan/startForm").StartForm | null }>("plan_run_start_form", {
         projectId,
         file,
+        ...scope,
       }),
     /** The plan agent's question for the start form (the window asks it as it asks the check before a v1 run). */
     startFormPrompt: (projectId: string, file: string) =>
@@ -925,8 +926,18 @@ export const api = {
     startFormChat: (projectId: string, file: string, said: string, answer: string) =>
       invoke<import("$lib/plan/startForm").StartForm>("plan_run_start_form_chat", { projectId, file, said, answer }),
     /** Signs the form once; a given secret's value goes to the credential store only. */
-    startFormSign: (projectId: string, file: string, answers: import("$lib/plan/startForm").StartAnswer[]) =>
-      invoke<import("$lib/plan/startForm").StartForm>("plan_run_start_form_sign", { projectId, file, answers }),
+    startFormSign: (
+      projectId: string,
+      file: string,
+      answers: import("$lib/plan/startForm").StartAnswer[],
+      scope?: import("$lib/plan/startForm").StartScope,
+    ) =>
+      invoke<import("$lib/plan/startForm").StartForm>("plan_run_start_form_sign", {
+        projectId,
+        file,
+        answers,
+        ...scope,
+      }),
     /** Runner v2's run screen for a plan file: doing now, waiting for, spend per step. `plan` false: not a v2 plan. */
     v2Screen: (projectId: string, file: string) =>
       invoke<{ plan: boolean; screen: import("$lib/plan/runScreen").RunScreen | null }>("plan_run_v2_screen", {

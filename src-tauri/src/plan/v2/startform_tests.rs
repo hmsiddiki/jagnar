@@ -1826,3 +1826,127 @@ fn the_chat_prompt_shows_unsigned_choice_answers_and_never_a_secrets_value() {
     let p = chat_prompt(&w2.db, w2.plan, &known(&w2), "what is left?", &draft).unwrap();
     assert!(p.contains("answered in the form, not signed yet: Tk"), "{p}");
 }
+
+// --- F26: a limited run asks only what its own steps need ---------------------------------------------------------
+
+const TWO_STEP_ANSWER: &str = r#"```json
+{"grants": [],
+"logins": [{"name": "shop_admin", "site": "scratch.test admin", "what": "the test admin login", "steps": ["1"], "why": "step 1 signs in"}],
+"secrets": [],
+"choices": [
+  {"question": "How should the unattended run handle the live test?", "options": ["skip it", "run it"], "steps": ["12"], "why": "only step 12"},
+  {"question": "Which currency sign do the totals print?", "options": ["$", "৳"], "steps": ["3a"], "why": "a sub-step of 3"},
+  {"question": "Which site name goes in the footer?", "options": [], "steps": [], "why": "the whole plan"}
+],
+"checks": []}
+```"#;
+
+fn scoped_world() -> (World, Form) {
+    let w = world();
+    step(&w, "1", "Sign in", "sign in");
+    let s3 = step(&w, "3", "Totals", "print the totals");
+    db::step_add(
+        &w.db,
+        w.plan,
+        &NewStep {
+            number: "3a".into(),
+            title: "Totals sign".into(),
+            goal: "the sign".into(),
+            parent_id: Some(s3.id),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    step(&w, "12", "Live test", "the live test");
+    planner(&w, Some(TWO_STEP_ANSWER));
+    let f = propose(&iv(&w), w.plan, &known(&w)).unwrap();
+    (w, f)
+}
+
+fn scope(ranges: &str) -> Scope {
+    Scope::new(Some(ranges), None)
+}
+
+#[test]
+fn items_only_for_steps_outside_the_run_are_folded_and_do_not_block_signing() {
+    let (w, f) = scoped_world();
+    let login = item(&f, "login", "scratch.test admin").clone();
+    let live = item(&f, "choice", "live test").clone();
+    let sign_item = item(&f, "choice", "currency sign").clone();
+    let footer = item(&f, "choice", "footer").clone();
+    let s = scope("1-2");
+    let shown = form_scoped(&w.db, w.plan, &s).unwrap().unwrap();
+    // Step 12 and sub-step 3a are outside 1-2; the login (step 1) and the whole-plan choice are asked.
+    assert_eq!(shown.later, vec![live.id, sign_item.id]);
+    assert!(!shown.later.contains(&login.id) && !shown.later.contains(&footer.id));
+
+    let (_, put) = store();
+    // Not signed while an in-range item has no answer.
+    assert!(sign_scoped(&w.db, w.plan, &[skip(&login)], &put, &s).is_err());
+    let signed = sign_scoped(&w.db, w.plan, &[skip(&login), skip(&footer)], &put, &s).unwrap();
+    assert_eq!(signed.status, "signed");
+    assert_eq!(item(&signed, "choice", "live test").answer, "");
+    assert_eq!(signed.later, vec![live.id, sign_item.id]);
+    // Not listed as skipped, answered or done without anywhere.
+    let said = events(&w, SIGNED_EVENT);
+    assert_eq!(said.len(), 1);
+    assert!(!said[0].reason.contains("live test"), "{}", said[0].reason);
+    assert!(!said[0].reason.contains("currency"), "{}", said[0].reason);
+    assert!(!said[0].data["skipped"].to_string().contains("live test"));
+    // A run whose range does not reach them starts at once.
+    assert!(waits_for(&w.db, w.plan, &s).unwrap().is_none());
+}
+
+#[test]
+fn a_later_run_that_reaches_an_unanswered_item_needs_it_answered_first() {
+    let (w, f) = scoped_world();
+    let login = item(&f, "login", "scratch.test admin").clone();
+    let live = item(&f, "choice", "live test").clone();
+    let sign_item = item(&f, "choice", "currency sign").clone();
+    let footer = item(&f, "choice", "footer").clone();
+    let (_, put) = store();
+    sign_scoped(&w.db, w.plan, &[skip(&login), skip(&footer)], &put, &scope("1-2")).unwrap();
+
+    // Range 3 reaches sub-step 3a (it goes with its parent): that item is asked, step 12's is not.
+    let s3 = scope("3");
+    assert!(waits_for(&w.db, w.plan, &s3).unwrap().is_some());
+    let reopened = form_scoped(&w.db, w.plan, &s3).unwrap().unwrap();
+    assert_eq!(reopened.status, "proposed");
+    assert_eq!(reopened.later, vec![live.id]);
+    // Answered items are never asked again: an answer sent for one changes nothing.
+    sign_scoped(&w.db, w.plan, &[skip(&sign_item), yes(&login)], &put, &s3).unwrap();
+    let f2 = form_scoped(&w.db, w.plan, &s3).unwrap().unwrap();
+    assert_eq!(f2.status, "signed");
+    assert_eq!(item(&f2, "choice", "currency sign").answer, "skip");
+    assert_eq!(item(&f2, "login", "scratch.test admin").answer, "skip");
+    assert_eq!(item(&f2, "choice", "live test").answer, "");
+    assert!(waits_for(&w.db, w.plan, &s3).unwrap().is_none());
+    assert!(waits_for(&w.db, w.plan, &scope("1-2")).unwrap().is_none());
+
+    // Only this one step 12 reaches the last one; so does the whole plan.
+    let only = Scope::new(None, Some("12"));
+    assert!(waits_for(&w.db, w.plan, &only).unwrap().is_some());
+    assert!(waits_for(&w.db, w.plan, &Scope::default()).unwrap().is_some());
+    let again = sign_scoped(&w.db, w.plan, &[skip(&live)], &put, &only).unwrap();
+    assert_eq!(item(&again, "choice", "live test").answer, "skip");
+    assert!(waits_for(&w.db, w.plan, &Scope::default()).unwrap().is_none());
+    // Nothing is left to ask: a further signing is refused as before.
+    assert!(sign_scoped(&w.db, w.plan, &[], &put, &only).is_err());
+}
+
+#[test]
+fn a_whole_plan_sign_asks_only_the_items_still_unanswered() {
+    let (w, f) = scoped_world();
+    let login = item(&f, "login", "scratch.test admin").clone();
+    let footer = item(&f, "choice", "footer").clone();
+    let (_, put) = store();
+    sign_scoped(&w.db, w.plan, &[skip(&login), skip(&footer)], &put, &scope("1")).unwrap();
+    let rest: Vec<Answer> = ["live test", "currency sign"]
+        .iter()
+        .map(|n| skip(item(&f, "choice", n)))
+        .collect();
+    sign(&w.db, w.plan, &rest, &put).unwrap();
+    let all = form(&w.db, w.plan).unwrap().unwrap();
+    assert!(all.later.is_empty());
+    assert!(all.items.iter().all(|i| !i.answer.is_empty()));
+}
