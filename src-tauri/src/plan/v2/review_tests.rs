@@ -226,6 +226,7 @@ fn the_question_holds_the_brief_the_requirements_and_the_diff_in_order() {
         owner: vec![],
         case: String::new(),
         claims: vec![],
+        since: None,
     };
     let q = spec_prompt(&brief, &s, &items(&s), &work);
     let order = [
@@ -720,6 +721,12 @@ fn v16_a_missing_requirement_holds_the_step_and_a_style_remark_does_not() {
     assert_eq!(reviewed.len(), 2);
     assert_eq!(reviewed[0].data["requirements"][1]["met"], json!(false));
     assert_eq!(reviewed[1].data["requirements"][1]["met"], json!(true));
+    // Step 11c: the second review is a re-review: it reads the new file's diff and the earlier finding only.
+    let spec_asks = asked(&w, "spec review");
+    assert!(!spec_asks[0].prompt.contains("re-review after a fix"));
+    let re = &spec_asks[1].prompt;
+    assert!(re.contains("re-review after a fix") && re.contains("- unchanged: 1.txt"), "{re}");
+    assert!(re.contains("nothing writes region.txt"), "the earlier finding: {re}");
     // The remark never held the step: it is in the report, once (the last review's), and in run_ended.
     assert_eq!(
         report.review_findings,
@@ -1059,4 +1066,55 @@ fn the_reviewers_and_the_judge_are_counted_per_step_and_the_report_sums_match() 
     assert!((rep.judge_total.usd + rep.review_total.usd - all).abs() < 1e-9);
     assert!(line.usd + 1e-9 >= line.review.usd, "{line:?}");
     assert!(report.cost_usd + 1e-9 >= all, "{} < {all}", report.cost_usd);
+}
+
+/// Lanes plan step 11c: a re-review after a fix reads only the files that changed since the last review, with the
+/// earlier findings; with nothing to compare, or every file changed, the review stays whole.
+#[test]
+fn a_re_review_holds_only_the_new_diff_and_the_earlier_findings() {
+    use crate::plan::v2::redproof::Changed;
+    let ch = |p: &str, d: &str| Changed {
+        path: p.into(),
+        kind: "changed".into(),
+        diff: d.into(),
+    };
+    let big = "+line of old work\n".repeat(400);
+    let before = [ch("a.rs", &big), ch("b.rs", "+old b")];
+    let after = vec![ch("a.rs", &big), ch("b.rs", "+fixed b")];
+    let memo = Memo {
+        diffs: before.iter().map(|c| (c.path.clone(), c.diff.clone())).collect(),
+        earlier: vec!["quality review: b.rs line 3 leaks a file".into()],
+    };
+    let whole = |changes: &[Changed]| {
+        let d = changes.iter().map(|c| c.diff.as_str()).collect::<Vec<_>>().join("\n");
+        Work::of("done", changes, &d, &[])
+    };
+    let first = whole(&after);
+    let mut again = whole(&after);
+    assert!(again.narrow(&after, &memo, &|t| t.to_string()));
+    let brief = Brief::default();
+    let s = items_step();
+    let full_q = quality_prompt(&brief, &s, "", &first);
+    let re_q = quality_prompt(&brief, &s, "", &again);
+    assert!(re_q.contains("re-review after a fix"), "{re_q}");
+    assert!(re_q.contains("- unchanged: a.rs") && re_q.contains("+fixed b"));
+    assert!(re_q.contains("b.rs line 3 leaks a file"), "the earlier finding");
+    assert!(!re_q.contains("line of old work"), "the unchanged file's diff is left out");
+    assert!(re_q.len() * 4 < full_q.len(), "{} vs {}", re_q.len(), full_q.len());
+    // Nothing to compare, nothing changed, or everything changed: a full review.
+    let mut w1 = whole(&after);
+    assert!(!w1.narrow(&after, &Memo::default(), &|t| t.to_string()));
+    assert!(w1.since.is_none());
+    let same = Memo {
+        diffs: after.iter().map(|c| (c.path.clone(), c.diff.clone())).collect(),
+        earlier: vec![],
+    };
+    assert!(!whole(&after).narrow(&after, &same, &|t| t.to_string()));
+    let other = vec![ch("a.rs", "+x"), ch("b.rs", "+y")];
+    assert!(!whole(&other).narrow(&other, &memo, &|t| t.to_string()));
+}
+
+fn items_step() -> Step {
+    let w = world();
+    add_step(&w, &["1.txt says done"])
 }

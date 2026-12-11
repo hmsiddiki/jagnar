@@ -120,9 +120,67 @@ pub struct Work {
     pub case: String,
     /// The claims the runner proved, each with what its proof showed (the spec review names coverage gaps in them).
     pub claims: Vec<String>,
+    /// A re-review after a fix (step 11c): what the last review of the step read and found. The diff text then holds
+    /// only the files that changed since.
+    pub since: Option<Since>,
+}
+
+/// What a step's last review read and found: each changed file's diff and the review's lines (the step's earlier
+/// findings).
+#[derive(Clone, Debug, Default)]
+pub struct Memo {
+    pub diffs: Vec<(String, String)>,
+    pub earlier: Vec<String>,
+}
+
+/// How a re-review differs from a first one.
+#[derive(Clone, Debug, Default)]
+pub struct Since {
+    /// Files whose diff is the same as the last review read.
+    pub unchanged: Vec<String>,
+    /// Files the last review read that the step no longer changes.
+    pub gone: Vec<String>,
+    pub earlier: Vec<String>,
 }
 
 impl Work {
+    /// Narrows the diff to the files that changed since the last review of the step. Answers false (the work stays
+    /// whole, a full review) when there is nothing to compare, nothing changed or every file changed.
+    pub fn narrow(&mut self, changes: &[Changed], memo: &Memo, hide: &dyn Fn(&str) -> String) -> bool {
+        if memo.diffs.is_empty() {
+            return false;
+        }
+        let same = |c: &Changed| memo.diffs.iter().any(|(p, d)| *p == c.path && *d == c.diff);
+        let unchanged: Vec<String> = changes
+            .iter()
+            .filter(|c| same(c))
+            .map(|c| c.path.clone())
+            .collect();
+        let changed: Vec<&Changed> = changes.iter().filter(|c| !same(c)).collect();
+        if unchanged.is_empty() || changed.is_empty() {
+            return false;
+        }
+        let gone = memo
+            .diffs
+            .iter()
+            .filter(|(p, _)| !changes.iter().any(|c| c.path == *p))
+            .map(|(p, _)| p.clone())
+            .collect();
+        self.diff_text = hide(
+            &changed
+                .iter()
+                .map(|c| c.diff.as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+        self.since = Some(Since {
+            unchanged,
+            gone,
+            earlier: memo.earlier.clone(),
+        });
+        true
+    }
+
     pub fn of(summary: &str, changes: &[Changed], diff_text: &str, checked: &[String]) -> Work {
         Work {
             summary: summary.to_string(),
@@ -133,6 +191,7 @@ impl Work {
             owner: Vec::new(),
             case: String::new(),
             claims: Vec::new(),
+            since: None,
         }
     }
 }
@@ -427,6 +486,23 @@ fn push_work(p: &mut String, work: &Work) {
             p.push_str(&format!("- {}\n", c.trim().replace('\n', "\n    ")));
         }
     }
+    if let Some(s) = &work.since {
+        p.push_str(
+            "\nThis is a re-review after a fix. Only the diff of the files changed since the last review is shown \
+             below; these files are as the last review read them (its findings stand for them unless the new diff \
+             touches what they rely on):\n",
+        );
+        for u in &s.unchanged {
+            p.push_str(&format!("- unchanged: {u}\n"));
+        }
+        for g in &s.gone {
+            p.push_str(&format!("- no longer changed by the step: {g}\n"));
+        }
+        p.push_str("What the last review found (check each is now fixed, and look for anything the new diff breaks):\n");
+        for e in &s.earlier {
+            p.push_str(&format!("- {}\n", first_line(e)));
+        }
+    }
     p.push_str("\nFiles changed in the step:\n");
     if work.diff_lines.is_empty() {
         p.push_str("(none)\n");
@@ -436,7 +512,12 @@ fn push_work(p: &mut String, work: &Work) {
     }
     if !work.diff_text.trim().is_empty() {
         p.push_str(&format!(
-            "\nThe diff:\n{}\n",
+            "\n{}:\n{}\n",
+            if work.since.is_some() {
+                "The diff of the files changed since the last review"
+            } else {
+                "The diff"
+            },
             checks::tail(&work.diff_text, DIFF_IN_PROMPT)
         ));
     }

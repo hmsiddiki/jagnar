@@ -159,6 +159,10 @@ pub struct RunOptions {
     /// the run agent's strongest model (a paid one when the run has a paid agent, else the best free one).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub judge_model: Option<String>,
+    /// Runner v2: the model of the judge's last verdict on the whole plan (lanes plan step 11c); missing or empty:
+    /// Sonnet when the judge runs on a stronger model, else the judge's own model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_model: Option<String>,
 }
 
 /// The "model" of an attempt on Jagnar's own agent (Jagnar core picks among the free and local models).

@@ -688,6 +688,52 @@ mod plan_end {
             .collect()
     }
 
+    fn run_final(w: &W, judge_model: &str, final_model: &str) -> RunReport {
+        let mut cfg = RunConfig::new(
+            &w.root,
+            &w.root.join(".data/jagnar.db"),
+            Path::new("/bin/jagnar"),
+            RUN,
+            "test-model",
+        );
+        cfg.judge_model = judge_model.into();
+        cfg.final_model = final_model.into();
+        run_plan(&w.db, w.plan, cfg, &w.env, &Controls::default(), &mut |_| {}).unwrap()
+    }
+
+    const DECIDED: &str = r#"{"verdict": "decided", "answer": "done", "why": "all in", "rests_on": "1.txt", "still_open": []}"#;
+
+    /// Lanes plan step 11c: the last verdict runs on the set model, else on Sonnet when the judge is a stronger model
+    /// model; the judge's other questions keep its own model.
+    #[test]
+    fn the_final_verdict_runs_on_the_set_model_or_sonnet() {
+        for (set, want) in [("", "claude-sonnet-5-5"), ("claude-haiku-4-5", "claude-haiku-4-5")] {
+            let w = w();
+            script(&w, |p| p.contains("QUESTION (plan_end)").then(|| DECIDED.to_string()));
+            let r = run_final(&w, "claude-opus-5-5", set);
+            assert_eq!(r.status, "finished");
+            let asks = end_prompts(&w);
+            assert_eq!(asks.len(), 1);
+            assert_eq!(asks[0].model, want);
+            assert!(r.last_verdict.starts_with("decided"), "{}", r.last_verdict);
+            assert_eq!(r.judge_model, "claude-opus-5-5", "the judge's own model is kept for the rest");
+        }
+        // A judge that is not a stronger model keeps its own for the end.
+        let w2 = w();
+        script(&w2, |p| p.contains("QUESTION (plan_end)").then(|| DECIDED.to_string()));
+        run_final(&w2, "judge-big", "");
+        assert_eq!(end_prompts(&w2)[0].model, "judge-big");
+    }
+
+    /// A cheaper "decided" is asked again of the judge's own model when the end evidence shows a failing check.
+    #[test]
+    fn failing_end_evidence_is_told_from_passing() {
+        use crate::plan::v2::run::evidence_fails;
+        assert!(evidence_fails("`t` (tests): worse than at the clean start: 1 failing"));
+        assert!(evidence_fails("The plan's own Done-when checks fail (see the timeline)"));
+        assert!(!evidence_fails("`t` (tests): as good as at the clean start\n"));
+    }
+
     #[test]
     fn the_judge_sends_fixes_to_a_worker_then_ends_the_plan_with_a_still_open_list() {
         let w = w();

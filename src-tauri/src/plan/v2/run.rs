@@ -69,6 +69,13 @@ pub const LEARNED_EVENT: &str = "judge_learned";
 pub const END_FIX_EVENT: &str = "plan_end_fix";
 /// Rounds of fixes the judge may send at the plan's end before what is left goes on the still-open list.
 const END_ROUNDS: usize = 3;
+/// The model of the judge's last verdict when the owner set none and the judge runs on a stronger model.
+const DEFAULT_FINAL_MODEL: &str = "claude-sonnet-5-5";
+
+/// Whether the end evidence shows a check the runner saw fail.
+pub(super) fn evidence_fails(evidence: &str) -> bool {
+    evidence.contains("worse than at the clean start") || evidence.contains("Done-when checks fail")
+}
 /// The most characters of the run's diff handed to the judge (it reads the files for the rest).
 const END_DIFF_CHARS: usize = 60_000;
 
@@ -119,6 +126,8 @@ pub struct RunConfig {
     pub review_model: String,
     /// The plan's judge's model (`runjudge::pick_model`; empty: the run's model).
     pub judge_model: String,
+    /// The model of the judge's last verdict on the whole plan (`Run::final_model`; empty: the default).
+    pub final_model: String,
     /// The step ranges the owner limited this run to ("1-2" is `[(1, 2)]`; empty: every open step). A sub-step goes
     /// with its parent (F30, Windows b8 2026-12-10: a 1-2 run went on to steps 4 and 5).
     pub ranges: Vec<(u64, u64)>,
@@ -156,6 +165,7 @@ impl RunConfig {
             claims_model: String::new(),
             review_model: String::new(),
             judge_model: String::new(),
+            final_model: String::new(),
             ranges: Vec::new(),
             only_step: None,
             budget_usd: 0.0,
@@ -464,6 +474,10 @@ pub struct Runner<'a> {
     audit_cost: f64,
     /// The last check's review findings that do not hold the step (kept for the report when the step is done).
     review_notes: Vec<String>,
+    /// What each step's last review read and found, so a re-review after a fix reads only what changed (11c).
+    last_review: std::collections::HashMap<i64, review::Memo>,
+    /// The model the judge's next questions run on instead of its own (the last verdict, 11c).
+    verdict_model: Option<String>,
     /// The case packet of the step being verified (`case::packet`), for every judge of that verification.
     case: String,
     /// The last check's proved claims, each with what its proof showed (the spec review names coverage gaps in them).
@@ -538,6 +552,8 @@ impl<'a> Runner<'a> {
             not_verified: Vec::new(),
             audit_cost: 0.0,
             review_notes: Vec::new(),
+            last_review: std::collections::HashMap::new(),
+            verdict_model: None,
             case: String::new(),
             proved: Vec::new(),
             start_snap: None,
@@ -1058,7 +1074,10 @@ impl<'a> Runner<'a> {
             env: self.env,
             setup: &self.cfg.setup,
             plan_id: self.plan_id,
-            model: self.judge_model(),
+            model: self
+                .verdict_model
+                .clone()
+                .unwrap_or_else(|| self.judge_model()),
             root: self.cfg.root.clone(),
             log_file: Some(dir.join("judge")
                     .join(format!("plan-{}", self.plan_id))
@@ -1075,7 +1094,28 @@ impl<'a> Runner<'a> {
         let mut cost = 0.0;
         for round in 1..=END_ROUNDS {
             let evidence = self.end_evidence();
-            let asked = self.ask_judge(None, "plan_end", runjudge::END_QUESTION, &evidence, "")?;
+            let final_model = self.final_model();
+            let cheaper = final_model != self.judge_model();
+            self.verdict_model = cheaper.then(|| final_model.clone());
+            let mut asked =
+                self.ask_judge(None, "plan_end", runjudge::END_QUESTION, &evidence, "");
+            self.verdict_model = None;
+            // A cheaper verdict never passes what the full one would hold: "decided" with a check the runner saw fail
+            // is asked again of the plan's own judge.
+            if cheaper
+                && evidence_fails(&evidence)
+                && let Ok(Ok(first)) = &asked
+                && matches!(first.verdict, runjudge::Verdict::Decided { .. })
+            {
+                let spent = first.cost;
+                let again =
+                    self.ask_judge(None, "plan_end", runjudge::END_QUESTION, &evidence, "")?;
+                asked = Ok(again.map(|mut a| {
+                    a.cost += spent;
+                    a
+                }));
+            }
+            let asked = asked?;
             let a = match asked {
                 Ok(a) => a,
                 Err(how) => {
@@ -1146,6 +1186,22 @@ impl<'a> Runner<'a> {
             return Ok(cost);
         }
         Ok(cost)
+    }
+
+    /// The model of the judge's last verdict (step 11c): the owner's setting, else Sonnet when the judge runs on a
+    /// stronger model, else the judge's own. The judge's session is rebuilt from its index for it.
+    fn final_model(&self) -> String {
+        let set = self.cfg.final_model.trim();
+        if !set.is_empty() {
+            return set.to_string();
+        }
+        let judge = self.judge_model();
+        let l = judge.to_lowercase();
+        if l.starts_with("claude-") && !l.contains("sonnet") && !l.contains("haiku") {
+            DEFAULT_FINAL_MODEL.to_string()
+        } else {
+            judge
+        }
     }
 
     /// What the runner hands the judge at the plan's end: the project's full checks run again against the clean
@@ -3925,6 +3981,15 @@ impl<'a> Runner<'a> {
         );
         work.case = self.case.clone();
         work.claims = self.proved.clone();
+        // A re-review after a fix reads only the diff since the last review and its findings (step 11c).
+        let now: Vec<(String, String)> = changes
+            .iter()
+            .map(|c| (c.path.clone(), c.diff.clone()))
+            .collect();
+        if let Some(memo) = self.last_review.get(&step.id).cloned() {
+            let vars = self.cfg.vars.clone();
+            work.narrow(changes, &memo, &|t| checks::hide(t, &vars));
+        }
         work.owner = handover::owner_words(&self.db, step)?
             .iter()
             .map(|w| checks::hide(w, &self.cfg.vars))
@@ -3944,7 +4009,12 @@ impl<'a> Runner<'a> {
         self.audit_cost += spec.cost;
         review::record_spec(&self.db, self.plan_id, &self.cfg.run_id, step, &spec)?;
         let held = spec.holds();
+        let mut earlier = vec![spec.summary()];
+        earlier.extend(held.iter().cloned());
+        earlier.extend(spec.report());
         if !held.is_empty() {
+            self.last_review
+                .insert(step.id, review::Memo { diffs: now, earlier });
             self.review_notes = spec.report();
             return Ok((Some("spec"), held));
         }
@@ -3966,6 +4036,11 @@ impl<'a> Runner<'a> {
         review::record_quality(&self.db, self.plan_id, &self.cfg.run_id, step, &quality)?;
         let held = quality.holds();
         notes.extend(quality.report());
+        earlier.push(quality.summary());
+        earlier.extend(held.iter().cloned());
+        earlier.extend(quality.report());
+        self.last_review
+            .insert(step.id, review::Memo { diffs: now, earlier });
         self.review_notes = notes;
         if !held.is_empty() {
             return Ok((Some("quality"), held));

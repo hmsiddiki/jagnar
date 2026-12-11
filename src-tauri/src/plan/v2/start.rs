@@ -99,6 +99,7 @@ pub fn config(setup: &RunSetup, place: &Place, run_id: &str, plan_text: &str) ->
         &setup.default_model,
         &model,
     );
+    cfg.final_model = setup.options.final_model.clone().unwrap_or_default();
     if let Some(limit) = setup.options.handover_limit {
         cfg.handover_limit = limit.max(0.0) as u64;
     }
