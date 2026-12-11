@@ -109,10 +109,15 @@ fn span_is_command(line: &str, span: &str, has_min_tests: bool) -> bool {
         // A backticked URL is a URL check, not a program; the rest are values.
         return false;
     }
-    let rest = line
-        .get(..4)
-        .filter(|p| p.eq_ignore_ascii_case("run "))
-        .map_or(line, |_| line[4..].trim_start());
+    // "Run `x`" and "file `x` contains ..." start with their span too.
+    let rest = ["run ", "file "]
+        .iter()
+        .find_map(|w| {
+            line.get(..w.len())
+                .filter(|p| p.eq_ignore_ascii_case(w))
+                .map(|_| line[w.len()..].trim_start())
+        })
+        .unwrap_or(line);
     if rest.starts_with(&format!("`{span}`")) || is_test_command(span) || has_min_tests {
         return true;
     }
