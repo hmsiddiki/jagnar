@@ -80,6 +80,7 @@
       const before = keep ? form : null;
       form = r.form;
       if (form) draft = afterChange(before, form, draft);
+      if (needsRead && form?.status === "signed") void readSigned();
     } catch {
       if (!samePlan(at, shown())) return;
       isV2 = false;
@@ -119,23 +120,47 @@
     void load(true);
   });
 
+  /** The plan's judge reads the plan and sets up its steps (once per plan). Answers whether the plan is still in view. */
+  let readingOn = $state<string[]>([]);
+  let reading = $derived(readingOn.includes(keyOf({ projectId: project.id, file })));
+  async function judgeRead(): Promise<boolean> {
+    const at = shown();
+    const key = keyOf(at);
+    if (readingOn.includes(key)) return false;
+    readingOn = [...readingOn, key];
+    try {
+      const p = project;
+      const q = await api.planRun.judgeReadPrompt(at.projectId, at.file);
+      const a = (
+        await planner.ask(p, q, model, "The plan's judge reads the plan", { agentId, lean: true, quiet: true })
+      ).text;
+      await api.planRun.judgeReadTake(at.projectId, at.file, a);
+      if (!samePlan(at, shown())) return false;
+      needsRead = false;
+      return true;
+    } finally {
+      readingOn = readingOn.filter((k) => k !== key);
+    }
+  }
+
+  /** A plan whose form was signed before its judge read it (set up by an earlier version): the judge reads it now,
+   * once; the answers given stay. */
+  async function readSigned() {
+    error = "";
+    try {
+      await judgeRead();
+    } catch (e) {
+      error = errorText(e);
+    }
+  }
+
   async function propose() {
     const key = keyOf(shown());
     busyOn = [...busyOn, key];
     error = "";
     try {
       // The plan's judge reads the plan first and sets up its steps; the form is made from what it wrote.
-      if (needsRead) {
-        const at = shown();
-        const p = project;
-        const q = await api.planRun.judgeReadPrompt(at.projectId, at.file);
-        const a = (
-          await planner.ask(p, q, model, "The plan's judge reads the plan", { agentId, lean: true, quiet: true })
-        ).text;
-        await api.planRun.judgeReadTake(at.projectId, at.file, a);
-        if (!samePlan(at, shown())) return;
-        needsRead = false;
-      }
+      if (needsRead && !(await judgeRead())) return;
       const r = await round(
         "Before the run: the start form",
         (at) => api.planRun.startFormPrompt(at.projectId, at.file),
@@ -225,6 +250,11 @@
       <button type="button" onclick={propose} disabled={busy}>{busy ? "Reading the plan…" : "Prepare the form"}</button>
     {:else if form.status === "signed"}
       <p class="hint">{signedLine(form)}</p>
+      {#if reading}
+        <p class="hint">The plan's judge is reading the plan and setting up its steps…</p>
+      {:else if needsRead}
+        <button type="button" onclick={readSigned}>Let the judge read the plan</button>
+      {/if}
       {@render later(form)}
     {:else}
       {#each sections(form) as part (part.kind)}
