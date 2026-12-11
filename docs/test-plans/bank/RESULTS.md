@@ -41,6 +41,9 @@
 | Mac | b2 py-invoice | 3/3 done | $0.97 | F4: the currency question came as two plain choices (quick picks "Before the number" / "After the number"), answered "Tk" + before; every amount prints Tk. F15: a check agreed in the form chat came picked, signed without a click. Ran beside b6 (F8). |
 | Mac | b6 node-weather | 3/3 done | $1.12 | Started while b2 ran (F8: Run not greyed, each project shows its own run, footer "2 working"). Secret box Show/Hide works; WEATHER_KEY offered as "use the one found in .env". One real post to the fake webhook. |
 | Mac | F16 (wait faked in the test DB) | passed | | at the reset the master sent "Your usage limit has reset. Go on where you stopped." once into the same chat and the chat answered (shown live); owner typing during a wait ended it ("why: owner"). Not seen: the waiting note + Cancel button (the line was put in by hand, not pushed live); no real limit hit. |
+| Mac (0.1.91 test build, 2026-12-11) | Plan view pick | passed | | project with a follow-ups-only DEVELOPMENT-TASKLIST.md beside WORK-PLAN.md (no PLAN.md): the Plan view opened WORK-PLAN.md. |
+| Mac (0.1.91 test build) | F16 note + Cancel | passed | $0.10 | wait put on a real chat in the test DB, app restarted: "Usage limit reached. Waiting until 04:34 PM, then it goes on by itself." with "Cancel the wait"; the click ended it ("The wait for the usage limit was ended.", wait row gone). |
+| Mac (0.1.91 test build) | F33 retro into the copy | passed | $0.43 | one-step plan on a copy that leaves a known bug: the retro wrote two RF- follow-ups (the bug, a missing test) into the copy's DEVELOPMENT-TASKLIST.md; the project folder stayed clean (git status empty). Apply not driven. |
 
 ## Findings
 
