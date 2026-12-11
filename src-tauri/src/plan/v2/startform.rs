@@ -1539,7 +1539,14 @@ fn apply(
     let mut done = Vec::new();
     for (said, m) in made {
         match m {
-            Make::Add(n) => insert(db, plan_id, &n)?,
+            Make::Add(mut n) => {
+                // A check the owner agreed to in the chat counts as picked: the form signs without another click
+                // (bank F15, Mac 2026-12-10).
+                if n.kind == "check" {
+                    n.body["picked"] = json!("yes");
+                }
+                insert(db, plan_id, &n)?
+            }
             Make::Update(id, body, why) => update(db, id, &body, &why)?,
             Make::Drop(id) => {
                 db.conn()

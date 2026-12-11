@@ -1779,3 +1779,23 @@ fn a_choice_left_to_the_steps_signs_without_an_answer() {
     assert!(db::facts(&w.db, w.plan).unwrap().is_empty());
 }
 
+/// Bank F15: a check the owner agrees to in the form's chat counts as picked, so the form needs no extra click.
+#[test]
+fn a_check_the_owner_agreed_to_in_the_chat_is_picked() {
+    let w = world();
+    plan(&w);
+    let _ = proposed(&w);
+    let first = json!({
+        "reply": "Shall I add a check that 2.txt exists?",
+        "agreed": "none",
+        "changes": [
+            {"op": "add", "item": "check", "step": "1", "check": "file `2.txt` exists", "why": "the owner asked"}
+        ]
+    });
+    let agreed = json!({"reply": "Added.", "agreed": "yes", "changes": []});
+    chat_agent(&w, vec![first.to_string(), agreed.to_string()]);
+    chat(&iv(&w), w.plan, &known(&w), "Also check 2.txt exists.").unwrap();
+    let f = chat(&iv(&w), w.plan, &known(&w), "Yes, add it.").unwrap();
+    let c = item(&f, "check", "2.txt");
+    assert_eq!(c.body["picked"], json!("yes"), "{:#?}", c.body);
+}
