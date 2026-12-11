@@ -48,6 +48,7 @@
     type PauseMode,
     type StepRun,
   } from "$lib/plan/runner";
+  import { startScope } from "$lib/plan/startForm";
   import { freeWorks, type TeamMode } from "$lib/core/decider";
   import { loadPlanNotes, runSettingsKey, savePlanNotes } from "$lib/plan/guidance";
   import { planData } from "$lib/plan/planData.svelte";
@@ -1463,6 +1464,7 @@
         agentId={provider.id}
         model={checkUses}
         bind:isV2={v2Plan}
+        scope={startScope(ranges, onlyOne, fromLine, openSteps, coveredSteps()[0]?.number)}
         onsigned={() => runScreen?.reload()}
       />
     {/key}

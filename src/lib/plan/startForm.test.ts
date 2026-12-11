@@ -3,6 +3,9 @@ import {
   afterChange,
   allowAll,
   askable,
+  asked,
+  laterItems,
+  startScope,
   chatWho,
   choicesFor,
   emptyDraft,
@@ -267,5 +270,64 @@ describe("a plain owner choice (bank F4)", () => {
     const line = signedLine(signed);
     expect(line).toContain("answered: Which currency sign do the totals print? ৳");
     expect(line).not.toContain("given:");
+  });
+});
+
+describe("a run limited to some steps (F26)", () => {
+  const limited = (): StartForm => {
+    const f = form();
+    // Items 1-4 belong to step 2, the check to step 3; item 7 only to step 12.
+    const live = { ...item(7, "choice", "How should the live test run?"), step: "12", steps: ["12"] };
+    return { ...f, items: [...f.items, live], later: [7] };
+  };
+
+  it("folds the items for later steps and asks the rest", () => {
+    const f = limited();
+    expect(laterItems(f).map((i) => i.id)).toEqual([7]);
+    expect(asked(f).map((i) => i.id)).toEqual([1, 2, 3, 4, 5]);
+    expect(sections(f).flatMap((s) => s.items.map((i) => i.id))).not.toContain(7);
+    expect(toAnswers(f, withChoice(emptyDraft(), 7, "skip")).map((a) => a.id)).toEqual([]);
+  });
+
+  it("needs no answer for a later item to sign", () => {
+    let d = emptyDraft();
+    for (const id of [1, 2, 5]) d = withChoice(d, id, "yes");
+    d = withChoice(withChoice(d, 3, "skip"), 4, "skip");
+    expect(missing(limited(), d)).toEqual([]);
+  });
+
+  it("does not count a later item as skipped in the signed line", () => {
+    const f = limited();
+    const signed: StartForm = {
+      ...f,
+      status: "signed",
+      signedAt: 1,
+      items: f.items.map((i) => (i.id === 7 || i.kind === "never" ? i : { ...i, answer: "skip" })),
+    };
+    expect(signedLine(signed)).not.toContain("live test");
+  });
+
+  it("a reopened form shows only the items still unanswered, never the answered ones again", () => {
+    const f = limited();
+    const reopened: StartForm = {
+      ...f,
+      signedAt: 1,
+      later: [],
+      items: f.items.map((i) => (i.id === 7 || i.kind === "never" ? i : { ...i, answer: "yes" })),
+    };
+    expect(asked(reopened).map((i) => i.id)).toEqual([7]);
+    expect(sections(reopened).flatMap((s) => s.items.map((i) => i.id))).toEqual([7]);
+  });
+
+  it("reads the window's start settings as the core does", () => {
+    const open = [
+      { line: 3, number: "1" },
+      { line: 9, number: "4" },
+    ];
+    expect(startScope(" 1-2, 5 ", false, -1, open, "1")).toEqual({ ranges: "1-2, 5", onlyStep: null });
+    expect(startScope("", true, 9, open, "4")).toEqual({ ranges: "", onlyStep: "4" });
+    expect(startScope("", true, 9, open, undefined)).toEqual({ ranges: "", onlyStep: "" });
+    expect(startScope("", false, 9, open, "4").ranges).toMatch(/^4-/);
+    expect(startScope("", false, -1, open, "1")).toEqual({ ranges: "", onlyStep: null });
   });
 });

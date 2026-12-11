@@ -8,11 +8,13 @@
   import {
     afterChange,
     allowAll,
+    asked,
     chatWho,
     choicesFor,
     foundIn,
     emptyDraft,
     heldLine,
+    laterItems,
     missing,
     optionsOf,
     sections,
@@ -25,6 +27,7 @@
     withValue,
     type Draft,
     type StartForm,
+    type StartScope,
   } from "$lib/plan/startForm";
   import { formRound, samePlan, type PlanAt } from "$lib/plan/startFormFlow";
 
@@ -38,9 +41,12 @@
     onsigned?: () => void;
     /** The core keeps this plan as a v2 plan (bindable: the run panel then offers no v1 check beside the form). */
     isV2?: boolean;
+    /** The steps the run is limited to: items only for other steps are folded under "For later steps" and need no
+     * answer now. Absent: the whole plan. */
+    scope?: StartScope;
   }
 
-  let { project, file, agentId, model, onsigned, isV2 = $bindable(false) }: Props = $props();
+  let { project, file, agentId, model, onsigned, scope, isV2 = $bindable(false) }: Props = $props();
 
   let form = $state<StartForm | null>(null);
   let draft = $state<Draft>(emptyDraft());
@@ -62,14 +68,15 @@
    * open another project meanwhile, and its answer must not land in that one's form. */
   const shown = (): PlanAt => ({ projectId: project.id, file });
 
-  async function load() {
+  async function load(keep = false) {
     const at = shown();
     try {
-      const r = await api.planRun.startForm(at.projectId, at.file);
+      const r = await api.planRun.startForm(at.projectId, at.file, scope);
       if (!samePlan(at, shown())) return;
       isV2 = r.plan;
+      const before = keep ? form : null;
       form = r.form;
-      if (form) draft = afterChange(null, form, draft);
+      if (form) draft = afterChange(before, form, draft);
     } catch {
       if (!samePlan(at, shown())) return;
       isV2 = false;
@@ -100,6 +107,13 @@
     void file;
     draft = emptyDraft();
     void load();
+  });
+
+  // The run's chosen steps changed: which items are asked now changes with them (answers typed so far stay).
+  let scopeKey = $derived(scope ? `${scope.ranges}|${scope.onlyStep}` : "");
+  $effect(() => {
+    void scopeKey;
+    void load(true);
   });
 
   async function propose() {
@@ -154,7 +168,7 @@
     error = "";
     try {
       const at = shown();
-      const signed = await api.planRun.startFormSign(at.projectId, at.file, toAnswers(form, draft));
+      const signed = await api.planRun.startFormSign(at.projectId, at.file, toAnswers(form, draft), scope);
       if (!samePlan(at, shown())) return;
       form = signed;
       // The typed values are gone from the window once the core has them.
@@ -169,6 +183,22 @@
   }
 </script>
 
+{#snippet later(f: StartForm)}
+  {#if laterItems(f).length}
+    <details class="later">
+      <summary>For later steps ({laterItems(f).length})</summary>
+      <p class="hint">Not part of this run's steps: nothing to answer now. They are asked when a run reaches them.</p>
+      {#each laterItems(f) as it (it.id)}
+        <div class="item">
+          <div class="words">
+            {it.words}{#if it.steps.length}<span class="steps"> · step {it.steps.join(", ")}</span>{/if}
+          </div>
+        </div>
+      {/each}
+    </details>
+  {/if}
+{/snippet}
+
 {#if isV2}
   <div class="start-form">
     <strong>Start form</strong>
@@ -180,6 +210,7 @@
       <button type="button" onclick={propose} disabled={busy}>{busy ? "Reading the plan…" : "Prepare the form"}</button>
     {:else if form.status === "signed"}
       <p class="hint">{signedLine(form)}</p>
+      {@render later(form)}
     {:else}
       {#each sections(form) as part (part.kind)}
         <section>
@@ -244,7 +275,8 @@
                         aria-label={revealed[`${it.id}:${name}`] ? `Hide ${name}` : `Show ${name}`}
                         aria-pressed={!!revealed[`${it.id}:${name}`]}
                         title={revealed[`${it.id}:${name}`] ? "Hide" : "Show"}
-                        onclick={() => (revealed = { ...revealed, [`${it.id}:${name}`]: !revealed[`${it.id}:${name}`] })}
+                        onclick={() =>
+                          (revealed = { ...revealed, [`${it.id}:${name}`]: !revealed[`${it.id}:${name}`] })}
                         >{revealed[`${it.id}:${name}`] ? "Hide" : "Show"}</button
                       >
                     </label>
@@ -262,7 +294,7 @@
             .join(", ")}: they go to your review list after the run.
         </p>
       {/if}
-      {#if !form.items.length}
+      {#if !asked(form).length}
         <p class="hint">The run needs nothing from you beyond the project. Sign to start.</p>
       {/if}
       <div class="actions">
@@ -272,11 +304,14 @@
           </button>
         {/if}
         <button type="button" class="primary" onclick={sign} disabled={busy || left.length > 0}>Sign once</button>
-        <button type="button" onclick={propose} disabled={busy}>Read the plan again</button>
+        {#if form.signedAt == null}
+          <button type="button" onclick={propose} disabled={busy}>Read the plan again</button>
+        {/if}
       </div>
       {#if left.length}
         <p class="hint">Before signing: {left.join("; ")}</p>
       {/if}
+      {@render later(form)}
       <section class="chat">
         <h4>Talk about the form</h4>
         <p class="hint">

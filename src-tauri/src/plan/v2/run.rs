@@ -617,7 +617,11 @@ impl<'a> Runner<'a> {
     /// The whole run.
     pub fn run(mut self, forward: &mut dyn FnMut(&AgentEvent)) -> Res<RunReport> {
         // A proposed start form is answered once before the run: until it is signed the run does not start.
-        if let Some(why) = startform::waits(&self.db, self.plan_id)? {
+        let scope = startform::Scope {
+            ranges: self.cfg.ranges.clone(),
+            only_step: self.cfg.only_step.clone(),
+        };
+        if let Some(why) = startform::waits_for(&self.db, self.plan_id, &scope)? {
             self.line(None, startform::WAITS_EVENT, &why, json!({}))?;
             self.report.status = "waiting".into();
             self.report.message = why;

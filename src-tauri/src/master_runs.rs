@@ -660,7 +660,8 @@ impl Master {
                 else {
                     return Ok(json!({"plan": false, "form": null}));
                 };
-                let form = startform::form(&self.db, plan.id).map_err(|e| e.to_string())?;
+                let form = startform::form_scoped(&self.db, plan.id, &start_scope(args))
+                    .map_err(|e| e.to_string())?;
                 Ok(json!({"plan": true, "form": form}))
             }
             "plan_run_start_form_prompt" => {
@@ -712,11 +713,12 @@ impl Master {
                 let answers: Vec<Answer> = serde_json::from_value(args["answers"].clone())
                     .map_err(|e| format!("The answers could not be read: {e}"))?;
                 // A secret's value goes to the credential store only.
-                to(startform::sign(
+                to(startform::sign_scoped(
                     &self.db,
                     plan_id,
                     &answers,
                     &|project, name, value| crate::secrets::set(project, name, value),
+                    &start_scope(args),
                 ))
             }
             // Runner v2's run screen (plan/v2/screen.rs): doing now, waiting for and spend per step, and the timeline
@@ -927,6 +929,15 @@ impl Master {
             },
         ))
     }
+}
+
+/// The steps a run is limited to, as the window sends them with the start form's commands (`ranges`: "1-2, 5";
+/// `onlyStep`: the one step of an "Only this one step" run). Neither: the whole plan, as before.
+fn start_scope(args: &Value) -> crate::plan::v2::startform::Scope {
+    crate::plan::v2::startform::Scope::new(
+        args.get("ranges").and_then(Value::as_str),
+        args.get("onlyStep").and_then(Value::as_str),
+    )
 }
 
 /// Whether this machine's settings send plan runs to runner v2 (`runner_v2`, on by default; false: the v1 runner).

@@ -162,6 +162,62 @@ pub struct Form {
     pub chat: Vec<ChatLine>,
     /// The changes the plan agent proposed in the chat that wait for the owner's yes there, in plain words.
     pub held: Vec<String>,
+    /// F26: the items still unanswered whose steps are all outside the run's chosen steps ("For later steps"): they
+    /// need no answer now and are not counted as answered or skipped.
+    pub later: Vec<i64>,
+}
+
+/// The steps the run is limited to (the window's "Steps" range or "Only this one step"). Empty: the whole plan. A
+/// sub-step goes with its parent, as in the runner (`RunConfig::covers`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Scope {
+    pub ranges: Vec<(u64, u64)>,
+    /// Only this step number (an empty one: no step, so nothing is chosen).
+    pub only_step: Option<String>,
+}
+
+impl Scope {
+    /// From the window's range text ("1-2, 5") and the start step of an "Only this one step" run.
+    pub fn new(ranges: Option<&str>, only_step: Option<&str>) -> Scope {
+        Scope {
+            ranges: crate::plan::runner::parse_ranges(ranges).ranges,
+            only_step: only_step.map(str::to_string),
+        }
+    }
+
+    fn limited(&self) -> bool {
+        self.only_step.is_some() || !self.ranges.is_empty()
+    }
+
+    fn covers_number(&self, number: &str, steps: &[Step]) -> bool {
+        if !self.limited() {
+            return true;
+        }
+        let chosen = |n: &str| match &self.only_step {
+            Some(one) => n == one,
+            None => crate::plan::runner::in_ranges(Some(n), &self.ranges),
+        };
+        let parent = steps
+            .iter()
+            .find(|s| s.number == number)
+            .and_then(|s| s.parent_id)
+            .and_then(|p| steps.iter().find(|s| s.id == p));
+        chosen(number) || parent.is_some_and(|p| chosen(&p.number))
+    }
+
+    /// Whether the run reaches the item: it has no step, or at least one of its steps is chosen.
+    fn reaches(&self, item: &Item, steps: &[Step]) -> bool {
+        let mut numbers: Vec<&String> = item.steps.iter().collect();
+        if numbers.is_empty() && !item.step.is_empty() {
+            numbers.push(&item.step);
+        }
+        numbers.is_empty() || numbers.iter().any(|n| self.covers_number(n, steps))
+    }
+}
+
+/// Items the owner answers: a "never" item is only shown, an answered one is never asked again.
+fn unanswered(i: &Item) -> bool {
+    i.kind != "never" && i.answer.is_empty()
 }
 
 /// One line of the start form's chat.
@@ -319,16 +375,33 @@ fn items(db: &Db, plan_id: i64) -> Res<Vec<Item>> {
         .collect())
 }
 
-/// The plan's start form, when one was proposed.
+/// The plan's start form, when one was proposed (for the whole plan).
 pub fn form(db: &Db, plan_id: i64) -> Res<Option<Form>> {
-    let Some((status, signed_at)) = status(db, plan_id)? else {
+    form_scoped(db, plan_id, &Scope::default())
+}
+
+/// The form for a run limited to `scope`: items only for later steps are listed in `later`; a signed form that still
+/// has an unanswered item the run reaches reads as proposed again (the window shows only the unanswered ones).
+pub fn form_scoped(db: &Db, plan_id: i64, scope: &Scope) -> Res<Option<Form>> {
+    let Some((mut status, signed_at)) = status(db, plan_id)? else {
         return Ok(None);
     };
+    let items = items(db, plan_id)?;
+    let steps = db::steps(db, plan_id)?;
+    let later: Vec<i64> = items
+        .iter()
+        .filter(|i| i.answer.is_empty() && !scope.reaches(i, &steps))
+        .map(|i| i.id)
+        .collect();
+    if status == "signed" && items.iter().any(|i| unanswered(i) && !later.contains(&i.id)) {
+        status = "proposed".into();
+    }
     Ok(Some(Form {
         plan_id,
         status,
         signed_at,
-        items: items(db, plan_id)?,
+        later,
+        items,
         steps: step_views(db, plan_id)?,
         chat: chat_lines(db, plan_id)?
             .into_iter()
@@ -1749,16 +1822,31 @@ pub fn sign(
     answers: &[Answer],
     put: &dyn Fn(&str, &str, &str) -> Result<(), String>,
 ) -> Result<Form, String> {
-    match status(db, plan_id).map_err(e)? {
-        None => return Err("No start form was proposed for this plan.".into()),
-        Some((s, _)) if s == "signed" => {
-            return Err("The start form was signed already; nothing in it is asked again. A change goes through the \
-                        plan's chat."
-                .into());
-        }
-        _ => {}
+    sign_scoped(db, plan_id, answers, put, &Scope::default())
+}
+
+/// Signs for a run limited to `scope`: only the unanswered items the run reaches are asked and answered; the others
+/// wait for a later run, and an item answered before is never asked or changed again.
+pub fn sign_scoped(
+    db: &Db,
+    plan_id: i64,
+    answers: &[Answer],
+    put: &dyn Fn(&str, &str, &str) -> Result<(), String>,
+    scope: &Scope,
+) -> Result<Form, String> {
+    let before = status(db, plan_id).map_err(e)?;
+    if before.is_none() {
+        return Err("No start form was proposed for this plan.".into());
     }
+    let reopened = before.is_some_and(|(s, _)| s == "signed");
     let all = items(db, plan_id).map_err(e)?;
+    let steps = db::steps(db, plan_id).map_err(e)?;
+    let asked = |i: &Item| unanswered(i) && scope.reaches(i, &steps);
+    if reopened && !all.iter().any(asked) {
+        return Err("The start form was signed already; nothing in it is asked again. A change goes through the \
+                    plan's chat."
+            .into());
+    }
     let mut problems = Vec::new();
     for a in answers {
         if !all.iter().any(|i| i.id == a.id) {
@@ -1766,7 +1854,7 @@ pub fn sign(
         }
     }
     let mut chosen: Vec<(&Item, String, Option<&Answer>)> = Vec::new();
-    for i in all.iter().filter(|i| i.kind != "never") {
+    for i in all.iter().filter(|i| asked(i)) {
         let a = answers.iter().find(|a| a.id == i.id);
         let given = a
             .map(|a| a.answer.trim().to_lowercase())
@@ -1934,7 +2022,7 @@ pub fn sign(
         .filter(|(l, _)| l.who == "owner" && !l.words.trim().is_empty())
         .map(|(l, _)| format!("\"{}\"", l.words.trim()))
         .collect();
-    if !said_in_chat.is_empty() {
+    if !said_in_chat.is_empty() && !reopened {
         let text = format!(
             "In the start form's chat before the run, the owner said: {}",
             said_in_chat.join(" Then: ")
@@ -1973,12 +2061,28 @@ pub fn sign(
         },
         json!({"granted": granted, "declined": declined, "given": given_names, "found": found, "skipped": skipped, "checks": checks}),
     )?;
-    form(db, plan_id)
+    form_scoped(db, plan_id, scope)
         .map_err(e)?
         .ok_or_else(|| "The start form was not kept.".to_string())
 }
 
 // --- nothing in it is asked again --------------------------------------------------------------------------------------
+
+/// The run's own wait: the proposed form is not signed, or a signed one still has an unanswered item the run's chosen
+/// steps reach (an item for later steps waits for the run that reaches it).
+pub fn waits_for(db: &Db, plan_id: i64, scope: &Scope) -> Res<Option<String>> {
+    if let Some(why) = waits(db, plan_id)? {
+        return Ok(Some(why));
+    }
+    let Some(f) = form_scoped(db, plan_id, scope)? else {
+        return Ok(None);
+    };
+    Ok((f.status == "proposed").then(|| {
+        "The start form has questions for this run's steps that are not answered yet: answer them once in the \
+         window and the run goes on alone; nothing already answered is asked again."
+            .to_string()
+    }))
+}
 
 /// The run waits while a proposed form is not signed: what the owner reads. None when it is signed or there is none.
 pub fn waits(db: &Db, plan_id: i64) -> Res<Option<String>> {
