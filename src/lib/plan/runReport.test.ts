@@ -116,7 +116,7 @@ describe("run report helpers", () => {
       "Review findings",
       "Still open",
     ]);
-    expect(l[3].items).toHaveLength(1);
+    expect(l[4].items).toHaveLength(1);
   });
 
   it("says what changed, or why it could not be read", () => {
