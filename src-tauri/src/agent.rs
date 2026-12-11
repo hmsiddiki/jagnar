@@ -1741,7 +1741,7 @@ pub fn mark_interrupted(db: &Db) {
     );
 }
 
-fn set_status(db: &Db, id: &str, status: &str) {
+pub(crate) fn set_status(db: &Db, id: &str, status: &str) {
     let _ = db.conn().execute(
         "UPDATE sessions SET status = ?2, updated_at = ?3 WHERE id = ?1",
         params![id, status, now()],
@@ -2096,6 +2096,13 @@ impl Agents {
         servers: &[(String, Value)],
         sender: Option<&str>,
     ) -> Result<Session, String> {
+        // The owner writing to a chat that waits for a usage limit to reset ends the wait: their message goes instead.
+        if let Some(id) = session_id
+            && !HANDING_OVER.with(|h| h.get())
+            && !prompt.trim().is_empty()
+        {
+            crate::chat_limit_wait::cancel(self, db, id, "owner");
+        }
         // Step 59: while the chat hands over, a message for it (from any app) is held for the new session.
         if let Some(id) = session_id.map(|id| newest(db, id))
             && !HANDING_OVER.with(|h| h.get())

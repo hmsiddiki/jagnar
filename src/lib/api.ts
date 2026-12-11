@@ -722,6 +722,8 @@ export const api = {
     stop: (sessionId: string) => invoke<void>("agent_stop", { sessionId }),
     /** Ends the turn and its command, keeps the session: a waiting message is read next (24r). */
     interrupt: (sessionId: string) => invoke<void>("agent_interrupt", { sessionId }),
+    /** Ends the wait for a usage limit to reset; the chat then goes on only when you write. */
+    cancelWait: (sessionId: string) => invoke<boolean>("agent_cancel_wait", { sessionId }),
     /** A project's secrets: only their names come back. */
     secretNames: (projectId: string) => invoke<string[]>("secrets_names", { projectId }),
     /** Where the project's machine keeps them: its credential store, or (a server) its environment. */

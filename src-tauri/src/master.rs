@@ -279,11 +279,13 @@ impl Master {
             agents.on_turn_end(move |id, line| match line {
                 None => {
                     crate::project_index::turn_ended(&hdb, id);
+                    crate::chat_limit_wait::turn_ended(&hub, &hdb, id, crate::store::now() * 1000);
                     crate::chat_handover::turn_ended(&hub, &hdb, id)
                 }
                 Some(l) => crate::chat_handover::grew(&hub, &hdb, id, l),
             });
             let (hub, hdb) = (agents.clone(), db.clone());
+            crate::chat_limit_wait::start(&hub, &hdb);
             std::thread::spawn(move || crate::chat_handover::resume_all(&hub, &hdb));
         }
         Ok(Self {
@@ -1573,6 +1575,12 @@ impl Master {
                 Ok(Value::Null)
             }
             "agent_interrupt" => to(self.agents.interrupt(db, &s(args, "sessionId"))),
+            "agent_cancel_wait" => to(Ok::<_, String>(crate::chat_limit_wait::cancel(
+                &self.agents,
+                db,
+                &s(args, "sessionId"),
+                "cancelled",
+            ))),
             "agent_rename" => to(agent::rename(db, &s(args, "sessionId"), &s(args, "title"))),
             "agent_link" => to(self
                 .agents

@@ -119,7 +119,16 @@ export type Item = (
       stopped?: boolean;
     }
   /** note: a chat handover's note (24s), shown folded under the line. */
-  | { kind: "notice"; id: string; text: string; tone: "info" | "error"; model?: string; note?: string }
+  | {
+      kind: "notice";
+      id: string;
+      text: string;
+      tone: "info" | "error";
+      model?: string;
+      note?: string;
+      /** A usage limit's wait: when the chat goes on by itself (ms); gone once the wait is over. */
+      waitUntil?: number;
+    }
 ) & {
   at?: number;
   /** From an earlier session of the chat (24s): read only. */
@@ -433,6 +442,26 @@ function reduceLine(items: Item[], line: string, seq: number, inPlace = false): 
       text: "Stopped the command in hand; the agent reads your message next.",
       tone: "info",
     });
+  } else if (type === "jagnar_limit_wait") {
+    const until = typeof msg.until === "number" ? msg.until : 0;
+    out.push({
+      kind: "notice",
+      id: `lw${seq}`,
+      text: `Usage limit reached. Waiting until ${clockTime(until / 1000)}, then it goes on by itself.`,
+      tone: "info",
+      waitUntil: until,
+    });
+  } else if (type === "jagnar_limit_wait_end") {
+    const i = out.findLastIndex((x) => x.kind === "notice" && x.waitUntil !== undefined);
+    if (i >= 0) {
+      const n = out[i] as Extract<Item, { kind: "notice" }>;
+      const { waitUntil: _gone, ...rest } = n;
+      out[i] = {
+        ...rest,
+        text:
+          str(msg.why) === "reset" ? "Usage limit reset: the chat went on." : "The wait for the usage limit was ended.",
+      };
+    }
   } else if (type === "jagnar_permission") {
     const i = out.findLastIndex((x) => x.kind === "approval" && x.id === str(msg.request_id));
     if (i >= 0)

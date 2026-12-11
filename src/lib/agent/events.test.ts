@@ -442,6 +442,22 @@ describe("messages sent while the agent works", () => {
     expect(items.some((i) => i.kind === "notice" && i.id.startsWith("int"))).toBe(true);
   });
 
+  it("a usage-limit wait shows with its time and ends as reset or ended", () => {
+    const wait = JSON.stringify({ type: "jagnar_limit_wait", until: 1_800_000_000_000, notice: "limit" });
+    const items = reduceAll([JSON.stringify({ type: "jagnar_user", text: "go" }), wait]);
+    const n = items.find((i) => i.kind === "notice" && i.id.startsWith("lw"));
+    expect(n).toMatchObject({ waitUntil: 1_800_000_000_000 });
+    for (const [why, text] of [
+      ["reset", "went on"],
+      ["owner", "was ended"],
+    ]) {
+      const done = reduceAll([wait, JSON.stringify({ type: "jagnar_limit_wait_end", why })]);
+      const d = done.find((i) => i.kind === "notice" && i.id.startsWith("lw"))!;
+      expect(d).not.toHaveProperty("waitUntil");
+      expect((d as { text: string }).text).toContain(text);
+    }
+  });
+
   it("Claude Code's rejected text for the stopped step shows as stopped, before or after the notice", () => {
     const rejected = (id: string) =>
       JSON.stringify({

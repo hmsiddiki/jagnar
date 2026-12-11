@@ -888,6 +888,19 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              COMMIT;"
         ))?;
     }
+    if version < 35 {
+        // A chat that ended on the agent's usage limit waits for the reset and goes on by itself.
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE IF NOT EXISTS chat_limit_waits (
+                 session_id TEXT PRIMARY KEY,
+                 resume_at INTEGER NOT NULL,
+                 notice TEXT NOT NULL DEFAULT ''
+             );
+             PRAGMA user_version = 35;
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -910,7 +923,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 34);
+        assert_eq!(version, 35);
         migrate(&conn).unwrap();
         let tables: i64 = conn
             .query_row(
@@ -945,7 +958,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 34);
+        assert_eq!(version, 35);
         let row: (String, f64, String, i64, i64, i64, f64, i64) = conn
             .query_row(
                 "SELECT approach, cost, outcome, input_tokens, output_tokens, cache_read_tokens, seconds, start_tokens

@@ -2111,6 +2111,13 @@ With the agent now: a message it has cannot be taken back.`}
       <summary>{item.text} · <span class="link">the note</span></summary>
       <pre class="handover-note">{item.note}</pre>
     </details>
+  {:else if item.kind === "notice" && item.waitUntil !== undefined}
+    <div class="notice {item.tone}">
+      {item.text}
+      {#if session}<button type="button" class="link" onclick={() => api.agent.cancelWait(session.id)}
+          >Cancel the wait</button
+        >{/if}
+    </div>
   {:else if item.kind === "notice"}
     <div class="notice {item.tone}">{item.text}</div>
   {/if}

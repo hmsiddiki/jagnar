@@ -64,6 +64,7 @@ fn stops(cmd: &str) -> bool {
         cmd,
         "agent_stop"
             | "agent_interrupt"
+            | "agent_cancel_wait"
             | "agent_respond"
             | "plan_run_stop"
             | "plan_run_pause"
