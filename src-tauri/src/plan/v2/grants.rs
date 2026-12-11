@@ -39,9 +39,17 @@ impl Decision {
         match self {
             Decision::Allow(w) => format!("allowed: {w}"),
             Decision::Need(n) => format!(
-                "refused: no grant to {}. Ask for it with grant_request (kind {}, target {}, action {}{}) and go on \
+                "refused: no grant to {}{}. Ask for it with grant_request (kind {}, target {}, action {}{}) and go on \
                  with other work; it is asked once and never again for this plan",
                 n.words(),
+                if n.part.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        " (the part `{}`)",
+                        n.part.chars().take(160).collect::<String>()
+                    )
+                },
                 n.kind,
                 n.target,
                 n.action,
@@ -193,8 +201,10 @@ impl Gate {
         if command.is_empty() {
             return Decision::Allow("nothing to run".into());
         }
+        // What a heredoc holds is text for a file, not commands: its words never decide the never-list or accounts.
+        let shell = crate::agent_tools::without_heredocs(command);
         // The project's own never-list first: no grant opens it.
-        for part in segments(command) {
+        for part in segments(&shell) {
             if let Some(n) = self.never.iter().find(|n| glob(n, &part)) {
                 return Decision::Never(format!(
                     "this project's run rules forbid \"{n}\" (the part `{part}`)"
@@ -202,7 +212,7 @@ impl Gate {
             }
         }
         // Accounts, logins and permissions (users, passwords, owners, `x login`) need a grant, whatever reads them.
-        if let Some(part) = segments(command).into_iter().find(|p| touches_accounts(p)) {
+        if let Some(part) = segments(&shell).into_iter().find(|p| touches_accounts(p)) {
             let o = Op {
                 kind: Kind::Service,
                 target: ACCOUNTS.into(),
@@ -2607,6 +2617,47 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Live case (bank b8 on 0.1.92): a step edited the run copy's PHP files through `cat > /tmp/ed.php <<'EOF' ... EOF`
+    /// and `php /tmp/ed.php`; a body line such as "reset token" read as `x token` (a login-like subcommand) and the
+    /// command was refused as "write service accounts". A heredoc holds text for a file: its words never decide
+    /// the gate, while the same words outside it, and real grant cases, still do.
+    #[test]
+    fn words_inside_a_heredoc_body_do_not_ask_for_accounts() {
+        let body = "<?php\n// password reset token\nnet login auth\nchown www passwd\n$s = str_replace('a', 'b', $s);\n";
+        let one = format!(
+            "cd /work/site/content/plugins/qp-auth && cat > /tmp/ed3.php <<'EOF'\n{body}EOF\nphp /tmp/ed3.php"
+        );
+        let two = format!(
+            "cd /work/site/content/plugins/qp-auth && cat > tests/test-pages.php <<'EOF'\n{body}EOF"
+        );
+        let mut g = gate();
+        for c in [&one, &two] {
+            let d = g.command(c, None);
+            assert!(d.allowed(), "{c}: {d:?}");
+        }
+        // The same words as real commands, outside any heredoc, still ask.
+        for c in [
+            "passwd admin",
+            "cd x && gh auth login",
+            "cat > /tmp/a <<'EOF'\nx\nEOF\npasswd admin",
+        ] {
+            let d = g.command(c, None);
+            assert!(
+                matches!(&d, Decision::Need(n) if n.target == ACCOUNTS),
+                "{c}: {d:?}"
+            );
+        }
+        // A fetch that sends data, outside the heredoc, still needs its grant.
+        let d = g.command(
+            "cat > /tmp/a <<'EOF'\nhello\nEOF\ncurl -X POST https://api.example.com/x",
+            None,
+        );
+        assert!(!d.allowed(), "{d:?}");
+        // The refusal names the part and why.
+        let d = g.command("cd x && passwd admin", None);
+        assert!(d.message().contains("passwd admin"), "{}", d.message());
     }
 
     /// Step 69 (and 64): the qp-auth step started `php -S 127.0.0.1:8765` in the project, then waited in the Inbox

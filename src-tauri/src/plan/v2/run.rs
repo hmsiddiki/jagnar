@@ -3520,11 +3520,15 @@ impl<'a> Runner<'a> {
                     grants::Decision::Wait(_) => "wait",
                     grants::Decision::Allow(_) => "allow",
                 };
+                let part = match &d {
+                    grants::Decision::Need(n) => n.part.clone(),
+                    _ => String::new(),
+                };
                 self.line(
                     Some(step.id),
                     "gate_refused",
-                    &format!("{what}: {}", d.message()),
-                    json!({"what": what, "refused": refused}),
+                    &format!("{}: {}", short_command(&what), d.message()),
+                    json!({"what": what, "refused": refused, "part": part}),
                 )?;
             }
             grants::ungate_session(id);
@@ -4275,3 +4279,14 @@ mod pieces_run_tests;
 #[cfg(test)]
 #[path = "lanes_run_tests.rs"]
 mod lanes_run_tests;
+
+/// A refused command for the timeline: its first line, bounded (a heredoc body is not repeated).
+fn short_command(what: &str) -> String {
+    let first = what.lines().next().unwrap_or("").trim();
+    let cut: String = first.chars().take(160).collect();
+    if cut.len() < first.len() || what.trim().lines().count() > 1 {
+        format!("{cut} ...")
+    } else {
+        cut
+    }
+}
