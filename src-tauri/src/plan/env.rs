@@ -690,6 +690,11 @@ impl RunEnv for CoreEnv<'_> {
             self.agents
                 .set_policy(&self.db, &started.id, policy.clone());
         }
+        // A read-only turn (the judge, a reviewer, the planner): nobody is there to answer its permission requests, so
+        // they are answered at once (lanes plan step 12).
+        if !req.ruled {
+            self.agents.set_reader(&self.db, &started.id, true);
+        }
         let mut end = TurnEnd {
             session_id: started.id.clone(),
             status: started.status.clone(),
@@ -793,6 +798,8 @@ impl RunEnv for CoreEnv<'_> {
         // The turn is over: the user answers this session's requests again (the next run turn sets the rules anew).
         if req.ruled {
             self.agents.set_policy(&self.db, &end.session_id, None);
+        } else {
+            self.agents.set_reader(&self.db, &end.session_id, false);
         }
         Ok(end)
     }

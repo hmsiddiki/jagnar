@@ -280,6 +280,45 @@ pub fn own_read_only(tool: &str) -> bool {
     )
 }
 
+/// Sessions a plan run asks to read only (its judge, reviewers and planner): nobody is there to answer their
+/// permission requests, so each one is answered at once (lanes plan step 12: the judge's `screen_look` sat waiting
+/// for an answer, and the run with it, for over ten minutes).
+type Readers = Arc<Mutex<HashSet<String>>>;
+
+/// A run's read-only session's answer to a permission request (None: not such a session): Jagnar's own read-only
+/// tools and a look at the screen go ahead, anything else is refused with why, never left waiting.
+fn by_reader(
+    readers: &Readers,
+    session_id: &str,
+    request_id: &str,
+    request: &Value,
+) -> Option<(String, String)> {
+    if !readers
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(session_id)
+    {
+        return None;
+    }
+    let tool = request["tool_name"].as_str().unwrap_or("");
+    let allow = own_read_only(tool) || tool == "mcp__jagnar__screen_look";
+    let line = if allow {
+        allow_line(request_id, &request["input"])
+    } else {
+        deny_line(
+            request_id,
+            &format!(
+                "This session only reads for the plan run: {tool} is not available here and nobody is there to \
+                 allow it. Answer from what you can read."
+            ),
+        )
+    };
+    let note = json!({"type": "jagnar_permission", "request_id": request_id, "allow": allow, "auto": true,
+                      "by": "read-only run session"})
+    .to_string();
+    Some((line, note))
+}
+
 /// Whether a permission request is covered by an earlier "allow without asking". Risky commands always ask.
 fn granted(grants: &Grants, session_id: &str, request: &Value) -> bool {
     let tool = request["tool_name"].as_str().unwrap_or("");
@@ -607,6 +646,8 @@ pub struct Agents {
     /// Sessions a plan run's turn follows right now: idle to the chat, but the turn may still wait for them (the
     /// agent's background command), so the idle closing leaves them alone (F28, Windows b8 2026-12-10).
     held: Arc<Mutex<HashSet<String>>>,
+    /// A plan run's read-only sessions: their permission requests are answered at once (`by_reader`).
+    readers: Readers,
 }
 
 /// Called with a session's id and, in the middle of a turn, the model call's line (None: the turn ended).
@@ -2546,6 +2587,7 @@ impl Agents {
         let map = self.map.clone();
         let grants = self.grants.clone();
         let policies = self.policies.clone();
+        let readers = self.readers.clone();
         let refused = self.refused.clone();
         let watchers = self.watchers.clone();
         let thread_db = db.clone();
@@ -2683,6 +2725,10 @@ impl Agents {
                                 by_policy(&policies, &refused, &session_id, rid, &msg["request"])
                             {
                                 // A plan run's session: its run rules answer at once, nobody is asked (24y).
+                                ruled = Some(answer);
+                            } else if let Some(answer) =
+                                by_reader(&readers, &session_id, rid, &msg["request"])
+                            {
                                 ruled = Some(answer);
                             } else {
                                 pending
@@ -3025,6 +3071,42 @@ impl Agents {
                 None => p.remove(session_id),
             };
         }
+        self.answer_waiting(db, session_id, |rid, request| {
+            by_policy_with(
+                &self.policies,
+                &self.refused,
+                session_id,
+                rid,
+                request,
+                false,
+            )
+        });
+    }
+
+    /// Marks a plan run's read-only session (its judge, a reviewer, the planner): its permission requests are
+    /// answered at once from now on (`by_reader`), also the ones already waiting. `on` false: asked as before.
+    pub fn set_reader(&self, db: &Db, session_id: &str, on: bool) {
+        {
+            let mut r = self.readers.lock().unwrap_or_else(|e| e.into_inner());
+            if on {
+                r.insert(session_id.to_string());
+            } else {
+                r.remove(session_id);
+            }
+        }
+        self.answer_waiting(db, session_id, |rid, request| {
+            by_reader(&self.readers, session_id, rid, request)
+        });
+    }
+
+    /// Answers a session's waiting permission requests with `answer` (the line to send and the note to keep), in
+    /// order, until it has no answer for one.
+    fn answer_waiting(
+        &self,
+        db: &Db,
+        session_id: &str,
+        answer: impl Fn(&str, &Value) -> Option<(String, String)>,
+    ) {
         let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
         let Some(running) = map.get_mut(session_id) else {
             return;
@@ -3037,14 +3119,7 @@ impl Agents {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         for (rid, request) in waiting {
-            let Some((line, note)) = by_policy_with(
-                &self.policies,
-                &self.refused,
-                session_id,
-                &rid,
-                &request,
-                false,
-            ) else {
+            let Some((line, note)) = answer(&rid, &request) else {
                 break;
             };
             if send_line(&mut running.stdin, &line).is_ok() {
@@ -3300,6 +3375,25 @@ mod tests {
             "s1",
             &json!({"tool_name": SCREEN_ACT_TOOL, "input": {"acts": []}})
         ));
+    }
+
+    #[test]
+    fn a_plan_runs_read_only_session_never_waits_for_an_answer() {
+        // Lanes plan step 12 (Zorin, screen plan): the judge's screen_look asked for permission in its read-only
+        // session, nobody was there to answer, and the run waited on it for over ten minutes.
+        let readers: Readers = Default::default();
+        let ask = |tool: &str| json!({"tool_name": tool, "input": {}});
+        // Not a run's read-only session: asked as before.
+        assert!(by_reader(&readers, "j1", "r0", &ask("mcp__jagnar__screen_look")).is_none());
+        readers.lock().unwrap().insert("j1".into());
+        let (line, note) = by_reader(&readers, "j1", "r1", &ask("mcp__jagnar__screen_look")).unwrap();
+        assert!(line.contains("\"allow\"") && line.contains("\"r1\"") && note.contains("read-only"));
+        let (line, _) = by_reader(&readers, "j1", "r2", &ask("mcp__jagnar__find_symbol")).unwrap();
+        assert!(line.contains("\"allow\""));
+        for tool in [SCREEN_ACT_TOOL, "Bash", "Write", "mcp__jagnar__memory_suggest"] {
+            let (line, _) = by_reader(&readers, "j1", "r3", &ask(tool)).unwrap();
+            assert!(line.contains("\"deny\"") && line.contains("only reads"), "{tool}");
+        }
     }
 
     #[test]
