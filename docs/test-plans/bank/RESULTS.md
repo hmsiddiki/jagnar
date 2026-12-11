@@ -24,6 +24,7 @@
 | Windows | b7 php-guestbook | 3/3 done | $2.09 | form offered "Use the one found in config.php" for both the DB and admin passwords; run on copy DB bank_guestbook_jagnar_copy |
 | Windows | b8 qp-auth (steps 1-2, new build 660ef85) | 0 done, ended at once | $0 | step 1 was `[!]` in the owner's plan; cleared with the status dot after the import, but the run kept the imported "set aside" row and every step waited (F27); the form asked 26 items for steps 5 and 12 in a steps 1-2 run (F26); the owner's test admin login and SMS keys were copied in from the qpfixbase project (the bank's copy is a separate project) |
 | Windows | b8 qp-auth (steps 1-2, F27 build) | Try again opened step 1 (F27 proven); step 1 ready in 3 min, then set aside as a failed session | $0.18 | the agent's CLI put a slow `find` over www in the background by itself; the turn waited for it after step_ready, and the master closed the "idle" agent 10 minutes later (F28); a Svelte derived_inert warning on Resume came from the return point reading its props after a wait (fixed e8c57e2) |
+| Windows | b8 qp-auth (steps 1-11, installed 0.1.91) | 4 done (1, 2, 4, 5), 9 waiting | $9.74 | step 5 sent back once by the judge (Enter in a settings field applied the SMS preset), fixed in the same session; the real test SMS was left for the owner; steps 3, 3a and 3b deadlocked silently (F37), so 6-11 waited; the run is kept on its copy until a build with the fix can resume it |
 
 ## Lanes baseline, 2026-12-11 (commit f919c34; numbers in LANES-MEASURE.md)
 
@@ -99,10 +100,10 @@
 - **F25 (fixed)**: the runner never had a test browser on any machine, so every page check and page proof failed
   with "no test browser here" (Windows b7: the judge set two proofs aside for it). The run now takes the machine's
   headless browser, started only at the first page check.
-- **F26 (proposal)**: the start form covers the whole plan even when the run is limited to some steps: b8 (steps 1-2)
+- **F26 (fixed, f662871; not driven live yet)**: the start form covers the whole plan even when the run is limited to some steps: b8 (steps 1-2)
   was asked 26 grants, logins and secrets for steps 5 and 12 (live site, OAuth, Twilio, Telegram, WhatsApp). Proposal:
   items only for steps outside the run's range are shown folded as "for later steps", need no answer to sign, and are
-  asked by the form of the first run that reaches them.
+  asked by the form of the first run that reaches them. Built as proposed; answered items are never asked again.
 - **F27 (fixed, 7dea833 + f55e0e1, proven live)**: a step the import took as set aside (`[!]` in the file) could not be
   retried: no held record, so no "Try again", and the status dot only wrote the file, which a v2 plan treats as a view
   (b8: 0 done, 13 waiting). Now on a v2 plan the dot only shows the status, and a step the run's rows have set aside
@@ -138,3 +139,11 @@
   proof, some the same as checks that passed (`python3 -m py_compile invoice.py`).
 - **F35 (plan fixed)**: b2's step 1 check "Total: 42.50" fails after step 2 adds the sign, so merge risk is high; the judge
   logged it as drift. The bank plan should say step 2 updates step 1's check.
+- **F36 (fixed, 609ab50)**: in a fresh project the Plan view opened `content/plugins/imagecrush/PLAN.md`, a plugin's notes
+  file with no numbered steps, instead of the real plan (Windows b8 on installed 0.1.91). Now a file without steps is
+  picked only when no plan has steps.
+- **F37 (fixed, 3d0d62b)**: the import made lettered steps (3a, 3b) sub-steps of 3; the runner never works a parent
+  until its sub-steps are done, and 3a needs 3, so 3, 3a and 3b waited on each other with no line at all for step 3
+  (Windows b8, installed 0.1.91: 4 done, 9 waiting). A parent would also have been marked done from its checks alone,
+  its own work never given to an agent. Now a lettered step in a file is a step of its own, worked in plan order, and
+  a parent that its sub-steps need is worked first (for plans imported before the fix).
