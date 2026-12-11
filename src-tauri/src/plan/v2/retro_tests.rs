@@ -1100,3 +1100,101 @@ fn the_prompt_asks_the_model_to_label_every_item() {
         assert!(SYSTEM.contains(word), "{word}");
     }
 }
+
+/// A retro answer with one project follow-up on the run's own timeline line.
+fn followup_answer(w: &World) -> String {
+    let l = timeline_line(w);
+    format!(
+        r#"{{"project": [{{"kind": "followup", "text": "Saving an empty settings form does nothing", "why": "seen while testing", "evidence": [{l}]}}]}}"#
+    )
+}
+
+/// A project folder in the world's temp folder, with a copy of it made for run "r1" (timeline names the copy).
+fn copy_run(w: &World) -> (PathBuf, crate::copy_first::CopyState) {
+    let real = w.root().join("site");
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::write(real.join("a.php"), "<?php // a\n").unwrap();
+    std::fs::write(real.join(TASKLIST), "# Tasks\n\nold\n").unwrap();
+    let id = format!("c{}", uuid::Uuid::new_v4().simple());
+    let st = crate::copy_first::make(&real, &id, &[]).unwrap();
+    w.line("r1", None, "runner", "copy_first", "a copy", json!({"copy": id}));
+    (real, st)
+}
+
+fn retro_in(w: &World, real: &Path) -> Retro {
+    let answer = followup_answer(w);
+    super::run(
+        &w.db,
+        &w.db,
+        w.plan,
+        "r1",
+        real,
+        &real.join(TASKLIST),
+        Some(&answer),
+        "test-model",
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_copy_run_writes_its_followups_into_the_copy_and_the_project_stays_as_it_is() {
+    let w = world();
+    let (real, st) = copy_run(&w);
+    crate::copy_first::finish(&st.run_id, false).unwrap();
+    let r = retro_in(&w, &real);
+    let copy = PathBuf::from(&st.copy);
+    let in_copy = std::fs::read_to_string(copy.join(TASKLIST)).unwrap();
+    assert!(
+        in_copy.contains("Saving an empty settings form does nothing") && in_copy.contains("old"),
+        "{in_copy}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(real.join(TASKLIST)).unwrap(),
+        "# Tasks\n\nold\n",
+        "the project's tasklist is untouched"
+    );
+    assert!(r.tasklist.contains("in the run's copy"), "{}", r.tasklist);
+    assert!(
+        w.events(RETRO_EVENT)[0].reason.contains("in the run's copy"),
+        "the timeline line says where it wrote"
+    );
+
+    // Apply brings the changed tasklist over.
+    crate::copy_first::apply(&st.run_id).unwrap();
+    let applied = std::fs::read_to_string(real.join(TASKLIST)).unwrap();
+    assert!(applied.contains("Saving an empty settings form does nothing"), "{applied}");
+}
+
+#[test]
+fn a_copy_that_gained_the_tasklist_brings_the_new_file_over_with_apply() {
+    let w = world();
+    let real = w.root().join("site");
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::write(real.join("a.php"), "a\n").unwrap();
+    let id = format!("c{}", uuid::Uuid::new_v4().simple());
+    let st = crate::copy_first::make(&real, &id, &[]).unwrap();
+    w.line("r1", None, "runner", "copy_first", "a copy", json!({"copy": id}));
+    crate::copy_first::finish(&id, false).unwrap();
+    retro_in(&w, &real);
+    assert!(!real.join(TASKLIST).exists(), "the project has no tasklist yet");
+    assert!(Path::new(&st.copy).join(TASKLIST).is_file());
+    crate::copy_first::apply(&id).unwrap();
+    let text = std::fs::read_to_string(real.join(TASKLIST)).unwrap();
+    assert!(text.contains("Saving an empty settings form does nothing"), "{text}");
+}
+
+#[test]
+fn a_run_without_a_copy_or_with_its_copy_applied_writes_to_the_project() {
+    let w = world();
+    let r = retro_in(&w, w.root());
+    let text = std::fs::read_to_string(w.tasklist()).unwrap();
+    assert!(text.contains("Saving an empty settings form does nothing"), "{text}");
+    assert!(!r.tasklist.contains("copy"), "{}", r.tasklist);
+
+    let w = world();
+    let (real, st) = copy_run(&w);
+    crate::copy_first::finish(&st.run_id, true).unwrap();
+    retro_in(&w, &real);
+    let text = std::fs::read_to_string(real.join(TASKLIST)).unwrap();
+    assert!(text.contains("Saving an empty settings form does nothing"), "{text}");
+}

@@ -969,6 +969,32 @@ pub fn write_followups(
     said
 }
 
+/// Where the follow-ups are written: the same file inside the run's copy while that copy still holds the run's work
+/// (not applied, not thrown away, not gone), else `tasklist` in the project. The bool says it is the copy.
+fn tasklist_target(
+    db: &Db,
+    run_id: &str,
+    root: &Path,
+    tasklist: &Path,
+) -> Res<(PathBuf, bool)> {
+    let open = report::copy_id(db, run_id)?
+        .and_then(|id| crate::copy_first::load(&id))
+        .filter(|s| {
+            matches!(s.status.as_str(), "working" | "kept")
+                && Path::new(&s.copy).join(crate::copy_first::MARKER).is_file()
+        });
+    Ok(match open {
+        Some(s) => {
+            let rel = tasklist
+                .strip_prefix(root)
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|_| PathBuf::from(TASKLIST));
+            (Path::new(&s.copy).join(rel), true)
+        }
+        None => (tasklist.to_path_buf(), false),
+    })
+}
+
 // --- the retro ---------------------------------------------------------------------------------------------------
 
 /// The retro of an ended run, with the model's answer as it came (None: no model answered; `by` says who answered,
@@ -1015,7 +1041,13 @@ pub fn run(
         None => format!("no model read the timeline ({by}); only what the code proves was kept"),
     };
     let plan = db::plan_get(db, plan_id).map_err(e)?;
-    let tasklist_said = write_followups(tasklist, &project, run_id, &plan.title);
+    // A run that worked on a copy still holding its work: the follow-ups go into the copy's tasklist, so Apply brings
+    // them over and the owner's folder stays as it is until then.
+    let (target, in_copy) = tasklist_target(db, run_id, root, tasklist).map_err(e)?;
+    let mut tasklist_said = write_followups(&target, &project, run_id, &plan.title);
+    if in_copy && tasklist_said.starts_with("written to ") {
+        tasklist_said.push_str(" (in the run's copy; Apply the copy brings it into the project)");
+    }
     if project.iter().any(|p| p.kind == "plan_change") {
         for p in change::sync(db, inbox, plan_id, Some(run_id)).map_err(e)? {
             db::timeline_add(
