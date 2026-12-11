@@ -682,11 +682,18 @@ impl Master {
             // as it asks for the form), then its answer taken: changes are held until the owner agrees in the chat.
             "plan_run_start_form_chat_prompt" => {
                 let (plan_id, known) = self.start_form_plan(&pid, &s(args, "file"))?;
+                // What the owner typed in the form and has not signed yet (a secret's value is never in it).
+                let draft: Vec<crate::plan::v2::startform::Answer> = match args.get("draft") {
+                    Some(d) if !d.is_null() => serde_json::from_value(d.clone())
+                        .map_err(|e| format!("The form's answers could not be read: {e}"))?,
+                    _ => Vec::new(),
+                };
                 to(crate::plan::v2::startform::chat_prompt(
                     &self.db,
                     plan_id,
                     &known,
                     &s(args, "said"),
+                    &draft,
                 ))
             }
             "plan_run_start_form_chat" => {

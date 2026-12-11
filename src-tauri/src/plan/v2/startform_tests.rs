@@ -1099,7 +1099,7 @@ fn a_change_from_the_chat_shows_in_the_form_only_after_the_owners_yes() {
         })
         .collect();
     sign(&w.db, w.plan, &answers, &put).unwrap();
-    assert!(chat_prompt(&w.db, w.plan, &known(&w), "one more thing").is_err());
+    assert!(chat_prompt(&w.db, w.plan, &known(&w), "one more thing", &[]).is_err());
 }
 
 /// A no drops the held changes; changed answers (the picked one, the file that holds a value) show after a yes; an
@@ -1798,4 +1798,31 @@ fn a_check_the_owner_agreed_to_in_the_chat_is_picked() {
     let f = chat(&iv(&w), w.plan, &known(&w), "Yes, add it.").unwrap();
     let c = item(&f, "check", "2.txt");
     assert_eq!(c.body["picked"], json!("yes"), "{:#?}", c.body);
+}
+
+/// Bug seen live: answers typed in the window and not signed yet reach the chat's plan agent, a choice with its words,
+/// a secret only as entered, never with its value.
+#[test]
+fn the_chat_prompt_shows_unsigned_choice_answers_and_never_a_secrets_value() {
+    let w = world();
+    plan(&w);
+    planner(&w, Some(ANSWER));
+    let f = propose(&iv(&w), w.plan, &known(&w)).unwrap();
+    let secret = f.items.iter().find(|i| i.kind == "secret").unwrap().clone();
+    let none = chat_prompt(&w.db, w.plan, &known(&w), "what is left?", &[]).unwrap();
+    assert!(!none.contains("Owner's answer"), "{none}");
+
+    let mut draft = vec![given(&secret, &[("DB_PASSWORD", "hunter2-top-secret")])];
+    let p = chat_prompt(&w.db, w.plan, &known(&w), "what is left?", &draft).unwrap();
+    assert!(p.contains("entered in the form, not signed yet (value not shown)"), "{p}");
+    assert!(!p.contains("hunter2-top-secret"), "{p}");
+
+    let w2 = world();
+    step(&w2, "2", "Totals", "Print the totals with the currency sign.");
+    planner(&w2, Some(CHOICE_ANSWER));
+    let f2 = propose(&iv(&w2), w2.plan, &known(&w2)).unwrap();
+    let q = item(&f2, "choice", "currency sign").clone();
+    draft = vec![given(&q, &[("answer", "Tk")])];
+    let p = chat_prompt(&w2.db, w2.plan, &known(&w2), "what is left?", &draft).unwrap();
+    assert!(p.contains("answered in the form, not signed yet: Tk"), "{p}");
 }

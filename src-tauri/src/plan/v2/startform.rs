@@ -1202,6 +1202,23 @@ fn item_line(i: &Item) -> String {
     s
 }
 
+/// What the owner has typed or picked in the window for an item but not signed yet, as the chat's plan agent reads it.
+/// Only a choice's own words are shown; a login's or secret's value is never shown, only that it was entered.
+fn draft_words(i: &Item, a: &Answer) -> Option<String> {
+    let w = match (i.kind.as_str(), a.answer.as_str()) {
+        ("choice", "given") => match chosen_answer(&Some(a)) {
+            Some(t) => format!("answered in the form, not signed yet: {t}"),
+            None => "picked in the form to answer, no words typed yet".to_string(),
+        },
+        ("login" | "secret", "given") => "entered in the form, not signed yet (value not shown)".to_string(),
+        (_, "skip") => "skipped in the form, not signed yet".to_string(),
+        (_, "yes") => "answered yes in the form, not signed yet".to_string(),
+        (_, "no") => "answered no in the form, not signed yet".to_string(),
+        _ => return None,
+    };
+    Some(w)
+}
+
 /// The form the chat talks about: proposed and not signed.
 fn open_form(db: &Db, plan_id: i64) -> Result<Form, String> {
     match form(db, plan_id).map_err(e)? {
@@ -1214,8 +1231,15 @@ fn open_form(db: &Db, plan_id: i64) -> Result<Form, String> {
 }
 
 /// The plan agent's question in the start form's chat: the plan, the form with its item ids, the chat so far, the
-/// changes that wait for the owner's yes and the owner's new message.
-pub fn chat_prompt(db: &Db, plan_id: i64, known: &Known, said: &str) -> Result<String, String> {
+/// changes that wait for the owner's yes and the owner's new message. `draft` is what the owner has typed or picked in
+/// the window and not signed yet (the window sends a secret's answer without its value; a value is never shown here).
+pub fn chat_prompt(
+    db: &Db,
+    plan_id: i64,
+    known: &Known,
+    said: &str,
+    draft: &[Answer],
+) -> Result<String, String> {
     let f = open_form(db, plan_id)?;
     let said = said.trim();
     if said.is_empty() {
@@ -1227,7 +1251,13 @@ pub fn chat_prompt(db: &Db, plan_id: i64, known: &Known, said: &str) -> Result<S
         lines.push("The start form now: no items.".into());
     } else {
         lines.push("The start form now:".into());
-        lines.extend(f.items.iter().map(item_line));
+        lines.extend(f.items.iter().map(|i| {
+            let mut l = item_line(i);
+            if let Some(w) = draft.iter().find(|a| a.id == i.id).and_then(|a| draft_words(i, a)) {
+                l.push_str(&format!(". Owner's answer: {w}"));
+            }
+            l
+        }));
     }
     lines.push(String::new());
     if f.chat.is_empty() {
@@ -1686,7 +1716,7 @@ pub fn chat_take(
 
 /// The start form's chat through the plan agent (read-only), as the window does it with `chat_prompt` + `chat_take`.
 pub fn chat(iv: &Interviewer, plan_id: i64, known: &Known, said: &str) -> Result<Form, String> {
-    let p = chat_prompt(iv.db, plan_id, known, said)?;
+    let p = chat_prompt(iv.db, plan_id, known, said, &[])?;
     let answer =
         interview::ask_plan_agent(iv, "", "Plan: the start form's chat", &p).map_err(|err| {
             format!("The plan agent did not answer ({err}); nothing in the form changed.")

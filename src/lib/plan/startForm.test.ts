@@ -15,6 +15,7 @@ import {
   signedLine,
   stepsWithoutCheck,
   toAnswers,
+  toChatDraft,
   withChoice,
   withValue,
   type StartForm,
@@ -242,6 +243,19 @@ describe("a plain owner choice (bank F4)", () => {
     expect(missing(f(), d)).toEqual([]);
     expect(toAnswers(f(), d)).toEqual([{ id: 7, answer: "given", values: { answer: "৳" } }]);
     expect(missing(f(), withChoice(emptyDraft(), 7, "skip"))).toEqual([]);
+  });
+
+  it("tells the chat the unsigned choice words but never a secret's value", () => {
+    const secret: StartItem = { ...choice(), id: 8, kind: "secret", secrets: ["TOKEN"], words: "A token" };
+    const form = { ...f(), items: [...f().items, secret] };
+    let d = withValue(withChoice(emptyDraft(), 7, "given"), 7, "answer", "Tk");
+    d = withValue(withChoice(d, 8, "given"), 8, "TOKEN", "s3cret-value");
+    const sent = toChatDraft(form, d);
+    expect(sent).toEqual([
+      { id: 7, answer: "given", values: { answer: "Tk" } },
+      { id: 8, answer: "given", values: {} },
+    ]);
+    expect(JSON.stringify(sent)).not.toContain("s3cret-value");
   });
 
   it("says the answer in the signed line, not as a given secret", () => {

@@ -180,6 +180,15 @@ export function toAnswers(form: StartForm, draft: Draft): StartAnswer[] {
   });
 }
 
+/** What the owner has picked or typed and not signed yet, for the form's chat: a choice's typed words, but a login's or
+ * secret's value never (only that it was given). */
+export function toChatDraft(form: StartForm, draft: Draft): StartAnswer[] {
+  return toAnswers(form, draft).map((a) => {
+    const kind = form.items.find((i) => i.id === a.id)?.kind;
+    return kind === "choice" ? a : { ...a, values: {} };
+  });
+}
+
 /** "Allow all": every grant and check not answered yet gets yes (logins and secrets stay the owner's). */
 export function allowAll(form: StartForm, draft: Draft): Draft {
   const choices = { ...draft.choices };

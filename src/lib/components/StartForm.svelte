@@ -19,6 +19,7 @@
     signedLine,
     stepsWithoutCheck,
     toAnswers,
+    toChatDraft,
     valueNames,
     withChoice,
     withValue,
@@ -126,12 +127,13 @@
     const words = said.trim();
     if (!form || !words) return;
     const key = keyOf(shown());
+    const unsigned = toChatDraft(form, draft);
     chattingOn = [...chattingOn, key];
     error = "";
     try {
       const r = await round(
         "Before the run: the start form's chat",
-        (at) => api.planRun.startFormChatPrompt(at.projectId, at.file, words),
+        (at) => api.planRun.startFormChatPrompt(at.projectId, at.file, words, unsigned),
         (at, text) => api.planRun.startFormChat(at.projectId, at.file, words, text),
       );
       if (!r.stillShown) return;
