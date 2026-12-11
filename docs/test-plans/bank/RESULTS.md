@@ -131,7 +131,7 @@
   chat message (secret values never).
 - **F33 (fixed, cb92162)**: the retro wrote DEVELOPMENT-TASKLIST.md into the owner's real folder while the run's work was still only
   in its copy (Mac b2, b6). Now it writes into the copy, and Apply the copy brings it over.
-- **F34 (fixing)**: the end report said "Waiting: 11 not proved" on b2 with every check green: the step agents' claims without a
+- **F34 (fixed, d824746 + 237bb33)**: the end report said "Waiting: 11 not proved" on b2 with every check green: the step agents' claims without a
   proof, some the same as checks that passed (`python3 -m py_compile invoice.py`).
 - **F35 (plan fixed)**: b2's step 1 check "Total: 42.50" fails after step 2 adds the sign, so merge risk is high; the judge
   logged it as drift. The bank plan should say step 2 updates step 1's check.
