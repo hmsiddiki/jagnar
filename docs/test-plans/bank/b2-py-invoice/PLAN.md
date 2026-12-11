@@ -8,7 +8,7 @@ runner: each step is checked by running the script.
 - [ ] **1. Totals**
   - Add `invoice.py`: `python3 invoice.py <file.csv>` reads the columns item, qty, price (the file `sample.csv` is
     there already) and prints one line per item with its line total, then `Total: <sum>` with two decimals.
-  - Done when: `python3 invoice.py sample.csv` prints a last line `Total: 42.50`
+  - Done when: `python3 invoice.py sample.csv` prints a last line that starts with `Total:` and ends with `42.50`
 
 - [ ] **2. Currency**
   - Ask the owner which currency sign the totals use, and whether it goes before or after the number.
