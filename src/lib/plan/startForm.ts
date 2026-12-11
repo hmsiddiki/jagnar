@@ -5,7 +5,7 @@
  * once to the core, which puts it in the credential store; nothing here keeps it.
  */
 
-export type StartKind = "grant" | "login" | "secret" | "check" | "never";
+export type StartKind = "grant" | "login" | "secret" | "choice" | "check" | "never";
 
 /** One item of the form, as the core sends it. */
 export interface StartItem {
@@ -84,11 +84,27 @@ export const SECTIONS: { kind: StartKind; title: string; hint: string }[] = [
   },
   { kind: "login", title: "Logins", hint: "Kept in this computer's credential store only; every step gets them." },
   { kind: "secret", title: "Secrets", hint: "Kept in this computer's credential store only; every step gets them." },
+  {
+    kind: "choice",
+    title: "Your choices",
+    hint: "Plain questions only you can settle. Your answer goes to every step as your final word; it is not a secret.",
+  },
   { kind: "check", title: "Checks", hint: "A step had no check the runner can run; this is the one proposed." },
   { kind: "never", title: "Never during a run", hint: "No answer can open these; the step leaves them to you." },
 ];
 
 /** Whether the owner answers the item (a "never" item is only shown). */
+/** The names a "given" answer needs a typed value for: a choice has one text, "answer"; a secret, its names. */
+export function valueNames(item: StartItem): string[] {
+  return item.kind === "choice" ? ["answer"] : item.secrets;
+}
+
+/** The answers a choice offers as quick picks (its options), or none. */
+export function optionsOf(item: StartItem): string[] {
+  const o = item.body?.options;
+  return Array.isArray(o) ? o.filter((x): x is string => typeof x === "string" && x !== "") : [];
+}
+
 export function askable(item: StartItem): boolean {
   return item.kind !== "never";
 }
@@ -106,6 +122,11 @@ export function choicesFor(kind: StartKind, foundIn = ""): [Choice, string][] {
       return [
         ["yes", "Use this check"],
         ["no", "No"],
+      ];
+    case "choice":
+      return [
+        ["given", "Answer it"],
+        ["skip", "Leave it to the steps"],
       ];
     case "login":
     case "secret":
@@ -137,7 +158,7 @@ export function missing(form: StartForm, draft: Draft): string[] {
       continue;
     }
     if (choice === "given") {
-      const empty = item.secrets.filter((n) => !draft.values[item.id]?.[n]);
+      const empty = valueNames(item).filter((n) => !draft.values[item.id]?.[n]?.trim());
       if (empty.length) out.push(`"${item.words}": enter ${empty.join(" and ")}`);
     }
   }
@@ -151,7 +172,7 @@ export function toAnswers(form: StartForm, draft: Draft): StartAnswer[] {
     if (!answer) return [];
     const values: Record<string, string> = {};
     if (answer === "given")
-      for (const n of item.secrets) {
+      for (const n of valueNames(item)) {
         const v = draft.values[item.id]?.[n];
         if (v) values[n] = v;
       }
@@ -199,12 +220,11 @@ export function signedLine(form: StartForm): string {
         .map((i) => i.words)
         .join("; ")}`,
     );
-  if (by("given").length)
-    parts.push(
-      `given: ${by("given")
-        .flatMap((i) => i.secrets)
-        .join(", ")}`,
-    );
+  const keys = by("given").filter((i) => i.kind !== "choice");
+  if (keys.length) parts.push(`given: ${keys.flatMap((i) => i.secrets).join(", ")}`);
+  const answers = by("given").filter((i) => i.kind === "choice");
+  if (answers.length)
+    parts.push(`answered: ${answers.map((i) => `${i.words} ${String(i.body?.answered ?? "")}`.trim()).join("; ")}`);
   if (by("skip").length)
     parts.push(
       `done without: ${by("skip")

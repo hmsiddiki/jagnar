@@ -14,10 +14,12 @@
     emptyDraft,
     heldLine,
     missing,
+    optionsOf,
     sections,
     signedLine,
     stepsWithoutCheck,
     toAnswers,
+    valueNames,
     withChoice,
     withValue,
     type Draft,
@@ -49,6 +51,8 @@
   let busy = $derived(busyOn.includes(keyOf({ projectId: project.id, file })));
   let error = $state("");
   /** The owner's message in the form's chat, and whether the plan agent is answering it. */
+  /** The password boxes the owner has chosen to show, by item and name. */
+  let revealed = $state<Record<string, boolean>>({});
   let said = $state("");
   let chatting = $derived(chattingOn.includes(keyOf({ projectId: project.id, file })));
   let left = $derived(form ? missing(form, draft) : []);
@@ -152,6 +156,7 @@
       if (!samePlan(at, shown())) return;
       form = signed;
       // The typed values are gone from the window once the core has them.
+      revealed = {};
       draft = emptyDraft();
       onsigned?.();
     } catch (e) {
@@ -200,17 +205,49 @@
                 </div>
               {/if}
               {#if draft.choices[it.id] === "given"}
-                {#each it.secrets as name (name)}
+                {#if it.kind === "choice"}
+                  {#if optionsOf(it).length}
+                    <div class="choices options">
+                      {#each optionsOf(it) as option (option)}
+                        <button
+                          type="button"
+                          class:on={draft.values[it.id]?.answer === option}
+                          onclick={() => (draft = withValue(draft, it.id, "answer", option))}>{option}</button
+                        >
+                      {/each}
+                    </div>
+                  {/if}
                   <label class="secret">
-                    <span>{name}</span>
+                    <span>Your answer</span>
                     <input
-                      type="password"
+                      type="text"
                       autocomplete="off"
-                      value={draft.values[it.id]?.[name] ?? ""}
-                      oninput={(e) => (draft = withValue(draft, it.id, name, e.currentTarget.value))}
+                      value={draft.values[it.id]?.answer ?? ""}
+                      oninput={(e) => (draft = withValue(draft, it.id, "answer", e.currentTarget.value))}
                     />
                   </label>
-                {/each}
+                {:else}
+                  {#each valueNames(it) as name (name)}
+                    <label class="secret">
+                      <span>{name}</span>
+                      <input
+                        type={revealed[`${it.id}:${name}`] ? "text" : "password"}
+                        autocomplete="off"
+                        value={draft.values[it.id]?.[name] ?? ""}
+                        oninput={(e) => (draft = withValue(draft, it.id, name, e.currentTarget.value))}
+                      />
+                      <button
+                        type="button"
+                        class="eye"
+                        aria-label={revealed[`${it.id}:${name}`] ? `Hide ${name}` : `Show ${name}`}
+                        aria-pressed={!!revealed[`${it.id}:${name}`]}
+                        title={revealed[`${it.id}:${name}`] ? "Hide" : "Show"}
+                        onclick={() => (revealed = { ...revealed, [`${it.id}:${name}`]: !revealed[`${it.id}:${name}`] })}
+                        >{revealed[`${it.id}:${name}`] ? "Hide" : "Show"}</button
+                      >
+                    </label>
+                  {/each}
+                {/if}
               {/if}
             </div>
           {/each}
@@ -307,6 +344,12 @@
     gap: var(--qx-space-2);
     align-items: center;
     margin-top: var(--qx-space-2);
+  }
+  .options button.on {
+    border-color: var(--qx-accent);
+  }
+  .eye {
+    padding: 0 var(--qx-space-2);
   }
   .actions {
     display: flex;

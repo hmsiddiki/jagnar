@@ -9,6 +9,7 @@ import {
   foundIn,
   heldLine,
   missing,
+  optionsOf,
   picked,
   sections,
   signedLine,
@@ -216,5 +217,41 @@ describe("the chat on the start form", () => {
 
     // A form loaded fresh shows the chat's picks as chosen.
     expect(afterChange(null, after, emptyDraft()).choices).toEqual({ 2: "no" });
+  });
+});
+
+describe("a plain owner choice (bank F4)", () => {
+  const choice = (): StartItem => ({
+    ...item(7, "choice", "Which currency sign do the totals print?"),
+    body: { options: ["$", "৳", 5] },
+  });
+  const f = (): StartForm => ({ ...form(), items: [choice()] });
+
+  it("offers an answer or leaving it to the steps, in its own section", () => {
+    expect(choicesFor("choice").map(([c]) => c)).toEqual(["given", "skip"]);
+    expect(sections(f()).map((s) => s.kind)).toEqual(["choice"]);
+    expect(optionsOf(choice())).toEqual(["$", "৳"]);
+  });
+
+  it("needs a typed answer, sends it as the answer text and never as a secret", () => {
+    let d = withChoice(emptyDraft(), 7, "given");
+    expect(missing(f(), d)).toEqual(['"Which currency sign do the totals print?": enter answer']);
+    d = withValue(d, 7, "answer", "   ");
+    expect(missing(f(), d)).toHaveLength(1);
+    d = withValue(d, 7, "answer", "৳");
+    expect(missing(f(), d)).toEqual([]);
+    expect(toAnswers(f(), d)).toEqual([{ id: 7, answer: "given", values: { answer: "৳" } }]);
+    expect(missing(f(), withChoice(emptyDraft(), 7, "skip"))).toEqual([]);
+  });
+
+  it("says the answer in the signed line, not as a given secret", () => {
+    const signed: StartForm = {
+      ...f(),
+      status: "signed",
+      items: [{ ...choice(), answer: "given", body: { answered: "৳" } }],
+    };
+    const line = signedLine(signed);
+    expect(line).toContain("answered: Which currency sign do the totals print? ৳");
+    expect(line).not.toContain("given:");
   });
 });

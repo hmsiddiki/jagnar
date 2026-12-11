@@ -60,7 +60,7 @@ pub const ANSWERED_BEFORE_EVENT: &str = "start_form_answered_before";
 pub const WAITS_EVENT: &str = "run_waits_for_start_form";
 
 /// The kinds of item in the form. `never` is shown, never asked: no grant can open it during a run.
-pub const KINDS: &[&str] = &["grant", "login", "secret", "check", "never"];
+pub const KINDS: &[&str] = &["grant", "login", "secret", "choice", "check", "never"];
 
 /// The plan agent's role when it proposes the start form (tests find its question by these words).
 pub const SYSTEM: &str = "You are the plan agent. Before an unattended run of a plan, read its brief and every open \
@@ -68,7 +68,9 @@ step below (and the files they will change, read-only; change nothing) and propo
 owner, so the owner answers one start form once and is never asked again during the run. Propose: grants for what the \
 steps must do beyond the project folder (a path outside the project, a host they write to or deploy to, a service they \
 restart, a database they change, a program outside the project they run), each as a target and an action; logins and \
-secrets the steps cannot run without; and one real check for each step listed as having no check the runner can run. \
+secrets the steps cannot run without (a secret is only a credential, token or key, never a plain choice); choices, \
+each a plain question only the owner can settle that is not secret (which currency sign to print, which date format, \
+which name to use), with the options when there are a few; and one real check for each step listed as having no check the runner can run. \
 Not a grant (always allowed): reading anything, writing inside the project, the project's own tests, builds and \
 scripts, read-only checks to hosts the plan names, starting a test server inside the project on a free port \
 and stopping it, stopping any process the run started itself (the run works on its own copy of the project and \
@@ -83,7 +85,9 @@ database | repo | container | process | package | program\", \"target\": \"<the 
 \"why\": \"...\"}], \"logins\": [{\"name\": \"<an environment name, for example SHOP_ADMIN>\", \"site\": \"<where it \
 signs in>\", \"what\": \"<what it is, in plain words>\", \"steps\": [\"<step number>\"], \"why\": \"...\", \"found_in\": \"<the project file that already holds it, or empty>\"}], \"secrets\": \
 [{\"name\": \"<ENV_NAME>\", \"what\": \"<what it is, in plain words>\", \"example\": \"<an example, never a real value>\", \
-\"steps\": [\"<step number>\"], \"why\": \"...\", \"found_in\": \"<the project file that already holds it, or empty>\"}], \"checks\": [{\"step\": \"<step number>\", \"check\": \"<one Done when \
+\"steps\": [\"<step number>\"], \"why\": \"...\", \"found_in\": \"<the project file that already holds it, or empty>\"}], \"choices\": [{\"question\": \"<the plain \
+question for the owner>\", \"options\": [\"<an offered answer>\"], \"steps\": [\"<step number>\"], \"why\": \"...\"}], \
+\"checks\": [{\"step\": \"<step number>\", \"check\": \"<one Done when \
 line: a command in backticks (a test command with at least <n> tests), GET <url> contains \\\"<text>\\\", or file \
 `<path>` exists>\", \"why\": \"...\"}]}, with empty lists when nothing is needed.";
 
@@ -971,6 +975,42 @@ fn proposals(t: &mut Taking, raw: &Value) -> Result<(), String> {
         );
     }
 
+    for q in raw["choices"].as_array().into_iter().flatten() {
+        let question = text(q, "question");
+        let what = format!("the question \"{question}\"");
+        if question.is_empty() {
+            t.not_taken(&what, "it has no question", q.clone())?;
+            continue;
+        }
+        let steps = match t.numbers(&list(q, "steps")) {
+            Ok(x) => x,
+            Err(p) => {
+                t.not_taken(&what, &p, q.clone())?;
+                continue;
+            }
+        };
+        let first = steps.first().cloned().unwrap_or_default();
+        let step_id = t.step(&first).map(|s| s.id);
+        let body = json!({
+            "key": format!("choice:{}", question.to_lowercase()),
+            "words": question,
+            "options": list(q, "options"),
+            "steps": steps,
+            "names": [],
+        });
+        add(
+            &mut t.out,
+            New {
+                kind: "choice",
+                step_id,
+                body,
+                why: text(q, "why"),
+                source: "planner",
+            },
+            &first,
+        );
+    }
+
     for c in raw["checks"].as_array().into_iter().flatten() {
         let number = text(c, "step");
         let words = text(c, "check");
@@ -1069,9 +1109,10 @@ message agrees to exactly those: agreed is yes or no only when the message clear
 and your reply asks again, plainly. Answer with JSON only: {\"reply\": \"<what you say to the owner>\", \"agreed\": \
 \"yes | no | unclear (about the changes that wait; none when nothing waits)\", \"changes\": [{\"op\": \"reword\", \
 \"id\": <item id>, \"words\": \"<the new words>\", \"why\": \"<the new why, or empty to keep it>\"}, {\"op\": \"drop\", \
-\"id\": <item id>}, {\"op\": \"add\", \"item\": \"grant | login | secret | check\", ...the fields the start form's \
+\"id\": <item id>}, {\"op\": \"add\", \"item\": \"grant | login | secret | choice | check\", ...the fields the start form's \
 proposal of that kind has (a grant: step, kind, target, host, action, why; a login: name, site, what, steps, why, \
-found_in; a secret: name, what, example, steps, why, found_in; a check: step, check, why, where check is one Done \
+found_in; a secret (a credential, token or key only): name, what, example, steps, why, found_in; a choice (a plain \
+question for the owner that is not secret): question, options, steps, why; a check: step, check, why, where check is one Done \
 when line: a command in backticks (a test command with at least <n> tests), GET <url> contains \\\"<text>\\\", or file \
 `<path>` exists)}, {\"op\": \"answers\", \
 \"id\": <item id>, \"pick\": \"<the answer the form picks for the owner: yes | no for a grant or check, given | skip | \
@@ -1131,6 +1172,10 @@ fn offered(kind: &str, found: &str) -> Vec<(&'static str, String)> {
             v.push(("skip", "Do without it".into()));
             v
         }
+        "choice" => vec![
+            ("given", "Answer it".into()),
+            ("skip", "Leave it to the steps".into()),
+        ],
         _ => Vec::new(),
     }
 }
@@ -1289,6 +1334,7 @@ fn check_change(f: &Form, root: &Path, c: &Value) -> Result<Value, String> {
                 ),
                 "login" => format!("{} {}", text(&c, "name"), text(&c, "site")),
                 "secret" => text(&c, "name"),
+                "choice" => text(&c, "question"),
                 "check" => format!("step {}: Done when {}", text(&c, "step"), text(&c, "check")),
                 _ => return Err(format!("add: \"{kind}\" is no kind of item the form has")),
             };
@@ -1643,9 +1689,16 @@ pub fn chat(iv: &Interviewer, plan_id: i64, known: &Known, said: &str) -> Result
 
 // --- signing ---------------------------------------------------------------------------------------------------------
 
+/// The text the owner gave for a choice (trimmed), when he gave one.
+fn chosen_answer(a: &Option<&Answer>) -> Option<String> {
+    a.and_then(|a| a.values.get("answer"))
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
 fn answer_words(kind: &str) -> &'static str {
     match kind {
-        "login" | "secret" => "given or skip",
+        "login" | "secret" | "choice" => "given or skip",
         _ => "yes or no",
     }
 }
@@ -1682,7 +1735,7 @@ pub fn sign(
             .map(|a| a.answer.trim().to_lowercase())
             .unwrap_or_default();
         let ok = match i.kind.as_str() {
-            "login" | "secret" => {
+            "login" | "secret" | "choice" => {
                 given == "given"
                     || given == "skip"
                     || (given == "found" && !item_found_in(i).is_empty())
@@ -1698,12 +1751,16 @@ pub fn sign(
             continue;
         }
         if given == "given" {
-            let empty: Vec<&String> = i
-                .secrets
+            let wanted: Vec<String> = if i.kind == "choice" {
+                vec!["answer".to_string()]
+            } else {
+                i.secrets.clone()
+            };
+            let empty: Vec<&String> = wanted
                 .iter()
                 .filter(|n| {
-                    a.and_then(|a| a.values.get(*n))
-                        .is_none_or(|v| v.is_empty())
+                    a.and_then(|a| a.values.get(n.as_str()))
+                        .is_none_or(|v| v.is_empty() || (i.kind == "choice" && v.trim().is_empty()))
                 })
                 .collect();
             if !empty.is_empty() {
@@ -1741,9 +1798,9 @@ pub fn sign(
         }
     }
 
-    let (mut granted, mut declined, mut given_names, mut skipped, mut checks, mut found) =
-        (vec![], vec![], vec![], vec![], vec![], vec![]);
-    for (i, given, _) in &chosen {
+    let (mut granted, mut declined, mut given_names, mut skipped, mut checks, mut found, mut answered) =
+        (vec![], vec![], vec![], vec![], vec![], vec![], vec![]);
+    for (i, given, a) in &chosen {
         let steps = if i.steps.is_empty() {
             String::new()
         } else {
@@ -1785,6 +1842,22 @@ pub fn sign(
                 checks.push(format!("check {}: {}", c.id, i.words));
             }
             ("check", _) => declined.push(i.words.clone()),
+            ("choice", "given") => {
+                let answer = chosen_answer(a).unwrap_or_default();
+                let mut body = i.body.clone();
+                body["answered"] = json!(answer);
+                update(db, i.id, &body, &i.why)?;
+                db::fact_add(
+                    db,
+                    plan_id,
+                    i.step_id,
+                    super::runjudge::OWNER_FACT,
+                    &format!("The owner answered in the start form: {}: {answer}", i.words),
+                    "",
+                )
+                .map_err(e)?;
+                answered.push(format!("{}: {answer}", i.words));
+            }
             (_, "found") => {
                 let file = item_found_in(i);
                 for n in &i.secrets {
@@ -1845,6 +1918,7 @@ pub fn sign(
         ("the project's own", &found),
         ("skipped", &skipped),
         ("checks added", &checks),
+        ("answered", &answered),
     ] {
         if !l.is_empty() {
             said.push(format!("{label}: {}", l.join(", ")));

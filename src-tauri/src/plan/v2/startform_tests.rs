@@ -1704,3 +1704,78 @@ fn a_decision_settled_in_the_start_form_chat_is_recorded_as_the_owners_word() {
     let (_, put) = store();
     sign(&w.db, w.plan, &[], &put).unwrap();
 }
+
+const CHOICE_ANSWER: &str = r#"```json
+{"grants": [], "logins": [], "secrets": [],
+"choices": [
+  {"question": "Which currency sign do the totals print?", "options": ["$", "৳"], "steps": ["2"], "why": "step 2 prints the totals"}
+],
+"checks": []}
+```"#;
+
+/// Bank F4: a plain owner choice (a currency sign) is its own kind of item, not a secret: the owner types or picks an
+/// answer, it is never kept in the credential store, and every step reads it as the owner's final word.
+#[test]
+fn a_plain_choice_is_asked_as_a_choice_and_handed_to_the_steps_as_the_owners_word() {
+    let w = world();
+    step(&w, "2", "Totals", "Print the totals with the currency sign.");
+    let asked = planner(&w, Some(CHOICE_ANSWER));
+    let f = propose(&iv(&w), w.plan, &known(&w)).unwrap();
+    let q = item(&f, "choice", "currency sign").clone();
+    assert_eq!(q.body["options"], json!(["$", "৳"]));
+    assert!(q.secrets.is_empty(), "{:#?}", q.secrets);
+    assert!(!f.items.iter().any(|i| i.kind == "secret"));
+    let prompt = asked.lock().unwrap()[0].clone();
+    assert!(prompt.contains("\"choices\""), "the plan agent is told the kind");
+    assert!(
+        SYSTEM.contains("never a plain choice"),
+        "the plan agent is told a secret is only a credential"
+    );
+
+    // A choice with no answer is not signed; an empty or blank answer is not an answer.
+    let (kept, put) = store();
+    assert!(sign(&w.db, w.plan, &[], &put).is_err());
+    assert!(sign(&w.db, w.plan, &[given(&q, &[("answer", "  ")])], &put).is_err());
+    assert!(db::facts(&w.db, w.plan).unwrap().is_empty());
+
+    let signed = sign(&w.db, w.plan, &[given(&q, &[("answer", "৳")])], &put).unwrap();
+    assert_eq!(signed.status, "signed");
+    assert!(kept.lock().unwrap().is_empty(), "a choice is never a secret");
+    let said: Vec<String> = db::facts(&w.db, w.plan)
+        .unwrap()
+        .into_iter()
+        .filter(|f| f.kind == super::super::runjudge::OWNER_FACT)
+        .map(|f| f.text)
+        .collect();
+    assert!(
+        said.iter()
+            .any(|t| t.contains("Which currency sign do the totals print?") && t.contains('৳')),
+        "{said:?}"
+    );
+    assert!(
+        !db::facts(&w.db, w.plan)
+            .unwrap()
+            .iter()
+            .any(|f| f.kind == "secret-ref"),
+        "no secret reference for a choice"
+    );
+    assert_eq!(item(&signed, "choice", "currency sign").answer, "given");
+    assert_eq!(
+        item(&signed, "choice", "currency sign").body["answered"],
+        json!("৳")
+    );
+}
+
+/// Leaving a choice to the steps signs with no fact for it.
+#[test]
+fn a_choice_left_to_the_steps_signs_without_an_answer() {
+    let w = world();
+    step(&w, "2", "Totals", "Print the totals with the currency sign.");
+    planner(&w, Some(CHOICE_ANSWER));
+    let f = propose(&iv(&w), w.plan, &known(&w)).unwrap();
+    let q = item(&f, "choice", "currency sign").clone();
+    let (_, put) = store();
+    sign(&w.db, w.plan, &[skip(&q)], &put).unwrap();
+    assert!(db::facts(&w.db, w.plan).unwrap().is_empty());
+}
+
