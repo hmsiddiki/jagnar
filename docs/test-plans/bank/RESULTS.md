@@ -34,6 +34,14 @@
 | Zorin | b1 node-shortlinks | 3/3 done, 6.3 min | $2.56 | Opus steps; same send-back as the Mac; plain session $0.29 |
 | Zorin | b3 rust-wordfreq | 2/2 done, 3.7 min | $4.28 | step 2's packet test runs failed twice on the stale build (F31); plain session $0.22 |
 
+## Live check of F4 F8 F15 F16 + retro split, 2026-12-11 (Mac test build from 10f8997)
+
+| Machine | Plan | Result | Cost | Notes |
+| --- | --- | --- | --- | --- |
+| Mac | b2 py-invoice | 3/3 done | $0.97 | F4: the currency question came as two plain choices (quick picks "Before the number" / "After the number"), answered "Tk" + before; every amount prints Tk. F15: a check agreed in the form chat came picked, signed without a click. Ran beside b6 (F8). |
+| Mac | b6 node-weather | 3/3 done | $1.12 | Started while b2 ran (F8: Run not greyed, each project shows its own run, footer "2 working"). Secret box Show/Hide works; WEATHER_KEY offered as "use the one found in .env". One real post to the fake webhook. |
+| Mac | F16 (wait faked in the test DB) | passed | | at the reset the master sent "Your usage limit has reset. Go on where you stopped." once into the same chat and the chat answered (shown live); owner typing during a wait ended it ("why: owner"). Not seen: the waiting note + Cancel button (the line was put in by hand, not pushed live); no real limit hit. |
+
 ## Findings
 
 - **F1 (fixed, d10c19f)**: the start form saved one project's prepared form into another project when the owner
@@ -118,3 +126,12 @@
   longer linked; the copy gets a copy-on-write clone where the disk offers one (APFS, btrfs, XFS), else builds
   from scratch, and a `CARGO_TARGET_DIR` set for all projects is pointed at the copy's own folder for its run.
   Dependency folders (`node_modules`, `vendor`, `.venv`, `venv`, `Pods`) stay linked.
+- **F32 (fixed, ad4c0f7)**: the form chat did not see answers typed in the form but not signed yet; it told the owner twice the
+  currency questions were "still yours to answer" while both were filled in (Mac b2). Now the unsigned answers go with each
+  chat message (secret values never).
+- **F33 (fixed, cb92162)**: the retro wrote DEVELOPMENT-TASKLIST.md into the owner's real folder while the run's work was still only
+  in its copy (Mac b2, b6). Now it writes into the copy, and Apply the copy brings it over.
+- **F34 (fixing)**: the end report said "Waiting: 11 not proved" on b2 with every check green: the step agents' claims without a
+  proof, some the same as checks that passed (`python3 -m py_compile invoice.py`).
+- **F35 (plan, not Jagnar)**: b2's step 1 check "Total: 42.50" fails after step 2 adds the sign, so merge risk is high; the judge
+  logged it as drift. The bank plan should say step 2 updates step 1's check.
