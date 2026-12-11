@@ -81,6 +81,10 @@
       showRunFor = planKey(project.id, file);
     }
   });
+  // F8: this window shows the opened project's own run; runs of other projects go on beside it.
+  $effect(() => {
+    runner.focus(project.id);
+  });
   // The plan's last run (also after a restart): the button says Resume, and a run paused in a step goes on in it.
   $effect(() => {
     if (file) void runner.restoreLast(project, file);
@@ -542,7 +546,7 @@
         <button
           type="button"
           class="run-btn"
-          disabled={runner.running}
+          disabled={runner.busyIn(project.id)}
           title={canResume
             ? "Go on from the next open step (the settings open as they were, to change if you like)"
             : "Run the plan"}

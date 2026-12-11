@@ -111,6 +111,8 @@ class RunnerStore {
    * and the chat handover must keep off that session the whole time (the runner hands it over at the run's limit).
    */
   #workingIn: string | null = null;
+  /** The last view heard of each project's run on the machine shown: one run per project, several projects at once. */
+  #views = new Map<string, RunView>();
 
   constructor() {
     agent.planSessionInfo = (id) => this.#sessionInfo(id);
@@ -142,6 +144,35 @@ class RunnerStore {
     return this.#running;
   }
 
+  /** A run or a finishing pass is going on in this project (its own: other projects' runs do not count). */
+  busyIn(projectId: string): boolean {
+    const v = this.#views.get(projectId);
+    if (this.#project === projectId && (this.#running || this.finishing)) return true;
+    return !!v && (v.running || v.finishing);
+  }
+
+  /**
+   * The run panel, timeline, questions and chat follow the project opened: its own run's last view is shown (or
+   * nothing when it has none yet; its stream is followed from now). A run of another project goes on in the master.
+   */
+  focus(projectId: string, follow = true): void {
+    if (this.#project !== projectId) {
+      if (this.#running || this.finishing) this.#unhook();
+      this.#running = false;
+      this.finishing = false;
+      this.#sessionId = null;
+      agent.planSessionId = null;
+      this.run = null;
+      this.error = "";
+      this.#shape = "";
+      this.#project = projectId;
+      this.#shownOn = ownerOf(projectId);
+      const v = this.#views.get(projectId);
+      if (v) this.#take(v);
+    }
+    if (follow) void this.#watch(projectId);
+  }
+
   /** The session of the step running now (a message sent there goes to the runner first). */
   get sessionId(): string | null {
     return this.#running ? this.#sessionId : null;
@@ -162,8 +193,9 @@ class RunnerStore {
       try {
         // A run that went on while no window was open (the master keeps it): show it.
         const active = await api.planRun.active().catch(() => [] as string[]);
-        if (active.length && !this.#running) {
-          if (!(await this.#watch(active[0]))) this.#take(await api.planRun.state(active[0]));
+        // Every project's run is followed (F8: several go on at once); the first one found is shown when none is.
+        for (const p of active) {
+          if (!(await this.#watch(p))) this.#take(await api.planRun.state(p));
         }
       } catch {
         // No master (tests, a browser preview): nothing to follow.
@@ -222,7 +254,11 @@ class RunnerStore {
 
   /** The connection to a master ended: its runs go on there, but this window hears no more of them. */
   dropMaster(master: string): void {
-    for (const [p, m] of this.#watched) if (m === master) this.#watched.delete(p);
+    for (const [p, m] of this.#watched)
+      if (m === master) {
+        this.#watched.delete(p);
+        this.#views.delete(p);
+      }
     if (this.#shownOn !== master || !(this.#running || this.finishing)) return;
     this.#running = false;
     this.finishing = false;
@@ -247,13 +283,16 @@ class RunnerStore {
     this.#shownOn = null;
     this.#shape = "";
     this.error = "";
+    // The runs of the machine before stay in its master; their views are read again when it is shown.
+    this.#views.clear();
   }
 
   /** The core's view of a project's run. */
   #take(v: RunView): void {
     const busy = v.running || v.finishing;
-    // Another project's run: shown only when nothing runs here.
-    if (this.#project && v.projectId !== this.#project && (this.#running || this.finishing || !busy)) return;
+    this.#views.set(v.projectId, v);
+    // Another project's run goes on beside it (F8): its view is kept (its Run button, its panel when opened), not shown.
+    if (this.#project && v.projectId !== this.#project) return;
     const wasBusy = this.#running || this.finishing;
     this.#project = v.projectId;
     this.#shownOn = ownerOf(v.projectId);
@@ -395,7 +434,9 @@ class RunnerStore {
 
   async start(project: Project, file: string, options: RunOptions): Promise<void> {
     await this.#listen();
-    if (this.#running || this.finishing) return;
+    // One run per project: a second Run here is refused; a run of another project does not stop this one.
+    this.focus(project.id, false);
+    if (this.#running || this.finishing || this.busyIn(project.id)) return;
     const provider = providerById(options.providerId || agent.runProviderId);
     const r = this.#resume;
     const resume = r && r.projectId === project.id && r.file === file ? r : null;
@@ -420,7 +461,7 @@ class RunnerStore {
   async finishPass(project: Project, level: FinishLevel): Promise<void> {
     await this.#listen();
     const run = this.run;
-    if (!run || run.projectId !== project.id || this.#running || this.finishing) return;
+    if (!run || run.projectId !== project.id || this.#running || this.finishing || this.busyIn(project.id)) return;
     const provider = providerById(agent.runProviderId);
     this.#project = project.id;
     await this.#watch(project.id);
@@ -438,11 +479,9 @@ class RunnerStore {
   /** The last run of a project, to show its summary. */
   async loadLast(projectId: string): Promise<void> {
     await this.#listen();
-    if ((this.#running || this.finishing) && this.#project !== projectId) return;
+    this.focus(projectId, false);
     try {
       const v = (await this.#watch(projectId)) ?? (await api.planRun.state(projectId));
-      // Shown as it is now, also when another project was shown before.
-      this.#project = projectId;
       this.#take(v);
     } catch {
       if (!this.#running) this.run = null;
@@ -456,6 +495,7 @@ class RunnerStore {
    */
   async restoreLast(project: Project, file: string): Promise<void> {
     await this.#listen();
+    this.focus(project.id, false);
     if (this.#running || this.finishing) return;
     if (this.run && this.run.projectId === project.id && this.run.file === file) {
       this.#keepPaused(this.run);
