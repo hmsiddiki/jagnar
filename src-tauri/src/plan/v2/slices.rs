@@ -447,10 +447,8 @@ fn keep(db: &Db, plan_id: i64, steps: &[Proposed]) -> Result<Vec<Step>, String> 
     let e = |err: rusqlite::Error| err.to_string();
     let mut kept = Vec::new();
     for p in steps {
-        let parent_id = match import::parent_number(&p.number) {
-            Some(n) => db::step_by_number(db, plan_id, n).map_err(e)?.map(|s| s.id),
-            None => None,
-        };
+        // A lettered number (3a) is a plain step of its own, never a sub-step.
+        let parent_id = None;
         let step = db::step_add(
             db,
             plan_id,

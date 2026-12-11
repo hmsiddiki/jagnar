@@ -395,6 +395,30 @@ fn finished(s: &Step) -> bool {
     s.archived || s.status == Status::Done
 }
 
+/// Whether a parent waits for its sub-steps: some are unfinished and none of those needs the parent (directly or
+/// through other sub-steps' needs). A parent its sub-steps need is worked as a normal step first (else both wait).
+pub(super) fn waits_for_subs(step: &Step, all: &[Step]) -> bool {
+    let subs: Vec<&Step> = all.iter().filter(|c| c.parent_id == Some(step.id)).collect();
+    if !subs.iter().any(|c| !finished(c) && c.status != Status::Dropped) {
+        return false;
+    }
+    let mut reach: Vec<&str> = vec![step.number.as_str()];
+    loop {
+        let before = reach.len();
+        for c in &subs {
+            if !reach.contains(&c.number.as_str()) && c.needs.iter().any(|n| reach.contains(&n.as_str())) {
+                reach.push(c.number.as_str());
+            }
+        }
+        if reach.len() == before {
+            break;
+        }
+    }
+    !subs
+        .iter()
+        .any(|c| !finished(c) && c.status != Status::Dropped && reach.contains(&c.number.as_str()))
+}
+
 /// Why a step cannot run yet (a step it needs is not done), or None.
 fn unmet(step: &Step, all: &[Step]) -> Option<String> {
     for n in &step.needs {
@@ -692,11 +716,7 @@ impl<'a> Runner<'a> {
                     .iter()
                     .filter(|c| c.parent_id == Some(step.id))
                     .collect();
-                if !subs.is_empty()
-                    && subs
-                        .iter()
-                        .any(|c| !finished(c) && c.status != Status::Dropped)
-                {
+                if waits_for_subs(&step, &all) {
                     // The parent is done when its sub-steps are; it waits for them.
                     continue;
                 }
@@ -711,7 +731,10 @@ impl<'a> Runner<'a> {
                     }
                     continue;
                 }
-                if !subs.is_empty() && self.parent_done(&step)? {
+                if !subs.is_empty()
+                    && subs.iter().all(|c| finished(c) || c.status == Status::Dropped)
+                    && self.parent_done(&step)?
+                {
                     moved = true;
                     if let Some(e) = self.pause_after(&step, true)? {
                         ended = Some(e);

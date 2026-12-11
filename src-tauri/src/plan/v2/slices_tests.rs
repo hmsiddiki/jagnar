@@ -256,9 +256,9 @@ fn v18_a_plan_written_by_layer_is_rewritten_as_slices_before_it_is_shown() {
     );
     assert_eq!(kinds(&steps[1]), vec!["tests", "eyes"]);
     assert_eq!(steps[1].needs, vec!["1"]);
-    // A step whose only check is eyes is allowed (section 3) and goes to the review list; a sub-step has its parent.
+    // A step whose only check is eyes is allowed (section 3) and goes to the review list; a lettered step is a plain step of its own.
     assert_eq!(kinds(&steps[2]), vec!["eyes"]);
-    assert_eq!(steps[2].parent_id, Some(steps[1].id));
+    assert_eq!(steps[2].parent_id, None);
     let g = db::grants_for(&w.db, w.plan, Some(s1.id)).unwrap();
     assert_eq!(
         (

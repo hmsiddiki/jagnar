@@ -1838,3 +1838,80 @@ fn the_first_message_has_the_size_rule_and_a_one_piece_step_runs_as_before() {
     }
     assert_eq!(events(&w, crate::plan::v2::pieces::PLANNED_EVENT).len(), 1);
 }
+
+const LETTERED: &str = "# Lettered\n\n- [ ] **1. One**\n  - Check: file 1.txt contains done\n- [ ] **2. Two**\n  - Check: file 2.txt contains done\n- [ ] **3. Three**\n  - Goal: write 3.txt\n  - Check: file 3.txt contains done\n- [ ] **3a. Three a**\n  - Needs: 2, 3\n  - Check: file 3a.txt contains done\n- [ ] **3b. Three b**\n  - Needs: 3a\n  - Check: file 3b.txt contains done\n- [ ] **4. Four**\n  - Needs: 3, 3b\n  - Check: file 4.txt contains done\n";
+
+fn lettered_run(w: &World) {
+    agent(w, |step, _, root, t| {
+        std::fs::write(root.join(format!("{}.txt", step.number)), "done\n").unwrap();
+        ready(t);
+    });
+    let report = run(w);
+    assert_eq!(report.status, "finished");
+    assert_eq!(report.done, vec!["1", "2", "3", "3a", "3b", "4"]);
+    assert_eq!(step_requests(w).len(), 6, "every step got its own agent session");
+}
+
+/// Adds the six steps of LETTERED to the world; `nested` hangs 3a and 3b under 3 (what an old import made).
+fn lettered_steps(w: &World, nested: bool) {
+    let mut three = None;
+    for (n, needs) in [
+        ("1", vec![]),
+        ("2", vec![]),
+        ("3", vec![]),
+        ("3a", vec!["2", "3"]),
+        ("3b", vec!["3a"]),
+        ("4", vec!["3", "3b"]),
+    ] {
+        let s = db::step_add(
+            &w.db,
+            w.plan,
+            &NewStep {
+                number: n.into(),
+                title: format!("Test step {n}"),
+                goal: format!("write {n}.txt"),
+                needs: needs.iter().map(|x| x.to_string()).collect(),
+                parent_id: if nested && n.starts_with("3") && n != "3" { three } else { None },
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        if n == "3" {
+            three = Some(s.id);
+        }
+        db::check_add(
+            &w.db,
+            w.plan,
+            Some(s.id),
+            "file",
+            &json!({"path": format!("{n}.txt"), "contains": "done"}),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn v2_lettered_steps_of_an_imported_file_are_worked_in_plan_order_without_a_deadlock() {
+    let w = world();
+    let p = crate::plan::v2::import::import_v1(&w.db, "proj", "OTHER.md", LETTERED, None).unwrap();
+    assert!(db::steps(&w.db, p.id).unwrap().iter().all(|s| s.parent_id.is_none()));
+    // Run the imported plan itself: a world whose plan is the imported one.
+    let w2 = World { plan: p.id, ..w };
+    lettered_run(&w2);
+    assert!(events(&w2, "step_skipped").is_empty());
+}
+
+#[test]
+fn v2_a_parent_that_its_sub_steps_need_is_worked_first_instead_of_deadlocking() {
+    // An old import: 3a and 3b hang under step 3, and 3a needs 3.
+    let w = world();
+    lettered_steps(&w, true);
+    lettered_run(&w);
+}
+
+#[test]
+fn v2_lettered_steps_without_parent_links_are_worked_in_order() {
+    let w = world();
+    lettered_steps(&w, false);
+    lettered_run(&w);
+}

@@ -508,10 +508,7 @@ impl<'a> Runner<'a> {
                         }
                         let subs: Vec<&Step> =
                             all.iter().filter(|c| c.parent_id == Some(step.id)).collect();
-                        if subs
-                            .iter()
-                            .any(|c| !finished(c) && c.status != Status::Dropped)
-                        {
+                        if waits_for_subs(&step, &all) {
                             continue;
                         }
                         if let Some(why) = unmet(&step, &all) {
@@ -545,7 +542,9 @@ impl<'a> Runner<'a> {
                             }
                             continue;
                         }
-                        if !subs.is_empty() {
+                        if !subs.is_empty()
+                            && subs.iter().all(|c| finished(c) || c.status == Status::Dropped)
+                        {
                             // A parent whose sub-steps are done: its own checks decide, here (D2 waits for the lanes).
                             if self.parent_done(&step)? {
                                 started = true;

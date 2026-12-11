@@ -228,12 +228,6 @@ fn status_of(s: StepStatus) -> Status {
     }
 }
 
-/// The parent of a sub-step: "12a" belongs to "12" when the plan has a step 12.
-pub(super) fn parent_number(number: &str) -> Option<&str> {
-    let digits = number.trim_end_matches(|c: char| c.is_ascii_alphabetic());
-    (digits.len() < number.len() && !digits.is_empty()).then_some(digits)
-}
-
 /// The plan's own goal: a `Goal:` line in the prose under its title, before its first section or step.
 fn plan_goal(lines: &[String], parsed: &tasklist::Plan) -> Option<String> {
     static GOAL: LazyLock<Regex> = LazyLock::new(|| {
@@ -346,10 +340,9 @@ pub fn import_v1(
             };
             used.insert(number.clone());
             let parts = split_details(&s.details);
-            let parent_id = match parent_number(&number) {
-                Some(p) => db::step_by_number(db, plan.id, p)?.map(|p| p.id),
-                None => None,
-            };
+            // A letter is only a unique number between two steps (12, 12a, 12b): every step of a file is top-level
+            // and worked in plan order. Only a judge's split makes sub-steps.
+            let parent_id = None;
             let step = db::step_add(
                 db,
                 plan.id,
@@ -463,7 +456,7 @@ mod tests {
             "host qpfixbase.local (read and write)"
         );
 
-        assert_eq!(steps[3].parent_id, Some(s12.id));
+        assert_eq!(steps[3].parent_id, None);
         assert_eq!(steps[3].status, Status::SetAside);
         assert_eq!(
             db::checks(&db, p.id, Some(steps[3].id)).unwrap()[0].kind,
