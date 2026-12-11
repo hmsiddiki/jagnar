@@ -25,6 +25,7 @@
 | Windows | b8 qp-auth (steps 1-2, new build 660ef85) | 0 done, ended at once | $0 | step 1 was `[!]` in the owner's plan; cleared with the status dot after the import, but the run kept the imported "set aside" row and every step waited (F27); the form asked 26 items for steps 5 and 12 in a steps 1-2 run (F26); the owner's test admin login and SMS keys were copied in from the qpfixbase project (the bank's copy is a separate project) |
 | Windows | b8 qp-auth (steps 1-2, F27 build) | Try again opened step 1 (F27 proven); step 1 ready in 3 min, then set aside as a failed session | $0.18 | the agent's CLI put a slow `find` over www in the background by itself; the turn waited for it after step_ready, and the master closed the "idle" agent 10 minutes later (F28); a Svelte derived_inert warning on Resume came from the return point reading its props after a wait (fixed e8c57e2) |
 | Windows | b8 qp-auth (steps 1-11, installed 0.1.91) | 4 done (1, 2, 4, 5), 9 waiting | $9.74 | step 5 sent back once by the judge (Enter in a settings field applied the SMS preset), fixed in the same session; the real test SMS was left for the owner; steps 3, 3a and 3b deadlocked silently (F37), so 6-11 waited; the run is kept on its copy until a build with the fix can resume it |
+| Windows | b8 qp-auth (resumed at step 3, installed 0.1.92) | 3 and 6 done (6 of 14 in all), 3a and 7 set aside, 5 waiting | $20.20 for the whole run so far | the F37 fix proven live: step 3 ran first, 3a and 3b waited for it; step 6 handed over once at 203k; 3a and 7 could never pass, their checks ran prose words as commands (F38), and the runner asked the owner instead of taking the agent's runnable check (F39); the gate refused 3a's own edit scripts as "service accounts" (F40) |
 
 ## Lanes baseline, 2026-12-11 (commit f919c34; numbers in LANES-MEASURE.md)
 
@@ -147,3 +148,11 @@
   (Windows b8, installed 0.1.91: 4 done, 9 waiting). A parent would also have been marked done from its checks alone,
   its own work never given to an agent. Now a lettered step in a file is a step of its own, worked in plan order, and
   a parent that its sub-steps need is worked first (for plans imported before the fix).
+- **F38 (fixed, 6b353e8 + c8d0bb8)**: a Done-when line in prose with a backticked word was imported as that word run
+  as a command: `/login`, `false`, `/login/`, `tests/fixtures/telegram/` (b8 steps 3a, 3b, 7, 8, 9 could never pass).
+  Now a span is a command only when it reads as one; otherwise the line is words. Plans imported before are repaired once.
+- **F39 (fixed, 0605920)**: step 7's agent said its check could not run and gave the runnable test command; the runner
+  set the step aside and asked the owner. Now the runner runs the offered check and, when it passes, swaps it and goes on.
+- **F40 (fixed, c8ac7d9 + 56fc3a2)**: the run gate read the text inside heredocs (`cat > /tmp/ed.php <<'EOF'`) as
+  commands; "reset token" in PHP code read as a login and the step's own edit was refused as "write service accounts".
+  Heredoc text for files is no longer judged; a heredoc fed to a shell, ssh or sudo still is. The refusal line names the part.
