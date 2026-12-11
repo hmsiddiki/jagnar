@@ -676,7 +676,12 @@ pub fn assemble(
         }
     };
     not_verified.retain(|i| !i.text.contains(claims::HOLDS_NOTHING));
-    let (not_verified, unchecked_extra) = settle(not_verified, &out_steps);
+    let owner_facts: Vec<String> = db::facts(db, plan_id)?
+        .into_iter()
+        .filter(|f| f.kind == runjudge::OWNER_FACT)
+        .map(|f| f.text)
+        .collect();
+    let (not_verified, unchecked_extra) = settle(not_verified, &out_steps, &owner_facts);
     let decisions = v2run::decisions(db, plan_id, run_id)?
         .into_iter()
         .map(|(step, text)| Item { step, text })
@@ -1584,14 +1589,16 @@ fn covered_by(claim: &str, checks: &[CheckLine]) -> bool {
 /// Splits the claims no proof could check: claims a passed check of their own step covers are dropped, and for a step
 /// that is done with every check green the rest are only unchecked extra claims. Claims of any other step stay not
 /// proved. Returns (not proved, unchecked extra claims).
-fn settle(claims: Vec<Item>, steps: &[StepReport]) -> (Vec<Item>, Vec<Item>) {
+fn settle(claims: Vec<Item>, steps: &[StepReport], owner_facts: &[String]) -> (Vec<Item>, Vec<Item>) {
     let (mut open, mut extra) = (Vec::new(), Vec::new());
     for i in claims {
         let Some(s) = steps.iter().find(|s| s.step == i.step) else {
             open.push(i);
             continue;
         };
-        if !i.text.contains("(no proof given") {
+        let no_proof = i.text.contains("(no proof given");
+        let person = i.text.contains("only a person can judge it");
+        if !no_proof && !person {
             open.push(i);
             continue;
         }
@@ -1600,9 +1607,35 @@ fn settle(claims: Vec<Item>, steps: &[StepReport]) -> (Vec<Item>, Vec<Item>) {
             && s.checks.iter().all(|c| c.result == "passed");
         if !green {
             open.push(i);
-        } else if !covered_by(&i.text, &s.checks) {
+        } else if person && restates_owner(&i.text, owner_facts) {
+            // Settled by the owner's own word.
+        } else if no_proof && covered_by(&i.text, &s.checks) {
+            // A passed check of the step covers it.
+        } else {
             extra.push(i);
         }
     }
     (open, extra)
+}
+
+/// Whether a claim only restates what the owner answered or said for the plan: it names the owner and a quoted value
+/// of it is in an owner fact, or it shares several of its longer words with one.
+fn restates_owner(claim: &str, owner_facts: &[String]) -> bool {
+    let said = claim.split(" (only a person").next().unwrap_or(claim).to_lowercase();
+    if !said.contains("owner") {
+        return false;
+    }
+    let quoted: Vec<&str> = said.split('"').skip(1).step_by(2).filter(|q| !q.trim().is_empty()).collect();
+    let words = |s: &str| -> std::collections::HashSet<String> {
+        s.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| w.chars().count() >= 4)
+            .map(str::to_string)
+            .collect()
+    };
+    let mine = words(&said);
+    owner_facts.iter().any(|f| {
+        let f = f.to_lowercase();
+        (!quoted.is_empty() && quoted.iter().all(|q| f.contains(q.trim())))
+            || words(&f).intersection(&mine).count() >= 3
+    })
 }

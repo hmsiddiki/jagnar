@@ -921,3 +921,63 @@ fn no_proof_claims_stay_not_proved_when_the_step_checks_failed_or_it_is_not_done
     assert_eq!(r.not_verified.len(), 2);
     assert!(r.unchecked_extra.is_empty());
 }
+
+fn person_run(w: &World, status: Status, claim: &str) -> Report {
+    let s = step(w, "2", "Invoice");
+    db::run_start(&w.db, w.plan, "r1").unwrap();
+    db::step_set_status(&w.db, s.id, status).unwrap();
+    let c = db::check_add(
+        &w.db,
+        w.plan,
+        Some(s.id),
+        "command",
+        &json!({"command": "python3 -m py_compile invoice.py"}),
+    )
+    .unwrap();
+    db::check_set_result(&w.db, c.id, true, "").unwrap();
+    db::fact_add(
+        &w.db,
+        w.plan,
+        None,
+        runjudge::OWNER_FACT,
+        "The owner answered in the start form: Which currency sign?: Tk",
+        "",
+    )
+    .unwrap();
+    line(
+        w,
+        "r1",
+        None,
+        "runner",
+        "run_ended",
+        "1 done",
+        json!({
+            "status": "finished", "message": "",
+            "not_verified": [["2", claim]],
+        }),
+    );
+    db::run_end(&w.db, "r1", "finished").unwrap();
+    assemble(&w.db, w.plan, "r1", files(&[("src/invoice.py", "modified")]), None, no_github()).unwrap()
+}
+
+const OWNER_CLAIM: &str = "The owner's earlier answers fixed the sign as \"Tk\", placed before the number (only a person can judge it; no proof the runner can run)";
+
+#[test]
+fn a_claim_restating_an_owner_answer_is_settled_and_does_not_raise_risk() {
+    let w = world();
+    let r = person_run(&w, Status::Done, OWNER_CLAIM);
+    assert!(r.not_verified.is_empty(), "{:?}", r.not_verified);
+    assert!(r.unchecked_extra.is_empty(), "{:?}", r.unchecked_extra);
+    assert!(!r.risk.reasons.iter().any(|x| x.contains("not proved")), "{:?}", r.risk);
+}
+
+#[test]
+fn another_only_a_person_claim_of_a_green_done_step_is_folded_and_a_not_done_step_keeps_it() {
+    let w = world();
+    let r = person_run(&w, Status::Done, "the text reads well (only a person can judge it; no proof the runner can run)");
+    assert!(r.not_verified.is_empty());
+    assert_eq!(r.unchecked_extra.len(), 1);
+    let w = world();
+    let r = person_run(&w, Status::Working, OWNER_CLAIM);
+    assert_eq!(r.not_verified.len(), 1);
+}
