@@ -13,9 +13,13 @@
 //!   be undone and a change to the agreed design are); a refusal the grants of that moment allowed; a check that had
 //!   to be replaced. The model may name more (a handover that misled the next session), on the same terms as above.
 //!   Each mistake becomes a **baseline scenario** (an id from what it is about, what happened with the timeline ids as
-//!   evidence, what must hold instead), shown in the end report (`report.rs`) and written into the project's
-//!   DEVELOPMENT-TASKLIST.md (`write_scenarios`), never twice: a scenario whose id is already there is not written
-//!   again.
+//!   evidence, what must hold instead), shown in the end report (`report.rs`) and kept in the retro's own timeline
+//!   line, which is Jagnar's record. A runner mistake never goes into the user's project: the project's
+//!   DEVELOPMENT-TASKLIST.md only gets the project's own follow-up work (`write_followups`).
+//! - **Where each kind goes:** the model labels every project item as `fact`, `brief` or `followup`; a `followup` (a
+//!   bug, a gap or work left in the project's own code) is the only thing written into the project's tasklist, never
+//!   twice. A project item labelled `runner`, and any item with no or an unknown label, stays inside Jagnar
+//!   (a runner scenario, or the retro's not-taken list); the user's file is never the default.
 //!
 //! The retro runs once per run: it is one timeline line (`RETRO_EVENT`) holding everything it found, and running it
 //! again answers that line and writes nothing. The report reads it from there (`load`). No counters anywhere.
@@ -39,10 +43,10 @@ pub const RETRO_EVENT: &str = "retro";
 /// The title of the small model's read-only session for the retro.
 pub const TITLE: &str = "Plan: the retro after the run";
 
-/// The tasklist the scenarios are written into, in the project's folder.
+/// The tasklist the project's follow-up findings are written into, in the project's folder.
 pub const TASKLIST: &str = "DEVELOPMENT-TASKLIST.md";
-/// The tasklist's section for the scenarios (made when missing).
-pub const SECTION: &str = "## Runner baseline scenarios (from the retro)";
+/// The tasklist's section for the project's follow-up findings (made when missing).
+pub const SECTION: &str = "## Follow-up from the retro";
 /// Who proposes the retro's plan changes.
 pub const PROPOSED_BY: &str = "retro";
 
@@ -51,21 +55,25 @@ const LINE_TEXT: usize = 400;
 
 /// The small model's role when it reads a run's timeline.
 pub const SYSTEM: &str = "You read the timeline of one plan run after it ended, for its retro. Sort what would have \
-saved work into two groups. The project's: a fact about the project (where something lives, how it is tested, which \
-host, login or folder it uses) or a line the plan's brief should have had. The runner's own mistakes: asking the owner \
-something already answered or not the owner's to answer, refusing what it should have allowed, a wrong check, a \
-handover that misled the next session. Name the timeline lines (the numbers in brackets) that show each one; a \
-finding that names none is not taken. Do not repeat a fact the plan already has or a mistake already found. Answer \
-only with JSON: {\"project\": [{\"kind\": \"fact\" or \"brief\", \"text\": the fact or the brief line, \"part\": for a \
-brief line one of design, constraints, not_doing, done_when, \"steps\": the step numbers a brief line bears on, \
-\"why\": what it would have saved, \"evidence\": [line numbers]}], \"runner\": [{\"what\": what the runner did wrong, \
-\"must_hold\": what must hold instead, \"evidence\": [line numbers]}]}. Use empty lists when there is nothing.";
+saved work into two groups and label every item. The project's: a fact about the project (where something lives, how \
+it is tested, which host, login or folder it uses, kind \"fact\"), a line the plan's brief should have had (kind \
+\"brief\"), or a bug, gap or follow-up work you saw in the project's own code (kind \"followup\"). The runner's own \
+mistakes, which are about how Jagnar worked and never go in the project's list: asking the owner something already \
+answered or not the owner's to answer, refusing what it should have allowed, a wrong check, a handover that misled the \
+next session, a judge, reviewer or step agent doing its job wrongly. Name the timeline lines (the numbers in brackets) \
+that show each one; a finding that names none is not taken. Do not repeat a fact the plan already has or a mistake \
+already found. Answer only with JSON: {\"project\": [{\"kind\": \"fact\" or \"brief\" or \"followup\", \"text\": \
+the fact, the brief line or the follow-up, \"part\": for a brief line one of design, constraints, not_doing, \
+done_when, \"steps\": the step numbers a brief line bears on, \"why\": what it would have saved, \"evidence\": [line \
+numbers]}], \"runner\": [{\"what\": what the runner did wrong, \"must_hold\": what must hold instead, \"evidence\": \
+[line numbers]}]}. Use empty lists when there is nothing. An item with no label is kept inside Jagnar, never written \
+to the project.";
 
 /// A project finding the retro kept: a fact added to the plan, or a brief line proposed as a plan change.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectFinding {
-    /// fact / plan_change
+    /// fact / plan_change / followup (only a followup goes into the project's tasklist)
     pub kind: String,
     pub text: String,
     /// For a plan change: the brief part.
@@ -101,8 +109,6 @@ pub struct Scenario {
     pub key: String,
     /// "code", or the model that named it.
     pub by: String,
-    /// Written into the tasklist by this retro (false: it was there already, or the tasklist could not be written).
-    pub written: bool,
 }
 
 /// The retro of one run.
@@ -287,7 +293,6 @@ fn mistake(
         must_hold,
         key,
         by: "code".into(),
-        written: false,
     }
 }
 
@@ -664,6 +669,8 @@ fn take(
             ))
         }
     };
+    // A project item the model labelled "runner" is a runner mistake: it stays inside Jagnar.
+    let mut relabelled: Vec<SuggestedMistake> = Vec::new();
     for p in s.project {
         let what = if p.text.trim().is_empty() {
             "(no words)".to_string()
@@ -755,12 +762,35 @@ fn take(
                     by: by.into(),
                 });
             }
+            "followup" => {
+                if project
+                    .iter()
+                    .any(|x| x.kind == "followup" && norm(&x.text) == norm(&p.text))
+                {
+                    continue;
+                }
+                project.push(ProjectFinding {
+                    kind: "followup".into(),
+                    text: p.text.trim().into(),
+                    part: String::new(),
+                    why: p.why.trim().to_string(),
+                    evidence: p.evidence,
+                    id: 0,
+                    by: by.into(),
+                });
+            }
+            "runner" => relabelled.push(SuggestedMistake {
+                what: p.text.clone(),
+                must_hold: p.why.clone(),
+                evidence: p.evidence.clone(),
+            }),
             k => not_taken.push(format!(
-                "{what}: a project finding is a fact or a brief line (not \"{k}\") (by {by})"
+                "{what}: a project finding is a fact, a brief line or a follow-up (not \"{}\"), so it stays in Jagnar and is not written to the project (by {by})",
+                if k.is_empty() { "no label" } else { k }
             )),
         }
     }
-    for m in s.runner {
+    for m in s.runner.into_iter().chain(relabelled) {
         let what = if m.what.trim().is_empty() {
             "(no words)".to_string()
         } else {
@@ -818,47 +848,40 @@ fn take(
 
 // --- the tasklist ------------------------------------------------------------------------------------------------
 
-fn kind_label(kind: &str) -> &'static str {
-    match kind {
-        "asked_twice" => "asked twice",
-        "covered_by_grant" => "asked what a grant allowed",
-        "answered_in_start_form" => "asked what the start form answered",
-        "not_owner_question" => "not a question for the owner",
-        "wrong_refusal" => "refused what was allowed",
-        "wrong_check" => "a wrong check",
-        _ => "runner mistake",
-    }
+/// The id of a follow-up from its words ("RF-" and a hash, the same in every run).
+pub fn followup_id(text: &str) -> String {
+    scenario_id(&norm(text)).replacen("RS-", "RF-", 1)
 }
 
-/// One scenario as a tasklist line.
-pub fn scenario_line(s: &Scenario, run_id: &str, plan_title: &str) -> String {
-    let ids: Vec<String> = s.evidence.iter().map(i64::to_string).collect();
-    let step = if s.step.is_empty() {
+/// One follow-up finding as a tasklist line.
+pub fn followup_line(f: &ProjectFinding, run_id: &str, plan_title: &str) -> String {
+    let ids: Vec<String> = f.evidence.iter().map(i64::to_string).collect();
+    let why = if f.why.is_empty() {
         String::new()
     } else {
-        format!(", step {}", s.step)
+        format!(" Why: {}", f.why.trim())
     };
     format!(
-        "- [ ] **{}** ({}; plan \"{}\", run {run_id}{step}): {} Evidence: timeline {}. Must hold: {}",
-        s.id,
-        kind_label(&s.kind),
+        "- [ ] **{}** (plan \"{}\", run {run_id}): {}{why} Evidence: timeline {}.",
+        followup_id(&f.text),
         plan_title,
-        s.happened.trim(),
-        ids.join(", "),
-        s.must_hold.trim()
+        f.text.trim(),
+        ids.join(", ")
     )
 }
 
-/// Writes the scenarios not in the tasklist yet into its section (made when missing); a scenario whose id is there
-/// already is not written again. Marks each written one; answers what happened, in plain words.
-pub fn write_scenarios(
+/// Writes the project's follow-up findings not in the tasklist yet into its section (made when missing); one whose id
+/// is there already is not written again. Runner mistakes never come here. Answers what happened, in plain words.
+pub fn write_followups(
     path: &Path,
-    scenarios: &mut [Scenario],
+    findings: &[ProjectFinding],
     run_id: &str,
     plan_title: &str,
 ) -> String {
-    if scenarios.is_empty() {
-        return "no runner mistake was found, so nothing was written to the tasklist".into();
+    let followups: Vec<&ProjectFinding> =
+        findings.iter().filter(|f| f.kind == "followup").collect();
+    if followups.is_empty() {
+        return "no follow-up for the project was found, so nothing was written to the tasklist; runner mistakes stay in Jagnar".into();
     }
     let name = path
         .file_name()
@@ -867,24 +890,25 @@ pub fn write_scenarios(
     let old = match std::fs::read_to_string(path) {
         Ok(t) => t,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(err) => return format!("{name} could not be read, so no scenario was written: {err}"),
+        Err(err) => return format!("{name} could not be read, so no follow-up was written: {err}"),
     };
     let mut new_lines = Vec::new();
     let mut there = Vec::new();
-    for s in scenarios.iter() {
-        if old.contains(&format!("**{}**", s.id))
+    for f in followups.iter() {
+        let id = followup_id(&f.text);
+        if old.contains(&format!("**{id}**"))
             || new_lines
                 .iter()
-                .any(|l: &String| l.contains(&format!("**{}**", s.id)))
+                .any(|l: &String| l.contains(&format!("**{id}**")))
         {
-            there.push(s.id.clone());
+            there.push(id);
         } else {
-            new_lines.push(scenario_line(s, run_id, plan_title));
+            new_lines.push(followup_line(f, run_id, plan_title));
         }
     }
     if new_lines.is_empty() {
         return format!(
-            "every scenario is in {name} already ({}); nothing was written",
+            "every follow-up is in {name} already ({}); nothing was written",
             there.join(", ")
         );
     }
@@ -923,8 +947,7 @@ pub fn write_scenarios(
             }
             t.push_str(SECTION);
             t.push_str(
-                "\n\nEach line is a mistake of the runner a run's retro found in its timeline: a baseline scenario to \
-                 write as a test that fails on the old behaviour first, then to fix.\n\n",
+                "\n\nEach line is a bug, gap or follow-up in this project that a run's retro found in the run's timeline.\n\n",
             );
             t.push_str(&new_lines.join("\n"));
             t.push('\n');
@@ -932,15 +955,13 @@ pub fn write_scenarios(
         }
     };
     if let Err(err) = std::fs::write(path, text) {
-        return format!("{name} could not be written, so no scenario was written: {err}");
+        return format!("{name} could not be written, so no follow-up was written: {err}");
     }
-    let mut written = Vec::new();
-    for s in scenarios.iter_mut() {
-        if !there.contains(&s.id) {
-            s.written = true;
-            written.push(s.id.clone());
-        }
-    }
+    let written: Vec<String> = followups
+        .iter()
+        .map(|f| followup_id(&f.text))
+        .filter(|id| !there.contains(id))
+        .collect();
     let mut said = format!("written to {name}: {}", written.join(", "));
     if !there.is_empty() {
         said.push_str(&format!("; there already: {}", there.join(", ")));
@@ -952,7 +973,7 @@ pub fn write_scenarios(
 
 /// The retro of an ended run, with the model's answer as it came (None: no model answered; `by` says who answered,
 /// or why no one did). Runs once per run: when the run has had its retro, that retro is answered and nothing is
-/// written. `root` is the project folder; `tasklist` the file the scenarios go into; a proposed plan change gets its
+/// written. `root` is the project folder; `tasklist` the file the project's follow-ups go into; a proposed plan change gets its
 /// Inbox card through `inbox`.
 #[allow(clippy::too_many_arguments)]
 pub fn run(
@@ -994,7 +1015,7 @@ pub fn run(
         None => format!("no model read the timeline ({by}); only what the code proves was kept"),
     };
     let plan = db::plan_get(db, plan_id).map_err(e)?;
-    let tasklist_said = write_scenarios(tasklist, &mut scenarios, run_id, &plan.title);
+    let tasklist_said = write_followups(tasklist, &project, run_id, &plan.title);
     if project.iter().any(|p| p.kind == "plan_change") {
         for p in change::sync(db, inbox, plan_id, Some(run_id)).map_err(e)? {
             db::timeline_add(
@@ -1020,7 +1041,7 @@ pub fn run(
         event_id: 0,
     };
     let reason = format!(
-        "retro: {} project finding(s), {} runner mistake(s) as baseline scenarios; {}",
+        "retro: {} project finding(s), {} runner mistake(s) kept in Jagnar as baseline scenarios; {}",
         retro.project.len(),
         retro.scenarios.len(),
         retro.tasklist

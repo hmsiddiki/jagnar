@@ -1,5 +1,5 @@
 //! The retro after each run (PLAN-RUNNER-V2 step 28, V-19): the code proves the runner's own mistakes from the
-//! timeline and turns each into a baseline scenario in the report and the tasklist (never twice); a model only
+//! timeline and turns each into a baseline scenario in the report and Jagnar's own record (never in the project's tasklist); a model only
 //! suggests the project's facts and brief lines, and a suggestion is taken only when it names real lines of the run.
 
 use super::*;
@@ -208,7 +208,6 @@ fn v19_a_question_the_run_asked_twice_becomes_a_baseline_scenario_in_the_report(
         s.must_hold
     );
     assert!(s.id.starts_with("RS-") && s.id.len() == 15, "{}", s.id);
-    assert!(s.written);
     assert!(r.read_by.contains("no model"), "{}", r.read_by);
 
     // The report shows it.
@@ -240,25 +239,10 @@ fn v19_a_question_the_run_asked_twice_becomes_a_baseline_scenario_in_the_report(
         "{body}"
     );
 
-    // And the tasklist has it, in its own section, with the timeline ids as evidence.
-    let text = std::fs::read_to_string(w.tasklist()).unwrap();
-    assert!(text.contains(SECTION), "{text}");
-    let written = text.lines().find(|l| l.contains(&s.id)).unwrap();
-    assert!(
-        written.starts_with(&format!(
-            "- [ ] **{}** (asked twice; plan \"Theme release\", run r1, step 3): ",
-            s.id
-        )),
-        "{written}"
-    );
-    assert!(
-        written.contains(&format!("Evidence: timeline {first_line}, {second_line}.")),
-        "{written}"
-    );
-    assert!(
-        written.contains("Must hold: The owner is never asked the same thing twice"),
-        "{written}"
-    );
+    // A runner mistake stays inside Jagnar: the project's tasklist is not touched.
+    assert!(!w.tasklist().exists());
+    assert!(r.tasklist.contains("nothing was written"), "{}", r.tasklist);
+    let _ = (first_line, second_line);
 }
 
 #[test]
@@ -286,7 +270,6 @@ fn the_retro_runs_once_per_run() {
     );
     end(&w, "r1");
     let first = w.retro("r1", None).unwrap();
-    let text = std::fs::read_to_string(w.tasklist()).unwrap();
 
     // Again, even with a model's answer now: the same retro, nothing new written anywhere.
     let answer = r#"{"project": [{"kind": "fact", "text": "mail goes through the test SMTP box", "evidence": [1]}], "runner": []}"#;
@@ -294,7 +277,7 @@ fn the_retro_runs_once_per_run() {
     assert_eq!(again, first);
     assert_eq!(w.events(RETRO_EVENT).len(), 1);
     assert!(db::facts(&w.db, w.plan).unwrap().is_empty());
-    assert_eq!(std::fs::read_to_string(w.tasklist()).unwrap(), text);
+    assert!(!w.tasklist().exists());
 }
 
 #[test]
@@ -570,48 +553,28 @@ fn a_clean_run_has_no_scenario_and_writes_nothing() {
 // -------------------------------------------------------------------------------------------------------------------
 
 #[test]
-fn the_same_mistake_in_a_later_run_is_not_written_twice_and_the_section_is_kept_in_place() {
+fn the_same_mistake_in_a_later_run_has_the_same_id_and_never_reaches_the_tasklist() {
     let w = world();
-    std::fs::write(
-        w.tasklist(),
-        format!("# Tasks\n\n{SECTION}\n\n- [ ] **RS-000000000000** (asked twice): an older one.\n\n## Later section\n\nkept as it is\n"),
-    )
-    .unwrap();
+    let old = "# Tasks\n\nkept as it is\n";
+    std::fs::write(w.tasklist(), old).unwrap();
     let s = step(&w, "1", "Mail");
     db::run_start(&w.db, w.plan, "r1").unwrap();
-    ask(
-        &w,
-        "r1",
-        &s,
-        "secret",
-        "the SMTP password",
-        json!({"name": "SMTP_PASSWORD"}),
-        "agent",
-    );
-    ask(
-        &w,
-        "r1",
-        &s,
-        "secret",
-        "the SMTP password again",
-        json!({"name": "SMTP_PASSWORD"}),
-        "agent",
-    );
+    for need in ["the SMTP password", "the SMTP password again"] {
+        ask(
+            &w,
+            "r1",
+            &s,
+            "secret",
+            need,
+            json!({"name": "SMTP_PASSWORD"}),
+            "agent",
+        );
+    }
     end(&w, "r1");
     let r1 = w.retro("r1", None).unwrap();
     assert_eq!(kinds(&r1), vec!["asked_twice"]);
-    let text = std::fs::read_to_string(w.tasklist()).unwrap();
-    let older = text.find("RS-000000000000").unwrap();
-    let new = text.find(&r1.scenarios[0].id).unwrap();
-    let later = text.find("## Later section").unwrap();
-    assert!(older < new && new < later, "{text}");
-    assert!(
-        text.ends_with("## Later section\n\nkept as it is\n"),
-        "{text}"
-    );
-    assert_eq!(text.matches(SECTION).count(), 1);
+    assert_eq!(std::fs::read_to_string(w.tasklist()).unwrap(), old);
 
-    // A later run asks the same thing a third time: the same scenario (same id), not written again.
     db::run_start(&w.db, w.plan, "r2").unwrap();
     ask(
         &w,
@@ -626,13 +589,7 @@ fn the_same_mistake_in_a_later_run_is_not_written_twice_and_the_section_is_kept_
     let r2 = w.retro("r2", None).unwrap();
     assert_eq!(r2.scenarios.len(), 1);
     assert_eq!(r2.scenarios[0].id, r1.scenarios[0].id);
-    assert!(!r2.scenarios[0].written);
-    assert!(
-        r2.tasklist.contains("there already") || r2.tasklist.contains("already"),
-        "{}",
-        r2.tasklist
-    );
-    assert_eq!(std::fs::read_to_string(w.tasklist()).unwrap(), text);
+    assert_eq!(std::fs::read_to_string(w.tasklist()).unwrap(), old);
 }
 
 // -------------------------------------------------------------------------------------------------------------------
@@ -776,12 +733,8 @@ fn the_models_findings_are_taken_only_with_real_lines_of_the_run() {
         (m.by.as_str(), m.evidence.clone(), m.step.as_str()),
         ("test-model", vec![handover], "1")
     );
-    let text = std::fs::read_to_string(w.tasklist()).unwrap();
-    assert!(
-        text.contains(&m.id)
-            && text.contains("Must hold: A handover names only actions that still hold"),
-        "{text}"
-    );
+    // The model's runner mistake stays in Jagnar's record too: the tasklist is not made.
+    assert!(!w.tasklist().exists());
 }
 
 /// A brief line bears on every step still to run: a lesson about a done step is kept while another step waits, and is
@@ -1005,11 +958,145 @@ fn a_question_asked_a_third_time_is_one_scenario_with_every_line() {
     let r = w.retro("r1", None).unwrap();
     assert_eq!(kinds(&r), vec!["asked_twice"]);
     assert_eq!(r.scenarios[0].evidence, vec![a, b, c]);
-    assert_eq!(
-        std::fs::read_to_string(w.tasklist())
-            .unwrap()
-            .matches(&r.scenarios[0].id)
-            .count(),
-        1
+    assert!(!w.tasklist().exists());
+}
+
+// -------------------------------------------------------------------------------------------------------------------
+// Where each kind goes: runner mistakes stay in Jagnar, only the project's follow-up reaches its tasklist.
+// -------------------------------------------------------------------------------------------------------------------
+
+fn timeline_line(w: &World) -> i64 {
+    let s = step(w, "1", "Settings");
+    db::run_start(&w.db, w.plan, "r1").unwrap();
+    let l = w.line(
+        "r1",
+        Some(s.id),
+        "agent",
+        "progress",
+        "the save button does nothing on an empty form",
+        json!({}),
     );
+    end(w, "r1");
+    l
+}
+
+#[test]
+fn only_a_project_followup_is_written_to_the_tasklist_and_a_runner_mistake_is_not() {
+    let w = world();
+    std::fs::write(w.tasklist(), "# Tasks\n\n## Later\n\nkept\n").unwrap();
+    let l = timeline_line(&w);
+    let l2 = w.line(
+        "r1",
+        None,
+        "agent",
+        "progress",
+        "the judge asked about a path",
+        json!({}),
+    );
+    let answer = format!(
+        r#"{{"project": [
+  {{"kind": "followup", "text": "Saving an empty settings form does nothing", "why": "seen while testing", "evidence": [{l}]}},
+  {{"kind": "runner", "text": "The judge asked the owner for a path the plan names", "why": "read the plan first", "evidence": [{l2}]}},
+  {{"kind": "", "text": "No label at all", "evidence": [{l}]}},
+  {{"kind": "mystery", "text": "Odd label", "evidence": [{l}]}}
+],
+"runner": [{{"what": "A reviewer repeated an old finding", "must_hold": "findings are new", "evidence": [{l}]}}]}}"#
+    );
+    let r = w.retro("r1", Some(&answer)).unwrap();
+    let kinds_of: Vec<&str> = r.project.iter().map(|p| p.kind.as_str()).collect();
+    assert_eq!(kinds_of, vec!["followup"]);
+    // Both runner items (the labelled one and the relabelled one) are Jagnar's scenarios.
+    assert_eq!(r.scenarios.len(), 2, "{r:#?}");
+    // Unlabelled and unknown labels stay inside Jagnar, as not taken.
+    let nt = r.not_taken.join("\n");
+    assert!(
+        nt.contains("No label at all") && nt.contains("Odd label"),
+        "{nt}"
+    );
+    assert!(nt.contains("stays in Jagnar"), "{nt}");
+
+    let text = std::fs::read_to_string(w.tasklist()).unwrap();
+    assert!(text.contains(SECTION), "{text}");
+    assert!(
+        text.contains("Saving an empty settings form does nothing"),
+        "{text}"
+    );
+    for leak in [
+        "judge asked the owner",
+        "reviewer repeated",
+        "No label at all",
+        "Odd label",
+        "Must hold",
+        "RS-",
+    ] {
+        assert!(
+            !text.contains(leak),
+            "{leak} leaked into the tasklist:\n{text}"
+        );
+    }
+    assert!(text.starts_with("# Tasks\n\n## Later\n\nkept\n"), "{text}");
+    // The end report keeps the runner scenarios.
+    assert!(r.scenarios.iter().all(|s| s.by == "test-model"));
+}
+
+#[test]
+fn a_followup_is_written_once_and_a_run_with_only_runner_items_never_creates_the_tasklist() {
+    let w = world();
+    let l = timeline_line(&w);
+    let only_runner = format!(
+        r#"{{"project": [], "runner": [{{"what": "The planner guessed a host", "must_hold": "ask first", "evidence": [{l}]}}]}}"#
+    );
+    let r = w.retro("r1", Some(&only_runner)).unwrap();
+    assert_eq!(r.scenarios.len(), 1);
+    assert!(!w.tasklist().exists());
+
+    // The writer itself: the same follow-up twice in one answer, then again later, lands once.
+    let f = ProjectFinding {
+        kind: "followup".into(),
+        text: "Empty form saves nothing".into(),
+        part: String::new(),
+        why: String::new(),
+        evidence: vec![l],
+        id: 0,
+        by: "test-model".into(),
+    };
+    let said = write_followups(
+        &w.tasklist(),
+        &[f.clone(), f.clone()],
+        "r1",
+        "Theme release",
+    );
+    assert!(said.starts_with("written to"), "{said}");
+    let text = std::fs::read_to_string(w.tasklist()).unwrap();
+    assert_eq!(text.matches(&followup_id(&f.text)).count(), 1, "{text}");
+    let again = write_followups(
+        &w.tasklist(),
+        std::slice::from_ref(&f),
+        "r2",
+        "Theme release",
+    );
+    assert!(again.contains("already"), "{again}");
+    assert_eq!(std::fs::read_to_string(w.tasklist()).unwrap(), text);
+    // A fact or a plan change is never a tasklist line.
+    let fact = ProjectFinding {
+        kind: "fact".into(),
+        text: "the site runs under WNMP".into(),
+        ..f
+    };
+    let none = write_followups(&w.tasklist(), &[fact], "r3", "Theme release");
+    assert!(none.contains("nothing was written"), "{none}");
+    assert_eq!(std::fs::read_to_string(w.tasklist()).unwrap(), text);
+}
+
+#[test]
+fn the_prompt_asks_the_model_to_label_every_item() {
+    for word in [
+        "followup",
+        "\"fact\"",
+        "\"brief\"",
+        "never go in the project's list",
+        "no label",
+    ] {
+        assert!(SYSTEM.contains(word), "{word}");
+    }
 }
