@@ -44,13 +44,13 @@
 - **F3 (fixed)**: runner v2 ignored the run panel's "Budget for the run" (only v1 read it); the
   panel showed $1 while the run spent $2.61. Runner v2 now stops before the next step once the run's turns cost the
   budget, says so on the timeline and in the run's message, and the plan offers Raise budget.
-- **F4 (proposal)**: the start form has no kind for a plain owner choice; the currency question came as two "secrets"
+- **F4 (fixed, 6029d12)**: the start form has no kind for a plain owner choice; the currency question came as two "secrets"
   with password boxes.
 - **F5 (fixed, 7f36b18)**: on Linux the run panel says logins are kept in "Windows' credential store".
 - **F6 (fixed, 7f36b18)**: after signing the start form, "This run" still says the form is not signed until the run starts.
 - **F7 (fixed, 7f36b18)**: the end report's "not proved" list counts claims the runner itself said do not hold the step
   (about the diff, setup facts): 22 "not proved" on the trivial b1 plan, 11 of them that kind.
-- **F8 (proposal)**: one window follows one plan run at a time; every other project's Run is greyed out meanwhile.
+- **F8 (fixed, 91f0e16,52c54c0)**: one window follows one plan run at a time; every other project's Run is greyed out meanwhile.
 - **F9 (fixed, 3540b76)**: the end report's cost is lower than the run's end line (Mac b1 $1.48 vs $1.94; Mac b3 $3.08 vs
   $4.52): the report counts only the steps.
 - **F10 (fixed, af74b2e)**: checks agreed in the start form's chat were refused when written without backticks; the
@@ -62,8 +62,8 @@
   the steps it is about are done".
 - **F13 (open)**: cost of small plans: 1-minute Sonnet steps cost $1.3-1.7 each with reviews and judge (Mac b3).
 - **F14 (check)**: Windows b1's form said the system temp folder is "already allowed (inside the project)".
-- **F15 (open)**: a check the owner agreed to in the form chat still needs "Use this check" picked before signing.
-- **F16 (proposal)**: a chat that hits the usage limit does not wait for the reset and go on (only plan runs do); this
+- **F15 (fixed, 9ba0f3b)**: a check the owner agreed to in the form chat still needs "Use this check" picked before signing.
+- **F16 (fixed, ba17be5)**: a chat that hits the usage limit does not wait for the reset and go on (only plan runs do); this
   session's chat and helpers stopped at ~10:40 and nothing resumed them at 13:10.
 - **F17 (fixed, 44a14e1, proven live)**: the owner's answer given in the start form chat does not reach the step: step 2 raised an
   owner blocker asking the same question again.
