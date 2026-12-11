@@ -865,3 +865,59 @@ fn the_reports_cost_is_the_runs_own_total_with_the_spend_outside_the_steps_as_it
         "the parts add up in all runs too"
     );
 }
+
+fn claim_run(w: &World, check_ok: bool, status: Status) -> Report {
+    let s = step(w, "2", "Invoice");
+    db::run_start(&w.db, w.plan, "r1").unwrap();
+    db::step_set_status(&w.db, s.id, status).unwrap();
+    let c = db::check_add(
+        &w.db,
+        w.plan,
+        Some(s.id),
+        "command",
+        &json!({"command": "python3 -m py_compile invoice.py"}),
+    )
+    .unwrap();
+    db::check_set_result(&w.db, c.id, check_ok, "").unwrap();
+    line(
+        w,
+        "r1",
+        None,
+        "runner",
+        "run_ended",
+        "1 done",
+        json!({
+            "status": "finished", "message": "",
+            "not_verified": [
+                ["2", "`python3 -m py_compile invoice.py` passes (no proof given)"],
+                ["2", "it prints exactly five lines (no proof given)"],
+            ],
+        }),
+    );
+    db::run_end(&w.db, "r1", "finished").unwrap();
+    assemble(&w.db, w.plan, "r1", files(&[("src/db/schema.sql", "modified")]), None, no_github()).unwrap()
+}
+
+#[test]
+fn no_proof_claims_of_a_done_step_with_green_checks_are_folded_and_do_not_raise_risk() {
+    let w = world();
+    let r = claim_run(&w, true, Status::Done);
+    assert!(r.not_verified.is_empty(), "{:?}", r.not_verified);
+    assert_eq!(r.unchecked_extra.len(), 1);
+    assert!(r.unchecked_extra[0].text.contains("five lines"));
+    assert!(!r.risk.reasons.iter().any(|x| x.contains("not proved")), "{:?}", r.risk);
+    assert!(!r.risk.reasons.iter().any(|x| x.contains("not everything is proved")), "{:?}", r.risk);
+    assert_eq!(r.risk.level, "medium");
+}
+
+#[test]
+fn no_proof_claims_stay_not_proved_when_the_step_checks_failed_or_it_is_not_done() {
+    let w = world();
+    let r = claim_run(&w, false, Status::Done);
+    assert_eq!(r.not_verified.len(), 2);
+    assert!(r.unchecked_extra.is_empty());
+    let w = world();
+    let r = claim_run(&w, true, Status::Working);
+    assert_eq!(r.not_verified.len(), 2);
+    assert!(r.unchecked_extra.is_empty());
+}

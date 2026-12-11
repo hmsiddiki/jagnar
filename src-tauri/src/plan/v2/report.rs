@@ -197,6 +197,9 @@ pub struct Report {
     /// Steps not done and not set aside, with why.
     pub left: Vec<Item>,
     pub not_verified: Vec<Item>,
+    /// Claims no proof backed on steps that are done with every check green: shown folded, they do not count as not
+    /// proved and do not raise the merge risk.
+    pub unchecked_extra: Vec<Item>,
     /// Tests or checks that already failed at the clean start (not caused by the run).
     pub known: Vec<String>,
     /// What the clean start said.
@@ -673,6 +676,7 @@ pub fn assemble(
         }
     };
     not_verified.retain(|i| !i.text.contains(claims::HOLDS_NOTHING));
+    let (not_verified, unchecked_extra) = settle(not_verified, &out_steps);
     let decisions = v2run::decisions(db, plan_id, run_id)?
         .into_iter()
         .map(|(step, text)| Item { step, text })
@@ -763,6 +767,7 @@ pub fn assemble(
         set_aside,
         left,
         not_verified,
+        unchecked_extra,
         known,
         clean_start,
         findings,
@@ -1112,6 +1117,7 @@ pub fn pr_text(r: &Report) -> (String, String, String) {
     }
     list("Set aside", &r.set_aside, &mut body);
     list("Not proved", &r.not_verified, &mut body);
+    list("Unchecked extra claims", &r.unchecked_extra, &mut body);
     list("For a person to check", &r.eyes, &mut body);
     list("Decisions made during the run", &r.decisions, &mut body);
     list("Review findings", &r.findings, &mut body);
@@ -1550,3 +1556,53 @@ impl Forge for GhForge {
 #[cfg(test)]
 #[path = "report_tests.rs"]
 mod tests;
+
+/// Whether a claim no proof backed is covered by a check of its step that passed: the claim names that check's
+/// command in backticks (with at most a few words around it, like "passes"), or says the check's own words.
+fn covered_by(claim: &str, checks: &[CheckLine]) -> bool {
+    let said = claim.split(" (no proof given").next().unwrap_or(claim).trim();
+    let plain = |s: &str| s.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
+    let said_plain = plain(said);
+    let mut spans = Vec::new();
+    let mut rest = String::new();
+    for (i, part) in said.split('`').enumerate() {
+        if i % 2 == 1 {
+            spans.push(part.trim().to_string());
+        } else {
+            rest.push_str(part);
+            rest.push(' ');
+        }
+    }
+    let by_command = !spans.is_empty() && rest.split_whitespace().count() <= 3;
+    checks.iter().filter(|c| c.result == "passed").any(|c| {
+        let what = plain(&c.what);
+        (by_command && spans.iter().all(|s| c.what.contains(&format!("`{s}`"))))
+            || (said_plain.len() >= 12 && (what == said_plain || what.contains(&said_plain) || said_plain.contains(&what)))
+    })
+}
+
+/// Splits the claims no proof could check: claims a passed check of their own step covers are dropped, and for a step
+/// that is done with every check green the rest are only unchecked extra claims. Claims of any other step stay not
+/// proved. Returns (not proved, unchecked extra claims).
+fn settle(claims: Vec<Item>, steps: &[StepReport]) -> (Vec<Item>, Vec<Item>) {
+    let (mut open, mut extra) = (Vec::new(), Vec::new());
+    for i in claims {
+        let Some(s) = steps.iter().find(|s| s.step == i.step) else {
+            open.push(i);
+            continue;
+        };
+        if !i.text.contains("(no proof given") {
+            open.push(i);
+            continue;
+        }
+        let green = s.status == "done"
+            && !s.checks.is_empty()
+            && s.checks.iter().all(|c| c.result == "passed");
+        if !green {
+            open.push(i);
+        } else if !covered_by(&i.text, &s.checks) {
+            extra.push(i);
+        }
+    }
+    (open, extra)
+}

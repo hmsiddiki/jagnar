@@ -123,6 +123,8 @@ export interface RunReport {
   setAside: Item[];
   left: Item[];
   notVerified: Item[];
+  /** Claims no proof backed on done steps whose checks all passed: folded, not counted as waiting or risk. */
+  uncheckedExtra: Item[];
   known: string[];
   cleanStart: string;
   findings: Item[];
@@ -251,6 +253,7 @@ export function lists(r: RunReport): { title: string; items: Item[] }[] {
     { title: "Set aside", items: r.setAside },
     { title: "Not done yet", items: r.left },
     { title: "Not proved", items: r.notVerified },
+    { title: "Unchecked extra claims", items: r.uncheckedExtra ?? [] },
     { title: "For a person to check", items: r.eyes },
     { title: "Decided for you", items: r.decisions },
     { title: "Review findings", items: r.findings },
