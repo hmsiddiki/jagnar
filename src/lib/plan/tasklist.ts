@@ -282,19 +282,39 @@ export function isFollowUpsOnly(text: string): boolean {
   return !parsePlan(text).steps.some((s) => s.number !== null);
 }
 
+/** A file without a single numbered step (notes, a plain list): there is nothing in it to run. */
+export function hasNoSteps(text: string): boolean {
+  return !parsePlan(text).steps.some((s) => s.number !== null);
+}
+
 /**
- * The plan to open first: the one last opened by the owner, else one a plan run has a record of, else PLAN.md before
- * other names; a file of retro follow-ups only is never the default (it stays in the list to choose).
+ * The plan to open first: the one last opened by the owner, else one a plan run has a record of, else a file with
+ * numbered steps (PLAN.md before other names), else PLAN.md; a file of retro follow-ups only is never the default
+ * (it stays in the list to choose).
  */
 export function pickDefaultPlan(
   candidates: string[],
-  opts: { saved?: string | null; withRuns?: string[]; followUpsOnly?: (path: string) => boolean },
+  opts: {
+    saved?: string | null;
+    withRuns?: string[];
+    followUpsOnly?: (path: string) => boolean;
+    noSteps?: (path: string) => boolean;
+  },
 ): string {
   const followUps = opts.followUpsOnly ?? (() => false);
+  const noSteps = opts.noSteps ?? (() => false);
   if (opts.saved && candidates.includes(opts.saved)) return opts.saved;
   const base = (p: string) => p.slice(p.lastIndexOf("/") + 1).toLowerCase();
   const ok = candidates.filter((p) => !followUps(p));
   const ran = ok.find((p) => opts.withRuns?.includes(p));
   if (ran) return ran;
-  return ok.find((p) => base(p) === "plan.md") ?? ok[0] ?? candidates[0] ?? "";
+  const withSteps = ok.filter((p) => !noSteps(p));
+  return (
+    withSteps.find((p) => base(p) === "plan.md") ??
+    withSteps[0] ??
+    ok.find((p) => base(p) === "plan.md") ??
+    ok[0] ??
+    candidates[0] ??
+    ""
+  );
 }

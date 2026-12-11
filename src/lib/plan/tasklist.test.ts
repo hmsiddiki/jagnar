@@ -3,6 +3,7 @@ import {
   addOrderNeeds,
   addStepNeeds,
   findTaskLists,
+  hasNoSteps,
   isFollowUpsOnly,
   pickDefaultPlan,
   nextStatus,
@@ -238,7 +239,9 @@ describe("default plan file and retro follow-ups", () => {
 
   it("never defaults to a follow-ups-only file", () => {
     expect(pickDefaultPlan(list, { followUpsOnly: onlyRf })).toBe("PLAN.md");
-    expect(pickDefaultPlan(["DEVELOPMENT-TASKLIST.md", "docs/TODO.md"], { followUpsOnly: onlyRf })).toBe("docs/TODO.md");
+    expect(pickDefaultPlan(["DEVELOPMENT-TASKLIST.md", "docs/TODO.md"], { followUpsOnly: onlyRf })).toBe(
+      "docs/TODO.md",
+    );
   });
 
   it("prefers the saved file, then a file with a run, then PLAN.md", () => {
@@ -247,5 +250,17 @@ describe("default plan file and retro follow-ups", () => {
     expect(pickDefaultPlan(list, {})).toBe("PLAN.md");
     expect(pickDefaultPlan(["A.md", "PLAN.md"], {})).toBe("PLAN.md");
     expect(pickDefaultPlan([], {})).toBe("");
+  });
+
+  it("prefers a file with numbered steps over a PLAN.md without any (bank b8)", () => {
+    const files = ["content/plugins/imagecrush/PLAN.md", "content/plugins/qp-auth/PLAN-1-BUILD.md"];
+    const noSteps = (p: string) => p.endsWith("imagecrush/PLAN.md");
+    expect(pickDefaultPlan(files, { noSteps })).toBe("content/plugins/qp-auth/PLAN-1-BUILD.md");
+    // With no file holding steps, PLAN.md still comes first.
+    expect(pickDefaultPlan(["A.md", "PLAN.md"], { noSteps: () => true })).toBe("PLAN.md");
+    // The owner's own pick always wins.
+    expect(pickDefaultPlan(files, { saved: files[0], noSteps })).toBe(files[0]);
+    expect(hasNoSteps("- [ ] **1. Add it**")).toBe(false);
+    expect(hasNoSteps("- Add it\n- Then that")).toBe(true);
   });
 });

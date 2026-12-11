@@ -14,6 +14,7 @@
   import {
     STATUS_LABELS,
     findTaskLists,
+    hasNoSteps,
     isFollowUpsOnly,
     pickDefaultPlan,
     nextStatus,
@@ -230,16 +231,24 @@
         const hasSaved = !!saved && candidates.includes(saved);
         let withRuns: string[] = [];
         const onlyFollowUps = new Set<string>();
+        const noSteps = new Set<string>();
         if (!hasSaved && candidates.length > 1) {
-          // Plans a run has a record of win; files of retro follow-ups only are never the default.
+          // Plans a run has a record of win; files of retro follow-ups only are never the default, and a file
+          // with numbered steps comes before one without any (a plugin's notes PLAN.md beside its real plan).
           const recs = await api.runs.list(project.id, { limit: 50 }).catch(() => []);
           withRuns = recs.map((r) => r.file);
-          for (const p of candidates.slice(0, 12)) {
+          for (const p of candidates.slice(0, 40)) {
             const t = await api.files.read(project.id, p).catch(() => null);
             if (t && isFollowUpsOnly(t.text)) onlyFollowUps.add(p);
+            if (t && hasNoSteps(t.text)) noSteps.add(p);
           }
         }
-        file = pickDefaultPlan(candidates, { saved, withRuns, followUpsOnly: (p) => onlyFollowUps.has(p) });
+        file = pickDefaultPlan(candidates, {
+          saved,
+          withRuns,
+          followUpsOnly: (p) => onlyFollowUps.has(p),
+          noSteps: (p) => noSteps.has(p),
+        });
       }
     } catch (e) {
       error = errorText(e);
