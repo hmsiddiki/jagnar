@@ -1,6 +1,6 @@
 {
   "name": "jagnar",
-  "version": "0.1.90",
+  "version": "0.1.92",
   "description": "A light, agent-first project handler and personal assistant",
   "type": "module",
   "scripts": {
