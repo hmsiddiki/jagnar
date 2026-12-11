@@ -343,9 +343,22 @@ pub fn add(db: &Db, path: &str) -> Result<Project, String> {
 
 /// Removes a project from the list. Its files are never touched.
 pub fn remove(db: &Db, id: &str) -> Result<(), String> {
-    db.conn()
-        .execute("DELETE FROM projects WHERE id = ?1", [id])
+    {
+        let c = db.conn();
+        c.execute("DELETE FROM projects WHERE id = ?1", [id])
+            .map_err(|e| e.to_string())?;
+        // Its runner plans (their steps, questions and timelines go with them) and its Inbox items, open questions too:
+        // a removed project's questions stayed in the Inbox with nothing left to answer them (bank-qpfixbase, 0.1.94).
+        c.execute("DELETE FROM v2_plans WHERE project_id = ?1", [id])
+            .map_err(|e| e.to_string())?;
+        c.execute("DELETE FROM v2_owner_ways WHERE project_id = ?1", [id])
+            .map_err(|e| e.to_string())?;
+        c.execute(
+            "DELETE FROM inbox WHERE json_valid(source) AND json_extract(source, '$.project') = ?1",
+            [id],
+        )
         .map_err(|e| e.to_string())?;
+    }
     crate::plan_data::forget_project(db, id)
 }
 
@@ -471,6 +484,62 @@ mod tests {
             }
         }
         dir
+    }
+
+    #[test]
+    fn removing_a_project_takes_its_plans_and_inbox_questions_with_it() {
+        let db = Db::open_in_memory().unwrap();
+        let (a, b) = (folder(&["notes.txt"]), folder(&["notes.txt"]));
+        let (pa, pb) = (
+            add(&db, &a.path().to_string_lossy()).unwrap(),
+            add(&db, &b.path().to_string_lossy()).unwrap(),
+        );
+        let plan = |p: &str| {
+            crate::plan::v2::import::import_layout(
+                &db,
+                p,
+                "PLAN.md",
+                "# P\n\n- [ ] **1. One**\n",
+                None,
+            )
+            .unwrap()
+            .id
+        };
+        let (qa, qb) = (plan(&pa.id), plan(&pb.id));
+        let step = crate::plan::v2::db::step_by_number(&db, qa, "1")
+            .unwrap()
+            .unwrap();
+        crate::plan::v2::db::blocker_add(&db, qa, Some(step.id), "grant", "write host x", "", &[])
+            .unwrap();
+        for (n, p) in [("1", &pa.id), ("2", &pb.id)] {
+            db.conn()
+                .execute(
+                    "INSERT INTO inbox (id, at, type, kind, title, source, status) VALUES (?1, 1, 'answer', 'run', 't', ?2, 'open')",
+                    rusqlite::params![n, serde_json::json!({"project": p, "plan": "PLAN.md"}).to_string()],
+                )
+                .unwrap();
+        }
+        remove(&db, &pa.id).unwrap();
+        let count = |sql: &str| -> i64 { db.conn().query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert_eq!(
+            count(&format!("SELECT COUNT(*) FROM v2_plans WHERE id = {qa}")),
+            0
+        );
+        assert_eq!(
+            count("SELECT COUNT(*) FROM v2_blockers"),
+            0,
+            "its questions go with the plan"
+        );
+        assert_eq!(
+            count(&format!("SELECT COUNT(*) FROM v2_plans WHERE id = {qb}")),
+            1
+        );
+        assert_eq!(count("SELECT COUNT(*) FROM inbox"), 1);
+        assert_eq!(
+            count("SELECT COUNT(*) FROM inbox WHERE id = '2'"),
+            1,
+            "the other project's item stays"
+        );
     }
 
     #[test]
