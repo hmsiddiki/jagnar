@@ -393,7 +393,11 @@ pub fn form_scoped(db: &Db, plan_id: i64, scope: &Scope) -> Res<Option<Form>> {
         .filter(|i| i.answer.is_empty() && !scope.reaches(i, &steps))
         .map(|i| i.id)
         .collect();
-    if status == "signed" && items.iter().any(|i| unanswered(i) && !later.contains(&i.id)) {
+    if status == "signed"
+        && items
+            .iter()
+            .any(|i| unanswered(i) && !later.contains(&i.id))
+    {
         status = "proposed".into();
     }
     Ok(Some(Form {
@@ -1283,7 +1287,9 @@ fn draft_words(i: &Item, a: &Answer) -> Option<String> {
             Some(t) => format!("answered in the form, not signed yet: {t}"),
             None => "picked in the form to answer, no words typed yet".to_string(),
         },
-        ("login" | "secret", "given") => "entered in the form, not signed yet (value not shown)".to_string(),
+        ("login" | "secret", "given") => {
+            "entered in the form, not signed yet (value not shown)".to_string()
+        }
         (_, "skip") => "skipped in the form, not signed yet".to_string(),
         (_, "yes") => "answered yes in the form, not signed yet".to_string(),
         (_, "no") => "answered no in the form, not signed yet".to_string(),
@@ -1326,7 +1332,11 @@ pub fn chat_prompt(
         lines.push("The start form now:".into());
         lines.extend(f.items.iter().map(|i| {
             let mut l = item_line(i);
-            if let Some(w) = draft.iter().find(|a| a.id == i.id).and_then(|a| draft_words(i, a)) {
+            if let Some(w) = draft
+                .iter()
+                .find(|a| a.id == i.id)
+                .and_then(|a| draft_words(i, a))
+            {
                 l.push_str(&format!(". Owner's answer: {w}"));
             }
             l
@@ -1923,8 +1933,15 @@ pub fn sign_scoped(
         }
     }
 
-    let (mut granted, mut declined, mut given_names, mut skipped, mut checks, mut found, mut answered) =
-        (vec![], vec![], vec![], vec![], vec![], vec![], vec![]);
+    let (
+        mut granted,
+        mut declined,
+        mut given_names,
+        mut skipped,
+        mut checks,
+        mut found,
+        mut answered,
+    ) = (vec![], vec![], vec![], vec![], vec![], vec![], vec![]);
     for (i, given, a) in &chosen {
         let steps = if i.steps.is_empty() {
             String::new()
@@ -1977,7 +1994,10 @@ pub fn sign_scoped(
                     plan_id,
                     i.step_id,
                     super::runjudge::OWNER_FACT,
-                    &format!("The owner answered in the start form: {}: {answer}", i.words),
+                    &format!(
+                        "The owner answered in the start form: {}: {answer}",
+                        i.words
+                    ),
                     "",
                 )
                 .map_err(e)?;
@@ -2049,6 +2069,23 @@ pub fn sign_scoped(
             said.push(format!("{label}: {}", l.join(", ")));
         }
     }
+    // The answers go back to the plan's judge: it reads them with its first question of the run.
+    super::runjudge::note(
+        db,
+        plan_id,
+        None,
+        None,
+        "owner",
+        &if said.is_empty() {
+            "the owner confirmed the start form and started the run".to_string()
+        } else {
+            format!(
+                "the owner confirmed the start form and started the run: {}",
+                said.join("; ")
+            )
+        },
+    )
+    .map_err(e)?;
     note(
         db,
         plan_id,

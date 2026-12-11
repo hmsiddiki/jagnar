@@ -660,9 +660,33 @@ impl Master {
                 else {
                     return Ok(json!({"plan": false, "form": null}));
                 };
+                // The plan's judge reads the plan before the start form is made (owner 2026-12-11).
+                let read = crate::plan::v2::judgeread::needs_read(&self.db, plan.id)
+                    .map_err(|e| e.to_string())?;
                 let form = startform::form_scoped(&self.db, plan.id, &start_scope(args))
                     .map_err(|e| e.to_string())?;
-                Ok(json!({"plan": true, "form": form}))
+                Ok(json!({"plan": true, "form": form, "needsRead": read}))
+            }
+            // The plan's judge reads the plan (plan/v2/judgeread.rs): its question, asked by the window as it asks the
+            // start form's, then its answer written into the plan's steps.
+            "plan_run_judge_read_prompt" => {
+                let file = s(args, "file");
+                let (plan_id, _) = self.start_form_plan(&pid, &file)?;
+                let text = crate::plan::env::RunEnv::read(&self.run_env(&pid)?, &file)?.text;
+                crate::plan::v2::judgeread::prompt(&self.db, plan_id, &text)
+                    .map(Value::String)
+                    .map_err(|e| e.to_string())
+            }
+            "plan_run_judge_read_take" => {
+                let file = s(args, "file");
+                let (plan_id, _) = self.start_form_plan(&pid, &file)?;
+                let text = crate::plan::env::RunEnv::read(&self.run_env(&pid)?, &file)?.text;
+                to(crate::plan::v2::judgeread::take(
+                    &self.db,
+                    plan_id,
+                    &text,
+                    &s(args, "answer"),
+                ))
             }
             "plan_run_start_form_prompt" => {
                 let (plan_id, known) = self.start_form_plan(&pid, &s(args, "file"))?;

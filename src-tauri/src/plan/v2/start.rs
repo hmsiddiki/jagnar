@@ -55,7 +55,7 @@ pub fn plan_of(db: &Db, env: &dyn RunEnv, file: &str) -> Result<(Plan, bool), St
     let text = env.read(file)?.text;
     let archive = env.read(&archive_path(file)).ok().map(|f| f.text);
     let plan =
-        import::import_v1(db, env.project_id(), file, &text, archive.as_deref()).map_err(e)?;
+        import::import_layout(db, env.project_id(), file, &text, archive.as_deref()).map_err(e)?;
     let steps = db::steps(db, plan.id).map_err(e)?.len();
     db::timeline_add(
         db,
@@ -64,7 +64,7 @@ pub fn plan_of(db: &Db, env: &dyn RunEnv, file: &str) -> Result<(Plan, bool), St
         None,
         "runner",
         IMPORTED_EVENT,
-        &format!("{file} imported as a runner v2 plan ({steps} steps); from now on the plan's rows are the truth"),
+        &format!("{file} laid out as a runner v2 plan ({steps} steps); the plan's judge reads what they mean next"),
         &json!({"file": file, "steps": steps}),
     )
     .map_err(e)?;

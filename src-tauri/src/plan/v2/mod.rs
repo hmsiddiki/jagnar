@@ -20,6 +20,7 @@ pub mod import;
 pub mod index;
 pub mod interview;
 pub mod judge;
+pub mod judgeread;
 pub mod kept;
 pub mod lanes;
 pub mod locks;

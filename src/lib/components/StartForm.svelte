@@ -49,6 +49,8 @@
   let { project, file, agentId, model, onsigned, scope, isV2 = $bindable(false) }: Props = $props();
 
   let form = $state<StartForm | null>(null);
+  /** The plan's judge has not read the plan yet: it reads it before the form is prepared. */
+  let needsRead = $state(false);
   let draft = $state<Draft>(emptyDraft());
   /** The plans (project id and file) whose form is being read or signed, and whose chat is being answered: kept per
    * plan, since this form shows whichever plan is in view. */
@@ -74,6 +76,7 @@
       const r = await api.planRun.startForm(at.projectId, at.file, scope);
       if (!samePlan(at, shown())) return;
       isV2 = r.plan;
+      needsRead = !!r.needsRead;
       const before = keep ? form : null;
       form = r.form;
       if (form) draft = afterChange(before, form, draft);
@@ -121,6 +124,18 @@
     busyOn = [...busyOn, key];
     error = "";
     try {
+      // The plan's judge reads the plan first and sets up its steps; the form is made from what it wrote.
+      if (needsRead) {
+        const at = shown();
+        const p = project;
+        const q = await api.planRun.judgeReadPrompt(at.projectId, at.file);
+        const a = (
+          await planner.ask(p, q, model, "The plan's judge reads the plan", { agentId, lean: true, quiet: true })
+        ).text;
+        await api.planRun.judgeReadTake(at.projectId, at.file, a);
+        if (!samePlan(at, shown())) return;
+        needsRead = false;
+      }
       const r = await round(
         "Before the run: the start form",
         (at) => api.planRun.startFormPrompt(at.projectId, at.file),
@@ -295,7 +310,7 @@
         </p>
       {/if}
       {#if !asked(form).length}
-        <p class="hint">The run needs nothing from you beyond the project. Sign to start.</p>
+        <p class="hint">The run needs nothing from you beyond the project. Confirm, then start the run.</p>
       {/if}
       <div class="actions">
         {#if form.items.some((i) => i.kind === "grant" || i.kind === "check")}
@@ -303,7 +318,7 @@
             Allow all proposed
           </button>
         {/if}
-        <button type="button" class="primary" onclick={sign} disabled={busy || left.length > 0}>Sign once</button>
+        <button type="button" class="primary" onclick={sign} disabled={busy || left.length > 0}>Confirm</button>
         {#if form.signedAt == null}
           <button type="button" onclick={propose} disabled={busy}>Read the plan again</button>
         {/if}

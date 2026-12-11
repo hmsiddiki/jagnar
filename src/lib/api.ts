@@ -904,10 +904,23 @@ export const api = {
       ),
     /** Runner v2's start form for a plan file: `plan` false when the file is not a v2 plan (nothing to show). */
     startForm: (projectId: string, file: string, scope?: import("$lib/plan/startForm").StartScope) =>
-      invoke<{ plan: boolean; form: import("$lib/plan/startForm").StartForm | null }>("plan_run_start_form", {
+      invoke<{ plan: boolean; form: import("$lib/plan/startForm").StartForm | null; needsRead?: boolean }>(
+        "plan_run_start_form",
+        {
+          projectId,
+          file,
+          ...scope,
+        },
+      ),
+    /** The plan's judge's question: it reads the plan and sets up its steps before the start form is made. */
+    judgeReadPrompt: (projectId: string, file: string) =>
+      invoke<string>("plan_run_judge_read_prompt", { projectId, file }),
+    /** The judge's answer written into the plan's steps (parents, needs, checks, split parts). */
+    judgeReadTake: (projectId: string, file: string, answer: string) =>
+      invoke<{ steps: number; new_steps: number; checks: number; notes: string }>("plan_run_judge_read_take", {
         projectId,
         file,
-        ...scope,
+        answer,
       }),
     /** The plan agent's question for the start form (the window asks it as it asks the check before a v1 run). */
     startFormPrompt: (projectId: string, file: string) =>

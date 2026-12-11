@@ -296,6 +296,30 @@ pub fn import_v1(
     text: &str,
     archive: Option<&str>,
 ) -> db::Res<Plan> {
+    import_with(db, project_id, file, text, archive, true)
+}
+
+/// The plan file's layout only (headings, prose, each step's block, number, title, mark and lines), for the plan's
+/// judge to read (`judgeread.rs`): no meaning is guessed here, every check line is kept as the plan's words until the
+/// judge says what each one is.
+pub fn import_layout(
+    db: &Db,
+    project_id: &str,
+    file: &str,
+    text: &str,
+    archive: Option<&str>,
+) -> db::Res<Plan> {
+    import_with(db, project_id, file, text, archive, false)
+}
+
+fn import_with(
+    db: &Db,
+    project_id: &str,
+    file: &str,
+    text: &str,
+    archive: Option<&str>,
+    read_checks: bool,
+) -> db::Res<Plan> {
     if let Some(p) = db::plan_find(db, project_id, file)?
         && !db::steps(db, p.id)?.is_empty()
     {
@@ -405,7 +429,11 @@ pub fn import_v1(
                 },
             )?;
             for words in &parts.checks {
-                let (kind, spec) = check_from_words(words);
+                let (kind, spec) = if read_checks {
+                    check_from_words(words)
+                } else {
+                    ("words".to_string(), json!({"text": words}))
+                };
                 db::check_add(db, plan.id, Some(step.id), &kind, &spec)?;
             }
             for words in &parts.allowed {
