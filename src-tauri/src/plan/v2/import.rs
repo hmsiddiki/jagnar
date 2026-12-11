@@ -49,8 +49,12 @@ pub fn check_from_words(text: &str) -> (String, Value) {
             json!({"text": t, "path": f[1].trim(), "exists": exists}),
         );
     }
-    if let Some(c) = TICKS.captures(t) {
-        let command = c[1].trim().to_string();
+    let min = MIN_TESTS.captures(t).and_then(|m| m[1].parse::<u64>().ok());
+    if let Some(command) = TICKS
+        .captures_iter(t)
+        .map(|c| c[1].trim().to_string())
+        .find(|span| span_is_command(t, span, min.is_some()))
+    {
         // A lone file name ("`fruit.txt` holds the owner's fruit name") names a file, not a program to run: it is
         // checked as that file (STABLE-FLOWS 0.1.86, Mac: sh ran `fruit.txt` and the step could never pass).
         if is_file_name(&command) {
@@ -60,17 +64,13 @@ pub fn check_from_words(text: &str) -> (String, Value) {
             }
             return ("file".into(), spec);
         }
-        // A backticked URL is a URL check, not a program.
-        if !command.starts_with("http://") && !command.starts_with("https://") {
-            let min = MIN_TESTS.captures(t).and_then(|m| m[1].parse::<u64>().ok());
-            if is_test_command(&command) || min.is_some() {
-                return (
-                    "tests".into(),
-                    json!({"text": t, "command": command, "min": min.unwrap_or(1)}),
-                );
-            }
-            return ("command".into(), json!({"text": t, "command": command}));
+        if is_test_command(&command) || min.is_some() {
+            return (
+                "tests".into(),
+                json!({"text": t, "command": command, "min": min.unwrap_or(1)}),
+            );
         }
+        return ("command".into(), json!({"text": t, "command": command}));
     }
     if let Some(u) = URL.captures(t) {
         let mut spec =
@@ -87,6 +87,42 @@ pub fn check_from_words(text: &str) -> (String, Value) {
         return ("url".into(), spec);
     }
     ("words".into(), json!({"text": t}))
+}
+
+/// Whether a backticked span of a check line is a program to run, not a word of prose that happens to be quoted
+/// (STABLE-FLOWS bank b8 on 0.1.92: `/login`, `false` and `tests/fixtures/telegram/` were run as commands and those
+/// steps could never pass). A span is a command when the line starts with it (after an optional "Run"), when it is
+/// a test command, when the line asks for "at least N tests", or when the span itself reads as an invocation: a
+/// program name followed by arguments. Never a command: a lone `true`/`false`, a path that starts or ends with "/",
+/// a URL, or a call such as `qp_login_url()`.
+fn span_is_command(line: &str, span: &str, has_min_tests: bool) -> bool {
+    if span.is_empty()
+        || span.starts_with('/')
+        || span.ends_with('/')
+        || span.contains("://")
+        || span.ends_with(')') && !span.contains(char::is_whitespace)
+        || matches!(
+            span.to_lowercase().as_str(),
+            "true" | "false" | "null" | "none"
+        )
+    {
+        // A backticked URL is a URL check, not a program; the rest are values.
+        return false;
+    }
+    let rest = line
+        .get(..4)
+        .filter(|p| p.eq_ignore_ascii_case("run "))
+        .map_or(line, |_| line[4..].trim_start());
+    if rest.starts_with(&format!("`{span}`")) || is_test_command(span) || has_min_tests {
+        return true;
+    }
+    let mut words = span.split_whitespace();
+    let first = words.next().unwrap_or("");
+    words.next().is_some()
+        && first.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '.')
+        && first.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/' | ':' | '\\' | '~')
+        })
 }
 
 /// One word that reads as a file in the project (a name with an extension, maybe in folders), not as a command: no
@@ -535,6 +571,35 @@ mod tests {
             assert_eq!(check_from_words(c).0, "command", "{c}");
         }
         assert_eq!(check_from_words("`1.2.3` is the version").0, "command");
+    }
+
+    /// Prose lines that merely quote a path, a value or a call are words, not commands (bank b8 on 0.1.92).
+    #[test]
+    fn quoted_values_in_prose_are_not_commands() {
+        for c in [
+            "tests with pages on and off for the `/login`, `/register` and `/login/forgot` answers, `qp_login_url()`, the confirm and reset landings",
+            "tests with the setting on and off, and with a test filter returning `false` and an address:",
+            "tests: status of a token from another browser refused; a second call finds it used. The page cache stores nothing under `/login/`.",
+            "tests that post saved payloads from `tests/fixtures/telegram/`: good; wrong or missing secret header",
+        ] {
+            assert_eq!(check_from_words(c).0, "words", "{c}");
+        }
+        let (k, s) = check_from_words(
+            "`php content/plugins/qp-auth/tests/run.php secrets` (at least 5 tests)",
+        );
+        assert_eq!((k.as_str(), s["min"].as_u64()), ("tests", Some(5)));
+        let (k, s) = check_from_words(
+            "`php content/plugins/qp-auth/tests/run.php` passes. `grep -riE \"x\" content/plugins/qp-auth` finds nothing",
+        );
+        assert_eq!(
+            (k.as_str(), s["command"].as_str()),
+            ("command", Some("php content/plugins/qp-auth/tests/run.php"))
+        );
+        assert_eq!(check_from_words("Run `make all` first").0, "command");
+        assert_eq!(
+            check_from_words("then `php x.php a` prints it").0,
+            "command"
+        );
     }
 
     /// Every plan this repository has (docs/*.md plans, the tasklist) imports with no step lost.

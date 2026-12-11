@@ -901,6 +901,59 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              COMMIT;",
         )?;
     }
+    if version < 36 {
+        repair_prose_checks(conn)?;
+        conn.execute_batch("PRAGMA user_version = 36;")?;
+    }
+    Ok(())
+}
+
+/// One-time repair (bank b8 on 0.1.92): a check imported from a prose line had taken its first backticked span
+/// (`/login`, `false`, a folder) as a command, and the step could never pass. A command or tests check of a step
+/// that is not done, whose stored command is that first span and whose words now read as `words`, goes back to
+/// words. A check somebody edited (its command is no longer the first span) is left alone.
+fn repair_prose_checks(conn: &Connection) -> rusqlite::Result<()> {
+    let has: bool = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'v2_checks'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .map(|n| n > 0)?;
+    if !has {
+        return Ok(());
+    }
+    let rows: Vec<(i64, String)> = conn
+        .prepare(
+            "SELECT c.id, c.spec FROM v2_checks c LEFT JOIN v2_steps s ON s.id = c.step_id
+             WHERE c.kind IN ('command', 'tests') AND (c.step_id IS NULL OR s.status <> 'done')",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let first_span = regex::Regex::new(r"`([^`\n]+)`").unwrap();
+    for (id, spec) in rows {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&spec) else {
+            continue;
+        };
+        let (Some(text), Some(command)) = (v["text"].as_str(), v["command"].as_str()) else {
+            continue;
+        };
+        if first_span
+            .captures(text)
+            .map(|c| c[1].trim().to_string())
+            .as_deref()
+            != Some(command)
+        {
+            continue;
+        }
+        let (kind, now_spec) = crate::plan::v2::import::check_from_words(text);
+        if kind == "words" {
+            conn.execute(
+                "UPDATE v2_checks SET kind = 'words', spec = ?1, last_ok = NULL, last_output = '' WHERE id = ?2",
+                rusqlite::params![now_spec.to_string(), id],
+            )?;
+        }
+    }
     Ok(())
 }
 
@@ -923,7 +976,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 35);
+        assert_eq!(version, 36);
         migrate(&conn).unwrap();
         let tables: i64 = conn
             .query_row(
@@ -958,7 +1011,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 35);
+        assert_eq!(version, 36);
         let row: (String, f64, String, i64, i64, i64, f64, i64) = conn
             .query_row(
                 "SELECT approach, cost, outcome, input_tokens, output_tokens, cache_read_tokens, seconds, start_tokens
@@ -1023,5 +1076,50 @@ mod tests {
                 ("see qanuvi.com".to_string(), String::new()),
             ]
         );
+    }
+
+    #[test]
+    fn prose_checks_read_as_commands_go_back_to_words() {
+        let db = Db::open_in_memory().unwrap();
+        let conn = db.conn();
+        let t1 = "tests with pages on and off for the `/login` answers";
+        let t2 = "`php run.php` passes, `/login` too";
+        let t3 = "tests with a filter returning `false`";
+        let spec = |t: &str, c: &str| serde_json::json!({"text": t, "command": c}).to_string();
+        conn.execute_batch(
+            "INSERT INTO v2_plans (id, project_id, file, title, brief, status, created_at, updated_at)
+                 VALUES (1, 'p', 'f', 't', '', 'open', 0, 0);
+             INSERT INTO v2_steps (id, plan_id, number, title, section, note, status, goal, requirements, design,
+                                   details, model, needs, ord, done_note, updated_at)
+                 VALUES (1, 1, '1', 't', '', '', 'open', '', '', '', '', '', '', 1, '', 0),
+                        (2, 1, '2', 't', '', '', 'done', '', '', '', '', '', '', 2, '', 0);",
+        )
+        .unwrap();
+        let ins = |step: i64, kind: &str, sp: String| {
+            conn.execute(
+                "INSERT INTO v2_checks (plan_id, step_id, kind, spec) VALUES (1, ?1, ?2, ?3)",
+                rusqlite::params![step, kind, sp],
+            )
+            .unwrap();
+        };
+        ins(1, "command", spec(t1, "/login")); // 1: wrong, open step: repaired
+        ins(1, "command", spec(t2, "php run.php")); // 2: right: kept
+        ins(1, "command", spec(t3, "echo edited")); // 3: edited: kept
+        ins(2, "command", spec(t1, "/login")); // 4: step done: kept
+        ins(1, "command", spec(t3, "false")); // 5: repaired
+        conn.execute_batch("PRAGMA user_version = 35;").unwrap();
+        migrate(&conn).unwrap();
+        let kinds: Vec<String> = conn
+            .prepare("SELECT kind FROM v2_checks ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(kinds, ["words", "command", "command", "command", "words"]);
+        let sp: String = conn
+            .query_row("SELECT spec FROM v2_checks WHERE id = 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(sp, serde_json::json!({"text": t1}).to_string());
     }
 }
