@@ -3,6 +3,8 @@ import {
   addOrderNeeds,
   addStepNeeds,
   findTaskLists,
+  isFollowUpsOnly,
+  pickDefaultPlan,
   nextStatus,
   parsePlan,
   setStepModel,
@@ -214,5 +216,36 @@ describe("needs and skipped lines (24f)", () => {
     const steps = parsePlan(text).steps;
     expect(steps[1].needs).toEqual(["1", "docs/OTHER.md#4"]);
     expect(steps[0].needs).toEqual([]);
+  });
+});
+
+describe("default plan file and retro follow-ups", () => {
+  const rf = [
+    "# Development tasklist",
+    "",
+    "## Follow-up from the retro",
+    "- [ ] **RF-d0e003e98a36** (plan PLAN.md, run abc): check the export",
+  ].join("\n");
+
+  it("knows a file of retro follow-ups only", () => {
+    expect(isFollowUpsOnly(rf)).toBe(true);
+    expect(isFollowUpsOnly("- [ ] **1. Add it**\n- [ ] **RF-aa11** (x): y")).toBe(false);
+    expect(isFollowUpsOnly("- [ ] **1. Add it**")).toBe(false);
+  });
+
+  const list = ["DEVELOPMENT-TASKLIST.md", "PLAN.md", "docs/TODO.md"];
+  const onlyRf = (p: string) => p === "DEVELOPMENT-TASKLIST.md";
+
+  it("never defaults to a follow-ups-only file", () => {
+    expect(pickDefaultPlan(list, { followUpsOnly: onlyRf })).toBe("PLAN.md");
+    expect(pickDefaultPlan(["DEVELOPMENT-TASKLIST.md", "docs/TODO.md"], { followUpsOnly: onlyRf })).toBe("docs/TODO.md");
+  });
+
+  it("prefers the saved file, then a file with a run, then PLAN.md", () => {
+    expect(pickDefaultPlan(list, { saved: "docs/TODO.md", followUpsOnly: onlyRf })).toBe("docs/TODO.md");
+    expect(pickDefaultPlan(list, { withRuns: ["docs/TODO.md"], followUpsOnly: onlyRf })).toBe("docs/TODO.md");
+    expect(pickDefaultPlan(list, {})).toBe("PLAN.md");
+    expect(pickDefaultPlan(["A.md", "PLAN.md"], {})).toBe("PLAN.md");
+    expect(pickDefaultPlan([], {})).toBe("");
   });
 });

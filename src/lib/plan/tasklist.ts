@@ -271,3 +271,30 @@ export function findTaskLists(paths: string[]): string[] {
     .filter((p) => re.test(p) && !NOT_PLANS.test(p) && !/\.archive\.md$/i.test(p))
     .sort((a, b) => a.split("/").length - b.split("/").length || a.localeCompare(b));
 }
+
+/** A line of the retro's follow-ups: "- [ ] **RF-d0e003e98a36** (plan ..., run ...): ...". It has no step number. */
+const FOLLOW_UP_RE = /^ ?- \[[ xX!-]\] \*\*RF-[0-9a-f]+\*\*/;
+
+/** A file that holds only a run's retro follow-ups (RF- ids): checkbox lines, none of them a numbered step. */
+export function isFollowUpsOnly(text: string): boolean {
+  const lines = splitLines(text).lines;
+  if (!lines.some((l) => FOLLOW_UP_RE.test(l))) return false;
+  return !parsePlan(text).steps.some((s) => s.number !== null);
+}
+
+/**
+ * The plan to open first: the one last opened by the owner, else one a plan run has a record of, else PLAN.md before
+ * other names; a file of retro follow-ups only is never the default (it stays in the list to choose).
+ */
+export function pickDefaultPlan(
+  candidates: string[],
+  opts: { saved?: string | null; withRuns?: string[]; followUpsOnly?: (path: string) => boolean },
+): string {
+  const followUps = opts.followUpsOnly ?? (() => false);
+  if (opts.saved && candidates.includes(opts.saved)) return opts.saved;
+  const base = (p: string) => p.slice(p.lastIndexOf("/") + 1).toLowerCase();
+  const ok = candidates.filter((p) => !followUps(p));
+  const ran = ok.find((p) => opts.withRuns?.includes(p));
+  if (ran) return ran;
+  return ok.find((p) => base(p) === "plan.md") ?? ok[0] ?? candidates[0] ?? "";
+}

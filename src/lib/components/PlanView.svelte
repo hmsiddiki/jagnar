@@ -14,6 +14,8 @@
   import {
     STATUS_LABELS,
     findTaskLists,
+    isFollowUpsOnly,
+    pickDefaultPlan,
     nextStatus,
     parsePlan,
     setStepModel,
@@ -224,8 +226,21 @@
       if (found.join("\n") !== candidates.join("\n")) candidates = found;
       // The plan open now stays open while it is still there; a fresh project opens its saved plan.
       const saved = localStorage.getItem(FILE_KEY(project.id));
-      if (!(file && candidates.includes(file)))
-        file = saved && candidates.includes(saved) ? saved : (candidates[0] ?? "");
+      if (!(file && candidates.includes(file))) {
+        const hasSaved = !!saved && candidates.includes(saved);
+        let withRuns: string[] = [];
+        const onlyFollowUps = new Set<string>();
+        if (!hasSaved && candidates.length > 1) {
+          // Plans a run has a record of win; files of retro follow-ups only are never the default.
+          const recs = await api.runs.list(project.id, { limit: 50 }).catch(() => []);
+          withRuns = recs.map((r) => r.file);
+          for (const p of candidates.slice(0, 12)) {
+            const t = await api.files.read(project.id, p).catch(() => null);
+            if (t && isFollowUpsOnly(t.text)) onlyFollowUps.add(p);
+          }
+        }
+        file = pickDefaultPlan(candidates, { saved, withRuns, followUpsOnly: (p) => onlyFollowUps.has(p) });
+      }
     } catch (e) {
       error = errorText(e);
     }
@@ -660,6 +675,14 @@
           <button type="button" class="ask" onclick={askAgent}><Sparkles size={13} /> Ask the agent to write one</button
           >
         {/if}
+      </div>
+    {:else if plan && isFollowUpsOnly(text)}
+      <div class="empty">
+        <p>{file} has no numbered steps.</p>
+        <p class="muted">
+          It holds only follow-ups from a run's retro (RF- items), which a run cannot start. Choose your plan file in
+          the list above, or write numbered steps such as <code>- [ ] 1. Add the export</code>.
+        </p>
       </div>
     {:else if plan && !plan.sections.some((s) => s.steps.length)}
       <div class="empty">
