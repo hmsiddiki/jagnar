@@ -856,6 +856,12 @@ impl RunTools {
         if let Some(p) = blockers::problems(&kind, &detail) {
             return Err(p);
         }
+        // A check that cannot run as written, with a runnable replacement that passes: swapped here, never asked.
+        if kind == "design_change"
+            && let Some(done) = self.swap_unrunnable_check(&need, &detail)?
+        {
+            return Ok(done);
+        }
         // A grant said no to, or a secret given or skipped, in the start form is answered from it: never asked again.
         if let Some(w) = startform::answered_before(
             &self.db,
@@ -927,6 +933,78 @@ impl RunTools {
              progress, write the handover (handover_write) now, then end your turn.",
             b.id
         ))
+    }
+
+    /// A step's check that cannot run as written (its words are prose, not a program) and a replacement the step's
+    /// agent offers (a command or tests check): the runner runs the replacement itself, under the step's grants, and
+    /// when it passes the check is swapped and the timeline says so; the step goes on and the owner is not asked
+    /// (bank b8 on 0.1.92, step 7). None when it does not apply or the replacement does not pass: the question goes
+    /// to the owner as before. A check that is a real program is never swapped this way.
+    fn swap_unrunnable_check(&self, need: &str, detail: &Value) -> Result<Option<String>, String> {
+        let step = db::step_get(&self.db, self.step_id).map_err(err)?;
+        let all = db::checks(&self.db, self.plan_id, Some(self.step_id)).map_err(err)?;
+        let replaces = s(detail, "replaces");
+        let old = match blockers::replaced_check(&self.db, &step, &replaces).map_err(err)? {
+            Some(c) => c,
+            None => {
+                // No replaced line given: "Check 36 ..." in the need names the check by its number.
+                let n = need.to_lowercase().split("check ").nth(1).and_then(|r| {
+                    r.chars()
+                        .take_while(char::is_ascii_digit)
+                        .collect::<String>()
+                        .parse::<i64>()
+                        .ok()
+                });
+                match n.and_then(|n| all.iter().find(|c| c.id == n)) {
+                    Some(c) => c.clone(),
+                    None => return Ok(None),
+                }
+            }
+        };
+        let old_words = check_words(&old);
+        if old.kind != "words" && super::import::check_from_words(&old_words).0 != "words" {
+            return Ok(None);
+        }
+        let (kind, spec) =
+            super::import::check_from_words(blockers::check_line(&s(detail, "proposal")));
+        if kind != "command" && kind != "tests" {
+            return Ok(None);
+        }
+        let command = spec["command"].as_str().unwrap_or_default().to_string();
+        let plan = db::plan_get(&self.db, self.plan_id).map_err(err)?;
+        let mut gate = Gate::for_step(
+            &self.db,
+            self.plan_id,
+            Some(self.step_id),
+            &self.root,
+            &self.root.join(&plan.file),
+        )
+        .map_err(err)?;
+        if !matches!(gate.command(&command, None), Decision::Allow(_)) {
+            return Ok(None);
+        }
+        let mut env = Env::new(&self.root);
+        env.vars = self.vars.clone();
+        if checks::run_spec(&kind, &spec, &mut env).ok != Some(true) {
+            return Ok(None);
+        }
+        db::check_remove(&self.db, old.id).map_err(err)?;
+        let new =
+            db::check_add(&self.db, self.plan_id, Some(self.step_id), &kind, &spec).map_err(err)?;
+        self.event(
+            "runner",
+            "check_replaced",
+            &format!(
+                "step {}: check {} could not run as written (\"{old_words}\"); replaced by the {kind} check `{command}`, which the runner ran and passed",
+                step.number, old.id
+            ),
+            json!({"old_check_id": old.id, "old_text": old_words, "new_check_id": new.id, "command": command, "kind": kind}),
+        )?;
+        Ok(Some(format!(
+            "Check {} could not run as written and is replaced by `{command}`, which the runner ran and which passed. No \
+             question goes to the owner; go on with the step.",
+            old.id
+        )))
     }
 
     /// A question for the plan's judge (step 49): kept for the runner, which asks the judge when the turn ends.

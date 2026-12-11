@@ -1578,7 +1578,7 @@ fn brief_has(brief: &db::Brief, line: &str) -> bool {
 }
 
 /// A line about a check without its label ("Check 12: ...", "check: ...").
-fn check_line(line: &str) -> &str {
+pub(super) fn check_line(line: &str) -> &str {
     let t = line.trim();
     let Some(rest) = t
         .get(..5)
@@ -1600,7 +1600,7 @@ fn check_line(line: &str) -> &str {
 /// The step's check a design change replaces (found in the Windows live proof, step 32: "Check 12: ... works from
 /// there" changed only the brief, so the runner ran the old check and the same question came again): the check whose
 /// words are the replaced line (its label aside), else the one whose command the replaced line names.
-fn replaced_check(db: &Db, step: &Step, replaces: &str) -> Res<Option<db::Check>> {
+pub(super) fn replaced_check(db: &Db, step: &Step, replaces: &str) -> Res<Option<db::Check>> {
     if replaces.trim().is_empty() {
         return Ok(None);
     }

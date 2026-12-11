@@ -1209,6 +1209,109 @@ fn a_design_change_to_a_steps_check_replaces_the_check_the_runner_runs() {
     );
 }
 
+// Live (bank b8 on 0.1.92, step 7): a check whose command was the plan's sentence could never run; the step's agent
+// filed a design change with a runnable replacement and the run set the step aside and asked the owner. A replacement
+// the runner runs itself and that passes now swaps the check at once, with a timeline line, and no question is made.
+fn prose_check(w: &World, s: &Step, old: &str) -> i64 {
+    // As an earlier import made it: the sentence itself as the command.
+    db::check_add(
+        &w.db,
+        w.plan,
+        Some(s.id),
+        "command",
+        &json!({"text": old, "command": old}),
+    )
+    .unwrap()
+    .id
+}
+
+fn swap_request(id: i64, old: &str, new: &str) -> Value {
+    json!({"kind": "design_change", "need": format!("Check {id} of step 7 must be replaced: its command is the plan's sentence, which bash cannot run"),
+           "tried": "ran it", "proposal": format!("Check {id}: {new}"), "replaces": format!("Check {id}: {old}"), "why": "the sentence is not a program"})
+}
+
+#[test]
+fn a_runnable_passing_replacement_for_a_check_that_cannot_run_is_swapped_without_asking_the_owner()
+{
+    let w = world();
+    let s = add_step(&w, "7");
+    let old = "tests with the setting on and off, and the page cache stores nothing";
+    let id = prose_check(&w, &s, old);
+    let new = "the replacement is the command check `echo swapped ok` (exit 0)";
+    let r = tools(&w, &s)
+        .run_tool("step_blocked", &swap_request(id, old, new))
+        .unwrap();
+    assert!(r.contains("replaced"), "{r}");
+    let checks = db::checks(&w.db, w.plan, Some(s.id)).unwrap();
+    assert!(
+        checks.iter().all(|c| c.spec["command"] != old),
+        "the old check is gone"
+    );
+    assert!(
+        checks
+            .iter()
+            .any(|c| c.kind == "command" && c.spec["command"] == "echo swapped ok")
+    );
+    let line = db::timeline_of_run(&w.db, RUN)
+        .unwrap()
+        .into_iter()
+        .find(|e| e.event == "check_replaced")
+        .expect("a timeline line");
+    assert!(
+        line.reason.contains(&id.to_string()) && line.reason.contains(old),
+        "{}",
+        line.reason
+    );
+    assert!(line.reason.contains("echo swapped ok"), "{}", line.reason);
+    assert!(
+        db::blockers(&w.db, w.plan).unwrap().is_empty(),
+        "no blocker, no owner question"
+    );
+}
+
+#[test]
+fn a_replacement_that_does_not_pass_or_a_check_that_runs_keeps_the_owner_question() {
+    let w = world();
+    let s = add_step(&w, "7");
+    let old = "tests with the setting on and off";
+    let id = prose_check(&w, &s, old);
+    // The replacement fails: today's behaviour.
+    tools(&w, &s)
+        .run_tool(
+            "step_blocked",
+            &swap_request(id, old, "the command check `sh -c 'exit 3'`"),
+        )
+        .unwrap();
+    assert!(
+        db::checks(&w.db, w.plan, Some(s.id))
+            .unwrap()
+            .iter()
+            .any(|c| c.id == id)
+    );
+    assert_eq!(db::blockers(&w.db, w.plan).unwrap().len(), 1);
+    // A check that is a real command is never swapped this way, even for a passing replacement.
+    let w = world();
+    let s = add_step(&w, "7");
+    let real = "`php tests/run.php` passes";
+    let (kind, spec) = crate::plan::v2::import::check_from_words(real);
+    let id = db::check_add(&w.db, w.plan, Some(s.id), &kind, &spec)
+        .unwrap()
+        .id;
+    tools(&w, &s)
+        .run_tool(
+            "step_blocked",
+            &swap_request(id, real, "the command check `echo fine`"),
+        )
+        .unwrap();
+    assert!(
+        db::checks(&w.db, w.plan, Some(s.id))
+            .unwrap()
+            .iter()
+            .any(|c| c.id == id)
+    );
+    assert_eq!(db::blockers(&w.db, w.plan).unwrap().len(), 1);
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Live 2026-12-08 (plan 5, step 7, "the owner's favourite fruit"): the question that needed a word was an owner action
 // answered with "done" and no word; the step blocked again and again (three questions open at once); the word the
