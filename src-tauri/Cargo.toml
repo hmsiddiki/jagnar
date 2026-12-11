@@ -1,6 +1,6 @@
 [package]
 name = "jagnar"
-version = "0.1.93"
+version = "0.1.94"
 description = "A light, agent-first project handler and personal assistant"
 authors = ["Inner IT"]
 edition = "2024"
