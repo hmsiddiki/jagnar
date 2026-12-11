@@ -112,3 +112,27 @@ fn the_run_option_is_read_from_the_window_and_defaults_to_one() {
     let without: RunOptions = serde_json::from_value(v).unwrap();
     assert_eq!(without.lanes, 1);
 }
+
+/// F8: "Agents at a time" caps the agents of all runs together (the highest number a run asks for); each run still
+/// gets its first agent, and a finished agent frees a place for any run.
+#[test]
+fn one_cap_holds_across_runs_and_every_run_keeps_its_first_agent() {
+    static GATE: LaneGate = LaneGate {
+        runs: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+    };
+    let a = GATE.join("a", 2);
+    let b = GATE.join("b", 1);
+    assert!(GATE.try_start("a") && GATE.try_start("a"));
+    // The cap is 2 and both of a's places are taken: b still gets its first one, not a second one.
+    assert!(GATE.try_start("b"));
+    assert!(!GATE.try_start("a"));
+    assert!(!GATE.try_start("b"));
+    assert_eq!(GATE.working(), 3);
+    GATE.ended("a");
+    GATE.ended("a");
+    assert!(GATE.try_start("a"));
+    GATE.ended("b");
+    drop(b);
+    drop(a);
+    assert_eq!(GATE.working(), 0);
+}

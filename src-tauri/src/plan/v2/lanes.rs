@@ -107,6 +107,70 @@ pub fn suggestion_now(db: &Db) -> Suggestion {
     suggest(free, hist)
 }
 
+/// One cap on agents across all the plan runs of this master (F8: runs of different projects go on at the same time).
+/// "Agents at a time" is set per run, so the cap is the highest number a run now going on asks for: that many agents
+/// work in all runs together, so memory and the usage limit stay safe whatever the number of runs. Each run always
+/// gets its first lane (a run is never starved by another), and the further lanes are given while the cap has room,
+/// in the order the runs ask, so each run gets its turns as agents finish.
+#[derive(Default)]
+pub struct LaneGate {
+    /// Per run: how many agents it asks for, and how many work now.
+    runs: std::sync::Mutex<std::collections::BTreeMap<String, (usize, usize)>>,
+}
+
+impl LaneGate {
+    fn map(&self) -> std::sync::MutexGuard<'_, std::collections::BTreeMap<String, (usize, usize)>> {
+        self.runs.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A run that works with `wanted` agents at a time joins; it leaves when the returned guard drops.
+    pub fn join(&'static self, run: &str, wanted: usize) -> LaneSeat {
+        self.map().insert(run.to_string(), (wanted.max(1), 0));
+        LaneSeat { gate: self, run: run.to_string() }
+    }
+
+    /// The run may start one more agent now: its first always, further ones while all runs together are under the cap.
+    pub fn try_start(&self, run: &str) -> bool {
+        let mut m = self.map();
+        let cap = m.values().map(|v| v.0).max().unwrap_or(1);
+        let total: usize = m.values().map(|v| v.1).sum();
+        let Some(me) = m.get_mut(run) else { return true };
+        if me.1 == 0 || total < cap {
+            me.1 += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// An agent of the run ended.
+    pub fn ended(&self, run: &str) {
+        if let Some(me) = self.map().get_mut(run) {
+            me.1 = me.1.saturating_sub(1);
+        }
+    }
+
+    /// Agents working now in all runs.
+    pub fn working(&self) -> usize {
+        self.map().values().map(|v| v.1).sum()
+    }
+}
+
+/// A run's place in the gate.
+pub struct LaneSeat {
+    gate: &'static LaneGate,
+    run: String,
+}
+
+impl Drop for LaneSeat {
+    fn drop(&mut self) {
+        self.gate.map().remove(&self.run);
+    }
+}
+
+/// The master's one gate.
+pub static GATE: LaneGate = LaneGate { runs: std::sync::Mutex::new(std::collections::BTreeMap::new()) };
+
 #[cfg(test)]
 #[path = "lanes_tests.rs"]
 mod tests;

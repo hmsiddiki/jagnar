@@ -458,6 +458,7 @@ impl<'a> Runner<'a> {
             &format!("{n} agents at a time, in the judge's lane order (the plan index)"),
             json!({"lanes": n}),
         )?;
+        let _seat = crate::plan::v2::lanes::GATE.join(&self.cfg.run_id, n);
         let shared = Arc::new(LaneShared::default());
         self.shared = Some(shared.clone());
         let ctl: Vec<Controls> = (0..n).map(|_| Controls::default()).collect();
@@ -573,6 +574,9 @@ impl<'a> Runner<'a> {
                                 break;
                             }
                         }
+                        if !crate::plan::v2::lanes::GATE.try_start(&self.cfg.run_id) {
+                            break;
+                        }
                         started = true;
                         let lane = free + 1;
                         self.line(
@@ -640,6 +644,7 @@ impl<'a> Runner<'a> {
                         budget_stop,
                     }) => {
                         busy[lane] = None;
+                        crate::plan::v2::lanes::GATE.ended(&self.cfg.run_id);
                         shared.step_done(step.id);
                         self.take_report(*report);
                         match worked? {

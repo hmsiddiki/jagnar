@@ -371,3 +371,51 @@ fn a_run_that_only_waits_for_answers_is_not_working() {
     wait_idle(&runs, &pid);
     assert!(runs.waiting_only().is_empty());
 }
+
+/// F8: runs of different projects go on at the same time, each with its own view and its own listener; a second run
+/// of the same project is refused with the reason.
+#[test]
+fn runs_of_different_projects_go_on_together_and_each_one_hears_only_its_own_views() {
+    let runs = Arc::new(Runs::default());
+    let (ha, hb) = (Arc::new(Heard::default()), Arc::new(Heard::default()));
+    let (env_a, env_b) = (world(""), world(""));
+    agent(&env_a, "{}");
+    agent(&env_b, "{}");
+    let (go_a, wait_a) = std::sync::mpsc::channel::<()>();
+    let (go_b, wait_b) = std::sync::mpsc::channel::<()>();
+    let e = env_a.clone();
+    runs.start_run("proj-a", ha.clone(), move |sh| {
+        let _ = wait_a.recv();
+        run_plan(&*e, sh, test_setup(FILE, options()))
+    })
+    .expect("the first project's run starts");
+    let e = env_b.clone();
+    runs.start_run("proj-b", hb.clone(), move |sh| {
+        let _ = wait_b.recv();
+        run_plan(&*e, sh, test_setup(FILE, options()))
+    })
+    .expect("a run of another project starts while the first goes on");
+    assert!(runs.view("proj-a").running && runs.view("proj-b").running);
+    let mut now = runs.active();
+    now.sort();
+    assert_eq!(now, vec!["proj-a".to_string(), "proj-b".to_string()]);
+    // The same project twice stays refused, and says why.
+    let again = runs.start_run("proj-a", ha.clone(), |_| Err("not run".into()));
+    assert!(again.unwrap_err().contains("plan run is going on in this project"));
+    // The first one finishes while the second still waits.
+    go_a.send(()).unwrap();
+    wait_idle(&runs, "proj-a");
+    assert!(runs.busy("proj-b") && !runs.busy("proj-a"));
+    assert_eq!(
+        runs.view("proj-a").run.as_ref().map(|r| r.status),
+        Some(RunStatus::Done)
+    );
+    assert!(runs.view("proj-b").run.is_none());
+    go_b.send(()).unwrap();
+    wait_idle(&runs, "proj-b");
+    for (key, h) in [("proj-a", &ha), ("proj-b", &hb)] {
+        let views = h.views.lock().unwrap();
+        assert!(views.len() >= 3, "{key} heard its own run");
+        assert!(views.iter().all(|v| v.project_id == key), "{key} heard only its own views");
+    }
+}
