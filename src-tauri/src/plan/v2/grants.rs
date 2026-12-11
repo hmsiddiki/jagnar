@@ -2642,6 +2642,10 @@ mod tests {
             "passwd admin",
             "cd x && gh auth login",
             "cat > /tmp/a <<'EOF'\nx\nEOF\npasswd admin",
+            // A heredoc fed to a shell holds commands: they are judged.
+            "bash <<'EOF'\npasswd admin\nEOF",
+            "ssh root@host <<'EOF'\npasswd admin\nEOF",
+            "cd x && sudo sh <<EOF\npasswd admin\nEOF",
         ] {
             let d = g.command(c, None);
             assert!(

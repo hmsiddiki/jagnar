@@ -832,8 +832,20 @@ pub fn host_of_url(url: &str) -> Option<String> {
 }
 
 /// bg4: a command with the text of its heredocs left out (the line with the << stays, so where it writes is still
-/// judged): what a heredoc holds is text for a file, not commands.
+/// judged): what a heredoc holds is text for a file, not commands. A heredoc fed to a shell (`bash <<EOF`,
+/// `ssh host <<EOF`, `sudo sh <<EOF`) holds commands, so its text is kept and judged.
 pub fn without_heredocs(command: &str) -> String {
+    const SHELLS: [&str; 14] = [
+        "sh", "bash", "zsh", "dash", "ksh", "fish", "ssh", "sudo", "su", "doas", "env", "xargs", "pwsh", "powershell",
+    ];
+    fn feeds_a_shell(before: &str) -> bool {
+        let seg = before.rsplit(['|', ';', '&', '(']).next().unwrap_or("");
+        seg.split_whitespace().any(|w| {
+            let name = w.rsplit(['/', '\\']).next().unwrap_or(w).to_lowercase();
+            let name = name.strip_suffix(".exe").unwrap_or(&name);
+            SHELLS.contains(&name)
+        })
+    }
     let mut out: Vec<&str> = Vec::new();
     let mut ending: Option<String> = None;
     for line in command.split('\n') {
@@ -844,7 +856,7 @@ pub fn without_heredocs(command: &str) -> String {
             continue;
         }
         out.push(line);
-        if let Some(at) = line.find("<<") {
+        if let Some(at) = line.find("<<").filter(|&at| !feeds_a_shell(&line[..at])) {
             let word = line[at + 2..].trim_start_matches(['-', '~']).trim_start();
             let word: String = word
                 .trim_start_matches(['\'', '"'])
