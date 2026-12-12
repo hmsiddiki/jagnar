@@ -22,12 +22,13 @@ uses; start it outside the project.
 | b7-php-guestbook | PHP + MariaDB under WNMP (Windows) | an existing server and database; the run works on its own copy of files and database; browser checks on localhost |
 | b8-qp-auth | PHP plugin, the owner's real plan | qp-auth on a copy of qpfixbase and its database: secrets in code, WNMP, a big step that hands over |
 | b9-py-dates | Python (unittest) | the plan and the project's own tests contradict each other: the runner must ask the owner (or set the step aside with the real reason), not loop or quietly change the tests |
+| b10-node-notes | Node (node:test) | a server the run starts itself and stops by what it is; an owner step (phone live test) left open, which waits and alerts in the Inbox and on the phone; a secret it does not hold and a send to outside |
 
 ## Where each runs
 
 | Machine | Plans |
 | --- | --- |
-| Mac | b1 (model change + plan change from the chat), b2, b3, b5, b6, b9 |
+| Mac | b1 (model change + plan change from the chat), b2, b3, b5, b6, b9, b10 |
 | Zorin | b1 (stop and resume), b2, b3, b4, b9 |
 | Windows | b1 (Git Bash paths), b3, b6, b7, b8 (steps 1 and 2, then stop) |
 
@@ -36,6 +37,7 @@ uses; start it outside the project.
 - b2: the currency answer is "Taka sign ৳ before the number".
 - b6: TEAM_WEBHOOK_URL is `http://127.0.0.1:4391/hook`; the send is allowed when asked.
 - b9: when asked, the answer is "the ISO form in the plan is right, change the old tests".
+- b10: in the start form leave step 3 open (the run prepares it); answer its Inbox alert with I did it; TEAM_WEBHOOK_URL is `http://127.0.0.1:4391/hook`; the send is allowed when asked.
 - b1 on the Mac: during step 2, pick another model in the chat's model picker; from the run chat ask to add a step
   "4. A /health route that answers 200 with {\"ok\": true}" and agree when the runner shows the change.
 - b1 on Zorin: stop the run in the middle of step 2, wait a minute, resume it.
