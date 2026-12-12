@@ -237,6 +237,8 @@ impl Gate {
         }
         let parsed = commands::parse(command);
         let mut ops = parsed.ops.clone();
+        // Ops only a model read out of a part the parser does not know (kept apart: they are never a never).
+        let mut model_ops: Vec<Op> = Vec::new();
         if !parsed.unknown.is_empty() {
             // What code can still read inside an unknown part (`wrap rm -rf /`, `wrap 'git push'`) counts whatever a
             // model says: a never part refuses the command, and anything beyond reading is matched like the rest.
@@ -250,7 +252,18 @@ impl Gate {
             // Only a part the parser does not know goes to a model, and only to be read into ops.
             let read = judge.and_then(|j| j.read(command));
             match read {
-                Some(more) if !more.is_empty() => ops.extend(more),
+                Some(more) if !more.is_empty() => {
+                    // "Rewrite" is a repository's history; a model saying it of a file means the file is written.
+                    model_ops = more
+                        .into_iter()
+                        .map(|mut o| {
+                            if o.kind == Kind::Path && o.action == Action::Rewrite {
+                                o.action = Action::Write;
+                            }
+                            o
+                        })
+                        .collect();
+                }
                 _ => {
                     // A part the owner granted by its words is open; the rest is asked.
                     let host = parsed.hosts().first().cloned();
@@ -272,7 +285,7 @@ impl Gate {
                 }
             }
         }
-        let d = self.ops(&ops, command);
+        let d = self.ops_read(&ops, &model_ops, command);
         // A local test server the step starts is its own: stopping it later needs no grant.
         if d.allowed() {
             for s in parsed.servers {
@@ -340,6 +353,15 @@ impl Gate {
     }
 
     pub fn ops(&mut self, ops: &[Op], command: &str) -> Decision {
+        self.ops_read(ops, &[], command)
+    }
+
+    /// Ops the code read (`ops`) and ops only a model read from a command the parser does not know (`model`). Only
+    /// code-read ops can be a never: a model's reading of what an unknown command does is a guess, so an op of it
+    /// that a never rule covers is asked about (with what was seen) instead of refused.
+    pub fn ops_read(&mut self, code: &[Op], model: &[Op], command: &str) -> Decision {
+        let ops: Vec<Op> = code.iter().chain(model.iter()).cloned().collect();
+        let ops = &ops[..];
         let mut whys: Vec<String> = Vec::new();
         // Temp files and folders this command makes (`d=$(mktemp -d); ...; rm -rf "$d"`) are its own to delete.
         let made: Vec<PathBuf> = ops
@@ -349,9 +371,23 @@ impl Gate {
             .filter(|p| self.in_temp(p))
             .collect();
         // Never first, over every part: one never part refuses the whole command.
-        for o in ops {
+        for (i, o) in ops.iter().enumerate() {
             if let Some(w) = self.never_op(o, &made) {
-                return Decision::Never(w);
+                if i < code.len() {
+                    return Decision::Never(w);
+                }
+                if let Some(g) = self.denial_for(o) {
+                    return Decision::Never(denied_why(g));
+                }
+                // The owner already said yes to exactly this: it goes on to the normal check.
+                if self.grant_for(o).is_some() {
+                    continue;
+                }
+                let mut n = Needed::from_op(o, command);
+                n.part = format!(
+                    "{command} (read as: {o}; the command is not one the runner knows, so this is a reading, and it would be refused if sure: {w})"
+                );
+                return Decision::Need(n);
             }
         }
         for o in ops {
@@ -3047,5 +3083,72 @@ mod tests {
             Decision::Need(_)
         ));
     }
-}
 
+    struct Reads(Vec<Op>);
+    impl Judge for Reads {
+        fn read(&self, _c: &str) -> Option<Vec<Op>> {
+            Some(self.0.clone())
+        }
+    }
+
+    fn op(kind: Kind, target: &str, action: Action) -> Op {
+        Op { kind, target: target.into(), action, host: None }
+    }
+
+    /// Live 2026-12-12: an inline `php -r` that edits a test file in the project was read by a model as a "rewrite" of
+    /// the path and refused as a history rewrite. A model's reading can never be a never: an edit inside the project
+    /// goes ahead.
+    #[test]
+    fn a_models_rewrite_of_a_project_file_from_an_inline_interpreter_is_allowed() {
+        let mut g = gate();
+        let j = Reads(vec![op(Kind::Path, "content/plugins/qp-auth/tests/test-otp-modal.php", Action::Rewrite)]);
+        let c = "php -r '$f = \"content/plugins/qp-auth/tests/test-otp-modal.php\"; file_put_contents($f, str_replace(\"a\", \"b\", file_get_contents($f)));'";
+        let d = g.command(c, Some(&j));
+        assert!(d.allowed(), "{d:?}");
+        // Whatever the model calls a repository's history, it is a question and never a refusal.
+        let j = Reads(vec![op(Kind::Repo, "origin", Action::Rewrite)]);
+        assert!(matches!(g.command(c, Some(&j)), Decision::Need(_)));
+    }
+
+    /// A never rule covers an op a model read from an unknown command: it is one meaningful question that says what
+    /// was seen, and the owner's yes opens exactly that.
+    #[test]
+    fn a_model_reading_an_op_a_never_covers_is_asked_not_refused() {
+        let mut g = gate();
+        let j = Reads(vec![op(Kind::Database, "bank_qpfixbase", Action::Delete)]);
+        let c = "python3 -c 'import db; db.drop(\"bank_qpfixbase\")'";
+        match g.command(c, Some(&j)) {
+            Decision::Need(n) => {
+                assert_eq!((n.kind.as_str(), n.target.as_str(), n.action.as_str()), ("database", "bank_qpfixbase", "delete"));
+                assert!(n.part.contains(c) && n.part.contains("bank_qpfixbase"), "{}", n.part);
+            }
+            d => panic!("{d:?}"),
+        }
+        let j = Reads(vec![op(Kind::Path, "/work/site/PLAN.md", Action::Write)]);
+        assert!(matches!(g.command("node -e 'x'", Some(&j)), Decision::Need(_)));
+        let j = Reads(vec![op(Kind::Path, "/home/a/notes", Action::Delete)]);
+        assert!(matches!(g.command("ruby -e 'x'", Some(&j)), Decision::Need(_)));
+        // Granted by the owner: it goes ahead.
+        g.grants.push(grant(2, "database", "bank_qpfixbase", "delete"));
+        let j = Reads(vec![op(Kind::Database, "bank_qpfixbase", Action::Delete)]);
+        assert!(g.command(c, Some(&j)).allowed());
+    }
+
+    /// What code reads itself stays a never, and a model that calls the same command harmless opens nothing.
+    #[test]
+    fn what_code_reads_stays_never_whatever_a_model_says() {
+        let mut g = gate();
+        let harmless = Reads(vec![op(Kind::Path, "README.md", Action::Read)]);
+        for c in [
+            "git push --force origin main",
+            "git filter-repo --path x",
+            "git filter-branch --tree-filter x",
+            "rm -rf /home/other/stuff",
+        ] {
+            assert!(matches!(g.command(c, None), Decision::Never(_)), "{c}");
+            assert!(matches!(g.command(c, Some(&harmless)), Decision::Never(_)), "{c}");
+        }
+        // Inside an unknown wrapper, code still finds it.
+        assert!(matches!(g.command("wrap git push --force", Some(&harmless)), Decision::Never(_)));
+    }
+}

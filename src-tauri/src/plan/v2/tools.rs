@@ -57,6 +57,10 @@ nothing settles it, ask the plan's judge (ask_judge), then end your turn. step_b
 an action outside the plan's world that cannot be undone (a grant, or what only the owner's hands can do) or a \
 change to the agreed design.";
 
+fn text_of(detail: &Value, k: &str) -> String {
+    detail[k].as_str().unwrap_or("").trim().to_string()
+}
+
 /// What a blocker's kind needs, typed (`blockers.rs`), from step_blocked's arguments: a grant's target and action, a
 /// decision's options, a proposal, the guided steps. A decision's answers are its options; other kinds offer their own
 /// answers, and the agent's are kept as suggestions.
@@ -852,9 +856,46 @@ impl RunTools {
                     .into());
             }
         }
-        let detail = blocker_detail(&kind, args);
+        let mut detail = blocker_detail(&kind, args);
         if let Some(p) = blockers::problems(&kind, &detail) {
             return Err(p);
+        }
+        // A grant to stop a process by its number is asked as what the process is (program and port), as the gate
+        // words it: the number is gone or reused by the time the owner answers, and a process that exited needs nothing.
+        if kind == "grant"
+            && text_of(&detail, "target_kind") == "process"
+            && text_of(&detail, "action") == "stop"
+            && text_of(&detail, "host").is_empty()
+            && text_of(&detail, "target").trim().parse::<u32>().is_ok()
+        {
+            let plan = db::plan_get(&self.db, self.plan_id).map_err(err)?;
+            let mut gate = Gate::for_step(
+                &self.db,
+                self.plan_id,
+                Some(self.step_id),
+                &self.root,
+                &self.root.join(&plan.file),
+            )
+            .map_err(err)?;
+            let op = Op {
+                kind: Kind::Process,
+                target: text_of(&detail, "target"),
+                action: Action::Stop,
+                host: None,
+            };
+            match gate.ops(std::slice::from_ref(&op), &op.to_string()) {
+                Decision::Allow(w) => {
+                    self.event(
+                        "runner",
+                        "grant_answered",
+                        &format!("{op}: already allowed ({w})"),
+                        json!({}),
+                    )?;
+                    return Ok(format!("Already allowed ({w}). Go ahead."));
+                }
+                Decision::Need(n) => detail["target"] = json!(n.target),
+                _ => {}
+            }
         }
         // A check that cannot run as written, with a runnable replacement that passes: swapped here, never asked.
         if kind == "design_change"

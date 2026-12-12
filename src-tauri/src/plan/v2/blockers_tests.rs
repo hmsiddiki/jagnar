@@ -1927,3 +1927,21 @@ fn a_stop_request_for_a_running_number_is_worded_by_its_program_and_a_gone_one_i
     assert!(r.contains("already exited"), "{r}");
     assert_eq!(db::blockers_open(&w.db, w.plan).unwrap().len(), 1, "no second question");
 }
+
+/// A grant raised through step_blocked for a process number is worded as what the process is, never the bare number.
+#[test]
+fn a_blocked_grant_to_stop_a_process_number_is_asked_as_what_the_process_is() {
+    let w = world();
+    let s = add_step(&w, "3");
+    let pid = std::process::id().to_string();
+    tools(&w, &s)
+        .run_tool(
+            "step_blocked",
+            &json!({"kind": "grant", "need": "stop the test server", "tried": "the docs", "target_kind": "process", "target": pid, "action": "stop"}),
+        )
+        .unwrap();
+    let d = blocker(&w).detail;
+    let target = d["target"].as_str().unwrap();
+    assert_ne!(target, pid, "{d}");
+    assert!(!target.trim().chars().all(|c| c.is_ascii_digit()), "{d}");
+}
