@@ -47,6 +47,15 @@
 | Mac (0.1.91 test build) | F16 note + Cancel | passed | $0.10 | wait put on a real chat in the test DB, app restarted: "Usage limit reached. Waiting until 04:34 PM, then it goes on by itself." with "Cancel the wait"; the click ended it ("The wait for the usage limit was ended.", wait row gone). |
 | Mac (0.1.91 test build) | F33 retro into the copy | passed | $0.43 | one-step plan on a copy that leaves a known bug: the retro wrote two RF- follow-ups (the bug, a missing test) into the copy's DEVELOPMENT-TASKLIST.md; the project folder stayed clean (git status empty). Apply not driven. |
 
+## Run-stop alerts (b10), 2026-12-13 (Mac test build from ce6813f)
+
+| Machine | Plan | Result | Cost | Notes |
+| --- | --- | --- | --- | --- |
+| Mac | b10 node-notes (first try) | 1/4, then 0 | $0.72 | Found F41, F42, F43: the copy's plan file had its title and intro 4 times and step 2's wrapped Done when cut; Resume ran nothing ("the steps you chose are done"). |
+| Mac | b10 node-notes (fresh copy, form signed) | 3/4 done + step 3 waiting, then 4/4 | $0.97 | Form: webhook secret entered, step 3 "leave it open", step 4 check `node notify.js` picked. Step 2's server stopped by what it is ("stopped the test server it left running on port 4310"). Step 3 wrote LIVE-TEST.md and went to Waiting; Inbox "b10-notes2: step 3 waits for you" with I did it / Let the run do it; desktop notification delivered 4 s later. I did it in the Inbox: step 3 done, item gone. Webhook got 2 posts (F44). Plan file: preamble once, the wrapped check whole, step 2's Done when written twice (F45). |
+| Mac | b10 node-notes (budget $0.10, no form) | 1/4, stopped | $0.42 | "The run reached its budget of $0.10 (spent $0.42) before step 2": Inbox problem item "the run stopped at its budget" + desktop notification. The budget is checked before each step, so step 1 ran to its end. No start-form item, as designed: no form had been prepared. |
+| Mac (test build from 8143768) | b10 node-notes (form signed, step 3 skipped) | 3/3 run steps done | $0.73 | F44 live: the form's check came as `"once": true`; the agent's check run sent the one post (02:50:31) and the verify kept it ("passed earlier in this run; it sends, so it runs once"): 1 post in the webhook log. Server stopped by what it is again. Still noisy: every step lists 5 to 9 claims "has no proof" in the timeline (F34 area); they do not hold steps. |
+
 ## Findings
 
 - **F1 (fixed, d10c19f)**: the start form saved one project's prepared form into another project when the owner
@@ -156,3 +165,16 @@
 - **F40 (fixed, c8ac7d9 + 56fc3a2)**: the run gate read the text inside heredocs (`cat > /tmp/ed.php <<'EOF'`) as
   commands; "reset token" in PHP code read as a login and the step's own edit was refused as "write service accounts".
   Heredoc text for files is no longer judged; a heredoc fed to a shell, ssh or sudo still is. The refusal line names the part.
+- **F41 (fixed, ce6813f)**: the window asked for the start form several times at once and every ask imported the plan; each
+  import added the title and intro again before its first step was refused (b10 Mac: the plan file had its preamble 4
+  times). Imports now run one at a time, and a plan row an import left without steps keeps no prose.
+- **F42 (fixed, ce6813f)**: a Done when (or Design, Goal, Allowed) line wrapped onto a second line kept only its first line;
+  the rest stayed behind as a detail line above it. Now the continuation joins its line.
+- **F43 (fixed, ce6813f)**: a run started at a later step is the range n to the end, kept as `(n, u64::MAX)`; the end was
+  compared as a signed number (-1), so the run covered no step and ended at once saying the chosen steps were done.
+- **F44 (fixed, 8143768)**: the start form said each run of `node notify.js` posts to the team chat, yet the agent's check
+  run and the runner's verify each ran it: two posts. The plan agent now marks such a check as one that sends; a pass
+  earlier in the same run is kept instead of sending again.
+- **F45 (fixed, 8143768)**: the judge read one Done when line as a URL check plus a words check with the same words, and the
+  plan file showed the line twice. A line is written once.
+
