@@ -145,6 +145,8 @@
   let v2 = $state(false);
   /** The v2 steps set aside with no question open, by number, from the run's rows (the file may be a copy's view). */
   let setAside = $state<string[]>([]);
+  /** Steps that wait for the owner to do his part (he left them open, or chose to do them himself). */
+  let forOwner = $state<string[]>([]);
   let hash = $state("");
   let error = $state("");
   let filter = $state<"all" | "open" | "done">("all");
@@ -309,6 +311,7 @@
         if (asked === file) {
           v2 = !!r?.plan;
           setAside = r?.screen?.setAside ?? [];
+          forOwner = r?.screen?.forOwner ?? [];
         }
       }
       const c = await api.planRun.copyNext(project.id, file).catch(() => null);
@@ -353,7 +356,7 @@
   let ownerBusy = $state(false);
 
   /** The owner's Try again / Skip on a v2 step: the run's rows change and the file is written again from them. */
-  async function ownerStep(step: Step, act: "again" | "skip") {
+  async function ownerStep(step: Step, act: "again" | "skip" | "done") {
     if (!step.number || ownerBusy) return;
     ownerBusy = true;
     try {
@@ -828,6 +831,22 @@
                       disabled={ownerBusy}
                       title="Leave this step: the run does not work on it, and the steps that need it wait"
                       onclick={() => ownerStep(step, "skip")}>Skip this step</button
+                    >
+                  {/if}
+                  {#if v2 && step.number && forOwner.includes(step.number)}
+                    <button
+                      type="button"
+                      class="owner-act primary"
+                      disabled={ownerBusy}
+                      title="You did your part: this step is done"
+                      onclick={() => ownerStep(step, "done")}>I did it</button
+                    >
+                    <button
+                      type="button"
+                      class="owner-act"
+                      disabled={ownerBusy}
+                      title="Let the run do this step itself"
+                      onclick={() => ownerStep(step, "again")}>Let the run do it</button
                     >
                   {/if}
                   {#if info}

@@ -102,6 +102,35 @@ export interface StartAnswer {
   id: number;
   answer: Choice;
   values: Record<string, string>;
+  /** An owner-step choice's meaning for the run, when it is known: from the option picked, or from the reader. */
+  mode?: OwnerMode;
+}
+
+/** What the run does with a step only the owner can do: the owner's choice in the form, enforced by the core. */
+export type OwnerMode = "leave_open" | "skip" | "do_it";
+
+const OWNER_MODES: OwnerMode[] = ["leave_open", "skip", "do_it"];
+
+/** Whether the item is a choice about a step only the owner can do (its options carry what each means). */
+export function isOwnerStep(item: StartItem): boolean {
+  return item.kind === "choice" && item.body?.owner_step === true;
+}
+
+/** The mode of an offered option the owner's answer is, or null (then his own words need the reader). */
+export function modeOfOption(item: StartItem, said: string): OwnerMode | null {
+  const options = Array.isArray(item.body?.options) ? (item.body.options as string[]) : [];
+  const modes = Array.isArray(item.body?.modes) ? (item.body.modes as string[]) : [];
+  const at = options.findIndex((o) => o.trim().toLowerCase() === said.trim().toLowerCase());
+  const m = at >= 0 ? modes[at] : undefined;
+  return OWNER_MODES.find((x) => x === m) ?? null;
+}
+
+/** The owner-step answers whose words are none of the offered options: the reader maps each to a mode (or asks again). */
+export function needsReading(form: StartForm, draft: Draft): { item: StartItem; said: string }[] {
+  return asked(form)
+    .filter((i) => isOwnerStep(i) && draft.choices[i.id] === "given")
+    .map((item) => ({ item, said: draft.values[item.id]?.answer?.trim() ?? "" }))
+    .filter((x) => x.said && !modeOfOption(x.item, x.said));
 }
 
 export type Choice = "yes" | "no" | "given" | "skip" | "found";

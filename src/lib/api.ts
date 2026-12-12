@@ -938,6 +938,12 @@ export const api = {
     /** The plan agent's chat answer taken by the core: changes it proposes wait for the owner's yes in the chat. */
     startFormChat: (projectId: string, file: string, said: string, answer: string) =>
       invoke<import("$lib/plan/startForm").StartForm>("plan_run_start_form_chat", { projectId, file, said, answer }),
+    /** The reader's question for the owner's own words on a choice about a step only he can do. */
+    startFormModePrompt: (projectId: string, file: string, itemId: number, said: string) =>
+      invoke<string>("plan_run_start_form_mode_prompt", { projectId, file, itemId, said }),
+    /** The reader's answer taken: leave_open / skip / do_it, or null when it is unclear (the owner is asked again). */
+    startFormMode: (answer: string) =>
+      invoke<{ mode: "leave_open" | "skip" | "do_it" | null }>("plan_run_start_form_mode", { answer }),
     /** Signs the form once; a given secret's value goes to the credential store only. */
     startFormSign: (
       projectId: string,
@@ -962,7 +968,7 @@ export const api = {
       invoke<{ takenBack: string }>("plan_run_v2_forget", { projectId, file, id }),
     /** The owner's own word on a step of a v2 plan: "again" opens a step set aside, "skip" leaves one. The run's rows
      * change and the plan file is written again from them. */
-    v2Step: (projectId: string, file: string, number: string, act: "again" | "skip") =>
+    v2Step: (projectId: string, file: string, number: string, act: "again" | "skip" | "done") =>
       invoke<{ said: string }>("plan_run_v2_step", { projectId, file, number, act }),
     /** The owner overturns a question the plan's judge settled alone (`entry`) with their own words; a step at work
      * hears it at once (`told`). */

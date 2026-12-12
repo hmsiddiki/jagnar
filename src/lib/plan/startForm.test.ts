@@ -12,6 +12,9 @@ import {
   foundIn,
   heldLine,
   missing,
+  isOwnerStep,
+  modeOfOption,
+  needsReading,
   optionsOf,
   picked,
   sections,
@@ -329,5 +332,34 @@ describe("a run limited to some steps (F26)", () => {
     expect(startScope("", true, 9, open, undefined)).toEqual({ ranges: "", onlyStep: "" });
     expect(startScope("", false, 9, open, "4").ranges).toMatch(/^4-/);
     expect(startScope("", false, -1, open, "1")).toEqual({ ranges: "", onlyStep: null });
+  });
+});
+
+describe("an owner step's choice", () => {
+  const ownerItem = (): StartItem => ({
+    ...item(9, "choice", "What should it do at step 12?"),
+    body: {
+      owner_step: true,
+      options: ["Write LIVE-TEST.md and leave step 12 open", "I do it myself"],
+      modes: ["leave_open", "skip"],
+    },
+  });
+
+  it("knows which offered option means which way, whatever the language of its words", () => {
+    const i = ownerItem();
+    expect(isOwnerStep(i)).toBe(true);
+    expect(isOwnerStep(item(1, "choice", "Which sign?"))).toBe(false);
+    expect(modeOfOption(i, "  i do it MYSELF ")).toBe("skip");
+    expect(modeOfOption(i, "Write LIVE-TEST.md and leave step 12 open")).toBe("leave_open");
+    expect(modeOfOption(i, "ich mache es selbst")).toBeNull();
+  });
+
+  it("sends only his own words to the reader, never an offered option", () => {
+    const f = { ...form(), items: [ownerItem()] };
+    let d = withChoice(emptyDraft(), 9, "given");
+    d = withValue(d, 9, "answer", "I do it myself");
+    expect(needsReading(f, d)).toEqual([]);
+    d = withValue(d, 9, "answer", "prepare it and I test tomorrow");
+    expect(needsReading(f, d).map((x) => x.said)).toEqual(["prepare it and I test tomorrow"]);
   });
 });

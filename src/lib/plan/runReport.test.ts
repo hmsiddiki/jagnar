@@ -108,6 +108,7 @@ describe("run report helpers", () => {
     const l = lists(report());
     expect(l.map((p) => p.title)).toEqual([
       "Set aside",
+      "Waiting for you",
       "Not done yet",
       "Not proved",
       "Unchecked extra claims",
@@ -116,7 +117,7 @@ describe("run report helpers", () => {
       "Review findings",
       "Still open",
     ]);
-    expect(l[4].items).toHaveLength(1);
+    expect(l[5].items).toHaveLength(1);
   });
 
   it("says what changed, or why it could not be read", () => {

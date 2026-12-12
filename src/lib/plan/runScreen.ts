@@ -28,7 +28,7 @@ export interface Doing {
   lane?: number | null;
 }
 
-export type WaitingKind = "start_form" | "blocker" | "change" | "limit" | "outage" | "set_aside";
+export type WaitingKind = "start_form" | "blocker" | "change" | "limit" | "outage" | "set_aside" | "owner_step";
 
 export interface Waiting {
   kind: WaitingKind;
@@ -68,6 +68,8 @@ export interface RunScreen {
   judged?: import("./runReport").Judged[];
   /** Steps set aside that wait for no answer: the Plan view offers Try again and Skip on them (missing from an older core). */
   setAside?: string[];
+  /** Steps that wait for the owner to do his part (he left them open or chose to do them himself). */
+  forOwner?: string[];
 }
 
 /** A remembered owner decision: a grant or a "no" the runner follows until the owner takes it back. */
@@ -136,6 +138,7 @@ const WAITING_TITLES: Record<WaitingKind, string> = {
   limit: "Usage limit",
   outage: "Model provider down",
   set_aside: "Set aside",
+  owner_step: "Waiting for you",
 };
 
 /** The short title of a waiting line. */

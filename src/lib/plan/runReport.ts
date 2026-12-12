@@ -121,6 +121,8 @@ export interface RunReport {
   message: string;
   steps: StepReport[];
   setAside: Item[];
+  /** Steps that wait for the owner: left open for him (what is ready), or chosen to do himself (missing from an older core). */
+  forOwner?: Item[];
   left: Item[];
   notVerified: Item[];
   /** Claims no proof backed on done steps whose checks all passed: folded, not counted as waiting or risk. */
@@ -223,7 +225,7 @@ export function reportHeadline(r: RunReport): string {
   if (!r.ended) return "The run is still at work: this is what is known so far.";
   const done = r.steps.filter((s) => s.doneHere).length;
   const words = r.status.replace(/_/g, " ");
-  const left = r.setAside.length + r.left.length;
+  const left = r.setAside.length + (r.forOwner?.length ?? 0) + r.left.length;
   const parts = [`${done} step${done === 1 ? "" : "s"} done in this run`];
   if (left) parts.push(`${left} not done`);
   return `The run ended (${words}): ${parts.join(", ")}. It took ${duration(r.secs)} and cost ${formatCost(r.runUsd)}.`;
@@ -251,6 +253,7 @@ export function itemText(i: Item): string {
 export function lists(r: RunReport): { title: string; items: Item[] }[] {
   return [
     { title: "Set aside", items: r.setAside },
+    { title: "Waiting for you", items: r.forOwner ?? [] },
     { title: "Not done yet", items: r.left },
     { title: "Not proved", items: r.notVerified },
     { title: "Unchecked extra claims", items: r.uncheckedExtra ?? [] },
@@ -331,6 +334,7 @@ export function glance(r: RunReport): GlanceLine[] {
 
   const waits: string[] = [];
   if (r.setAside.length) waits.push(`${r.setAside.length} set aside`);
+  if (r.forOwner?.length) waits.push(`${r.forOwner.length} waiting for you`);
   if (r.left.length) waits.push(`${r.left.length} not done yet`);
   if (r.notVerified.length) waits.push(`${r.notVerified.length} not proved`);
   out.push({ kind: "waiting", text: waits.length ? `Waiting: ${waits.join(", ")}.` : "Waiting: nothing." });

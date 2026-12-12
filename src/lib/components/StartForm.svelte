@@ -16,6 +16,7 @@
     heldLine,
     laterItems,
     missing,
+    needsReading,
     optionsOf,
     sections,
     signedLine,
@@ -208,7 +209,21 @@
     error = "";
     try {
       const at = shown();
-      const signed = await api.planRun.startFormSign(at.projectId, at.file, toAnswers(form, draft), scope);
+      const answers = toAnswers(form, draft);
+      // His own words on a step only he can do are read once into one of the three ways (leave it open, skip it, do
+      // it); words that say none of them are asked again, never guessed.
+      for (const { item, said } of needsReading(form, draft)) {
+        const q = await api.planRun.startFormModePrompt(at.projectId, at.file, item.id, said);
+        const a = (await planner.ask(project, q, model, "Reading an owner-step answer", { agentId, lean: true, quiet: true })).text;
+        const { mode } = await api.planRun.startFormMode(a);
+        if (!mode) {
+          error = `"${item.words}": say whether the run should leave the step open for you, skip it, or do it.`;
+          return;
+        }
+        const own = answers.find((x) => x.id === item.id);
+        if (own) own.mode = mode;
+      }
+      const signed = await api.planRun.startFormSign(at.projectId, at.file, answers, scope);
       if (!samePlan(at, shown())) return;
       form = signed;
       // The typed values are gone from the window once the core has them.
