@@ -1252,6 +1252,10 @@ fn a_runnable_passing_replacement_for_a_check_that_cannot_run_is_swapped_without
             .iter()
             .any(|c| c.kind == "command" && c.spec["command"] == "echo swapped ok")
     );
+    // The same check, in its place, keeps the plan's words for the plan file.
+    let same = checks.iter().find(|c| c.id == id).expect("the same check");
+    assert_eq!(same.spec["command"], "echo swapped ok");
+    assert_eq!(crate::plan::v2::view::check_words(same), old);
     let line = db::timeline_of_run(&w.db, RUN)
         .unwrap()
         .into_iter()

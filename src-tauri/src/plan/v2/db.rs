@@ -761,6 +761,16 @@ pub fn check_set_result(db: &Db, id: i64, ok: bool, output: &str) -> Res<()> {
     Ok(())
 }
 
+/// Makes a check another kind in place (a plain-words line made runnable): its id and order stay, its last result
+/// goes, as it was the result of the old kind.
+pub fn check_set(db: &Db, id: i64, kind: &str, spec: &Value) -> Res<()> {
+    db.conn().execute(
+        "UPDATE v2_checks SET kind = ?2, spec = ?3, last_ok = NULL, last_output = '', last_run_at = NULL WHERE id = ?1",
+        params![id, kind, spec.to_string()],
+    )?;
+    Ok(())
+}
+
 pub fn check_remove(db: &Db, id: i64) -> Res<()> {
     db.conn()
         .execute("DELETE FROM v2_checks WHERE id = ?1", [id])?;

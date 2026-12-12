@@ -286,3 +286,33 @@ fn steps_set_aside_on_questions_from_before_the_reading_open_again() {
     assert_eq!(db::blocker_get(&db, new3.id).unwrap().status, "open");
     assert_eq!(db::blocker_get(&db, old3.id).unwrap().status, "dropped");
 }
+
+/// Step (6): the judge makes a plain-words line runnable when something the runner can run proves it; the plan's
+/// line stays as the check's words, a db check is kept with its query, and a check that sends runs once in a run.
+#[test]
+fn the_judge_makes_plain_words_lines_runnable_and_keeps_the_plans_words() {
+    let db = Db::open_in_memory().unwrap();
+    let p = plan(&db);
+    let q = prompt(&db, p, PLAN).unwrap();
+    assert!(q.contains("Make every line one the runner can run whenever a command, a URL, a file or a read-only query"), "{q}");
+    assert!(q.contains("\"kind\":\"db\"") && q.contains("\"sends\": true"), "{q}");
+
+    let line = "the webhook answered 200 to one real post";
+    let answer = json!({"steps": [
+        {"number": "2", "checks": [{"kind": "db", "db": "data/test.db", "query": "SELECT name FROM regions", "contains": "north", "text": "the table has a row for north"}]},
+        {"number": "4", "checks": [{"kind": "command", "command": "curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:4391/hook", "contains": "200", "sends": true, "text": line}]},
+    ]})
+    .to_string();
+    take(&db, p, PLAN, &answer).unwrap();
+    let c4 = &db::checks(&db, p, Some(step(&db, p, "4").id)).unwrap()[0];
+    assert_eq!(c4.kind, "command");
+    assert_eq!(c4.spec["once"], json!(true));
+    assert!(c4.spec.get("sends").is_none(), "{}", c4.spec);
+    assert_eq!(c4.spec["contains"], json!("200"));
+    assert_eq!(crate::plan::v2::view::check_words(c4), line);
+    let c2 = &db::checks(&db, p, Some(step(&db, p, "2").id)).unwrap()[0];
+    assert_eq!((c2.kind.as_str(), c2.spec["query"].as_str()), ("db", Some("SELECT name FROM regions")));
+    // A db check without its query or database is words.
+    assert_eq!(check_of(&json!({"kind": "db", "db": "x.db"})).0, "words");
+    assert_eq!(check_of(&json!({"kind": "db", "query": "SELECT 1"})).0, "words");
+}

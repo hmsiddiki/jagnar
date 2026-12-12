@@ -70,7 +70,12 @@ pub fn check_from_words(text: &str) -> (String, Value) {
                 json!({"text": t, "command": command, "min": min.unwrap_or(1)}),
             );
         }
-        return ("command".into(), json!({"text": t, "command": command}));
+        let mut spec = json!({"text": t, "command": command});
+        // `<command>` contains "<text>": the output must have it (read outside the command, which may quote too).
+        if let Some(c) = CONTAINS.captures(&t.replacen(&format!("`{command}`"), "", 1)) {
+            spec["contains"] = json!(c[1].to_string());
+        }
+        return ("command".into(), spec);
     }
     if let Some(u) = URL.captures(t) {
         let mut spec =
@@ -94,12 +99,16 @@ pub fn check_from_words(text: &str) -> (String, Value) {
 /// steps could never pass). A span is a command when the line starts with it (after an optional "Run"), when it is
 /// a test command, when the line asks for "at least N tests", or when the span itself reads as an invocation: a
 /// program name followed by arguments. Never a command: a lone `true`/`false`, a path that starts or ends with "/",
-/// a URL, or a call such as `qp_login_url()`.
+/// a URL (alone or after its method), or a call such as `qp_login_url()`.
 fn span_is_command(line: &str, span: &str, has_min_tests: bool) -> bool {
     if span.is_empty()
         || span.starts_with('/')
         || span.ends_with('/')
+        // A URL alone or after its method is a URL check; a program given a URL (`curl -s http://...`) is a command.
         || span.contains("://")
+            && (!span.contains(char::is_whitespace)
+                || ["GET", "HEAD", "POST", "PUT", "DELETE", "PATCH"]
+                    .contains(&span.split_whitespace().next().unwrap_or("").to_uppercase().as_str()))
         || span.ends_with(')') && !span.contains(char::is_whitespace)
         || matches!(
             span.to_lowercase().as_str(),
@@ -663,6 +672,12 @@ mod tests {
     fn words_become_the_right_check_kinds() {
         assert_eq!(check_from_words("`cargo test plan::v2`").0, "tests");
         assert_eq!(check_from_words("`npm run check`").0, "command");
+        // A command's wanted output is read outside its backticks only.
+        let (k, s) = check_from_words("`curl -s -w '%{http_code}' http://x/hook` contains \"200\"");
+        assert_eq!((k.as_str(), s["contains"].as_str()), ("command", Some("200")));
+        assert!(check_from_words("`grep 'contains \"x\"' a.txt`").1.get("contains").is_none());
+        assert_eq!(check_from_words("`GET http://x.local/health` answers 200").0, "url");
+        assert_eq!(check_from_words("`http://x.local/health` answers 200").0, "url");
         assert_eq!(
             check_from_words("`./build.sh` and at least 5 tests").1["min"],
             5

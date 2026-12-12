@@ -146,10 +146,20 @@ its own. A letter in a number (3a) is only a number; make it a part of 3 only if
   {{\"kind\":\"command\",\"command\":\"<command that must succeed>\"}}\n\
   {{\"kind\":\"url\",\"url\":\"...\",\"method\":\"GET\",\"status\":200,\"contains\":\"<text, or leave out>\"}}\n\
   {{\"kind\":\"file\",\"path\":\"...\",\"exists\":true,\"contains\":\"<text, or leave out>\"}}\n\
+  {{\"kind\":\"db\",\"db\":\"<the database file, or its name>\",\"engine\":\"sqlite | mysql | postgres\",\"query\":\"<one read-only SELECT>\",\"contains\":\"<text a row has, or leave out>\",\"min_rows\":<least rows, or leave out>}}\n\
   {{\"kind\":\"words\"}} (a reviewer checks it by reading the work and its tests)\n\
   {{\"kind\":\"eyes\"}} (only a person can see it)\n\
-  Add \"text\": the plan's own line, to every check. A command or tests check must run exactly as written from the \
-project folder; a line that only names paths, values or calls in prose is words. You may read the project to be sure.\n\
+  Add \"text\": the plan's own line, to every check; the plan file keeps showing that line. A command or tests \
+check may add \"contains\": text its output must have.\n\
+  Make every line one the runner can run whenever a command, a URL, a file or a read-only query can prove what it \
+says, also a line written in plain words: \"the notes page lists the new note\" is a url check on that page with \
+the note's text, \"the webhook answered 200 to one real post\" is a command that posts once and fails unless the \
+answer is 200 (curl -s -o /dev/null -w '%{{http_code}}' ... with \"contains\":\"200\"), \"the table has a row \
+for north\" is a db check. Add \"sends\": true to a check that sends or posts something real outside the project \
+(a message, an email, an order, a webhook) on every run, so the runner runs it once in a run. A command or tests \
+check must run exactly as written from the project folder, on the work the step leaves (start nothing the check \
+does not stop itself). Use words only when nothing the runner can run proves the line (how well something reads, \
+whether code is clear), and eyes only when a person must see it. You may read the project to be sure.\n\
 - new_steps (only when needed): a step too big for one agent session may be split into parts with new unique \
 numbers (\"7-1\", \"7-2\"), parent the step's number, a title, details lines, needs and checks.\n\n\
 Answer with JSON only:\n\
@@ -204,6 +214,10 @@ pub fn check_of(c: &Value) -> (String, Value) {
     let mut spec = c.clone();
     if let Some(o) = spec.as_object_mut() {
         o.remove("kind");
+        // A check that sends something real on every run is run once in a run (`checks::run_check`).
+        if o.remove("sends").and_then(|v| v.as_bool()) == Some(true) {
+            o.insert("once".into(), json!(true));
+        }
         o.insert("text".into(), json!(text));
     }
     match kind {
@@ -226,6 +240,7 @@ pub fn check_of(c: &Value) -> (String, Value) {
             }
             ("file".into(), spec)
         }
+        "db" if has("query") && has("db") => ("db".into(), spec),
         "eyes" => ("eyes".into(), json!({"text": text})),
         _ => ("words".into(), json!({"text": text})),
     }

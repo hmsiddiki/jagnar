@@ -2065,3 +2065,57 @@ fn a_proposed_check_that_sends_is_kept_as_one_that_runs_once() {
     assert_eq!(c.body["spec"]["once"], json!(true), "{:#?}", c.body);
     assert_eq!(c.body["spec"]["command"], json!("node notify.js"));
 }
+
+const WORDS_ANSWER: &str = r#"```json
+{"grants": [], "logins": [], "secrets": [],
+"checks": [
+  {"step": "4", "check": "`curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:4391/hook` contains \"200\"", "replaces": "the webhook answered 200 to one real post", "sends": true, "why": "the post's answer code proves it"},
+  {"step": "4", "check": "`true`", "replaces": "a line the step does not have", "why": "x"}
+]}
+```"#;
+
+/// Step (6), bank b10 step 4: a Done when line in plain words the runner could not run stays not runnable for good.
+/// The start form now lists it, the plan agent gives a runnable form, and signing it makes that same check runnable,
+/// with the owner's line kept for the plan file, even though the step had a runnable check already.
+#[test]
+fn a_plain_words_done_when_line_is_made_runnable_in_its_own_place() {
+    let w = world();
+    let s = step(&w, "4", "Send new notes to the webhook", "post each new note");
+    let first = db::check_add(&w.db, w.plan, Some(s.id), "command", &json!({"text": "`npm test`", "command": "npm test"})).unwrap();
+    let line = "the webhook answered 200 to one real post";
+    let plain = db::check_add(&w.db, w.plan, Some(s.id), "words", &json!({"text": line})).unwrap();
+    let asked = planner(&w, Some(WORDS_ANSWER));
+    let f = propose(&iv(&w), w.plan, &known(&w)).unwrap();
+
+    let p = asked.lock().unwrap()[0].clone();
+    assert!(p.contains("Done when lines in plain words the runner cannot run yet ("), "{p}");
+    assert!(p.contains(&format!("step 4: \"{line}\"")), "{p}");
+    let c = item(&f, "check", line);
+    assert_eq!(c.body["replaces_check_id"], json!(plain.id));
+    assert!(c.words.contains("run as `curl"), "{}", c.words);
+    assert_eq!(c.body["spec"]["contains"], json!("200"), "{:#?}", c.body);
+    assert_eq!(c.body["spec"]["once"], json!(true));
+    // A line the step does not have is not taken.
+    assert!(!f.items.iter().any(|i| i.kind == "check" && i.words.contains("`true`")), "{:#?}", f.items);
+
+    let (_, put) = store();
+    sign(&w.db, w.plan, &[yes(c)], &put).unwrap();
+    let checks = db::checks(&w.db, w.plan, Some(s.id)).unwrap();
+    assert_eq!(checks.len(), 2, "the line's own check changed; none was added");
+    assert_eq!(checks[0].id, first.id);
+    assert_eq!((checks[1].id, checks[1].kind.as_str()), (plain.id, "command"));
+    assert!(checks[1].spec["command"].as_str().unwrap().starts_with("curl -s"), "{:?}", checks[1].spec);
+    assert_eq!(checks[1].spec["once"], json!(true));
+    assert_eq!(view::check_words(&checks[1]), line, "the plan file keeps the owner's line");
+}
+
+#[test]
+fn with_no_plain_words_line_the_plan_agent_is_told_there_is_none() {
+    let w = world();
+    let s = step(&w, "1", "Build", "build it");
+    db::check_add(&w.db, w.plan, Some(s.id), "command", &json!({"text": "`make`", "command": "make"})).unwrap();
+    let asked = planner(&w, Some(SENDS_ANSWER));
+    let _ = propose(&iv(&w), w.plan, &known(&w));
+    let p = asked.lock().unwrap()[0].clone();
+    assert!(p.contains("Done when lines in plain words the runner cannot run yet: none."), "{p}");
+}

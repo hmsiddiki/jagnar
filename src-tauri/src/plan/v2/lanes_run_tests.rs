@@ -14,6 +14,9 @@ use std::time::Instant;
 const RUN: &str = "lanes-run-1";
 
 struct World {
+    /// The lane gate (`lanes::GATE`) is the master's one cap on agents across all runs: lane runs of tests that ran
+    /// at the same time took each other's seats and left steps unworked, so these tests take turns.
+    _turn: Turn,
     _dir: tempfile::TempDir,
     root: PathBuf,
     db: Db,
@@ -21,7 +24,30 @@ struct World {
     env: FakeEnv,
 }
 
+/// This test's turn at the lane gate; a second world in the same test shares it.
+struct Turn(#[allow(dead_code)] Option<std::sync::MutexGuard<'static, ()>>);
+
+thread_local! {
+    static WORLDS_HERE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        WORLDS_HERE.with(|n| n.set(n.get() - 1));
+    }
+}
+
+fn turn() -> Turn {
+    static TURN: Mutex<()> = Mutex::new(());
+    let first = WORLDS_HERE.with(|n| {
+        n.set(n.get() + 1);
+        n.get() == 1
+    });
+    Turn(first.then(|| TURN.lock().unwrap_or_else(|e| e.into_inner())))
+}
+
 fn world() -> World {
+    let turn = turn();
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     std::fs::write(root.join("README.txt"), "A test project.\n").unwrap();
@@ -34,6 +60,7 @@ fn world() -> World {
     *env.session_prefix.lock().unwrap() =
         format!("lanes{}-s", WORLDS.fetch_add(1, Ordering::SeqCst));
     World {
+        _turn: turn,
         _dir: dir,
         root,
         db,

@@ -1029,9 +1029,11 @@ impl RunTools {
         if checks::run_spec(&kind, &spec, &mut env).ok != Some(true) {
             return Ok(None);
         }
-        db::check_remove(&self.db, old.id).map_err(err)?;
-        let new =
-            db::check_add(&self.db, self.plan_id, Some(self.step_id), &kind, &spec).map_err(err)?;
+        // The same check runs the command from now on: its place in the step stays, and so do the plan's words.
+        let mut spec = spec;
+        spec["text"] = json!(old_words);
+        db::check_set(&self.db, old.id, &kind, &spec).map_err(err)?;
+        let new = &old;
         self.event(
             "runner",
             "check_replaced",

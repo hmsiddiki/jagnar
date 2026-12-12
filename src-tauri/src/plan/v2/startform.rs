@@ -70,7 +70,9 @@ steps must do beyond the project folder (a path outside the project, a host they
 restart, a database they change, a program outside the project they run), each as a target and an action; logins and \
 secrets the steps cannot run without (a secret is only a credential, token or key, never a plain choice); choices, \
 each a plain question only the owner can settle that is not secret (which currency sign to print, which date format, \
-which name to use), with the options when there are a few; and one real check for each step listed as having no check the runner can run. \
+which name to use), with the options when there are a few; and one real check for each step listed as having no check the runner can run, and one for each Done when line \
+listed in plain words that a command, a URL or a file can prove (\"the webhook answered 200 to one real post\" is a \
+command that posts once and prints the answer code, with contains 200 and sends true), with replaces: that line. \
 For a step only the owner can do, propose exactly one choice with owner_step true, the step in steps, and the three \
 ways as options (leave it open after the run's prep, skip it, do it) with their modes. Not a grant (always allowed): reading anything, writing inside the project, the project's own tests, builds and \
 scripts, read-only checks to hosts the plan names, starting a test server inside the project on a free port \
@@ -94,7 +96,8 @@ named, then the step waits for the owner), skip (the run does not touch the step
 empty for an option that is none of these>\"]}], \
 \"checks\": [{\"step\": \"<step number>\", \"check\": \"<one Done when \
 line: a command in backticks (a test command with at least <n> tests), GET <url> contains \\\"<text>\\\", or file \
-`<path>` exists>\", \"sends\": <true when every run of the check sends or posts something real outside the \
+`<path>` exists; a command line may end with: contains \\\"<text its output must have>\\\">\", \"replaces\": \"<the plain-words \
+Done when line it makes runnable, exactly as listed; empty for a new check>\", \"sends\": <true when every run of the check sends or posts something real outside the \
 project (a message, an email, an order), so the runner runs it once>, \"why\": \"...\"}]}, with empty lists when \
 nothing is needed.";
 
@@ -474,6 +477,7 @@ fn plan_lines(db: &Db, plan_id: i64, known: &Known) -> Result<Vec<String>, Strin
     ];
     lines.extend([String::new(), "The open steps:".into()]);
     let mut no_check = Vec::new();
+    let mut words_lines: Vec<String> = Vec::new();
     for s in &steps {
         lines.push(format!("- {}. {}", s.number, s.title));
         if !s.goal.is_empty() {
@@ -487,6 +491,9 @@ fn plan_lines(db: &Db, plan_id: i64, known: &Known) -> Result<Vec<String>, Strin
         }
         for c in db::checks(db, plan_id, Some(s.id)).map_err(e)? {
             lines.push(format!("  Done when: {}", view::check_words(&c)));
+            if c.kind == "words" {
+                words_lines.push(format!("step {}: \"{}\"", s.number, view::check_words(&c)));
+            }
         }
         for a in allowed_words(db, plan_id, s).map_err(e)? {
             lines.push(format!("  Allowed: {a}"));
@@ -501,6 +508,16 @@ fn plan_lines(db: &Db, plan_id: i64, known: &Known) -> Result<Vec<String>, Strin
         }
     }
     lines.push(String::new());
+    // Step (6): a Done when line in plain words is made runnable when something the runner can run proves it.
+    lines.push(if words_lines.is_empty() {
+        "Done when lines in plain words the runner cannot run yet: none.".to_string()
+    } else {
+        format!(
+            "Done when lines in plain words the runner cannot run yet (propose a check for each one a command, a URL \
+             or a file can prove, with replaces: the line as written here; leave out a line nothing can prove): {}.",
+            words_lines.join("; ")
+        )
+    });
     lines.push(if no_check.is_empty() {
         "Steps with no check the runner can run: none.".to_string()
     } else {
@@ -1129,8 +1146,29 @@ fn proposals(t: &mut Taking, raw: &Value) -> Result<(), String> {
             )?;
             continue;
         };
+        // Step (6): a check that makes one of the step's plain-words Done when lines runnable takes that line's
+        // place; it is wanted even when the step has a runnable check already.
+        let replaces = text(c, "replaces");
+        let replaced = if replaces.is_empty() {
+            None
+        } else {
+            let wanted = replaces.trim().trim_matches('"').trim();
+            let found = db::checks(db, plan_id, Some(step.id))
+                .map_err(e)?
+                .into_iter()
+                .find(|x| x.kind == "words" && view::check_words(x).trim() == wanted);
+            if found.is_none() {
+                t.not_taken(
+                    &what,
+                    &format!("step {number} has no Done when line in plain words \"{wanted}\""),
+                    c.clone(),
+                )?;
+                continue;
+            }
+            found
+        };
         let (runnable, eyes) = has_check(db, plan_id, &step).map_err(e)?;
-        if (runnable || eyes) && !t.owner_asked {
+        if replaced.is_none() && (runnable || eyes) && !t.owner_asked {
             t.not_taken(
                 &what,
                 &format!("step {number} has a check already"),
@@ -1156,7 +1194,13 @@ fn proposals(t: &mut Taking, raw: &Value) -> Result<(), String> {
         if c["sends"].as_bool() == Some(true) {
             spec["once"] = json!(true);
         }
-        let body = json!({"key": format!("check:{number}:{words}"), "words": format!("step {number}: Done when {words}"), "steps": [number], "check_kind": kind, "spec": spec});
+        let mut body = json!({"key": format!("check:{number}:{words}"), "words": format!("step {number}: Done when {words}"), "steps": [number], "check_kind": kind, "spec": spec});
+        if let Some(r) = &replaced {
+            let line = view::check_words(r);
+            body["replaces_check_id"] = json!(r.id);
+            body["replaces"] = json!(line);
+            body["words"] = json!(format!("step {number}: Done when {line}, run as {words}"));
+        }
         add(
             &mut t.out,
             New {
@@ -2095,8 +2139,27 @@ pub fn sign_scoped(
             ("grant", _) => declined.push(i.words.clone()),
             ("check", "yes") => {
                 let kind = i.body["check_kind"].as_str().unwrap_or_default();
-                let c = db::check_add(db, plan_id, i.step_id, kind, &i.body["spec"]).map_err(e)?;
-                checks.push(format!("check {}: {}", c.id, i.words));
+                // A check made from a plain-words line takes that line's place: same check, same order, and the plan
+                // file keeps the owner's words (`view::check_words` reads `text`).
+                let old = match i.body["replaces_check_id"].as_i64() {
+                    Some(id) => db::checks(db, plan_id, i.step_id)
+                        .map_err(e)?
+                        .into_iter()
+                        .find(|c| c.id == id && c.kind == "words"),
+                    None => None,
+                };
+                match old {
+                    Some(old) => {
+                        let mut spec = i.body["spec"].clone();
+                        spec["text"] = json!(view::check_words(&old));
+                        db::check_set(db, old.id, kind, &spec).map_err(e)?;
+                        checks.push(format!("check {}: {}", old.id, i.words));
+                    }
+                    None => {
+                        let c = db::check_add(db, plan_id, i.step_id, kind, &i.body["spec"]).map_err(e)?;
+                        checks.push(format!("check {}: {}", c.id, i.words));
+                    }
+                }
             }
             ("check", _) => declined.push(i.words.clone()),
             ("choice", "given") => {
