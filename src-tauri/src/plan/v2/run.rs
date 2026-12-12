@@ -509,6 +509,8 @@ pub struct Runner<'a> {
     pub page: Option<Box<dyn PageReader + Send>>,
     /// A copy-first run's check addresses moved to the copy, and its servers for the copy (`copysite.rs`).
     copy_site: Option<copysite::CopySite>,
+    /// The copy's own site addresses, shared with each step's gate so it sees an address moved mid-step.
+    own_urls: grants::OwnUrls,
     plan_file: String,
     skipped: HashSet<i64>,
     /// Steps the run skipped for a waiting plan change (step and change), said once each.
@@ -592,6 +594,7 @@ impl<'a> Runner<'a> {
             controls,
             page: env.test_browser(),
             copy_site: None,
+            own_urls: grants::OwnUrls::default(),
             plan_file: plan.file,
             skipped: HashSet::new(),
             held: HashSet::new(),
@@ -1899,6 +1902,8 @@ impl<'a> Runner<'a> {
             .copy_site
             .get_or_insert_with(|| copysite::CopySite::new(&real, &self.cfg.root));
         let found = site.find(&urls, self.env);
+        self.own_urls
+            .set(site.moves().into_iter().map(|(_, to)| to).collect());
         for m in found {
             if let Some((port, dir)) = &m.served {
                 self.line(
@@ -3486,11 +3491,7 @@ impl<'a> Runner<'a> {
         // files it writes are kept with the run's return point.
         gate.auto = self.cfg.mode == "auto";
         gate.run_id = self.cfg.run_id.clone();
-        gate.own_urls = self
-            .copy_site
-            .as_ref()
-            .map(|c| c.moves().into_iter().map(|(_, to)| to).collect())
-            .unwrap_or_default();
+        gate.own_urls = self.own_urls.clone();
         // The gate's Judge: the run's small model reads a command the parser does not know (served below while the
         // turn runs; the judge itself only holds the channel).
         let (judge_tx, judge_rx) = std::sync::mpsc::channel::<judge::Ask>();

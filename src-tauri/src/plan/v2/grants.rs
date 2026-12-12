@@ -116,6 +116,22 @@ pub trait Judge {
     fn read(&self, command: &str) -> Option<Vec<Op>>;
 }
 
+/// The addresses the run's copy is served at, shared between the runner (which adds one when it moves an address)
+/// and the gate (which reads the current list at each check, so an address moved mid-step counts at once).
+#[derive(Clone, Debug, Default)]
+pub struct OwnUrls(std::sync::Arc<std::sync::RwLock<Vec<String>>>);
+
+impl OwnUrls {
+    pub fn get(&self) -> Vec<String> {
+        self.0.read().map(|v| v.clone()).unwrap_or_default()
+    }
+    pub fn set(&self, urls: Vec<String>) {
+        if let Ok(mut v) = self.0.write() {
+            *v = urls;
+        }
+    }
+}
+
 /// What the gate knows about this run.
 #[derive(Clone, Debug, Default)]
 pub struct Gate {
@@ -146,7 +162,7 @@ pub struct Gate {
     pub describe: Option<fn(u32) -> Seen>,
     /// The addresses the run's copy is served at (a copy-first run, `copysite.rs`): writing to a page under one is
     /// the project's own work, whatever the host.
-    pub own_urls: Vec<String>,
+    pub own_urls: OwnUrls,
     /// The system's temp folders (where a run may make its own temp files).
     pub temp_dirs: Vec<PathBuf>,
     /// The run is in Auto: what is not on the never-list and needs no grant (another machine, sending, publishing,
@@ -918,7 +934,7 @@ impl Gate {
     fn own_url(&self, u: &str) -> bool {
         let u = u.trim().trim_matches(['"', '\'']);
         !u.contains("..")
-            && self.own_urls.iter().any(|b| {
+            && self.own_urls.get().iter().any(|b| {
                 let b = b.trim_end_matches('/');
                 u.strip_prefix(b)
                     .is_some_and(|r| r.is_empty() || r.starts_with(['/', '?', '#']))
@@ -2902,7 +2918,7 @@ mod tests {
             matches!(g.command(post, None), Decision::Need(_)),
             "no copy site known: asked"
         );
-        g.own_urls = vec!["https://aloelo.dev/bank-qpfixbase-jagnar-copy".into()];
+        g.own_urls.set(vec!["https://aloelo.dev/bank-qpfixbase-jagnar-copy".into()]);
         for c in [
             post,
             "curl -s -d a=1 https://aloelo.dev/bank-qpfixbase-jagnar-copy/",
@@ -2919,6 +2935,18 @@ mod tests {
         ] {
             assert!(matches!(g.command(c, None), Decision::Need(_)), "{c}");
         }
+    }
+
+    /// An address the runner moves after the gate was made (mid-step) is the copy's own site at the next check.
+    #[test]
+    fn an_address_moved_after_the_gate_was_made_is_the_copys_own_site() {
+        let mut g = drive_gate();
+        let handle = g.own_urls.clone();
+        let post = "curl -s -X POST -d a=1 https://aloelo.dev/bank-late-jagnar-copy/x.php";
+        assert!(matches!(g.command(post, None), Decision::Need(_)), "not moved yet: asked");
+        handle.set(vec!["https://aloelo.dev/bank-late-jagnar-copy".into()]);
+        let d = g.command(post, None);
+        assert!(d.allowed(), "{d:?}");
     }
 
     /// Step 64 / 69: local test servers in the project start with no grant and no question, on a Unix project and on
@@ -3075,7 +3103,7 @@ mod tests {
     #[test]
     fn a_grant_for_the_runs_own_copy_site_covers_that_site_only() {
         let mut g = gate();
-        g.own_urls = vec!["https://aloelo.dev/bank-jagnar-copy".into()];
+        g.own_urls.set(vec!["https://aloelo.dev/bank-jagnar-copy".into()]);
         g.grants = vec![grant(4, "url", crate::plan::v2::procgrant::OWN_SITE, "write")];
         assert!(g.command("curl -s -X POST https://aloelo.dev/bank-jagnar-copy/a.php", None).allowed());
         assert!(matches!(
