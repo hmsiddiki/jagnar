@@ -139,6 +139,9 @@ pub struct Gate {
     /// Whether a process number is the run's own (started from the project, or by this Jagnar on Windows); the
     /// system's answer from `Gate::new`, a fake in tests. None: only `own_pids` count.
     pub belongs: Option<fn(u32, &Path) -> bool>,
+    /// The addresses the run's copy is served at (a copy-first run, `copysite.rs`): writing to a page under one is
+    /// the project's own work, whatever the host.
+    pub own_urls: Vec<String>,
     /// The system's temp folders (where a run may make its own temp files).
     pub temp_dirs: Vec<PathBuf>,
     /// The run is in Auto: what is not on the never-list and needs no grant (another machine, sending, publishing,
@@ -549,6 +552,9 @@ impl Gate {
             {
                 Decision::Allow("a scratch or test database".into())
             }
+            (Kind::Url, Action::Write) if self.own_url(&o.target) => {
+                Decision::Allow("the copy's own site, inside the project".into())
+            }
             (Kind::Url, Action::Write) if o.host.is_none() => {
                 Decision::Allow("a local address".into())
             }
@@ -781,6 +787,17 @@ impl Gate {
                     })
                 })
         })
+    }
+
+    /// An address under the one the run's copy is served at (whole path words only, no `..`).
+    fn own_url(&self, u: &str) -> bool {
+        let u = u.trim().trim_matches(['"', '\'']);
+        !u.contains("..")
+            && self.own_urls.iter().any(|b| {
+                let b = b.trim_end_matches('/');
+                u.strip_prefix(b)
+                    .is_some_and(|r| r.is_empty() || r.starts_with(['/', '?', '#']))
+            })
     }
 
     fn is_own(&self, p: &Path) -> bool {
@@ -2747,6 +2764,35 @@ mod tests {
                 matches!(&d, Decision::Need(n) if n.kind == "process" && n.action == "stop"),
                 "{c}: {d:?}"
             );
+        }
+    }
+
+    /// Seen live on Windows (2026-12-12, bank run step 6-3): a POST to the copy's own local site
+    /// (https://aloelo.dev/<project>-jagnar-copy/...) was refused as a web write needing a grant.
+    #[test]
+    fn writing_to_the_copys_own_site_address_is_inside_the_project() {
+        let mut g = drive_gate();
+        let post = "curl -s -X POST -d a=1 https://aloelo.dev/bank-qpfixbase-jagnar-copy/related_dev/tmp/qpa-test-gw.php";
+        assert!(
+            matches!(g.command(post, None), Decision::Need(_)),
+            "no copy site known: asked"
+        );
+        g.own_urls = vec!["https://aloelo.dev/bank-qpfixbase-jagnar-copy".into()];
+        for c in [
+            post,
+            "curl -s -d a=1 https://aloelo.dev/bank-qpfixbase-jagnar-copy/",
+            "curl -s -F f=@x https://aloelo.dev/bank-qpfixbase-jagnar-copy?x=1",
+        ] {
+            let d = g.command(c, None);
+            assert!(d.allowed(), "{c}: {d:?}");
+        }
+        for c in [
+            "curl -s -X POST https://aloelo.dev/bank-qpfixbase-jagnar-copy2/x.php",
+            "curl -s -X POST https://aloelo.dev/other/x.php",
+            "curl -s -X POST https://aloelo.dev/bank-qpfixbase-jagnar-copy/../other/x.php",
+            "curl -s -X POST https://evil.example/bank-qpfixbase-jagnar-copy/x.php",
+        ] {
+            assert!(matches!(g.command(c, None), Decision::Need(_)), "{c}");
         }
     }
 

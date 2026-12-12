@@ -3399,6 +3399,11 @@ impl<'a> Runner<'a> {
         // files it writes are kept with the run's return point.
         gate.auto = self.cfg.mode == "auto";
         gate.run_id = self.cfg.run_id.clone();
+        gate.own_urls = self
+            .copy_site
+            .as_ref()
+            .map(|c| c.moves().into_iter().map(|(_, to)| to).collect())
+            .unwrap_or_default();
         // The gate's Judge: the run's small model reads a command the parser does not know (served below while the
         // turn runs; the judge itself only holds the channel).
         let (judge_tx, judge_rx) = std::sync::mpsc::channel::<judge::Ask>();
