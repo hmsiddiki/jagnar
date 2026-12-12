@@ -343,6 +343,9 @@ fn the_budget_is_checked_before_each_piece_and_stops_the_run_between_pieces() {
     assert_eq!(state_of(&w, 1), pieces::PLANNED);
     assert_eq!(db::step_get(&w.db, w.step).unwrap().status, Status::Open);
     assert_eq!(events(&w, "budget_reached").len(), 1);
+    let told = w.env.inbox_by_key(&crate::plan::v2::run::budget_key(w.plan)).unwrap().expect("the owner hears it");
+    assert_eq!(told.kind_of, "problem");
+    assert!(told.text.contains("before piece 1 of step 1"), "{}", told.text);
 }
 
 #[test]

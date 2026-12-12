@@ -821,12 +821,17 @@ fn an_unsigned_form_holds_the_run_and_a_signed_one_lets_it_go() {
     assert_eq!(*worked.lock().unwrap(), 0, "no step was worked");
     assert_eq!(events(&w, WAITS_EVENT).len(), 1);
     assert!(events(&w, "run_started").is_empty());
+    let key = crate::plan::v2::run::start_form_key(w.plan);
+    let told = crate::plan::env::RunEnv::inbox_by_key(&w.env, &key).unwrap().expect("the owner hears the run waits");
+    assert_eq!(told.kind_of, "problem");
+    assert!(told.title.contains("needs its start form"), "{}", told.title);
 
     let (_, put) = store();
     sign(&w.db, w.plan, &[], &put).unwrap();
     assert!(waits(&w.db, w.plan).unwrap().is_none());
     let r = run("run-form-go");
     assert_eq!(r.done, vec!["1".to_string()], "{r:?}");
+    assert!(crate::plan::env::RunEnv::inbox_by_key(&w.env, &key).unwrap().is_none(), "signed: the alert went");
 }
 
 /// Step 64 (owner on Windows 2026-12-10: the start form asked about a PHP server and stopping its own processes): what

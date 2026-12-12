@@ -327,6 +327,7 @@ fn a_judge_error_that_never_clears_pauses_the_run_with_an_inbox_notice() {
     assert_eq!(gave_up[0].data["tries"], json!(JUDGE_ERRORS));
     let inbox = w.env.inbox();
     assert_eq!(inbox.len(), 1, "{inbox:?}");
+    assert_eq!(inbox[0].kind_of, "problem", "shown at the default notification setting");
     assert!(
         inbox[0].title.contains("its judge keeps failing"),
         "{}",

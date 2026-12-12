@@ -395,6 +395,8 @@ fn three_lanes_keep_to_the_range_and_stop_at_the_budget() {
     }
     let budget = events(&w, "budget_reached");
     assert_eq!(budget.len(), 1);
+    let told = w.env.inbox_by_key(&crate::plan::v2::run::budget_key(w.plan)).unwrap().expect("the owner hears it");
+    assert_eq!(told.kind_of, "problem");
     assert_eq!(budget[0].step_id, Some(steps[3].id));
     for s in &steps[3..] {
         assert_eq!(db::step_get(&w.db, s.id).unwrap().status, Status::Open);

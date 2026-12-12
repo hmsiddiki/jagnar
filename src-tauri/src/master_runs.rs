@@ -809,14 +809,7 @@ impl Master {
                 };
                 let act =
                     ownerstep::Act::parse(&s(args, "act")).ok_or("The act is again or skip.")?;
-                // The plan file the window shows: the run's copy while one waits for Apply, else the owner's file.
-                let root = projects::get(&self.db, &pid)?.path;
-                let path = last_copy_id(&self.db, &pid, &file)
-                    .and_then(|id| crate::copy_first::unfinished(&id, std::path::Path::new(&root)))
-                    .map(|st| crate::copy_first::plain(&std::path::PathBuf::from(&st.copy)))
-                    .unwrap_or_else(|| std::path::PathBuf::from(&root))
-                    .join(&file);
-                let said = ownerstep::apply(&self.db, plan.id, &s(args, "number"), act, &path)?;
+                let said = self.v2_owner_step(&pid, plan.id, &file, &s(args, "number"), act)?;
                 Ok(json!({"said": said}))
             }
             "plan_run_v2_timeline" => {
@@ -1097,6 +1090,35 @@ fn copy_first_end(env: &CoreEnv<'_>, id: &str, run: &crate::plan::runner::PlanRu
         form: None,
         source: None,
     });
+}
+
+impl Master {
+    /// The owner's own word on one step of a v2 plan (the Plan view's buttons, or the answer to a step's "waits for
+    /// you" alert in the Inbox): the rows change, the plan file the window shows is written again, and a step that no
+    /// longer waits for the owner loses its alert.
+    pub(super) fn v2_owner_step(
+        &self,
+        pid: &str,
+        plan_id: i64,
+        file: &str,
+        number: &str,
+        act: crate::plan::v2::ownerstep::Act,
+    ) -> Result<String, String> {
+        use crate::plan::v2::ownerstep;
+        // The plan file the window shows: the run's copy while one waits for Apply, else the owner's file.
+        let root = projects::get(&self.db, pid)?.path;
+        let path = last_copy_id(&self.db, pid, file)
+            .and_then(|id| crate::copy_first::unfinished(&id, std::path::Path::new(&root)))
+            .map(|st| crate::copy_first::plain(&std::path::PathBuf::from(&st.copy)))
+            .unwrap_or_else(|| std::path::PathBuf::from(&root))
+            .join(file);
+        let said = ownerstep::apply(&self.db, plan_id, number, act, &path)?;
+        let resolve = |k: &str| crate::inbox::resolve(&self.db, k);
+        if ownerstep::clear_alerts(&self.db, plan_id, &resolve).unwrap_or(0) > 0 {
+            (self.inbox_teller())(&json!({"change": "remove", "item": null}));
+        }
+        Ok(said)
+    }
 }
 
 /// The copy the last run of `file` in this project worked on, if it named one.

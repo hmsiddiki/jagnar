@@ -71,6 +71,13 @@ impl Master {
                     (Some(id), _) => inbox::get(db, &id)?.and_then(|i| i.key),
                     (None, key) => key,
                 };
+                // A step's "waits for you" alert: the answer acts as the Plan view's buttons do (the alert goes then).
+                if let Some((plan_id, step_id, act)) = item_key
+                    .as_deref()
+                    .and_then(|k| crate::plan::v2::ownerstep::alert_answer(k, &answer))
+                {
+                    return self.answer_owner_step(item_key.as_deref().unwrap_or(""), plan_id, step_id, act, &answer, &by);
+                }
                 if super::v2_answer::v2_card_key(item_key.as_deref()) {
                     return Err(super::v2_answer::V2_CARD_REFUSED.into());
                 }
@@ -134,6 +141,32 @@ impl Master {
             }
             _ => Err(format!("This master does not know the command {cmd}.")),
         }
+    }
+
+    /// The answer to a step's "waits for you" alert: the owner's act on the step (I did it, or let the run do it).
+    /// Answers the item as answered, so the window that sent it knows it counted.
+    fn answer_owner_step(
+        &self,
+        key: &str,
+        plan_id: i64,
+        step_id: i64,
+        act: crate::plan::v2::ownerstep::Act,
+        answer: &Value,
+        by: &str,
+    ) -> Result<Value, String> {
+        use crate::plan::v2::db as v2db;
+        let db = &self.db;
+        let mut item = inbox::list(db)?
+            .into_iter()
+            .find(|i| i.key.as_deref() == Some(key))
+            .ok_or("This question was answered already.")?;
+        let plan = v2db::plan_get(db, plan_id).map_err(|e| e.to_string())?;
+        let step = v2db::step_get(db, step_id).map_err(|e| e.to_string())?;
+        self.v2_owner_step(&plan.project_id, plan.id, &plan.file, &step.number, act)?;
+        item.status = "answered".into();
+        item.answer = Some(answer.clone());
+        item.answered_by = Some(by.to_string());
+        to(Ok(item))
     }
 
     /// An answered question that changes how its project works (where reviews get changes from) is applied here, as

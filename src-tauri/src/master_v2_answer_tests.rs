@@ -625,3 +625,59 @@ fn a_decision_answered_after_a_copy_run_is_written_to_the_copys_plan_not_the_pro
     assert!(outside.is_empty(), "{outside:?}");
     let _ = crate::copy_first::throw_away(&copy_id);
 }
+
+/// A step's "waits for you" alert, as the run adds it (run.rs `wait_for_owner`).
+fn owner_alert(w: &World, n: &str) -> String {
+    use crate::plan::v2::ownerstep;
+    let s = step(w, n);
+    v2db::step_set_status(&w.m.db, s.id, v2db::Status::Waiting).unwrap();
+    let key = ownerstep::alert_key(w.plan, s.id);
+    inbox::add(
+        &w.m.db,
+        &inbox::NewItem {
+            kind_of: "answer".into(),
+            kind: "run".into(),
+            title: format!("project: step {n} waits for you"),
+            text: "Step is yours to do.".into(),
+            key: Some(key.clone()),
+            open: None,
+            form: Some(ownerstep::alert_form()),
+            source: None,
+        },
+    )
+    .unwrap();
+    key
+}
+
+#[test]
+fn i_did_it_on_a_step_alert_marks_the_step_done_and_takes_the_alert_away() {
+    let w = world();
+    let key = owner_alert(&w, "1");
+    let it = item(&w, &key).unwrap();
+    let r = call(&w, "inbox_answer", json!({"id": it.id, "answer": {"choice": "done"}, "by": "phone"})).unwrap();
+    assert_eq!(r["status"], "answered", "{r}");
+    assert_eq!(step(&w, "1").status, v2db::Status::Done);
+    assert!(item(&w, &key).is_none(), "the alert went");
+    let root = crate::projects::get(&w.m.db, &w.pid).unwrap().path;
+    let file = std::fs::read_to_string(std::path::Path::new(&root).join("PLAN.md")).unwrap();
+    assert!(file.contains("- [x] **1. Make the page**"), "{file}");
+}
+
+#[test]
+fn let_the_run_do_it_on_a_step_alert_opens_the_step_again() {
+    let w = world();
+    let key = owner_alert(&w, "1");
+    let r = call(&w, "inbox_answer", json!({"key": key, "answer": {"choice": "again"}})).unwrap();
+    assert_eq!(r["status"], "answered", "{r}");
+    assert_eq!(step(&w, "1").status, v2db::Status::Open);
+    assert!(item(&w, &key).is_none());
+}
+
+#[test]
+fn the_plan_view_button_on_a_waiting_step_takes_its_alert_away_too() {
+    let w = world();
+    let key = owner_alert(&w, "2");
+    call(&w, "plan_run_v2_step", json!({"projectId": w.pid, "file": "PLAN.md", "number": "2", "act": "done"})).unwrap();
+    assert_eq!(step(&w, "2").status, v2db::Status::Done);
+    assert!(item(&w, &key).is_none());
+}

@@ -569,6 +569,7 @@ impl<'a> Runner<'a> {
                                     json!({"budget_usd": self.cfg.budget_usd, "spent_usd": spent}),
                                 )?;
                                 self.report.budget_reached = Some(self.cfg.budget_usd);
+                                self.tell_budget(&step, &m)?;
                                 ended = Some(("stopped", m));
                                 break;
                             }

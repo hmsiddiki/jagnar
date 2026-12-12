@@ -1376,10 +1376,24 @@ mod step_verdict {
             screen.waiting
         );
         assert_eq!(screen.for_owner, vec!["1".to_string()]);
+        // The owner hears it: one Inbox item (desktop notification and phone push follow from it).
+        let key = crate::plan::v2::ownerstep::alert_key(w.plan, w.step);
+        let told: Vec<_> = w.env.inbox().into_iter().filter(|i| i.key.as_deref() == Some(key.as_str())).collect();
+        assert_eq!(told.len(), 1, "{:?}", w.env.inbox());
+        assert_eq!(told[0].kind_of, "answer");
+        assert!(told[0].title.contains("step 1 waits for you"), "{}", told[0].title);
+        assert!(told[0].text.contains("I did it"), "{}", told[0].text);
+        assert_eq!(told[0].form, Some(crate::plan::v2::ownerstep::alert_form()));
         // A second run never picks it up again.
         let again = run_as(&w, "run-verdict-2");
         assert!(again.done.is_empty(), "{again:?}");
         assert_eq!(db::steps(&w.db, w.plan).unwrap()[0].status, Status::Waiting);
+        assert!(w.env.inbox_by_key(&key).unwrap().is_some(), "still waiting: the alert stays");
+        // The owner did it in the Plan view: the alert goes.
+        crate::plan::v2::ownerstep::apply(&w.db, w.plan, "1", crate::plan::v2::ownerstep::Act::Done, &w.root.join("PLAN.md")).unwrap();
+        let resolve = |k: &str| crate::plan::env::RunEnv::inbox_resolve(&w.env, k);
+        assert_eq!(crate::plan::v2::ownerstep::clear_alerts(&w.db, w.plan, &resolve).unwrap(), 1);
+        assert!(w.env.inbox_by_key(&key).unwrap().is_none());
     }
 
     /// The owner chose to do the step: the run never starts it, the file says so, what needs it is skipped.

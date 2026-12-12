@@ -37,6 +37,16 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+/// The Inbox key of the alert that a run waits for its start form.
+pub fn start_form_key(plan_id: i64) -> String {
+    format!("start-form:{plan_id}")
+}
+
+/// The Inbox key of the alert that a run stopped at its budget.
+pub fn budget_key(plan_id: i64) -> String {
+    format!("budget:{plan_id}")
+}
+
 /// The setting that sends plan runs to runner v2 (on by default since PLAN-RUNNER-V2 step 33; false sends them to
 /// the v1 runner, kept one release behind this setting).
 /// The run waits for the plan's judge (step 52b).
@@ -675,10 +685,20 @@ impl<'a> Runner<'a> {
         };
         if let Some(why) = startform::waits_for(&self.db, self.plan_id, &scope)? {
             self.line(None, startform::WAITS_EVENT, &why, json!({}))?;
+            let project = self.project_label();
+            self.tell_owner(
+                None,
+                "problem",
+                None,
+                start_form_key(self.plan_id),
+                format!("{project}: the run needs its start form"),
+                format!("{why}\n\nOpen the plan and answer the start form; the run starts once it is signed."),
+            )?;
             self.report.status = "waiting".into();
             self.report.message = why;
             return Ok(self.report);
         }
+        self.clear_old_alerts()?;
         db::run_start(&self.db, self.plan_id, &self.cfg.run_id)?;
         db::plan_set_status(&self.db, self.plan_id, "running")?;
         // The owner's start-form choices for owner steps are settings the code applies, not words a model remembers.
@@ -791,6 +811,7 @@ impl<'a> Runner<'a> {
                             json!({"budget_usd": self.cfg.budget_usd, "spent_usd": spent}),
                         )?;
                         self.report.budget_reached = Some(self.cfg.budget_usd);
+                        self.tell_budget(&step, &m)?;
                         ended = Some(("stopped", m));
                         break 'passes;
                     }
@@ -1091,36 +1112,93 @@ impl<'a> Runner<'a> {
             ),
             json!({"kind": kind, "why": why, "model": model, "tries": JUDGE_ERRORS}),
         )?;
-        let folder = self.cfg.real_root.as_deref().unwrap_or(&self.cfg.root);
-        let project = folder
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| self.env.project_id().to_string());
         let at = step.map_or(String::new(), |s| format!(" at step {}", s.number));
-        let item = NewItem {
-            kind_of: "info".into(),
-            kind: "run".into(),
-            title: format!("{project}: the run paused, its judge keeps failing"),
-            text: format!(
+        let project = self.project_label();
+        self.tell_owner(
+            step,
+            "problem",
+            None,
+            format!("judge-failing:{}:{}", self.plan_id, self.cfg.run_id),
+            format!("{project}: the run paused, its judge keeps failing"),
+            format!(
                 "The plan's judge ({model}) failed {JUDGE_ERRORS} times in a row{at}, and the error is not a usage \
                  limit or an outage that clears by itself: {first}. The run paused there with nothing lost. Fix what \
                  the error names (the judge's model in the plan's settings, its login or its provider), then Resume: \
                  the run asks the judge again from where it stopped."
             ),
-            key: Some(format!(
-                "judge-failing:{}:{}",
-                self.plan_id, self.cfg.run_id
-            )),
+        )?;
+        self.controls.pause();
+        Ok(())
+    }
+
+    /// The project's name as alerts say it: the real project's folder (not the copy's).
+    fn project_label(&self) -> String {
+        let folder = self.cfg.real_root.as_deref().unwrap_or(&self.cfg.root);
+        folder
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| self.env.project_id().to_string())
+    }
+
+    /// One Inbox item for a stop the owner has to see (desktop notification and phone push follow from it): `answer`
+    /// when only the owner can let the run go on, `problem` when something must be fixed. What the Inbox could not
+    /// take is a timeline line; the run goes on.
+    fn tell_owner(
+        &self,
+        step: Option<&Step>,
+        kind_of: &str,
+        form: Option<Value>,
+        key: String,
+        title: String,
+        text: String,
+    ) -> Res<()> {
+        let item = NewItem {
+            kind_of: kind_of.into(),
+            kind: "run".into(),
+            title,
+            text,
+            key: Some(key),
             open: Some(
                 json!({"label": "Open the plan", "view": "plan", "projectId": self.env.project_id()}),
             ),
-            form: None,
+            form,
             source: None,
         };
         if let Err(e) = self.env.inbox_add(&item) {
             self.line(step.map(|s| s.id), "inbox_failed", &e, json!({}))?;
         }
-        self.controls.pause();
+        Ok(())
+    }
+
+    /// The run stopped at its budget: the owner hears it, not only the timeline.
+    pub(super) fn tell_budget(&self, step: &Step, said: &str) -> Res<()> {
+        let project = self.project_label();
+        self.tell_owner(
+            Some(step),
+            "problem",
+            None,
+            budget_key(self.plan_id),
+            format!("{project}: the run stopped at its budget"),
+            said.to_string(),
+        )
+    }
+
+    /// The alerts an earlier stop left that this run's start has answered: the start form is signed, the budget is
+    /// raised (the run started again), and steps that no longer wait for the owner lose theirs.
+    fn clear_old_alerts(&self) -> Res<()> {
+        let mut failed = Vec::new();
+        for key in [start_form_key(self.plan_id), budget_key(self.plan_id)] {
+            if let Err(e) = self.env.inbox_resolve(&key) {
+                failed.push(e);
+            }
+        }
+        let resolve = |k: &str| self.env.inbox_resolve(k);
+        if let Err(e) = super::ownerstep::clear_alerts(&self.db, self.plan_id, &resolve) {
+            failed.push(e);
+        }
+        for e in failed {
+            self.line(None, "inbox_failed", &e, json!({}))?;
+        }
         Ok(())
     }
 
@@ -1708,6 +1786,18 @@ impl<'a> Runner<'a> {
             WAITING_EVENT,
             &format!("step {}: waits for you: {ready}", step.number),
             json!({"ready": ready}),
+        )?;
+        let project = self.project_label();
+        self.tell_owner(
+            Some(step),
+            "answer",
+            Some(super::ownerstep::alert_form()),
+            super::ownerstep::alert_key(self.plan_id, step.id),
+            format!("{project}: step {} waits for you", step.number),
+            format!(
+                "Step {} ({}) is yours to do, and the run has it ready: {ready}\n\nWhen it is done, answer I did it (here or in the Plan view), or let the run do it.",
+                step.number, step.title
+            ),
         )?;
         self.write_view()
     }
@@ -3131,6 +3221,7 @@ impl<'a> Runner<'a> {
                         json!({"budget_usd": self.cfg.budget_usd, "spent_usd": spent, "piece": p.number}),
                     )?;
                     self.report.budget_reached = Some(self.cfg.budget_usd);
+                    self.tell_budget(step, &m)?;
                     db::step_set_status(&self.db, step.id, Status::Open)?;
                     self.line(
                         Some(step.id),

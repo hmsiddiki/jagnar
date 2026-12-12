@@ -90,6 +90,47 @@ pub fn apply(db: &Db, plan_id: i64, number: &str, act: Act, path: &Path) -> Resu
     Ok(said)
 }
 
+/// The Inbox key of the alert that a step waits for the owner (run.rs `wait_for_owner` adds it).
+pub fn alert_key(plan_id: i64, step_id: i64) -> String {
+    format!("owner-step:{plan_id}:{step_id}")
+}
+
+/// The answer form of a step's "waits for you" alert: the owner did it, or lets the run do it (as the Plan view's
+/// buttons), from the desktop or the phone.
+pub fn alert_form() -> serde_json::Value {
+    json!({"choices": [{"id": "done", "label": "I did it"}, {"id": "again", "label": "Let the run do it"}]})
+}
+
+/// What an answer to a step's alert asks: the plan, the step and the act. None: not such an alert, or no choice
+/// the form offers.
+pub fn alert_answer(key: &str, answer: &serde_json::Value) -> Option<(i64, i64, Act)> {
+    let rest = key.strip_prefix("owner-step:")?;
+    let (plan, step) = rest.split_once(':')?;
+    let act = match answer["choice"].as_str()? {
+        "done" => Act::Done,
+        "again" => Act::Again,
+        _ => return None,
+    };
+    Some((plan.parse().ok()?, step.parse().ok()?, act))
+}
+
+/// Takes away the alerts of steps that no longer wait for the owner (done in the Plan view, ticked in the file, let
+/// the run do it, skipped). `resolve` removes one Inbox item by key and says whether there was one. Answers how many
+/// went.
+pub fn clear_alerts(
+    db: &Db,
+    plan_id: i64,
+    resolve: &dyn Fn(&str) -> Result<bool, String>,
+) -> Result<usize, String> {
+    let mut gone = 0;
+    for s in db::steps(db, plan_id).map_err(|e| e.to_string())? {
+        if s.status != Status::Waiting && resolve(&alert_key(plan_id, s.id))? {
+            gone += 1;
+        }
+    }
+    Ok(gone)
+}
+
 /// The timeline line when a step is set up as the owner chose in the start form.
 pub const CHOICE_EVENT: &str = "owner_step_choice";
 
