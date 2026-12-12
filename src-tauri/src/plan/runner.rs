@@ -684,7 +684,11 @@ pub fn in_ranges(number: Option<&str>, ranges: &[(u64, u64)]) -> bool {
     let Some(n) = number.and_then(parse_int) else {
         return false;
     };
-    ranges.iter().any(|&(a, b)| n >= a as i64 && n <= b as i64)
+    // Compared unsigned: a range to the plan's end is `(n, u64::MAX)`, which as a signed number is -1.
+    let Ok(n) = u64::try_from(n) else {
+        return false;
+    };
+    ranges.iter().any(|&(a, b)| n >= a && n <= b)
 }
 
 /// The first thing a step needs that is not done, as a reason to skip it; None when all is done (24f). `done` holds

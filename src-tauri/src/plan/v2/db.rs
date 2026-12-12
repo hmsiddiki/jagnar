@@ -479,6 +479,13 @@ pub struct TextBlock {
     pub text: String,
 }
 
+/// Removes a plan's headings and prose (before laying its file out again).
+pub fn texts_clear(db: &Db, plan_id: i64) -> Res<()> {
+    db.conn()
+        .execute("DELETE FROM v2_text WHERE plan_id = ?1", [plan_id])?;
+    Ok(())
+}
+
 pub fn text_add(db: &Db, plan_id: i64, kind: &str, level: i64, text: &str) -> Res<TextBlock> {
     let c = db.conn();
     let ord = next_ord(&c, plan_id)?;

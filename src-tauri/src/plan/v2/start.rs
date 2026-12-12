@@ -54,8 +54,11 @@ pub fn plan_of(db: &Db, env: &dyn RunEnv, file: &str) -> Result<(Plan, bool), St
     }
     let text = env.read(file)?.text;
     let archive = env.read(&archive_path(file)).ok().map(|f| f.text);
-    let plan =
-        import::import_layout(db, env.project_id(), file, &text, archive.as_deref()).map_err(e)?;
+    let (plan, new) =
+        import::import_layout_once(db, env.project_id(), file, &text, archive.as_deref()).map_err(e)?;
+    if !new {
+        return Ok((plan, false));
+    }
     let steps = db::steps(db, plan.id).map_err(e)?.len();
     db::timeline_add(
         db,

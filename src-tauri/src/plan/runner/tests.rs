@@ -394,3 +394,17 @@ fn a_step_line_its_agent_broke_is_put_back() {
         None
     );
 }
+
+/// Bank b10 live run (Mac, 2026-12-13): a run started at step 2 is the range 2 to the end, kept as `(2, u64::MAX)`;
+/// the end was compared as a signed number, which made it -1, so the run covered no step and ended at once saying
+/// the chosen steps were done.
+#[test]
+fn a_range_to_the_end_of_the_plan_covers_every_later_step() {
+    let to_end = [(2, u64::MAX)];
+    assert!(in_ranges(Some("2"), &to_end));
+    assert!(in_ranges(Some("3a"), &to_end));
+    assert!(in_ranges(Some("40"), &to_end));
+    assert!(!in_ranges(Some("1"), &to_end));
+    assert!(!in_ranges(Some("-3"), &to_end));
+    assert!(in_ranges(Some("4"), &[(3, 4)]) && !in_ranges(Some("5"), &[(3, 4)]));
+}
