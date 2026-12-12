@@ -121,7 +121,7 @@ export interface RunReport {
   message: string;
   steps: StepReport[];
   setAside: Item[];
-  /** Steps that wait for the owner: left open for him (what is ready), or chosen to do himself (missing from an older core). */
+  /** Steps that wait for the owner: left open (what is ready), or chosen to be done by the owner (missing from an older core). */
   forOwner?: Item[];
   left: Item[];
   notVerified: Item[];

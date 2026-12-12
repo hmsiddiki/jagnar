@@ -1382,7 +1382,7 @@ mod step_verdict {
         assert_eq!(db::steps(&w.db, w.plan).unwrap()[0].status, Status::Waiting);
     }
 
-    /// The owner chose to do the step himself: the run never starts it, the file says so, what needs it is skipped.
+    /// The owner chose to do the step: the run never starts it, the file says so, what needs it is skipped.
     #[test]
     fn a_skipped_owner_step_is_never_started_and_what_needs_it_is_skipped() {
         let w = w();
@@ -1397,9 +1397,9 @@ mod step_verdict {
         assert!(db::attempts(&w.db, s[0].id).unwrap().is_empty());
         let file = std::fs::read_to_string(w.root.join("PLAN.md")).unwrap();
         assert!(file.contains("- [ ] **1. Test step 1**"), "{file}");
-        assert!(file.contains("  - Skipped: owner chose to do this himself"), "{file}");
+        assert!(file.contains("  - Skipped: the owner does this step"), "{file}");
         assert!(
-            r.waiting.iter().any(|(n, why)| n == "2" && why.contains("owner chose to do himself")),
+            r.waiting.iter().any(|(n, why)| n == "2" && why.contains("which the owner does")),
             "{r:?}"
         );
         assert_ne!(r.status, "finished", "{r:?}");

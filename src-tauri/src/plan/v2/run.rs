@@ -254,7 +254,7 @@ pub struct Verdict {
 pub(super) enum Worked {
     Done,
     SetAside,
-    /// An owner step he chose to leave open finished its prep and waits for him.
+    /// An owner step the owner chose to leave open finished its prep and waits for the owner.
     Waiting,
     Stopped,
     /// The owner paused the run in this step (mid-step or while it waited); its session is kept for Resume.
@@ -441,12 +441,12 @@ fn unmet(step: &Step, all: &[Step]) -> Option<String> {
             None => return Some(format!("needs step {n}, which is not in this plan")),
             Some(s) if s.status == Status::Waiting && !finished(s) => {
                 return Some(format!(
-                    "needs step {n}, which waits for the owner to do his part"
+                    "needs step {n}, which waits for the owner"
                 ));
             }
             Some(s) if s.status == Status::Skipped && !finished(s) => {
                 return Some(format!(
-                    "needs step {n}, which the owner chose to do himself"
+                    "needs step {n}, which the owner does"
                 ));
             }
             Some(s) if !finished(s) => {
@@ -1685,7 +1685,7 @@ impl<'a> Runner<'a> {
         }
     }
 
-    /// The words for a step that waits for the owner: what is ready for him.
+    /// The words for a step that waits for the owner: what is ready for the owner.
     fn waiting_words(&self, step: &Step) -> Res<String> {
         let ready = db::owner_step(&self.db, step.id)?.map(|o| o.ready).unwrap_or_default();
         Ok(if ready.trim().is_empty() {
@@ -4290,8 +4290,8 @@ impl<'a> Runner<'a> {
              project passed. Decide from the evidence whether the step is done: \"decided\" (done), \"send_back\" \
              (what the agent must change, and the output, file and line or failed proof it rests on), or \"report\" \
              (done, with a line for the owner's report), or \"leave_open\" with a \"line\" when the owner said in the start \
-             form or the run chat to leave this step open for him (the step's own work is kept, the step is not \
-             marked done and waits for him). An opinion with nothing that fails never sends the step \
+             form or the run chat to leave this step open (the step's own work is kept, the step is not \
+             marked done and waits for the owner). An opinion with nothing that fails never sends the step \
              back. When the agent answered an earlier send-back of yours with its reasons, keep it or withdraw it.{}",
             step.number,
             if words.is_empty() {

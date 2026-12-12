@@ -52,9 +52,9 @@ pub enum Status {
     Done,
     SetAside,
     Dropped,
-    /// An owner step the owner chose to leave open: its prep is done and passed its checks, and it waits for him.
+    /// An owner step the owner chose to leave open: its prep is done and passed its checks, and it waits for the owner.
     Waiting,
-    /// An owner step the owner chose to do himself: the run never starts it.
+    /// An owner step the owner chose to do: the run never starts it.
     Skipped,
 }
 
@@ -71,7 +71,7 @@ impl Status {
         }
     }
 
-    /// Removed from the work for good: dropped by a plan change, or left to the owner (he does it himself).
+    /// Removed from the work for good: dropped by a plan change, or left to the owner (the owner does it).
     pub fn gone(self) -> bool {
         matches!(self, Status::Dropped | Status::Skipped)
     }
@@ -586,7 +586,7 @@ pub fn step_set_status(db: &Db, id: i64, status: Status) -> Res<()> {
 pub enum OwnerMode {
     /// The run may do the prep the owner named; the step then waits for him.
     LeaveOpen,
-    /// The run never touches the step: he does it himself.
+    /// The run never touches the step: the owner does it.
     Skip,
     /// The run does the whole step as any other.
     DoIt,
@@ -611,7 +611,7 @@ impl OwnerMode {
     }
 }
 
-/// The owner's structured choice for a step, and what is ready for him once a left-open step finished its prep.
+/// The owner's structured choice for a step, and what is ready for the owner once a left-open step finished its prep.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OwnerStep {
     pub step_id: i64,

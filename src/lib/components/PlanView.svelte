@@ -145,7 +145,7 @@
   let v2 = $state(false);
   /** The v2 steps set aside with no question open, by number, from the run's rows (the file may be a copy's view). */
   let setAside = $state<string[]>([]);
-  /** Steps that wait for the owner to do his part (he left them open, or chose to do them himself). */
+  /** Steps that wait for the owner (left open, or the owner chose to do them). */
   let forOwner = $state<string[]>([]);
   let hash = $state("");
   let error = $state("");

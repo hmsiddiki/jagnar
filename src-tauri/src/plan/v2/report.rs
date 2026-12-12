@@ -194,7 +194,7 @@ pub struct Report {
     pub message: String,
     pub steps: Vec<StepReport>,
     pub set_aside: Vec<Item>,
-    /// Steps that wait for the owner: he chose to leave them open (what is ready for him), or to do them himself.
+    /// Steps that wait for the owner: the owner chose to leave them open (what is ready), or to do them.
     #[serde(default)]
     pub for_owner: Vec<Item>,
     /// Steps not done and not set aside, with why.

@@ -2033,7 +2033,7 @@ fn apply_with(
             }
         }
         Act::Myself => {
-            note(db, step, &format!("The owner did this himself: {}", b.need))?;
+            note(db, step, &format!("The owner did this: {}", b.need))?;
             done.push(format!("noted that you did it: {}", b.need));
         }
         Act::Done => {

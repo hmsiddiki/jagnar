@@ -68,7 +68,7 @@ export interface RunScreen {
   judged?: import("./runReport").Judged[];
   /** Steps set aside that wait for no answer: the Plan view offers Try again and Skip on them (missing from an older core). */
   setAside?: string[];
-  /** Steps that wait for the owner to do his part (he left them open or chose to do them himself). */
+  /** Steps that wait for the owner (left open, or the owner chose to do them). */
   forOwner?: string[];
 }
 

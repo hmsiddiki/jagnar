@@ -90,7 +90,7 @@ signs in>\", \"what\": \"<what it is, in plain words>\", \"steps\": [\"<step num
 question for the owner>\", \"options\": [\"<an offered answer>\"], \"steps\": [\"<step number>\"], \"why\": \"...\", \
 \"owner_step\": <true only for a step that only the owner can do (a live test, an account, a signature)>, \"modes\": [\"<for \
 an owner_step choice, one for each option, what that option means: leave_open (the run does the prep the owner \
-named, then the step waits for him), skip (the run does not touch the step) or do_it (the run does the whole step); \
+named, then the step waits for the owner), skip (the run does not touch the step) or do_it (the run does the whole step); \
 empty for an option that is none of these>\"]}], \
 \"checks\": [{\"step\": \"<step number>\", \"check\": \"<one Done when \
 line: a command in backticks (a test command with at least <n> tests), GET <url> contains \\\"<text>\\\", or file \
@@ -1892,13 +1892,13 @@ pub fn mode_prompt(db: &Db, plan_id: i64, item_id: i64, said: &str) -> Result<St
         })
         .collect();
     Ok(format!(
-        "The owner answered a question in a plan's start form about a step only he can do. Read his words by their \
-meaning, in any language, and say which of three ways he means for the run:\n\
-- leave_open: the run may do the prep work the question names, then the step waits for him to do his part;\n\
-- skip: the run does not touch the step, he does it himself;\n\
+        "The owner answered a question in a plan's start form about a step only the owner can do. Read the owner's words by their \
+meaning, in any language, and say which of three ways is meant for the run:\n\
+- leave_open: the run may do the prep work the question names, then the step waits for the owner to do the rest;\n\
+- skip: the run does not touch the step, the owner does it;\n\
 - do_it: the run does the whole step like any other.\n\
-Never guess: when his words do not say which, answer unclear.\n\nQUESTION: {}\nSTEPS: {}\nOFFERED ANSWERS\n{}\n\
-HIS WORDS: {said}\n\nAnswer with JSON only: {{\"mode\": \"leave_open | skip | do_it | unclear\"}}",
+Never guess: when the words do not say which, answer unclear.\n\nQUESTION: {}\nSTEPS: {}\nOFFERED ANSWERS\n{}\n\
+THE OWNER'S WORDS: {said}\n\nAnswer with JSON only: {{\"mode\": \"leave_open | skip | do_it | unclear\"}}",
         i.words,
         i.steps.join(", "),
         shown.join("\n")
@@ -2160,7 +2160,7 @@ pub fn sign_scoped(
             )
             .map_err(e)?;
     }
-    // The owner's choices for owner steps are applied by code now (a step he does himself is never started).
+    // The owner's choices for owner steps are applied by code now (a step the owner does is never started).
     super::ownerstep::apply_choices(db, plan_id).map_err(e)?;
     // What the owner said in the form's chat is his final word for the whole plan: every step reads it, and the plan's
     // judge answers a step's question from it instead of asking him again (Mac 2026-12-10, "Invoice totals": he gave

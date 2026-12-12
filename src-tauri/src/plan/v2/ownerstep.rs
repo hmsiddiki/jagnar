@@ -16,7 +16,7 @@ pub enum Act {
     Again,
     /// The step is left: the run does not work on it, and the steps that need it wait.
     Skip,
-    /// The owner did the step himself: it is done.
+    /// The owner did the step: it is done.
     Done,
 }
 
@@ -93,7 +93,7 @@ pub fn apply(db: &Db, plan_id: i64, number: &str, act: Act, path: &Path) -> Resu
 /// The timeline line when a step is set up as the owner chose in the start form.
 pub const CHOICE_EVENT: &str = "owner_step_choice";
 
-/// Puts the plan's steps as the owner's start-form choices say (code, never a model): a step he chose to do himself
+/// Puts the plan's steps as the owner's start-form choices say (code, never a model): a step the owner chose to do
 /// (`skip`) is never started, so it is set to skipped (a step already done or at work is left). Answers the numbers
 /// of the steps changed.
 pub fn apply_choices(db: &Db, plan_id: i64) -> Res<Vec<String>> {
@@ -125,7 +125,7 @@ pub fn apply_choices(db: &Db, plan_id: i64) -> Res<Vec<String>> {
     Ok(changed)
 }
 
-/// The owner's own tick in the plan file: a step that waits for him (or he chose to do himself) that the file shows as
+/// The owner's own tick in the plan file: a step that waits for the owner (or the owner chose to do) that the file shows as
 /// `[x]` is done: he did it. The only outside edit that is read; every other one is written over. Answers the numbers.
 pub fn read_ticks(db: &Db, plan_id: i64, file_text: &str) -> Res<Vec<String>> {
     let ticked: Vec<String> = crate::plan::tasklist::parse_plan(file_text)
@@ -148,7 +148,7 @@ pub fn read_ticks(db: &Db, plan_id: i64, file_text: &str) -> Res<Vec<String>> {
 
 fn change(db: &Db, plan_id: i64, step_id: i64, to: Status, said: &str, act: Act) -> Res<()> {
     db::step_set_status(db, step_id, to)?;
-    // He took the step back to the run, or did it himself: his start-form choice no longer holds it.
+    // The owner took the step back to the run, or did it: the start-form choice no longer holds it.
     if matches!(act, Act::Again) && db::owner_step(db, step_id)?.is_some() {
         db::owner_step_set(db, step_id, db::OwnerMode::DoIt)?;
     }

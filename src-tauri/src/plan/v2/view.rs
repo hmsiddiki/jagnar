@@ -12,8 +12,10 @@ use std::path::Path;
 
 /// The line under an owner step that waits for the owner (the part before " (what is ready)").
 pub const WAITING_LINE: &str = "Waiting: owner";
-/// The line under an owner step the owner chose to do himself.
-pub const SKIPPED_LINE: &str = "Skipped: owner chose to do this himself";
+/// The line under an owner step the owner does.
+pub const SKIPPED_LINE: &str = "Skipped: the owner does this step";
+/// The wording older plan files carry for the same line; `import` still reads it.
+pub const OLD_SKIPPED_LINE: &str = "Skipped: owner chose to do this himself";
 
 fn mark(s: Status) -> char {
     match s {
@@ -233,7 +235,7 @@ pub fn render(db: &Db, plan_id: i64) -> db::Res<String> {
 pub fn write(db: &Db, plan_id: i64, path: &Path, run_id: Option<&str>) -> db::Res<bool> {
     let mut plan = db::plan_get(db, plan_id)?;
     let current = std::fs::read_to_string(path).ok();
-    // The one outside edit that is read: the owner ticking `[x]` on a step that waits for him means he did it.
+    // The one outside edit that is read: the owner ticking `[x]` on a step that waits for him means the owner did it.
     let mut ticked = false;
     if let Some(cur) = &current
         && !plan.md_hash.is_empty()
@@ -424,6 +426,15 @@ mod tests {
         let o = db::owner_step(&db, steps[0].id).unwrap().unwrap();
         assert_eq!((o.mode, o.ready.as_str()), (db::OwnerMode::LeaveOpen, "LIVE-TEST.md written"));
         assert_eq!(db::owner_step(&db, steps[1].id).unwrap().unwrap().mode, db::OwnerMode::Skip);
-        assert_eq!(render(&db, p.id).unwrap(), text);
+        // The older plan file's wording is the same state; written again it takes the neutral wording.
+        assert_eq!(
+            render(&db, p.id).unwrap(),
+            text.replace(OLD_SKIPPED_LINE, SKIPPED_LINE)
+        );
+        let newer = text.replace(OLD_SKIPPED_LINE, SKIPPED_LINE);
+        let db2 = Db::open_in_memory().unwrap();
+        let p2 = import_v1(&db2, "proj", "PLAN.md", &newer, None).unwrap();
+        assert_eq!(db::steps(&db2, p2.id).unwrap()[1].status, Status::Skipped);
+        assert_eq!(render(&db2, p2.id).unwrap(), newer);
     }
 }

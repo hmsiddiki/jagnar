@@ -50,7 +50,7 @@ Answer every question with JSON only, one of:\n\
 {\"verdict\": \"decided\", \"answer\": \"...\", \"why\": \"...\", \"rests_on\": \"...\"}\n\
 {\"verdict\": \"send_back\", \"what\": \"what to change\", \"rests_on\": \"the output, file and line or check\"}\n\
 {\"verdict\": \"report\", \"line\": \"what the owner should read in the report\"}\n\
-{\"verdict\": \"leave_open\", \"line\": \"a step's verdict only: the owner chose to leave this step open for himself\"}\n\
+{\"verdict\": \"leave_open\", \"line\": \"a step's verdict only: the owner chose to leave this step open\"}\n\
 {\"verdict\": \"ask_owner\", \"problem\": \"...\", \"checked\": \"what you already checked\", \"options\": [\"...\", \
 \"...\"], \"recommended\": 1}";
 
@@ -67,8 +67,8 @@ pub enum Verdict {
     SendBack { what: String, rests_on: String },
     /// Nothing holds; the owner reads it in the report.
     Report { line: String },
-    /// The step's own work is kept, but the owner chose to do the rest himself (an owner step left open in the start
-    /// form): the step is not done and waits for him.
+    /// The step's own work is kept, but the owner chose to do the rest (an owner step left open in the start
+    /// form): the step is not done and waits for the owner.
     LeaveOpen { line: String },
     /// Only the owner can decide: a consultation. `recommended` is 1-based (0: none).
     AskOwner {

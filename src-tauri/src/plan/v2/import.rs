@@ -260,7 +260,9 @@ pub(super) fn split_details(details: &[String]) -> Parts {
             p.waiting = Some(ready.trim().to_string());
             continue;
         }
-        if bare.eq_ignore_ascii_case(super::view::SKIPPED_LINE) {
+        if bare.eq_ignore_ascii_case(super::view::SKIPPED_LINE)
+            || bare.eq_ignore_ascii_case(super::view::OLD_SKIPPED_LINE)
+        {
             p.skipped = true;
             continue;
         }
@@ -420,7 +422,7 @@ fn import_with(
             };
             used.insert(number.clone());
             let parts = split_details(&s.details);
-            // An open step with the view's owner lines is an owner step the owner chose to leave open or to do himself.
+            // An open step with the view's owner lines is an owner step the owner chose to leave open or to do it themselves.
             let owner_mode = if s.status == StepStatus::Open && parts.skipped {
                 Some(db::OwnerMode::Skip)
             } else if s.status == StepStatus::Open && parts.waiting.is_some() {

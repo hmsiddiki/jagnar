@@ -107,7 +107,7 @@ pub struct Screen {
     pub judged: Vec<super::runjudge::Judged>,
     /// Steps set aside with no question to the owner open: the Plan view offers Try again and Skip on them (F27).
     pub set_aside: Vec<String>,
-    /// Steps that wait for the owner to do his part (he chose to leave them open): the Plan view offers "I did it".
+    /// Steps that wait for the owner (the owner chose to leave them open): the Plan view offers "I did it".
     #[serde(default)]
     pub for_owner: Vec<String>,
 }
