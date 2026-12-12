@@ -76,7 +76,10 @@ waiting, a no to the question is meaning \"answer\", never \"decline\": it picks
 when there is one. Scope: first copy into \"scope_quote\" the reply's own words that name a step, this once, a plan, \
 the project or all plans (\"\" when it names none; \"don't ask again\", \"remember it\" and \"always\" alone name none). \
 Then \"remember\": \"step\", \"plan\" or \"project\" as scope_quote names, \"\" when scope_quote is empty. With no scope \
-named, a yes picks \"grant for the plan\". A grant can never hold beyond the project. When the \
+named, a yes picks \"grant for the plan\". A grant can never hold beyond the project. When a grant question is \
+answered yes and the reply clearly allows a whole class beyond the thing asked, add \"breadth\": a list of only these \
+names: \"own_servers\" (stopping any local test server the run started itself), \"own_site\" (writing to the run's \
+own copy of the site); [] when the reply names only the thing asked or nothing broader, and never any other name. When the \
 owner clearly asks to take back (forget, cancel, stop following) one or more of the remembered decisions listed, \
 meaning is \"forget\" with \"forget\": [their numbers in brackets].";
 
@@ -137,7 +140,7 @@ pub enum Act {
     /// grant: the owner says no and asks not to be asked again: a remembered "no" (the plan's, unless he named the
     /// step or the project); the step runs again without it.
     Refuse,
-    /// grant / owner_action: the owner does it (or did it) himself; noted, the step runs again.
+    /// grant / owner_action: the owner does it (or did it); noted, the step runs again.
     Myself,
     /// The step is dropped from the plan.
     Skip,
@@ -582,6 +585,18 @@ pub fn question(b: &Blocker, step: &Step) -> String {
     lines.join("\n")
 }
 
+/// The breadths a reply asked for that add something to the blocker's own grant, each once.
+fn broader(detail: &Value, names: &[String]) -> Vec<super::procgrant::Breadth> {
+    let own = (text(detail, "target_kind"), text(detail, "target"), text(detail, "action"));
+    super::procgrant::breadths(names)
+        .into_iter()
+        .filter(|b| {
+            let (k, t, a) = b.grant();
+            (k, t, a) != (own.0.as_str(), own.1.as_str(), own.2.as_str())
+        })
+        .collect()
+}
+
 fn grant_target(detail: &Value) -> String {
     let target = text(detail, "target");
     let host = text(detail, "host");
@@ -952,6 +967,8 @@ pub struct Meaning {
     pub words: String,
     /// The reply's words the model copied for the scope.
     pub quote: String,
+    /// How much further than the thing asked a grant reply reaches (names from `procgrant::Breadth`, nothing else).
+    pub breadth: Vec<String>,
 }
 
 impl Meaning {
@@ -1029,6 +1046,15 @@ pub fn parse_meaning(answer: &str) -> Option<Meaning> {
         forget,
         words: String::new(),
         quote: text(&v, "scope_quote"),
+        breadth: match &v["breadth"] {
+            Value::Array(a) => super::procgrant::breadths(
+                &a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect::<Vec<_>>(),
+            )
+            .iter()
+            .map(|b| b.id().to_string())
+            .collect(),
+            _ => Vec::new(),
+        },
     })
 }
 
@@ -1330,15 +1356,15 @@ pub fn act_on(
         // A no to the question itself (no card waiting) that names an answer is that answer.
         "decline" if !card && m.answer.is_some() => {
             let n = picked(&m, &answers(&b.kind, &b.detail)).unwrap_or(1);
-            choose_with(
+            choose_broad(
                 db,
                 inbox,
                 b.id,
                 n.saturating_sub(1),
                 &m.value,
                 run_id,
-                &m.remember,
-                &m.words,
+                (&m.remember, &m.words),
+                &m.breadth,
             )
             .or_else(|_| Ok(Reply::Ask(ask_again(b, &m.plainer, card))))
         }
@@ -1353,15 +1379,15 @@ pub fn act_on(
         }
         "forget" if !m.forget.is_empty() => forget_card(db, inbox, b, &m.forget, &m.words),
         "answer" => match picked(&m, &answers(&b.kind, &b.detail)) {
-            Some(n) if n >= 1 => choose_with(
+            Some(n) if n >= 1 => choose_broad(
                 db,
                 inbox,
                 b.id,
                 n - 1,
                 &m.value,
                 run_id,
-                &m.remember,
-                &m.words,
+                (&m.remember, &m.words),
+                &m.breadth,
             )
             .or_else(|_| Ok(Reply::Ask(ask_again(b, &m.plainer, card)))),
             _ => Ok(Reply::Ask(ask_again(b, &m.plainer, card))),
@@ -1396,6 +1422,23 @@ pub fn choose_with(
     run_id: Option<&str>,
     remember: &str,
     owner_words: &str,
+) -> Result<Reply, String> {
+    choose_broad(db, inbox, blocker_id, index, value, run_id, (remember, owner_words), &[])
+}
+
+/// As `choose_with`, with how much further than the thing asked a grant reply reaches (`breadth`, names of
+/// `procgrant::Breadth`; others are dropped): the card shows every grant it makes and the confirm writes them all, with
+/// the same scope. A no and anything that is not a grant take none.
+#[allow(clippy::too_many_arguments)]
+pub fn choose_broad(
+    db: &Db,
+    inbox: &dyn Inbox,
+    blocker_id: i64,
+    index: usize,
+    value: &str,
+    run_id: Option<&str>,
+    (remember, owner_words): (&str, &str),
+    breadth: &[String],
 ) -> Result<Reply, String> {
     let (b, step) = open_blocker(db, blocker_id)?;
     let offered = answers(&b.kind, &b.detail);
@@ -1445,12 +1488,29 @@ pub fn choose_with(
         resolve(db, inbox, &b, &step, &words, &done, run_id)?;
         return Ok(Reply::Resolved(done));
     }
-    let card = card_with(db, &b, &step, &act, value, scope).map_err(|e| e.to_string())?;
+    let mut card = card_with(db, &b, &step, &act, value, scope).map_err(|e| e.to_string())?;
+    let wider = if matches!(act, Act::GrantStep | Act::GrantPlan | Act::GrantProject) {
+        broader(&b.detail, breadth)
+    } else {
+        Vec::new()
+    };
+    if !wider.is_empty() {
+        let list = wider
+            .iter()
+            .map(|w| w.words())
+            .collect::<Vec<_>>()
+            .join("; ");
+        card = format!(
+            "{} Your words also reach further, so the same grant covers: {list}.",
+            card.strip_suffix(" Confirm?").unwrap_or(&card).trim_end()
+        ) + " Confirm?";
+    }
     db::blocker_set_pending(
         db,
         b.id,
         &json!({"act": act.id(), "answer": words, "value": value, "card": card, "scope": scope,
-            "words": owner_words.trim()}),
+            "words": owner_words.trim(),
+            "breadth": wider.iter().map(|w| w.id()).collect::<Vec<_>>()}),
     )
     .map_err(|e| e.to_string())?;
     let b = db::blocker_get(db, b.id).map_err(|e| e.to_string())?;
@@ -1640,6 +1700,7 @@ pub fn confirm(
     let remembered = Remembered {
         scope: text(&b.pending, "scope"),
         words: text(&b.pending, "words"),
+        breadth: list(&b.pending, "breadth"),
     };
     let done =
         apply_with(db, &b, &step, &act, &value, run_id, &remembered).map_err(|e| e.to_string())?;
@@ -1844,6 +1905,8 @@ fn apply(
 struct Remembered {
     scope: String,
     words: String,
+    /// Names of the `procgrant::Breadth`s the card listed.
+    breadth: Vec<String>,
 }
 
 fn apply_with(
@@ -1941,6 +2004,33 @@ fn apply_with(
                 g.id,
                 grant_words(&b.detail)
             ));
+            // What the owner's words reach beyond the thing asked (a class the confirm card listed).
+            for w in rem.breadth.iter().filter_map(|n| super::procgrant::Breadth::parse(n)) {
+                let (kind, target, action) = w.grant();
+                let g = db::grant_remember(
+                    db,
+                    b.plan_id,
+                    &NewGrant {
+                        step_id: for_step,
+                        target_kind: kind,
+                        target,
+                        action,
+                        granted_by: "owner",
+                        why: &b.need,
+                    },
+                    if *act == Act::GrantProject { "project" } else { "" },
+                    false,
+                    &rem.words,
+                )?;
+                if let Some(a) = db::attempts(db, step.id)?
+                    .into_iter()
+                    .rev()
+                    .find(|a| !a.session_id.is_empty())
+                {
+                    grants::session_add_grant(&a.session_id, g.clone());
+                }
+                done.push(format!("grant {}: {} for {scope}", g.id, w.words()));
+            }
         }
         Act::Myself => {
             note(db, step, &format!("The owner did this himself: {}", b.need))?;

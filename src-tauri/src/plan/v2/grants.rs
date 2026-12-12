@@ -13,6 +13,8 @@
 
 use super::commands::{self, Action, Kind, Op};
 use super::db::{self, Grant, NewGrant, Res};
+use super::procgrant::{self, Pattern};
+use crate::own_process::Seen;
 use crate::store::Db;
 use std::path::{Component, Path, PathBuf};
 
@@ -139,6 +141,9 @@ pub struct Gate {
     /// Whether a process number is the run's own (started from the project, or by this Jagnar on Windows); the
     /// system's answer from `Gate::new`, a fake in tests. None: only `own_pids` count.
     pub belongs: Option<fn(u32, &Path) -> bool>,
+    /// What a process number is now (program, command line, listening ports); the system's answer from
+    /// `Gate::for_step`, a fake in tests. None: a process is only known by its number.
+    pub describe: Option<fn(u32) -> Seen>,
     /// The addresses the run's copy is served at (a copy-first run, `copysite.rs`): writing to a page under one is
     /// the project's own work, whatever the host.
     pub own_urls: Vec<String>,
@@ -181,6 +186,7 @@ impl Gate {
         let mut g = Gate::new(root, plan_file);
         g.grants = db::grants_for(db, plan_id, step_id)?;
         g.denied = db::denials_for(db, plan_id, step_id)?;
+        g.describe = Some(crate::own_process::describe);
         g.plan_hosts = plan_hosts(db, plan_id)?;
         Ok(g)
     }
@@ -563,7 +569,26 @@ impl Gate {
     }
 
     fn need(&self, o: &Op, command: &str) -> Decision {
-        Decision::Need(Needed::from_op(o, command))
+        let mut n = Needed::from_op(o, command);
+        // A stop by process number is asked as what the process is (program and port), never as the number: the number
+        // is gone or reused by the time the owner answers. A process that has already exited needs nothing.
+        if o.kind == Kind::Process
+            && o.action == Action::Stop
+            && o.host.is_none()
+            && let Ok(pid) = o.target.trim().parse::<u32>()
+        {
+            match self.describe.map(|d| d(pid)) {
+                Some(Seen::Gone) => {
+                    return Decision::Allow(format!("a process that has already exited (PID {pid})"));
+                }
+                Some(Seen::Is(i)) => {
+                    n.target = procgrant::words_for(&i);
+                    n.part = format!("{command} (PID {pid} is {}: {})", i.name, i.cmdline);
+                }
+                _ => {}
+            }
+        }
+        Decision::Need(n)
     }
 
     /// A grant question for a part the parser cannot read: open only with a grant for its words, else asked.
@@ -639,6 +664,8 @@ impl Gate {
                     p.starts_with(&gp)
                 }
             }
+            Kind::Process => self.process_covered(&gtarget, &o.target),
+            Kind::Url if gtarget == procgrant::OWN_SITE => self.own_url(&o.target),
             Kind::Service | Kind::Container => service_name(&o.target) == service_name(&gtarget),
             Kind::Url => {
                 let oh = commands::parse(&format!("curl {}", o.target)).hosts();
@@ -747,7 +774,15 @@ impl Gate {
         }
         if let Ok(pid) = t.parse::<u32>() {
             return self.own_pids.contains(&pid)
-                || self.belongs.is_some_and(|b| b(pid, &self.root));
+                || self.belongs.is_some_and(|b| b(pid, &self.root))
+                || self.listens_on_own_server_port(pid);
+        }
+        // `php.exe port 8765`: the words a request for an own server's process is made of.
+        let p = procgrant::parse(t);
+        if let (Some(port), None) = (p.port, &p.cmd)
+            && self.own_server_ports().contains(&port)
+        {
+            return true;
         }
         // `pkill -f "php -S 127.0.0.1:8765"`: the words of a server this session started (a program with its
         // arguments, never a bare name like `php`, which would stop every PHP process).
@@ -767,6 +802,60 @@ impl Gate {
                     .iter()
                     .any(|s| s.contains(&format!(":{p}")) || s.split_whitespace().any(|w| w == *p))
             })
+    }
+
+    /// The ports of the local test servers this session started.
+    fn own_server_ports(&self) -> Vec<u16> {
+        let mut out = Vec::new();
+        for s in &self.own_servers {
+            for w in s.split(|c: char| !c.is_ascii_digit() && c != ':') {
+                let p = w.rsplit_once(':').map_or(w, |(_, p)| p);
+                if p.len() >= 2
+                    && p.len() <= 5
+                    && let Ok(n) = p.parse::<u16>()
+                {
+                    out.push(n);
+                }
+            }
+        }
+        out
+    }
+
+    /// A process listening on the port of a test server this session started is that server.
+    fn listens_on_own_server_port(&self, pid: u32) -> bool {
+        match self.describe.map(|d| d(pid)) {
+            Some(Seen::Is(i)) => {
+                let own = self.own_server_ports();
+                i.ports.iter().any(|p| own.contains(p))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether a process grant's words cover what a stop names: a process number is looked up (program, command
+    /// line, port); words are matched as words. A grant of an older kind (an exact target) still covers that target.
+    fn process_covered(&self, granted: &str, wanted: &str) -> bool {
+        if granted.eq_ignore_ascii_case(wanted) {
+            return true;
+        }
+        let p: Pattern = procgrant::parse(granted);
+        let w = wanted.trim().trim_matches(['"', '\'']);
+        if let Ok(pid) = w.parse::<u32>() {
+            return match self.describe.map(|d| d(pid)) {
+                Some(Seen::Is(i)) => {
+                    if p.own {
+                        self.own_process(w) || procgrant::looks_like_test_server(&i)
+                    } else {
+                        p.matches_info(&i)
+                    }
+                }
+                _ => p.own && self.own_process(w),
+            };
+        }
+        if p.own {
+            return self.own_process(w);
+        }
+        p.matches_words(w)
     }
 
     /// `pid=$(netstat -ano | grep ":8765 " ...); taskkill //PID $pid`: a process left as a variable, found in the same
@@ -2840,4 +2929,123 @@ mod tests {
             );
         }
     }
+
+    // --- stop requests name what a process is, never its number (live 2026-12-12) ------------------------------
+
+    use crate::own_process::{ProcInfo, Seen};
+
+    /// The system, faked: 35992 and 41000 are the same php server (the number changed with a restart), 5000 is a
+    /// database, 777 is gone.
+    fn fake_describe(pid: u32) -> Seen {
+        let php = || {
+            Seen::Is(ProcInfo {
+                name: "php.exe".into(),
+                cmdline: "php.exe -S 127.0.0.1:8765 -t public".into(),
+                ports: vec![8765],
+            })
+        };
+        match pid {
+            35992 | 41000 => php(),
+            5000 => Seen::Is(ProcInfo {
+                name: "mysqld".into(),
+                cmdline: "mysqld --port=3306".into(),
+                ports: vec![3306],
+            }),
+            _ => Seen::Gone,
+        }
+    }
+
+    fn pid_gate() -> Gate {
+        let mut g = gate();
+        g.describe = Some(fake_describe);
+        g
+    }
+
+    #[test]
+    fn a_stop_by_number_is_asked_as_the_program_and_port_it_is() {
+        let mut g = pid_gate();
+        for c in ["taskkill //PID 35992 //F", "kill 35992"] {
+            match g.command(c, None) {
+                Decision::Need(n) => {
+                    assert_eq!(
+                        (n.kind.as_str(), n.target.as_str(), n.action.as_str()),
+                        ("process", "php.exe port 8765", "stop"),
+                        "{c}"
+                    );
+                    assert_eq!(n.words(), "stop process php.exe port 8765");
+                }
+                d => panic!("{c}: {d:?}"),
+            }
+        }
+        // Another program is its own question.
+        match g.command("kill 5000", None) {
+            Decision::Need(n) => assert_eq!(n.target, "mysqld port 3306"),
+            d => panic!("{d:?}"),
+        }
+    }
+
+    #[test]
+    fn a_stop_of_a_process_that_has_already_exited_asks_nothing() {
+        let mut g = pid_gate();
+        let d = g.command("taskkill //PID 777 //F", None);
+        assert!(d.allowed(), "{d:?}");
+        assert!(format!("{d:?}").contains("already exited"), "{d:?}");
+    }
+
+    #[test]
+    fn a_grant_for_a_program_and_port_covers_that_server_whatever_its_number() {
+        let mut g = pid_gate();
+        g.grants = vec![grant(1, "process", "php.exe port 8765", "stop")];
+        for c in [
+            "taskkill //PID 41000 //F",
+            "kill 35992",
+            "pkill -f 'php -S 127.0.0.1:8765'",
+            "kill $(lsof -t -i:8765)",
+        ] {
+            let d = g.command(c, None);
+            assert!(d.allowed(), "{c}: {d:?}");
+        }
+        for c in [
+            "kill 5000",
+            "taskkill //IM php.exe //F",
+            "pkill php",
+            "pkill -f 'php -S 127.0.0.1:9999'",
+            "kill $(lsof -t -i:3306)",
+        ] {
+            assert!(matches!(g.command(c, None), Decision::Need(_)), "{c}");
+        }
+        // A grant that names only the program covers the program by name, not a port-bound server by its number.
+        let mut by_name = pid_gate();
+        by_name.grants = vec![grant(2, "process", "php.exe", "stop")];
+        assert!(by_name.command("taskkill //IM php.exe //F", None).allowed());
+        assert!(matches!(by_name.command("kill 5000", None), Decision::Need(_)));
+    }
+
+    #[test]
+    fn a_grant_for_the_test_servers_the_run_started_covers_test_servers_only() {
+        let mut g = pid_gate();
+        g.grants = vec![grant(3, "process", crate::plan::v2::procgrant::OWN_SERVERS, "stop")];
+        for c in ["kill 35992", "taskkill //PID 41000 //F"] {
+            let d = g.command(c, None);
+            assert!(d.allowed(), "{c}: {d:?}");
+        }
+        assert!(matches!(g.command("kill 5000", None), Decision::Need(_)));
+        assert!(matches!(g.command("pkill php", None), Decision::Need(_)));
+        // The never-list still holds over it.
+        g.never = vec!["kill *".into()];
+        assert!(matches!(g.command("kill 35992", None), Decision::Never(_)));
+    }
+
+    #[test]
+    fn a_grant_for_the_runs_own_copy_site_covers_that_site_only() {
+        let mut g = gate();
+        g.own_urls = vec!["https://aloelo.dev/bank-jagnar-copy".into()];
+        g.grants = vec![grant(4, "url", crate::plan::v2::procgrant::OWN_SITE, "write")];
+        assert!(g.command("curl -s -X POST https://aloelo.dev/bank-jagnar-copy/a.php", None).allowed());
+        assert!(matches!(
+            g.command("curl -s -X POST https://aloelo.dev/other/a.php", None),
+            Decision::Need(_)
+        ));
+    }
 }
+

@@ -26,6 +26,7 @@ pub mod lanes;
 pub mod locks;
 pub mod loopguard;
 pub mod ownerstep;
+pub mod procgrant;
 pub mod pieces;
 pub mod redproof;
 pub mod report;

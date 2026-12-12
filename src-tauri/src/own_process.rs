@@ -194,6 +194,133 @@ fn cwd_of(_pid: u32) -> Option<std::path::PathBuf> {
     None
 }
 
+/// What a running process is, told in words that stay true when its number changes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProcInfo {
+    /// The program's file name (`php`, `php.exe`).
+    pub name: String,
+    /// Its whole command line.
+    pub cmdline: String,
+    /// The TCP ports it listens on.
+    pub ports: Vec<u16>,
+}
+
+/// What the system says about a process number.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Seen {
+    Is(ProcInfo),
+    /// There is no such process any more.
+    Gone,
+    /// The system could not be asked.
+    Unknown,
+}
+
+/// What a process number is now: its program, command line and listening ports (a stop request is worded and granted
+/// by these, never by a number that is reused or gone). On Windows a Git Bash number is tried as the Windows one too.
+pub fn describe(pid: u32) -> Seen {
+    if pid == 0 {
+        return Seen::Gone;
+    }
+    match describe_system(pid) {
+        Seen::Gone => match msys_winpid(pid).filter(|w| *w != pid) {
+            Some(w) => describe_system(w),
+            None => Seen::Gone,
+        },
+        other => other,
+    }
+}
+
+#[cfg(unix)]
+fn describe_system(pid: u32) -> Seen {
+    let ps = |what: &str| {
+        std::process::Command::new("ps")
+            .args(["-o", what, "-p", &pid.to_string()])
+            .output()
+    };
+    let (Ok(comm), Ok(args)) = (ps("comm="), ps("args=")) else {
+        return Seen::Unknown;
+    };
+    let comm = String::from_utf8_lossy(&comm.stdout).trim().to_string();
+    if comm.is_empty() {
+        return Seen::Gone;
+    }
+    let name = comm.rsplit('/').next().unwrap_or(&comm).to_string();
+    let ports = std::process::Command::new("lsof")
+        .args(["-nP", "-a", "-p", &pid.to_string(), "-iTCP", "-sTCP:LISTEN", "-Fn"])
+        .output()
+        .map(|o| listen_ports(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or_default();
+    Seen::Is(ProcInfo {
+        name,
+        cmdline: String::from_utf8_lossy(&args.stdout).trim().to_string(),
+        ports,
+    })
+}
+
+#[cfg(windows)]
+fn describe_system(pid: u32) -> Seen {
+    use std::os::windows::process::CommandExt;
+    let run = |program: &str, args: &[&str]| {
+        std::process::Command::new(program)
+            .args(args)
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .output()
+    };
+    let script = format!(
+        "$p = Get-CimInstance Win32_Process -Filter 'ProcessId={pid}'; if ($p) {{ $p.Name; $p.CommandLine }}"
+    );
+    let Ok(out) = run("powershell", &["-NoProfile", "-NonInteractive", "-Command", &script]) else {
+        return Seen::Unknown;
+    };
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let mut lines = text.lines();
+    let Some(name) = lines.next().map(str::trim).filter(|n| !n.is_empty()) else {
+        return Seen::Gone;
+    };
+    let cmdline = lines.next().unwrap_or("").trim().to_string();
+    let ports = run("netstat", &["-ano", "-p", "TCP"])
+        .map(|o| netstat_ports(&String::from_utf8_lossy(&o.stdout), pid))
+        .unwrap_or_default();
+    Seen::Is(ProcInfo {
+        name: name.to_string(),
+        cmdline,
+        ports,
+    })
+}
+
+#[cfg(not(any(unix, windows)))]
+fn describe_system(_pid: u32) -> Seen {
+    Seen::Unknown
+}
+
+/// `lsof -Fn` lines (`n*:8765`, `n127.0.0.1:8765`, `n[::1]:8765`) read into ports.
+#[cfg(any(unix, test))]
+fn listen_ports(out: &str) -> Vec<u16> {
+    let mut ports: Vec<u16> = out
+        .lines()
+        .filter_map(|l| l.strip_prefix('n'))
+        .filter_map(|a| a.rsplit_once(':'))
+        .filter_map(|(_, p)| p.trim().parse().ok())
+        .collect();
+    ports.sort_unstable();
+    ports.dedup();
+    ports
+}
+
+/// `netstat -ano` lines of a process in LISTENING state read into ports.
+#[cfg(any(windows, test))]
+fn netstat_ports(out: &str, pid: u32) -> Vec<u16> {
+    let mut ports: Vec<u16> = out
+        .lines()
+        .map(|l| l.split_whitespace().collect::<Vec<_>>())
+        .filter(|w| w.len() >= 5 && w[3].eq_ignore_ascii_case("LISTENING") && w[4] == pid.to_string())
+        .filter_map(|w| w[1].rsplit_once(':').and_then(|(_, p)| p.parse().ok()))
+        .collect();
+    ports.sort_unstable();
+    ports.dedup();
+    ports
+}
+
 #[cfg(unix)]
 fn parent_of(pid: u32) -> Option<u32> {
     if pid == std::process::id() {
@@ -441,5 +568,32 @@ mod tests {
         let _ = child.kill();
         let _ = child.wait();
         assert!(ok);
+    }
+
+    #[test]
+    fn listening_ports_are_read_from_lsof_and_netstat_lines() {
+        assert_eq!(
+            listen_ports("p1\nn*:8765\nn127.0.0.1:8765\nn[::1]:3000\n"),
+            vec![3000, 8765]
+        );
+        let net = "  TCP    127.0.0.1:8765    0.0.0.0:0    LISTENING    35992\n  TCP    0.0.0.0:3306    0.0.0.0:0    LISTENING    4000\n";
+        assert_eq!(netstat_ports(net, 35992), vec![8765]);
+        assert!(netstat_ports(net, 1).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_running_process_is_described_and_a_gone_one_is_gone() {
+        let mut c = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        match describe(c.id()) {
+            Seen::Is(i) => {
+                assert_eq!(i.name, "sleep");
+                assert!(i.cmdline.contains("sleep 30"), "{i:?}");
+            }
+            other => panic!("{other:?}"),
+        }
+        c.kill().unwrap();
+        c.wait().unwrap();
+        assert_eq!(describe(c.id()), Seen::Gone);
     }
 }
