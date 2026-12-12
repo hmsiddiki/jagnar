@@ -26,7 +26,7 @@ step, the owner's answers). The owner's own answers and notes are final: work th
 nothing they settled is asked again. Judge from what you found, not from what you assume.";
 
 /// The timeline events that tell what happened in a step (the rest is the runner's own bookkeeping).
-const HISTORY_EVENTS: [&str; 25] = [
+const HISTORY_EVENTS: [&str; 26] = [
     "step_started",
     "step_ready",
     "ready_asked",
@@ -45,6 +45,7 @@ const HISTORY_EVENTS: [&str; 25] = [
     "step_done",
     "finding_confirmed",
     "claim_failed",
+    "claims_without_proof",
     "decision_followed",
     "doctor_decided",
     "fact_added",

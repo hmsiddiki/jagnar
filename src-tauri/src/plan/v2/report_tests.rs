@@ -261,8 +261,11 @@ fn the_report_shows_evidence_set_aside_unproved_known_findings_decisions_eyes_an
         }]
     );
 
+    // Step 1 is done with no check failed (the eyes check waits for the owner), so its claim only a person can judge
+    // is an unchecked extra, not a not-proved item.
+    assert!(r.not_verified.is_empty(), "{:?}", r.not_verified);
     assert_eq!(
-        r.not_verified[0].text,
+        r.unchecked_extra[0].text,
         "settings are saved (only a person can judge it)"
     );
     assert_eq!(r.findings[0].text, "minor: a long function");
@@ -771,8 +774,10 @@ fn claims_the_runner_said_do_not_hold_the_step_are_not_reported_as_not_proved() 
     );
     db::run_end(&w.db, "r1", "finished").unwrap();
     let r = assemble(&w.db, w.plan, "r1", files(&[]), None, no_github()).unwrap();
+    // The claims that do not hold the step are gone; the proofless one of a done step with no failed check is extra.
+    assert!(r.not_verified.is_empty(), "{:?}", r.not_verified);
     assert_eq!(
-        r.not_verified,
+        r.unchecked_extra,
         vec![Item {
             step: "1".into(),
             text: "the README explains the greeting (no proof given)".into()
@@ -980,4 +985,65 @@ fn another_only_a_person_claim_of_a_green_done_step_is_folded_and_a_not_done_ste
     let w = world();
     let r = person_run(&w, Status::Working, OWNER_CLAIM);
     assert_eq!(r.not_verified.len(), 1);
+}
+
+fn person_check_run(w: &World, status: Status) -> Report {
+    let s = step(w, "2", "Board");
+    db::run_start(&w.db, w.plan, "r1").unwrap();
+    db::step_set_status(&w.db, s.id, status).unwrap();
+    let c = db::check_add(&w.db, w.plan, Some(s.id), "command", &json!({"command": "npm test"})).unwrap();
+    db::check_set_result(&w.db, c.id, true, "").unwrap();
+    db::check_add(&w.db, w.plan, Some(s.id), "words", &json!({"text": "the page shows the note"})).unwrap();
+    line(
+        w,
+        "r1",
+        None,
+        "runner",
+        "run_ended",
+        "1 done",
+        json!({
+            "status": "finished", "message": "",
+            "not_verified": [["2", "GET /health answers ok (no proof given)"]],
+        }),
+    );
+    db::run_end(&w.db, "r1", "finished").unwrap();
+    assemble(&w.db, w.plan, "r1", files(&[("server.js", "modified")]), None, no_github()).unwrap()
+}
+
+/// Bank b10 live run: "Waiting: 1 waiting for you, 8 not proved" with every runnable check green, because a step with
+/// a check only a person can judge, or a step waiting for the owner, kept its proofless claims as not proved. A claim
+/// with no proof holds nothing; for a step done or waiting for the owner with no failed check it is an extra claim.
+#[test]
+fn no_proof_claims_of_a_settled_step_with_a_person_check_are_extras() {
+    for status in [Status::Done, Status::Waiting] {
+        let w = world();
+        let r = person_check_run(&w, status);
+        assert!(r.not_verified.is_empty(), "{status:?}: {:?}", r.not_verified);
+        assert_eq!(r.unchecked_extra.len(), 1, "{status:?}");
+    }
+    let w = world();
+    let r = person_check_run(&w, Status::SetAside);
+    assert_eq!(r.not_verified.len(), 1);
+}
+
+/// While the run is at work the report reads claims from their timeline lines: the one line of proofless claims
+/// gives each claim.
+#[test]
+fn the_one_line_of_proofless_claims_reads_as_each_claim_while_the_run_works() {
+    let w = world();
+    let s = step(&w, "2", "Board");
+    db::run_start(&w.db, w.plan, "r1").unwrap();
+    db::step_set_status(&w.db, s.id, Status::SetAside).unwrap();
+    line(
+        &w,
+        "r1",
+        Some(s.id),
+        "runner",
+        claims::NO_PROOF_EVENT,
+        "step 2: 2 claims came without a proof",
+        json!({"claims": [{"claim": "a works"}, {"claim": "b works"}]}),
+    );
+    let r = assemble(&w.db, w.plan, "r1", files(&[("server.js", "modified")]), None, no_github()).unwrap();
+    let texts: Vec<&str> = r.not_verified.iter().map(|i| i.text.as_str()).collect();
+    assert_eq!(texts, vec!["a works (no proof given)", "b works (no proof given)"]);
 }

@@ -4141,8 +4141,8 @@ impl<'a> Runner<'a> {
         }
         // Step 45: a claim with no proof, or one the runner cannot run, never holds the step; the report says it was
         // not verified and why.
+        v.evidence.extend(claims::evidence(&judged));
         for j in &judged {
-            v.evidence.push(j.line());
             if j.found == claims::Found::Proved {
                 self.proved.push(checks::hide(
                     &format!(

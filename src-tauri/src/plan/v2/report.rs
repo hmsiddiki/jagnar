@@ -688,10 +688,17 @@ pub fn assemble(
                     })
                     .collect()
             };
-            (
-                of(claims::NOT_VERIFIED_EVENT),
-                of(review::NOT_CONFIRMED_EVENT),
-            )
+            let mut claims_open = of(claims::NOT_VERIFIED_EVENT);
+            // The one line of a step's claims with no proof gives each claim.
+            for e in in_run.iter().filter(|e| e.event == claims::NO_PROOF_EVENT) {
+                for c in e.data["claims"].as_array().into_iter().flatten() {
+                    claims_open.push(Item {
+                        step: number_of(&steps, e.step_id),
+                        text: format!("{} (no proof given)", c["claim"].as_str().unwrap_or("")),
+                    });
+                }
+            }
+            (claims_open, of(review::NOT_CONFIRMED_EVENT))
         }
     };
     not_verified.retain(|i| !i.text.contains(claims::HOLDS_NOTHING));
@@ -1608,7 +1615,7 @@ fn covered_by(claim: &str, checks: &[CheckLine]) -> bool {
 }
 
 /// Splits the claims no proof could check: claims a passed check of their own step covers are dropped, and for a step
-/// that is done with every check green the rest are only unchecked extra claims. Claims of any other step stay not
+/// that is done (or waits for the owner) with no check failed the rest are only unchecked extra claims. Claims of any other step stay not
 /// proved. Returns (not proved, unchecked extra claims).
 fn settle(claims: Vec<Item>, steps: &[StepReport], owner_facts: &[String]) -> (Vec<Item>, Vec<Item>) {
     let (mut open, mut extra) = (Vec::new(), Vec::new());
@@ -1623,9 +1630,10 @@ fn settle(claims: Vec<Item>, steps: &[StepReport], owner_facts: &[String]) -> (V
             open.push(i);
             continue;
         }
-        let green = s.status == "done"
-            && !s.checks.is_empty()
-            && s.checks.iter().all(|c| c.result == "passed");
+        // Settled: done, or waiting for the owner, with no check failed. A check only a person can judge does not
+        // keep its claims open (bank b10: "8 not proved" with every runnable check green).
+        let green = matches!(s.status.as_str(), "done" | "waiting")
+            && !s.checks.iter().any(|c| c.result == "failed");
         if !green {
             open.push(i);
         } else if person && restates_owner(&i.text, owner_facts) {

@@ -510,7 +510,7 @@ fn a_claim_with_no_proof_is_for_the_judge_and_never_holds_the_step_by_itself() {
     assert_eq!(j[0].not_verified_why(), "no proof given");
     assert!(
         j[0].line()
-            .starts_with("claim \"the build was released\" has no proof"),
+            .starts_with("claim \"the build was released\": no proof given; "),
         "{}",
         j[0].line()
     );
@@ -777,10 +777,11 @@ fn v4_a_checkable_claim_with_no_proof_is_not_done_and_one_only_a_person_can_judg
         .map(|a| a.outcome)
         .collect();
     assert_eq!(outcomes, vec!["not_yet", "done"]);
-    let failed = events(&w, FAILED_EVENT);
-    assert_eq!(failed.len(), 1);
-    assert_eq!(failed[0].data["found"], "no_proof");
-    assert_eq!(failed[0].data["claim"], "the build was released");
+    // The proofless claim is one quiet line, not a failed claim.
+    assert!(events(&w, FAILED_EVENT).is_empty());
+    let none = events(&w, NO_PROOF_EVENT);
+    assert_eq!(none.len(), 1);
+    assert_eq!(none[0].data["claims"][0]["claim"], "the build was released");
     // The claim only a person can judge never held the step and is in the report as not verified.
     assert_eq!(events(&w, NOT_VERIFIED_EVENT).len(), 2, "once per audit");
     assert_eq!(report.not_verified.len(), 1);
@@ -1284,4 +1285,53 @@ fn a_page_check_reads_with_the_test_browser_the_machine_gives() {
     assert!(!said.contains("no test browser here"), "{said}");
     assert_eq!(report.done, vec!["1"], "{said}");
     assert_eq!(db::step_get(&w.db, s.id).unwrap().status, Status::Done);
+}
+
+fn one_judged(claim: &str, found: Found) -> Judged {
+    Judged {
+        claim: claim.into(),
+        proof: if found == Found::Proved { "check 1".into() } else { "none".into() },
+        found,
+        detail: if found == Found::Proved { "check 1 passed".into() } else { String::new() },
+        about: About::Result,
+        checkable: Some(true),
+    }
+}
+
+/// Bank b10 live run (Mac, 2026-12-13): every step wrote 5 to 9 "claim_failed ... has no proof: give one the runner
+/// can run" lines, worded for the agent, although a claim with no proof never holds the step and the line was sent
+/// nowhere. Claims with no proof are one line per step now, not a failure; proved claims keep their own lines, and
+/// a later round of the step still reads each claim as it was read first.
+#[test]
+fn claims_with_no_proof_are_one_quiet_line_per_step() {
+    let w = world();
+    let s = add_step(&w);
+    let list = |c: &str| Listed { claim: c.into(), checkable: Some(true), given: None, about: About::Result };
+    let listing = Listing {
+        claims: vec![list("1.txt says done"), list("GET /health answers ok"), list("the port defaults to 4310")],
+        by: "small".into(),
+        compared: true,
+        cost: 0.0,
+    };
+    let all = vec![
+        one_judged("1.txt says done", Found::Proved),
+        one_judged("GET /health answers ok", Found::NoProof),
+        one_judged("the port defaults to 4310", Found::NoProof),
+    ];
+    record(&w.db, w.plan, RUN, &s, &listing, &all).unwrap();
+    assert!(events(&w, FAILED_EVENT).is_empty());
+    assert_eq!(events(&w, PROVED_EVENT).len(), 1);
+    let quiet = events(&w, NO_PROOF_EVENT);
+    assert_eq!(quiet.len(), 1);
+    assert!(quiet[0].reason.starts_with("step 1: 2 claims came without a proof"), "{}", quiet[0].reason);
+    assert!(quiet[0].reason.contains(HOLDS_NOTHING), "{}", quiet[0].reason);
+    assert!(!quiet[0].reason.contains("give one the runner"), "{}", quiet[0].reason);
+    let back = earlier(&w.db, RUN, s.id).unwrap();
+    let no_proof: Vec<&str> = back.iter().filter(|e| e.found == "no_proof").map(|e| e.claim.as_str()).collect();
+    assert_eq!(no_proof, vec!["GET /health answers ok", "the port defaults to 4310"]);
+    assert!(back.iter().all(|e| e.about == Some(About::Result)));
+    // The step's evidence (the plan file's "Checked by the runner" line) has one line for them too.
+    let lines = evidence(&all);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[1].starts_with("2 claims came without a proof"), "{lines:?}");
 }

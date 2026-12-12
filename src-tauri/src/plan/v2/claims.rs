@@ -37,8 +37,10 @@ use std::sync::LazyLock;
 pub const LISTED_EVENT: &str = "claims_listed";
 /// A claim whose proof the runner ran and saw pass.
 pub const PROVED_EVENT: &str = "claim_proved";
-/// A checkable claim with no proof, or with a proof that failed: the step is not done.
+/// A claim whose proof failed.
 pub const FAILED_EVENT: &str = "claim_failed";
+/// The step's claims that came without a proof, in one line: they hold nothing (step 45), and the report lists them.
+pub const NO_PROOF_EVENT: &str = "claims_without_proof";
 /// A claim no proof covers that only a person can judge: written in the report as not verified.
 pub const NOT_VERIFIED_EVENT: &str = "claim_not_verified";
 /// Ends the reason of a claim the runner itself set aside as no matter for the step (one about the diff the report
@@ -565,6 +567,35 @@ pub enum Found {
     NotVerified,
 }
 
+/// The words of the one line for a step's claims with no proof ("2 claims came without a proof; ...: "a"; "b"").
+fn no_proof_words(claims: &[&str]) -> String {
+    let n = claims.len();
+    format!(
+        "{n} claim{} came without a proof; {HOLDS_NOTHING}: {}",
+        if n == 1 { "" } else { "s" },
+        claims.iter().map(|c| format!("\"{c}\"")).collect::<Vec<_>>().join("; ")
+    )
+}
+
+/// The step's evidence lines for its claims: one line per claim with a proof or a reason, one line for every claim
+/// that came without a proof.
+pub fn evidence(judged: &[Judged]) -> Vec<String> {
+    let mut out: Vec<String> = judged
+        .iter()
+        .filter(|j| j.found != Found::NoProof)
+        .map(Judged::line)
+        .collect();
+    let none: Vec<&str> = judged
+        .iter()
+        .filter(|j| j.found == Found::NoProof)
+        .map(|j| j.claim.as_str())
+        .collect();
+    if !none.is_empty() {
+        out.push(no_proof_words(&none));
+    }
+    out
+}
+
 /// One claim as the runner judged it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Judged {
@@ -603,11 +634,7 @@ impl Judged {
                 self.proof,
                 first_line(&self.detail)
             ),
-            Found::NoProof => format!(
-                "claim \"{}\" has no proof: give one the runner can run with step_ready (a check id, a command, a URL, \
-                 a read-only query or a file), or take the claim back if it is not true",
-                self.claim
-            ),
+            Found::NoProof => format!("claim \"{}\": no proof given; {HOLDS_NOTHING}", self.claim),
             // What the proof showed opens the line too, so a failure that changes reads as changed (the loop guard
             // fingerprints a stage's first line).
             Found::Failed => format!(
@@ -661,17 +688,29 @@ pub fn earlier(db: &Db, run_id: &str, step_id: i64) -> Res<Vec<Earlier>> {
         .filter(|e| {
             e.step_id == Some(step_id)
                 && e.actor == "runner"
-                && [PROVED_EVENT, FAILED_EVENT, NOT_VERIFIED_EVENT].contains(&e.event.as_str())
+                && [PROVED_EVENT, FAILED_EVENT, NOT_VERIFIED_EVENT, NO_PROOF_EVENT].contains(&e.event.as_str())
         })
-        .map(|e| {
-            let t = |k: &str| e.data[k].as_str().unwrap_or("").to_string();
-            Earlier {
-                claim: t("claim"),
-                proof: t("proof"),
-                found: t("found"),
-                detail: t("detail"),
-                about: e.data["about"].as_str().map(About::parse),
-                checkable: e.data["checkable"].as_bool(),
+        .flat_map(|e| {
+            let read = |d: &Value, found: Option<&str>| {
+                let t = |k: &str| d[k].as_str().unwrap_or("").to_string();
+                Earlier {
+                    claim: t("claim"),
+                    proof: t("proof"),
+                    found: found.map(str::to_string).unwrap_or_else(|| t("found")),
+                    detail: t("detail"),
+                    about: d["about"].as_str().map(About::parse),
+                    checkable: d["checkable"].as_bool(),
+                }
+            };
+            if e.event == NO_PROOF_EVENT {
+                e.data["claims"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|c| read(c, Some("no_proof")))
+                    .collect::<Vec<_>>()
+            } else {
+                vec![read(&e.data, None)]
             }
         })
         .collect())
@@ -933,7 +972,17 @@ pub fn record(
         &format!("step {}: {} claims, {how}{aside}", step.number, names.len()),
         json!({"claims": names, "by": listing.by, "compared": listing.compared, "cost_usd": listing.cost, "about_runner": runner}),
     )?;
-    for c in judged {
+    // Claims with no proof hold nothing: one line for all of them, each claim's reading kept for later rounds.
+    let none: Vec<&Judged> = judged.iter().filter(|c| c.found == Found::NoProof).collect();
+    if !none.is_empty() {
+        let names: Vec<&str> = none.iter().map(|c| c.claim.as_str()).collect();
+        add(
+            NO_PROOF_EVENT,
+            &format!("step {}: {}", step.number, no_proof_words(&names)),
+            json!({"claims": none.iter().map(|c| json!({"claim": c.claim, "about": c.about.word(), "checkable": c.checkable})).collect::<Vec<_>>()}),
+        )?;
+    }
+    for c in judged.iter().filter(|c| c.found != Found::NoProof) {
         let event = match c.found {
             Found::Proved => PROVED_EVENT,
             Found::NoProof | Found::Failed => FAILED_EVENT,
