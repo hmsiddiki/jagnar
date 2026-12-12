@@ -630,6 +630,18 @@ fn emit(
         .send(event);
 }
 
+/// Notes how many background tasks a session's agent has running now: its `background_tasks_changed` event carries
+/// every live one (the whole set, not a change), and an empty list when the last has ended.
+fn note_background(background: &Arc<Mutex<HashMap<String, usize>>>, session_id: &str, msg: &Value) {
+    let live = msg["tasks"].as_array().map_or(0, Vec::len);
+    let mut all = background.lock().unwrap_or_else(|e| e.into_inner());
+    if live > 0 {
+        all.insert(session_id.to_string(), live);
+    } else {
+        all.remove(session_id);
+    }
+}
+
 #[derive(Default, Clone)]
 pub struct Agents {
     map: Arc<Mutex<HashMap<String, Running>>>,
@@ -646,6 +658,10 @@ pub struct Agents {
     /// Sessions a plan run's turn follows right now: idle to the chat, but the turn may still wait for them (the
     /// agent's background command), so the idle closing leaves them alone (F28, Windows b8 2026-12-10).
     held: Arc<Mutex<HashSet<String>>>,
+    /// How many background tasks (shell commands, watchers, background agents) each chat's agent has running, from its
+    /// `background_tasks_changed` events: a chat whose turn ended but whose watcher still runs is not idle, so the
+    /// idle closing leaves it alone (closing it ended the watcher and its notification never came).
+    background: Arc<Mutex<HashMap<String, usize>>>,
     /// A plan run's read-only sessions: their permission requests are answered at once (`by_reader`).
     readers: Readers,
 }
@@ -1567,7 +1583,25 @@ pub fn remove_unused_images(
     };
     let mut used = std::collections::HashSet::new();
     {
-        let conn = db.conn();
+        // The scan reads every stored line (hundreds of MB once chats hold screenshots): on a read-only connection of
+        // its own, so the app's shared one stays free and loading chats and plans never waits behind it (Windows
+        // 0.1.94: a project's chats took visible time after each window start). An in-memory database uses the shared one.
+        let file = db
+            .conn()
+            .path()
+            .filter(|p| !p.is_empty())
+            .map(str::to_string);
+        let own = file.and_then(|f| {
+            rusqlite::Connection::open_with_flags(f, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()
+        });
+        let shared;
+        let conn: &rusqlite::Connection = match &own {
+            Some(c) => c,
+            None => {
+                shared = db.conn();
+                &shared
+            }
+        };
         let mut stmt = conn
             .prepare("SELECT line FROM session_events WHERE line LIKE '%\"file\"%'")
             .map_err(|e| e.to_string())?;
@@ -2601,6 +2635,7 @@ impl Agents {
         let screen_approvals = self.screen_approvals.clone();
         let job_grants = self.job_grants.clone();
         let turn_end = self.turn_end.clone();
+        let background = self.background.clone();
         std::thread::spawn(move || {
             let db = &thread_db;
             // The skill this turn follows (its earned screen acts go ahead without a question); it ends with the turn.
@@ -2624,6 +2659,9 @@ impl Agents {
                                 .is_some_and(|r| r.starts_with("jagnar-interrupt"))));
                 if noise {
                     continue;
+                }
+                if kind == "system" && subtype == "background_tasks_changed" {
+                    note_background(&background, &session_id, &msg);
                 }
                 // The run-rules hook (24y), called before every tool: answered at once and not stored (it carries the
                 // tool's whole input); a refusal is noted, so the step's chat shows the refused command.
@@ -2848,8 +2886,12 @@ impl Agents {
                     std::thread::spawn(move || f(&id, Some(&l)));
                 }
             }
-            // The process ended, and with it any "Allow for this job".
+            // The process ended, and with it any "Allow for this job" and its background tasks.
             job_grants
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&session_id);
+            background
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&session_id);
@@ -3261,7 +3303,7 @@ impl Agents {
         let held = self.held.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let mut closed = 0;
         for id in ids {
-            if held.contains(&id) {
+            if held.contains(&id) || self.has_background(&id) {
                 continue;
             }
             if let Ok(s) = get(db, &id)
@@ -3273,6 +3315,15 @@ impl Agents {
             }
         }
         closed
+    }
+
+    /// Whether the session's agent has background tasks running (see `background`).
+    pub fn has_background(&self, session_id: &str) -> bool {
+        self.background
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(session_id)
+            .is_some_and(|n| *n > 0)
     }
 
     /// A plan run's turn follows the session (true) or no longer does (false): see `held`.
@@ -4205,6 +4256,7 @@ mod tests {
             ("new", "idle", now()),
             ("busy", "running", old),
             ("held", "idle", old),
+            ("watching", "idle", old),
         ] {
             db.conn()
                 .execute(
@@ -4215,7 +4267,7 @@ mod tests {
                 .unwrap();
         }
         let agents = Agents::default();
-        for id in ["old", "new", "busy", "held"] {
+        for id in ["old", "new", "busy", "held", "watching"] {
             let mut cmd = if cfg!(windows) {
                 let mut c = Command::new("cmd");
                 c.args(["/c", "ping -n 30 127.0.0.1 >NUL"]);
@@ -4241,12 +4293,22 @@ mod tests {
         }
         // A plan run's turn still follows "held" (it waits for the agent's background command): never closed (F28).
         agents.hold("held", true);
+        // A chat whose turn ended with a watcher still running is not idle: closing it ended the watcher and its
+        // notification never came (the 0.1.95 publish watch, 2026-12-13).
+        let changed = |tasks: Value| json!({"type": "system", "subtype": "background_tasks_changed", "tasks": tasks});
+        note_background(
+            &agents.background,
+            "watching",
+            &changed(json!([{"task_id": "b1", "task_type": "local_bash"}])),
+        );
         assert_eq!(agents.close_idle(&db, IDLE_CLOSE_SECS), 1);
         let mut left: Vec<String> = agents.map.lock().unwrap().keys().cloned().collect();
         left.sort();
-        assert_eq!(left, vec!["busy", "held", "new"]);
+        assert_eq!(left, vec!["busy", "held", "new", "watching"]);
         agents.hold("held", false);
-        assert_eq!(agents.close_idle(&db, IDLE_CLOSE_SECS), 1);
+        note_background(&agents.background, "watching", &changed(json!([])));
+        assert!(!agents.has_background("watching"));
+        assert_eq!(agents.close_idle(&db, IDLE_CLOSE_SECS), 2);
         // The closed chat stays a chat: its next message opens it again.
         assert_eq!(get(&db, "old").unwrap().status, "idle");
         for id in ["new", "busy"] {
@@ -4478,8 +4540,20 @@ mod tests {
 
     #[test]
     fn unused_stored_images_are_removed_and_used_ones_kept() {
-        let db = Db::open_in_memory().unwrap();
+        // In memory (the shared connection) and in a file (the scan reads on its own read-only connection, so loading
+        // chats never waits behind it).
+        for in_file in [false, true] {
+            unused_images_case(in_file);
+        }
+    }
+
+    fn unused_images_case(in_file: bool) {
         let dir = tempfile::tempdir().unwrap();
+        let db = if in_file {
+            Db::open(&dir.path().join("jagnar.db")).unwrap()
+        } else {
+            Db::open_in_memory().unwrap()
+        };
         let project = crate::projects::add(&db, &dir.path().to_string_lossy()).unwrap();
         db.conn()
             .execute(

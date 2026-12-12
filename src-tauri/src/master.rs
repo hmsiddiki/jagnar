@@ -1291,12 +1291,15 @@ impl Master {
                     &keep,
                     crate::store::now(),
                 );
-                // Images only the removed chats showed go with them (24n).
-                let _ = agent::remove_unused_images(
-                    db,
-                    &self.dir.join("attachments"),
-                    agent::UNUSED_IMAGE_AGE,
-                );
+                // Images only the removed chats showed go with them (24n). None removed (every window start, most
+                // days): no image lost its chat, so the whole-database scan is skipped.
+                if removed.as_ref().is_ok_and(|n| *n > 0) {
+                    let _ = agent::remove_unused_images(
+                        db,
+                        &self.dir.join("attachments"),
+                        agent::UNUSED_IMAGE_AGE,
+                    );
+                }
                 to(removed)
             }
             // OmniRoute (24z3 D5): the one on this master's machine, with this master's keys.
@@ -4542,6 +4545,50 @@ mod tests {
     fn call(m: &Master, cmd: &str, args: Value) -> Result<Value, String> {
         let streams = |_: &str| Sink::new(|_: Value| true);
         m.dispatch(cmd, &args, &streams, &Mutex::new(HashSet::new()))
+    }
+
+    /// The window's clean-up at every start: when it removes no chat, the whole-database image scan is skipped (it held
+    /// loading chats back for a visible time on Windows 0.1.94); when it removes one, that chat's images go.
+    #[test]
+    fn a_clean_up_that_removes_no_chat_leaves_the_images_alone() {
+        let data = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let m = Master::open(data.path()).unwrap();
+        let p = projects::add(&m.db, &project.path().to_string_lossy()).unwrap();
+        let att = data.path().join("attachments");
+        std::fs::create_dir_all(&att).unwrap();
+        let img = att.join("ab12.png");
+        std::fs::write(&img, b"x").unwrap();
+        let old = std::time::SystemTime::now() - agent::UNUSED_IMAGE_AGE - Duration::from_secs(60);
+        let set_old = || {
+            std::fs::File::options()
+                .write(true)
+                .open(&img)
+                .unwrap()
+                .set_modified(old)
+                .unwrap()
+        };
+        set_old();
+        let line = json!({"type": "jagnar_user", "text": "see", "images": [{"name": "a.png", "file": "ab12.png"}]});
+        m.db.conn()
+            .execute(
+                "INSERT INTO sessions (id, project_id, title, agent, model, mode, status, created_at, updated_at)
+                 VALUES ('s1', ?1, 'Old', 'claude-code', 'm', 'default', 'ended', 1, 1)",
+                [&p.id],
+            )
+            .unwrap();
+        // An unused image and no chat old enough: nothing removed, and the scan does not run.
+        assert_eq!(call(&m, "agent_clean_up", json!({"days": 0, "keep": []})).unwrap(), json!(0));
+        assert!(img.exists());
+        // The old chat showed it: removed with the chat.
+        m.db.conn()
+            .execute(
+                "INSERT INTO session_events (session_id, seq, line) VALUES ('s1', 1, ?1)",
+                [line.to_string()],
+            )
+            .unwrap();
+        assert_eq!(call(&m, "agent_clean_up", json!({"days": 30, "keep": []})).unwrap(), json!(1));
+        assert!(!img.exists());
     }
 
     /// Step 58: an app that watches a chat handed over while it was away (the phone) is told at once where it goes on.
