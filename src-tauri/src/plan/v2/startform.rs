@@ -94,7 +94,9 @@ named, then the step waits for the owner), skip (the run does not touch the step
 empty for an option that is none of these>\"]}], \
 \"checks\": [{\"step\": \"<step number>\", \"check\": \"<one Done when \
 line: a command in backticks (a test command with at least <n> tests), GET <url> contains \\\"<text>\\\", or file \
-`<path>` exists>\", \"why\": \"...\"}]}, with empty lists when nothing is needed.";
+`<path>` exists>\", \"sends\": <true when every run of the check sends or posts something real outside the \
+project (a message, an email, an order), so the runner runs it once>, \"why\": \"...\"}]}, with empty lists when \
+nothing is needed.";
 
 const MEMORY_TEXT: usize = 6000;
 
@@ -1149,6 +1151,10 @@ fn proposals(t: &mut Taking, raw: &Value) -> Result<(), String> {
         if !CHECK_KINDS.contains(&kind.as_str()) {
             t.not_taken(&what, "it names nothing the runner can run", c.clone())?;
             continue;
+        }
+        // A check that sends something real on every run is run once in a run (`checks::run_check`).
+        if c["sends"].as_bool() == Some(true) {
+            spec["once"] = json!(true);
         }
         let body = json!({"key": format!("check:{number}:{words}"), "words": format!("step {number}: Done when {words}"), "steps": [number], "check_kind": kind, "spec": spec});
         add(

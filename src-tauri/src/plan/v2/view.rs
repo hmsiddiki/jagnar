@@ -103,8 +103,14 @@ fn render_step(db: &Db, s: &Step, out: &mut Vec<String>) -> db::Res<()> {
     for d in &s.details {
         out.push(format!("  {d}"));
     }
+    // One plan line the judge read as several checks (a URL and the words left over) is written once.
+    let mut written: Vec<String> = Vec::new();
     for c in db::checks(db, s.plan_id, Some(s.id))? {
-        out.push(format!("  - Done when: {}", check_words(&c)));
+        let words = check_words(&c);
+        if !written.contains(&words) {
+            out.push(format!("  - Done when: {words}"));
+            written.push(words);
+        }
     }
     for g in db::grants_for(db, s.plan_id, Some(s.id))?
         .iter()
@@ -436,5 +442,20 @@ mod tests {
         let p2 = import_v1(&db2, "proj", "PLAN.md", &newer, None).unwrap();
         assert_eq!(db::steps(&db2, p2.id).unwrap()[1].status, Status::Skipped);
         assert_eq!(render(&db2, p2.id).unwrap(), newer);
+    }
+
+    /// Bank b10 live run: the judge read one Done when line as a URL check and a words check, both keeping the line's
+    /// words, and the view wrote the line twice.
+    #[test]
+    fn one_line_read_as_two_checks_is_written_once() {
+        let text = "# P\n\n- [ ] **1. Board**\n  - Done when: `GET http://127.0.0.1:4310/health` answers 200 and the page shows the note\n";
+        let db = Db::open_in_memory().unwrap();
+        let p = import_v1(&db, "proj", "PLAN.md", text, None).unwrap();
+        let s = db::step_by_number(&db, p.id, "1").unwrap().unwrap();
+        let words = "`GET http://127.0.0.1:4310/health` answers 200 and the page shows the note";
+        db::check_add(&db, p.id, Some(s.id), "words", &json!({"text": words})).unwrap();
+        let view = render(&db, p.id).unwrap();
+        assert_eq!(view.matches("Done when:").count(), 1, "{view}");
+        assert_eq!(view, text);
     }
 }

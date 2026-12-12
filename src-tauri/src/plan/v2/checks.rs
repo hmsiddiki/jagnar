@@ -420,7 +420,33 @@ fn sqlite_rows(path: &Path, query: &str) -> Result<Vec<String>, String> {
 }
 
 /// Runs one stored check, keeps its result in its row (pass or fail only) and puts one line in the timeline.
+/// A check that sends something real on every run (`"once": true`, from the start form) and passed earlier in this
+/// run is not run again: its pass is kept, so the message, email or order goes out once (bank b10).
 pub fn run_check(db: &Db, check: &Check, run_id: Option<&str>, env: &mut Env) -> Res<Outcome> {
+    if check.spec["once"].as_bool() == Some(true)
+        && let Some(run) = run_id
+        && db::timeline(db, check.plan_id, 0)?.iter().any(|e| {
+            e.event == "check_passed"
+                && e.run_id.as_deref() == Some(run)
+                && e.data["check_id"].as_i64() == Some(check.id)
+        })
+    {
+        let words = super::view::check_words(check);
+        db::timeline_add(
+            db,
+            check.plan_id,
+            run_id,
+            check.step_id,
+            "runner",
+            "check_kept",
+            &format!("{words}: passed earlier in this run; it sends, so it runs once"),
+            &json!({"check_id": check.id}),
+        )?;
+        return Ok(Outcome::pass(format!(
+            "passed earlier in this run; it sends something real, so it runs once\n{}",
+            check.last_output
+        )));
+    }
     let mut o = run_spec(&check.kind, &check.spec, env);
     o.output = tail(&hide(&o.output, &env.vars), TAIL_CHARS);
     if let Some(ok) = o.ok {
@@ -642,6 +668,47 @@ mod tests {
             run_spec("page", &json!({"url": "http://x/"}), &mut env).ok,
             Some(false)
         );
+    }
+
+    /// Bank b10 live run (Mac, 2026-12-13): the start form said every run of `node notify.js` posts to the team chat,
+    /// yet the agent's own check run and the runner's verify each ran it, and the chat got two posts. A check that
+    /// sends runs once in a run: a pass from earlier in the same run is kept; a new run runs it again.
+    #[test]
+    fn a_check_that_sends_runs_once_in_a_run() {
+        let db = Db::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let p = plan_open(&db, "proj", "PLAN.md", "Plan").unwrap();
+        let s = step_add(
+            &db,
+            p.id,
+            &NewStep {
+                number: "1".into(),
+                title: "One".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let send = json!({"command": "echo sent >> posts.txt", "once": true});
+        check_add(&db, p.id, Some(s.id), "command", &send).unwrap();
+        check_add(&db, p.id, Some(s.id), "command", &json!({"command": "echo ran >> plain.txt"})).unwrap();
+        let mut env = Env::new(dir.path());
+        let lines = |f: &str| std::fs::read_to_string(dir.path().join(f)).unwrap_or_default().lines().count();
+        let c = db::checks(&db, p.id, Some(s.id)).unwrap()[0].clone();
+        assert_eq!(run_check(&db, &c, Some("run1"), &mut env).unwrap().ok, Some(true));
+        let (ok, out) = run_all(&db, p.id, Some(s.id), Some("run1"), &mut env).unwrap();
+        assert!(ok);
+        assert_eq!(out[0].1.ok, Some(true));
+        assert!(out[0].1.output.contains("runs once"), "{}", out[0].1.output);
+        assert_eq!((lines("posts.txt"), lines("plain.txt")), (1, 1));
+        // A new run sends again; a failed send is never kept.
+        run_all(&db, p.id, Some(s.id), Some("run2"), &mut env).unwrap();
+        assert_eq!(lines("posts.txt"), 2);
+        let fails = json!({"command": "echo try >> fails.txt; exit 1", "once": true});
+        check_add(&db, p.id, Some(s.id), "command", &fails).unwrap();
+        run_all(&db, p.id, Some(s.id), Some("run3"), &mut env).unwrap();
+        run_all(&db, p.id, Some(s.id), Some("run3"), &mut env).unwrap();
+        assert_eq!(lines("fails.txt"), 2);
+        assert_eq!(lines("posts.txt"), 3);
     }
 
     #[test]

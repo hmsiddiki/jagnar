@@ -2045,3 +2045,23 @@ fn free_text_is_mapped_by_the_reader_or_the_form_asks_again() {
     sign(&w.db, w.plan, &[a], &put).unwrap();
     assert_eq!(db::owner_step(&w.db, s.id).unwrap().unwrap().mode, db::OwnerMode::LeaveOpen);
 }
+
+const SENDS_ANSWER: &str = r#"```json
+{"grants": [], "logins": [], "secrets": [],
+"checks": [
+  {"step": "3", "check": "`node notify.js`", "sends": true, "why": "every run posts to the team chat"}
+]}
+```"#;
+
+/// Bank b10 live run (Mac, 2026-12-13): the plan agent knew the check posts to the team chat on every run but could
+/// only say so in its why; the check now carries it, so the runner runs it once in a run (`checks::run_check`).
+#[test]
+fn a_proposed_check_that_sends_is_kept_as_one_that_runs_once() {
+    let w = world();
+    plan(&w);
+    planner(&w, Some(SENDS_ANSWER));
+    let f = propose(&iv(&w), w.plan, &known(&w)).unwrap();
+    let c = item(&f, "check", "notify.js");
+    assert_eq!(c.body["spec"]["once"], json!(true), "{:#?}", c.body);
+    assert_eq!(c.body["spec"]["command"], json!("node notify.js"));
+}
