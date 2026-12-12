@@ -200,7 +200,8 @@
   let rangeError = $derived(parseRanges(ranges).error);
   let pause = $state<PauseMode>("never");
   let mode = $state("");
-  let budget = $state(1);
+  /** No cap unless the owner sets one (a $1 default stopped new plans after their first step). */
+  let budget = $state(0);
   /** Agents at a time (the runner does not use it yet). */
   let lanes = $state(1);
   /** What Jagnar suggests for lanes: free memory and the usage-limit history. Shown, never set by itself. */
