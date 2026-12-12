@@ -200,6 +200,10 @@ pub fn parse_ops(answer: &str) -> Option<Vec<Op>> {
         if kind == Kind::Url && action == Action::Send {
             action = Action::Deploy;
         }
+        // "Rewrite" is a repository's history; a model saying it of a file means the file is written over.
+        if kind == Kind::Path && action == Action::Rewrite {
+            action = Action::Write;
+        }
         let target = it.get("target")?.as_str()?.trim();
         if target.is_empty() {
             return None;
@@ -252,6 +256,19 @@ mod tests {
             None
         );
         assert_eq!(parse_ops("it reads a file"), None);
+    }
+
+    /// A model reading an inline `php -r` file edit as "rewrite path X" means a file written over, not a history
+    /// rewrite (a never part): a file is written, and a repository is still rewritten.
+    #[test]
+    fn a_models_rewrite_of_a_file_is_a_write() {
+        let ops = parse_ops(
+            "{\"ops\": [{\"kind\": \"path\", \"target\": \"tests/test-otp-modal.php\", \"action\": \"rewrite\"}, \
+             {\"kind\": \"repo\", \"target\": \"origin\", \"action\": \"rewrite\"}]}",
+        )
+        .unwrap();
+        assert_eq!(ops[0].action, Action::Write);
+        assert_eq!(ops[1].action, Action::Rewrite);
     }
 
     /// The judge owns only a channel: it is answered while the turn serves it, and once the turn is over it answers
