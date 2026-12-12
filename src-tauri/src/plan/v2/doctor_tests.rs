@@ -378,6 +378,7 @@ fn an_approach_already_tried_or_diagnosed_is_refused_by_code() {
             "check 1 (1.txt contains \"done\") failed:\n1.txt does not contain \"done\"".into(),
         ],
         evidence: vec![],
+        left_open: None,
     };
     let j = loopguard::judge(&w.db, RUN, &s, &a, &v, &[], 0).unwrap();
     db::attempt_finish(&w.db, a.id, "not_yet", 0, &j.fingerprint, 0.0).unwrap();

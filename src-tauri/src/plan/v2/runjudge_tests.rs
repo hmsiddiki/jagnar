@@ -1268,6 +1268,43 @@ mod step_verdict {
         );
     }
 
+    /// An owner step the owner chose to leave open in the start form keeps its work but is never marked done: the
+    /// judge says so with "leave_open", the step waits for the owner and the plan is not finished.
+    #[test]
+    fn a_step_the_owner_left_open_is_not_marked_done() {
+        let w = w();
+        script(
+            &w,
+            |p| {
+                p.contains(ASKED).then(|| {
+                    assert!(p.contains("leave_open"), "{p}");
+                    json!({"verdict": "leave_open", "line": "Step 1 stays open for you: the live test itself has not been run"})
+                        .to_string()
+                })
+            },
+            |_, _, _| {
+                (
+                    "wrote 1.txt; the live testing is left open as the owner asked".into(),
+                    json!([{"claim": "1.txt says one", "proof": "check"}]),
+                )
+            },
+        );
+        let r = run(&w);
+        assert!(r.done.is_empty(), "{r:?}");
+        assert_eq!(r.status, "waiting", "{r:?}");
+        let s = db::steps(&w.db, w.plan).unwrap();
+        assert_eq!(s[0].status, Status::SetAside);
+        assert!(w.root.join("1.txt").exists());
+        assert!(
+            r.set_aside
+                .iter()
+                .any(|(n, why)| n == "1" && why.contains("stays open for you")),
+            "{r:?}"
+        );
+        let file = std::fs::read_to_string(w.root.join("PLAN.md")).unwrap_or_default();
+        assert!(!file.contains("[x]"), "{file}");
+    }
+
     fn events(w: &W, name: &str) -> Vec<db::Event> {
         db::timeline_of_run(&w.db, RUN)
             .unwrap()

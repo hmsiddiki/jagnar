@@ -50,6 +50,7 @@ Answer every question with JSON only, one of:\n\
 {\"verdict\": \"decided\", \"answer\": \"...\", \"why\": \"...\", \"rests_on\": \"...\"}\n\
 {\"verdict\": \"send_back\", \"what\": \"what to change\", \"rests_on\": \"the output, file and line or check\"}\n\
 {\"verdict\": \"report\", \"line\": \"what the owner should read in the report\"}\n\
+{\"verdict\": \"leave_open\", \"line\": \"a step's verdict only: the owner chose to leave this step open for himself\"}\n\
 {\"verdict\": \"ask_owner\", \"problem\": \"...\", \"checked\": \"what you already checked\", \"options\": [\"...\", \
 \"...\"], \"recommended\": 1}";
 
@@ -66,6 +67,9 @@ pub enum Verdict {
     SendBack { what: String, rests_on: String },
     /// Nothing holds; the owner reads it in the report.
     Report { line: String },
+    /// The step's own work is kept, but the owner chose to do the rest himself (an owner step left open in the start
+    /// form): the step is not done and waits for him.
+    LeaveOpen { line: String },
     /// Only the owner can decide: a consultation. `recommended` is 1-based (0: none).
     AskOwner {
         problem: String,
@@ -81,6 +85,7 @@ impl Verdict {
             Verdict::Decided { .. } => "decided",
             Verdict::SendBack { .. } => "send_back",
             Verdict::Report { .. } => "report",
+            Verdict::LeaveOpen { .. } => "leave_open",
             Verdict::AskOwner { .. } => "ask_owner",
         }
     }
@@ -114,6 +119,7 @@ impl Verdict {
                 format!("send back: {what} [rests on: {rests_on}]")
             }
             Verdict::Report { line } => format!("for the report: {line}"),
+            Verdict::LeaveOpen { line } => format!("left open for the owner: {line}"),
             Verdict::AskOwner {
                 problem, options, ..
             } => format!(
@@ -158,6 +164,13 @@ pub fn parse_verdict(answer: &str) -> Option<Verdict> {
             } else {
                 Verdict::SendBack { what, rests_on }
             }
+        }
+        "leave_open" | "stay_open" | "leave_it_open" => {
+            let line = text(&v, "line");
+            if line.is_empty() {
+                return None;
+            }
+            Verdict::LeaveOpen { line }
         }
         "report" => {
             let line = text(&v, "line");

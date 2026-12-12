@@ -2211,7 +2211,8 @@ pub fn consult(
     Some(match a.verdict {
         super::runjudge::Verdict::Decided { answer, .. } => answer,
         super::runjudge::Verdict::AskOwner { problem, .. } => problem,
-        super::runjudge::Verdict::Report { line } => line,
+        super::runjudge::Verdict::Report { line }
+        | super::runjudge::Verdict::LeaveOpen { line } => line,
         super::runjudge::Verdict::SendBack { what, .. } => what,
     })
 }

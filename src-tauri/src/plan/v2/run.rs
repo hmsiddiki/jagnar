@@ -243,6 +243,9 @@ pub struct Verdict {
     pub failures: Vec<String>,
     /// What passed, one line each (the step's Done note).
     pub evidence: Vec<String>,
+    /// The judge's line when the step's work is kept but the step stays open for the owner (he chose so in the start
+    /// form): the step is not marked done.
+    pub left_open: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1195,7 +1198,7 @@ impl<'a> Runner<'a> {
                         self.report.still_open.push(what.clone());
                     }
                 }
-                runjudge::Verdict::Report { line } => {
+                runjudge::Verdict::Report { line } | runjudge::Verdict::LeaveOpen { line } => {
                     if !self.report.still_open.contains(line) {
                         self.report.still_open.push(line.clone());
                     }
@@ -2529,6 +2532,11 @@ impl<'a> Runner<'a> {
             let checks_after = self.checks_passing(step)?;
             if v.ok {
                 db::attempt_finish(&self.db, attempt.id, "done", checks_after, "", cost)?;
+                if let Some(line) = &v.left_open {
+                    // The owner chose to leave this step open: its work stays, the step waits for him.
+                    self.set_aside(step, line)?;
+                    return Ok(Worked::SetAside);
+                }
                 self.mark_done(step, &v.evidence)?;
                 return Ok(Worked::Done);
             }
@@ -4202,7 +4210,9 @@ impl<'a> Runner<'a> {
             "The step's agent says step {} is done. Its checks, red proof, secret scan, static checks and the whole \
              project passed. Decide from the evidence whether the step is done: \"decided\" (done), \"send_back\" \
              (what the agent must change, and the output, file and line or failed proof it rests on), or \"report\" \
-             (done, with a line for the owner's report). An opinion with nothing that fails never sends the step \
+             (done, with a line for the owner's report), or \"leave_open\" with a \"line\" when the owner said in the start \
+             form or the run chat to leave this step open for him (the step's own work is kept, the step is not \
+             marked done and waits for him). An opinion with nothing that fails never sends the step \
              back. When the agent answered an earlier send-back of yours with its reasons, keep it or withdraw it.{}",
             step.number,
             if words.is_empty() {
@@ -4251,6 +4261,10 @@ impl<'a> Runner<'a> {
             runjudge::Verdict::Report { line } => {
                 let_pass(line, &mut self.review_notes);
                 self.review_notes.push(format!("the judge: {line}"));
+            }
+            runjudge::Verdict::LeaveOpen { line } => {
+                let_pass(line, &mut self.review_notes);
+                v.left_open = Some(line.clone());
             }
             runjudge::Verdict::SendBack { what, rests_on } => {
                 v.stage = Some("judge");

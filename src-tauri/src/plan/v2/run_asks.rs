@@ -153,7 +153,7 @@ impl Runner<'_> {
                     }
                     said.push(l);
                 }
-                Verdict::Report { line } => {
+                Verdict::Report { line } | Verdict::LeaveOpen { line } => {
                     said.push(format!("The plan's judge answers your question (\"{question}\"): {line}"));
                 }
                 Verdict::SendBack { what, rests_on } => said.push(format!(
@@ -339,7 +339,9 @@ impl Runner<'_> {
                         }
                         return Ok(Some((Ok(l), a.cost)));
                     }
-                    Verdict::Report { line } | Verdict::SendBack { what: line, .. } => {
+                    Verdict::Report { line }
+                    | Verdict::LeaveOpen { line }
+                    | Verdict::SendBack { what: line, .. } => {
                         return Ok(Some((
                             Ok(format!(
                                 "The plan's judge answers your request to run `{target}`: {line}"
