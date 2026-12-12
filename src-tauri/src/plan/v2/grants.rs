@@ -535,7 +535,7 @@ impl Gate {
                 }
             }
             (Kind::Process, Action::Stop) => {
-                if local && self.own_process(&o.target) {
+                if local && (self.own_process(&o.target) || self.found_by_own_port(&o.target, command)) {
                     Decision::Allow("a process this run started".into())
                 } else {
                     self.need(o, command)
@@ -761,6 +761,26 @@ impl Gate {
                     .iter()
                     .any(|s| s.contains(&format!(":{p}")) || s.split_whitespace().any(|w| w == *p))
             })
+    }
+
+    /// `pid=$(netstat -ano | grep ":8765 " ...); taskkill //PID $pid`: a process left as a variable, found in the same
+    /// command by the port of a test server this session started, is that server.
+    fn found_by_own_port(&self, target: &str, command: &str) -> bool {
+        let t = target.trim().trim_matches(['"', '\'']);
+        if !(t.starts_with('$') && !t.starts_with("$(") && t != "$!") {
+            return false;
+        }
+        self.own_servers.iter().any(|s| {
+            s.split(|c: char| !c.is_ascii_digit() && c != ':')
+                .filter_map(|w| w.rsplit_once(':').map(|(_, p)| p))
+                .filter(|p| p.len() >= 2 && p.len() <= 5)
+                .any(|port| {
+                    let key = format!(":{port}");
+                    command.match_indices(&key).any(|(i, _)| {
+                        !command[i + key.len()..].starts_with(|c: char| c.is_ascii_digit())
+                    })
+                })
+        })
     }
 
     fn is_own(&self, p: &Path) -> bool {
@@ -2694,6 +2714,33 @@ mod tests {
             "pkill php",
             "kill $(lsof -t -i:3306)",
             "pkill -f 'php -S 127.0.0.1:9999'",
+        ] {
+            let d = g.command(c, None);
+            assert!(
+                matches!(&d, Decision::Need(n) if n.kind == "process" && n.action == "stop"),
+                "{c}: {d:?}"
+            );
+        }
+    }
+
+    /// Seen live on Windows (2026-12-12, bank run step 6-3): the step found the process listening on its own test
+    /// server's port (`pid=$(netstat -ano | grep ":8765 " ...)`) and stopped it with `taskkill //PID $pid`; refused as
+    /// "stop process $pid", and the grant asked for was bound to one dead PID.
+    #[test]
+    fn a_process_found_by_the_port_of_the_steps_own_server_stops_with_no_grant() {
+        let mut g = drive_gate();
+        assert!(allowed(&mut g, "php -S 127.0.0.1:8765 -t . > tmp/srv.log 2>&1 &"));
+        for c in [
+            r#"netstat -ano | grep ":8765 " | grep LISTEN; pid=$(netstat -ano | grep ":8765 " | awk '{print $5}' | head -1); [ -n "$pid" ] && taskkill //PID $pid //F"#,
+            r#"pid=$(netstat -ano | grep ':8765 ' | awk '{print $5}' | head -1); kill $pid"#,
+        ] {
+            let d = g.command(c, None);
+            assert!(d.allowed(), "{c}: {d:?}");
+        }
+        for c in [
+            r#"pid=$(netstat -ano | grep ":3306 " | awk '{print $5}' | head -1); taskkill //PID $pid //F"#,
+            "taskkill //PID $pid //F",
+            "kill $pid",
         ] {
             let d = g.command(c, None);
             assert!(
