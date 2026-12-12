@@ -214,6 +214,10 @@ pub(super) struct Parts {
     pub(super) allowed: Vec<String>,
     pub(super) done: Vec<String>,
     pub(super) details: Vec<String>,
+    /// The step's `- Waiting: owner (...)` line (what is ready for the owner), when it has one.
+    pub(super) waiting: Option<String>,
+    /// The step has the `- Skipped: owner chose ...` line.
+    pub(super) skipped: bool,
 }
 
 pub(super) fn split_details(details: &[String]) -> Parts {
@@ -247,6 +251,17 @@ pub(super) fn split_details(details: &[String]) -> Parts {
                 // Needs and Model are read by the v1 parser already.
                 _ => {}
             }
+            continue;
+        }
+        // The two lines the view writes for an owner step: the step's state, not detail lines.
+        let bare = line.trim_start_matches(['-', ' ']);
+        if let Some(rest) = bare.strip_prefix(super::view::WAITING_LINE) {
+            let ready = rest.trim().trim_start_matches('(').trim_end_matches(')');
+            p.waiting = Some(ready.trim().to_string());
+            continue;
+        }
+        if bare.eq_ignore_ascii_case(super::view::SKIPPED_LINE) {
+            p.skipped = true;
             continue;
         }
         if DONE.is_match(line) {
@@ -405,6 +420,14 @@ fn import_with(
             };
             used.insert(number.clone());
             let parts = split_details(&s.details);
+            // An open step with the view's owner lines is an owner step the owner chose to leave open or to do himself.
+            let owner_mode = if s.status == StepStatus::Open && parts.skipped {
+                Some(db::OwnerMode::Skip)
+            } else if s.status == StepStatus::Open && parts.waiting.is_some() {
+                Some(db::OwnerMode::LeaveOpen)
+            } else {
+                None
+            };
             // A letter is only a unique number between two steps (12, 12a, 12b): every step of a file is top-level
             // and worked in plan order. Only a judge's split makes sub-steps.
             let parent_id = None;
@@ -416,7 +439,11 @@ fn import_with(
                     title: s.title.clone(),
                     section: s.section.clone(),
                     note: s.note.clone(),
-                    status: Some(status_of(s.status)),
+                    status: Some(match owner_mode {
+                        Some(db::OwnerMode::Skip) => Status::Skipped,
+                        Some(_) => Status::Waiting,
+                        None => status_of(s.status),
+                    }),
                     goal: parts.goal,
                     requirements: parts.requirements,
                     design: parts.design.join("\n"),
@@ -428,6 +455,12 @@ fn import_with(
                     archived: false,
                 },
             )?;
+            if let Some(mode) = owner_mode {
+                db::owner_step_set(db, step.id, mode)?;
+                if let Some(ready) = &parts.waiting {
+                    db::owner_step_ready(db, step.id, ready)?;
+                }
+            }
             for words in &parts.checks {
                 let (kind, spec) = if read_checks {
                     check_from_words(words)

@@ -1773,7 +1773,7 @@ fn decisions_and_cases(db: &Db, plan_id: i64) -> Res<String> {
     out.push_str("\nOpen cases (steps not done yet):\n");
     let open: Vec<String> = steps
         .iter()
-        .filter(|s| !s.archived && !matches!(s.status, Status::Done | Status::Dropped))
+        .filter(|s| !s.archived && !matches!(s.status, Status::Done | Status::Dropped | Status::Skipped))
         .map(|s| format!("- {}. {} [{}]", s.number, s.title, s.status.as_str()))
         .collect();
     if open.is_empty() {
@@ -1810,7 +1810,7 @@ pub fn order_lanes(
         .unwrap_or_default();
     let open: Vec<&Step> = steps
         .iter()
-        .filter(|s| !s.archived && !matches!(s.status, Status::Done | Status::Dropped))
+        .filter(|s| !s.archived && !matches!(s.status, Status::Done | Status::Dropped | Status::Skipped))
         .collect();
     let mut apart: std::collections::BTreeMap<i64, Vec<super::index::Apart>> = Default::default();
     for a in &open {

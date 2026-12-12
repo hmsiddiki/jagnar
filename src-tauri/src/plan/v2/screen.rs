@@ -56,7 +56,7 @@ pub struct Doing {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Waiting {
-    /// start_form / blocker / change / limit / outage / set_aside
+    /// start_form / blocker / change / limit / outage / set_aside / owner_step
     pub kind: String,
     /// The step it holds ("" for the whole plan).
     pub step: String,
@@ -107,6 +107,9 @@ pub struct Screen {
     pub judged: Vec<super::runjudge::Judged>,
     /// Steps set aside with no question to the owner open: the Plan view offers Try again and Skip on them (F27).
     pub set_aside: Vec<String>,
+    /// Steps that wait for the owner to do his part (he chose to leave them open): the Plan view offers "I did it".
+    #[serde(default)]
+    pub for_owner: Vec<String>,
 }
 
 /// One remembered owner decision as the window lists it.
@@ -392,6 +395,33 @@ pub fn screen(db: &Db, plan_id: i64) -> Res<Screen> {
         });
     }
 
+    for s in steps.iter().filter(|s| !s.archived) {
+        match s.status {
+            Status::Waiting => {
+                let ready = db::owner_step(db, s.id)?.map(|o| o.ready).unwrap_or_default();
+                waiting.push(Waiting {
+                    kind: "owner_step".into(),
+                    step: s.number.clone(),
+                    text: if ready.trim().is_empty() {
+                        "the step is yours to do".into()
+                    } else {
+                        ready.trim().to_string()
+                    },
+                    yours: "Do your part, then mark the step done.".into(),
+                    inbox: None,
+                });
+            }
+            Status::Skipped => waiting.push(Waiting {
+                kind: "owner_step".into(),
+                step: s.number.clone(),
+                text: "you chose to do this step yourself; the run does not touch it".into(),
+                yours: "Do it, then mark the step done.".into(),
+                inbox: None,
+            }),
+            _ => {}
+        }
+    }
+
     let judged = match &run {
         Some(r) => super::runjudge::judged(db, plan_id, Some(&r.id))?,
         None => Vec::new(),
@@ -410,6 +440,11 @@ pub fn screen(db: &Db, plan_id: i64) -> Res<Screen> {
         decisions: decisions(db, plan_id)?,
         judged,
         set_aside: set_aside(db, plan_id)?,
+        for_owner: steps
+            .iter()
+            .filter(|s| !s.archived && matches!(s.status, Status::Waiting | Status::Skipped))
+            .map(|s| s.number.clone())
+            .collect(),
     })
 }
 

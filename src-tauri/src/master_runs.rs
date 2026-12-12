@@ -731,6 +731,21 @@ impl Master {
                     &s(args, "answer"),
                 ))
             }
+            // The owner's own words on a choice about a step only he can do: the question for the reader (the window asks
+            // the model), then its answer taken: the mode (leave_open / skip / do_it), or null when it is unclear.
+            "plan_run_start_form_mode_prompt" => {
+                let (plan_id, _) = self.start_form_plan(&pid, &s(args, "file"))?;
+                let item = args["itemId"].as_i64().ok_or("Name the item (itemId).")?;
+                to(crate::plan::v2::startform::mode_prompt(
+                    &self.db,
+                    plan_id,
+                    item,
+                    &s(args, "said"),
+                ))
+            }
+            "plan_run_start_form_mode" => Ok(json!({
+                "mode": crate::plan::v2::startform::mode_take(&s(args, "answer")).map(|m| m.as_str())
+            })),
             "plan_run_start_form_sign" => {
                 use crate::plan::v2::startform::{self, Answer};
                 let (plan_id, _) = self.start_form_plan(&pid, &s(args, "file"))?;

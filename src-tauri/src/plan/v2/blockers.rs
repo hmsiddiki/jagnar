@@ -666,7 +666,7 @@ pub fn sync(db: &Db, inbox: &dyn Inbox, plan_id: i64, run_id: Option<&str>) -> R
             None => None,
         };
         if let Some(s) = &step
-            && matches!(s.status, Status::Done | Status::Dropped)
+            && matches!(s.status, Status::Done | Status::Dropped | Status::Skipped)
         {
             let why = format!(
                 "superseded: step {} is {}",

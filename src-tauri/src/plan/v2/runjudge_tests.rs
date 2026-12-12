@@ -1305,6 +1305,142 @@ mod step_verdict {
         assert!(!file.contains("[x]"), "{file}");
     }
 
+    /// A step 2 that needs step 1 (a live test the owner does, then the work after it).
+    fn after(w: &W) {
+        db::step_add(
+            &w.db,
+            w.plan,
+            &NewStep {
+                number: "2".into(),
+                title: "Test step 2".into(),
+                goal: "write 2.txt".into(),
+                needs: vec!["1".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+
+    fn ready_one(_: u32, _: &str, _: &Path) -> (String, Value) {
+        (
+            "wrote 1.txt; LIVE-TEST.md is the checklist".into(),
+            json!([{"claim": "1.txt says one", "proof": "check"}]),
+        )
+    }
+
+    /// The live case (2026-12-12): the owner chose "leave step open" in the start form, the prep passed its checks and
+    /// the judge answered "report". The structured choice wins: the step is never marked done, it waits for the owner,
+    /// the plan file says so, the plan ends waiting and the step that needs it is skipped with that reason.
+    #[test]
+    fn a_left_open_owner_step_waits_for_the_owner_whatever_the_judge_says() {
+        let w = w();
+        after(&w);
+        db::owner_step_set(&w.db, w.step, db::OwnerMode::LeaveOpen).unwrap();
+        script(
+            &w,
+            |p| {
+                p.contains(ASKED).then(|| {
+                    json!({"verdict": "report", "line": "LIVE-TEST.md is written"}).to_string()
+                })
+            },
+            ready_one,
+        );
+        let r = run(&w);
+        assert!(r.done.is_empty(), "{r:?}");
+        assert_eq!(r.status, "waiting", "{r:?}");
+        let s = db::steps(&w.db, w.plan).unwrap();
+        assert_eq!(s[0].status, Status::Waiting);
+        assert_eq!(s[1].status, Status::Open, "the step after it is not started");
+        assert!(!w.root.join("2.txt").exists());
+        assert!(w.root.join("1.txt").exists(), "the prep stays");
+        let file = std::fs::read_to_string(w.root.join("PLAN.md")).unwrap();
+        assert!(file.contains("- [ ] **1. Test step 1**"), "{file}");
+        assert!(file.contains("  - Waiting: owner (wrote 1.txt; LIVE-TEST.md is the checklist)"), "{file}");
+        assert!(!file.contains("[x]"), "{file}");
+        assert!(
+            r.waiting.iter().any(|(n, why)| n == "1" && why.contains("waits for you")),
+            "{r:?}"
+        );
+        assert!(
+            r.waiting
+                .iter()
+                .any(|(n, why)| n == "2" && why.contains("needs step 1, which waits for the owner")),
+            "{r:?}"
+        );
+        assert!(r.set_aside.is_empty(), "it is not set aside: {r:?}");
+        // The run screen lists it as waiting for the owner.
+        let screen = crate::plan::v2::screen::screen(&w.db, w.plan).unwrap();
+        assert!(
+            screen.waiting.iter().any(|x| x.kind == "owner_step" && x.step == "1"),
+            "{:?}",
+            screen.waiting
+        );
+        assert_eq!(screen.for_owner, vec!["1".to_string()]);
+        // A second run never picks it up again.
+        let again = run_as(&w, "run-verdict-2");
+        assert!(again.done.is_empty(), "{again:?}");
+        assert_eq!(db::steps(&w.db, w.plan).unwrap()[0].status, Status::Waiting);
+    }
+
+    /// The owner chose to do the step himself: the run never starts it, the file says so, what needs it is skipped.
+    #[test]
+    fn a_skipped_owner_step_is_never_started_and_what_needs_it_is_skipped() {
+        let w = w();
+        after(&w);
+        db::owner_step_set(&w.db, w.step, db::OwnerMode::Skip).unwrap();
+        script(&w, |_| None, ready_one);
+        let r = run(&w);
+        assert!(r.done.is_empty(), "{r:?}");
+        let s = db::steps(&w.db, w.plan).unwrap();
+        assert_eq!(s[0].status, Status::Skipped);
+        assert!(!w.root.join("1.txt").exists(), "nothing of it was started");
+        assert!(db::attempts(&w.db, s[0].id).unwrap().is_empty());
+        let file = std::fs::read_to_string(w.root.join("PLAN.md")).unwrap();
+        assert!(file.contains("- [ ] **1. Test step 1**"), "{file}");
+        assert!(file.contains("  - Skipped: owner chose to do this himself"), "{file}");
+        assert!(
+            r.waiting.iter().any(|(n, why)| n == "2" && why.contains("owner chose to do himself")),
+            "{r:?}"
+        );
+        assert_ne!(r.status, "finished", "{r:?}");
+    }
+
+    /// The owner chose that the run does the whole step: a leave_open verdict does not hold it back.
+    #[test]
+    fn a_do_it_owner_step_is_done_as_any_other_whatever_the_judge_says() {
+        let w = w();
+        db::owner_step_set(&w.db, w.step, db::OwnerMode::DoIt).unwrap();
+        script(
+            &w,
+            |p| {
+                p.contains(ASKED).then(|| {
+                    json!({"verdict": "leave_open", "line": "the owner may want this open"}).to_string()
+                })
+            },
+            ready_one,
+        );
+        let r = run(&w);
+        assert_eq!(r.done, vec!["1"], "{r:?}");
+        assert_eq!(db::steps(&w.db, w.plan).unwrap()[0].status, Status::Done);
+    }
+
+    /// The owner ticks a waiting step in the file: the next write of the view reads it as done; no other edit is read.
+    #[test]
+    fn the_owner_ticking_a_waiting_step_in_the_file_is_read_as_done() {
+        let w = w();
+        db::owner_step_set(&w.db, w.step, db::OwnerMode::LeaveOpen).unwrap();
+        script(&w, |p| p.contains(ASKED).then(|| json!({"verdict": "report", "line": "ready"}).to_string()), ready_one);
+        run(&w);
+        let path = w.root.join("PLAN.md");
+        let file = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, file.replace("- [ ] **1.", "- [x] **1.")).unwrap();
+        crate::plan::v2::view::write(&w.db, w.plan, &path, None).unwrap();
+        assert_eq!(db::steps(&w.db, w.plan).unwrap()[0].status, Status::Done);
+        let file = std::fs::read_to_string(&path).unwrap();
+        assert!(file.contains("- [x] **1."), "{file}");
+        assert!(!file.contains("Waiting: owner"), "{file}");
+    }
+
     fn events(w: &W, name: &str) -> Vec<db::Event> {
         db::timeline_of_run(&w.db, RUN)
             .unwrap()

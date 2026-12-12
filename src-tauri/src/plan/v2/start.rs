@@ -155,7 +155,8 @@ fn step_status(s: Status) -> RunStepStatus {
         Status::Working => RunStepStatus::Running,
         Status::Done => RunStepStatus::Done,
         Status::SetAside => RunStepStatus::SetAside,
-        Status::Dropped => RunStepStatus::Skipped,
+        Status::Dropped | Status::Skipped => RunStepStatus::Skipped,
+        Status::Waiting => RunStepStatus::Held,
     }
 }
 
@@ -218,7 +219,7 @@ pub fn run_v2(
     let ids: Vec<i64> = db::steps(db, plan.id)
         .map_err(|e| e.to_string())?
         .into_iter()
-        .filter(|s| !s.archived && !matches!(s.status, Status::Done | Status::Dropped))
+        .filter(|s| !s.archived && !matches!(s.status, Status::Done | Status::Dropped | Status::Skipped))
         .map(|s| s.id)
         .collect();
     sh.begin();

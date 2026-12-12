@@ -490,7 +490,7 @@ impl<'a> Runner<'a> {
                         };
                         if busy.iter().flatten().any(|b| b.id == step.id)
                             || finished(&step)
-                            || matches!(step.status, Status::Dropped | Status::SetAside)
+                            || step.status.parked()
                             || !self.cfg.covers(&step, &all)
                         {
                             continue;
@@ -543,7 +543,7 @@ impl<'a> Runner<'a> {
                             continue;
                         }
                         if !subs.is_empty()
-                            && subs.iter().all(|c| finished(c) || c.status == Status::Dropped)
+                            && subs.iter().all(|c| finished(c) || c.status.gone())
                         {
                             // A parent whose sub-steps are done: its own checks decide, here (D2 waits for the lanes).
                             if self.parent_done(&step)? {

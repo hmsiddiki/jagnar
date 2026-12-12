@@ -16,6 +16,8 @@ pub enum Act {
     Again,
     /// The step is left: the run does not work on it, and the steps that need it wait.
     Skip,
+    /// The owner did the step himself: it is done.
+    Done,
 }
 
 impl Act {
@@ -23,6 +25,7 @@ impl Act {
         match s {
             "again" => Some(Act::Again),
             "skip" => Some(Act::Skip),
+            "done" => Some(Act::Done),
             _ => None,
         }
     }
@@ -55,18 +58,30 @@ pub fn apply(db: &Db, plan_id: i64, number: &str, act: Act, path: &Path) -> Resu
         ));
     }
     let (to, said) = match (act, step.status) {
-        (Act::Again, Status::SetAside | Status::Dropped) => (
+        (
+            Act::Again,
+            Status::SetAside | Status::Dropped | Status::Waiting | Status::Skipped,
+        ) => (
             Status::Open,
             format!("You let step {number} try again: the next run works on it."),
         ),
         (Act::Again, Status::Open) => return Ok(format!("Step {number} is open already.")),
-        (Act::Skip, Status::Open | Status::SetAside) => (
+        (Act::Skip, Status::Open | Status::SetAside | Status::Waiting) => (
             Status::Dropped,
             format!(
                 "You skipped step {number}: the run leaves it, and the steps that need it wait."
             ),
         ),
-        (Act::Skip, Status::Dropped) => return Ok(format!("Step {number} is skipped already.")),
+        (Act::Skip, Status::Dropped | Status::Skipped) => {
+            return Ok(format!("Step {number} is skipped already."));
+        }
+        (
+            Act::Done,
+            Status::Open | Status::SetAside | Status::Waiting | Status::Skipped | Status::Dropped,
+        ) => (
+            Status::Done,
+            format!("You did step {number} yourself: it is done."),
+        ),
         (_, Status::Done) => return Err(format!("Step {number} is done.")),
         (_, Status::Working) => unreachable!(),
     };
@@ -75,8 +90,68 @@ pub fn apply(db: &Db, plan_id: i64, number: &str, act: Act, path: &Path) -> Resu
     Ok(said)
 }
 
+/// The timeline line when a step is set up as the owner chose in the start form.
+pub const CHOICE_EVENT: &str = "owner_step_choice";
+
+/// Puts the plan's steps as the owner's start-form choices say (code, never a model): a step he chose to do himself
+/// (`skip`) is never started, so it is set to skipped (a step already done or at work is left). Answers the numbers
+/// of the steps changed.
+pub fn apply_choices(db: &Db, plan_id: i64) -> Res<Vec<String>> {
+    let mut changed = Vec::new();
+    for o in db::owner_steps(db, plan_id)? {
+        if o.mode != db::OwnerMode::Skip {
+            continue;
+        }
+        let step = db::step_get(db, o.step_id)?;
+        if !matches!(step.status, Status::Open | Status::SetAside) {
+            continue;
+        }
+        db::step_set_status(db, step.id, Status::Skipped)?;
+        db::timeline_add(
+            db,
+            plan_id,
+            None,
+            Some(step.id),
+            "runner",
+            CHOICE_EVENT,
+            &format!(
+                "step {}: you chose to do this one yourself; the run never starts it, and the steps that need it are skipped",
+                step.number
+            ),
+            &json!({"mode": o.mode.as_str()}),
+        )?;
+        changed.push(step.number);
+    }
+    Ok(changed)
+}
+
+/// The owner's own tick in the plan file: a step that waits for him (or he chose to do himself) that the file shows as
+/// `[x]` is done: he did it. The only outside edit that is read; every other one is written over. Answers the numbers.
+pub fn read_ticks(db: &Db, plan_id: i64, file_text: &str) -> Res<Vec<String>> {
+    let ticked: Vec<String> = crate::plan::tasklist::parse_plan(file_text)
+        .steps
+        .into_iter()
+        .filter(|s| s.status == crate::plan::tasklist::StepStatus::Done)
+        .filter_map(|s| s.number)
+        .collect();
+    let mut done = Vec::new();
+    for s in db::steps(db, plan_id)? {
+        if !matches!(s.status, Status::Waiting | Status::Skipped) || !ticked.contains(&s.number) {
+            continue;
+        }
+        let said = format!("You ticked step {} in the plan file: it is done.", s.number);
+        change(db, plan_id, s.id, Status::Done, &said, Act::Done)?;
+        done.push(s.number);
+    }
+    Ok(done)
+}
+
 fn change(db: &Db, plan_id: i64, step_id: i64, to: Status, said: &str, act: Act) -> Res<()> {
     db::step_set_status(db, step_id, to)?;
+    // He took the step back to the run, or did it himself: his start-form choice no longer holds it.
+    if matches!(act, Act::Again) && db::owner_step(db, step_id)?.is_some() {
+        db::owner_step_set(db, step_id, db::OwnerMode::DoIt)?;
+    }
     db::timeline_add(
         db,
         plan_id,
@@ -85,7 +160,7 @@ fn change(db: &Db, plan_id: i64, step_id: i64, to: Status, said: &str, act: Act)
         "owner",
         EVENT,
         said,
-        &json!({"act": if act == Act::Again { "again" } else { "skip" }, "status": to.as_str()}),
+        &json!({"act": match act { Act::Again => "again", Act::Skip => "skip", Act::Done => "done" }, "status": to.as_str()}),
     )?;
     Ok(())
 }
@@ -173,5 +248,24 @@ mod tests {
                 .contains("at work")
         );
         assert_eq!(status(&db, plan, "2"), Status::Working);
+    }
+
+    #[test]
+    fn the_owner_marks_a_waiting_step_done_and_the_file_follows_the_row() {
+        let (_d, db, plan, path) = world();
+        let id = db::steps(&db, plan).unwrap().into_iter().find(|s| s.number == "2").unwrap().id;
+        db::owner_step_set(&db, id, db::OwnerMode::LeaveOpen).unwrap();
+        db::owner_step_ready(&db, id, "LIVE-TEST.md written").unwrap();
+        db::step_set_status(&db, id, Status::Waiting).unwrap();
+        super::super::view::write(&db, plan, &path, None).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("  - Waiting: owner (LIVE-TEST.md written)"), "{text}");
+        let screen = super::super::screen::screen(&db, plan).unwrap();
+        assert_eq!(screen.for_owner, vec!["2".to_string()]);
+        let said = apply(&db, plan, "2", Act::Done, &path).unwrap();
+        assert!(said.contains("did step 2 yourself"), "{said}");
+        assert_eq!(status(&db, plan, "2"), Status::Done);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("- [x] **2. Settings page**") && !text.contains("Waiting: owner"), "{text}");
     }
 }

@@ -211,6 +211,7 @@ fn yes(i: &Item) -> Answer {
         id: i.id,
         answer: "yes".into(),
         values: BTreeMap::new(),
+        mode: None,
     }
 }
 
@@ -219,6 +220,7 @@ fn no(i: &Item) -> Answer {
         id: i.id,
         answer: "no".into(),
         values: BTreeMap::new(),
+        mode: None,
     }
 }
 
@@ -230,6 +232,7 @@ fn given(i: &Item, values: &[(&str, &str)]) -> Answer {
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect(),
+        mode: None,
     }
 }
 
@@ -238,6 +241,7 @@ fn skip(i: &Item) -> Answer {
         id: i.id,
         answer: "skip".into(),
         values: BTreeMap::new(),
+        mode: None,
     }
 }
 
@@ -513,6 +517,7 @@ fn v1_signed_once_every_answer_is_a_row_and_a_secret_only_in_the_store() {
             id: restart.id,
             answer: "maybe".into(),
             values: BTreeMap::new(),
+            mode: None,
         }],
         &put,
     )
@@ -1949,4 +1954,89 @@ fn a_whole_plan_sign_asks_only_the_items_still_unanswered() {
     let all = form(&w.db, w.plan).unwrap().unwrap();
     assert!(all.later.is_empty());
     assert!(all.items.iter().all(|i| !i.answer.is_empty()));
+}
+
+const OWNER_STEP_ANSWER: &str = r#"```json
+{"grants": [], "logins": [], "secrets": [],
+"choices": [
+  {"question": "What should it do at step 12?", "owner_step": true,
+   "options": ["Write LIVE-TEST.md as a checklist for me to fill in, and leave step 12 open", "I do step 12 myself; skip it", "Do all of step 12"],
+   "modes": ["leave_open", "skip", "do_it", "nonsense"], "steps": ["12"], "why": "step 12 is a live test only the owner can do"}
+],
+"checks": []}
+```"#;
+
+fn owner_step_form(w: &World) -> (Item, Step) {
+    let s = step(w, "12", "Live test", "Run the live test on the real site.");
+    planner(w, Some(OWNER_STEP_ANSWER));
+    let f = propose(&iv(w), w.plan, &known(w)).unwrap();
+    (item(&f, "choice", "step 12").clone(), s)
+}
+
+/// The judge's proposal says which option means what: the form keeps it as structure, one mode for each option.
+#[test]
+fn an_owner_step_choice_carries_which_option_means_which_way() {
+    let w = world();
+    let (q, _) = owner_step_form(&w);
+    assert_eq!(q.body["owner_step"], json!(true));
+    assert_eq!(q.body["modes"], json!(["leave_open", "skip", "do_it"]));
+    assert!(SYSTEM.contains("owner_step"), "the plan agent is told to mark them");
+}
+
+/// The signed pick of an offered option is recorded as a setting for the step, never only as text a model reads later.
+#[test]
+fn an_offered_option_is_signed_as_the_steps_structured_choice() {
+    let w = world();
+    let (q, s) = owner_step_form(&w);
+    let option = q.body["options"][0].as_str().unwrap().to_string();
+    let (_, put) = store();
+    sign(&w.db, w.plan, &[given(&q, &[("answer", &option)])], &put).unwrap();
+    let o = db::owner_step(&w.db, s.id).unwrap().expect("a recorded choice");
+    assert_eq!(o.mode, db::OwnerMode::LeaveOpen);
+}
+
+#[test]
+fn the_skip_option_sets_the_step_to_skipped_when_signed() {
+    let w = world();
+    let (q, s) = owner_step_form(&w);
+    let option = q.body["options"][1].as_str().unwrap().to_string();
+    let (_, put) = store();
+    sign(&w.db, w.plan, &[given(&q, &[("answer", &option)])], &put).unwrap();
+    assert_eq!(db::owner_step(&w.db, s.id).unwrap().unwrap().mode, db::OwnerMode::Skip);
+    assert_eq!(db::step_get(&w.db, s.id).unwrap().status, Status::Skipped);
+}
+
+#[test]
+fn the_do_it_option_is_recorded_and_the_step_stays_open() {
+    let w = world();
+    let (q, s) = owner_step_form(&w);
+    let option = q.body["options"][2].as_str().unwrap().to_string();
+    let (_, put) = store();
+    sign(&w.db, w.plan, &[given(&q, &[("answer", &option)])], &put).unwrap();
+    assert_eq!(db::owner_step(&w.db, s.id).unwrap().unwrap().mode, db::OwnerMode::DoIt);
+    assert_eq!(db::step_get(&w.db, s.id).unwrap().status, Status::Open);
+}
+
+/// His own words are not matched by code: without a reading of them the form is not signed (asked again), and with the
+/// reader's mode it is.
+#[test]
+fn free_text_is_mapped_by_the_reader_or_the_form_asks_again() {
+    let w = world();
+    let (q, s) = owner_step_form(&w);
+    let (_, put) = store();
+    let words = "prepare the checklist and I'll test it tomorrow";
+    let err = sign(&w.db, w.plan, &[given(&q, &[("answer", words)])], &put).unwrap_err();
+    assert!(err.contains("leaves the step open for you, skips it, or does it"), "{err}");
+    assert!(db::owner_step(&w.db, s.id).unwrap().is_none(), "nothing was written");
+
+    // The reader's question names the three ways and his words; its answer is read, unclear is no mode.
+    let p = mode_prompt(&w.db, w.plan, q.id, words).unwrap();
+    assert!(p.contains("leave_open") && p.contains("skip") && p.contains("do_it") && p.contains(words), "{p}");
+    assert_eq!(mode_take(r#"{"mode": "unclear"}"#), None);
+    assert_eq!(mode_take("who knows"), None);
+    let mode = mode_take(r#"{"mode": "leave_open"}"#).unwrap();
+    let mut a = given(&q, &[("answer", words)]);
+    a.mode = Some(mode.as_str().into());
+    sign(&w.db, w.plan, &[a], &put).unwrap();
+    assert_eq!(db::owner_step(&w.db, s.id).unwrap().unwrap().mode, db::OwnerMode::LeaveOpen);
 }

@@ -35,7 +35,7 @@ pub fn needs_read(db: &Db, plan_id: i64) -> db::Res<bool> {
 }
 
 fn open(s: &Step) -> bool {
-    !s.archived && !matches!(s.status, Status::Done | Status::Dropped)
+    !s.archived && !matches!(s.status, Status::Done | Status::Dropped | Status::Skipped)
 }
 
 fn check_lines(db: &Db, s: &Step) -> db::Res<Vec<String>> {

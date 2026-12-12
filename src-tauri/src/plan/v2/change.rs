@@ -1363,7 +1363,7 @@ pub fn close_stale_lessons(db: &Db, plan_id: i64, run_id: Option<&str>) -> Res<V
     let mut closed = Vec::new();
     let left_to_run = db::steps(db, plan_id)?
         .iter()
-        .any(|s| !(matches!(s.status, Status::Done | Status::Dropped) || s.archived));
+        .any(|s| !(matches!(s.status, Status::Done | Status::Dropped | Status::Skipped) || s.archived));
     if left_to_run {
         return Ok(closed);
     }
@@ -1429,7 +1429,7 @@ pub fn hold(
     let mut paused = Vec::new();
     for id in &touched {
         let s = db::step_get(db, *id)?;
-        if matches!(s.status, Status::Done | Status::Dropped) || s.archived {
+        if matches!(s.status, Status::Done | Status::Dropped | Status::Skipped) || s.archived {
             continue;
         }
         if s.status == Status::Working {
@@ -1627,7 +1627,7 @@ pub fn impacts(db: &Db, c: &PlanChange) -> Res<Vec<String>> {
                 Edit::DropStep { step } => {
                     for s in all.iter().filter(|s| {
                         s.needs.contains(step)
-                            && !matches!(s.status, Status::Done | Status::Dropped)
+                            && !matches!(s.status, Status::Done | Status::Dropped | Status::Skipped)
                             && !s.archived
                     }) {
                         lines.push(format!("Step {} needs step {step}, which this drops: it waits until its Needs change.", s.number));
@@ -1642,7 +1642,7 @@ pub fn impacts(db: &Db, c: &PlanChange) -> Res<Vec<String>> {
         let Some(s) = all.iter().find(|s| s.id == id) else {
             continue;
         };
-        if matches!(s.status, Status::Done | Status::Dropped) || s.archived {
+        if matches!(s.status, Status::Done | Status::Dropped | Status::Skipped) || s.archived {
             continue;
         }
         paused.push(if s.status == Status::Working {

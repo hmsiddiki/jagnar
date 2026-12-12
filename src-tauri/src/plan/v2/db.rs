@@ -52,6 +52,10 @@ pub enum Status {
     Done,
     SetAside,
     Dropped,
+    /// An owner step the owner chose to leave open: its prep is done and passed its checks, and it waits for him.
+    Waiting,
+    /// An owner step the owner chose to do himself: the run never starts it.
+    Skipped,
 }
 
 impl Status {
@@ -62,7 +66,22 @@ impl Status {
             Status::Done => "done",
             Status::SetAside => "set_aside",
             Status::Dropped => "dropped",
+            Status::Waiting => "waiting",
+            Status::Skipped => "skipped",
         }
+    }
+
+    /// Removed from the work for good: dropped by a plan change, or left to the owner (he does it himself).
+    pub fn gone(self) -> bool {
+        matches!(self, Status::Dropped | Status::Skipped)
+    }
+
+    /// Not picked up by a run: gone, set aside, or waiting for the owner.
+    pub fn parked(self) -> bool {
+        matches!(
+            self,
+            Status::Dropped | Status::Skipped | Status::SetAside | Status::Waiting
+        )
     }
 
     pub fn parse(s: &str) -> Status {
@@ -71,6 +90,8 @@ impl Status {
             "done" => Status::Done,
             "set_aside" => Status::SetAside,
             "dropped" => Status::Dropped,
+            "waiting" => Status::Waiting,
+            "skipped" => Status::Skipped,
             _ => Status::Open,
         }
     }
@@ -556,6 +577,92 @@ pub fn step_set_status(db: &Db, id: i64, status: Status) -> Res<()> {
     db.conn().execute(
         "UPDATE v2_steps SET status = ?2, updated_at = ?3 WHERE id = ?1",
         params![id, status.as_str(), now()],
+    )?;
+    Ok(())
+}
+
+/// What the owner chose in the start form for an owner step (a step only he can do).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwnerMode {
+    /// The run may do the prep the owner named; the step then waits for him.
+    LeaveOpen,
+    /// The run never touches the step: he does it himself.
+    Skip,
+    /// The run does the whole step as any other.
+    DoIt,
+}
+
+impl OwnerMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OwnerMode::LeaveOpen => "leave_open",
+            OwnerMode::Skip => "skip",
+            OwnerMode::DoIt => "do_it",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<OwnerMode> {
+        match s.trim() {
+            "leave_open" => Some(OwnerMode::LeaveOpen),
+            "skip" => Some(OwnerMode::Skip),
+            "do_it" => Some(OwnerMode::DoIt),
+            _ => None,
+        }
+    }
+}
+
+/// The owner's structured choice for a step, and what is ready for him once a left-open step finished its prep.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OwnerStep {
+    pub step_id: i64,
+    pub mode: OwnerMode,
+    pub ready: String,
+}
+
+fn owner_step_row(r: &Row) -> rusqlite::Result<OwnerStep> {
+    Ok(OwnerStep {
+        step_id: r.get(0)?,
+        mode: OwnerMode::parse(&r.get::<_, String>(1)?).unwrap_or(OwnerMode::DoIt),
+        ready: r.get(2)?,
+    })
+}
+
+/// Records the owner's choice for a step (a later choice replaces an earlier one; what was ready is forgotten).
+pub fn owner_step_set(db: &Db, step_id: i64, mode: OwnerMode) -> Res<()> {
+    let c = db.conn();
+    let plan_id: i64 = c.query_row("SELECT plan_id FROM v2_steps WHERE id = ?1", [step_id], |r| {
+        r.get(0)
+    })?;
+    c.execute(
+        "INSERT INTO v2_owner_steps (step_id, plan_id, mode, ready, chosen_at) VALUES (?1, ?2, ?3, '', ?4)
+         ON CONFLICT(step_id) DO UPDATE SET mode = ?3, ready = '', chosen_at = ?4",
+        params![step_id, plan_id, mode.as_str(), now()],
+    )?;
+    Ok(())
+}
+
+pub fn owner_step(db: &Db, step_id: i64) -> Res<Option<OwnerStep>> {
+    db.conn()
+        .query_row(
+            "SELECT step_id, mode, ready FROM v2_owner_steps WHERE step_id = ?1",
+            [step_id],
+            owner_step_row,
+        )
+        .optional()
+}
+
+pub fn owner_steps(db: &Db, plan_id: i64) -> Res<Vec<OwnerStep>> {
+    let c = db.conn();
+    let mut q =
+        c.prepare("SELECT step_id, mode, ready FROM v2_owner_steps WHERE plan_id = ?1")?;
+    q.query_map([plan_id], owner_step_row)?.collect()
+}
+
+/// What is ready for the owner on a step that waits for him (the text of the plan file's Waiting line).
+pub fn owner_step_ready(db: &Db, step_id: i64, ready: &str) -> Res<()> {
+    db.conn().execute(
+        "UPDATE v2_owner_steps SET ready = ?2 WHERE step_id = ?1",
+        params![step_id, ready],
     )?;
     Ok(())
 }

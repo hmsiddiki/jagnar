@@ -290,7 +290,7 @@ pub fn copy_fact(db: &Db, plan_id: i64, note: &str) -> Res<()> {
 pub fn every_step_done(db: &Db, plan_id: i64) -> Res<bool> {
     Ok(db::steps(db, plan_id)?
         .iter()
-        .all(|s| s.archived || matches!(s.status, Status::Done | Status::Dropped)))
+        .all(|s| s.archived || matches!(s.status, Status::Done | Status::Dropped | Status::Skipped)))
 }
 
 /// The run's caller ends a copy-first run with this: with every step done the copy's work is applied to the project

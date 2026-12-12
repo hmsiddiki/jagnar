@@ -58,7 +58,7 @@ pub struct CheckLine {
 pub struct StepReport {
     pub step: String,
     pub title: String,
-    /// open / working / done / set_aside
+    /// open / working / done / set_aside / waiting / skipped
     pub status: String,
     /// Done in the run the report is about (false: done in an earlier run, or not done).
     pub done_here: bool,
@@ -194,6 +194,9 @@ pub struct Report {
     pub message: String,
     pub steps: Vec<StepReport>,
     pub set_aside: Vec<Item>,
+    /// Steps that wait for the owner: he chose to leave them open (what is ready for him), or to do them himself.
+    #[serde(default)]
+    pub for_owner: Vec<Item>,
     /// Steps not done and not set aside, with why.
     pub left: Vec<Item>,
     pub not_verified: Vec<Item>,
@@ -603,6 +606,7 @@ pub fn assemble(
     // the open question it waits for.
     let open = db::blockers_open(db, plan_id)?;
     let mut set_aside = Vec::new();
+    let mut for_owner = Vec::new();
     let mut left = Vec::new();
     for s in &shown {
         match s.status {
@@ -625,6 +629,21 @@ pub fn assemble(
                     text: why,
                 });
             }
+            Status::Waiting => {
+                let ready = db::owner_step(db, s.id)?.map(|o| o.ready).unwrap_or_default();
+                for_owner.push(Item {
+                    step: s.number.clone(),
+                    text: if ready.trim().is_empty() {
+                        "waits for you: the step is yours to do".into()
+                    } else {
+                        format!("waits for you: {}", ready.trim())
+                    },
+                });
+            }
+            Status::Skipped => for_owner.push(Item {
+                step: s.number.clone(),
+                text: "you chose to do this one yourself; the run did not touch it".into(),
+            }),
             Status::Open | Status::Working => {
                 let why = end_line
                     .and_then(|e| {
@@ -737,7 +756,7 @@ pub fn assemble(
         not_verified: &not_verified,
         eyes: &eyes,
         findings: &findings,
-        left: set_aside.len() + left.len() > 0,
+        left: set_aside.len() + for_owner.len() + left.len() > 0,
         whole_tests: start.iter().any(|s| s.kind == "tests"),
     };
     let risk = judge(&changed, &facts);
@@ -770,6 +789,7 @@ pub fn assemble(
         ended,
         steps: out_steps,
         set_aside,
+        for_owner,
         left,
         not_verified,
         unchecked_extra,
@@ -1121,6 +1141,7 @@ pub fn pr_text(r: &Report) -> (String, String, String) {
         ));
     }
     list("Set aside", &r.set_aside, &mut body);
+    list("Waiting for you", &r.for_owner, &mut body);
     list("Not proved", &r.not_verified, &mut body);
     list("Unchecked extra claims", &r.unchecked_extra, &mut body);
     list("For a person to check", &r.eyes, &mut body);

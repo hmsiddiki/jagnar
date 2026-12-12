@@ -40,6 +40,8 @@ use std::time::Duration;
 /// The setting that sends plan runs to runner v2 (on by default since PLAN-RUNNER-V2 step 33; false sends them to
 /// the v1 runner, kept one release behind this setting).
 /// The run waits for the plan's judge (step 52b).
+/// The timeline line when an owner step finished its prep and waits for the owner.
+pub const WAITING_EVENT: &str = "step_waits_for_owner";
 pub const JUDGE_WAIT_EVENT: &str = "judge_wait";
 /// The plan's judge answers again after a wait.
 pub const JUDGE_BACK_EVENT: &str = "judge_back";
@@ -252,6 +254,8 @@ pub struct Verdict {
 pub(super) enum Worked {
     Done,
     SetAside,
+    /// An owner step he chose to leave open finished its prep and waits for him.
+    Waiting,
     Stopped,
     /// The owner paused the run in this step (mid-step or while it waited); its session is kept for Resume.
     Paused,
@@ -407,7 +411,7 @@ pub(super) fn waits_for_subs(step: &Step, all: &[Step]) -> bool {
         .collect();
     if !subs
         .iter()
-        .any(|c| !finished(c) && c.status != Status::Dropped)
+        .any(|c| !finished(c) && !c.status.gone())
     {
         return false;
     }
@@ -427,7 +431,7 @@ pub(super) fn waits_for_subs(step: &Step, all: &[Step]) -> bool {
     }
     !subs
         .iter()
-        .any(|c| !finished(c) && c.status != Status::Dropped && reach.contains(&c.number.as_str()))
+        .any(|c| !finished(c) && !c.status.gone() && reach.contains(&c.number.as_str()))
 }
 
 /// Why a step cannot run yet (a step it needs is not done), or None.
@@ -435,6 +439,16 @@ fn unmet(step: &Step, all: &[Step]) -> Option<String> {
     for n in &step.needs {
         match all.iter().find(|s| s.number == *n) {
             None => return Some(format!("needs step {n}, which is not in this plan")),
+            Some(s) if s.status == Status::Waiting && !finished(s) => {
+                return Some(format!(
+                    "needs step {n}, which waits for the owner to do his part"
+                ));
+            }
+            Some(s) if s.status == Status::Skipped && !finished(s) => {
+                return Some(format!(
+                    "needs step {n}, which the owner chose to do himself"
+                ));
+            }
             Some(s) if !finished(s) => {
                 return Some(format!("needs step {n}, which is not done yet"));
             }
@@ -664,6 +678,10 @@ impl<'a> Runner<'a> {
         }
         db::run_start(&self.db, self.plan_id, &self.cfg.run_id)?;
         db::plan_set_status(&self.db, self.plan_id, "running")?;
+        // The owner's start-form choices for owner steps are settings the code applies, not words a model remembers.
+        if !super::ownerstep::apply_choices(&self.db, self.plan_id)?.is_empty() {
+            self.write_view()?;
+        }
         self.line(
             None,
             "run_started",
@@ -704,7 +722,7 @@ impl<'a> Runner<'a> {
                 let Some(step) = all.iter().find(|s| s.id == id).cloned() else {
                     continue;
                 };
-                if finished(&step) || matches!(step.status, Status::Dropped | Status::SetAside) {
+                if finished(&step) || step.status.parked() {
                     continue;
                 }
                 // Outside the steps the owner chose for this run: left as it is, for a later run (F30).
@@ -745,7 +763,7 @@ impl<'a> Runner<'a> {
                 if !subs.is_empty()
                     && subs
                         .iter()
-                        .all(|c| finished(c) || c.status == Status::Dropped)
+                        .all(|c| finished(c) || c.status.gone())
                     && self.parent_done(&step)?
                 {
                     moved = true;
@@ -792,7 +810,7 @@ impl<'a> Runner<'a> {
                         ));
                         break 'passes;
                     }
-                    Worked::Done | Worked::SetAside | Worked::Held => {
+                    Worked::Done | Worked::SetAside | Worked::Waiting | Worked::Held => {
                         if let Some(e) = self.pause_after(&step, matches!(worked, Worked::Done))? {
                             ended = Some(e);
                             break 'passes;
@@ -818,7 +836,11 @@ impl<'a> Runner<'a> {
         // Open steps outside the owner's chosen steps are left for a later run: they wait for nothing here (F30).
         let mut left_out: Vec<String> = Vec::new();
         for s in &all {
-            if finished(s) || matches!(s.status, Status::Dropped | Status::SetAside) {
+            if s.status == Status::Waiting && self.cfg.covers(s, &all) {
+                self.report.waiting.push((s.number.clone(), self.waiting_words(s)?));
+                continue;
+            }
+            if finished(s) || s.status.parked() {
                 continue;
             }
             if !self.cfg.covers(s, &all) {
@@ -848,7 +870,7 @@ impl<'a> Runner<'a> {
             None if self.report.waiting.is_empty()
                 && all
                     .iter()
-                    .all(|s| finished(s) || s.status == Status::Dropped) =>
+                    .all(|s| finished(s) || s.status.gone()) =>
             {
                 "finished"
             }
@@ -1522,7 +1544,7 @@ impl<'a> Runner<'a> {
         if done && self.cfg.pause == Some(PauseMode::Step) {
             let left = db::steps(&self.db, self.plan_id)?
                 .iter()
-                .any(|s| !finished(s) && !matches!(s.status, Status::Dropped | Status::SetAside));
+                .any(|s| !finished(s) && !s.status.parked());
             if left {
                 return Ok(Some((
                     "stopped",
@@ -1639,6 +1661,52 @@ impl<'a> Runner<'a> {
             self.line(Some(step.id), "inbox_failed", &e, json!({}))?;
         }
         Ok(())
+    }
+
+    /// A short line for what is ready for the owner: the step's own summary of its prep, else the judge's line, else the
+    /// first piece of evidence, else a plain default. One line, no brackets (the plan file puts it in brackets).
+    fn ready_words(&self, step: &Step, v: &Verdict) -> String {
+        let summary = claims::ready_of(&self.db, &self.cfg.run_id, step.id)
+            .ok()
+            .flatten()
+            .map(|(s, _)| s)
+            .filter(|s| !s.trim().is_empty());
+        let raw = summary
+            .or_else(|| v.left_open.clone())
+            .or_else(|| v.evidence.first().cloned())
+            .unwrap_or_else(|| format!("the prep for step {} is done", step.number));
+        let line = raw.lines().next().unwrap_or_default().replace(['(', ')'], "");
+        let line = line.trim();
+        let cut: String = line.chars().take(160).collect();
+        if cut.is_empty() {
+            format!("the prep for step {} is done", step.number)
+        } else {
+            cut
+        }
+    }
+
+    /// The words for a step that waits for the owner: what is ready for him.
+    fn waiting_words(&self, step: &Step) -> Res<String> {
+        let ready = db::owner_step(&self.db, step.id)?.map(|o| o.ready).unwrap_or_default();
+        Ok(if ready.trim().is_empty() {
+            "waits for you: the step is yours to do".to_string()
+        } else {
+            format!("waits for you: {}", ready.trim())
+        })
+    }
+
+    /// An owner step the owner chose to leave open finished its prep and passed its checks: the code (not the judge)
+    /// puts it in the waiting-for-owner state; the work stays, the plan file says what is ready.
+    fn wait_for_owner(&mut self, step: &Step, ready: &str) -> Res<()> {
+        db::step_set_status(&self.db, step.id, Status::Waiting)?;
+        db::owner_step_ready(&self.db, step.id, ready)?;
+        self.line(
+            Some(step.id),
+            WAITING_EVENT,
+            &format!("step {}: waits for you: {ready}", step.number),
+            json!({"ready": ready}),
+        )?;
+        self.write_view()
     }
 
     fn set_aside(&mut self, step: &Step, why: &str) -> Res<()> {
@@ -2532,10 +2600,21 @@ impl<'a> Runner<'a> {
             let checks_after = self.checks_passing(step)?;
             if v.ok {
                 db::attempt_finish(&self.db, attempt.id, "done", checks_after, "", cost)?;
-                if let Some(line) = &v.left_open {
-                    // The owner chose to leave this step open: its work stays, the step waits for him.
-                    self.set_aside(step, line)?;
-                    return Ok(Worked::SetAside);
+                // The owner's structured choice for this step always wins over the judge's verdict.
+                match db::owner_step(&self.db, step.id)?.map(|o| o.mode) {
+                    Some(db::OwnerMode::LeaveOpen) => {
+                        let ready = self.ready_words(step, &v);
+                        self.wait_for_owner(step, &ready)?;
+                        return Ok(Worked::Waiting);
+                    }
+                    Some(db::OwnerMode::DoIt) => {}
+                    // No structured choice (an older plan): the judge's verdict is the fallback.
+                    _ => {
+                        if let Some(line) = &v.left_open {
+                            self.set_aside(step, line)?;
+                            return Ok(Worked::SetAside);
+                        }
+                    }
                 }
                 self.mark_done(step, &v.evidence)?;
                 return Ok(Worked::Done);

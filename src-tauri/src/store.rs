@@ -905,6 +905,22 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         repair_prose_checks(conn)?;
         conn.execute_batch("PRAGMA user_version = 36;")?;
     }
+    if version < 37 {
+        // The owner's structured choice for an owner step, made in the start form: leave_open / skip / do_it, with what
+        // is ready for him once a left-open step has finished its prep.
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE IF NOT EXISTS v2_owner_steps (
+                 step_id INTEGER PRIMARY KEY REFERENCES v2_steps(id) ON DELETE CASCADE,
+                 plan_id INTEGER NOT NULL REFERENCES v2_plans(id) ON DELETE CASCADE,
+                 mode TEXT NOT NULL,
+                 ready TEXT NOT NULL DEFAULT '',
+                 chosen_at INTEGER NOT NULL DEFAULT 0
+             );
+             PRAGMA user_version = 37;
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -976,7 +992,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 36);
+        assert_eq!(version, 37);
         migrate(&conn).unwrap();
         let tables: i64 = conn
             .query_row(
@@ -1011,7 +1027,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 36);
+        assert_eq!(version, 37);
         let row: (String, f64, String, i64, i64, i64, f64, i64) = conn
             .query_row(
                 "SELECT approach, cost, outcome, input_tokens, output_tokens, cache_read_tokens, seconds, start_tokens

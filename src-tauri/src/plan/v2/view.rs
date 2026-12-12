@@ -10,9 +10,14 @@ use crate::store::Db;
 use serde_json::json;
 use std::path::Path;
 
+/// The line under an owner step that waits for the owner (the part before " (what is ready)").
+pub const WAITING_LINE: &str = "Waiting: owner";
+/// The line under an owner step the owner chose to do himself.
+pub const SKIPPED_LINE: &str = "Skipped: owner chose to do this himself";
+
 fn mark(s: Status) -> char {
     match s {
-        Status::Open => ' ',
+        Status::Open | Status::Waiting | Status::Skipped => ' ',
         Status::Working => '-',
         Status::Done | Status::Dropped => 'x',
         Status::SetAside => '!',
@@ -114,6 +119,18 @@ fn render_step(db: &Db, s: &Step, out: &mut Vec<String>) -> db::Res<()> {
     for d in s.done_note.lines().filter(|l| !l.trim().is_empty()) {
         out.push(format!("  - {d}"));
     }
+    match s.status {
+        Status::Waiting => {
+            let ready = db::owner_step(db, s.id)?.map(|o| o.ready).unwrap_or_default();
+            out.push(if ready.trim().is_empty() {
+                format!("  - {WAITING_LINE}")
+            } else {
+                format!("  - {WAITING_LINE} ({})", ready.trim())
+            });
+        }
+        Status::Skipped => out.push(format!("  - {SKIPPED_LINE}")),
+        _ => {}
+    }
     Ok(())
 }
 
@@ -214,12 +231,22 @@ pub fn render(db: &Db, plan_id: i64) -> db::Res<String> {
 /// Writes the view to `path`. A file changed from outside since the runner last wrote it is not read: the timeline
 /// notes it once (per change) and the view replaces it. Returns true when the file was written.
 pub fn write(db: &Db, plan_id: i64, path: &Path, run_id: Option<&str>) -> db::Res<bool> {
-    let plan = db::plan_get(db, plan_id)?;
-    let text = render(db, plan_id)?;
+    let mut plan = db::plan_get(db, plan_id)?;
     let current = std::fs::read_to_string(path).ok();
+    // The one outside edit that is read: the owner ticking `[x]` on a step that waits for him means he did it.
+    let mut ticked = false;
+    if let Some(cur) = &current
+        && !plan.md_hash.is_empty()
+        && text_hash(cur) != plan.md_hash
+        && !super::ownerstep::read_ticks(db, plan_id, cur)?.is_empty()
+    {
+        ticked = true;
+        plan = db::plan_get(db, plan_id)?;
+    }
+    let text = render(db, plan_id)?;
     if let Some(cur) = &current {
         let h = text_hash(cur);
-        if !plan.md_hash.is_empty() && h != plan.md_hash && h != text_hash(&text) {
+        if !ticked && !plan.md_hash.is_empty() && h != plan.md_hash && h != text_hash(&text) {
             let said = db::timeline(db, plan_id, 0)?
                 .iter()
                 .any(|e| e.event == "outside_edit" && e.data["hash"] == json!(h));
@@ -381,5 +408,22 @@ mod tests {
             .count();
         assert_eq!(notes, 1, "the same outside edit is said once");
         assert_eq!(db::steps(&db, p.id).unwrap().last().unwrap().title, "Last");
+    }
+
+    /// The two owner-step lines the view writes are read back as the step's state, and the view is the same text.
+    #[test]
+    fn waiting_and_skipped_owner_steps_survive_view_then_import() {
+        let text = "# P\n\n## A. Work\n\n- [ ] **1. Live test**\n  - Waiting: owner (LIVE-TEST.md written)\n- [ ] **2. Sign off**\n  - Skipped: owner chose to do this himself\n- [ ] **3. After**\n  - Needs: 1\n";
+        let db = Db::open_in_memory().unwrap();
+        let p = import_v1(&db, "proj", "PLAN.md", text, None).unwrap();
+        let steps = db::steps(&db, p.id).unwrap();
+        assert_eq!(steps[0].status, Status::Waiting);
+        assert_eq!(steps[1].status, Status::Skipped);
+        assert_eq!(steps[2].status, Status::Open);
+        assert!(steps[0].details.is_empty() && steps[1].details.is_empty(), "{steps:?}");
+        let o = db::owner_step(&db, steps[0].id).unwrap().unwrap();
+        assert_eq!((o.mode, o.ready.as_str()), (db::OwnerMode::LeaveOpen, "LIVE-TEST.md written"));
+        assert_eq!(db::owner_step(&db, steps[1].id).unwrap().unwrap().mode, db::OwnerMode::Skip);
+        assert_eq!(render(&db, p.id).unwrap(), text);
     }
 }

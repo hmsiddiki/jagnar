@@ -525,6 +525,18 @@ fn attempt(
                     .to_string(),
             )
         }
+        Worked::Waiting => {
+            let how = format!(
+                "step {n}'s prep was done in its chat and the runner's check passed; the step waits for the owner"
+            );
+            if open {
+                blockers::worked_in_chat(&r.db, &EnvInbox(r.env), b.id, Some(&r.cfg.run_id), &how)?;
+            }
+            (
+                "done",
+                format!("Step {n}'s prep is done: the runner checked it. The step waits for you."),
+            )
+        }
         Worked::SetAside => {
             let why = r
                 .report()

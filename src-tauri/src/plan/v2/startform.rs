@@ -71,7 +71,8 @@ restart, a database they change, a program outside the project they run), each a
 secrets the steps cannot run without (a secret is only a credential, token or key, never a plain choice); choices, \
 each a plain question only the owner can settle that is not secret (which currency sign to print, which date format, \
 which name to use), with the options when there are a few; and one real check for each step listed as having no check the runner can run. \
-Not a grant (always allowed): reading anything, writing inside the project, the project's own tests, builds and \
+For a step only the owner can do, propose exactly one choice with owner_step true, the step in steps, and the three \
+ways as options (leave it open after the run's prep, skip it, do it) with their modes. Not a grant (always allowed): reading anything, writing inside the project, the project's own tests, builds and \
 scripts, read-only checks to hosts the plan names, starting a test server inside the project on a free port \
 and stopping it, stopping any process the run started itself (the run works on its own copy of the project and \
 database and stops the servers a step leaves running). Never propose anything about servers the run starts or \
@@ -86,7 +87,11 @@ database | repo | container | process | package | program\", \"target\": \"<the 
 signs in>\", \"what\": \"<what it is, in plain words>\", \"steps\": [\"<step number>\"], \"why\": \"...\", \"found_in\": \"<the project file that already holds it, or empty>\"}], \"secrets\": \
 [{\"name\": \"<ENV_NAME>\", \"what\": \"<what it is, in plain words>\", \"example\": \"<an example, never a real value>\", \
 \"steps\": [\"<step number>\"], \"why\": \"...\", \"found_in\": \"<the project file that already holds it, or empty>\"}], \"choices\": [{\"question\": \"<the plain \
-question for the owner>\", \"options\": [\"<an offered answer>\"], \"steps\": [\"<step number>\"], \"why\": \"...\"}], \
+question for the owner>\", \"options\": [\"<an offered answer>\"], \"steps\": [\"<step number>\"], \"why\": \"...\", \
+\"owner_step\": <true only for a step that only the owner can do (a live test, an account, a signature)>, \"modes\": [\"<for \
+an owner_step choice, one for each option, what that option means: leave_open (the run does the prep the owner \
+named, then the step waits for him), skip (the run does not touch the step) or do_it (the run does the whole step); \
+empty for an option that is none of these>\"]}], \
 \"checks\": [{\"step\": \"<step number>\", \"check\": \"<one Done when \
 line: a command in backticks (a test command with at least <n> tests), GET <url> contains \\\"<text>\\\", or file \
 `<path>` exists>\", \"why\": \"...\"}]}, with empty lists when nothing is needed.";
@@ -235,6 +240,10 @@ pub struct ChatLine {
 pub struct Answer {
     pub id: i64,
     pub answer: String,
+    /// An owner-step choice's meaning for the run (leave_open / skip / do_it), when the window already has it: from the
+    /// option picked, or from the reader of the owner's own words (`mode_prompt`, `mode_take`).
+    #[serde(default)]
+    pub mode: Option<String>,
     #[serde(default)]
     pub values: BTreeMap<String, String>,
 }
@@ -245,7 +254,7 @@ pub struct Answer {
 fn open_steps(db: &Db, plan_id: i64) -> Res<Vec<Step>> {
     Ok(db::steps(db, plan_id)?
         .into_iter()
-        .filter(|s| !s.archived && !matches!(s.status, Status::Done | Status::Dropped))
+        .filter(|s| !s.archived && !matches!(s.status, Status::Done | Status::Dropped | Status::Skipped))
         .collect())
 }
 
@@ -1068,13 +1077,31 @@ fn proposals(t: &mut Taking, raw: &Value) -> Result<(), String> {
         };
         let first = steps.first().cloned().unwrap_or_default();
         let step_id = t.step(&first).map(|s| s.id);
-        let body = json!({
+        let options = list(q, "options");
+        // An owner step's options each carry what they mean for the run (leave_open / skip / do_it, else empty): the
+        // signed choice is read from this, never from the words.
+        let owner_step = q["owner_step"].as_bool().unwrap_or(false)
+            || q["owner_step"].as_str().is_some_and(|v| v.eq_ignore_ascii_case("true"));
+        let modes: Vec<String> = (0..options.len())
+            .map(|n| {
+                list(q, "modes")
+                    .get(n)
+                    .filter(|m| db::OwnerMode::parse(m).is_some())
+                    .cloned()
+                    .unwrap_or_default()
+            })
+            .collect();
+        let mut body = json!({
             "key": format!("choice:{}", question.to_lowercase()),
             "words": question,
-            "options": list(q, "options"),
+            "options": options,
             "steps": steps,
             "names": [],
         });
+        if owner_step {
+            body["owner_step"] = json!(true);
+            body["modes"] = json!(modes);
+        }
         add(
             &mut t.out,
             New {
@@ -1189,7 +1216,8 @@ and your reply asks again, plainly. Answer with JSON only: {\"reply\": \"<what y
 \"id\": <item id>}, {\"op\": \"add\", \"item\": \"grant | login | secret | choice | check\", ...the fields the start form's \
 proposal of that kind has (a grant: step, kind, target, host, action, why; a login: name, site, what, steps, why, \
 found_in; a secret (a credential, token or key only): name, what, example, steps, why, found_in; a choice (a plain \
-question for the owner that is not secret): question, options, steps, why; a check: step, check, why, where check is one Done \
+question for the owner that is not secret): question, options, steps, why, and for a step only the owner can do owner_step \
+true with modes (leave_open | skip | do_it for each option); a check: step, check, why, where check is one Done \
 when line: a command in backticks (a test command with at least <n> tests), GET <url> contains \\\"<text>\\\", or file \
 `<path>` exists)}, {\"op\": \"answers\", \
 \"id\": <item id>, \"pick\": \"<the answer the form picks for the owner: yes | no for a grant or check, given | skip | \
@@ -1810,6 +1838,79 @@ pub fn chat(iv: &Interviewer, plan_id: i64, known: &Known, said: &str) -> Result
 // --- signing ---------------------------------------------------------------------------------------------------------
 
 /// The text the owner gave for a choice (trimmed), when he gave one.
+/// Whether the item is a choice about an owner step: its options carry what each means for the run.
+fn is_owner_step(i: &Item) -> bool {
+    i.kind == "choice" && i.body["owner_step"].as_bool() == Some(true)
+}
+
+/// The steps an owner-step choice is about, as rows.
+fn owner_step_rows(db: &Db, plan_id: i64, i: &Item) -> Res<Vec<Step>> {
+    let all = db::steps(db, plan_id)?;
+    let mut numbers: Vec<String> = i.steps.clone();
+    if numbers.is_empty() && !i.step.is_empty() {
+        numbers.push(i.step.clone());
+    }
+    Ok(all
+        .into_iter()
+        .filter(|s| !s.archived && numbers.contains(&s.number))
+        .collect())
+}
+
+/// What the owner's answer to an owner-step choice means for the run, from structure only: the mode the window
+/// already read (the option picked, or the reader of his own words), else the mode of the offered option his answer
+/// is. Words that match none are not guessed at here: they go to the reader (`mode_prompt`) or are asked again.
+fn owner_mode_of(i: &Item, a: &Option<&Answer>) -> Option<db::OwnerMode> {
+    if let Some(m) = a
+        .and_then(|a| a.mode.as_deref())
+        .and_then(db::OwnerMode::parse)
+    {
+        return Some(m);
+    }
+    let said = chosen_answer(a)?.to_lowercase();
+    let options: Vec<String> = list(&i.body, "options");
+    let modes: Vec<String> = list(&i.body, "modes");
+    let at = options.iter().position(|o| o.trim().to_lowercase() == said)?;
+    modes.get(at).and_then(|m| db::OwnerMode::parse(m))
+}
+
+/// The question for the reader of an owner's own words on an owner-step choice: which of the three ways does he mean?
+/// The window asks the model with it and takes the answer with `mode_take`; nothing is matched by words in code.
+pub fn mode_prompt(db: &Db, plan_id: i64, item_id: i64, said: &str) -> Result<String, String> {
+    let all = items(db, plan_id).map_err(e)?;
+    let i = all
+        .iter()
+        .find(|i| i.id == item_id && is_owner_step(i))
+        .ok_or_else(|| "That is no choice about a step only the owner can do.".to_string())?;
+    let options: Vec<String> = list(&i.body, "options");
+    let modes: Vec<String> = list(&i.body, "modes");
+    let shown: Vec<String> = options
+        .iter()
+        .enumerate()
+        .map(|(n, o)| match modes.get(n).filter(|m| !m.is_empty()) {
+            Some(m) => format!("- \"{o}\" means {m}"),
+            None => format!("- \"{o}\""),
+        })
+        .collect();
+    Ok(format!(
+        "The owner answered a question in a plan's start form about a step only he can do. Read his words by their \
+meaning, in any language, and say which of three ways he means for the run:\n\
+- leave_open: the run may do the prep work the question names, then the step waits for him to do his part;\n\
+- skip: the run does not touch the step, he does it himself;\n\
+- do_it: the run does the whole step like any other.\n\
+Never guess: when his words do not say which, answer unclear.\n\nQUESTION: {}\nSTEPS: {}\nOFFERED ANSWERS\n{}\n\
+HIS WORDS: {said}\n\nAnswer with JSON only: {{\"mode\": \"leave_open | skip | do_it | unclear\"}}",
+        i.words,
+        i.steps.join(", "),
+        shown.join("\n")
+    ))
+}
+
+/// The reader's answer: the mode, or None when it is unclear (the window then asks the owner again).
+pub fn mode_take(answer: &str) -> Option<db::OwnerMode> {
+    let v = crate::plan::js::json_in(answer)?;
+    db::OwnerMode::parse(v["mode"].as_str()?)
+}
+
 fn chosen_answer(a: &Option<&Answer>) -> Option<String> {
     a.and_then(|a| a.values.get("answer"))
         .map(|v| v.trim().to_string())
@@ -1911,6 +2012,14 @@ pub fn sign_scoped(
                 continue;
             }
         }
+        // An owner step's answer must mean one of the three ways, as a recorded setting: never asked of a model later.
+        if given == "given" && is_owner_step(i) && owner_mode_of(i, &a).is_none() {
+            problems.push(format!(
+                "\"{}\": say whether the run leaves the step open for you, skips it, or does it",
+                i.words
+            ));
+            continue;
+        }
         chosen.push((i, given, a));
     }
     if !problems.is_empty() {
@@ -1988,16 +2097,34 @@ pub fn sign_scoped(
                 let answer = chosen_answer(a).unwrap_or_default();
                 let mut body = i.body.clone();
                 body["answered"] = json!(answer);
+                let mode = if is_owner_step(i) {
+                    owner_mode_of(i, a)
+                } else {
+                    None
+                };
+                if let Some(m) = mode {
+                    body["answered_mode"] = json!(m.as_str());
+                    for step in owner_step_rows(db, plan_id, i).map_err(e)? {
+                        db::owner_step_set(db, step.id, m).map_err(e)?;
+                    }
+                }
                 update(db, i.id, &body, &i.why)?;
                 db::fact_add(
                     db,
                     plan_id,
                     i.step_id,
                     super::runjudge::OWNER_FACT,
-                    &format!(
-                        "The owner answered in the start form: {}: {answer}",
-                        i.words
-                    ),
+                    &match mode {
+                        Some(m) => format!(
+                            "The owner answered in the start form: {}: {answer} (the run applies this as: {})",
+                            i.words,
+                            m.as_str()
+                        ),
+                        None => format!(
+                            "The owner answered in the start form: {}: {answer}",
+                            i.words
+                        ),
+                    },
                     "",
                 )
                 .map_err(e)?;
@@ -2033,6 +2160,8 @@ pub fn sign_scoped(
             )
             .map_err(e)?;
     }
+    // The owner's choices for owner steps are applied by code now (a step he does himself is never started).
+    super::ownerstep::apply_choices(db, plan_id).map_err(e)?;
     // What the owner said in the form's chat is his final word for the whole plan: every step reads it, and the plan's
     // judge answers a step's question from it instead of asking him again (Mac 2026-12-10, "Invoice totals": he gave
     // the currency sign in the chat and was asked for it again in the Inbox).
