@@ -847,6 +847,10 @@ pub fn sql_action(sql: &str) -> Action {
 
 impl Parser {
     fn op(&mut self, mut o: Op) {
+        // The null device (`/dev/null`, `nul`) is nowhere: no read, write or delete of it is a file.
+        if o.kind == Kind::Path && o.host.is_none() && is_null_device(&o.target) {
+            return;
+        }
         if o.kind == Kind::Path
             && o.host.is_none()
             && let Some(c) = &self.cwd
@@ -2709,6 +2713,15 @@ fn skip_opts<'a>(args: &'a [String], with_value: &[&str]) -> &'a [String] {
     &args[i.min(args.len())..]
 }
 
+/// `/dev/null`, `NUL` and `nul` (Git Bash maps the first onto the second; neither is a file).
+pub fn is_null_device(t: &str) -> bool {
+    let t = t
+        .trim()
+        .trim_end_matches([')', ';', '&', '|', '`'])
+        .trim_matches(['"', '\'']);
+    t == "/dev/null" || t.eq_ignore_ascii_case("nul")
+}
+
 pub fn is_local_host(h: &str) -> bool {
     matches!(h, "localhost" | "127.0.0.1" | "::1" | "0.0.0.0")
         || h.ends_with(".localhost")
@@ -3491,6 +3504,41 @@ mod tests {
         );
         let p = parse("ls &> out.txt");
         assert!(p.ops.contains(&Op::new(Path, "out.txt", Write)));
+    }
+
+    /// Seen live on Windows (2026-12-12): `/dev/null` (and `nul`) in any redirect form is no file write.
+    #[test]
+    fn the_null_device_is_never_a_file_write() {
+        for c in [
+            "ls > /dev/null",
+            "ls >/dev/null 2>&1",
+            "ls 2>/dev/null",
+            "ls &>/dev/null",
+            "ls >> /dev/null",
+            "ls 2>>/dev/null",
+            "ls >| /dev/null",
+            "ls > nul",
+            "ls 2> NUL",
+            "ls >/dev/null 2>&1 &",
+            "cd /e/x && (ls >/dev/null)",
+            "echo hi | tee /dev/null",
+            "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8765/",
+            "curl -s -o nul http://127.0.0.1:8765/",
+            "wget -q -O /dev/null http://127.0.0.1:8765/",
+            "cp a /dev/null",
+            "cat a > /dev/null && echo ok",
+            "netstat -ano | grep LISTEN > /dev/null 2>&1 || echo none",
+            "php -l a.php >/dev/null",
+        ] {
+            let p = parse(c);
+            assert!(
+                !p.ops.iter().any(|o| o.kind == Path
+                    && o.action == Write
+                    && (o.target.contains("dev/null") || o.target.eq_ignore_ascii_case("nul"))),
+                "{c}: {:?}",
+                p.ops
+            );
+        }
     }
 
     /// Found in the Mac live proof (step 31): macOS sed's in-place suffix (`-i ''`, `-i .bak`) was read as a file to
