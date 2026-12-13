@@ -81,7 +81,17 @@ class AgentStore {
   items = $state<Item[]>([]);
   errors = $state<string[]>([]);
   providerId = $state(settings.value.agent);
-  model = $state(settings.agent(settings.value.agent).model);
+  #model = $state(settings.agent(settings.value.agent).model);
+  /** Whether the model was chosen (the picker, a session's own, a plan step's) rather than taken from the settings. */
+  #modelPicked = false;
+  get model(): string {
+    return this.#model;
+  }
+  /** Set from outside, a model is a choice: the settings default no longer moves it. */
+  set model(id: string) {
+    this.#model = id;
+    this.#modelPicked = true;
+  }
   mode = $state(settings.agent(settings.value.agent).mode);
   effort = $state(settings.agent(settings.value.agent).effort);
   busy = $state(false);
@@ -573,7 +583,8 @@ ${text}`
     const providerId = settings.value.agent;
     this.providerId = providerId;
     const a = settings.agent(providerId);
-    this.model = a.model;
+    this.#model = a.model;
+    this.#modelPicked = false;
     this.mode = a.mode;
     this.effort = a.effort;
   }
@@ -638,6 +649,12 @@ ${text}`
   /** Whether the pickers now act on a running plan step. */
   get onPlanStep(): boolean {
     return !!this.planSessionId && this.planSessionId === this.selectedId;
+  }
+
+  /** The settings default model of the chat's own agent changed: a new chat whose model was not chosen takes it. */
+  followDefaultModel(providerId: string, model: string): void {
+    if (this.#modelPicked || this.selectedId !== null || this.providerId !== providerId) return;
+    this.#model = model;
   }
 
   /** The model picker: on a running plan step it changes that step now (and the plan's Model line). */
@@ -1005,7 +1022,8 @@ ${text}`
     this.items = [];
     this.errors = [];
     this.providerId = paidId;
-    this.model = a.model;
+    this.#model = a.model;
+    this.#modelPicked = false;
     this.mode = a.mode;
     this.effort = a.effort;
     return this.send(projectId, prompt);
@@ -1026,7 +1044,8 @@ ${text}`
     this.items = [];
     this.errors = [];
     this.providerId = "jagnar";
-    this.model = a.model;
+    this.#model = a.model;
+    this.#modelPicked = false;
     this.mode = a.mode;
     this.effort = a.effort;
     return this.send(projectId, prompt);
@@ -1224,6 +1243,15 @@ ${text}`
 }
 
 export const agent = new AgentStore();
+
+// A chat whose model nobody chose follows the settings default when it changes elsewhere (another window on the same
+// master, a command): its own copy would else keep the old default until the chat is opened again.
+$effect.root(() => {
+  $effect(() => {
+    const model = settings.agent(settings.value.agent).model;
+    untrack(() => agent.followDefaultModel(settings.value.agent, model));
+  });
+});
 
 // ce1: "the connection ... ended" in the chat goes once a call gets through again (the link is back).
 onCallOk(() => {
