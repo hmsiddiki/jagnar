@@ -1816,6 +1816,91 @@ fn a_choice_left_to_the_steps_signs_without_an_answer() {
     assert!(db::facts(&w.db, w.plan).unwrap().is_empty());
 }
 
+const SORTED_ANSWER: &str = r#"```json
+{"grants": [], "logins": [], "secrets": [],
+"choices": [
+  {"question": "Which currency sign do the totals print?", "options": ["$", "৳"], "steps": ["2"], "why": "step 2 prints the totals", "left_to_steps": true, "default": "$"},
+  {"question": "Which test account sends the real mail?", "steps": ["2"], "why": "it sends to real people", "left_to_steps": false},
+  {"question": "Which links file?", "steps": ["2"], "why": "x", "left_to_steps": true}
+],
+"checks": []}
+```"#;
+
+/// Bank F47: an easy-to-change detail is left to the steps with a default; a real question (no flag, or a flag with no
+/// default) stays a question. An unanswered left item never blocks signing, and its default reaches the steps as a
+/// decision.
+#[test]
+fn a_detail_left_to_the_steps_never_blocks_and_its_default_is_a_decision() {
+    let w = world();
+    step(&w, "2", "Totals", "Print the totals.");
+    let asked = planner(&w, Some(SORTED_ANSWER));
+    let f = propose(&iv(&w), w.plan, &known(&w)).unwrap();
+    assert!(asked.lock().unwrap()[0].contains("left_to_steps"));
+    assert!(SYSTEM.contains("left_to_steps"));
+    let left = item(&f, "choice", "currency sign").clone();
+    assert!(left_to_steps(&left));
+    assert_eq!(left.body["default"], json!("$"));
+    assert!(!left_to_steps(item(&f, "choice", "test account")));
+    assert!(
+        !left_to_steps(item(&f, "choice", "links file")),
+        "no default: a real question"
+    );
+
+    // The real question blocks; answering only it signs, with no answer for the left item.
+    let (_, put) = store();
+    assert!(sign(&w.db, w.plan, &[], &put).is_err());
+    let real = item(&f, "choice", "test account").clone();
+    let links = item(&f, "choice", "links file").clone();
+    let signed = sign(
+        &w.db,
+        w.plan,
+        &[given(&real, &[("answer", "the test one")]), skip(&links)],
+        &put,
+    )
+    .unwrap();
+    assert_eq!(signed.status, "signed");
+    assert_eq!(item(&signed, "choice", "currency sign").answer, "left");
+    let decisions: Vec<String> = db::facts(&w.db, w.plan)
+        .unwrap()
+        .into_iter()
+        .filter(|f| f.kind == "decision")
+        .map(|f| f.text)
+        .collect();
+    assert_eq!(decisions.len(), 1, "{decisions:?}");
+    assert!(decisions[0].contains("currency sign") && decisions[0].contains('$'));
+}
+
+/// A left item the owner answers anyway is his word, not the default.
+#[test]
+fn an_owner_answer_to_a_left_item_replaces_its_default() {
+    let w = world();
+    step(&w, "2", "Totals", "Print the totals.");
+    planner(&w, Some(SORTED_ANSWER));
+    let f = propose(&iv(&w), w.plan, &known(&w)).unwrap();
+    let left = item(&f, "choice", "currency sign").clone();
+    let real = item(&f, "choice", "test account").clone();
+    let links = item(&f, "choice", "links file").clone();
+    let (_, put) = store();
+    let signed = sign(
+        &w.db,
+        w.plan,
+        &[
+            given(&left, &[("answer", "৳")]),
+            given(&real, &[("answer", "x")]),
+            skip(&links),
+        ],
+        &put,
+    )
+    .unwrap();
+    assert_eq!(item(&signed, "choice", "currency sign").answer, "given");
+    assert!(
+        !db::facts(&w.db, w.plan)
+            .unwrap()
+            .iter()
+            .any(|f| f.kind == "decision")
+    );
+}
+
 /// Bank F15: a check the owner agrees to in the form's chat counts as picked, so the form needs no extra click.
 #[test]
 fn a_check_the_owner_agreed_to_in_the_chat_is_picked() {
