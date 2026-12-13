@@ -15,14 +15,13 @@
     checkText,
     chosenText,
     endedText,
-    findingText,
     glance,
     itemText,
     judgeLine,
     lists,
     retroHeadline,
+    retroRows,
     riskTitle,
-    scenarioText,
     stepCost,
     type Choice,
     type RunReport,
@@ -194,8 +193,7 @@
         >Retro{#if report.retro}<span class="hint"> · {retroHeadline(report.retro)}</span>{/if}</summary
       >
       {#if report.retro}
-        {#each report.retro.project as p (p.kind + p.id)}<p class="row small">{findingText(p)}</p>{/each}
-        {#each report.retro.scenarios as s (s.id)}<p class="row small">{scenarioText(s)}</p>{/each}
+        {#each retroRows(report.retro) as row (row.key)}<p class="row small">{row.text}</p>{/each}
         {#if report.retro.notTaken.length}
           <details>
             <summary class="hint">Suggested and not taken</summary>

@@ -79,7 +79,8 @@ export interface End {
 
 /** A project finding the retro kept: a fact added to the plan, or a brief line proposed as a plan change. */
 export interface ProjectFinding {
-  kind: "fact" | "plan_change";
+  /** A followup goes into the project's own tasklist; it has no id (0). */
+  kind: "fact" | "plan_change" | "followup";
   text: string;
   part: string;
   why: string;
@@ -297,9 +298,22 @@ export function findingText(p: ProjectFinding): string {
   const what =
     p.kind === "fact"
       ? `Fact kept (${p.id})`
-      : `Brief line proposed (${p.part.replace(/_/g, " ")}, plan change ${p.id}, waits for your confirm)`;
+      : p.kind === "followup"
+        ? "Follow-up for the project's tasklist"
+        : `Brief line proposed (${p.part.replace(/_/g, " ")}, plan change ${p.id}, waits for your confirm)`;
   const why = p.why ? ` Why: ${p.why}` : "";
   return `${what}: ${p.text}.${why} Timeline ${p.evidence.join(", ")}.`;
+}
+
+/**
+ * The retro's lines with a key each that no two share (bank r71, F51: three followups all have id 0, and keying them
+ * by kind and id threw in the window, which then stopped following project clicks).
+ */
+export function retroRows(r: Retro): { key: string; text: string }[] {
+  return [
+    ...r.project.map((p, n) => ({ key: `p${n}`, text: findingText(p) })),
+    ...r.scenarios.map((s, n) => ({ key: `s${n}`, text: scenarioText(s) })),
+  ];
 }
 
 /** A baseline scenario of the retro in one line. */

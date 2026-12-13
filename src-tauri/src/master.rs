@@ -499,6 +499,12 @@ impl Master {
                 to(updated)
             }
             "projects_touch" => to(projects::touch(db, &s(args, "id"))),
+            // An error the window did not catch, kept in master.log (F51: a release window has no console).
+            "window_error" => {
+                let text: String = s(args, "text").chars().take(2000).collect();
+                eprintln!("Window error: {text}");
+                Ok(Value::Null)
+            }
             "projects_redetect" => {
                 let found = projects::redetect(db, &s(args, "id"));
                 if found.is_ok() {

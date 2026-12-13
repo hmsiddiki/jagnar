@@ -1,5 +1,8 @@
 <script lang="ts">
   import "$lib/styles/base.css";
+  import { recordWindowErrors } from "$lib/windowErrors";
+
+  recordWindowErrors();
 
   let { children } = $props();
 

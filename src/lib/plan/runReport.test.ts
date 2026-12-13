@@ -14,6 +14,7 @@ import {
   lists,
   reportHeadline,
   retroHeadline,
+  retroRows,
   riskTitle,
   scenarioText,
   stepCost,
@@ -195,6 +196,30 @@ describe("the retro in the report", () => {
     expect(scenarioText(retro.scenarios[0])).toBe(
       "RS-0123456789ab (step 3): The owner was asked for a grant twice. Must hold: The owner is never asked the same thing twice in a plan. Timeline 7, 12.",
     );
+  });
+
+  it("gives every retro line its own key, even followups that all have id 0 (bank r71, F51)", () => {
+    const followup = (text: string) => ({
+      kind: "followup" as const,
+      text,
+      part: "",
+      why: "",
+      evidence: [8],
+      id: 0,
+      by: "test-model",
+    });
+    const rows = retroRows({
+      ...retro,
+      project: [...retro.project, followup("Dates before 1900 are not parsed"), followup("The CLI has no --help")],
+    });
+    expect(new Set(rows.map((r) => r.key)).size).toBe(rows.length);
+    expect(rows.map((r) => r.text)).toEqual([
+      findingText(retro.project[0]),
+      findingText(retro.project[1]),
+      "Follow-up for the project's tasklist: Dates before 1900 are not parsed. Timeline 8.",
+      "Follow-up for the project's tasklist: The CLI has no --help. Timeline 8.",
+      scenarioText(retro.scenarios[0]),
+    ]);
   });
 
   it("sums the retro up in one line", () => {

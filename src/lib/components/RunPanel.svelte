@@ -96,6 +96,7 @@
   import StartForm from "./StartForm.svelte";
   import RunScreen from "./RunScreen.svelte";
   import RunReport from "./RunReport.svelte";
+  import { reportWindowError } from "$lib/windowErrors";
   import {
     finishEstimate,
     offersFinish,
@@ -1653,13 +1654,19 @@
 <!-- Runner v2: doing now, waiting for, spend and the timeline of a v2 plan (shows nothing for any other plan). -->
 <RunScreen bind:this={runScreen} {project} {file} running={run?.status === "running"} />
 <!-- Runner v2: the end report of the last run and the end choice (apply the copy, open a PR, keep). -->
-<RunReport
-  {project}
-  {file}
-  running={run?.status === "running"}
-  agentId={provider.id}
-  model={provider.models.at(-1)?.id || checkUses}
-/>
+<!-- A report that fails to show is left out (and kept in master.log) rather than stopping the whole window (bank r71,
+     F51); another project or plan tries again. -->
+{#key `${project.id}\n${file}`}
+  <svelte:boundary onerror={(e) => reportWindowError("run report", e)}>
+    <RunReport
+      {project}
+      {file}
+      running={run?.status === "running"}
+      agentId={provider.id}
+      model={provider.models.at(-1)?.id || checkUses}
+    />
+  </svelte:boundary>
+{/key}
 
 {#if run && !setup}
   <div class="panel status {run.status}">
