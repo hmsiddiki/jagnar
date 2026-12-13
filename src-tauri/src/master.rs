@@ -100,6 +100,8 @@ pub struct Master {
     /// The connections that follow what plans keep between runs (migration M5a: every window of This PC sees a
     /// change made in another, or by a run).
     plan_data_watchers: Arc<inbox_cmds::InboxWatchers>,
+    /// The windows that follow this master's settings (F56): each save reaches them.
+    settings_watchers: inbox_cmds::InboxWatchers,
     /// Its Jagnar account (migration M2), kept in its own store.
     accounts: crate::account::Accounts,
     /// The servers this master connects to itself (migration M3b), the followers of their comings and goings, and
@@ -313,6 +315,7 @@ impl Master {
             agent_resumes: Mutex::default(),
             task_watchers: inbox_cmds::InboxWatchers::default(),
             plan_data_watchers: Arc::default(),
+            settings_watchers: Default::default(),
             remotes,
             remote_watchers: inbox_cmds::InboxWatchers::default(),
             projects_watchers: inbox_cmds::InboxWatchers::default(),
@@ -784,8 +787,18 @@ impl Master {
             // This machine's settings (24z3 A3): the window's Settings page while this master is shown.
             "settings_get" => to(crate::settings::get_all(db)),
             "settings_set" => {
-                crate::settings::set_many(db, crate::settings::values_arg(&args["values"])?)?;
+                let values = crate::settings::values_arg(&args["values"])?;
+                crate::settings::set_many(db, values)?;
+                // F56: the other windows of this master show the change (and the run start they make reads it).
+                self.settings_watchers.send(&json!({"values": values}));
                 Ok(Value::Null)
+            }
+            // The settings, and every change after them on the stream: `{"values": {key: value or null}}`.
+            "settings_watch" => {
+                if let Some(name) = opt(args, "onEvent").filter(|n| !n.is_empty()) {
+                    self.settings_watchers.add(stream(&name));
+                }
+                to(crate::settings::get_all(db))
             }
             // What a plan keeps between runs, in this master's database, where its runner reads it.
             "plan_data_list" => to(crate::plan_data::list(db)),
@@ -4607,6 +4620,45 @@ mod tests {
         std::fs::create_dir_all(&own).unwrap();
         std::fs::write(own.join("jagnar.db"), "").unwrap();
         assert_eq!(pick_default_dir(&app, &own), own);
+    }
+
+    /// F56: a settings change made through one connection reaches the windows that follow the settings.
+    #[test]
+    fn settings_changes_reach_the_watching_windows() {
+        let data = tempfile::tempdir().unwrap();
+        let m = Master::open(data.path()).unwrap();
+        call(&m, "settings_set", json!({"values": {"team": "old"}})).unwrap();
+        let heard: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let h = heard.clone();
+        let streams = move |_: &str| {
+            let h = h.clone();
+            Sink::new(move |v: Value| {
+                h.lock().unwrap().push(v);
+                true
+            })
+        };
+        let first = m
+            .dispatch(
+                "settings_watch",
+                &json!({"onEvent": "s1"}),
+                &streams,
+                &Mutex::new(HashSet::new()),
+            )
+            .unwrap();
+        assert_eq!(first["team"], "old");
+        call(
+            &m,
+            "settings_set",
+            json!({"values": {"team": "new", "gone": null}}),
+        )
+        .unwrap();
+        assert_eq!(
+            heard.lock().unwrap().as_slice(),
+            [json!({"values": {"team": "new", "gone": null}})]
+        );
+        // A refused save tells nobody.
+        assert!(call(&m, "settings_set", json!({"values": {"masters": []}})).is_err());
+        assert_eq!(heard.lock().unwrap().len(), 1);
     }
 
     fn call(m: &Master, cmd: &str, args: Value) -> Result<Value, String> {

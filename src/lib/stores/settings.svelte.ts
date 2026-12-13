@@ -4,7 +4,8 @@
  * copy of This PC's server list, which This PC keeps in its database since M3a: masters.svelte.ts) and a copy of This
  * PC's settings in local storage, so it starts at once with them.
  */
-import { callOn, shownMachine } from "$lib/remote";
+import { Channel } from "@tauri-apps/api/core";
+import { callOn, callThisPc, onThisPcLinkEnd, shownMachine } from "$lib/remote";
 import { DEFAULT_TEAM, parseTeam } from "$lib/core/decider";
 import { PROVIDERS, providerById } from "$lib/agents/providers";
 import { own } from "$lib/agents/ownModels.svelte";
@@ -554,6 +555,8 @@ class SettingsStore {
   #loads = 0;
   /** Changes go to the machine one after another, in the order they were made. */
   #queue: Promise<unknown> = Promise.resolve();
+  /** Keys this window sent that the machine has not confirmed: their echoes from the stream are not taken as news. */
+  #inflight = new Map<string, number>();
 
   /** Starts with the window's copy of This PC's settings (at once, before the database answers). */
   load(): void {
@@ -614,11 +617,59 @@ class SettingsStore {
   }
 
   #send(machine: string | null, values: Values): void {
+    const keys = Object.keys(values);
+    for (const k of keys) this.#inflight.set(k, (this.#inflight.get(k) ?? 0) + 1);
+    const done = () => {
+      for (const k of keys) {
+        const n = (this.#inflight.get(k) ?? 1) - 1;
+        if (n > 0) this.#inflight.set(k, n);
+        else this.#inflight.delete(k);
+      }
+    };
     this.#queue = this.#queue
       .then(() => call(machine, "settings_set", { values }))
+      .then(done)
       .catch((e) => {
+        done();
         if (this.machine === machine) this.error = e instanceof Error ? e.message : String(e);
       });
+  }
+
+  /**
+   * F56: follows This PC's settings, so a change made elsewhere (another window of the same master, a command) shows
+   * here and the next run start sends it (call once). Followed again after the master restarted.
+   */
+  async follow(): Promise<void> {
+    await onThisPcLinkEnd(() => void this.#watch(true).catch(() => {}));
+    await this.#watch(false).catch(() => {});
+  }
+
+  async #watch(again: boolean): Promise<void> {
+    const events = new Channel<{ values?: Values }>();
+    events.onmessage = (e) => {
+      if (e?.values && typeof e.values === "object") this.heard(e.values);
+    };
+    await callThisPc("settings_watch", { onEvent: events });
+    // After a restart the changes made meanwhile were not heard: read them again.
+    if (again && this.#read && this.machine === null) await this.loadMachine();
+  }
+
+  /** A change another window or command made to This PC's settings: shown when This PC's settings are. */
+  heard(values: Values): void {
+    if (this.machine !== null || !this.#read) return;
+    const news: Values = {};
+    for (const [k, v] of Object.entries(machinePart(values))) {
+      if (!this.#inflight.has(k) && !(k in this.#unsent)) news[k] = v;
+    }
+    if (!Object.keys(news).length) return;
+    const merged: Values = { ...(this.value as unknown as Values) };
+    for (const [k, v] of Object.entries(news)) {
+      if (v === null) delete merged[k];
+      else merged[k] = v;
+    }
+    this.value = parseSettings(JSON.stringify(merged));
+    this.#keepLocal();
+    this.#sync();
   }
 
   /** The agent list shows the chosen models of Jagnar's own agent. */
