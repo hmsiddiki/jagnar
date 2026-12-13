@@ -696,3 +696,39 @@ fn the_plan_view_button_on_a_waiting_step_takes_its_alert_away_too() {
     assert_eq!(step(&w, "2").status, v2db::Status::Done);
     assert!(item(&w, &key).is_none());
 }
+
+#[test]
+fn words_in_a_session_that_is_no_plan_session_stay_a_plain_chat() {
+    let w = world();
+    v2db::attempt_start(
+        &w.m.db,
+        step(&w, "1").id,
+        "run-1",
+        "sonnet",
+        "sess-1",
+        "",
+        0,
+    )
+    .unwrap();
+    // An unknown session, a session of another project and empty words are not routed to the plan's chat.
+    for args in [
+        json!({"projectId": w.pid, "sessionId": "sess-none", "text": "add a step 4"}),
+        json!({"projectId": w.pid, "sessionId": "", "text": "add a step 4"}),
+        json!({"projectId": w.pid, "sessionId": "sess-1", "text": "  "}),
+    ] {
+        let r = call(&w, "plan_run_session_say", args).unwrap();
+        assert_eq!(r["routed"], false, "{r}");
+    }
+    // A plan that is gone: its session is plain again.
+    w.m.db
+        .conn()
+        .execute("DELETE FROM v2_plans WHERE id = ?1", [w.plan])
+        .unwrap();
+    let r = call(
+        &w,
+        "plan_run_session_say",
+        json!({"projectId": w.pid, "sessionId": "sess-1", "text": "add a step 4"}),
+    )
+    .unwrap();
+    assert_eq!(r["routed"], false, "{r}");
+}

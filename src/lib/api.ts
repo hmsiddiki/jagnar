@@ -880,6 +880,17 @@ export const api = {
     message: (projectId: string, text: string) => invoke<void>("plan_run_message", { projectId, text }),
     /** Words for the step's agent as they are (the plan's private details), never sorted by a model. */
     tell: (projectId: string, text: string) => invoke<void>("plan_run_tell", { projectId, text }),
+    /**
+     * F54: words typed in a session of a finished run (a step's chat or the plan judge's) go to the plan's chat, read
+     * by their meaning (a change becomes a card to confirm; a yes or no answers the card waiting). `routed` is false
+     * when the session belongs to no plan that still exists: it stays a plain chat.
+     */
+    sessionSay: (projectId: string, sessionId: string, text: string) =>
+      invoke<{ routed: boolean; kind?: string; text?: string; plan?: string }>("plan_run_session_say", {
+        projectId,
+        sessionId,
+        text,
+      }),
     interrupt: (projectId: string) => invoke<void>("plan_run_interrupt", { projectId }),
     model: (projectId: string, model: string) => invoke<void>("plan_run_model", { projectId, model }),
     mode: (projectId: string, mode: string) => invoke<void>("plan_run_mode", { projectId, mode }),

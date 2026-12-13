@@ -156,3 +156,21 @@ export function mapPath(planFile: string): string {
 export function factsPath(planFile: string): string {
   return `${logDir(planFile)}/FACTS.md`;
 }
+
+/**
+ * The line shown in a finished run's session after the owner's words went to the plan's chat (F54): what happened to
+ * them, so it is clear they did not reach this session's agent and the plan was not edited by hand.
+ */
+export function afterRunNotice(kind: string, reply: string): string {
+  const lead = "Your words went to the plan's chat, not to this session.";
+  const said = reply.trim();
+  const what =
+    kind === "card"
+      ? "A change card waits in the Inbox for your confirm; the plan stays as it is until then."
+      : kind === "applied"
+        ? "The change is made."
+        : kind === "left"
+          ? "The plan stays as it is."
+          : "";
+  return [lead, what, kind === "card" ? "" : said].filter(Boolean).join(" ");
+}

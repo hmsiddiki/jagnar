@@ -592,6 +592,20 @@ class RunnerStore {
     await api.planRun.message(projectId, text);
   }
 
+  /**
+   * F54: words typed in a session of a run that has ended go to the plan's chat, so a change becomes a card to
+   * confirm (the plan is not edited by hand) and a yes or no answers the card waiting. Answers the plan chat's reply,
+   * or null when the session is no session of a plan that still exists (it stays a plain chat).
+   */
+  async sayAfterRun(
+    projectId: string,
+    sessionId: string,
+    text: string,
+  ): Promise<{ kind: string; text: string } | null> {
+    const r = await api.planRun.sessionSay(projectId, sessionId, text);
+    return r.routed ? { kind: r.kind ?? "", text: r.text ?? "" } : null;
+  }
+
   /** Words for the running step's agent as they are (the plan's private details), never sorted by a model. */
   async tell(projectId: string, text: string): Promise<void> {
     await api.planRun.tell(projectId, text);

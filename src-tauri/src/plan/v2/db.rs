@@ -355,6 +355,35 @@ pub fn plan_find(db: &Db, project_id: &str, file: &str) -> Res<Option<Plan>> {
         .optional()
 }
 
+/// The plan of a project that a session belongs to: a step's attempt or handover session, or the plan judge's session
+/// (F54: words typed in such a session after its run ended go to the plan's chat). None for any other session, and
+/// for one whose plan is gone.
+pub fn plan_of_session(db: &Db, project_id: &str, session_id: &str) -> Res<Option<Plan>> {
+    if session_id.is_empty() {
+        return Ok(None);
+    }
+    let cols = PLAN_COLS
+        .split(", ")
+        .map(|c| format!("p.{c}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    db.conn()
+        .query_row(
+            &format!(
+                "SELECT {cols} FROM v2_plans p WHERE p.project_id = ?1 AND (
+                    EXISTS (SELECT 1 FROM v2_judge j WHERE j.plan_id = p.id AND j.session_id = ?2)
+                 OR EXISTS (SELECT 1 FROM v2_attempts a JOIN v2_steps s ON s.id = a.step_id
+                            WHERE s.plan_id = p.id AND a.session_id = ?2)
+                 OR EXISTS (SELECT 1 FROM v2_handovers h JOIN v2_steps s ON s.id = h.step_id
+                            WHERE s.plan_id = p.id AND h.session_id = ?2))
+                 LIMIT 1"
+            ),
+            params![project_id, session_id],
+            plan_row,
+        )
+        .optional()
+}
+
 pub fn plan_get(db: &Db, id: i64) -> Res<Plan> {
     db.conn().query_row(
         &format!("SELECT {PLAN_COLS} FROM v2_plans WHERE id = ?1"),
