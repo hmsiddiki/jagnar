@@ -101,7 +101,7 @@ pub struct Master {
     /// change made in another, or by a run).
     plan_data_watchers: Arc<inbox_cmds::InboxWatchers>,
     /// The windows that follow this master's settings (F56): each save reaches them.
-    settings_watchers: inbox_cmds::InboxWatchers,
+    settings_watchers: Arc<inbox_cmds::InboxWatchers>,
     /// Its Jagnar account (migration M2), kept in its own store.
     accounts: crate::account::Accounts,
     /// The servers this master connects to itself (migration M3b), the followers of their comings and goings, and
@@ -296,6 +296,13 @@ impl Master {
             crate::chat_limit_wait::start(&hub, &hdb);
             std::thread::spawn(move || crate::chat_handover::resume_all(&hub, &hdb));
         }
+        // Every settings save on this master's database reaches the windows that follow the settings: `settings_set`
+        // and the master's own code (notify, memory, set-up copy) alike.
+        let settings_watchers: Arc<inbox_cmds::InboxWatchers> = Arc::default();
+        {
+            let w = settings_watchers.clone();
+            crate::settings::on_change(&db, move |values| w.send(&json!({"values": values})));
+        }
         Ok(Self {
             dir: dir.to_path_buf(),
             accounts,
@@ -315,7 +322,7 @@ impl Master {
             agent_resumes: Mutex::default(),
             task_watchers: inbox_cmds::InboxWatchers::default(),
             plan_data_watchers: Arc::default(),
-            settings_watchers: Default::default(),
+            settings_watchers,
             remotes,
             remote_watchers: inbox_cmds::InboxWatchers::default(),
             projects_watchers: inbox_cmds::InboxWatchers::default(),
@@ -789,8 +796,7 @@ impl Master {
             "settings_set" => {
                 let values = crate::settings::values_arg(&args["values"])?;
                 crate::settings::set_many(db, values)?;
-                // F56: the other windows of this master show the change (and the run start they make reads it).
-                self.settings_watchers.send(&json!({"values": values}));
+                // The save streams the change to the windows that watch (`settings::on_change`, set in `open`).
                 Ok(Value::Null)
             }
             // The settings, and every change after them on the stream: `{"values": {key: value or null}}`.
@@ -4659,6 +4665,12 @@ mod tests {
         // A refused save tells nobody.
         assert!(call(&m, "settings_set", json!({"values": {"masters": []}})).is_err());
         assert_eq!(heard.lock().unwrap().len(), 1);
+        // A save made by the master's own code (notify, memory, set-up copy) streams the same way, once.
+        let own = json!({"notifyEmail": "a@b.test"});
+        crate::settings::set_many(&m.db, own.as_object().unwrap()).unwrap();
+        let heard = heard.lock().unwrap();
+        assert_eq!(heard.len(), 2);
+        assert_eq!(heard[1], json!({"values": {"notifyEmail": "a@b.test"}}));
     }
 
     fn call(m: &Master, cmd: &str, args: Value) -> Result<Value, String> {
