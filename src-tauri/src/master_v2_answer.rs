@@ -57,6 +57,8 @@ fn answer_json(a: &Answer) -> Value {
     json!({"kind": kind, "text": a.words()})
 }
 
+const RUN_GOES_ON: &str = "The run goes on.";
+
 impl Master {
     /// `plan_run_v2_answer` (see the top of this file).
     pub(super) fn v2_answer(&self, project_id: &str, args: &Value) -> Result<Value, String> {
@@ -144,7 +146,7 @@ impl Master {
             // The run this blocker came from ended waiting for it (only set-aside steps were left): settled, the run
             // starts again from its kept start, so the reopened step runs again as the card said.
             if matches!(reply, Reply::Resolved(_)) && run.is_some() {
-                self.v2_run_goes_on(project_id, &plan.file, b.step_id, &mut out);
+                self.v2_run_goes_on(project_id, &plan.file, b.step_id, RUN_GOES_ON, &mut out);
             }
             return Ok(out);
         }
@@ -176,6 +178,7 @@ impl Master {
                         .join(&plan.file),
                 ),
             };
+            let open_before = self.v2_open_steps(plan.id);
             let answer = match act.as_str() {
                 "confirm" => change::confirm(&chat, id)?,
                 "leave" => change::leave(&chat, id)?,
@@ -185,7 +188,10 @@ impl Master {
             let mut out = answer_json(&answer);
             // As for a blocker: a change of a run that ended waiting for it goes on once it is applied.
             if matches!(answer, Answer::Applied(_)) && c.run_id.is_some() {
-                self.v2_run_goes_on(project_id, &plan.file, c.step_id, &mut out);
+                self.v2_run_goes_on(project_id, &plan.file, c.step_id, RUN_GOES_ON, &mut out);
+            } else if matches!(answer, Answer::Applied(_)) {
+                // F54: a card of the plan's chat after a run (no run of its own): its new open steps run.
+                self.v2_new_steps_run(project_id, &plan, &open_before, &mut out);
             }
             return Ok(out);
         }
@@ -246,8 +252,21 @@ impl Master {
             run_id: None,
             view: Some(view_root.join(&plan.file)),
         };
-        let answer = change::say(&chat, plan.id, None, &words)?;
+        // A stopped step's chat (`stopped`): the plan agent reads the words, and only a plan change (or a yes or no to
+        // the card waiting) is the plan chat's; the step's own words stay in its session.
+        let open_before = self.v2_open_steps(plan.id);
+        let answer = if args["stopped"].as_bool() == Some(true) {
+            match change::say_for_stopped_step(&chat, plan.id, &words)? {
+                Some(a) => a,
+                None => return Ok(json!({"routed": false})),
+            }
+        } else {
+            change::say(&chat, plan.id, None, &words)?
+        };
         let mut out = answer_json(&answer);
+        if matches!(answer, Answer::Applied(_)) {
+            self.v2_new_steps_run(project_id, &plan, &open_before, &mut out);
+        }
         out["routed"] = json!(true);
         out["plan"] = json!(plan.file);
         Ok(out)
@@ -351,6 +370,7 @@ impl Master {
         project_id: &str,
         plan_file: &str,
         step: Option<i64>,
+        on_text: &str,
         out: &mut Value,
     ) {
         if self.runs.busy(project_id) {
@@ -368,7 +388,7 @@ impl Master {
         let no_stream = |_: &str| crate::sink::Sink::new(|_: Value| true);
         let args = json!({"projectId": project_id, "start": start});
         let (said, on) = match self.plan_run("plan_run_start", &args, &no_stream) {
-            Ok(_) => ("The run goes on.".to_string(), true),
+            Ok(_) => (on_text.to_string(), true),
             Err(e) => (
                 format!(
                     "The run could not go on by itself ({}); start it again from the plan.",
@@ -417,7 +437,7 @@ impl Master {
                             return None;
                         }
                         let mut out = json!({});
-                        m.v2_run_goes_on(&project_id, &plan_file, None, &mut out);
+                        m.v2_run_goes_on(&project_id, &plan_file, None, RUN_GOES_ON, &mut out);
                         return Some(out);
                     }
                     drop(m);
@@ -431,6 +451,58 @@ impl Master {
 }
 
 impl Master {
+    /// The ids of the plan's steps that are open now.
+    fn v2_open_steps(&self, plan_id: i64) -> Vec<i64> {
+        use crate::plan::v2::db::Status;
+        v2db::steps(&self.db, plan_id)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|s| s.status == Status::Open)
+            .map(|s| s.id)
+            .collect()
+    }
+
+    /// F54: a change of the plan's chat was applied with no run of its own (after a run). When it added or reopened
+    /// steps (open now, not in `before`) and the plan's last run finished, a run starts for them with that run's kept
+    /// start (agent, models, mode), and the answer says so. A stopped run is never restarted this way (the owner's word
+    /// "continue" does that), and with no kept start the answer says the plan has new open steps to start.
+    fn v2_new_steps_run(
+        &self,
+        project_id: &str,
+        plan: &v2db::Plan,
+        before: &[i64],
+        out: &mut Value,
+    ) {
+        let added: Vec<String> = v2db::steps(&self.db, plan.id)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|s| s.status == v2db::Status::Open && !before.contains(&s.id))
+            .map(|s| s.number)
+            .collect();
+        if added.is_empty() {
+            return;
+        }
+        let list = added.join(", ");
+        let finished = v2db::run_last(&self.db, plan.id)
+            .ok()
+            .flatten()
+            .is_some_and(|(_, status)| status == "finished");
+        let on = format!("The run goes on with step {list}.");
+        if finished
+            && (self.runs.busy(project_id) || self.v2_go_on(project_id, &plan.file).is_some())
+        {
+            self.v2_run_goes_on(project_id, &plan.file, None, &on, out);
+            if out["goesOn"].is_boolean() || out["goesOn"].is_string() {
+                return;
+            }
+        }
+        let said = format!(
+            "The plan has new open steps ({list}); start the run from the plan to run {}.",
+            if added.len() == 1 { "it" } else { "them" }
+        );
+        out["text"] = json!(format!("{} {said}", s(out, "text")).trim().to_string());
+    }
+
     /// The step (`None`: any step of the project's plan `plan_file`) is open: not taken up, done, set aside or dropped.
     fn v2_step_open(&self, project_id: &str, plan_file: &str, step: Option<i64>) -> bool {
         use crate::plan::v2::db::Status;

@@ -873,6 +873,16 @@
         agent.notice(`The plan run goes on from step ${stopped.number}, in this session.`);
         return;
       }
+      // F54: the plan agent reads the words by their meaning: a plan change becomes a card to confirm (a yes or no
+      // answers the card waiting); words about the stopped step itself stay in this chat, as before.
+      if (!agent.attachments.length) {
+        const said = await runner.sayAfterRun(project.id, session.id, text.trim(), true).catch(() => null);
+        if (said) {
+          agent.showOwn(text.trim());
+          agent.notice(afterRunNotice(said.kind, said.text));
+          return;
+        }
+      }
       // The plan's logins come along (hidden; masked where stored): this chat may be a new session that lacks them.
       const note = stoppedChatNote(stopped.number, stopped.file) + (await runner.privateFor(project.id, session.id));
       if (!(await agent.send(project.id, text, note))) agent.draft = text;

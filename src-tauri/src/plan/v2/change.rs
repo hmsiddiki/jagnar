@@ -1859,7 +1859,7 @@ fn numbers_as_text(v: &mut Value) {
 pub fn parse_reading(answer: &str) -> Option<Reading> {
     let v = crate::plan::js::json_in(answer)?;
     let meaning = v.get("meaning")?.as_str()?.trim().to_lowercase();
-    if !["change", "confirm", "decline", "talk", "unclear"].contains(&meaning.as_str()) {
+    if !["change", "confirm", "decline", "talk", "unclear", "step"].contains(&meaning.as_str()) {
         return None;
     }
     let (edits, unreadable) = match v.get("edits") {
@@ -2025,6 +2025,36 @@ fn e(err: rusqlite::Error) -> String {
 /// once; with a card waiting, a clear yes applies it, a clear no leaves the plan as it is, and a new change takes its
 /// place. Talk is answered and changes nothing; anything unclear, unreadable or with no model is asked again plainer.
 pub fn say(chat: &Chat, plan_id: i64, about: Option<i64>, words: &str) -> Result<Answer, String> {
+    Ok(say_in(chat, plan_id, about, words, false)?
+        .expect("every reading is answered unless passed on"))
+}
+
+/// What the plan agent adds to its instructions for words typed in the chat of a step the run stopped at (F54): the
+/// owner may be talking to that step's agent, which keeps the words then.
+const STOPPED_STEP_SYSTEM: &str = " These words were typed in the chat of a step that the run stopped at. Words about \
+that step itself (why it stopped, how to fix it, what it did, its work, going on with it) are not about the plan: \
+answer {\"meaning\": \"step\"} for them. Use \"change\" only when the owner clearly asks to add, drop or change a step \
+or the brief, \"confirm\" or \"decline\" only for a card waiting, \"talk\" only for a question about the plan as a whole.";
+
+/// `say` for words typed in a stopped step's chat (F54): the plan agent reads them by their meaning as in a live run.
+/// A change, or a yes or no to the card waiting, is answered as `say` does (None otherwise: the words are the step's
+/// own, or could not be read, and go to the step's session, where the owner talks to its agent and the run goes on only
+/// on their word). Nothing is recorded in the plan's chat for words passed on.
+pub fn say_for_stopped_step(
+    chat: &Chat,
+    plan_id: i64,
+    words: &str,
+) -> Result<Option<Answer>, String> {
+    say_in(chat, plan_id, None, words, true)
+}
+
+fn say_in(
+    chat: &Chat,
+    plan_id: i64,
+    about: Option<i64>,
+    words: &str,
+    stopped_step: bool,
+) -> Result<Option<Answer>, String> {
     let db = chat.db;
     let words = words.trim();
     let waiting = match about {
@@ -2034,24 +2064,34 @@ pub fn say(chat: &Chat, plan_id: i64, about: Option<i64>, words: &str) -> Result
         None => pending(db, plan_id).map_err(e)?.pop(),
     };
     let history = transcript(db, plan_id).map_err(e)?;
-    db::timeline_add(
-        db,
-        plan_id,
-        chat.run_id,
-        waiting.as_ref().and_then(|c| c.step_id),
-        "owner",
-        OWNER_EVENT,
-        words,
-        &json!({"text": words, "change_id": waiting.as_ref().map(|c| c.id)}),
-    )
-    .map_err(e)?;
+    let own_words = |db: &Db| {
+        db::timeline_add(
+            db,
+            plan_id,
+            chat.run_id,
+            waiting.as_ref().and_then(|c| c.step_id),
+            "owner",
+            OWNER_EVENT,
+            words,
+            &json!({"text": words, "change_id": waiting.as_ref().map(|c| c.id)}),
+        )
+        .map_err(e)
+    };
+    if !stopped_step {
+        own_words(db)?;
+    }
     let prompt = planner_prompt(db, plan_id, waiting.as_ref(), &history, words).map_err(e)?;
     let r = &chat.reader;
+    let system = if stopped_step {
+        format!("{PLANNER_SYSTEM}{STOPPED_STEP_SYSTEM}")
+    } else {
+        PLANNER_SYSTEM.to_string()
+    };
     let read = super::handover::ask_small(
         r.env,
         r.setup,
         r.model,
-        PLANNER_SYSTEM,
+        &system,
         "Runner: reading your words about the plan",
         &prompt,
     );
@@ -2059,6 +2099,17 @@ pub fn say(chat: &Chat, plan_id: i64, about: Option<i64>, words: &str) -> Result
         Ok((by, t, _)) => (by, parse_reading(&t)),
         Err(err) => (format!("no model ({err})"), None),
     };
+    if stopped_step
+        && !reading.as_ref().is_some_and(|r| {
+            matches!(r.meaning.as_str(), "change" | "confirm" | "decline")
+                && (r.meaning == "change" || waiting.is_some())
+        })
+    {
+        return Ok(None);
+    }
+    if stopped_step {
+        own_words(db)?;
+    }
     let said = reading
         .as_ref()
         .map_or("could not be read".to_string(), |r| r.meaning.clone());
@@ -2096,7 +2147,7 @@ pub fn say(chat: &Chat, plan_id: i64, about: Option<i64>, words: &str) -> Result
         &json!({"text": t}),
     )
     .map_err(e)?;
-    Ok(out)
+    Ok(Some(out))
 }
 
 /// A change read in the owner's words: checked, then proposed in place of the one waiting, its steps paused and its

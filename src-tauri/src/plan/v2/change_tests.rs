@@ -1693,3 +1693,84 @@ fn after_the_run_a_step_added_in_a_session_is_a_card_and_a_yes_there_applies_it(
     assert_eq!(get(&w.db, c.id).unwrap().status, "applied");
     assert!(pending(&w.db, w.plan).unwrap().is_empty());
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// F54: words typed in the chat of a step the run stopped at.
+// ---------------------------------------------------------------------------------------------------------------
+
+#[test]
+fn in_a_stopped_steps_chat_only_a_plan_change_goes_to_the_plans_chat() {
+    let w = world();
+    let (_s1, _s2, _s3) = three_steps(&w);
+    let ch = Chat {
+        controls: None,
+        run_id: None,
+        ..chat(&w)
+    };
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let log = asked.clone();
+    planner(&w, move |p| {
+        assert!(
+            p.contains("typed in the chat of a step that the run stopped at"),
+            "the plan agent is told where the words were typed: {p}"
+        );
+        log.lock().unwrap().push(owner_said(p));
+        Some(match owner_said(p).as_str() {
+            "why did it stop?" | "fix the login and try again" => "{\"meaning\": \"step\"}".into(),
+            "add a step 4" => STEP2_CHANGE.into(),
+            "Yes" => "{\"meaning\": \"confirm\"}".into(),
+            "maybe" => "{\"meaning\": \"unclear\", \"plainer\": \"What?\"}".into(),
+            other => panic!("unexpected words {other}"),
+        })
+    });
+    // The step's own words (read by meaning, no word list) stay in its session: nothing is answered, nothing recorded.
+    for said in ["why did it stop?", "fix the login and try again", "maybe"] {
+        assert_eq!(
+            say_for_stopped_step(&ch, w.plan, said).unwrap(),
+            None,
+            "{said}"
+        );
+    }
+    assert!(pending(&w.db, w.plan).unwrap().is_empty());
+    assert!(items(&w.db).is_empty());
+    assert!(
+        db::timeline(&w.db, w.plan, 0)
+            .unwrap()
+            .iter()
+            .all(|e| e.event != OWNER_EVENT),
+        "words passed on to the step are not the plan chat's"
+    );
+    // A plan change becomes its card, and a yes then answers it, as in a live run.
+    let r = say_for_stopped_step(&ch, w.plan, "add a step 4").unwrap();
+    assert!(matches!(r, Some(Answer::Card(_))), "{r:?}");
+    assert_eq!(pending(&w.db, w.plan).unwrap().len(), 1);
+    let r = say_for_stopped_step(&ch, w.plan, "Yes").unwrap();
+    assert!(matches!(r, Some(Answer::Applied(_))), "{r:?}");
+    assert!(pending(&w.db, w.plan).unwrap().is_empty());
+}
+
+#[test]
+fn in_a_stopped_steps_chat_a_yes_with_no_card_waiting_and_an_unreadable_answer_stay_the_steps() {
+    let w = world();
+    let (_s1, _s2, _s3) = three_steps(&w);
+    let ch = Chat {
+        controls: None,
+        run_id: None,
+        ..chat(&w)
+    };
+    // A "confirm" reading with no card waiting is no plan answer: the words stay with the step.
+    planner(&w, |_| Some("{\"meaning\": \"confirm\"}".into()));
+    assert_eq!(say_for_stopped_step(&ch, w.plan, "yes").unwrap(), None);
+    // The plan agent's answer cannot be read, or no model answers: the step's chat keeps its own way.
+    planner(&w, |_| Some("no idea".into()));
+    assert_eq!(
+        say_for_stopped_step(&ch, w.plan, "add a step 4").unwrap(),
+        None
+    );
+    planner(&w, |_| None);
+    assert_eq!(
+        say_for_stopped_step(&ch, w.plan, "add a step 4").unwrap(),
+        None
+    );
+    assert!(pending(&w.db, w.plan).unwrap().is_empty());
+}
