@@ -218,9 +218,11 @@
   (`p=$(curl -fsS http://127.0.0.1:4300/) && ... grep`) still fetched the owner's server on the original folder, so the
   step could never pass (Zorin b4: set aside as an owner blocker). Addresses inside command checks are now found and
   moved the same way.
-- **F50 (small, open)**: a Done when line with two commands shows as two identical check lines in the start form (Mac b5
+- **F50 (small, fixed)**: a Done when line with two commands shows as two identical check lines in the start form (Mac b5
   step 2); b9's check lines keep the words "Done when:" in them; b1's signed timeline said "grant 14" while the form
   item was #20.
+  Built: a check line is stored without its "Done when:" label; a line naming two commands is one check each, showing
+  its own command; the signed timeline names each grant and check by its words and the form item number.
 - **F51 (fixed, 534c069)**: after some project switches, clicking a project only moved the sidebar highlight and the Plan
   view's copy line; the chat, sessions list and Plan body stayed on the old project (Mac, within seconds of a restart).
   The end report's Retro list keyed its lines by kind and id; every follow-up has id 0, so a retro with two follow-ups

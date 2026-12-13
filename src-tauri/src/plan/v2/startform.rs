@@ -1169,9 +1169,22 @@ fn proposals(t: &mut Taking, raw: &Value) -> Result<(), String> {
         );
     }
 
+    // F50: a check line is the words without the "Done when:" label the form adds; a line that names two commands is
+    // one check for each, each showing its own command (they showed as two identical lines).
+    let mut proposals: Vec<(&Value, String, bool)> = Vec::new();
     for c in raw["checks"].as_array().into_iter().flatten() {
+        let line = import::strip_check_label(&text(c, "check")).to_string();
+        let spans = import::command_spans(&line);
+        if spans.len() > 1 {
+            for (n, span) in spans.into_iter().enumerate() {
+                proposals.push((c, format!("`{span}`"), n > 0));
+            }
+        } else {
+            proposals.push((c, line, false));
+        }
+    }
+    for (c, words, extra) in proposals {
         let number = text(c, "step");
-        let words = text(c, "check");
         let what = format!("the check \"{words}\" for step {number}");
         let Some(step) = t.step(&number).cloned() else {
             t.not_taken(
@@ -1183,7 +1196,11 @@ fn proposals(t: &mut Taking, raw: &Value) -> Result<(), String> {
         };
         // Step (6): a check that makes one of the step's plain-words Done when lines runnable takes that line's
         // place; it is wanted even when the step has a runnable check already.
-        let replaces = text(c, "replaces");
+        let replaces = if extra {
+            String::new()
+        } else {
+            text(c, "replaces")
+        };
         let replaced = if replaces.is_empty() {
             None
         } else {
@@ -1203,7 +1220,7 @@ fn proposals(t: &mut Taking, raw: &Value) -> Result<(), String> {
             found
         };
         let (runnable, eyes) = has_check(db, plan_id, &step).map_err(e)?;
-        if replaced.is_none() && (runnable || eyes) && !t.owner_asked {
+        if replaced.is_none() && !extra && (runnable || eyes) && !t.owner_asked {
             t.not_taken(
                 &what,
                 &format!("step {number} has a check already"),
@@ -2179,7 +2196,7 @@ pub fn sign_scoped(
                     },
                 )
                 .map_err(e)?;
-                granted.push(format!("grant {}: {}", g.id, i.words));
+                granted.push(format!("{} (form item #{}, grant {})", i.words, i.id, g.id));
             }
             ("grant", _) => declined.push(i.words.clone()),
             ("check", "yes") => {
@@ -2198,12 +2215,15 @@ pub fn sign_scoped(
                         let mut spec = i.body["spec"].clone();
                         spec["text"] = json!(view::check_words(&old));
                         db::check_set(db, old.id, kind, &spec).map_err(e)?;
-                        checks.push(format!("check {}: {}", old.id, i.words));
+                        checks.push(format!(
+                            "{} (form item #{}, check {})",
+                            i.words, i.id, old.id
+                        ));
                     }
                     None => {
                         let c = db::check_add(db, plan_id, i.step_id, kind, &i.body["spec"])
                             .map_err(e)?;
-                        checks.push(format!("check {}: {}", c.id, i.words));
+                        checks.push(format!("{} (form item #{}, check {})", i.words, i.id, c.id));
                     }
                 }
             }
