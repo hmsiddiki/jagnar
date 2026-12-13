@@ -25,7 +25,24 @@ fn shell(command: &str, like_agent: bool) -> Command {
     let mut c = shell_only(command, like_agent);
     // Local test certificates (mkcert) are trusted by checks and test builds, as by the agent.
     c.envs(crate::local_trust::env());
+    if let Some(lang) = utf8_locale(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty())) {
+        c.env("LANG", lang);
+    }
     c
+}
+
+/// The UTF-8 locale a command gets when the master has none (F46, Mac b6 r71: a window opened from the Finder has no
+/// LANG, so a check `grep -E '... °?C'` failed on the right output while the agent's own shell passed it; macOS grep
+/// with no locale at all mis-reads such patterns). None when a locale is set already, and on Windows.
+fn utf8_locale(is_set: impl Fn(&str) -> bool) -> Option<&'static str> {
+    if cfg!(windows) || ["LC_ALL", "LC_CTYPE", "LANG"].iter().any(|k| is_set(k)) {
+        return None;
+    }
+    Some(if cfg!(target_os = "macos") {
+        "en_US.UTF-8"
+    } else {
+        "C.UTF-8"
+    })
 }
 
 fn shell_only(command: &str, like_agent: bool) -> Command {
@@ -231,6 +248,18 @@ fn run_in(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn f46_utf8_locale_only_when_none_is_set() {
+        if cfg!(windows) {
+            assert_eq!(utf8_locale(|_| false), None);
+            return;
+        }
+        assert!(utf8_locale(|_| false).is_some_and(|l| l.ends_with("UTF-8")));
+        assert_eq!(utf8_locale(|k| k == "LANG"), None);
+        assert_eq!(utf8_locale(|k| k == "LC_ALL"), None);
+        assert_eq!(utf8_locale(|k| k == "LC_CTYPE"), None);
+    }
 
     #[test]
     fn passes_fails_and_keeps_output_of_both_streams() {
