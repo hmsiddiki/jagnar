@@ -205,10 +205,12 @@
   non-ASCII pattern (`node brief.js Dhaka | grep -E '...°?C'`), so right output failed the check every time while the
   agent's own shell passed it (Mac b6 step 2 set aside). Run checks and test builds now get a UTF-8 locale when the
   master has none (en_US.UTF-8 on macOS, C.UTF-8 on Linux).
-- **F47 (open, proposal for the owner)**: the start form asks design details any builder could pick and that are easy to
+- **F47 (fixed, 84f1ff7)**: the start form asks design details any builder could pick and that are easy to
   change later: b4 asked the currency sign, sample menu items and where the contact form sends; Mac b1 asked about the
   links file. Proposal: such details are left to the steps by default (named in the form as "left to the steps"),
-  and only choices that are hard to undo or that the owner alone can know are asked.
+  and only choices that are hard to undo or that the owner alone can know are asked. Built: the form sorts each choice;
+  an easy detail comes with its default under a collapsed "Left to the steps" section, never blocks signing, and its
+  default is signed as a decision unless the owner types an answer instead.
 - **F48 (fixed, 9f6dcd9)**: a step stopped and resumed was verified only on what it did after the resume (that run's
   return point): the red proof said "no code changed" over code it wrote before the stop (Zorin b3). The diff and the
   red proof's "before" now start at the step's first start.
@@ -244,7 +246,8 @@
   and reviews read build output (fingerprints, rlib files, incremental caches) on Zorin b3, at a cost in tokens. A folder
   that tags itself as a build cache (CACHEDIR.TAG, written by Cargo and pytest) now counts as ignored for snapshots,
   Go to file and search.
-- **F56 (small, open)**: a window keeps the settings it read at its start: a settings change made elsewhere (another
+- **F56 (fixed, dfa186d)**: a window keeps the settings it read at its start: a settings change made elsewhere (another
   window on the same master, a command) is not shown in it, and its run start still sends the old default model (Zorin
   z-b9 started on Opus after the master's Claude Code model was set to Sonnet). The master could stream settings
-  changes to its windows, as it does for plan data.
+  changes to its windows, as it does for plan data. Built: the master streams every settings save to its windows
+  (settings_watch) and a window follows it again after a master restart.
