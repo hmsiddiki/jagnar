@@ -74,6 +74,221 @@ pub fn fit_size(width: i32, height: i32, max_side: u32) -> (i32, i32, f64) {
     )
 }
 
+/// The margin kept around a part when a look is aimed at it, in screen pixels (so its neighbours and label show).
+pub const CROP_MARGIN: i32 = 40;
+/// The longest side asked of the platform for the picture a crop is cut from (never upscaled: the screen's own size).
+pub const CROP_SOURCE_SIDE: u32 = 16384;
+
+/// What a look is aimed at, when it is not all screens.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Target {
+    /// The window whose title has this piece in it.
+    Window(String),
+    /// A part by its number in the last look.
+    Part(usize),
+    /// A part by (a piece of) its name.
+    PartNamed(String),
+    /// A rectangle in a screen's picture of the last look (real pixels when there was none).
+    Region { screen: usize, rect: Rect },
+    /// One whole screen.
+    Screen(usize),
+}
+
+impl Target {
+    /// The tool's `target` input; `Ok(None)` when there is none (all screens).
+    pub fn from_arg(v: &serde_json::Value) -> Result<Option<Self>, String> {
+        let t = match v.get("target") {
+            None | Some(serde_json::Value::Null) => return Ok(None),
+            Some(t) => t,
+        };
+        let bad = || {
+            "The target is one of {\"window\": \"title piece\"}, {\"part\": number or \"name\"}, {\"region\": {\"screen\", \"x\", \"y\", \"width\", \"height\"}} or {\"screen\": number}."
+                .to_string()
+        };
+        if let Some(w) = t.get("window").and_then(|w| w.as_str()) {
+            return Ok(Some(Self::Window(w.to_string())));
+        }
+        match t.get("part") {
+            Some(p) if p.is_u64() => return Ok(Some(Self::Part(p.as_u64().unwrap_or(0) as usize))),
+            Some(p) if p.is_string() => {
+                return Ok(Some(Self::PartNamed(p.as_str().unwrap_or("").to_string())));
+            }
+            _ => {}
+        }
+        if let Some(r) = t.get("region") {
+            let n = |k: &str| r.get(k).and_then(|x| x.as_f64());
+            return match (n("x"), n("y"), n("width"), n("height")) {
+                (Some(x), Some(y), Some(w), Some(h)) if w > 0.0 && h > 0.0 => {
+                    Ok(Some(Self::Region {
+                        screen: n("screen").unwrap_or(0.0).max(0.0) as usize,
+                        rect: Rect {
+                            x: x.round() as i32,
+                            y: y.round() as i32,
+                            width: w.round() as i32,
+                            height: h.round() as i32,
+                        },
+                    }))
+                }
+                _ => Err(bad()),
+            };
+        }
+        if let Some(n) = t.get("screen").and_then(|n| n.as_u64()) {
+            return Ok(Some(Self::Screen(n as usize)));
+        }
+        Err(bad())
+    }
+}
+
+/// The overlap of two rectangles, if they share any area.
+pub fn overlap(a: &Rect, b: &Rect) -> Option<Rect> {
+    let (x0, y0) = (a.x.max(b.x), a.y.max(b.y));
+    let x1 = (a.x + a.width).min(b.x + b.width);
+    let y1 = (a.y + a.height).min(b.y + b.height);
+    (x1 > x0 && y1 > y0).then(|| Rect {
+        x: x0,
+        y: y0,
+        width: x1 - x0,
+        height: y1 - y0,
+    })
+}
+
+/// The screen a rectangle is mostly on (the largest overlap).
+pub fn screen_of<'a>(screens: &'a [Screen], r: &Rect) -> Option<&'a Screen> {
+    screens
+        .iter()
+        .filter_map(|s| overlap(&s.rect, r).map(|o| (s, i64::from(o.width) * i64::from(o.height))))
+        .max_by_key(|(_, area)| *area)
+        .map(|(s, _)| s)
+}
+
+/// A part's box with `CROP_MARGIN` around it, cut at the screen's edges.
+pub fn part_box(part: &Rect, screen: &Rect) -> Option<Rect> {
+    overlap(
+        &Rect {
+            x: part.x - CROP_MARGIN,
+            y: part.y - CROP_MARGIN,
+            width: part.width + 2 * CROP_MARGIN,
+            height: part.height + 2 * CROP_MARGIN,
+        },
+        screen,
+    )
+}
+
+/// The screen and real-pixel box a target means, and a few words saying what it is. `fresh` is the look just taken
+/// (windows, parts, screens); `last` is the look before it, whose numbers and pictures a part number or a region
+/// refers to.
+pub fn crop_box(
+    fresh: &Seen,
+    last: Option<&Seen>,
+    target: &Target,
+) -> Result<(usize, Rect, String), String> {
+    match target {
+        Target::Window(piece) => {
+            let piece = piece.trim().to_lowercase();
+            let w = fresh
+                .windows
+                .iter()
+                .filter(|w| !piece.is_empty() && w.title.to_lowercase().contains(&piece))
+                .min_by_key(|w| w.minimized)
+                .ok_or_else(|| format!("No open window has \"{}\" in its title.", piece))?;
+            let s = screen_of(&fresh.screens, &w.rect)
+                .ok_or_else(|| format!("The window \"{}\" is not on any screen.", w.title))?;
+            let b = overlap(&s.rect, &w.rect).unwrap_or_else(|| s.rect.clone());
+            Ok((s.index, b, format!("window \"{}\" on screen {}", w.title, s.index)))
+        }
+        Target::Part(n) => {
+            let list = last.map(|l| &l.elements).unwrap_or(&fresh.elements);
+            let e = list
+                .get(*n)
+                .ok_or_else(|| format!("There is no part {n} in the last look; look again."))?;
+            part_target(fresh, e, &format!("part {n}"))
+        }
+        Target::PartNamed(name) => {
+            let q = name.trim().to_lowercase();
+            let (i, e) = fresh
+                .elements
+                .iter()
+                .enumerate()
+                .find(|(_, e)| !q.is_empty() && e.name.to_lowercase().contains(&q))
+                .ok_or_else(|| format!("No part of the front window has \"{q}\" in its name."))?;
+            part_target(fresh, e, &format!("part {i}"))
+        }
+        Target::Region { screen, rect } => {
+            let s = fresh
+                .screens
+                .iter()
+                .find(|s| s.index == *screen)
+                .ok_or_else(|| format!("There is no screen {screen}; look again."))?;
+            // The place is in the picture of the last look of this screen (its offset and scale), else real pixels.
+            let basis = last
+                .and_then(|l| l.screens.iter().find(|b| b.index == *screen))
+                .unwrap_or(s);
+            let sc = if basis.scale > 0.0 { basis.scale } else { 1.0 };
+            let real = Rect {
+                x: basis.rect.x + (f64::from(rect.x) / sc).round() as i32,
+                y: basis.rect.y + (f64::from(rect.y) / sc).round() as i32,
+                width: (f64::from(rect.width) / sc).round() as i32,
+                height: (f64::from(rect.height) / sc).round() as i32,
+            };
+            let b = overlap(&s.rect, &real)
+                .ok_or_else(|| format!("The region is outside screen {screen}; look again."))?;
+            Ok((s.index, b.clone(), format!("region on screen {}", s.index)))
+        }
+        Target::Screen(n) => {
+            let s = fresh
+                .screens
+                .iter()
+                .find(|s| s.index == *n)
+                .ok_or_else(|| format!("There is no screen {n}; look again."))?;
+            Ok((s.index, s.rect.clone(), format!("screen {}", s.index)))
+        }
+    }
+}
+
+fn part_target(fresh: &Seen, e: &Element, what: &str) -> Result<(usize, Rect, String), String> {
+    let s = screen_of(&fresh.screens, &e.rect)
+        .ok_or_else(|| format!("The {what} is not on any screen."))?;
+    let b = part_box(&e.rect, &s.rect).ok_or_else(|| format!("The {what} is not on any screen."))?;
+    Ok((s.index, b, format!("{what} ({} \"{}\") on screen {}", e.role, e.name, s.index)))
+}
+
+/// A screen's picture cut to `bx` (real screen pixels) at its own resolution, scaled down only if its longest side is
+/// over `max_side`. The result is a screen whose rect is the box and whose scale is picture pixels per screen pixel,
+/// so a place in it maps back to the screen point by the usual offset and scale. With no picture to cut (`png`
+/// empty) the box alone is kept, at scale 1.
+pub fn crop_screen(src: &Screen, bx: &Rect, max_side: u32) -> Result<Screen, String> {
+    use base64::Engine;
+    let out = |scale: f64, png: String| Screen {
+        index: src.index,
+        primary: src.primary,
+        rect: bx.clone(),
+        scale,
+        png,
+    };
+    if src.png.is_empty() {
+        return Ok(out(1.0, String::new()));
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(&src.png)
+        .map_err(|e| e.to_string())?;
+    let mut img = image::load_from_memory(&bytes).map_err(|e| e.to_string())?;
+    let sc = if src.scale > 0.0 { src.scale } else { 1.0 };
+    let x0 = (((bx.x - src.rect.x) as f64 * sc).round() as i64).clamp(0, i64::from(img.width()) - 1) as u32;
+    let y0 = (((bx.y - src.rect.y) as f64 * sc).round() as i64).clamp(0, i64::from(img.height()) - 1) as u32;
+    let w = ((f64::from(bx.width) * sc).round() as u32).clamp(1, img.width() - x0);
+    let h = ((f64::from(bx.height) * sc).round() as u32).clamp(1, img.height() - y0);
+    img = img.crop_imm(x0, y0, w, h);
+    if max_side > 0 && img.width().max(img.height()) > max_side {
+        let (nw, nh, _) = fit_size(img.width() as i32, img.height() as i32, max_side);
+        img = img.resize_exact(nw as u32, nh as u32, image::imageops::FilterType::Lanczos3);
+    }
+    let mut png = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
+    let scale = f64::from(img.width()) / f64::from(bx.width.max(1));
+    Ok(out(scale, base64::engine::general_purpose::STANDARD.encode(png)))
+}
+
 impl Default for Look {
     fn default() -> Self {
         Self {
@@ -930,6 +1145,179 @@ mod tests {
         // Small screens are untouched.
         assert_eq!(fit_size(800, 600, PICTURE_GLANCE_SIDE), (800, 600, 1.0));
         assert_eq!(fit_size(1280, 720, PICTURE_FULL_SIDE), (1280, 720, 1.0));
+    }
+
+    fn rect(x: i32, y: i32, width: i32, height: i32) -> Rect {
+        Rect { x, y, width, height }
+    }
+
+    fn two_screens() -> Seen {
+        let screen = |index, primary, x, scale| Screen {
+            index,
+            primary,
+            rect: rect(x, 0, 1000, 600),
+            scale,
+            png: String::new(),
+        };
+        let window = |id, title: &str, r: Rect| Window {
+            id,
+            title: title.into(),
+            app: "app".into(),
+            pid: 1,
+            rect: r,
+            focused: false,
+            minimized: false,
+            maximized: false,
+        };
+        let part = |name: &str, r: Rect| Element {
+            window: 1,
+            role: "button".into(),
+            name: name.into(),
+            value: String::new(),
+            state: None,
+            rect: r,
+            enabled: true,
+            focused: false,
+            password: false,
+        };
+        Seen {
+            screens: vec![screen(0, true, 0, 1.0), screen(1, false, 1000, 1.0)],
+            windows: vec![
+                // Mostly on screen 1: 900 wide, 100 of it on screen 0.
+                window(1, "Shop - Browser", rect(900, 50, 800, 400)),
+                window(2, "Notes", rect(50, 50, 300, 200)),
+            ],
+            elements: vec![
+                part("Save", rect(10, 10, 60, 30)),
+                part("Send", rect(1200, 300, 80, 30)),
+            ],
+            notes: vec![],
+        }
+    }
+
+    #[test]
+    fn a_part_box_has_a_margin_and_stops_at_the_screen_edges() {
+        let screen = rect(0, 0, 1000, 600);
+        assert_eq!(
+            part_box(&rect(300, 200, 100, 50), &screen),
+            Some(rect(260, 160, 180, 130))
+        );
+        // Near the top left corner: cut at 0.
+        assert_eq!(part_box(&rect(10, 10, 60, 30), &screen), Some(rect(0, 0, 110, 80)));
+        // Near the bottom right corner: cut at the far edge.
+        assert_eq!(
+            part_box(&rect(950, 580, 40, 15), &screen),
+            Some(rect(910, 540, 90, 60))
+        );
+        assert_eq!(part_box(&rect(2000, 2000, 10, 10), &screen), None);
+    }
+
+    #[test]
+    fn a_window_target_takes_the_screen_it_is_mostly_on() {
+        let s = two_screens();
+        let (index, bx, what) =
+            crop_box(&s, None, &Target::Window("browser".into())).unwrap();
+        assert_eq!(index, 1);
+        // Only the part on screen 1.
+        assert_eq!(bx, rect(1000, 50, 700, 400));
+        assert!(what.contains("Shop - Browser") && what.contains("screen 1"));
+        let (index, bx, _) = crop_box(&s, None, &Target::Window("notes".into())).unwrap();
+        assert_eq!((index, bx), (0, rect(50, 50, 300, 200)));
+        assert!(crop_box(&s, None, &Target::Window("nothing".into())).is_err());
+    }
+
+    #[test]
+    fn part_region_and_screen_targets_find_their_box() {
+        let s = two_screens();
+        let (index, bx, _) = crop_box(&s, Some(&s), &Target::Part(1)).unwrap();
+        assert_eq!((index, bx), (1, rect(1160, 260, 160, 110)));
+        let (index, _, _) = crop_box(&s, None, &Target::PartNamed("save".into())).unwrap();
+        assert_eq!(index, 0);
+        assert!(crop_box(&s, Some(&s), &Target::Part(9)).is_err());
+        let (index, bx, _) = crop_box(&s, None, &Target::Screen(1)).unwrap();
+        assert_eq!((index, bx), (1, rect(1000, 0, 1000, 600)));
+        // A region is in the last look's picture: at half size, 100,50 is the screen point 200,100 of screen 0.
+        let mut last = two_screens();
+        last.screens[0].scale = 0.5;
+        let target = Target::Region { screen: 0, rect: rect(100, 50, 200, 100) };
+        let (index, bx, _) = crop_box(&s, Some(&last), &target).unwrap();
+        assert_eq!((index, bx), (0, rect(200, 100, 400, 200)));
+    }
+
+    #[test]
+    fn the_target_input_is_read() {
+        use serde_json::json;
+        assert_eq!(Target::from_arg(&json!({})).unwrap(), None);
+        assert_eq!(
+            Target::from_arg(&json!({"target": {"part": 3}})).unwrap(),
+            Some(Target::Part(3))
+        );
+        assert_eq!(
+            Target::from_arg(&json!({"target": {"part": "Send"}})).unwrap(),
+            Some(Target::PartNamed("Send".into()))
+        );
+        assert_eq!(
+            Target::from_arg(&json!({"target": {"window": "Notes"}})).unwrap(),
+            Some(Target::Window("Notes".into()))
+        );
+        assert_eq!(
+            Target::from_arg(&json!({"target": {"screen": 1}})).unwrap(),
+            Some(Target::Screen(1))
+        );
+        let t = json!({"target": {"region": {"screen": 1, "x": 5, "y": 6, "width": 7, "height": 8}}});
+        assert_eq!(
+            Target::from_arg(&t).unwrap(),
+            Some(Target::Region { screen: 1, rect: rect(5, 6, 7, 8) })
+        );
+        assert!(Target::from_arg(&json!({"target": {"foo": 1}})).is_err());
+        assert!(Target::from_arg(&json!({"target": {"region": {"x": 1}}})).is_err());
+    }
+
+    fn png_of(width: u32, height: u32) -> String {
+        use base64::Engine;
+        let img = image::RgbImage::from_fn(width, height, |x, y| image::Rgb([(x % 256) as u8, (y % 256) as u8, 7]));
+        let mut out = Vec::new();
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .unwrap();
+        base64::engine::general_purpose::STANDARD.encode(out)
+    }
+
+    #[test]
+    fn a_place_in_a_crop_maps_back_to_the_right_screen_point() {
+        // Screen 1 (x 1000..2000) pictured at its own size; cut a 400x300 box at 1100,100.
+        let mut s = two_screens();
+        s.screens[1].png = png_of(1000, 600);
+        let bx = rect(1100, 100, 400, 300);
+        let one = crop_screen(&s.screens[1], &bx, PICTURE_GLANCE_SIDE).unwrap();
+        assert_eq!((one.index, one.rect.clone(), one.scale), (1, bx.clone(), 1.0));
+        s.screens = vec![one];
+        // Picture 50,20 of the crop is the screen point 1150,120.
+        assert_eq!(crate::screen_loop::to_real(&s, 1, 50.0, 20.0).unwrap(), (1150, 120));
+        assert_eq!(crate::screen_loop::to_picture(&s, 1150, 120), Some((1, 50, 20)));
+        assert!(crate::screen_loop::to_real(&s, 1, 450.0, 20.0).is_err());
+        // A click at a place in the crop becomes that screen point.
+        let act = serde_json::json!({"act": "click", "screen": 1, "x": 50, "y": 20});
+        let real = crate::screen_loop::real_act(&act, &s, false).unwrap();
+        assert_eq!((real["x"].as_i64(), real["y"].as_i64()), (Some(1150), Some(120)));
+    }
+
+    #[test]
+    fn a_big_crop_is_scaled_to_the_cap_and_still_maps_back() {
+        let mut src = two_screens().screens[0].clone();
+        src.rect = rect(0, 0, 2000, 1000);
+        src.png = png_of(2000, 1000);
+        let bx = rect(200, 100, 1600, 800);
+        let one = crop_screen(&src, &bx, PICTURE_GLANCE_SIDE).unwrap();
+        assert!((one.scale - 900.0 / 1600.0).abs() < 1e-9);
+        let seen = Seen { screens: vec![one], windows: vec![], elements: vec![], notes: vec![] };
+        // Picture 450,225 is half way into the box: screen point 1000,500.
+        assert_eq!(crate::screen_loop::to_real(&seen, 0, 450.0, 225.0).unwrap(), (1000, 500));
+        // No picture: the box alone, at scale 1.
+        let mut none = src.clone();
+        none.png.clear();
+        let one = crop_screen(&none, &bx, 0).unwrap();
+        assert_eq!((one.scale, one.png.is_empty()), (1.0, true));
     }
 
     #[test]
