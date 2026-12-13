@@ -1,4 +1,4 @@
-//! Url and page checks in a copy-first run (Zorin 2026-12-10, bank plan b4 static-site): the steps work in the
+//! Url and page checks (and addresses inside command checks, F49) in a copy-first run (Zorin 2026-12-10, bank plan b4 static-site): the steps work in the
 //! sibling folder `<project>-jagnar-copy`, but a check's address names the original project's site, so it would check
 //! the untouched original. The runner finds where the copy is served and checks there:
 //! - under a shared web root (WNMP's www, say: the project at http://host/<name>/), the copy is the sibling path
@@ -41,6 +41,60 @@ pub fn rewrite(moves: &[(String, String)], url: &str) -> String {
         }
     }
     url.to_string()
+}
+
+/// A character that may go on an address's host, port or path part (so `http://127.0.0.1:4300` is not the start of
+/// `http://127.0.0.1:43001` and `http://localhost/bakery` is not the start of `http://localhost/bakery2`).
+fn name_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':' | '%' | '~')
+}
+
+/// The web addresses written in a command (F49, Zorin b4: a check `curl -fsS http://127.0.0.1:4300/ | grep ...`).
+pub fn urls_in(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Some(i) = text[at..].find("http").map(|i| i + at) {
+        let rest = &text[i..];
+        let start = rest.starts_with("http://") || rest.starts_with("https://");
+        let before = text[..i].chars().next_back();
+        let end = rest
+            .find(|c: char| {
+                c.is_whitespace()
+                    || matches!(
+                        c,
+                        '"' | '\'' | '`' | ')' | '(' | '<' | '>' | '|' | ';' | '&' | '\\' | '$'
+                    )
+            })
+            .unwrap_or(rest.len());
+        if start && !before.is_some_and(|c| c.is_ascii_alphanumeric()) {
+            out.push(rest[..end].to_string());
+        }
+        at = i + end.max(4);
+    }
+    out
+}
+
+/// A command with every address in it moved by `moves` (F49): an address goes only when it is under a move's start
+/// (the next character is not part of a host, port or path name).
+pub fn rewrite_text(moves: &[(String, String)], text: &str) -> String {
+    let mut t = text.to_string();
+    for (from, to) in moves {
+        let mut out = String::with_capacity(t.len());
+        let mut rest = t.as_str();
+        while let Some(i) = rest.find(from.as_str()) {
+            let after = &rest[i + from.len()..];
+            out.push_str(&rest[..i]);
+            if after.chars().next().is_some_and(name_char) {
+                out.push_str(from);
+            } else {
+                out.push_str(to);
+            }
+            rest = after;
+        }
+        out.push_str(rest);
+        t = out;
+    }
+    t
 }
 
 /// The scheme with host and port of an address (`http://localhost:8080`), its port, and the path after it.
@@ -256,5 +310,30 @@ mod tests {
             Some(("http://localhost".into(), 80, String::new()))
         );
         assert!(local_host("http://localhost:8080") && !local_host("https://example.com"));
+    }
+
+    #[test]
+    fn f49_addresses_inside_a_command_are_found_and_moved() {
+        let cmd = "p=$(curl -fsS http://127.0.0.1:4300/) && m=$(curl -fsS 'http://127.0.0.1:4300/menu.html') \
+                   && curl http://127.0.0.1:43001/x && echo shttp://no";
+        assert_eq!(
+            urls_in(cmd),
+            vec![
+                "http://127.0.0.1:4300/",
+                "http://127.0.0.1:4300/menu.html",
+                "http://127.0.0.1:43001/x"
+            ]
+        );
+        let m = vec![("http://127.0.0.1:4300".to_string(), "http://127.0.0.1:5123".to_string())];
+        assert_eq!(
+            rewrite_text(&m, cmd),
+            "p=$(curl -fsS http://127.0.0.1:5123/) && m=$(curl -fsS 'http://127.0.0.1:5123/menu.html') \
+                   && curl http://127.0.0.1:43001/x && echo shttp://no"
+        );
+        let m = vec![("http://localhost/bakery".to_string(), "http://localhost/bakery-jagnar-copy".to_string())];
+        assert_eq!(
+            rewrite_text(&m, "curl http://localhost/bakery && curl http://localhost/bakery2/"),
+            "curl http://localhost/bakery-jagnar-copy && curl http://localhost/bakery2/"
+        );
     }
 }

@@ -103,8 +103,19 @@ impl<'a> Env<'a> {
         }
     }
 
-    /// A url or page check's spec with its address moved to the run's copy (None: nothing to move).
+    /// A url or page check's spec with its address moved to the run's copy, or a command check's command with the
+    /// addresses in it moved (F49) (None: nothing to move).
     fn moved(&self, kind: &str, spec: &Value) -> Option<Value> {
+        if matches!(kind, "command" | "tests") {
+            let c = spec["command"].as_str()?;
+            let to = super::copysite::rewrite_text(&self.urls, c);
+            if to == c {
+                return None;
+            }
+            let mut spec = spec.clone();
+            spec["command"] = json!(to);
+            return Some(spec);
+        }
         let u = spec["url"].as_str()?;
         let to = super::copysite::rewrite(&self.urls, u);
         if !matches!(kind, "url" | "page") || to == u {

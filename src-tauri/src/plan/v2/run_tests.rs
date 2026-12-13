@@ -1415,6 +1415,11 @@ fn bakery() -> (tempfile::TempDir, PathBuf, PathBuf) {
 /// One step whose only check is a url check; its agent writes the menu table in the folder it works in and keeps
 /// what step_get gave it.
 fn menu_step(w: &World, url: &str) -> Arc<Mutex<String>> {
+    menu_step_checked(w, "url", json!({"url": url, "contains": "Croissant"}))
+}
+
+/// `menu_step` with its one check of the given kind and spec.
+fn menu_step_checked(w: &World, kind: &str, spec: serde_json::Value) -> Arc<Mutex<String>> {
     let s = db::step_add(
         &w.db,
         w.plan,
@@ -1430,8 +1435,8 @@ fn menu_step(w: &World, url: &str) -> Arc<Mutex<String>> {
         &w.db,
         w.plan,
         Some(s.id),
-        "url",
-        &json!({"url": url, "contains": "Croissant"}),
+        kind,
+        &spec,
     )
     .unwrap();
     let packet = Arc::new(Mutex::new(String::new()));
@@ -1532,6 +1537,54 @@ fn v2_a_copy_runs_url_check_on_the_owners_server_for_the_project_goes_to_a_serve
         "stopped at the run's end"
     );
     assert!(answers(&url), "the owner's server is left alone");
+    drop(owner);
+}
+
+/// F49, Zorin b4 2026-12-13: the plan's checks were commands (`p=$(curl -fsS http://127.0.0.1:4300/) && ... grep`),
+/// not url checks, so the address in them was never moved and they fetched the owner's server on the original folder
+/// (step set aside as an owner blocker). The address inside a command check now goes to the copy's server too.
+#[test]
+fn f49_a_copy_runs_command_check_that_fetches_the_owners_server_goes_to_the_copy() {
+    let (holder, real, copy) = bakery();
+    let owner = crate::static_server::StaticServer::start(&real).unwrap();
+    let port = owner.port();
+    let w = world_in(holder, copy.clone());
+    w.env.serve_folder(
+        port,
+        crate::step_servers::ServedBy {
+            pid: 4300,
+            cwd: Some(real.clone()),
+            command: vec![
+                "python3".into(),
+                "-m".into(),
+                "http.server".into(),
+                port.to_string(),
+            ],
+        },
+    );
+    let command = format!("curl -fsS http://127.0.0.1:{port}/menu.html | grep -q Croissant");
+    let packet = menu_step_checked(&w, "command", json!({ "command": command }));
+    let report = run_as(&w, "run-curl", &Controls::default(), |c| {
+        c.real_root = Some(real.clone())
+    });
+
+    assert_eq!(report.status, "finished", "{report:?}");
+    let all = db::timeline_of_run(&w.db, "run-curl").unwrap();
+    let rewrites: Vec<_> = all.iter().filter(|e| e.event == copysite::EVENT).collect();
+    assert_eq!(rewrites.len(), 1, "{rewrites:?}");
+    let to = rewrites[0].data["to"].as_str().unwrap().to_string();
+    assert_ne!(to, format!("http://127.0.0.1:{port}"));
+    assert!(all.iter().any(|e| e.event == "step_done"), "{all:?}");
+    assert!(
+        packet.lock().unwrap().contains(&format!("served from the copy at {to}/")),
+        "the step is told the copy's address"
+    );
+    assert!(
+        std::fs::read_to_string(real.join("menu.html"))
+            .unwrap()
+            .contains("coming soon"),
+        "the owner's folder is untouched"
+    );
     drop(owner);
 }
 

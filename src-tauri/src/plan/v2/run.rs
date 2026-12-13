@@ -1980,10 +1980,14 @@ impl<'a> Runner<'a> {
         if real == self.cfg.root {
             return Ok(());
         }
+        // Command checks that fetch the site (`curl http://127.0.0.1:4300/ | grep ...`) count too (F49, Zorin b4).
         let urls: Vec<String> = db::checks(&self.db, self.plan_id, step.map(|s| s.id))?
             .iter()
-            .filter(|c| matches!(c.kind.as_str(), "url" | "page"))
-            .filter_map(|c| c.spec["url"].as_str().map(str::to_string))
+            .flat_map(|c| match c.kind.as_str() {
+                "url" | "page" => c.spec["url"].as_str().map(str::to_string).into_iter().collect(),
+                "command" | "tests" => copysite::urls_in(c.spec["command"].as_str().unwrap_or("")),
+                _ => Vec::new(),
+            })
             .collect();
         if urls.is_empty() {
             return Ok(());
