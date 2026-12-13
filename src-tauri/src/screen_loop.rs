@@ -764,6 +764,28 @@ pub fn looks_at_jagnar(seen: &Seen, target: Option<&crate::screen::Target>) -> b
     }
 }
 
+/// Parts listed in the look (those of the front window) at or above which Jagnar's front window counts as already
+/// read by the accessibility tree.
+const JAGNAR_PARTS_ENOUGH: usize = 20;
+
+/// The window's own state is for when the accessibility tree misses Jagnar's inner parts (macOS, mostly when the window
+/// is not in front). When Jagnar is the front window and its parts are already listed (Linux AT-SPI gives them all),
+/// the state would repeat them at a few hundred tokens a look, so it is left out.
+fn jagnar_parts_already_listed(seen: &Seen, target: Option<&crate::screen::Target>) -> bool {
+    let front_is_jagnar = seen.windows.first().is_some_and(is_jagnar_window);
+    let aimed_elsewhere = match target {
+        Some(crate::screen::Target::Window(piece)) => {
+            let piece = piece.trim().to_lowercase();
+            !seen
+                .windows
+                .first()
+                .is_some_and(|w| w.title.to_lowercase().contains(&piece))
+        }
+        _ => false,
+    };
+    front_is_jagnar && !aimed_elsewhere && seen.elements.len() >= JAGNAR_PARTS_ENOUGH
+}
+
 /// The look's section for Jagnar's own window: its state as text from `fetch` (the master's `window_state`), or one
 /// line saying why it could not be read. None when the look is not at Jagnar's window.
 pub fn window_state_section(
@@ -771,7 +793,7 @@ pub fn window_state_section(
     target: Option<&crate::screen::Target>,
     fetch: impl FnOnce() -> Result<String, String>,
 ) -> Option<String> {
-    if !looks_at_jagnar(seen, target) {
+    if !looks_at_jagnar(seen, target) || jagnar_parts_already_listed(seen, target) {
         return None;
     }
     Some(match fetch() {
@@ -1730,6 +1752,31 @@ mod tests {
             e.unwrap(),
             "Jagnar window state: could not be read (No Jagnar window is open.)."
         );
+        // Jagnar in front with its parts already listed (Linux AT-SPI): the state would repeat them, so none;
+        // aimed at Jagnar while it is behind, the listed parts are another window's, so the section stays.
+        s.windows.swap(0, 1);
+        s.elements = (0..JAGNAR_PARTS_ENOUGH)
+            .map(|i| Element {
+                window: 1,
+                role: "button".into(),
+                name: format!("b{i}"),
+                value: String::new(),
+                state: None,
+                rect: Rect {
+                    x: 10,
+                    y: 10,
+                    width: 50,
+                    height: 20,
+                },
+                enabled: true,
+                focused: false,
+                password: false,
+            })
+            .collect();
+        assert!(window_state_section(&s, None, state).is_none());
+        assert!(window_state_section(&s, jag.as_ref(), state).is_none());
+        s.windows.swap(0, 1);
+        assert!(window_state_section(&s, jag.as_ref(), state).is_some());
         // Names of the program on each system.
         assert!(is_jagnar_window(&win(3, "x", "jagnar.exe", false)));
         assert!(!is_jagnar_window(&win(3, "x", "jagnar-master", false)));
