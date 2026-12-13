@@ -732,3 +732,15 @@ fn words_in_a_session_that_is_no_plan_session_stay_a_plain_chat() {
     .unwrap();
     assert_eq!(r["routed"], false, "{r}");
 }
+
+#[test]
+fn a_stopped_step_chat_with_a_plain_session_stays_plain() {
+    let w = world();
+    let r = call(
+        &w,
+        "plan_run_session_say",
+        json!({"projectId": w.pid, "sessionId": "sess-none", "text": "why did it stop?", "stopped": true}),
+    )
+    .unwrap();
+    assert_eq!(r["routed"], false, "{r}");
+}

@@ -246,7 +246,16 @@ impl Master {
             run_id: None,
             view: Some(view_root.join(&plan.file)),
         };
-        let answer = change::say(&chat, plan.id, None, &words)?;
+        // A stopped step's chat (`stopped`): the plan agent reads the words, and only a plan change (or a yes or no to
+        // the card waiting) is the plan chat's; the step's own words stay in its session.
+        let answer = if args["stopped"].as_bool() == Some(true) {
+            match change::say_for_stopped_step(&chat, plan.id, &words)? {
+                Some(a) => a,
+                None => return Ok(json!({"routed": false})),
+            }
+        } else {
+            change::say(&chat, plan.id, None, &words)?
+        };
         let mut out = answer_json(&answer);
         out["routed"] = json!(true);
         out["plan"] = json!(plan.file);

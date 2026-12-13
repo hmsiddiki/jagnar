@@ -883,13 +883,16 @@ export const api = {
     /**
      * F54: words typed in a session of a finished run (a step's chat or the plan judge's) go to the plan's chat, read
      * by their meaning (a change becomes a card to confirm; a yes or no answers the card waiting). `routed` is false
-     * when the session belongs to no plan that still exists: it stays a plain chat.
+     * when the session belongs to no plan that still exists: it stays a plain chat. With `stopped` (a step chat of a
+     * run that stopped short) the plan agent routes only a plan change, or a yes or no to the card waiting; the step's
+     * own words stay in its session (`routed` false).
      */
-    sessionSay: (projectId: string, sessionId: string, text: string) =>
+    sessionSay: (projectId: string, sessionId: string, text: string, stopped = false) =>
       invoke<{ routed: boolean; kind?: string; text?: string; plan?: string }>("plan_run_session_say", {
         projectId,
         sessionId,
         text,
+        stopped,
       }),
     interrupt: (projectId: string) => invoke<void>("plan_run_interrupt", { projectId }),
     model: (projectId: string, model: string) => invoke<void>("plan_run_model", { projectId, model }),

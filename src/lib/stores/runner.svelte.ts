@@ -601,8 +601,9 @@ class RunnerStore {
     projectId: string,
     sessionId: string,
     text: string,
+    stopped = false,
   ): Promise<{ kind: string; text: string } | null> {
-    const r = await api.planRun.sessionSay(projectId, sessionId, text);
+    const r = await api.planRun.sessionSay(projectId, sessionId, text, stopped);
     return r.routed ? { kind: r.kind ?? "", text: r.text ?? "" } : null;
   }
 
