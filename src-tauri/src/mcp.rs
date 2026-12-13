@@ -12,7 +12,10 @@ const PROTOCOL: &str = "2025-06-18";
 const MAX_READ_LINES: usize = 300;
 
 /// What `screen_look` tells the agent.
-const SCREEN_LOOK: &str = "Look at the user's screen on this computer: the open windows (id, title, program, front first) and the parts of the front window (numbered, with their place in their screen's picture), as text, and by default a small glance picture of each screen. Use it when seeing the screen would help (an app that does not open or shows an error, a window or dialog the user talks about) and before and after acting with screen_act. Ask the user in the chat once first (\"Shall I look at your screen?\", or for a job \"Shall I do that on your screen?\") unless they already asked you to; after their yes, look and act as often as the job needs without asking again. Never say you cannot see their screen. The text names the windows and parts, often all a job needs (is the dialog open, what does the button say, what is in the field), so read it first. Tokens follow pixels: a picture costs about width x height / 750 tokens (a glance picture about 600, a full one about 1,800 to 2,000) and the text only a few hundred. Set `picture` to say how much picture the job needs: \"none\" (text only, to check what is open or what a part says), \"glance\" (the default: small, enough for layout and what is where), \"full\" (large, only when fine detail matters: colour or small print, a canvas, a page or an image with no labels in the text, checking that something looks right). Take full only when a glance picture and the text were not enough. Set `target` to look at one area instead of every screen, which is far cheaper: {\"part\": number from the last look, or a piece of a name} (the part with a margin), {\"window\": piece of a title}, {\"region\": {screen, x, y, width, height}} (places in the last look's picture) or {\"screen\": number}. Only that area is pictured, at its own resolution (up to the picture size), and the places in the text and for screen_act are in that picture; parts outside it are left out of the list. Use it to read a dialog, a panel or a button's state.";
+const SCREEN_LOOK: &str = "Look at the user's screen on this computer: the open windows (id, title, program, front first) and the parts of the front window (numbered, with their place in their screen's picture), as text, and by default a small glance picture of each screen. Use it when seeing the screen would help (an app that does not open or shows an error, a window or dialog the user talks about) and before and after acting with screen_act. Ask the user in the chat once first (\"Shall I look at your screen?\", or for a job \"Shall I do that on your screen?\") unless they already asked you to; after their yes, look and act as often as the job needs without asking again. Never say you cannot see their screen. The text names the windows and parts, often all a job needs (is the dialog open, what does the button say, what is in the field), so read it first. Tokens follow pixels: a picture costs about width x height / 750 tokens (a glance picture about 600, a full one about 1,800 to 2,000) and the text only a few hundred. Set `picture` to say how much picture the job needs: \"none\" (text only, to check what is open or what a part says), \"glance\" (the default: small, enough for layout and what is where), \"full\" (large, only when fine detail matters: colour or small print, a canvas, a page or an image with no labels in the text, checking that something looks right). Take full only when a glance picture and the text were not enough. Set `target` to look at one area instead of every screen, which is far cheaper: {\"part\": number from the last look, or a piece of a name} (the part with a margin), {\"window\": piece of a title}, {\"region\": {screen, x, y, width, height}} (places in the last look's picture) or {\"screen\": number}. Only that area is pictured, at its own resolution (up to the picture size), and the places in the text and for screen_act are in that picture; parts outside it are left out of the list. Use it to read a dialog, a panel or a button's state. A look is compared with the last look of the same screen or target: when nothing changed it says so and sends no picture, and when only part of the screen changed it sends only that changed box (places in the text are then in that box). Set `fresh` to true to get the whole picture anyway. When waiting for something to appear or finish, use screen_wait instead of looking again and again.";
+
+/// What `screen_wait` tells the agent.
+const SCREEN_WAIT: &str = "Wait on the user's screen until something happens, without taking any pictures (it costs only a short text): a text shows (`text_shows`), a text goes (`text_gone`), a part changes (`part_changes`: a part number from the last look, or a piece of its name) or a window opens (`window_opens`: a piece of its title). The text search covers window titles and the names and values of parts. It looks about every half second and ends at the first thing that happens, or after `timeout_s` seconds (default 20, at most 120), and says which, with the text of the last look (part numbers there are the latest). Use it instead of looking again and again while something loads, saves, installs or opens. Same rules as screen_look: the user's yes first.";
 
 /// What `screen_act` tells the agent: the same acts the voice's screen jobs use.
 const SCREEN_ACT: &str = r#"Use the mouse and keyboard on the user's screen, the way a person at this computer would: the same hands Jagnar's voice uses. Only after the user's yes in this chat for the job (asked once, in words; after that carry on with the job without asking for each act). Look with screen_look first: places and part numbers come from the last look. After acts that change the screen, look again to check.
@@ -40,6 +43,8 @@ pub struct Server {
     master: Option<PathBuf>,
     /// The last look, for the places and part numbers of `screen_act`.
     last_look: Option<crate::screen::Seen>,
+    /// What each screen's (or target's) last picture looked like, to send only what changed (screen_look).
+    frames: std::collections::HashMap<String, crate::screen::Reference>,
     index: ProjectIndex,
     /// The user's memory and the project it is searched for.
     memory: Option<(crate::store::Db, String)>,
@@ -203,7 +208,19 @@ fn memory_tools() -> Vec<Value> {
             "description": SCREEN_LOOK,
             "inputSchema": {"type": "object", "properties": {
                 "picture": {"type": "string", "enum": ["none", "glance", "full"], "description": "How much picture comes with the text: none (text only), glance (small, the default) or full (large, costs about three times a glance)."},
-                "target": {"type": "object", "description": "Look at one area only (far cheaper than every screen): {\"part\": number or name piece}, {\"window\": title piece}, {\"region\": {\"screen\", \"x\", \"y\", \"width\", \"height\"}} in the last look's picture, or {\"screen\": number}.", "properties": {"part": {"type": ["integer", "string"]}, "window": {"type": "string"}, "region": {"type": "object"}, "screen": {"type": "integer"}}}
+                "target": {"type": "object", "description": "Look at one area only (far cheaper than every screen): {\"part\": number or name piece}, {\"window\": title piece}, {\"region\": {\"screen\", \"x\", \"y\", \"width\", \"height\"}} in the last look's picture, or {\"screen\": number}.", "properties": {"part": {"type": ["integer", "string"]}, "window": {"type": "string"}, "region": {"type": "object"}, "screen": {"type": "integer"}}},
+                "fresh": {"type": "boolean", "description": "true = send the whole picture even if nothing or little changed since the last look of this screen or target."}
+            }}
+        }),
+        json!({
+            "name": "screen_wait",
+            "description": SCREEN_WAIT,
+            "inputSchema": {"type": "object", "properties": {
+                "text_shows": {"type": "string", "description": "Wait until this text shows in a window title or a part's name or value."},
+                "text_gone": {"type": "string", "description": "Wait until this text no longer shows."},
+                "part_changes": {"type": ["integer", "string"], "description": "Wait until this part (number from the last look, or a piece of its name) changes or goes."},
+                "window_opens": {"type": "string", "description": "Wait until a new window with this in its title opens."},
+                "timeout_s": {"type": "number", "description": "Seconds to wait at most (default 20, at most 120)."}
             }}
         }),
         json!({
@@ -298,6 +315,7 @@ impl Server {
             root: root.to_path_buf(),
             master: None,
             last_look: None,
+            frames: Default::default(),
             index: ProjectIndex::default(),
             memory: None,
             retrieve: None,
@@ -338,6 +356,9 @@ impl Server {
     fn run(&mut self, name: &str, args: &Value) -> Value {
         if name == "screen_look" && self.memory.is_some() {
             return self.screen_look(args);
+        }
+        if name == "screen_wait" && self.memory.is_some() {
+            return text_result(self.screen_wait(args));
         }
         if name == "screen_act" && self.memory.is_some() {
             return text_result(self.screen_act(args));
@@ -881,6 +902,28 @@ fn look_content(text: String, pictures: Vec<String>, size: crate::screen::Pictur
     content
 }
 
+/// The screen a `screen_wait` watches: text-only looks through the master, the real clock and sleep.
+struct MasterWatch<'a> {
+    server: &'a Server,
+    start: std::time::Instant,
+}
+
+impl crate::screen::Watch for MasterWatch<'_> {
+    fn look(&mut self) -> Result<crate::screen::Seen, String> {
+        let look = json!({"maxSide": 0, "windowsDeep": 1, "maxElements": 250});
+        self.server
+            .master_call("voice_see", look)
+            .and_then(|v| serde_json::from_value::<crate::screen::Seen>(v).map_err(|e| e.to_string()))
+            .map_err(|e| format!("Could not look at the screen: {e}"))
+    }
+    fn now_ms(&mut self) -> u64 {
+        self.start.elapsed().as_millis() as u64
+    }
+    fn sleep_ms(&mut self, ms: u64) {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+}
+
 impl Server {
     /// A look at the user's screen for a chat agent, through the master's `voice_see` (the voice's own look): each
     /// screen as a picture, the open windows and the front window's parts, in the words the voice's screen jobs get.
@@ -927,7 +970,45 @@ impl Server {
             seen.screens = vec![one];
             aimed = Some(what);
         }
-        let (text, pictures) = crate::screen_loop::describe_aimed(&seen, aimed.as_deref());
+        // Only what changed: each screen's picture is compared with the last look of the same screen or target.
+        let mut notes: Vec<String> = Vec::new();
+        if size != crate::screen::PictureSize::None {
+            let fresh = args["fresh"].as_bool().unwrap_or(false);
+            let key = match &target {
+                None => "all".to_string(),
+                Some(t) => format!("{t:?}"),
+            };
+            let now = jiff::Zoned::now().strftime("%H:%M:%S").to_string();
+            if self.frames.len() > 16 {
+                self.frames.clear();
+            }
+            let mut shown = Vec::new();
+            for s in std::mem::take(&mut seen.screens) {
+                let backup = s.clone();
+                let index = s.index;
+                let (one, seeing) = crate::screen::watch_screen(
+                    &mut self.frames,
+                    &format!("{key}:{index}"),
+                    s,
+                    fresh,
+                    size.max_side(),
+                    &now,
+                )
+                .unwrap_or((backup, crate::screen::Seeing::Whole));
+                if let Some(n) = crate::screen::change_note(index, &seeing, &one) {
+                    notes.push(n);
+                }
+                shown.push(one);
+            }
+            seen.screens = shown;
+            if !notes.is_empty() && aimed.is_none() {
+                aimed = Some("the part of the screen last pictured".to_string());
+            }
+        }
+        let (mut text, pictures) = crate::screen_loop::describe_aimed(&seen, aimed.as_deref());
+        if !notes.is_empty() {
+            text = format!("{}\n\n{text}", notes.join("\n"));
+        }
         let content = look_content(text, pictures, size);
         let mut kept = seen;
         for s in &mut kept.screens {
@@ -935,6 +1016,51 @@ impl Server {
         }
         self.last_look = Some(kept);
         json!({"content": content})
+    }
+
+    /// `screen_wait`: text-only looks every half second until one of the asked things happens or the time is up.
+    fn screen_wait(&mut self, args: &Value) -> Result<String, String> {
+        use crate::screen::{PartRef, Until};
+        let text = |k: &str| {
+            args[k]
+                .as_str()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        };
+        let part_changes = match &args["part_changes"] {
+            Value::Number(n) => {
+                let n = n.as_u64().unwrap_or(0) as usize;
+                let e = self
+                    .last_look
+                    .as_ref()
+                    .and_then(|l| l.elements.get(n))
+                    .ok_or_else(|| format!("There is no part {n} in the last look; look again."))?;
+                Some(PartRef { role: Some(e.role.clone()), name: e.name.clone() })
+            }
+            Value::String(s) if !s.trim().is_empty() => {
+                Some(PartRef { role: None, name: s.trim().to_string() })
+            }
+            _ => None,
+        };
+        let until = Until {
+            text_shows: text("text_shows"),
+            text_gone: text("text_gone"),
+            part_changes,
+            window_opens: text("window_opens"),
+        };
+        if until.is_empty() {
+            return Err("Say what to wait for: text_shows, text_gone, part_changes or window_opens.".into());
+        }
+        let timeout = args["timeout_s"]
+            .as_f64()
+            .unwrap_or(crate::screen::WAIT_DEFAULT_S)
+            .clamp(1.0, crate::screen::WAIT_MAX_S);
+        let mut src = MasterWatch { server: self, start: std::time::Instant::now() };
+        let end = crate::screen::wait_for(&mut src, &until, timeout)?;
+        let (text, _) = crate::screen_loop::describe(&end.seen);
+        let out = format!("{}.\n\n{text}", end.what);
+        self.last_look = Some(end.seen);
+        Ok(out)
     }
 
     /// The acts of `screen_act`, one after another through the master's `voice_act` (the voice's own hands), with
@@ -1710,6 +1836,23 @@ mod tests {
             tool["inputSchema"]["properties"]["picture"]["enum"],
             json!(["none", "glance", "full"])
         );
+    }
+
+    #[test]
+    fn screen_wait_is_offered_and_needs_something_to_wait_for() {
+        let all = memory_tools();
+        let tool = all.iter().find(|t| t["name"] == "screen_wait").expect("screen_wait offered");
+        assert!(tool["description"].as_str().unwrap().contains("without taking any pictures"));
+        for k in ["text_shows", "text_gone", "part_changes", "window_opens", "timeout_s"] {
+            assert!(tool["inputSchema"]["properties"][k].is_object(), "{k}");
+        }
+        let look = all.iter().find(|t| t["name"] == "screen_look").unwrap();
+        assert!(look["inputSchema"]["properties"]["fresh"].is_object());
+        let dir = project();
+        let db = crate::store::Db::open_in_memory().unwrap();
+        let mut server = Server::new(dir.path()).with_memory(db, "p1");
+        let (text, err) = call(&mut server, "screen_wait", json!({}));
+        assert!(err && text.contains("Say what to wait for"), "{text}");
     }
 
     #[test]

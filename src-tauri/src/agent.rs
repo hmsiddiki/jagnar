@@ -301,7 +301,7 @@ fn by_reader(
         return None;
     }
     let tool = request["tool_name"].as_str().unwrap_or("");
-    let allow = own_read_only(tool) || tool == "mcp__jagnar__screen_look";
+    let allow = own_read_only(tool) || matches!(tool, "mcp__jagnar__screen_look" | "mcp__jagnar__screen_wait");
     let line = if allow {
         allow_line(request_id, &request["input"])
     } else {
@@ -3451,6 +3451,8 @@ mod tests {
         readers.lock().unwrap().insert("j1".into());
         let (line, note) = by_reader(&readers, "j1", "r1", &ask("mcp__jagnar__screen_look")).unwrap();
         assert!(line.contains("\"allow\"") && line.contains("\"r1\"") && note.contains("read-only"));
+        let (line, _) = by_reader(&readers, "j1", "r1", &ask("mcp__jagnar__screen_wait")).unwrap();
+        assert!(line.contains("\"allow\""));
         let (line, _) = by_reader(&readers, "j1", "r2", &ask("mcp__jagnar__find_symbol")).unwrap();
         assert!(line.contains("\"allow\""));
         for tool in [SCREEN_ACT_TOOL, "Bash", "Write", "mcp__jagnar__memory_suggest"] {

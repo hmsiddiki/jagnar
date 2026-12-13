@@ -1078,6 +1078,340 @@ mod imp {
     }
 }
 
+// ---- Only what changed (plan step 75) ----
+
+/// The width of the grey thumbnail a picture is compared by (its height follows the picture's shape).
+const THUMB_WIDTH: u32 = 320;
+/// The side of a comparison tile in thumbnail pixels.
+const TILE: u32 = 8;
+/// How much a thumbnail pixel's grey may differ before it counts as changed.
+const PIXEL_TOLERANCE: u8 = 10;
+/// The margin round a changed box, in tiles.
+const BOX_MARGIN_TILES: u32 = 1;
+/// A changed area over this share of the picture is sent as the whole picture.
+const WHOLE_ABOVE: f64 = 0.5;
+
+/// A picture as a small grey grid: about 320 x 180 bytes for a wide screen, all that is kept of a past picture.
+pub struct Frame {
+    w: u32,
+    h: u32,
+    luma: Vec<u8>,
+}
+
+impl Frame {
+    /// The thumbnail of a PNG in base64.
+    pub fn of_png(b64: &str) -> Result<Self, String> {
+        use base64::Engine;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .map_err(|e| e.to_string())?;
+        let img = image::load_from_memory(&bytes).map_err(|e| e.to_string())?;
+        let w = THUMB_WIDTH.min(img.width()).max(1);
+        let h = ((u64::from(img.height()) * u64::from(w) / u64::from(img.width().max(1))) as u32).max(1);
+        let small = img.resize_exact(w, h, image::imageops::FilterType::Triangle).to_luma8();
+        Ok(Self { w, h, luma: small.into_raw() })
+    }
+}
+
+/// The area that changed between two thumbnails as fractions (left, top, right, bottom) of the picture: the changed
+/// tiles joined into one box with a margin, clamped to the picture. `None` when nothing changed beyond the tolerance.
+pub fn changed_area(prev: &Frame, now: &Frame) -> Option<(f64, f64, f64, f64)> {
+    if prev.w != now.w || prev.h != now.h {
+        return Some((0.0, 0.0, 1.0, 1.0));
+    }
+    let mut found: Option<(u32, u32, u32, u32)> = None;
+    for y in 0..now.h {
+        for x in 0..now.w {
+            let i = (y * now.w + x) as usize;
+            if prev.luma[i].abs_diff(now.luma[i]) > PIXEL_TOLERANCE {
+                let (tx, ty) = (x / TILE, y / TILE);
+                found = Some(match found {
+                    None => (tx, ty, tx, ty),
+                    Some((a, b, c, d)) => (a.min(tx), b.min(ty), c.max(tx), d.max(ty)),
+                });
+            }
+        }
+    }
+    let (tx0, ty0, tx1, ty1) = found?;
+    let m = BOX_MARGIN_TILES;
+    let x0 = tx0.saturating_sub(m) * TILE;
+    let y0 = ty0.saturating_sub(m) * TILE;
+    let x1 = ((tx1 + 1 + m) * TILE).min(now.w);
+    let y1 = ((ty1 + 1 + m) * TILE).min(now.h);
+    Some((
+        f64::from(x0) / f64::from(now.w),
+        f64::from(y0) / f64::from(now.h),
+        f64::from(x1) / f64::from(now.w),
+        f64::from(y1) / f64::from(now.h),
+    ))
+}
+
+/// What a screen's last picture is remembered by, for the next look at the same screen or target.
+pub struct Reference {
+    /// When the picture it was last compared against was taken ("14:03:22").
+    at: String,
+    frame: Frame,
+    /// The screen area the thumbnail covers (a different area is never compared).
+    rect: Rect,
+    /// The area and scale of the picture last sent, which places in the text refer to.
+    shown_rect: Rect,
+    shown_scale: f64,
+}
+
+/// What one screen's look became.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Seeing {
+    /// The whole picture (the first look, `fresh`, a large change, or no picture to compare).
+    Whole,
+    /// Nothing changed since this time; no picture is sent.
+    Same { since: String },
+    /// Only the changed box is sent; the rest is the same as at this time.
+    Box { since: String },
+}
+
+/// Compares a screen's picture with the one remembered under `key` and says what to send: the screen as given (whole),
+/// the screen with its picture removed (same, placed as the last picture was), or the screen cut to the changed box
+/// (its rect is the box and its scale is picture pixels per screen pixel, as for a targeted look). `now` is the time
+/// shown to the model.
+pub fn watch_screen(
+    refs: &mut std::collections::HashMap<String, Reference>,
+    key: &str,
+    src: Screen,
+    fresh: bool,
+    max_side: u32,
+    now: &str,
+) -> Result<(Screen, Seeing), String> {
+    if src.png.is_empty() {
+        return Ok((src, Seeing::Whole));
+    }
+    let frame = Frame::of_png(&src.png)?;
+    let keep_whole = |refs: &mut std::collections::HashMap<String, Reference>, src: Screen, frame: Frame| {
+        refs.insert(
+            key.to_string(),
+            Reference {
+                at: now.to_string(),
+                frame,
+                rect: src.rect.clone(),
+                shown_rect: src.rect.clone(),
+                shown_scale: src.scale,
+            },
+        );
+        (src, Seeing::Whole)
+    };
+    let prev = refs.get(key).filter(|p| p.rect == src.rect);
+    let Some(prev) = prev.filter(|_| !fresh) else {
+        return Ok(keep_whole(refs, src, frame));
+    };
+    let since = prev.at.clone();
+    let Some((fx0, fy0, fx1, fy1)) = changed_area(&prev.frame, &frame) else {
+        let mut same = src;
+        same.png.clear();
+        same.rect = prev.shown_rect.clone();
+        same.scale = prev.shown_scale;
+        return Ok((same, Seeing::Same { since }));
+    };
+    if (fx1 - fx0) * (fy1 - fy0) > WHOLE_ABOVE {
+        return Ok(keep_whole(refs, src, frame));
+    }
+    let (sw, sh) = (f64::from(src.rect.width), f64::from(src.rect.height));
+    let x0 = (fx0 * sw).floor() as i32;
+    let y0 = (fy0 * sh).floor() as i32;
+    let x1 = ((fx1 * sw).ceil() as i32).min(src.rect.width);
+    let y1 = ((fy1 * sh).ceil() as i32).min(src.rect.height);
+    let bx = Rect {
+        x: src.rect.x + x0,
+        y: src.rect.y + y0,
+        width: (x1 - x0).max(1),
+        height: (y1 - y0).max(1),
+    };
+    let one = crop_screen(&src, &bx, max_side)?;
+    refs.insert(
+        key.to_string(),
+        Reference {
+            at: now.to_string(),
+            frame,
+            rect: src.rect.clone(),
+            shown_rect: one.rect.clone(),
+            shown_scale: one.scale,
+        },
+    );
+    Ok((one, Seeing::Box { since }))
+}
+
+/// The line a look's text starts with for a screen that was not sent whole (nothing for a whole picture).
+pub fn change_note(index: usize, seeing: &Seeing, shown: &Screen) -> Option<String> {
+    match seeing {
+        Seeing::Whole => None,
+        Seeing::Same { since } => Some(format!(
+            "No change since {since} on screen {index}: no picture is sent; the picture you have is still right."
+        )),
+        Seeing::Box { since } => Some(format!(
+            "Only the changed box {},{} {}x{} of screen {index} is shown; the rest is the same as at {since}. Places in the text are in this box's picture; look with fresh: true for the whole picture.",
+            shown.rect.x, shown.rect.y, shown.rect.width, shown.rect.height
+        )),
+    }
+}
+
+// ---- screen_wait ----
+
+/// Where a wait gets its looks, its clock and its sleep from (the real screen, or a fake in tests).
+pub trait Watch {
+    /// A text-only look.
+    fn look(&mut self) -> Result<Seen, String>;
+    /// Milliseconds on a clock that only goes forward.
+    fn now_ms(&mut self) -> u64;
+    fn sleep_ms(&mut self, ms: u64);
+}
+
+/// How often a wait looks.
+pub const WAIT_EVERY_MS: u64 = 500;
+pub const WAIT_DEFAULT_S: f64 = 20.0;
+pub const WAIT_MAX_S: f64 = 120.0;
+
+/// A part, found again in each look: by its role and exact name (a number from the last look) or by a piece of its name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PartRef {
+    pub role: Option<String>,
+    pub name: String,
+}
+
+impl PartRef {
+    fn find<'a>(&self, seen: &'a Seen) -> Option<&'a Element> {
+        let q = self.name.to_lowercase();
+        seen.elements.iter().find(|e| match &self.role {
+            Some(r) => &e.role == r && e.name.to_lowercase() == q,
+            None => e.name.to_lowercase().contains(&q),
+        })
+    }
+}
+
+/// What a wait is for; the wait ends when any of them holds.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Until {
+    pub text_shows: Option<String>,
+    pub text_gone: Option<String>,
+    pub part_changes: Option<PartRef>,
+    pub window_opens: Option<String>,
+}
+
+impl Until {
+    pub fn is_empty(&self) -> bool {
+        self.text_shows.is_none()
+            && self.text_gone.is_none()
+            && self.part_changes.is_none()
+            && self.window_opens.is_none()
+    }
+}
+
+/// How a wait ended.
+pub struct WaitEnd {
+    pub met: bool,
+    pub after_ms: u64,
+    /// What happened, in a sentence.
+    pub what: String,
+    /// The last look.
+    pub seen: Seen,
+}
+
+/// Whether `text` shows in a window title or in a part's name or value (case does not matter).
+pub fn text_in(seen: &Seen, text: &str) -> bool {
+    let q = text.trim().to_lowercase();
+    !q.is_empty()
+        && (seen.windows.iter().any(|w| w.title.to_lowercase().contains(&q))
+            || seen
+                .elements
+                .iter()
+                .any(|e| e.name.to_lowercase().contains(&q) || e.value.to_lowercase().contains(&q)))
+}
+
+/// What a part says, for telling that it changed.
+fn part_state(e: Option<&Element>) -> String {
+    match e {
+        None => "(gone)".into(),
+        Some(e) => format!("{}|{}|{:?}|{}", e.name, e.value, e.state, e.enabled),
+    }
+}
+
+/// Looks every half second until one of `until` holds or `timeout_s` has passed. Looks are text only.
+pub fn wait_for(src: &mut impl Watch, until: &Until, timeout_s: f64) -> Result<WaitEnd, String> {
+    let limit = (timeout_s.clamp(0.5, WAIT_MAX_S) * 1000.0) as u64;
+    let start = src.now_ms();
+    let mut first: Option<(String, Vec<u64>)> = None;
+    loop {
+        let seen = src.look()?;
+        let after = src.now_ms().saturating_sub(start);
+        let secs = format!("{:.1} s", after as f64 / 1000.0);
+        if first.is_none() {
+            first = Some((
+                until.part_changes.as_ref().map(|p| part_state(p.find(&seen))).unwrap_or_default(),
+                seen.windows.iter().map(|w| w.id).collect(),
+            ));
+        }
+        let (base_part, base_windows) = first.as_ref().expect("set above");
+        let mut hit: Option<String> = None;
+        if let Some(t) = &until.text_shows {
+            if text_in(&seen, t) {
+                hit = Some(if after < WAIT_EVERY_MS {
+                    format!("The text \"{t}\" was already showing")
+                } else {
+                    format!("The text \"{t}\" showed after {secs}")
+                });
+            }
+        }
+        if hit.is_none() {
+            if let Some(t) = &until.text_gone {
+                if !text_in(&seen, t) {
+                    hit = Some(if after < WAIT_EVERY_MS {
+                        format!("The text \"{t}\" was not showing")
+                    } else {
+                        format!("The text \"{t}\" went after {secs}")
+                    });
+                }
+            }
+        }
+        if hit.is_none() {
+            if let Some(p) = &until.part_changes {
+                let now = part_state(p.find(&seen));
+                if &now != base_part {
+                    hit = Some(format!("The part \"{}\" changed after {secs}", p.name));
+                }
+            }
+        }
+        if hit.is_none() {
+            if let Some(t) = &until.window_opens {
+                let q = t.trim().to_lowercase();
+                if !q.is_empty()
+                    && seen
+                        .windows
+                        .iter()
+                        .any(|w| w.title.to_lowercase().contains(&q) && !base_windows.contains(&w.id))
+                {
+                    hit = Some(format!("A window with \"{t}\" in its title opened after {secs}"));
+                }
+            }
+        }
+        if let Some(what) = hit {
+            return Ok(WaitEnd { met: true, after_ms: after, what, seen });
+        }
+        if after >= limit {
+            let mut what = format!("Nothing happened in {:.0} s", limit as f64 / 1000.0);
+            if let Some(t) = &until.window_opens {
+                let q = t.trim().to_lowercase();
+                if !q.is_empty()
+                    && seen
+                        .windows
+                        .iter()
+                        .any(|w| w.title.to_lowercase().contains(&q) && base_windows.contains(&w.id))
+                {
+                    what.push_str(" (a window with that title was already open when the wait began; only new windows count)");
+                }
+            }
+            return Ok(WaitEnd { met: false, after_ms: after, what, seen });
+        }
+        src.sleep_ms(WAIT_EVERY_MS);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1281,6 +1615,196 @@ mod tests {
             .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
             .unwrap();
         base64::engine::general_purpose::STANDARD.encode(out)
+    }
+
+    /// A grey picture of the given size with the boxes (x, y, w, h) painted white.
+    fn grey_png(width: u32, height: u32, white: &[(u32, u32, u32, u32)]) -> String {
+        use base64::Engine;
+        let img = image::GrayImage::from_fn(width, height, |x, y| {
+            let on = white.iter().any(|&(bx, by, bw, bh)| x >= bx && y >= by && x < bx + bw && y < by + bh);
+            image::Luma([if on { 250 } else { 40 }])
+        });
+        let mut out = Vec::new();
+        image::DynamicImage::ImageLuma8(img)
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .unwrap();
+        base64::engine::general_purpose::STANDARD.encode(out)
+    }
+
+    fn pictured(png: String) -> Screen {
+        Screen { index: 0, primary: true, rect: rect(0, 0, 1600, 900), scale: 1.0, png }
+    }
+
+    #[test]
+    fn two_equal_frames_are_no_change_and_send_no_picture() {
+        let mut refs = std::collections::HashMap::new();
+        let png = grey_png(1600, 900, &[(100, 100, 50, 50)]);
+        let (whole, seeing) = watch_screen(&mut refs, "all:0", pictured(png.clone()), false, 900, "10:00:00").unwrap();
+        assert_eq!(seeing, Seeing::Whole);
+        assert!(!whole.png.is_empty());
+        let (same, seeing) = watch_screen(&mut refs, "all:0", pictured(png.clone()), false, 900, "10:00:05").unwrap();
+        assert_eq!(seeing, Seeing::Same { since: "10:00:00".into() });
+        assert!(same.png.is_empty());
+        assert_eq!(same.rect, rect(0, 0, 1600, 900));
+        let note = change_note(0, &seeing, &same).unwrap();
+        assert!(note.contains("No change since 10:00:00"), "{note}");
+        // `fresh` always gives the whole picture.
+        let (again, seeing) = watch_screen(&mut refs, "all:0", pictured(png), true, 900, "10:00:09").unwrap();
+        assert_eq!(seeing, Seeing::Whole);
+        assert!(!again.png.is_empty());
+    }
+
+    #[test]
+    fn a_changed_corner_sends_only_that_box_and_maps_back() {
+        let mut refs = std::collections::HashMap::new();
+        let before = grey_png(1600, 900, &[]);
+        watch_screen(&mut refs, "all:0", pictured(before), false, 900, "10:00:00").unwrap();
+        // A 100 x 60 patch in the bottom right corner.
+        let after = grey_png(1600, 900, &[(1450, 820, 100, 60)]);
+        let (one, seeing) = watch_screen(&mut refs, "all:0", pictured(after), false, 900, "10:00:07").unwrap();
+        assert_eq!(seeing, Seeing::Box { since: "10:00:00".into() });
+        assert!(!one.png.is_empty());
+        // The box holds the patch with a margin, is clamped to the screen and is far smaller than the screen.
+        let r = &one.rect;
+        assert!(r.x <= 1450 && r.y <= 820 && r.x + r.width >= 1550 && r.y + r.height >= 880, "{r:?}");
+        assert!(r.x + r.width <= 1600 && r.y + r.height <= 900 && r.x > 1000 && r.y > 600, "{r:?}");
+        let note = change_note(0, &seeing, &one).unwrap();
+        assert!(note.contains("only the changed box") || note.contains("Only the changed box"), "{note}");
+        assert!(note.contains("the rest is the same as at 10:00:00"), "{note}");
+        // A place in the box's picture is the screen point it covers.
+        let seen = Seen { screens: vec![one.clone()], windows: vec![], elements: vec![], notes: vec![] };
+        let (x, y) = crate::screen_loop::to_real(&seen, 0, 10.0, 20.0).unwrap();
+        assert_eq!((x, y), (r.x + (10.0 / one.scale).round() as i32, r.y + (20.0 / one.scale).round() as i32));
+        // The next unchanged look is "no change since" the time of the box look, placed in the box.
+        let after2 = grey_png(1600, 900, &[(1450, 820, 100, 60)]);
+        let (same, seeing) = watch_screen(&mut refs, "all:0", pictured(after2), false, 900, "10:00:12").unwrap();
+        assert_eq!(seeing, Seeing::Same { since: "10:00:07".into() });
+        assert_eq!(same.rect, one.rect);
+    }
+
+    #[test]
+    fn a_big_change_sends_the_whole_picture() {
+        let mut refs = std::collections::HashMap::new();
+        watch_screen(&mut refs, "all:0", pictured(grey_png(1600, 900, &[])), false, 900, "10:00:00").unwrap();
+        let after = grey_png(1600, 900, &[(0, 0, 1200, 800)]);
+        let (whole, seeing) = watch_screen(&mut refs, "all:0", pictured(after), false, 900, "10:00:03").unwrap();
+        assert_eq!(seeing, Seeing::Whole);
+        assert_eq!(whole.rect, rect(0, 0, 1600, 900));
+        assert!(!whole.png.is_empty());
+        // A look without a picture is never compared.
+        let mut none = pictured(String::new());
+        none.scale = 0.5;
+        let (out, seeing) = watch_screen(&mut refs, "all:0", none, false, 0, "10:00:04").unwrap();
+        assert_eq!((seeing, out.png.is_empty()), (Seeing::Whole, true));
+    }
+
+    struct FakeScreen {
+        looks: Vec<Seen>,
+        calls: usize,
+        clock: u64,
+        slept: u64,
+    }
+
+    impl Watch for FakeScreen {
+        fn look(&mut self) -> Result<Seen, String> {
+            let i = self.calls.min(self.looks.len() - 1);
+            self.calls += 1;
+            Ok(self.looks[i].clone())
+        }
+        fn now_ms(&mut self) -> u64 {
+            self.clock
+        }
+        fn sleep_ms(&mut self, ms: u64) {
+            self.clock += ms;
+            self.slept += ms;
+        }
+    }
+
+    fn seen_with(parts: &[(&str, &str)]) -> Seen {
+        let mut s = two_screens();
+        s.elements = parts
+            .iter()
+            .map(|(name, value)| Element {
+                window: 1,
+                role: "text".into(),
+                name: (*name).into(),
+                value: (*value).into(),
+                state: None,
+                rect: rect(0, 0, 10, 10),
+                enabled: true,
+                focused: false,
+                password: false,
+            })
+            .collect();
+        s
+    }
+
+    #[test]
+    fn a_wait_ends_when_the_text_shows() {
+        let mut fake = FakeScreen {
+            looks: vec![seen_with(&[("Saving", "")]), seen_with(&[("Saving", "")]), seen_with(&[("Status", "Saved ok")])],
+            calls: 0,
+            clock: 0,
+            slept: 0,
+        };
+        let until = Until { text_shows: Some("saved".into()), ..Default::default() };
+        let end = wait_for(&mut fake, &until, 20.0).unwrap();
+        assert!(end.met, "{}", end.what);
+        assert_eq!(end.after_ms, 1000);
+        assert!(end.what.contains("\"saved\" showed after 1.0 s"), "{}", end.what);
+        assert_eq!(fake.calls, 3);
+        // The same wait for a text that goes.
+        let mut fake = FakeScreen {
+            looks: vec![seen_with(&[("Loading", "")]), seen_with(&[])],
+            calls: 0,
+            clock: 0,
+            slept: 0,
+        };
+        let until = Until { text_gone: Some("Loading".into()), ..Default::default() };
+        let end = wait_for(&mut fake, &until, 20.0).unwrap();
+        assert!(end.met && end.what.contains("went after 0.5 s"), "{}", end.what);
+    }
+
+    #[test]
+    fn a_wait_ends_at_its_time_limit_with_a_fake_clock() {
+        let mut fake = FakeScreen { looks: vec![seen_with(&[("Busy", "")])], calls: 0, clock: 1_000_000, slept: 0 };
+        let until = Until { text_shows: Some("Done".into()), ..Default::default() };
+        let end = wait_for(&mut fake, &until, 5.0).unwrap();
+        assert!(!end.met);
+        assert!(end.what.contains("Nothing happened in 5 s"), "{}", end.what);
+        assert_eq!((end.after_ms, fake.slept), (5000, 5000));
+        // The limit is held to 120 s.
+        let mut fake = FakeScreen { looks: vec![seen_with(&[])], calls: 0, clock: 0, slept: 0 };
+        let end = wait_for(&mut fake, &until, 9999.0).unwrap();
+        assert_eq!(end.after_ms, 120_000);
+    }
+
+    #[test]
+    fn a_wait_sees_a_part_change_and_a_new_window() {
+        let mut fake = FakeScreen {
+            looks: vec![seen_with(&[("Progress", "10%")]), seen_with(&[("Progress", "40%")])],
+            calls: 0,
+            clock: 0,
+            slept: 0,
+        };
+        let until = Until { part_changes: Some(PartRef { role: None, name: "progress".into() }), ..Default::default() };
+        let end = wait_for(&mut fake, &until, 20.0).unwrap();
+        assert!(end.met && end.what.contains("changed after 0.5 s"), "{}", end.what);
+        let mut opened = seen_with(&[]);
+        opened.windows.push(Window {
+            id: 99,
+            title: "Save As".into(),
+            app: "app".into(),
+            pid: 1,
+            rect: rect(0, 0, 10, 10),
+            focused: true,
+            minimized: false,
+            maximized: false,
+        });
+        let mut fake = FakeScreen { looks: vec![seen_with(&[]), opened], calls: 0, clock: 0, slept: 0 };
+        let until = Until { window_opens: Some("save as".into()), ..Default::default() };
+        let end = wait_for(&mut fake, &until, 20.0).unwrap();
+        assert!(end.met && end.what.contains("opened after 0.5 s"), "{}", end.what);
     }
 
     #[test]
