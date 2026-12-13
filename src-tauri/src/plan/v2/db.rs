@@ -1022,6 +1022,17 @@ pub fn close_cut_off(db: &Db) -> Res<usize> {
     )
 }
 
+/// The plan's latest run and how it ended ("finished", "stopped", "running"...), None when it never ran.
+pub fn run_last(db: &Db, plan_id: i64) -> Res<Option<(String, String)>> {
+    db.conn()
+        .query_row(
+            "SELECT id, status FROM v2_runs WHERE plan_id = ?1 ORDER BY rowid DESC LIMIT 1",
+            [plan_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+}
+
 pub fn run_status(db: &Db, run_id: &str) -> Res<Option<String>> {
     db.conn()
         .query_row("SELECT status FROM v2_runs WHERE id = ?1", [run_id], |r| {

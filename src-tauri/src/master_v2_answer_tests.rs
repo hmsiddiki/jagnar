@@ -733,6 +733,118 @@ fn words_in_a_session_that_is_no_plan_session_stay_a_plain_chat() {
     assert_eq!(r["routed"], false, "{r}");
 }
 
+/// F54: a change applied after a run (a card of the plan's chat, no run of its own) that adds a step runs it.
+fn keep_start(w: &World) {
+    let kept = w.m.dir.join("run-starts");
+    std::fs::create_dir_all(&kept).unwrap();
+    std::fs::write(
+        kept.join(format!("{}.json", w.pid)),
+        json!({"file": "PLAN.md", "resume": {"step": "2"}}).to_string(),
+    )
+    .unwrap();
+}
+
+fn last_run(w: &World, status: &str) {
+    v2db::run_start(&w.m.db, w.plan, "run-1").unwrap();
+    v2db::run_end(&w.m.db, "run-1", status).unwrap();
+    for n in ["1", "2"] {
+        v2db::step_set_status(&w.m.db, step(w, n).id, v2db::Status::Done).unwrap();
+    }
+}
+
+fn confirm_new_step(w: &World) -> Value {
+    let c = change::propose_edits(
+        &w.m.db,
+        w.plan,
+        None,
+        "owner",
+        "one more step",
+        vec![change::Edit::AddStep {
+            number: "3".into(),
+            title: "Make the report".into(),
+            goal: "report.txt exists".into(),
+            requirements: vec![],
+            needs: vec![],
+            after: String::new(),
+            checks: vec![change::NewCheck {
+                kind: "file".into(),
+                spec: json!({"path": "report.txt"}),
+            }],
+        }],
+    )
+    .unwrap();
+    call(
+        w,
+        "plan_run_v2_answer",
+        json!({"projectId": w.pid, "changeId": c.id, "act": "confirm"}),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_step_added_after_a_finished_run_starts_a_run_with_the_plans_kept_start() {
+    let w = world();
+    last_run(&w, "finished");
+    keep_start(&w);
+    let r = confirm_new_step(&w);
+    assert_eq!(r["kind"], "applied", "{r}");
+    // It tried the kept start (here with no agent set up, so it says it could not and how to go on).
+    assert!(r.get("goesOn").is_some(), "{r}");
+    let text = r["text"].as_str().unwrap();
+    if r["goesOn"] == true {
+        assert!(text.contains("The run goes on with step 3."), "{r}");
+    } else {
+        assert!(text.contains("start it again from the plan"), "{r}");
+    }
+}
+
+#[test]
+fn a_step_added_after_a_run_with_no_kept_start_or_a_stopped_run_is_said_not_run() {
+    // No kept start: the plan has new open steps to start.
+    let w = world();
+    last_run(&w, "finished");
+    let r = confirm_new_step(&w);
+    assert!(r.get("goesOn").is_none(), "{r}");
+    assert!(
+        r["text"].as_str().unwrap().contains("new open steps (3)"),
+        "{r}"
+    );
+    assert_eq!(step(&w, "3").status, v2db::Status::Open);
+
+    // A run that stopped short is never started again by a change: the owner's "continue" does that.
+    let w = world();
+    last_run(&w, "stopped");
+    keep_start(&w);
+    let r = confirm_new_step(&w);
+    assert!(r.get("goesOn").is_none(), "{r}");
+    assert!(
+        r["text"].as_str().unwrap().contains("new open steps (3)"),
+        "{r}"
+    );
+
+    // A change that adds or reopens no step (a drop) says nothing about a run.
+    let w = world();
+    last_run(&w, "finished");
+    keep_start(&w);
+    let c = change::propose_edits(
+        &w.m.db,
+        w.plan,
+        None,
+        "owner",
+        "not needed",
+        vec![change::Edit::DropStep { step: "2".into() }],
+    )
+    .unwrap();
+    let r = call(
+        &w,
+        "plan_run_v2_answer",
+        json!({"projectId": w.pid, "changeId": c.id, "act": "confirm"}),
+    )
+    .unwrap();
+    assert!(r.get("goesOn").is_none(), "{r}");
+    assert!(!r["text"].as_str().unwrap().contains("open steps"), "{r}");
+}
+
 #[test]
 fn a_stopped_step_chat_with_a_plain_session_stays_plain() {
     let w = world();
