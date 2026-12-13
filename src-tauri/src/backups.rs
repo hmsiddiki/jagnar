@@ -761,15 +761,16 @@ mod tests {
     #[test]
     fn a_master_default_folder_follows_the_system() {
         let h = home();
-        // Windows and macOS: Documents; Linux and other systems (servers): ~/jagnar-backups.
+        // Windows and macOS: Documents (or, on Windows, the top of the drive Jagnar runs from when that is not the
+        // user's own drive, as on CI); Linux and other systems (servers): ~/jagnar-backups.
+        let docs = backups_base(&h, std::env::current_exe().ok().as_deref(), cfg!(windows));
         assert_eq!(
             master_default_for(true, false),
-            h.join("Documents").join("Jagnar master backups")
+            docs.join("Jagnar master backups")
         );
         assert_eq!(
             master_default_for(true, true),
-            h.join("Documents")
-                .join("Jagnar master backups (test build)")
+            docs.join("Jagnar master backups (test build)")
         );
         assert_eq!(master_default_for(false, false), h.join("jagnar-backups"));
         assert_eq!(

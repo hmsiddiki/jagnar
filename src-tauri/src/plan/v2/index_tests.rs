@@ -449,7 +449,11 @@ fn the_index_file_is_written_read_only_next_to_the_database_and_rewritten() {
         .join("plans")
         .join(format!("plan-{}", w.plan))
         .join("index.md");
-    assert_eq!(file_path(&w.db, w.plan).unwrap(), file);
+    // Both sides canonical: on Windows the temp folder may come as a short (8.3) name and canonicalize adds \\?\.
+    assert_eq!(
+        file_path(&w.db, w.plan).unwrap().canonicalize().unwrap(),
+        file
+    );
     let text = std::fs::read_to_string(&file).unwrap();
     for part in [
         "# Plan index: Word count",

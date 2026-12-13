@@ -74,7 +74,11 @@ fn writes_a_read_only_copy_under_the_db_dir() {
     let dir = project();
     update(&db, dir.path(), "").unwrap();
     let file = file_path(&db, dir.path()).unwrap();
-    assert!(file.starts_with(data.path().canonicalize().unwrap()));
+    assert!(
+        file.canonicalize()
+            .unwrap()
+            .starts_with(data.path().canonicalize().unwrap())
+    );
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(text.contains("fn alpha:1"));
     assert!(std::fs::metadata(&file).unwrap().permissions().readonly());
