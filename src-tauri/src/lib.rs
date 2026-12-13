@@ -89,6 +89,7 @@ pub mod screen_linux;
 pub mod screen_loop;
 #[cfg(all(target_os = "macos", feature = "desktop"))]
 pub mod screen_mac;
+pub mod screen_ocr;
 pub mod secrets;
 pub mod servers;
 pub mod settings;

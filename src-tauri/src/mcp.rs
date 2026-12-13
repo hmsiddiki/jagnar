@@ -12,7 +12,7 @@ const PROTOCOL: &str = "2025-06-18";
 const MAX_READ_LINES: usize = 300;
 
 /// What `screen_look` tells the agent.
-const SCREEN_LOOK: &str = "Look at the user's screen on this computer: the open windows (id, title, program, front first) and the parts of the front window (numbered, with their place in their screen's picture), as text, and by default a small glance picture of each screen. Use it when seeing the screen would help (an app that does not open or shows an error, a window or dialog the user talks about) and before and after acting with screen_act. Ask the user in the chat once first (\"Shall I look at your screen?\", or for a job \"Shall I do that on your screen?\") unless they already asked you to; after their yes, look and act as often as the job needs without asking again. Never say you cannot see their screen. The text names the windows and parts, often all a job needs (is the dialog open, what does the button say, what is in the field), so read it first. Tokens follow pixels: a picture costs about width x height / 750 tokens (a glance picture about 600, a full one about 1,800 to 2,000) and the text only a few hundred. Set `picture` to say how much picture the job needs: \"none\" (text only, to check what is open or what a part says), \"glance\" (the default: small, enough for layout and what is where), \"full\" (large, only when fine detail matters: colour or small print, a canvas, a page or an image with no labels in the text, checking that something looks right). Take full only when a glance picture and the text were not enough. Set `target` to look at one area instead of every screen, which is far cheaper: {\"part\": number from the last look, or a piece of a name} (the part with a margin), {\"window\": piece of a title}, {\"region\": {screen, x, y, width, height}} (places in the last look's picture) or {\"screen\": number}. Only that area is pictured, at its own resolution (up to the picture size), and the places in the text and for screen_act are in that picture; parts outside it are left out of the list. Use it to read a dialog, a panel or a button's state. A look is compared with the last look of the same screen or target: when nothing changed it says so and sends no picture, and when only part of the screen changed it sends only that changed box (places in the text are then in that box). Set `fresh` to true to get the whole picture anyway. When waiting for something to appear or finish, use screen_wait instead of looking again and again.";
+const SCREEN_LOOK: &str = "Look at the user's screen on this computer: the open windows (id, title, program, front first) and the parts of the front window (numbered, with their place in their screen's picture), as text, and by default a small glance picture of each screen. Use it when seeing the screen would help (an app that does not open or shows an error, a window or dialog the user talks about) and before and after acting with screen_act. Ask the user in the chat once first (\"Shall I look at your screen?\", or for a job \"Shall I do that on your screen?\") unless they already asked you to; after their yes, look and act as often as the job needs without asking again. Never say you cannot see their screen. The text names the windows and parts, often all a job needs (is the dialog open, what does the button say, what is in the field), so read it first. Tokens follow pixels: a picture costs about width x height / 750 tokens (a glance picture about 600, a full one about 1,800 to 2,000) and the text only a few hundred. Set `picture` to say how much picture the job needs: \"none\" (text only, to check what is open or what a part says), \"glance\" (the default: small, enough for layout and what is where), \"full\" (large, only when fine detail matters: colour or small print, a canvas, a page or an image with no labels in the text, checking that something looks right). Take full only when a glance picture and the text were not enough. Set `target` to look at one area instead of every screen, which is far cheaper: {\"part\": number from the last look, or a piece of a name} (the part with a margin), {\"window\": piece of a title}, {\"region\": {screen, x, y, width, height}} (places in the last look's picture) or {\"screen\": number}. Only that area is pictured, at its own resolution (up to the picture size), and the places in the text and for screen_act are in that picture; parts outside it are left out of the list. Use it to read a dialog, a panel or a button's state. A look is compared with the last look of the same screen or target: when nothing changed it says so and sends no picture, and when only part of the screen changed it sends only that changed box (places in the text are then in that box). Set `fresh` to true to get the whole picture anyway. The text in each picture sent is read as well: each line read that is not already a part is listed after the parts (role text, with its box in the picture), so a page with no labels (a canvas, a remote desktop, a game) still has parts to act on by number; small text in a glance picture may be read with mistakes, and with picture \"none\" nothing is read. When waiting for something to appear or finish, use screen_wait instead of looking again and again.";
 
 /// What `screen_wait` tells the agent.
 const SCREEN_WAIT: &str = "Wait on the user's screen until something happens, without taking any pictures (it costs only a short text): a text shows (`text_shows`), a text goes (`text_gone`), a part changes (`part_changes`: a part number from the last look, or a piece of its name) or a window opens (`window_opens`: a piece of its title). The text search covers window titles and the names and values of parts. It looks about every half second and ends at the first thing that happens, or after `timeout_s` seconds (default 20, at most 120), and says which, with the text of the last look (part numbers there are the latest). Use it instead of looking again and again while something loads, saves, installs or opens. Same rules as screen_look: the user's yes first.";
@@ -45,6 +45,10 @@ pub struct Server {
     last_look: Option<crate::screen::Seen>,
     /// What each screen's (or target's) last picture looked like, to send only what changed (screen_look).
     frames: std::collections::HashMap<String, crate::screen::Reference>,
+    /// Step 76: the text reader for the pictures a look sends, and the parts read last under each screen or target
+    /// (kept for a look where nothing, or only a box, changed).
+    reader: crate::screen_ocr::Reader,
+    read_parts: std::collections::HashMap<String, Vec<crate::screen::Element>>,
     index: ProjectIndex,
     /// The user's memory and the project it is searched for.
     memory: Option<(crate::store::Db, String)>,
@@ -316,6 +320,8 @@ impl Server {
             master: None,
             last_look: None,
             frames: Default::default(),
+            reader: Default::default(),
+            read_parts: Default::default(),
             index: ProjectIndex::default(),
             memory: None,
             retrieve: None,
@@ -972,6 +978,8 @@ impl Server {
         }
         // Only what changed: each screen's picture is compared with the last look of the same screen or target.
         let mut notes: Vec<String> = Vec::new();
+        // Per screen sent: its key, what it became and the whole area it stands for (for the text read before).
+        let mut sent: Vec<(String, usize, crate::screen::Seeing, crate::screen::Rect)> = Vec::new();
         if size != crate::screen::PictureSize::None {
             let fresh = args["fresh"].as_bool().unwrap_or(false);
             let key = match &target {
@@ -981,14 +989,17 @@ impl Server {
             let now = jiff::Zoned::now().strftime("%H:%M:%S").to_string();
             if self.frames.len() > 16 {
                 self.frames.clear();
+                self.read_parts.clear();
             }
             let mut shown = Vec::new();
             for s in std::mem::take(&mut seen.screens) {
                 let backup = s.clone();
                 let index = s.index;
+                let full = s.rect.clone();
+                let frame_key = format!("{key}:{index}");
                 let (one, seeing) = crate::screen::watch_screen(
                     &mut self.frames,
-                    &format!("{key}:{index}"),
+                    &frame_key,
                     s,
                     fresh,
                     size.max_side(),
@@ -998,6 +1009,7 @@ impl Server {
                 if let Some(n) = crate::screen::change_note(index, &seeing, &one) {
                     notes.push(n);
                 }
+                sent.push((frame_key, index, seeing, full));
                 shown.push(one);
             }
             seen.screens = shown;
@@ -1005,7 +1017,37 @@ impl Server {
                 aimed = Some("the part of the screen last pictured".to_string());
             }
         }
-        let (mut text, pictures) = crate::screen_loop::describe_aimed(&seen, aimed.as_deref());
+        // Text read from the pictures sent (never for "none": no picture is taken), as parts after the others. Where
+        // nothing (or only a box) changed, the lines read before for the rest still hold.
+        let mut read_from = None;
+        if size != crate::screen::PictureSize::None {
+            let (read, note) = self.reader.read(&seen);
+            if let Some(n) = note {
+                seen.notes.push(n);
+            }
+            let mut all = Vec::new();
+            for (key, index, seeing, full) in &sent {
+                let new = read.iter().filter(|(i, _)| i == index).map(|(_, e)| e.clone());
+                let shown = seen.screens.iter().find(|s| s.index == *index).map(|s| s.rect.clone());
+                let mut parts = match seeing {
+                    crate::screen::Seeing::Whole => Vec::new(),
+                    crate::screen::Seeing::Same { .. } => {
+                        crate::screen_ocr::carry(self.read_parts.get(key).map_or(&[], |v| v), full, None)
+                    }
+                    crate::screen::Seeing::Box { .. } => crate::screen_ocr::carry(
+                        self.read_parts.get(key).map_or(&[], |v| v),
+                        full,
+                        shown.as_ref(),
+                    ),
+                };
+                parts.extend(new);
+                self.read_parts.insert(key.clone(), parts.clone());
+                all.extend(parts);
+            }
+            read_from = crate::screen_ocr::merge(&mut seen, all);
+        }
+        let (mut text, pictures) =
+            crate::screen_loop::describe_read(&seen, aimed.as_deref(), read_from);
         if !notes.is_empty() {
             text = format!("{}\n\n{text}", notes.join("\n"));
         }
