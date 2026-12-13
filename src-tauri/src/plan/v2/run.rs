@@ -3953,8 +3953,20 @@ impl<'a> Runner<'a> {
             return Ok(None);
         }
 
-        let changes = match self.changes_since(return_point) {
-            Ok((c, _)) => c,
+        // From the step's first start (F48, Zorin b3 r71: a step stopped and resumed counted only what it did after
+        // the resume, and its red proof said "no code changed"); in a fresh run that is this run's return point.
+        let base = self.step_base(step, return_point)?;
+        let (changes, before) = match self.changes_since(&base) {
+            Ok((c, _)) => (c, base),
+            Err(_) if base != return_point => match self.changes_since(return_point) {
+                Ok((c, _)) => (c, return_point.to_string()),
+                Err(e) => {
+                    v.stage = Some("red_proof");
+                    v.failures
+                        .push(format!("could not read what the step changed: {e}"));
+                    return Ok(None);
+                }
+            },
             Err(e) => {
                 v.stage = Some("red_proof");
                 v.failures
@@ -3983,7 +3995,7 @@ impl<'a> Runner<'a> {
             run_id,
             step.id,
             env,
-            return_point,
+            &before,
             &changes,
             &command,
         )?;

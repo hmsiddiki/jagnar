@@ -448,3 +448,32 @@ fn a_pause_while_failing_checks_run_resumes_in_the_steps_own_session_with_what_f
     assert_eq!(events(&w, OWN_SESSION_EVENT).len(), 1);
     assert!(events(&w, "handover_taken").is_empty());
 }
+
+#[test]
+fn f48_a_resumed_step_is_checked_on_all_it_changed_since_its_first_start() {
+    let w = w();
+    let (r, _) = cut_while_checked(&w, true, |c| c.stop());
+    assert_eq!(r.status, "stopped", "{r:?}");
+    // Code the step wrote before the stop (Zorin b3 r71: its main.rs) is on disk when the next run takes its return
+    // point; the resumed step's diff and red proof still count it as the step's own.
+    std::fs::write(w.root.join("app.js"), "export const top = 10;\n").unwrap();
+    *w.env.judge_silent.lock().unwrap() = false;
+    script(
+        &w,
+        true,
+        judge_then_done(Arc::new(AtomicU32::new(1)), || None),
+    );
+    let r = run_with(&w, "run-resume-2", &Controls::default());
+    assert_eq!(r.status, "finished", "{r:?}");
+    let proofs: Vec<_> = db::timeline(&w.db, w.plan, 0)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.event.starts_with("red_proof"))
+        .collect();
+    let last = proofs.last().expect("a red proof in the resumed run");
+    assert_eq!(
+        last.data["status"],
+        json!("no_tests"),
+        "app.js counts as the step's code, not \"no code changed\": {last:?}"
+    );
+}
