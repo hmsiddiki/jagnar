@@ -622,6 +622,25 @@ impl RunTools {
             .join("\n"))
     }
 
+    /// The checks' environment as the runner gives it: the secrets, and on a copy-first run the addresses the runner
+    /// moved to the copy's server (bank r71, F52: this session's own check runs still fetched the owner's server, so
+    /// a check the runner would pass failed for the agent, which spent turns working round it).
+    fn check_env<'e>(&self) -> Env<'e> {
+        let mut env = Env::new(&self.root);
+        env.vars = self.vars.clone();
+        env.urls = db::timeline_of_run(&self.db, &self.run_id)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|e| e.event == super::copysite::EVENT)
+            .filter_map(|e| {
+                let from = e.data["from"].as_str()?.to_string();
+                let to = e.data["to"].as_str()?.to_string();
+                Some((from, to))
+            })
+            .collect();
+        env
+    }
+
     fn check_run(&self, args: &Value) -> Result<String, String> {
         let checks = db::checks(&self.db, self.plan_id, Some(self.step_id)).map_err(err)?;
         let id = args["check_id"].as_i64();
@@ -644,8 +663,7 @@ impl RunTools {
                 ids.join(", ")
             ));
         };
-        let mut env = Env::new(&self.root);
-        env.vars = self.vars.clone();
+        let mut env = self.check_env();
         let o = checks::run_check(&self.db, check, Some(&self.run_id), &mut env).map_err(err)?;
         let verdict = match o.ok {
             Some(true) => "passed",
@@ -1024,8 +1042,7 @@ impl RunTools {
         if !matches!(gate.command(&command, None), Decision::Allow(_)) {
             return Ok(None);
         }
-        let mut env = Env::new(&self.root);
-        env.vars = self.vars.clone();
+        let mut env = self.check_env();
         if checks::run_spec(&kind, &spec, &mut env).ok != Some(true) {
             return Ok(None);
         }
@@ -1783,6 +1800,40 @@ mod tests {
         let (t, e) = call(&mut st.tools, "check_run", json!({"check_id": 999}));
         assert!(e && t.contains("check_id"), "{t}");
         assert!(st.dir.path().exists());
+    }
+
+    #[test]
+    fn check_run_on_a_copy_run_fetches_the_copys_server_as_the_runner_does() {
+        let mut st = setup();
+        check_add(
+            &st.db,
+            st.plan_id,
+            Some(st.step_id),
+            "command",
+            &json!({"command": "echo fetch http://127.0.0.1:4300/menu.html"}),
+        )
+        .unwrap();
+        let id = db::checks(&st.db, st.plan_id, Some(st.step_id))
+            .unwrap()
+            .last()
+            .unwrap()
+            .id;
+        // Another run's move is not this run's.
+        for (run, to) in [("run0", "http://127.0.0.1:41000"), ("run1", "http://127.0.0.1:41863")] {
+            db::timeline_add(
+                &st.db,
+                st.plan_id,
+                Some(run),
+                None,
+                "runner",
+                super::super::copysite::EVENT,
+                "url checks go to the copy",
+                &json!({"from": "http://127.0.0.1:4300", "to": to}),
+            )
+            .unwrap();
+        }
+        let (t, e) = call(&mut st.tools, "check_run", json!({"check_id": id}));
+        assert!(!e && t.contains("fetch http://127.0.0.1:41863/menu.html"), "{t}");
     }
 
     #[test]
