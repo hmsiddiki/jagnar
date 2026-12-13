@@ -57,6 +57,26 @@
 | Mac (test build from 8143768) | b10 node-notes (form signed, step 3 skipped) | 3/3 run steps done | $0.73 | F44 live: the form's check came as `"once": true`; the agent's check run sent the one post (02:50:31) and the verify kept it ("passed earlier in this run; it sends, so it runs once"): 1 post in the webhook log. Server stopped by what it is again. Still noisy: every step lists 5 to 9 claims "has no proof" in the timeline (F34 area); they do not hold steps. |
 | Mac (test build from bc72670) | b10 node-notes (form signed, step 3 skipped) | 3/3 run steps done | $0.70 | Plain-words checks live: the judge's reading made step 2's two-URL line a node check and step 4's "the webhook answered 200 to one real post" a `curl` post to `$TEAM_WEBHOOK_URL` with contains 200 and once; both passed, the second run of step 4's check was kept (1 post in the webhook log). The form asked only the secret and step 3; no check item was needed. The copy's plan file kept every Done when line as written. Proofless claims were one quiet line per step, and the report had 0 not proved (the earlier run had 8): they are unchecked extras, step 3 on the eyes list. |
 
+## Closing round r71, 2026-12-13 (build 55a12e3 / 0.1.96; Mac steps on Sonnet 5.5 with the judge on Fable 5.2, Zorin on Opus 5.5)
+
+| Machine | Plan | Result | Cost | Notes |
+| --- | --- | --- | --- | --- |
+| Mac | b1 node-shortlinks | 3/3 done | $1.14 | the judge sent step 2 back for a real bug (a malformed % escape crashed GET), fixed in the same step; form asked one temp grant and a "links file?" choice (left to the steps, F47); the run ended in 5 min, before the model change and "add step 4" could be driven |
+| Mac | b2 py-invoice | 3/3 done | | form: 2 choices, answered "Taka sign ৳" and the quick pick "Before the number" |
+| Mac | b3 rust-wordfreq | 2/2 done | | flaky-test choice answered "Fix it so it no longer depends on the clock" |
+| Mac | b5 flutter-tip | 2/2 done | $0.86 | one grant (pub cache); a Done when line with two commands showed as two identical check lines in the form (small) |
+| Mac | b6 node-weather | 1 done, 1 set aside, 1 waiting | $2.59 | form offered "Use the one found in .env" (pass); step 2's check failed on right output (F46); the doctor named the locale as the cause, set the step aside with that reason and proposed plan change 97; the retro then proposed change 98 "keep check patterns plain ASCII", which the F46 fix makes wrong (left unconfirmed) |
+| Mac | b9 py-dates | 2/2 done | | the contradiction caught in the form; typed answer "the ISO form in the plan is right, change the old tests" reached the steps |
+| Mac | b10 node-notes | 3 done, step 3 waiting (left open as asked) | $1.10 | webhook secret entered once |
+| Zorin | b1 node-shortlinks | 3/3 done | $1.58 | the tester's first Stop hit the chat pane's Stop, not the run's; the runner asked if ready and went on |
+| Zorin | b3 rust-wordfreq (stop + resume) | 1 done 1 waiting, then 2/2 after Resume | $1.50, then $2.50 | Stop stopped step 2 with a handover; Resume went on in its own session; one real send-back (BrokenPipe in the test helper); the resumed step's red proof said "no code changed" over code it wrote before the stop (F48) |
+| Zorin | b2 py-invoice | 3/3 done | $0.99 | form answered "Tk", Before, "Use this check"; `Total: Tk 42.50` |
+| Zorin | b4 static-site | 0 done, 1 set aside, 2 waiting | $1.41 | form asked 3 design choices (all left to the steps, F47); the plan's checks are commands with `curl http://127.0.0.1:4300/`, not url checks, so F18's move did not reach them and they fetched the owner's server on the original folder (F49); step 1 set aside as an owner blocker |
+| Mac | b6 node-weather, fresh (build 07ed51e) | 3/3 done | $0.75 | step 2's check passed on the first try: F46 proven; the old b6's retro change 98 ("keep check patterns plain ASCII") is now wrong and stays unconfirmed |
+| Mac | b1 node-shortlinks, again (build 5f6a029) | 3/3 done | $0.84 | the model picked in the chat's picker went to the running step ("owner_model step 3: you picked claude-opus-5-5"); after the switches the window stopped following project clicks (F51) |
+| Zorin | b4 static-site, again (build 5f6a029) | 3/3 done | $1.24 | form asked 1 choice (left to the steps); the runner served the copy on its own port and moved the command checks there: F49 proven; the agent's own check runs still fetched port 4300 and failed (F52) |
+| Zorin | b3 rust-wordfreq, again (build 5f6a029) | 2/2 done | $4.43 | form signed with "Fix it: remove the clock-tick assertion"; step 2 ended before the Stop at +40 s, so F48 still needs a live stop; the retro's two brief changes were proposed and at once set aside as no longer needed |
+
 ## Findings
 
 - **F1 (fixed, d10c19f)**: the start form saved one project's prepared form into another project when the owner
@@ -178,4 +198,42 @@
   earlier in the same run is kept instead of sending again.
 - **F45 (fixed, 8143768)**: the judge read one Done when line as a URL check plus a words check with the same words, and the
   plan file showed the line twice. A line is written once.
-
+- **F46 (fixed, 07ed51e)**: a window opened from the Finder has no LANG; macOS grep with no locale mis-read a check's
+  non-ASCII pattern (`node brief.js Dhaka | grep -E '...°?C'`), so right output failed the check every time while the
+  agent's own shell passed it (Mac b6 step 2 set aside). Run checks and test builds now get a UTF-8 locale when the
+  master has none (en_US.UTF-8 on macOS, C.UTF-8 on Linux).
+- **F47 (open, proposal for the owner)**: the start form asks design details any builder could pick and that are easy to
+  change later: b4 asked the currency sign, sample menu items and where the contact form sends; Mac b1 asked about the
+  links file. Proposal: such details are left to the steps by default (named in the form as "left to the steps"),
+  and only choices that are hard to undo or that the owner alone can know are asked.
+- **F48 (fixed, 9f6dcd9)**: a step stopped and resumed was verified only on what it did after the resume (that run's
+  return point): the red proof said "no code changed" over code it wrote before the stop (Zorin b3). The diff and the
+  red proof's "before" now start at the step's first start.
+- **F49 (fixed, 5f6a029)**: F18 moved url and page checks to the copy's server, but checks written as commands
+  (`p=$(curl -fsS http://127.0.0.1:4300/) && ... grep`) still fetched the owner's server on the original folder, so the
+  step could never pass (Zorin b4: set aside as an owner blocker). Addresses inside command checks are now found and
+  moved the same way.
+- **F50 (small, open)**: a Done when line with two commands shows as two identical check lines in the start form (Mac b5
+  step 2); b9's check lines keep the words "Done when:" in them; b1's signed timeline said "grant 14" while the form
+  item was #20.
+- **F51 (fixed, 534c069)**: after some project switches, clicking a project only moved the sidebar highlight and the Plan
+  view's copy line; the chat, sessions list and Plan body stayed on the old project (Mac, within seconds of a restart).
+  The end report's Retro list keyed its lines by kind and id; every follow-up has id 0, so a retro with two follow-ups
+  (m-b9) threw Svelte's each_key_duplicate and the window's updates stopped. Found with a new recorder that keeps errors
+  the window does not catch in master.log. The lines now have keys of their own, a follow-up reads as one (it showed as
+  "Brief line proposed"), and the report sits in a boundary so a report that fails to show is left out instead.
+- **F52 (fixed, ea54242)**: on a copy-first run, the step agent's own check_run still fetched the owner's server (it runs in
+  its own process and built its checks without the runner's address moves): the agent saw its check fail, wrote facts
+  to work round it, and the runner then passed the same check (Zorin z2-b4, steps 1 and 3). The tool reads the run's
+  moves from the timeline.
+- **F53 (fixed)**: applying a copy-first run wrote the copy's files over the project's, so anything the owner changed in
+  the project while the copy waited was lost without a word (Mac m2-b1: a step 4 added to the project's PLAN.md). Apply
+  now compares each file with the copy's starting snapshot: an owner change and a run change on different lines are
+  merged; on the same or neighbouring lines the owner's file stays and the run's goes beside it as `<file>.jagnar-copy`;
+  a file the run deleted but the owner changed stays. The end message names those files.
+- **F54 (open, proposal for the owner)**: after a run ends, its "Judge: PLAN.md" and step chats are plain agent sessions.
+  Asked "add a step 4" there (Mac m2-b1), the agent wrote step 4 into the project's PLAN.md by hand: it never reached
+  the run's plan (the Plan view still showed "3 steps, 0 open") because v2 reads PLAN.md as a view only. The plan's chat
+  (`change::say`) is reached during a run, after a review, or from a change's Inbox item, but not after a run.
+  Proposal: after a run, words in the run's sessions go to the plan's chat, or an outside edit of the plan file becomes
+  a change card to confirm.

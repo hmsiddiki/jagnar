@@ -396,3 +396,34 @@ fn undo_puts_back_only_what_changed_since_and_moves_added_files_aside() {
     let c = changes(r, &u.after, &[], false, &skip).unwrap();
     assert_eq!(c.changes.len(), 3);
 }
+
+#[test]
+fn a_three_way_merge_takes_both_sides_changes_and_refuses_a_clash() {
+    let base = "one\ntwo\nthree\nfour\nfive\nsix\n";
+    // Different lines on each side: both kept.
+    assert_eq!(
+        merge3(base, "ONE\ntwo\nthree\nfour\nfive\nsix\n", "one\ntwo\nthree\nfour\nfive\nSIX\nseven\n").as_deref(),
+        Some("ONE\ntwo\nthree\nfour\nfive\nSIX\nseven\n")
+    );
+    // The same change on both sides is taken once.
+    assert_eq!(
+        merge3(base, "one\ntwo\nTHREE\nfour\nfive\nsix\n", "one\ntwo\nTHREE\nfour\nfive\nsix\n").as_deref(),
+        Some("one\ntwo\nTHREE\nfour\nfive\nsix\n")
+    );
+    assert_eq!(
+        merge3(base, "ONE\ntwo\nTHREE\nfour\nfive\nsix\n", "one\ntwo\nTHREE\nfour\nfive\nsix\nseven\n").as_deref(),
+        Some("ONE\ntwo\nTHREE\nfour\nfive\nsix\nseven\n")
+    );
+    // The same line, or a neighbouring one, changed differently: no merge.
+    assert_eq!(merge3(base, "one\nTWO\nthree\nfour\nfive\nsix\n", "one\n2\nthree\nfour\nfive\nsix\n"), None);
+    assert_eq!(merge3(base, "one\nTWO\nthree\nfour\nfive\nsix\n", "one\ntwo\nTHREE\nfour\nfive\nsix\n"), None);
+    // Line endings stay as each side wrote them.
+    let crlf = "a\r\nb\r\nc\r\nd\r\n";
+    assert_eq!(
+        merge3(crlf, "A\r\nb\r\nc\r\nd\r\n", "a\r\nb\r\nc\r\nD\r\n").as_deref(),
+        Some("A\r\nb\r\nc\r\nD\r\n")
+    );
+    // One side unchanged: the other side as it is.
+    assert_eq!(merge3(base, base, "x\n").as_deref(), Some("x\n"));
+    assert_eq!(merge3(base, "x\n", base).as_deref(), Some("x\n"));
+}

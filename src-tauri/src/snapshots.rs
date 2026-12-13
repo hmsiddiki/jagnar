@@ -568,6 +568,66 @@ fn line_ops(a: &[&str], b: &[&str]) -> Option<Vec<Op>> {
     Some(all)
 }
 
+/// The changes from `base` to `other` as (first base line, end base line, new lines).
+fn hunks<'a>(base: &[&'a str], other: &[&'a str]) -> Option<Vec<(usize, usize, Vec<&'a str>)>> {
+    let ops = line_ops(base, other)?;
+    let (mut out, mut i, mut j, mut k) = (Vec::new(), 0, 0, 0);
+    while k < ops.len() {
+        if ops[k] == Op::Same {
+            (i, j, k) = (i + 1, j + 1, k + 1);
+            continue;
+        }
+        let (from, mut lines) = (i, Vec::new());
+        while k < ops.len() && ops[k] != Op::Same {
+            if ops[k] == Op::Del {
+                i += 1;
+            } else {
+                lines.push(other[j]);
+                j += 1;
+            }
+            k += 1;
+        }
+        out.push((from, i, lines));
+    }
+    Some(out)
+}
+
+/// Both sides' changes to `base` in one text (a three-way merge by lines, line endings kept as they are), or None
+/// when they change the same or neighbouring lines differently, or the texts cannot be lined up.
+pub fn merge3(base: &str, ours: &str, theirs: &str) -> Option<String> {
+    if ours == theirs || theirs == base {
+        return Some(ours.to_string());
+    }
+    if ours == base {
+        return Some(theirs.to_string());
+    }
+    let b: Vec<&str> = base.split_inclusive('\n').collect();
+    let o: Vec<&str> = ours.split_inclusive('\n').collect();
+    let t: Vec<&str> = theirs.split_inclusive('\n').collect();
+    let (mine, other) = (hunks(&b, &o)?, hunks(&b, &t)?);
+    let mut all: Vec<&(usize, usize, Vec<&str>)> = mine.iter().chain(other.iter()).collect();
+    all.sort_by_key(|h| (h.0, h.1));
+    let (mut out, mut pos) = (String::with_capacity(ours.len().max(theirs.len())), 0);
+    let mut last: Option<&(usize, usize, Vec<&str>)> = None;
+    for h in all {
+        if let Some(l) = last
+            && h.0 <= l.1
+        {
+            // The same change made on both sides is taken once; any other touch of the same lines is a conflict.
+            if h == l {
+                continue;
+            }
+            return None;
+        }
+        out.extend(b[pos..h.0].iter().copied());
+        out.extend(h.2.iter().copied());
+        pos = h.1;
+        last = Some(h);
+    }
+    out.extend(b[pos..].iter().copied());
+    Some(out)
+}
+
 /// A unified diff of two texts with three lines of context; "" when they are the same.
 pub fn unified(path: &str, before: &str, after: &str) -> String {
     if before == after {

@@ -467,21 +467,53 @@ pub fn apply(run_id: &str) -> Result<String, String> {
     }
     let ch = crate::snapshots::changes(&copy, &st.snapshot, &st.also, false, &|p| p == MARKER)?;
     let mut n = 0;
+    // Files the owner changed in the project too while the copy waited, and the run changed differently (bank r71,
+    // F53: a step added to the project's PLAN.md, or any edit, was written over without a word).
+    let mut kept_both: Vec<String> = Vec::new();
     for c in &ch.changes {
         let to = real.join(&c.path);
+        let now = std::fs::read(&to).ok();
+        // The file as the copy started from, in the project's own words (None: its content was not kept, so the run's
+        // version goes in as before).
+        let base = crate::snapshots::file_at(&st.snapshot, &c.path)
+            .ok()
+            .map(|b| b.map(|b| back_to_real(&st, &c.path, b)));
+        let owner_changed = base.as_ref().is_some_and(|b| *b != now);
         if c.kind == "deleted" {
-            if to.is_file() {
+            if owner_changed && now.is_some() {
+                kept_both.push(format!("{} (the run deleted it; your changed file stays)", c.path));
+            } else if to.is_file() {
                 std::fs::remove_file(&to).map_err(|e| format!("{}: {e}", c.path))?;
                 n += 1;
             }
             continue;
         }
         let bytes = std::fs::read(copy.join(&c.path)).map_err(|e| format!("{}: {e}", c.path))?;
+        let mut bytes = back_to_real(&st, &c.path, bytes);
+        if owner_changed && now.as_ref() != Some(&bytes) {
+            let text = |b: &[u8]| String::from_utf8(b.to_vec()).ok();
+            let merged = match (base.as_ref().and_then(|b| b.as_deref()), now.as_deref()) {
+                (Some(b), Some(m)) => match (text(b), text(m), text(&bytes)) {
+                    (Some(b), Some(m), Some(t)) => crate::snapshots::merge3(&b, &m, &t),
+                    _ => None,
+                },
+                _ => None,
+            };
+            match merged {
+                Some(m) => bytes = m.into_bytes(),
+                None => {
+                    let side = format!("{}.jagnar-copy", c.path);
+                    std::fs::write(real.join(&side), &bytes)
+                        .map_err(|e| format!("{side}: {e}"))?;
+                    kept_both.push(format!("{} (your version stays; the run's is in {side})", c.path));
+                    continue;
+                }
+            }
+        }
         if let Some(p) = to.parent() {
             std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
         }
-        std::fs::write(&to, back_to_real(&st, &c.path, bytes))
-            .map_err(|e| format!("{}: {e}", c.path))?;
+        std::fs::write(&to, bytes).map_err(|e| format!("{}: {e}", c.path))?;
         n += 1;
     }
     let mut db_said = String::new();
@@ -519,8 +551,16 @@ pub fn apply(run_id: &str) -> Result<String, String> {
     }
     remove_copy(&st)?;
     st.status = "applied".into();
+    let both = if kept_both.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " Changed in the project and by the run, so not written over: {}.",
+            kept_both.join("; ")
+        )
+    };
     st.said = format!(
-        "Applied to the project: {n} file{}{db_said}. The copy is removed; \"Rewind to before this run\" still puts the project back.",
+        "Applied to the project: {n} file{}{db_said}. The copy is removed; \"Rewind to before this run\" still puts the project back.{both}",
         if n == 1 { "" } else { "s" }
     );
     store(&st)?;
