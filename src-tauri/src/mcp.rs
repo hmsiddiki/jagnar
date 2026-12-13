@@ -1065,6 +1065,21 @@ impl Server {
         }
         let (mut text, pictures) =
             crate::screen_loop::describe_read(&seen, aimed.as_deref(), read_from);
+        // Step 78: Jagnar's own window is a webview whose inner parts the accessibility tree misses, so the window
+        // itself tells its state as text.
+        if let Some(section) =
+            crate::screen_loop::window_state_section(&seen, target.as_ref(), || {
+                let v = self.master_call("window_state", json!({}))?;
+                let text = v["text"].as_str().unwrap_or("").to_string();
+                if v["window"] == true {
+                    Ok(text)
+                } else {
+                    Err(text)
+                }
+            })
+        {
+            text = format!("{text}\n\n{section}");
+        }
         if !notes.is_empty() {
             text = format!("{}\n\n{text}", notes.join("\n"));
         }

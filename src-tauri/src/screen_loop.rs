@@ -740,6 +740,47 @@ fn window_line(w: &Window) -> String {
     )
 }
 
+/// Whether a window belongs to Jagnar's own app (its program is "Jagnar", "jagnar.exe" ...; the master has no window).
+pub fn is_jagnar_window(w: &Window) -> bool {
+    let app = w.app.trim().to_lowercase();
+    let app = app.strip_suffix(".exe").unwrap_or(&app);
+    app == "jagnar" || (app.starts_with("jagnar ") && !app.contains("master"))
+}
+
+/// Step 78: whether a look is at Jagnar's own window: the window it is aimed at (by a piece of its title), else the
+/// front one (the list is front first).
+pub fn looks_at_jagnar(seen: &Seen, target: Option<&crate::screen::Target>) -> bool {
+    match target {
+        Some(crate::screen::Target::Window(piece)) => {
+            let piece = piece.trim().to_lowercase();
+            seen.windows
+                .iter()
+                .filter(|w| !piece.is_empty() && w.title.to_lowercase().contains(&piece))
+                .min_by_key(|w| w.minimized)
+                .is_some_and(is_jagnar_window)
+        }
+        Some(_) => false,
+        None => seen.windows.first().is_some_and(is_jagnar_window),
+    }
+}
+
+/// The look's section for Jagnar's own window: its state as text from `fetch` (the master's `window_state`), or one
+/// line saying why it could not be read. None when the look is not at Jagnar's window.
+pub fn window_state_section(
+    seen: &Seen,
+    target: Option<&crate::screen::Target>,
+    fetch: impl FnOnce() -> Result<String, String>,
+) -> Option<String> {
+    if !looks_at_jagnar(seen, target) {
+        return None;
+    }
+    Some(match fetch() {
+        Ok(t) if !t.trim().is_empty() => format!("Jagnar window state:\n{}", t.trim()),
+        Ok(_) => "Jagnar window state: the window gave no text.".into(),
+        Err(e) => format!("Jagnar window state: could not be read ({e})."),
+    })
+}
+
 /// The prompt for one step.
 pub fn prompt(
     goal: &str,
@@ -1644,6 +1685,56 @@ mod tests {
     use super::*;
     use crate::screen::{Element, Rect, Screen};
 
+    fn win(id: u64, title: &str, app: &str, focused: bool) -> Window {
+        Window {
+            id,
+            title: title.into(),
+            app: app.into(),
+            pid: 1,
+            rect: Rect {
+                x: 0,
+                y: 0,
+                width: 100,
+                height: 100,
+            },
+            focused,
+            minimized: false,
+            maximized: false,
+        }
+    }
+
+    #[test]
+    fn the_look_gets_jagnar_window_state_only_when_it_is_at_jagnars_window() {
+        let mut s = Seen {
+            screens: vec![],
+            windows: vec![
+                win(1, "Jagnar", "Jagnar", true),
+                win(2, "Notes", "Notes", false),
+            ],
+            elements: vec![],
+            notes: vec![],
+        };
+        let state = || Ok("Open view: chat\nButtons: Confirm".to_string());
+        let got = window_state_section(&s, None, state).unwrap();
+        assert!(got.starts_with("Jagnar window state:\nOpen view: chat"));
+        // Aimed at another window: no section; aimed at Jagnar's while it is behind: the section.
+        let notes = Some(crate::screen::Target::Window("notes".into()));
+        assert!(window_state_section(&s, notes.as_ref(), state).is_none());
+        s.windows.swap(0, 1);
+        assert!(window_state_section(&s, None, state).is_none());
+        let jag = Some(crate::screen::Target::Window("jagnar".into()));
+        assert!(window_state_section(&s, jag.as_ref(), state).is_some());
+        // A failed fetch is one line.
+        let e = window_state_section(&s, jag.as_ref(), || Err("No Jagnar window is open.".into()));
+        assert_eq!(
+            e.unwrap(),
+            "Jagnar window state: could not be read (No Jagnar window is open.)."
+        );
+        // Names of the program on each system.
+        assert!(is_jagnar_window(&win(3, "x", "jagnar.exe", false)));
+        assert!(!is_jagnar_window(&win(3, "x", "jagnar-master", false)));
+        assert!(!is_jagnar_window(&win(3, "Jagnar docs", "Safari", false)));
+    }
     fn seen() -> Seen {
         // Two screens: a 2560x1440 main one shown at half size, and a 1920x1080 one to its left at 2/3.
         Seen {

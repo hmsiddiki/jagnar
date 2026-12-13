@@ -46,6 +46,7 @@
   import { planData } from "$lib/plan/planData.svelte";
   import { startNotifications } from "$lib/stores/notify.svelte";
   import { startQuitQuestion } from "$lib/stores/quitQuestion";
+  import { startWindowState } from "$lib/windowStateFollow";
   import { ui } from "$lib/stores/ui.svelte";
   import { untrack } from "svelte";
   import { editor as editorStore, tabKey } from "$lib/stores/editor.svelte";
@@ -68,6 +69,8 @@
     planData.start().catch(() => {});
     // This PC's project list as it changes (a project added from its master's terminal shows at once).
     void projects.followThisPc();
+    // A look at Jagnar's own window asks it for its state as text.
+    void startWindowState().catch(() => {});
     ready = true;
     platform.load();
     // A project window opens with its own project and leaves the main window's choice alone; so does a machine window

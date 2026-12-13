@@ -55,6 +55,8 @@ mod task_cmds;
 mod v2_answer;
 #[path = "master_watch.rs"]
 pub mod watch;
+#[path = "master_window_state.rs"]
+mod window_state_cmds;
 pub use cli::{call as service_call, pair_cli, servers_cli};
 pub use cli_inbox::inbox_cli;
 pub use cli_plan::plan_cli;
@@ -111,6 +113,8 @@ pub struct Master {
     file_watches: crate::file_watch::FileWatches,
     /// The desktop app's links to This PC's master (migration M4c): the tray's Open and Quit reach the app on them.
     app_links: inbox_cmds::InboxWatchers,
+    /// Step 78: the windows that answer for their own state as text, and the questions waiting.
+    window_asks: window_state_cmds::WindowAsks,
     /// Windows connected right now (their hello says "from": "window"): the chat tidy-up's vacuum waits for none.
     windows: std::sync::atomic::AtomicUsize,
     /// The tray's Quit question while it is up (t1): asked in Jagnar's own dialog, answered on `app_quit_answer`.
@@ -314,6 +318,7 @@ impl Master {
             projects_watchers: inbox_cmds::InboxWatchers::default(),
             file_watches: crate::file_watch::FileWatches::default(),
             app_links: inbox_cmds::InboxWatchers::default(),
+            window_asks: Default::default(),
             windows: Default::default(),
             quit_question: Default::default(),
             remote_errors: Mutex::default(),
@@ -1684,6 +1689,7 @@ impl Master {
             c if c.starts_with("plan_run_") => self.plan_run(c, args, stream),
             c if c.starts_with("inbox_") => self.inbox(c, args, stream),
             c if c.starts_with("tasks_") => self.tasks(c, args, stream),
+            c if c.starts_with("window_state") => self.window_state(c, args, stream),
             c if c.starts_with("skills_") => self.skills_cmd(c, args),
             c if c.starts_with("voice_") => self.voice_cmd(c, args, stream),
             // A chat's sign_in act is done by the voice's sign-in code.
