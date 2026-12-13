@@ -78,6 +78,7 @@
 | Zorin | b3 rust-wordfreq, again (build 5f6a029) | 2/2 done | $4.43 | form signed with "Fix it: remove the clock-tick assertion"; step 2 ended before the Stop at +40 s, so F48 still needs a live stop; the retro's two brief changes were proposed and at once set aside as no longer needed |
 | Zorin | b3 rust-wordfreq, stop and resume (build 11c9e27) | 2/2 done | $4.41 | Stop pressed 16 s into step 2, after it wrote its code; on Resume the red proof said "3 test(s) fail before the step and pass now": F48 proven. Steps ran on Opus (the test copy took the installed Claude Code model); the test copy now uses Sonnet. Step 1's diff held target/ (F55) |
 | Mac | b1 node-shortlinks, step added during the run (build 11c9e27) | 4/4 done | $1.11 | "add a step 4" typed in step 2's chat went to the plan agent and became change card 105 while every step went on; confirmed with the card's Answer it (a "Yes" typed in the step chat after the run ended stayed in that session: F54); step 4 ran at once. Apply with an owner edit to PLAN.md's title meanwhile kept both: F53 proven live |
+| Zorin | b9 py-dates (build 11c9e27) | 2/2 done | $0.78 | the start form asked the plan-versus-tests contradiction as a choice with both readings; answered "ISO, rewrite the old tests"; the two booking-team tests were rewritten to ISO with a note saying why. Started on Opus (F56) |
 
 ## Findings
 
@@ -243,3 +244,7 @@
   and reviews read build output (fingerprints, rlib files, incremental caches) on Zorin b3, at a cost in tokens. A folder
   that tags itself as a build cache (CACHEDIR.TAG, written by Cargo and pytest) now counts as ignored for snapshots,
   Go to file and search.
+- **F56 (small, open)**: a window keeps the settings it read at its start: a settings change made elsewhere (another
+  window on the same master, a command) is not shown in it, and its run start still sends the old default model (Zorin
+  z-b9 started on Opus after the master's Claude Code model was set to Sonnet). The master could stream settings
+  changes to its windows, as it does for plan data.
