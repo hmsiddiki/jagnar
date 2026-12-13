@@ -23,6 +23,8 @@ let dbs: Record<string, Values> = {};
 let sets: { machine: string; values: Values }[] = [];
 /** Machines that are an older version without settings_get. */
 let old = new Set<string>();
+/** The stream channel the window gave settings_watch. */
+let watcher: { onmessage?: (e: unknown) => void } | null = null;
 
 function answer(machine: string, cmd: string, args: Values): unknown {
   if (old.has(machine) && cmd.startsWith("settings_")) throw `This master does not know the command ${cmd}.`;
@@ -36,6 +38,10 @@ function answer(machine: string, cmd: string, args: Values): unknown {
     }
     return null;
   }
+  if (cmd === "settings_watch") {
+    watcher = args.onEvent as { onmessage?: (e: unknown) => void };
+    return { ...(dbs[machine] ?? {}) };
+  }
   if (cmd === "projects_list") return [];
   return null;
 }
@@ -44,6 +50,7 @@ beforeEach(async () => {
   dbs = { "": {}, vps: { approveMinutes: 90, appearance: { editorFontSize: 18, uiScale: 100, minimap: true } } };
   sets = [];
   old = new Set();
+  watcher = null;
   kept.clear();
   vi.mocked(invoke).mockReset();
   vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
@@ -150,5 +157,32 @@ describe("settings belong to the shown machine (24z3 A3)", () => {
 
   it("NotOnMachine is what the router gives for it", () => {
     expect(new NotOnMachine("vps", "settings_get").message).toContain("settings_get");
+  });
+});
+
+describe("settings changed elsewhere reach the window (F56)", () => {
+  it("a change heard on the stream shows in the settings, and the run start reads it", async () => {
+    await settings.follow();
+    expect(watcher).not.toBeNull();
+    expect(settings.value.agents["claude-code"].model).toBe("claude-sonnet-5-5");
+    const agents = { "claude-code": { ...settings.value.agents["claude-code"], model: "claude-opus-5" } };
+    watcher!.onmessage!({ values: { agents, approveMinutes: 77 } });
+    expect(settings.agent("claude-code").model).toBe("claude-opus-5");
+    expect(settings.value.approveMinutes).toBe(77);
+    expect(JSON.parse(kept.get("jagnar.settings.v1")!).approveMinutes).toBe(77);
+    // A key set to null goes back to its default.
+    watcher!.onmessage!({ values: { approveMinutes: null } });
+    expect(settings.value.approveMinutes).not.toBe(77);
+  });
+
+  it("the echo of this window's own unsent change does not undo a newer value, and other machines' views ignore it", async () => {
+    await settings.follow();
+    settings.set("approveMinutes", 25);
+    watcher!.onmessage!({ values: { approveMinutes: 20 } });
+    expect(settings.value.approveMinutes).toBe(25);
+    await settings.flushed();
+    await show("vps");
+    watcher!.onmessage!({ values: { approveMinutes: 5 } });
+    expect(settings.value.approveMinutes).toBe(90);
   });
 });

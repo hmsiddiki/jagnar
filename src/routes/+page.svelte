@@ -64,7 +64,7 @@
     layout.load();
     settings.load();
     // Then This PC's own settings from its database (the window's copy is moved in the first time).
-    void settings.loadMachine();
+    void settings.loadMachine().then(() => settings.follow());
     // First: what plans keep (picks, plan state, notes, run settings) reads at once from its copy.
     planData.start().catch(() => {});
     // This PC's project list as it changes (a project added from its master's terminal shows at once).
