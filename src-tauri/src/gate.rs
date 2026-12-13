@@ -214,6 +214,21 @@ mod tests {
         );
     }
 
+    /// A window's state text is read on this machine by its own window; reaching another machine's window state
+    /// goes through `remote_call` / `feature_elsewhere`, which need sign-in like any other work there.
+    #[test]
+    fn another_machines_window_state_needs_sign_in() {
+        for c in ["window_state", "window_state_watch", "window_state_answer"] {
+            let wrapped = json!({"cmd": c, "args": {}});
+            assert_eq!(
+                feature_of("remote_call", &wrapped),
+                Some(Feature::Machines),
+                "{c}"
+            );
+            assert_eq!(feature_elsewhere(c, &json!({})), Some(Feature::Machines));
+        }
+    }
+
     #[test]
     fn stopping_what_runs_is_never_refused_even_on_another_machine() {
         for c in ["agent_stop", "plan_run_stop", "term_kill", "agent_respond"] {

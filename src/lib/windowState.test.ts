@@ -90,3 +90,33 @@ describe("window state text (step 78)", () => {
     expect(stateText(snap, {})).toContain("and 18 more");
   });
 });
+
+describe("the state never carries typed values or secrets", () => {
+  it("leaves out inputs, textareas and secret fields inside a sign-in dialog, but keeps button names", () => {
+    const dialog = el("div", { role: "dialog", "aria-label": "Sign in" }, [
+      el("strong", {}, ["Sign in to the account"]),
+      el("input", { type: "password", value: "hunter2" }, ["hunter2"]),
+      el("textarea", {}, ["sk-live-SECRETKEY"]),
+      el("div", { contenteditable: "true" }, ["typed-token-123"]),
+      el("div", { id: "api-key-field" }, ["abcd-efgh-key"]),
+      el("div", { role: "textbox" }, ["another typed value"]),
+      el("button", {}, ["Sign in", el("textarea", {}, ["leaky-nested-value"])]),
+      el("button", { class: "token-help" }, ["Get a token"]),
+      el("li", {}, ["Line before", el("input", {}, ["inline-typed"])]),
+    ]);
+    const text = windowState(el("main", {}, [dialog]), {}, shown);
+    for (const secret of [
+      "hunter2",
+      "SECRETKEY",
+      "typed-token-123",
+      "abcd-efgh-key",
+      "another typed value",
+      "leaky-nested-value",
+      "inline-typed",
+    ]) {
+      expect(text).not.toContain(secret);
+    }
+    expect(text).toContain("Sign in");
+    expect(text).toContain("Get a token");
+  });
+});

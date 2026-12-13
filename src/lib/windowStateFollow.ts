@@ -1,6 +1,7 @@
 /**
  * Step 78: answers the master's question for this window's state as text (a look at Jagnar's own window asks for it).
- * The master sends `{ask: id}` on a stream; the answer goes back as `window_state_answer`.
+ * The master sends `{ask: id}` on a stream; the answer goes back as `window_state_answer`, with `front: true` when this
+ * window has focus (the master takes the window in front when several are open).
  */
 import { Channel } from "@tauri-apps/api/core";
 import { projects } from "$lib/stores/projects.svelte";
@@ -19,6 +20,15 @@ export function currentWindowState(): string {
   });
 }
 
+/** Whether this window is the one in front (has focus). */
+export function isFront(): boolean {
+  try {
+    return document.hasFocus();
+  } catch {
+    return false;
+  }
+}
+
 async function follow(): Promise<void> {
   const events = new Channel<{ ask?: number }>();
   events.onmessage = (e) => {
@@ -29,7 +39,7 @@ async function follow(): Promise<void> {
     } catch (err) {
       text = `The window could not read its own state (${String(err)}).`;
     }
-    void callThisPc("window_state_answer", { id: e.ask, text }).catch(() => {});
+    void callThisPc("window_state_answer", { id: e.ask, text, front: isFront() }).catch(() => {});
   };
   await callThisPc("window_state_watch", { onEvent: events });
 }

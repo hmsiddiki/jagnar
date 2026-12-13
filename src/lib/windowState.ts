@@ -180,11 +180,42 @@ function stateOf(el: PageElement): string {
 }
 
 const SKIP = /^(script|style|svg|canvas|noscript|template|textarea|input|select)$/;
+/** Fields that hold a secret or a typed value: their text never goes into the state, wherever they sit. */
+const SECRET = /(pass(word|phrase)?|token|secret|api[-_ ]?key|credential|otp|pin\b|cvv)/i;
+
+/** Whether an element's own value or text is something typed or secret: it is never read. */
+function typed(el: PageElement): boolean {
+  const tag = el.tagName.toLowerCase();
+  if (SKIP.test(tag)) return true;
+  const a = (k: string) => el.getAttribute(k) ?? "";
+  const editable = a("contenteditable");
+  if (editable !== "" && editable !== "false") return true;
+  if (a("role") === "textbox" || a("role") === "combobox" || a("role") === "searchbox") return true;
+  if (a("type").toLowerCase() === "password" || a("data-secret") !== "") return true;
+  const cls = typeof el.className === "string" ? el.className : "";
+  return SECRET.test(`${a("name")} ${a("id")} ${cls}`) && !(tag === "button" || a("role") === "button");
+}
+
+/** The words of an element without the text of typed fields or secrets inside it (names of buttons are fine). */
+function wordsOf(el: PageElement): string {
+  let text = el.textContent ?? "";
+  const hide = (n: PageElement) => {
+    for (let i = 0; i < n.children.length; i++) {
+      const c = n.children[i];
+      if (typed(c)) {
+        const v = c.textContent ?? "";
+        if (v) text = text.split(v).join(" ");
+      } else hide(c);
+    }
+  };
+  hide(el);
+  return text;
+}
 
 /** Cuts a page element down to what the text needs, leaving out everything that is not shown. */
 export function snapshot(el: PageElement, shown: Shown = shownInPage): Snap | null {
   const tag = el.tagName.toLowerCase();
-  if (SKIP.test(tag) || !shown(el)) return null;
+  if (typed(el) || !shown(el)) return null;
   const role = el.getAttribute("role") ?? "";
   const cls = typeof el.className === "string" ? el.className : "";
   const wordy =
@@ -205,7 +236,7 @@ export function snapshot(el: PageElement, shown: Shown = shownInPage): Snap | nu
     role,
     label: el.getAttribute("aria-label") ?? "",
     cls,
-    text: wordy || line ? clip(el.textContent ?? "", 160) : "",
+    text: wordy || line ? clip(wordsOf(el), 160) : "",
     disabled: el.getAttribute("disabled") !== null || el.getAttribute("aria-disabled") === "true",
     state: stateOf(el),
     children,
