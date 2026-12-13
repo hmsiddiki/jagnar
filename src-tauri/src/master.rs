@@ -111,6 +111,8 @@ pub struct Master {
     file_watches: crate::file_watch::FileWatches,
     /// The desktop app's links to This PC's master (migration M4c): the tray's Open and Quit reach the app on them.
     app_links: inbox_cmds::InboxWatchers,
+    /// Windows connected right now (their hello says "from": "window"): the chat tidy-up's vacuum waits for none.
+    windows: std::sync::atomic::AtomicUsize,
     /// The tray's Quit question while it is up (t1): asked in Jagnar's own dialog, answered on `app_quit_answer`.
     quit_question: quit_question::QuitQuestion,
     remote_errors: Mutex<std::collections::HashMap<String, String>>,
@@ -312,6 +314,7 @@ impl Master {
             projects_watchers: inbox_cmds::InboxWatchers::default(),
             file_watches: crate::file_watch::FileWatches::default(),
             app_links: inbox_cmds::InboxWatchers::default(),
+            windows: Default::default(),
             quit_question: Default::default(),
             remote_errors: Mutex::default(),
             held_off: Mutex::default(),
@@ -2007,6 +2010,48 @@ impl Master {
                     eprintln!("Closed {closed} idle agent process(es).");
                 }
                 drop(m);
+            }
+        });
+        // The one-time tidy-up of chat lines kept before pictures were files (chat_compact): two minutes after start
+        // (the window loads first), a small batch at a time with a pause between; then the database is vacuumed once
+        // when no window, agent process or plan run is using this machine.
+        let me = Arc::downgrade(self);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(120));
+            loop {
+                let Some(m) = me.upgrade() else { return };
+                let more = match crate::chat_compact::step(&m.db, crate::chat_compact::BATCH) {
+                    Ok(more) => more,
+                    Err(e) => {
+                        eprintln!("Chat tidy-up stopped: {e}");
+                        return;
+                    }
+                };
+                drop(m);
+                std::thread::sleep(Duration::from_millis(if more { 300 } else { 0 }));
+                if !more {
+                    break;
+                }
+            }
+            loop {
+                let Some(m) = me.upgrade() else { return };
+                let s = m.dir.as_path();
+                if crate::chat_compact::state(s).vacuumed {
+                    return;
+                }
+                let quiet = m.windows.load(std::sync::atomic::Ordering::SeqCst) == 0
+                    && m.agents.count() == 0
+                    && m.runs.active().is_empty();
+                match crate::chat_compact::vacuum_if_due(&m.db, quiet) {
+                    Ok(true) => eprintln!("Chat tidy-up: the database was vacuumed."),
+                    Ok(false) => {}
+                    Err(e) => {
+                        eprintln!("Chat tidy-up: the vacuum failed: {e}");
+                        return;
+                    }
+                }
+                drop(m);
+                std::thread::sleep(Duration::from_secs(60));
             }
         });
         // The OmniRoute watch (24z3 D5): a minute after start, then every 30 minutes, with no window needed.
@@ -3862,7 +3907,15 @@ fn accept(listener: TcpListener, master: Arc<Master>, token: String) {
             }
             let out: Out = Arc::new(Mutex::new(Box::new(write_half)));
             let gated = matches!(hello["from"].as_str(), Some("window" | "cli"));
+            let window = hello["from"] == "window";
+            if window {
+                master.windows.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            let m = master.clone();
             handle_connection_from(master, reader, out, gated);
+            if window {
+                m.windows.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            }
         });
     }
 }

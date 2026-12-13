@@ -3317,6 +3317,11 @@ impl Agents {
         closed
     }
 
+    /// How many agent processes are open now (busy or idle).
+    pub fn count(&self) -> usize {
+        self.map.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
     /// Whether the session's agent has background tasks running (see `background`).
     pub fn has_background(&self, session_id: &str) -> bool {
         self.background

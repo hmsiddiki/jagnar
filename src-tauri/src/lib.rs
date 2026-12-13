@@ -13,6 +13,7 @@ pub mod brief;
 pub mod browser;
 pub mod browser_hands;
 pub mod browser_mcp;
+pub mod chat_compact;
 pub mod chat_handover;
 pub mod chat_limit_wait;
 pub mod project_index;
