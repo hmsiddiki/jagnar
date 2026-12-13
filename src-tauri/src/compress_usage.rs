@@ -20,6 +20,9 @@ pub struct Request {
     pub bytes_before: usize,
     pub bytes_after: usize,
     pub images: usize,
+    /// Pictures the proxy scaled down in this request, and the pixels that took off.
+    pub images_shrunk: usize,
+    pub pixels_saved: u64,
     pub tools: usize,
 }
 
@@ -33,6 +36,8 @@ impl Request {
             bytes_before,
             bytes_after,
             images: count_images(&body["messages"]),
+            images_shrunk: 0,
+            pixels_saved: 0,
             tools: body["tools"].as_array().map_or(0, Vec::len),
         }
     }
@@ -158,6 +163,7 @@ pub fn record(data_dir: &Path, at: i64, r: &Request, c: &Counts) {
     let line = json!({
         "at": at, "model": r.model, "session": r.session, "status": c.status,
         "bytesBefore": r.bytes_before, "bytesAfter": r.bytes_after, "images": r.images, "tools": r.tools,
+        "imagesShrunk": r.images_shrunk, "pixelsSaved": r.pixels_saved,
         "input": c.input, "cacheRead": c.cache_read, "cacheWrite": c.cache_write, "output": c.output,
     });
     if let Ok(mut f) = std::fs::OpenOptions::new()
@@ -186,8 +192,10 @@ fn sum_text(text: &str, from: i64, to: i64, session: &str) -> Value {
         "bytesBefore",
         "bytesAfter",
         "images",
+        "imagesShrunk",
+        "pixelsSaved",
     ];
-    let mut totals = [0u64; 7];
+    let mut totals = [0u64; 9];
     let mut requests = 0u64;
     let mut sessions = std::collections::BTreeSet::new();
     for v in text

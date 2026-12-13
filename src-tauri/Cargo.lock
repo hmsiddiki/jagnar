@@ -2307,6 +2307,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -2430,6 +2432,7 @@ dependencies = [
  "globset",
  "hkdf 0.13.0",
  "ignore",
+ "image",
  "jiff",
  "keyring",
  "lettre",

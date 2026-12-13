@@ -136,13 +136,16 @@ fn serve(conn: TcpStream, data_dir: &Path) -> std::io::Result<()> {
         let mut usage = None;
         if method == "POST" && path.starts_with("/v1/messages") {
             let before = body.len();
-            let (rewritten, read) = rewrite_read(&body, data_dir);
+            let (rewritten, read, pictures) = rewrite_read(&body, data_dir);
             body = rewritten;
             // count_tokens is a question about a request, not a request: not logged.
             if !path.starts_with("/v1/messages/count_tokens")
                 && let Some(v) = read
             {
-                usage = Some(crate::compress_usage::Request::of(&v, before, body.len()));
+                let mut r = crate::compress_usage::Request::of(&v, before, body.len());
+                r.images_shrunk = pictures.shrunk;
+                r.pixels_saved = pictures.pixels_saved;
+                usage = Some(r);
             }
         }
         let mut scan = crate::compress_usage::Scan::default();
@@ -286,24 +289,173 @@ pub fn rewrite(body: &[u8], data_dir: &Path) -> Vec<u8> {
     rewrite_read(body, data_dir).0
 }
 
-/// [`rewrite`], also answering the request as read (after compression), when it was JSON.
-fn rewrite_read(body: &[u8], data_dir: &Path) -> (Vec<u8>, Option<Value>) {
+/// [`rewrite`], also answering the request as read (after compression), when it was JSON, and what shrinking its
+/// pictures did.
+fn rewrite_read(body: &[u8], data_dir: &Path) -> (Vec<u8>, Option<Value>, ShrinkStats) {
     let Ok(mut v) = serde_json::from_slice::<Value>(body) else {
-        return (body.to_vec(), None);
+        return (body.to_vec(), None, ShrinkStats::default());
     };
     #[cfg(test)]
     if MEASURE_ONLY.load(std::sync::atomic::Ordering::Relaxed) {
-        return (body.to_vec(), Some(v));
+        return (body.to_vec(), Some(v), ShrinkStats::default());
     }
     let store = crate::compress::Store::new(data_dir);
     let tools = compact_tools(&mut v);
-    if !(compress_messages(&mut v, Some(&store)) | tools) {
-        return (body.to_vec(), Some(v));
+    let pictures = shrink_images(&mut v);
+    if !(compress_messages(&mut v, Some(&store)) | tools | (pictures.shrunk > 0)) {
+        return (body.to_vec(), Some(v), pictures);
     }
     match serde_json::to_vec(&v) {
-        Ok(b) => (b, Some(v)),
-        Err(_) => (body.to_vec(), None),
+        Ok(b) => (b, Some(v), pictures),
+        Err(_) => (body.to_vec(), None, ShrinkStats::default()),
     }
+}
+
+/// The longest side a picture keeps going to the provider; longer ones are scaled down to it.
+pub const MAX_IMAGE_SIDE: u32 = 1200;
+/// JPEG pictures are written again at this fixed quality.
+const JPEG_QUALITY: u8 = 85;
+/// Results kept by the picture's hash; past this many the table starts over.
+const SHRUNK_KEPT: usize = 64;
+/// A picture that decodes to more than this many bytes is left alone (never decoded).
+const DECODE_LIMIT: u64 = 256 * 1024 * 1024;
+
+/// What shrinking pictures did to one request.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ShrinkStats {
+    pub shrunk: usize,
+    pub pixels_saved: u64,
+}
+
+/// One picture's result: the new base64 data and the pixels saved, or None when it is left as it is.
+type Shrunk = Option<(String, u64)>;
+
+fn shrunk_cache() -> &'static std::sync::Mutex<HashMap<[u8; 32], Shrunk>> {
+    static CACHE: OnceLock<std::sync::Mutex<HashMap<[u8; 32], Shrunk>>> = OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+/// Scales a PNG or JPEG down to [`MAX_IMAGE_SIDE`] on its longest side. A pure function of the bytes (fixed filter,
+/// fixed encoder settings, nothing that varies), so the same picture is the same bytes in every request. None when
+/// it is not over the cap, is another type, or cannot be decoded.
+fn shrink_bytes(media: &str, bytes: &[u8]) -> Option<(Vec<u8>, u64)> {
+    use image::{ImageFormat, ImageReader, Limits};
+    let format = match media {
+        "image/png" => ImageFormat::Png,
+        "image/jpeg" => ImageFormat::Jpeg,
+        _ => return None,
+    };
+    let mut reader = ImageReader::with_format(std::io::Cursor::new(bytes), format);
+    let mut limits = Limits::default();
+    limits.max_alloc = Some(DECODE_LIMIT);
+    reader.limits(limits);
+    let (w, h) = reader.into_dimensions().ok()?;
+    if w.max(h) <= MAX_IMAGE_SIDE {
+        return None;
+    }
+    let mut reader = ImageReader::with_format(std::io::Cursor::new(bytes), format);
+    let mut limits = Limits::default();
+    limits.max_alloc = Some(DECODE_LIMIT);
+    reader.limits(limits);
+    let img = reader.decode().ok()?;
+    let scale = f64::from(MAX_IMAGE_SIDE) / f64::from(w.max(h));
+    let side = |n: u32| ((f64::from(n) * scale).round() as u32).max(1);
+    let (nw, nh) = if w >= h {
+        (MAX_IMAGE_SIDE, side(h))
+    } else {
+        (side(w), MAX_IMAGE_SIDE)
+    };
+    let small = img.resize_exact(nw, nh, image::imageops::FilterType::Lanczos3);
+    let mut out = Vec::new();
+    match format {
+        ImageFormat::Png => small
+            .write_with_encoder(image::codecs::png::PngEncoder::new_with_quality(
+                &mut out,
+                image::codecs::png::CompressionType::Default,
+                image::codecs::png::FilterType::Adaptive,
+            ))
+            .ok()?,
+        _ => small
+            .to_rgb8()
+            .write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(
+                &mut out,
+                JPEG_QUALITY,
+            ))
+            .ok()?,
+    }
+    let saved = (u64::from(w) * u64::from(h)).saturating_sub(u64::from(nw) * u64::from(nh));
+    Some((out, saved))
+}
+
+/// One image block's base64 source, rewritten when its picture is over the cap.
+fn shrink_block(block: &mut Value, stats: &mut ShrinkStats) {
+    use base64::Engine;
+    use sha2::{Digest, Sha256};
+    let src = &mut block["source"];
+    if src["type"] != "base64" {
+        return;
+    }
+    let (Some(media), Some(data)) = (src["media_type"].as_str(), src["data"].as_str()) else {
+        return;
+    };
+    let key: [u8; 32] = Sha256::new()
+        .chain_update(media.as_bytes())
+        .chain_update([0])
+        .chain_update(data.as_bytes())
+        .finalize()
+        .into();
+    let cached = shrunk_cache()
+        .lock()
+        .ok()
+        .and_then(|c| c.get(&key).cloned());
+    let result = match cached {
+        Some(r) => r,
+        None => {
+            let b64 = base64::engine::general_purpose::STANDARD;
+            let r = b64
+                .decode(data)
+                .ok()
+                .and_then(|bytes| shrink_bytes(media, &bytes))
+                .map(|(out, saved)| (b64.encode(out), saved));
+            if let Ok(mut c) = shrunk_cache().lock() {
+                if c.len() >= SHRUNK_KEPT {
+                    c.clear();
+                }
+                c.insert(key, r.clone());
+            }
+            r
+        }
+    };
+    if let Some((new, saved)) = result {
+        src["data"] = Value::String(new);
+        stats.shrunk += 1;
+        stats.pixels_saved += saved;
+    }
+}
+
+/// Shrinks every over-cap picture in the request's messages (pasted into a user message or inside a tool result).
+pub fn shrink_images(v: &mut Value) -> ShrinkStats {
+    let mut stats = ShrinkStats::default();
+    let Some(messages) = v.get_mut("messages").and_then(Value::as_array_mut) else {
+        return stats;
+    };
+    for m in messages {
+        let Some(blocks) = m.get_mut("content").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for block in blocks {
+            if block["type"] == "image" {
+                shrink_block(block, &mut stats);
+            } else if block["type"] == "tool_result"
+                && let Some(parts) = block.get_mut("content").and_then(Value::as_array_mut)
+            {
+                for p in parts.iter_mut().filter(|p| p["type"] == "image") {
+                    shrink_block(p, &mut stats);
+                }
+            }
+        }
+    }
+    stats
 }
 
 /// JSON Schema keys that are machine metadata only (which draft, an id, a comment for people). Dropping them changes
@@ -996,6 +1148,95 @@ mod tests {
         let sent = v.clone();
         assert!(!compress_messages(&mut v, None));
         assert_eq!(v, sent);
+    }
+
+    fn picture(w: u32, h: u32, jpeg: bool) -> Value {
+        use base64::Engine;
+        let img = image::RgbImage::from_fn(w, h, |x, y| {
+            image::Rgb([(x * 7 % 256) as u8, (y * 3 % 256) as u8, ((x + y) % 256) as u8])
+        });
+        let mut out = Vec::new();
+        let fmt = if jpeg { image::ImageFormat::Jpeg } else { image::ImageFormat::Png };
+        img.write_to(&mut std::io::Cursor::new(&mut out), fmt).unwrap();
+        let media = if jpeg { "image/jpeg" } else { "image/png" };
+        serde_json::json!({"type": "image", "source": {"type": "base64", "media_type": media,
+            "data": base64::engine::general_purpose::STANDARD.encode(out)}})
+    }
+
+    fn request_with(image: Value) -> Value {
+        serde_json::json!({"model": "m", "messages": [
+            {"role": "user", "content": [{"type": "text", "text": "look"}, image.clone()]},
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "screen_look", "input": {}}]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": [image]}]}]})
+    }
+
+    fn size_of(block: &Value) -> (u32, u32) {
+        use base64::Engine;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(block["source"]["data"].as_str().unwrap())
+            .unwrap();
+        image::load_from_memory(&bytes).map(|i| (i.width(), i.height())).unwrap()
+    }
+
+    #[test]
+    fn an_over_cap_png_comes_out_at_the_cap_with_its_aspect_ratio() {
+        let mut v = request_with(picture(2400, 1500, false));
+        let stats = shrink_images(&mut v);
+        assert_eq!(stats.shrunk, 2);
+        assert_eq!(stats.pixels_saved, 2 * (2400 * 1500 - 1200 * 750));
+        assert_eq!(size_of(&v["messages"][0]["content"][1]), (1200, 750));
+        assert_eq!(size_of(&v["messages"][2]["content"][0]["content"][0]), (1200, 750));
+        assert_eq!(v["messages"][0]["content"][1]["source"]["media_type"], "image/png");
+    }
+
+    #[test]
+    fn a_tall_over_cap_jpeg_stays_a_jpeg_at_the_cap() {
+        let mut v = request_with(picture(900, 1800, true));
+        assert_eq!(shrink_images(&mut v).shrunk, 2);
+        let b = &v["messages"][0]["content"][1];
+        assert_eq!(b["source"]["media_type"], "image/jpeg");
+        assert_eq!(size_of(b), (600, 1200));
+    }
+
+    #[test]
+    fn an_under_cap_picture_is_untouched() {
+        for jpeg in [false, true] {
+            let mut v = request_with(picture(1200, 800, jpeg));
+            let sent = v.clone();
+            assert_eq!(shrink_images(&mut v), ShrinkStats::default());
+            assert_eq!(v, sent);
+        }
+    }
+
+    #[test]
+    fn the_same_picture_gives_byte_identical_bodies() {
+        let dir = std::env::temp_dir().join(format!("jagnar-shrink-{}", std::process::id()));
+        let body = serde_json::to_vec(&request_with(picture(1800, 1300, false))).unwrap();
+        let a = rewrite(&body, &dir);
+        let b = rewrite(&body, &dir);
+        assert_eq!(a, b);
+        assert!(a.len() < body.len());
+        // Encoded afresh (nothing cached) it is still the same bytes.
+        let mut x = serde_json::from_slice::<Value>(&body).unwrap();
+        let mut y = x.clone();
+        shrink_images(&mut x);
+        shrunk_cache().lock().unwrap().clear();
+        shrink_images(&mut y);
+        assert_eq!(x, y);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_broken_or_other_picture_passes_untouched() {
+        let broken = serde_json::json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}});
+        let gif = serde_json::json!({"type": "image", "source": {"type": "base64", "media_type": "image/gif", "data": "R0lGODlh"}});
+        let url = serde_json::json!({"type": "image", "source": {"type": "url", "url": "https://x/y.png"}});
+        for image in [broken, gif, url] {
+            let mut v = request_with(image);
+            let sent = v.clone();
+            assert_eq!(shrink_images(&mut v), ShrinkStats::default());
+            assert_eq!(v, sent);
+        }
     }
 
     /// PLAN-COMPRESS step 5's measuring proxy: serves on JAGNAR_MEASURE_PORT until stopped, logging to
