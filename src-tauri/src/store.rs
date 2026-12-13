@@ -9,6 +9,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 pub struct Db(Arc<Mutex<Connection>>);
 
 impl Db {
+    /// A number that is the same for every clone of this database handle (and no other database).
+    pub fn identity(&self) -> usize {
+        Arc::as_ptr(&self.0) as usize
+    }
+
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
         let conn = Connection::open(path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;

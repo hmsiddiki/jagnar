@@ -18,6 +18,40 @@ pub fn text_hash(text: &str) -> String {
     d.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// The commands a check line names in backticks, in order (a line with two of them is two checks). Empty when it names
+/// none the runner could run; a line with one gives that one.
+pub fn command_spans(text: &str) -> Vec<String> {
+    static TICKS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"`([^`\n]+)`").unwrap());
+    static MIN_TESTS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)\bat least\s+(\d+)\s+tests?\b").unwrap());
+    let t = text.trim();
+    let min = MIN_TESTS.is_match(t);
+    let mut out: Vec<String> = Vec::new();
+    for c in TICKS.captures_iter(t) {
+        let span = c[1].trim().to_string();
+        if span_is_command(t, &span, min) && !is_file_name(&span) && !out.contains(&span) {
+            out.push(span);
+        }
+    }
+    out
+}
+
+/// The check line's words without a leading "Done when:" (or "Validate:" / "Check:"), which the form adds itself.
+pub fn strip_check_label(text: &str) -> &str {
+    let t = text.trim();
+    for label in ["done when", "validate", "checks", "check"] {
+        if let Some(head) = t.get(..label.len())
+            && head.eq_ignore_ascii_case(label)
+        {
+            let rest = t[label.len()..].trim_start();
+            if let Some(r) = rest.strip_prefix(':') {
+                return r.trim();
+            }
+        }
+    }
+    t
+}
+
 /// A check read from a line of words: its kind and spec. The original words stay in `spec.text`, so the view writes
 /// them back as the owner wrote them. Words that name nothing runnable become `words`, which the start form turns
 /// into a real check with the owner (section 3).

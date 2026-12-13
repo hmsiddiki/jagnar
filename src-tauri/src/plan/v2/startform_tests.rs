@@ -630,7 +630,7 @@ fn v1_signed_once_every_answer_is_a_row_and_a_secret_only_in_the_store() {
     assert_eq!(s.len(), 1);
     assert_eq!(s[0].actor, "owner");
     for want in [
-        "granted: grant",
+        "granted: restart service php-fpm on basevm376 (form item #",
         "restart service php-fpm on basevm376",
         "said no to: write path /var/www/site on basevm376",
         "given: SHOP_ADMIN_USER, SHOP_ADMIN_PASSWORD, STRIPE_TEST_KEY",
@@ -2334,5 +2334,41 @@ fn with_no_plain_words_line_the_plan_agent_is_told_there_is_none() {
     assert!(
         p.contains("Done when lines in plain words the runner cannot run yet: none."),
         "{p}"
+    );
+}
+
+const TWO_COMMANDS: &str = r#"```json
+{"checks": [
+  {"step": "3", "check": "Done when: `npm run lint` passes and `npm run typecheck` passes", "why": "both gates"}
+]}
+```"#;
+
+/// F50: a Done when line with two commands is one check for each, each showing its own command (not two identical
+/// lines), and the words "Done when:" the line carried are not kept in the check.
+#[test]
+fn a_line_with_two_commands_is_two_checks_each_showing_its_own_and_the_label_is_stripped() {
+    let w = world();
+    plan(&w);
+    planner(&w, Some(TWO_COMMANDS));
+    let f = propose(&iv(&w), w.plan, &known(&w)).unwrap();
+    let words: Vec<&str> = f
+        .items
+        .iter()
+        .filter(|i| i.kind == "check")
+        .map(|i| i.words.as_str())
+        .collect();
+    assert_eq!(
+        words,
+        vec![
+            "step 3: Done when `npm run lint`",
+            "step 3: Done when `npm run typecheck`"
+        ],
+        "{words:?}"
+    );
+    assert!(words.iter().all(|x| x.matches("Done when").count() == 1));
+    assert_eq!(import::strip_check_label("Done when: `a b`"), "`a b`");
+    assert_eq!(
+        import::strip_check_label("the page looks right"),
+        "the page looks right"
     );
 }
