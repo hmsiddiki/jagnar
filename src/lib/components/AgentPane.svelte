@@ -119,6 +119,7 @@
     isYes,
     looksSecret,
     stoppedChatNote,
+    afterRunNotice,
   } from "$lib/plan/guidance";
   import { isLimit } from "$lib/plan/limits";
   import { runner } from "$lib/stores/runner.svelte";
@@ -933,6 +934,17 @@
         agent.error = errorText(e);
       }
       return;
+    }
+    // F54: a session of a run that ended (a step's chat or the plan judge's) talks to the plan's chat: a change
+    // becomes a card to confirm, a yes answers the card waiting; the words never reach a plain agent session that
+    // would write the plan file by hand. A session of no plan that exists stays a plain chat.
+    if (session && !running && !agent.attachments.length) {
+      const said = await runner.sayAfterRun(project.id, session.id, text.trim()).catch(() => null);
+      if (said) {
+        agent.showOwn(text.trim());
+        agent.notice(afterRunNotice(said.kind, said.text));
+        return;
+      }
     }
     if (!(await agent.send(project.id, text))) agent.draft = text;
   }

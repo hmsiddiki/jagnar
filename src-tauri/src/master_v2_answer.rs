@@ -192,6 +192,67 @@ impl Master {
         Err("Which card? (blockerId or changeId)".into())
     }
 
+    /// `plan_run_session_say` (F54): words typed in a session of a plan's run (a step's chat or the plan judge's) after the
+    /// run ended go to the plan's chat like during a run, read by their meaning: a change becomes its card for the
+    /// owner's confirm, and a yes or no answers the card waiting. `{"routed": false}` when the session is no session of
+    /// a plan that still exists (the window keeps it a plain session); while a run is going the window's own run-chat
+    /// path is the one that takes the words.
+    pub(super) fn v2_session_say(&self, project_id: &str, args: &Value) -> Result<Value, String> {
+        let words = s(args, "text").trim().to_string();
+        let Some(plan) = v2db::plan_of_session(&self.db, project_id, &s(args, "sessionId"))
+            .map_err(|e| e.to_string())?
+            .filter(|_| !words.is_empty())
+        else {
+            return Ok(json!({"routed": false}));
+        };
+        let env = self.run_env(project_id)?;
+        let project = projects::get(&self.db, project_id)?;
+        let inbox = EnvInbox(&env);
+        let agent = Some(s(args, "agent"))
+            .filter(|a| !a.is_empty())
+            .or_else(|| {
+                crate::settings::get_all(&self.db)
+                    .ok()
+                    .and_then(|m| m.get("agent").and_then(Value::as_str).map(str::to_string))
+            })
+            .filter(|a| !a.is_empty())
+            .unwrap_or_else(|| "claude-code".into());
+        let setup = TurnSetup {
+            provider: agent,
+            ruled: true,
+            ..Default::default()
+        };
+        let model = handover::small_model(&setup, "");
+        let shared = self
+            .runs
+            .busy(project_id)
+            .then(|| self.runs.shared(project_id));
+        let view_root = super::plan_runs::v2_view_root(
+            &self.db,
+            project_id,
+            &plan.file,
+            &PathBuf::from(&project.path),
+        );
+        let chat = Chat {
+            db: &self.db,
+            inbox: &inbox,
+            reader: Reader {
+                env: &env,
+                setup: &setup,
+                model: &model,
+                judge: None,
+            },
+            controls: shared.as_ref().map(|s| &s.controls),
+            run_id: None,
+            view: Some(view_root.join(&plan.file)),
+        };
+        let answer = change::say(&chat, plan.id, None, &words)?;
+        let mut out = answer_json(&answer);
+        out["routed"] = json!(true);
+        out["plan"] = json!(plan.file);
+        Ok(out)
+    }
+
     /// The review list of a runner v2 plan answered with the owner's words: they go to the plan's chat, read by their
     /// meaning, and a change card waits for the owner's confirm (the plan file is only a view: a step written into it
     /// would be lost). True when the item was a v2 plan's list ("All fine" needs nothing more).

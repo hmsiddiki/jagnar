@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { privateBlock } from "./guidance";
-import { guidanceNote, isStopOrder, withoutGuidance } from "./guidance";
+import { afterRunNotice, guidanceNote, isStopOrder, withoutGuidance } from "./guidance";
 
 describe("messages while a plan step runs", () => {
   it("keeps only the user's words when shown", () => {
@@ -91,5 +91,16 @@ describe("the plan's private details", () => {
     const b = privateBlock(["db user: test\npassword: x1"]);
     expect(b.split("\n").filter((l) => l.startsWith("- "))).toEqual(["- db user: test password: x1"]);
     expect(privateBlock([])).toBe("");
+  });
+});
+
+describe("words typed in a finished run's session (F54)", () => {
+  it("tells the owner the words went to the plan's chat", () => {
+    const card = afterRunNotice("card", "Add step 4.\nConfirm?");
+    expect(card).toContain("went to the plan's chat");
+    expect(card).toContain("Inbox");
+    expect(card).not.toContain("Confirm?");
+    expect(afterRunNotice("applied", "Added step 4.")).toContain("The change is made.");
+    expect(afterRunNotice("ask", "Which steps?")).toContain("Which steps?");
   });
 });

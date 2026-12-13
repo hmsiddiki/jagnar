@@ -826,6 +826,8 @@ impl Master {
             }
             // Runner v2's blocker and plan change cards answered so the answer acts on the run (master_v2_answer.rs).
             "plan_run_v2_answer" => self.v2_answer(&pid, args),
+            // F54: words typed in a finished run's session go to the plan's chat (master_v2_answer.rs).
+            "plan_run_session_say" => self.v2_session_say(&pid, args),
             // A blocker's chat (talk, an answer by meaning, "do it here") on the project's run handle; while a run is
             // going the words are read as an answer only (master_v2_answer.rs).
             "plan_run_v2_chat" => self.v2_chat(&pid, args, stream),

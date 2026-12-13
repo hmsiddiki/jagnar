@@ -236,7 +236,7 @@
   now compares each file with the copy's starting snapshot: an owner change and a run change on different lines are
   merged; on the same or neighbouring lines the owner's file stays and the run's goes beside it as `<file>.jagnar-copy`;
   a file the run deleted but the owner changed stays. The end message names those files.
-- **F54 (open, proposal for the owner)**: after a run ends, its "Judge: PLAN.md" and step chats are plain agent sessions.
+- **F54 (fixed, option a: words in a finished run's sessions go to the plan's chat as change cards; `plan_run_session_say`)**: after a run ends, its "Judge: PLAN.md" and step chats are plain agent sessions.
   Asked "add a step 4" there (Mac m2-b1), the agent wrote step 4 into the project's PLAN.md by hand: it never reached
   the run's plan (the Plan view still showed "3 steps, 0 open") because v2 reads PLAN.md as a view only. The plan's chat
   (`change::say`) is reached during a run, after a review, or from a change's Inbox item, but not after a run.

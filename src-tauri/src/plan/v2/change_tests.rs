@@ -1608,3 +1608,88 @@ fn a_retro_lesson_stays_while_a_step_still_waits_to_run() {
     );
     assert_eq!(get(&w.db, lesson.id).unwrap().status, "superseded");
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// F54: words typed in a run's session after the run ended.
+// ---------------------------------------------------------------------------------------------------------------
+
+#[test]
+fn a_session_of_the_plans_run_is_found_by_its_attempt_handover_or_judge_and_only_for_its_project() {
+    let w = world();
+    let (s1, s2, _s3) = three_steps(&w);
+    let project = db::plan_get(&w.db, w.plan).unwrap().project_id;
+    db::attempt_start(&w.db, s1.id, RUN, "sonnet", "sess-step-1", "", 0).unwrap();
+    db::handover_add(&w.db, s2.id, "sess-handover-2", &json!({})).unwrap();
+    w.db.conn()
+        .execute(
+            "INSERT INTO v2_judge (plan_id, session_id) VALUES (?1, 'sess-judge')",
+            [w.plan],
+        )
+        .unwrap();
+
+    for session in ["sess-step-1", "sess-handover-2", "sess-judge"] {
+        let found = db::plan_of_session(&w.db, &project, session).unwrap();
+        assert_eq!(found.map(|p| p.id), Some(w.plan), "{session}");
+    }
+    assert!(
+        db::plan_of_session(&w.db, &project, "sess-other")
+            .unwrap()
+            .is_none()
+    );
+    assert!(db::plan_of_session(&w.db, &project, "").unwrap().is_none());
+    assert!(
+        db::plan_of_session(&w.db, "another-project", "sess-step-1")
+            .unwrap()
+            .is_none(),
+        "a session of another project is not this plan's"
+    );
+    // A plan that is gone leaves its sessions plain.
+    w.db.conn()
+        .execute("DELETE FROM v2_plans WHERE id = ?1", [w.plan])
+        .unwrap();
+    assert!(
+        db::plan_of_session(&w.db, &project, "sess-step-1")
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn after_the_run_a_step_added_in_a_session_is_a_card_and_a_yes_there_applies_it() {
+    let w = world();
+    let (_s1, _s2, _s3) = three_steps(&w);
+    planner(&w, |p| {
+        Some(match owner_said(p).as_str() {
+            "add a step 4" => {
+                assert!(p.contains("No plan change card is waiting"), "{p}");
+                STEP2_CHANGE.into()
+            }
+            "Yes" => {
+                assert!(
+                    p.contains("The plan change card waiting for the owner's confirm"),
+                    "the yes reads the waiting card: {p}"
+                );
+                "{\"meaning\": \"confirm\"}".into()
+            }
+            other => panic!("unexpected words {other}"),
+        })
+    });
+    // No run is going (no controls) and the words belong to no run (no run id): the chat of a finished run's session.
+    let ch = Chat {
+        controls: None,
+        run_id: None,
+        ..chat(&w)
+    };
+    let r = say(&ch, w.plan, None, "add a step 4").unwrap();
+    assert!(matches!(r, Answer::Card(_)), "{r:?}");
+    let c = pending(&w.db, w.plan)
+        .unwrap()
+        .pop()
+        .expect("its card waits");
+    assert_eq!(items(&w.db).len(), 1, "the card reaches the Inbox");
+
+    let r = say(&ch, w.plan, None, "Yes").unwrap();
+    assert!(matches!(r, Answer::Applied(_)), "{r:?}");
+    assert_eq!(get(&w.db, c.id).unwrap().status, "applied");
+    assert!(pending(&w.db, w.plan).unwrap().is_empty());
+}
