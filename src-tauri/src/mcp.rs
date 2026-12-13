@@ -12,7 +12,7 @@ const PROTOCOL: &str = "2025-06-18";
 const MAX_READ_LINES: usize = 300;
 
 /// What `screen_look` tells the agent.
-const SCREEN_LOOK: &str = "Look at the user's screen on this computer: a picture of each screen, the open windows (id, title, program, front first) and the parts of the front window (numbered, with their place in their screen's picture). Use it when seeing the screen would help (an app that does not open or shows an error, a window or dialog the user talks about) and before and after acting with screen_act. Ask the user in the chat once first (\"Shall I look at your screen?\", or for a job \"Shall I do that on your screen?\") unless they already asked you to; after their yes, look and act as often as the job needs without asking again. Never say you cannot see their screen.";
+const SCREEN_LOOK: &str = "Look at the user's screen on this computer: the open windows (id, title, program, front first) and the parts of the front window (numbered, with their place in their screen's picture), as text, and by default a small glance picture of each screen. Use it when seeing the screen would help (an app that does not open or shows an error, a window or dialog the user talks about) and before and after acting with screen_act. Ask the user in the chat once first (\"Shall I look at your screen?\", or for a job \"Shall I do that on your screen?\") unless they already asked you to; after their yes, look and act as often as the job needs without asking again. Never say you cannot see their screen. The text names the windows and parts, often all a job needs (is the dialog open, what does the button say, what is in the field), so read it first. Tokens follow pixels: a picture costs about width x height / 750 tokens (a glance picture about 600, a full one about 1,800 to 2,000) and the text only a few hundred. Set `picture` to say how much picture the job needs: \"none\" (text only, to check what is open or what a part says), \"glance\" (the default: small, enough for layout and what is where), \"full\" (large, only when fine detail matters: colour or small print, a canvas, a page or an image with no labels in the text, checking that something looks right). Take full only when a glance picture and the text were not enough.";
 
 /// What `screen_act` tells the agent: the same acts the voice's screen jobs use.
 const SCREEN_ACT: &str = r#"Use the mouse and keyboard on the user's screen, the way a person at this computer would: the same hands Jagnar's voice uses. Only after the user's yes in this chat for the job (asked once, in words; after that carry on with the job without asking for each act). Look with screen_look first: places and part numbers come from the last look. After acts that change the screen, look again to check.
@@ -201,7 +201,9 @@ fn memory_tools() -> Vec<Value> {
         json!({
             "name": "screen_look",
             "description": SCREEN_LOOK,
-            "inputSchema": {"type": "object", "properties": {}}
+            "inputSchema": {"type": "object", "properties": {
+                "picture": {"type": "string", "enum": ["none", "glance", "full"], "description": "How much picture comes with the text: none (text only), glance (small, the default) or full (large, costs about three times a glance)."}
+            }}
         }),
         json!({
             "name": "screen_act",
@@ -334,7 +336,7 @@ impl Server {
 
     fn run(&mut self, name: &str, args: &Value) -> Value {
         if name == "screen_look" && self.memory.is_some() {
-            return self.screen_look();
+            return self.screen_look(args);
         }
         if name == "screen_act" && self.memory.is_some() {
             return text_result(self.screen_act(args));
@@ -864,12 +866,27 @@ impl Tools for Server {
     }
 }
 
+/// The content parts of a look's answer: the pictures (none when `size` is `None`), then the text.
+fn look_content(text: String, pictures: Vec<String>, size: crate::screen::PictureSize) -> Vec<Value> {
+    let mut content: Vec<Value> = if size == crate::screen::PictureSize::None {
+        Vec::new()
+    } else {
+        pictures
+            .into_iter()
+            .map(|png| json!({"type": "image", "data": png, "mimeType": "image/png"}))
+            .collect()
+    };
+    content.push(json!({"type": "text", "text": text}));
+    content
+}
+
 impl Server {
     /// A look at the user's screen for a chat agent, through the master's `voice_see` (the voice's own look): each
     /// screen as a picture, the open windows and the front window's parts, in the words the voice's screen jobs get.
     /// Kept for `screen_act`'s places and part numbers.
-    fn screen_look(&mut self) -> Value {
-        let look = json!({"maxSide": 1280, "windowsDeep": 1, "maxElements": 250});
+    fn screen_look(&mut self, args: &Value) -> Value {
+        let size = crate::screen::PictureSize::from_arg(args);
+        let look = json!({"maxSide": size.max_side(), "windowsDeep": 1, "maxElements": 250});
         let seen = match self.master_call("voice_see", look).and_then(|v| {
             serde_json::from_value::<crate::screen::Seen>(v).map_err(|e| e.to_string())
         }) {
@@ -877,11 +894,7 @@ impl Server {
             Err(e) => return text_result(Err(format!("Could not look at the screen: {e}"))),
         };
         let (text, pictures) = crate::screen_loop::describe(&seen);
-        let mut content: Vec<Value> = pictures
-            .into_iter()
-            .map(|png| json!({"type": "image", "data": png, "mimeType": "image/png"}))
-            .collect();
-        content.push(json!({"type": "text", "text": text}));
+        let content = look_content(text, pictures, size);
         let mut kept = seen;
         for s in &mut kept.screens {
             s.png.clear();
@@ -1643,6 +1656,25 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains("waits 30 s for a still mouse")
+        );
+    }
+
+    #[test]
+    fn a_look_without_a_picture_has_only_text() {
+        use crate::screen::PictureSize;
+        let pics = vec!["AAAA".to_string()];
+        let c = look_content("Screens".into(), pics.clone(), PictureSize::None);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0]["type"], "text");
+        for size in [PictureSize::Glance, PictureSize::Full] {
+            let c = look_content("Screens".into(), pics.clone(), size);
+            assert_eq!((c.len(), c[0]["type"].as_str(), c[1]["type"].as_str()), (2, Some("image"), Some("text")));
+        }
+        let all = memory_tools();
+        let tool = all.iter().find(|t| t["name"] == "screen_look").unwrap();
+        assert_eq!(
+            tool["inputSchema"]["properties"]["picture"]["enum"],
+            json!(["none", "glance", "full"])
         );
     }
 

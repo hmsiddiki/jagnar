@@ -25,10 +25,59 @@ pub struct Look {
     pub max_elements: usize,
 }
 
+/// The longest side of a "full" picture in pixels (about 1,800-2,000 tokens a screen).
+pub const PICTURE_FULL_SIDE: u32 = 1568;
+/// The longest side of a "glance" picture in pixels (width x height / 750 tokens: about 600 for a wide screen).
+pub const PICTURE_GLANCE_SIDE: u32 = 900;
+
+/// How big a look's pictures are: tokens follow pixels, so a look asks only for what the job needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PictureSize {
+    /// No picture, the text only.
+    None,
+    /// Small, enough to see layout, colour and what is open.
+    #[default]
+    Glance,
+    /// As large as a model reads well.
+    Full,
+}
+
+impl PictureSize {
+    /// The tool's `picture` input ("none", "glance", "full"); anything else (or nothing) is the default, a glance.
+    pub fn from_arg(v: &serde_json::Value) -> Self {
+        match v.get("picture").and_then(|p| p.as_str()) {
+            Some("none") => Self::None,
+            Some("full") => Self::Full,
+            _ => Self::Glance,
+        }
+    }
+
+    /// The longest side of each screen's picture (0 = no pictures).
+    pub fn max_side(self) -> u32 {
+        match self {
+            Self::None => 0,
+            Self::Glance => PICTURE_GLANCE_SIDE,
+            Self::Full => PICTURE_FULL_SIDE,
+        }
+    }
+}
+
+/// The picture's size for a screen: the longest side at most `max_side`, never larger than the screen. Returns
+/// (width, height, scale).
+pub fn fit_size(width: i32, height: i32, max_side: u32) -> (i32, i32, f64) {
+    let long = width.max(height).max(1) as f64;
+    let scale = (f64::from(max_side) / long).min(1.0);
+    (
+        ((f64::from(width) * scale).round() as i32).max(1),
+        ((f64::from(height) * scale).round() as i32).max(1),
+        scale,
+    )
+}
+
 impl Default for Look {
     fn default() -> Self {
         Self {
-            max_side: 1568,
+            max_side: PICTURE_FULL_SIDE,
             windows_deep: 3,
             max_elements: 600,
         }
@@ -420,13 +469,7 @@ mod imp {
 
     /// The picture's size for a screen: the longest side at most `max_side`, never larger than the screen.
     pub(super) fn fit(width: i32, height: i32, max_side: u32) -> (i32, i32, f64) {
-        let long = width.max(height).max(1) as f64;
-        let scale = (max_side as f64 / long).min(1.0);
-        (
-            ((width as f64 * scale).round() as i32).max(1),
-            ((height as f64 * scale).round() as i32).max(1),
-            scale,
-        )
+        super::fit_size(width, height, max_side)
     }
 
     fn shot(r: &Rect, max_side: u32) -> Result<(f64, Vec<u8>), String> {
@@ -869,10 +912,34 @@ mod tests {
     #[test]
     fn a_look_asks_for_model_sized_pictures_by_default() {
         let l: Look = serde_json::from_value(serde_json::json!({})).unwrap();
-        assert_eq!(l.max_side, 1568);
+        assert_eq!(l.max_side, PICTURE_FULL_SIDE);
         let l: Look =
             serde_json::from_value(serde_json::json!({"maxSide": 0, "windowsDeep": 1})).unwrap();
         assert_eq!((l.max_side, l.windows_deep, l.max_elements), (0, 1, 600));
+    }
+
+    #[test]
+    fn glance_and_full_pictures_keep_the_aspect_and_never_grow() {
+        // Full: the longest side at the cap.
+        assert_eq!(fit_size(2560, 1440, PICTURE_FULL_SIDE), (1568, 882, 0.6125));
+        // Glance: much smaller, same aspect.
+        let (w, h, scale) = fit_size(3024, 1964, PICTURE_GLANCE_SIDE);
+        assert_eq!((w, h), (900, 585));
+        assert!((scale - 900.0 / 3024.0).abs() < 1e-9);
+        assert_eq!(fit_size(1440, 2560, PICTURE_GLANCE_SIDE).1, 900);
+        // Small screens are untouched.
+        assert_eq!(fit_size(800, 600, PICTURE_GLANCE_SIDE), (800, 600, 1.0));
+        assert_eq!(fit_size(1280, 720, PICTURE_FULL_SIDE), (1280, 720, 1.0));
+    }
+
+    #[test]
+    fn the_picture_input_picks_the_size() {
+        use serde_json::json;
+        assert_eq!(PictureSize::from_arg(&json!({})), PictureSize::Glance);
+        assert_eq!(PictureSize::from_arg(&json!({"picture": "odd"})), PictureSize::Glance);
+        assert_eq!(PictureSize::from_arg(&json!({"picture": "none"})).max_side(), 0);
+        assert_eq!(PictureSize::from_arg(&json!({"picture": "glance"})).max_side(), 900);
+        assert_eq!(PictureSize::from_arg(&json!({"picture": "full"})).max_side(), 1568);
     }
 
     #[cfg(all(windows, feature = "desktop"))]

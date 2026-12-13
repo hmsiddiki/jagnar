@@ -296,13 +296,7 @@ fn screens(x: &X, max_side: u32, notes: &mut Vec<String>) -> Vec<Screen> {
 
 /// The picture's size for a screen: the longest side at most `max_side`, never larger than the screen.
 pub fn fit(width: i32, height: i32, max_side: u32) -> (i32, i32, f64) {
-    let longest = width.max(height).max(1) as f64;
-    let scale = (f64::from(max_side) / longest).min(1.0);
-    (
-        ((width as f64 * scale).round() as i32).max(1),
-        ((height as f64 * scale).round() as i32).max(1),
-        scale,
-    )
+    crate::screen::fit_size(width, height, max_side)
 }
 
 fn shot(x: &X, r: &Rect, max_side: u32) -> Result<(f64, Vec<u8>), String> {
