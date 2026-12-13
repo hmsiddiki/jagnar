@@ -81,9 +81,29 @@ export function startScope(
   return { ranges: "", onlyStep: null };
 }
 
-/** The items the owner answers now: not a "never" one, not answered before, not left for later steps. */
+/** A choice the model sorted as an easy-to-change detail: left to the steps with a default, never blocking. */
+export function isLeftToSteps(item: StartItem): boolean {
+  return (
+    item.kind === "choice" &&
+    item.body?.left_to_steps === true &&
+    typeof item.body?.default === "string" &&
+    item.body.default.trim() !== ""
+  );
+}
+
+/** The default a left-to-the-steps item hands to the steps. */
+export function defaultOf(item: StartItem): string {
+  return typeof item.body?.default === "string" ? item.body.default : "";
+}
+
+/** The items the owner answers now: not a "never" one, not answered before, not left for later steps or the steps. */
 export function asked(form: StartForm): StartItem[] {
-  return form.items.filter((i) => askable(i) && !i.answer && !form.later?.includes(i.id));
+  return form.items.filter((i) => askable(i) && !i.answer && !isLeftToSteps(i) && !form.later?.includes(i.id));
+}
+
+/** The unanswered items left to the steps (shown folded under "Left to the steps"; an answer is optional). */
+export function leftItems(form: StartForm): StartItem[] {
+  return form.items.filter((i) => isLeftToSteps(i) && !i.answer && !form.later?.includes(i.id));
 }
 
 /** The items left for later steps (folded under "For later steps"; they need no answer now). */
@@ -212,7 +232,7 @@ export function choicesFor(kind: StartKind, foundIn = ""): [Choice, string][] {
 export function sections(form: StartForm): { kind: StartKind; title: string; hint: string; items: StartItem[] }[] {
   // A form signed before shows only what is still unanswered; the "never" lines only the first time.
   const shown = form.items.filter(
-    (i) => !form.later?.includes(i.id) && (i.kind === "never" ? form.signedAt == null : !i.answer),
+    (i) => !form.later?.includes(i.id) && !isLeftToSteps(i) && (i.kind === "never" ? form.signedAt == null : !i.answer),
   );
   return SECTIONS.map((s) => ({ ...s, items: shown.filter((i) => i.kind === s.kind) })).filter(
     (s) => s.items.length > 0,
@@ -222,7 +242,8 @@ export function sections(form: StartForm): { kind: StartKind; title: string; hin
 /** What is still left before the form can be signed, in plain words (empty: it can be signed). */
 export function missing(form: StartForm, draft: Draft): string[] {
   const out: string[] = [];
-  for (const item of asked(form)) {
+  // A left-to-the-steps item needs nothing, but an answer the owner started must be finished.
+  for (const item of [...asked(form), ...leftItems(form).filter((i) => draft.choices[i.id] === "given")]) {
     const choice = draft.choices[item.id];
     const offered = choicesFor(item.kind, foundIn(item)).map(([c]) => c);
     if (!choice || !offered.includes(choice)) {
@@ -239,9 +260,11 @@ export function missing(form: StartForm, draft: Draft): string[] {
 
 /** The answers the core signs with: a value only for a given secret, and only the names it asks for. */
 export function toAnswers(form: StartForm, draft: Draft): StartAnswer[] {
-  return asked(form).flatMap((item) => {
+  return [...asked(form), ...leftItems(form)].flatMap((item) => {
     const answer = draft.choices[item.id];
     if (!answer) return [];
+    // A left item the owner did not answer himself stays with the steps' default.
+    if (isLeftToSteps(item) && answer !== "given") return [];
     const values: Record<string, string> = {};
     if (answer === "given")
       for (const n of valueNames(item)) {
@@ -291,6 +314,7 @@ export function stepsWithoutCheck(form: StartForm): StartStep[] {
 export function signedLine(form: StartForm): string {
   if (form.status !== "signed") return "";
   const by = (a: string) => form.items.filter((i) => i.answer === a);
+  const left = by("left");
   const parts: string[] = [];
   const allowed = by("yes").filter((i) => i.kind === "grant");
   const checks = by("yes").filter((i) => i.kind === "check");
@@ -312,6 +336,8 @@ export function signedLine(form: StartForm): string {
         .map((i) => i.words)
         .join("; ")}`,
     );
+  if (left.length)
+    parts.push(`left to the steps: ${left.map((i) => `${i.words} (${defaultOf(i) || "their pick"})`).join("; ")}`);
   if (checks.length) parts.push(`checks added: ${checks.map((i) => i.words).join("; ")}`);
   const head = "Start form signed; nothing in it is asked again";
   return parts.length ? `${head}. ${parts.join(" · ")}` : `${head}.`;

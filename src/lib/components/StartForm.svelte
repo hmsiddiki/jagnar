@@ -15,6 +15,8 @@
     emptyDraft,
     heldLine,
     laterItems,
+    leftItems,
+    defaultOf,
     missing,
     needsReading,
     optionsOf,
@@ -256,6 +258,38 @@
   {/if}
 {/snippet}
 
+{#snippet leftToSteps(f: StartForm)}
+  {#if leftItems(f).length}
+    <details class="later">
+      <summary>Left to the steps ({leftItems(f).length})</summary>
+      <p class="hint">
+        Easy to change later, so the steps pick these themselves and record each as a decision. Nothing to answer; you
+        may still give your own answer.
+      </p>
+      {#each leftItems(f) as it (it.id)}
+        <div class="item">
+          <div class="words">
+            {it.words}{#if it.steps.length}<span class="steps"> · step {it.steps.join(", ")}</span>{/if}
+          </div>
+          <div class="hint">Default: {defaultOf(it)}</div>
+          <label class="secret">
+            <span>Your answer instead</span>
+            <input
+              type="text"
+              autocomplete="off"
+              value={draft.values[it.id]?.answer ?? ""}
+              oninput={(e) => {
+                const v = e.currentTarget.value;
+                draft = withValue(withChoice(draft, it.id, v.trim() ? "given" : "skip"), it.id, "answer", v);
+              }}
+            />
+          </label>
+        </div>
+      {/each}
+    </details>
+  {/if}
+{/snippet}
+
 {#if isV2}
   <div class="start-form">
     <strong>Start form</strong>
@@ -356,6 +390,7 @@
             .join(", ")}: they go to your review list after the run.
         </p>
       {/if}
+      {@render leftToSteps(form)}
       {#if !asked(form).length}
         <p class="hint">The run needs nothing from you beyond the project. Confirm, then start the run.</p>
       {/if}

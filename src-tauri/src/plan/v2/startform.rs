@@ -69,8 +69,13 @@ owner, so the owner answers one start form once and is never asked again during 
 steps must do beyond the project folder (a path outside the project, a host they write to or deploy to, a service they \
 restart, a database they change, a program outside the project they run), each as a target and an action; logins and \
 secrets the steps cannot run without (a secret is only a credential, token or key, never a plain choice); choices, \
-each a plain question only the owner can settle that is not secret (which currency sign to print, which date format, \
-which name to use), with the options when there are a few; and one real check for each step listed as having no check the runner can run, and one for each Done when line \
+each a plain question only the owner can settle that is not secret, with the options when there are a few. Sort every \
+choice in two: a design detail any builder could pick and that is easy to change later (the currency sign, which date \
+format, sample or placeholder content, which file holds the data, where a contact form sends in a test, names, colours, \
+layout) is left to the steps: give it left_to_steps true and a default, the one answer the step will use, so the owner \
+sees it and may still answer; ask a real question (left_to_steps false, no default) only for what is hard to undo or \
+what only the owner can know (accounts, money, sending to real people, real-world facts, a contradiction between the \
+plan and its tests); and one real check for each step listed as having no check the runner can run, and one for each Done when line \
 listed in plain words that a command, a URL or a file can prove (\"the webhook answered 200 to one real post\" is a \
 command that posts once and prints the answer code, with contains 200 and sends true), with replaces: that line. \
 For a step only the owner can do, propose exactly one choice with owner_step true, the step in steps, and the three \
@@ -90,7 +95,8 @@ signs in>\", \"what\": \"<what it is, in plain words>\", \"steps\": [\"<step num
 [{\"name\": \"<ENV_NAME>\", \"what\": \"<what it is, in plain words>\", \"example\": \"<an example, never a real value>\", \
 \"steps\": [\"<step number>\"], \"why\": \"...\", \"found_in\": \"<the project file that already holds it, or empty>\"}], \"choices\": [{\"question\": \"<the plain \
 question for the owner>\", \"options\": [\"<an offered answer>\"], \"steps\": [\"<step number>\"], \"why\": \"...\", \
-\"owner_step\": <true only for a step that only the owner can do (a live test, an account, a signature)>, \"modes\": [\"<for \
+\"left_to_steps\": <true for an easy-to-change design detail a step may decide>, \"default\": \"<for a left_to_steps \
+choice, the answer the step will use>\", \"owner_step\": <true only for a step that only the owner can do (a live test, an account, a signature)>, \"modes\": [\"<for \
 an owner_step choice, one for each option, what that option means: leave_open (the run does the prep the owner \
 named, then the step waits for the owner), skip (the run does not touch the step) or do_it (the run does the whole step); \
 empty for an option that is none of these>\"]}], \
@@ -227,7 +233,18 @@ impl Scope {
 
 /// Items the owner answers: a "never" item is only shown, an answered one is never asked again.
 fn unanswered(i: &Item) -> bool {
-    i.kind != "never" && i.answer.is_empty()
+    i.kind != "never" && i.answer.is_empty() && !left_to_steps(i)
+}
+
+/// A choice the owner may leave to the steps: it never blocks the form, and its default goes to the steps as a decision.
+pub fn left_to_steps(i: &Item) -> bool {
+    i.kind == "choice"
+        && i.body["left_to_steps"].as_bool() == Some(true)
+        && !i.body["default"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .is_empty()
 }
 
 /// One line of the start form's chat.
@@ -578,6 +595,16 @@ fn list(v: &Value, k: &str) -> Vec<String> {
 }
 
 /// The plan agent's answer as its four lists. None when it cannot be read (no JSON object, or none of the lists).
+/// The default of a choice the model sorted as left to the steps; None for a real question (no flag, or no default).
+fn left_default(q: &Value) -> Option<String> {
+    let flag = q["left_to_steps"].as_bool() == Some(true)
+        || q["left_to_steps"]
+            .as_str()
+            .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+    let d = text(q, "default");
+    (flag && !d.trim().is_empty()).then(|| d.trim().to_string())
+}
+
 pub fn parse(answer: &str) -> Option<Value> {
     let v = crate::plan::js::json_in(answer)?;
     let lists = ["grants", "logins", "secrets", "checks"];
@@ -1124,6 +1151,10 @@ fn proposals(t: &mut Taking, raw: &Value) -> Result<(), String> {
         if owner_step {
             body["owner_step"] = json!(true);
             body["modes"] = json!(modes);
+        } else if let Some(d) = left_default(q) {
+            // An easy-to-change detail: named in the form as left to the steps, with the default they will use.
+            body["left_to_steps"] = json!(true);
+            body["default"] = json!(d);
         }
         add(
             &mut t.out,
@@ -2021,7 +2052,15 @@ pub fn sign_scoped(
         }
     }
     let mut chosen: Vec<(&Item, String, Option<&Answer>)> = Vec::new();
-    for i in all.iter().filter(|i| asked(i)) {
+    // A left-to-steps choice is signed only when the owner typed his own answer; otherwise its default is recorded below.
+    let owner_answered_left = |i: &Item| {
+        left_to_steps(i)
+            && i.answer.is_empty()
+            && answers
+                .iter()
+                .any(|a| a.id == i.id && a.answer.trim().eq_ignore_ascii_case("given"))
+    };
+    for i in all.iter().filter(|i| asked(i) || owner_answered_left(i)) {
         let a = answers.iter().find(|a| a.id == i.id);
         let given = a
             .map(|a| a.answer.trim().to_lowercase())
@@ -2233,6 +2272,34 @@ pub fn sign_scoped(
             .execute(
                 "UPDATE v2_start_items SET answer = ?2, answered_at = ?3 WHERE id = ?1",
                 params![i.id, given, now()],
+            )
+            .map_err(e)?;
+    }
+    // Choices left to the steps and not answered: every step gets the default as a decision (never a question).
+    for i in all
+        .iter()
+        .filter(|i| left_to_steps(i) && i.answer.is_empty())
+    {
+        if chosen.iter().any(|(c, _, _)| c.id == i.id) {
+            continue;
+        }
+        let default = i.body["default"].as_str().unwrap_or_default().trim();
+        db::fact_add(
+            db,
+            plan_id,
+            i.step_id,
+            "decision",
+            &format!(
+                "{}: {default} (left to the steps in the start form; the default the step uses, changeable later)",
+                i.words
+            ),
+            "",
+        )
+        .map_err(e)?;
+        db.conn()
+            .execute(
+                "UPDATE v2_start_items SET answer = 'left', answered_at = ?2 WHERE id = ?1",
+                params![i.id, now()],
             )
             .map_err(e)?;
     }

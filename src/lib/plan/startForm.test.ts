@@ -5,6 +5,8 @@ import {
   askable,
   asked,
   laterItems,
+  leftItems,
+  isLeftToSteps,
   startScope,
   chatWho,
   choicesFor,
@@ -361,5 +363,36 @@ describe("an owner step's choice", () => {
     expect(needsReading(f, d)).toEqual([]);
     d = withValue(d, 9, "answer", "prepare it and I test tomorrow");
     expect(needsReading(f, d).map((x) => x.said)).toEqual(["prepare it and I test tomorrow"]);
+  });
+});
+
+describe("choices left to the steps (F47)", () => {
+  const left: StartItem = {
+    ...item(20, "choice", "Which currency sign?"),
+    body: { left_to_steps: true, default: "$" },
+  };
+  const real = item(21, "choice", "Which account sends the mail?");
+  const f = (): StartForm => ({ ...form(), items: [left, real] });
+
+  it("are never asked, never block, and are listed apart with their default", () => {
+    expect(isLeftToSteps(left)).toBe(true);
+    expect(isLeftToSteps({ ...left, body: { left_to_steps: true } })).toBe(false);
+    expect(asked(f()).map((i) => i.id)).toEqual([21]);
+    expect(leftItems(f()).map((i) => i.id)).toEqual([20]);
+    expect(sections(f()).flatMap((s) => s.items.map((i) => i.id))).toEqual([21]);
+    expect(missing(f(), emptyDraft())).toEqual(['"Which account sends the mail?": choose an answer']);
+  });
+
+  it("send an answer only when the owner gives his own", () => {
+    const skipped = withChoice(emptyDraft(), 20, "skip");
+    expect(toAnswers(f(), skipped)).toEqual([]);
+    const given = withValue(withChoice(emptyDraft(), 20, "given"), 20, "answer", "৳");
+    expect(toAnswers(f(), given).map((a) => a.id)).toEqual([20]);
+    expect(missing(f(), withChoice(emptyDraft(), 20, "given"))).toContain('"Which currency sign?": enter answer');
+  });
+
+  it("show in the signed line", () => {
+    const signed: StartForm = { ...f(), status: "signed", signedAt: 1, items: [{ ...left, answer: "left" }] };
+    expect(signedLine(signed)).toContain("left to the steps: Which currency sign? ($)");
   });
 });
