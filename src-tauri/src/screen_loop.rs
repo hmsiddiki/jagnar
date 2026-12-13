@@ -585,16 +585,22 @@ pub fn describe(seen: &Seen) -> (String, Vec<String>) {
     let mut t = String::new();
     let mut pictures = Vec::new();
     t.push_str(SYSTEM_NOTE);
-    t.push_str("Screens (one picture each, in this order):\n");
+    let with_pictures = seen.screens.iter().any(|s| !s.png.is_empty());
+    t.push_str(if with_pictures {
+        "Screens (one picture each, in this order):\n"
+    } else {
+        "Screens (no pictures this time; places below are in these sizes):\n"
+    });
     for s in &seen.screens {
         let (w, h) = (
             (s.rect.width as f64 * s.scale).round() as i32,
             (s.rect.height as f64 * s.scale).round() as i32,
         );
         t.push_str(&format!(
-            "- screen {}{}: picture {w}x{h}\n",
+            "- screen {}{}: {}{w}x{h}\n",
             s.index,
-            if s.primary { " (main)" } else { "" }
+            if s.primary { " (main)" } else { "" },
+            if s.png.is_empty() { "" } else { "picture " }
         ));
         if !s.png.is_empty() {
             pictures.push(s.png.clone());
