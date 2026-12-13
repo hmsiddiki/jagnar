@@ -23,6 +23,10 @@ pub struct Request {
     /// Pictures the proxy scaled down in this request, and the pixels that took off.
     pub images_shrunk: usize,
     pub pixels_saved: u64,
+    /// Old pictures left out of the request for the first time on this request (a cold-cache cut), and the tokens
+    /// that is estimated to save on each later request.
+    pub images_cut: usize,
+    pub cut_tokens_saved: u64,
     pub tools: usize,
 }
 
@@ -38,6 +42,8 @@ impl Request {
             images: count_images(&body["messages"]),
             images_shrunk: 0,
             pixels_saved: 0,
+            images_cut: 0,
+            cut_tokens_saved: 0,
             tools: body["tools"].as_array().map_or(0, Vec::len),
         }
     }
@@ -45,7 +51,7 @@ impl Request {
 
 /// The session part of Claude Code's `metadata.user_id` (a JSON text with `session_id`, or an older
 /// `user_<hash>_account_<id>_session_<uuid>` form); nothing else of it is kept.
-fn session_of(user: &str) -> String {
+pub(crate) fn session_of(user: &str) -> String {
     if let Ok(v) = serde_json::from_str::<Value>(user)
         && let Some(s) = v["session_id"].as_str()
     {
@@ -164,6 +170,7 @@ pub fn record(data_dir: &Path, at: i64, r: &Request, c: &Counts) {
         "at": at, "model": r.model, "session": r.session, "status": c.status,
         "bytesBefore": r.bytes_before, "bytesAfter": r.bytes_after, "images": r.images, "tools": r.tools,
         "imagesShrunk": r.images_shrunk, "pixelsSaved": r.pixels_saved,
+        "imagesCut": r.images_cut, "cutTokensSaved": r.cut_tokens_saved,
         "input": c.input, "cacheRead": c.cache_read, "cacheWrite": c.cache_write, "output": c.output,
     });
     if let Ok(mut f) = std::fs::OpenOptions::new()
@@ -194,8 +201,10 @@ fn sum_text(text: &str, from: i64, to: i64, session: &str) -> Value {
         "images",
         "imagesShrunk",
         "pixelsSaved",
+        "imagesCut",
+        "cutTokensSaved",
     ];
-    let mut totals = [0u64; 9];
+    let mut totals = [0u64; 11];
     let mut requests = 0u64;
     let mut sessions = std::collections::BTreeSet::new();
     for v in text

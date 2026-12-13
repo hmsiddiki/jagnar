@@ -136,15 +136,22 @@ fn serve(conn: TcpStream, data_dir: &Path) -> std::io::Result<()> {
         let mut usage = None;
         if method == "POST" && path.starts_with("/v1/messages") {
             let before = body.len();
-            let (rewritten, read, pictures) = rewrite_read(&body, data_dir);
+            // count_tokens is a question about a request, not a request: not logged, and it neither starts nor
+            // grows a cut of old pictures (it only repeats the one already made, so its count matches).
+            let asked = path.starts_with("/v1/messages/count_tokens");
+            let moment = Moment {
+                now: crate::store::now(),
+                minute: crate::notify::local_minute(),
+                counts: !asked,
+            };
+            let (rewritten, read, pictures, cut) = rewrite_read(&body, data_dir, &moment);
             body = rewritten;
-            // count_tokens is a question about a request, not a request: not logged.
-            if !path.starts_with("/v1/messages/count_tokens")
-                && let Some(v) = read
-            {
+            if !asked && let Some(v) = read {
                 let mut r = crate::compress_usage::Request::of(&v, before, body.len());
                 r.images_shrunk = pictures.shrunk;
                 r.pixels_saved = pictures.pixels_saved;
+                r.images_cut = cut.newly_cut;
+                r.cut_tokens_saved = cut.tokens_saved;
                 usage = Some(r);
             }
         }
@@ -286,29 +293,413 @@ fn forward(
 /// A Messages request with its tool results compressed (originals kept for `jagnar_retrieve`). Anything that is not
 /// such a request is sent on as it came.
 pub fn rewrite(body: &[u8], data_dir: &Path) -> Vec<u8> {
-    rewrite_read(body, data_dir).0
+    let moment = Moment {
+        now: crate::store::now(),
+        minute: crate::notify::local_minute(),
+        counts: true,
+    };
+    rewrite_read(body, data_dir, &moment).0
 }
 
-/// [`rewrite`], also answering the request as read (after compression), when it was JSON, and what shrinking its
-/// pictures did.
-fn rewrite_read(body: &[u8], data_dir: &Path) -> (Vec<u8>, Option<Value>, ShrinkStats) {
+/// When a request passes: the clock in seconds, the local minute of the day (for the time a picture is noted with),
+/// and whether it is a real request (true) or only a count of one (false: it changes no session's state).
+#[derive(Debug, Clone, Copy)]
+pub struct Moment {
+    pub now: i64,
+    pub minute: u16,
+    pub counts: bool,
+}
+
+/// [`rewrite`], also answering the request as read (after compression), when it was JSON, what shrinking its pictures
+/// did and what leaving old pictures out did.
+fn rewrite_read(
+    body: &[u8],
+    data_dir: &Path,
+    moment: &Moment,
+) -> (Vec<u8>, Option<Value>, ShrinkStats, CutStats) {
+    let (no_shrink, no_cut) = (ShrinkStats::default(), CutStats::default());
     let Ok(mut v) = serde_json::from_slice::<Value>(body) else {
-        return (body.to_vec(), None, ShrinkStats::default());
+        return (body.to_vec(), None, no_shrink, no_cut);
     };
     #[cfg(test)]
     if MEASURE_ONLY.load(std::sync::atomic::Ordering::Relaxed) {
-        return (body.to_vec(), Some(v), ShrinkStats::default());
+        return (body.to_vec(), Some(v), no_shrink, no_cut);
     }
     let store = crate::compress::Store::new(data_dir);
     let tools = compact_tools(&mut v);
+    // Before shrinking, so a picture that is left out is never scaled first.
+    let cut = match cut_state().lock() {
+        Ok(mut cuts) => cut_pictures(&mut v, &mut cuts, moment),
+        Err(_) => no_cut,
+    };
     let pictures = shrink_images(&mut v);
-    if !(compress_messages(&mut v, Some(&store)) | tools | (pictures.shrunk > 0)) {
-        return (body.to_vec(), Some(v), pictures);
+    if !(compress_messages(&mut v, Some(&store))
+        | tools
+        | (pictures.shrunk > 0)
+        | (cut.applied > 0))
+    {
+        return (body.to_vec(), Some(v), pictures, cut);
     }
     match serde_json::to_vec(&v) {
-        Ok(b) => (b, Some(v), pictures),
-        Err(_) => (body.to_vec(), None, ShrinkStats::default()),
+        Ok(b) => (b, Some(v), pictures, cut),
+        Err(_) => (body.to_vec(), None, no_shrink, no_cut),
     }
+}
+
+/// How long the provider keeps a prompt cache after its last use when a request asks for the long lifetime (the
+/// Claude Code CLI does, and it is assumed whenever a request does not mark only the short one).
+pub const CACHE_LIFETIME_SECS: i64 = 60 * 60;
+/// The cache lifetime of a request whose `cache_control` marks are all `"ttl": "5m"`.
+pub const SHORT_CACHE_LIFETIME_SECS: i64 = 5 * 60;
+/// Pictures that always stay, counted from the end of the conversation; earlier ones may be left out on a cold cache.
+pub const PICTURES_KEPT: usize = 3;
+/// A session not seen for this long is forgotten.
+const SESSION_IDLE_SECS: i64 = 24 * 60 * 60;
+/// At most this many sessions are remembered (the longest idle goes first).
+const SESSIONS_KEPT: usize = 128;
+/// At most this many pictures are remembered per session.
+const PICTURES_TRACKED: usize = 2048;
+
+/// A picture as the same picture in every request of a conversation: the hash of its source, and how many pictures
+/// with that same source came before it (so a later copy of a left-out picture is a picture of its own).
+type PictureId = ([u8; 16], usize);
+
+/// One conversation as the proxy remembers it.
+#[derive(Default)]
+struct CutSession {
+    /// When its last request passed (seconds).
+    last: i64,
+    /// Every picture seen, with the local minute it first came in a newest message (None when it was already old
+    /// when first seen, as after the proxy started).
+    seen: HashMap<PictureId, Option<u16>>,
+    /// The pictures left out and the text each one is replaced by, fixed when the cut is made.
+    cut: HashMap<PictureId, String>,
+}
+
+/// The cuts of old pictures, per conversation. A conversation is the agent's session id (Claude Code's
+/// `metadata.user_id`) together with the hash of its first message, so a subagent or a compacted context is a
+/// conversation of its own; with no session id the system prompt takes its place.
+#[derive(Default)]
+pub struct Cuts {
+    sessions: HashMap<String, CutSession>,
+    /// The conversation each agent session sent last.
+    agents: HashMap<String, String>,
+}
+
+/// What leaving old pictures out did to one request.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct CutStats {
+    /// Pictures replaced by their note in this request (the cut being repeated, and any new part of it).
+    pub applied: usize,
+    /// Pictures left out for the first time in this request.
+    pub newly_cut: usize,
+    /// Estimated tokens those new ones cost per request (width x height / 750 at the size they would be sent).
+    pub tokens_saved: u64,
+}
+
+fn cut_state() -> &'static std::sync::Mutex<Cuts> {
+    static CUTS: OnceLock<std::sync::Mutex<Cuts>> = OnceLock::new();
+    CUTS.get_or_init(Default::default)
+}
+
+/// Where one picture is in a request: message, block, and the part inside a tool result (None for a picture in the
+/// message itself); `nth` counts the pictures before it in the same tool result.
+struct Pic {
+    message: usize,
+    block: usize,
+    part: Option<usize>,
+    nth: usize,
+    id: PictureId,
+}
+
+fn source_hash(block: &Value) -> [u8; 16] {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(block["source"].to_string().as_bytes());
+    let mut out = [0u8; 16];
+    out.copy_from_slice(&digest[..16]);
+    out
+}
+
+/// Every picture in the request's messages, in order.
+fn pictures_of(v: &Value) -> Vec<Pic> {
+    let mut out = Vec::new();
+    let mut copies: HashMap<[u8; 16], usize> = HashMap::new();
+    let mut id_of = |block: &Value| {
+        let hash = source_hash(block);
+        let n = copies.entry(hash).or_insert(0);
+        *n += 1;
+        (hash, *n - 1)
+    };
+    let Some(messages) = v["messages"].as_array() else {
+        return out;
+    };
+    for (mi, m) in messages.iter().enumerate() {
+        let Some(blocks) = m["content"].as_array() else {
+            continue;
+        };
+        for (bi, block) in blocks.iter().enumerate() {
+            if block["type"] == "image" {
+                let id = id_of(block);
+                out.push(Pic {
+                    message: mi,
+                    block: bi,
+                    part: None,
+                    nth: 0,
+                    id,
+                });
+            } else if block["type"] == "tool_result"
+                && let Some(parts) = block["content"].as_array()
+            {
+                let mut nth = 0;
+                for (pi, p) in parts.iter().enumerate() {
+                    if p["type"] == "image" {
+                        let id = id_of(p);
+                        out.push(Pic {
+                            message: mi,
+                            block: bi,
+                            part: Some(pi),
+                            nth,
+                            id,
+                        });
+                        nth += 1;
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A copy of `v` without any `cache_control` marks (the client moves them from request to request).
+fn without_cache_marks(v: &Value) -> Value {
+    match v {
+        Value::Object(o) => Value::Object(
+            o.iter()
+                .filter(|(k, _)| k.as_str() != "cache_control")
+                .map(|(k, x)| (k.clone(), without_cache_marks(x)))
+                .collect(),
+        ),
+        Value::Array(a) => Value::Array(a.iter().map(without_cache_marks).collect()),
+        other => other.clone(),
+    }
+}
+
+/// The agent's session id (may be empty) and the conversation key of a request.
+fn conversation_of(v: &Value) -> (String, String) {
+    use sha2::{Digest, Sha256};
+    let agent = crate::compress_usage::session_of(v["metadata"]["user_id"].as_str().unwrap_or(""));
+    let mut h = Sha256::new();
+    if agent.is_empty() {
+        h.update(without_cache_marks(&v["system"]).to_string().as_bytes());
+        h.update([0]);
+    }
+    h.update(
+        without_cache_marks(&v["messages"][0])
+            .to_string()
+            .as_bytes(),
+    );
+    let digest = h.finalize();
+    let key: String = digest[..12].iter().map(|b| format!("{b:02x}")).collect();
+    (agent.clone(), format!("{agent}/{key}"))
+}
+
+/// The cache lifetime a request asks for: short only when every `ttl` it marks is "5m".
+fn cache_lifetime(v: &Value) -> i64 {
+    fn walk(v: &Value, short: &mut bool, long: &mut bool) {
+        match v {
+            Value::Object(o) => {
+                if let Some(ttl) = o.get("cache_control").and_then(|c| c.get("ttl")) {
+                    match ttl.as_str() {
+                        Some("5m") => *short = true,
+                        _ => *long = true,
+                    }
+                }
+                o.values().for_each(|x| walk(x, short, long));
+            }
+            Value::Array(a) => a.iter().for_each(|x| walk(x, short, long)),
+            _ => {}
+        }
+    }
+    let (mut short, mut long) = (false, false);
+    walk(v, &mut short, &mut long);
+    if short && !long {
+        SHORT_CACHE_LIFETIME_SECS
+    } else {
+        CACHE_LIFETIME_SECS
+    }
+}
+
+/// What a `screen_look` result says about its `nth` picture: the matching line of its "Screens" list, like
+/// `screen 1 (main) 1440x900` or `window "Mail" on screen 1`.
+fn look_label(text: &str, nth: usize) -> Option<String> {
+    let at = text.find("Screens (one picture each, in this order):\n")?;
+    let line = text[at..]
+        .lines()
+        .skip(1)
+        .take_while(|l| l.starts_with("- "))
+        .filter(|l| l.starts_with("- picture: ") || l.contains(": picture "))
+        .nth(nth)?;
+    if let Some(rest) = line.strip_prefix("- picture: ") {
+        return Some(rest.split(", box ").next().unwrap_or(rest).to_string());
+    }
+    line[2..]
+        .split_once(": picture ")
+        .map(|(what, size)| format!("{what} {size}"))
+}
+
+/// The text a left-out picture is replaced by. The text read from a screen picture (screen_ocr.rs) is already in
+/// the same tool result's look text and stays there, so the note points to it instead of repeating it.
+fn cut_note(v: &Value, p: &Pic, minute: Option<u16>) -> String {
+    let mut what = "picture".to_string();
+    let mut read = false;
+    if p.part.is_some() {
+        let text: Vec<&str> = v["messages"][p.message]["content"][p.block]["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|x| x["type"] == "text")
+            .filter_map(|x| x["text"].as_str())
+            .collect();
+        let text = text.join("\n");
+        if let Some(label) = look_label(&text, p.nth) {
+            what = format!("picture of {label}");
+        }
+        read = text.contains("Text read from the pictures");
+    }
+    let at = minute
+        .map(|m| format!(" at {:02}:{:02}", m / 60, m % 60))
+        .unwrap_or_default();
+    let tail = if read {
+        "; the text read from it is listed in this result"
+    } else {
+        ""
+    };
+    format!("[{what}{at}, left out to save tokens{tail}]")
+}
+
+/// The tokens a picture would cost, at the size it would be sent (after [`MAX_IMAGE_SIDE`]); 0 when unknown.
+fn picture_tokens(block: &Value) -> u64 {
+    use base64::Engine;
+    let Some(data) = block["source"]["data"].as_str() else {
+        return 0;
+    };
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data) else {
+        return 0;
+    };
+    let Ok(reader) = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()
+    else {
+        return 0;
+    };
+    let Ok((w, h)) = reader.into_dimensions() else {
+        return 0;
+    };
+    let (w, h) = (f64::from(w), f64::from(h));
+    let scale = (f64::from(MAX_IMAGE_SIDE) / w.max(h)).min(1.0);
+    ((w * scale).round() * (h * scale).round() / 750.0) as u64
+}
+
+fn block_at<'a>(v: &'a mut Value, p: &Pic) -> &'a mut Value {
+    let block = &mut v["messages"][p.message]["content"][p.block];
+    match p.part {
+        Some(i) => &mut block["content"][i],
+        None => block,
+    }
+}
+
+impl Cuts {
+    /// Forgets sessions idle over a day, then the longest idle ones past [`SESSIONS_KEPT`] (keeping room for one).
+    fn tidy(&mut self, now: i64) {
+        self.sessions
+            .retain(|_, s| now.saturating_sub(s.last) <= SESSION_IDLE_SECS);
+        while self.sessions.len() >= SESSIONS_KEPT {
+            let Some(oldest) = self
+                .sessions
+                .iter()
+                .min_by_key(|(_, s)| s.last)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            self.sessions.remove(&oldest);
+        }
+        let sessions = &self.sessions;
+        self.agents.retain(|_, key| sessions.contains_key(key));
+    }
+}
+
+/// Leaves old pictures out of a request, only where that cannot cost cache writes. A cut is made only when this
+/// conversation's cache is cold: its last request is older than the cache lifetime, or it is a new context of an
+/// agent session already seen (after a compaction, or a subagent), whose messages are not cached anyway. Every
+/// picture but the last [`PICTURES_KEPT`] is then replaced by a short note, and that cut is remembered and repeated
+/// identically on every later request of the conversation, so the request starts with the same bytes again from
+/// then on. Pictures that come after a cut stay until the next cold gap. A conversation first seen (as after the
+/// proxy started) is never cut, since its cache may be warm.
+pub fn cut_pictures(v: &mut Value, cuts: &mut Cuts, moment: &Moment) -> CutStats {
+    let mut stats = CutStats::default();
+    if !v["messages"].is_array() {
+        return stats;
+    }
+    let pics = pictures_of(v);
+    let (agent, key) = conversation_of(v);
+    let known = cuts.sessions.contains_key(&key);
+    if !moment.counts && !known {
+        return stats;
+    }
+    let mut notes: Vec<(usize, String)> = Vec::new();
+    if moment.counts {
+        if !known {
+            cuts.tidy(moment.now);
+        }
+        let new_context =
+            !known && !agent.is_empty() && cuts.agents.get(&agent).is_some_and(|k| *k != key);
+        let lifetime = cache_lifetime(v);
+        let newest = v["messages"]
+            .as_array()
+            .map_or(0, Vec::len)
+            .saturating_sub(1);
+        let s = cuts.sessions.entry(key.clone()).or_default();
+        let cold = known && moment.now.saturating_sub(s.last) > lifetime;
+        for p in &pics {
+            if s.seen.len() < PICTURES_TRACKED || s.seen.contains_key(&p.id) {
+                s.seen
+                    .entry(p.id)
+                    .or_insert((p.message == newest).then_some(moment.minute));
+            }
+        }
+        if cold || new_context {
+            let keep_from = pics.len().saturating_sub(PICTURES_KEPT);
+            for p in &pics[..keep_from] {
+                if s.cut.contains_key(&p.id) || s.cut.len() >= PICTURES_TRACKED {
+                    continue;
+                }
+                let note = cut_note(v, p, s.seen.get(&p.id).copied().flatten());
+                stats.newly_cut += 1;
+                stats.tokens_saved += picture_tokens(block_at(v, p));
+                s.cut.insert(p.id, note);
+            }
+        }
+        s.last = moment.now;
+        if !agent.is_empty() {
+            cuts.agents.insert(agent, key.clone());
+        }
+    }
+    if let Some(s) = cuts.sessions.get(&key) {
+        for (i, p) in pics.iter().enumerate() {
+            if let Some(note) = s.cut.get(&p.id) {
+                notes.push((i, note.clone()));
+            }
+        }
+    }
+    for (i, note) in notes {
+        let block = block_at(v, &pics[i]);
+        let mut text = serde_json::json!({"type": "text", "text": note});
+        if let Some(mark) = block.get("cache_control") {
+            text["cache_control"] = mark.clone();
+        }
+        *block = text;
+        stats.applied += 1;
+    }
+    stats
 }
 
 /// The longest side a picture keeps going to the provider; longer ones are scaled down to it.
@@ -1133,6 +1524,7 @@ mod tests {
     /// Pictures in tool results are sent as they came, however many: measured 2026-12-09 against Headroom, leaving old
     /// ones out in batches rewrote the whole cached conversation each time (11-26k tokens at the write price) to save
     /// about 2k tokens a request at the read price, a loss in any session under a few hundred requests.
+    /// Old pictures leave only on a cold cache, in [`cut_pictures`], never in this per-request compression.
     #[test]
     fn pictures_in_tool_results_are_never_left_out() {
         let image = serde_json::json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}});
@@ -1254,6 +1646,207 @@ mod tests {
             assert_eq!(shrink_images(&mut v), ShrinkStats::default());
             assert_eq!(v, sent);
         }
+    }
+
+    /// A screen_look result as a client sends it: the picture, then the look text with the text read from it.
+    fn look_result(id: &str, n: u32) -> Value {
+        let data = format!("cGljdHVyZS{n:04}");
+        serde_json::json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": id, "content": [
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}},
+            {"type": "text", "text": format!("Screens (one picture each, in this order):\n- screen 1 (main): picture 1440x900\n\nParts of the front window:\nText read from the pictures (number: text):\n0: text \"line {n}\" @ 1:10,10\n")}
+        ]}]})
+    }
+
+    fn step(id: &str) -> Value {
+        serde_json::json!({"role": "assistant", "content": [{"type": "tool_use", "id": id, "name": "screen_look", "input": {}}]})
+    }
+
+    /// A conversation of `looks` screen_look rounds, the first message a plain user text.
+    fn conversation(looks: u32) -> Value {
+        let mut messages = vec![serde_json::json!({"role": "user", "content": "check the screen"})];
+        for n in 0..looks {
+            let id = format!("t{n}");
+            messages.push(step(&id));
+            messages.push(look_result(&id, n));
+        }
+        serde_json::json!({"model": "m",
+            "metadata": {"user_id": "{\"session_id\":\"s-77\"}"},
+            "system": [{"type": "text", "text": "sys", "cache_control": {"type": "ephemeral", "ttl": "1h"}}],
+            "messages": messages})
+    }
+
+    fn at(now: i64) -> Moment {
+        Moment {
+            now,
+            minute: 14 * 60 + 5,
+            counts: true,
+        }
+    }
+
+    fn images_in(v: &Value) -> usize {
+        pictures_of(v).len()
+    }
+
+    /// Each message as the bytes it is sent as.
+    fn sent(v: &Value) -> Vec<String> {
+        v["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn a_warm_session_keeps_its_pictures_byte_for_byte() {
+        let mut cuts = Cuts::default();
+        for (i, looks) in [2u32, 4, 6, 8].into_iter().enumerate() {
+            let mut v = conversation(looks);
+            let before = v.clone();
+            let s = cut_pictures(&mut v, &mut cuts, &at(1000 + 50 * 60 * i as i64));
+            assert_eq!(s, CutStats::default());
+            assert_eq!(v, before);
+        }
+    }
+
+    #[test]
+    fn a_cold_gap_cuts_old_pictures_once_and_the_cut_is_repeated() {
+        let mut cuts = Cuts::default();
+        cut_pictures(&mut conversation(1), &mut cuts, &at(940));
+        cut_pictures(&mut conversation(2), &mut cuts, &at(1000));
+        // Over an hour later: the cache is cold, all but the last three pictures leave.
+        let mut cold = conversation(5);
+        let s = cut_pictures(&mut cold, &mut cuts, &at(1000 + CACHE_LIFETIME_SECS + 1));
+        assert_eq!((s.newly_cut, s.applied), (2, 2));
+        assert_eq!(images_in(&cold), 3);
+        let note = &cold["messages"][2]["content"][0]["content"][0];
+        assert_eq!(
+            note,
+            &serde_json::json!({"type": "text", "text": "[picture of screen 1 (main) 1440x900 at 14:05, left out to save tokens; the text read from it is listed in this result]"})
+        );
+        // The read text of the left-out picture stays in its result.
+        assert!(
+            cold["messages"][2]["content"][0]["content"][1]["text"]
+                .as_str()
+                .unwrap()
+                .contains("line 0")
+        );
+        assert_eq!(cold["messages"][4]["content"][0]["content"][0], *note);
+        // Warm again a minute later with one more look: the same cut, byte for byte, and the new picture stays.
+        let mut warm = conversation(6);
+        let s = cut_pictures(&mut warm, &mut cuts, &at(1000 + CACHE_LIFETIME_SECS + 61));
+        assert_eq!((s.newly_cut, s.applied), (0, 2));
+        let (a, b) = (sent(&cold), sent(&warm));
+        assert_eq!(a[..], b[..a.len()]);
+        assert_eq!(images_in(&warm), 4);
+        // Still warm much later in steps under an hour: the new pictures are kept.
+        let mut later = conversation(8);
+        let s = cut_pictures(&mut later, &mut cuts, &at(1000 + 2 * CACHE_LIFETIME_SECS));
+        assert_eq!(s.newly_cut, 0);
+        assert_eq!(images_in(&later), 6);
+        // The next cold gap grows the cut to all but the last three.
+        let mut again = conversation(9);
+        let s = cut_pictures(&mut again, &mut cuts, &at(1000 + 4 * CACHE_LIFETIME_SECS));
+        assert_eq!((s.newly_cut, s.applied), (4, 6));
+        assert_eq!(images_in(&again), 3);
+        let (a, b) = (sent(&cold), sent(&again));
+        assert_eq!(a[..5], b[..5]);
+        // Picture 2 was first seen when already old (not in the newest message), so its note has no time.
+        assert_eq!(
+            again["messages"][6]["content"][0]["content"][0]["text"],
+            "[picture of screen 1 (main) 1440x900, left out to save tokens; the text read from it is listed in this result]"
+        );
+    }
+
+    #[test]
+    fn a_session_with_only_recent_pictures_is_untouched() {
+        let mut cuts = Cuts::default();
+        let mut v = conversation(3);
+        cut_pictures(&mut v, &mut cuts, &at(1000));
+        let mut cold = conversation(3);
+        let before = cold.clone();
+        let s = cut_pictures(&mut cold, &mut cuts, &at(1000 + 3 * CACHE_LIFETIME_SECS));
+        assert_eq!(s, CutStats::default());
+        assert_eq!(cold, before);
+    }
+
+    #[test]
+    fn a_first_seen_session_is_never_cut_and_counting_changes_nothing() {
+        let mut cuts = Cuts::default();
+        let mut v = conversation(6);
+        let before = v.clone();
+        let count = Moment {
+            counts: false,
+            ..at(1000)
+        };
+        assert_eq!(cut_pictures(&mut v, &mut cuts, &count), CutStats::default());
+        assert!(cuts.sessions.is_empty());
+        assert_eq!(
+            cut_pictures(&mut v, &mut cuts, &at(1000)),
+            CutStats::default()
+        );
+        assert_eq!(v, before);
+    }
+
+    #[test]
+    fn a_short_cache_goes_cold_after_five_minutes() {
+        let short = |looks| {
+            let mut v = conversation(looks);
+            v["system"][0]["cache_control"]["ttl"] = "5m".into();
+            v
+        };
+        assert_eq!(cache_lifetime(&short(1)), SHORT_CACHE_LIFETIME_SECS);
+        assert_eq!(cache_lifetime(&conversation(1)), CACHE_LIFETIME_SECS);
+        let mut cuts = Cuts::default();
+        cut_pictures(&mut short(4), &mut cuts, &at(1000));
+        let s = cut_pictures(&mut short(5), &mut cuts, &at(1000 + 6 * 60));
+        assert_eq!(s.newly_cut, 2);
+    }
+
+    #[test]
+    fn a_new_context_of_a_known_session_is_cut_at_once() {
+        let mut cuts = Cuts::default();
+        cut_pictures(&mut conversation(2), &mut cuts, &at(1000));
+        // A compacted context: same agent session, a new first message, five pictures carried on.
+        let mut compacted = conversation(5);
+        compacted["messages"][0]["content"] = "summary of the earlier conversation".into();
+        let s = cut_pictures(&mut compacted, &mut cuts, &at(1010));
+        assert_eq!(s.newly_cut, 2);
+        assert_eq!(images_in(&compacted), 3);
+        // The original conversation is still its own and still warm.
+        let mut main = conversation(5);
+        assert_eq!(cut_pictures(&mut main, &mut cuts, &at(1020)).applied, 0);
+    }
+
+    #[test]
+    fn a_pasted_picture_gets_only_the_note_and_moved_cache_marks_keep_the_key() {
+        let mut cuts = Cuts::default();
+        let pasted = |marked: bool| {
+            let mut v = conversation(4);
+            v["messages"][0]["content"] = serde_json::json!([
+                {"type": "text", "text": "this one"},
+                {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "cGFzdGVk"}}
+            ]);
+            if marked {
+                v["messages"][0]["content"][0]["cache_control"] =
+                    serde_json::json!({"type": "ephemeral"});
+            }
+            v
+        };
+        cut_pictures(&mut pasted(true), &mut cuts, &at(1000));
+        let mut cold = pasted(false);
+        cut_pictures(&mut cold, &mut cuts, &at(1000 + CACHE_LIFETIME_SECS + 1));
+        assert_eq!(
+            cold["messages"][0]["content"][1],
+            serde_json::json!({"type": "text", "text": "[picture, left out to save tokens]"})
+        );
+    }
+
+    #[test]
+    fn the_cut_estimates_tokens_at_the_sent_size() {
+        let block = picture(2400, 1500, false);
+        assert_eq!(picture_tokens(&block), 1200 * 750 / 750);
+        assert_eq!(picture_tokens(&picture(300, 250, true)), 300 * 250 / 750);
     }
 
     /// PLAN-COMPRESS step 5's measuring proxy: serves on JAGNAR_MEASURE_PORT until stopped, logging to
