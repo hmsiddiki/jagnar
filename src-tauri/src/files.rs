@@ -110,7 +110,14 @@ fn walker(dir: &Path) -> WalkBuilder {
         .require_git(false)
         .ignore(true)
         .parents(true)
-        .filter_entry(|e| e.file_name() != ".git");
+        // A folder that tags itself as a build cache (CACHEDIR.TAG: Cargo's target/, .pytest_cache) counts as
+        // ignored, ignore file or not.
+        .filter_entry(|e| {
+            e.file_name() != ".git"
+                && !(e.depth() > 0
+                    && e.file_type().is_some_and(|t| t.is_dir())
+                    && e.path().join("CACHEDIR.TAG").is_file())
+        });
     b
 }
 
@@ -1214,5 +1221,20 @@ mod rename_tests {
         std::fs::write(p.join("src/new.php"), "b").unwrap();
         log_append(p, ".jagnar/plan-logs/P/1.md", "x").unwrap();
         assert_eq!(changed_since(p, since, 50).unwrap(), ["src/new.php"]);
+    }
+
+    #[test]
+    fn a_build_cache_folder_tagged_as_one_is_left_out_with_no_ignore_file() {
+        // Cargo writes CACHEDIR.TAG in target/; a project with no .gitignore had its build output in every step's
+        // diff and claims (bank Zorin b3).
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        std::fs::create_dir_all(p.join("src")).unwrap();
+        std::fs::create_dir_all(p.join("target/debug")).unwrap();
+        std::fs::write(p.join("src/main.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(p.join("target/CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55\n").unwrap();
+        std::fs::write(p.join("target/debug/app.d"), "x\n").unwrap();
+        let (files, _) = list_files(p).unwrap();
+        assert_eq!(files, ["src/main.rs"]);
     }
 }

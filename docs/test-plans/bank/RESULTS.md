@@ -76,6 +76,8 @@
 | Mac | b1 node-shortlinks, again (build 5f6a029) | 3/3 done | $0.84 | the model picked in the chat's picker went to the running step ("owner_model step 3: you picked claude-opus-5-5"); after the switches the window stopped following project clicks (F51) |
 | Zorin | b4 static-site, again (build 5f6a029) | 3/3 done | $1.24 | form asked 1 choice (left to the steps); the runner served the copy on its own port and moved the command checks there: F49 proven; the agent's own check runs still fetched port 4300 and failed (F52) |
 | Zorin | b3 rust-wordfreq, again (build 5f6a029) | 2/2 done | $4.43 | form signed with "Fix it: remove the clock-tick assertion"; step 2 ended before the Stop at +40 s, so F48 still needs a live stop; the retro's two brief changes were proposed and at once set aside as no longer needed |
+| Zorin | b3 rust-wordfreq, stop and resume (build 11c9e27) | 2/2 done | $4.41 | Stop pressed 16 s into step 2, after it wrote its code; on Resume the red proof said "3 test(s) fail before the step and pass now": F48 proven. Steps ran on Opus (the test copy took the installed Claude Code model); the test copy now uses Sonnet. Step 1's diff held target/ (F55) |
+| Mac | b1 node-shortlinks, step added during the run (build 11c9e27) | 4/4 done | $1.11 | "add a step 4" typed in step 2's chat went to the plan agent and became change card 105 while every step went on; confirmed with the card's Answer it (a "Yes" typed in the step chat after the run ended stayed in that session: F54); step 4 ran at once. Apply with an owner edit to PLAN.md's title meanwhile kept both: F53 proven live |
 
 ## Findings
 
@@ -237,3 +239,7 @@
   (`change::say`) is reached during a run, after a review, or from a change's Inbox item, but not after a run.
   Proposal: after a run, words in the run's sessions go to the plan's chat, or an outside edit of the plan file becomes
   a change card to confirm.
+- **F55 (fixed)**: a project with no ignore file had Cargo's target/ in its snapshots, so every step's diff, claims list
+  and reviews read build output (fingerprints, rlib files, incremental caches) on Zorin b3, at a cost in tokens. A folder
+  that tags itself as a build cache (CACHEDIR.TAG, written by Cargo and pytest) now counts as ignored for snapshots,
+  Go to file and search.
