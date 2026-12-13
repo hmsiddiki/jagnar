@@ -971,12 +971,7 @@ pub fn write_followups(
 
 /// Where the follow-ups are written: the same file inside the run's copy while that copy still holds the run's work
 /// (not applied, not thrown away, not gone), else `tasklist` in the project. The bool says it is the copy.
-fn tasklist_target(
-    db: &Db,
-    run_id: &str,
-    root: &Path,
-    tasklist: &Path,
-) -> Res<(PathBuf, bool)> {
+fn tasklist_target(db: &Db, run_id: &str, root: &Path, tasklist: &Path) -> Res<(PathBuf, bool)> {
     let open = report::copy_id(db, run_id)?
         .and_then(|id| crate::copy_first::load(&id))
         .filter(|s| {

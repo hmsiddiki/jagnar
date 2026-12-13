@@ -596,7 +596,9 @@ impl Gate {
                 }
             }
             (Kind::Process, Action::Stop) => {
-                if local && (self.own_process(&o.target) || self.found_by_own_port(&o.target, command)) {
+                if local
+                    && (self.own_process(&o.target) || self.found_by_own_port(&o.target, command))
+                {
                     Decision::Allow("a process this run started".into())
                 } else {
                     self.need(o, command)
@@ -631,7 +633,9 @@ impl Gate {
         {
             match self.describe.map(|d| d(pid)) {
                 Some(Seen::Gone) => {
-                    return Decision::Allow(format!("a process that has already exited (PID {pid})"));
+                    return Decision::Allow(format!(
+                        "a process that has already exited (PID {pid})"
+                    ));
                 }
                 Some(Seen::Is(i)) => {
                     n.target = procgrant::words_for(&i);
@@ -2887,7 +2891,10 @@ mod tests {
     #[test]
     fn a_process_found_by_the_port_of_the_steps_own_server_stops_with_no_grant() {
         let mut g = drive_gate();
-        assert!(allowed(&mut g, "php -S 127.0.0.1:8765 -t . > tmp/srv.log 2>&1 &"));
+        assert!(allowed(
+            &mut g,
+            "php -S 127.0.0.1:8765 -t . > tmp/srv.log 2>&1 &"
+        ));
         for c in [
             r#"netstat -ano | grep ":8765 " | grep LISTEN; pid=$(netstat -ano | grep ":8765 " | awk '{print $5}' | head -1); [ -n "$pid" ] && taskkill //PID $pid //F"#,
             r#"pid=$(netstat -ano | grep ':8765 ' | awk '{print $5}' | head -1); kill $pid"#,
@@ -2918,7 +2925,8 @@ mod tests {
             matches!(g.command(post, None), Decision::Need(_)),
             "no copy site known: asked"
         );
-        g.own_urls.set(vec!["https://aloelo.dev/bank-qpfixbase-jagnar-copy".into()]);
+        g.own_urls
+            .set(vec!["https://aloelo.dev/bank-qpfixbase-jagnar-copy".into()]);
         for c in [
             post,
             "curl -s -d a=1 https://aloelo.dev/bank-qpfixbase-jagnar-copy/",
@@ -2943,7 +2951,10 @@ mod tests {
         let mut g = drive_gate();
         let handle = g.own_urls.clone();
         let post = "curl -s -X POST -d a=1 https://aloelo.dev/bank-late-jagnar-copy/x.php";
-        assert!(matches!(g.command(post, None), Decision::Need(_)), "not moved yet: asked");
+        assert!(
+            matches!(g.command(post, None), Decision::Need(_)),
+            "not moved yet: asked"
+        );
         handle.set(vec!["https://aloelo.dev/bank-late-jagnar-copy".into()]);
         let d = g.command(post, None);
         assert!(d.allowed(), "{d:?}");
@@ -3082,13 +3093,21 @@ mod tests {
         let mut by_name = pid_gate();
         by_name.grants = vec![grant(2, "process", "php.exe", "stop")];
         assert!(by_name.command("taskkill //IM php.exe //F", None).allowed());
-        assert!(matches!(by_name.command("kill 5000", None), Decision::Need(_)));
+        assert!(matches!(
+            by_name.command("kill 5000", None),
+            Decision::Need(_)
+        ));
     }
 
     #[test]
     fn a_grant_for_the_test_servers_the_run_started_covers_test_servers_only() {
         let mut g = pid_gate();
-        g.grants = vec![grant(3, "process", crate::plan::v2::procgrant::OWN_SERVERS, "stop")];
+        g.grants = vec![grant(
+            3,
+            "process",
+            crate::plan::v2::procgrant::OWN_SERVERS,
+            "stop",
+        )];
         for c in ["kill 35992", "taskkill //PID 41000 //F"] {
             let d = g.command(c, None);
             assert!(d.allowed(), "{c}: {d:?}");
@@ -3103,9 +3122,21 @@ mod tests {
     #[test]
     fn a_grant_for_the_runs_own_copy_site_covers_that_site_only() {
         let mut g = gate();
-        g.own_urls.set(vec!["https://aloelo.dev/bank-jagnar-copy".into()]);
-        g.grants = vec![grant(4, "url", crate::plan::v2::procgrant::OWN_SITE, "write")];
-        assert!(g.command("curl -s -X POST https://aloelo.dev/bank-jagnar-copy/a.php", None).allowed());
+        g.own_urls
+            .set(vec!["https://aloelo.dev/bank-jagnar-copy".into()]);
+        g.grants = vec![grant(
+            4,
+            "url",
+            crate::plan::v2::procgrant::OWN_SITE,
+            "write",
+        )];
+        assert!(
+            g.command(
+                "curl -s -X POST https://aloelo.dev/bank-jagnar-copy/a.php",
+                None
+            )
+            .allowed()
+        );
         assert!(matches!(
             g.command("curl -s -X POST https://aloelo.dev/other/a.php", None),
             Decision::Need(_)
@@ -3120,7 +3151,12 @@ mod tests {
     }
 
     fn op(kind: Kind, target: &str, action: Action) -> Op {
-        Op { kind, target: target.into(), action, host: None }
+        Op {
+            kind,
+            target: target.into(),
+            action,
+            host: None,
+        }
     }
 
     /// Live 2026-12-12: an inline `php -r` that edits a test file in the project was read by a model as a "rewrite" of
@@ -3129,7 +3165,11 @@ mod tests {
     #[test]
     fn a_models_rewrite_of_a_project_file_from_an_inline_interpreter_is_allowed() {
         let mut g = gate();
-        let j = Reads(vec![op(Kind::Path, "content/plugins/qp-auth/tests/test-otp-modal.php", Action::Rewrite)]);
+        let j = Reads(vec![op(
+            Kind::Path,
+            "content/plugins/qp-auth/tests/test-otp-modal.php",
+            Action::Rewrite,
+        )]);
         let c = "php -r '$f = \"content/plugins/qp-auth/tests/test-otp-modal.php\"; file_put_contents($f, str_replace(\"a\", \"b\", file_get_contents($f)));'";
         let d = g.command(c, Some(&j));
         assert!(d.allowed(), "{d:?}");
@@ -3147,17 +3187,31 @@ mod tests {
         let c = "python3 -c 'import db; db.drop(\"bank_qpfixbase\")'";
         match g.command(c, Some(&j)) {
             Decision::Need(n) => {
-                assert_eq!((n.kind.as_str(), n.target.as_str(), n.action.as_str()), ("database", "bank_qpfixbase", "delete"));
-                assert!(n.part.contains(c) && n.part.contains("bank_qpfixbase"), "{}", n.part);
+                assert_eq!(
+                    (n.kind.as_str(), n.target.as_str(), n.action.as_str()),
+                    ("database", "bank_qpfixbase", "delete")
+                );
+                assert!(
+                    n.part.contains(c) && n.part.contains("bank_qpfixbase"),
+                    "{}",
+                    n.part
+                );
             }
             d => panic!("{d:?}"),
         }
         let j = Reads(vec![op(Kind::Path, "/work/site/PLAN.md", Action::Write)]);
-        assert!(matches!(g.command("node -e 'x'", Some(&j)), Decision::Need(_)));
+        assert!(matches!(
+            g.command("node -e 'x'", Some(&j)),
+            Decision::Need(_)
+        ));
         let j = Reads(vec![op(Kind::Path, "/home/a/notes", Action::Delete)]);
-        assert!(matches!(g.command("ruby -e 'x'", Some(&j)), Decision::Need(_)));
+        assert!(matches!(
+            g.command("ruby -e 'x'", Some(&j)),
+            Decision::Need(_)
+        ));
         // Granted by the owner: it goes ahead.
-        g.grants.push(grant(2, "database", "bank_qpfixbase", "delete"));
+        g.grants
+            .push(grant(2, "database", "bank_qpfixbase", "delete"));
         let j = Reads(vec![op(Kind::Database, "bank_qpfixbase", Action::Delete)]);
         assert!(g.command(c, Some(&j)).allowed());
     }
@@ -3174,9 +3228,15 @@ mod tests {
             "rm -rf /home/other/stuff",
         ] {
             assert!(matches!(g.command(c, None), Decision::Never(_)), "{c}");
-            assert!(matches!(g.command(c, Some(&harmless)), Decision::Never(_)), "{c}");
+            assert!(
+                matches!(g.command(c, Some(&harmless)), Decision::Never(_)),
+                "{c}"
+            );
         }
         // Inside an unknown wrapper, code still finds it.
-        assert!(matches!(g.command("wrap git push --force", Some(&harmless)), Decision::Never(_)));
+        assert!(matches!(
+            g.command("wrap git push --force", Some(&harmless)),
+            Decision::Never(_)
+        ));
     }
 }

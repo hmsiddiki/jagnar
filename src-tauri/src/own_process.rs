@@ -246,7 +246,15 @@ fn describe_system(pid: u32) -> Seen {
     }
     let name = comm.rsplit('/').next().unwrap_or(&comm).to_string();
     let ports = std::process::Command::new("lsof")
-        .args(["-nP", "-a", "-p", &pid.to_string(), "-iTCP", "-sTCP:LISTEN", "-Fn"])
+        .args([
+            "-nP",
+            "-a",
+            "-p",
+            &pid.to_string(),
+            "-iTCP",
+            "-sTCP:LISTEN",
+            "-Fn",
+        ])
         .output()
         .map(|o| listen_ports(&String::from_utf8_lossy(&o.stdout)))
         .unwrap_or_default();
@@ -269,7 +277,10 @@ fn describe_system(pid: u32) -> Seen {
     let script = format!(
         "$p = Get-CimInstance Win32_Process -Filter 'ProcessId={pid}'; if ($p) {{ $p.Name; $p.CommandLine }}"
     );
-    let Ok(out) = run("powershell", &["-NoProfile", "-NonInteractive", "-Command", &script]) else {
+    let Ok(out) = run(
+        "powershell",
+        &["-NoProfile", "-NonInteractive", "-Command", &script],
+    ) else {
         return Seen::Unknown;
     };
     let text = String::from_utf8_lossy(&out.stdout).to_string();
@@ -313,7 +324,9 @@ fn netstat_ports(out: &str, pid: u32) -> Vec<u16> {
     let mut ports: Vec<u16> = out
         .lines()
         .map(|l| l.split_whitespace().collect::<Vec<_>>())
-        .filter(|w| w.len() >= 5 && w[3].eq_ignore_ascii_case("LISTENING") && w[4] == pid.to_string())
+        .filter(|w| {
+            w.len() >= 5 && w[3].eq_ignore_ascii_case("LISTENING") && w[4] == pid.to_string()
+        })
         .filter_map(|w| w[1].rsplit_once(':').and_then(|(_, p)| p.parse().ok()))
         .collect();
     ports.sort_unstable();
@@ -584,7 +597,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_running_process_is_described_and_a_gone_one_is_gone() {
-        let mut c = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let mut c = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
         match describe(c.id()) {
             Seen::Is(i) => {
                 assert_eq!(i.name, "sleep");

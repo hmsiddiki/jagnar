@@ -402,8 +402,16 @@ fn applying_keeps_what_the_owner_changed_in_the_project_meanwhile() {
     let copy = PathBuf::from(&st.copy);
 
     // The run marks step 1 done; the owner adds a step 4 in the project meanwhile: both are kept.
-    write(&copy, "PLAN.md", b"- [x] **1. One**\n- [ ] **2. Two**\n- [ ] **3. Three**\n");
-    write(&real, "PLAN.md", b"- [ ] **1. One**\n- [ ] **2. Two**\n- [ ] **3. Three**\n- [ ] **4. Four**\n");
+    write(
+        &copy,
+        "PLAN.md",
+        b"- [x] **1. One**\n- [ ] **2. Two**\n- [ ] **3. Three**\n",
+    );
+    write(
+        &real,
+        "PLAN.md",
+        b"- [ ] **1. One**\n- [ ] **2. Two**\n- [ ] **3. Three**\n- [ ] **4. Four**\n",
+    );
     // The same line changed differently: the owner's stays, the run's goes beside it.
     write(&copy, "a.php", b"a1\nRUN\na3\na4\n");
     write(&real, "a.php", b"a1\nOWNER\na3\na4\n");
@@ -416,9 +424,18 @@ fn applying_keeps_what_the_owner_changed_in_the_project_meanwhile() {
         fs::read_to_string(real.join("PLAN.md")).unwrap(),
         "- [x] **1. One**\n- [ ] **2. Two**\n- [ ] **3. Three**\n- [ ] **4. Four**\n"
     );
-    assert_eq!(fs::read_to_string(real.join("a.php")).unwrap(), "a1\nOWNER\na3\na4\n");
-    assert_eq!(fs::read_to_string(real.join("a.php.jagnar-copy")).unwrap(), "a1\nRUN\na3\na4\n");
-    assert_eq!(fs::read_to_string(real.join("gone.txt")).unwrap(), "still here\n");
+    assert_eq!(
+        fs::read_to_string(real.join("a.php")).unwrap(),
+        "a1\nOWNER\na3\na4\n"
+    );
+    assert_eq!(
+        fs::read_to_string(real.join("a.php.jagnar-copy")).unwrap(),
+        "a1\nRUN\na3\na4\n"
+    );
+    assert_eq!(
+        fs::read_to_string(real.join("gone.txt")).unwrap(),
+        "still here\n"
+    );
     assert!(said.contains("not written over: a.php"), "{said}");
     assert!(said.contains("gone.txt (the run deleted it"), "{said}");
 }

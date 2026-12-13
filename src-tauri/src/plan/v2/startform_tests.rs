@@ -822,16 +822,27 @@ fn an_unsigned_form_holds_the_run_and_a_signed_one_lets_it_go() {
     assert_eq!(events(&w, WAITS_EVENT).len(), 1);
     assert!(events(&w, "run_started").is_empty());
     let key = crate::plan::v2::run::start_form_key(w.plan);
-    let told = crate::plan::env::RunEnv::inbox_by_key(&w.env, &key).unwrap().expect("the owner hears the run waits");
+    let told = crate::plan::env::RunEnv::inbox_by_key(&w.env, &key)
+        .unwrap()
+        .expect("the owner hears the run waits");
     assert_eq!(told.kind_of, "problem");
-    assert!(told.title.contains("needs its start form"), "{}", told.title);
+    assert!(
+        told.title.contains("needs its start form"),
+        "{}",
+        told.title
+    );
 
     let (_, put) = store();
     sign(&w.db, w.plan, &[], &put).unwrap();
     assert!(waits(&w.db, w.plan).unwrap().is_none());
     let r = run("run-form-go");
     assert_eq!(r.done, vec!["1".to_string()], "{r:?}");
-    assert!(crate::plan::env::RunEnv::inbox_by_key(&w.env, &key).unwrap().is_none(), "signed: the alert went");
+    assert!(
+        crate::plan::env::RunEnv::inbox_by_key(&w.env, &key)
+            .unwrap()
+            .is_none(),
+        "signed: the alert went"
+    );
 }
 
 /// Step 64 (owner on Windows 2026-12-10: the start form asked about a PHP server and stopping its own processes): what
@@ -1728,7 +1739,12 @@ const CHOICE_ANSWER: &str = r#"```json
 #[test]
 fn a_plain_choice_is_asked_as_a_choice_and_handed_to_the_steps_as_the_owners_word() {
     let w = world();
-    step(&w, "2", "Totals", "Print the totals with the currency sign.");
+    step(
+        &w,
+        "2",
+        "Totals",
+        "Print the totals with the currency sign.",
+    );
     let asked = planner(&w, Some(CHOICE_ANSWER));
     let f = propose(&iv(&w), w.plan, &known(&w)).unwrap();
     let q = item(&f, "choice", "currency sign").clone();
@@ -1736,7 +1752,10 @@ fn a_plain_choice_is_asked_as_a_choice_and_handed_to_the_steps_as_the_owners_wor
     assert!(q.secrets.is_empty(), "{:#?}", q.secrets);
     assert!(!f.items.iter().any(|i| i.kind == "secret"));
     let prompt = asked.lock().unwrap()[0].clone();
-    assert!(prompt.contains("\"choices\""), "the plan agent is told the kind");
+    assert!(
+        prompt.contains("\"choices\""),
+        "the plan agent is told the kind"
+    );
     assert!(
         SYSTEM.contains("never a plain choice"),
         "the plan agent is told a secret is only a credential"
@@ -1750,7 +1769,10 @@ fn a_plain_choice_is_asked_as_a_choice_and_handed_to_the_steps_as_the_owners_wor
 
     let signed = sign(&w.db, w.plan, &[given(&q, &[("answer", "৳")])], &put).unwrap();
     assert_eq!(signed.status, "signed");
-    assert!(kept.lock().unwrap().is_empty(), "a choice is never a secret");
+    assert!(
+        kept.lock().unwrap().is_empty(),
+        "a choice is never a secret"
+    );
     let said: Vec<String> = db::facts(&w.db, w.plan)
         .unwrap()
         .into_iter()
@@ -1780,7 +1802,12 @@ fn a_plain_choice_is_asked_as_a_choice_and_handed_to_the_steps_as_the_owners_wor
 #[test]
 fn a_choice_left_to_the_steps_signs_without_an_answer() {
     let w = world();
-    step(&w, "2", "Totals", "Print the totals with the currency sign.");
+    step(
+        &w,
+        "2",
+        "Totals",
+        "Print the totals with the currency sign.",
+    );
     planner(&w, Some(CHOICE_ANSWER));
     let f = propose(&iv(&w), w.plan, &known(&w)).unwrap();
     let q = item(&f, "choice", "currency sign").clone();
@@ -1824,17 +1851,28 @@ fn the_chat_prompt_shows_unsigned_choice_answers_and_never_a_secrets_value() {
 
     let mut draft = vec![given(&secret, &[("DB_PASSWORD", "hunter2-top-secret")])];
     let p = chat_prompt(&w.db, w.plan, &known(&w), "what is left?", &draft).unwrap();
-    assert!(p.contains("entered in the form, not signed yet (value not shown)"), "{p}");
+    assert!(
+        p.contains("entered in the form, not signed yet (value not shown)"),
+        "{p}"
+    );
     assert!(!p.contains("hunter2-top-secret"), "{p}");
 
     let w2 = world();
-    step(&w2, "2", "Totals", "Print the totals with the currency sign.");
+    step(
+        &w2,
+        "2",
+        "Totals",
+        "Print the totals with the currency sign.",
+    );
     planner(&w2, Some(CHOICE_ANSWER));
     let f2 = propose(&iv(&w2), w2.plan, &known(&w2)).unwrap();
     let q = item(&f2, "choice", "currency sign").clone();
     draft = vec![given(&q, &[("answer", "Tk")])];
     let p = chat_prompt(&w2.db, w2.plan, &known(&w2), "what is left?", &draft).unwrap();
-    assert!(p.contains("answered in the form, not signed yet: Tk"), "{p}");
+    assert!(
+        p.contains("answered in the form, not signed yet: Tk"),
+        "{p}"
+    );
 }
 
 // --- F26: a limited run asks only what its own steps need ---------------------------------------------------------
@@ -1915,7 +1953,14 @@ fn a_later_run_that_reaches_an_unanswered_item_needs_it_answered_first() {
     let sign_item = item(&f, "choice", "currency sign").clone();
     let footer = item(&f, "choice", "footer").clone();
     let (_, put) = store();
-    sign_scoped(&w.db, w.plan, &[skip(&login), skip(&footer)], &put, &scope("1-2")).unwrap();
+    sign_scoped(
+        &w.db,
+        w.plan,
+        &[skip(&login), skip(&footer)],
+        &put,
+        &scope("1-2"),
+    )
+    .unwrap();
 
     // Range 3 reaches sub-step 3a (it goes with its parent): that item is asked, step 12's is not.
     let s3 = scope("3");
@@ -1936,10 +1981,18 @@ fn a_later_run_that_reaches_an_unanswered_item_needs_it_answered_first() {
     // Only this one step 12 reaches the last one; so does the whole plan.
     let only = Scope::new(None, Some("12"));
     assert!(waits_for(&w.db, w.plan, &only).unwrap().is_some());
-    assert!(waits_for(&w.db, w.plan, &Scope::default()).unwrap().is_some());
+    assert!(
+        waits_for(&w.db, w.plan, &Scope::default())
+            .unwrap()
+            .is_some()
+    );
     let again = sign_scoped(&w.db, w.plan, &[skip(&live)], &put, &only).unwrap();
     assert_eq!(item(&again, "choice", "live test").answer, "skip");
-    assert!(waits_for(&w.db, w.plan, &Scope::default()).unwrap().is_none());
+    assert!(
+        waits_for(&w.db, w.plan, &Scope::default())
+            .unwrap()
+            .is_none()
+    );
     // Nothing is left to ask: a further signing is refused as before.
     assert!(sign_scoped(&w.db, w.plan, &[], &put, &only).is_err());
 }
@@ -1950,7 +2003,14 @@ fn a_whole_plan_sign_asks_only_the_items_still_unanswered() {
     let login = item(&f, "login", "scratch.test admin").clone();
     let footer = item(&f, "choice", "footer").clone();
     let (_, put) = store();
-    sign_scoped(&w.db, w.plan, &[skip(&login), skip(&footer)], &put, &scope("1")).unwrap();
+    sign_scoped(
+        &w.db,
+        w.plan,
+        &[skip(&login), skip(&footer)],
+        &put,
+        &scope("1"),
+    )
+    .unwrap();
     let rest: Vec<Answer> = ["live test", "currency sign"]
         .iter()
         .map(|n| skip(item(&f, "choice", n)))
@@ -1985,7 +2045,10 @@ fn an_owner_step_choice_carries_which_option_means_which_way() {
     let (q, _) = owner_step_form(&w);
     assert_eq!(q.body["owner_step"], json!(true));
     assert_eq!(q.body["modes"], json!(["leave_open", "skip", "do_it"]));
-    assert!(SYSTEM.contains("owner_step"), "the plan agent is told to mark them");
+    assert!(
+        SYSTEM.contains("owner_step"),
+        "the plan agent is told to mark them"
+    );
 }
 
 /// The signed pick of an offered option is recorded as a setting for the step, never only as text a model reads later.
@@ -1996,7 +2059,9 @@ fn an_offered_option_is_signed_as_the_steps_structured_choice() {
     let option = q.body["options"][0].as_str().unwrap().to_string();
     let (_, put) = store();
     sign(&w.db, w.plan, &[given(&q, &[("answer", &option)])], &put).unwrap();
-    let o = db::owner_step(&w.db, s.id).unwrap().expect("a recorded choice");
+    let o = db::owner_step(&w.db, s.id)
+        .unwrap()
+        .expect("a recorded choice");
     assert_eq!(o.mode, db::OwnerMode::LeaveOpen);
 }
 
@@ -2007,7 +2072,10 @@ fn the_skip_option_sets_the_step_to_skipped_when_signed() {
     let option = q.body["options"][1].as_str().unwrap().to_string();
     let (_, put) = store();
     sign(&w.db, w.plan, &[given(&q, &[("answer", &option)])], &put).unwrap();
-    assert_eq!(db::owner_step(&w.db, s.id).unwrap().unwrap().mode, db::OwnerMode::Skip);
+    assert_eq!(
+        db::owner_step(&w.db, s.id).unwrap().unwrap().mode,
+        db::OwnerMode::Skip
+    );
     assert_eq!(db::step_get(&w.db, s.id).unwrap().status, Status::Skipped);
 }
 
@@ -2018,7 +2086,10 @@ fn the_do_it_option_is_recorded_and_the_step_stays_open() {
     let option = q.body["options"][2].as_str().unwrap().to_string();
     let (_, put) = store();
     sign(&w.db, w.plan, &[given(&q, &[("answer", &option)])], &put).unwrap();
-    assert_eq!(db::owner_step(&w.db, s.id).unwrap().unwrap().mode, db::OwnerMode::DoIt);
+    assert_eq!(
+        db::owner_step(&w.db, s.id).unwrap().unwrap().mode,
+        db::OwnerMode::DoIt
+    );
     assert_eq!(db::step_get(&w.db, s.id).unwrap().status, Status::Open);
 }
 
@@ -2031,19 +2102,31 @@ fn free_text_is_mapped_by_the_reader_or_the_form_asks_again() {
     let (_, put) = store();
     let words = "prepare the checklist and I'll test it tomorrow";
     let err = sign(&w.db, w.plan, &[given(&q, &[("answer", words)])], &put).unwrap_err();
-    assert!(err.contains("leaves the step open for you, skips it, or does it"), "{err}");
-    assert!(db::owner_step(&w.db, s.id).unwrap().is_none(), "nothing was written");
+    assert!(
+        err.contains("leaves the step open for you, skips it, or does it"),
+        "{err}"
+    );
+    assert!(
+        db::owner_step(&w.db, s.id).unwrap().is_none(),
+        "nothing was written"
+    );
 
     // The reader's question names the three ways and his words; its answer is read, unclear is no mode.
     let p = mode_prompt(&w.db, w.plan, q.id, words).unwrap();
-    assert!(p.contains("leave_open") && p.contains("skip") && p.contains("do_it") && p.contains(words), "{p}");
+    assert!(
+        p.contains("leave_open") && p.contains("skip") && p.contains("do_it") && p.contains(words),
+        "{p}"
+    );
     assert_eq!(mode_take(r#"{"mode": "unclear"}"#), None);
     assert_eq!(mode_take("who knows"), None);
     let mode = mode_take(r#"{"mode": "leave_open"}"#).unwrap();
     let mut a = given(&q, &[("answer", words)]);
     a.mode = Some(mode.as_str().into());
     sign(&w.db, w.plan, &[a], &put).unwrap();
-    assert_eq!(db::owner_step(&w.db, s.id).unwrap().unwrap().mode, db::OwnerMode::LeaveOpen);
+    assert_eq!(
+        db::owner_step(&w.db, s.id).unwrap().unwrap().mode,
+        db::OwnerMode::LeaveOpen
+    );
 }
 
 const SENDS_ANSWER: &str = r#"```json
@@ -2080,15 +2163,30 @@ const WORDS_ANSWER: &str = r#"```json
 #[test]
 fn a_plain_words_done_when_line_is_made_runnable_in_its_own_place() {
     let w = world();
-    let s = step(&w, "4", "Send new notes to the webhook", "post each new note");
-    let first = db::check_add(&w.db, w.plan, Some(s.id), "command", &json!({"text": "`npm test`", "command": "npm test"})).unwrap();
+    let s = step(
+        &w,
+        "4",
+        "Send new notes to the webhook",
+        "post each new note",
+    );
+    let first = db::check_add(
+        &w.db,
+        w.plan,
+        Some(s.id),
+        "command",
+        &json!({"text": "`npm test`", "command": "npm test"}),
+    )
+    .unwrap();
     let line = "the webhook answered 200 to one real post";
     let plain = db::check_add(&w.db, w.plan, Some(s.id), "words", &json!({"text": line})).unwrap();
     let asked = planner(&w, Some(WORDS_ANSWER));
     let f = propose(&iv(&w), w.plan, &known(&w)).unwrap();
 
     let p = asked.lock().unwrap()[0].clone();
-    assert!(p.contains("Done when lines in plain words the runner cannot run yet ("), "{p}");
+    assert!(
+        p.contains("Done when lines in plain words the runner cannot run yet ("),
+        "{p}"
+    );
     assert!(p.contains(&format!("step 4: \"{line}\"")), "{p}");
     let c = item(&f, "check", line);
     assert_eq!(c.body["replaces_check_id"], json!(plain.id));
@@ -2096,26 +2194,60 @@ fn a_plain_words_done_when_line_is_made_runnable_in_its_own_place() {
     assert_eq!(c.body["spec"]["contains"], json!("200"), "{:#?}", c.body);
     assert_eq!(c.body["spec"]["once"], json!(true));
     // A line the step does not have is not taken.
-    assert!(!f.items.iter().any(|i| i.kind == "check" && i.words.contains("`true`")), "{:#?}", f.items);
+    assert!(
+        !f.items
+            .iter()
+            .any(|i| i.kind == "check" && i.words.contains("`true`")),
+        "{:#?}",
+        f.items
+    );
 
     let (_, put) = store();
     sign(&w.db, w.plan, &[yes(c)], &put).unwrap();
     let checks = db::checks(&w.db, w.plan, Some(s.id)).unwrap();
-    assert_eq!(checks.len(), 2, "the line's own check changed; none was added");
+    assert_eq!(
+        checks.len(),
+        2,
+        "the line's own check changed; none was added"
+    );
     assert_eq!(checks[0].id, first.id);
-    assert_eq!((checks[1].id, checks[1].kind.as_str()), (plain.id, "command"));
-    assert!(checks[1].spec["command"].as_str().unwrap().starts_with("curl -s"), "{:?}", checks[1].spec);
+    assert_eq!(
+        (checks[1].id, checks[1].kind.as_str()),
+        (plain.id, "command")
+    );
+    assert!(
+        checks[1].spec["command"]
+            .as_str()
+            .unwrap()
+            .starts_with("curl -s"),
+        "{:?}",
+        checks[1].spec
+    );
     assert_eq!(checks[1].spec["once"], json!(true));
-    assert_eq!(view::check_words(&checks[1]), line, "the plan file keeps the owner's line");
+    assert_eq!(
+        view::check_words(&checks[1]),
+        line,
+        "the plan file keeps the owner's line"
+    );
 }
 
 #[test]
 fn with_no_plain_words_line_the_plan_agent_is_told_there_is_none() {
     let w = world();
     let s = step(&w, "1", "Build", "build it");
-    db::check_add(&w.db, w.plan, Some(s.id), "command", &json!({"text": "`make`", "command": "make"})).unwrap();
+    db::check_add(
+        &w.db,
+        w.plan,
+        Some(s.id),
+        "command",
+        &json!({"text": "`make`", "command": "make"}),
+    )
+    .unwrap();
     let asked = planner(&w, Some(SENDS_ANSWER));
     let _ = propose(&iv(&w), w.plan, &known(&w));
     let p = asked.lock().unwrap()[0].clone();
-    assert!(p.contains("Done when lines in plain words the runner cannot run yet: none."), "{p}");
+    assert!(
+        p.contains("Done when lines in plain words the runner cannot run yet: none."),
+        "{p}"
+    );
 }

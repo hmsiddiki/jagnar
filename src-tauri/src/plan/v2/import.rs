@@ -674,10 +674,24 @@ mod tests {
         assert_eq!(check_from_words("`npm run check`").0, "command");
         // A command's wanted output is read outside its backticks only.
         let (k, s) = check_from_words("`curl -s -w '%{http_code}' http://x/hook` contains \"200\"");
-        assert_eq!((k.as_str(), s["contains"].as_str()), ("command", Some("200")));
-        assert!(check_from_words("`grep 'contains \"x\"' a.txt`").1.get("contains").is_none());
-        assert_eq!(check_from_words("`GET http://x.local/health` answers 200").0, "url");
-        assert_eq!(check_from_words("`http://x.local/health` answers 200").0, "url");
+        assert_eq!(
+            (k.as_str(), s["contains"].as_str()),
+            ("command", Some("200"))
+        );
+        assert!(
+            check_from_words("`grep 'contains \"x\"' a.txt`")
+                .1
+                .get("contains")
+                .is_none()
+        );
+        assert_eq!(
+            check_from_words("`GET http://x.local/health` answers 200").0,
+            "url"
+        );
+        assert_eq!(
+            check_from_words("`http://x.local/health` answers 200").0,
+            "url"
+        );
         assert_eq!(
             check_from_words("`./build.sh` and at least 5 tests").1["min"],
             5
@@ -801,10 +815,15 @@ mod tests {
         let threads: Vec<_> = (0..6)
             .map(|_| {
                 let db = db.clone();
-                std::thread::spawn(move || import_layout(&db, "proj", "PLAN.md", text, None).map(|p| p.id))
+                std::thread::spawn(move || {
+                    import_layout(&db, "proj", "PLAN.md", text, None).map(|p| p.id)
+                })
             })
             .collect();
-        let ids: Vec<i64> = threads.into_iter().map(|t| t.join().unwrap().unwrap()).collect();
+        let ids: Vec<i64> = threads
+            .into_iter()
+            .map(|t| t.join().unwrap().unwrap())
+            .collect();
         assert!(ids.iter().all(|&i| i == ids[0]));
         assert_eq!(db::texts(&db, ids[0]).unwrap().len(), want);
         assert_eq!(db::steps(&db, ids[0]).unwrap().len(), 2);
@@ -835,7 +854,10 @@ mod tests {
         let db = Db::open_in_memory().unwrap();
         let p = import_layout(&db, "proj", "PLAN.md", text, None).unwrap();
         let s = db::step_by_number(&db, p.id, "2").unwrap().unwrap();
-        assert_eq!(s.details, vec!["- With `npm start` running, add one note.".to_string()]);
+        assert_eq!(
+            s.details,
+            vec!["- With `npm start` running, add one note.".to_string()]
+        );
         assert_eq!(s.design, "keep it small");
         let checks = db::checks(&db, p.id, Some(s.id)).unwrap();
         assert_eq!(checks.len(), 1);

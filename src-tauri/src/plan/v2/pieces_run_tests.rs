@@ -191,7 +191,8 @@ fn state_of(w: &W, n: i64) -> String {
 }
 
 #[test]
-fn a_three_piece_step_runs_each_piece_in_its_own_session_then_its_own_session_combines_and_it_is_done() {
+fn a_three_piece_step_runs_each_piece_in_its_own_session_then_its_own_session_combines_and_it_is_done()
+ {
     let w = w();
     let seen: Seen = Arc::default();
     script(&w, &seen, 0.05, step_agent, do_piece);
@@ -224,14 +225,20 @@ fn a_three_piece_step_runs_each_piece_in_its_own_session_then_its_own_session_co
     let brief = &turns[3].3;
     assert!(brief.contains("piece 1 of 3: Write a"), "{brief}");
     assert!(brief.contains("Files of this piece: a.txt"), "{brief}");
-    assert!(brief.contains("piece 3: Write c: Changed: c.txt written"), "{brief}");
+    assert!(
+        brief.contains("piece 3: Write c: Changed: c.txt written"),
+        "{brief}"
+    );
     assert!(brief.contains("index_get"), "{brief}");
     assert!(brief.contains("piece_done"), "{brief}");
     assert!(!brief.contains(&pieces::size_rule()), "{brief}");
     // The step's session goes on with every report.
     let back = &turns[4].3;
     for name in ["a", "b", "c"] {
-        assert!(back.contains(&format!("Changed: {name}.txt written")), "{back}");
+        assert!(
+            back.contains(&format!("Changed: {name}.txt written")),
+            "{back}"
+        );
     }
     for n in 1..=3 {
         assert_eq!(state_of(&w, n), pieces::DONE);
@@ -252,8 +259,16 @@ fn a_three_piece_step_runs_each_piece_in_its_own_session_then_its_own_session_co
             (0, "done".into()),
         ]
     );
-    assert!(a.iter().filter(|a| a.piece > 0).all(|a| (a.cost - 0.05).abs() < 1e-9));
-    assert!(a.iter().filter(|a| a.piece > 0).all(|a| a.usage.input_tokens == 1000));
+    assert!(
+        a.iter()
+            .filter(|a| a.piece > 0)
+            .all(|a| (a.cost - 0.05).abs() < 1e-9)
+    );
+    assert!(
+        a.iter()
+            .filter(|a| a.piece > 0)
+            .all(|a| a.usage.input_tokens == 1000)
+    );
     assert!(report.cost_usd >= 0.15, "{report:?}");
     // The step's own tries are counted without the pieces'.
     assert_eq!(db::own_attempts(&w.db, w.step).unwrap()[1].try_no, 2);
@@ -264,7 +279,10 @@ fn a_three_piece_step_runs_each_piece_in_its_own_session_then_its_own_session_co
     }
     // The index's piece reports hold them.
     let ix = crate::plan::v2::index::get(&w.db, w.plan, "pieces", "1").unwrap();
-    assert!(ix.contains("step 1, piece 2: Write b [done] Changed: b.txt written"), "{ix}");
+    assert!(
+        ix.contains("step 1, piece 2: Write b [done] Changed: b.txt written"),
+        "{ix}"
+    );
 }
 
 #[test]
@@ -281,7 +299,10 @@ fn a_failed_piece_goes_back_to_the_step_agent_which_runs_it_again() {
             if call.prompt.contains("Their reports:") {
                 std::fs::write(root.join("1.txt"), "done\n").unwrap();
                 ready(t);
-            } else if call.prompt.contains("failed: its session ended without piece_done") {
+            } else if call
+                .prompt
+                .contains("failed: its session ended without piece_done")
+            {
                 // The step's agent decides to run the failed piece again.
                 let a = t
                     .run_tool(
@@ -322,7 +343,11 @@ fn a_failed_piece_goes_back_to_the_step_agent_which_runs_it_again() {
     let told = &turns[2];
     assert_eq!(told.1, None);
     assert_eq!(told.0, turns[0].0, "back to the step's own session");
-    assert!(told.3.contains("Piece 2 of step 1 (Write b) failed"), "{}", told.3);
+    assert!(
+        told.3.contains("Piece 2 of step 1 (Write b) failed"),
+        "{}",
+        told.3
+    );
     assert!(told.3.contains("pieces_plan"), "{}", told.3);
     assert_eq!(state_of(&w, 2), pieces::DONE);
     let p2 = pieces::of_step(&w.db, w.step).unwrap();
@@ -338,45 +363,55 @@ fn the_budget_is_checked_before_each_piece_and_stops_the_run_between_pieces() {
 
     assert_eq!(report.status, "stopped", "{report:?}");
     assert_eq!(report.budget_reached, Some(1.5));
-    assert!(report.message.contains("before piece 1 of step 1"), "{}", report.message);
+    assert!(
+        report.message.contains("before piece 1 of step 1"),
+        "{}",
+        report.message
+    );
     assert_eq!(pieces_ran(&seen), vec![2, 3]);
     assert_eq!(state_of(&w, 1), pieces::PLANNED);
     assert_eq!(db::step_get(&w.db, w.step).unwrap().status, Status::Open);
     assert_eq!(events(&w, "budget_reached").len(), 1);
-    let told = w.env.inbox_by_key(&crate::plan::v2::run::budget_key(w.plan)).unwrap().expect("the owner hears it");
+    let told = w
+        .env
+        .inbox_by_key(&crate::plan::v2::run::budget_key(w.plan))
+        .unwrap()
+        .expect("the owner hears it");
     assert_eq!(told.kind_of, "problem");
-    assert!(told.text.contains("before piece 1 of step 1"), "{}", told.text);
+    assert!(
+        told.text.contains("before piece 1 of step 1"),
+        "{}",
+        told.text
+    );
 }
 
 #[test]
-fn a_stop_during_a_piece_leaves_it_unfinished_and_the_next_run_goes_on_from_it_in_the_steps_own_session() {
+fn a_stop_during_a_piece_leaves_it_unfinished_and_the_next_run_goes_on_from_it_in_the_steps_own_session()
+ {
     let w = w();
     let seen: Seen = Arc::default();
     let controls = Arc::new(Controls::default());
     let cc = controls.clone();
     let stopped_once = Arc::new(Mutex::new(false));
     let so = stopped_once.clone();
-    script(
-        &w,
-        &seen,
-        0.01,
-        step_agent,
-        move |n, call, root, t| {
-            if n == 3 && !*so.lock().unwrap() {
-                *so.lock().unwrap() = true;
-                cc.stop();
-                return true;
-            }
-            do_piece(n, call, root, t)
-        },
-    );
+    script(&w, &seen, 0.01, step_agent, move |n, call, root, t| {
+        if n == 3 && !*so.lock().unwrap() {
+            *so.lock().unwrap() = true;
+            cc.stop();
+            return true;
+        }
+        do_piece(n, call, root, t)
+    });
     let first = run_with(&w, RUN, &controls, 0.0);
     assert_eq!(first.status, "stopped", "{first:?}");
     assert_eq!(first.message, "Stopped by you.");
     assert_eq!(state_of(&w, 2), pieces::DONE);
     assert_eq!(state_of(&w, 3), pieces::RUNNING, "cut, not failed");
     assert_eq!(state_of(&w, 1), pieces::PLANNED);
-    assert!(events(&w, NOTE_EVENT).is_empty(), "the idle step session is asked for no note");
+    assert!(
+        events(&w, NOTE_EVENT).is_empty(),
+        "the idle step session is asked for no note"
+    );
     let step_session = seen.lock().unwrap()[0].0.clone();
 
     let second = run_with(&w, "run-pieces-2", &Controls::default(), 0.0);
@@ -385,11 +420,19 @@ fn a_stop_during_a_piece_leaves_it_unfinished_and_the_next_run_goes_on_from_it_i
     assert_eq!(pieces_ran(&seen), vec![2, 3, 3, 1]);
     let turns = seen.lock().unwrap().clone();
     let again = turns.iter().filter(|t| t.1 == Some(3)).nth(1).unwrap();
-    assert!(again.3.contains("cut off by a Stop or a Pause"), "{}", again.3);
+    assert!(
+        again.3.contains("cut off by a Stop or a Pause"),
+        "{}",
+        again.3
+    );
     let last = turns.last().unwrap();
     assert_eq!(last.1, None);
     assert_eq!(last.0, step_session, "the step's own session goes on");
-    assert!(last.3.contains("was stopped while its pieces ran"), "{}", last.3);
+    assert!(
+        last.3.contains("was stopped while its pieces ran"),
+        "{}",
+        last.3
+    );
     assert!(last.3.contains("Their reports:"), "{}", last.3);
     for n in 1..=3 {
         assert_eq!(state_of(&w, n), pieces::DONE);
@@ -406,7 +449,9 @@ fn a_piece_session_has_only_its_own_tools() {
         .run_tool("step_ready", &json!({"summary": "x"}))
         .unwrap_err();
     assert!(e.contains("not for a piece's session"), "{e}");
-    let e = t.run_tool("piece_done", &json!({"changed": "x"})).unwrap_err();
+    let e = t
+        .run_tool("piece_done", &json!({"changed": "x"}))
+        .unwrap_err();
     assert!(e.contains("not one of this step's pieces"), "{e}");
     let names: Vec<String> = crate::plan::v2::tools::piece_definitions()
         .as_array()
@@ -419,7 +464,10 @@ fn a_piece_session_has_only_its_own_tools() {
     assert!(!names.contains(&"pieces_plan".to_string()));
     // The step's own session has no piece_done.
     let own = RunTools::new(w.db.clone(), &w.root, RUN, w.step, "s1").unwrap();
-    assert!(own.run_tool("piece_done", &json!({"changed": "x"})).is_err());
+    assert!(
+        own.run_tool("piece_done", &json!({"changed": "x"}))
+            .is_err()
+    );
     let entry = crate::plan::v2::tools::piece_entry(
         Path::new("/bin/jagnar"),
         &w.root,

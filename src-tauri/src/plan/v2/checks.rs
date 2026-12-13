@@ -701,11 +701,26 @@ mod tests {
         .unwrap();
         let send = json!({"command": "echo sent >> posts.txt", "once": true});
         check_add(&db, p.id, Some(s.id), "command", &send).unwrap();
-        check_add(&db, p.id, Some(s.id), "command", &json!({"command": "echo ran >> plain.txt"})).unwrap();
+        check_add(
+            &db,
+            p.id,
+            Some(s.id),
+            "command",
+            &json!({"command": "echo ran >> plain.txt"}),
+        )
+        .unwrap();
         let mut env = Env::new(dir.path());
-        let lines = |f: &str| std::fs::read_to_string(dir.path().join(f)).unwrap_or_default().lines().count();
+        let lines = |f: &str| {
+            std::fs::read_to_string(dir.path().join(f))
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
         let c = db::checks(&db, p.id, Some(s.id)).unwrap()[0].clone();
-        assert_eq!(run_check(&db, &c, Some("run1"), &mut env).unwrap().ok, Some(true));
+        assert_eq!(
+            run_check(&db, &c, Some("run1"), &mut env).unwrap().ok,
+            Some(true)
+        );
         let (ok, out) = run_all(&db, p.id, Some(s.id), Some("run1"), &mut env).unwrap();
         assert!(ok);
         assert_eq!(out[0].1.ok, Some(true));

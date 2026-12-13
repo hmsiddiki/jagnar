@@ -573,7 +573,11 @@ fn no_proof_words(claims: &[&str]) -> String {
     format!(
         "{n} claim{} came without a proof; {HOLDS_NOTHING}: {}",
         if n == 1 { "" } else { "s" },
-        claims.iter().map(|c| format!("\"{c}\"")).collect::<Vec<_>>().join("; ")
+        claims
+            .iter()
+            .map(|c| format!("\"{c}\""))
+            .collect::<Vec<_>>()
+            .join("; ")
     )
 }
 
@@ -688,7 +692,13 @@ pub fn earlier(db: &Db, run_id: &str, step_id: i64) -> Res<Vec<Earlier>> {
         .filter(|e| {
             e.step_id == Some(step_id)
                 && e.actor == "runner"
-                && [PROVED_EVENT, FAILED_EVENT, NOT_VERIFIED_EVENT, NO_PROOF_EVENT].contains(&e.event.as_str())
+                && [
+                    PROVED_EVENT,
+                    FAILED_EVENT,
+                    NOT_VERIFIED_EVENT,
+                    NO_PROOF_EVENT,
+                ]
+                .contains(&e.event.as_str())
         })
         .flat_map(|e| {
             let read = |d: &Value, found: Option<&str>| {
@@ -973,7 +983,10 @@ pub fn record(
         json!({"claims": names, "by": listing.by, "compared": listing.compared, "cost_usd": listing.cost, "about_runner": runner}),
     )?;
     // Claims with no proof hold nothing: one line for all of them, each claim's reading kept for later rounds.
-    let none: Vec<&Judged> = judged.iter().filter(|c| c.found == Found::NoProof).collect();
+    let none: Vec<&Judged> = judged
+        .iter()
+        .filter(|c| c.found == Found::NoProof)
+        .collect();
     if !none.is_empty() {
         let names: Vec<&str> = none.iter().map(|c| c.claim.as_str()).collect();
         add(

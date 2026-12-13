@@ -630,7 +630,9 @@ pub fn assemble(
                 });
             }
             Status::Waiting => {
-                let ready = db::owner_step(db, s.id)?.map(|o| o.ready).unwrap_or_default();
+                let ready = db::owner_step(db, s.id)?
+                    .map(|o| o.ready)
+                    .unwrap_or_default();
                 for_owner.push(Item {
                     step: s.number.clone(),
                     text: if ready.trim().is_empty() {
@@ -1593,8 +1595,17 @@ mod tests;
 /// Whether a claim no proof backed is covered by a check of its step that passed: the claim names that check's
 /// command in backticks (with at most a few words around it, like "passes"), or says the check's own words.
 fn covered_by(claim: &str, checks: &[CheckLine]) -> bool {
-    let said = claim.split(" (no proof given").next().unwrap_or(claim).trim();
-    let plain = |s: &str| s.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
+    let said = claim
+        .split(" (no proof given")
+        .next()
+        .unwrap_or(claim)
+        .trim();
+    let plain = |s: &str| {
+        s.to_lowercase()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
     let said_plain = plain(said);
     let mut spans = Vec::new();
     let mut rest = String::new();
@@ -1610,14 +1621,19 @@ fn covered_by(claim: &str, checks: &[CheckLine]) -> bool {
     checks.iter().filter(|c| c.result == "passed").any(|c| {
         let what = plain(&c.what);
         (by_command && spans.iter().all(|s| c.what.contains(&format!("`{s}`"))))
-            || (said_plain.len() >= 12 && (what == said_plain || what.contains(&said_plain) || said_plain.contains(&what)))
+            || (said_plain.len() >= 12
+                && (what == said_plain || what.contains(&said_plain) || said_plain.contains(&what)))
     })
 }
 
 /// Splits the claims no proof could check: claims a passed check of their own step covers are dropped, and for a step
 /// that is done (or waits for the owner) with no check failed the rest are only unchecked extra claims. Claims of any other step stay not
 /// proved. Returns (not proved, unchecked extra claims).
-fn settle(claims: Vec<Item>, steps: &[StepReport], owner_facts: &[String]) -> (Vec<Item>, Vec<Item>) {
+fn settle(
+    claims: Vec<Item>,
+    steps: &[StepReport],
+    owner_facts: &[String],
+) -> (Vec<Item>, Vec<Item>) {
     let (mut open, mut extra) = (Vec::new(), Vec::new());
     for i in claims {
         let Some(s) = steps.iter().find(|s| s.step == i.step) else {
@@ -1650,11 +1666,20 @@ fn settle(claims: Vec<Item>, steps: &[StepReport], owner_facts: &[String]) -> (V
 /// Whether a claim only restates what the owner answered or said for the plan: it names the owner and a quoted value
 /// of it is in an owner fact, or it shares several of its longer words with one.
 fn restates_owner(claim: &str, owner_facts: &[String]) -> bool {
-    let said = claim.split(" (only a person").next().unwrap_or(claim).to_lowercase();
+    let said = claim
+        .split(" (only a person")
+        .next()
+        .unwrap_or(claim)
+        .to_lowercase();
     if !said.contains("owner") {
         return false;
     }
-    let quoted: Vec<&str> = said.split('"').skip(1).step_by(2).filter(|q| !q.trim().is_empty()).collect();
+    let quoted: Vec<&str> = said
+        .split('"')
+        .skip(1)
+        .step_by(2)
+        .filter(|q| !q.trim().is_empty())
+        .collect();
     let words = |s: &str| -> std::collections::HashSet<String> {
         s.split(|c: char| !c.is_alphanumeric())
             .filter(|w| w.chars().count() >= 4)

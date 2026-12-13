@@ -563,7 +563,9 @@ impl BrowserTools {
         };
         let data = b.screenshot(full, clip)?;
         // The saved picture stays full size; the one sent to the agent is shrunk like a screen look.
-        let sent = b.screenshot_shrunk(full, clip, 1568)?.unwrap_or_else(|| data.clone());
+        let sent = b
+            .screenshot_shrunk(full, clip, 1568)?
+            .unwrap_or_else(|| data.clone());
         let v = b.eval("location.href").unwrap_or(Value::Null);
         let what = format!(
             "Screenshot of {}{}",

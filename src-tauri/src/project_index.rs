@@ -215,7 +215,10 @@ fn lines_of(db: &Db, body: &Body, section: &str, filter: &str, scope: &str) -> V
             .filter(|p| f.is_empty() || p.to_ascii_lowercase().contains(&f))
             .map(|p| format!("- {p}"))
             .collect(),
-        _ => decisions_text(db, scope).lines().map(str::to_string).collect(),
+        _ => decisions_text(db, scope)
+            .lines()
+            .map(str::to_string)
+            .collect(),
     }
 }
 

@@ -191,7 +191,7 @@ fn any_plan_shape_and_any_judge_answer_leave_a_sound_plan() {
         let p = import_layout(&db, "p", "PLAN.md", &text, None).unwrap().id;
         let before = db::steps(&db, p).unwrap().len();
         let pick = |r: u64, numbers: &Vec<String>| -> Value {
-            if r % 3 == 0 {
+            if r.is_multiple_of(3) {
                 Value::Null
             } else {
                 json!(numbers[(r as usize) % numbers.len()])
@@ -295,7 +295,10 @@ fn the_judge_makes_plain_words_lines_runnable_and_keeps_the_plans_words() {
     let p = plan(&db);
     let q = prompt(&db, p, PLAN).unwrap();
     assert!(q.contains("Make every line one the runner can run whenever a command, a URL, a file or a read-only query"), "{q}");
-    assert!(q.contains("\"kind\":\"db\"") && q.contains("\"sends\": true"), "{q}");
+    assert!(
+        q.contains("\"kind\":\"db\"") && q.contains("\"sends\": true"),
+        "{q}"
+    );
 
     let line = "the webhook answered 200 to one real post";
     let answer = json!({"steps": [
@@ -311,8 +314,14 @@ fn the_judge_makes_plain_words_lines_runnable_and_keeps_the_plans_words() {
     assert_eq!(c4.spec["contains"], json!("200"));
     assert_eq!(crate::plan::v2::view::check_words(c4), line);
     let c2 = &db::checks(&db, p, Some(step(&db, p, "2").id)).unwrap()[0];
-    assert_eq!((c2.kind.as_str(), c2.spec["query"].as_str()), ("db", Some("SELECT name FROM regions")));
+    assert_eq!(
+        (c2.kind.as_str(), c2.spec["query"].as_str()),
+        ("db", Some("SELECT name FROM regions"))
+    );
     // A db check without its query or database is words.
     assert_eq!(check_of(&json!({"kind": "db", "db": "x.db"})).0, "words");
-    assert_eq!(check_of(&json!({"kind": "db", "query": "SELECT 1"})).0, "words");
+    assert_eq!(
+        check_of(&json!({"kind": "db", "query": "SELECT 1"})).0,
+        "words"
+    );
 }

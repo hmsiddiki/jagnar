@@ -55,7 +55,8 @@ pub fn plan_of(db: &Db, env: &dyn RunEnv, file: &str) -> Result<(Plan, bool), St
     let text = env.read(file)?.text;
     let archive = env.read(&archive_path(file)).ok().map(|f| f.text);
     let (plan, new) =
-        import::import_layout_once(db, env.project_id(), file, &text, archive.as_deref()).map_err(e)?;
+        import::import_layout_once(db, env.project_id(), file, &text, archive.as_deref())
+            .map_err(e)?;
     if !new {
         return Ok((plan, false));
     }
@@ -222,7 +223,9 @@ pub fn run_v2(
     let ids: Vec<i64> = db::steps(db, plan.id)
         .map_err(|e| e.to_string())?
         .into_iter()
-        .filter(|s| !s.archived && !matches!(s.status, Status::Done | Status::Dropped | Status::Skipped))
+        .filter(|s| {
+            !s.archived && !matches!(s.status, Status::Done | Status::Dropped | Status::Skipped)
+        })
         .map(|s| s.id)
         .collect();
     sh.begin();

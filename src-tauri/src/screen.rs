@@ -194,7 +194,11 @@ pub fn crop_box(
             let s = screen_of(&fresh.screens, &w.rect)
                 .ok_or_else(|| format!("The window \"{}\" is not on any screen.", w.title))?;
             let b = overlap(&s.rect, &w.rect).unwrap_or_else(|| s.rect.clone());
-            Ok((s.index, b, format!("window \"{}\" on screen {}", w.title, s.index)))
+            Ok((
+                s.index,
+                b,
+                format!("window \"{}\" on screen {}", w.title, s.index),
+            ))
         }
         Target::Part(n) => {
             let list = last.map(|l| &l.elements).unwrap_or(&fresh.elements);
@@ -248,8 +252,13 @@ pub fn crop_box(
 fn part_target(fresh: &Seen, e: &Element, what: &str) -> Result<(usize, Rect, String), String> {
     let s = screen_of(&fresh.screens, &e.rect)
         .ok_or_else(|| format!("The {what} is not on any screen."))?;
-    let b = part_box(&e.rect, &s.rect).ok_or_else(|| format!("The {what} is not on any screen."))?;
-    Ok((s.index, b, format!("{what} ({} \"{}\") on screen {}", e.role, e.name, s.index)))
+    let b =
+        part_box(&e.rect, &s.rect).ok_or_else(|| format!("The {what} is not on any screen."))?;
+    Ok((
+        s.index,
+        b,
+        format!("{what} ({} \"{}\") on screen {}", e.role, e.name, s.index),
+    ))
 }
 
 /// A screen's picture cut to `bx` (real screen pixels) at its own resolution, scaled down only if its longest side is
@@ -273,8 +282,10 @@ pub fn crop_screen(src: &Screen, bx: &Rect, max_side: u32) -> Result<Screen, Str
         .map_err(|e| e.to_string())?;
     let mut img = image::load_from_memory(&bytes).map_err(|e| e.to_string())?;
     let sc = if src.scale > 0.0 { src.scale } else { 1.0 };
-    let x0 = (((bx.x - src.rect.x) as f64 * sc).round() as i64).clamp(0, i64::from(img.width()) - 1) as u32;
-    let y0 = (((bx.y - src.rect.y) as f64 * sc).round() as i64).clamp(0, i64::from(img.height()) - 1) as u32;
+    let x0 = (((bx.x - src.rect.x) as f64 * sc).round() as i64).clamp(0, i64::from(img.width()) - 1)
+        as u32;
+    let y0 = (((bx.y - src.rect.y) as f64 * sc).round() as i64)
+        .clamp(0, i64::from(img.height()) - 1) as u32;
     let w = ((f64::from(bx.width) * sc).round() as u32).clamp(1, img.width() - x0);
     let h = ((f64::from(bx.height) * sc).round() as u32).clamp(1, img.height() - y0);
     img = img.crop_imm(x0, y0, w, h);
@@ -286,7 +297,10 @@ pub fn crop_screen(src: &Screen, bx: &Rect, max_side: u32) -> Result<Screen, Str
     img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
         .map_err(|e| e.to_string())?;
     let scale = f64::from(img.width()) / f64::from(bx.width.max(1));
-    Ok(out(scale, base64::engine::general_purpose::STANDARD.encode(png)))
+    Ok(out(
+        scale,
+        base64::engine::general_purpose::STANDARD.encode(png),
+    ))
 }
 
 impl Default for Look {
@@ -1107,9 +1121,16 @@ impl Frame {
             .map_err(|e| e.to_string())?;
         let img = image::load_from_memory(&bytes).map_err(|e| e.to_string())?;
         let w = THUMB_WIDTH.min(img.width()).max(1);
-        let h = ((u64::from(img.height()) * u64::from(w) / u64::from(img.width().max(1))) as u32).max(1);
-        let small = img.resize_exact(w, h, image::imageops::FilterType::Triangle).to_luma8();
-        Ok(Self { w, h, luma: small.into_raw() })
+        let h = ((u64::from(img.height()) * u64::from(w) / u64::from(img.width().max(1))) as u32)
+            .max(1);
+        let small = img
+            .resize_exact(w, h, image::imageops::FilterType::Triangle)
+            .to_luma8();
+        Ok(Self {
+            w,
+            h,
+            luma: small.into_raw(),
+        })
     }
 }
 
@@ -1185,19 +1206,20 @@ pub fn watch_screen(
         return Ok((src, Seeing::Whole));
     }
     let frame = Frame::of_png(&src.png)?;
-    let keep_whole = |refs: &mut std::collections::HashMap<String, Reference>, src: Screen, frame: Frame| {
-        refs.insert(
-            key.to_string(),
-            Reference {
-                at: now.to_string(),
-                frame,
-                rect: src.rect.clone(),
-                shown_rect: src.rect.clone(),
-                shown_scale: src.scale,
-            },
-        );
-        (src, Seeing::Whole)
-    };
+    let keep_whole =
+        |refs: &mut std::collections::HashMap<String, Reference>, src: Screen, frame: Frame| {
+            refs.insert(
+                key.to_string(),
+                Reference {
+                    at: now.to_string(),
+                    frame,
+                    rect: src.rect.clone(),
+                    shown_rect: src.rect.clone(),
+                    shown_scale: src.scale,
+                },
+            );
+            (src, Seeing::Whole)
+        };
     let prev = refs.get(key).filter(|p| p.rect == src.rect);
     let Some(prev) = prev.filter(|_| !fresh) else {
         return Ok(keep_whole(refs, src, frame));
@@ -1317,7 +1339,10 @@ pub struct WaitEnd {
 pub fn text_in(seen: &Seen, text: &str) -> bool {
     let q = text.trim().to_lowercase();
     !q.is_empty()
-        && (seen.windows.iter().any(|w| w.title.to_lowercase().contains(&q))
+        && (seen
+            .windows
+            .iter()
+            .any(|w| w.title.to_lowercase().contains(&q))
             || seen
                 .elements
                 .iter()
@@ -1343,70 +1368,84 @@ pub fn wait_for(src: &mut impl Watch, until: &Until, timeout_s: f64) -> Result<W
         let secs = format!("{:.1} s", after as f64 / 1000.0);
         if first.is_none() {
             first = Some((
-                until.part_changes.as_ref().map(|p| part_state(p.find(&seen))).unwrap_or_default(),
+                until
+                    .part_changes
+                    .as_ref()
+                    .map(|p| part_state(p.find(&seen)))
+                    .unwrap_or_default(),
                 seen.windows.iter().map(|w| w.id).collect(),
             ));
         }
         let (base_part, base_windows) = first.as_ref().expect("set above");
         let mut hit: Option<String> = None;
-        if let Some(t) = &until.text_shows {
-            if text_in(&seen, t) {
-                hit = Some(if after < WAIT_EVERY_MS {
-                    format!("The text \"{t}\" was already showing")
-                } else {
-                    format!("The text \"{t}\" showed after {secs}")
-                });
+        if let Some(t) = &until.text_shows
+            && text_in(&seen, t)
+        {
+            hit = Some(if after < WAIT_EVERY_MS {
+                format!("The text \"{t}\" was already showing")
+            } else {
+                format!("The text \"{t}\" showed after {secs}")
+            });
+        }
+        if hit.is_none()
+            && let Some(t) = &until.text_gone
+            && !text_in(&seen, t)
+        {
+            hit = Some(if after < WAIT_EVERY_MS {
+                format!("The text \"{t}\" was not showing")
+            } else {
+                format!("The text \"{t}\" went after {secs}")
+            });
+        }
+        if hit.is_none()
+            && let Some(p) = &until.part_changes
+        {
+            let now = part_state(p.find(&seen));
+            if &now != base_part {
+                hit = Some(format!("The part \"{}\" changed after {secs}", p.name));
             }
         }
-        if hit.is_none() {
-            if let Some(t) = &until.text_gone {
-                if !text_in(&seen, t) {
-                    hit = Some(if after < WAIT_EVERY_MS {
-                        format!("The text \"{t}\" was not showing")
-                    } else {
-                        format!("The text \"{t}\" went after {secs}")
-                    });
-                }
-            }
-        }
-        if hit.is_none() {
-            if let Some(p) = &until.part_changes {
-                let now = part_state(p.find(&seen));
-                if &now != base_part {
-                    hit = Some(format!("The part \"{}\" changed after {secs}", p.name));
-                }
-            }
-        }
-        if hit.is_none() {
-            if let Some(t) = &until.window_opens {
-                let q = t.trim().to_lowercase();
-                if !q.is_empty()
-                    && seen
-                        .windows
-                        .iter()
-                        .any(|w| w.title.to_lowercase().contains(&q) && !base_windows.contains(&w.id))
-                {
-                    hit = Some(format!("A window with \"{t}\" in its title opened after {secs}"));
-                }
+        if hit.is_none()
+            && let Some(t) = &until.window_opens
+        {
+            let q = t.trim().to_lowercase();
+            if !q.is_empty()
+                && seen
+                    .windows
+                    .iter()
+                    .any(|w| w.title.to_lowercase().contains(&q) && !base_windows.contains(&w.id))
+            {
+                hit = Some(format!(
+                    "A window with \"{t}\" in its title opened after {secs}"
+                ));
             }
         }
         if let Some(what) = hit {
-            return Ok(WaitEnd { met: true, after_ms: after, what, seen });
+            return Ok(WaitEnd {
+                met: true,
+                after_ms: after,
+                what,
+                seen,
+            });
         }
         if after >= limit {
             let mut what = format!("Nothing happened in {:.0} s", limit as f64 / 1000.0);
             if let Some(t) = &until.window_opens {
                 let q = t.trim().to_lowercase();
                 if !q.is_empty()
-                    && seen
-                        .windows
-                        .iter()
-                        .any(|w| w.title.to_lowercase().contains(&q) && base_windows.contains(&w.id))
+                    && seen.windows.iter().any(|w| {
+                        w.title.to_lowercase().contains(&q) && base_windows.contains(&w.id)
+                    })
                 {
                     what.push_str(" (a window with that title was already open when the wait began; only new windows count)");
                 }
             }
-            return Ok(WaitEnd { met: false, after_ms: after, what, seen });
+            return Ok(WaitEnd {
+                met: false,
+                after_ms: after,
+                what,
+                seen,
+            });
         }
         src.sleep_ms(WAIT_EVERY_MS);
     }
@@ -1482,7 +1521,12 @@ mod tests {
     }
 
     fn rect(x: i32, y: i32, width: i32, height: i32) -> Rect {
-        Rect { x, y, width, height }
+        Rect {
+            x,
+            y,
+            width,
+            height,
+        }
     }
 
     fn two_screens() -> Seen {
@@ -1537,7 +1581,10 @@ mod tests {
             Some(rect(260, 160, 180, 130))
         );
         // Near the top left corner: cut at 0.
-        assert_eq!(part_box(&rect(10, 10, 60, 30), &screen), Some(rect(0, 0, 110, 80)));
+        assert_eq!(
+            part_box(&rect(10, 10, 60, 30), &screen),
+            Some(rect(0, 0, 110, 80))
+        );
         // Near the bottom right corner: cut at the far edge.
         assert_eq!(
             part_box(&rect(950, 580, 40, 15), &screen),
@@ -1549,8 +1596,7 @@ mod tests {
     #[test]
     fn a_window_target_takes_the_screen_it_is_mostly_on() {
         let s = two_screens();
-        let (index, bx, what) =
-            crop_box(&s, None, &Target::Window("browser".into())).unwrap();
+        let (index, bx, what) = crop_box(&s, None, &Target::Window("browser".into())).unwrap();
         assert_eq!(index, 1);
         // Only the part on screen 1.
         assert_eq!(bx, rect(1000, 50, 700, 400));
@@ -1573,7 +1619,10 @@ mod tests {
         // A region is in the last look's picture: at half size, 100,50 is the screen point 200,100 of screen 0.
         let mut last = two_screens();
         last.screens[0].scale = 0.5;
-        let target = Target::Region { screen: 0, rect: rect(100, 50, 200, 100) };
+        let target = Target::Region {
+            screen: 0,
+            rect: rect(100, 50, 200, 100),
+        };
         let (index, bx, _) = crop_box(&s, Some(&last), &target).unwrap();
         assert_eq!((index, bx), (0, rect(200, 100, 400, 200)));
     }
@@ -1598,10 +1647,14 @@ mod tests {
             Target::from_arg(&json!({"target": {"screen": 1}})).unwrap(),
             Some(Target::Screen(1))
         );
-        let t = json!({"target": {"region": {"screen": 1, "x": 5, "y": 6, "width": 7, "height": 8}}});
+        let t =
+            json!({"target": {"region": {"screen": 1, "x": 5, "y": 6, "width": 7, "height": 8}}});
         assert_eq!(
             Target::from_arg(&t).unwrap(),
-            Some(Target::Region { screen: 1, rect: rect(5, 6, 7, 8) })
+            Some(Target::Region {
+                screen: 1,
+                rect: rect(5, 6, 7, 8)
+            })
         );
         assert!(Target::from_arg(&json!({"target": {"foo": 1}})).is_err());
         assert!(Target::from_arg(&json!({"target": {"region": {"x": 1}}})).is_err());
@@ -1609,7 +1662,9 @@ mod tests {
 
     fn png_of(width: u32, height: u32) -> String {
         use base64::Engine;
-        let img = image::RgbImage::from_fn(width, height, |x, y| image::Rgb([(x % 256) as u8, (y % 256) as u8, 7]));
+        let img = image::RgbImage::from_fn(width, height, |x, y| {
+            image::Rgb([(x % 256) as u8, (y % 256) as u8, 7])
+        });
         let mut out = Vec::new();
         image::DynamicImage::ImageRgb8(img)
             .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
@@ -1621,7 +1676,9 @@ mod tests {
     fn grey_png(width: u32, height: u32, white: &[(u32, u32, u32, u32)]) -> String {
         use base64::Engine;
         let img = image::GrayImage::from_fn(width, height, |x, y| {
-            let on = white.iter().any(|&(bx, by, bw, bh)| x >= bx && y >= by && x < bx + bw && y < by + bh);
+            let on = white
+                .iter()
+                .any(|&(bx, by, bw, bh)| x >= bx && y >= by && x < bx + bw && y < by + bh);
             image::Luma([if on { 250 } else { 40 }])
         });
         let mut out = Vec::new();
@@ -1632,24 +1689,52 @@ mod tests {
     }
 
     fn pictured(png: String) -> Screen {
-        Screen { index: 0, primary: true, rect: rect(0, 0, 1600, 900), scale: 1.0, png }
+        Screen {
+            index: 0,
+            primary: true,
+            rect: rect(0, 0, 1600, 900),
+            scale: 1.0,
+            png,
+        }
     }
 
     #[test]
     fn two_equal_frames_are_no_change_and_send_no_picture() {
         let mut refs = std::collections::HashMap::new();
         let png = grey_png(1600, 900, &[(100, 100, 50, 50)]);
-        let (whole, seeing) = watch_screen(&mut refs, "all:0", pictured(png.clone()), false, 900, "10:00:00").unwrap();
+        let (whole, seeing) = watch_screen(
+            &mut refs,
+            "all:0",
+            pictured(png.clone()),
+            false,
+            900,
+            "10:00:00",
+        )
+        .unwrap();
         assert_eq!(seeing, Seeing::Whole);
         assert!(!whole.png.is_empty());
-        let (same, seeing) = watch_screen(&mut refs, "all:0", pictured(png.clone()), false, 900, "10:00:05").unwrap();
-        assert_eq!(seeing, Seeing::Same { since: "10:00:00".into() });
+        let (same, seeing) = watch_screen(
+            &mut refs,
+            "all:0",
+            pictured(png.clone()),
+            false,
+            900,
+            "10:00:05",
+        )
+        .unwrap();
+        assert_eq!(
+            seeing,
+            Seeing::Same {
+                since: "10:00:00".into()
+            }
+        );
         assert!(same.png.is_empty());
         assert_eq!(same.rect, rect(0, 0, 1600, 900));
         let note = change_note(0, &seeing, &same).unwrap();
         assert!(note.contains("No change since 10:00:00"), "{note}");
         // `fresh` always gives the whole picture.
-        let (again, seeing) = watch_screen(&mut refs, "all:0", pictured(png), true, 900, "10:00:09").unwrap();
+        let (again, seeing) =
+            watch_screen(&mut refs, "all:0", pictured(png), true, 900, "10:00:09").unwrap();
         assert_eq!(seeing, Seeing::Whole);
         assert!(!again.png.is_empty());
     }
@@ -1661,33 +1746,77 @@ mod tests {
         watch_screen(&mut refs, "all:0", pictured(before), false, 900, "10:00:00").unwrap();
         // A 100 x 60 patch in the bottom right corner.
         let after = grey_png(1600, 900, &[(1450, 820, 100, 60)]);
-        let (one, seeing) = watch_screen(&mut refs, "all:0", pictured(after), false, 900, "10:00:07").unwrap();
-        assert_eq!(seeing, Seeing::Box { since: "10:00:00".into() });
+        let (one, seeing) =
+            watch_screen(&mut refs, "all:0", pictured(after), false, 900, "10:00:07").unwrap();
+        assert_eq!(
+            seeing,
+            Seeing::Box {
+                since: "10:00:00".into()
+            }
+        );
         assert!(!one.png.is_empty());
         // The box holds the patch with a margin, is clamped to the screen and is far smaller than the screen.
         let r = &one.rect;
-        assert!(r.x <= 1450 && r.y <= 820 && r.x + r.width >= 1550 && r.y + r.height >= 880, "{r:?}");
-        assert!(r.x + r.width <= 1600 && r.y + r.height <= 900 && r.x > 1000 && r.y > 600, "{r:?}");
+        assert!(
+            r.x <= 1450 && r.y <= 820 && r.x + r.width >= 1550 && r.y + r.height >= 880,
+            "{r:?}"
+        );
+        assert!(
+            r.x + r.width <= 1600 && r.y + r.height <= 900 && r.x > 1000 && r.y > 600,
+            "{r:?}"
+        );
         let note = change_note(0, &seeing, &one).unwrap();
-        assert!(note.contains("only the changed box") || note.contains("Only the changed box"), "{note}");
-        assert!(note.contains("the rest is the same as at 10:00:00"), "{note}");
+        assert!(
+            note.contains("only the changed box") || note.contains("Only the changed box"),
+            "{note}"
+        );
+        assert!(
+            note.contains("the rest is the same as at 10:00:00"),
+            "{note}"
+        );
         // A place in the box's picture is the screen point it covers.
-        let seen = Seen { screens: vec![one.clone()], windows: vec![], elements: vec![], notes: vec![] };
+        let seen = Seen {
+            screens: vec![one.clone()],
+            windows: vec![],
+            elements: vec![],
+            notes: vec![],
+        };
         let (x, y) = crate::screen_loop::to_real(&seen, 0, 10.0, 20.0).unwrap();
-        assert_eq!((x, y), (r.x + (10.0 / one.scale).round() as i32, r.y + (20.0 / one.scale).round() as i32));
+        assert_eq!(
+            (x, y),
+            (
+                r.x + (10.0 / one.scale).round() as i32,
+                r.y + (20.0 / one.scale).round() as i32
+            )
+        );
         // The next unchanged look is "no change since" the time of the box look, placed in the box.
         let after2 = grey_png(1600, 900, &[(1450, 820, 100, 60)]);
-        let (same, seeing) = watch_screen(&mut refs, "all:0", pictured(after2), false, 900, "10:00:12").unwrap();
-        assert_eq!(seeing, Seeing::Same { since: "10:00:07".into() });
+        let (same, seeing) =
+            watch_screen(&mut refs, "all:0", pictured(after2), false, 900, "10:00:12").unwrap();
+        assert_eq!(
+            seeing,
+            Seeing::Same {
+                since: "10:00:07".into()
+            }
+        );
         assert_eq!(same.rect, one.rect);
     }
 
     #[test]
     fn a_big_change_sends_the_whole_picture() {
         let mut refs = std::collections::HashMap::new();
-        watch_screen(&mut refs, "all:0", pictured(grey_png(1600, 900, &[])), false, 900, "10:00:00").unwrap();
+        watch_screen(
+            &mut refs,
+            "all:0",
+            pictured(grey_png(1600, 900, &[])),
+            false,
+            900,
+            "10:00:00",
+        )
+        .unwrap();
         let after = grey_png(1600, 900, &[(0, 0, 1200, 800)]);
-        let (whole, seeing) = watch_screen(&mut refs, "all:0", pictured(after), false, 900, "10:00:03").unwrap();
+        let (whole, seeing) =
+            watch_screen(&mut refs, "all:0", pictured(after), false, 900, "10:00:03").unwrap();
         assert_eq!(seeing, Seeing::Whole);
         assert_eq!(whole.rect, rect(0, 0, 1600, 900));
         assert!(!whole.png.is_empty());
@@ -1742,16 +1871,27 @@ mod tests {
     #[test]
     fn a_wait_ends_when_the_text_shows() {
         let mut fake = FakeScreen {
-            looks: vec![seen_with(&[("Saving", "")]), seen_with(&[("Saving", "")]), seen_with(&[("Status", "Saved ok")])],
+            looks: vec![
+                seen_with(&[("Saving", "")]),
+                seen_with(&[("Saving", "")]),
+                seen_with(&[("Status", "Saved ok")]),
+            ],
             calls: 0,
             clock: 0,
             slept: 0,
         };
-        let until = Until { text_shows: Some("saved".into()), ..Default::default() };
+        let until = Until {
+            text_shows: Some("saved".into()),
+            ..Default::default()
+        };
         let end = wait_for(&mut fake, &until, 20.0).unwrap();
         assert!(end.met, "{}", end.what);
         assert_eq!(end.after_ms, 1000);
-        assert!(end.what.contains("\"saved\" showed after 1.0 s"), "{}", end.what);
+        assert!(
+            end.what.contains("\"saved\" showed after 1.0 s"),
+            "{}",
+            end.what
+        );
         assert_eq!(fake.calls, 3);
         // The same wait for a text that goes.
         let mut fake = FakeScreen {
@@ -1760,21 +1900,41 @@ mod tests {
             clock: 0,
             slept: 0,
         };
-        let until = Until { text_gone: Some("Loading".into()), ..Default::default() };
+        let until = Until {
+            text_gone: Some("Loading".into()),
+            ..Default::default()
+        };
         let end = wait_for(&mut fake, &until, 20.0).unwrap();
-        assert!(end.met && end.what.contains("went after 0.5 s"), "{}", end.what);
+        assert!(
+            end.met && end.what.contains("went after 0.5 s"),
+            "{}",
+            end.what
+        );
     }
 
     #[test]
     fn a_wait_ends_at_its_time_limit_with_a_fake_clock() {
-        let mut fake = FakeScreen { looks: vec![seen_with(&[("Busy", "")])], calls: 0, clock: 1_000_000, slept: 0 };
-        let until = Until { text_shows: Some("Done".into()), ..Default::default() };
+        let mut fake = FakeScreen {
+            looks: vec![seen_with(&[("Busy", "")])],
+            calls: 0,
+            clock: 1_000_000,
+            slept: 0,
+        };
+        let until = Until {
+            text_shows: Some("Done".into()),
+            ..Default::default()
+        };
         let end = wait_for(&mut fake, &until, 5.0).unwrap();
         assert!(!end.met);
         assert!(end.what.contains("Nothing happened in 5 s"), "{}", end.what);
         assert_eq!((end.after_ms, fake.slept), (5000, 5000));
         // The limit is held to 120 s.
-        let mut fake = FakeScreen { looks: vec![seen_with(&[])], calls: 0, clock: 0, slept: 0 };
+        let mut fake = FakeScreen {
+            looks: vec![seen_with(&[])],
+            calls: 0,
+            clock: 0,
+            slept: 0,
+        };
         let end = wait_for(&mut fake, &until, 9999.0).unwrap();
         assert_eq!(end.after_ms, 120_000);
     }
@@ -1782,14 +1942,27 @@ mod tests {
     #[test]
     fn a_wait_sees_a_part_change_and_a_new_window() {
         let mut fake = FakeScreen {
-            looks: vec![seen_with(&[("Progress", "10%")]), seen_with(&[("Progress", "40%")])],
+            looks: vec![
+                seen_with(&[("Progress", "10%")]),
+                seen_with(&[("Progress", "40%")]),
+            ],
             calls: 0,
             clock: 0,
             slept: 0,
         };
-        let until = Until { part_changes: Some(PartRef { role: None, name: "progress".into() }), ..Default::default() };
+        let until = Until {
+            part_changes: Some(PartRef {
+                role: None,
+                name: "progress".into(),
+            }),
+            ..Default::default()
+        };
         let end = wait_for(&mut fake, &until, 20.0).unwrap();
-        assert!(end.met && end.what.contains("changed after 0.5 s"), "{}", end.what);
+        assert!(
+            end.met && end.what.contains("changed after 0.5 s"),
+            "{}",
+            end.what
+        );
         let mut opened = seen_with(&[]);
         opened.windows.push(Window {
             id: 99,
@@ -1801,10 +1974,22 @@ mod tests {
             minimized: false,
             maximized: false,
         });
-        let mut fake = FakeScreen { looks: vec![seen_with(&[]), opened], calls: 0, clock: 0, slept: 0 };
-        let until = Until { window_opens: Some("save as".into()), ..Default::default() };
+        let mut fake = FakeScreen {
+            looks: vec![seen_with(&[]), opened],
+            calls: 0,
+            clock: 0,
+            slept: 0,
+        };
+        let until = Until {
+            window_opens: Some("save as".into()),
+            ..Default::default()
+        };
         let end = wait_for(&mut fake, &until, 20.0).unwrap();
-        assert!(end.met && end.what.contains("opened after 0.5 s"), "{}", end.what);
+        assert!(
+            end.met && end.what.contains("opened after 0.5 s"),
+            "{}",
+            end.what
+        );
     }
 
     #[test]
@@ -1814,16 +1999,28 @@ mod tests {
         s.screens[1].png = png_of(1000, 600);
         let bx = rect(1100, 100, 400, 300);
         let one = crop_screen(&s.screens[1], &bx, PICTURE_GLANCE_SIDE).unwrap();
-        assert_eq!((one.index, one.rect.clone(), one.scale), (1, bx.clone(), 1.0));
+        assert_eq!(
+            (one.index, one.rect.clone(), one.scale),
+            (1, bx.clone(), 1.0)
+        );
         s.screens = vec![one];
         // Picture 50,20 of the crop is the screen point 1150,120.
-        assert_eq!(crate::screen_loop::to_real(&s, 1, 50.0, 20.0).unwrap(), (1150, 120));
-        assert_eq!(crate::screen_loop::to_picture(&s, 1150, 120), Some((1, 50, 20)));
+        assert_eq!(
+            crate::screen_loop::to_real(&s, 1, 50.0, 20.0).unwrap(),
+            (1150, 120)
+        );
+        assert_eq!(
+            crate::screen_loop::to_picture(&s, 1150, 120),
+            Some((1, 50, 20))
+        );
         assert!(crate::screen_loop::to_real(&s, 1, 450.0, 20.0).is_err());
         // A click at a place in the crop becomes that screen point.
         let act = serde_json::json!({"act": "click", "screen": 1, "x": 50, "y": 20});
         let real = crate::screen_loop::real_act(&act, &s, false).unwrap();
-        assert_eq!((real["x"].as_i64(), real["y"].as_i64()), (Some(1150), Some(120)));
+        assert_eq!(
+            (real["x"].as_i64(), real["y"].as_i64()),
+            (Some(1150), Some(120))
+        );
     }
 
     #[test]
@@ -1834,9 +2031,17 @@ mod tests {
         let bx = rect(200, 100, 1600, 800);
         let one = crop_screen(&src, &bx, PICTURE_GLANCE_SIDE).unwrap();
         assert!((one.scale - 900.0 / 1600.0).abs() < 1e-9);
-        let seen = Seen { screens: vec![one], windows: vec![], elements: vec![], notes: vec![] };
+        let seen = Seen {
+            screens: vec![one],
+            windows: vec![],
+            elements: vec![],
+            notes: vec![],
+        };
         // Picture 450,225 is half way into the box: screen point 1000,500.
-        assert_eq!(crate::screen_loop::to_real(&seen, 0, 450.0, 225.0).unwrap(), (1000, 500));
+        assert_eq!(
+            crate::screen_loop::to_real(&seen, 0, 450.0, 225.0).unwrap(),
+            (1000, 500)
+        );
         // No picture: the box alone, at scale 1.
         let mut none = src.clone();
         none.png.clear();
@@ -1848,10 +2053,22 @@ mod tests {
     fn the_picture_input_picks_the_size() {
         use serde_json::json;
         assert_eq!(PictureSize::from_arg(&json!({})), PictureSize::Glance);
-        assert_eq!(PictureSize::from_arg(&json!({"picture": "odd"})), PictureSize::Glance);
-        assert_eq!(PictureSize::from_arg(&json!({"picture": "none"})).max_side(), 0);
-        assert_eq!(PictureSize::from_arg(&json!({"picture": "glance"})).max_side(), 900);
-        assert_eq!(PictureSize::from_arg(&json!({"picture": "full"})).max_side(), 1568);
+        assert_eq!(
+            PictureSize::from_arg(&json!({"picture": "odd"})),
+            PictureSize::Glance
+        );
+        assert_eq!(
+            PictureSize::from_arg(&json!({"picture": "none"})).max_side(),
+            0
+        );
+        assert_eq!(
+            PictureSize::from_arg(&json!({"picture": "glance"})).max_side(),
+            900
+        );
+        assert_eq!(
+            PictureSize::from_arg(&json!({"picture": "full"})).max_side(),
+            1568
+        );
     }
 
     #[cfg(all(windows, feature = "desktop"))]

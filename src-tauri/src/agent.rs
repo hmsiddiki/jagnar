@@ -301,7 +301,11 @@ fn by_reader(
         return None;
     }
     let tool = request["tool_name"].as_str().unwrap_or("");
-    let allow = own_read_only(tool) || matches!(tool, "mcp__jagnar__screen_look" | "mcp__jagnar__screen_wait");
+    let allow = own_read_only(tool)
+        || matches!(
+            tool,
+            "mcp__jagnar__screen_look" | "mcp__jagnar__screen_wait"
+        );
     let line = if allow {
         allow_line(request_id, &request["input"])
     } else {
@@ -313,9 +317,10 @@ fn by_reader(
             ),
         )
     };
-    let note = json!({"type": "jagnar_permission", "request_id": request_id, "allow": allow, "auto": true,
+    let note =
+        json!({"type": "jagnar_permission", "request_id": request_id, "allow": allow, "auto": true,
                       "by": "read-only run session"})
-    .to_string();
+        .to_string();
     Some((line, note))
 }
 
@@ -1592,7 +1597,8 @@ pub fn remove_unused_images(
             .filter(|p| !p.is_empty())
             .map(str::to_string);
         let own = file.and_then(|f| {
-            rusqlite::Connection::open_with_flags(f, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()
+            rusqlite::Connection::open_with_flags(f, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .ok()
         });
         let shared;
         let conn: &rusqlite::Connection = match &own {
@@ -2483,8 +2489,10 @@ impl Agents {
                 // With "Project index for chats" on, a chat is also told to read index slices, not whole files.
                 let note = (index_tools && crate::project_index::enabled(db))
                     .then(|| format!("{brief}\n\n{}", crate::project_index::START_NOTE));
-                cmd.arg("--append-system-prompt")
-                    .arg(crate::brief::as_arg(note.as_deref().unwrap_or(brief), &program));
+                cmd.arg("--append-system-prompt").arg(crate::brief::as_arg(
+                    note.as_deref().unwrap_or(brief),
+                    &program,
+                ));
             }
             // O3 part 2: with Settings, Agents, Built-in compression on "All models", the session goes through Jagnar's
             // compression proxy to where it would have gone (the address set for it, else the one in Claude Code's own
@@ -3449,15 +3457,26 @@ mod tests {
         // Not a run's read-only session: asked as before.
         assert!(by_reader(&readers, "j1", "r0", &ask("mcp__jagnar__screen_look")).is_none());
         readers.lock().unwrap().insert("j1".into());
-        let (line, note) = by_reader(&readers, "j1", "r1", &ask("mcp__jagnar__screen_look")).unwrap();
-        assert!(line.contains("\"allow\"") && line.contains("\"r1\"") && note.contains("read-only"));
+        let (line, note) =
+            by_reader(&readers, "j1", "r1", &ask("mcp__jagnar__screen_look")).unwrap();
+        assert!(
+            line.contains("\"allow\"") && line.contains("\"r1\"") && note.contains("read-only")
+        );
         let (line, _) = by_reader(&readers, "j1", "r1", &ask("mcp__jagnar__screen_wait")).unwrap();
         assert!(line.contains("\"allow\""));
         let (line, _) = by_reader(&readers, "j1", "r2", &ask("mcp__jagnar__find_symbol")).unwrap();
         assert!(line.contains("\"allow\""));
-        for tool in [SCREEN_ACT_TOOL, "Bash", "Write", "mcp__jagnar__memory_suggest"] {
+        for tool in [
+            SCREEN_ACT_TOOL,
+            "Bash",
+            "Write",
+            "mcp__jagnar__memory_suggest",
+        ] {
             let (line, _) = by_reader(&readers, "j1", "r3", &ask(tool)).unwrap();
-            assert!(line.contains("\"deny\"") && line.contains("only reads"), "{tool}");
+            assert!(
+                line.contains("\"deny\"") && line.contains("only reads"),
+                "{tool}"
+            );
         }
     }
 

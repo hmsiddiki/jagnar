@@ -895,7 +895,11 @@ impl Tools for Server {
 }
 
 /// The content parts of a look's answer: the pictures (none when `size` is `None`), then the text.
-fn look_content(text: String, pictures: Vec<String>, size: crate::screen::PictureSize) -> Vec<Value> {
+fn look_content(
+    text: String,
+    pictures: Vec<String>,
+    size: crate::screen::PictureSize,
+) -> Vec<Value> {
     let mut content: Vec<Value> = if size == crate::screen::PictureSize::None {
         Vec::new()
     } else {
@@ -919,7 +923,9 @@ impl crate::screen::Watch for MasterWatch<'_> {
         let look = json!({"maxSide": 0, "windowsDeep": 1, "maxElements": 250});
         self.server
             .master_call("voice_see", look)
-            .and_then(|v| serde_json::from_value::<crate::screen::Seen>(v).map_err(|e| e.to_string()))
+            .and_then(|v| {
+                serde_json::from_value::<crate::screen::Seen>(v).map_err(|e| e.to_string())
+            })
             .map_err(|e| format!("Could not look at the screen: {e}"))
     }
     fn now_ms(&mut self) -> u64 {
@@ -963,7 +969,9 @@ impl Server {
                     serde_json::from_value::<crate::screen::Seen>(v).map_err(|e| e.to_string())
                 }) {
                     Ok(s) => seen = s,
-                    Err(e) => return text_result(Err(format!("Could not look at the screen: {e}"))),
+                    Err(e) => {
+                        return text_result(Err(format!("Could not look at the screen: {e}")));
+                    }
                 }
             }
             let Some(src) = seen.screens.iter().find(|s| s.index == index) else {
@@ -1027,13 +1035,22 @@ impl Server {
             }
             let mut all = Vec::new();
             for (key, index, seeing, full) in &sent {
-                let new = read.iter().filter(|(i, _)| i == index).map(|(_, e)| e.clone());
-                let shown = seen.screens.iter().find(|s| s.index == *index).map(|s| s.rect.clone());
+                let new = read
+                    .iter()
+                    .filter(|(i, _)| i == index)
+                    .map(|(_, e)| e.clone());
+                let shown = seen
+                    .screens
+                    .iter()
+                    .find(|s| s.index == *index)
+                    .map(|s| s.rect.clone());
                 let mut parts = match seeing {
                     crate::screen::Seeing::Whole => Vec::new(),
-                    crate::screen::Seeing::Same { .. } => {
-                        crate::screen_ocr::carry(self.read_parts.get(key).map_or(&[], |v| v), full, None)
-                    }
+                    crate::screen::Seeing::Same { .. } => crate::screen_ocr::carry(
+                        self.read_parts.get(key).map_or(&[], |v| v),
+                        full,
+                        None,
+                    ),
                     crate::screen::Seeing::Box { .. } => crate::screen_ocr::carry(
                         self.read_parts.get(key).map_or(&[], |v| v),
                         full,
@@ -1077,11 +1094,15 @@ impl Server {
                     .as_ref()
                     .and_then(|l| l.elements.get(n))
                     .ok_or_else(|| format!("There is no part {n} in the last look; look again."))?;
-                Some(PartRef { role: Some(e.role.clone()), name: e.name.clone() })
+                Some(PartRef {
+                    role: Some(e.role.clone()),
+                    name: e.name.clone(),
+                })
             }
-            Value::String(s) if !s.trim().is_empty() => {
-                Some(PartRef { role: None, name: s.trim().to_string() })
-            }
+            Value::String(s) if !s.trim().is_empty() => Some(PartRef {
+                role: None,
+                name: s.trim().to_string(),
+            }),
             _ => None,
         };
         let until = Until {
@@ -1091,13 +1112,18 @@ impl Server {
             window_opens: text("window_opens"),
         };
         if until.is_empty() {
-            return Err("Say what to wait for: text_shows, text_gone, part_changes or window_opens.".into());
+            return Err(
+                "Say what to wait for: text_shows, text_gone, part_changes or window_opens.".into(),
+            );
         }
         let timeout = args["timeout_s"]
             .as_f64()
             .unwrap_or(crate::screen::WAIT_DEFAULT_S)
             .clamp(1.0, crate::screen::WAIT_MAX_S);
-        let mut src = MasterWatch { server: self, start: std::time::Instant::now() };
+        let mut src = MasterWatch {
+            server: self,
+            start: std::time::Instant::now(),
+        };
         let end = crate::screen::wait_for(&mut src, &until, timeout)?;
         let (text, _) = crate::screen_loop::describe(&end.seen);
         let out = format!("{}.\n\n{text}", end.what);
@@ -1870,7 +1896,10 @@ mod tests {
         assert_eq!(c[0]["type"], "text");
         for size in [PictureSize::Glance, PictureSize::Full] {
             let c = look_content("Screens".into(), pics.clone(), size);
-            assert_eq!((c.len(), c[0]["type"].as_str(), c[1]["type"].as_str()), (2, Some("image"), Some("text")));
+            assert_eq!(
+                (c.len(), c[0]["type"].as_str(), c[1]["type"].as_str()),
+                (2, Some("image"), Some("text"))
+            );
         }
         let all = memory_tools();
         let tool = all.iter().find(|t| t["name"] == "screen_look").unwrap();
@@ -1883,9 +1912,23 @@ mod tests {
     #[test]
     fn screen_wait_is_offered_and_needs_something_to_wait_for() {
         let all = memory_tools();
-        let tool = all.iter().find(|t| t["name"] == "screen_wait").expect("screen_wait offered");
-        assert!(tool["description"].as_str().unwrap().contains("without taking any pictures"));
-        for k in ["text_shows", "text_gone", "part_changes", "window_opens", "timeout_s"] {
+        let tool = all
+            .iter()
+            .find(|t| t["name"] == "screen_wait")
+            .expect("screen_wait offered");
+        assert!(
+            tool["description"]
+                .as_str()
+                .unwrap()
+                .contains("without taking any pictures")
+        );
+        for k in [
+            "text_shows",
+            "text_gone",
+            "part_changes",
+            "window_opens",
+            "timeout_s",
+        ] {
             assert!(tool["inputSchema"]["properties"][k].is_object(), "{k}");
         }
         let look = all.iter().find(|t| t["name"] == "screen_look").unwrap();

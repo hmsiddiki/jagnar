@@ -839,7 +839,8 @@ impl Browser {
         if scale >= 1.0 {
             return Ok(None);
         }
-        self.capture(full_page, clip, Some(scale)).map(|(d, _, _)| Some(d))
+        self.capture(full_page, clip, Some(scale))
+            .map(|(d, _, _)| Some(d))
     }
 
     /// Takes the picture; returns it with the page size it covers.
@@ -864,7 +865,8 @@ impl Browser {
             has_clip = true;
         }
         if has_clip || scale.is_some() {
-            p["clip"] = json!({"x": cx, "y": cy, "width": cw, "height": ch, "scale": scale.unwrap_or(1.0)});
+            p["clip"] =
+                json!({"x": cx, "y": cy, "width": cw, "height": ch, "scale": scale.unwrap_or(1.0)});
         }
         let r = self.call("Page.captureScreenshot", p)?;
         r["data"]

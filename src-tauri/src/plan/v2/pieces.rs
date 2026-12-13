@@ -519,7 +519,10 @@ pub fn report_of(args: &Value) -> Result<String, String> {
     };
     let changed = text("changed");
     if changed.is_empty() {
-        return Err("Say what the piece changed (changed); add the interfaces it added and anything left.".into());
+        return Err(
+            "Say what the piece changed (changed); add the interfaces it added and anything left."
+                .into(),
+        );
     }
     let mut out = format!("Changed: {changed}");
     let interfaces = text("interfaces");

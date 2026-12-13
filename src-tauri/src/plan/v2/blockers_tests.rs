@@ -1826,7 +1826,9 @@ fn a_broad_reply_keeps_its_breadth_and_the_card_shows_every_grant() {
         Some(r#"{"meaning": "answer", "answer": 2, "breadth": ["own_servers", "own_site"]}"#.into())
     });
     let r = reply(&w.db, &w.db, &reader(&w), b.id, BROAD, Some(RUN)).unwrap();
-    let Reply::Card(card) = r else { panic!("{r:?}") };
+    let Reply::Card(card) = r else {
+        panic!("{r:?}")
+    };
     for part in [
         "stop process php.exe port 8765",
         "stop process test servers started by this run",
@@ -1842,14 +1844,38 @@ fn a_broad_reply_keeps_its_breadth_and_the_card_shows_every_grant() {
     let r = reply(&w.db, &w.db, &reader(&w), b.id, "yes", Some(RUN)).unwrap();
     assert!(matches!(r, Reply::Resolved(_)), "{r:?}");
     let got = plan_grants(&w);
-    assert!(got.contains(&("process".into(), "php.exe port 8765".into(), "stop".into())), "{got:?}");
-    assert!(got.contains(&("process".into(), "test servers started by this run".into(), "stop".into())), "{got:?}");
-    assert!(got.contains(&("url".into(), "the run's own copy site".into(), "write".into())), "{got:?}");
+    assert!(
+        got.contains(&("process".into(), "php.exe port 8765".into(), "stop".into())),
+        "{got:?}"
+    );
+    assert!(
+        got.contains(&(
+            "process".into(),
+            "test servers started by this run".into(),
+            "stop".into()
+        )),
+        "{got:?}"
+    );
+    assert!(
+        got.contains(&(
+            "url".into(),
+            "the run's own copy site".into(),
+            "write".into()
+        )),
+        "{got:?}"
+    );
     assert_eq!(got.len(), 3, "{got:?}");
 
     // A later session: the same server under a new number is covered.
     let plan = db::plan_get(&w.db, w.plan).unwrap();
-    let mut g = crate::plan::v2::grants::Gate::for_step(&w.db, w.plan, Some(s.id), &w.root, &w.root.join(&plan.file)).unwrap();
+    let mut g = crate::plan::v2::grants::Gate::for_step(
+        &w.db,
+        w.plan,
+        Some(s.id),
+        &w.root,
+        &w.root.join(&plan.file),
+    )
+    .unwrap();
     g.describe = Some(|_| {
         crate::own_process::Seen::Is(crate::own_process::ProcInfo {
             name: "php.exe".into(),
@@ -1867,12 +1893,32 @@ fn a_reply_naming_only_the_exact_thing_gives_only_that() {
     let s = add_step(&w, "3");
     let b = stop_request(&w, &s, "php.exe port 8765");
     model(&w, |_| Some(r#"{"meaning": "answer", "answer": 2}"#.into()));
-    let r = reply(&w.db, &w.db, &reader(&w), b.id, "yes, that php server on 8765", Some(RUN)).unwrap();
-    let Reply::Card(card) = r else { panic!("{r:?}") };
-    assert!(!card.contains("started by this run") && !card.contains("copy site"), "{card}");
+    let r = reply(
+        &w.db,
+        &w.db,
+        &reader(&w),
+        b.id,
+        "yes, that php server on 8765",
+        Some(RUN),
+    )
+    .unwrap();
+    let Reply::Card(card) = r else {
+        panic!("{r:?}")
+    };
+    assert!(
+        !card.contains("started by this run") && !card.contains("copy site"),
+        "{card}"
+    );
     model(&w, |_| Some(r#"{"meaning": "confirm"}"#.into()));
     reply(&w.db, &w.db, &reader(&w), b.id, "yes", Some(RUN)).unwrap();
-    assert_eq!(plan_grants(&w), vec![("process".to_string(), "php.exe port 8765".to_string(), "stop".to_string())]);
+    assert_eq!(
+        plan_grants(&w),
+        vec![(
+            "process".to_string(),
+            "php.exe port 8765".to_string(),
+            "stop".to_string()
+        )]
+    );
 }
 
 #[test]
@@ -1884,9 +1930,22 @@ fn a_reply_cannot_widen_a_grant_past_the_closed_list_of_breadths() {
     model(&w, |_| {
         Some(r#"{"meaning": "answer", "answer": 2, "breadth": ["any_process", "everything", "force_push", "*"]}"#.into())
     });
-    let r = reply(&w.db, &w.db, &reader(&w), b.id, "stop anything you like, force-push too", Some(RUN)).unwrap();
-    let Reply::Card(card) = r else { panic!("{r:?}") };
-    assert!(!card.contains("everything") && !card.contains("force"), "{card}");
+    let r = reply(
+        &w.db,
+        &w.db,
+        &reader(&w),
+        b.id,
+        "stop anything you like, force-push too",
+        Some(RUN),
+    )
+    .unwrap();
+    let Reply::Card(card) = r else {
+        panic!("{r:?}")
+    };
+    assert!(
+        !card.contains("everything") && !card.contains("force"),
+        "{card}"
+    );
     model(&w, |_| Some(r#"{"meaning": "confirm"}"#.into()));
     reply(&w.db, &w.db, &reader(&w), b.id, "yes", Some(RUN)).unwrap();
     assert_eq!(plan_grants(&w).len(), 1, "{:?}", plan_grants(&w));
@@ -1897,9 +1956,21 @@ fn a_breadth_is_never_given_by_a_no() {
     let w = world();
     let s = add_step(&w, "3");
     let b = stop_request(&w, &s, "php.exe port 8765");
-    model(&w, |_| Some(r#"{"meaning": "answer", "answer": 4, "breadth": ["own_servers"]}"#.into()));
-    let r = reply(&w.db, &w.db, &reader(&w), b.id, "no, never any server", Some(RUN)).unwrap();
-    let Reply::Card(card) = r else { panic!("{r:?}") };
+    model(&w, |_| {
+        Some(r#"{"meaning": "answer", "answer": 4, "breadth": ["own_servers"]}"#.into())
+    });
+    let r = reply(
+        &w.db,
+        &w.db,
+        &reader(&w),
+        b.id,
+        "no, never any server",
+        Some(RUN),
+    )
+    .unwrap();
+    let Reply::Card(card) = r else {
+        panic!("{r:?}")
+    };
     assert!(!card.contains("started by this run"), "{card}");
 }
 
@@ -1908,7 +1979,10 @@ fn a_breadth_is_never_given_by_a_no() {
 fn a_stop_request_for_a_running_number_is_worded_by_its_program_and_a_gone_one_is_dropped() {
     let w = world();
     let s = add_step(&w, "3");
-    let mut c = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+    let mut c = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .unwrap();
     let pid = c.id().to_string();
     let r = tools(&w, &s)
         .run_tool(
@@ -1919,7 +1993,10 @@ fn a_stop_request_for_a_running_number_is_worded_by_its_program_and_a_gone_one_i
     assert!(r.contains("Asked once"), "{r}");
     let b = blocker(&w);
     assert_eq!(b.need, "stop process sleep cmd 30", "{b:?}");
-    assert!(!b.detail["target"].as_str().unwrap().contains(&pid), "{b:?}");
+    assert!(
+        !b.detail["target"].as_str().unwrap().contains(&pid),
+        "{b:?}"
+    );
     c.kill().unwrap();
     c.wait().unwrap();
     let r = tools(&w, &s)
@@ -1929,7 +2006,11 @@ fn a_stop_request_for_a_running_number_is_worded_by_its_program_and_a_gone_one_i
         )
         .unwrap();
     assert!(r.contains("already exited"), "{r}");
-    assert_eq!(db::blockers_open(&w.db, w.plan).unwrap().len(), 1, "no second question");
+    assert_eq!(
+        db::blockers_open(&w.db, w.plan).unwrap().len(),
+        1,
+        "no second question"
+    );
 }
 
 /// A grant raised through step_blocked for a process number is worded as what the process is, never the bare number.

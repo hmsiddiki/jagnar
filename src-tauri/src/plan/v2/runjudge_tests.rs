@@ -291,11 +291,28 @@ fn a_restart_rebuilds_from_the_index_and_the_log_since_it() {
     let w = world();
     let one = step(&w, "1");
     let j = judge(&w, "m-big");
-    j.ask(Some("run-1"), Some(&one), "step_done", "is step 1 done?", "")
-        .unwrap();
-    note(&w.db, w.plan, Some("run-1"), None, "event", "the owner paused the run").unwrap();
+    j.ask(
+        Some("run-1"),
+        Some(&one),
+        "step_done",
+        "is step 1 done?",
+        "",
+    )
+    .unwrap();
+    note(
+        &w.db,
+        w.plan,
+        Some("run-1"),
+        None,
+        "event",
+        "the owner paused the run",
+    )
+    .unwrap();
     let index = std::fs::read_to_string(w.root.join(".jagnar/index.md")).unwrap();
-    assert!(index.contains("is step 1 done?") && index.contains("the check passed"), "{index}");
+    assert!(
+        index.contains("is step 1 done?") && index.contains("the check passed"),
+        "{index}"
+    );
     let mut rec = record(&w.db, w.plan).unwrap();
     assert!(rec.index_upto > 0);
     rec.session_id.clear();
@@ -306,15 +323,29 @@ fn a_restart_rebuilds_from_the_index_and_the_log_since_it() {
     let p = &reqs[1].prompt;
     assert_eq!(reqs[1].session_id, None);
     assert!(p.contains("YOUR INDEX"), "{p}");
-    assert!(p.contains("is step 1 done?") && p.contains("the check passed"), "decision known: {p}");
-    let since = p.split("Your log since the index was written").nth(1).unwrap();
+    assert!(
+        p.contains("is step 1 done?") && p.contains("the check passed"),
+        "decision known: {p}"
+    );
+    let since = p
+        .split("Your log since the index was written")
+        .nth(1)
+        .unwrap();
     assert!(since.contains("the owner paused the run"), "{p}");
     assert!(
-        !since.split("QUESTION").next().unwrap().contains("is step 1 done?"),
+        !since
+            .split("QUESTION")
+            .next()
+            .unwrap()
+            .contains("is step 1 done?"),
         "entries the index covers are not repeated: {p}"
     );
     assert!(p.contains("index.md"), "{p}");
-    assert!(std::fs::read_to_string(w.root.join(".jagnar/judge-log.txt")).unwrap().contains("still done?"));
+    assert!(
+        std::fs::read_to_string(w.root.join(".jagnar/judge-log.txt"))
+            .unwrap()
+            .contains("still done?")
+    );
 }
 
 /// Lanes plan step 9: over many steps the start of a fresh session stays flat.
@@ -328,8 +359,14 @@ fn the_start_of_a_fresh_session_stays_flat_over_40_fake_steps() {
         let mut rec = record(&w.db, w.plan).unwrap();
         rec.session_id.clear();
         save(&w.db, &rec).unwrap();
-        j.ask(Some("run-1"), Some(&one), "step_done", &format!("is step {i} done?"), "")
-            .unwrap();
+        j.ask(
+            Some("run-1"),
+            Some(&one),
+            "step_done",
+            &format!("is step {i} done?"),
+            "",
+        )
+        .unwrap();
         sizes.push(w.env.requests().last().unwrap().prompt.len());
     }
     let (early, late) = (sizes[30], sizes[39]);
@@ -698,7 +735,15 @@ mod plan_end {
         );
         cfg.judge_model = judge_model.into();
         cfg.final_model = final_model.into();
-        run_plan(&w.db, w.plan, cfg, &w.env, &Controls::default(), &mut |_| {}).unwrap()
+        run_plan(
+            &w.db,
+            w.plan,
+            cfg,
+            &w.env,
+            &Controls::default(),
+            &mut |_| {},
+        )
+        .unwrap()
     }
 
     const DECIDED: &str = r#"{"verdict": "decided", "answer": "done", "why": "all in", "rests_on": "1.txt", "still_open": []}"#;
@@ -707,20 +752,32 @@ mod plan_end {
     /// model; the judge's other questions keep its own model.
     #[test]
     fn the_final_verdict_runs_on_the_set_model_or_sonnet() {
-        for (set, want) in [("", "claude-sonnet-5-5"), ("claude-haiku-4-5", "claude-haiku-4-5")] {
+        for (set, want) in [
+            ("", "claude-sonnet-5-5"),
+            ("claude-haiku-4-5", "claude-haiku-4-5"),
+        ] {
             let w = w();
-            script(&w, |p| p.contains("QUESTION (plan_end)").then(|| DECIDED.to_string()));
+            script(&w, |p| {
+                p.contains("QUESTION (plan_end)")
+                    .then(|| DECIDED.to_string())
+            });
             let r = run_final(&w, "claude-opus-5-5", set);
             assert_eq!(r.status, "finished");
             let asks = end_prompts(&w);
             assert_eq!(asks.len(), 1);
             assert_eq!(asks[0].model, want);
             assert!(r.last_verdict.starts_with("decided"), "{}", r.last_verdict);
-            assert_eq!(r.judge_model, "claude-opus-5-5", "the judge's own model is kept for the rest");
+            assert_eq!(
+                r.judge_model, "claude-opus-5-5",
+                "the judge's own model is kept for the rest"
+            );
         }
         // A judge that is not a stronger model keeps its own for the end.
         let w2 = w();
-        script(&w2, |p| p.contains("QUESTION (plan_end)").then(|| DECIDED.to_string()));
+        script(&w2, |p| {
+            p.contains("QUESTION (plan_end)")
+                .then(|| DECIDED.to_string())
+        });
         run_final(&w2, "judge-big", "");
         assert_eq!(end_prompts(&w2)[0].model, "judge-big");
     }
@@ -729,9 +786,15 @@ mod plan_end {
     #[test]
     fn failing_end_evidence_is_told_from_passing() {
         use crate::plan::v2::run::evidence_fails;
-        assert!(evidence_fails("`t` (tests): worse than at the clean start: 1 failing"));
-        assert!(evidence_fails("The plan's own Done-when checks fail (see the timeline)"));
-        assert!(!evidence_fails("`t` (tests): as good as at the clean start\n"));
+        assert!(evidence_fails(
+            "`t` (tests): worse than at the clean start: 1 failing"
+        ));
+        assert!(evidence_fails(
+            "The plan's own Done-when checks fail (see the timeline)"
+        ));
+        assert!(!evidence_fails(
+            "`t` (tests): as good as at the clean start\n"
+        ));
     }
 
     #[test]
@@ -1350,15 +1413,24 @@ mod step_verdict {
         assert_eq!(r.status, "waiting", "{r:?}");
         let s = db::steps(&w.db, w.plan).unwrap();
         assert_eq!(s[0].status, Status::Waiting);
-        assert_eq!(s[1].status, Status::Open, "the step after it is not started");
+        assert_eq!(
+            s[1].status,
+            Status::Open,
+            "the step after it is not started"
+        );
         assert!(!w.root.join("2.txt").exists());
         assert!(w.root.join("1.txt").exists(), "the prep stays");
         let file = std::fs::read_to_string(w.root.join("PLAN.md")).unwrap();
         assert!(file.contains("- [ ] **1. Test step 1**"), "{file}");
-        assert!(file.contains("  - Waiting: owner (wrote 1.txt; LIVE-TEST.md is the checklist)"), "{file}");
+        assert!(
+            file.contains("  - Waiting: owner (wrote 1.txt; LIVE-TEST.md is the checklist)"),
+            "{file}"
+        );
         assert!(!file.contains("[x]"), "{file}");
         assert!(
-            r.waiting.iter().any(|(n, why)| n == "1" && why.contains("waits for you")),
+            r.waiting
+                .iter()
+                .any(|(n, why)| n == "1" && why.contains("waits for you")),
             "{r:?}"
         );
         assert!(
@@ -1371,28 +1443,53 @@ mod step_verdict {
         // The run screen lists it as waiting for the owner.
         let screen = crate::plan::v2::screen::screen(&w.db, w.plan).unwrap();
         assert!(
-            screen.waiting.iter().any(|x| x.kind == "owner_step" && x.step == "1"),
+            screen
+                .waiting
+                .iter()
+                .any(|x| x.kind == "owner_step" && x.step == "1"),
             "{:?}",
             screen.waiting
         );
         assert_eq!(screen.for_owner, vec!["1".to_string()]);
         // The owner hears it: one Inbox item (desktop notification and phone push follow from it).
         let key = crate::plan::v2::ownerstep::alert_key(w.plan, w.step);
-        let told: Vec<_> = w.env.inbox().into_iter().filter(|i| i.key.as_deref() == Some(key.as_str())).collect();
+        let told: Vec<_> = w
+            .env
+            .inbox()
+            .into_iter()
+            .filter(|i| i.key.as_deref() == Some(key.as_str()))
+            .collect();
         assert_eq!(told.len(), 1, "{:?}", w.env.inbox());
         assert_eq!(told[0].kind_of, "answer");
-        assert!(told[0].title.contains("step 1 waits for you"), "{}", told[0].title);
+        assert!(
+            told[0].title.contains("step 1 waits for you"),
+            "{}",
+            told[0].title
+        );
         assert!(told[0].text.contains("I did it"), "{}", told[0].text);
         assert_eq!(told[0].form, Some(crate::plan::v2::ownerstep::alert_form()));
         // A second run never picks it up again.
         let again = run_as(&w, "run-verdict-2");
         assert!(again.done.is_empty(), "{again:?}");
         assert_eq!(db::steps(&w.db, w.plan).unwrap()[0].status, Status::Waiting);
-        assert!(w.env.inbox_by_key(&key).unwrap().is_some(), "still waiting: the alert stays");
+        assert!(
+            w.env.inbox_by_key(&key).unwrap().is_some(),
+            "still waiting: the alert stays"
+        );
         // The owner did it in the Plan view: the alert goes.
-        crate::plan::v2::ownerstep::apply(&w.db, w.plan, "1", crate::plan::v2::ownerstep::Act::Done, &w.root.join("PLAN.md")).unwrap();
+        crate::plan::v2::ownerstep::apply(
+            &w.db,
+            w.plan,
+            "1",
+            crate::plan::v2::ownerstep::Act::Done,
+            &w.root.join("PLAN.md"),
+        )
+        .unwrap();
         let resolve = |k: &str| crate::plan::env::RunEnv::inbox_resolve(&w.env, k);
-        assert_eq!(crate::plan::v2::ownerstep::clear_alerts(&w.db, w.plan, &resolve).unwrap(), 1);
+        assert_eq!(
+            crate::plan::v2::ownerstep::clear_alerts(&w.db, w.plan, &resolve).unwrap(),
+            1
+        );
         assert!(w.env.inbox_by_key(&key).unwrap().is_none());
     }
 
@@ -1411,9 +1508,14 @@ mod step_verdict {
         assert!(db::attempts(&w.db, s[0].id).unwrap().is_empty());
         let file = std::fs::read_to_string(w.root.join("PLAN.md")).unwrap();
         assert!(file.contains("- [ ] **1. Test step 1**"), "{file}");
-        assert!(file.contains("  - Skipped: the owner does this step"), "{file}");
         assert!(
-            r.waiting.iter().any(|(n, why)| n == "2" && why.contains("which the owner does")),
+            file.contains("  - Skipped: the owner does this step"),
+            "{file}"
+        );
+        assert!(
+            r.waiting
+                .iter()
+                .any(|(n, why)| n == "2" && why.contains("which the owner does")),
             "{r:?}"
         );
         assert_ne!(r.status, "finished", "{r:?}");
@@ -1428,7 +1530,8 @@ mod step_verdict {
             &w,
             |p| {
                 p.contains(ASKED).then(|| {
-                    json!({"verdict": "leave_open", "line": "the owner may want this open"}).to_string()
+                    json!({"verdict": "leave_open", "line": "the owner may want this open"})
+                        .to_string()
                 })
             },
             ready_one,
@@ -1443,7 +1546,14 @@ mod step_verdict {
     fn the_owner_ticking_a_waiting_step_in_the_file_is_read_as_done() {
         let w = w();
         db::owner_step_set(&w.db, w.step, db::OwnerMode::LeaveOpen).unwrap();
-        script(&w, |p| p.contains(ASKED).then(|| json!({"verdict": "report", "line": "ready"}).to_string()), ready_one);
+        script(
+            &w,
+            |p| {
+                p.contains(ASKED)
+                    .then(|| json!({"verdict": "report", "line": "ready"}).to_string())
+            },
+            ready_one,
+        );
         run(&w);
         let path = w.root.join("PLAN.md");
         let file = std::fs::read_to_string(&path).unwrap();
@@ -2734,20 +2844,54 @@ fn review_doctor_and_fresh_eyes_lines_reach_the_judge_and_the_timeline_stays() {
         .unwrap();
     let before = db::timeline(&w.db, w.plan, 0).unwrap().len();
     for (ev, why) in [
-        (crate::plan::v2::review::MISSING_EVENT, "requirement 1 is not done: no test"),
-        (crate::plan::v2::doctor::DIAGNOSIS_EVENT, "the port is taken"),
-        (crate::plan::v2::loopguard::FRESH_EYES_EVENT, "a new session takes over"),
+        (
+            crate::plan::v2::review::MISSING_EVENT,
+            "requirement 1 is not done: no test",
+        ),
+        (
+            crate::plan::v2::doctor::DIAGNOSIS_EVENT,
+            "the port is taken",
+        ),
+        (
+            crate::plan::v2::loopguard::FRESH_EYES_EVENT,
+            "a new session takes over",
+        ),
     ] {
-        db::timeline_add(&w.db, w.plan, Some("run-1"), Some(two.id), "runner", ev, why, &json!({}))
-            .unwrap();
+        db::timeline_add(
+            &w.db,
+            w.plan,
+            Some("run-1"),
+            Some(two.id),
+            "runner",
+            ev,
+            why,
+            &json!({}),
+        )
+        .unwrap();
     }
     assert_eq!(db::timeline(&w.db, w.plan, 0).unwrap().len(), before + 3);
-    j.ask(Some("run-1"), Some(&two), "step_done", "is step 2 done?", "")
-        .unwrap();
+    j.ask(
+        Some("run-1"),
+        Some(&two),
+        "step_done",
+        "is step 2 done?",
+        "",
+    )
+    .unwrap();
     let p = &w.env.requests()[1].prompt;
-    assert!(p.contains("[review step 2] requirement 1 is not done"), "{p}");
+    assert!(
+        p.contains("[review step 2] requirement 1 is not done"),
+        "{p}"
+    );
     assert!(p.contains("[doctor step 2] the port is taken"), "{p}");
-    assert!(p.contains("[fresh_eyes step 2] a new session takes over"), "{p}");
-    let kinds: Vec<String> = log(&w.db, w.plan).unwrap().into_iter().map(|e| e.kind).collect();
+    assert!(
+        p.contains("[fresh_eyes step 2] a new session takes over"),
+        "{p}"
+    );
+    let kinds: Vec<String> = log(&w.db, w.plan)
+        .unwrap()
+        .into_iter()
+        .map(|e| e.kind)
+        .collect();
     assert!(kinds.contains(&"review".to_string()));
 }

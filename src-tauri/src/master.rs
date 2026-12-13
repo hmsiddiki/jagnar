@@ -3915,7 +3915,9 @@ fn accept(listener: TcpListener, master: Arc<Master>, token: String) {
             let gated = matches!(hello["from"].as_str(), Some("window" | "cli"));
             let window = hello["from"] == "window";
             if window {
-                master.windows.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                master
+                    .windows
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }
             let m = master.clone();
             handle_connection_from(master, reader, out, gated);
@@ -4637,7 +4639,10 @@ mod tests {
             )
             .unwrap();
         // An unused image and no chat old enough: nothing removed, and the scan does not run.
-        assert_eq!(call(&m, "agent_clean_up", json!({"days": 0, "keep": []})).unwrap(), json!(0));
+        assert_eq!(
+            call(&m, "agent_clean_up", json!({"days": 0, "keep": []})).unwrap(),
+            json!(0)
+        );
         assert!(img.exists());
         // The old chat showed it: removed with the chat.
         m.db.conn()
@@ -4646,7 +4651,10 @@ mod tests {
                 [line.to_string()],
             )
             .unwrap();
-        assert_eq!(call(&m, "agent_clean_up", json!({"days": 30, "keep": []})).unwrap(), json!(1));
+        assert_eq!(
+            call(&m, "agent_clean_up", json!({"days": 30, "keep": []})).unwrap(),
+            json!(1)
+        );
         assert!(!img.exists());
     }
 

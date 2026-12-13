@@ -637,9 +637,11 @@ fn owner_step_row(r: &Row) -> rusqlite::Result<OwnerStep> {
 /// Records the owner's choice for a step (a later choice replaces an earlier one; what was ready is forgotten).
 pub fn owner_step_set(db: &Db, step_id: i64, mode: OwnerMode) -> Res<()> {
     let c = db.conn();
-    let plan_id: i64 = c.query_row("SELECT plan_id FROM v2_steps WHERE id = ?1", [step_id], |r| {
-        r.get(0)
-    })?;
+    let plan_id: i64 = c.query_row(
+        "SELECT plan_id FROM v2_steps WHERE id = ?1",
+        [step_id],
+        |r| r.get(0),
+    )?;
     c.execute(
         "INSERT INTO v2_owner_steps (step_id, plan_id, mode, ready, chosen_at) VALUES (?1, ?2, ?3, '', ?4)
          ON CONFLICT(step_id) DO UPDATE SET mode = ?3, ready = '', chosen_at = ?4",
@@ -660,8 +662,7 @@ pub fn owner_step(db: &Db, step_id: i64) -> Res<Option<OwnerStep>> {
 
 pub fn owner_steps(db: &Db, plan_id: i64) -> Res<Vec<OwnerStep>> {
     let c = db.conn();
-    let mut q =
-        c.prepare("SELECT step_id, mode, ready FROM v2_owner_steps WHERE plan_id = ?1")?;
+    let mut q = c.prepare("SELECT step_id, mode, ready FROM v2_owner_steps WHERE plan_id = ?1")?;
     q.query_map([plan_id], owner_step_row)?.collect()
 }
 

@@ -324,15 +324,24 @@ mod tests {
                 "http://127.0.0.1:43001/x"
             ]
         );
-        let m = vec![("http://127.0.0.1:4300".to_string(), "http://127.0.0.1:5123".to_string())];
+        let m = vec![(
+            "http://127.0.0.1:4300".to_string(),
+            "http://127.0.0.1:5123".to_string(),
+        )];
         assert_eq!(
             rewrite_text(&m, cmd),
             "p=$(curl -fsS http://127.0.0.1:5123/) && m=$(curl -fsS 'http://127.0.0.1:5123/menu.html') \
                    && curl http://127.0.0.1:43001/x && echo shttp://no"
         );
-        let m = vec![("http://localhost/bakery".to_string(), "http://localhost/bakery-jagnar-copy".to_string())];
+        let m = vec![(
+            "http://localhost/bakery".to_string(),
+            "http://localhost/bakery-jagnar-copy".to_string(),
+        )];
         assert_eq!(
-            rewrite_text(&m, "curl http://localhost/bakery && curl http://localhost/bakery2/"),
+            rewrite_text(
+                &m,
+                "curl http://localhost/bakery && curl http://localhost/bakery2/"
+            ),
             "curl http://localhost/bakery-jagnar-copy && curl http://localhost/bakery2/"
         );
     }

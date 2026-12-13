@@ -398,7 +398,9 @@ pub fn screen(db: &Db, plan_id: i64) -> Res<Screen> {
     for s in steps.iter().filter(|s| !s.archived) {
         match s.status {
             Status::Waiting => {
-                let ready = db::owner_step(db, s.id)?.map(|o| o.ready).unwrap_or_default();
+                let ready = db::owner_step(db, s.id)?
+                    .map(|o| o.ready)
+                    .unwrap_or_default();
                 waiting.push(Waiting {
                     kind: "owner_step".into(),
                     step: s.number.clone(),

@@ -126,7 +126,10 @@ impl LaneGate {
     /// A run that works with `wanted` agents at a time joins; it leaves when the returned guard drops.
     pub fn join(&'static self, run: &str, wanted: usize) -> LaneSeat {
         self.map().insert(run.to_string(), (wanted.max(1), 0));
-        LaneSeat { gate: self, run: run.to_string() }
+        LaneSeat {
+            gate: self,
+            run: run.to_string(),
+        }
     }
 
     /// The run may start one more agent now: its first always, further ones while all runs together are under the cap.
@@ -134,7 +137,9 @@ impl LaneGate {
         let mut m = self.map();
         let cap = m.values().map(|v| v.0).max().unwrap_or(1);
         let total: usize = m.values().map(|v| v.1).sum();
-        let Some(me) = m.get_mut(run) else { return true };
+        let Some(me) = m.get_mut(run) else {
+            return true;
+        };
         if me.1 == 0 || total < cap {
             me.1 += 1;
             true
@@ -169,7 +174,9 @@ impl Drop for LaneSeat {
 }
 
 /// The master's one gate.
-pub static GATE: LaneGate = LaneGate { runs: std::sync::Mutex::new(std::collections::BTreeMap::new()) };
+pub static GATE: LaneGate = LaneGate {
+    runs: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+};
 
 #[cfg(test)]
 #[path = "lanes_tests.rs"]

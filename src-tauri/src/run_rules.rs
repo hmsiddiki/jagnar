@@ -374,9 +374,7 @@ impl Policy {
             };
         }
         // Acting on the user's screen is never a plan run's own call: it is judged like any unlisted tool.
-        if READ_TOOLS.contains(&tool)
-            || (tool.starts_with("mcp__jagnar") && !screen_tool(tool))
-        {
+        if READ_TOOLS.contains(&tool) || (tool.starts_with("mcp__jagnar") && !screen_tool(tool)) {
             return Verdict::Allow;
         }
         Verdict::Unlisted

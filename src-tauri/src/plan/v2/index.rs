@@ -562,7 +562,9 @@ fn section_lines(
             .collect(),
         "lanes" if ix.ordered => steps
             .iter()
-            .filter(|s| !s.archived && !matches!(s.status, Status::Done | Status::Dropped | Status::Skipped))
+            .filter(|s| {
+                !s.archived && !matches!(s.status, Status::Done | Status::Dropped | Status::Skipped)
+            })
             .filter(|s| by_step.is_none_or(|b| b.id == s.id))
             .map(|s| {
                 let apart: Vec<String> = ix
@@ -785,7 +787,12 @@ pub fn files_slice(db: &Db, plan_id: i64, files: &[String]) -> Res<Vec<String>> 
     };
     let wanted: Vec<String> = files
         .iter()
-        .map(|f| f.trim().replace('\\', "/").trim_start_matches("./").to_string())
+        .map(|f| {
+            f.trim()
+                .replace('\\', "/")
+                .trim_start_matches("./")
+                .to_string()
+        })
         .filter(|f| !f.is_empty())
         .collect();
     let hit = |path: &str| {

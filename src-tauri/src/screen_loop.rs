@@ -594,7 +594,11 @@ pub fn describe_aimed(seen: &Seen, aimed: Option<&str>) -> (String, Vec<String>)
 
 /// A look whose parts from `read_from` on are text read from the pictures (screen_ocr.rs): they are listed under a
 /// heading of their own, each with its box in the picture as well as its middle.
-pub fn describe_read(seen: &Seen, aimed: Option<&str>, read_from: Option<usize>) -> (String, Vec<String>) {
+pub fn describe_read(
+    seen: &Seen,
+    aimed: Option<&str>,
+    read_from: Option<usize>,
+) -> (String, Vec<String>) {
     let mut t = String::new();
     let mut pictures = Vec::new();
     t.push_str(SYSTEM_NOTE);
@@ -1001,7 +1005,9 @@ pub fn do_for_agent(
     sign_ins: Vec<String>,
     also_stop: Box<dyn Fn() -> bool + Send + Sync>,
 ) -> String {
-    let end = run_alone(data, job, language, thinker, hands, None, sign_ins, also_stop);
+    let end = run_alone(
+        data, job, language, thinker, hands, None, sign_ins, also_stop,
+    );
     agent_text(&end)
 }
 
@@ -1012,9 +1018,9 @@ pub fn agent_text(end: &Value) -> String {
     let mut out = match end["state"].as_str().unwrap_or("") {
         "done" => format!("DONE: {say}"),
         "stopped" => format!("STOPPED: {say}"),
-        _ if !asking.is_empty() => format!(
-            "QUESTION (nothing was done after it; answer it in a new job): {asking}\n{say}"
-        ),
+        _ if !asking.is_empty() => {
+            format!("QUESTION (nothing was done after it; answer it in a new job): {asking}\n{say}")
+        }
         _ => format!("STUCK: {say}"),
     };
     let story: Vec<&str> = end["story"]
@@ -2497,16 +2503,19 @@ mod skill_runs {
                 .into(),
         ]);
         assert!(
-            text.starts_with("QUESTION (nothing was done after it; answer it in a new job): Send the list?"),
+            text.starts_with(
+                "QUESTION (nothing was done after it; answer it in a new job): Send the list?"
+            ),
             "{text}"
         );
         // MAX_STEPS stops a stuck job.
-        let text = run(
-            (0..MAX_STEPS + 5)
-                .map(|_| r#"{"say":"","act":{"act":"click","part":0}}"#.to_string())
-                .collect(),
+        let text = run((0..MAX_STEPS + 5)
+            .map(|_| r#"{"say":"","act":{"act":"click","part":0}}"#.to_string())
+            .collect());
+        assert!(
+            text.starts_with("STUCK: I stopped after 40 steps"),
+            "{text}"
         );
-        assert!(text.starts_with("STUCK: I stopped after 40 steps"), "{text}");
     }
 
     // One test: jobs are one at a time (a new one stops the one before), so they run in order here.

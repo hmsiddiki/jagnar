@@ -42,7 +42,10 @@ pub fn parse(target: &str) -> Pattern {
         };
     }
     let (head, cmd) = match t.split_once(" cmd ") {
-        Some((h, c)) => (h.trim(), Some(c.trim().to_string()).filter(|c| !c.is_empty())),
+        Some((h, c)) => (
+            h.trim(),
+            Some(c.trim().to_string()).filter(|c| !c.is_empty()),
+        ),
         None => (t, None),
     };
     let (name, port) = match head.rsplit_once(" port ") {
@@ -91,7 +94,10 @@ impl Pattern {
         let Some(name) = &self.name else { return false };
         base_name(name) == base_name(&i.name)
             && self.port.is_none_or(|p| i.ports.contains(&p))
-            && self.cmd.as_ref().is_none_or(|c| i.cmdline.contains(c.as_str()))
+            && self
+                .cmd
+                .as_ref()
+                .is_none_or(|c| i.cmdline.contains(c.as_str()))
     }
 
     /// Whether the words of a stop command (`php -S 127.0.0.1:8765`, `php.exe`, `$(lsof -t -i:8765)`) are what this

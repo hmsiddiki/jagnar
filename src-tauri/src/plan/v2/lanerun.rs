@@ -506,8 +506,10 @@ impl<'a> Runner<'a> {
                             }
                             continue;
                         }
-                        let subs: Vec<&Step> =
-                            all.iter().filter(|c| c.parent_id == Some(step.id)).collect();
+                        let subs: Vec<&Step> = all
+                            .iter()
+                            .filter(|c| c.parent_id == Some(step.id))
+                            .collect();
                         if waits_for_subs(&step, &all) {
                             continue;
                         }
@@ -542,9 +544,7 @@ impl<'a> Runner<'a> {
                             }
                             continue;
                         }
-                        if !subs.is_empty()
-                            && subs.iter().all(|c| finished(c) || c.status.gone())
-                        {
+                        if !subs.is_empty() && subs.iter().all(|c| finished(c) || c.status.gone()) {
                             // A parent whose sub-steps are done: its own checks decide, here (D2 waits for the lanes).
                             if self.parent_done(&step)? {
                                 started = true;
@@ -597,19 +597,20 @@ impl<'a> Runner<'a> {
                         s.spawn(move || {
                             let events = tx.clone();
                             // A lane that panics still tells the run it ended, so the run never waits for it forever.
-                            let worked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                lr.work(&step, &mut |e: &AgentEvent| {
-                                    let _ = events.send(Msg::Event(e.clone()));
-                                })
-                            }))
-                            .unwrap_or_else(|p| {
-                                let why = p
-                                    .downcast_ref::<String>()
-                                    .cloned()
-                                    .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
-                                    .unwrap_or_else(|| "a lane stopped on an error".into());
-                                Err(rusqlite::Error::ToSqlConversionFailure(why.into()))
-                            });
+                            let worked =
+                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    lr.work(&step, &mut |e: &AgentEvent| {
+                                        let _ = events.send(Msg::Event(e.clone()));
+                                    })
+                                }))
+                                .unwrap_or_else(|p| {
+                                    let why = p
+                                        .downcast_ref::<String>()
+                                        .cloned()
+                                        .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
+                                        .unwrap_or_else(|| "a lane stopped on an error".into());
+                                    Err(rusqlite::Error::ToSqlConversionFailure(why.into()))
+                                });
                             let _ = tx.send(Msg::Done {
                                 lane: free,
                                 step: Box::new(step),

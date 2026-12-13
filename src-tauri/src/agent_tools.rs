@@ -836,7 +836,20 @@ pub fn host_of_url(url: &str) -> Option<String> {
 /// `ssh host <<EOF`, `sudo sh <<EOF`) holds commands, so its text is kept and judged.
 pub fn without_heredocs(command: &str) -> String {
     const SHELLS: [&str; 14] = [
-        "sh", "bash", "zsh", "dash", "ksh", "fish", "ssh", "sudo", "su", "doas", "env", "xargs", "pwsh", "powershell",
+        "sh",
+        "bash",
+        "zsh",
+        "dash",
+        "ksh",
+        "fish",
+        "ssh",
+        "sudo",
+        "su",
+        "doas",
+        "env",
+        "xargs",
+        "pwsh",
+        "powershell",
     ];
     fn feeds_a_shell(before: &str) -> bool {
         let seg = before.rsplit(['|', ';', '&', '(']).next().unwrap_or("");

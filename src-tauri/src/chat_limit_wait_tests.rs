@@ -86,7 +86,9 @@ fn other_ends_and_later_messages_are_no_wait() {
     let ok = json!({"type": "result", "is_error": false, "result": "all done"}).to_string();
     assert!(ended_on_limit(&[user("hi"), ok], NOW).is_none());
     // The work talking about a limit is no limit.
-    let talk = json!({"type": "result", "is_error": false, "result": "You've hit your session limit"}).to_string();
+    let talk =
+        json!({"type": "result", "is_error": false, "result": "You've hit your session limit"})
+            .to_string();
     assert!(ended_on_limit(&[talk], NOW).is_none());
     // The owner wrote after it.
     assert!(ended_on_limit(&[limit_result(), user("go on myself")], NOW).is_none());
@@ -130,7 +132,14 @@ fn the_owner_cancelling_ends_the_wait() {
     assert!(!cancel(&hub, &db, "s1", "owner"));
     assert_eq!(run_due(&hub, &db, NOW + 48 * 3_600_000), 0);
     assert!(hub.writes.lock().unwrap().is_empty());
-    assert!(hub.shown.lock().unwrap().last().unwrap().contains("jagnar_limit_wait_end"));
+    assert!(
+        hub.shown
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .contains("jagnar_limit_wait_end")
+    );
 }
 
 #[test]

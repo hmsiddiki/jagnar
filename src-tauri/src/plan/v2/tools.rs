@@ -144,8 +144,12 @@ pub struct LoopDoer {
 impl ScreenDoer for LoopDoer {
     fn run(&self, browser: bool, job: &str) -> Result<String, String> {
         use crate::screen_loop as sl;
-        let data = self.master.clone().ok_or("No data folder for the screen loop.")?;
-        let voice = crate::voice::settings_of(&crate::settings::get_all(&self.db).unwrap_or_default());
+        let data = self
+            .master
+            .clone()
+            .ok_or("No data folder for the screen loop.")?;
+        let voice =
+            crate::voice::settings_of(&crate::settings::get_all(&self.db).unwrap_or_default());
         let choice = voice["screen_reader"].as_str().unwrap_or("");
         let args = if let Some(m) = choice.strip_prefix("local:") {
             json!({"via": "local", "model": m})
@@ -1529,7 +1533,9 @@ pub fn serve_from_args(args: &[String]) -> Result<(), String> {
     let master = Path::new(&db_file).parent().map(Path::to_path_buf);
     let mut tools = RunTools::new(db, &root, &run, step, &session)
         .map_err(|e| format!("step {step} is not in the database {db_file}: {e}"))?
-        .with_docs(Box::new(Docs { master: master.clone() }));
+        .with_docs(Box::new(Docs {
+            master: master.clone(),
+        }));
     tools.screen = Box::new(LoopDoer {
         db: tools.db.clone(),
         master,
@@ -1819,7 +1825,10 @@ mod tests {
             .unwrap()
             .id;
         // Another run's move is not this run's.
-        for (run, to) in [("run0", "http://127.0.0.1:41000"), ("run1", "http://127.0.0.1:41863")] {
+        for (run, to) in [
+            ("run0", "http://127.0.0.1:41000"),
+            ("run1", "http://127.0.0.1:41863"),
+        ] {
             db::timeline_add(
                 &st.db,
                 st.plan_id,
@@ -1833,7 +1842,10 @@ mod tests {
             .unwrap();
         }
         let (t, e) = call(&mut st.tools, "check_run", json!({"check_id": id}));
-        assert!(!e && t.contains("fetch http://127.0.0.1:41863/menu.html"), "{t}");
+        assert!(
+            !e && t.contains("fetch http://127.0.0.1:41863/menu.html"),
+            "{t}"
+        );
     }
 
     #[test]
@@ -1952,7 +1964,11 @@ mod tests {
     #[test]
     fn screen_and_browser_jobs_give_text_back_and_are_noted() {
         let mut st = setup();
-        let (t, e) = call(&mut st.tools, "browser_do", json!({"job": "read the title"}));
+        let (t, e) = call(
+            &mut st.tools,
+            "browser_do",
+            json!({"job": "read the title"}),
+        );
         assert!(!e && t == "DONE: browser did read the title", "{t}");
         let (t, e) = call(&mut st.tools, "screen_do", json!({"job": "open Notes"}));
         assert!(!e && t == "DONE: screen did open Notes", "{t}");

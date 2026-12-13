@@ -37,7 +37,13 @@ pub fn take() -> Vec<Metered> {
 }
 
 /// Stores metered turns under a step (None: the plan as a whole).
-pub fn store(db: &Db, plan_id: i64, run_id: &str, step_id: Option<i64>, rows: &[Metered]) -> Res<()> {
+pub fn store(
+    db: &Db,
+    plan_id: i64,
+    run_id: &str,
+    step_id: Option<i64>,
+    rows: &[Metered],
+) -> Res<()> {
     let c = db.conn();
     for r in rows {
         c.execute(

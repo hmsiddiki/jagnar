@@ -72,13 +72,18 @@ pub fn step(db: &Db, batch: usize) -> Result<bool, String> {
         .map(str::to_string)
         .ok_or("the database has no file")?;
     let rows: Vec<(i64, String)> = {
-        let read = rusqlite::Connection::open_with_flags(&file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(|e| e.to_string())?;
+        let read = rusqlite::Connection::open_with_flags(
+            &file,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .map_err(|e| e.to_string())?;
         let mut stmt = read.prepare(CANDIDATES).map_err(|e| e.to_string())?;
-        stmt.query_map(rusqlite::params![s.last, batch as i64], |r| Ok((r.get(0)?, r.get(1)?)))
-            .map_err(|e| e.to_string())?
-            .collect::<Result<_, _>>()
-            .map_err(|e| e.to_string())?
+        stmt.query_map(rusqlite::params![s.last, batch as i64], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?
     };
     let attachments = dir.join("attachments");
     let small: Vec<(i64, String, usize)> = rows
@@ -151,8 +156,13 @@ mod tests {
 
     fn lines(db: &Db) -> Vec<String> {
         let conn = db.conn();
-        let mut stmt = conn.prepare("SELECT line FROM session_events ORDER BY seq").unwrap();
-        stmt.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+        let mut stmt = conn
+            .prepare("SELECT line FROM session_events ORDER BY seq")
+            .unwrap();
+        stmt.query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
     }
 
     #[test]
@@ -181,7 +191,11 @@ mod tests {
             seq += 1;
             add_line(&db, seq, &picture(n));
             seq += 1;
-            add_line(&db, seq, &json!({"type": "assistant", "text": format!("plain {n}")}).to_string());
+            add_line(
+                &db,
+                seq,
+                &json!({"type": "assistant", "text": format!("plain {n}")}).to_string(),
+            );
         }
         let before: usize = lines(&db).iter().map(String::len).sum();
         // Not quiet, nothing done yet: no vacuum.
@@ -199,7 +213,9 @@ mod tests {
         assert!(after.iter().all(|l| !l.contains("base64")));
         assert_eq!(after.iter().filter(|l| l.contains("\"file\"")).count(), 3);
         assert!(after[1].contains("plain 0"));
-        let files = std::fs::read_dir(data.path().join("attachments")).unwrap().count();
+        let files = std::fs::read_dir(data.path().join("attachments"))
+            .unwrap()
+            .count();
         assert_eq!(files, 1, "the same picture is kept once");
         // Done: further steps do nothing; the vacuum waits for a quiet moment, then runs once.
         assert!(!step(&db, 2).unwrap());
@@ -270,7 +286,12 @@ mod tests {
                 most
             })
         };
-        println!("before: {} MB, {} lines, {} pictures", size(), before.0, before.1);
+        println!(
+            "before: {} MB, {} lines, {} pictures",
+            size(),
+            before.0,
+            before.1
+        );
         let start = std::time::Instant::now();
         let (mut batches, mut slowest) = (0, std::time::Duration::ZERO);
         loop {
@@ -295,10 +316,18 @@ mod tests {
         let t = std::time::Instant::now();
         assert!(vacuum_if_due(&db, true).unwrap());
         println!("vacuum: {:?}, now {} MB", t.elapsed(), size());
-        assert_eq!(count(&db), (before.0, before.1 - twice), "same lines, same pictures (less the copies)");
+        assert_eq!(
+            count(&db),
+            (before.0, before.1 - twice),
+            "same lines, same pictures (less the copies)"
+        );
         let bad: i64 = db
             .conn()
-            .query_row("SELECT COUNT(*) FROM session_events WHERE json_valid(line) = 0", [], |r| r.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM session_events WHERE json_valid(line) = 0",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(bad, 0);
     }

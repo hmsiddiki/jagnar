@@ -1117,7 +1117,14 @@ fn copy_run(w: &World) -> (PathBuf, crate::copy_first::CopyState) {
     std::fs::write(real.join(TASKLIST), "# Tasks\n\nold\n").unwrap();
     let id = format!("c{}", uuid::Uuid::new_v4().simple());
     let st = crate::copy_first::make(&real, &id, &[]).unwrap();
-    w.line("r1", None, "runner", "copy_first", "a copy", json!({"copy": id}));
+    w.line(
+        "r1",
+        None,
+        "runner",
+        "copy_first",
+        "a copy",
+        json!({"copy": id}),
+    );
     (real, st)
 }
 
@@ -1155,14 +1162,19 @@ fn a_copy_run_writes_its_followups_into_the_copy_and_the_project_stays_as_it_is(
     );
     assert!(r.tasklist.contains("in the run's copy"), "{}", r.tasklist);
     assert!(
-        w.events(RETRO_EVENT)[0].reason.contains("in the run's copy"),
+        w.events(RETRO_EVENT)[0]
+            .reason
+            .contains("in the run's copy"),
         "the timeline line says where it wrote"
     );
 
     // Apply brings the changed tasklist over.
     crate::copy_first::apply(&st.run_id).unwrap();
     let applied = std::fs::read_to_string(real.join(TASKLIST)).unwrap();
-    assert!(applied.contains("Saving an empty settings form does nothing"), "{applied}");
+    assert!(
+        applied.contains("Saving an empty settings form does nothing"),
+        "{applied}"
+    );
 }
 
 #[test]
@@ -1173,14 +1185,27 @@ fn a_copy_that_gained_the_tasklist_brings_the_new_file_over_with_apply() {
     std::fs::write(real.join("a.php"), "a\n").unwrap();
     let id = format!("c{}", uuid::Uuid::new_v4().simple());
     let st = crate::copy_first::make(&real, &id, &[]).unwrap();
-    w.line("r1", None, "runner", "copy_first", "a copy", json!({"copy": id}));
+    w.line(
+        "r1",
+        None,
+        "runner",
+        "copy_first",
+        "a copy",
+        json!({"copy": id}),
+    );
     crate::copy_first::finish(&id, false).unwrap();
     retro_in(&w, &real);
-    assert!(!real.join(TASKLIST).exists(), "the project has no tasklist yet");
+    assert!(
+        !real.join(TASKLIST).exists(),
+        "the project has no tasklist yet"
+    );
     assert!(Path::new(&st.copy).join(TASKLIST).is_file());
     crate::copy_first::apply(&id).unwrap();
     let text = std::fs::read_to_string(real.join(TASKLIST)).unwrap();
-    assert!(text.contains("Saving an empty settings form does nothing"), "{text}");
+    assert!(
+        text.contains("Saving an empty settings form does nothing"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -1188,7 +1213,10 @@ fn a_run_without_a_copy_or_with_its_copy_applied_writes_to_the_project() {
     let w = world();
     let r = retro_in(&w, w.root());
     let text = std::fs::read_to_string(w.tasklist()).unwrap();
-    assert!(text.contains("Saving an empty settings form does nothing"), "{text}");
+    assert!(
+        text.contains("Saving an empty settings form does nothing"),
+        "{text}"
+    );
     assert!(!r.tasklist.contains("copy"), "{}", r.tasklist);
 
     let w = world();
@@ -1196,5 +1224,8 @@ fn a_run_without_a_copy_or_with_its_copy_applied_writes_to_the_project() {
     crate::copy_first::finish(&st.run_id, true).unwrap();
     retro_in(&w, &real);
     let text = std::fs::read_to_string(real.join(TASKLIST)).unwrap();
-    assert!(text.contains("Saving an empty settings form does nothing"), "{text}");
+    assert!(
+        text.contains("Saving an empty settings form does nothing"),
+        "{text}"
+    );
 }

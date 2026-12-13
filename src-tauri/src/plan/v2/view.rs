@@ -129,7 +129,9 @@ fn render_step(db: &Db, s: &Step, out: &mut Vec<String>) -> db::Res<()> {
     }
     match s.status {
         Status::Waiting => {
-            let ready = db::owner_step(db, s.id)?.map(|o| o.ready).unwrap_or_default();
+            let ready = db::owner_step(db, s.id)?
+                .map(|o| o.ready)
+                .unwrap_or_default();
             out.push(if ready.trim().is_empty() {
                 format!("  - {WAITING_LINE}")
             } else {
@@ -428,10 +430,19 @@ mod tests {
         assert_eq!(steps[0].status, Status::Waiting);
         assert_eq!(steps[1].status, Status::Skipped);
         assert_eq!(steps[2].status, Status::Open);
-        assert!(steps[0].details.is_empty() && steps[1].details.is_empty(), "{steps:?}");
+        assert!(
+            steps[0].details.is_empty() && steps[1].details.is_empty(),
+            "{steps:?}"
+        );
         let o = db::owner_step(&db, steps[0].id).unwrap().unwrap();
-        assert_eq!((o.mode, o.ready.as_str()), (db::OwnerMode::LeaveOpen, "LIVE-TEST.md written"));
-        assert_eq!(db::owner_step(&db, steps[1].id).unwrap().unwrap().mode, db::OwnerMode::Skip);
+        assert_eq!(
+            (o.mode, o.ready.as_str()),
+            (db::OwnerMode::LeaveOpen, "LIVE-TEST.md written")
+        );
+        assert_eq!(
+            db::owner_step(&db, steps[1].id).unwrap().unwrap().mode,
+            db::OwnerMode::Skip
+        );
         // The older plan file's wording is the same state; written again it takes the neutral wording.
         assert_eq!(
             render(&db, p.id).unwrap(),

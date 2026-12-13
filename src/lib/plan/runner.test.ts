@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { CLAUDE_CODE } from "$lib/agents/providers";
-import { FREE_MODEL, costRatio, freeSavings, keptLanes, keptRange, paidPerStep, runTotals, parseRanges } from "./runner";
+import {
+  FREE_MODEL,
+  costRatio,
+  freeSavings,
+  keptLanes,
+  keptRange,
+  paidPerStep,
+  runTotals,
+  parseRanges,
+} from "./runner";
 
 describe("runTotals", () => {
   it("adds up cost and tokens per model", () => {

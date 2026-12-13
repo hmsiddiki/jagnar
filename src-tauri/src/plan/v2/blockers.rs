@@ -587,7 +587,11 @@ pub fn question(b: &Blocker, step: &Step) -> String {
 
 /// The breadths a reply asked for that add something to the blocker's own grant, each once.
 fn broader(detail: &Value, names: &[String]) -> Vec<super::procgrant::Breadth> {
-    let own = (text(detail, "target_kind"), text(detail, "target"), text(detail, "action"));
+    let own = (
+        text(detail, "target_kind"),
+        text(detail, "target"),
+        text(detail, "action"),
+    );
     super::procgrant::breadths(names)
         .into_iter()
         .filter(|b| {
@@ -1048,7 +1052,9 @@ pub fn parse_meaning(answer: &str) -> Option<Meaning> {
         quote: text(&v, "scope_quote"),
         breadth: match &v["breadth"] {
             Value::Array(a) => super::procgrant::breadths(
-                &a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect::<Vec<_>>(),
+                &a.iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect::<Vec<_>>(),
             )
             .iter()
             .map(|b| b.id().to_string())
@@ -1423,7 +1429,16 @@ pub fn choose_with(
     remember: &str,
     owner_words: &str,
 ) -> Result<Reply, String> {
-    choose_broad(db, inbox, blocker_id, index, value, run_id, (remember, owner_words), &[])
+    choose_broad(
+        db,
+        inbox,
+        blocker_id,
+        index,
+        value,
+        run_id,
+        (remember, owner_words),
+        &[],
+    )
 }
 
 /// As `choose_with`, with how much further than the thing asked a grant reply reaches (`breadth`, names of
@@ -2005,7 +2020,11 @@ fn apply_with(
                 grant_words(&b.detail)
             ));
             // What the owner's words reach beyond the thing asked (a class the confirm card listed).
-            for w in rem.breadth.iter().filter_map(|n| super::procgrant::Breadth::parse(n)) {
+            for w in rem
+                .breadth
+                .iter()
+                .filter_map(|n| super::procgrant::Breadth::parse(n))
+            {
                 let (kind, target, action) = w.grant();
                 let g = db::grant_remember(
                     db,
@@ -2018,7 +2037,11 @@ fn apply_with(
                         granted_by: "owner",
                         why: &b.need,
                     },
-                    if *act == Act::GrantProject { "project" } else { "" },
+                    if *act == Act::GrantProject {
+                        "project"
+                    } else {
+                        ""
+                    },
                     false,
                     &rem.words,
                 )?;

@@ -1153,11 +1153,20 @@ mod tests {
     fn picture(w: u32, h: u32, jpeg: bool) -> Value {
         use base64::Engine;
         let img = image::RgbImage::from_fn(w, h, |x, y| {
-            image::Rgb([(x * 7 % 256) as u8, (y * 3 % 256) as u8, ((x + y) % 256) as u8])
+            image::Rgb([
+                (x * 7 % 256) as u8,
+                (y * 3 % 256) as u8,
+                ((x + y) % 256) as u8,
+            ])
         });
         let mut out = Vec::new();
-        let fmt = if jpeg { image::ImageFormat::Jpeg } else { image::ImageFormat::Png };
-        img.write_to(&mut std::io::Cursor::new(&mut out), fmt).unwrap();
+        let fmt = if jpeg {
+            image::ImageFormat::Jpeg
+        } else {
+            image::ImageFormat::Png
+        };
+        img.write_to(&mut std::io::Cursor::new(&mut out), fmt)
+            .unwrap();
         let media = if jpeg { "image/jpeg" } else { "image/png" };
         serde_json::json!({"type": "image", "source": {"type": "base64", "media_type": media,
             "data": base64::engine::general_purpose::STANDARD.encode(out)}})
@@ -1175,7 +1184,9 @@ mod tests {
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(block["source"]["data"].as_str().unwrap())
             .unwrap();
-        image::load_from_memory(&bytes).map(|i| (i.width(), i.height())).unwrap()
+        image::load_from_memory(&bytes)
+            .map(|i| (i.width(), i.height()))
+            .unwrap()
     }
 
     #[test]
@@ -1185,8 +1196,14 @@ mod tests {
         assert_eq!(stats.shrunk, 2);
         assert_eq!(stats.pixels_saved, 2 * (2400 * 1500 - 1200 * 750));
         assert_eq!(size_of(&v["messages"][0]["content"][1]), (1200, 750));
-        assert_eq!(size_of(&v["messages"][2]["content"][0]["content"][0]), (1200, 750));
-        assert_eq!(v["messages"][0]["content"][1]["source"]["media_type"], "image/png");
+        assert_eq!(
+            size_of(&v["messages"][2]["content"][0]["content"][0]),
+            (1200, 750)
+        );
+        assert_eq!(
+            v["messages"][0]["content"][1]["source"]["media_type"],
+            "image/png"
+        );
     }
 
     #[test]

@@ -481,7 +481,10 @@ pub fn apply(run_id: &str) -> Result<String, String> {
         let owner_changed = base.as_ref().is_some_and(|b| *b != now);
         if c.kind == "deleted" {
             if owner_changed && now.is_some() {
-                kept_both.push(format!("{} (the run deleted it; your changed file stays)", c.path));
+                kept_both.push(format!(
+                    "{} (the run deleted it; your changed file stays)",
+                    c.path
+                ));
             } else if to.is_file() {
                 std::fs::remove_file(&to).map_err(|e| format!("{}: {e}", c.path))?;
                 n += 1;
@@ -503,9 +506,11 @@ pub fn apply(run_id: &str) -> Result<String, String> {
                 Some(m) => bytes = m.into_bytes(),
                 None => {
                     let side = format!("{}.jagnar-copy", c.path);
-                    std::fs::write(real.join(&side), &bytes)
-                        .map_err(|e| format!("{side}: {e}"))?;
-                    kept_both.push(format!("{} (your version stays; the run's is in {side})", c.path));
+                    std::fs::write(real.join(&side), &bytes).map_err(|e| format!("{side}: {e}"))?;
+                    kept_both.push(format!(
+                        "{} (your version stays; the run's is in {side})",
+                        c.path
+                    ));
                     continue;
                 }
             }

@@ -129,7 +129,11 @@ fn decode(b64: &str) -> Result<Vec<u8>, String> {
 }
 
 /// Runs the engine on a thread of its own and waits at most `limit` (a slow reader is left to finish alone).
-fn read_in_time(engine: &Arc<dyn Engine>, png: Vec<u8>, limit: Duration) -> Result<Vec<Line>, String> {
+fn read_in_time(
+    engine: &Arc<dyn Engine>,
+    png: Vec<u8>,
+    limit: Duration,
+) -> Result<Vec<Line>, String> {
     let (tx, rx) = std::sync::mpsc::channel();
     let engine = engine.clone();
     std::thread::Builder::new()
@@ -170,7 +174,10 @@ fn part_of(seen: &Seen, s: &Screen, l: &Line) -> Element {
         .iter()
         .filter(|w| !w.minimized)
         .find(|w| {
-            cx >= w.rect.x && cy >= w.rect.y && cx < w.rect.x + w.rect.width && cy < w.rect.y + w.rect.height
+            cx >= w.rect.x
+                && cy >= w.rect.y
+                && cx < w.rect.x + w.rect.width
+                && cy < w.rect.y + w.rect.height
         })
         .map(|w| w.id)
         .unwrap_or(0);
@@ -201,7 +208,10 @@ pub fn carry(old: &[Element], full: &Rect, sent: Option<&Rect>) -> Vec<Element> 
 }
 
 fn words(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+    s.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
 }
 
 /// Whether a read line only repeats a part already given: their boxes overlap and the words match the part's name or
@@ -229,7 +239,9 @@ pub fn merge(seen: &mut Seen, read: Vec<Element>) -> Option<usize> {
     let first = seen.elements.len();
     let kept: Vec<Element> = read
         .into_iter()
-        .filter(|l| !l.name.trim().is_empty() && !seen.elements[..first].iter().any(|p| repeats(p, l)))
+        .filter(|l| {
+            !l.name.trim().is_empty() && !seen.elements[..first].iter().any(|p| repeats(p, l))
+        })
         .take(MAX_READ)
         .collect();
     if kept.is_empty() {
@@ -255,7 +267,9 @@ impl Tesseract {
             .stderr(std::process::Stdio::null())
             .status()
             .is_ok_and(|s| s.success());
-        ok.then(|| Self { program: "tesseract".into() })
+        ok.then(|| Self {
+            program: "tesseract".into(),
+        })
     }
 }
 
@@ -342,7 +356,13 @@ pub fn parse_tsv(tsv: &str) -> Vec<Line> {
                 l.text.push(' ');
                 l.text.push_str(text);
             }
-            None => lines.push((key, Line { text: text.to_string(), rect: r })),
+            None => lines.push((
+                key,
+                Line {
+                    text: text.to_string(),
+                    rect: r,
+                },
+            )),
         }
     }
     lines.into_iter().map(|(_, l)| l).collect()
@@ -389,7 +409,8 @@ mod vision {
         const ENCODING: Encoding = Encoding::Struct("CGSize", &[f64::ENCODING, f64::ENCODING]);
     }
     unsafe impl Encode for CgRect {
-        const ENCODING: Encoding = Encoding::Struct("CGRect", &[CgPoint::ENCODING, CgSize::ENCODING]);
+        const ENCODING: Encoding =
+            Encoding::Struct("CGRect", &[CgPoint::ENCODING, CgSize::ENCODING]);
     }
 
     /// VNRequestTextRecognitionLevelAccurate.
@@ -412,9 +433,10 @@ mod vision {
     }
 
     unsafe fn recognize(png: &[u8], w: f64, h: f64) -> Result<Vec<Line>, String> {
-        let (Some(handler_class), Some(request_class)) =
-            (AnyClass::get(c"VNImageRequestHandler"), AnyClass::get(c"VNRecognizeTextRequest"))
-        else {
+        let (Some(handler_class), Some(request_class)) = (
+            AnyClass::get(c"VNImageRequestHandler"),
+            AnyClass::get(c"VNRecognizeTextRequest"),
+        ) else {
             return Err("this macOS has no text reading (Vision)".into());
         };
         let data = NSData::with_bytes(png);
@@ -433,14 +455,16 @@ mod vision {
         if !ok.as_bool() {
             return Err("Vision could not read the picture".into());
         }
-        let results: Option<Retained<NSArray<AnyObject>>> = unsafe { msg_send![&*request, results] };
+        let results: Option<Retained<NSArray<AnyObject>>> =
+            unsafe { msg_send![&*request, results] };
         let mut out = Vec::new();
         let Some(results) = results else {
             return Ok(out);
         };
         for i in 0..results.count() {
             let obs = results.objectAtIndex(i);
-            let top: Option<Retained<NSArray<AnyObject>>> = unsafe { msg_send![&*obs, topCandidates: 1usize] };
+            let top: Option<Retained<NSArray<AnyObject>>> =
+                unsafe { msg_send![&*obs, topCandidates: 1usize] };
             let Some(top) = top.filter(|t| t.count() > 0) else {
                 continue;
             };
@@ -556,11 +580,19 @@ mod tests {
     }
 
     fn rect(x: i32, y: i32, width: i32, height: i32) -> Rect {
-        Rect { x, y, width, height }
+        Rect {
+            x,
+            y,
+            width,
+            height,
+        }
     }
 
     fn line(text: &str, r: Rect) -> Line {
-        Line { text: text.into(), rect: r }
+        Line {
+            text: text.into(),
+            rect: r,
+        }
     }
 
     fn part(role: &str, name: &str, value: &str, r: Rect) -> Element {
@@ -630,7 +662,11 @@ mod tests {
         assert!(note.is_none());
         assert_eq!(read.len(), 4);
         let first = merge(&mut s, read.into_iter().map(|(_, e)| e).collect());
-        assert_eq!(first, Some(2), "read parts come after the accessibility parts");
+        assert_eq!(
+            first,
+            Some(2),
+            "read parts come after the accessibility parts"
+        );
         assert_eq!(s.elements.len(), 4);
         assert_eq!(s.elements[0].name, "Sign in");
         assert_eq!(s.elements[1].name, "Search");
@@ -675,7 +711,10 @@ mod tests {
         );
         let t = Instant::now();
         let (read, note) = r.read(&seen("aGVsbG8="));
-        assert!(t.elapsed() < Duration::from_millis(300), "the look does not wait for it");
+        assert!(
+            t.elapsed() < Duration::from_millis(300),
+            "the look does not wait for it"
+        );
         assert!(read.is_empty());
         assert!(note.unwrap().contains("could not be read this time"));
     }
@@ -690,7 +729,10 @@ mod tests {
             scale: 2.0,
             png: String::new(),
         };
-        assert_eq!(to_screen(&crop, &rect(100, 40, 200, 30)), rect(550, 320, 100, 15));
+        assert_eq!(
+            to_screen(&crop, &rect(100, 40, 200, 30)),
+            rect(550, 320, 100, 15)
+        );
         // A screen left of the main one (negative places), pictured at a quarter.
         let left = Screen {
             index: 2,
@@ -699,7 +741,10 @@ mod tests {
             scale: 0.25,
             png: String::new(),
         };
-        assert_eq!(to_screen(&left, &rect(10, 20, 30, 5)), rect(-1880, 80, 120, 20));
+        assert_eq!(
+            to_screen(&left, &rect(10, 20, 30, 5)),
+            rect(-1880, 80, 120, 20)
+        );
     }
 
     #[test]
@@ -710,24 +755,38 @@ mod tests {
             part("text", "other screen", "", rect(2500, 100, 50, 10)),
         ];
         let screen = rect(0, 0, 2000, 1000);
-        let same: Vec<String> = carry(&old, &screen, None).into_iter().map(|e| e.name).collect();
+        let same: Vec<String> = carry(&old, &screen, None)
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
         assert_eq!(same, ["top", "middle"]);
         let changed = rect(400, 400, 300, 300);
-        let kept: Vec<String> =
-            carry(&old, &screen, Some(&changed)).into_iter().map(|e| e.name).collect();
+        let kept: Vec<String> = carry(&old, &screen, Some(&changed))
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
         assert_eq!(kept, ["top"], "the changed box is read again");
     }
 
     #[test]
     fn a_look_lists_read_text_with_its_box_in_the_picture() {
         let mut s = seen("aGVsbG8=");
-        let first = merge(&mut s, vec![part("text", "Total: 42 items", "", rect(800, 500, 300, 40))]);
+        let first = merge(
+            &mut s,
+            vec![part("text", "Total: 42 items", "", rect(800, 500, 300, 40))],
+        );
         let (t, pics) = crate::screen_loop::describe_read(&s, None, first);
         assert_eq!(pics.len(), 1);
         let head = t.find("Text read from the pictures").expect("heading");
-        assert!(t.find("1: edit \"Search\"").unwrap() < head, "accessibility parts first");
+        assert!(
+            t.find("1: edit \"Search\"").unwrap() < head,
+            "accessibility parts first"
+        );
         // Middle 950,520 and box 800,500 300x40 on the screen, at half size in the picture.
-        assert!(t.contains("2: text \"Total: 42 items\" @ 0:475,260 box 400,250 150x20"), "{t}");
+        assert!(
+            t.contains("2: text \"Total: 42 items\" @ 0:475,260 box 400,250 150x20"),
+            "{t}"
+        );
         let (plain, _) = crate::screen_loop::describe_read(&s, None, None);
         assert!(!plain.contains("Text read from"));
     }
@@ -774,7 +833,10 @@ mod tests {
         let lines = engine.read(&png).expect("read");
         let took = t.elapsed();
         for l in &lines {
-            println!("{:?} @ {},{} {}x{}", l.text, l.rect.x, l.rect.y, l.rect.width, l.rect.height);
+            println!(
+                "{:?} @ {},{} {}x{}",
+                l.text, l.rect.x, l.rect.y, l.rect.width, l.rect.height
+            );
         }
         println!("{} lines in {:?}", lines.len(), took);
         assert!(!lines.is_empty());

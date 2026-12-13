@@ -1361,9 +1361,9 @@ pub fn supersede(db: &Db, id: i64, run_id: Option<&str>, said: &str) -> Res<()> 
 /// `sync`. Answers the closed changes' ids.
 pub fn close_stale_lessons(db: &Db, plan_id: i64, run_id: Option<&str>) -> Res<Vec<i64>> {
     let mut closed = Vec::new();
-    let left_to_run = db::steps(db, plan_id)?
-        .iter()
-        .any(|s| !(matches!(s.status, Status::Done | Status::Dropped | Status::Skipped) || s.archived));
+    let left_to_run = db::steps(db, plan_id)?.iter().any(|s| {
+        !(matches!(s.status, Status::Done | Status::Dropped | Status::Skipped) || s.archived)
+    });
     if left_to_run {
         return Ok(closed);
     }

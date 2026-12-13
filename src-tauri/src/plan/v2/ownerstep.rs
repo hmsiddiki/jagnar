@@ -58,10 +58,7 @@ pub fn apply(db: &Db, plan_id: i64, number: &str, act: Act, path: &Path) -> Resu
         ));
     }
     let (to, said) = match (act, step.status) {
-        (
-            Act::Again,
-            Status::SetAside | Status::Dropped | Status::Waiting | Status::Skipped,
-        ) => (
+        (Act::Again, Status::SetAside | Status::Dropped | Status::Waiting | Status::Skipped) => (
             Status::Open,
             format!("You let step {number} try again: the next run works on it."),
         ),
@@ -294,19 +291,30 @@ mod tests {
     #[test]
     fn the_owner_marks_a_waiting_step_done_and_the_file_follows_the_row() {
         let (_d, db, plan, path) = world();
-        let id = db::steps(&db, plan).unwrap().into_iter().find(|s| s.number == "2").unwrap().id;
+        let id = db::steps(&db, plan)
+            .unwrap()
+            .into_iter()
+            .find(|s| s.number == "2")
+            .unwrap()
+            .id;
         db::owner_step_set(&db, id, db::OwnerMode::LeaveOpen).unwrap();
         db::owner_step_ready(&db, id, "LIVE-TEST.md written").unwrap();
         db::step_set_status(&db, id, Status::Waiting).unwrap();
         super::super::view::write(&db, plan, &path, None).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains("  - Waiting: owner (LIVE-TEST.md written)"), "{text}");
+        assert!(
+            text.contains("  - Waiting: owner (LIVE-TEST.md written)"),
+            "{text}"
+        );
         let screen = super::super::screen::screen(&db, plan).unwrap();
         assert_eq!(screen.for_owner, vec!["2".to_string()]);
         let said = apply(&db, plan, "2", Act::Done, &path).unwrap();
         assert!(said.contains("did step 2 yourself"), "{said}");
         assert_eq!(status(&db, plan, "2"), Status::Done);
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains("- [x] **2. Settings page**") && !text.contains("Waiting: owner"), "{text}");
+        assert!(
+            text.contains("- [x] **2. Settings page**") && !text.contains("Waiting: owner"),
+            "{text}"
+        );
     }
 }

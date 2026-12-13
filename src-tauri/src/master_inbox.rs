@@ -76,7 +76,14 @@ impl Master {
                     .as_deref()
                     .and_then(|k| crate::plan::v2::ownerstep::alert_answer(k, &answer))
                 {
-                    return self.answer_owner_step(item_key.as_deref().unwrap_or(""), plan_id, step_id, act, &answer, &by);
+                    return self.answer_owner_step(
+                        item_key.as_deref().unwrap_or(""),
+                        plan_id,
+                        step_id,
+                        act,
+                        &answer,
+                        &by,
+                    );
                 }
                 if super::v2_answer::v2_card_key(item_key.as_deref()) {
                     return Err(super::v2_answer::V2_CARD_REFUSED.into());

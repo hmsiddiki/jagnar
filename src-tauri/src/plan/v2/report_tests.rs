@@ -900,7 +900,15 @@ fn claim_run(w: &World, check_ok: bool, status: Status) -> Report {
         }),
     );
     db::run_end(&w.db, "r1", "finished").unwrap();
-    assemble(&w.db, w.plan, "r1", files(&[("src/db/schema.sql", "modified")]), None, no_github()).unwrap()
+    assemble(
+        &w.db,
+        w.plan,
+        "r1",
+        files(&[("src/db/schema.sql", "modified")]),
+        None,
+        no_github(),
+    )
+    .unwrap()
 }
 
 #[test]
@@ -910,8 +918,19 @@ fn no_proof_claims_of_a_done_step_with_green_checks_are_folded_and_do_not_raise_
     assert!(r.not_verified.is_empty(), "{:?}", r.not_verified);
     assert_eq!(r.unchecked_extra.len(), 1);
     assert!(r.unchecked_extra[0].text.contains("five lines"));
-    assert!(!r.risk.reasons.iter().any(|x| x.contains("not proved")), "{:?}", r.risk);
-    assert!(!r.risk.reasons.iter().any(|x| x.contains("not everything is proved")), "{:?}", r.risk);
+    assert!(
+        !r.risk.reasons.iter().any(|x| x.contains("not proved")),
+        "{:?}",
+        r.risk
+    );
+    assert!(
+        !r.risk
+            .reasons
+            .iter()
+            .any(|x| x.contains("not everything is proved")),
+        "{:?}",
+        r.risk
+    );
     assert_eq!(r.risk.level, "medium");
 }
 
@@ -962,7 +981,15 @@ fn person_run(w: &World, status: Status, claim: &str) -> Report {
         }),
     );
     db::run_end(&w.db, "r1", "finished").unwrap();
-    assemble(&w.db, w.plan, "r1", files(&[("src/invoice.py", "modified")]), None, no_github()).unwrap()
+    assemble(
+        &w.db,
+        w.plan,
+        "r1",
+        files(&[("src/invoice.py", "modified")]),
+        None,
+        no_github(),
+    )
+    .unwrap()
 }
 
 const OWNER_CLAIM: &str = "The owner's earlier answers fixed the sign as \"Tk\", placed before the number (only a person can judge it; no proof the runner can run)";
@@ -973,13 +1000,21 @@ fn a_claim_restating_an_owner_answer_is_settled_and_does_not_raise_risk() {
     let r = person_run(&w, Status::Done, OWNER_CLAIM);
     assert!(r.not_verified.is_empty(), "{:?}", r.not_verified);
     assert!(r.unchecked_extra.is_empty(), "{:?}", r.unchecked_extra);
-    assert!(!r.risk.reasons.iter().any(|x| x.contains("not proved")), "{:?}", r.risk);
+    assert!(
+        !r.risk.reasons.iter().any(|x| x.contains("not proved")),
+        "{:?}",
+        r.risk
+    );
 }
 
 #[test]
 fn another_only_a_person_claim_of_a_green_done_step_is_folded_and_a_not_done_step_keeps_it() {
     let w = world();
-    let r = person_run(&w, Status::Done, "the text reads well (only a person can judge it; no proof the runner can run)");
+    let r = person_run(
+        &w,
+        Status::Done,
+        "the text reads well (only a person can judge it; no proof the runner can run)",
+    );
     assert!(r.not_verified.is_empty());
     assert_eq!(r.unchecked_extra.len(), 1);
     let w = world();
@@ -991,9 +1026,23 @@ fn person_check_run(w: &World, status: Status) -> Report {
     let s = step(w, "2", "Board");
     db::run_start(&w.db, w.plan, "r1").unwrap();
     db::step_set_status(&w.db, s.id, status).unwrap();
-    let c = db::check_add(&w.db, w.plan, Some(s.id), "command", &json!({"command": "npm test"})).unwrap();
+    let c = db::check_add(
+        &w.db,
+        w.plan,
+        Some(s.id),
+        "command",
+        &json!({"command": "npm test"}),
+    )
+    .unwrap();
     db::check_set_result(&w.db, c.id, true, "").unwrap();
-    db::check_add(&w.db, w.plan, Some(s.id), "words", &json!({"text": "the page shows the note"})).unwrap();
+    db::check_add(
+        &w.db,
+        w.plan,
+        Some(s.id),
+        "words",
+        &json!({"text": "the page shows the note"}),
+    )
+    .unwrap();
     line(
         w,
         "r1",
@@ -1007,7 +1056,15 @@ fn person_check_run(w: &World, status: Status) -> Report {
         }),
     );
     db::run_end(&w.db, "r1", "finished").unwrap();
-    assemble(&w.db, w.plan, "r1", files(&[("server.js", "modified")]), None, no_github()).unwrap()
+    assemble(
+        &w.db,
+        w.plan,
+        "r1",
+        files(&[("server.js", "modified")]),
+        None,
+        no_github(),
+    )
+    .unwrap()
 }
 
 /// Bank b10 live run: "Waiting: 1 waiting for you, 8 not proved" with every runnable check green, because a step with
@@ -1018,7 +1075,11 @@ fn no_proof_claims_of_a_settled_step_with_a_person_check_are_extras() {
     for status in [Status::Done, Status::Waiting] {
         let w = world();
         let r = person_check_run(&w, status);
-        assert!(r.not_verified.is_empty(), "{status:?}: {:?}", r.not_verified);
+        assert!(
+            r.not_verified.is_empty(),
+            "{status:?}: {:?}",
+            r.not_verified
+        );
         assert_eq!(r.unchecked_extra.len(), 1, "{status:?}");
     }
     let w = world();
@@ -1043,7 +1104,18 @@ fn the_one_line_of_proofless_claims_reads_as_each_claim_while_the_run_works() {
         "step 2: 2 claims came without a proof",
         json!({"claims": [{"claim": "a works"}, {"claim": "b works"}]}),
     );
-    let r = assemble(&w.db, w.plan, "r1", files(&[("server.js", "modified")]), None, no_github()).unwrap();
+    let r = assemble(
+        &w.db,
+        w.plan,
+        "r1",
+        files(&[("server.js", "modified")]),
+        None,
+        no_github(),
+    )
+    .unwrap();
     let texts: Vec<&str> = r.not_verified.iter().map(|i| i.text.as_str()).collect();
-    assert_eq!(texts, vec!["a works (no proof given)", "b works (no proof given)"]);
+    assert_eq!(
+        texts,
+        vec!["a works (no proof given)", "b works (no proof given)"]
+    );
 }

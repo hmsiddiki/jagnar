@@ -419,10 +419,7 @@ pub(super) fn waits_for_subs(step: &Step, all: &[Step]) -> bool {
         .iter()
         .filter(|c| c.parent_id == Some(step.id))
         .collect();
-    if !subs
-        .iter()
-        .any(|c| !finished(c) && !c.status.gone())
-    {
+    if !subs.iter().any(|c| !finished(c) && !c.status.gone()) {
         return false;
     }
     let mut reach: Vec<&str> = vec![step.number.as_str()];
@@ -450,14 +447,10 @@ fn unmet(step: &Step, all: &[Step]) -> Option<String> {
         match all.iter().find(|s| s.number == *n) {
             None => return Some(format!("needs step {n}, which is not in this plan")),
             Some(s) if s.status == Status::Waiting && !finished(s) => {
-                return Some(format!(
-                    "needs step {n}, which waits for the owner"
-                ));
+                return Some(format!("needs step {n}, which waits for the owner"));
             }
             Some(s) if s.status == Status::Skipped && !finished(s) => {
-                return Some(format!(
-                    "needs step {n}, which the owner does"
-                ));
+                return Some(format!("needs step {n}, which the owner does"));
             }
             Some(s) if !finished(s) => {
                 return Some(format!("needs step {n}, which is not done yet"));
@@ -784,9 +777,7 @@ impl<'a> Runner<'a> {
                     continue;
                 }
                 if !subs.is_empty()
-                    && subs
-                        .iter()
-                        .all(|c| finished(c) || c.status.gone())
+                    && subs.iter().all(|c| finished(c) || c.status.gone())
                     && self.parent_done(&step)?
                 {
                     moved = true;
@@ -861,7 +852,9 @@ impl<'a> Runner<'a> {
         let mut left_out: Vec<String> = Vec::new();
         for s in &all {
             if s.status == Status::Waiting && self.cfg.covers(s, &all) {
-                self.report.waiting.push((s.number.clone(), self.waiting_words(s)?));
+                self.report
+                    .waiting
+                    .push((s.number.clone(), self.waiting_words(s)?));
                 continue;
             }
             if finished(s) || s.status.parked() {
@@ -892,9 +885,7 @@ impl<'a> Runner<'a> {
         let status = match &ended {
             Some((status, _)) => *status,
             None if self.report.waiting.is_empty()
-                && all
-                    .iter()
-                    .all(|s| finished(s) || s.status.gone()) =>
+                && all.iter().all(|s| finished(s) || s.status.gone()) =>
             {
                 "finished"
             }
@@ -1756,7 +1747,11 @@ impl<'a> Runner<'a> {
             .or_else(|| v.left_open.clone())
             .or_else(|| v.evidence.first().cloned())
             .unwrap_or_else(|| format!("the prep for step {} is done", step.number));
-        let line = raw.lines().next().unwrap_or_default().replace(['(', ')'], "");
+        let line = raw
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .replace(['(', ')'], "");
         let line = line.trim();
         let cut: String = line.chars().take(160).collect();
         if cut.is_empty() {
@@ -1768,7 +1763,9 @@ impl<'a> Runner<'a> {
 
     /// The words for a step that waits for the owner: what is ready for the owner.
     fn waiting_words(&self, step: &Step) -> Res<String> {
-        let ready = db::owner_step(&self.db, step.id)?.map(|o| o.ready).unwrap_or_default();
+        let ready = db::owner_step(&self.db, step.id)?
+            .map(|o| o.ready)
+            .unwrap_or_default();
         Ok(if ready.trim().is_empty() {
             "waits for you: the step is yours to do".to_string()
         } else {
@@ -1984,7 +1981,11 @@ impl<'a> Runner<'a> {
         let urls: Vec<String> = db::checks(&self.db, self.plan_id, step.map(|s| s.id))?
             .iter()
             .flat_map(|c| match c.kind.as_str() {
-                "url" | "page" => c.spec["url"].as_str().map(str::to_string).into_iter().collect(),
+                "url" | "page" => c.spec["url"]
+                    .as_str()
+                    .map(str::to_string)
+                    .into_iter()
+                    .collect(),
                 "command" | "tests" => copysite::urls_in(c.spec["command"].as_str().unwrap_or("")),
                 _ => Vec::new(),
             })

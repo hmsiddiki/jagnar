@@ -259,7 +259,9 @@ pub struct Answer {
 fn open_steps(db: &Db, plan_id: i64) -> Res<Vec<Step>> {
     Ok(db::steps(db, plan_id)?
         .into_iter()
-        .filter(|s| !s.archived && !matches!(s.status, Status::Done | Status::Dropped | Status::Skipped))
+        .filter(|s| {
+            !s.archived && !matches!(s.status, Status::Done | Status::Dropped | Status::Skipped)
+        })
         .collect())
 }
 
@@ -1100,7 +1102,9 @@ fn proposals(t: &mut Taking, raw: &Value) -> Result<(), String> {
         // An owner step's options each carry what they mean for the run (leave_open / skip / do_it, else empty): the
         // signed choice is read from this, never from the words.
         let owner_step = q["owner_step"].as_bool().unwrap_or(false)
-            || q["owner_step"].as_str().is_some_and(|v| v.eq_ignore_ascii_case("true"));
+            || q["owner_step"]
+                .as_str()
+                .is_some_and(|v| v.eq_ignore_ascii_case("true"));
         let modes: Vec<String> = (0..options.len())
             .map(|n| {
                 list(q, "modes")
@@ -1919,7 +1923,9 @@ fn owner_mode_of(i: &Item, a: &Option<&Answer>) -> Option<db::OwnerMode> {
     let said = chosen_answer(a)?.to_lowercase();
     let options: Vec<String> = list(&i.body, "options");
     let modes: Vec<String> = list(&i.body, "modes");
-    let at = options.iter().position(|o| o.trim().to_lowercase() == said)?;
+    let at = options
+        .iter()
+        .position(|o| o.trim().to_lowercase() == said)?;
     modes.get(at).and_then(|m| db::OwnerMode::parse(m))
 }
 
@@ -2156,7 +2162,8 @@ pub fn sign_scoped(
                         checks.push(format!("check {}: {}", old.id, i.words));
                     }
                     None => {
-                        let c = db::check_add(db, plan_id, i.step_id, kind, &i.body["spec"]).map_err(e)?;
+                        let c = db::check_add(db, plan_id, i.step_id, kind, &i.body["spec"])
+                            .map_err(e)?;
                         checks.push(format!("check {}: {}", c.id, i.words));
                     }
                 }

@@ -654,7 +654,12 @@ fn i_did_it_on_a_step_alert_marks_the_step_done_and_takes_the_alert_away() {
     let w = world();
     let key = owner_alert(&w, "1");
     let it = item(&w, &key).unwrap();
-    let r = call(&w, "inbox_answer", json!({"id": it.id, "answer": {"choice": "done"}, "by": "phone"})).unwrap();
+    let r = call(
+        &w,
+        "inbox_answer",
+        json!({"id": it.id, "answer": {"choice": "done"}, "by": "phone"}),
+    )
+    .unwrap();
     assert_eq!(r["status"], "answered", "{r}");
     assert_eq!(step(&w, "1").status, v2db::Status::Done);
     assert!(item(&w, &key).is_none(), "the alert went");
@@ -667,7 +672,12 @@ fn i_did_it_on_a_step_alert_marks_the_step_done_and_takes_the_alert_away() {
 fn let_the_run_do_it_on_a_step_alert_opens_the_step_again() {
     let w = world();
     let key = owner_alert(&w, "1");
-    let r = call(&w, "inbox_answer", json!({"key": key, "answer": {"choice": "again"}})).unwrap();
+    let r = call(
+        &w,
+        "inbox_answer",
+        json!({"key": key, "answer": {"choice": "again"}}),
+    )
+    .unwrap();
     assert_eq!(r["status"], "answered", "{r}");
     assert_eq!(step(&w, "1").status, v2db::Status::Open);
     assert!(item(&w, &key).is_none());
@@ -677,7 +687,12 @@ fn let_the_run_do_it_on_a_step_alert_opens_the_step_again() {
 fn the_plan_view_button_on_a_waiting_step_takes_its_alert_away_too() {
     let w = world();
     let key = owner_alert(&w, "2");
-    call(&w, "plan_run_v2_step", json!({"projectId": w.pid, "file": "PLAN.md", "number": "2", "act": "done"})).unwrap();
+    call(
+        &w,
+        "plan_run_v2_step",
+        json!({"projectId": w.pid, "file": "PLAN.md", "number": "2", "act": "done"}),
+    )
+    .unwrap();
     assert_eq!(step(&w, "2").status, v2db::Status::Done);
     assert!(item(&w, &key).is_none());
 }

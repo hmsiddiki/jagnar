@@ -1232,7 +1232,11 @@ mod rename_tests {
         std::fs::create_dir_all(p.join("src")).unwrap();
         std::fs::create_dir_all(p.join("target/debug")).unwrap();
         std::fs::write(p.join("src/main.rs"), "fn main() {}\n").unwrap();
-        std::fs::write(p.join("target/CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55\n").unwrap();
+        std::fs::write(
+            p.join("target/CACHEDIR.TAG"),
+            "Signature: 8a477f597d28d172789f06886806bc55\n",
+        )
+        .unwrap();
         std::fs::write(p.join("target/debug/app.d"), "x\n").unwrap();
         let (files, _) = list_files(p).unwrap();
         assert_eq!(files, ["src/main.rs"]);

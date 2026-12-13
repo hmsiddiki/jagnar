@@ -401,7 +401,11 @@ fn runs_of_different_projects_go_on_together_and_each_one_hears_only_its_own_vie
     assert_eq!(now, vec!["proj-a".to_string(), "proj-b".to_string()]);
     // The same project twice stays refused, and says why.
     let again = runs.start_run("proj-a", ha.clone(), |_| Err("not run".into()));
-    assert!(again.unwrap_err().contains("plan run is going on in this project"));
+    assert!(
+        again
+            .unwrap_err()
+            .contains("plan run is going on in this project")
+    );
     // The first one finishes while the second still waits.
     go_a.send(()).unwrap();
     wait_idle(&runs, "proj-a");
@@ -416,6 +420,9 @@ fn runs_of_different_projects_go_on_together_and_each_one_hears_only_its_own_vie
     for (key, h) in [("proj-a", &ha), ("proj-b", &hb)] {
         let views = h.views.lock().unwrap();
         assert!(views.len() >= 3, "{key} heard its own run");
-        assert!(views.iter().all(|v| v.project_id == key), "{key} heard only its own views");
+        assert!(
+            views.iter().all(|v| v.project_id == key),
+            "{key} heard only its own views"
+        );
     }
 }

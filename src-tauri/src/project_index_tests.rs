@@ -43,12 +43,17 @@ fn builds_the_whole_project_then_reads_only_changed_files() {
     let first = update(&db, dir.path(), "").unwrap();
     assert_eq!((first.total, first.read), (2, 2));
     let map = get(&db, dir.path(), "", "code_map", "").unwrap();
-    assert!(map.contains("src/a.rs") && map.contains("fn alpha:1") && map.contains("struct Gamma:1"));
+    assert!(
+        map.contains("src/a.rs") && map.contains("fn alpha:1") && map.contains("struct Gamma:1")
+    );
     // Nothing changed: nothing is read.
     let again = update(&db, dir.path(), "").unwrap();
     assert_eq!((again.read, again.dropped), (0, 0));
     // One file changed, one added, one gone: only those are touched.
-    bump(&dir.path().join("src/a.rs"), "pub fn alpha() {}\npub fn delta() {}\n");
+    bump(
+        &dir.path().join("src/a.rs"),
+        "pub fn alpha() {}\npub fn delta() {}\n",
+    );
     std::fs::write(dir.path().join("src/c.rs"), "pub fn eps() {}\n").unwrap();
     std::fs::remove_file(dir.path().join("src/b.rs")).unwrap();
     let s = update(&db, dir.path(), "").unwrap();
@@ -76,7 +81,11 @@ fn writes_a_read_only_copy_under_the_db_dir() {
     // An update rewrites it.
     bump(&dir.path().join("src/a.rs"), "pub fn zeta() {}\n");
     update(&db, dir.path(), "").unwrap();
-    assert!(std::fs::read_to_string(&file).unwrap().contains("fn zeta:1"));
+    assert!(
+        std::fs::read_to_string(&file)
+            .unwrap()
+            .contains("fn zeta:1")
+    );
 }
 
 #[test]
@@ -86,7 +95,13 @@ fn chats_get_the_tool_only_with_the_setting_on() {
     let names = |db: &Db| -> Vec<String> {
         use crate::mcp::Tools;
         let server = crate::mcp::Server::new(dir.path()).with_memory(db.clone(), "p1");
-        server.list().as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect()
+        server
+            .list()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect()
     };
     assert!(!names(&db).contains(&"index_get".to_string()));
     on(&db);

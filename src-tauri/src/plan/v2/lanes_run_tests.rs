@@ -6,8 +6,8 @@ use super::*;
 use crate::plan::runner::fake::{AgentCall, AgentReply, FakeEnv};
 use crate::plan::v2::db::{NewStep, Status};
 use crate::plan::v2::tools::RunTools;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -96,8 +96,16 @@ fn add_step(w: &World, number: &str, needs: &[&str], file: &str, want: &str) -> 
 
 /// The step a step session works on, from its title ("Step 2: ...").
 fn step_of(db: &Db, plan: i64, call: &AgentCall) -> Option<Step> {
-    let n = call.title?.strip_prefix("Step ")?.split(':').next()?.to_string();
-    db::steps(db, plan).unwrap().into_iter().find(|s| s.number == n)
+    let n = call
+        .title?
+        .strip_prefix("Step ")?
+        .split(':')
+        .next()?
+        .to_string();
+    db::steps(db, plan)
+        .unwrap()
+        .into_iter()
+        .find(|s| s.number == n)
 }
 
 fn ready(db: &Db, root: &Path, step: &Step, call: &AgentCall) {
@@ -141,7 +149,15 @@ fn run_with(w: &World, tune: impl FnOnce(&mut RunConfig)) -> RunReport {
         "test-model",
     );
     tune(&mut cfg);
-    run_plan(&w.db, w.plan, cfg, &w.env, &Controls::default(), &mut |_| {}).unwrap()
+    run_plan(
+        &w.db,
+        w.plan,
+        cfg,
+        &w.env,
+        &Controls::default(),
+        &mut |_| {},
+    )
+    .unwrap()
 }
 
 fn events(w: &World, name: &str) -> Vec<db::Event> {
@@ -173,7 +189,13 @@ fn two_independent_steps_run_together_each_in_its_own_lane() {
     let met = Arc::new(Mutex::new(Vec::<(String, bool)>::new()));
     // The lane order as the plan index shows it while the steps are open (a done step leaves the section).
     let shown = Arc::new(Mutex::new(String::new()));
-    let (a, m, db, sh, plan) = (arrived.clone(), met.clone(), w.db.clone(), shown.clone(), w.plan);
+    let (a, m, db, sh, plan) = (
+        arrived.clone(),
+        met.clone(),
+        w.db.clone(),
+        shown.clone(),
+        w.plan,
+    );
     agent(
         &w,
         move |step, call, root| {
@@ -210,10 +232,15 @@ fn two_independent_steps_run_together_each_in_its_own_lane() {
     assert_eq!(events(&w, LANES_EVENT).len(), 1);
     // The judge's lane order is in the plan index: both may run beside any other step.
     let order = shown.lock().unwrap().clone();
-    assert!(order.contains("- step 1: may run beside any other open step"), "{order}");
+    assert!(
+        order.contains("- step 1: may run beside any other open step"),
+        "{order}"
+    );
     // Each step's own file is in its index entry (the other lane's may be too: both wrote at the same time
     // without the lock, so either can have written it).
-    let ix = crate::plan::v2::index::load(&w.db, w.plan).unwrap().unwrap();
+    let ix = crate::plan::v2::index::load(&w.db, w.plan)
+        .unwrap()
+        .unwrap();
     assert!(ix.learned[&s1.id].contains(&"1.txt".to_string()));
     assert!(ix.learned[&s2.id].contains(&"2.txt".to_string()));
     let mut done = report.done.clone();
@@ -253,7 +280,10 @@ fn a_step_with_needs_waits_for_the_step_it_needs() {
     assert!(pos(LANE_STARTED_EVENT, s2.id) > pos("step_done", s1));
     assert_eq!(events(&w, "step_skipped").len(), 1);
     let order = shown.lock().unwrap().clone();
-    assert!(order.contains("- step 2: not beside step 1 (needs step 1)"), "{order}");
+    assert!(
+        order.contains("- step 2: not beside step 1 (needs step 1)"),
+        "{order}"
+    );
 }
 
 #[test]
@@ -311,7 +341,11 @@ fn a_file_two_lanes_write_is_held_by_the_lock_and_the_clash_is_on_the_timeline()
     assert_eq!(clash[0].step_id, Some(s2.id));
     assert_eq!(clash[0].data["other_step"], json!(s1.id));
     assert_eq!(clash[0].data["by_lock"], json!(true));
-    assert!(clash[0].reason.contains("shared.txt"), "{}", clash[0].reason);
+    assert!(
+        clash[0].reason.contains("shared.txt"),
+        "{}",
+        clash[0].reason
+    );
     assert!(
         crate::plan::v2::locks::held(&w.db, RUN).unwrap().is_empty(),
         "every file is given back"
@@ -410,7 +444,11 @@ fn three_lanes_keep_to_the_range_and_stop_at_the_budget() {
 
     assert_eq!(report.status, "stopped", "{report:?}");
     assert_eq!(report.budget_reached, Some(1.0));
-    assert!(report.message.contains("budget of $1.00"), "{}", report.message);
+    assert!(
+        report.message.contains("budget of $1.00"),
+        "{}",
+        report.message
+    );
     let started: Vec<i64> = events(&w, LANE_STARTED_EVENT)
         .iter()
         .map(|e| e.step_id.unwrap())
@@ -422,7 +460,11 @@ fn three_lanes_keep_to_the_range_and_stop_at_the_budget() {
     }
     let budget = events(&w, "budget_reached");
     assert_eq!(budget.len(), 1);
-    let told = w.env.inbox_by_key(&crate::plan::v2::run::budget_key(w.plan)).unwrap().expect("the owner hears it");
+    let told = w
+        .env
+        .inbox_by_key(&crate::plan::v2::run::budget_key(w.plan))
+        .unwrap()
+        .expect("the owner hears it");
     assert_eq!(told.kind_of, "problem");
     assert_eq!(budget[0].step_id, Some(steps[3].id));
     for s in &steps[3..] {
@@ -501,7 +543,13 @@ fn owner_words_in_a_lane_run_reach_the_named_lane_and_the_rest_the_judge() {
     add_step(&w, "2", &[], "2.txt", "done");
     let controls = Arc::new(Controls::default());
     let heard = Arc::new(Mutex::new(Vec::<String>::new()));
-    let (h, c, db, root, plan) = (heard.clone(), controls.clone(), w.db.clone(), w.root.clone(), w.plan);
+    let (h, c, db, root, plan) = (
+        heard.clone(),
+        controls.clone(),
+        w.db.clone(),
+        w.root.clone(),
+        w.plan,
+    );
     let said = Arc::new(AtomicBool::new(false));
     w.env.set_agent(move |call| {
         if call.prompt.contains("name the file two") {
@@ -564,7 +612,10 @@ fn owner_words_in_a_lane_run_reach_the_named_lane_and_the_rest_the_judge() {
             .collect::<Vec<_>>()
     };
     assert_eq!(owner("keep it short").len(), 1, "{log:?}");
-    assert!(owner("name the file two").iter().all(|s| *s == Some(s2)), "{log:?}");
+    assert!(
+        owner("name the file two").iter().all(|s| *s == Some(s2)),
+        "{log:?}"
+    );
 }
 
 #[test]
@@ -573,36 +624,62 @@ fn a_step_keeps_only_its_own_files_and_clashes_are_told_apart() {
     let sh = LaneShared::default();
     let (a, b) = (LaneCtx { n: 1, step: 10 }, LaneCtx { n: 2, step: 20 });
     let none = BTreeSet::new();
-    let set = |p: &[&str]| p.iter().map(|s| s.to_string()).collect::<BTreeSet<String>>();
-    let ch = |p: &[(&str, u64)]| p.iter().map(|(s, h)| (s.to_string(), *h)).collect::<Vec<_>>();
+    let set = |p: &[&str]| {
+        p.iter()
+            .map(|s| s.to_string())
+            .collect::<BTreeSet<String>>()
+    };
+    let ch = |p: &[(&str, u64)]| {
+        p.iter()
+            .map(|(s, h)| (s.to_string(), *h))
+            .collect::<Vec<_>>()
+    };
     // Lane 1 writes a.rs with an edit tool (the lock) while lane 2 is in a turn and writes b.rs by a command.
     sh.turn_begin(1);
     sh.turn_begin(2);
-    assert!(sh.turn_end(a, &ch(&[("a.rs", 5), ("b.rs", 7)]), &set(&["a.rs"]), &none).is_empty());
-    assert!(sh.turn_end(b, &ch(&[("a.rs", 5), ("b.rs", 7)]), &none, &none).is_empty());
+    assert!(
+        sh.turn_end(a, &ch(&[("a.rs", 5), ("b.rs", 7)]), &set(&["a.rs"]), &none)
+            .is_empty()
+    );
+    assert!(
+        sh.turn_end(b, &ch(&[("a.rs", 5), ("b.rs", 7)]), &none, &none)
+            .is_empty()
+    );
     // D3: a.rs went through lane 1's lock, so it is only step 10's; b.rs was written while both were in a turn.
     assert_eq!(sh.own(10), set(&["a.rs", "b.rs"]));
     assert_eq!(sh.own(20), set(&["b.rs"]));
     // A file another lane holds at the lock is never this lane's.
     sh.turn_begin(2);
-    assert!(sh.turn_end(b, &ch(&[("c.rs", 1)]), &none, &set(&["c.rs"])).is_empty());
+    assert!(
+        sh.turn_end(b, &ch(&[("c.rs", 1)]), &none, &set(&["c.rs"]))
+            .is_empty()
+    );
     assert!(!sh.own(20).contains("c.rs"));
     // Lane 2 alone changes a.rs again (no other lane in a turn): a clash with step 10, found at the turn end.
     sh.turn_begin(2);
     let c = sh.turn_end(b, &ch(&[("a.rs", 6)]), &none, &none);
     assert_eq!(c.len(), 1);
-    assert_eq!((c[0].other_step, c[0].other_lane, c[0].by_lock), (10, 1, false));
+    assert_eq!(
+        (c[0].other_step, c[0].other_lane, c[0].by_lock),
+        (10, 1, false)
+    );
     // Once step 10 is done, its files changed again are no clash.
     sh.step_done(10);
     sh.turn_begin(2);
-    assert!(sh.turn_end(b, &ch(&[("a.rs", 8)]), &set(&["a.rs"]), &none).is_empty());
+    assert!(
+        sh.turn_end(b, &ch(&[("a.rs", 8)]), &set(&["a.rs"]), &none)
+            .is_empty()
+    );
     // A whole-project check waits for the lanes' turns (D2).
     sh.turn_begin(1);
     let ran = std::sync::atomic::AtomicBool::new(false);
     std::thread::scope(|s| {
         s.spawn(|| sh.check(|| ran.store(true, Ordering::SeqCst)));
         std::thread::sleep(Duration::from_millis(100));
-        assert!(!ran.load(Ordering::SeqCst), "the check waits for lane 1's turn");
+        assert!(
+            !ran.load(Ordering::SeqCst),
+            "the check waits for lane 1's turn"
+        );
         sh.turn_end(a, &[], &none, &none);
     });
     assert!(ran.load(Ordering::SeqCst));

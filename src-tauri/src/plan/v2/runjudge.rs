@@ -329,7 +329,8 @@ fn use_of(json: &str) -> db::TurnUse {
 }
 
 fn use_json(u: &db::TurnUse) -> String {
-    json!({"i": u.input_tokens, "o": u.output_tokens, "c": u.cache_read_tokens, "s": u.seconds}).to_string()
+    json!({"i": u.input_tokens, "o": u.output_tokens, "c": u.cache_read_tokens, "s": u.seconds})
+        .to_string()
 }
 
 /// What a turn used: the session's totals less what the record held before (the whole when the session is new).
@@ -1635,7 +1636,11 @@ impl Judge<'_> {
 
     /// One turn of the judge's session (resumed when it has one), read-only; the session is let go afterwards and
     /// resumed by its id next time. Answers the session id, the text and the session's cost so far.
-    fn turn(&self, rec: &Record, prompt: &str) -> Result<(String, String, f64, db::TurnUse), String> {
+    fn turn(
+        &self,
+        rec: &Record,
+        prompt: &str,
+    ) -> Result<(String, String, f64, db::TurnUse), String> {
         let (agent, agent_model) = self.setup.route(&self.model);
         let plan = db::plan_get(self.db, self.plan_id)
             .map(|p| p.file)
@@ -1773,7 +1778,9 @@ fn decisions_and_cases(db: &Db, plan_id: i64) -> Res<String> {
     out.push_str("\nOpen cases (steps not done yet):\n");
     let open: Vec<String> = steps
         .iter()
-        .filter(|s| !s.archived && !matches!(s.status, Status::Done | Status::Dropped | Status::Skipped))
+        .filter(|s| {
+            !s.archived && !matches!(s.status, Status::Done | Status::Dropped | Status::Skipped)
+        })
         .map(|s| format!("- {}. {} [{}]", s.number, s.title, s.status.as_str()))
         .collect();
     if open.is_empty() {
@@ -1810,7 +1817,9 @@ pub fn order_lanes(
         .unwrap_or_default();
     let open: Vec<&Step> = steps
         .iter()
-        .filter(|s| !s.archived && !matches!(s.status, Status::Done | Status::Dropped | Status::Skipped))
+        .filter(|s| {
+            !s.archived && !matches!(s.status, Status::Done | Status::Dropped | Status::Skipped)
+        })
         .collect();
     let mut apart: std::collections::BTreeMap<i64, Vec<super::index::Apart>> = Default::default();
     for a in &open {

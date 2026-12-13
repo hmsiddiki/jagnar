@@ -1290,9 +1290,17 @@ fn a_page_check_reads_with_the_test_browser_the_machine_gives() {
 fn one_judged(claim: &str, found: Found) -> Judged {
     Judged {
         claim: claim.into(),
-        proof: if found == Found::Proved { "check 1".into() } else { "none".into() },
+        proof: if found == Found::Proved {
+            "check 1".into()
+        } else {
+            "none".into()
+        },
         found,
-        detail: if found == Found::Proved { "check 1 passed".into() } else { String::new() },
+        detail: if found == Found::Proved {
+            "check 1 passed".into()
+        } else {
+            String::new()
+        },
         about: About::Result,
         checkable: Some(true),
     }
@@ -1306,9 +1314,18 @@ fn one_judged(claim: &str, found: Found) -> Judged {
 fn claims_with_no_proof_are_one_quiet_line_per_step() {
     let w = world();
     let s = add_step(&w);
-    let list = |c: &str| Listed { claim: c.into(), checkable: Some(true), given: None, about: About::Result };
+    let list = |c: &str| Listed {
+        claim: c.into(),
+        checkable: Some(true),
+        given: None,
+        about: About::Result,
+    };
     let listing = Listing {
-        claims: vec![list("1.txt says done"), list("GET /health answers ok"), list("the port defaults to 4310")],
+        claims: vec![
+            list("1.txt says done"),
+            list("GET /health answers ok"),
+            list("the port defaults to 4310"),
+        ],
         by: "small".into(),
         compared: true,
         cost: 0.0,
@@ -1323,15 +1340,39 @@ fn claims_with_no_proof_are_one_quiet_line_per_step() {
     assert_eq!(events(&w, PROVED_EVENT).len(), 1);
     let quiet = events(&w, NO_PROOF_EVENT);
     assert_eq!(quiet.len(), 1);
-    assert!(quiet[0].reason.starts_with("step 1: 2 claims came without a proof"), "{}", quiet[0].reason);
-    assert!(quiet[0].reason.contains(HOLDS_NOTHING), "{}", quiet[0].reason);
-    assert!(!quiet[0].reason.contains("give one the runner"), "{}", quiet[0].reason);
+    assert!(
+        quiet[0]
+            .reason
+            .starts_with("step 1: 2 claims came without a proof"),
+        "{}",
+        quiet[0].reason
+    );
+    assert!(
+        quiet[0].reason.contains(HOLDS_NOTHING),
+        "{}",
+        quiet[0].reason
+    );
+    assert!(
+        !quiet[0].reason.contains("give one the runner"),
+        "{}",
+        quiet[0].reason
+    );
     let back = earlier(&w.db, RUN, s.id).unwrap();
-    let no_proof: Vec<&str> = back.iter().filter(|e| e.found == "no_proof").map(|e| e.claim.as_str()).collect();
-    assert_eq!(no_proof, vec!["GET /health answers ok", "the port defaults to 4310"]);
+    let no_proof: Vec<&str> = back
+        .iter()
+        .filter(|e| e.found == "no_proof")
+        .map(|e| e.claim.as_str())
+        .collect();
+    assert_eq!(
+        no_proof,
+        vec!["GET /health answers ok", "the port defaults to 4310"]
+    );
     assert!(back.iter().all(|e| e.about == Some(About::Result)));
     // The step's evidence (the plan file's "Checked by the runner" line) has one line for them too.
     let lines = evidence(&all);
     assert_eq!(lines.len(), 2, "{lines:?}");
-    assert!(lines[1].starts_with("2 claims came without a proof"), "{lines:?}");
+    assert!(
+        lines[1].starts_with("2 claims came without a proof"),
+        "{lines:?}"
+    );
 }

@@ -1431,14 +1431,7 @@ fn menu_step_checked(w: &World, kind: &str, spec: serde_json::Value) -> Arc<Mute
         },
     )
     .unwrap();
-    db::check_add(
-        &w.db,
-        w.plan,
-        Some(s.id),
-        kind,
-        &spec,
-    )
-    .unwrap();
+    db::check_add(&w.db, w.plan, Some(s.id), kind, &spec).unwrap();
     let packet = Arc::new(Mutex::new(String::new()));
     let kept = packet.clone();
     agent(w, move |_, _, root, t| {
@@ -1576,7 +1569,10 @@ fn f49_a_copy_runs_command_check_that_fetches_the_owners_server_goes_to_the_copy
     assert_ne!(to, format!("http://127.0.0.1:{port}"));
     assert!(all.iter().any(|e| e.event == "step_done"), "{all:?}");
     assert!(
-        packet.lock().unwrap().contains(&format!("served from the copy at {to}/")),
+        packet
+            .lock()
+            .unwrap()
+            .contains(&format!("served from the copy at {to}/")),
         "the step is told the copy's address"
     );
     assert!(
@@ -1902,7 +1898,11 @@ fn lettered_run(w: &World) {
     let report = run(w);
     assert_eq!(report.status, "finished");
     assert_eq!(report.done, vec!["1", "2", "3", "3a", "3b", "4"]);
-    assert_eq!(step_requests(w).len(), 6, "every step got its own agent session");
+    assert_eq!(
+        step_requests(w).len(),
+        6,
+        "every step got its own agent session"
+    );
 }
 
 /// Adds the six steps of LETTERED to the world; `nested` hangs 3a and 3b under 3 (what an old import made).
@@ -1924,7 +1924,11 @@ fn lettered_steps(w: &World, nested: bool) {
                 title: format!("Test step {n}"),
                 goal: format!("write {n}.txt"),
                 needs: needs.iter().map(|x| x.to_string()).collect(),
-                parent_id: if nested && n.starts_with("3") && n != "3" { three } else { None },
+                parent_id: if nested && n.starts_with("3") && n != "3" {
+                    three
+                } else {
+                    None
+                },
                 ..Default::default()
             },
         )
@@ -1947,7 +1951,12 @@ fn lettered_steps(w: &World, nested: bool) {
 fn v2_lettered_steps_of_an_imported_file_are_worked_in_plan_order_without_a_deadlock() {
     let w = world();
     let p = crate::plan::v2::import::import_v1(&w.db, "proj", "OTHER.md", LETTERED, None).unwrap();
-    assert!(db::steps(&w.db, p.id).unwrap().iter().all(|s| s.parent_id.is_none()));
+    assert!(
+        db::steps(&w.db, p.id)
+            .unwrap()
+            .iter()
+            .all(|s| s.parent_id.is_none())
+    );
     // Run the imported plan itself: a world whose plan is the imported one.
     let w2 = World { plan: p.id, ..w };
     lettered_run(&w2);

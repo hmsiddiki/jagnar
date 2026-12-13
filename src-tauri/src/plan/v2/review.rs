@@ -146,7 +146,12 @@ pub struct Since {
 impl Work {
     /// Narrows the diff to the files that changed since the last review of the step. Answers false (the work stays
     /// whole, a full review) when there is nothing to compare, nothing changed or every file changed.
-    pub fn narrow(&mut self, changes: &[Changed], memo: &Memo, hide: &dyn Fn(&str) -> String) -> bool {
+    pub fn narrow(
+        &mut self,
+        changes: &[Changed],
+        memo: &Memo,
+        hide: &dyn Fn(&str) -> String,
+    ) -> bool {
         if memo.diffs.is_empty() {
             return false;
         }

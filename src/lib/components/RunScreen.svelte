@@ -270,7 +270,9 @@
       <div class="lane">
         <div class="lane-head">Lane {c.lane}</div>
         <p class="row">
-          {doingLine(c.doing)}{#if c.doing.since}<span class="hint"> · at work for {since(c.doing.since, now)}</span>{/if}
+          {doingLine(c.doing)}{#if c.doing.since}<span class="hint">
+              · at work for {since(c.doing.since, now)}</span
+            >{/if}
         </p>
         {#if c.doing.piece}<p class="row hint">{c.doing.piece}</p>{/if}
         {#if c.lines.length}
