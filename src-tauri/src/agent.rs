@@ -2486,13 +2486,14 @@ impl Agents {
             }
             // Jagnar introduces itself (24g): what it is and its plan format, so "make a plan" needs no search.
             if let Some(brief) = crate::brief::for_session(lean) {
-                // With "Project index for chats" on, a chat is also told to read index slices, not whole files.
-                let note = (index_tools && crate::project_index::enabled(db))
-                    .then(|| format!("{brief}\n\n{}", crate::project_index::START_NOTE));
-                cmd.arg("--append-system-prompt").arg(crate::brief::as_arg(
-                    note.as_deref().unwrap_or(brief),
-                    &program,
-                ));
+                // A chat is told how to keep its context small (helpers for wide searches, long output to a file), and
+                // with "Project index for chats" on, also to read index slices, not whole files.
+                let mut note = format!("{brief}\n\n{}", crate::brief::KEEP_SMALL);
+                if index_tools && crate::project_index::enabled(db) {
+                    note = format!("{note}\n\n{}", crate::project_index::START_NOTE);
+                }
+                cmd.arg("--append-system-prompt")
+                    .arg(crate::brief::as_arg(&note, &program));
             }
             // O3 part 2: with Settings, Agents, Built-in compression on "All models", the session goes through Jagnar's
             // compression proxy to where it would have gone (the address set for it, else the one in Claude Code's own

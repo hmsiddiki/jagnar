@@ -29,6 +29,18 @@ a session re-reads its whole conversation on every tool call, so long steps cost
 working, with its tests in the same step. \
 Write the plan; do not start doing the steps unless the user asks. Do not read Jagnar's source to learn this.";
 
+/// How a chat keeps its own context small (told to chat sessions after the brief). Every tool call re-reads the whole
+/// conversation, so tool output costs again on every later call: measured 2026-12-14, about 90% of the tokens were
+/// these re-reads, with chats at 110-180k against a 25k start. Wide searches go to a helper that answers in a few
+/// lines, long build output to a file read for its errors; small lookups stay (a helper starts fresh, so it costs
+/// more than one search).
+pub const KEEP_SMALL: &str = "\
+Keep this chat small: every tool call re-reads the whole conversation, so whatever a tool prints is paid for again \
+on every later call. For a wide search across many files or folders, give it to a helper agent on a small model when \
+your tools offer one, and ask it for a short answer with paths and line numbers. For a build or test run that may \
+print a lot, send its output to a file and read only the errors and the summary. Keep small lookups here: a helper \
+starts fresh and costs more than one search or one short read.";
+
 /// The brief, or nothing for lean sessions (plan steps get their own exact instructions).
 pub fn for_session(lean: bool) -> Option<&'static str> {
     (!lean).then_some(BRIEF)
@@ -77,5 +89,22 @@ mod tests {
             BRIEF
         );
         assert_eq!(for_session(false), Some(BRIEF));
+    }
+
+    #[test]
+    fn the_keep_small_rule_is_short_and_names_the_helper_and_the_output_file() {
+        assert!(KEEP_SMALL.len() < 700, "{}", KEEP_SMALL.len());
+        assert!(
+            !KEEP_SMALL.contains('"'),
+            "a .cmd wrapper's command line must carry it"
+        );
+        for part in [
+            "helper agent",
+            "small model",
+            "to a file",
+            "Keep small lookups here",
+        ] {
+            assert!(KEEP_SMALL.contains(part), "{part}");
+        }
     }
 }
