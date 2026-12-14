@@ -147,6 +147,48 @@ class Ask extends ChatItem {
   final bool byJob;
 }
 
+/// One of an agent's questions: its words, a short header, its options (label, what it means) and whether more than
+/// one may be picked.
+class AskedQuestion {
+  const AskedQuestion(this.question, this.header, this.options, this.multi);
+  final String question;
+  final String header;
+  final List<(String, String)> options;
+  final bool multi;
+}
+
+/// The agent asks the owner questions (AskUserQuestion): answered with words, never with a bare Allow.
+/// [answers] holds what was answered (question → answer); [done] null: not answered yet, false: turned down.
+class Question extends ChatItem {
+  const Question(this.requestId, this.questions, {this.done, this.answers = const {}});
+  final String requestId;
+  final List<AskedQuestion> questions;
+  final bool? done;
+  final Map<String, String> answers;
+}
+
+/// A picture the agent opened (a Read of an image), kept by the master and shown in the chat.
+class Picture extends ChatItem {
+  const Picture(this.name, this.file);
+  final String name;
+  final String file;
+}
+
+const askQuestionTool = 'AskUserQuestion';
+
+List<AskedQuestion> askedQuestions(Object? input) {
+  final qs = input is Map ? input['questions'] : null;
+  if (qs is! List) return const [];
+  return [
+    for (final q in qs)
+      if (q is Map && '${q['question'] ?? ''}'.trim().isNotEmpty)
+        AskedQuestion('${q['question']}', '${q['header'] ?? ''}', [
+          for (final o in (q['options'] is List ? q['options'] as List : const []))
+            if (o is Map && '${o['label'] ?? ''}'.isNotEmpty) ('${o['label']}', '${o['description'] ?? ''}'),
+        ], q['multiSelect'] == true),
+  ];
+}
+
 /// The screen tool a chat acts with: its asked acts can be allowed for the rest of the job.
 const screenActTool = 'mcp__jagnar__screen_act';
 
@@ -272,6 +314,19 @@ class ChatReader {
         if (content is! List) return false;
         var changed = false;
         for (final c in content) {
+          // Pictures the agent opened, kept as files by the master: shown in the chat, on the phone too.
+          if (c is Map && c['type'] == 'tool_result' && c['content'] is List) {
+            final id = c['tool_use_id'];
+            final i = items.lastIndexWhere((t) => t is ToolUse && t.id == id);
+            final name = i >= 0 ? (items[i] as ToolUse).detail.split(RegExp(r'[\\/]')).last : '';
+            for (final b in c['content'] as List) {
+              final file = b is Map && b['type'] == 'image' ? '${b['file'] ?? ''}' : '';
+              if (RegExp(r'^[0-9a-f]+\.(png|jpg|gif|webp)$').hasMatch(file)) {
+                items.add(Picture(name.isEmpty ? file : name, file));
+                changed = true;
+              }
+            }
+          }
           if (c is Map && c['type'] == 'tool_result' && c['is_error'] == true) {
             final id = c['tool_use_id'];
             final i = items.lastIndexWhere((t) => t is ToolUse && t.id == id);
@@ -286,6 +341,11 @@ class ChatReader {
       case 'control_request':
         final r = v['request'];
         if (r is! Map || r['subtype'] != 'can_use_tool') return false;
+        final asked = r['tool_name'] == askQuestionTool ? askedQuestions(r['input']) : const <AskedQuestion>[];
+        if (asked.isNotEmpty) {
+          items.add(Question('${v['request_id'] ?? ''}', asked));
+          return true;
+        }
         items.add(
           Ask(
             '${v['request_id'] ?? ''}',
@@ -296,6 +356,21 @@ class ChatReader {
         );
       case 'jagnar_permission':
         final rid = v['request_id'];
+        final q = items.lastIndexWhere((t) => t is Question && t.requestId == rid);
+        if (q >= 0) {
+          final a = items[q] as Question;
+          final given = v['answers'];
+          items[q] = Question(
+            a.requestId,
+            a.questions,
+            done: v['allow'] == true,
+            answers: {
+              if (given is Map)
+                for (final e in given.entries) '${e.key}': '${e.value}',
+            },
+          );
+          return true;
+        }
         final i = items.lastIndexWhere((t) => t is Ask && t.requestId == rid);
         if (i < 0) return false;
         final a = items[i] as Ask;
@@ -316,6 +391,8 @@ class ChatReader {
 
   /// Asks still open: the newest only counts while the session waits.
   bool open(Ask a, ChatSession s) => a.allowed == null && s.status == 'waiting';
+
+  bool openQuestion(Question q, ChatSession s) => q.done == null && s.status == 'waiting';
 }
 
 /// The Chat tab: the picked project's chats, newest first; a new one with the button.
@@ -522,6 +599,22 @@ class _ChatScreenState extends State<ChatScreen> {
   bool _sending = false;
   String? _error;
 
+  /// An open question card's picks (`request-question` → labels) and typed words, until it is answered.
+  final _picks = <String, Set<String>>{};
+  final _own = <String, TextEditingController>{};
+
+  TextEditingController _ownOf(String key) => _own[key] ??= TextEditingController();
+
+  /// One question's answer as the window writes it: the picked options, then ". " and the owner's own words.
+  String _answerOf(String rid, int i, AskedQuestion q) {
+    final picked = [
+      for (final (label, _) in q.options)
+        if (_picks['$rid-$i']?.contains(label) ?? false) label,
+    ].join(', ');
+    final own = (_own['$rid-$i']?.text ?? '').trim();
+    return picked.isEmpty ? own : (own.isEmpty ? picked : '$picked. $own');
+  }
+
   /// Step 55: files going with the next message (picked, or images pasted from the keyboard).
   final List<Attachment> _files = [];
 
@@ -558,6 +651,9 @@ class _ChatScreenState extends State<ChatScreen> {
     // Step 56: leaving the chat stops its reading.
     unawaited(ReadAloud.instance.stop());
     _text.dispose();
+    for (final o in _own.values) {
+      o.dispose();
+    }
     _scroll.dispose();
     super.dispose();
   }
@@ -909,7 +1005,9 @@ class _ChatScreenState extends State<ChatScreen> {
     return InkWell(
       key: Key('sent-image-$file'),
       onTap: () => Navigator.of(context).push(
-        MaterialPageRoute<void>(builder: (_) => PictureScreen(title: name, load: () => _sentImage(file))),
+        MaterialPageRoute<void>(
+          builder: (_) => PictureScreen(title: name, load: () => _sentImage(file)),
+        ),
       ),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(Space.s2),
@@ -1063,12 +1161,110 @@ class _ChatScreenState extends State<ChatScreen> {
             ),
           ),
         );
+      case Picture(:final name, :final file):
+        return Padding(
+          padding: const EdgeInsets.symmetric(vertical: Space.s1),
+          child: Align(alignment: Alignment.centerLeft, child: _attachedImage(name, file)),
+        );
+      case Question():
+        return _questionCard(item, s, t, c);
       case Note(:final text, :final bad):
         return Padding(
           padding: const EdgeInsets.symmetric(vertical: Space.s2),
           child: Text(text, style: t.bodySmall?.copyWith(color: bad ? StatusColors.failed : c.outline)),
         );
     }
+  }
+
+  /// The agent's questions: each with its options to tap and room for the owner's own words; answered all at once.
+  Widget _questionCard(Question q, ChatSession? s, TextTheme t, ColorScheme c) {
+    final rid = q.requestId;
+    final open = s != null && _reader.openQuestion(q, s);
+    final n = q.questions.length;
+    final ready = [for (var i = 0; i < n; i++) _answerOf(rid, i, q.questions[i])].any((a) => a.isNotEmpty);
+    return Card(
+      key: Key('question-$rid'),
+      margin: const EdgeInsets.symmetric(vertical: Space.s2),
+      child: Padding(
+        padding: const EdgeInsets.all(Space.s3),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(n == 1 ? 'A question for you' : '$n questions for you', style: t.titleSmall),
+            for (var i = 0; i < n; i++) ...[
+              const SizedBox(height: Space.s3),
+              if (q.questions[i].header.isNotEmpty) Text(q.questions[i].header, style: t.labelMedium),
+              Text(q.questions[i].question, style: t.bodyMedium),
+              const SizedBox(height: Space.s1),
+              if (open) ...[
+                Wrap(
+                  spacing: Space.s2,
+                  runSpacing: Space.s1,
+                  children: [
+                    for (final (label, meaning) in q.questions[i].options)
+                      Tooltip(
+                        message: meaning,
+                        child: FilterChip(
+                          key: Key('$rid-$i-$label'),
+                          label: Text(label),
+                          selected: _picks['$rid-$i']?.contains(label) ?? false,
+                          onSelected: (on) => setState(() {
+                            final picked = _picks.putIfAbsent('$rid-$i', () => <String>{});
+                            if (!q.questions[i].multi) picked.clear();
+                            if (on) picked.add(label);
+                          }),
+                        ),
+                      ),
+                  ],
+                ),
+                TextField(
+                  key: Key('$rid-$i-own'),
+                  controller: _ownOf('$rid-$i'),
+                  minLines: 1,
+                  maxLines: 6,
+                  onChanged: (_) => setState(() {}),
+                  decoration: const InputDecoration(hintText: 'Your own answer, or more about your pick'),
+                ),
+              ] else if ((q.answers[q.questions[i].question] ?? '').isNotEmpty)
+                Text(q.answers[q.questions[i].question]!, style: t.bodyMedium?.copyWith(color: c.primary)),
+            ],
+            const SizedBox(height: Space.s2),
+            if (open)
+              Wrap(
+                alignment: WrapAlignment.end,
+                spacing: Space.s2,
+                children: [
+                  OutlinedButton(
+                    key: Key('not-now-$rid'),
+                    onPressed: () => _do('agent_respond', {'requestId': rid, 'allow': false, 'remember': ''}),
+                    child: const Text('Not now'),
+                  ),
+                  FilledButton(
+                    key: Key('answer-$rid'),
+                    onPressed: ready
+                        ? () => _do('agent_respond', {
+                            'requestId': rid,
+                            'answers': {
+                              for (var i = 0; i < n; i++)
+                                if (_answerOf(rid, i, q.questions[i]).isNotEmpty)
+                                  q.questions[i].question: _answerOf(rid, i, q.questions[i]),
+                            },
+                          })
+                        : null,
+                    child: const Text('Answer'),
+                  ),
+                ],
+              )
+            else
+              Text(switch (q.done) {
+                true => 'Answered',
+                false => 'Not answered',
+                null => 'Answered elsewhere',
+              }, style: t.labelMedium),
+          ],
+        ),
+      ),
+    );
   }
 
   /// The handover line: an offer (hand over now or not now), one under way, or a kept note the next message uses.

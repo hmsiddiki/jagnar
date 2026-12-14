@@ -41,6 +41,14 @@ your tools offer one, and ask it for a short answer with paths and line numbers.
 print a lot, send its output to a file and read only the errors and the summary. Keep small lookups here: a helper \
 starts fresh and costs more than one search or one short read.";
 
+/// Pictures in a chat (told to chat sessions after the brief): Jagnar keeps every picture a tool answers with and
+/// shows it in the chat, in the window and on the phone. Seen 2026-12-14: an agent asked the owner, away on the phone,
+/// to compare two images in the project and, asked to show them, said it could not show pictures in the chat.
+pub const SHOW_PICTURES: &str = "\
+Pictures you open show in this chat: when you Read an image file, Jagnar shows that picture to the user here, in \
+the window and on the phone. So when the user should see a picture (to compare colours, check a design, pick one), \
+Read the image file and refer to it; never say you cannot show pictures in the chat.";
+
 /// The brief, or nothing for lean sessions (plan steps get their own exact instructions).
 pub fn for_session(lean: bool) -> Option<&'static str> {
     (!lean).then_some(BRIEF)
@@ -89,6 +97,22 @@ mod tests {
             BRIEF
         );
         assert_eq!(for_session(false), Some(BRIEF));
+    }
+
+    #[test]
+    fn the_picture_rule_says_reading_an_image_shows_it_on_the_phone_too() {
+        assert!(SHOW_PICTURES.len() < 500, "{}", SHOW_PICTURES.len());
+        assert!(
+            !SHOW_PICTURES.contains('"'),
+            "a .cmd wrapper's command line must carry it"
+        );
+        for part in [
+            "Read the image file",
+            "on the phone",
+            "never say you cannot show pictures",
+        ] {
+            assert!(SHOW_PICTURES.contains(part), "{part}");
+        }
     }
 
     #[test]

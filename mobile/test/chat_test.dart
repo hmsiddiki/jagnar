@@ -297,6 +297,125 @@ void main() {
       expect(find.text('Allowed'), findsOneWidget);
     });
 
+    testWidgets('an agent question shows its words and options and is answered with them, not a bare Allow', (
+      tester,
+    ) async {
+      // Seen live 2026-12-14: the phone showed the agent's questions as "asks to use AskUserQuestion" with Allow and
+      // Deny, Allow sent no answers and the agent went on guessing.
+      final core = await open(tester);
+      core.chats = [
+        {...core.chats.first, 'status': 'waiting'},
+      ];
+      core.chatLines['s1'] = [
+        said,
+        line({
+          'type': 'control_request',
+          'request_id': 'q1',
+          'request': {
+            'subtype': 'can_use_tool',
+            'tool_name': 'AskUserQuestion',
+            'input': {
+              'questions': [
+                {
+                  'question': 'Which green is Sea green?',
+                  'header': 'Greens',
+                  'multiSelect': false,
+                  'options': [
+                    {'label': 'The deep one', 'description': 'Blue-green'},
+                    {'label': 'The pale one', 'description': 'Soft green'},
+                  ],
+                },
+                {
+                  'question': 'Which pages?',
+                  'header': 'Pages',
+                  'multiSelect': true,
+                  'options': [
+                    {'label': 'Shop', 'description': ''},
+                    {'label': 'Cart', 'description': ''},
+                  ],
+                },
+              ],
+            },
+          },
+        }),
+      ];
+      await tester.tap(find.byKey(const Key('chat-s1')));
+      await moving(tester);
+      expect(find.text('2 questions for you'), findsOneWidget);
+      expect(find.text('Which green is Sea green?'), findsOneWidget);
+      expect(find.byKey(const Key('allow-q1')), findsNothing, reason: 'a question has no bare Allow');
+      await tester.ensureVisible(find.byKey(const Key('q1-0-The pale one')));
+      await tester.tap(find.byKey(const Key('q1-0-The pale one')));
+      await tester.ensureVisible(find.byKey(const Key('q1-1-Shop')));
+      await tester.tap(find.byKey(const Key('q1-1-Shop')));
+      await tester.tap(find.byKey(const Key('q1-1-Cart')));
+      await tester.enterText(find.byKey(const Key('q1-1-own')), 'and a contact page');
+      await tester.pump();
+      await tester.ensureVisible(find.byKey(const Key('answer-q1')));
+      await moving(tester);
+      await tester.tap(find.byKey(const Key('answer-q1')));
+      await tester.pump();
+      expect(core.sent.last.$1, 'agent_respond');
+      expect(core.sent.last.$2, {
+        'sessionId': 's1',
+        'requestId': 'q1',
+        'answers': {'Which green is Sea green?': 'The pale one', 'Which pages?': 'Shop, Cart. and a contact page'},
+      });
+
+      core.chatEvent('s1', {
+        'kind': 'line',
+        'line': line({
+          'type': 'jagnar_permission',
+          'request_id': 'q1',
+          'allow': true,
+          'answers': {'Which green is Sea green?': 'The pale one', 'Which pages?': 'Shop'},
+        }),
+      });
+      await tester.pump();
+      expect(find.byKey(const Key('answer-q1')), findsNothing);
+      expect(find.text('The pale one'), findsWidgets, reason: 'the answer shows under its question');
+    });
+
+    testWidgets('a picture the agent opened shows in the chat, loaded from the master', (tester) async {
+      final core = await open(tester);
+      core.chatLines['s1'] = [
+        said,
+        line({
+          'type': 'assistant',
+          'message': {
+            'content': [
+              {
+                'type': 'tool_use',
+                'id': 'p1',
+                'name': 'Read',
+                'input': {'file_path': 'greens.jpg'},
+              },
+            ],
+          },
+        }),
+        line({
+          'type': 'user',
+          'message': {
+            'content': [
+              {
+                'type': 'tool_result',
+                'tool_use_id': 'p1',
+                'content': [
+                  {'type': 'image', 'file': 'cd34.jpg'},
+                ],
+              },
+            ],
+          },
+        }),
+      ];
+      await tester.tap(find.byKey(const Key('chat-s1')));
+      await moving(tester);
+      expect(find.byKey(const Key('sent-image-cd34.jpg')), findsOneWidget);
+      expect(core.sent.where((c) => c.$1 == 'attachment_image').map((c) => c.$2), [
+        {'file': 'cd34.jpg'},
+      ]);
+    });
+
     testWidgets('a screen act can be allowed for the rest of the job', (tester) async {
       final core = await open(tester);
       core.chats = [

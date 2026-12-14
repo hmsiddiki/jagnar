@@ -2488,7 +2488,12 @@ impl Agents {
             if let Some(brief) = crate::brief::for_session(lean) {
                 // A chat is told how to keep its context small (helpers for wide searches, long output to a file), and
                 // with "Project index for chats" on, also to read index slices, not whole files.
-                let mut note = format!("{brief}\n\n{}", crate::brief::KEEP_SMALL);
+                // It is also told that pictures it opens show in the chat (on the phone too).
+                let mut note = format!(
+                    "{brief}\n\n{}\n\n{}",
+                    crate::brief::KEEP_SMALL,
+                    crate::brief::SHOW_PICTURES
+                );
                 if index_tools && crate::project_index::enabled(db) {
                     note = format!("{note}\n\n{}", crate::project_index::START_NOTE);
                 }
