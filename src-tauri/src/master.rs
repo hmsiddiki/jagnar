@@ -1584,6 +1584,7 @@ impl Master {
             }
             // A question card's answers (the agent's question tool), else Approve or Decline.
             "agent_respond" if args["answers"].is_object() => to(self.agents.answer(
+                db,
                 &s(args, "sessionId"),
                 &s(args, "requestId"),
                 &args["answers"],

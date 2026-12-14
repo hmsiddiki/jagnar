@@ -2937,8 +2937,10 @@ impl Agents {
 
     /// Answers an agent's question card (its `AskUserQuestion` tool): the tool runs with the user's answers, one per
     /// question (a picked option, several, or the user's own words), keyed by the question's text.
+    /// The answers are kept in the chat's record, so every device shows the card answered and with what.
     pub fn answer(
         &self,
+        db: &Db,
         session_id: &str,
         request_id: &str,
         answers: &Value,
@@ -2956,7 +2958,12 @@ impl Agents {
         send_line(
             &mut running.stdin,
             &allow_line(request_id, &answered_input(&request["input"], answers)),
-        )
+        )?;
+        let note = json!({"type": "jagnar_permission", "request_id": request_id, "allow": true, "answers": answers})
+            .to_string();
+        append_event(db, session_id, &note);
+        tell(&self.watchers, session_id, &AgentEvent::Line { line: note });
+        Ok(())
     }
 
     /// Answers a permission request. Allowing passes the tool's input back unchanged.
@@ -2972,12 +2979,24 @@ impl Agents {
         let running = map
             .get_mut(session_id)
             .ok_or("The session is no longer running.")?;
-        let request = running
-            .pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+        let mut pending = running.pending.lock().unwrap_or_else(|e| e.into_inner());
+        // A question card is answered with its answers (`answer`); a plain allow would run the question tool with
+        // none and the agent would go on guessing (an older phone showed questions as Allow/Deny). Declining skips it.
+        if allow
+            && pending
+                .get(request_id)
+                .is_some_and(|r| r["tool_name"] == QUESTION_TOOL)
+        {
+            return Err(
+                "This is a question from the agent: answer it (pick an option or write a reply), or decline it to skip. \
+                 Update the app if it shows only Allow and Deny."
+                    .into(),
+            );
+        }
+        let request = pending
             .remove(request_id)
             .ok_or("That request was already answered.")?;
+        drop(pending);
         let tool = request["tool_name"].as_str().unwrap_or("");
         let line = if allow && ALWAYS_ASKED.contains(&tool) && tool != SIGN_IN_SAVE_TOOL {
             // The tool does an asked act only with this one-time id for exactly these acts.
@@ -3422,6 +3441,69 @@ mod tests {
             answered_input(&Value::Null, &json!("x"))["answers"],
             json!({})
         );
+    }
+
+    #[test]
+    fn a_question_needs_answers_a_plain_allow_is_refused_and_the_answers_are_kept_for_every_device()
+    {
+        // Seen live 2026-12-14: the phone showed an agent's question as a bare Allow/Deny, Allow ran the question tool
+        // with no answers ("The user did not answer the questions") and the agent went on with its own guess.
+        let (db, _dir) = db_in_folder();
+        let agents = Agents::default();
+        let mut cmd = if cfg!(windows) {
+            let mut c = Command::new("cmd");
+            c.args(["/c", "ping -n 30 127.0.0.1 >NUL"]);
+            c
+        } else {
+            let mut c = Command::new("sleep");
+            c.arg("30");
+            c
+        };
+        let mut child = cmd.stdin(Stdio::piped()).spawn().unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let pending: Arc<Mutex<HashMap<String, Value>>> = Arc::default();
+        let question = json!({"questions": [{"question": "Which green is Sea green?", "header": "Greens",
+                                             "options": [{"label": "The deep one", "description": ""}]}]});
+        pending.lock().unwrap().insert(
+            "q1".into(),
+            json!({"tool_name": QUESTION_TOOL, "input": question}),
+        );
+        agents.map.lock().unwrap().insert(
+            "s1".into(),
+            Running {
+                stdin,
+                child,
+                project_id: "p1".into(),
+                pending: pending.clone(),
+                channel: Arc::new(Mutex::new(Sink::new(|_: AgentEvent| true))),
+                interrupted: Arc::default(),
+            },
+        );
+        let err = agents.respond(&db, "s1", "q1", true, "").unwrap_err();
+        assert!(err.contains("question"), "{err}");
+        assert!(
+            pending.lock().unwrap().contains_key("q1"),
+            "the question stays open"
+        );
+        assert!(session_events(&db, "s1").unwrap().is_empty());
+        let answers = json!({"Which green is Sea green?": "The deep one"});
+        agents.answer(&db, "s1", "q1", &answers).unwrap();
+        assert!(pending.lock().unwrap().is_empty());
+        let lines = session_events(&db, "s1").unwrap();
+        let note: Value = serde_json::from_str(&lines[0]).unwrap();
+        assert_eq!(note["type"], "jagnar_permission");
+        assert_eq!(note["request_id"], "q1");
+        assert_eq!(note["allow"], true);
+        assert_eq!(
+            note["answers"], answers,
+            "another device shows what was answered"
+        );
+        let _ = agents
+            .map
+            .lock()
+            .unwrap()
+            .remove("s1")
+            .map(|mut r| r.child.kill());
     }
 
     #[test]
