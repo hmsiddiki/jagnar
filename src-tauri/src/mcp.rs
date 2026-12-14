@@ -105,6 +105,31 @@ pub const INDEX_TOOLS: [&str; 5] = [
     "search",
 ];
 
+/// The index tools an agent should reach for before grep and sed. Claude Code's tool search (on for Jagnar's sessions,
+/// see `claude_update::TOOL_SEARCH_PAST_HEADROOM`) defers every MCP tool, so these sat behind an extra search step and
+/// agents used grep and sed instead: 0 index calls against 5,250 shell calls, measured 2026-12-14. Marked with
+/// `_meta` "anthropic/alwaysLoad", only these few small tools come loaded (search is the stand-in for grep); the rest
+/// stay deferred.
+pub const ALWAYS_LOADED: [&str; 5] = [
+    "index_get",
+    "find_symbol",
+    "outline",
+    "read_lines",
+    "search",
+];
+
+/// Marks the [`ALWAYS_LOADED`] tools of a tool list so Claude Code never defers them (other clients ignore `_meta`).
+fn mark_always_loaded(list: &mut Value) {
+    for t in list.as_array_mut().into_iter().flatten() {
+        if t["name"]
+            .as_str()
+            .is_some_and(|n| ALWAYS_LOADED.contains(&n))
+        {
+            t["_meta"] = json!({"anthropic/alwaysLoad": true});
+        }
+    }
+}
+
 /// The code-index tools in the shape OpenAI-compatible models take (for Jagnar's own agent, which calls them
 /// directly instead of through MCP).
 pub fn index_tool_definitions() -> Value {
@@ -887,6 +912,7 @@ impl Tools for Server {
             let f = &def["function"];
             list.push(json!({"name": f["name"], "description": f["description"], "inputSchema": f["parameters"]}));
         }
+        mark_always_loaded(&mut all);
         all
     }
     fn call(&mut self, name: &str, args: &Value) -> Value {
@@ -2290,6 +2316,28 @@ mod tests {
             json!({"title": "x", "jobs": [{"kind": "ftp"}]}),
         );
         assert!(err && text.contains("agent, plan or command"), "{text}");
+    }
+
+    #[test]
+    fn only_the_index_tools_agents_should_use_first_come_always_loaded() {
+        let dir = project();
+        let mut server = Server::new(dir.path());
+        let tools = server
+            .handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}))
+            .unwrap()["result"]["tools"]
+            .clone();
+        let loaded: Vec<&str> = tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["_meta"]["anthropic/alwaysLoad"] == true)
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(loaded, ["find_symbol", "outline", "read_lines", "search"]);
+        let mut list = json!([{"name": "index_get"}, {"name": "project_map"}]);
+        mark_always_loaded(&mut list);
+        assert_eq!(list[0]["_meta"]["anthropic/alwaysLoad"], true);
+        assert!(list[1].get("_meta").is_none());
     }
 
     #[test]
