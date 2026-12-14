@@ -37,7 +37,8 @@ pub fn changed(data: &Path, now: &str) -> bool {
 pub fn after_start(data: &Path) {
     let now = stamp(ICON_PNG);
     // Linux: every start (the updater writes the plain icon name again; this only writes when the entry is wrong).
-    if !changed(data, &now) && !cfg!(target_os = "linux") {
+    // Windows: also when the Start menu shortcut was written after the stamp (by an installer or another build).
+    if !changed(data, &now) && !cfg!(target_os = "linux") && !link_rewritten(data) {
         return;
     }
     match refresh(data, &now) {
@@ -46,6 +47,33 @@ pub fn after_start(data: &Path) {
         }
         Err(e) => eprintln!("icon refresh: {e}"),
     }
+}
+
+/// The Start menu shortcut of the installed app (Windows).
+#[cfg(windows)]
+fn start_menu_link() -> Option<PathBuf> {
+    let appdata = std::env::var("APPDATA").ok()?;
+    Some(Path::new(&appdata).join(r"Microsoft\Windows\Start Menu\Programs\Jagnar\Jagnar.lnk"))
+}
+
+/// Whether a file at `link` changed after the stamp kept in `data` was written: someone else (an installer, or a
+/// test build pointing the shortcut at its own data folder) wrote it, so its icon must be checked again.
+pub fn rewritten_after_stamp(data: &Path, link: &Path) -> bool {
+    let modified = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    match (modified(link), modified(&data.join(STAMP_FILE))) {
+        (Some(l), Some(s)) => l > s,
+        _ => false,
+    }
+}
+
+#[cfg(windows)]
+fn link_rewritten(data: &Path) -> bool {
+    start_menu_link().is_some_and(|l| rewritten_after_stamp(data, &l))
+}
+
+#[cfg(not(windows))]
+fn link_rewritten(_data: &Path) -> bool {
+    false
 }
 
 /// The Linux menu entry with its `Icon=` line pointing at `icon` (other lines kept as they are).
@@ -150,12 +178,15 @@ fn refresh(data: &Path, now: &str) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     const NO_WINDOW: u32 = 0x0800_0000;
     let icon = stamped_file(&data.join("icons"), "jagnar", "ico", now, ICON_ICO)?;
-    let appdata = std::env::var("APPDATA").map_err(|_| "no APPDATA")?;
-    let link = Path::new(&appdata).join(r"Microsoft\Windows\Start Menu\Programs\Jagnar\Jagnar.lnk");
+    let link = start_menu_link().ok_or("no APPDATA")?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     if link.is_file() {
         // The shortcut's icon through the shell's own object (no new library for one property); paths go in as
-        // environment values, never inside the script text.
+        // environment values, never inside the script text. Only the program the shortcut starts may change it: a
+        // test build elsewhere pointed it at an icon in its own data folder, which went with that folder and left
+        // the installed app's taskbar icon blank.
         let script = r#"$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:JAGNAR_LNK)
+if (-not $s.TargetPath -or [System.IO.Path]::GetFullPath($s.TargetPath) -ne [System.IO.Path]::GetFullPath($env:JAGNAR_EXE)) { exit 0 }
 $s.IconLocation = $env:JAGNAR_ICO + ',0'
 $s.Save()
 Add-Type -Namespace J -Name N -MemberDefinition '[DllImport("shell32.dll", CharSet=CharSet.Unicode)] public static extern void SHChangeNotify(int e, uint f, string a, System.IntPtr b);'
@@ -165,6 +196,7 @@ Add-Type -Namespace J -Name N -MemberDefinition '[DllImport("shell32.dll", CharS
             .args(["-NoProfile", "-NonInteractive", "-Command", script])
             .env("JAGNAR_LNK", &link)
             .env("JAGNAR_ICO", &icon)
+            .env("JAGNAR_EXE", &exe)
             .creation_flags(NO_WINDOW)
             .output()
             .map_err(|e| format!("powershell: {e}"))?;
@@ -208,6 +240,23 @@ mod tests {
         let f1 = stamped_file(&dir, "jagnar", "png", &a, b"1").unwrap();
         let f2 = stamped_file(&dir, "jagnar", "png", &b, b"2").unwrap();
         assert!(!f1.exists() && f2.is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_shortcut_written_after_the_stamp_is_checked_again() {
+        let dir = std::env::temp_dir().join(format!("jagnar-icon-link-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let link = dir.join("Jagnar.lnk");
+        // No stamp or no shortcut: nothing to say.
+        assert!(!rewritten_after_stamp(&dir, &link));
+        std::fs::write(&link, b"old").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(dir.join(STAMP_FILE), b"s").unwrap();
+        assert!(!rewritten_after_stamp(&dir, &link));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&link, b"rewritten").unwrap();
+        assert!(rewritten_after_stamp(&dir, &link));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
