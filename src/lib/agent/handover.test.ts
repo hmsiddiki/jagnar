@@ -134,11 +134,7 @@ describe("chains", () => {
   it("opens the chat this window was on, else the project's newest chat", () => {
     // Seen 2026-12-15: a Zorin window showing the home PC opened ejaah and fbadd on an empty chat, as their chats were
     // all started on the PC and the phone and this window had none remembered for them.
-    const list = [
-      { id: "new2", continues_from: "new1" },
-      { id: "other" },
-      { id: "new1" },
-    ];
+    const list = [{ id: "new2", continues_from: "new1" }, { id: "other" }, { id: "new1" }];
     expect(chatToOpen(list, "other")).toBe("other");
     expect(chatToOpen(list, null)).toBe("new2");
     expect(chatToOpen(list, "deleted")).toBe("new2");
