@@ -49,6 +49,16 @@ Pictures you open show in this chat: when you Read an image file, Jagnar shows t
 the window and on the phone. So when the user should see a picture (to compare colours, check a design, pick one), \
 Read the image file and refer to it; never say you cannot show pictures in the chat.";
 
+/// Making pictures (told to chat sessions after the brief): no agent tool draws pictures, but the screen tools can work
+/// a free image maker the user is signed in to. Seen 2026-12-14: asked for a sofa picture, an agent said it could not
+/// make pictures, then went looking for the user's Gemini key in Jagnar's database and the credential store.
+pub const MAKE_PICTURES: &str = "\
+Making pictures: you cannot draw them yourself, but you can use a free image maker on the web for the user. When \
+asked to make or change a picture, offer free ones (for example Gemini, ChatGPT or Microsoft Copilot), ask which \
+one, ask the user to sign in there in their own browser if needed, then ask for the screen and do the whole job with \
+the screen tools: open the site, attach the pictures, write the prompt, download the result into the project and \
+Read it so it shows here. Never search Jagnar's data folder or the credential store for keys.";
+
 /// The brief, or nothing for lean sessions (plan steps get their own exact instructions).
 pub fn for_session(lean: bool) -> Option<&'static str> {
     (!lean).then_some(BRIEF)
@@ -112,6 +122,24 @@ mod tests {
             "never say you cannot show pictures",
         ] {
             assert!(SHOW_PICTURES.contains(part), "{part}");
+        }
+    }
+
+    #[test]
+    fn the_making_pictures_rule_offers_free_makers_and_leaves_keys_alone() {
+        assert!(MAKE_PICTURES.len() < 700, "{}", MAKE_PICTURES.len());
+        assert!(
+            !MAKE_PICTURES.contains('"'),
+            "a .cmd wrapper's command line must carry it"
+        );
+        for part in [
+            "free image maker",
+            "Gemini",
+            "sign in",
+            "screen tools",
+            "Never search Jagnar's data folder",
+        ] {
+            assert!(MAKE_PICTURES.contains(part), "{part}");
         }
     }
 
