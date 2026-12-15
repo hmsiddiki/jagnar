@@ -139,6 +139,19 @@ export function chatsOnly<T extends { id: string; continues_from?: string | null
 }
 
 /**
+ * The chat a project opens on in this window: the one it was on here, while it still exists; else the project's newest
+ * chat (sessions come newest first), so a project whose chats were all started elsewhere (another window, the phone)
+ * does not open on an empty chat. Null when the project has none.
+ */
+export function chatToOpen<T extends { id: string; continues_from?: string | null }>(
+  sessions: T[],
+  remembered: string | null,
+): string | null {
+  if (remembered && sessions.some((s) => s.id === remembered)) return remembered;
+  return chatsOnly(sessions)[0]?.id ?? null;
+}
+
+/**
  * The session list's two groups (24s part 2): starred chats under Saved on top, the rest below, both in the order
  * given. A filter keeps the chats whose title holds every word of it (any case).
  */

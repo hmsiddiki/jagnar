@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { chatToOpen } from "$lib/agent/handover";
   import { updates } from "$lib/stores/updates.svelte";
   import { masterUpdate } from "$lib/stores/masterUpdate.svelte";
   import { startup } from "$lib/stores/startup.svelte";
@@ -247,8 +248,10 @@
       workspace.restored.add(id);
     }
     await sessions;
-    if (projects.currentId === id && w.session && agent.sessions.some((s) => s.id === w.session))
-      agent.select(w.session);
+    if (projects.currentId !== id) return;
+    // The chat it was on in this window, else its newest chat (one picked here meanwhile is left as it is).
+    const open = chatToOpen(agent.sessions, w.session);
+    if (open && (open === w.session || !agent.selectedId)) agent.select(open);
   }
 
   /**
