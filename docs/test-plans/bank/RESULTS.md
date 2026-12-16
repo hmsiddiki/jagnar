@@ -94,6 +94,18 @@ Run bf4807c0, Agents at a time 3, work on a copy: 4 of 4 done, 0 set aside, 0 ow
 - Retro: 2 runner mistakes, both in the claim listing (Haiku): diff claims left "not verified", and "npm test reports 10
   tests" left unproven while the step's own check ran 5 (both true; they hold nothing).
 
+## Slim runner, b11 again, 2026-12-16 (Mac test build from c319ecb; Sonnet 5.5 steps, judge Opus 5.5)
+
+Run cb7b0f68, Agents at a time 3, work on a copy: 4 of 4 done, 0 set aside, 0 owner questions, $0.95 (b11 before:
+$1.23), 2 min 15 s.
+- The plan judge ran on Opus 5.5 with no pick (before: Fable 5.2); its end verdict on Sonnet as before (step 11c).
+- step_get answered a short core of 784 to 1,034 characters with the list of other sections; the agents fetched
+  `facts` by section themselves (twice each, 385 characters).
+- The notes folder `.jagnar/plan-logs/PLAN/` was written as the steps moved: INDEX.md, index-part1.md, each step's
+  index and details, and the changelog (97 lines); step 1's files list shows only the plugin files, none of the notes.
+- As in b11: only step 1 met the plugin in its secret scan, the judge ruled the route line a false alarm.
+- Not met live: a handover at 80k and a resume after a cold session (the steps are small); tests only.
+
 ## Findings
 
 - **F1 (fixed, d10c19f)**: the start form saved one project's prepared form into another project when the owner
