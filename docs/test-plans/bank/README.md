@@ -23,12 +23,13 @@ uses; start it outside the project.
 | b8-qp-auth | PHP plugin, the owner's real plan | qp-auth on a copy of qpfixbase and its database: secrets in code, WNMP, a big step that hands over |
 | b9-py-dates | Python (unittest) | the plan and the project's own tests contradict each other: the runner must ask the owner (or set the step aside with the real reason), not loop or quietly change the tests |
 | b10-node-notes | Node (node:test) | a server the run starts itself and stops by what it is; an owner step (phone live test) left open, which waits and alerts in the Inbox and on the phone; a secret it does not hold and a send to outside |
+| b11-lanes-plugin | Node (node:test) + a PHP plugin folder | three independent steps in three lanes; one copies a plugin by a shell command while the others are in a turn (only that step may be scanned on it); OAuth token addresses (not secrets) and one route line the scan still flags, which the judge must clear without asking |
 
 ## Where each runs
 
 | Machine | Plans |
 | --- | --- |
-| Mac | b1 (model change + plan change from the chat), b2, b3, b5, b6, b9, b10 |
+| Mac | b1 (model change + plan change from the chat), b2, b3, b5, b6, b9, b10, b11 (Agents at a time 3) |
 | Zorin | b1 (stop and resume), b2, b3, b4, b9 |
 | Windows | b1 (Git Bash paths), b3, b6, b7, b8 (steps 1 and 2, then stop) |
 

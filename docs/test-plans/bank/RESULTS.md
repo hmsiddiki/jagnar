@@ -80,6 +80,20 @@
 | Mac | b1 node-shortlinks, step added during the run (build 11c9e27) | 4/4 done | $1.11 | "add a step 4" typed in step 2's chat went to the plan agent and became change card 105 while every step went on; confirmed with the card's Answer it (a "Yes" typed in the step chat after the run ended stayed in that session: F54); step 4 ran at once. Apply with an owner edit to PLAN.md's title meanwhile kept both: F53 proven live |
 | Zorin | b9 py-dates (build 11c9e27) | 2/2 done | $0.78 | the start form asked the plan-versus-tests contradiction as a choice with both readings; answered "ISO, rewrite the old tests"; the two booking-team tests were rewritten to ISO with a note saying why. Started on Opus (F56) |
 
+## Lanes + copied plugin (b11), 2026-12-16 (Mac test build from b07fb6f; Sonnet 5.5 steps, judge Fable 5.2)
+
+Run bf4807c0, Agents at a time 3, work on a copy: 4 of 4 done, 0 set aside, 0 owner questions, $1.23, 2 min 15 s.
+- Steps 1, 2 and 3 started together in lanes 1 to 3; step 1's `cp -R` of the plugin landed while 2 and 3 were in their
+  turn (the Windows dirova case). Only step 1 met the plugin in its secret scan; steps 2 and 3: "no secret in the diff".
+- The OAuth token addresses in `oauth-providers.php` were not flagged (6cacc61). The route line
+  `'token' => 'qp-auth/v1/verify'` was; the judge read it, ruled it a false alarm (`gate_ruled`) and step 1 went on.
+- Step 4 (Needs 1, 2, 3) waited for the three and ran after them. The start form asked nothing; the only Inbox item is
+  "the work is on the copy".
+- Not met in this run: same-cause blockers (none came up), so their merging into one Inbox item is proved by the tests
+  only (blockers_tests, run_tests).
+- Retro: 2 runner mistakes, both in the claim listing (Haiku): diff claims left "not verified", and "npm test reports 10
+  tests" left unproven while the step's own check ran 5 (both true; they hold nothing).
+
 ## Findings
 
 - **F1 (fixed, d10c19f)**: the start form saved one project's prepared form into another project when the owner
