@@ -218,7 +218,7 @@ export interface PlanSessionInfo {
 }
 
 /** A step hands over past this many tokens when its run sets no limit (as the core's plan/guidance.rs). */
-export const STEP_HANDOVER_DEFAULT = 200_000;
+export const STEP_HANDOVER_DEFAULT = 80_000;
 
 /**
  * The runner's side: the session the run works in now (`current`, which the core empties between a step's turns, or

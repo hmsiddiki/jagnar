@@ -106,6 +106,22 @@ pub struct Hint<'a> {
     pub path: &'a str,
 }
 
+/// The tools whose answers are Jagnar's own words or code read through its index: the plan run's tools (`jagnar-run`)
+/// and the code index (`read_lines`, `outline`, `find_symbol`, `index_get`, `project_map`).
+pub fn is_own_words(tool: &str) -> bool {
+    let t = tool.to_ascii_lowercase();
+    t.contains("jagnar-run__")
+        || [
+            "read_lines",
+            "outline",
+            "find_symbol",
+            "index_get",
+            "project_map",
+        ]
+        .iter()
+        .any(|n| t == *n || t.ends_with(&format!("__{n}")))
+}
+
 /// A line that must reach the model as it is.
 pub fn is_error_line(line: &str) -> bool {
     let l = line.to_ascii_lowercase();
@@ -221,6 +237,11 @@ pub fn shows_source(command: &str) -> bool {
 pub fn kind_of(text: &str, hint: &Hint) -> Kind {
     let tool = hint.tool.to_ascii_lowercase();
     let path = hint.path.to_ascii_lowercase();
+    // Jagnar's own words (the run's step brief, notes, handover) and its code-index reads are never cut: an agent
+    // cannot work from half a brief and fetched it back whole, paying twice (dirova run 2026-12-16, B18, B19).
+    if is_own_words(&tool) {
+        return Kind::Code;
+    }
     // Files read for work: code and data an agent may edit stay whole (a .json file read is code here too). A read of
     // an earlier command's saved output is not code: it goes on to be judged by its content.
     if (tool == "read" || tool.ends_with("read_file") || tool == "view") && !is_saved_output(hint) {

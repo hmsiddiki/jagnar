@@ -59,6 +59,8 @@ pub const JUDGE_BACK_EVENT: &str = "judge_back";
 pub const NOTE_EVENT: &str = "handover_note_asked";
 /// The step's own session goes on after a Pause or a Stop (its conversation is still there).
 pub const OWN_SESSION_EVENT: &str = "own_session_resumed";
+/// A cut session older than this (seconds) is not picked up again: its prompt cache has expired (one hour).
+pub const COLD_SESSION_SECS: i64 = 3600;
 /// A new session takes a step over from the runner's record: its earlier session is gone and left no handover.
 pub const LOST_SESSION_EVENT: &str = "lost_session_taken_over";
 /// Step 64: a test server the step left running was stopped when it ended.
@@ -3141,6 +3143,18 @@ impl<'a> Runner<'a> {
             return Ok(None);
         };
         if !self.env.session_resumable(&sid) {
+            return Ok(None);
+        }
+        // Slim runner (dirova run 2026-12-16, B16): a session cut more than an hour ago has lost its prompt cache, and
+        // going on in it loads its whole conversation again at the full price (five steps re-sent 60k-147k each after
+        // a usage-limit wait). It goes on in a new session from its handover or the runner's record instead.
+        let ended = db::own_attempts(&self.db, step.id)?
+            .into_iter()
+            .last()
+            .and_then(|a| a.ended_at.or(Some(a.started_at)))
+            .unwrap_or(0);
+        // The attempt's times come from the database clock (seconds), so the age is measured on the same clock.
+        if crate::store::now() - ended > COLD_SESSION_SECS {
             return Ok(None);
         }
         self.line(

@@ -159,7 +159,7 @@
   let carryK = $state(150);
   /** A step in the middle of its work hands over to a new session past this size (thousands of tokens). */
   let handoverOn = $state(true);
-  let handoverK = $state(200);
+  let handoverK = $state(80);
   /** Sessions also go on into the next section; full checks per step or per section. */
   let carryAcross = $state(true);
   let fullChecks = $state<"step" | "section">("section");
@@ -292,7 +292,8 @@
       if (typeof k.carryOn === "boolean") carryOn = k.carryOn;
       if (typeof k.carryK === "number") carryK = k.carryK;
       if (typeof k.handoverOn === "boolean") handoverOn = k.handoverOn;
-      if (typeof k.handoverK === "number") handoverK = k.handoverK;
+      // 200 was the old default, not a choice: slim runner (2026-12-16) hands over at 80k.
+      if (typeof k.handoverK === "number") handoverK = k.handoverK === 200 ? 80 : k.handoverK;
       if (typeof k.carryAcross === "boolean") carryAcross = k.carryAcross;
       if (k.fullChecks === "step" || k.fullChecks === "section") fullChecks = k.fullChecks;
       if (typeof k.forgetPrivate === "boolean") forgetPrivate = k.forgetPrivate;
@@ -953,7 +954,7 @@
         forgetPrivateWhenDone: forgetPrivate,
         copyFirst: v2Plan ? v2Copy : copyFirst || undefined,
         carryLimit: Math.max(20, Math.min(400, Number(carryK) || 150)) * 1000,
-        handoverLimit: handoverOn ? Math.max(80, Math.min(800, Number(handoverK) || 200)) * 1000 : 0,
+        handoverLimit: handoverOn ? Math.max(80, Math.min(800, Number(handoverK) || 80)) * 1000 : 0,
         waitBefore,
         extraChecks,
         onLimit,

@@ -545,3 +545,50 @@ fn medium_output_gets_the_lossless_pass_but_code_and_diffs_do_not() {
     );
     assert_eq!(compress(&diff, &bash, None).text, diff);
 }
+
+/// Dirova run 2026-12-16 (B18, B19): the step brief from step_get (36k characters) was cut and the agent fetched it back
+/// whole, paying twice; code read through the index (read_lines) was cut in the middle. Jagnar's own run tools and its
+/// code-index tools are never cut; a long command log still is.
+#[test]
+fn jagnar_own_words_and_index_reads_are_never_cut() {
+    let (_d, s) = store();
+    let brief =
+        "## This step\nStep 6a: Customer claim and merge\n- a line of the brief that matters\n"
+            .repeat(500);
+    let code = "    $x = dv_route('orders');\n".repeat(400);
+    for tool in [
+        "mcp__jagnar-run__step_get",
+        "mcp__jagnar-run__notes_get",
+        "mcp__jagnar__read_lines",
+        "mcp__jagnar__outline",
+        "mcp__jagnar__find_symbol",
+        "mcp__jagnar__index_get",
+    ] {
+        let text = if tool.contains("run__") {
+            &brief
+        } else {
+            &code
+        };
+        let c = compress(
+            text,
+            &Hint {
+                tool,
+                ..Default::default()
+            },
+            Some(&s),
+        );
+        assert!(c.text == *text, "{tool} was cut");
+        assert_eq!(c.id, None, "{tool} was stored for retrieval");
+    }
+    let log = build_log();
+    let c = compress(
+        &log,
+        &Hint {
+            tool: "Bash",
+            command: "php tests/run.php",
+            ..Default::default()
+        },
+        Some(&s),
+    );
+    assert!(c.text.len() < log.len(), "a long command log is still cut");
+}

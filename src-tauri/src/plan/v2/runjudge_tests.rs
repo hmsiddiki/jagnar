@@ -2895,3 +2895,27 @@ fn review_doctor_and_fresh_eyes_lines_reach_the_judge_and_the_timeline_stays() {
         .collect();
     assert!(kinds.contains(&"review".to_string()));
 }
+
+/// Slim runner (dirova run 2026-12-16): a Fable judge was 30% of the spend. With no pick the judge runs on the
+/// agent's Opus-tier model; Fable only when the owner picks it.
+#[test]
+fn the_judge_runs_on_opus_unless_the_owner_picks_another_model() {
+    use crate::plan::routing::AgentModel;
+    let m = |id: &str| AgentModel {
+        id: id.into(),
+        label: id.into(),
+        price: None,
+    };
+    let models = vec![
+        m("claude-fable-5-2"),
+        m("claude-opus-5-5"),
+        m("claude-sonnet-5-5"),
+    ];
+    assert_eq!(pick_model(None, &models, "", "run"), "claude-opus-5-5");
+    assert_eq!(
+        pick_model(Some("claude-fable-5-2"), &models, "", "run"),
+        "claude-fable-5-2"
+    );
+    let no_opus = vec![m("gpt-big"), m("gpt-small")];
+    assert_eq!(pick_model(None, &no_opus, "", "run"), "gpt-big");
+}

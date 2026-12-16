@@ -195,7 +195,7 @@ fn call_size(l: &str) -> Option<u64> {
 }
 
 /// Default context size at which a step hands over to a new session in the middle of its work (24p).
-pub const HANDOVER_DEFAULT: u64 = 200_000;
+pub const HANDOVER_DEFAULT: u64 = 80_000;
 /// At most this many handovers in one step: past that, the step goes on in its session (it may be stuck).
 pub const HANDOVER_MAX: u32 = 4;
 

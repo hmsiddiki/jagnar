@@ -228,6 +228,33 @@ fn a_pause_while_the_step_is_checked_asks_its_session_for_a_note_and_resume_goes
 }
 
 #[test]
+fn a_resume_more_than_an_hour_after_the_cut_starts_a_new_session_from_the_handover() {
+    let w = w();
+    let (r, session) = cut_while_checked(&w, true, |c| c.pause());
+    assert_eq!(r.status, "paused", "{r:?}");
+    assert_eq!(db::handovers(&w.db, w.step).unwrap().len(), 1);
+
+    // Two hours pass (a usage-limit wait): the session's prompt cache is gone, so it is not picked up again.
+    w.db.conn()
+        .execute(
+            "UPDATE v2_attempts SET started_at = started_at - 7200, ended_at = ended_at - 7200 WHERE step_id = ?1",
+            [w.step],
+        )
+        .unwrap();
+    *w.env.judge_silent.lock().unwrap() = false;
+    script(
+        &w,
+        false,
+        judge_then_done(Arc::new(AtomicU32::new(1)), || None),
+    );
+    let r = run_with(&w, "run-resume-2", &Controls::default());
+    assert_eq!(r.status, "finished", "{r:?}");
+    let (sid, _) = w.turns.lock().unwrap().last().unwrap().clone();
+    assert_ne!(sid, session, "a new session");
+    assert!(events(&w, OWN_SESSION_EVENT).is_empty());
+}
+
+#[test]
 fn a_resume_whose_session_is_gone_and_left_no_note_starts_from_the_runners_record() {
     let w = w();
     let (r, session) = cut_while_checked(&w, false, |c| c.pause());

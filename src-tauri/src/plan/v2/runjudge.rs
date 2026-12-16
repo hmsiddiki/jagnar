@@ -256,18 +256,22 @@ what a worker session must fix and what it rests on, \"report\" for what the own
 \"ask_owner\". Add \"still_open\": [\"...\"] to any answer: what is left open after this plan, one line each (an \
 empty list when nothing is).";
 
-/// The judge's model: the owner's pick, else the run agent's strongest model (its models come strongest first: a
-/// paid one when the run has a paid agent, the best free one when it runs on Jagnar's free models), else the agent's
-/// default, else the run's model.
+/// The judge's model: the owner's pick, else the run agent's Opus-tier model (slim runner 2026-12-16: a Fable judge
+/// cost 30% of a run's spend; the strongest tier only when the owner picks it), else its strongest model (its models
+/// come strongest first: a paid one when the run has a paid agent, the best free one on Jagnar's free models), else
+/// the agent's default, else the run's model.
 pub fn pick_model(
     pick: Option<&str>,
     models: &[crate::plan::routing::AgentModel],
     default_model: &str,
     run_model: &str,
 ) -> String {
+    let opus = models
+        .iter()
+        .find(|m| m.id.to_ascii_lowercase().contains("opus"));
     [
         pick.unwrap_or(""),
-        models.first().map(|m| m.id.as_str()).unwrap_or(""),
+        opus.or(models.first()).map(|m| m.id.as_str()).unwrap_or(""),
         default_model,
         run_model,
     ]
