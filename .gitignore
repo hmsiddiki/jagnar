@@ -27,3 +27,6 @@ mobile/rust/target
 # Firebase files stay in the private publisher folder, never here
 google-services.json
 firebase-*.json
+
+# Local agent settings (per machine)
+.claude/settings.local.json
