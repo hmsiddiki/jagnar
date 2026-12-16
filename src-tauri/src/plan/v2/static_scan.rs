@@ -241,6 +241,15 @@ fn placeholder(v: &str) -> bool {
     WORDS.iter().any(|w| l.contains(w))
 }
 
+/// A value set to a secret-sounding key that is not a secret itself: an address without a password in it (an OAuth
+/// provider's `'token' => 'https://oauth2.googleapis.com/token'`) or a bare name (a settings key read by name,
+/// `'secret' : 'app_secret'`). Seen 2026-12-16: these failed four steps of one run on a plugin they never wrote.
+fn named_not_secret(v: &str) -> bool {
+    static URL: LazyLock<Regex> = LazyLock::new(|| re(r"^[a-z][a-z0-9+.-]*://[^\s@]+$"));
+    static NAME: LazyLock<Regex> = LazyLock::new(|| re(r"^[A-Za-z]+(?:[_.-][A-Za-z]+)+$"));
+    URL.is_match(v) || NAME.is_match(v)
+}
+
 const LOCKFILES: &[&str] = &[
     "package-lock.json",
     "yarn.lock",
@@ -346,7 +355,7 @@ pub fn scan_text(file: &str, diff: &str, own: &[(String, String)]) -> Vec<Secret
             let v = &c[2];
             let mixed = v.chars().any(|c| c.is_ascii_alphabetic())
                 && v.chars().any(|c| !c.is_ascii_alphabetic());
-            if mixed && !placeholder(v) {
+            if mixed && !placeholder(v) && !named_not_secret(v) {
                 push(&format!("{} value", c[1].to_ascii_lowercase()), v);
             }
         }
@@ -617,6 +626,21 @@ app/i.py:1:1: F401 `os` imported but unused\n";
         let own = vec![("SMTP_PASS".to_string(), "qwerty-778899".to_string())];
         let found = scan(&[ch("README.md", "", "log in with qwerty-778899\n")], &own);
         assert_eq!(found[0].kind, "the project's secret SMTP_PASS");
+    }
+
+    #[test]
+    fn addresses_and_setting_names_are_not_secret_values() {
+        // The lines that failed four steps of one run (2026-12-16): OAuth token endpoints and a settings key name.
+        let after = "'token' => 'https://oauth2.googleapis.com/token',\n\
+            'token' => 'https://login.microsoftonline.com/common/oauth2/v2.0/token',\n\
+            'token' => 'https://github.com/login/oauth/access_token',\n\
+            return (string) ($wa[qpa_wa_mode($wa) === 'bridge' ? 'bridge_secret' : 'app_secret'] ?? '');\n";
+        let found = scan(&[ch("inc/oauth-providers.php", "", after)], &[]);
+        assert!(found.is_empty(), "{found:?}");
+        // A password inside an address, or a real value, still counts.
+        let after = "'token' => 'https://bot:Hx7kd92LmQ@example.org/hook',\n'secret' => 'Hx7kd92_LmQ',\n'secret' => 'sk_9f8e7d6c5b4a',\n";
+        let found = scan(&[ch("inc/a.php", "", after)], &[]);
+        assert_eq!(found.len(), 2, "{found:?}");
     }
 
     #[test]
