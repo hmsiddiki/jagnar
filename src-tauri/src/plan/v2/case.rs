@@ -21,8 +21,8 @@ const RULES_CHARS: usize = 6000;
 
 /// What every judge is told after the case: look things up before judging.
 pub const LOOK_FIRST: &str = "You run in the project's folder, read-only. Before you call anything missing, wrong, \
-unsafe or a guess, look: read the files, search the code, and read the case above (the plan, what happened in the \
-step, the owner's answers). The owner's own answers and notes are final: work that uses them as given is right, and \
+unsafe or a guess, look: read the files, search the code, and read the case above and the files it names (the plan, \
+what happened in the step, the owner's answers). The owner's own answers and notes are final: work that uses them as given is right, and \
 nothing they settled is asked again. Judge from what you found, not from what you assume.";
 
 /// The timeline events that tell what happened in a step (the rest is the runner's own bookkeeping).
@@ -177,6 +177,22 @@ const SHORT_LINE_CHARS: usize = 300;
 /// details: history, decisions, handovers) and the project's code through the index tools. The checker reads those
 /// itself when a question needs them.
 pub fn short(db: &Db, step: &Step) -> Res<String> {
+    short_with(db, step, 0)
+}
+
+/// The newest history lines the judge's short case keeps (all of it is in the step's notes).
+pub const JUDGE_RECENT: usize = 12;
+/// The most characters of one of those lines.
+const RECENT_LINE_CHARS: usize = 200;
+
+/// PLAN-SLIM step 7: the short case for the plan's judge: the checker's short case with the newest `JUDGE_RECENT`
+/// lines of what happened in the step (cut short), since a verdict often turns on the last send-back or reply. The
+/// rest (the whole history, facts, handovers, the plan around the step, the project) the judge reads itself.
+pub fn for_judge(db: &Db, step: &Step) -> Res<String> {
+    short_with(db, step, JUDGE_RECENT)
+}
+
+fn short_with(db: &Db, step: &Step, recent: usize) -> Res<String> {
     let plan = db::plan_get(db, step.plan_id)?;
     let cut = |s: &str| {
         let flat = s.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -250,12 +266,30 @@ pub fn short(db: &Db, step: &Step) -> Res<String> {
         "THE CASE (short: what every question needs; the rest is in the files named at its end, read them when a \
          question needs them)\n",
     );
-    let budget = SHORT_CHARS.saturating_sub(1200);
+    let lately: Vec<String> = if recent == 0 {
+        Vec::new()
+    } else {
+        let h = history(db, step)?;
+        let skip = h.len().saturating_sub(recent);
+        h.into_iter()
+            .skip(skip)
+            .filter(|l| !l.ends_with("earlier lines left out)"))
+            .map(|l| l.chars().take(RECENT_LINE_CHARS).collect())
+            .collect()
+    };
+    let budget = (SHORT_CHARS + lately.len() * (RECENT_LINE_CHARS + 1)).saturating_sub(1200);
     let mut left_out = 0;
     // The owner's words are never cut short (only left out past the budget, the notes keep them whole).
     for (title, lines, short) in [
         ("The owner's own words".to_string(), owner, false),
         ("This step".to_string(), this, true),
+        (
+            format!(
+                "What happened lately in this step (the newest {recent}; all of it is in the step's notes)"
+            ),
+            lately,
+            false,
+        ),
         (format!("The plan's brief ({})", plan.file), brief, true),
     ] {
         if lines.is_empty() {
@@ -274,7 +308,7 @@ pub fn short(db: &Db, step: &Step) -> Res<String> {
     }
     if left_out > 0 {
         p.push_str(&format!(
-            "({left_out} more lines left out: read them in the plan file)\n"
+            "({left_out} more lines left out: read them in the plan file and the step's notes)\n"
         ));
     }
     section(&mut p, "Where the rest is", &more);

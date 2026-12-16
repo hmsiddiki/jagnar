@@ -2919,3 +2919,96 @@ fn the_judge_runs_on_opus_unless_the_owner_picks_another_model() {
     let no_opus = vec![m("gpt-big"), m("gpt-small")];
     assert_eq!(pick_model(None, &no_opus, "", "run"), "gpt-big");
 }
+
+/// PLAN-SLIM step 7: a fresh judge session on a long plan reads a short case and a short record, not the whole case
+/// pasted in; it is told where the rest is (the plan file, the plan's notes folder, the step's notes, its own log and
+/// index) and the owner's own words stay whole.
+#[test]
+fn a_fresh_judge_reads_a_short_case_and_record_and_is_told_where_the_rest_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    for i in 0..300 {
+        std::fs::write(root.join(format!("f{i:04}.txt")), "x").unwrap();
+    }
+    std::fs::write(root.join("AGENTS.md"), "Rule: keep it plain.\n".repeat(400)).unwrap();
+    let long = "a detail line that goes on and on about the work in this step ".repeat(8);
+    let mut text = String::from("# Long plan\n\nGoal: many steps.\n\n## Work\n\n");
+    for i in 1..=40 {
+        text.push_str(&format!(
+            "- [ ] **{i}. Step number {i}**\n  - {long}\n  - {long}\n  - Validate: file `a{i}.txt` exists\n\n"
+        ));
+    }
+    let db = Db::open_in_memory().unwrap();
+    let plan = import::import_v1(&db, "p1", "PLAN.md", &text, None)
+        .unwrap()
+        .id;
+    let env = FakeEnv::new();
+    env.set_agent(|_| AgentReply {
+        result: Some(DECIDED.into()),
+        ..Default::default()
+    });
+    let w = World {
+        _dir: dir,
+        root,
+        db,
+        plan,
+        env,
+        setup: TurnSetup {
+            provider: "codex".into(),
+            ..Default::default()
+        },
+    };
+    let one = step(&w, "1");
+    let owner_words = format!(
+        "use the blue theme everywhere {}",
+        "and keep it so ".repeat(30)
+    );
+    db::fact_add(&w.db, w.plan, None, OWNER_FACT, &owner_words, "").unwrap();
+    for i in 0..60 {
+        db::timeline_add(
+            &w.db,
+            w.plan,
+            Some("run-1"),
+            Some(one.id),
+            "runner",
+            "sent_back",
+            &format!("round {i}: {}", "the reason is long ".repeat(20)),
+            &json!({}),
+        )
+        .unwrap();
+        note(
+            &w.db,
+            w.plan,
+            Some("run-1"),
+            Some(one.id),
+            "event",
+            &format!("event {i}: {}", "what happened ".repeat(100)),
+        )
+        .unwrap();
+    }
+    let j = judge(&w, "m-big");
+    j.ask(
+        Some("run-1"),
+        Some(&one),
+        "step_verdict",
+        "is step 1 done?",
+        "check 1 passed",
+    )
+    .unwrap();
+    let p = &w.env.requests()[0].prompt;
+    eprintln!("fresh judge prompt: {} chars", p.len());
+    assert!(p.len() < 20_000, "{} chars: {p}", p.len());
+    assert!(p.contains(&owner_words), "the owner's words whole: {p}");
+    assert!(p.contains("round 59"), "the newest of what happened: {p}");
+    assert!(!p.contains("f0123.txt"), "no file map pasted: {p}");
+    assert!(!p.contains("Rule: keep it plain."), "no rules pasted: {p}");
+    for path in [
+        ".jagnar/plan-logs/PLAN/",
+        "steps/1.details.md",
+        "judge-log.txt",
+        "index.md",
+    ] {
+        assert!(p.contains(path), "names {path}: {p}");
+    }
+    assert!(p.contains("QUESTION (step_verdict)") && p.contains("check 1 passed"));
+}

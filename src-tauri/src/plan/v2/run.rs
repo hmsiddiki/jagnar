@@ -4456,11 +4456,11 @@ impl<'a> Runner<'a> {
         }
     }
 
-    /// The step's case for its judges (empty when it cannot be built: the judges are still asked, without it).
+    /// The step's short case for its handover check (empty when it cannot be built: the check is still asked, without
+    /// it). PLAN-SLIM step 7: short, the check reads the rest through the files it names and the read-only tools.
     fn case_of(&self, step: &Step) -> String {
         let step = db::step_get(&self.db, step.id).unwrap_or_else(|_| step.clone());
-        super::case::packet(&self.db, &step, Some(&self.cfg.root), &self.cfg.setup)
-            .unwrap_or_default()
+        super::case::short(&self.db, &step).unwrap_or_default()
     }
 
     /// f. The spec review, then g. the quality review (sections 5f, 5g, 10b; `review.rs`). Answers what would hold

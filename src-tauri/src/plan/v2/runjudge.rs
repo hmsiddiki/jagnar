@@ -26,13 +26,16 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 
 /// The newest log entries a new session reads in full (older ones are in the log file).
-pub const LOG_TAIL: usize = 40;
+pub const LOG_TAIL: usize = 20;
 /// The decisions the judge's index keeps (the newest; older ones are in the log file), so its size stays flat.
 const INDEX_DECISIONS: usize = 25;
 /// The open steps and lane-order lines the judge's index keeps.
 const INDEX_LINES: usize = 30;
 /// The most characters of one log entry in a prompt.
 const ENTRY_CHARS: usize = 1500;
+/// The most characters of one log or decision line in a new session's record (PLAN-SLIM step 7: the whole line is in
+/// the log file and the index).
+const RECORD_LINE_CHARS: usize = 300;
 
 /// The judge's role, given once to each new session.
 pub const ROLE: &str = "You are the judge of this plan. You watch the plan and its runs from above, for as long as \
@@ -1538,7 +1541,10 @@ impl Judge<'_> {
                 p.push_str(FREE_NOTE);
             }
             p.push_str("\n\nYOUR RECORD (you may be a new session of the same judge: this is everything so far)\n\n");
-            p.push_str(&understanding_and_ways(&rec.understanding, &rec.ways));
+            p.push_str(&understanding_and_ways(
+                &understanding_short(self.db, self.plan_id)?,
+                &rec.ways,
+            ));
             let memory = memory_part(self.db, self.plan_id)?;
             if !memory.is_empty() {
                 p.push_str(
@@ -1557,7 +1563,11 @@ impl Judge<'_> {
             }
             // A restart reads the judge's index (rewritten at each answer) and only the log since it was written.
             p.push_str("\nYOUR INDEX, rewritten at each of your answers:\n\n");
-            p.push_str(&decisions_and_cases(self.db, self.plan_id)?);
+            p.push_str(&decisions_and_cases(
+                self.db,
+                self.plan_id,
+                RECORD_LINE_CHARS,
+            )?);
             let since: Vec<&Entry> = entries.iter().filter(|x| x.id > rec.index_upto).collect();
             let skip = since.len().saturating_sub(LOG_TAIL);
             p.push_str(&format!(
@@ -1575,13 +1585,24 @@ impl Judge<'_> {
                 p.push_str(&format!("({skip} older entries left out)\n"));
             }
             for x in since.iter().skip(skip) {
-                p.push_str(&format!("{}\n", x.line(&steps)));
+                p.push_str(&format!(
+                    "{}\n",
+                    cut_line(&x.line(&steps), RECORD_LINE_CHARS)
+                ));
             }
             if let Some(f) = &self.log_file {
                 p.push_str(&format!(
-                    "(the whole log is in {}, the index in {}; read them for anything older)\n",
+                    "(the whole log is in {}, the index in {}: every line whole, each step's goal, done note and your \
+                     last verdict; read them for anything older or cut short)\n",
                     f.display(),
                     index_file(f).display()
+                ));
+            }
+            if let Ok(plan) = db::plan_get(self.db, self.plan_id) {
+                p.push_str(&format!(
+                    "(the plan's notes folder {}/ holds every step's history, decisions, owner answers and handovers: \
+                     INDEX.md first, then a step's steps/<n>.index.md and .details.md)\n",
+                    super::notes::dir(&plan.file)
                 ));
             }
             p.push_str("END OF YOUR RECORD\n\n");
@@ -1602,14 +1623,11 @@ impl Judge<'_> {
         if let Some(s) = step
             && !rec.cases.contains(&s.id)
         {
+            // PLAN-SLIM step 7: a short case; the judge reads the rest (the whole history, facts, handovers, the plan
+            // around the step, the project) itself, through the files it names and the read-only tools.
             let s = db::step_get(self.db, s.id).unwrap_or_else(|_| s.clone());
-            p.push_str(&super::case::packet(
-                self.db,
-                &s,
-                Some(&self.root),
-                self.setup,
-            )?);
-            p.push('\n');
+            p.push_str(&super::case::for_judge(self.db, &s)?);
+            p.push_str(&format!("{}\n\n", super::case::LOOK_FIRST));
             rec.cases.push(s.id);
         }
         let about = step
@@ -1719,7 +1737,7 @@ impl Judge<'_> {
         if let (Ok(u), Ok(w), Ok(rest)) = (
             understanding(self.db, self.plan_id),
             ways(self.db, self.plan_id),
-            decisions_and_cases(self.db, self.plan_id),
+            decisions_and_cases(self.db, self.plan_id, ENTRY_CHARS),
         ) {
             let _ = std::fs::write(
                 index_file(f),
@@ -1738,6 +1756,53 @@ pub fn index_file(log_file: &std::path::Path) -> PathBuf {
     log_file.with_file_name("index.md")
 }
 
+/// `line` cut to `max` characters (a cut one says so).
+fn cut_line(line: &str, max: usize) -> String {
+    if line.chars().count() <= max {
+        return line.to_string();
+    }
+    format!("{}... (cut)", line.chars().take(max).collect::<String>())
+}
+
+/// PLAN-SLIM step 7: part 1 as a new session reads it: the brief (each line cut short) and one line per step. Each
+/// step's goal, done note and last verdict are in the judge's index (`understanding` in full).
+fn understanding_short(db: &Db, plan_id: i64) -> Res<String> {
+    let plan = db::plan_get(db, plan_id)?;
+    let b = &plan.brief;
+    let mut p = format!("The plan ({}):\n", plan.file);
+    let mut line = |l: String| {
+        p.push_str(&cut_line(&l, RECORD_LINE_CHARS));
+        p.push('\n');
+    };
+    if !b.goal.is_empty() {
+        line(format!("Goal: {}", b.goal));
+    }
+    for d in &b.design {
+        line(format!("Design: {}", d.text));
+    }
+    for d in &b.not_doing {
+        line(format!("Not doing: {d}"));
+    }
+    for d in &b.constraints {
+        line(format!("Constraint: {d}"));
+    }
+    for d in &b.done_when {
+        line(format!("Done when: {d}"));
+    }
+    p.push_str(
+        "\nThe steps (each one's goal, done note and your last verdict are in your index):\n",
+    );
+    for s in db::steps(db, plan_id)? {
+        p.push_str(&format!(
+            "{} {} [{}]\n",
+            s.number,
+            s.title,
+            s.status.as_str()
+        ));
+    }
+    Ok(p)
+}
+
 fn understanding_and_ways(understanding: &str, ways: &str) -> String {
     format!(
         "{understanding}\nHow the owner decides:\n{}",
@@ -1751,7 +1816,7 @@ fn understanding_and_ways(understanding: &str, ways: &str) -> String {
 
 /// The decisions with their reasons (the newest ones), the open cases and the lane order, as the judge's index
 /// shows them. Its size is bounded, so a long plan does not grow a long restart.
-fn decisions_and_cases(db: &Db, plan_id: i64) -> Res<String> {
+fn decisions_and_cases(db: &Db, plan_id: i64, line_chars: usize) -> Res<String> {
     use super::db::Status;
     let steps = db::steps(db, plan_id)?;
     let decided: Vec<String> = log(db, plan_id)?
@@ -1778,7 +1843,7 @@ fn decisions_and_cases(db: &Db, plan_id: i64) -> Res<String> {
         out.push_str(&format!("({skip} older ones are in the log)\n"));
     }
     for l in decided.iter().skip(skip) {
-        out.push_str(&format!("{l}\n"));
+        out.push_str(&format!("{}\n", cut_line(l, line_chars)));
     }
     out.push_str("\nOpen cases (steps not done yet):\n");
     let open: Vec<String> = steps

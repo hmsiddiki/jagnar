@@ -578,6 +578,22 @@ fn v10_a_handover_keeps_the_next_action_and_the_new_session_continues_it() {
     assert!(back[1].reason.contains("2.txt"));
     assert_eq!(events(&w, "handover_asked").len(), 1);
     assert_eq!(events(&w, "handover_taken").len(), 1);
+    // PLAN-SLIM step 7: the check reads a short case and the rest itself (no file map or whole history pasted).
+    let checks: Vec<_> = w
+        .env
+        .requests()
+        .into_iter()
+        .filter(|r| {
+            r.title
+                .as_deref()
+                .is_some_and(|t| t.contains("handover check"))
+        })
+        .collect();
+    assert_eq!(checks.len(), 2);
+    for c in &checks {
+        assert!(c.prompt.contains("THE CASE (short"), "{}", c.prompt);
+        assert!(!c.prompt.contains("The project's files:"), "{}", c.prompt);
+    }
     // The handover keeps the runner's record.
     let (_, body) = db::handover_latest(&w.db, s.id).unwrap().unwrap();
     assert_eq!(body["runner"]["diff"], json!(["added 1.txt (+1 -0)"]));
