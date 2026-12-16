@@ -309,7 +309,7 @@ fn plan_file_note(db: &Db, plan_id: i64) -> db::Res<String> {
 /// The chat's first message while it talks: what it is (no attempt yet, read-only, under the run's gate), the question,
 /// the step's packet and the owner's words.
 pub fn talk_prompt(db: &Db, b: &Blocker, step: &Step, said: &str) -> db::Res<String> {
-    let packet = handover::packet(db, step.id)?;
+    let packet = handover::start(db, step.id)?;
     Ok(format!(
         "{TALK_MARK} Step {}: {} is set aside on blocker {}, and the owner talks with you about it here. This is not an \
          attempt at the step yet: answer the owner, and look things up when it helps. You only read here: nothing is \
@@ -335,7 +335,7 @@ pub fn talk_next(said: &str) -> String {
 /// The attempt's first message: the go-ahead, the contract (the runner checks; the chat cannot mark the step done),
 /// the blocker and the step's packet; for the screen, the guided steps.
 pub fn work_prompt(db: &Db, b: &Blocker, step: &Step, said: &str, screen: bool) -> db::Res<String> {
-    let packet = handover::packet(db, step.id)?;
+    let packet = handover::start(db, step.id)?;
     let owner = if said.is_empty() {
         String::new()
     } else {

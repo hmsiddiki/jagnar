@@ -383,7 +383,7 @@ pub struct Part {
 
 /// What a session reads first, always in this order: the brief, the step contract, its slice of the plan's index, the
 /// handover so far (the agent's eight parts and the runner's record), the facts, the check results, the grants. A new
-/// session after a handover starts with all of it; `step_get` answers its short core (`core`).
+/// session after a handover starts with `start` (the core with the handover whole); `step_get` answers `core`.
 pub fn packet(db: &Db, step_id: i64) -> Res<String> {
     Ok(join(&parts(db, step_id)?))
 }
@@ -506,6 +506,34 @@ pub fn parts(db: &Db, step_id: i64) -> Res<Vec<Part>> {
 /// Next action, Traps and Open questions. Then the list of what else there is, each part one `step_get(section=...)`
 /// away, with its size, and the plan's notes (`notes_get`). Nothing is cut: a part is either whole or named.
 pub fn core(db: &Db, step_id: i64) -> Res<String> {
+    core_with(db, step_id, false)
+}
+
+/// The first message of a new session that goes on from a handover (or takes over a lost one): the short core with the
+/// handover whole, as it is that session's brief. Not the whole packet: on dirova every new session started at ~43k
+/// tokens, 34k characters of it every fact of the plan, so with a 80k hand-over limit each session did ~1.3 minutes of
+/// work before it handed over again.
+pub fn start(db: &Db, step_id: i64) -> Res<String> {
+    core_with(db, step_id, true)
+}
+
+/// The longest a fact's line runs in the facts index of the core (characters).
+pub const FACT_INDEX_CHARS: usize = 110;
+/// How many of the newest facts the core lists as index lines.
+pub const FACT_INDEX_LINES: usize = 25;
+
+/// One fact as one index line: its start, cut at a word, with "…" when cut.
+fn fact_index_line(line: &str) -> String {
+    let t = line.trim_start_matches("- ").replace('\n', " ");
+    if t.chars().count() <= FACT_INDEX_CHARS {
+        return format!("- {t}");
+    }
+    let cut: String = t.chars().take(FACT_INDEX_CHARS).collect();
+    let cut = cut.rsplit_once(' ').map_or(cut.as_str(), |(a, _)| a);
+    format!("- {cut}…")
+}
+
+fn core_with(db: &Db, step_id: i64, whole_handover: bool) -> Res<String> {
     let step = db::step_get(db, step_id)?;
     let all = parts(db, step_id)?;
     // `facts_for` shows promises for this step only; the owner's words (step or plan) read "the owner's own words".
@@ -541,6 +569,7 @@ pub fn core(db: &Db, step_id: i64) -> Res<String> {
         match p.key {
             // The step's own index slice is what lets it read by line range instead of whole files: kept while small.
             "index" if size > CORE_INDEX_CHARS => more.push(entry(&p, size)),
+            "handover" if whole_handover => shown.push(p),
             "handover" => {
                 let keep: Vec<String> = p
                     .lines
@@ -572,6 +601,28 @@ pub fn core(db: &Db, step_id: i64) -> Res<String> {
                                 all facts by section)"
                             .into(),
                         lines: settled.clone(),
+                    });
+                }
+                // The newest facts, as one line each; the older ones are counted and one facts_search away.
+                let all_rest: Vec<&String> =
+                    p.lines.iter().filter(|l| !settled.contains(l)).collect();
+                let older = all_rest.len().saturating_sub(FACT_INDEX_LINES);
+                let mut rest: Vec<String> = all_rest[older..]
+                    .iter()
+                    .map(|l| fact_index_line(l))
+                    .collect();
+                if older > 0 {
+                    rest.push(format!(
+                        "- and {older} older facts: facts_search(query) finds them by words"
+                    ));
+                }
+                if !rest.is_empty() {
+                    shown.push(Part {
+                        key: "facts",
+                        title: "Facts index (the newest, one line each; facts_search(query) or step_get(section=\"facts\") \
+                                gives them whole)"
+                            .into(),
+                        lines: rest,
                     });
                 }
             }

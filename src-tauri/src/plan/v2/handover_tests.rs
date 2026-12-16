@@ -553,7 +553,8 @@ fn v10_a_handover_keeps_the_next_action_and_the_new_session_continues_it() {
             "Next action: write done into 1.txt",
             "Changed so far",
             "1.txt (+1 -0)",
-            "## Facts\n- decision: the file is plain text",
+            "## Settled facts",
+            "- decision: the file is plain text",
             "## Done when",
             "failed last time",
             "## Grants",
@@ -1110,4 +1111,78 @@ fn a_turn_that_fails_after_stop_or_pause_is_stopped_not_set_aside() {
         );
         assert_eq!(db::step_get(&w.db, s.id).unwrap().status, Status::Open);
     }
+}
+
+/// dirova 2026-12-17: every new session after a handover started at ~43k tokens, 34k characters of it every finding of
+/// the plan pasted whole. A new session now starts from the short core: the handover whole, the settled facts whole,
+/// each other fact as one index line, the rest one call away.
+#[test]
+fn a_new_session_after_a_handover_starts_slim_with_the_handover_whole_and_a_facts_index() {
+    let w = world();
+    let s = add_step(&w);
+    db::fact_add(
+        &w.db,
+        w.plan,
+        None,
+        "decision",
+        "the file is plain text",
+        "",
+    )
+    .unwrap();
+    let long = format!(
+        "migration 7 is dv_branches in inc/branches.php; {}",
+        "the rest of a long finding ".repeat(20)
+    );
+    for i in 0..40 {
+        db::fact_add(&w.db, w.plan, None, "finding", &format!("{i}: {long}"), "").unwrap();
+    }
+    let body = json!({"goal_check": "1.txt must say done", "done_so_far": "1.txt made", "decisions": "plain text, one line",
+        "next_action": "write done into 1.txt"});
+    db::handover_add(&w.db, s.id, "s1", &body).unwrap();
+
+    let full = packet(&w.db, s.id).unwrap();
+    let slim = start(&w.db, s.id).unwrap();
+    assert!(
+        slim.len() * 3 < full.len(),
+        "slim {} against full {}",
+        slim.len(),
+        full.len()
+    );
+    for want in [
+        "## This step",
+        "Goal check: 1.txt must say done",
+        "Done so far: 1.txt made",
+        "Decisions: plain text, one line",
+        "Next action: write done into 1.txt",
+        "- decision: the file is plain text",
+        "## Facts index",
+        "- finding: 39: migration 7 is dv_branches",
+        "- and 15 older facts: facts_search(query)",
+        "facts_search(query)",
+    ] {
+        assert!(slim.contains(want), "{want} missing in:\n{slim}");
+    }
+    assert!(
+        !slim.contains(&long),
+        "a long finding is listed, not pasted whole:\n{slim}"
+    );
+    let line = slim
+        .lines()
+        .find(|l| l.starts_with("- finding: 39:"))
+        .unwrap();
+    assert!(
+        !slim.contains("- finding: 14:"),
+        "older facts are counted, not listed:\n{slim}"
+    );
+    assert!(
+        line.chars().count() <= FACT_INDEX_CHARS + 3 && line.ends_with('…'),
+        "{line}"
+    );
+    // step_get's own core still names the handover by section and keeps only its next action.
+    let core = core(&w.db, s.id).unwrap();
+    assert!(
+        !core.contains("Done so far: 1.txt made")
+            && core.contains("Next action: write done into 1.txt"),
+        "{core}"
+    );
 }

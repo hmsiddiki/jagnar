@@ -2615,7 +2615,7 @@ impl<'a> Runner<'a> {
                     self.env.agent_stop(&id);
                 }
                 self.open_session = None;
-                let packet = handover::packet(&self.db, step.id)?;
+                let packet = handover::start(&self.db, step.id)?;
                 match h {
                     Handing::Change(id) => {
                         // A change applied meanwhile may have dropped or split the step: only a step still marked at
@@ -3244,7 +3244,7 @@ impl<'a> Runner<'a> {
                 }
             })
             .collect();
-        let packet = handover::packet(&self.db, step.id)?;
+        let packet = handover::start(&self.db, step.id)?;
         self.line(
             Some(step.id),
             LOST_SESSION_EVENT,
@@ -3276,7 +3276,7 @@ impl<'a> Runner<'a> {
             cost = r.cost;
             gap = (!r.ok).then_some(r.gap);
         }
-        let packet = handover::packet(&self.db, step.id)?;
+        let packet = handover::start(&self.db, step.id)?;
         // A step that stopped for a plan change goes on with what came of the change.
         let why = change::resume_why(&self.db, step)?;
         let said = match &why {
