@@ -751,14 +751,26 @@ impl Master {
                 let (plan_id, _) = self.start_form_plan(&pid, &s(args, "file"))?;
                 let answers: Vec<Answer> = serde_json::from_value(args["answers"].clone())
                     .map_err(|e| format!("The answers could not be read: {e}"))?;
+                let scope = start_scope(args);
+                // F58: a run that ended waiting for this form goes on once it is signed, as its words promised.
+                let waited = startform::run_waited(&self.db, plan_id).map_err(|e| e.to_string())?;
                 // A secret's value goes to the credential store only.
-                to(startform::sign_scoped(
+                let mut out = to(startform::sign_scoped(
                     &self.db,
                     plan_id,
                     &answers,
                     &|project, name, value| crate::secrets::set(project, name, value),
-                    &start_scope(args),
-                ))
+                    &scope,
+                ))?;
+                if waited
+                    && startform::waits_for(&self.db, plan_id, &scope)
+                        .map_err(|e| e.to_string())?
+                        .is_none()
+                {
+                    let file = s(args, "file");
+                    self.v2_run_goes_on(&pid, &file, None, "The run goes on now.", &mut out);
+                }
+                Ok(out)
             }
             // Runner v2's run screen (plan/v2/screen.rs): doing now, waiting for and spend per step, and the timeline
             // after an id (and before one when paging back; a page size only when the window asks for one). A plan

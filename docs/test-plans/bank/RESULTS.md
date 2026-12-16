@@ -133,7 +133,7 @@ does not have; the bank plan is the proof.
   The judge's prompts are as short as before (its six asks 0.2-1.4k characters). The files are small: no whole read of
   a big file, so the outline answer (wave 2 step 8) and fetched-back cuts did not come up (index 1, whole reads 0).
 - As before: only step 1 met the plugin in its secret scan and the judge cleared the route line; step 4 waited for 1.
-- F57 (fixed) and F58 (open) below.
+- F57 and F58 (both fixed) below.
 
 ## Findings
 
@@ -311,7 +311,7 @@ does not have; the bank plan is the proof.
 - **F57 (fixed)**: on a runner v2 plan the run card under the steps read "this run $0 per finished step · this plan so
   far $0" (Mac slim wave 2 proof): the line adds v1 attempt costs, which a v2 run record does not keep. The line
   (compareLine in plan/costs.ts) is now left out for a v2 plan; its run screen and end report show the spend.
-- **F58 (open)**: Start pressed while the start form was proposed but not signed (nothing to ask in it) ends the run at
+- **F58 (fixed)**: Start pressed while the start form was proposed but not signed (nothing to ask in it) ends the run at
   once with "answer it once in the window and the run goes on alone"; after Confirm the run did not go on until Resume
-  was pressed (Mac slim wave 2 proof). Either signing starts the run that waits for it, or the words say "then press
-  Resume".
+  was pressed (Mac slim wave 2 proof). Signing the form now starts the run
+  that waited for it with the plan's kept start (master_runs.rs sign, startform::run_waited); the form says so under it.

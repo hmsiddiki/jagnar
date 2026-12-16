@@ -62,6 +62,8 @@
   const keyOf = (at: PlanAt) => `${at.projectId}\n${at.file}`;
   let busy = $derived(busyOn.includes(keyOf({ projectId: project.id, file })));
   let error = $state("");
+  /** F58: what signing did to a run that waited for the form (it goes on, or why it could not). */
+  let went = $state("");
   /** The owner's message in the form's chat, and whether the plan agent is answering it. */
   /** The password boxes the owner has chosen to show, by item and name. */
   let revealed = $state<Record<string, boolean>>({});
@@ -230,6 +232,7 @@
       const signed = await api.planRun.startFormSign(at.projectId, at.file, answers, scope);
       if (!samePlan(at, shown())) return;
       form = signed;
+      went = signed.goesOn === undefined ? "" : (signed.text ?? "").trim();
       // The typed values are gone from the window once the core has them.
       revealed = {};
       draft = emptyDraft();
@@ -440,6 +443,7 @@
         </div>
       </section>
     {/if}
+    {#if went}<p class="hint">{went}</p>{/if}
     {#if error}<p class="error">{error}</p>{/if}
   </div>
 {/if}

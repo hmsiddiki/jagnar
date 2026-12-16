@@ -2413,6 +2413,21 @@ pub fn waits_for(db: &Db, plan_id: i64, scope: &Scope) -> Res<Option<String>> {
     }))
 }
 
+/// F58: the plan's newest run ended waiting for its start form (its wait line is newer than any run start), so the
+/// form's signing starts that run again, as its words promise.
+pub fn run_waited(db: &Db, plan_id: i64) -> Res<bool> {
+    let c = db.conn();
+    let newest = |event: &str| -> Res<i64> {
+        c.query_row(
+            "SELECT COALESCE(MAX(id), 0) FROM v2_timeline WHERE plan_id = ?1 AND event = ?2",
+            params![plan_id, event],
+            |r| r.get(0),
+        )
+    };
+    let waited = newest(WAITS_EVENT)?;
+    Ok(waited > 0 && waited > newest("run_started")?)
+}
+
 /// The run waits while a proposed form is not signed: what the owner reads. None when it is signed or there is none.
 pub fn waits(db: &Db, plan_id: i64) -> Res<Option<String>> {
     Ok(status(db, plan_id)?.filter(|(s, _)| s == "proposed").map(|_| {

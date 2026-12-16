@@ -365,7 +365,7 @@ impl Master {
     /// with none) is looked at again once the run lets go of the project: a run at its passes picks the step up
     /// itself, but one already ending (its retro and proposals after `run_ended`, STABLE-FLOWS step 42 on the Mac:
     /// the fruit answer came then and steps 4 and 5 never ran) does not, so a step still open then starts the run.
-    fn v2_run_goes_on(
+    pub(super) fn v2_run_goes_on(
         &self,
         project_id: &str,
         plan_file: &str,

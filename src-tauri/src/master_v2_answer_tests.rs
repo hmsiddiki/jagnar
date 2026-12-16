@@ -856,3 +856,83 @@ fn a_stopped_step_chat_with_a_plain_session_stays_plain() {
     .unwrap();
     assert_eq!(r["routed"], false, "{r}");
 }
+
+/// F58: a run started while the start form was proposed but not signed ends at once saying it goes on alone once
+/// signed; signing the form then starts that run with the plan's kept start (it waited for Resume before).
+fn run_waited_for_form(w: &World) {
+    use crate::plan::v2::startform;
+    let known = startform::Known {
+        root: std::path::PathBuf::from(&crate::projects::get(&w.m.db, &w.pid).unwrap().path),
+        secrets: vec![],
+        memory: vec![],
+    };
+    startform::take(
+        &w.m.db,
+        w.plan,
+        &known,
+        r#"{"grants": [], "logins": [], "secrets": [], "checks": []}"#,
+    )
+    .unwrap();
+    assert!(startform::waits(&w.m.db, w.plan).unwrap().is_some());
+}
+
+fn sign_form(w: &World) -> Value {
+    call(
+        w,
+        "plan_run_start_form_sign",
+        json!({"projectId": w.pid, "file": "PLAN.md", "answers": []}),
+    )
+    .unwrap()
+}
+
+#[test]
+fn signing_the_form_a_run_waited_for_starts_that_run() {
+    let w = world();
+    run_waited_for_form(&w);
+    v2db::timeline_add(
+        &w.m.db,
+        w.plan,
+        None,
+        None,
+        "runner",
+        crate::plan::v2::startform::WAITS_EVENT,
+        "The start form is not signed yet",
+        &json!({}),
+    )
+    .unwrap();
+    keep_start(&w);
+    let r = sign_form(&w);
+    assert_eq!(r["status"], "signed", "{r}");
+    // It tried the kept start (here with no agent set up, so it says it could not and how to go on).
+    assert!(r.get("goesOn").is_some(), "{r}");
+}
+
+#[test]
+fn signing_a_form_no_run_waited_for_starts_nothing() {
+    // Signed before any start: the owner presses Start.
+    let w = world();
+    run_waited_for_form(&w);
+    keep_start(&w);
+    let r = sign_form(&w);
+    assert!(r.get("goesOn").is_none(), "{r}");
+
+    // A run started after the wait (it went on already): signing again later starts nothing new.
+    let w = world();
+    run_waited_for_form(&w);
+    for event in [crate::plan::v2::startform::WAITS_EVENT, "run_started"] {
+        v2db::timeline_add(
+            &w.m.db,
+            w.plan,
+            Some("run-2"),
+            None,
+            "runner",
+            event,
+            "",
+            &json!({}),
+        )
+        .unwrap();
+    }
+    keep_start(&w);
+    let r = sign_form(&w);
+    assert!(r.get("goesOn").is_none(), "{r}");
+}

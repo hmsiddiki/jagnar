@@ -52,6 +52,9 @@ export interface StartForm {
   held: string[];
   /** Ids of the unanswered items whose steps all lie outside the steps the run is limited to ("For later steps"). */
   later?: number[];
+  /** F58: after signing, a run that waited for the form was started again (false: it could not, `text` says why). */
+  goesOn?: boolean | string;
+  text?: string;
 }
 
 /** The steps a run is limited to, as the core reads them: a range text ("1-2, 5") or one step ("only this one"). */
