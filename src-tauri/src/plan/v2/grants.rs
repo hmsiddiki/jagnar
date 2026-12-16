@@ -1539,6 +1539,8 @@ pub struct SessionGate {
     readings: std::sync::Mutex<std::collections::HashMap<String, Option<Vec<Op>>>>,
     /// The per-file lock this session writes under (none with one lane: no lock is taken).
     lock: std::sync::Mutex<Option<LaneLock>>,
+    /// The files a whole read was answered with an outline for (index_first): the next whole read of one passes.
+    outlined: std::sync::Mutex<std::collections::HashSet<PathBuf>>,
 }
 
 /// Where a lane takes its files: the database, the run, the lane and why it works (for the others to read).
@@ -1603,11 +1605,54 @@ pub fn gate_session(session_id: &str, gate: Gate, judge: Option<Box<dyn Judge + 
         db: Default::default(),
         readings: Default::default(),
         lock: Default::default(),
+        outlined: Default::default(),
     };
     sessions()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .insert(session_id.to_string(), std::sync::Arc::new(sg));
+}
+
+/// PLAN-SLIM step 8: the outline answer to a whole read of a big project source file in a step session (see
+/// index_first), None to let the call go on: not a step session, not such a read, a file outside the project, or a
+/// file whose whole read was already answered with its outline in this session.
+pub fn session_index_first(
+    session_id: &str,
+    tool: &str,
+    input: &serde_json::Value,
+) -> Option<String> {
+    let t = super::index_first::target(tool, input)?;
+    let sg = sessions()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(session_id)
+        .cloned()?;
+    let given = match &t.cwd {
+        Some(c) if !Path::new(&t.path).is_absolute() && !t.path.starts_with('~') => {
+            format!("{c}/{}", t.path)
+        }
+        _ => t.path.clone(),
+    };
+    let (abs, rel) = {
+        let g = sg.gate.lock().unwrap_or_else(|e| e.into_inner());
+        if !g.inside_root(&given) {
+            return None;
+        }
+        let abs = g.abs(&given);
+        let rel = abs
+            .strip_prefix(g.root_path())
+            .unwrap_or(&abs)
+            .to_string_lossy()
+            .replace('\\', "/");
+        (abs, rel)
+    };
+    let mut outlined = sg.outlined.lock().unwrap_or_else(|e| e.into_inner());
+    if outlined.contains(&abs) {
+        return None;
+    }
+    let a = super::index_first::answer(&abs, &rel, t.lines)?;
+    outlined.insert(abs);
+    Some(a)
 }
 
 pub fn ungate_session(session_id: &str) {

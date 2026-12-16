@@ -856,6 +856,20 @@ fn by_hook(
         .to_string();
         return (line, Some(note));
     }
+    // PLAN-SLIM step 8: in a step session, a whole read of a big project source file is answered with its outline
+    // (the refusal reason is what the agent reads); not a refusal of the run: nothing is kept for the runner.
+    if request["callback_id"] == RULES_HOOK
+        && input["hook_event_name"] == "PreToolUse"
+        && let Some(outline) =
+            crate::plan::v2::grants::session_index_first(session_id, tool, tool_input)
+    {
+        let output = json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+            "permissionDecisionReason": outline}});
+        let line = json!({"type": "control_response",
+            "response": {"subtype": "success", "request_id": request_id, "response": output}})
+        .to_string();
+        return (line, None);
+    }
     if request["callback_id"] == RULES_HOOK
         && input["hook_event_name"] == "PreToolUse"
         && let Some((allow, message)) = v2_answer(refused, session_id, tool, tool_input, true)
@@ -5210,6 +5224,68 @@ mod v2_gate_tests {
         assert!(by_policy(&policies, &refused, "other", "r2", &ask).is_none());
         ungate_session("v2s");
         assert!(by_policy(&policies, &refused, "v2s", "r3", &ask).is_none());
+    }
+
+    /// PLAN-SLIM step 8: a whole read of a big project source file in a step session is answered with its outline
+    /// (no refusal kept for the runner); a ranged read, a second whole read and a session outside a run pass.
+    #[test]
+    fn a_whole_read_of_a_big_file_in_a_step_session_answers_with_its_outline() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut php = String::from("<?php\nclass Invoices {\n");
+        for i in 0..60 {
+            php.push_str(&format!("    public function total{i}($x) {{\n"));
+            for _ in 0..8 {
+                php.push_str(
+                    "        $x = $x + 1; // ordinary code that makes the file long enough\n",
+                );
+            }
+            php.push_str("    }\n");
+        }
+        php.push_str("}\n");
+        std::fs::create_dir_all(root.join("inc")).unwrap();
+        std::fs::write(root.join("inc/invoices.php"), &php).unwrap();
+        let policies: Policies = Default::default();
+        let refused: Refused = Default::default();
+        gate_session("v2i", Gate::new(root, &root.join("PLAN.md")), None);
+        let file = root.join("inc/invoices.php");
+        let read =
+            |id: &str, input: Value| by_hook(&policies, &refused, id, "h", &hook("Read", input));
+        let (line, note) = read("v2i", json!({"file_path": file}));
+        assert_eq!(decision(&line), "deny");
+        assert!(
+            line.contains("3-12  method total0") && line.contains("offset and limit"),
+            "{line}"
+        );
+        assert!(note.is_none());
+        assert!(session_take_refused("v2i").is_empty());
+        // A ranged read passes; the same whole read again passes too.
+        let (line, _) = read("v2i", json!({"file_path": file, "offset": 3, "limit": 40}));
+        assert_ne!(decision(&line), "deny");
+        let (line, _) = read("v2i", json!({"file_path": file}));
+        assert_ne!(decision(&line), "deny");
+        // A big sed range through Bash, relative to a cd into the project, gets the outline once.
+        let cmd = format!("cd {} && sed -n '1,500p' inc/invoices.php", root.display());
+        let (line, _) = by_hook(
+            &policies,
+            &refused,
+            "v2j",
+            "h",
+            &hook("Bash", json!({"command": cmd})),
+        );
+        assert_ne!(decision(&line), "deny", "not a step session");
+        gate_session("v2j", Gate::new(root, &root.join("PLAN.md")), None);
+        let (line, _) = by_hook(
+            &policies,
+            &refused,
+            "v2j",
+            "h",
+            &hook("Bash", json!({"command": cmd})),
+        );
+        assert_eq!(decision(&line), "deny");
+        assert!(line.contains("Lines 1-500"), "{line}");
+        ungate_session("v2i");
+        ungate_session("v2j");
     }
 }
 
