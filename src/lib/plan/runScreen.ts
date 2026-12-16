@@ -49,6 +49,23 @@ export interface Spend {
   /** The tokens its turns used in this run, and the seconds its agent worked in it (missing from an older core). */
   runTokens?: number;
   runSecs?: number;
+  /** The slim meter of the step in this run (missing from an older core). */
+  meter?: Meter;
+}
+
+/** What a step or a run used: sessions, tokens by kind, start-up size, index reads, fetched-back cuts. */
+export interface Meter {
+  sessions: number;
+  input: number;
+  cacheWrite: number;
+  cacheRead: number;
+  output: number;
+  usd: number;
+  startMax: number;
+  indexCalls: number;
+  wholeReads: number;
+  outlined: number;
+  fetchedBack: number;
 }
 
 export interface RunScreen {
@@ -59,6 +76,8 @@ export interface RunScreen {
   doing: Doing[];
   waiting: Waiting[];
   spend: Spend[];
+  /** The slim meter of the run over all its steps (missing from an older core). */
+  meter?: Meter;
   runUsd: number;
   usd: number;
   lastEvent: number;
@@ -159,6 +178,26 @@ export function spendLine(p: Spend): string {
   const now = p.atWork ? " (at work)" : "";
   const before = p.usd > p.runUsd ? ` · ${formatCost(p.usd)} in all runs` : "";
   return `Step ${p.step} · ${p.title}${now}: ${formatCost(p.runUsd)} this run${used(p.runTokens, p.runSecs)}${before}`;
+}
+
+/** One plain meter line: "2 sessions, start 23k · input 1.4k · cache write 600 · cache read 10k · output 200 ·
+ * index 2, whole reads 2 (2 outlined) · fetched back 2"; "" when nothing was kept. */
+export function meterLine(m?: Meter): string {
+  if (!m) return "";
+  const t = formatTokens;
+  const tokens = m.input + m.cacheWrite + m.cacheRead + m.output;
+  if (!m.sessions && !tokens && !m.indexCalls && !m.wholeReads && !m.fetchedBack) return "";
+  const parts: string[] = [];
+  const s = `${m.sessions} session${m.sessions === 1 ? "" : "s"}`;
+  parts.push(m.startMax ? `${s}, start ${t(m.startMax)}` : s);
+  if (tokens) {
+    parts.push(`input ${t(m.input)}`, `cache write ${t(m.cacheWrite)}`, `cache read ${t(m.cacheRead)}`);
+    parts.push(`output ${t(m.output)}`);
+  }
+  const outlined = m.outlined ? ` (${m.outlined} outlined)` : "";
+  parts.push(`index ${m.indexCalls}, whole reads ${m.wholeReads}${outlined}`);
+  if (m.fetchedBack) parts.push(`fetched back ${m.fetchedBack}`);
+  return parts.join(" · ");
 }
 
 /** What turns used beside their cost: " · 12k tokens · 4 min" (nothing when none was kept). */

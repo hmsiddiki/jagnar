@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   afterFailedRead,
+  meterLine,
   clock,
   FOLDED_LINES,
   latestLines,
@@ -94,6 +95,40 @@ describe("run screen", () => {
       "Answer it in the Inbox.",
     );
     expect(waitingYours(waiting({ kind: "set_aside" }))).toBe("");
+  });
+
+  it("shows the slim meter of a step in one plain line, nothing when none was kept", () => {
+    const m = {
+      sessions: 3,
+      input: 1400,
+      cacheWrite: 600,
+      cacheRead: 10_000,
+      output: 200,
+      usd: 0.04,
+      startMax: 20_310,
+      indexCalls: 2,
+      wholeReads: 2,
+      outlined: 2,
+      fetchedBack: 2,
+    };
+    const line = meterLine(m);
+    expect(line).toContain("3 sessions, start 20k");
+    expect(line).toContain("cache write 600");
+    expect(line).toContain("index 2, whole reads 2 (2 outlined)");
+    expect(line).toContain("fetched back 2");
+    expect(meterLine(undefined)).toBe("");
+    const none = {
+      ...m,
+      sessions: 0,
+      input: 0,
+      cacheWrite: 0,
+      cacheRead: 0,
+      output: 0,
+      indexCalls: 0,
+      wholeReads: 0,
+      fetchedBack: 0,
+    };
+    expect(meterLine(none)).toBe("");
   });
 
   it("shows spend as information, never as a question or a limit", () => {

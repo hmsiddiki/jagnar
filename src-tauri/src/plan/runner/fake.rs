@@ -780,9 +780,8 @@ impl RunEnv for FakeEnv {
             if steer(on_event(Some(&session("running"))), &mut end) {
                 return Ok(end);
             }
-            // Every agent line is kept with its session, as the core keeps it (session_lines answers them).
+            // Every agent line was kept with its session above, once, as the core keeps it (session_lines answers them).
             for line in &reply.lines {
-                self.keep_line(&id, line);
                 if steer(
                     on_event(Some(&AgentEvent::Line { line: line.clone() })),
                     &mut end,

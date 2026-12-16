@@ -1843,6 +1843,93 @@ fn each_turn_keeps_its_tokens_seconds_and_start_up_size() {
     assert!((spend[0].run_secs - 4.0).abs() < 1e-9);
 }
 
+/// PLAN-SLIM step 9: the meter keeps, per step, the sessions started, the tokens by kind with cache writes apart, the
+/// start-up size, index calls against whole reads (and outline answers) and compressed results fetched back.
+#[test]
+fn the_meter_shows_sessions_cache_writes_index_reads_and_fetched_back_cuts_per_step() {
+    let w = world();
+    let s = add_step(&w, "1", &[], "right");
+    let (db, root, plan) = (w.db.clone(), w.root.clone(), w.plan);
+    w.env.set_agent(move |call| {
+        if call.mode == "plan" {
+            return AgentReply {
+                cost: Some(0.0),
+                ..Default::default()
+            };
+        }
+        let step = working(&db, plan);
+        let t = tools(&db, &root, &step, call);
+        let text = if call.turn == 1 { "wrong\n" } else { "right\n" };
+        std::fs::write(root.join("1.txt"), text).unwrap();
+        ready(&t);
+        let n = call.turn;
+        let tool = |id: String, name: &str, input: serde_json::Value| {
+            json!({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": id, "name": name, "input": input}]}})
+            .to_string()
+        };
+        AgentReply {
+            lines: vec![
+                json!({"type": "assistant", "message": {"usage": {
+                    "input_tokens": 10, "cache_read_input_tokens": 20_000, "cache_creation_input_tokens": 300}}})
+                .to_string(),
+                tool(format!("a{n}"), "mcp__jagnar__find_symbol", json!({"name": "run"})),
+                tool(format!("b{n}"), "Read", json!({"file_path": "/p/src/big.rs"})),
+                json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": format!("b{n}"),
+                    "is_error": true, "content": format!("src/big.rs is 30000 characters, {} instead.",
+                    crate::plan::v2::meter::OUTLINED_MARK)}]}})
+                .to_string(),
+                tool(format!("c{n}"), "mcp__jagnar__jagnar_retrieve", json!({"id": "x"})),
+                json!({"type": "result", "usage": {"input_tokens": 10, "cache_creation_input_tokens": 300}})
+                    .to_string(),
+            ],
+            ..Default::default()
+        }
+    });
+    let report = run(&w);
+    assert_eq!(report.done, vec!["1"]);
+
+    let steps = db::steps(&w.db, w.plan).unwrap();
+    let (spend, _, _) = crate::plan::v2::screen::spend(&w.db, &steps, Some(RUN), false).unwrap();
+    let m = spend[0].meter;
+    let step_meter = crate::plan::v2::meter::of_run(&w.db, RUN).unwrap()[&Some(s.id)];
+    assert_eq!(m, step_meter);
+    // One step session for both turns; its first call read 20,310 tokens.
+    let step_rows: i64 =
+        w.db.conn()
+            .query_row(
+                "SELECT SUM(fresh) FROM v2_meter WHERE run_id = ?1 AND kind = 'step'",
+                [RUN],
+                |r| r.get(0),
+            )
+            .unwrap();
+    assert_eq!(step_rows, 1);
+    // The step session, its checker session and the judge's, which began while the step was verified.
+    assert_eq!(m.sessions, 3, "{m:?}");
+    assert_eq!(m.start_max, 20_310);
+    // Each turn wrote 300 tokens to the cache; the stand-in agent's 1,000 input tokens a turn count them.
+    assert_eq!(m.cache_write, 600);
+    assert!(m.input >= 2 * 1000 - 600, "{m:?}");
+    assert!(m.cache_read >= 2 * 5000 && m.output >= 2 * 100, "{m:?}");
+    assert_eq!(
+        (m.index_calls, m.whole_reads, m.outlined, m.fetched_back),
+        (2, 2, 2, 2)
+    );
+    assert!(m.usd > 0.0, "{m:?}");
+
+    let rep = crate::plan::v2::report::assemble(
+        &w.db,
+        w.plan,
+        RUN,
+        Default::default(),
+        None,
+        Err("no remote".into()),
+    )
+    .unwrap();
+    assert_eq!(rep.spend[0].meter, m);
+    assert!(rep.meter.sessions >= m.sessions && rep.meter.cache_write >= 600);
+}
+
 /// Lanes plan step 4: every step's first message carries the size rule (split only a big step, what a piece session
 /// costs to start, the model suggestion), and a step whose agent keeps it whole, or writes one piece, runs as before.
 #[test]

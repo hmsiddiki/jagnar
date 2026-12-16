@@ -1446,6 +1446,7 @@ impl Judge<'_> {
                         super::audit::JUDGE,
                         use_delta(&used, &use_of(&rec.session_use)),
                         cost,
+                        &sid,
                     );
                     rec.session_id = sid;
                     rec.session_cost = total;

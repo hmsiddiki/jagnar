@@ -658,7 +658,25 @@ impl<'a> Runner<'a> {
         if rows.is_empty() {
             return Ok(());
         }
+        // The slim meter reads each session's new lines under the step too (PLAN-SLIM step 9).
+        let mut seen: Vec<(&str, &str)> = Vec::new();
+        for r in &rows {
+            if !seen.contains(&(r.session_id.as_str(), r.kind)) {
+                seen.push((r.session_id.as_str(), r.kind));
+                self.meter_note(step_id, &r.session_id, r.kind)?;
+            }
+        }
         super::audit::store(&self.db, self.plan_id, &self.cfg.run_id, step_id, &rows)
+    }
+
+    /// Keeps what a session's lines showed since the last look under the step (PLAN-SLIM step 9).
+    pub(super) fn meter_note(&self, step_id: Option<i64>, session_id: &str, kind: &str) -> Res<()> {
+        let at = super::meter::At {
+            plan_id: self.plan_id,
+            run_id: &self.cfg.run_id,
+            step_id,
+        };
+        super::meter::note(&self.db, self.env, at, session_id, kind)
     }
 
     fn stop_asked(&self) -> bool {
@@ -2330,6 +2348,7 @@ impl<'a> Runner<'a> {
                 used = (sid.clone(), total);
                 db::attempt_set_usage(&self.db, attempt.id, &turn_use)?;
             }
+            self.meter_note(Some(step.id), &sid, super::meter::STEP)?;
             let total = t.last.as_ref().map_or(spent, |e| e.cost_usd);
             let cost = (total - spent).max(0.0) + std::mem::take(&mut carry);
             spent = spent.max(total);
@@ -3400,6 +3419,7 @@ impl<'a> Runner<'a> {
                 }
                 db::attempt_set_usage(&self.db, attempt.id, &turn_use)?;
             }
+            self.meter_note(Some(step.id), &sid, super::meter::STEP)?;
             // A piece's session does its one piece: it is closed when its turn ends, whatever comes next.
             if !sid.is_empty() {
                 self.env.agent_stop(&sid);

@@ -24,6 +24,7 @@
     plainText,
     since,
     spendLine,
+    meterLine,
     spendTotal,
     viewShown,
     waitingTitle,
@@ -236,8 +237,10 @@
         <section>
           <h4>Spend</h4>
           <p class="hint">{spendTotal(screen)}</p>
+          {#if meterLine(screen.meter)}<p class="hint">Run: {meterLine(screen.meter)}</p>{/if}
           {#each screen.spend as p (p.step)}
             <p class="row small">{spendLine(p)}</p>
+            {#if meterLine(p.meter)}<p class="row small hint">{meterLine(p.meter)}</p>{/if}
           {/each}
         </section>
       {/if}

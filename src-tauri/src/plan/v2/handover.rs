@@ -859,6 +859,7 @@ fn read_turn(
             start_tokens: 0,
         },
         ans.cost_usd,
+        &ans.session_id,
     );
     Ok((agent_model, ans, now))
 }

@@ -23,9 +23,11 @@
     retroRows,
     riskTitle,
     stepCost,
+    stepMeter,
     type Choice,
     type RunReport,
   } from "$lib/plan/runReport";
+  import { meterLine } from "$lib/plan/runScreen";
 
   interface Props {
     project: Project;
@@ -149,6 +151,7 @@
 
     <details class="part">
       <summary>Steps ({report.steps.length})</summary>
+      {#if meterLine(report.meter)}<p class="hint">Run meter: {meterLine(report.meter)}</p>{/if}
       {#each report.steps as s (s.step)}
         <details class="step">
           <summary>
@@ -156,6 +159,9 @@
                 · {stepCost(s)}</span
               >{/if}
           </summary>
+          {#if meterLine(stepMeter(report, s.step))}
+            <p class="row small hint">{meterLine(stepMeter(report, s.step))}</p>
+          {/if}
           {#if s.evidence.length}
             <ul class="small">
               {#each s.evidence as e, i (i)}<li>{e}</li>{/each}

@@ -20,6 +20,8 @@ pub struct Metered {
     pub kind: &'static str,
     pub usage: TurnUse,
     pub cost: f64,
+    /// The session that took the turn (the meter reads its lines; empty when unknown).
+    pub session_id: String,
 }
 
 thread_local! {
@@ -27,8 +29,15 @@ thread_local! {
 }
 
 /// Leaves a turn's use in this thread's meter.
-pub fn meter(kind: &'static str, usage: TurnUse, cost: f64) {
-    METER.with(|m| m.borrow_mut().push(Metered { kind, usage, cost }));
+pub fn meter(kind: &'static str, usage: TurnUse, cost: f64, session_id: &str) {
+    METER.with(|m| {
+        m.borrow_mut().push(Metered {
+            kind,
+            usage,
+            cost,
+            session_id: session_id.to_string(),
+        })
+    });
 }
 
 /// Takes everything metered on this thread so far.

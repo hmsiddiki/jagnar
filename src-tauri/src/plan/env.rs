@@ -310,6 +310,13 @@ pub trait RunEnv: Send + Sync {
     // Added for the run loop (24z R2c).
     /// A session's agent lines so far (its log, notes, a usage limit's reset time, its context size).
     fn session_lines(&self, session_id: &str) -> Vec<String>;
+    /// A session's agent lines from line `from` on (the slim meter reads only what came after it last looked).
+    fn session_lines_from(&self, session_id: &str, from: usize) -> Vec<String> {
+        self.session_lines(session_id)
+            .into_iter()
+            .skip(from)
+            .collect()
+    }
     /// Whether a session can go on where it stopped: Jagnar still has it and its agent still has its conversation
     /// (Claude Code's transcript, or Jagnar's own agent's history). False when either is gone.
     fn session_resumable(&self, _session_id: &str) -> bool {
@@ -955,6 +962,10 @@ impl RunEnv for CoreEnv<'_> {
 
     fn session_lines(&self, session_id: &str) -> Vec<String> {
         crate::agent::session_events(&self.db, session_id).unwrap_or_default()
+    }
+
+    fn session_lines_from(&self, session_id: &str, from: usize) -> Vec<String> {
+        crate::agent::session_events_from(&self.db, session_id, from as i64).unwrap_or_default()
     }
 
     fn session_resumable(&self, session_id: &str) -> bool {

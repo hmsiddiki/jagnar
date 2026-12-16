@@ -84,6 +84,9 @@ pub struct Spend {
     /// The tokens its turns used in the run on the screen, and the seconds its agent worked in it.
     pub run_tokens: i64,
     pub run_secs: f64,
+    /// The slim meter of the step in the run on the screen (PLAN-SLIM step 9): sessions, tokens by kind, start-up
+    /// size, index calls against whole reads, fetched-back cuts; the judge's and the checker's turns count too.
+    pub meter: super::meter::Meter,
 }
 
 /// The run screen of a v2 plan.
@@ -97,6 +100,8 @@ pub struct Screen {
     pub doing: Vec<Doing>,
     pub waiting: Vec<Waiting>,
     pub spend: Vec<Spend>,
+    /// The slim meter of the run on the screen over all its steps and the plan's own questions (PLAN-SLIM step 9).
+    pub meter: super::meter::Meter,
     pub run_usd: f64,
     pub usd: f64,
     /// The newest timeline id, so the window reads only what came after it.
@@ -329,6 +334,10 @@ pub fn screen(db: &Db, plan_id: i64) -> Res<Screen> {
         run.as_ref().map(|r| r.id.as_str()),
         running.is_some(),
     )?;
+    let meter = match &run {
+        Some(r) => super::meter::total(&super::meter::of_run(db, &r.id)?),
+        None => Default::default(),
+    };
 
     let by_id: HashMap<i64, &Step> = steps.iter().map(|s| (s.id, s)).collect();
     let mut blocked: Vec<i64> = Vec::new();
@@ -436,6 +445,7 @@ pub fn screen(db: &Db, plan_id: i64) -> Res<Screen> {
         doing,
         waiting,
         spend,
+        meter,
         run_usd,
         usd,
         last_event,
@@ -474,6 +484,10 @@ pub fn spend(
 ) -> Res<(Vec<Spend>, f64, f64)> {
     let mut out = Vec::new();
     let (mut run_usd, mut usd) = (0.0, 0.0);
+    let metered = match run_id {
+        Some(r) => super::meter::of_run(db, r)?,
+        None => HashMap::new(),
+    };
     for s in steps.iter().filter(|s| !s.archived) {
         let attempts = db::attempts(db, s.id)?;
         let at_work = s.status == Status::Working && running;
@@ -495,6 +509,7 @@ pub fn spend(
                 at_work,
                 run_tokens: in_run.iter().map(|a| a.usage.tokens()).sum(),
                 run_secs: in_run.iter().map(|a| a.usage.seconds).sum(),
+                meter: metered.get(&Some(s.id)).copied().unwrap_or_default(),
             });
         }
     }

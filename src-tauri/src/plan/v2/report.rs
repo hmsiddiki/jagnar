@@ -217,6 +217,9 @@ pub struct Report {
     /// The judge's and the reviewers' use in this run over all steps and the plan's own questions.
     pub judge_total: AuditUse,
     pub review_total: AuditUse,
+    /// The slim meter of the run over all its steps and the plan's own questions (PLAN-SLIM step 9); each step's is
+    /// on its spend line.
+    pub meter: super::meter::Meter,
     pub run_usd: f64,
     pub usd: f64,
     /// How long the run took (seconds; so far, while it is at work).
@@ -742,6 +745,7 @@ pub fn assemble(
     // What a run spent outside its steps (the plan's judge, its end fixes): its run_ended total less its steps' tries,
     // per run. Its own line, so the report's total is the run's own and the parts add up.
     let outside = outside_steps(db, &steps, &events)?;
+    let metered = super::meter::of_run(db, run_id)?;
     let all_outside: f64 = outside.values().sum();
     if all_outside > 0.0 {
         let this = outside.get(run_id).copied().unwrap_or(0.0);
@@ -754,6 +758,7 @@ pub fn assemble(
             at_work: false,
             run_tokens: 0,
             run_secs: 0.0,
+            meter: metered.get(&None).copied().unwrap_or_default(),
         });
         run_usd += this;
         usd += all_outside;
@@ -811,6 +816,7 @@ pub fn assemble(
         spend,
         judge_total,
         review_total,
+        meter: super::meter::total(&metered),
         run_usd,
         usd,
         secs,

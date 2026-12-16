@@ -926,6 +926,35 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              COMMIT;",
         )?;
     }
+    if version < 38 {
+        // The slim meter (PLAN-SLIM step 9): per session and step, what the session's lines show beyond the tokens the
+        // turns already keep: cache writes, a fresh session and its start-up size, index tool calls, whole-file reads,
+        // reads answered with an outline, and compressed results fetched back. `upto` is how far its lines were read.
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE IF NOT EXISTS v2_meter (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 plan_id INTEGER NOT NULL,
+                 run_id TEXT NOT NULL,
+                 step_id INTEGER,
+                 session_id TEXT NOT NULL,
+                 kind TEXT NOT NULL,
+                 upto INTEGER NOT NULL DEFAULT 0,
+                 fresh INTEGER NOT NULL DEFAULT 0,
+                 start_tokens INTEGER NOT NULL DEFAULT 0,
+                 cache_write INTEGER NOT NULL DEFAULT 0,
+                 index_calls INTEGER NOT NULL DEFAULT 0,
+                 whole_reads INTEGER NOT NULL DEFAULT 0,
+                 outlined INTEGER NOT NULL DEFAULT 0,
+                 fetched_back INTEGER NOT NULL DEFAULT 0,
+                 at INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE INDEX IF NOT EXISTS v2_meter_run ON v2_meter(run_id);
+             CREATE INDEX IF NOT EXISTS v2_meter_session ON v2_meter(session_id);
+             PRAGMA user_version = 38;
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -997,7 +1026,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 37);
+        assert_eq!(version, 38);
         migrate(&conn).unwrap();
         let tables: i64 = conn
             .query_row(
@@ -1032,7 +1061,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 37);
+        assert_eq!(version, 38);
         let row: (String, f64, String, i64, i64, i64, f64, i64) = conn
             .query_row(
                 "SELECT approach, cost, outcome, input_tokens, output_tokens, cache_read_tokens, seconds, start_tokens

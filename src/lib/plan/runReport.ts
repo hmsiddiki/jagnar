@@ -4,7 +4,7 @@
  * a PR (only offered when the project has a GitHub remote and gh works) or keep. Cost and time are information only.
  */
 import { formatCost, formatTokens } from "$lib/agent/events";
-import type { RunLine, Spend } from "./runScreen";
+import type { Meter, RunLine, Spend } from "./runScreen";
 
 export interface CheckLine {
   kind: string;
@@ -135,6 +135,8 @@ export interface RunReport {
   eyes: Item[];
   planChecks: CheckLine[];
   spend: Spend[];
+  /** The slim meter of the run over all its steps (missing from an older core); each step's is on its spend line. */
+  meter?: Meter;
   runUsd: number;
   usd: number;
   secs: number;
@@ -273,6 +275,11 @@ export function stepCost(s: StepReport): string {
     a && a.turns > 0 ? [`${name} ${formatCost(a.usd)} · ${formatTokens(a.tokens)} tokens · ${duration(a.secs)}`] : [];
   const audit = [...part("judge", s.judge), ...part("reviews", s.review)];
   return audit.length ? `${own} (${audit.join("; ")})` : own;
+}
+
+/** A step's meter in this run, from its spend line (undefined when none was kept). */
+export function stepMeter(r: RunReport, step: string): Meter | undefined {
+  return r.spend.find((p) => p.step === step)?.meter;
 }
 
 /** The merge risk's title. */

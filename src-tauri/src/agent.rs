@@ -1291,6 +1291,14 @@ pub fn session_events(db: &Db, session_id: &str) -> Result<Vec<String>, String> 
         .collect())
 }
 
+/// A session's stored lines from line `offset` on, oldest first.
+pub fn session_events_from(db: &Db, session_id: &str, offset: i64) -> Result<Vec<String>, String> {
+    Ok(session_rows(db, session_id, offset, i64::MAX)?
+        .into_iter()
+        .map(|(line, _)| line)
+        .collect())
+}
+
 /// Lines `offset..offset + limit` of a session, oldest first, each with the time it arrived. Lines stored before
 /// pictures were kept as files (a chat of 24 MB, 23 of them screenshots) are changed once, here, the first time
 /// they are read.
