@@ -1883,6 +1883,7 @@ pub fn order_lanes(
     use super::db::Status;
     let e = |x: rusqlite::Error| x.to_string();
     let steps = db::steps(db, plan_id).map_err(e)?;
+    let _held = super::index::update_lock();
     let mut ix = super::index::load(db, plan_id)
         .map_err(e)?
         .unwrap_or_default();

@@ -295,7 +295,20 @@ pub(crate) fn project_paths(root: &Path) -> Vec<String> {
 /// Builds the plan's index again from the project as it is now, keeping what steps learned (their changed files and
 /// interfaces) and the piece reports; then writes its file. Interfaces whose symbol is gone are dropped, the others
 /// get their line now.
+/// Index updates read, change and write the whole index: two lanes that end a step at the same moment lost one
+/// step's entry. Every update holds this lock from its read to its write.
+static UPDATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub(super) fn update_lock() -> std::sync::MutexGuard<'static, ()> {
+    UPDATE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 pub fn build(db: &Db, plan_id: i64, root: &Path) -> Result<Index, String> {
+    let _held = update_lock();
+    build_held(db, plan_id, root)
+}
+
+fn build_held(db: &Db, plan_id: i64, root: &Path) -> Result<Index, String> {
     let e = |x: rusqlite::Error| x.to_string();
     let mut ix = load(db, plan_id).map_err(e)?.unwrap_or_default();
     let paths = project_paths(root);
@@ -363,6 +376,7 @@ pub fn step_ended(
     root: &Path,
     touched: &[Touched],
 ) -> Result<Index, String> {
+    let _held = update_lock();
     let e = |x: rusqlite::Error| x.to_string();
     let mut ix = load(db, plan_id).map_err(e)?.unwrap_or_default();
     let learned = ix.learned.entry(step_id).or_default();
@@ -415,7 +429,7 @@ pub fn step_ended(
         }
     }
     save(db, plan_id, &ix).map_err(e)?;
-    build(db, plan_id, root)
+    build_held(db, plan_id, root)
 }
 
 fn number_of(steps: &[Step], id: i64) -> String {
