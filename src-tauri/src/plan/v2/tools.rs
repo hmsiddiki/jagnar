@@ -21,7 +21,9 @@ pub const READY_TAKEN: &str = "The runner checks the step now:";
 pub const SERVER_NAME: &str = "jagnar-run";
 
 const INSTRUCTIONS: &str = "The runner's tools for this plan step. Start with step_get: the brief, the step's \
-contract, the handover so far, the facts and the grants. Work towards the step's checks (check_run runs one now). \
+contract, its checks and grants, the settled facts and the last handover's next action, then a list of the rest \
+(the full handover, all facts, your index slice), each step_get(section=...) away; notes_get reads the plan's notes \
+(earlier steps' changes, checks, decisions and handovers) one part at a time. Work towards the step's checks (check_run runs one now). \
 Name your approach with approach_name (fresh eyes must, before anything else; an approach already tried is refused). \
 The doctor writes its diagnosis with diagnosis_write, with the evidence the runner checks itself. Write what later \
 steps must know with fact_add. A choice the brief does not settle and that can be undone is yours: decide it, record \
@@ -279,6 +281,7 @@ pub struct RunTools {
 /// pieces_plan, handovers, blockers, the judge, the doctor), which stay with the step's session.
 pub const PIECE_TOOLS: &[&str] = &[
     "index_get",
+    "notes_get",
     "piece_done",
     "step_progress",
     "fact_add",
@@ -360,9 +363,25 @@ impl RunTools {
         .map_err(err)
     }
 
-    /// Brief, contract, handover, facts, check results, grants: in this order, every time (`handover::packet`).
-    fn step_get(&self) -> Result<String, String> {
-        super::handover::packet(&self.db, self.step_id).map_err(err)
+    /// The short core (`handover::core`), or one part whole (`section`), or everything (`section = "all"`).
+    fn step_get(&self, args: &Value) -> Result<String, String> {
+        let key = s(args, "section");
+        if key.is_empty() {
+            return super::handover::core(&self.db, self.step_id).map_err(err);
+        }
+        super::handover::section_text(&self.db, self.step_id, &key)
+            .map_err(err)?
+            .ok_or_else(|| {
+                format!(
+                    "This step has no section \"{key}\" now; step_get() lists the ones it has, or ask for \"all\"."
+                )
+            })
+    }
+
+    /// The plan's notes folder (`notes.rs`): INDEX.md, a part, a step's index or one section of its details.
+    fn notes_get(&self, args: &Value) -> Result<String, String> {
+        let plan = db::plan_get(&self.db, self.plan_id).map_err(err)?;
+        super::notes::read(&self.root, &plan.file, &s(args, "what"))
     }
 
     /// One section of the plan's index (`index.rs`), filtered by a step number or a piece of a path.
@@ -1182,7 +1201,8 @@ impl RunTools {
             }
         }
         match name {
-            "step_get" => self.step_get(),
+            "step_get" => self.step_get(args),
+            "notes_get" => self.notes_get(args),
             "index_get" => self.index_get(args),
             "pieces_plan" => self.pieces_plan(args),
             "step_ready" => self.step_ready(args),
@@ -1228,8 +1248,14 @@ pub fn definitions() -> Value {
     json!([
         tool(
             "step_get",
-            "The brief, this step's contract, the handover so far, the facts, the checks and the grants. Call it first.",
-            json!({}),
+            "Call it first. With no section: the brief, this step's contract, its checks and grants, the settled facts, the last handover's next action, and a list of the other sections with their sizes. With a section (handover, facts, index, or any listed): that section whole; \"all\": everything.",
+            json!({"section": str_prop("Optional: a section named in the list step_get() gives, or \"all\"")}),
+            &[]
+        ),
+        tool(
+            "notes_get",
+            "The plan's notes, written by the runner: with no argument INDEX.md (one line per plan section); \"part <k>\" (one line per step); \"step <n>\" (that step's index); \"step <n> <section>\" (one section of its details: outcome, files, tries, decisions, owner, handover, timeline); \"step <n> all\"; \"changelog\" or \"changelog <k>\".",
+            json!({"what": str_prop("Empty, \"part 2\", \"step 12\", \"step 12 handover\", \"changelog\"")}),
             &[]
         ),
         tool(
@@ -1664,6 +1690,7 @@ mod tests {
             names,
             vec![
                 "step_get",
+                "notes_get",
                 "index_get",
                 "pieces_plan",
                 "step_ready",
@@ -1741,6 +1768,81 @@ mod tests {
             at += i;
         }
         assert!(!text.contains("for another step"), "{text}");
+    }
+
+    // Slim runner step 5 (dirova run 2026-12-16: a 36k-character step brief, cut by the compressor and fetched back
+    // whole): a step with a long history gets a short core, and each section comes whole when asked.
+    #[test]
+    fn step_get_gives_a_short_core_and_each_section_whole() {
+        let mut st = setup();
+        for i in 0..200 {
+            db::fact_add(
+                &st.db,
+                st.plan_id,
+                None,
+                "found",
+                &format!("fact number {i}: the shop's settings cache is rebuilt on every save of a product page"),
+                "",
+            )
+            .unwrap();
+        }
+        db::fact_add(
+            &st.db,
+            st.plan_id,
+            None,
+            "promise",
+            "the settings table is named shop_settings",
+            "3",
+        )
+        .unwrap();
+        let long =
+            "the save handler writes through the cache and the cache must be cleared first; "
+                .repeat(40);
+        call(
+            &mut st.tools,
+            "handover_write",
+            json!({"goal_check": long, "done_so_far": long, "in_progress": long, "tried_and_failed": long,
+                   "next_action": "write the save handler", "traps": "the cache keeps old prices"}),
+        );
+        let full = super::super::handover::packet(&st.db, st.step_id).unwrap();
+        assert!(full.len() > 20_000, "the history is long: {}", full.len());
+
+        let (core, e) = call(&mut st.tools, "step_get", json!({}));
+        assert!(!e, "{core}");
+        assert!(
+            core.len() < 12_000,
+            "about 3k tokens at most: {} characters\n{core}",
+            core.len()
+        );
+        for o in [
+            "Step 3: Settings page",
+            "echo saved-ok",
+            "Next action: write the save handler",
+            "Traps: the cache keeps old prices",
+            "promise for step 3: the settings table is named shop_settings",
+            "step_get(section=\"handover\")",
+            "step_get(section=\"facts\")",
+            "notes_get()",
+        ] {
+            assert!(core.contains(o), "{o} missing in:\n{core}");
+        }
+        assert!(!core.contains("fact number 7:"), "{core}");
+
+        let (h, e) = call(&mut st.tools, "step_get", json!({"section": "handover"}));
+        assert!(
+            !e && h.contains(long.trim()) && h.contains("Next action: write the save handler"),
+            "{h}"
+        );
+        let (f, e) = call(&mut st.tools, "step_get", json!({"section": "facts"}));
+        assert!(
+            !e && f.contains("fact number 0:") && f.contains("fact number 199:"),
+            "{f}"
+        );
+        let (a, e) = call(&mut st.tools, "step_get", json!({"section": "all"}));
+        assert!(!e);
+        assert_eq!(a, full);
+        let (n, e) = call(&mut st.tools, "step_get", json!({"section": "nothing"}));
+        assert!(e && n.contains("no section"), "{n}");
     }
 
     #[test]

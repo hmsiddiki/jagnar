@@ -1923,6 +1923,13 @@ impl<'a> Runner<'a> {
                 &self.cfg.root.join(&self.plan_file),
                 Some(&self.cfg.run_id),
             )?;
+            // Slim runner step 4: the plan's notes folder follows every state change. It is the run's memory, not its
+            // state, so a write that fails never stops the run.
+            if let Err(e) =
+                super::notes::write(&self.db, self.plan_id, &self.cfg.root, &self.plan_file)
+            {
+                eprintln!("plan notes not written: {e}");
+            }
         }
         Ok(())
     }

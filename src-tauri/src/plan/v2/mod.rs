@@ -26,6 +26,7 @@ pub mod kept;
 pub mod lanes;
 pub mod locks;
 pub mod loopguard;
+pub mod notes;
 pub mod ownerstep;
 pub mod pieces;
 pub mod procgrant;

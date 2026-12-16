@@ -374,30 +374,56 @@ pub fn record(
     })
 }
 
+/// One part of what a session reads first: a key `step_get(section=...)` names it by, its title and its lines.
+pub struct Part {
+    pub key: &'static str,
+    pub title: String,
+    pub lines: Vec<String>,
+}
+
 /// What a session reads first, always in this order: the brief, the step contract, its slice of the plan's index, the
-/// handover so far (the agent's eight parts and the runner's record), the facts, the check results, the grants. `step_get` answers it, and a new
-/// session after a handover starts with it.
+/// handover so far (the agent's eight parts and the runner's record), the facts, the check results, the grants. A new
+/// session after a handover starts with all of it; `step_get` answers its short core (`core`).
 pub fn packet(db: &Db, step_id: i64) -> Res<String> {
-    let step = db::step_get(db, step_id)?;
-    let plan = db::plan_get(db, step.plan_id)?;
-    let b = &plan.brief;
+    Ok(join(&parts(db, step_id)?))
+}
+
+fn join(parts: &[Part]) -> String {
     let mut out = String::new();
-    let mut section = |title: &str, lines: Vec<String>| {
-        let lines: Vec<String> = lines.into_iter().filter(|l| !l.trim().is_empty()).collect();
+    for p in parts {
+        let lines: Vec<&String> = p.lines.iter().filter(|l| !l.trim().is_empty()).collect();
         if !lines.is_empty() {
-            out.push_str(&format!("## {title}\n"));
+            out.push_str(&format!("## {}\n", p.title));
             for l in lines {
                 out.push_str(&format!("{l}\n"));
             }
             out.push('\n');
         }
+    }
+    out.trim_end().to_string()
+}
+
+/// The parts of the packet, in its order.
+pub fn parts(db: &Db, step_id: i64) -> Res<Vec<Part>> {
+    let step = db::step_get(db, step_id)?;
+    let plan = db::plan_get(db, step.plan_id)?;
+    let b = &plan.brief;
+    let mut out: Vec<Part> = Vec::new();
+    let mut section = |key: &'static str, title: &str, lines: Vec<String>| {
+        out.push(Part {
+            key,
+            title: title.to_string(),
+            lines: lines.into_iter().filter(|l| !l.trim().is_empty()).collect(),
+        });
     };
-    section("Brief: goal", vec![b.goal.clone()]);
+    section("brief_goal", "Brief: goal", vec![b.goal.clone()]);
     section(
+        "brief_done_when",
         "Brief: done when",
         b.done_when.iter().map(|d| format!("- {d}")).collect(),
     );
     section(
+        "brief_design",
         "Brief: design (do not route around it)",
         b.design
             .iter()
@@ -405,15 +431,18 @@ pub fn packet(db: &Db, step_id: i64) -> Res<String> {
             .collect(),
     );
     section(
+        "brief_not_doing",
         "Brief: not doing",
         b.not_doing.iter().map(|d| format!("- {d}")).collect(),
     );
     section(
+        "brief_constraints",
         "Brief: constraints",
         b.constraints.iter().map(|d| format!("- {d}")).collect(),
     );
-    section("This step", contract(&step));
+    section("step", "This step", contract(&step));
     section(
+        "index",
         "Plan index: your files, and what the steps you need added (index_get(section, filter) gives the rest)",
         super::index::slice(db, &step)?,
     );
@@ -434,12 +463,13 @@ pub fn packet(db: &Db, step_id: i64) -> Res<String> {
             lines.push("Changed so far (the runner's diff since the step started):".into());
             lines.extend(rec.diff.iter().map(|d| format!("- {d}")));
         }
-        section("Handover from the last session", lines);
+        section("handover", "Handover from the last session", lines);
     }
-    section("Facts", facts_for(db, step.plan_id, &step)?);
+    section("facts", "Facts", facts_for(db, step.plan_id, &step)?);
     // A copy-first run's site addresses moved to the copy (`copysite.rs`), from the newest run only: an older run's
     // server and port are gone.
     section(
+        "copy",
         "This run's copy is served here",
         db::newest_run_events(db, step.plan_id, super::copysite::EVENT)?
             .iter()
@@ -448,6 +478,7 @@ pub fn packet(db: &Db, step_id: i64) -> Res<String> {
     );
     let checks = db::checks(db, step.plan_id, Some(step_id))?;
     section(
+        "checks",
         "Done when (the runner checks these itself; check_run runs one now)",
         checks
             .iter()
@@ -462,10 +493,117 @@ pub fn packet(db: &Db, step_id: i64) -> Res<String> {
             .collect(),
     );
     section(
+        "grants",
         "Grants (beyond the project folder, which is always yours)",
         grants_for(db, step.plan_id, step_id)?,
     );
-    Ok(out.trim_end().to_string())
+    Ok(out)
+}
+
+/// Slim runner step 5: the short core `step_get` answers. The brief, the step, its checks, grants and copy address
+/// stay whole, and its index slice while small; of the facts the settled ones (the owner's own words, promises for this
+/// step, the decisions that touch it); of the handover its
+/// Next action, Traps and Open questions. Then the list of what else there is, each part one `step_get(section=...)`
+/// away, with its size, and the plan's notes (`notes_get`). Nothing is cut: a part is either whole or named.
+pub fn core(db: &Db, step_id: i64) -> Res<String> {
+    let step = db::step_get(db, step_id)?;
+    let all = parts(db, step_id)?;
+    // `facts_for` shows promises for this step only; the owner's words (step or plan) read "the owner's own words".
+    let settled: Vec<String> = facts_for(db, step.plan_id, &step)?
+        .into_iter()
+        .filter(|l| {
+            [
+                "- the owner's own words",
+                "- promise for step",
+                "- decision:",
+                "- the judge decided:",
+            ]
+            .iter()
+            .any(|p| l.starts_with(p))
+        })
+        .collect();
+    let mut shown: Vec<Part> = Vec::new();
+    let mut more: Vec<String> = Vec::new();
+    for p in all {
+        let size: usize = p.lines.iter().map(|l| l.len() + 1).sum();
+        if p.lines.is_empty() {
+            continue;
+        }
+        let entry = |p: &Part, size: usize| {
+            format!(
+                "- step_get(section=\"{}\"): {} ({} lines, about {} tokens)",
+                p.key,
+                p.title,
+                p.lines.len(),
+                size.div_ceil(4)
+            )
+        };
+        match p.key {
+            // The step's own index slice is what lets it read by line range instead of whole files: kept while small.
+            "index" if size > CORE_INDEX_CHARS => more.push(entry(&p, size)),
+            "handover" => {
+                let keep: Vec<String> = p
+                    .lines
+                    .iter()
+                    .filter(|l| {
+                        l.starts_with("Next action:")
+                            || l.starts_with("Traps:")
+                            || l.starts_with("Open questions:")
+                    })
+                    .cloned()
+                    .collect();
+                more.push(entry(&p, size));
+                if !keep.is_empty() {
+                    shown.push(Part {
+                        key: "handover",
+                        title:
+                            "Handover from the last session (its next action; the rest by section)"
+                                .into(),
+                        lines: keep,
+                    });
+                }
+            }
+            "facts" => {
+                more.push(entry(&p, size));
+                if !settled.is_empty() {
+                    shown.push(Part {
+                        key: "facts",
+                        title: "Settled facts (the owner's own words, promises for this step, decisions that touch it; \
+                                all facts by section)"
+                            .into(),
+                        lines: settled.clone(),
+                    });
+                }
+            }
+            _ => shown.push(p),
+        }
+    }
+    more.push(
+        "- notes_get(): the plan's notes, INDEX.md with one line per section, then a part, an earlier step's index \
+         or one section of its details (what it changed, checks, decisions, owner answers, its handover)"
+            .into(),
+    );
+    more.push("- step_get(section=\"all\"): everything above and below in one answer".into());
+    shown.push(Part {
+        key: "more",
+        title: "More, each one call away (read what your work needs)".into(),
+        lines: more,
+    });
+    Ok(join(&shown))
+}
+
+/// The largest index slice the short core keeps whole (about 2k tokens); a larger one is listed.
+pub const CORE_INDEX_CHARS: usize = 8_000;
+
+/// One part of the packet whole, or all of it (`section = "all"`).
+pub fn section_text(db: &Db, step_id: i64, key: &str) -> Res<Option<String>> {
+    if key == "all" {
+        return packet(db, step_id).map(Some);
+    }
+    Ok(parts(db, step_id)?
+        .into_iter()
+        .find(|p| p.key == key)
+        .map(|p| join(std::slice::from_ref(&p))))
 }
 
 fn contract(step: &Step) -> Vec<String> {
