@@ -61,6 +61,7 @@
   import { planFiles, planPoll, touchesPlan } from "$lib/plan/livePlan";
   import { fileWatch } from "$lib/stores/fileWatch.svelte";
   import { keptModel, loadPlanState, savePlanState, setKeptModel } from "$lib/plan/planstate";
+  import { runChipModel } from "$lib/plan/runchip";
   import BrainCircuit from "@lucide/svelte/icons/brain-circuit";
   import { formatCost } from "$lib/agent/events";
   import { ui } from "$lib/stores/ui.svelte";
@@ -103,7 +104,7 @@
     const cost = s.attempts.reduce((sum, a) => sum + a.costUsd, 0);
     return {
       status: s.status,
-      model: last?.model ?? runner.currentModel,
+      model: runChipModel(last?.model, modelOf(step), runner.currentModel),
       tries: s.attempts.length,
       cost,
       why: s.choice ?? "",
