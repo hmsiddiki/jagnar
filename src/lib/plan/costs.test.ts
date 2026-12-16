@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { budgetBelowFirstStep, finishedCost, planHistory, usualStepCost } from "./costs";
+import { budgetBelowFirstStep, compareLine, finishedCost, planHistory, usualStepCost } from "./costs";
 
 describe("measuring plan runs", () => {
   it("compares a run with the plan's earlier runs", () => {
@@ -24,6 +24,27 @@ describe("measuring plan runs", () => {
     expect(h.steps).toBe(3);
     expect(h.cost).toBe(30);
     expect(h.perStep).toBe(10);
+  });
+});
+
+describe("the run card's cost line", () => {
+  const steps = [
+    { status: "done", attempts: [{ costUsd: 0.5, tools: { read: 2, change: 1, run: 3 } }] },
+    { status: "done", attempts: [{ costUsd: 1.5 }] },
+  ];
+  it("compares a run's finished steps with the plan's earlier runs", () => {
+    const line = compareLine({ steps }, { runs: 1, steps: 2, cost: 3, perStep: 1.5 }, false);
+    expect(line).toContain("this run $1.00 per finished step");
+    expect(line).toContain("earlier runs $1.50");
+    expect(line).toContain("this plan so far $5.00");
+    expect(line).toContain("tool calls: 2 reading, 1 changing, 3 running");
+  });
+  it("says nothing for a runner v2 plan, whose record keeps no step costs (slim proof: '$0 per finished step')", () => {
+    const v2 = [
+      { status: "done", attempts: [] },
+      { status: "done", attempts: [] },
+    ];
+    expect(compareLine({ steps: v2 }, { runs: 1, steps: 0, cost: 0, perStep: null }, true)).toBe("");
   });
 });
 

@@ -90,7 +90,7 @@
     type Preflight,
     type RiskChoice,
   } from "$lib/plan/preflight";
-  import { budgetBelowFirstStep, finishedCost, planHistory, usualStepCost } from "$lib/plan/costs";
+  import { budgetBelowFirstStep, compareLine, planHistory, usualStepCost } from "$lib/plan/costs";
   import { jobType, type ModelStats } from "$lib/plan/routing";
   import { planner, defaultPlannerModel } from "$lib/stores/planner.svelte";
   import StartForm from "./StartForm.svelte";
@@ -1008,27 +1008,7 @@
       .then((records) => (history = planHistory(records, file, id)))
       .catch(() => (history = null));
   });
-  let compare = $derived.by(() => {
-    if (!run) return "";
-    const now = finishedCost(run);
-    const tools = run.steps
-      .flatMap((s) => s.attempts)
-      .reduce(
-        (t, a) => ({
-          read: t.read + (a.tools?.read ?? 0),
-          change: t.change + (a.tools?.change ?? 0),
-          run: t.run + (a.tools?.run ?? 0),
-        }),
-        { read: 0, change: 0, run: 0 },
-      );
-    const parts: string[] = [];
-    if (now.steps) parts.push(`this run ${formatCost(now.cost / now.steps)} per finished step`);
-    if (history?.perStep != null) parts.push(`earlier runs ${formatCost(history.perStep)}`);
-    if (history && history.runs) parts.push(`this plan so far ${formatCost(history.cost + now.cost)}`);
-    const t = tools.read + tools.change + tools.run;
-    if (t) parts.push(`tool calls: ${tools.read} reading, ${tools.change} changing, ${tools.run} running`);
-    return parts.join(" · ");
-  });
+  let compare = $derived(run ? compareLine(run, history, v2Plan) : "");
   let saved = $derived(run ? freeSavings(run, runner.paidPerStep) : { steps: 0, estimateUsd: 0 });
   let deciderUsd = $derived((run?.deciderCalls ?? []).reduce((t, c) => t + c.costUsd, 0));
   let current = $derived(run?.steps.find((s) => s.status === "running") ?? null);

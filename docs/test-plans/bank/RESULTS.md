@@ -106,6 +106,35 @@ $1.23), 2 min 15 s.
 - As in b11: only step 1 met the plugin in its secret scan, the judge ruled the route line a false alarm.
 - Not met live: a handover at 80k and a resume after a cold session (the steps are small); tests only.
 
+## Slim runner wave 2, b11 again, 2026-12-17 (Mac test build from 8b2c365; Sonnet 5.5 steps, judge Opus 5.5)
+
+Run 2bec6abf, Agents at a time 3, work on a copy: 4 of 4 done, 0 set aside, 0 owner questions, $1.03, 1 min 55 s.
+Before (wave 1, run cb7b0f68, read again from the same test data): 4 of 4, 0 questions, $1.00 in its end report
+($0.95 when it ended), 2 min 10 s. The dirova part of the proof is left out: a dirova copy needs PHP, which the Mac
+does not have; the bank plan is the proof.
+
+| | wave 1 (cb7b0f68) | wave 2 (2bec6abf) |
+| --- | --- | --- |
+| Steps' cost (end report) | $1.00 | $1.03 |
+| Judge (7 turns) | $0.41, 306k tokens | $0.40, 302k tokens |
+| Checking (12 turns) | $0.30, 353k tokens | $0.34, 304k tokens |
+| Checker sessions | 12 (claims Haiku, spec, quality per step) | 4 (one per step) |
+| Sessions in the project | 22 | 14 |
+| Meter: input / cache write | 220k (cache writes not kept apart) | 118 / 192k |
+| Meter: cache read / output | 975k / 17.7k | 943k / 12.6k |
+| Meter total (steps, checks, judge) | $1.66 | $1.74 |
+
+- The meter (run screen data and the end report's Steps part, shown in the window): "Run meter: 10 sessions, start
+  26k · input 118 · cache write 192k · cache read 943k · output 13k · index 1, whole reads 0". Each step: 2 sessions
+  (the step and its checker), start 26k. The run before has no sessions or cache writes in its meter: they were not
+  kept then.
+- Cost is flat on this plan: one checker per step costs a little more than three small ones, because the three
+  lanes' checkers start together and each writes its own cache (steps 1 and 3: 24-25k fresh each; steps 2 and 4: 8k).
+  The judge's prompts are as short as before (its six asks 0.2-1.4k characters). The files are small: no whole read of
+  a big file, so the outline answer (wave 2 step 8) and fetched-back cuts did not come up (index 1, whole reads 0).
+- As before: only step 1 met the plugin in its secret scan and the judge cleared the route line; step 4 waited for 1.
+- F57 (fixed) and F58 (open) below.
+
 ## Findings
 
 - **F1 (fixed, d10c19f)**: the start form saved one project's prepared form into another project when the owner
@@ -279,3 +308,10 @@ $1.23), 2 min 15 s.
   z-b9 started on Opus after the master's Claude Code model was set to Sonnet). The master could stream settings
   changes to its windows, as it does for plan data. Built: the master streams every settings save to its windows
   (settings_watch) and a window follows it again after a master restart.
+- **F57 (fixed)**: on a runner v2 plan the run card under the steps read "this run $0 per finished step · this plan so
+  far $0" (Mac slim wave 2 proof): the line adds v1 attempt costs, which a v2 run record does not keep. The line
+  (compareLine in plan/costs.ts) is now left out for a v2 plan; its run screen and end report show the spend.
+- **F58 (open)**: Start pressed while the start form was proposed but not signed (nothing to ask in it) ends the run at
+  once with "answer it once in the window and the run goes on alone"; after Confirm the run did not go on until Resume
+  was pressed (Mac slim wave 2 proof). Either signing starts the run that waits for it, or the words say "then press
+  Resume".
