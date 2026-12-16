@@ -862,6 +862,7 @@ const NOT_SETTLED_ALONE: &[&str] = &[
     "learn",
     "consultation",
     "owner_chat",
+    "same_cause",
 ];
 
 /// A question the plan's judge settled alone (step 52): shown in the report and the run screen, and the owner may

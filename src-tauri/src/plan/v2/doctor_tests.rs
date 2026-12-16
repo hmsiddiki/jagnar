@@ -379,6 +379,7 @@ fn an_approach_already_tried_or_diagnosed_is_refused_by_code() {
         ],
         evidence: vec![],
         left_open: None,
+        gate_key: None,
     };
     let j = loopguard::judge(&w.db, RUN, &s, &a, &v, &[], 0).unwrap();
     db::attempt_finish(&w.db, a.id, "not_yet", 0, &j.fingerprint, 0.0).unwrap();

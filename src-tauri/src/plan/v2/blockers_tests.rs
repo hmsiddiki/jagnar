@@ -2030,3 +2030,99 @@ fn a_blocked_grant_to_stop_a_process_number_is_asked_as_what_the_process_is() {
     assert_ne!(target, pid, "{d}");
     assert!(!target.trim().chars().all(|c| c.is_ascii_digit()), "{d}");
 }
+
+/// Seen 2026-12-16 on the Windows PC: one false scan alarm raised an owner question in each of four steps, and the
+/// owner got four questions. A blocker with the same cause as another step's open question joins it: one Inbox item
+/// names every step, and the owner's one answer settles them all, each in its own step.
+#[test]
+fn one_cause_in_several_steps_is_one_question_and_one_answer_settles_all() {
+    let w = world();
+    let (s1, s2) = (add_step(&w, "1"), add_step(&w, "2"));
+    tools(&w, &s1)
+        .run_tool("step_blocked", &json!({"kind": "owner_action", "need": "Tell the runner the copied plugin's lines are no secret", "tried": "explained it twice", "steps": ["reply"]}))
+        .unwrap();
+    let lead = blocker(&w);
+    tools(&w, &s2)
+        .run_tool("step_blocked", &json!({"kind": "owner_action", "need": "Clear the secret scan on qp-auth (false positives)", "tried": "the judge called them false", "steps": ["reply"]}))
+        .unwrap();
+    let second = blocker(&w);
+    set_aside(&w, &s1);
+    set_aside(&w, &s2);
+    // Step 2's question is new and may share step 1's cause (the runner's judge reads it; here it is the same).
+    let found = merge_candidates(&w.db, w.plan).unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!((found[0].0.id, found[0].1[0].id), (second.id, lead.id));
+    join(
+        &w.db,
+        &second,
+        &lead,
+        Some(RUN),
+        "the same false scan alarm",
+    )
+    .unwrap();
+    sync(&w.db, &w.db, w.plan, Some(RUN)).unwrap();
+
+    let all = items(&w.db);
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert!(
+        all[0].title.starts_with("Steps 1, 2 need"),
+        "{}",
+        all[0].title
+    );
+    assert!(
+        all[0]
+            .text
+            .contains("The same question holds step 2: your one answer settles both."),
+        "{}",
+        all[0].text
+    );
+    assert_eq!(events(&w, MERGED_EVENT).len(), 1);
+
+    choose(
+        &w.db,
+        &w.db,
+        lead.id,
+        1,
+        "they are no secrets, go on",
+        Some(RUN),
+    )
+    .unwrap();
+    confirm(&w.db, &w.db, lead.id, Some(RUN)).unwrap();
+    for (s, b) in [(&s1, lead.id), (&s2, second.id)] {
+        assert_eq!(db::blocker_get(&w.db, b).unwrap().status, "resolved");
+        assert_eq!(db::step_get(&w.db, s.id).unwrap().status, Status::Open);
+        assert!(
+            db::facts(&w.db, w.plan)
+                .unwrap()
+                .iter()
+                .any(|f| f.for_step == s.number
+                    && f.text == "The owner's answer: they are no secrets, go on"),
+            "step {}",
+            s.number
+        );
+    }
+    assert!(items(&w.db).is_empty());
+}
+
+#[test]
+fn a_new_question_is_compared_with_other_steps_open_ones_of_its_kind() {
+    let w = world();
+    let (s1, s2, s3) = (add_step(&w, "1"), add_step(&w, "2"), add_step(&w, "3"));
+    for (s, need) in [(&s1, "first"), (&s2, "second")] {
+        tools(&w, s)
+            .run_tool("step_blocked", &json!({"kind": "owner_action", "need": need, "tried": "looked", "steps": ["reply"]}))
+            .unwrap();
+    }
+    tools(&w, &s3)
+        .run_tool("step_blocked", &json!({"kind": "money", "need": "pay for the domain", "tried": "", "amount": "10 USD"}))
+        .ok();
+    let found = merge_candidates(&w.db, w.plan).unwrap();
+    // Step 2's question may share step 1's cause; the money question has no other of its kind.
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0.step_id, Some(s2.id));
+    assert_eq!(found[0].1.len(), 1);
+    assert_eq!(found[0].1[0].step_id, Some(s1.id));
+    // Compared and found different: never compared again.
+    mark_compared(&w.db, &found[0].0).unwrap();
+    assert!(merge_candidates(&w.db, w.plan).unwrap().is_empty());
+}

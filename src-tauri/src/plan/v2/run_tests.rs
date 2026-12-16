@@ -1977,3 +1977,10 @@ fn v2_lettered_steps_without_parent_links_are_worked_in_order() {
     lettered_steps(&w, false);
     lettered_run(&w);
 }
+
+#[test]
+fn the_judges_same_cause_answer_names_the_blocker_by_its_number() {
+    assert_eq!(super::numbers_in("blocker 8"), vec![8]);
+    assert_eq!(super::numbers_in("8"), vec![8]);
+    assert!(super::numbers_in("none").is_empty());
+}

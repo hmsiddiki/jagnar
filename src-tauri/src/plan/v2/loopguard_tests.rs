@@ -19,6 +19,7 @@ fn verdict(stage: &'static str, failures: &[&str]) -> Verdict {
         failures: failures.iter().map(|f| f.to_string()).collect(),
         evidence: vec![],
         left_open: None,
+        gate_key: None,
     }
 }
 

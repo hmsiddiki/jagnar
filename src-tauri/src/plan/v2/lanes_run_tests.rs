@@ -638,11 +638,17 @@ fn a_step_keeps_only_its_own_files_and_clashes_are_told_apart() {
     sh.turn_begin(1);
     sh.turn_begin(2);
     assert!(
-        sh.turn_end(a, &ch(&[("a.rs", 5), ("b.rs", 7)]), &set(&["a.rs"]), &none)
-            .is_empty()
+        sh.turn_end(
+            a,
+            &ch(&[("a.rs", 5), ("b.rs", 7)]),
+            &set(&["a.rs"]),
+            &none,
+            ""
+        )
+        .is_empty()
     );
     assert!(
-        sh.turn_end(b, &ch(&[("a.rs", 5), ("b.rs", 7)]), &none, &none)
+        sh.turn_end(b, &ch(&[("a.rs", 5), ("b.rs", 7)]), &none, &none, "")
             .is_empty()
     );
     // D3: a.rs went through lane 1's lock, so it is only step 10's; b.rs was written while both were in a turn.
@@ -651,13 +657,13 @@ fn a_step_keeps_only_its_own_files_and_clashes_are_told_apart() {
     // A file another lane holds at the lock is never this lane's.
     sh.turn_begin(2);
     assert!(
-        sh.turn_end(b, &ch(&[("c.rs", 1)]), &none, &set(&["c.rs"]))
+        sh.turn_end(b, &ch(&[("c.rs", 1)]), &none, &set(&["c.rs"]), "")
             .is_empty()
     );
     assert!(!sh.own(20).contains("c.rs"));
     // Lane 2 alone changes a.rs again (no other lane in a turn): a clash with step 10, found at the turn end.
     sh.turn_begin(2);
-    let c = sh.turn_end(b, &ch(&[("a.rs", 6)]), &none, &none);
+    let c = sh.turn_end(b, &ch(&[("a.rs", 6)]), &none, &none, "");
     assert_eq!(c.len(), 1);
     assert_eq!(
         (c[0].other_step, c[0].other_lane, c[0].by_lock),
@@ -667,7 +673,7 @@ fn a_step_keeps_only_its_own_files_and_clashes_are_told_apart() {
     sh.step_done(10);
     sh.turn_begin(2);
     assert!(
-        sh.turn_end(b, &ch(&[("a.rs", 8)]), &set(&["a.rs"]), &none)
+        sh.turn_end(b, &ch(&[("a.rs", 8)]), &set(&["a.rs"]), &none, "")
             .is_empty()
     );
     // A whole-project check waits for the lanes' turns (D2).
@@ -680,7 +686,82 @@ fn a_step_keeps_only_its_own_files_and_clashes_are_told_apart() {
             !ran.load(Ordering::SeqCst),
             "the check waits for lane 1's turn"
         );
-        sh.turn_end(a, &[], &none, &none);
+        sh.turn_end(a, &[], &none, &none, "");
     });
     assert!(ran.load(Ordering::SeqCst));
+}
+
+/// Seen 2026-12-16 on the Windows PC: step 1 copied a plugin by a command while three other lanes were in a turn; all
+/// four steps kept the plugin's files and the secret scan failed each on lines only step 1 wrote. A file several
+/// lanes keep belongs to the lane whose own tool calls named it (or the deepest folder holding it).
+#[test]
+fn a_file_one_lanes_command_named_is_only_that_steps() {
+    use super::lanerun::{LaneCtx, LaneShared};
+    let none = BTreeSet::new();
+    let set = |p: &[&str]| {
+        p.iter()
+            .map(|s| s.to_string())
+            .collect::<BTreeSet<String>>()
+    };
+    let plugin = "content/plugins/qp-auth/inc/oauth-providers.php";
+    let copy = r#"{"command":"cp -r E:\\src\\qp-auth E:\\www\\dirova\\content\\plugins\\qp-auth"}"#;
+    let look = r#"{"command":"ls content/plugins && php -l themes/dirova/functions.php"}"#;
+    for copier_first in [true, false] {
+        let sh = LaneShared::default();
+        let (a, b, c) = (
+            LaneCtx { n: 1, step: 1 },
+            LaneCtx { n: 2, step: 2 },
+            LaneCtx { n: 3, step: 15 },
+        );
+        sh.turn_begin(1);
+        sh.turn_begin(2);
+        sh.turn_begin(3);
+        let both = vec![
+            (plugin.to_string(), 9),
+            ("themes/dirova/functions.php".to_string(), 4),
+        ];
+        if copier_first {
+            sh.turn_end(a, &both, &none, &none, copy);
+            sh.turn_end(
+                b,
+                &both,
+                &set(&["themes/dirova/functions.php"]),
+                &none,
+                look,
+            );
+        } else {
+            sh.turn_end(
+                b,
+                &both,
+                &set(&["themes/dirova/functions.php"]),
+                &none,
+                look,
+            );
+            sh.turn_end(a, &both, &none, &none, copy);
+        }
+        // Lane 3 named nothing of it: it keeps nothing of it either.
+        sh.turn_end(
+            c,
+            &[(plugin.to_string(), 9), ("x.php".to_string(), 1)],
+            &none,
+            &none,
+            "{}",
+        );
+        assert_eq!(sh.own(1), set(&[plugin]), "copier first: {copier_first}");
+        assert_eq!(
+            sh.own(2),
+            set(&["themes/dirova/functions.php"]),
+            "copier first: {copier_first}"
+        );
+        assert_eq!(sh.own(15), set(&["x.php"]), "copier first: {copier_first}");
+    }
+    // Nobody named it: every lane that was in a turn keeps it (as before).
+    let sh = LaneShared::default();
+    let (a, b) = (LaneCtx { n: 1, step: 1 }, LaneCtx { n: 2, step: 2 });
+    sh.turn_begin(1);
+    sh.turn_begin(2);
+    sh.turn_end(a, &[("gen.txt".to_string(), 3)], &none, &none, "{}");
+    sh.turn_end(b, &[("gen.txt".to_string(), 3)], &none, &none, "{}");
+    assert_eq!(sh.own(1), set(&["gen.txt"]));
+    assert_eq!(sh.own(2), set(&["gen.txt"]));
 }

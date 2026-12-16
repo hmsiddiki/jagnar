@@ -433,6 +433,128 @@ fn same_question(a: &Blocker, b: &Blocker) -> bool {
         && question_key(&a.kind, &a.detail) == question_key(&b.kind, &b.detail)
 }
 
+/// The timeline line of a blocker joined to another step's open question with the same cause.
+pub const MERGED_EVENT: &str = "blocker_merged";
+
+/// The open blocker of another step whose one answer settles this one too (`join`), if any.
+pub fn joined_to(b: &Blocker) -> Option<i64> {
+    b.detail["same_as"].as_i64()
+}
+
+/// The open blockers joined to `lead` (its one answer settles them).
+pub fn joined(db: &Db, lead: &Blocker) -> Res<Vec<Blocker>> {
+    Ok(db::blockers_open(db, lead.plan_id)?
+        .into_iter()
+        .filter(|b| b.id != lead.id && joined_to(b) == Some(lead.id))
+        .collect())
+}
+
+/// Blockers not yet brought to the owner (no Inbox item) and not yet compared, each with the open questions of other
+/// steps of the same kind it may share a cause with (seen 2026-12-16: one false scan alarm raised four blockers in
+/// four steps, and the owner got four questions).
+pub fn merge_candidates(db: &Db, plan_id: i64) -> Res<Vec<(Blocker, Vec<Blocker>)>> {
+    let open = db::blockers_open(db, plan_id)?;
+    Ok(open
+        .iter()
+        .filter(|b| {
+            b.step_id.is_some()
+                && b.inbox_id.is_none()
+                && joined_to(b).is_none()
+                && b.detail["merge_checked"].as_bool() != Some(true)
+        })
+        .filter_map(|b| {
+            let leads: Vec<Blocker> = open
+                .iter()
+                .filter(|l| {
+                    l.id != b.id
+                        && l.step_id.is_some()
+                        && l.step_id != b.step_id
+                        && l.kind == b.kind
+                        && joined_to(l).is_none()
+                        && (l.inbox_id.is_some() || l.id < b.id)
+                })
+                .cloned()
+                .collect();
+            (!leads.is_empty()).then(|| (b.clone(), leads))
+        })
+        .collect())
+}
+
+/// A grant of the same target and action, or the same secret, asked by two steps: one question, no judge needed.
+pub fn same_by_kind(a: &Blocker, b: &Blocker) -> bool {
+    matches!(a.kind.as_str(), "grant" | "secret")
+        && a.kind == b.kind
+        && question_key(&a.kind, &a.detail) == question_key(&b.kind, &b.detail)
+}
+
+/// Marks the blocker compared with the other steps' questions (its own question when nothing joined it).
+pub fn mark_compared(db: &Db, b: &Blocker) -> Res<()> {
+    let mut detail = if b.detail.is_object() {
+        b.detail.clone()
+    } else {
+        json!({})
+    };
+    detail["merge_checked"] = json!(true);
+    db::blocker_set_detail(db, b.id, &detail, &b.raised_by, b.run_id.as_deref())
+}
+
+/// Joins `b` to `lead` (another step's open question with the same cause): `b` gets no Inbox item of its own, the
+/// lead's item names both steps, and the owner's one answer settles both (`settle_joined`).
+pub fn join(db: &Db, b: &Blocker, lead: &Blocker, run_id: Option<&str>, why: &str) -> Res<()> {
+    let mut detail = if b.detail.is_object() {
+        b.detail.clone()
+    } else {
+        json!({})
+    };
+    detail["same_as"] = json!(lead.id);
+    detail["merge_checked"] = json!(true);
+    db::blocker_set_detail(db, b.id, &detail, &b.raised_by, b.run_id.as_deref())?;
+    let num = |id: Option<i64>| {
+        id.and_then(|i| db::step_get(db, i).ok())
+            .map(|s| s.number)
+            .unwrap_or_default()
+    };
+    db::timeline_add(
+        db,
+        b.plan_id,
+        run_id,
+        b.step_id,
+        "runner",
+        MERGED_EVENT,
+        &format!(
+            "step {}: blocker {} has the same cause as blocker {} of step {} ({why}); one question for both",
+            num(b.step_id),
+            b.id,
+            lead.id,
+            num(lead.step_id)
+        ),
+        &json!({"blocker_id": b.id, "same_as": lead.id, "why": why}),
+    )?;
+    Ok(())
+}
+
+/// The owner's answer to a lead blocker settles the blockers joined to it the same way, each in its own step.
+#[allow(clippy::too_many_arguments)]
+fn settle_joined(
+    db: &Db,
+    inbox: &dyn Inbox,
+    lead: &Blocker,
+    act: &Act,
+    value: &str,
+    answer: &str,
+    rem: &Remembered,
+    run_id: Option<&str>,
+) -> Result<(), String> {
+    let e = |x: rusqlite::Error| x.to_string();
+    for j in joined(db, lead).map_err(e)? {
+        let Some(sid) = j.step_id else { continue };
+        let step = db::step_get(db, sid).map_err(e)?;
+        let done = apply_with(db, &j, &step, act, value, run_id, rem).map_err(e)?;
+        resolve(db, inbox, &j, &step, answer, &done, run_id)?;
+    }
+    Ok(())
+}
+
 fn with_name(r: &Raise) -> Value {
     let mut detail = if r.detail.is_object() {
         r.detail.clone()
@@ -624,6 +746,32 @@ fn item(db: &Db, b: &Blocker) -> Res<NewItem> {
     let step = db::step_get(db, b.step_id.unwrap_or_default())?;
     let plan = db::plan_get(db, b.plan_id)?;
     let mut body = question(b, &step);
+    let mut others = Vec::new();
+    for j in joined(db, b)? {
+        if let Some(id) = j.step_id {
+            let n = db::step_get(db, id)?.number;
+            if n != step.number && !others.contains(&n) {
+                others.push(n);
+            }
+        }
+    }
+    if !others.is_empty() {
+        body.push_str(&format!(
+            "\n\nThe same question holds step{} {}: your one answer settles {}.",
+            if others.len() > 1 { "s" } else { "" },
+            others.join(", "),
+            if others.len() > 1 {
+                "all of them"
+            } else {
+                "both"
+            }
+        ));
+    }
+    let numbers = if others.is_empty() {
+        format!("Step {}", step.number)
+    } else {
+        format!("Steps {}, {}", step.number, others.join(", "))
+    };
     let card = text(&b.pending, "card");
     if !card.is_empty() {
         body.push_str(&format!("\n\nWaiting for your confirm: {card}"));
@@ -642,7 +790,11 @@ fn item(db: &Db, b: &Blocker) -> Res<NewItem> {
     Ok(NewItem {
         kind_of: "answer".into(),
         kind: "run".into(),
-        title: format!("Step {} needs {}", step.number, kind_words(&b.kind)),
+        title: format!(
+            "{numbers} need{} {}",
+            if others.is_empty() { "s" } else { "" },
+            kind_words(&b.kind)
+        ),
         text: cut(&body, ITEM_TEXT),
         key: Some(key(b.id)),
         open: Some(
@@ -702,6 +854,27 @@ pub fn sync(db: &Db, inbox: &dyn Inbox, plan_id: i64, run_id: Option<&str>) -> R
             continue;
         }
         let Some(s) = step else { continue };
+        if let Some(lead) = joined_to(&b) {
+            let lead_open = db::blockers_open(db, plan_id)?.iter().any(|l| l.id == lead);
+            if lead_open {
+                if b.inbox_id.is_some()
+                    && let Err(e) = inbox.resolve(&k)
+                {
+                    problems.push(format!(
+                        "blocker {}: its Inbox item could not be removed: {e}",
+                        b.id
+                    ));
+                }
+                continue;
+            }
+            // The lead was closed without settling this one (its step done or dropped): its own question now.
+            let mut detail = b.detail.clone();
+            if let Some(o) = detail.as_object_mut() {
+                o.remove("same_as");
+            }
+            db::blocker_set_detail(db, b.id, &detail, &b.raised_by, b.run_id.as_deref())?;
+        }
+        let b = db::blocker_get(db, b.id)?;
         match inbox.by_key(&k) {
             Ok(Some(had)) => {
                 // Blocked again with new words (`raise`): the item says what is asked now.
@@ -772,7 +945,20 @@ fn collapse(db: &Db, inbox: &dyn Inbox, plan_id: i64, run_id: Option<&str>) -> R
                 let words = text(&b.pending, "answer");
                 let value = text(&b.pending, "value");
                 let done = apply(db, &b, &step, &Act::Answer, &value, run_id)?;
-                if let Err(e) = resolve(db, inbox, &b, &step, &words, &done, run_id) {
+                if let Err(e) =
+                    resolve(db, inbox, &b, &step, &words, &done, run_id).and_then(|_| {
+                        settle_joined(
+                            db,
+                            inbox,
+                            &b,
+                            &Act::Answer,
+                            &value,
+                            &words,
+                            &Remembered::default(),
+                            run_id,
+                        )
+                    })
+                {
                     problems.push(e);
                 }
                 (b.id, format!("answered in blocker {}", b.id))
@@ -1501,6 +1687,16 @@ pub fn choose_broad(
         // The owner's words are the answer to the question asked: they go to the step at once, no confirm.
         let done = apply(db, &b, &step, &act, value, run_id).map_err(|e| e.to_string())?;
         resolve(db, inbox, &b, &step, &words, &done, run_id)?;
+        settle_joined(
+            db,
+            inbox,
+            &b,
+            &act,
+            value,
+            &words,
+            &Remembered::default(),
+            run_id,
+        )?;
         return Ok(Reply::Resolved(done));
     }
     let mut card = card_with(db, &b, &step, &act, value, scope).map_err(|e| e.to_string())?;
@@ -1743,6 +1939,7 @@ pub fn confirm(
         return Ok(Reply::DoHere(done));
     }
     resolve(db, inbox, &b, &step, &answer, &done, run_id)?;
+    settle_joined(db, inbox, &b, &act, &value, &answer, &remembered, run_id)?;
     Ok(Reply::Resolved(done))
 }
 
@@ -2359,6 +2556,16 @@ pub fn answer_secret(
     put(&plan.project_id, &name, value)?;
     let done = apply(db, &b, &step, &Act::EnterSecret, "", run_id).map_err(|e| e.to_string())?;
     resolve(db, inbox, &b, &step, "enter it", &done, run_id)?;
+    settle_joined(
+        db,
+        inbox,
+        &b,
+        &Act::EnterSecret,
+        "",
+        "enter it",
+        &Remembered::default(),
+        run_id,
+    )?;
     Ok(Reply::Resolved(done))
 }
 

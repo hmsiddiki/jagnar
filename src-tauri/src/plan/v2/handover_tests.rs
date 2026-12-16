@@ -252,6 +252,7 @@ fn the_packet_is_brief_contract_handover_facts_checks_grants_with_the_runners_re
         failures: vec!["check 1 (1.txt contains \"done\") failed:\nno such file".into()],
         evidence: vec![],
         left_open: None,
+        gate_key: None,
     };
     let j = crate::plan::v2::loopguard::judge(&w.db, RUN, &s, &a, &v, &[], 0).unwrap();
     db::attempt_finish(&w.db, a.id, "not_yet", 0, &j.fingerprint, 0.0).unwrap();

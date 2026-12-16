@@ -23,8 +23,8 @@ use super::kept::{self, Wait, Waited};
 use super::redproof::Changed;
 use super::runjudge;
 use super::{
-    baseline, blockers, change, claims, doctor, grants, judge, loopguard, redproof, retro, review,
-    startform, static_scan, tools, view, ways,
+    baseline, blockers, change, claims, doctor, gate, grants, judge, loopguard, redproof, retro,
+    review, startform, static_scan, tools, view, ways,
 };
 use crate::agent::AgentEvent;
 use crate::inbox::NewItem;
@@ -258,6 +258,8 @@ pub struct Verdict {
     /// The judge's line when the step's work is kept but the step stays open for the owner (he chose so in the start
     /// form): the step is not marked done.
     pub left_open: Option<String>,
+    /// The failed gate's key (`gate::key`), so the next failure can tell it came back.
+    pub gate_key: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1813,6 +1815,88 @@ impl<'a> Runner<'a> {
         self.write_view()
     }
 
+    /// A question for the owner that shares its cause with another step's open question becomes one question
+    /// (`blockers::join`; seen 2026-12-16: one false scan alarm raised four blockers in four steps). The same grant or
+    /// secret joins at once; any other kind is the plan's judge's to read: it names the open question it is the same
+    /// as, or none. Stopped while the judge was asked: the blocker stays its own question.
+    pub(super) fn merge_blockers(&mut self) -> Res<()> {
+        let run_id = self.cfg.run_id.clone();
+        for (b, leads) in blockers::merge_candidates(&self.db, self.plan_id)? {
+            if let Some(l) = leads.iter().find(|l| blockers::same_by_kind(&b, l)) {
+                blockers::join(&self.db, &b, l, Some(&run_id), "the same question")?;
+                continue;
+            }
+            let num = |id: Option<i64>| {
+                id.and_then(|i| db::step_get(&self.db, i).ok())
+                    .map(|s| s.number)
+                    .unwrap_or_default()
+            };
+            let step = match b.step_id {
+                Some(id) => Some(db::step_get(&self.db, id)?),
+                None => None,
+            };
+            let evidence = checks::hide(
+                &format!(
+                    "Blocker {} of step {} ({}): {}\nTried: {}\n\nOpen with the owner now, from other steps:\n{}",
+                    b.id,
+                    num(b.step_id),
+                    b.kind,
+                    b.need.trim(),
+                    b.tried.trim(),
+                    leads
+                        .iter()
+                        .map(|l| format!(
+                            "- blocker {} of step {}: {}\n",
+                            l.id,
+                            num(l.step_id),
+                            l.need.trim()
+                        ))
+                        .collect::<String>()
+                ),
+                &self.cfg.vars,
+            );
+            let question = format!(
+                "Step {} brings a question to the owner (blocker {}). Other steps have questions of the same kind open \
+                 with the owner (in the evidence). Is blocker {} the same cause as one of them, so that the owner's one \
+                 answer settles both? Answer \"decided\" with \"answer\" the number of the blocker it is the same as, \
+                 or \"none\" when it asks the owner something else.",
+                num(b.step_id),
+                b.id,
+                b.id
+            );
+            let about = format!(
+                "whether step {}'s question is one the owner is already asked",
+                num(b.step_id)
+            );
+            let Ok(a) = self.ask_judge(step.as_ref(), MERGE_KIND, &question, &evidence, &about)?
+            else {
+                return Ok(());
+            };
+            self.audit_cost += a.cost;
+            let lead = match &a.verdict {
+                runjudge::Verdict::Decided { answer, why, .. } => {
+                    let ids = numbers_in(answer);
+                    leads.iter().find(|l| ids.contains(&l.id)).map(|l| {
+                        (
+                            l,
+                            if why.is_empty() {
+                                answer.clone()
+                            } else {
+                                why.clone()
+                            },
+                        )
+                    })
+                }
+                _ => None,
+            };
+            match lead {
+                Some((l, why)) => blockers::join(&self.db, &b, l, Some(&run_id), &why)?,
+                None => blockers::mark_compared(&self.db, &b)?,
+            }
+        }
+        Ok(())
+    }
+
     /// One Inbox item per open blocker, none for a closed or superseded one (`blockers::sync`). What the Inbox could
     /// not take is a timeline line; the run goes on.
     pub(super) fn sync_blockers(&self) -> Res<()> {
@@ -2287,6 +2371,7 @@ impl<'a> Runner<'a> {
                 .iter()
                 .any(|e| e.event == "step_blocked" || e.event == "grant_requested")
             {
+                self.merge_blockers()?;
                 self.sync_blockers()?;
             }
             let open_blocker = db::blockers_open(&self.db, self.plan_id)?
@@ -2883,6 +2968,7 @@ impl<'a> Runner<'a> {
             }
             "owner" => {
                 let b = doctor::ask_owner(&self.db, Some(&self.cfg.run_id), step, d)?;
+                self.merge_blockers()?;
                 self.sync_blockers()?;
                 format!(
                     "needs you (blocker {}, stuck): {}. The doctor's diagnosis: {}",
@@ -3642,6 +3728,8 @@ impl<'a> Runner<'a> {
         let readings = std::sync::Mutex::new(Vec::<judge::Reading>::new());
         // A lane's turn waits while another lane's checks run, and notes what the project looked like (D2).
         let lane_snap = self.lane_turn_begin();
+        // What the lane's own calls wrote to, to tell its files from the other lanes' (D3).
+        let mut said = String::new();
         let t = std::thread::scope(|s| {
             s.spawn(|| {
                 judge::serve(judge_rx, &served, |command| {
@@ -3660,6 +3748,11 @@ impl<'a> Runner<'a> {
             }
             let _served = Served(&served);
             let mut outer = |e: &AgentEvent| {
+                if lane_snap.is_some()
+                    && let AgentEvent::Line { line } = e
+                {
+                    said.push_str(&lanerun::writing_calls(line));
+                }
                 if let AgentEvent::Session { session } = e
                     && gated.is_none()
                 {
@@ -3683,7 +3776,7 @@ impl<'a> Runner<'a> {
                 &mut outer,
             )
         });
-        self.lane_turn_end(step, gated.as_deref(), lane_snap)?;
+        self.lane_turn_end(step, gated.as_deref(), lane_snap, &said)?;
         for r in readings.into_inner().unwrap_or_else(|e| e.into_inner()) {
             self.audit_cost += r.cost;
             self.line(
@@ -3924,7 +4017,7 @@ impl<'a> Runner<'a> {
             Some(step.id),
             if v.ok { "verified" } else { "not_yet" },
             &reason,
-            json!({"stage": v.stage, "failures": v.failures, "evidence": v.evidence}),
+            json!({"stage": v.stage, "failures": v.failures, "evidence": v.evidence, "gate_key": v.gate_key}),
         )?;
         Ok(v)
     }
@@ -3932,13 +4025,14 @@ impl<'a> Runner<'a> {
     /// Stages a-d. When all pass, the step's check results and its changes, for stage e.
     #[allow(clippy::type_complexity)]
     fn stages(
-        &self,
+        &mut self,
         step: &Step,
         return_point: &str,
         env: &mut Env<'_>,
         v: &mut Verdict,
     ) -> Res<Option<(Vec<(db::Check, checks::Outcome)>, Vec<Changed>)>> {
-        let run_id = self.cfg.run_id.as_str();
+        let run_id = self.cfg.run_id.clone();
+        let run_id = run_id.as_str();
         // a. The step's own checks.
         let (ok, results) =
             checks::run_all(&self.db, self.plan_id, Some(step.id), Some(run_id), env)?;
@@ -3953,6 +4047,8 @@ impl<'a> Runner<'a> {
                 v.evidence.push(outcome_words(c, o));
             }
         }
+        // The step's own checks are the plan's measure of done: a failing one holds (a wrong check is a plan change,
+        // which the doctor proposes and the judge reads).
         if !ok {
             v.stage = Some("checks");
             return Ok(None);
@@ -4013,10 +4109,13 @@ impl<'a> Runner<'a> {
             } else {
                 format!("red proof ({}): {}", proof.status, proof.reason)
             });
-            return Ok(None);
+            if self.gate_holds(step, "red_proof", &[proof.status.to_string()], false, v)? {
+                return Ok(None);
+            }
+        } else {
+            v.evidence
+                .push(format!("red proof: {} ({})", proof.status, proof.reason));
         }
-        v.evidence
-            .push(format!("red proof: {} ({})", proof.status, proof.reason));
 
         // c. The secret scan (a secret fails at once), then the static checks.
         let secrets =
@@ -4029,32 +4128,59 @@ impl<'a> Runner<'a> {
                     s.file, s.line, s.kind
                 ));
             }
-            return Ok(None);
+            // A real key beyond doubt fails at once; anything else the judge reads first, with the lines.
+            if secrets.iter().any(gate::hard_secret) {
+                v.gate_key = Some(gate::key("secrets", &gate::secret_items(&secrets)));
+                return Ok(None);
+            }
+            let lines: Vec<String> = secrets
+                .iter()
+                .map(|s| {
+                    let line = std::fs::read_to_string(self.cfg.root.join(&s.file))
+                        .ok()
+                        .and_then(|t| t.lines().nth(s.line.saturating_sub(1)).map(str::to_string))
+                        .unwrap_or_default();
+                    let line: String = line.trim().chars().take(240).collect();
+                    checks::hide(
+                        &format!("{}:{} reads: {line}", s.file, s.line),
+                        &self.cfg.vars,
+                    )
+                })
+                .collect();
+            v.failures.extend(lines);
+            if self.gate_holds(step, "secrets", &gate::secret_items(&secrets), true, v)? {
+                return Ok(None);
+            }
+        } else {
+            v.evidence.push("secret scan: nothing found".into());
         }
-        v.evidence.push("secret scan: nothing found".into());
         let st = static_scan::check_static(&self.db, self.plan_id, run_id, step.id, env)?;
         if !st.ok {
             v.stage = Some("static");
-            v.failures.extend(
-                baseline::failures(&st)
-                    .into_iter()
-                    .map(|f| format!("static check: {f}")),
+            let items = baseline::failures(&st);
+            v.failures
+                .extend(items.iter().map(|f| format!("static check: {f}")));
+            if self.gate_holds(step, "static", &items, true, v)? {
+                return Ok(None);
+            }
+        } else {
+            v.evidence.push(
+                st.notes
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| "static checks: nothing new".into()),
             );
-            return Ok(None);
         }
-        v.evidence.push(
-            st.notes
-                .first()
-                .cloned()
-                .unwrap_or_else(|| "static checks: nothing new".into()),
-        );
 
         // d. The whole project against the clean start.
         let whole = baseline::check_step(&self.db, self.plan_id, run_id, step.id, env)?;
         if !whole.ok {
             v.stage = Some("whole_project");
-            v.failures.extend(baseline::failures(&whole));
-            return Ok(None);
+            let items = baseline::failures(&whole);
+            v.failures.extend(items.iter().cloned());
+            if self.gate_holds(step, "whole_project", &items, true, v)? {
+                return Ok(None);
+            }
         }
         let known = if whole.known.is_empty() {
             String::new()
@@ -4064,6 +4190,118 @@ impl<'a> Runner<'a> {
         v.evidence
             .push(format!("whole project: nothing new broken{known}"));
         Ok(Some((results, changes)))
+    }
+
+    /// A gate failed (`v.stage`, its lines in `v.failures`): whether it holds the step. The plan's judge reads it first
+    /// (`gate.rs`) when the gate is a scanner's (`every_time`) or the same failure came back after a send-back; a false
+    /// alarm it names clears the gate (the failures become evidence, the reason a timeline line and a report note)
+    /// and the stages go on. A real one holds with the judge's words; so does a question only the owner can answer
+    /// (the loop guard, the doctor and one blocker follow as before). Stopped or paused while the judge was asked: the
+    /// step is checked again when the run goes on (`VERDICT_CUT`).
+    fn gate_holds(
+        &mut self,
+        step: &Step,
+        stage: &'static str,
+        items: &[String],
+        every_time: bool,
+        v: &mut Verdict,
+    ) -> Res<bool> {
+        let run_id = self.cfg.run_id.clone();
+        let key = gate::key(stage, items);
+        v.gate_key = Some(key.clone());
+        let clear = |runner: &mut Self, v: &mut Verdict, why: &str| {
+            let what = std::mem::take(&mut v.failures);
+            v.stage = None;
+            v.gate_key = None;
+            v.evidence.push(format!(
+                "{}: the judge ruled it a false alarm for this step ({why}); it failed on: {}",
+                gate::name(stage),
+                what.iter()
+                    .map(|f| f.lines().next().unwrap_or("").trim())
+                    .filter(|f| !f.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ));
+            runner.review_notes.push(format!(
+                "the judge cleared {} as a false alarm: {why}",
+                gate::name(stage)
+            ));
+        };
+        if let Some(why) = gate::cleared_before(&self.db, &run_id, step.id, &key)? {
+            clear(self, v, &why);
+            return Ok(false);
+        }
+        if !every_time && !gate::repeats(&self.db, &run_id, step.id, &key)? {
+            return Ok(true);
+        }
+        let evidence = checks::hide(
+            &format!(
+                "{} failed step {}:\n{}",
+                gate::name(stage),
+                step.number,
+                v.failures
+                    .iter()
+                    .map(|f| format!(
+                        "- {}\n",
+                        checks::tail(f.trim(), OUTPUT_IN_FAILURE).replace('\n', "\n    ")
+                    ))
+                    .collect::<String>()
+            ),
+            &self.cfg.vars,
+        );
+        let about = format!("{} failed step {}", gate::name(stage), step.number);
+        let question = gate::question(&step.number, stage);
+        let asked = match self.ask_judge(Some(step), gate::KIND, &question, &evidence, &about)? {
+            Ok(a) => a,
+            Err(_) => {
+                v.stage = Some(VERDICT_CUT);
+                v.failures.push(
+                    "the run stopped while it waited for the plan's judge; the step is checked again when the run \
+                     goes on"
+                        .into(),
+                );
+                return Ok(true);
+            }
+        };
+        self.audit_cost += asked.cost;
+        let (cleared, why) = match &asked.verdict {
+            runjudge::Verdict::Decided { answer, why, .. } => (
+                true,
+                if why.is_empty() {
+                    answer.clone()
+                } else {
+                    why.clone()
+                },
+            ),
+            runjudge::Verdict::Report { line } => (true, line.clone()),
+            runjudge::Verdict::SendBack { what, rests_on } => {
+                v.failures.push(format!(
+                    "the judge read this and finds it real: {what} (rests on: {rests_on})"
+                ));
+                (false, what.clone())
+            }
+            runjudge::Verdict::AskOwner { problem, .. } => (false, problem.clone()),
+            runjudge::Verdict::LeaveOpen { line } => (false, line.clone()),
+        };
+        self.line(
+            Some(step.id),
+            gate::RULED_EVENT,
+            &format!(
+                "step {}: the judge read {}: {}",
+                step.number,
+                gate::name(stage),
+                if cleared {
+                    format!("a false alarm, cleared ({why})")
+                } else {
+                    format!("it holds ({})", asked.verdict.line())
+                }
+            ),
+            gate::ruled_data(stage, &key, cleared, asked.verdict.kind(), &why),
+        )?;
+        if cleared {
+            clear(self, v, &why);
+        }
+        Ok(!cleared)
     }
 
     /// e. The claims audit (section 5e, 10b): the small model lists the claims, the runner runs each proof itself.
@@ -4396,7 +4634,8 @@ impl<'a> Runner<'a> {
         };
         let question = format!(
             "The step's agent says step {} is done. Its checks, red proof, secret scan, static checks and the whole \
-             project passed. Decide from the evidence whether the step is done: \"decided\" (done), \"send_back\" \
+             project passed (or you ruled them false alarms, in the evidence). Decide from the evidence whether the \
+             step is done: \"decided\" (done), \"send_back\" \
              (what the agent must change, and the output, file and line or failed proof it rests on), or \"report\" \
              (done, with a line for the owner's report), or \"leave_open\" with a \"line\" when the owner said in the start \
              form or the run chat to leave this step open (the step's own work is kept, the step is not \
@@ -4505,6 +4744,16 @@ mod pieces_run_tests;
 #[cfg(test)]
 #[path = "lanes_run_tests.rs"]
 mod lanes_run_tests;
+
+/// The judge's question kind for two owner questions of different steps with one cause (`merge_blockers`).
+pub const MERGE_KIND: &str = "same_cause";
+
+/// The numbers in a judge's answer ("blocker 8", "8").
+fn numbers_in(s: &str) -> Vec<i64> {
+    s.split(|c: char| !c.is_ascii_digit())
+        .filter_map(|p| p.parse().ok())
+        .collect()
+}
 
 /// A refused command for the timeline: its first line, bounded (a heredoc body is not repeated).
 fn short_command(what: &str) -> String {

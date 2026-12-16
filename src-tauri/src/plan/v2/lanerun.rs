@@ -44,6 +44,9 @@ struct Claim {
     sure: bool,
     /// The step is no longer at work: its claim only tells whose change a file is, never a clash.
     done: bool,
+    /// How deep the step's own tool calls named the file: the number of path parts of the longest of the file and
+    /// its folders they named (0: none). Several lanes keeping a file a command wrote: the deepest naming owns it.
+    named: usize,
 }
 
 #[derive(Default)]
@@ -103,13 +106,17 @@ impl LaneShared {
     /// while this one ran and wrote it without the lock, either can have written it, and both keep it). Answers the
     /// clashes: a file the lane took at the lock that another step at work changed too, and a file another step at
     /// work changed whose lane was in no turn while this one ran (only this lane can have changed it since).
+    /// `said` is the turn's tool calls (their inputs): a file another step's calls named deeper, unchanged since, is
+    /// that step's, not this one's (`named_depth`).
     pub fn turn_end(
         &self,
         ctx: LaneCtx,
         changed: &[(String, u64)],
         mine: &BTreeSet<String>,
         others: &BTreeSet<String>,
+        said: &str,
     ) -> Vec<Clash> {
+        let said = said.replace("\\\\", "/").replace('\\', "/");
         let mut s = self.state();
         let overlap = s.active.remove(&ctx.n).unwrap_or_default();
         let mut clashes = Vec::new();
@@ -117,6 +124,7 @@ impl LaneShared {
             if others.contains(path) && !mine.contains(path) {
                 continue;
             }
+            let named = named_depth(path, &said);
             let claims = s.claims.entry(path.clone()).or_default();
             let mut theirs = false;
             for c in claims.iter().filter(|c| c.step != ctx.step) {
@@ -129,7 +137,9 @@ impl LaneShared {
                             by_lock: true,
                         });
                     }
-                } else if c.hash == *hash && (c.sure || !overlap.contains(&c.lane)) {
+                } else if c.hash == *hash
+                    && (c.sure || !overlap.contains(&c.lane) || c.named > named)
+                {
                     theirs = true;
                 } else if overlap.contains(&c.lane) || c.done {
                     // Both lanes were in a turn and no lock tells who wrote it: both keep it. A done step's file
@@ -151,6 +161,7 @@ impl LaneShared {
                 Some(c) => {
                     c.hash = *hash;
                     c.sure = sure;
+                    c.named = c.named.max(named);
                 }
                 None => claims.push(Claim {
                     step: ctx.step,
@@ -158,6 +169,7 @@ impl LaneShared {
                     hash: *hash,
                     sure,
                     done: false,
+                    named,
                 }),
             }
         }
@@ -188,11 +200,18 @@ impl LaneShared {
     }
 
     /// The files the step changed so far (D3).
+    /// A file several lanes keep that another step's tool calls named deeper is that step's (unless this step wrote
+    /// it at the lock).
     pub fn own(&self, step: i64) -> BTreeSet<String> {
         self.state()
             .claims
             .iter()
-            .filter(|(_, cs)| cs.iter().any(|c| c.step == step))
+            .filter(|(_, cs)| {
+                cs.iter().any(|c| {
+                    c.step == step
+                        && (c.sure || !cs.iter().any(|o| o.step != step && o.named > c.named))
+                })
+            })
             .map(|(p, _)| p.clone())
             .collect()
     }
@@ -209,6 +228,56 @@ impl LaneShared {
     pub fn judge_turn(&self) -> MutexGuard<'_, ()> {
         self.judge.lock().unwrap_or_else(|e| e.into_inner())
     }
+}
+
+/// How deep a turn's tool calls (`said`, backslashes made slashes) named a file: the number of parts of the longest of
+/// the path and its folders that `said` holds, bounded by something that is not part of a name on both sides
+/// (0: none). `cp -r src/qp-auth content/plugins/qp-auth` names content/plugins/qp-auth/inc/a.php 3 deep, `ls
+/// content/plugins` 2 deep.
+pub(super) fn named_depth(path: &str, said: &str) -> usize {
+    let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+    let part_char = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.');
+    for n in (1..=parts.len()).rev() {
+        let want = parts[..n].join("/");
+        let found = said.match_indices(&want).any(|(i, _)| {
+            let before = said[..i].chars().next_back();
+            let after = said[i + want.len()..].chars().next();
+            !before.is_some_and(part_char) && !after.is_some_and(part_char)
+        });
+        if found {
+            return n;
+        }
+    }
+    0
+}
+
+/// The inputs of the tool calls in one agent line that can write files (commands and edit tools; reads name files they
+/// do not change), for `named_depth`.
+pub(super) fn writing_calls(line: &str) -> String {
+    const WRITERS: &[&str] = &[
+        "Bash",
+        "PowerShell",
+        "Write",
+        "Edit",
+        "MultiEdit",
+        "NotebookEdit",
+    ];
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+        return String::new();
+    };
+    if v["type"].as_str() != Some("assistant") {
+        return String::new();
+    }
+    v["message"]["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|b| {
+            b["type"].as_str() == Some("tool_use")
+                && WRITERS.contains(&b["name"].as_str().unwrap_or(""))
+        })
+        .map(|b| format!("{}\n", b["input"]))
+        .collect()
 }
 
 /// A file's content as a number (0: the file is gone).
@@ -303,6 +372,7 @@ impl<'a> Runner<'a> {
         step: &Step,
         session: Option<&str>,
         begun: Option<Option<String>>,
+        said: &str,
     ) -> Res<()> {
         let (Some(begun), Some(l), Some(sh)) = (begun, self.lane, self.shared.clone()) else {
             return Ok(());
@@ -340,7 +410,7 @@ impl<'a> Runner<'a> {
                 (p, h)
             })
             .collect();
-        let clashes = sh.turn_end(l, &changed, &mine, &others);
+        let clashes = sh.turn_end(l, &changed, &mine, &others, said);
         if clashes.is_empty() {
             return Ok(());
         }

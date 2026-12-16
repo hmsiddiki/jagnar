@@ -456,6 +456,7 @@ impl Runner<'_> {
             ),
             json!({"blocker_id": b.id, "tried": r.tried, "by": r.by}),
         )?;
+        self.merge_blockers()?;
         self.sync_blockers()?;
         Ok((
             Answered::Owner(format!("blocked ({}): {}", r.kind, r.need)),
