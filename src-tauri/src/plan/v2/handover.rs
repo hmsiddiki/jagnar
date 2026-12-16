@@ -19,7 +19,7 @@ use super::db::{self, Check, Res, Step};
 use super::redproof::Changed;
 use super::tools::HANDOVER_PARTS;
 use super::view::check_words;
-use crate::plan::env::{MemoryUse, PlannerAsk, RunEnv, ask_planner};
+use crate::plan::env::{MemoryUse, PlannerAsk, RunEnv, ask_planner_in};
 use crate::plan::turn::TurnSetup;
 use crate::store::Db;
 use serde_json::{Value, json};
@@ -773,13 +773,47 @@ fn ask(
     prompt: &str,
     case: &str,
 ) -> Result<(String, String, f64), String> {
-    let (agent, agent_model) = setup.route(model);
     // The case first, the same text for every judge of one verification, so the prompt cache serves it after the
     // first; then the judge's role line and its question.
-    let index_tools = !case.is_empty();
     let asked = super::case::with_case(case, &format!("{system}\n\n{prompt}"));
+    match read_turn(env, setup, model, title, &asked, !case.is_empty(), None) {
+        Ok((by, ans, _)) => Ok((by, ans.text, ans.cost_usd)),
+        Err(paid) => free_answer(
+            env,
+            setup,
+            model,
+            system,
+            &super::case::with_case(case, prompt),
+            &paid,
+        ),
+    }
+}
+
+/// A session's totals as the agent reports them after a turn (they add up over the session's turns).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Spent {
+    pub cost_usd: f64,
+    pub input: i64,
+    pub output: i64,
+    pub cache_read: i64,
+    pub ms: i64,
+}
+
+/// One read-only turn on the run's agent (a new session, or `session` going on from its totals `before`), metered as
+/// a review with the turn's own share. Answers who answered, the answer with the turn's own share, and the session's
+/// totals now.
+fn read_turn(
+    env: &dyn RunEnv,
+    setup: &TurnSetup,
+    model: &str,
+    title: &str,
+    prompt: &str,
+    index_tools: bool,
+    session: Option<(&str, &Spent)>,
+) -> Result<(String, crate::plan::env::PlannerAnswer, Spent), String> {
+    let (agent, agent_model) = setup.route(model);
     let a = PlannerAsk {
-        prompt: asked,
+        prompt: prompt.to_string(),
         model: agent_model.clone(),
         title: title.to_string(),
         agent: agent.clone(),
@@ -789,29 +823,166 @@ fn ask(
         index_tools,
         setup: setup.setups.get(&agent).cloned(),
     };
-    match ask_planner(env, MemoryUse::default(), &a, &mut |_| {}) {
-        Ok(ans) => {
-            super::audit::meter(
-                super::audit::REVIEW,
-                db::TurnUse {
-                    input_tokens: ans.input_tokens,
-                    output_tokens: ans.output_tokens,
-                    cache_read_tokens: ans.cache_read_tokens,
-                    seconds: ans.duration_ms as f64 / 1000.0,
-                    start_tokens: 0,
-                },
-                ans.cost_usd,
+    let mut ans = ask_planner_in(
+        env,
+        MemoryUse::default(),
+        &a,
+        session.map(|s| s.0),
+        &mut |_| {},
+    )?;
+    let now = Spent {
+        cost_usd: ans.cost_usd,
+        input: ans.input_tokens,
+        output: ans.output_tokens,
+        cache_read: ans.cache_read_tokens,
+        ms: ans.duration_ms,
+    };
+    // A session going on reports its totals: the turn's own share is what they grew by (an agent that reports the
+    // turn alone reports less than before, and that is the share).
+    if let Some((_, b)) = session {
+        let own = |now: i64, before: i64| if now >= before { now - before } else { now };
+        if ans.cost_usd >= b.cost_usd {
+            ans.cost_usd -= b.cost_usd;
+        }
+        ans.input_tokens = own(now.input, b.input);
+        ans.output_tokens = own(now.output, b.output);
+        ans.cache_read_tokens = own(now.cache_read, b.cache_read);
+        ans.duration_ms = own(now.ms, b.ms);
+    }
+    super::audit::meter(
+        super::audit::REVIEW,
+        db::TurnUse {
+            input_tokens: ans.input_tokens,
+            output_tokens: ans.output_tokens,
+            cache_read_tokens: ans.cache_read_tokens,
+            seconds: ans.duration_ms as f64 / 1000.0,
+            start_tokens: 0,
+        },
+        ans.cost_usd,
+    );
+    Ok((agent_model, ans, now))
+}
+
+/// Jagnar core's free models, when the run's agent could not answer (`paid` says why).
+fn free_answer(
+    env: &dyn RunEnv,
+    setup: &TurnSetup,
+    model: &str,
+    system: &str,
+    prompt: &str,
+    paid: &str,
+) -> Result<(String, String, f64), String> {
+    let free = setup.setups.get("jagnar").ok_or(format!(
+        "{model} could not answer ({paid}) and no free models are set up"
+    ))?;
+    env.free_decide(free, system, prompt)
+        .map(|(who, text)| (format!("{who} (free, {model} could not answer)"), text, 0.0))
+        .map_err(|e| format!("{model} could not answer ({paid}); free models: {e}"))
+}
+
+/// PLAN-SLIM step 6: one checker session per step verification. The claims audit, the spec review, the quality review
+/// and the reproducing passes are questions in one read-only session on one model, instead of a new session each
+/// (every new session pays its whole start again). Its first question carries a short case (`case::short`) and the
+/// rule to look things up; later questions go on in the same session and lean on what it was already shown (the
+/// diff). The session has the index tools and reads the plan's notes folder itself for anything more.
+///
+/// When the session cannot go on, the question starts a new one (with the short case again); when the run's agent
+/// cannot answer at all, Jagnar core's free models answer that question alone.
+pub struct Checker<'a> {
+    pub env: &'a dyn RunEnv,
+    pub setup: &'a TurnSetup,
+    pub model: String,
+    case: String,
+    state: std::cell::RefCell<CheckerState>,
+}
+
+/// Where a checker session stands between the stages of one verification: its id, whether it was shown the diff,
+/// and its totals so far (each turn is counted with its own share).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CheckerState {
+    pub session: Option<String>,
+    pub diff_shown: bool,
+    pub spent: Spent,
+}
+
+impl<'a> Checker<'a> {
+    pub fn new(env: &'a dyn RunEnv, setup: &'a TurnSetup, model: &str, case: &str) -> Self {
+        Checker {
+            env,
+            setup,
+            model: model.to_string(),
+            case: case.to_string(),
+            state: Default::default(),
+        }
+    }
+
+    /// Goes on from where an earlier stage left the session.
+    pub fn with_state(self, s: CheckerState) -> Self {
+        *self.state.borrow_mut() = s;
+        self
+    }
+
+    /// Where the session stands now.
+    pub fn state(&self) -> CheckerState {
+        self.state.borrow().clone()
+    }
+
+    /// Asks one question. `prompt` builds it, told whether the session was already shown the step's diff (then the
+    /// question may leave it out); a question that `shows_diff` (it carries the diff when not yet shown) marks it shown.
+    pub fn ask(
+        &self,
+        system: &str,
+        title: &str,
+        shows_diff: bool,
+        prompt: &dyn Fn(bool) -> String,
+    ) -> Result<(String, String, f64), String> {
+        let was = self.state();
+        if let Some(id) = was.session.as_deref() {
+            let q = format!("{system}\n\n{}", prompt(was.diff_shown));
+            let turn = read_turn(
+                self.env,
+                self.setup,
+                &self.model,
+                title,
+                &q,
+                true,
+                Some((id, &was.spent)),
             );
-            Ok((agent_model, ans.text, ans.cost_usd))
+            if let Ok((by, ans, now)) = turn {
+                self.keep(&ans.session_id, id, was.diff_shown || shows_diff, now);
+                return Ok((by, ans.text, ans.cost_usd));
+            }
         }
-        Err(paid) => {
-            let free = setup.setups.get("jagnar").ok_or(format!(
-                "{model} could not answer ({paid}) and no free models are set up"
-            ))?;
-            env.free_decide(free, system, &super::case::with_case(case, prompt))
-                .map(|(who, text)| (format!("{who} (free, {model} could not answer)"), text, 0.0))
-                .map_err(|e| format!("{model} could not answer ({paid}); free models: {e}"))
+        // A new session: the short case first, nothing shown yet.
+        *self.state.borrow_mut() = CheckerState::default();
+        let q = super::case::with_case(&self.case, &format!("{system}\n\n{}", prompt(false)));
+        match read_turn(self.env, self.setup, &self.model, title, &q, true, None) {
+            Ok((by, ans, now)) => {
+                self.keep(&ans.session_id, "", shows_diff, now);
+                Ok((by, ans.text, ans.cost_usd))
+            }
+            Err(paid) => free_answer(
+                self.env,
+                self.setup,
+                &self.model,
+                system,
+                &super::case::with_case(&self.case, &prompt(false)),
+                &paid,
+            ),
         }
+    }
+
+    fn keep(&self, id: &str, was: &str, shown: bool, spent: Spent) {
+        let id = if id.is_empty() { was } else { id };
+        *self.state.borrow_mut() = if id.is_empty() {
+            CheckerState::default()
+        } else {
+            CheckerState {
+                session: Some(id.to_string()),
+                diff_shown: shown,
+                spent,
+            }
+        };
     }
 }
 

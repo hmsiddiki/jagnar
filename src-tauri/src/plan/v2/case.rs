@@ -166,6 +166,122 @@ pub fn packet(db: &Db, step: &Step, root: Option<&Path>, setup: &TurnSetup) -> R
     Ok(p)
 }
 
+/// The most characters of the short case (`short`).
+pub const SHORT_CHARS: usize = 6000;
+/// The most characters of one line of the short case.
+const SHORT_LINE_CHARS: usize = 300;
+
+/// PLAN-SLIM step 6: the short case for a step's checker session. Only what every question needs (the brief's goal,
+/// done-when lines and constraints, the step in full, the owner's final words), each line cut short and the whole at
+/// most `SHORT_CHARS`; then where the rest is: the plan file, the plan's notes folder (its index, the step's index and
+/// details: history, decisions, handovers) and the project's code through the index tools. The checker reads those
+/// itself when a question needs them.
+pub fn short(db: &Db, step: &Step) -> Res<String> {
+    let plan = db::plan_get(db, step.plan_id)?;
+    let cut = |s: &str| {
+        let flat = s.split_whitespace().collect::<Vec<_>>().join(" ");
+        if flat.chars().count() <= SHORT_LINE_CHARS {
+            flat
+        } else {
+            format!(
+                "{}...",
+                flat.chars().take(SHORT_LINE_CHARS).collect::<String>()
+            )
+        }
+    };
+    let b = &plan.brief;
+    let mut brief = Vec::new();
+    if !b.goal.is_empty() {
+        brief.push(format!("Goal: {}", b.goal));
+    }
+    brief.extend(b.done_when.iter().map(|d| format!("Done when: {d}")));
+    brief.extend(b.constraints.iter().map(|d| format!("Constraint: {d}")));
+
+    let mut this = vec![format!("{} {}", step.number, step.title)];
+    if !step.goal.is_empty() {
+        this.push(format!("Goal: {}", step.goal));
+    }
+    for (i, r) in step.requirements.iter().enumerate() {
+        this.push(format!("Requirement {}: {r}", i + 1));
+    }
+    if !step.design.is_empty() {
+        this.push(format!("Design: {}", step.design));
+    }
+    this.extend(step.details.iter().map(|d| format!("- {d}")));
+    for c in db::checks(db, step.plan_id, Some(step.id))? {
+        this.push(format!("Check {}: {}", c.id, super::view::check_words(&c)));
+    }
+
+    let owner: Vec<String> = db::facts(db, step.plan_id)?
+        .iter()
+        .filter_map(|f| {
+            let mine = f.for_step == step.number || f.step_id == Some(step.id);
+            if super::blockers::owner_said(f) && mine {
+                Some(format!(
+                    "FINAL, the owner's own words for this step (never ask again): {}",
+                    f.text
+                ))
+            } else if f.kind == super::runjudge::OWNER_FACT {
+                Some(format!(
+                    "FINAL, the owner's own words for the whole plan (never ask again): {}",
+                    f.text
+                ))
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    let notes = super::notes::dir(&plan.file);
+    let n = super::notes::file_no(&step.number);
+    let more = vec![
+        format!("The plan file: {}", plan.file),
+        format!("The plan's notes folder: {notes}/ (INDEX.md: every step in one line)"),
+        format!(
+            "This step's notes: {notes}/steps/{n}.index.md and {notes}/steps/{n}.details.md (what happened, decisions, \
+             owner answers, handovers)"
+        ),
+        "The project's code: find it with the index tools (find_symbol, outline, search) and read only the lines you \
+         need (read_lines); its own rule files are in the project's folder"
+            .to_string(),
+    ];
+
+    let mut p = String::from(
+        "THE CASE (short: what every question needs; the rest is in the files named at its end, read them when a \
+         question needs them)\n",
+    );
+    let budget = SHORT_CHARS.saturating_sub(1200);
+    let mut left_out = 0;
+    // The owner's words are never cut short (only left out past the budget, the notes keep them whole).
+    for (title, lines, short) in [
+        ("The owner's own words".to_string(), owner, false),
+        ("This step".to_string(), this, true),
+        (format!("The plan's brief ({})", plan.file), brief, true),
+    ] {
+        if lines.is_empty() {
+            continue;
+        }
+        p.push_str(&format!("\n{title}:\n"));
+        for l in lines {
+            let l = if short { cut(&l) } else { l };
+            if p.len() + l.len() + 1 > budget {
+                left_out += 1;
+                continue;
+            }
+            p.push_str(&l);
+            p.push('\n');
+        }
+    }
+    if left_out > 0 {
+        p.push_str(&format!(
+            "({left_out} more lines left out: read them in the plan file)\n"
+        ));
+    }
+    section(&mut p, "Where the rest is", &more);
+    p.push_str("END OF THE CASE\n");
+    Ok(p)
+}
+
 /// The packet followed by `LOOK_FIRST`, then the judge's own question.
 pub fn with_case(case: &str, question: &str) -> String {
     if case.is_empty() {

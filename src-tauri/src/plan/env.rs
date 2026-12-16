@@ -411,8 +411,20 @@ pub fn ask_planner(
     ask: &PlannerAsk,
     on_event: &mut dyn FnMut(&AgentEvent),
 ) -> Result<PlannerAnswer, String> {
+    ask_planner_in(env, memory, ask, None, on_event)
+}
+
+/// As `ask_planner`, going on in an earlier read-only session when `session_id` names one (PLAN-SLIM step 6: one
+/// checker session per step). The session is stopped after the turn either way.
+pub fn ask_planner_in(
+    env: &dyn RunEnv,
+    memory: MemoryUse,
+    ask: &PlannerAsk,
+    session_id: Option<&str>,
+    on_event: &mut dyn FnMut(&AgentEvent),
+) -> Result<PlannerAnswer, String> {
     let req = TurnRequest {
-        session_id: None,
+        session_id: session_id.map(str::to_string),
         prompt: ask.prompt.clone(),
         model: ask.model.clone(),
         mode: "plan".into(),

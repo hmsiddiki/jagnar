@@ -133,7 +133,8 @@ pub struct RunConfig {
     pub handover_limit: u64,
     /// The small model that checks a handover (empty: the run's agent's smallest, `handover::small_model`).
     pub handover_model: String,
-    /// The small model that lists a step's claims (empty: the run's agent's smallest, `handover::small_model`).
+    /// The model that lists a step's claims (empty: the checker session's model, `review_model`; another model asks
+    /// in a session of its own).
     pub claims_model: String,
     /// The model that reviews a step's spec and quality and reproduces critical findings (empty: the step's own
     /// model, else the run's).
@@ -536,8 +537,10 @@ pub struct Runner<'a> {
     last_review: std::collections::HashMap<i64, review::Memo>,
     /// The model the judge's next questions run on instead of its own (the last verdict, 11c).
     verdict_model: Option<String>,
-    /// The case packet of the step being verified (`case::packet`), for every judge of that verification.
+    /// The short case of the step being verified (`case::short`), the first thing its checker session reads.
     case: String,
+    /// PLAN-SLIM step 6: where the step's checker session stands between the claims audit and the reviews.
+    checker: handover::CheckerState,
     /// The last check's proved claims, each with what its proof showed (the spec review names coverage gaps in them).
     proved: Vec<String>,
     /// The files as the run found them, for the whole run's diff at the plan's end.
@@ -614,6 +617,7 @@ impl<'a> Runner<'a> {
             last_review: std::collections::HashMap::new(),
             verdict_model: None,
             case: String::new(),
+            checker: handover::CheckerState::default(),
             proved: Vec::new(),
             start_snap: None,
             note: NoteState::default(),
@@ -4002,9 +4006,10 @@ impl<'a> Runner<'a> {
         self.not_verified.clear();
         self.review_notes.clear();
         self.proved.clear();
-        // Step 44: every judge of this verification reads the same case first (one text, so the prompt cache serves
-        // it after the first judge).
-        self.case = self.case_of(step);
+        // PLAN-SLIM step 6: the claims audit and the reviews are questions in one checker session, which reads a short
+        // case first and the rest itself (step 44's whole case pasted into every question cost ~26k tokens each).
+        self.case = super::case::short(&self.db, step).unwrap_or_default();
+        self.checker = handover::CheckerState::default();
         let (mut env, mut page) = self.check_env();
         env.page = page.as_deref_mut().map(|p| p as &mut dyn PageReader);
         // With lanes, the step's checks wait until no other lane is in a turn (D2).
@@ -4330,7 +4335,7 @@ impl<'a> Runner<'a> {
         Ok(!cleared)
     }
 
-    /// e. The claims audit (section 5e, 10b): the small model lists the claims, the runner runs each proof itself.
+    /// e. The claims audit (section 5e, 10b): the checker session lists the claims, the runner runs each proof itself.
     /// Answers the claims whose proof the runner ran and saw fail (hard evidence for the judge, `step_verdict`); a
     /// claim with no proof, one whose proof the runner cannot run and one only a person can judge are kept as not
     /// verified for the report.
@@ -4345,10 +4350,14 @@ impl<'a> Runner<'a> {
     ) -> Res<Vec<String>> {
         let (summary, given) =
             claims::ready_of(&self.db, &self.cfg.run_id, step.id)?.unwrap_or_default();
-        let model = if self.cfg.claims_model.is_empty() {
-            handover::small_model(&self.cfg.setup, &self.cfg.model)
-        } else {
+        // PLAN-SLIM step 6: the claims are the first question of the step's checker session, on the checker's model;
+        // a claims model the owner picked that differs from it asks in a session of its own.
+        let checker_model = self.checker_model(step);
+        let own = !self.cfg.claims_model.is_empty() && self.cfg.claims_model != checker_model;
+        let model = if own {
             self.cfg.claims_model.clone()
+        } else {
+            checker_model
         };
         let diff_lines: Vec<String> = changes.iter().map(handover::diff_line).collect();
         let diff_text = checks::hide(
@@ -4360,18 +4369,11 @@ impl<'a> Runner<'a> {
             &self.cfg.vars,
         );
         let last = checks::hide(last, &self.cfg.vars);
-        let listing = claims::list(
-            self.env,
-            &self.cfg.setup,
-            &model,
-            step,
-            &summary,
-            &given,
-            &last,
-            &diff_lines,
-            &diff_text,
-            &self.case,
-        );
+        let chk = handover::Checker::new(self.env, &self.cfg.setup, &model, &self.case);
+        let listing = claims::list(&chk, step, &summary, &given, &last, &diff_lines, &diff_text);
+        if !own {
+            self.checker = chk.state();
+        }
         self.audit_cost += listing.cost;
         // A proof command the parser does not know is read by the same small model (the verdict stays the gate's).
         let reader = judge::Direct::new(self.env, &self.cfg.setup, &model, &self.cfg.root);
@@ -4442,6 +4444,18 @@ impl<'a> Runner<'a> {
         Ok(Vec::new())
     }
 
+    /// The model of the step's checker session (claims, spec and quality): the review model the owner set, else the
+    /// step's own model, else the run's.
+    fn checker_model(&self, step: &Step) -> String {
+        if !self.cfg.review_model.is_empty() {
+            self.cfg.review_model.clone()
+        } else if !step.model.is_empty() {
+            step.model.clone()
+        } else {
+            self.cfg.model.clone()
+        }
+    }
+
     /// The step's case for its judges (empty when it cannot be built: the judges are still asked, without it).
     fn case_of(&self, step: &Step) -> String {
         let step = db::step_get(&self.db, step.id).unwrap_or_else(|_| step.clone());
@@ -4462,13 +4476,7 @@ impl<'a> Runner<'a> {
         let summary = claims::ready_of(&self.db, &self.cfg.run_id, step.id)?
             .map(|(s, _)| s)
             .unwrap_or_default();
-        let model = if !self.cfg.review_model.is_empty() {
-            self.cfg.review_model.clone()
-        } else if !step.model.is_empty() {
-            step.model.clone()
-        } else {
-            self.cfg.model.clone()
-        };
+        let model = self.checker_model(step);
         let brief = db::plan_get(&self.db, self.plan_id)?.brief;
         let diff_text = checks::hide(
             &changes
@@ -4484,7 +4492,6 @@ impl<'a> Runner<'a> {
             &diff_text,
             &v.evidence,
         );
-        work.case = self.case.clone();
         work.claims = self.proved.clone();
         // A re-review after a fix reads only the diff since the last review and its findings (step 11c).
         let now: Vec<(String, String)> = changes
@@ -4500,17 +4507,9 @@ impl<'a> Runner<'a> {
             .map(|w| checks::hide(w, &self.cfg.vars))
             .collect();
 
-        let spec = review::spec_review(
-            self.env,
-            &self.cfg.setup,
-            &model,
-            &self.db,
-            &self.cfg.root,
-            &brief,
-            step,
-            env,
-            &work,
-        )?;
+        let chk = handover::Checker::new(self.env, &self.cfg.setup, &model, &self.case)
+            .with_state(self.checker.clone());
+        let spec = review::spec_review(&chk, &self.db, &self.cfg.root, &brief, step, env, &work)?;
         self.audit_cost += spec.cost;
         review::record_spec(&self.db, self.plan_id, &self.cfg.run_id, step, &spec)?;
         let held = spec.holds();
@@ -4531,17 +4530,8 @@ impl<'a> Runner<'a> {
         v.evidence.push(spec.evidence());
         let mut notes = spec.report();
 
-        let quality = review::quality_review(
-            self.env,
-            &self.cfg.setup,
-            &model,
-            &self.db,
-            &self.cfg.root,
-            &brief,
-            step,
-            env,
-            &work,
-        )?;
+        let quality =
+            review::quality_review(&chk, &self.db, &self.cfg.root, &brief, step, env, &work)?;
         self.audit_cost += quality.cost;
         review::record_quality(&self.db, self.plan_id, &self.cfg.run_id, step, &quality)?;
         let held = quality.holds();

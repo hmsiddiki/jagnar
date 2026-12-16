@@ -11,7 +11,8 @@ use crate::plan::v2::tools::RunTools;
 use std::path::PathBuf;
 
 const RUN: &str = "run-claims-1";
-const SMALL: &str = "claude-haiku-5-5";
+/// The checker session's model: the run's (no review model set, the steps name none).
+const CHECKER: &str = "claude-opus-5-5";
 
 struct World {
     _dir: tempfile::TempDir,
@@ -714,14 +715,19 @@ fn v22_a_claim_with_failing_proof_keeps_the_step_open() {
             .unwrap()
             .contains("no row has \"north\"")
     );
-    // Each audit listed the claims with the small model, read-only, and the proofs were run by the runner.
+    // Each audit listed the claims as the first question of the step's checker session (PLAN-SLIM step 6: on the
+    // checker's model, the run's here), read-only, and the proofs were run by the runner.
     let asked = audits(&w);
     assert_eq!(asked.len(), 2);
-    assert!(asked.iter().all(|r| r.model == SMALL));
+    assert!(
+        asked
+            .iter()
+            .all(|r| r.model == CHECKER && r.session_id.is_none())
+    );
     let listed = events(&w, LISTED_EVENT);
     assert_eq!(listed.len(), 2);
     assert_eq!(listed[0].data["compared"], json!(true));
-    assert_eq!(listed[0].data["by"], json!(SMALL));
+    assert_eq!(listed[0].data["by"], json!(CHECKER));
     assert_eq!(
         events(&w, PROVED_EVENT).len(),
         3,

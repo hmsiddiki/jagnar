@@ -30,7 +30,7 @@ pub fn dir(plan_file: &str) -> String {
 }
 
 /// A step number made safe for a file name ("12a" stays "12a").
-fn file_no(number: &str) -> String {
+pub(super) fn file_no(number: &str) -> String {
     number
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })

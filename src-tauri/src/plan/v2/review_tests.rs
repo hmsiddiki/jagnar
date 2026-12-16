@@ -192,10 +192,9 @@ fn the_items_are_the_numbered_requirements_or_the_goal() {
     s.title = String::new();
     assert!(items(&s).is_empty());
     // Nothing to review against: no model is asked.
+    let setup = TurnSetup::default();
     let spec = spec_review(
-        &w.env,
-        &TurnSetup::default(),
-        MODEL,
+        &handover::Checker::new(&w.env, &setup, MODEL, ""),
         &w.db,
         &w.root,
         &Brief::default(),
@@ -224,7 +223,7 @@ fn the_question_holds_the_brief_the_requirements_and_the_diff_in_order() {
         diff_text: "+php -S localhost:8000".into(),
         checked: vec!["check 1 (1.txt contains done) passed".into()],
         owner: vec![],
-        case: String::new(),
+        diff_seen: false,
         claims: vec![],
         since: None,
     };
@@ -405,10 +404,9 @@ fn confirmed(w: &World, s: &Step, answer: &'static str, f: Finding) -> Finding {
     .unwrap();
     let mut env = Env::new(&w.root);
     let mut f = f;
+    let setup = TurnSetup::default();
     confirm(
-        &w.env,
-        &TurnSetup::default(),
-        MODEL,
+        &handover::Checker::new(&w.env, &setup, MODEL, ""),
         s,
         &mut gate,
         &mut env,
@@ -822,11 +820,11 @@ fn v22_a_critical_finding_holds_only_while_the_runner_reproduces_it() {
             .unwrap()
             .contains("did not fail")
     );
-    // A separate pass, in its own read-only session, for each critical finding.
+    // A separate question for each critical finding, in the step's checker session (PLAN-SLIM step 6).
     let passes = asked(&w, "reproduce a finding");
     assert_eq!(passes.len(), 2);
     let reviews = asked(&w, "quality review");
-    assert!(passes.iter().all(|p| p.session_id.is_none()));
+    assert!(passes.iter().all(|p| p.session_id.is_some()));
     assert_eq!(reviews.len(), 2);
     // The report: the unconfirmed critical and the major finding.
     let found: Vec<&str> = report
@@ -954,11 +952,13 @@ fn the_reviews_see_the_owners_own_answers_for_the_step() {
     );
 }
 
-/// Step 44 (owner 2026-12-09: "you are asking a verdict from a judge who does not know what is happening"): every
-/// judge of a step's verification reads the same case first (the plan, the step, what happened, the owner's answers),
-/// then the rule to look things up, then its own question; its session gets the index tools.
+/// Step 44 (owner 2026-12-09: "you are asking a verdict from a judge who does not know what is happening"), made slim
+/// by PLAN-SLIM step 6 (each review pasted a ~26k-token case into a fresh session of its own): the claims audit, the
+/// spec review and the quality review are questions in ONE checker session per step. Its first question reads a short
+/// case (the step, the owner's final words, where the rest is: the plan file, the notes folder, the index tools), then
+/// the rule to look things up; later questions go on in the same session and do not paste the diff again.
 #[test]
-fn every_judge_reads_the_case_first_and_the_same_case() {
+fn one_checker_session_per_step_reads_a_short_case_first() {
     let w = world();
     let s = add_step(&w, &["1.txt says done"]);
     db::fact_add(
@@ -987,33 +987,136 @@ fn every_judge_reads_the_case_first_and_the_same_case() {
     );
     let report = run(&w);
     assert_eq!(report.done, vec!["1"], "{report:?}");
-    let mut cases = Vec::new();
-    for title in ["claims audit", "spec review", "quality review"] {
-        let asks = asked(&w, title);
-        assert_eq!(asks.len(), 1, "{title}");
-        let p = &asks[0].prompt;
-        assert!(p.starts_with("THE CASE"), "{title}: {p}");
-        assert!(
-            p.contains("FINAL, the owner's own words for this step (never ask again): The owner's answer: done"),
-            "{title}: {p}"
-        );
-        assert!(
-            p.contains("1 Settings page [working]  <- this step"),
-            "{title}: {p}"
-        );
-        assert!(p.contains("README.txt"), "the file map: {p}");
-        let end = p.find("END OF THE CASE").unwrap();
-        assert!(
-            p[end..].contains("read-only"),
-            "the rule to look things up follows the case: {p}"
-        );
-        assert!(asks[0].index_tools, "{title}: the index tools");
-        cases.push(p[..end].to_string());
-    }
+
+    let first = asked(&w, "claims audit");
+    assert_eq!(first.len(), 1);
+    let first = &first[0];
     assert!(
-        cases.windows(2).all(|c| c[0] == c[1]),
-        "one case text for every judge (the cache serves it)"
+        first.session_id.is_none(),
+        "the checker session starts here"
     );
+    assert_eq!(
+        first.model, MODEL,
+        "the checker's model (the step's, else the run's)"
+    );
+    assert!(first.index_tools, "the index tools");
+    let p = &first.prompt;
+    assert!(p.starts_with("THE CASE (short"), "{p}");
+    let end = p.find("END OF THE CASE").unwrap();
+    let case = &p[..end];
+    assert!(
+        case.len() < crate::plan::v2::case::SHORT_CHARS,
+        "{}",
+        case.len()
+    );
+    assert!(
+        case.contains(
+            "FINAL, the owner's own words for this step (never ask again): The owner's answer: done"
+        ),
+        "{case}"
+    );
+    assert!(case.contains("1 Settings page"), "{case}");
+    assert!(case.contains("Requirement 1: 1.txt says done"), "{case}");
+    assert!(case.contains("plan-logs/"), "the notes folder: {case}");
+    assert!(case.contains("steps/1.details.md"), "{case}");
+    assert!(!case.contains("README.txt"), "no file map pasted: {case}");
+    assert!(
+        !case.contains("What happened in this step so far"),
+        "no history pasted: {case}"
+    );
+    assert!(
+        p[end..].contains("read-only"),
+        "the rule to look things up follows the case: {p}"
+    );
+
+    let spec = asked(&w, "spec review");
+    let quality = asked(&w, "quality review");
+    assert_eq!((spec.len(), quality.len()), (1, 1));
+    let session = spec[0].session_id.clone();
+    assert!(session.is_some(), "the spec review goes on in the session");
+    assert_eq!(quality[0].session_id, session, "so does the quality review");
+    for r in [&spec[0], &quality[0]] {
+        assert_eq!(r.model, MODEL);
+        assert!(
+            !r.prompt.contains("THE CASE"),
+            "the case is read once: {}",
+            r.prompt
+        );
+        assert!(
+            r.prompt.contains("as shown earlier in this session"),
+            "the diff is not pasted again: {}",
+            r.prompt
+        );
+    }
+    // Every read-only question of the step: one new session (the first), the rest go on in it.
+    let checker: Vec<_> = w
+        .env
+        .requests()
+        .into_iter()
+        .filter(|r| r.mode == "plan" && r.title.as_deref().unwrap_or("").starts_with("Runner:"))
+        .collect();
+    assert_eq!(checker.iter().filter(|r| r.session_id.is_none()).count(), 1);
+    // The timeline keeps every outcome the separate reviews wrote.
+    assert_eq!(events(&w, crate::plan::v2::claims::LISTED_EVENT).len(), 1);
+    assert_eq!(events(&w, SPEC_EVENT).len(), 1);
+    assert_eq!(events(&w, QUALITY_EVENT).len(), 1);
+}
+
+/// PLAN-SLIM step 6: a claims model the owner picked that is not the checker's asks in a session of its own; the
+/// reviews still share one session.
+#[test]
+fn a_picked_claims_model_asks_in_its_own_session() {
+    let w = world();
+    add_step(&w, &["1.txt says done"]);
+    script(
+        &w,
+        |title, prompt| {
+            if title.contains("spec review") {
+                return Some(all_met(prompt));
+            }
+            title
+                .contains("quality review")
+                .then(|| NOTHING_FOUND.to_string())
+        },
+        |_, root, t| {
+            std::fs::write(root.join("1.txt"), "done\n").unwrap();
+            ready(t);
+        },
+    );
+    let mut cfg = RunConfig::new(
+        &w.root,
+        &w.root.join("jagnar.db"),
+        Path::new("/bin/jagnar"),
+        RUN,
+        MODEL,
+    );
+    let small = crate::plan::prompts::CLAUDE_CODE_MODELS
+        .last()
+        .copied()
+        .unwrap();
+    cfg.claims_model = small.into();
+    let report = run_plan(
+        &w.db,
+        w.plan,
+        cfg,
+        &w.env,
+        &Controls::default(),
+        &mut |_| {},
+    )
+    .unwrap();
+    assert_eq!(report.done, vec!["1"]);
+    let claims = asked(&w, "claims audit");
+    assert_eq!(claims.len(), 1);
+    assert_eq!(claims[0].model, small);
+    let spec = asked(&w, "spec review");
+    let quality = asked(&w, "quality review");
+    assert!(
+        spec[0].session_id.is_none(),
+        "the reviews open the checker session"
+    );
+    assert!(spec[0].prompt.starts_with("THE CASE (short"));
+    assert!(quality[0].session_id.is_some());
+    assert_eq!(quality[0].model, MODEL);
 }
 
 /// Lanes plan step 11b: the reviewers' turns and the judge's are stored per step with their tokens, seconds and cost,

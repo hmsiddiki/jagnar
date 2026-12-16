@@ -15,10 +15,13 @@
 //!
 //! **g. Quality review.** A second reviewer reads the diff for bugs, unsafe code, smells and the project's own rules
 //! (its instruction files, the brief's constraints, the step's design). Each finding has a severity. A critical finding
-//! must name the file and line and a concrete way it fails; a **separate** pass (a new read-only session) is then asked
-//! for one command that reproduces it, and the runner runs that command itself under the step's gate. The finding is
-//! confirmed only when the command really fails and its output shows the text the pass named: then it holds the step.
-//! A critical finding that cannot be confirmed, and every other finding, goes to the end report.
+//! must name the file and line and a concrete way it fails; a **separate** question is then asked for one command that
+//! reproduces it, and the runner runs that command itself under the step's gate. The finding is confirmed only when the
+//! command really fails and its output shows the text the pass named: then it holds the step. A critical finding that
+//! cannot be confirmed, and every other finding, goes to the end report.
+//!
+//! PLAN-SLIM step 6: the claims audit, both reviews and the reproducing passes are questions in one checker session per
+//! step verification (`handover::Checker`), which starts from a short case (`case::short`) and reads the rest itself.
 //!
 //! When no model answers (or its answer cannot be read), nothing is found: the review never holds a step on a model's
 //! silence, and the report says the review was not done. No count limits anywhere: every requirement, every drift and
@@ -62,7 +65,7 @@ pub const SEVERITIES: &[&str] = &["critical", "major", "minor"];
 
 const OUTPUT_IN_FAILURE: usize = 1200;
 const OUTPUT_KEPT: usize = 600;
-const DIFF_IN_PROMPT: usize = 8000;
+pub(super) const DIFF_IN_PROMPT: usize = 8000;
 const RULES_IN_PROMPT: usize = 4000;
 
 fn first_line(t: &str) -> &str {
@@ -116,8 +119,8 @@ pub struct Work {
     pub checked: Vec<String>,
     /// The owner's own words for the step, given in the Inbox (`handover::owner_words`).
     pub owner: Vec<String>,
-    /// The case packet (`case::packet`), put first in every review's question.
-    pub case: String,
+    /// The step's checker session was already shown this diff (PLAN-SLIM step 6): the question leaves its text out.
+    pub diff_seen: bool,
     /// The claims the runner proved, each with what its proof showed (the spec review names coverage gaps in them).
     pub claims: Vec<String>,
     /// A re-review after a fix (step 11c): what the last review of the step read and found. The diff text then holds
@@ -186,6 +189,14 @@ impl Work {
         true
     }
 
+    /// This work for a question in the checker session, told whether the session was already shown its diff.
+    pub fn seen(&self, seen: bool) -> Work {
+        Work {
+            diff_seen: seen,
+            ..self.clone()
+        }
+    }
+
     pub fn of(summary: &str, changes: &[Changed], diff_text: &str, checked: &[String]) -> Work {
         Work {
             summary: summary.to_string(),
@@ -194,7 +205,7 @@ impl Work {
             diff_text: diff_text.to_string(),
             checked: checked.to_vec(),
             owner: Vec::new(),
-            case: String::new(),
+            diff_seen: false,
             claims: Vec::new(),
             since: None,
         }
@@ -515,7 +526,11 @@ fn push_work(p: &mut String, work: &Work) {
     for d in &work.diff_lines {
         p.push_str(&format!("- {d}\n"));
     }
-    if !work.diff_text.trim().is_empty() {
+    if work.diff_seen && work.since.is_none() && !work.diff_text.trim().is_empty() {
+        p.push_str(
+            "\nThe diff: as shown earlier in this session (read the changed files for more).\n",
+        );
+    } else if !work.diff_text.trim().is_empty() {
         p.push_str(&format!(
             "\n{}:\n{}\n",
             if work.since.is_some() {
@@ -768,13 +783,12 @@ pub fn show_gaps(
     Ok(cost)
 }
 
-/// The spec review: the reviewer model on the run's agent (Jagnar core's free models when it cannot answer), judged
-/// mechanically, each gap it names checked by its own command. With nothing to review against, no model is asked.
+/// The spec review: a question in the step's checker session (`handover::Checker`; Jagnar core's free models when it
+/// cannot answer), judged mechanically, each gap it names checked by its own command. With nothing to review against,
+/// no model is asked.
 #[allow(clippy::too_many_arguments)]
 pub fn spec_review(
-    env: &dyn RunEnv,
-    setup: &TurnSetup,
-    model: &str,
+    chk: &handover::Checker,
     db: &Db,
     root: &Path,
     brief: &Brief,
@@ -809,32 +823,31 @@ pub fn spec_review(
             ..Default::default()
         });
     }
-    let q = spec_prompt(brief, step, &its, work);
     let title = format!("Runner: spec review, step {}", step.number);
-    Ok(
-        match handover::ask_judge(env, setup, model, SPEC_SYSTEM, &title, &work.case, &q) {
-            Ok((by, answer, cost)) => match parse_spec(&answer) {
-                Some(parsed) => {
-                    let (mut items, drift) = judge_spec(&its, work, &parsed);
-                    let shown =
-                        show_gaps(env, setup, model, db, root, step, check_env, &mut items)?;
-                    Spec {
-                        items,
-                        drift,
-                        outside: parsed.outside,
-                        remarks: parsed.remarks,
-                        gaps: parsed.gaps,
-                        by,
-                        compared: true,
-                        cost: cost + shown,
-                        skipped: false,
-                    }
+    let q = |seen: bool| spec_prompt(brief, step, &its, &work.seen(seen));
+    Ok(match chk.ask(SPEC_SYSTEM, &title, true, &q) {
+        Ok((by, answer, cost)) => match parse_spec(&answer) {
+            Some(parsed) => {
+                let (mut items, drift) = judge_spec(&its, work, &parsed);
+                let shown = show_gaps(
+                    chk.env, chk.setup, &chk.model, db, root, step, check_env, &mut items,
+                )?;
+                Spec {
+                    items,
+                    drift,
+                    outside: parsed.outside,
+                    remarks: parsed.remarks,
+                    gaps: parsed.gaps,
+                    by,
+                    compared: true,
+                    cost: cost + shown,
+                    skipped: false,
                 }
-                None => unanswered(format!("{by} (its answer could not be read)"), cost),
-            },
-            Err(e) => unanswered(e, 0.0),
+            }
+            None => unanswered(format!("{by} (its answer could not be read)"), cost),
         },
-    )
+        Err(e) => unanswered(e, 0.0),
+    })
 }
 
 // -------------------------------------------------------------------------------------------------------------------
@@ -1097,9 +1110,7 @@ pub fn parse_confirm(answer: &str) -> Option<Result<(String, String), String>> {
 /// step's gate. Confirmed only when the command fails and its output shows the named text. Answers the pass's cost.
 #[allow(clippy::too_many_arguments)]
 pub fn confirm(
-    env: &dyn RunEnv,
-    setup: &TurnSetup,
-    model: &str,
+    chk: &handover::Checker,
     step: &Step,
     gate: &mut Gate,
     check_env: &mut Env,
@@ -1111,15 +1122,9 @@ pub fn confirm(
         return 0.0;
     }
     let title = format!("Runner: reproduce a finding, step {}", step.number);
-    let (by, answer, cost) = match handover::ask_judge(
-        env,
-        setup,
-        model,
-        CONFIRM_SYSTEM,
-        &title,
-        &work.case,
-        &confirm_prompt(step, f, work),
-    ) {
+    let (by, answer, cost) = match chk.ask(CONFIRM_SYSTEM, &title, true, &|seen| {
+        confirm_prompt(step, f, &work.seen(seen))
+    }) {
         Ok(a) => a,
         Err(e) => {
             f.why_not = format!("no reproducing pass answered: {e}");
@@ -1141,7 +1146,7 @@ pub fn confirm(
     f.shows = shows.clone();
     // A program the parser does not know is read by the same model (the verdict stays the gate's).
     let root = gate.root.clone();
-    let reader = super::judge::Direct::new(env, setup, model, &root);
+    let reader = super::judge::Direct::new(chk.env, chk.setup, &chk.model, &root);
     let said = gate.command(&cmd, Some(&reader));
     let cost = cost + reader.take().iter().map(|r| r.cost).sum::<f64>();
     if !said.allowed() {
@@ -1167,9 +1172,7 @@ pub fn confirm(
 /// reproducing pass, run by the runner. With no change, no model is asked.
 #[allow(clippy::too_many_arguments)]
 pub fn quality_review(
-    env: &dyn RunEnv,
-    setup: &TurnSetup,
-    model: &str,
+    chk: &handover::Checker,
     db: &Db,
     root: &Path,
     brief: &Brief,
@@ -1184,19 +1187,18 @@ pub fn quality_review(
             ..Default::default()
         });
     }
-    let rules = project_rules(root, setup);
-    let q = quality_prompt(brief, step, &rules, work);
+    let rules = project_rules(root, chk.setup);
     let title = format!("Runner: quality review, step {}", step.number);
-    let (by, answer, cost) =
-        match handover::ask_judge(env, setup, model, QUALITY_SYSTEM, &title, &work.case, &q) {
-            Ok(a) => a,
-            Err(e) => {
-                return Ok(Quality {
-                    by: e,
-                    ..Default::default()
-                });
-            }
-        };
+    let q = |seen: bool| quality_prompt(brief, step, &rules, &work.seen(seen));
+    let (by, answer, cost) = match chk.ask(QUALITY_SYSTEM, &title, true, &q) {
+        Ok(a) => a,
+        Err(e) => {
+            return Ok(Quality {
+                by: e,
+                ..Default::default()
+            });
+        }
+    };
     let Some(mut findings) = parse_quality(&answer) else {
         return Ok(Quality {
             by: format!("{by} (its answer could not be read)"),
@@ -1215,7 +1217,7 @@ pub fn quality_review(
             &root.join(&plan.file),
         )?;
         for f in findings.iter_mut().filter(|f| f.critical()) {
-            total += confirm(env, setup, model, step, &mut gate, check_env, work, f);
+            total += confirm(chk, step, &mut gate, check_env, work, f);
         }
     }
     Ok(Quality {

@@ -25,8 +25,6 @@ use super::db::{self, Check, Event, Res, Step};
 use super::grants::{Decision, Gate, Judge};
 use super::handover::{self, outcome_words};
 use super::loopguard;
-use crate::plan::env::RunEnv;
-use crate::plan::turn::TurnSetup;
 use crate::store::Db;
 use regex::Regex;
 use serde_json::{Value, json};
@@ -419,7 +417,10 @@ pub fn prompt(
         p.push_str(&format!("- {d}\n"));
     }
     if !diff_text.trim().is_empty() {
-        p.push_str(&format!("\nThe diff:\n{}\n", checks::tail(diff_text, 6000)));
+        p.push_str(&format!(
+            "\nThe diff:\n{}\n",
+            checks::tail(diff_text, super::review::DIFF_IN_PROMPT)
+        ));
     }
     p
 }
@@ -504,20 +505,17 @@ fn same_claim(a: &str, b: &str) -> bool {
     a.trim().eq_ignore_ascii_case(b.trim()) || loopguard::same_approach(a, b)
 }
 
-/// Lists the step's claims: the small model on the run's agent (Jagnar core's free models when it cannot answer).
-/// When no model answers, or its answer cannot be read, the agent's own claims are the list.
-#[allow(clippy::too_many_arguments)]
+/// Lists the step's claims: the first question of the step's checker session (`handover::Checker`; Jagnar core's free
+/// models when the run's agent cannot answer). When no model answers, or its answer cannot be read, the agent's own
+/// claims are the list.
 pub fn list(
-    env: &dyn RunEnv,
-    setup: &TurnSetup,
-    model: &str,
+    chk: &handover::Checker,
     step: &Step,
     summary: &str,
     given: &[Given],
     last: &str,
     diff_lines: &[String],
     diff_text: &str,
-    case: &str,
 ) -> Listing {
     let own = || merge(given, &[]);
     if summary.trim().is_empty() && given.is_empty() && last.trim().is_empty() {
@@ -530,7 +528,7 @@ pub fn list(
     }
     let q = prompt(step, summary, given, last, diff_lines, diff_text);
     let title = format!("Runner: claims audit, step {}", step.number);
-    match handover::ask_judge(env, setup, model, SYSTEM, &title, case, &q) {
+    match chk.ask(SYSTEM, &title, !diff_text.trim().is_empty(), &|_| q.clone()) {
         Ok((by, text, cost)) => match parse_list(&text) {
             Some(found) => Listing {
                 claims: merge(given, &found),
