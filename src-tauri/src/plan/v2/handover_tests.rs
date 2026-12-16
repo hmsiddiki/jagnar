@@ -996,3 +996,102 @@ fn a_run_builds_the_plan_index_and_a_done_step_adds_its_files_and_interfaces() {
     assert_eq!(got, [("count".to_string(), "src/words.rs".to_string(), 2)]);
     assert!(events(&w, crate::plan::v2::index::FAILED_EVENT).is_empty());
 }
+
+/// dirova run 2026-12-17 (Windows, 0.1.102): Pause and Stop pressed while the runner checked a step's handover were
+/// not heeded: the old session closed and a new one started from the handover, again and again. Either one pressed
+/// then ends the step there; no new session starts.
+#[test]
+fn a_pause_or_stop_during_the_handover_check_starts_no_new_session() {
+    for stop in [false, true] {
+        let w = world();
+        let s = add_step(&w);
+        let controls = std::sync::Arc::new(Controls::default());
+        let c = controls.clone();
+        script(
+            &w,
+            move |_| {
+                // The owner presses while the small model checks the handover.
+                if stop {
+                    c.stop();
+                } else {
+                    c.pause();
+                }
+                r#"{"ok": true}"#.into()
+            },
+            |_, _, t| {
+                t.run_tool("handover_write", &json!({"goal_check": "1.txt says done", "next_action": "write done into 1.txt"}))
+                    .unwrap();
+                AgentReply {
+                    lines: vec![usage(150_000)],
+                    ..Default::default()
+                }
+            },
+        );
+        let mut cfg = RunConfig::new(
+            &w.root,
+            &w.root.join("jagnar.db"),
+            Path::new("/bin/jagnar"),
+            RUN,
+            "claude-opus-5-5",
+        );
+        cfg.handover_limit = 100_000;
+        let report = run_plan(&w.db, w.plan, cfg, &w.env, &controls, &mut |_| {}).unwrap();
+        let want = if stop { "stopped" } else { "paused" };
+        assert_eq!(report.status, want, "{report:?}");
+        let sessions: std::collections::HashSet<String> = db::attempts(&w.db, s.id)
+            .unwrap()
+            .into_iter()
+            .map(|a| a.session_id)
+            .collect();
+        assert_eq!(
+            sessions.len(),
+            1,
+            "{want}: no new session after the handover"
+        );
+        assert_eq!(db::step_get(&w.db, s.id).unwrap().status, Status::Open);
+    }
+}
+
+/// dirova run 2026-12-17: after Stop, the step's agent process was closed by hand and its turn ended in an error; the
+/// step was set aside as a failed session ("the run goes on") instead of stopped. With Stop or Pause asked, a turn
+/// that ends in an error ends the step as stopped or paused.
+#[test]
+fn a_turn_that_fails_after_stop_or_pause_is_stopped_not_set_aside() {
+    for stop in [false, true] {
+        let w = world();
+        let s = add_step(&w);
+        let controls = std::sync::Arc::new(Controls::default());
+        let c = controls.clone();
+        script(
+            &w,
+            |_| r#"{"ok": true}"#.into(),
+            move |_, _, _| {
+                if stop {
+                    c.stop();
+                } else {
+                    c.pause();
+                }
+                AgentReply {
+                    status: Some("error"),
+                    is_error: true,
+                    ..Default::default()
+                }
+            },
+        );
+        let cfg = RunConfig::new(
+            &w.root,
+            &w.root.join("jagnar.db"),
+            Path::new("/bin/jagnar"),
+            RUN,
+            "claude-opus-5-5",
+        );
+        let report = run_plan(&w.db, w.plan, cfg, &w.env, &controls, &mut |_| {}).unwrap();
+        let want = if stop { "stopped" } else { "paused" };
+        assert_eq!(report.status, want, "{report:?}");
+        assert!(
+            events(&w, "step_set_aside").is_empty(),
+            "{want}: not set aside"
+        );
+        assert_eq!(db::step_get(&w.db, s.id).unwrap().status, Status::Open);
+    }
+}

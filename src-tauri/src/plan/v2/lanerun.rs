@@ -16,6 +16,10 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 
 /// The run works with lanes: how many, said once at its start.
 pub const LANES_EVENT: &str = "lanes_started";
+/// The lane run heard the owner's Stop (once a run).
+pub const HEARD_STOP_EVENT: &str = "stop_heard";
+/// The lane run heard the owner's Pause (once each time it is pressed).
+pub const HEARD_PAUSE_EVENT: &str = "pause_heard";
 /// A step starts in a lane (`data.lane`, from 1).
 pub const LANE_STARTED_EVENT: &str = "lane_started";
 /// A step waits for a step at work beside it that the judge's lane order keeps it apart from.
@@ -536,15 +540,39 @@ impl<'a> Runner<'a> {
         let mut busy: Vec<Option<Step>> = vec![None; n];
         let mut ended: Option<(&'static str, String)> = None;
         let mut waits: HashSet<(i64, i64)> = HashSet::new();
+        // dirova 2026-12-17: whether the run heard the owner's Stop and Pause is written once each, so a run that goes on
+        // after one shows whether it ever reached the run.
+        let (mut heard_stop, mut heard_pause) = (false, false);
         let r = std::thread::scope(|s| -> Res<()> {
             loop {
                 self.mirror(&ctl);
+                if !heard_stop && self.stop_asked() {
+                    heard_stop = true;
+                    self.line(
+                        None,
+                        HEARD_STOP_EVENT,
+                        "the run heard your Stop: no new step starts; steps at work end",
+                        json!({}),
+                    )?;
+                }
+                if self.controls.pausing() != heard_pause {
+                    heard_pause = !heard_pause;
+                    if heard_pause {
+                        self.line(
+                            None,
+                            HEARD_PAUSE_EVENT,
+                            "the run heard your Pause: no new step starts; steps at work pause",
+                            json!({}),
+                        )?;
+                    }
+                }
                 self.route_words(&ctl, &busy)?;
                 if ended.is_none() && self.stop_asked() {
                     ended = Some(("stopped", "Stopped by you.".into()));
                 }
                 let mut started = false;
-                if ended.is_none() {
+                // No step starts while a Pause waits for the steps at work.
+                if ended.is_none() && !self.controls.pausing() {
                     let order = work_order(&db::steps(&self.db, self.plan_id)?);
                     for id in order {
                         let Some(free) = busy.iter().position(Option::is_none) else {
@@ -692,6 +720,9 @@ impl<'a> Runner<'a> {
                     }
                 }
                 if busy.iter().all(Option::is_none) {
+                    if ended.is_none() && self.controls.pausing() {
+                        ended = Some(("paused", "Paused. Resume to go on.".into()));
+                    }
                     if ended.is_some() {
                         break;
                     }

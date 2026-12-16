@@ -1388,4 +1388,76 @@ mod tests {
             "the step after the stop did not run"
         );
     }
+
+    /// dirova run 2026-12-17 (Windows, 0.1.102, 2 agents): Pause and Stop sent to the master while steps worked were
+    /// not heeded; new steps and new sessions kept starting until the master was closed. With two agents at a time,
+    /// the owner's Pause or Stop pressed while step 1 works ends the run with step 3 never started.
+    #[test]
+    fn pause_and_stop_through_the_master_end_a_run_with_two_agents() {
+        for cmd in ["plan_run_pause", "plan_run_stop"] {
+            let (_data, m) = master();
+            set_v2(&m, true);
+            let project = tempfile::tempdir().unwrap();
+            let root = project.path().canonicalize().unwrap();
+            let env = Arc::new(FakeEnv::new());
+            env.put(
+                "PLAN.md",
+                "# Test plan\n\n- [ ] **1. Write one**\n  - Done when: file `1.txt` exists\n- [ ] **2. Write two**\n  - Done when: file `2.txt` exists\n- [ ] **3. Write three**\n  - Done when: file `3.txt` exists\n",
+            );
+            let mm = Arc::downgrade(&m);
+            let pressed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let p = pressed.clone();
+            v2t::agent(&m.db, &root, &env, move |step| {
+                if step.number == "1" && !p.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    let m = mm.upgrade().unwrap();
+                    m.plan_run(cmd, &json!({"projectId": "p1"}), &no_stream)
+                        .unwrap();
+                }
+                // The step keeps its agent a while, as a real one does.
+                std::thread::sleep(Duration::from_millis(300));
+            });
+            let place = Place {
+                root: root.clone(),
+                db_file: m.dir.join("jagnar.db"),
+                ..Default::default()
+            };
+            let (db, e2) = (m.db.clone(), env.clone());
+            m.runs
+                .start_run("p1", m.watchers.clone(), move |sh| {
+                    let mut setup = v2t::setup();
+                    setup.options.lanes = 2;
+                    run_v2(&db, e2.as_ref(), sh, setup, place)
+                })
+                .unwrap();
+            let t0 = Instant::now();
+            while m.runs.busy("p1") {
+                assert!(t0.elapsed() < Duration::from_secs(120), "the run ends");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let run = m.runs.shared("p1").run().unwrap();
+            let want = if cmd == "plan_run_pause" {
+                RunStatus::Paused
+            } else {
+                RunStatus::Stopped
+            };
+            assert_eq!(run.status, want, "{cmd}: {}", run.message);
+            assert!(
+                !root.join("3.txt").exists(),
+                "{cmd}: no step starts after it"
+            );
+            let plan = v2db::plan_find(&m.db, "p1", "PLAN.md").unwrap().unwrap();
+            let heard = if cmd == "plan_run_pause" {
+                "pause_heard"
+            } else {
+                "stop_heard"
+            };
+            assert!(
+                v2db::timeline(&m.db, plan.id, 0)
+                    .unwrap()
+                    .iter()
+                    .any(|e| e.event == heard),
+                "{cmd}: the timeline says the run heard it"
+            );
+        }
+    }
 }

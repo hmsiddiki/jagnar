@@ -2236,11 +2236,13 @@ impl<'a> Runner<'a> {
         // difference).
         let mut used: (String, db::TurnUse) = (String::new(), db::TurnUse::default());
         loop {
-            // Paused or stopped between two turns of the step (it was going back for another round): it ends here.
-            if session.is_some() && self.stop_asked() {
+            // Paused or stopped between two turns of the step (it was going back for another round, or its session
+            // just handed over and a new one would start from the handover): it ends here. dirova 2026-12-17: with
+            // the check skipped for a step with no session open, every handover started a new session after a Pause.
+            if self.stop_asked() {
                 return self.stopped_in(step, forward);
             }
-            if session.is_some() && self.controls.pausing() {
+            if self.controls.pausing() {
                 return self.paused_in(step, forward);
             }
             // Lanes plan step 5: the step was split and a piece is ready (its turn just ended so, or a Stop or a Pause
@@ -2330,11 +2332,14 @@ impl<'a> Runner<'a> {
             self.note.spent = spent;
 
             self.open_session = session.clone();
-            if t.outcome == TurnOutcome::Stopped && self.stop_asked() {
+            // A turn cut by Stop or Pause, or one that failed after either was asked (dirova 2026-12-17: its agent was
+            // closed by hand after a Stop and the step was set aside as a failed session), ends the step as asked.
+            let cut = matches!(t.outcome, TurnOutcome::Stopped | TurnOutcome::Error);
+            if cut && self.stop_asked() {
                 db::attempt_finish(&self.db, attempt.id, "stopped", checks_before, "", cost)?;
                 return self.stopped_in(step, forward);
             }
-            if t.outcome == TurnOutcome::Stopped && self.controls.pausing() {
+            if cut && self.controls.pausing() {
                 db::attempt_finish(&self.db, attempt.id, "paused", checks_before, "", cost)?;
                 return self.paused_in(step, forward);
             }
