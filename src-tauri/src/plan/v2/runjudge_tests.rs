@@ -3012,3 +3012,81 @@ fn a_fresh_judge_reads_a_short_case_and_record_and_is_told_where_the_rest_is() {
     }
     assert!(p.contains("QUESTION (step_verdict)") && p.contains("check 1 passed"));
 }
+
+/// dirova 2026-12-17: a judge session past `SESSION_LIMIT` is not resumed (it re-read 154k tokens on every call); a new
+/// one reads the record, and the change is in the log. A small session is still resumed.
+#[test]
+fn a_judge_session_past_its_limit_is_replaced_by_one_that_reads_the_record() {
+    let w = world();
+    let one = step(&w, "1");
+    let usage = |cached: u64| {
+        json!({"type": "assistant", "message": {"usage": {"input_tokens": 10, "cache_read_input_tokens": cached,
+            "cache_creation_input_tokens": 0}}})
+        .to_string()
+    };
+    let small = usage(SESSION_LIMIT / 2);
+    let big = usage(SESSION_LIMIT + 1000);
+    let turns = std::sync::atomic::AtomicUsize::new(0);
+    w.env.set_agent(move |_| {
+        let n = turns.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        AgentReply {
+            result: Some(DECIDED.into()),
+            // First turn small, second big, third (the new session) small again.
+            lines: vec![if n == 1 { big.clone() } else { small.clone() }],
+            ..Default::default()
+        }
+    });
+    let j = judge(&w, "m-big");
+    for q in ["done?", "still done?", "and now?"] {
+        j.ask(Some("run-1"), Some(&one), "step_done", q, "")
+            .unwrap();
+    }
+    let reqs = w.env.requests();
+    assert!(reqs[1].session_id.is_some(), "a small session is resumed");
+    assert_eq!(reqs[2].session_id, None, "a session past the limit is not");
+    assert!(reqs[2].prompt.contains("YOUR RECORD"));
+    let log = log(&w.db, w.plan).unwrap();
+    assert!(log.iter().any(|e| e.kind == "session"
+        && e.text.contains("reached")
+        && e.text.contains(&format!("limit {}k", SESSION_LIMIT / 1000))));
+}
+
+/// A judge session idle past `IDLE_LIMIT_MS` (its prompt cache gone cold) starts anew from the record; one used
+/// recently is resumed.
+#[test]
+fn a_judge_session_idle_past_the_cache_life_starts_anew() {
+    use crate::plan::env::RunEnv;
+    let w = world();
+    let one = step(&w, "1");
+    let now = w.env.now_ms();
+    let line = move |ago_ms: i64| {
+        let at = jiff::Timestamp::from_millisecond(now - ago_ms).unwrap();
+        json!({"type": "assistant", "timestamp": at.to_string(),
+            "message": {"usage": {"input_tokens": 10, "cache_read_input_tokens": 20_000}}})
+        .to_string()
+    };
+    let turns = std::sync::atomic::AtomicUsize::new(0);
+    w.env.set_agent(move |_| {
+        let n = turns.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        AgentReply {
+            result: Some(DECIDED.into()),
+            // First turn: a minute ago; second: two hours ago (idle); third: a minute ago.
+            lines: vec![line(if n == 1 { 2 * IDLE_LIMIT_MS } else { 60_000 })],
+            ..Default::default()
+        }
+    });
+    let j = judge(&w, "m-big");
+    for q in ["done?", "still done?", "and now?"] {
+        j.ask(Some("run-1"), Some(&one), "step_done", q, "")
+            .unwrap();
+    }
+    let reqs = w.env.requests();
+    assert!(reqs[1].session_id.is_some(), "a recent session is resumed");
+    assert_eq!(reqs[2].session_id, None, "an idle one is not");
+    assert!(reqs[2].prompt.contains("YOUR RECORD"));
+    let log = log(&w.db, w.plan).unwrap();
+    assert!(
+        log.iter()
+            .any(|e| e.kind == "session" && e.text.contains("idle 120 minutes"))
+    );
+}

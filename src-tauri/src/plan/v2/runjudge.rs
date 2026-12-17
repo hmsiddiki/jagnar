@@ -37,6 +37,21 @@ const ENTRY_CHARS: usize = 1500;
 /// the log file and the index).
 const RECORD_LINE_CHARS: usize = 300;
 
+/// The most context (tokens) a judge session is resumed with; a bigger one is replaced by a new session that reads the
+/// record (a few thousand tokens plus what it opens), since a resumed session re-reads all of its context each call.
+pub const SESSION_LIMIT: u64 = 60_000;
+/// A judge session idle longer than this (the prompt cache's life, one hour) starts anew instead of being resumed.
+pub const IDLE_LIMIT_MS: i64 = 60 * 60 * 1000;
+
+/// The time of a session's newest transcript line that has one (Claude Code's `timestamp`), in milliseconds.
+fn last_at_ms(lines: &[String]) -> Option<i64> {
+    lines.iter().rev().find_map(|l| {
+        let v: Value = serde_json::from_str(l).ok()?;
+        let t = v["timestamp"].as_str()?.parse::<jiff::Timestamp>().ok()?;
+        Some(t.as_millisecond())
+    })
+}
+
 /// The judge's role, given once to each new session.
 pub const ROLE: &str = "You are the judge of this plan. You watch the plan and its runs from above, for as long as \
 the plan lives. Step agents and the runner ask you; you decide from the case, the evidence the runner gives you (it \
@@ -1421,6 +1436,42 @@ impl Judge<'_> {
             )
             .map_err(e)?;
             rec.session_id.clear();
+        }
+        // dirova 2026-12-17: the judge lives as long as the plan, so its session only grows; resumed at 154k tokens,
+        // every question re-read all of it. Past the limit a new session starts from the record (the whole log, index
+        // and notes stay in their files; the old session's transcript is kept as it is).
+        // Idle past the prompt cache's life, a resume writes the whole context to the cache again: a new session
+        // reading the record costs less.
+        if !rec.session_id.is_empty() {
+            let lines = self.env.session_lines(&rec.session_id);
+            let size = crate::plan::guidance::context_size(&lines);
+            let idle = last_at_ms(&lines).map(|at| self.env.now_ms() - at);
+            let why = if size > SESSION_LIMIT {
+                Some(format!(
+                    "the judge's session reached {}k tokens (limit {}k)",
+                    size / 1000,
+                    SESSION_LIMIT / 1000
+                ))
+            } else if size > 0 && idle.is_some_and(|ms| ms > IDLE_LIMIT_MS) {
+                Some(format!(
+                    "the judge's session was idle {} minutes (its cache has gone cold)",
+                    idle.unwrap_or(0) / 60_000
+                ))
+            } else {
+                None
+            };
+            if let Some(why) = why {
+                note(
+                    self.db,
+                    self.plan_id,
+                    run_id,
+                    None,
+                    "session",
+                    &format!("{why}; a new one reads the record"),
+                )
+                .map_err(e)?;
+                rec.session_id.clear();
+            }
         }
         rec.model = self.model.clone();
         let mut last_err = String::new();
