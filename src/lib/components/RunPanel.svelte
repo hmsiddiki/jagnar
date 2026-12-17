@@ -533,6 +533,11 @@
   let checkFirst = $state(true);
   // Runner v2: the plan's start form is its one check before the run, so the v1 check is not offered beside it.
   let v2Plan = $state(false);
+  // The judge's suggestion, as the core picks it (runjudge::pick_model): Opus when the agent lists it, else its first.
+  // The check before a v1 run keeps the strongest (the first).
+  let judgeSuggested = $derived(
+    (v2Plan && provider.models.find((m) => /opus/i.test(m.id))?.id) || provider.models[0]?.id || "",
+  );
   /** The "This run" view: read again once the start form is signed, so its "not signed yet" line goes at once. */
   let runScreen = $state<ReturnType<typeof RunScreen>>();
   /** Bumped once the runner switch reached the machine: the start form asks the core again (v2 plan or not). */
@@ -1368,9 +1373,12 @@
         {v2Plan ? "Judge model" : "Check on"}
         <select bind:value={checkModel} disabled={checking}>
           <option value=""
-            >{modelLabel(provider, provider.models[0].id)} (suggested: the strongest {v2Plan ? "judges" : "reads"} best)</option
+            >{modelLabel(provider, judgeSuggested)} (suggested: {v2Plan
+              ? "strong, judges well"
+              : "the strongest reads best"})</option
           >
-          {#each provider.models.slice(1) as m (m.id)}<option value={m.id}>{m.label}</option>{/each}
+          {#each provider.models as m (m.id)}{#if m.id !== judgeSuggested}<option value={m.id}>{m.label}</option
+              >{/if}{/each}
         </select>
       </label>
     {/if}
