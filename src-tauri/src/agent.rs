@@ -324,6 +324,45 @@ fn by_reader(
     Some((line, note))
 }
 
+/// The tool a plan-mode session calls to hand its plan over for approval.
+pub const EXIT_PLAN_TOOL: &str = "ExitPlanMode";
+
+/// A plan run's read-only session the owner talks to after its run turn: it has nothing to build, so its call to hand
+/// a plan over for approval is answered at once and it answers in words (None: not such a session or request).
+/// dirova 2026-12-17: the owner asked a reviewer's session to describe its findings and got an Approve card.
+fn by_run_chat(
+    db: &Db,
+    session_id: &str,
+    request_id: &str,
+    request: &Value,
+) -> Option<(String, String)> {
+    if request["tool_name"].as_str() != Some(EXIT_PLAN_TOOL) || !run_reader(db, session_id) {
+        return None;
+    }
+    let line = deny_line(
+        request_id,
+        "This conversation only reads: there is no plan to approve and nothing will be built here. Give the owner your \
+         answer in plain words instead, in this reply.",
+    );
+    let note =
+        json!({"type": "jagnar_permission", "request_id": request_id, "allow": false, "auto": true,
+                      "by": "read-only run session"})
+        .to_string();
+    Some((line, note))
+}
+
+/// Whether the session was started by a plan run to read only (its judge, a reviewer, the planner).
+pub fn run_reader(db: &Db, session_id: &str) -> bool {
+    db.conn()
+        .query_row(
+            "SELECT run_reader FROM sessions WHERE id = ?1",
+            params![session_id],
+            |r| r.get::<_, i64>(0),
+        )
+        .map(|v| v != 0)
+        .unwrap_or(false)
+}
+
 /// Whether a permission request is covered by an earlier "allow without asking". Risky commands always ask.
 fn granted(grants: &Grants, session_id: &str, request: &Value) -> bool {
     let tool = request["tool_name"].as_str().unwrap_or("");
@@ -2834,6 +2873,10 @@ impl Agents {
                                 by_reader(&readers, &session_id, rid, &msg["request"])
                             {
                                 ruled = Some(answer);
+                            } else if let Some(answer) =
+                                by_run_chat(db, &session_id, rid, &msg["request"])
+                            {
+                                ruled = Some(answer);
                             } else {
                                 pending
                                     .lock()
@@ -3217,6 +3260,10 @@ impl Agents {
             let mut r = self.readers.lock().unwrap_or_else(|e| e.into_inner());
             if on {
                 r.insert(session_id.to_string());
+                let _ = db.conn().execute(
+                    "UPDATE sessions SET run_reader = 1 WHERE id = ?1",
+                    params![session_id],
+                );
             } else {
                 r.remove(session_id);
             }
@@ -3611,6 +3658,51 @@ mod tests {
                 "{tool}"
             );
         }
+    }
+
+    /// dirova 2026-12-17: the owner asked a reviewer's session (from the Inbox) to describe its findings; the session,
+    /// in plan mode, answered with ExitPlanMode and the owner got an Approve card for a plan that builds nothing.
+    #[test]
+    fn a_run_readers_plan_handoff_is_answered_in_words_and_an_own_chat_still_asks() {
+        let db = Db::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let project = crate::projects::add(&db, &dir.path().to_string_lossy()).unwrap();
+        for (id, title) in [
+            ("rev", "Runner: quality review, step 31"),
+            ("mine", "Plan the export"),
+            ("new", "Runner: judge"),
+        ] {
+            db.conn()
+                .execute(
+                    "INSERT INTO sessions (id, project_id, title, agent, model, mode, status, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, 'claude-code', 'm', 'plan', 'idle', 1, 1)",
+                    params![id, project.id, title],
+                )
+                .unwrap();
+        }
+        // The reviewer's session was marked when its run turn began.
+        db.conn()
+            .execute("UPDATE sessions SET run_reader = 1 WHERE id = 'rev'", [])
+            .unwrap();
+        let exit =
+            json!({"tool_name": EXIT_PLAN_TOOL, "input": {"plan": "# Step 31 review: findings"}});
+        let (line, note) = by_run_chat(&db, "rev", "r1", &exit).unwrap();
+        assert!(
+            line.contains("\"deny\"") && line.contains("plain words") && note.contains("read-only"),
+            "{line}"
+        );
+        // The owner's own chat in Plan mode keeps its Approve card; other tools in a reader's chat ask as before.
+        assert!(by_run_chat(&db, "mine", "r2", &exit).is_none());
+        assert!(
+            by_run_chat(&db, "rev", "r3", &json!({"tool_name": "Bash", "input": {}})).is_none()
+        );
+        // A session the run marks read-only keeps the mark after its run turn ends.
+        assert!(!run_reader(&db, "new"));
+        let agents = Agents::default();
+        agents.set_reader(&db, "new", true);
+        agents.set_reader(&db, "new", false);
+        assert!(run_reader(&db, "new"));
+        assert!(by_run_chat(&db, "new", "r4", &exit).is_some());
     }
 
     #[test]
