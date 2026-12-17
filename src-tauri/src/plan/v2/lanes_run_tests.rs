@@ -765,3 +765,47 @@ fn a_file_one_lanes_command_named_is_only_that_steps() {
     assert_eq!(sh.own(1), set(&["gen.txt"]));
     assert_eq!(sh.own(2), set(&["gen.txt"]));
 }
+
+/// A step that read a file another lane then changes is told so once per change (to read it again); a step that never
+/// named the file, the step that changed it and a step already done are not.
+#[test]
+fn a_step_that_read_a_file_another_lane_changed_is_told_once() {
+    use super::lanerun::{LaneCtx, LaneShared, Note, lane_note_text, named_calls};
+    let sh = LaneShared::default();
+    let a = LaneCtx { n: 1, step: 10 };
+    let none = BTreeSet::new();
+    let read = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"C:\\proj\\src\\app.js"}}]}}"#;
+    let calls = named_calls(read);
+    assert!(calls.contains("app.js"), "{calls}");
+    sh.heard(20, &calls);
+    sh.heard(30, &named_calls(
+        r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"ls src"}}]}}"#,
+    ));
+    sh.turn_begin(1);
+    sh.turn_end(a, &[("src/app.js".to_string(), 5)], &none, &none, "");
+    assert_eq!(
+        sh.take_notes(),
+        vec![Note {
+            step: 20,
+            path: "src/app.js".into(),
+            by_step: 10
+        }],
+        "only the step that named the file itself"
+    );
+    // The same content again: no second note; a new change: one more.
+    sh.turn_begin(1);
+    sh.turn_end(a, &[("src/app.js".to_string(), 5)], &none, &none, "");
+    assert!(sh.take_notes().is_empty());
+    sh.turn_begin(1);
+    sh.turn_end(a, &[("src/app.js".to_string(), 6)], &none, &none, "");
+    assert_eq!(sh.take_notes().len(), 1);
+    // A step that left its lane hears nothing more.
+    sh.step_done(20);
+    sh.turn_begin(1);
+    sh.turn_end(a, &[("src/app.js".to_string(), 7)], &none, &none, "");
+    assert!(sh.take_notes().is_empty());
+    let text = lane_note_text("4", "src/app.js");
+    assert!(
+        text.contains("step 4") && text.contains("src/app.js") && text.contains("Read it again")
+    );
+}

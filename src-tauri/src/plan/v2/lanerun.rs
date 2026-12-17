@@ -28,6 +28,11 @@ pub const LANE_WAITS_EVENT: &str = "lane_waits";
 pub const LANE_CLASH_EVENT: &str = "lane_clash";
 /// Owner words in the run chat that name a lane went to it.
 pub const LANE_WORDS_EVENT: &str = "lane_words";
+/// A step at work was told that another lane changed a file it had read or named.
+pub const LANE_NOTE_EVENT: &str = "lane_note";
+
+/// How much of a step's own tool calls (the files and commands they named) is kept to tell it of other lanes' changes.
+const NAMED_KEEP: usize = 200_000;
 
 /// The lane a runner works its one step in.
 #[derive(Clone, Copy, Debug)]
@@ -62,6 +67,20 @@ struct LaneState {
     checking: bool,
     /// The steps that changed each file in this run (relative path).
     claims: BTreeMap<String, Vec<Claim>>,
+    /// What each step at work named in its tool calls so far (reads too): paths and commands, slashes made forward.
+    named: BTreeMap<i64, String>,
+    /// Notes waiting for the run to pass on: (step to tell, file, the step that changed it).
+    notes: Vec<Note>,
+    /// Each step told once per content of a file: (step, file, content).
+    told: BTreeSet<(i64, String, u64)>,
+}
+
+/// Another lane changed a file the step at work had read or named.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Note {
+    pub step: i64,
+    pub path: String,
+    pub by_step: i64,
 }
 
 /// Two lanes changed the same file.
@@ -160,6 +179,34 @@ impl LaneShared {
             if theirs {
                 continue;
             }
+            // Every other step at work that read or named this very file hears of the change once.
+            let parts = path.split('/').filter(|p| !p.is_empty()).count();
+            let already: BTreeSet<i64> = claims
+                .iter()
+                .filter(|c| c.hash == *hash)
+                .map(|c| c.step)
+                .collect();
+            let tell: Vec<i64> = s
+                .named
+                .iter()
+                .filter(|(st, text)| {
+                    **st != ctx.step
+                        && !already.contains(st)
+                        && parts > 0
+                        && named_depth(path, text) == parts
+                })
+                .map(|(st, _)| *st)
+                .collect();
+            for st in tell {
+                if s.told.insert((st, path.clone(), *hash)) {
+                    s.notes.push(Note {
+                        step: st,
+                        path: path.clone(),
+                        by_step: ctx.step,
+                    });
+                }
+            }
+            let claims = s.claims.entry(path.clone()).or_default();
             let sure = mine.contains(path);
             match claims.iter_mut().find(|c| c.step == ctx.step) {
                 Some(c) => {
@@ -220,9 +267,34 @@ impl LaneShared {
             .collect()
     }
 
+    /// The step's own tool calls named these paths and commands (reads too).
+    pub fn heard(&self, step: i64, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let text = text.replace("\\\\", "/").replace('\\', "/");
+        let mut s = self.state();
+        let kept = s.named.entry(step).or_default();
+        kept.push_str(&text);
+        if kept.len() > NAMED_KEEP {
+            let mut cut = kept.len() - NAMED_KEEP;
+            while !kept.is_char_boundary(cut) {
+                cut += 1;
+            }
+            kept.drain(..cut);
+        }
+    }
+
+    /// The notes waiting to be passed on to the steps at work.
+    pub fn take_notes(&self) -> Vec<Note> {
+        std::mem::take(&mut self.state().notes)
+    }
+
     /// The step left its lane: its claims only tell whose change a file is from now on.
     pub fn step_done(&self, step: i64) {
         let mut s = self.state();
+        s.named.remove(&step);
+        s.notes.retain(|n| n.step != step);
         for c in s.claims.values_mut().flatten().filter(|c| c.step == step) {
             c.done = true;
         }
@@ -282,6 +354,39 @@ pub(super) fn writing_calls(line: &str) -> String {
         })
         .map(|b| format!("{}\n", b["input"]))
         .collect()
+}
+
+/// The files and commands the tool calls in one agent line named, reads included (paths, commands, patterns; never a
+/// written file's content), to tell a step of another lane's change to a file it relies on.
+pub(super) fn named_calls(line: &str) -> String {
+    const KEYS: &[&str] = &["file_path", "notebook_path", "path", "command"];
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+        return String::new();
+    };
+    if v["type"].as_str() != Some("assistant") {
+        return String::new();
+    }
+    let mut out = String::new();
+    for b in v["message"]["content"].as_array().into_iter().flatten() {
+        if b["type"].as_str() != Some("tool_use") {
+            continue;
+        }
+        for k in KEYS {
+            if let Some(t) = b["input"][*k].as_str() {
+                out.push_str(t);
+                out.push('\n');
+            }
+        }
+    }
+    out
+}
+
+/// What a step's agent is told when another lane changed a file it read or named.
+pub(super) fn lane_note_text(by_step: &str, path: &str) -> String {
+    format!(
+        "Note from the runner: step {by_step}, working beside you in another lane, just changed {path}, which you read \
+         or named earlier. Read it again before you rely on it or edit it; keep its changes."
+    )
 }
 
 /// A file's content as a number (0: the file is gone).
@@ -464,6 +569,43 @@ impl<'a> Runner<'a> {
         }
     }
 
+    /// Another lane changed a file a step at work read or named: that step's agent is told to read it again, and the
+    /// timeline has a line for it.
+    fn pass_notes(&mut self, sh: &LaneShared, ctl: &[Controls], busy: &[Option<Step>]) -> Res<()> {
+        let notes = sh.take_notes();
+        if notes.is_empty() {
+            return Ok(());
+        }
+        let all = db::steps(&self.db, self.plan_id)?;
+        let number = |id: i64| {
+            all.iter()
+                .find(|s| s.id == id)
+                .map_or_else(|| "?".to_string(), |s| s.number.clone())
+        };
+        for n in notes {
+            let Some(i) = busy
+                .iter()
+                .position(|b| b.as_ref().is_some_and(|b| b.id == n.step))
+            else {
+                continue;
+            };
+            let by = number(n.by_step);
+            ctl[i].tell_agent(&lane_note_text(&by, &n.path));
+            self.line(
+                Some(n.step),
+                LANE_NOTE_EVENT,
+                &format!(
+                    "step {} (lane {}) was told that step {by} changed {}, which it had read or named",
+                    number(n.step),
+                    i + 1,
+                    n.path
+                ),
+                json!({"path": n.path, "lane": i + 1, "by_step": n.by_step}),
+            )?;
+        }
+        Ok(())
+    }
+
     /// The owner's words in the run chat: words that name a lane at work ("lane 2: ..." or "step 5: ...") go to that
     /// lane's agent; any other words go to the plan's judge.
     fn route_words(&mut self, ctl: &[Controls], busy: &[Option<Step>]) -> Res<()> {
@@ -567,6 +709,7 @@ impl<'a> Runner<'a> {
                     }
                 }
                 self.route_words(&ctl, &busy)?;
+                self.pass_notes(&shared, &ctl, &busy)?;
                 if ended.is_none() && self.stop_asked() {
                     ended = Some(("stopped", "Stopped by you.".into()));
                 }

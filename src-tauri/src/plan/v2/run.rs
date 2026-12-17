@@ -3802,6 +3802,9 @@ impl<'a> Runner<'a> {
                     && let AgentEvent::Line { line } = e
                 {
                     said.push_str(&lanerun::writing_calls(line));
+                    if let Some((l, sh)) = self.lane.zip(self.shared.as_ref()) {
+                        sh.heard(l.step, &lanerun::named_calls(line));
+                    }
                 }
                 if let AgentEvent::Session { session } = e
                     && gated.is_none()
