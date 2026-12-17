@@ -64,7 +64,8 @@ next session, a judge, reviewer or step agent doing its job wrongly. Name the ti
 that show each one; a finding that names none is not taken. Do not repeat a fact the plan already has or a mistake \
 already found. Answer only with JSON: {\"project\": [{\"kind\": \"fact\" or \"brief\" or \"followup\", \"text\": \
 the fact, the brief line or the follow-up, \"part\": for a brief line one of design, constraints, not_doing, \
-done_when, \"steps\": the step numbers a brief line bears on, \"why\": what it would have saved, \"evidence\": [line \
+done_when, \"steps\": the step numbers a brief line bears on, \"lanes\": true for a brief line about which steps may \
+work at the same time or must be kept apart (for example two steps that change one file), \"why\": what it would have saved, \"evidence\": [line \
 numbers]}], \"runner\": [{\"what\": what the runner did wrong, \"must_hold\": what must hold instead, \"evidence\": \
 [line numbers]}]}. Use empty lists when there is nothing. An item with no label is kept inside Jagnar, never written \
 to the project.";
@@ -563,6 +564,9 @@ pub struct SuggestedProject {
     pub part: String,
     #[serde(default, deserialize_with = "numbers")]
     pub steps: Vec<String>,
+    /// A brief line about which steps may work side by side (keep apart, one file): taken only after a real clash.
+    #[serde(default)]
+    pub lanes: bool,
     #[serde(default)]
     pub why: String,
     #[serde(default, deserialize_with = "ids")]
@@ -646,11 +650,16 @@ fn take(
     project: &mut Vec<ProjectFinding>,
     not_taken: &mut Vec<String>,
 ) -> Res<()> {
-    let run_ids: Vec<i64> = db::timeline_of_run(db, run_id)?
+    let timeline = db::timeline_of_run(db, run_id)?;
+    let run_ids: Vec<i64> = timeline
         .iter()
         .filter(|x| x.event != RETRO_EVENT)
         .map(|x| x.id)
         .collect();
+    // Two lanes really changed one file in this run: only then may the retro ask to keep steps apart.
+    let clashed = timeline
+        .iter()
+        .any(|x| x.event == super::run::lanerun::LANE_CLASH_EVENT);
     let proved = |ev: &[i64]| -> Result<(), String> {
         if ev.is_empty() {
             return Err("it names no timeline line".into());
@@ -710,6 +719,12 @@ fn take(
                 if part == "goal" {
                     not_taken.push(format!(
                         "{what}: the retro does not change the plan's goal (by {by})"
+                    ));
+                    continue;
+                }
+                if p.lanes && !clashed {
+                    not_taken.push(format!(
+                        "{what}: no two lanes changed the same file in this run, so steps are not kept apart (by {by})"
                     ));
                     continue;
                 }

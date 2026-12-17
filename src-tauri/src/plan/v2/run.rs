@@ -4759,7 +4759,7 @@ impl<'a> Runner<'a> {
 pub mod asks;
 
 #[path = "lanerun.rs"]
-mod lanerun;
+pub(super) mod lanerun;
 
 #[cfg(test)]
 #[path = "run_tests.rs"]

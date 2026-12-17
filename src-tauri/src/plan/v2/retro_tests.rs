@@ -1229,3 +1229,52 @@ fn a_run_without_a_copy_or_with_its_copy_applied_writes_to_the_project() {
         "{text}"
     );
 }
+
+/// A brief line that keeps steps apart (or asks for one file per step) is taken only when two lanes really changed the
+/// same file in the run; a plain guess from lanes that never clashed is not taken.
+#[test]
+fn a_keep_apart_line_is_taken_only_after_a_real_lane_clash() {
+    let w = world();
+    let first = step(&w, "1", "Count");
+    step(&w, "2", "Show");
+    step(&w, "3", "Save");
+    let answer = |looked: i64| {
+        format!(
+            r#"{{"project": [{{"kind": "brief", "part": "constraints", "text": "Steps 2 and 3 do not work at the same time", "steps": ["2", "3"], "lanes": true, "evidence": [{looked}]}}], "runner": []}}"#
+        )
+    };
+
+    db::run_start(&w.db, w.plan, "r1").unwrap();
+    let waited = w.line(
+        "r1",
+        Some(first.id),
+        "runner",
+        "lane_waits",
+        "step 3 waits for step 2",
+        json!({}),
+    );
+    end(&w, "r1");
+    let r = w.retro("r1", Some(&answer(waited))).unwrap();
+    assert!(r.project.is_empty(), "{r:#?}");
+    assert!(
+        r.not_taken
+            .join("\n")
+            .contains("no two lanes changed the same file in this run"),
+        "{r:#?}"
+    );
+    assert!(change::pending(&w.db, w.plan).unwrap().is_empty());
+
+    db::run_start(&w.db, w.plan, "r2").unwrap();
+    let clash = w.line(
+        "r2",
+        Some(first.id),
+        "runner",
+        super::super::run::lanerun::LANE_CLASH_EVENT,
+        "step 2 (lane 1) changed src/app.js, which step 3 (lane 2) changed too",
+        json!({"path": "src/app.js"}),
+    );
+    end(&w, "r2");
+    let r = w.retro("r2", Some(&answer(clash))).unwrap();
+    assert_eq!(r.project.len(), 1, "{r:#?}");
+    assert_eq!(change::pending(&w.db, w.plan).unwrap().len(), 1);
+}
