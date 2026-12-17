@@ -823,6 +823,21 @@ fn by_policy_with(
 /// on (a request that comes is answered by the rules too). In Auto it holds only the never-lists.
 const RULES_HOOK: &str = "jagnar-run-rules";
 
+/// Claude Code's own limit on a command's output in characters (it cuts the middle of a longer one), as a plan run's
+/// sessions get it: the same size as index-first reading's limit (`index_first::WHOLE_READ_LIMIT`, about 3k tokens).
+pub const BASH_OUTPUT_CAP: usize = crate::plan::v2::index_first::WHOLE_READ_LIMIT;
+/// The environment variable Claude Code reads that limit from.
+pub const BASH_OUTPUT_CAP_VAR: &str = "BASH_MAX_OUTPUT_LENGTH";
+
+/// The output cap in the `--settings` given on the command line (they rank above the user's own settings file, where
+/// an env entry would otherwise win over the process environment).
+fn with_output_cap(settings: &mut Value) {
+    if !settings["env"].is_object() {
+        settings["env"] = json!({});
+    }
+    settings["env"][BASH_OUTPUT_CAP_VAR] = json!(BASH_OUTPUT_CAP.to_string());
+}
+
 fn initialize_line() -> String {
     json!({"type": "control_request", "request_id": "jagnar-init", "request": {"subtype": "initialize",
         "hooks": {"PreToolUse": [{"matcher": null, "hookCallbackIds": [RULES_HOOK]}]}}})
@@ -2583,6 +2598,12 @@ impl Agents {
                         json!(crate::claude_update::TOOL_SEARCH_PAST_HEADROOM);
                 }
                 flag_settings["env"] = env;
+            }
+            // A plan run's sessions: a command's output over the cap is cut by Claude Code itself (a whole log or a
+            // huge grep stays in the session and is sent again on every later call).
+            if policy.is_some() {
+                cmd.env(BASH_OUTPUT_CAP_VAR, BASH_OUTPUT_CAP.to_string());
+                with_output_cap(&mut flag_settings);
             }
             // The screen tool is never pre-allowed with the rest of Jagnar's tools: every call comes to Jagnar, which
             // lets plain acts go on and asks the user about a send, delete, close ... (an ask rule wins over allow).
@@ -5170,6 +5191,22 @@ mod file_history_tests {
 mod v2_gate_tests {
     use super::*;
     use crate::plan::v2::grants::{Gate, gate_session, session_take_refused, ungate_session};
+
+    /// A plan run's sessions get Claude Code's output cap through the command line's settings, beside an env that is
+    /// there already (the Headroom address), and at the index-first limit.
+    #[test]
+    fn a_run_session_gets_the_output_cap_in_its_settings() {
+        let mut s = json!({"env": {"ANTHROPIC_BASE_URL": "http://127.0.0.1:1"}});
+        with_output_cap(&mut s);
+        assert_eq!(s["env"]["ANTHROPIC_BASE_URL"], "http://127.0.0.1:1");
+        assert_eq!(s["env"]["BASH_MAX_OUTPUT_LENGTH"], "12000");
+        let mut empty = json!({});
+        with_output_cap(&mut empty);
+        assert_eq!(
+            empty["env"]["BASH_MAX_OUTPUT_LENGTH"],
+            BASH_OUTPUT_CAP.to_string()
+        );
+    }
 
     fn hook(tool: &str, input: Value) -> Value {
         json!({"callback_id": RULES_HOOK, "input": {"hook_event_name": "PreToolUse", "tool_name": tool,

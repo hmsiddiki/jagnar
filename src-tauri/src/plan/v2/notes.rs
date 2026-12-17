@@ -415,6 +415,11 @@ pub fn write(db: &Db, plan_id: i64, root: &Path, plan_file: &str) -> Result<usiz
     Ok(written)
 }
 
+/// The most characters one notes answer gives (about 3k tokens, as index-first reading): a bigger step's "all" is
+/// answered with its index and the size of each section, a bigger section with its newest lines. "step <n> whole" and
+/// "step <n> <section> whole" give it all anyway.
+pub const ANSWER_LIMIT: usize = super::index_first::WHOLE_READ_LIMIT;
+
 /// What the notes tool answers: `INDEX.md` when `what` is empty, an index part ("part 2"), a step's index ("step
 /// 12"), one section of a step's details ("step 12 handover"), the changelog list or a changelog part.
 pub fn read(root: &Path, plan_file: &str, what: &str) -> Result<String, String> {
@@ -424,24 +429,57 @@ pub fn read(root: &Path, plan_file: &str, what: &str) -> Result<String, String> 
         std::fs::read_to_string(base.join(&rel))
             .map_err(|_| format!("No notes file {rel} yet (the runner writes them as steps move)."))
     };
+    let details = |n: &str| file(format!("steps/{}.details.md", file_no(n)));
     match words.as_slice() {
         [] => file("INDEX.md".into()),
         ["part", k] => file(format!("index-part{k}.md")),
         ["changelog"] => file("CHANGELOG.md".into()),
         ["changelog", k] => file(format!("changelog-part{k}.md")),
         ["step", n] => file(format!("steps/{}.index.md", file_no(n))),
-        ["step", n, "all"] => file(format!("steps/{}.details.md", file_no(n))),
-        ["step", n, section] => {
-            let text = file(format!("steps/{}.details.md", file_no(n)))?;
-            let start = format!("<a id=\"{section}\"></a>");
-            let Some(at) = text.find(&start) else {
+        ["step", n, "whole"] => details(n),
+        ["step", n, "all"] => {
+            let text = details(n)?;
+            if text.chars().count() <= ANSWER_LIMIT {
+                return Ok(text);
+            }
+            let index = file(format!("steps/{}.index.md", file_no(n))).unwrap_or_default();
+            let sizes: Vec<String> = sections(&text)
+                .iter()
+                .map(|(id, body)| format!("- \"step {n} {id}\": about {} characters", body.chars().count()))
+                .collect();
+            Ok(format!(
+                "Step {n}'s details are {} characters, so here is its index and the size of each section; ask for the \
+                 section you need (\"step {n} whole\" gives all of it in one answer).\n\n{}\n\nSections:\n{}",
+                text.chars().count(),
+                index.trim(),
+                sizes.join("\n")
+            ))
+        }
+        ["step", n, section] | ["step", n, section, "whole"] => {
+            let text = details(n)?;
+            let Some((_, body)) = sections(&text).into_iter().find(|(id, _)| id == section) else {
                 return Err(format!(
                     "Step {n} has no section \"{section}\"; its index lists the sections it has."
                 ));
             };
-            let rest = &text[at + start.len()..];
-            let end = rest.find("\n<a id=\"").unwrap_or(rest.len());
-            Ok(rest[..end].trim().to_string())
+            if words.len() == 4 || body.chars().count() <= ANSWER_LIMIT {
+                return Ok(body);
+            }
+            // The newest lines (a timeline grows at its end), as many as fit.
+            let lines: Vec<&str> = body.lines().collect();
+            let (mut kept, mut size) = (0, 0);
+            for l in lines.iter().rev() {
+                if size + l.chars().count() + 1 > ANSWER_LIMIT {
+                    break;
+                }
+                size += l.chars().count() + 1;
+                kept += 1;
+            }
+            Ok(format!(
+                "(The newest {kept} of its {} lines; \"step {n} {section} whole\" gives all of them.)\n{}",
+                lines.len(),
+                lines[lines.len() - kept..].join("\n")
+            ))
         }
         _ => Err(
             "Ask for nothing (INDEX.md), \"part <k>\", \"step <n>\", \"step <n> <section>\", \"step <n> all\", \
@@ -449,6 +487,25 @@ pub fn read(root: &Path, plan_file: &str, what: &str) -> Result<String, String> 
                 .into(),
         ),
     }
+}
+
+/// The sections of a step's details file: each `<a id="...">` anchor's id and its text up to the next one.
+fn sections(text: &str) -> Vec<(String, String)> {
+    let mark = "<a id=\"";
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(mark) {
+        let after = &rest[at + mark.len()..];
+        let Some(q) = after.find("\"></a>") else {
+            break;
+        };
+        let id = after[..q].to_string();
+        let body = &after[q + "\"></a>".len()..];
+        let end = body.find(&format!("\n{mark}")).unwrap_or(body.len());
+        out.push((id, body[..end].trim().to_string()));
+        rest = &body[end..];
+    }
+    out
 }
 
 #[cfg(test)]

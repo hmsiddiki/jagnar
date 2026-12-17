@@ -154,3 +154,64 @@ fn the_notes_folder_is_not_part_of_a_steps_diff() {
     let paths: Vec<&str> = c.changes.iter().map(|c| c.path.as_str()).collect();
     assert_eq!(paths, vec!["a.txt"]);
 }
+
+/// dirova 2026-12-17: the agent asked "step 12a all" and got 13.5k characters at once. A big step answers with its
+/// index and the size of each section; a big section with its newest lines; "whole" gives all of it.
+#[test]
+fn a_big_steps_notes_answer_with_the_index_and_section_sizes_and_whole_on_ask() {
+    let root = tempfile::tempdir().unwrap();
+    let steps = root.path().join(dir("PLAN.md")).join("steps");
+    std::fs::create_dir_all(&steps).unwrap();
+    let timeline: Vec<String> = (0..400)
+        .map(|i| format!("- 05:{i:03} line {i} of the step's timeline"))
+        .collect();
+    let details = format!(
+        "# Step 12a\n\n<a id=\"outcome\"></a>\n## Outcome\nStatus: working.\n\n<a id=\"timeline\"></a>\n## Timeline\n{}\n",
+        timeline.join("\n")
+    );
+    std::fs::write(steps.join("12a.details.md"), &details).unwrap();
+    std::fs::write(
+        steps.join("12a.index.md"),
+        "# Step 12a: Delivery\n- Outcome: working [more](12a.details.md#outcome)\n",
+    )
+    .unwrap();
+
+    let all = read(root.path(), "PLAN.md", "step 12a all").unwrap();
+    assert!(all.len() < 1_000, "{all}");
+    assert!(
+        all.contains("# Step 12a: Delivery")
+            && all.contains("\"step 12a timeline\": about")
+            && all.contains("\"step 12a whole\""),
+        "{all}"
+    );
+    assert_eq!(
+        read(root.path(), "PLAN.md", "step 12a whole").unwrap(),
+        details
+    );
+    assert_eq!(
+        read(root.path(), "PLAN.md", "step 12a outcome").unwrap(),
+        "## Outcome\nStatus: working."
+    );
+
+    let t = read(root.path(), "PLAN.md", "step 12a timeline").unwrap();
+    assert!(t.chars().count() <= ANSWER_LIMIT + 200, "{}", t.len());
+    assert!(
+        t.contains("line 399 of")
+            && !t.contains("line 0 of")
+            && t.contains("\"step 12a timeline whole\""),
+        "{t}"
+    );
+    let whole = read(root.path(), "PLAN.md", "step 12a timeline whole").unwrap();
+    assert!(whole.contains("line 0 of") && whole.contains("line 399 of"));
+    // A small step's "all" is the whole details file.
+    std::fs::write(
+        steps.join("3.details.md"),
+        "# Step 3\n<a id=\"outcome\"></a>\n## Outcome\ndone\n",
+    )
+    .unwrap();
+    assert!(
+        read(root.path(), "PLAN.md", "step 3 all")
+            .unwrap()
+            .contains("## Outcome\ndone")
+    );
+}

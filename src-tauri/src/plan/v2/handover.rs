@@ -634,7 +634,6 @@ fn core_with(db: &Db, step_id: i64, whole_handover: bool) -> Res<String> {
          or one section of its details (what it changed, checks, decisions, owner answers, its handover)"
             .into(),
     );
-    more.push("- step_get(section=\"all\"): everything above and below in one answer".into());
     shown.push(Part {
         key: "more",
         title: "More, each one call away (read what your work needs)".into(),
