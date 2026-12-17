@@ -237,13 +237,13 @@
       defaultPlannerModel(provider),
   );
   // The reviews' suggestion, as the core picks it (runjudge::pick_review_model): Sonnet on Claude Code, else the
-  // agent's least costly listed model. The helpers': the smallest (handover::small_model).
+  // agent's least costly listed model. The helpers' the same (OWNER 2026-12-17: retro lessons need a good writer).
   let reviewSuggested = $derived(
     (provider.id === "claude-code" && provider.models.find((m) => /sonnet/i.test(m.id))?.id) ||
       provider.models[provider.models.length - 1]?.id ||
       "",
   );
-  let helperSuggested = $derived(provider.models[provider.models.length - 1]?.id || "");
+  let helperSuggested = $derived(reviewSuggested);
   let ratio = $derived(oneModel ? costRatio(provider.models, stepModels, oneModel) : null);
 
   /** Run settings are kept per plan file, so each plan keeps its own way of running. */
@@ -1400,7 +1400,7 @@
       >
         Helper model
         <select bind:value={helperModel}>
-          <option value="">{modelLabel(provider, helperSuggested)} (suggested: the smallest)</option>
+          <option value="">{modelLabel(provider, helperSuggested)} (suggested: writes good notes, costs little)</option>
           {#each provider.models as m (m.id)}{#if m.id !== helperSuggested}<option value={m.id}>{m.label}</option
               >{/if}{/each}
         </select>

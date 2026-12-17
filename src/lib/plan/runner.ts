@@ -82,7 +82,7 @@ export interface RunOptions {
   judgeModel?: string;
   /** Runner v2: the step reviews' model (claims, spec, quality); missing: Sonnet on Claude Code, else the least costly. */
   reviewModel?: string;
-  /** Runner v2: the helpers' model (handover check, retro); missing: the agent's smallest. */
+  /** Runner v2: the helpers' model (handover check, retro); missing: as the reviews (Sonnet on Claude Code). */
   helperModel?: string;
 }
 

@@ -168,7 +168,7 @@ pub struct RunOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_model: Option<String>,
     /// Runner v2: the helpers' model (handover check, retro), the owner's pick in the run window; missing or empty:
-    /// the run agent's smallest model (`handover::small_model`).
+    /// as the reviews (`runjudge::pick_review_model`: Sonnet on Claude Code).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub helper_model: Option<String>,
 }

@@ -293,6 +293,20 @@ fn the_run_settings_come_from_the_start_and_the_end_reads_as_a_run_status() {
     assert_eq!(cfg.vars.len(), 1);
     s.options.model = None;
     assert_eq!(config(&s, &p, "r1", "").model, "test-model");
+    // OWNER 2026-12-17: reviews and helpers default to Sonnet on Claude Code; the owner's pick wins.
+    assert!(cfg.review_model.contains("sonnet"), "{}", cfg.review_model);
+    assert!(
+        cfg.handover_model.contains("sonnet"),
+        "{}",
+        cfg.handover_model
+    );
+    s.options.helper_model = Some("claude-haiku-5-5".into());
+    s.options.review_model = Some("claude-opus-5-5".into());
+    let picked = config(&s, &p, "r1", "");
+    assert_eq!(
+        (picked.handover_model.as_str(), picked.review_model.as_str()),
+        ("claude-haiku-5-5", "claude-opus-5-5")
+    );
 
     let end = |status: &str| {
         status_of(&RunReport {
