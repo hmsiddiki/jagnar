@@ -321,3 +321,16 @@ does not have; the bank plan is the proof.
 Started with the kept start (Work on a copy on, 1 lane, Opus steps, Sonnet reviews). 4/4 done in 4 min, 0 questions,
 $1.00, npm test green in the copy; the planted route line flagged by the scan was cleared by the judge (gate_ruled)
 without asking. 12 claims "not verified" (same pattern as the dirova run; looked at next).
+
+## 2026-12-17, Mac test build a3ba805 (unproved results asked once): b11-lanes-plugin
+
+Run 261bfd6f, defaults (work on a copy, 1 lane): 4/4 done, 0 owner questions, 0 blockers, $1.27 in 295 s (0.1.108
+candidate on the same plan: $0.95 in 180 s, 20 "not verified"; now 12, all code facts or setup asides).
+- Every step was asked once for runnable proofs (proof_asked 4, never twice), then went to the judge with what stayed
+  unproved; the judge checked each in the code itself (step 3: ran formatCents on the plan's numbers; step 4: "both
+  unproved claims hold in the code") and passed all four with a report line. No loop, no redo.
+- Feature/behaviour claims ("slugify lower-cases ...", "README covers slugify and formatCents") were now results, not
+  diff facts; plain code facts ("README.md was added with 37 lines") stayed set aside.
+- Cost of the change on this plan: one extra round per step (+$0.31, +2 min).
+- Seen: agents still answer "the step's checks" where the step's only check is a file check the runner cannot run
+  (check_not_runnable 9); step 4's agent added test/readme.test.js as its proof (a new test, not a redo).
