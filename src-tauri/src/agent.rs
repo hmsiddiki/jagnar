@@ -5272,6 +5272,17 @@ mod v2_gate_tests {
         assert_ne!(decision(&line), "deny");
         let (line, _) = read("v2i", json!({"file_path": file}));
         assert_ne!(decision(&line), "deny");
+        // dirova 2026-12-17: a big ranged read (offset 600, limit 491: 35.8k characters) is answered with the outline
+        // of the lines it covers; the same read again goes through.
+        let big = json!({"file_path": file, "offset": 100, "limit": 400});
+        let (line, _) = read("v2i", big.clone());
+        assert_eq!(decision(&line), "deny", "{line}");
+        assert!(
+            line.contains("Lines 100-499") && !line.contains("method total0\n"),
+            "{line}"
+        );
+        let (line, _) = read("v2i", big);
+        assert_ne!(decision(&line), "deny");
         // A big sed range through Bash, relative to a cd into the project, gets the outline once.
         let cmd = format!("cd {} && sed -n '1,500p' inc/invoices.php", root.display());
         let (line, _) = by_hook(

@@ -1,16 +1,20 @@
-//! PLAN-SLIM step 8: index-first reading. In a plan run's step session, a whole read of a big project source file
-//! (Read with no range, `cat FILE`, or a big `sed -n 'A,Bp' FILE`) is answered with the file's outline from Jagnar's
-//! project index (definitions with their line ranges) and the agent is told to read just the lines it needs. Small
-//! files, other files (no outline: markdown, JSON, logs) and ranged Reads pass through; a second whole read of the
-//! same file in the session passes, so the whole file is always one more read away.
+//! PLAN-SLIM step 8: index-first reading. In a plan run's step session, a big read of a project source file (Read with
+//! no range or a big one, `cat FILE`, `head -n N FILE`, a big `sed -n 'A,Bp' FILE`, also inside a longer command) is
+//! answered with the outline of what it covers from Jagnar's project index (definitions with their line ranges) and the
+//! agent is told to read just the lines it needs. Small reads, other files (no outline: markdown, JSON, logs) and piped
+//! reads pass through; the same read made again passes, so any read is always one more call away.
+//!
+//! Why ranged reads too (dirova 2026-12-17): the step agent read `invoices.php` lines 600-1090 (35.8k characters) and
+//! `orders.php` 600-1000 (27.7k) with Read's offset and limit; each stays in the session and is sent again on every
+//! later call, so one 8-minute session re-read 5.2M tokens.
 //!
 //! The tool names (Read, Bash) and the way the answer reaches the agent (a PreToolUse hook's refusal reason, agent.rs
 //! `by_hook`) are Claude Code's; the reading of the call and the outline are agent-neutral.
 
 use std::path::Path;
 
-/// A read of more characters than this is answered with the outline first.
-pub const WHOLE_READ_LIMIT: usize = 20_000;
+/// A read of more characters than this (about 3k tokens) is answered with the outline first.
+pub const WHOLE_READ_LIMIT: usize = 12_000;
 
 /// At most this many outline lines; the rest is counted and left to the outline tool.
 pub const OUTLINE_MAX: usize = 200;
@@ -26,22 +30,40 @@ pub struct Target {
     pub lines: Option<(usize, usize)>,
 }
 
-/// The file a call reads whole (or a `sed` range of), None for anything else (ranged Reads, pipes, other commands).
+/// The first file a call reads (see `targets`), None when it reads none.
 pub fn target(tool: &str, input: &serde_json::Value) -> Option<Target> {
+    targets(tool, input).into_iter().next()
+}
+
+/// The files a call reads, whole or by a line range: Read (its offset and limit as a range), or in a Bash command each
+/// `cat`, `head -n N` and `sed -n 'A,Bp'` of a file, with the folder the `cd`s before it went to. Piped, redirected or
+/// generated parts are left out (their output is cut or unknown).
+pub fn targets(tool: &str, input: &serde_json::Value) -> Vec<Target> {
     match tool {
         "Read" => {
-            if !input["offset"].is_null() || !input["limit"].is_null() {
-                return None;
+            let path = input["file_path"].as_str().unwrap_or("").trim();
+            if path.is_empty() {
+                return Vec::new();
             }
-            let path = input["file_path"].as_str()?.trim();
-            (!path.is_empty()).then(|| Target {
+            let num = |k: &str| input[k].as_u64().map(|n| n as usize);
+            let lines = match (num("offset"), num("limit")) {
+                (None, None) => None,
+                (o, l) => {
+                    let a = o.unwrap_or(1).max(1);
+                    Some((a, l.map_or(usize::MAX, |l| a + l.max(1) - 1)))
+                }
+            };
+            vec![Target {
                 path: path.to_string(),
                 cwd: None,
-                lines: None,
-            })
+                lines,
+            }]
         }
-        "Bash" => bash_target(input["command"].as_str()?),
-        _ => None,
+        "Bash" => input["command"]
+            .as_str()
+            .map(bash_targets)
+            .unwrap_or_default(),
+        _ => Vec::new(),
     }
 }
 
@@ -51,53 +73,81 @@ fn words(seg: &str) -> Vec<String> {
         .collect()
 }
 
-/// `cat [-n] FILE` or `sed -n 'A,Bp' FILE`, after any number of `cd DIR &&` (or `;`); nothing piped or redirected.
-fn bash_target(cmd: &str) -> Option<Target> {
-    if cmd.contains(['|', '>', '<', '`', '$', '(', ')', '*', '?', '\n']) {
-        return None;
-    }
-    let segs: Vec<&str> = cmd
-        .split("&&")
+/// Each read of a file in a Bash command: segments split at new lines, `&&`, `||` and `;` (a here-document's text is
+/// left out); a plain `cd DIR` moves the folder (any other `cd` ends the reading, as the folder is then unknown); a
+/// segment that pipes, redirects or builds its words (`| > < $ ( ) * ?` or a backtick) is skipped.
+fn bash_targets(cmd: &str) -> Vec<Target> {
+    let cmd = cmd.find("<<").map_or(cmd, |i| &cmd[..i]);
+    let mut out = Vec::new();
+    let mut cwd: Option<String> = None;
+    for seg in cmd
+        .split('\n')
+        .flat_map(|l| l.split("&&"))
+        .flat_map(|s| s.split("||"))
         .flat_map(|s| s.split(';'))
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .collect();
-    let (last, before) = segs.split_last()?;
-    let mut cwd: Option<String> = None;
-    for seg in before {
+    {
+        let odd = seg.contains(['|', '>', '<', '`', '$', '(', ')', '*', '?']);
         let w = words(seg);
-        match w.as_slice() {
-            [cd, dir] if cd == "cd" => {
-                cwd = Some(match cwd {
-                    Some(c) if !dir.starts_with('/') && !dir.starts_with('~') => {
-                        format!("{c}/{dir}")
-                    }
-                    _ => dir.clone(),
-                })
+        if w.first().is_some_and(|c| c == "cd") {
+            match w.as_slice() {
+                [_, dir] if !odd => {
+                    cwd = Some(match cwd {
+                        Some(c) if !dir.starts_with('/') && !dir.starts_with('~') => {
+                            format!("{c}/{dir}")
+                        }
+                        _ => dir.clone(),
+                    })
+                }
+                _ => break,
             }
-            _ => return None,
+            continue;
+        }
+        if odd {
+            continue;
+        }
+        let mut add = |path: &String, lines: Option<(usize, usize)>| {
+            if !path.starts_with('-') {
+                out.push(Target {
+                    path: path.clone(),
+                    cwd: cwd.clone(),
+                    lines,
+                });
+            }
+        };
+        match w.first().map(String::as_str) {
+            Some("cat") => {
+                for f in w[1..].iter().filter(|a| *a != "-n") {
+                    add(f, None);
+                }
+            }
+            Some("head") => {
+                let (n, file) = match &w[1..] {
+                    [n, f] => (n.strip_prefix('-').and_then(|n| n.parse::<usize>().ok()), f),
+                    [flag, n, f] if flag == "-n" => (n.parse::<usize>().ok(), f),
+                    [f] => (Some(10), f),
+                    _ => continue,
+                };
+                if let Some(n) = n.filter(|n| *n > 0) {
+                    add(file, Some((1, n)));
+                }
+            }
+            Some("sed") if w.len() == 4 && w[1] == "-n" => {
+                let Some((a, b)) = w[2].strip_suffix('p').and_then(|r| r.split_once(',')) else {
+                    continue;
+                };
+                if let (Ok(a), Ok(b)) = (a.parse::<usize>(), b.parse::<usize>())
+                    && a > 0
+                    && b >= a
+                {
+                    add(&w[3], Some((a, b)));
+                }
+            }
+            _ => {}
         }
     }
-    let w = words(last);
-    let (path, lines) = match w.first().map(String::as_str) {
-        Some("cat") => {
-            let files: Vec<&String> = w[1..].iter().filter(|a| *a != "-n").collect();
-            if files.len() != 1 || files[0].starts_with('-') {
-                return None;
-            }
-            (files[0].clone(), None)
-        }
-        Some("sed") if w.len() == 4 && w[1] == "-n" => {
-            let (a, b) = w[2].strip_suffix('p')?.split_once(',')?;
-            let (a, b) = (a.parse::<usize>().ok()?, b.parse::<usize>().ok()?);
-            if a == 0 || b < a {
-                return None;
-            }
-            (w[3].clone(), Some((a, b)))
-        }
-        _ => return None,
-    };
-    Some(Target { path, cwd, lines })
+    out
 }
 
 /// The answer to a read of `abs` (shown as `rel`) when it is big and the index has an outline of it, None to let the
@@ -105,11 +155,17 @@ fn bash_target(cmd: &str) -> Option<Target> {
 pub fn answer(abs: &Path, rel: &str, lines: Option<(usize, usize)>) -> Option<String> {
     let lang = crate::index::language_of(rel)?;
     let meta = std::fs::metadata(abs).ok()?;
-    if !meta.is_file() || (lines.is_none() && (meta.len() as usize) <= WHOLE_READ_LIMIT) {
+    // A small file is small by any range of it.
+    if !meta.is_file() || (meta.len() as usize) <= WHOLE_READ_LIMIT {
         return None;
     }
     let text = String::from_utf8_lossy(&std::fs::read(abs).ok()?).to_string();
     let total = text.lines().count();
+    // Read's offset alone reads to the end: the range ends at the file's last line.
+    let lines = match lines {
+        Some((a, _)) if a > total => return None,
+        l => l.map(|(a, b)| (a, b.min(total))),
+    };
     let asked = match lines {
         Some((a, b)) => text
             .lines()
@@ -150,9 +206,11 @@ pub fn answer(abs: &Path, rel: &str, lines: Option<(usize, usize)>) -> Option<St
     };
     let more = shown.len().saturating_sub(OUTLINE_MAX);
     let mut out = format!(
-        "{what}, so this read was answered with the file's outline from Jagnar's project index instead. Read just \
-         the lines you need: Read with offset and limit (or read_lines, if you have Jagnar's index tools). If you \
-         really need all of it, make the same read again and it goes through.\n\nOutline (lines, kind, name):\n"
+        "{what}, so this read was answered with the file's outline from Jagnar's project index instead. All a \
+         session reads is sent again on each of its later calls, so read just the lines you need, about \
+         {WHOLE_READ_LIMIT} characters at a time: Read with offset and limit (or read_lines, if you have Jagnar's \
+         index tools). If you really need all of it, make the same read again and it goes through.\n\nOutline \
+         (lines, kind, name):\n"
     );
     out.push_str(&shown[..shown.len() - more].join("\n"));
     if more > 0 {
@@ -169,23 +227,23 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn whole_reads_are_found_and_ranged_ones_pass() {
-        let whole = |tool: &str, input| target(tool, &input);
+    fn reads_are_found_whole_or_by_range_also_inside_longer_commands() {
+        let one = |tool: &str, input| target(tool, &input);
+        let all = |c: &str| targets("Bash", &json!({ "command": c }));
+        let t = one("Read", json!({"file_path": "inc/a.php"})).unwrap();
+        assert_eq!((t.path.as_str(), t.lines), ("inc/a.php", None));
+        // dirova 2026-12-17: Read with offset 600 and limit 491 read 35.8k characters; a range is a read too.
+        let r = |input| one("Read", input).unwrap().lines;
         assert_eq!(
-            whole("Read", json!({"file_path": "inc/a.php"}))
-                .unwrap()
-                .path,
-            "inc/a.php"
+            r(json!({"file_path": "a.php", "offset": 600, "limit": 491})),
+            Some((600, 1090))
         );
-        assert!(
-            whole(
-                "Read",
-                json!({"file_path": "inc/a.php", "offset": 10, "limit": 50})
-            )
-            .is_none()
+        assert_eq!(r(json!({"file_path": "a.php", "limit": 50})), Some((1, 50)));
+        assert_eq!(
+            r(json!({"file_path": "a.php", "offset": 70})),
+            Some((70, usize::MAX))
         );
-        assert!(whole("Read", json!({"file_path": "inc/a.php", "limit": 50})).is_none());
-        let t = whole(
+        let t = one(
             "Bash",
             json!({"command": "cd /p && cd inc && cat -n a.php"}),
         )
@@ -194,17 +252,41 @@ mod tests {
             (t.path.as_str(), t.cwd.as_deref()),
             ("a.php", Some("/p/inc"))
         );
-        let t = whole("Bash", json!({"command": "sed -n '100,900p' inc/a.php"})).unwrap();
+        let t = one("Bash", json!({"command": "sed -n '100,900p' inc/a.php"})).unwrap();
         assert_eq!(t.lines, Some((100, 900)));
+        // The agent's own shapes from that run: reads beside greps, several files, head.
+        let ts = all(
+            "cd /e/www/dirova/core; sed -n 95,140p tests/t.php; grep -n \"finally\" tests/t.php",
+        );
+        assert_eq!(ts.len(), 1);
+        assert_eq!(
+            (ts[0].path.as_str(), ts[0].cwd.as_deref(), ts[0].lines),
+            ("tests/t.php", Some("/e/www/dirova/core"), Some((95, 140)))
+        );
+        let ts = all(
+            "cd core; cat inc/delivery.php; cat plugin.php | head -80; head -n 300 inc/b.php; head -40 c.php",
+        );
+        let got: Vec<(&str, Option<(usize, usize)>)> =
+            ts.iter().map(|t| (t.path.as_str(), t.lines)).collect();
+        assert_eq!(
+            got,
+            vec![
+                ("inc/delivery.php", None),
+                ("inc/b.php", Some((1, 300))),
+                ("c.php", Some((1, 40)))
+            ]
+        );
+        assert_eq!(all("cat a.php b.php").len(), 2);
+        assert_eq!(all("echo x; cat a.php").len(), 1);
         for c in [
             "cat a.php | head -50",
-            "cat a.php b.php",
             "grep -n x a.php",
             "sed -i 's/a/b/' a.php",
-            "echo x; cat a.php",
             "cat $(ls)",
+            "cat > a.php <<'EOF'\ncat b.php\nEOF",
+            "cd $(git rev-parse --show-toplevel) && cat a.php",
         ] {
-            assert!(whole("Bash", json!({"command": c})).is_none(), "{c}");
+            assert!(all(c).is_empty(), "{c}");
         }
     }
 
@@ -236,6 +318,15 @@ mod tests {
             "{r}"
         );
         assert!(answer(&big, "big.php", Some((1, 40))).is_none());
+        // Read's offset alone reads to the end: the range ends at the last line; past the end there is nothing to read.
+        let to_end = answer(&big, "big.php", Some((100, usize::MAX))).unwrap();
+        assert!(
+            to_end.contains("Lines 100-")
+                && to_end.contains("f39")
+                && !to_end.contains("function f0\n"),
+            "{to_end}"
+        );
+        assert!(answer(&big, "big.php", Some((100_000, usize::MAX))).is_none());
         let small = dir.path().join("small.php");
         std::fs::write(&small, "<?php\nfunction a() {}\n").unwrap();
         assert!(answer(&small, "small.php", None).is_none());
