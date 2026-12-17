@@ -163,6 +163,14 @@ pub struct RunOptions {
     /// Sonnet when the judge runs on a stronger model, else the judge's own model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub final_model: Option<String>,
+    /// Runner v2: the model of the step reviews (claims, spec, quality), the owner's pick in the run window; missing or
+    /// empty: Sonnet on Claude Code, else the agent's least costly model (`runjudge::pick_review_model`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_model: Option<String>,
+    /// Runner v2: the helpers' model (handover check, retro), the owner's pick in the run window; missing or empty:
+    /// the run agent's smallest model (`handover::small_model`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub helper_model: Option<String>,
 }
 
 /// The "model" of an attempt on Jagnar's own agent (Jagnar core picks among the free and local models).

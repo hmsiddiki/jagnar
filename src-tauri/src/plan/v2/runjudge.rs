@@ -300,6 +300,34 @@ pub fn pick_model(
     .to_string()
 }
 
+/// The step reviews' model (claims, spec, quality): the owner's pick; else Sonnet on Claude Code (strong enough to
+/// review, far less costly than Opus); else the agent's least costly listed model (its last); else empty (the step's
+/// own model, as before).
+pub fn pick_review_model(
+    pick: Option<&str>,
+    setup: &TurnSetup,
+    models: &[crate::plan::routing::AgentModel],
+) -> String {
+    let pick = pick.unwrap_or("").trim();
+    if !pick.is_empty() {
+        return pick.to_string();
+    }
+    let agent = setup.agent_override.as_deref().unwrap_or(&setup.provider);
+    if agent == "claude-code"
+        && let Some(m) = models
+            .iter()
+            .map(|m| m.id.as_str())
+            .chain(crate::plan::prompts::CLAUDE_CODE_MODELS.iter().copied())
+            .find(|m| m.to_ascii_lowercase().contains("sonnet"))
+    {
+        return m.to_string();
+    }
+    if agent == "jagnar" {
+        return String::new();
+    }
+    models.last().map(|m| m.id.clone()).unwrap_or_default()
+}
+
 /// The judge runs on a free model (Jagnar's own agent): it brings borderline questions to the owner more often, and
 /// the report says so.
 pub fn on_free(setup: &TurnSetup, model: &str) -> bool {

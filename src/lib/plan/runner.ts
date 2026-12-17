@@ -80,6 +80,10 @@ export interface RunOptions {
   finishPass?: import("./finishing").FinishAuto;
   /** Runner v2: the plan's judge's model; missing or empty: the judge picks the run agent's strongest. */
   judgeModel?: string;
+  /** Runner v2: the step reviews' model (claims, spec, quality); missing: Sonnet on Claude Code, else the least costly. */
+  reviewModel?: string;
+  /** Runner v2: the helpers' model (handover check, retro); missing: the agent's smallest. */
+  helperModel?: string;
 }
 
 /**

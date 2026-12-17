@@ -2,9 +2,8 @@
 //! go on"; PLAN-RUNNER-V2 step 28; V-19). A short pass reads one run's timeline and sorts what it finds into two groups:
 //!
 //! - **The project's:** a fact or a brief line that would have saved work. A fact goes to the plan's facts; a brief
-//!   line is proposed as a plan change through the plan's own change cards (`change::propose_edits`), so it waits for
-//!   the owner's confirm like any other change, but holds no step (`change::is_lesson`) and closes by itself once
-//!   no step of the plan is left to run. Only a model can tell what is a project fact, so these come from the
+//!   line (a lesson) is kept as a plan fact of kind "lesson" that every later session sees; it is never a plan
+//!   change card and never asked (OWNER 2026-12-17: the owner is not asked what the runner can decide). Only a model can tell what is a project fact, so these come from the
 //!   small model, and a model only suggests: a finding is taken only when it names real timeline lines of this run
 //!   (`take`); an answer that cannot be read, or no model at all, keeps nothing.
 //! - **The runner's own mistakes**, found by code wherever the timeline proves them (`mistakes`): the same question
@@ -67,7 +66,9 @@ the fact, the brief line or the follow-up, \"part\": for a brief line one of des
 done_when, \"steps\": the step numbers a brief line bears on, \"lanes\": true for a brief line about which steps may \
 work at the same time or must be kept apart (for example two steps that change one file), \"why\": what it would have saved, \"evidence\": [line \
 numbers]}], \"runner\": [{\"what\": what the runner did wrong, \"must_hold\": what must hold instead, \"evidence\": \
-[line numbers]}]}. Use empty lists when there is nothing. An item with no label is kept inside Jagnar, never written \
+[line numbers]}]}. Never write a question or a choice for the owner: a brief line is a decision. Where the owner's \
+words or the brief already say what to do, take their plain meaning (for example \"copy the old data\" means copy \
+it as it was, every field) and do not ask how; a point nobody decided is not a brief line. Use empty lists when there is nothing. An item with no label is kept inside Jagnar, never written \
 to the project.";
 
 /// A project finding the retro kept: a fact added to the plan, or a brief line proposed as a plan change.
@@ -736,44 +737,42 @@ fn take(
                     not_taken.push(format!("{what}: the brief has this line already (by {by})"));
                     continue;
                 }
-                let why = if p.why.trim().is_empty() {
-                    "the run's retro found it would have saved work".to_string()
-                } else {
-                    p.why.trim().to_string()
-                };
                 let edits = vec![Edit::Brief {
                     part: part.clone(),
                     add: p.text.trim().into(),
                     remove: String::new(),
-                    why: why.clone(),
+                    why: p.why.trim().to_string(),
                     steps: p.steps.clone(),
                 }];
                 if let Some(problem) = change::problems(db, plan_id, &edits)? {
                     not_taken.push(format!("{what}: {problem} (by {by})"));
                     continue;
                 }
-                let pc = change::propose_edits(
-                    db,
-                    plan_id,
-                    Some(run_id),
-                    PROPOSED_BY,
-                    &format!("the run's retro: {why}"),
-                    edits,
-                )?;
-                // A lesson when no step is left to run is no longer needed: closed at once, not asked.
-                if change::close_stale_lessons(db, plan_id, Some(run_id))?.contains(&pc.id) {
+                let left_to_run = db::steps(db, plan_id)?.iter().any(|s| {
+                    !(matches!(s.status, db::Status::Done | db::Status::Dropped | db::Status::Skipped)
+                        || s.archived)
+                });
+                if !left_to_run {
                     not_taken.push(format!(
                         "{what}: every step of the plan is done already (by {by})"
                     ));
                     continue;
                 }
+                // OWNER 2026-12-17: a lesson is the runner's own note, never a plan change card for the owner. It is
+                // kept as a plan fact (every later session sees it); the plan and its brief stay as the owner agreed.
+                let text = format!("Lesson ({}): {}", part.replace('_', " "), p.text.trim());
+                if db::facts(db, plan_id)?.iter().any(|f| norm(&f.text) == norm(&text)) {
+                    not_taken.push(format!("{what}: the plan has this lesson already (by {by})"));
+                    continue;
+                }
+                let f = db::fact_add(db, plan_id, None, "lesson", &text, "")?;
                 project.push(ProjectFinding {
-                    kind: "plan_change".into(),
-                    text: p.text.trim().into(),
+                    kind: "fact".into(),
+                    text: f.text,
                     part,
-                    why,
+                    why: p.why.trim().to_string(),
                     evidence: p.evidence,
-                    id: pc.id,
+                    id: f.id,
                     by: by.into(),
                 });
             }

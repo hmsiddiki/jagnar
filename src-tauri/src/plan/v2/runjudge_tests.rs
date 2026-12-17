@@ -3090,3 +3090,42 @@ fn a_judge_session_idle_past_the_cache_life_starts_anew() {
             .any(|e| e.kind == "session" && e.text.contains("idle 120 minutes"))
     );
 }
+
+/// OWNER 2026-12-17: the reviews' model is the owner's pick on the start screen; else Sonnet on Claude Code; else the
+/// agent's least costly listed model.
+#[test]
+fn the_reviews_model_is_the_owners_pick_else_sonnet_else_the_least_costly() {
+    use crate::plan::routing::AgentModel;
+    let m = |id: &str| AgentModel {
+        id: id.into(),
+        label: id.into(),
+        price: None,
+    };
+    let claude = TurnSetup {
+        provider: "claude-code".into(),
+        ..Default::default()
+    };
+    let codex = TurnSetup {
+        provider: "codex".into(),
+        ..Default::default()
+    };
+    let listed = vec![
+        m("claude-opus-5-5"),
+        m("claude-sonnet-5-5"),
+        m("claude-haiku-5-5"),
+    ];
+    assert_eq!(
+        pick_review_model(Some("claude-opus-5-5"), &claude, &listed),
+        "claude-opus-5-5"
+    );
+    assert_eq!(
+        pick_review_model(None, &claude, &listed),
+        "claude-sonnet-5-5"
+    );
+    assert!(pick_review_model(Some(" "), &claude, &[]).contains("sonnet"));
+    assert_eq!(
+        pick_review_model(None, &codex, &[m("gpt-big"), m("gpt-mini")]),
+        "gpt-mini"
+    );
+    assert_eq!(pick_review_model(None, &codex, &[]), "");
+}

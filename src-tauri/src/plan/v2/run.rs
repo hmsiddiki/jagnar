@@ -3194,13 +3194,15 @@ impl<'a> Runner<'a> {
         }
         // dirova 2026-12-17: a session already past the handover limit would hand over at its first call anyway, after
         // its whole conversation was loaded again: it goes on in a new session from its handover or the record.
+        // dirova 2026-12-17 (0.1.106): step 14 resumed just under the limit and handed over 85 s later, a wasted
+        // session. From 80% of the limit it also goes on in a new session.
         let size = crate::plan::guidance::context_size(&self.env.session_lines(&sid));
-        if self.cfg.handover_limit > 0 && size >= self.cfg.handover_limit {
+        if self.cfg.handover_limit > 0 && size >= self.cfg.handover_limit / 5 * 4 {
             self.line(
                 Some(step.id),
                 FULL_SESSION_EVENT,
                 &format!(
-                    "step {}: its session is at about {}k tokens, past the handover limit ({}k); a new session goes on from its handover or the runner's record",
+                    "step {}: its session is at about {}k tokens, near or past the handover limit ({}k); a new session goes on from its handover or the runner's record",
                     step.number,
                     size / 1000,
                     self.cfg.handover_limit / 1000

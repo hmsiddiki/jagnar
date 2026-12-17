@@ -291,6 +291,38 @@ fn a_resume_whose_session_is_past_the_handover_limit_starts_a_new_session_from_t
     assert_eq!(events(&w, "handover_taken").len(), 1, "from its handover");
 }
 
+/// dirova 2026-12-17 (0.1.106): a session near the limit (80% or more) is not resumed either; it would hand over soon.
+#[test]
+fn a_resume_whose_session_is_near_the_handover_limit_starts_a_new_session() {
+    let w = w();
+    let (r, session) = cut_while_checked(&w, true, |c| c.pause());
+    assert_eq!(r.status, "paused", "{r:?}");
+    // 70k of the default 80k limit: near it.
+    w.env.add_session_line(
+        &session,
+        &json!({"type": "assistant", "message": {"usage": {"input_tokens": 10, "cache_read_input_tokens": 70_000}}})
+            .to_string(),
+    );
+    *w.env.judge_silent.lock().unwrap() = false;
+    script(
+        &w,
+        false,
+        judge_then_done(Arc::new(AtomicU32::new(1)), || None),
+    );
+    let r = run_with(&w, "run-resume-2", &Controls::default());
+    assert_eq!(r.status, "finished", "{r:?}");
+    let (sid, _) = w.turns.lock().unwrap().last().unwrap().clone();
+    assert_ne!(sid, session, "a new session");
+    assert!(events(&w, OWN_SESSION_EVENT).is_empty());
+    let full = events(&w, FULL_SESSION_EVENT);
+    assert_eq!(full.len(), 1, "{full:?}");
+    assert!(
+        full[0].reason.contains("near or past"),
+        "{}",
+        full[0].reason
+    );
+}
+
 #[test]
 fn a_resume_whose_session_is_gone_and_left_no_note_starts_from_the_runners_record() {
     let w = w();

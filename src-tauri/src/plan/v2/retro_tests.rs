@@ -670,7 +670,7 @@ fn the_models_findings_are_taken_only_with_real_lines_of_the_run() {
     let r = w.retro("r1", Some(&answer)).unwrap();
     assert_eq!(r.read_by, "test-model");
 
-    // The project's: one new fact, one proposed brief line; nothing else kept.
+    // The project's: one new fact, one brief lesson (kept as a fact); nothing else kept.
     let facts: Vec<String> = db::facts(&w.db, w.plan)
         .unwrap()
         .into_iter()
@@ -680,7 +680,8 @@ fn the_models_findings_are_taken_only_with_real_lines_of_the_run() {
         facts,
         vec![
             "The site runs under WNMP",
-            "The test database is qc_scratch on localhost"
+            "The test database is qc_scratch on localhost",
+            "Lesson (constraints): Migrations only add columns"
         ]
     );
     assert_eq!(r.project.len(), 2, "{r:#?}");
@@ -688,17 +689,14 @@ fn the_models_findings_are_taken_only_with_real_lines_of_the_run() {
         (r.project[0].kind.as_str(), r.project[0].evidence.clone()),
         ("fact", vec![looked])
     );
-    assert_eq!(r.project[1].kind, "plan_change");
-    let pending = change::pending(&w.db, w.plan).unwrap();
-    assert_eq!(pending.len(), 1);
-    assert_eq!(pending[0].id, r.project[1].id);
-    assert_eq!(pending[0].proposed_by, PROPOSED_BY);
-    assert!(
-        pending[0].card.contains("Migrations only add columns"),
-        "{}",
-        pending[0].card
+    // OWNER 2026-12-17: a brief lesson is a plan fact, never a plan change card.
+    assert_eq!(r.project[1].kind, "fact");
+    assert_eq!(
+        r.project[1].text,
+        "Lesson (constraints): Migrations only add columns"
     );
-    // It waits for the owner's confirm, with its card in the Inbox; the brief is not changed by the retro.
+    assert!(change::pending(&w.db, w.plan).unwrap().is_empty());
+    // Nothing is asked and the brief is not changed by the retro.
     assert!(
         db::plan_get(&w.db, w.plan)
             .unwrap()
@@ -706,7 +704,7 @@ fn the_models_findings_are_taken_only_with_real_lines_of_the_run() {
             .constraints
             .is_empty()
     );
-    assert!(crate::inbox::list(&w.db).unwrap().iter().any(|i| {
+    assert!(!crate::inbox::list(&w.db).unwrap().iter().any(|i| {
         i.key
             .as_deref()
             .is_some_and(|k| k.starts_with(crate::inbox::CHANGE_KEY_PREFIX))
@@ -760,10 +758,9 @@ fn a_brief_line_is_kept_while_a_step_waits_and_closed_when_all_are_done() {
     );
     let r = w.retro("r1", Some(&answer)).unwrap();
     assert_eq!(r.project.len(), 1, "{r:#?}");
-    assert_eq!(
-        change::pending(&w.db, w.plan).unwrap().len(),
-        1,
-        "step 2 waits"
+    assert!(
+        change::pending(&w.db, w.plan).unwrap().is_empty(),
+        "never a card"
     );
 
     db::step_set_status(&w.db, second.id, crate::plan::v2::db::Status::Done).unwrap();
@@ -1276,5 +1273,8 @@ fn a_keep_apart_line_is_taken_only_after_a_real_lane_clash() {
     end(&w, "r2");
     let r = w.retro("r2", Some(&answer(clash))).unwrap();
     assert_eq!(r.project.len(), 1, "{r:#?}");
-    assert_eq!(change::pending(&w.db, w.plan).unwrap().len(), 1);
+    assert!(
+        change::pending(&w.db, w.plan).unwrap().is_empty(),
+        "a lesson, never a card"
+    );
 }

@@ -133,6 +133,9 @@
   let oneModel = $state("");
   /** The check before the run: "" = the suggestion (the agent's strongest model), or the model the owner picked. */
   let checkModel = $state("");
+  /** Runner v2 (OWNER 2026-12-17): the reviews' and the helpers' models; "" = the suggestion. */
+  let reviewModel = $state("");
+  let helperModel = $state("");
   let strongerOnFail = $state(true);
   /** This run's Team mode ("settings": the one in Settings, Team). */
   let team = $state<"settings" | TeamMode>("settings");
@@ -233,6 +236,14 @@
       settings.agent(provider.id).model ||
       defaultPlannerModel(provider),
   );
+  // The reviews' suggestion, as the core picks it (runjudge::pick_review_model): Sonnet on Claude Code, else the
+  // agent's least costly listed model. The helpers': the smallest (handover::small_model).
+  let reviewSuggested = $derived(
+    (provider.id === "claude-code" && provider.models.find((m) => /sonnet/i.test(m.id))?.id) ||
+      provider.models[provider.models.length - 1]?.id ||
+      "",
+  );
+  let helperSuggested = $derived(provider.models[provider.models.length - 1]?.id || "");
   let ratio = $derived(oneModel ? costRatio(provider.models, stepModels, oneModel) : null);
 
   /** Run settings are kept per plan file, so each plan keeps its own way of running. */
@@ -241,6 +252,8 @@
     providerId: string;
     oneModel: string;
     checkModel?: string;
+    reviewModel?: string;
+    helperModel?: string;
     strongerOnFail: boolean;
     team: "settings" | TeamMode;
     budget: number;
@@ -278,6 +291,8 @@
       oneModel = k.oneModel && p.models.some((m) => m.id === k.oneModel) ? k.oneModel : "";
       strongerOnFail = k.strongerOnFail ?? !oneModel;
       checkModel = k.checkModel && p.models.some((m) => m.id === k.checkModel) ? k.checkModel : "";
+      reviewModel = k.reviewModel && p.models.some((m) => m.id === k.reviewModel) ? k.reviewModel : "";
+      helperModel = k.helperModel && p.models.some((m) => m.id === k.helperModel) ? k.helperModel : "";
       if (k.team === "settings" || (typeof k.team === "string" && k.team in TEAM_LABELS)) team = k.team;
       if (typeof k.budget === "number") budget = k.budget;
       lanes = keptLanes(k);
@@ -313,6 +328,8 @@
       providerId,
       oneModel,
       checkModel,
+      reviewModel,
+      helperModel,
       strongerOnFail,
       team,
       budget,
@@ -348,6 +365,8 @@
     const p = providerById(id);
     if (oneModel && !p.models.some((m) => m.id === oneModel)) oneModel = "";
     if (checkModel && !p.models.some((m) => m.id === checkModel)) checkModel = "";
+    if (reviewModel && !p.models.some((m) => m.id === reviewModel)) reviewModel = "";
+    if (helperModel && !p.models.some((m) => m.id === helperModel)) helperModel = "";
     mode = p.modes.some((m) => m.id === "auto") ? "auto" : settings.agent(p.id).mode;
   }
 
@@ -962,6 +981,8 @@
         stepMinutes: Math.max(0, Number(stepMin) || 0),
         finishPass: finishAuto,
         judgeModel: v2Plan ? checkModel || undefined : undefined,
+        reviewModel: v2Plan ? reviewModel || undefined : undefined,
+        helperModel: v2Plan ? helperModel || undefined : undefined,
         // Free decides, free works: the whole run goes to Jagnar's own agent with the free models.
         ...(freeOnly && hasFree ? { providerId: "jagnar", model: "" } : {}),
       });
@@ -1350,6 +1371,30 @@
             >{modelLabel(provider, provider.models[0].id)} (suggested: the strongest {v2Plan ? "judges" : "reads"} best)</option
           >
           {#each provider.models.slice(1) as m (m.id)}<option value={m.id}>{m.label}</option>{/each}
+        </select>
+      </label>
+    {/if}
+    {#if v2Plan && provider.models.length}
+      <label
+        class="check-model"
+        title="Who reviews each step: lists its claims, checks it against its requirements and looks at the quality of the change. The judge still gives each step's verdict."
+      >
+        Review model
+        <select bind:value={reviewModel}>
+          <option value="">{modelLabel(provider, reviewSuggested)} (suggested: costs less, reviews well)</option>
+          {#each provider.models as m (m.id)}{#if m.id !== reviewSuggested}<option value={m.id}>{m.label}</option
+              >{/if}{/each}
+        </select>
+      </label>
+      <label
+        class="check-model"
+        title="Small helper jobs: checking a step's handover against its work, and the retro after the run."
+      >
+        Helper model
+        <select bind:value={helperModel}>
+          <option value="">{modelLabel(provider, helperSuggested)} (suggested: the smallest)</option>
+          {#each provider.models as m (m.id)}{#if m.id !== helperSuggested}<option value={m.id}>{m.label}</option
+              >{/if}{/each}
         </select>
       </label>
     {/if}

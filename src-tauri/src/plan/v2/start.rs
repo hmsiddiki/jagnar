@@ -104,6 +104,20 @@ pub fn config(setup: &RunSetup, place: &Place, run_id: &str, plan_text: &str) ->
         &model,
     );
     cfg.final_model = setup.options.final_model.clone().unwrap_or_default();
+    // OWNER 2026-12-17: reviews and helpers are picked on the run's start screen like the judge; reviews default to
+    // Sonnet (the agent's least costly model on other agents), helpers to the agent's smallest.
+    cfg.review_model = super::runjudge::pick_review_model(
+        setup.options.review_model.as_deref(),
+        &setup.turns,
+        &setup.models,
+    );
+    cfg.handover_model = setup
+        .options
+        .helper_model
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
     if let Some(limit) = setup.options.handover_limit {
         cfg.handover_limit = limit.max(0.0) as u64;
     }
