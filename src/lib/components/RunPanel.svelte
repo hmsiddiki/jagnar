@@ -281,11 +281,16 @@
      * reopened it had lost "1-2"). Kept per plan: another plan still starts with no range (pm1). */
     ranges?: string;
     onlyOne?: boolean;
+    /** Runner v2 "Work on a copy" as the owner left it for this plan (an unticked box came back ticked on Resume). */
+    v2Copy?: boolean;
   }
   function restore(): boolean {
     try {
       const k = JSON.parse(planData.getItem(KEY()) ?? "null") as Partial<Kept> | null;
-      if (!k) return false;
+      if (!k) {
+        if (run) v2Copy = run.options.copyFirst === true;
+        return false;
+      }
       if (k.providerId && usable.some((p) => p.id === k.providerId)) providerId = k.providerId;
       const p = providerById(providerId || agent.runProviderId);
       oneModel = k.oneModel && p.models.some((m) => m.id === k.oneModel) ? k.oneModel : "";
@@ -318,6 +323,9 @@
       if (typeof k.stepMin === "number") stepMin = k.stepMin;
       if (k.finishAuto === "ask" || k.finishAuto === "light" || k.finishAuto === "full") finishAuto = k.finishAuto;
       ({ ranges, onlyOne } = keptRange(k));
+      // Kept before this was kept: the plan's last run says how it worked (a kept or phone start sets no box here).
+      if (typeof k.v2Copy === "boolean") v2Copy = k.v2Copy;
+      else if (run) v2Copy = run.options.copyFirst === true;
       return true;
     } catch {
       return false;
@@ -355,6 +363,7 @@
       finishAuto,
       ranges: ranges.trim(),
       onlyOne,
+      v2Copy,
     };
     planData.setItem(KEY(), JSON.stringify(k));
   }
