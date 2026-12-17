@@ -179,7 +179,10 @@ fn call_size(l: &str) -> Option<u64> {
     // A helper agent's call (its messages carry the tool call that started it) is the helper's context, not this
     // session's: counting it handed a dirova chat over four times in eight minutes (2026-12-17), each new session
     // at ~70k while its helper was at 140-209k, and every handover cut off the helper's work.
-    if v["parent_tool_use_id"].as_str().is_some_and(|p| !p.is_empty()) {
+    if v["parent_tool_use_id"]
+        .as_str()
+        .is_some_and(|p| !p.is_empty())
+    {
         return None;
     }
     let u = &v["message"]["usage"];

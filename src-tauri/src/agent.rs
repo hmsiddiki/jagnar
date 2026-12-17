@@ -2613,16 +2613,23 @@ impl Agents {
                 // It is also told that pictures it opens show in the chat (on the phone too), and how to make pictures
                 // with a free image maker through the screen tools.
                 let mut note = format!(
-                    "{brief}\n\n{}\n\n{}\n\n{}",
+                    "{brief}\n\n{}\n\n{}\n\n{}\n\n{}",
                     crate::brief::KEEP_SMALL,
                     crate::brief::SHOW_PICTURES,
-                    crate::brief::MAKE_PICTURES
+                    crate::brief::MAKE_PICTURES,
+                    crate::brief::RULES_NEED_YES
                 );
                 if index_tools && crate::project_index::enabled(db) {
                     note = format!("{note}\n\n{}", crate::project_index::START_NOTE);
                 }
                 cmd.arg("--append-system-prompt")
                     .arg(crate::brief::as_arg(&note, &program));
+            } else if lean {
+                // A plan step has nobody to ask, so it saves no rules (only facts).
+                cmd.arg("--append-system-prompt").arg(crate::brief::as_arg(
+                    crate::brief::STEPS_SAVE_NO_RULES,
+                    &program,
+                ));
             }
             // O3 part 2: with Settings, Agents, Built-in compression on "All models", the session goes through Jagnar's
             // compression proxy to where it would have gone (the address set for it, else the one in Claude Code's own

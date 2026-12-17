@@ -59,6 +59,19 @@ one, ask the user to sign in there in their own browser if needed, then ask for 
 the screen tools: open the site, attach the pictures, write the prompt, download the result into the project and \
 Read it so it shows here. Never search Jagnar's data folder or the credential store for keys.";
 
+/// Rules need the owner's yes (told to chat sessions; owner 2026-12-17): a dirova chat turned the owner's question
+/// (would Opus be better for tools?) into a standing memory rule within two minutes, and every later session obeyed it.
+pub const RULES_NEED_YES: &str = "\
+Saving rules: a question or a complaint from the user is not a rule. Before you save a new rule or preference to \
+memory, or change one (anything saying always, never, from now on, or how to work), ask the user in plain words \
+whether to keep it, and save it only after they say yes. Facts about the project (where something lives, which \
+command tests it) may be saved without asking.";
+
+/// Plan steps have nobody to ask: they never save rules (told to lean sessions).
+pub const STEPS_SAVE_NO_RULES: &str = "\
+Memory: never save or change rules or preferences (anything saying always, never, from now on, or how to work); \
+only the user makes rules, in a chat. Facts about the project may be saved.";
+
 /// The brief, or nothing for lean sessions (plan steps get their own exact instructions).
 pub fn for_session(lean: bool) -> Option<&'static str> {
     (!lean).then_some(BRIEF)
@@ -140,6 +153,38 @@ mod tests {
             "Never search Jagnar's data folder",
         ] {
             assert!(MAKE_PICTURES.contains(part), "{part}");
+        }
+    }
+
+    #[test]
+    fn rules_need_the_owners_yes_and_steps_save_none() {
+        for (rule, parts) in [
+            (
+                RULES_NEED_YES,
+                &[
+                    "not a rule",
+                    "ask the user",
+                    "only after they say yes",
+                    "Facts",
+                ][..],
+            ),
+            (
+                STEPS_SAVE_NO_RULES,
+                &[
+                    "never save or change rules",
+                    "only the user makes rules",
+                    "Facts",
+                ][..],
+            ),
+        ] {
+            assert!(rule.len() < 600, "{}", rule.len());
+            assert!(
+                !rule.contains('"'),
+                "a .cmd wrapper's command line must carry it"
+            );
+            for part in parts {
+                assert!(rule.contains(part), "{part}");
+            }
         }
     }
 
