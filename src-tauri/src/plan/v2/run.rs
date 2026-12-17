@@ -61,6 +61,8 @@ pub const NOTE_EVENT: &str = "handover_note_asked";
 pub const OWN_SESSION_EVENT: &str = "own_session_resumed";
 /// A cut session older than this (seconds) is not picked up again: its prompt cache has expired (one hour).
 pub const COLD_SESSION_SECS: i64 = 3600;
+/// A cut step's own session was already past the handover limit: a new session goes on instead of resuming it.
+pub const FULL_SESSION_EVENT: &str = "own_session_too_big";
 /// A new session takes a step over from the runner's record: its earlier session is gone and left no handover.
 pub const LOST_SESSION_EVENT: &str = "lost_session_taken_over";
 /// Step 64: a test server the step left running was stopped when it ended.
@@ -2236,11 +2238,10 @@ impl<'a> Runner<'a> {
             }
         };
         let mut before_turn = return_point.clone();
-        // Why the session is writing its handover (None: it is not), whether it was sent back already (its turns then
-        // do not ask again), and the gap the runner named last.
+        // Why the session is writing its handover (None: it is not) and whether it was sent back already (its turns
+        // then do not ask again).
         let mut handing: Option<Handing> = None;
         let mut sent_back = false;
-        let mut last_gap: Option<String> = None;
         // The loop guard (section 6): how far it has gone in this step, the approach the session named, and, for fresh
         // eyes, whether they were already told to name one and the refusals seen so far.
         let mut stage = Stage::First;
@@ -2569,7 +2570,7 @@ impl<'a> Runner<'a> {
             }
             // Putting a context handover right, the session called the step ready instead: the runner checks it.
             if matches!(handing, Some(Handing::Context(_))) && ready {
-                (handing, sent_back, last_gap) = (None, false, None);
+                (handing, sent_back) = (None, false);
             }
             // A handover is no try and no failure. The runner checks it; a bad one goes back to this session with the
             // gap named, a good one ends the session and a new one starts from it (fresh eyes when the loop guard
@@ -2596,9 +2597,9 @@ impl<'a> Runner<'a> {
                     "",
                     cost + review_cost,
                 )?;
-                // Sent back while the session moves; a turn that wrote nothing new, or left the same gap, does not
-                // hold the step: the new session goes on and is told the gap.
-                let moving = !sent_back || (written && gap != last_gap);
+                // Sent back once only (owner 2026-12-17: each round re-reads the whole big context); a gap left after
+                // that does not hold the step: the new session goes on and is told the gap.
+                let moving = !sent_back;
                 if let Some(g) = gap.as_ref().filter(|_| moving) {
                     self.line(
                         Some(step.id),
@@ -2607,7 +2608,6 @@ impl<'a> Runner<'a> {
                         json!({"session_id": sid, "gap": g}),
                     )?;
                     prompt = handover::send_back(g);
-                    last_gap = gap;
                     sent_back = true;
                     continue;
                 }
@@ -2698,7 +2698,7 @@ impl<'a> Runner<'a> {
                         refused_seen.clear();
                     }
                 }
-                (handing, sent_back, last_gap, spent) = (None, false, None, 0.0);
+                (handing, sent_back, spent) = (None, false, 0.0);
                 continue;
             }
 
@@ -3190,6 +3190,23 @@ impl<'a> Runner<'a> {
             .unwrap_or(0);
         // The attempt's times come from the database clock (seconds), so the age is measured on the same clock.
         if crate::store::now() - ended > COLD_SESSION_SECS {
+            return Ok(None);
+        }
+        // dirova 2026-12-17: a session already past the handover limit would hand over at its first call anyway, after
+        // its whole conversation was loaded again: it goes on in a new session from its handover or the record.
+        let size = crate::plan::guidance::context_size(&self.env.session_lines(&sid));
+        if self.cfg.handover_limit > 0 && size >= self.cfg.handover_limit {
+            self.line(
+                Some(step.id),
+                FULL_SESSION_EVENT,
+                &format!(
+                    "step {}: its session is at about {}k tokens, past the handover limit ({}k); a new session goes on from its handover or the runner's record",
+                    step.number,
+                    size / 1000,
+                    self.cfg.handover_limit / 1000
+                ),
+                json!({"session_id": sid, "context": size, "limit": self.cfg.handover_limit}),
+            )?;
             return Ok(None);
         }
         self.line(

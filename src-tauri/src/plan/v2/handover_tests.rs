@@ -419,8 +419,8 @@ fn free_models_check_when_the_small_model_cannot_and_nothing_answering_does_not_
     );
 }
 
-/// V-10: the context fills up, the session writes its handover (sent back until it is right), and the new session
-/// starts from brief → contract → handover → facts → checks → grants; its first move is the handover's Next action.
+/// V-10: the context fills up, the session writes its handover (sent back once at most: owner 2026-12-17), and the
+/// new session starts from brief → contract → handover → facts → checks → grants; its first move is the handover's Next action.
 #[test]
 fn v10_a_handover_keeps_the_next_action_and_the_new_session_continues_it() {
     let w = world();
@@ -475,8 +475,9 @@ fn v10_a_handover_keeps_the_next_action_and_the_new_session_continues_it() {
                         ..Default::default()
                     }
                 }
-                // Asked again: a handover that claims more than the diff shows.
-                2 => {
+                // Sent back once: a handover that claims more than the diff shows. It is not sent back again: the new
+                // session goes on from it and is told the gap.
+                _ => {
                     assert!(
                         call.prompt.contains("no handover was written"),
                         "{}",
@@ -484,23 +485,9 @@ fn v10_a_handover_keeps_the_next_action_and_the_new_session_continues_it() {
                     );
                     t.run_tool(
                         "handover_write",
-                        &json!({"goal_check": "1.txt says done", "done_so_far": "1.txt and 2.txt written", "next_action": "write done into 1.txt"}),
-                    )
-                    .unwrap();
-                    AgentReply::default()
-                }
-                // Sent back with the gap named: put right.
-                _ => {
-                    assert!(
-                        call.prompt.contains("Done so far names 2.txt"),
-                        "{}",
-                        call.prompt
-                    );
-                    t.run_tool(
-                        "handover_write",
                         &json!({
                             "goal_check": "1.txt says done",
-                            "done_so_far": "1.txt started (says half)",
+                            "done_so_far": "1.txt and 2.txt written",
                             "in_progress": "1.txt",
                             "decisions": "plain text, no JSON",
                             "traps": "README.txt is not the step's file",
@@ -525,26 +512,26 @@ fn v10_a_handover_keeps_the_next_action_and_the_new_session_continues_it() {
         "{sent:?}"
     );
 
-    // Three turns in the first session, then a new session.
+    // Two turns in the first session, then a new session.
     let reqs: Vec<_> = w
         .env
         .requests()
         .into_iter()
         .filter(|r| r.mode != "plan")
         .collect();
-    assert_eq!(reqs.len(), 4);
+    assert_eq!(reqs.len(), 3);
     assert_eq!(reqs[0].session_id, None);
     let first = reqs[1].session_id.clone().expect("the same session");
-    assert_eq!(reqs[2].session_id.as_deref(), Some(first.as_str()));
-    assert_eq!(reqs[3].session_id, None, "a new session goes on");
+    assert_eq!(reqs[2].session_id, None, "a new session goes on");
     assert!(
         w.env.stopped().contains(&first),
         "the old session is closed"
     );
     in_order(
-        &reqs[3].prompt,
+        &reqs[2].prompt,
         &[
             "handed it over to you (its context reached about 210k tokens)",
+            "a gap in this handover that its session did not put right: Done so far names 2.txt",
             "A file that says done",
             "Step 1: Write the file",
             "Goal check: 1.txt says done",
@@ -562,21 +549,15 @@ fn v10_a_handover_keeps_the_next_action_and_the_new_session_continues_it() {
             "Go on from the handover's Next action",
         ],
     );
-    assert!(
-        !reqs[3].prompt.contains("2.txt"),
-        "the bad handover is not the one carried"
-    );
 
-    // Two checks by the small model: the first named the gap, the second passed.
+    // One check by the small model: it named the gap, which goes to the new session instead of a second send-back.
     let checked = events(&w, "handover_checked");
-    assert_eq!(checked.len(), 2);
+    assert_eq!(checked.len(), 1);
     assert_eq!(checked[0].data["ok"], json!(false));
     assert_eq!(checked[0].data["by"], json!(SMALL));
-    assert_eq!(checked[1].data["ok"], json!(true));
     let back = events(&w, "handover_sent_back");
-    assert_eq!(back.len(), 2);
+    assert_eq!(back.len(), 1);
     assert!(back[0].reason.contains("no handover was written"));
-    assert!(back[1].reason.contains("2.txt"));
     assert_eq!(events(&w, "handover_asked").len(), 1);
     assert_eq!(events(&w, "handover_taken").len(), 1);
     // PLAN-SLIM step 7: the check reads a short case and the rest itself (no file map or whole history pasted).
@@ -590,7 +571,7 @@ fn v10_a_handover_keeps_the_next_action_and_the_new_session_continues_it() {
                 .is_some_and(|t| t.contains("handover check"))
         })
         .collect();
-    assert_eq!(checks.len(), 2);
+    assert_eq!(checks.len(), 1);
     for c in &checks {
         assert!(c.prompt.contains("THE CASE (short"), "{}", c.prompt);
         assert!(!c.prompt.contains("The project's files:"), "{}", c.prompt);
@@ -604,10 +585,7 @@ fn v10_a_handover_keeps_the_next_action_and_the_new_session_continues_it() {
         .into_iter()
         .map(|a| a.outcome)
         .collect();
-    assert_eq!(
-        outcomes,
-        vec!["handed_over", "handed_over", "handed_over", "done"]
-    );
+    assert_eq!(outcomes, vec!["handed_over", "handed_over", "done"]);
     assert!(events(&w, "not_yet").is_empty());
 }
 

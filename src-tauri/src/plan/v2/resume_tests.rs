@@ -254,6 +254,43 @@ fn a_resume_more_than_an_hour_after_the_cut_starts_a_new_session_from_the_handov
     assert!(events(&w, OWN_SESSION_EVENT).is_empty());
 }
 
+/// Owner 2026-12-17 (C1): a cut step whose session is already past the handover limit is not resumed (it would load
+/// its whole conversation only to hand over at once); a new session goes on from its handover.
+#[test]
+fn a_resume_whose_session_is_past_the_handover_limit_starts_a_new_session_from_the_handover() {
+    let w = w();
+    let (r, session) = cut_while_checked(&w, true, |c| c.pause());
+    assert_eq!(r.status, "paused", "{r:?}");
+    assert_eq!(db::handovers(&w.db, w.step).unwrap().len(), 1);
+
+    // The session's last call read 180k tokens, past the default limit (80k).
+    w.env.add_session_line(
+        &session,
+        &json!({"type": "assistant", "message": {"usage": {"input_tokens": 10, "cache_read_input_tokens": 180_000}}})
+            .to_string(),
+    );
+    *w.env.judge_silent.lock().unwrap() = false;
+    script(
+        &w,
+        false,
+        judge_then_done(Arc::new(AtomicU32::new(1)), || None),
+    );
+    let r = run_with(&w, "run-resume-2", &Controls::default());
+    assert_eq!(r.status, "finished", "{r:?}");
+    let (sid, prompt) = w.turns.lock().unwrap().last().unwrap().clone();
+    assert_ne!(sid, session, "a new session");
+    assert!(!prompt.contains(OWN), "{prompt}");
+    assert!(events(&w, OWN_SESSION_EVENT).is_empty());
+    let full = events(&w, FULL_SESSION_EVENT);
+    assert_eq!(full.len(), 1, "{full:?}");
+    assert!(
+        full[0].reason.contains("about 180k tokens"),
+        "{}",
+        full[0].reason
+    );
+    assert_eq!(events(&w, "handover_taken").len(), 1, "from its handover");
+}
+
 #[test]
 fn a_resume_whose_session_is_gone_and_left_no_note_starts_from_the_runners_record() {
     let w = w();

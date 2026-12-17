@@ -192,6 +192,15 @@ impl FakeEnv {
         self.w.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Adds a line to a session's stored lines, as the agent would have written it.
+    pub fn add_session_line(&self, session_id: &str, line: &str) {
+        self.w()
+            .lines
+            .entry(session_id.to_string())
+            .or_default()
+            .push(line.to_string());
+    }
+
     /// The scripted agent: edits files through `call.env`, answers how the turn ended.
     pub fn set_agent(&self, f: impl Fn(&AgentCall) -> AgentReply + Send + Sync + 'static) {
         *self.agent.lock().unwrap() = Arc::new(f);
