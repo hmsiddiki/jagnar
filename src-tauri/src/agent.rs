@@ -723,6 +723,28 @@ pub struct StartOpts {
     pub setup: Option<String>,
 }
 
+/// The answer to an open question card when the user wrote in the chat instead of answering it: the card is declined
+/// and the agent reads the user's words as their reply, before anything else.
+/// Takes an open question card out of a session's waiting requests (its request id); other requests stay.
+fn take_open_question(pending: &Mutex<HashMap<String, Value>>) -> Option<String> {
+    let mut p = pending.lock().unwrap_or_else(|e| e.into_inner());
+    let rid = p
+        .iter()
+        .find(|(_, r)| r["tool_name"] == QUESTION_TOOL)
+        .map(|(k, _)| k.clone());
+    rid.filter(|k| p.remove(k).is_some())
+}
+
+fn typed_instead_line(request_id: &str, words: &str) -> String {
+    deny_line(
+        request_id,
+        &format!(
+            "The user did not answer this question card; they wrote this in the chat instead. Read it as their reply \
+             and act on it before anything else (stop what you are doing if they ask you to):\n\n{words}"
+        ),
+    )
+}
+
 fn deny_line(request_id: &str, message: &str) -> String {
     json!({
         "type": "control_response",
@@ -2432,10 +2454,34 @@ impl Agents {
                         params![id, model, shown_mode],
                     );
                 }
-                send_line(
-                    &mut running.stdin,
-                    &user_message(&with_context(context, prompt), files),
-                )?;
+                // An open question card holds the agent, and Claude Code keeps typed messages queued until the card is
+                // answered (dirova 2026-12-17: three "stop"s waited behind an open card while helpers worked on).
+                // Words typed while a card is open answer it: the card is declined with the words, read at once.
+                let open_question = if during {
+                    take_open_question(&running.pending)
+                } else {
+                    None
+                };
+                if let Some(rid) = &open_question {
+                    send_line(&mut running.stdin, &typed_instead_line(rid, prompt))?;
+                    let note =
+                        json!({"type": "jagnar_permission", "request_id": rid, "allow": false})
+                            .to_string();
+                    append_event(db, id, &note);
+                    emit(
+                        &running.channel,
+                        &self.watchers,
+                        id,
+                        AgentEvent::Line { line: note },
+                    );
+                }
+                // The words went with the card's answer; files still go as a message of their own.
+                if open_question.is_none() || !files.is_empty() {
+                    send_line(
+                        &mut running.stdin,
+                        &user_message(&with_context(context, prompt), files),
+                    )?;
+                }
                 let mut line: Value =
                     serde_json::from_str(&user_line(prompt, files)).unwrap_or(Value::Null);
                 if during {
@@ -3601,6 +3647,40 @@ mod tests {
             .unwrap()
             .remove("s1")
             .map(|mut r| r.child.kill());
+    }
+
+    #[test]
+    fn words_typed_while_a_question_card_is_open_answer_it() {
+        // dirova 2026-12-17: the owner wrote "stop" three times while a question card was open; Claude Code kept the
+        // messages queued behind the card and the agent never read them.
+        let pending: Mutex<HashMap<String, Value>> = Mutex::default();
+        pending.lock().unwrap().insert(
+            "p1".into(),
+            json!({"tool_name": "Bash", "input": {"command": "ls"}}),
+        );
+        assert_eq!(
+            take_open_question(&pending),
+            None,
+            "a plain permission request is left alone"
+        );
+        pending.lock().unwrap().insert(
+            "q1".into(),
+            json!({"tool_name": QUESTION_TOOL, "input": {"questions": []}}),
+        );
+        assert_eq!(take_open_question(&pending).as_deref(), Some("q1"));
+        assert!(pending.lock().unwrap().contains_key("p1"));
+        assert!(!pending.lock().unwrap().contains_key("q1"));
+        let line: Value =
+            serde_json::from_str(&typed_instead_line("q1", "stop and talk first")).unwrap();
+        let r = &line["response"]["response"];
+        assert_eq!(line["response"]["request_id"], "q1");
+        assert_eq!(r["behavior"], "deny");
+        assert!(
+            r["message"]
+                .as_str()
+                .unwrap()
+                .ends_with("stop and talk first")
+        );
     }
 
     #[test]

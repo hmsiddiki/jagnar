@@ -176,6 +176,12 @@ fn call_size(l: &str) -> Option<u64> {
     }
     // Not a JSON line: look further.
     let v = serde_json::from_str::<Value>(l).ok()?;
+    // A helper agent's call (its messages carry the tool call that started it) is the helper's context, not this
+    // session's: counting it handed a dirova chat over four times in eight minutes (2026-12-17), each new session
+    // at ~70k while its helper was at 140-209k, and every handover cut off the helper's work.
+    if v["parent_tool_use_id"].as_str().is_some_and(|p| !p.is_empty()) {
+        return None;
+    }
     let u = &v["message"]["usage"];
     let truthy = match u {
         Value::Null => false,
@@ -901,6 +907,17 @@ mod tests {
             "message": { "usage": { "input_tokens": 10, "cache_read_input_tokens": 180_000, "cache_creation_input_tokens": 25_000 } },
         });
         assert_eq!(context_size(&[one.to_string()]), 205_010);
+        // A helper agent's call is not this session's context.
+        let helper = json!({
+            "type": "assistant", "parent_tool_use_id": "toolu_1",
+            "message": { "usage": { "input_tokens": 1, "cache_read_input_tokens": 159_000 } },
+        });
+        let own = json!({
+            "type": "assistant", "parent_tool_use_id": null,
+            "message": { "usage": { "input_tokens": 1, "cache_read_input_tokens": 69_000 } },
+        });
+        assert_eq!(context_size(&[own.to_string(), helper.to_string()]), 69_001);
+        assert_eq!(start_size(&[helper.to_string(), own.to_string()]), 69_001);
     }
 
     #[test]
