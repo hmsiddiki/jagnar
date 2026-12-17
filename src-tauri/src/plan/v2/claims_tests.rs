@@ -511,7 +511,7 @@ fn a_claim_with_no_proof_is_for_the_judge_and_never_holds_the_step_by_itself() {
     assert_eq!(j[0].not_verified_why(), "no proof given");
     assert!(
         j[0].line()
-            .starts_with("claim \"the build was released\": no proof given; "),
+            .starts_with("claim \"the build was released\": no proof given (unproved)"),
         "{}",
         j[0].line()
     );
@@ -755,10 +755,11 @@ fn v4_a_checkable_claim_with_no_proof_is_not_done_and_one_only_a_person_can_judg
             json!({"claim": "the text reads well"}),
         ];
         if call.turn > 1 {
-            // Told exactly which claim lacks proof: it proves it.
+            // Told exactly which claim lacks proof, and only to prove it (not to redo the work): it proves it.
             assert!(
                 call.prompt
-                    .contains("the judge sends it back: give a proof that the build was released"),
+                    .contains("unproved: the build was released (no proof given)")
+                    && call.prompt.contains("Do not redo the work"),
                 "{}",
                 call.prompt
             );
@@ -1188,8 +1189,8 @@ fn an_unrunnable_proof_never_holds_and_is_named_once() {
     );
 }
 
-/// Step 39 in a run, step 48: the spec reviewer names the total as less than the split claimed; the judge sends the
-/// step back on that gap; the agent gives a proof per file and the step is done.
+/// Step 39 in a run: the spec reviewer names the total as less than the split claimed; the runner sends the step back
+/// once asking only for a proof of the gap; the agent gives a proof per file and the step is done.
 #[test]
 fn v39_a_partial_proof_sends_the_step_back_with_the_gap() {
     let w = world();
@@ -1224,8 +1225,8 @@ fn v39_a_partial_proof_sends_the_step_back_with_the_gap() {
             let proof = if call.turn > 1 {
                 assert!(
                     call.prompt.contains(
-                        "the judge sends it back: give each file's count (rests on: the spec review"
-                    ),
+                        "unproved: spec review: the proof shows less than the claim \"a.txt has 1 line and b.txt 2\": each file's count"
+                    ) && call.prompt.contains("Do not redo the work"),
                     "{}",
                     call.prompt
                 );
@@ -1252,13 +1253,110 @@ fn v39_a_partial_proof_sends_the_step_back_with_the_gap() {
         .map(|a| a.outcome)
         .collect();
     assert_eq!(outcomes, vec!["not_yet", "done"]);
-    // No proof failed: the gap came from the spec reviewer and the send-back from the judge.
+    // No proof failed: the gap came from the spec reviewer, the one request for a proof from the runner.
     assert!(events(&w, FAILED_EVENT).is_empty());
+    assert_eq!(events(&w, PROOF_ASKED_EVENT).len(), 1);
+    // The better proof covered it: the judge sent nothing back.
+    assert!(
+        events(&w, crate::plan::v2::run::JUDGE_VERDICT_EVENT)
+            .iter()
+            .all(|e| e.data["verdict"] != "send_back")
+    );
+}
+
+/// Dirova 2026-12-17: the proof request is made once per step. When the agent answers it without a better proof, the
+/// gap goes to the plan's judge as unproved (to check in the code), never as "nothing that fails", and the runner does
+/// not ask again.
+#[test]
+fn an_unproved_gap_is_asked_once_then_goes_to_the_judge_as_unproved() {
+    let w = world();
+    let s = add_step(&w);
+    script(
+        &w,
+        |prompt| {
+            if prompt.contains("item by item") {
+                return Some(json!({"requirements": [{"n": 1, "met": true, "why": "1.txt is written"}],
+                    "gaps": [{"claim": "the screen opens", "missing": "the route was never opened"}]}).to_string());
+            }
+            if prompt.contains("Decide from the evidence whether the step is done") {
+                // Only a verdict question that lists the gap as unproved is answered "report".
+                let unproved = prompt.contains("Unproved (results the agent claimed")
+                    && prompt.contains(
+                        "- spec review: the proof shows less than the claim \"the screen opens\"",
+                    );
+                return Some(if unproved {
+                    json!({"verdict": "report", "line": "the screen route is in the code; not opened"})
+                } else {
+                    json!({"verdict": "decided", "answer": "done", "why": "nothing unproved"})
+                }.to_string());
+            }
+            model_list(prompt)
+        },
+        |call, root, t| {
+            std::fs::write(root.join("1.txt"), "done\n").unwrap();
+            if call.turn > 1 {
+                assert!(
+                    call.prompt.contains("Do not redo the work"),
+                    "{}",
+                    call.prompt
+                );
+            }
+            t.run_tool(
+                "step_ready",
+                &json!({"summary": "screen", "claims": [
+                    {"claim": "1.txt says done", "proof": "check"},
+                    {"claim": "the screen opens", "proof": "cat 1.txt"},
+                ]}),
+            )
+            .unwrap();
+            "Built the screen.".into()
+        },
+    );
+    let report = run(&w);
+    assert_eq!(report.done, vec!["1"], "{report:?}");
+    let outcomes: Vec<String> = db::attempts(&w.db, s.id)
+        .unwrap()
+        .into_iter()
+        .map(|a| a.outcome)
+        .collect();
+    assert_eq!(outcomes, vec!["not_yet", "done"]);
+    assert_eq!(events(&w, PROOF_ASKED_EVENT).len(), 1, "asked once only");
     let verdicts: Vec<String> = events(&w, crate::plan::v2::run::JUDGE_VERDICT_EVENT)
         .iter()
         .map(|e| e.data["verdict"].as_str().unwrap_or("").to_string())
         .collect();
-    assert_eq!(verdicts[0], "send_back", "{verdicts:?}");
+    assert_eq!(verdicts, vec!["report"]);
+}
+
+/// Dirova 2026-12-17: a claim that a screen, route or report exists is a result even when the listing model calls it
+/// "diff" (and even when the diff holds its words): it needs its proof. A plain code fact stays about the diff.
+#[test]
+fn a_feature_claim_read_as_diff_is_a_result() {
+    assert!(feature_claim("the /app/accounts screen exists with tabs"));
+    assert!(feature_claim("six reports built"));
+    assert!(feature_claim("HR screen implemented"));
+    assert!(!feature_claim("migrations.php has 41 more lines"));
+    assert!(!feature_claim("the helper was renamed to `dv_total`"));
+    let w = world();
+    let s = add_step(&w);
+    let g = vec![Given {
+        claim: "the `accounts` screen exists".into(),
+        proof: Value::Null,
+    }];
+    let mut l = listed(&g, Some(true));
+    l[0].about = About::Diff;
+    let j = judged(&w, &s, &g, &l);
+    assert_eq!(j[0].found, Found::NoProof, "{:?}", j[0]);
+    assert_eq!(j[0].about, About::Result);
+    // A code fact read as diff is still set aside as the diff's matter.
+    let g = vec![Given {
+        claim: "migrations.php has 41 more lines".into(),
+        proof: Value::Null,
+    }];
+    let mut l = listed(&g, Some(true));
+    l[0].about = About::Diff;
+    let j = judged(&w, &s, &g, &l);
+    assert_eq!(j[0].found, Found::NotVerified, "{:?}", j[0]);
 }
 
 /// A step's page check reads the page with the machine's test browser: the runner takes it from its environment
@@ -1354,7 +1452,7 @@ fn claims_with_no_proof_are_one_quiet_line_per_step() {
         quiet[0].reason
     );
     assert!(
-        quiet[0].reason.contains(HOLDS_NOTHING),
+        !quiet[0].reason.contains(HOLDS_NOTHING) && quiet[0].reason.contains("(unproved)"),
         "{}",
         quiet[0].reason
     );

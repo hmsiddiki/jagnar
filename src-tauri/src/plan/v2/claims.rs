@@ -41,6 +41,10 @@ pub const FAILED_EVENT: &str = "claim_failed";
 pub const NO_PROOF_EVENT: &str = "claims_without_proof";
 /// A claim no proof covers that only a person can judge: written in the report as not verified.
 pub const NOT_VERIFIED_EVENT: &str = "claim_not_verified";
+/// The runner sent the step back once, asking only for runnable proofs of its unproved results (a claim with no proof,
+/// a proof the spec review saw show less than its claim). Asked once per step in a run: after it, what is still
+/// unproved goes to the plan's judge to check in the code.
+pub const PROOF_ASKED_EVENT: &str = "proof_asked";
 /// Ends the reason of a claim the runner itself set aside as no matter for the step (one about the diff the report
 /// shows, or a fact about the setup): the report does not count it as not proved.
 pub const HOLDS_NOTHING: &str = "it does not hold the step";
@@ -128,6 +132,17 @@ fn checks_named(claim: &str, results: &[(Check, Outcome)]) -> Option<Proof> {
             .map(|n| Proof::Checks(Some(results[n - 1].0.id)));
     }
     ALL_CHECKS.is_match(claim).then_some(Proof::Checks(None))
+}
+
+/// A claim that says a feature exists or works (a screen, page, route, report, endpoint ...): a result, whatever the
+/// listing model called it, since the diff adding its code does not show it working.
+static FEATURE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:screens?|pages?|routes?|tabs?|reports?|forms?|buttons?|endpoints?|dashboards?|menus?|views?|workflows?|flows?)\b|(?:^|\s)/[a-z0-9_-]+/[a-z0-9_/-]*|\b(?:works|working|implemented|built|shows|displays|returns|renders|lets)\b").unwrap()
+});
+
+/// True when a claim read as about the diff says a feature exists or works.
+pub fn feature_claim(claim: &str) -> bool {
+    FEATURE.is_match(claim)
 }
 
 /// True when the claim is only about the runner or the agent's own process.
@@ -369,9 +384,11 @@ pub fn prompt(
          well\");\n\
          - same_as: the number of the agent's listed claim it is, else 0;\n\
          - about: \"result\" when it says what the step's work does or makes true (behaviour, output, tests passing, \
-         something saved, sent or deployed); \"diff\" when it only says what the diff itself shows (a file or \
-         function was added or changed, how many lines or tests a file has, a word is or is not in a changed file, \
-         a module format); \"aside\" when it is a fact about the setup the step did not make (\"the folder is not a \
+         something saved, sent or deployed), and whenever it says a feature exists, is built, implemented or works (a \
+         screen, page, route, tab, report, form, button, endpoint, command or workflow), even when the diff adds its \
+         code; \"diff\" only for a fact about the code itself that the diff shows on its face (a file or function \
+         was renamed or moved, how many lines or tests a file has, a word is or is not in a changed file, a module \
+         format); \"aside\" when it is a fact about the setup the step did not make (\"the folder is not a \
          git repository\", \"node 22 is installed\"); \"runner\" when it is only about the runner or the agent's own \
          process (\"the step was submitted\", \"step_ready was called\", \"the runner is now running its checks\"). When \
          unsure, \"result\".\n\
@@ -569,7 +586,7 @@ pub enum Found {
 fn no_proof_words(claims: &[&str]) -> String {
     let n = claims.len();
     format!(
-        "{n} claim{} came without a proof; {HOLDS_NOTHING}: {}",
+        "{n} claim{} came without a proof (unproved): {}",
         if n == 1 { "" } else { "s" },
         claims
             .iter()
@@ -636,7 +653,7 @@ impl Judged {
                 self.proof,
                 first_line(&self.detail)
             ),
-            Found::NoProof => format!("claim \"{}\": no proof given; {HOLDS_NOTHING}", self.claim),
+            Found::NoProof => format!("claim \"{}\": no proof given (unproved)", self.claim),
             // What the proof showed opens the line too, so a failure that changes reads as changed (the loop guard
             // fingerprints a stage's first line).
             Found::Failed => format!(
@@ -839,6 +856,13 @@ pub fn judge(
             .and_then(|i| given.get(i))
             .map(|g| g.proof.clone())
             .unwrap_or(Value::Null);
+        // A feature claim read as about the diff is a result: the diff adding its code does not show it working.
+        let about = if l.about == About::Diff && feature_claim(&l.claim) {
+            About::Result
+        } else {
+            l.about
+        };
+        let l = &Listed { about, ..l.clone() };
         let j = |proof: String, found: Found, detail: String| Judged {
             claim: l.claim.clone(),
             proof,
@@ -934,6 +958,27 @@ pub fn judge(
         });
     }
     Ok(out)
+}
+
+/// True when the runner already asked this step for runnable proofs in this run.
+pub fn proof_asked(db: &Db, run_id: &str, step_id: i64) -> Res<bool> {
+    Ok(db::timeline_of_run(db, run_id)?
+        .iter()
+        .any(|e| e.step_id == Some(step_id) && e.actor == "runner" && e.event == PROOF_ASKED_EVENT))
+}
+
+/// What the step is sent back with when it is asked for proofs: one line per unproved item, then what to do. Not a
+/// redo: only a proof the runner can run.
+pub fn proof_request(unproved: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = unproved.iter().map(|u| format!("unproved: {u}")).collect();
+    out.push(
+        "Do not redo the work. Call step_ready again with these claims, each with a proof the runner can run itself \
+         that shows it working: a command, a URL (the page or route itself), a read-only db query, or a file. When \
+         only a person can see it, say so in the claim and give no proof: it goes to the owner's report as not \
+         proved. You are asked this once."
+            .into(),
+    );
+    out
 }
 
 /// Writes the audit into the run's timeline: the list (who listed it), then one line per claim.

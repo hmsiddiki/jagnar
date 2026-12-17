@@ -350,7 +350,21 @@ const VERDICT_CUT: &str = "cut";
 /// Lanes plan step 5: the outcome of the step's turn after which its pieces ran in sessions of their own.
 const PIECES_OUTCOME: &str = "pieces";
 
+/// The stage of a step sent back once for runnable proofs of its unproved results (not a fix).
+const PROOF_STAGE: &str = "proof";
+
 fn fix_prompt(step: &Step, v: &Verdict) -> String {
+    if v.stage == Some(PROOF_STAGE) {
+        return format!(
+            "The runner checked step {} and some of its results are unproved:\n{}",
+            step.number,
+            v.failures
+                .iter()
+                .map(|f| format!("- {f}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+    }
     let answer = if v.stage == Some("judge") {
         " If you are sure the work is right as it is, you may answer this once instead: call step_ready again \
          without changing anything, with your reasons in the summary; the judge reads them and keeps or withdraws \
@@ -545,6 +559,9 @@ pub struct Runner<'a> {
     checker: handover::CheckerState,
     /// The last check's proved claims, each with what its proof showed (the spec review names coverage gaps in them).
     proved: Vec<String>,
+    /// The last check's unproved results: claims with no proof, proofs the spec review saw show less than their
+    /// claim. The step is asked once for runnable proofs; after that the judge checks them in the code.
+    unproved: Vec<String>,
     /// The files as the run found them, for the whole run's diff at the plan's end.
     start_snap: Option<String>,
     /// Where the step's latest turn stood, for the handover note a Pause or a Stop asks its session for.
@@ -621,6 +638,7 @@ impl<'a> Runner<'a> {
             case: String::new(),
             checker: handover::CheckerState::default(),
             proved: Vec::new(),
+            unproved: Vec::new(),
             start_snap: None,
             note: NoteState::default(),
             note_only: false,
@@ -4048,6 +4066,7 @@ impl<'a> Runner<'a> {
         self.not_verified.clear();
         self.review_notes.clear();
         self.proved.clear();
+        self.unproved.clear();
         // PLAN-SLIM step 6: the claims audit and the reviews are questions in one checker session, which reads a short
         // case first and the rest itself (step 44's whole case pasted into every question cost ~26k tokens each).
         self.case = super::case::short(&self.db, step).unwrap_or_default();
@@ -4069,6 +4088,12 @@ impl<'a> Runner<'a> {
                 } else {
                     (Some("claims"), held)
                 };
+                if held.is_empty()
+                    && !self.unproved.is_empty()
+                    && !claims::proof_asked(&self.db, &self.cfg.run_id, step.id)?
+                {
+                    return self.ask_proofs(step, &mut v);
+                }
                 self.step_verdict(step, stage, held, &mut v)
             }
             None => Ok(()),
@@ -4479,11 +4504,31 @@ impl<'a> Runner<'a> {
                     &self.cfg.vars,
                 ));
             } else {
-                self.not_verified
-                    .push(format!("{} ({})", j.claim, j.not_verified_why()));
+                let line = format!("{} ({})", j.claim, j.not_verified_why());
+                if j.found == claims::Found::NoProof {
+                    self.unproved.push(line.clone());
+                }
+                self.not_verified.push(line);
             }
         }
         Ok(Vec::new())
+    }
+
+    /// Sends the step back once, asking only for runnable proofs of its unproved results (no judge question, no redo).
+    fn ask_proofs(&mut self, step: &Step, v: &mut Verdict) -> Res<()> {
+        v.stage = Some(PROOF_STAGE);
+        v.failures.extend(claims::proof_request(&self.unproved));
+        self.line(
+            Some(step.id),
+            claims::PROOF_ASKED_EVENT,
+            &format!(
+                "step {}: asked once for runnable proofs of {} unproved result{}",
+                step.number,
+                self.unproved.len(),
+                if self.unproved.len() == 1 { "" } else { "s" }
+            ),
+            json!({"unproved": self.unproved}),
+        )
     }
 
     /// The model of the step's checker session (claims, spec and quality): the review model the owner set, else the
@@ -4570,6 +4615,11 @@ impl<'a> Runner<'a> {
             return Ok((Some("spec"), held));
         }
         v.evidence.push(spec.evidence());
+        self.unproved.extend(
+            spec.gaps
+                .iter()
+                .map(|(claim, missing)| review::gap_line(claim, missing)),
+        );
         let mut notes = spec.report();
 
         let quality =
@@ -4638,13 +4688,20 @@ impl<'a> Runner<'a> {
         v: &mut Verdict,
     ) -> Res<()> {
         let run_id = self.cfg.run_id.clone();
+        let unproved = self.unproved.clone();
         let soft: Vec<String> = self
             .not_verified
             .iter()
+            .filter(|n| !unproved.contains(n))
             .map(|n| format!("not verified: {n}"))
-            .chain(self.review_notes.iter().cloned())
+            .chain(
+                self.review_notes
+                    .iter()
+                    .filter(|n| !unproved.contains(n))
+                    .cloned(),
+            )
             .collect();
-        if held.is_empty() && soft.is_empty() && words.is_empty() {
+        if held.is_empty() && soft.is_empty() && unproved.is_empty() && words.is_empty() {
             runjudge::note(
                 &self.db,
                 self.plan_id,
@@ -4674,10 +4731,14 @@ impl<'a> Runner<'a> {
             &format!(
                 "The agent's step_ready summary:\n{}\n\nWhat passed (facts the runner ran):\n{}\nWhat would hold \
                  the step (a proof the runner saw fail, a gap a command showed, a bug the runner reproduced):\n{}\n\
+                 Unproved (results the agent claimed that no proof showed working; the runner already asked the agent \
+                 once for runnable proofs): check each in the project's code with your read-only tools; send the step \
+                 back when the code shows it is not done, else let it pass with a line for the owner's report:\n{}\n\
                  Found, with nothing that fails (for the report unless you decide otherwise):\n{}",
                 summary.trim(),
                 list(&v.evidence),
                 list(&held),
+                list(&unproved),
                 list(&soft)
             ),
             &self.cfg.vars,

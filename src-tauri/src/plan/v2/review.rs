@@ -372,9 +372,11 @@ impl Spec {
                 format!("{} (not confirmed: the diff does not show it)", d.line())
             }
         }));
-        out.extend(self.gaps.iter().map(|(claim, missing)| {
-            format!("spec review: the proof shows less than the claim \"{claim}\": {missing}")
-        }));
+        out.extend(
+            self.gaps
+                .iter()
+                .map(|(claim, missing)| gap_line(claim, missing)),
+        );
         out.extend(
             self.outside
                 .iter()
@@ -413,6 +415,11 @@ impl Spec {
             self.by
         )
     }
+}
+
+/// A claim whose proof shows less than the claim, in a line (the report, and the runner's one request for proofs).
+pub fn gap_line(claim: &str, missing: &str) -> String {
+    format!("spec review: the proof shows less than the claim \"{claim}\": {missing}")
 }
 
 /// A review line without its " (by <model>)" or " (<model>)" ending.
