@@ -79,7 +79,8 @@ if (dry) {
   process.exit(0);
 }
 
-const ssh = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-i", key];
+// A dead connection ends a copy after about a minute (a 420-byte copy once hung for good, 2026-12-17).
+const ssh = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4", "-i", key];
 const remote = (script) => {
   const r = spawnSync("ssh", [...ssh, host, "bash -s"], {
     input: script,
@@ -91,11 +92,16 @@ const remote = (script) => {
 };
 const send = (from, to) => {
   // scp reads "E:\..." as a host called E: copy from inside the file's folder.
-  const r = spawnSync("scp", [...ssh, "-q", path.basename(from), `${host}:${to}`], {
-    cwd: path.dirname(from),
-    stdio: "inherit",
-  });
-  if (r.status !== 0) throw new Error(`scp ${path.basename(from)} failed`);
+  // Up to three tries: a copy cut short is sent again whole.
+  for (let i = 1; ; i++) {
+    const r = spawnSync("scp", [...ssh, "-q", path.basename(from), `${host}:${to}`], {
+      cwd: path.dirname(from),
+      stdio: "inherit",
+    });
+    if (r.status === 0) return;
+    if (i >= 3) throw new Error(`scp ${path.basename(from)} failed`);
+    console.log(`  scp ${path.basename(from)} failed, try ${i + 1} of 3`);
+  }
 };
 const vdir = `${siteDir}/${version}`;
 const stage = `${siteDir}/.incoming`;
