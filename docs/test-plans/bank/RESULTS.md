@@ -315,3 +315,9 @@ does not have; the bank plan is the proof.
   once with "answer it once in the window and the run goes on alone"; after Confirm the run did not go on until Resume
   was pressed (Mac slim wave 2 proof). Signing the form now starts the run
   that waited for it with the plan's kept start (master_runs.rs sign, startform::run_waited); the form says so under it.
+
+## 2026-12-17, Mac test build dbe3049 (0.1.108 candidate): b11-lanes-plugin
+
+Started with the kept start (Work on a copy on, 1 lane, Opus steps, Sonnet reviews). 4/4 done in 4 min, 0 questions,
+$1.00, npm test green in the copy; the planted route line flagged by the scan was cleared by the judge (gate_ruled)
+without asking. 12 claims "not verified" (same pattern as the dirova run; looked at next).
