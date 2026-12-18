@@ -75,6 +75,111 @@ impl Thinker {
         self.think_with(data, SYSTEM, prompt, pictures)
     }
 
+    /// One answer, with the whole text so far given to `on_text` while it is written: a reply in the command
+    /// language (screen_cmds.rs) has each act line done at once, before the model has finished writing.
+    fn think_streamed(
+        &self,
+        data: &Path,
+        prompt: &str,
+        pictures: &[String],
+        on_text: &mut dyn FnMut(&str),
+    ) -> Result<String, String> {
+        match self {
+            #[cfg(test)]
+            Thinker::Scripted { answers, prompts } => {
+                prompts.lock().unwrap().push(prompt.to_string());
+                let answer = {
+                    let mut a = answers.lock().unwrap();
+                    if a.is_empty() {
+                        r#"{"say":"out of script","fail":true}"#.to_string()
+                    } else {
+                        a.remove(0)
+                    }
+                };
+                // Written a line at a time, as a model does.
+                let mut so_far = String::new();
+                for piece in answer.split_inclusive('\n') {
+                    so_far.push_str(piece);
+                    on_text(&so_far);
+                }
+                if crate::screen_cmds::is_commands(&answer) == Some(true) {
+                    prompts.lock().unwrap().push(REPLY_ENDED.into());
+                }
+                Ok(answer)
+            }
+            Thinker::Claude { model } => crate::voice_think::answer_screen_streamed(
+                data, SYSTEM, model, prompt, pictures, on_text,
+            ),
+            Thinker::Local { url, model } => {
+                let ep = crate::llm::Endpoint {
+                    id: "ollama".into(),
+                    kind: crate::llm::Kind::Ollama,
+                    url: if url.trim().is_empty() {
+                        "http://127.0.0.1:11434".into()
+                    } else {
+                        url.trim().into()
+                    },
+                    key: None,
+                    paid: false,
+                };
+                let body = json!({
+                    "model": model,
+                    "messages": [
+                        {"role": "system", "content": SYSTEM},
+                        {"role": "user", "content": prompt, "images": pictures},
+                    ],
+                    "stream": true,
+                    "format": "json",
+                    "keep_alive": "30m",
+                    "options": {"num_ctx": 16384},
+                });
+                let mut all = String::new();
+                let v = crate::llm::streamed(
+                    &ep,
+                    "/api/chat",
+                    &body,
+                    Duration::from_secs(180),
+                    &mut |t| {
+                        all.push_str(t);
+                        on_text(&all);
+                    },
+                )
+                .map_err(|e| e.reason)?;
+                Ok(v["message"]["content"].as_str().unwrap_or("").to_string())
+            }
+            Thinker::Online { endpoint, model } => {
+                let mut content = vec![json!({"type": "text", "text": prompt})];
+                for png in pictures {
+                    content.push(json!({"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{png}")}}));
+                }
+                let body = json!({
+                    "model": model,
+                    "messages": [
+                        {"role": "system", "content": SYSTEM},
+                        {"role": "user", "content": content},
+                    ],
+                    "stream": true,
+                });
+                let mut all = String::new();
+                let v = crate::llm::streamed(
+                    endpoint,
+                    "/chat/completions",
+                    &body,
+                    Duration::from_secs(120),
+                    &mut |t| {
+                        all.push_str(t);
+                        on_text(&all);
+                    },
+                )
+                .map_err(|e| e.reason)?;
+                Ok(v["choices"][0]["message"]["content"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string())
+            }
+        }
+    }
+
     /// One answer with another system text (K4: the lesson writer).
     pub fn think_with(
         &self,
@@ -225,6 +330,143 @@ Rules:
 
 /// The most acts done in a row without a look in between.
 const MAX_ROW: usize = 8;
+
+/// Checks: what the scripted thinker notes once a command reply has been written to its end.
+#[cfg(test)]
+const REPLY_ENDED: &str = "(the reply ended)";
+
+/// A reply in the command language, done while it is being written: act lines run as soon as they are whole, until a
+/// line that ends the row (an open, a scroll, a question, a wait, done ...), a failed act or a payment.
+struct Streamed<'a> {
+    seen: &'a Seen,
+    hands: &'a Hands,
+    job: &'a Job,
+    lines: crate::screen_cmds::Lines,
+    /// None until the reply's first character: then whether it is commands (else one JSON step, read after).
+    commands: Option<bool>,
+    /// The acts done, with what came of each.
+    ran: Vec<(Value, Result<Value, String>)>,
+    /// The line that ended the row when no act ran before it: done after the reply as a step.
+    then: Option<crate::screen_cmds::Cmd>,
+    /// The row ended: later lines are not done (counted for the story).
+    closed: bool,
+    left: usize,
+    /// A payment was reached: this act is left to the user.
+    payment: Option<Value>,
+    /// Lines that could not be read, with why.
+    bad: Vec<String>,
+    said: Vec<String>,
+}
+
+impl<'a> Streamed<'a> {
+    fn new(seen: &'a Seen, hands: &'a Hands, job: &'a Job) -> Self {
+        Streamed {
+            seen,
+            hands,
+            job,
+            lines: Default::default(),
+            commands: None,
+            ran: Vec::new(),
+            then: None,
+            closed: false,
+            left: 0,
+            payment: None,
+            bad: Vec::new(),
+            said: Vec::new(),
+        }
+    }
+
+    fn feed(&mut self, all: &str) {
+        if self.commands.is_none() {
+            self.commands = crate::screen_cmds::is_commands(all);
+        }
+        if self.commands == Some(true) {
+            for line in self.lines.take(all) {
+                self.line(&line);
+            }
+        }
+    }
+
+    fn finish(&mut self, all: &str) {
+        self.feed(all);
+        if self.commands == Some(true)
+            && let Some(line) = self.lines.finish(all)
+        {
+            self.line(&line);
+        }
+    }
+
+    fn line(&mut self, line: &str) {
+        use crate::screen_cmds::Cmd;
+        let cmd = match crate::screen_cmds::parse_line(line) {
+            Ok(Some(c)) => c,
+            Ok(None) => return,
+            Err(e) => {
+                if !self.closed {
+                    self.bad.push(format!("\"{}\": {e}", line.trim()));
+                    self.closed = true;
+                } else {
+                    self.left += 1;
+                }
+                return;
+            }
+        };
+        if self.closed {
+            self.left += 1;
+            return;
+        }
+        match &cmd {
+            Cmd::Say(s) => {
+                if !s.is_empty() {
+                    (self.hands.speak)(s, false);
+                    self.said.push(s.clone());
+                }
+            }
+            Cmd::Acts(acts) => {
+                for act in acts {
+                    if self.job.stopped() || self.ran.len() >= MAX_ROW {
+                        self.closed = true;
+                        return;
+                    }
+                    if pays(act, self.seen) {
+                        self.payment = Some(act.clone());
+                        self.closed = true;
+                        return;
+                    }
+                    if !self.ran.is_empty() {
+                        std::thread::sleep(Duration::from_millis(150));
+                    }
+                    let r = do_act(act, self.seen, false, self.hands);
+                    if act["act"] == "sign_in" && r.is_ok() {
+                        let site = crate::skills::host_of(act["site"].as_str().unwrap_or(""));
+                        self.job
+                            .signed_in
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .push(site);
+                    }
+                    let failed = r.is_err();
+                    self.ran.push((act.clone(), r));
+                    if failed {
+                        self.closed = true;
+                        return;
+                    }
+                }
+                if cmd.ends_row() {
+                    self.closed = true;
+                }
+            }
+            _ => {
+                self.closed = true;
+                if self.ran.is_empty() && self.payment.is_none() {
+                    self.then = Some(cmd);
+                } else if cmd != Cmd::Look {
+                    self.left += 1;
+                }
+            }
+        }
+    }
+}
 
 /// What the model asked for in one step.
 #[derive(Debug, Clone, PartialEq)]
@@ -540,6 +782,27 @@ pub fn real_act(act: &Value, seen: &Seen, asked: bool) -> Result<Value, String> 
         if let Some(o) = out.as_object_mut() {
             o.remove("part");
             o.remove("screen");
+        }
+    }
+    // A window named by a piece of its title (the command `focus window "Mail"`): the first such window, front first.
+    if kind == "window"
+        && act["id"].is_null()
+        && let Some(title) = act["title"].as_str()
+    {
+        let want = title.to_lowercase();
+        let w = seen
+            .windows
+            .iter()
+            .find(|w| w.title.to_lowercase().contains(&want))
+            .or_else(|| {
+                seen.windows
+                    .iter()
+                    .find(|w| w.app.to_lowercase().contains(&want))
+            })
+            .ok_or_else(|| format!("No open window has \"{title}\" in its title; look again."))?;
+        out["id"] = json!(w.id);
+        if let Some(o) = out.as_object_mut() {
+            o.remove("title");
         }
     }
     if kind == "window" && act["do"] == "close" && !asked {
@@ -1238,35 +1501,137 @@ fn run(
         }
         let (look, pictures) = describe(&seen);
         let p = prompt(&job.goal, &notes, language, step, &story, &look);
+        // A reply in the command language has its act lines done while it is still being written (screen_cmds.rs).
         // A session that hangs now and then (live 2026-12-04: twice in three form jobs, 60 s with no answer, while the
-        // same look answered in 3 s from a fresh session) gets one more try from a fresh one before the job fails.
-        let raw = thinker
-            .think(data, &p, &pictures)
-            .or_else(|first| {
+        // same look answered in 3 s from a fresh session) gets one more try from a fresh one before the job fails,
+        // unless acts were already done.
+        let mut run = Streamed::new(&seen, hands, job);
+        let raw = match thinker.think_streamed(data, &p, &pictures, &mut |all| run.feed(all)) {
+            Ok(r) => {
+                run.finish(&r);
+                r
+            }
+            Err(_) if !run.ran.is_empty() || run.payment.is_some() => String::new(),
+            Err(first) => {
                 if job.stopped() {
                     return Err(first);
                 }
-                thinker
-                    .think(data, &p, &pictures)
-                    .map_err(|e| format!("{first}; again: {e}"))
-            })
-            .map_err(|e| format!("The model that reads the screen did not answer: {e}"))?;
-        let mut raw = step_text(&raw);
-        // An answer without a step is asked again (a fresh session each time it was cut off), at most twice more.
-        for _ in 0..NO_STEP_TRIES {
-            if has_step(&raw) || job.stopped() {
-                break;
+                run = Streamed::new(&seen, hands, job);
+                let r = thinker
+                    .think_streamed(data, &p, &pictures, &mut |all| run.feed(all))
+                    .map_err(|e| {
+                        format!(
+                            "The model that reads the screen did not answer: {first}; again: {e}"
+                        )
+                    })?;
+                run.finish(&r);
+                r
             }
-            note_no_step(data, step, &p, &raw);
-            match thinker.think(data, &format!("{p}{ONLY_JSON}"), &pictures) {
-                Ok(r) => raw = step_text(&r),
-                Err(_) => break,
+        };
+        if run.commands == Some(true)
+            && (!run.ran.is_empty()
+                || run.payment.is_some()
+                || (!run.bad.is_empty() && run.then.is_none()))
+        {
+            if !run.ran.is_empty() {
+                job.steps.fetch_add(1, Ordering::Relaxed);
+                tell_step("working", run.said.last().map_or("", String::as_str));
             }
+            let many = run.ran.len() > 1;
+            for (i, (act, r)) in run.ran.iter().enumerate() {
+                let n = if many {
+                    format!("{step}.{}", i + 1)
+                } else {
+                    step.to_string()
+                };
+                story.push(format!("{n}. {act} -> {}", outcome(r)));
+            }
+            for b in &run.bad {
+                story.push(format!(
+                    "{step}. a line was not understood, so it and the lines after it were not done: {b}"
+                ));
+            }
+            if run.left > 0 {
+                story.push(format!(
+                    "{step}. {} more lines were not done (a line ended the row, or an act failed): look first",
+                    run.left
+                ));
+            }
+            if let Some(act) = &run.payment {
+                story.push(format!("{step}. reached a payment: left to the user"));
+                return Ok(payment_stop(Some(act), &seen));
+            }
+            if let Some((_, r)) = run.ran.last()
+                && owner_took(
+                    r,
+                    &mut mouse_tries,
+                    hands,
+                    &mut |d| job_wait(job, d),
+                    &mut story,
+                    step,
+                )?
+            {
+                continue 'steps;
+            }
+            // Let the screen catch up before the next look.
+            std::thread::sleep(Duration::from_millis(500));
+            continue 'steps;
         }
-        if job.stopped() {
-            return Err("Stopped.".into());
-        }
-        match parse_step(&raw) {
+        let then = if run.commands == Some(true) {
+            run.then.take()
+        } else {
+            None
+        };
+        let parsed = match then {
+            Some(cmd) => {
+                use crate::screen_cmds::Cmd;
+                match cmd {
+                    Cmd::Done(say) => Step::Done { say },
+                    Cmd::Fail(say) => Step::Fail { say },
+                    Cmd::Wait { secs } => Step::Wait {
+                        say: String::new(),
+                        secs,
+                    },
+                    Cmd::Ask { why, say, act } => Step::Ask { say, act, why },
+                    Cmd::Admin { say } => Step::Admin { say },
+                    Cmd::WaitText { text } => {
+                        let shown = wait_text(job, hands, &text);
+                        story.push(format!(
+                            "{step}. waited for \"{text}\": {}",
+                            if shown {
+                                "it shows"
+                            } else {
+                                "not seen in 20 s"
+                            }
+                        ));
+                        continue 'steps;
+                    }
+                    Cmd::Look | Cmd::Acts(_) | Cmd::Say(_) => {
+                        story.push(format!("{step}. looked again"));
+                        continue 'steps;
+                    }
+                }
+            }
+            None => {
+                let mut raw = step_text(&raw);
+                // An answer without a step is asked again (a fresh session each time it was cut off), at most twice more.
+                for _ in 0..NO_STEP_TRIES {
+                    if has_step(&raw) || job.stopped() {
+                        break;
+                    }
+                    note_no_step(data, step, &p, &raw);
+                    match thinker.think(data, &format!("{p}{ONLY_JSON}"), &pictures) {
+                        Ok(r) => raw = step_text(&r),
+                        Err(_) => break,
+                    }
+                }
+                if job.stopped() {
+                    return Err("Stopped.".into());
+                }
+                parse_step(&raw)
+            }
+        };
+        match parsed {
             Step::Done { say } => {
                 return Ok(if say.is_empty() { "Done.".into() } else { say });
             }
@@ -1453,6 +1818,21 @@ fn run(
     Err(format!(
         "I stopped after {MAX_STEPS} steps without finishing; ask again to go on."
     ))
+}
+
+/// `wait text "..."`: text-only looks every half second until the text shows (true) or 20 s pass.
+fn wait_text(job: &Job, hands: &Hands, text: &str) -> bool {
+    let until = Instant::now() + Duration::from_secs(20);
+    let look = json!({"maxSide": 0, "windowsDeep": 1, "maxElements": LOOK_PARTS});
+    while Instant::now() < until && !job.stopped() {
+        if let Ok(s) = (hands.screen)("see", &look).and_then(|v| seen_from(&v))
+            && crate::screen::text_in(&s, text)
+        {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    false
 }
 
 fn seen_from(v: &Value) -> Result<Seen, String> {
@@ -2436,6 +2816,13 @@ mod skill_runs {
     use crate::skills::Skill;
     use std::sync::mpsc;
 
+    /// Jobs started with `start` are one at a time (a new one stops the last), so the checks that start them take
+    /// turns.
+    fn one_job_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+        static TURN: Mutex<()> = Mutex::new(());
+        TURN.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Pressing Allow brings Jagnar's window forward: the window put back in front is the one the asked act is for.
     #[test]
     fn the_window_an_asked_act_is_for_is_never_jagnars_own() {
@@ -2531,6 +2918,7 @@ mod skill_runs {
         answers: &[&str],
         skill: Option<Skill>,
     ) -> (Value, Vec<Value>, Vec<String>, Vec<String>) {
+        let _turn = one_job_at_a_time();
         let seen = look(vec![
             part("Send list", "button", false, false),
             part("Pay now", "button", false, false),
@@ -2580,6 +2968,102 @@ mod skill_runs {
         let said = said.lock().unwrap().clone();
         let prompts = prompts.lock().unwrap().clone();
         (end, acts, said, prompts)
+    }
+
+    /// A reply in the command language: each act line runs as soon as it is written (the first click before the
+    /// reply has ended), a line that changes the screen ends the row, the rest waits for the next look, and a JSON
+    /// reply is still read as before.
+    #[test]
+    fn command_lines_run_while_the_reply_is_written() {
+        let _turn = one_job_at_a_time();
+        let seen = serde_json::to_value(look(vec![
+            part("Search", "edit", false, false),
+            part("Send list", "button", false, false),
+        ]))
+        .unwrap();
+        let events = Arc::new(Mutex::new(Vec::<String>::new()));
+        let (tx, rx) = mpsc::channel::<Value>();
+        let hands = {
+            let events = events.clone();
+            let tx = Mutex::new(tx);
+            Hands {
+                screen: Box::new(move |op, a| {
+                    if op == "see" {
+                        Ok(seen.clone())
+                    } else {
+                        events
+                            .lock()
+                            .unwrap()
+                            .push(format!("act {}", a["act"].as_str().unwrap_or("")));
+                        Ok(Value::Null)
+                    }
+                }),
+                speak: Box::new(|_, _| {}),
+                tell: Box::new(|_| {}),
+                admin_on: Box::new(|| Ok(Value::Null)),
+                ended: Box::new(move |v| {
+                    let _ = tx.lock().unwrap().send(v.clone());
+                }),
+            }
+        };
+        let thinker = Thinker::Scripted {
+            answers: Arc::new(Mutex::new(vec![
+                "say \"Searching\"\nclick 0\ntype 0 \"weekly list\"\nopen url https://shop.test\nclick 1\n".into(),
+                "jump 3\nclick 1\n".into(),
+                r#"{"say":"","wait":1}"#.into(),
+                "done \"The list is open.\"".into(),
+            ])),
+            prompts: events.clone(),
+        };
+        start(
+            std::env::temp_dir(),
+            "open the weekly list",
+            "English",
+            thinker,
+            hands,
+            None,
+            vec![],
+        )
+        .unwrap();
+        let end = rx.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert_eq!(end["say"], "The list is open.", "{end}");
+        let ev = events.lock().unwrap().clone();
+        let short: Vec<&str> = ev
+            .iter()
+            .map(|e| {
+                if e.starts_with("act ") || e == REPLY_ENDED {
+                    e.as_str()
+                } else {
+                    "prompt"
+                }
+            })
+            .collect();
+        assert_eq!(
+            short,
+            vec![
+                "prompt",
+                "act click",
+                "act click",
+                "act type",
+                "act open",
+                REPLY_ENDED,
+                "prompt",
+                REPLY_ENDED,
+                "prompt",
+                "prompt",
+                REPLY_ENDED,
+            ]
+        );
+        // The first click came before the reply had ended, the click after the open waited for a new look, and the
+        // line that could not be read stopped its row and was told to the model.
+        let second = &ev[6];
+        assert!(second.contains("1 more lines were not done"), "{second}");
+        let third = &ev[8];
+        assert!(
+            third.contains("\"jump 3\": \"jump\" is not a command"),
+            "{third}"
+        );
+        assert!(third.contains("1 more lines were not done"), "{third}");
     }
 
     /// Off-screen (run_alone): nobody to ask, so a question ends the job and says what it needs, the act is not done,

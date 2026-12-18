@@ -220,6 +220,29 @@ pub fn answer_screen(
     )
 }
 
+/// `answer_screen` with the whole text so far given to `on_text` while it is written.
+pub fn answer_screen_streamed(
+    data: &Path,
+    system: &str,
+    model: &str,
+    prompt: &str,
+    pictures: &[String],
+    on_text: &mut dyn FnMut(&str),
+) -> Result<String, String> {
+    let mut content = vec![json!({"type": "text", "text": prompt})];
+    for png in pictures {
+        content.push(json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": png}}));
+    }
+    answer_with(
+        data,
+        Seat::Screen,
+        system,
+        model,
+        &Value::Array(content),
+        on_text,
+    )
+}
+
 /// Text that is a made-up tool call rather than an answer (the sessions have no tools).
 pub fn made_up_tool_call(text: &str) -> bool {
     [
