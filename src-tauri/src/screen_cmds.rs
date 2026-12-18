@@ -312,6 +312,83 @@ pub fn parse_line(line: &str) -> Result<Option<Cmd>, String> {
     Ok(Some(cmd))
 }
 
+/// The words a command line starts with.
+const COMMAND_WORDS: [&str; 19] = [
+    "click", "double", "right", "move", "type", "press", "keys", "key", "scroll", "open", "focus",
+    "sign_in", "wait", "look", "say", "done", "fail", "ask", "-",
+];
+
+/// Whether a line is meant as a command (its first word is a command word), so a mistake in it matters; other lines
+/// (a sentence the model wrote before its commands) are notes, left out.
+pub fn meant_as_command(line: &str) -> bool {
+    let first = line
+        .trim()
+        .trim_start_matches(['-', '*', '>'])
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_lowercase();
+    COMMAND_WORDS.contains(&first.as_str())
+}
+
+/// Command lines for a chat's `screen_act`: the acts in order, and the question of an asked act (`ask send 9 "Send
+/// it?"` becomes the click with `"why": "send"`, and its question is the call's `say`). A line that changes the screen
+/// must be the last one; waits go to screen_wait, looks to screen_look, and a chat answers in words instead of done or
+/// fail.
+pub fn chat_acts(text: &str) -> Result<(Vec<Value>, Option<String>), String> {
+    let mut acts = Vec::new();
+    let mut say = None;
+    let mut ended: Option<String> = None;
+    for line in text.lines() {
+        let Some(cmd) = parse_line(line).map_err(|e| format!("\"{}\": {e}", line.trim()))? else {
+            continue;
+        };
+        if let Some(last) = &ended {
+            return Err(format!(
+                "\"{last}\" changes the screen, so nothing may come after it in the same call; look again, then send \"{}\".",
+                line.trim()
+            ));
+        }
+        match &cmd {
+            Cmd::Acts(a) => acts.extend(a.iter().cloned()),
+            Cmd::Ask {
+                why,
+                say: q,
+                act: Some(a),
+            } => {
+                let mut a = a.clone();
+                a["why"] = json!(why);
+                acts.push(a);
+                say = Some(q.clone());
+            }
+            Cmd::Ask { act: None, .. } | Cmd::Admin { .. } => {
+                return Err(
+                    "In a chat, ask the user in words; an ask line needs a part or keys to press."
+                        .into(),
+                );
+            }
+            Cmd::Say(_) => continue,
+            Cmd::Wait { .. } | Cmd::WaitText { .. } => {
+                return Err("Use screen_wait to wait for something on the screen.".into());
+            }
+            Cmd::Look => return Err("Use screen_look to look again.".into()),
+            Cmd::Done(_) | Cmd::Fail(_) => {
+                return Err(
+                    "done and fail are for the voice's screen jobs; in a chat, answer in words."
+                        .into(),
+                );
+            }
+        }
+        if cmd.ends_row() {
+            ended = Some(line.trim().to_string());
+        }
+    }
+    if acts.is_empty() {
+        return Err("No act lines were given.".into());
+    }
+    Ok((acts, say))
+}
+
 /// Whether a reply is in the command language rather than one JSON step: its first character is not `{` (or a
 /// made-up tool call's `<`, read by the JSON path). None while nothing but space has come.
 pub fn is_commands(text: &str) -> Option<bool> {
@@ -495,6 +572,43 @@ mod tests {
         ] {
             assert!(one(line).ends_row(), "{line}");
         }
+    }
+
+    #[test]
+    fn chat_lines_become_screen_act_acts() {
+        let (acts, say) = chat_acts("click 3\ntype 4 \"Test Customer\"\npress tab").unwrap();
+        assert_eq!(acts.len(), 4);
+        assert_eq!(say, None);
+        let (acts, say) = chat_acts(r#"ask send 9 "Send the mail to Sam?""#).unwrap();
+        assert_eq!(
+            acts,
+            vec![json!({"act": "click", "part": 9, "why": "send"})]
+        );
+        assert_eq!(say.as_deref(), Some("Send the mail to Sam?"));
+        for (text, says) in [
+            (
+                "open url https://x.test\nclick 2",
+                "nothing may come after it",
+            ),
+            ("wait 2", "screen_wait"),
+            ("look", "screen_look"),
+            ("done \"ok\"", "answer in words"),
+            ("ask other \"Go on?\"", "in words"),
+            ("say hi", "No act lines"),
+            ("jump", "not a command"),
+        ] {
+            let e = chat_acts(text).unwrap_err();
+            assert!(e.contains(says), "{text}: {e}");
+        }
+    }
+
+    #[test]
+    fn sentences_are_notes_and_commands_are_not() {
+        assert!(meant_as_command("click seven"));
+        assert!(meant_as_command("- type 3 \"x\""));
+        assert!(meant_as_command("Done \"ok\""));
+        assert!(!meant_as_command("The mail seems to be open already."));
+        assert!(!meant_as_command("I'll click the link."));
     }
 
     #[test]

@@ -18,8 +18,11 @@ const SCREEN_LOOK: &str = "Look at the user's screen on this computer: the open 
 const SCREEN_WAIT: &str = "Wait on the user's screen until something happens, without taking any pictures (it costs only a short text): a text shows (`text_shows`), a text goes (`text_gone`), a part changes (`part_changes`: a part number from the last look, or a piece of its name) or a window opens (`window_opens`: a piece of its title). The text search covers window titles and the names and values of parts. It looks about every half second and ends at the first thing that happens, or after `timeout_s` seconds (default 20, at most 120), and says which, with the text of the last look (part numbers there are the latest). Use it instead of looking again and again while something loads, saves, installs or opens. Same rules as screen_look: the user's yes first.";
 
 /// What `screen_act` tells the agent: the same acts the voice's screen jobs use.
-const SCREEN_ACT: &str = r#"Use the mouse and keyboard on the user's screen, the way a person at this computer would: the same hands Jagnar's voice uses. Only after the user's yes in this chat for the job (asked once, in words; after that carry on with the job without asking for each act). Look with screen_look first: places and part numbers come from the last look. After acts that change the screen, look again to check.
-Acts:
+const SCREEN_ACT: &str = r#"Use the mouse and keyboard on the user's screen, the way a person at this computer would: the same hands Jagnar's voice uses. Only after the user's yes in this chat for the job (asked once, in words; after that carry on with the job without asking for each act). Look with screen_look first: part numbers (and places) come from the last look. After acts that change the screen, look again to check.
+Commands (the short way, preferred): give `commands`, one per line, done in order:
+click 7 (click 7 right, double click 7; click 0 640 360 = screen 0 at x y, only for what is not in the list)   type 3 "text" (clicks part 3, then types; "\n" is Enter)   type "text" (where the focus is)   press enter / press ctrl+l / press tab   scroll 12 down (up, left, right; a number after it = how far)   open url https://... / open app NAME / open path /whole/path   focus window "Mail"   sign_in example.com user (or password)   ask send 9 "Send the mail to Sam?" (an asked act: why, then the part, or press KEYS, then the question).
+A line that opens, scrolls or focuses a window must be the last in the call. Use part numbers; places only for things seen in a picture and not in the list.
+The same acts as JSON in `acts`:
 {"act":"click","part":12} or {"act":"click","screen":0,"x":640,"y":360} (places in the pixels of that screen's picture); add "button":"right" or "count":2 (double click).
 {"act":"move", ...place}   {"act":"scroll", ...place, "dy":3} (dy > 0 down, < 0 up; dx sideways)
 {"act":"drag","screen":0,"x":..,"y":..,"toX":..,"toY":..}
@@ -258,9 +261,10 @@ fn memory_tools() -> Vec<Value> {
             "name": "screen_act",
             "description": SCREEN_ACT,
             "inputSchema": {"type": "object", "properties": {
-                "acts": {"type": "array", "maxItems": MAX_ACTS, "items": {"type": "object"}, "description": "The acts, done in this order (see the description for their shapes)."},
+                "commands": {"type": "string", "description": "The acts as command lines, one per line (the short way, preferred): click 7, type 3 \"text\", press enter, scroll 12 down, open url https://..., focus window \"Mail\", ask send 9 \"Send the mail to Sam?\"."},
+                "acts": {"type": "array", "maxItems": MAX_ACTS, "items": {"type": "object"}, "description": "The acts as JSON, done in this order (see the description for their shapes); give commands or acts."},
                 "say": {"type": "string", "description": "With an asked act (one with a why): the question the user sees, like \"Send the mail to Sam?\"."}
-            }, "required": ["acts"]}
+            }}
         }),
         json!({
             "name": "skills_list",
@@ -1223,6 +1227,16 @@ impl Server {
     /// places from the last look turned into screen points. Stops at the first that fails (the user's own mouse use
     /// stops it).
     fn screen_act(&mut self, args: &Value) -> Result<String, String> {
+        // Command lines (`click 7`, `type 3 "text"`, `ask send 9 "Send it?"`) or the JSON acts.
+        let mut args = args.clone();
+        if let Some(text) = args["commands"].as_str().map(str::to_string) {
+            let (acts, say) = crate::screen_cmds::chat_acts(&text)?;
+            args["acts"] = json!(acts);
+            if let Some(q) = say {
+                args["say"] = json!(q);
+            }
+        }
+        let args = &args;
         let acts: Vec<Value> = match &args["acts"] {
             Value::Array(a) => a.clone(),
             v if v.is_object() => vec![v.clone()],
@@ -2226,6 +2240,74 @@ mod tests {
         assert_eq!(acts.len(), 2, "{acts:?}");
         assert_eq!(acts[0], json!({"act": "allowed", "window": 4}));
         assert_eq!(acts[1]["act"], "click");
+    }
+
+    /// `commands` lines become the same acts: an asked one still needs the user's Allow, plain ones go ahead.
+    #[test]
+    fn command_lines_are_the_same_acts_in_a_chat() {
+        use crate::screen::{Element, Rect, Seen, Window};
+        let dir = project();
+        let (master, calls) = fake_master(|cmd, _| match cmd {
+            "voice_act" => Ok(json!({"done": "ok"})),
+            _ => Err("unknown".into()),
+        });
+        let mut server = Server::new(dir.path())
+            .with_memory(crate::store::Db::open_in_memory().unwrap(), "p1")
+            .with_master(master.path());
+        let rect = Rect {
+            x: 100,
+            y: 100,
+            width: 80,
+            height: 20,
+        };
+        let part = |role: &str, name: &str| Element {
+            window: 4,
+            role: role.into(),
+            name: name.into(),
+            value: String::new(),
+            state: None,
+            rect: rect.clone(),
+            enabled: true,
+            focused: false,
+            password: false,
+        };
+        server.last_look = Some(Seen {
+            screens: vec![],
+            windows: vec![Window {
+                id: 4,
+                title: "Mail".into(),
+                app: "Mail".into(),
+                pid: 4,
+                rect: rect.clone(),
+                focused: true,
+                minimized: false,
+                maximized: false,
+            }],
+            elements: vec![part("edit", "To"), part("button", "Send")],
+            notes: vec![],
+        });
+        let (text, err) = call(
+            &mut server,
+            "screen_act",
+            json!({"commands": "type 0 \"test@example.com\"\npress tab"}),
+        );
+        assert!(!err, "{text}");
+        let kinds: Vec<String> = calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(c, _)| c == "voice_act")
+            .map(|(_, a)| a["act"].as_str().unwrap_or("").to_string())
+            .collect();
+        assert_eq!(kinds, vec!["click", "type", "keys"]);
+        let (text, err) = call(
+            &mut server,
+            "screen_act",
+            json!({"commands": "ask send 1 \"Send the mail?\""}),
+        );
+        assert!(err && text.starts_with("Nothing was done"), "{text}");
+        let (text, err) = call(&mut server, "screen_act", json!({"commands": "jump 2"}));
+        assert!(err && text.contains("not a command"), "{text}");
     }
 
     /// After "Allow for this job" a routine act goes ahead, but a press of a part that invites, deletes or makes a
