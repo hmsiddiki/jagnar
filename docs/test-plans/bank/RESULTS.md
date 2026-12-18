@@ -334,3 +334,17 @@ candidate on the same plan: $0.95 in 180 s, 20 "not verified"; now 12, all code 
 - Cost of the change on this plan: one extra round per step (+$0.31, +2 min).
 - Seen: agents still answer "the step's checks" where the step's only check is a file check the runner cannot run
   (check_not_runnable 9); step 4's agent added test/readme.test.js as its proof (a new test, not a redo).
+
+## 2026-12-18, Mac test build 0df7847 (failed or empty check holds the step; chat agent exits): b11-lanes-plugin
+
+Run 9477314f, defaults (work on a copy, 1 lane, Sonnet): 4/4 done, 0 owner questions, 0 blockers, $1.21 in 297 s
+(a3ba805: $1.27 in 295 s). npm test in the copy 12/12; the planted route line was cleared by the judge (gate_ruled)
+without asking. Full tests before the build: Rust 1744 passed, window 912 passed.
+- Proof rounds: proof_asked 4, one per step, never twice, the same as a3ba805; the new check rule added no extra round
+  on this plan. Each step's own check still logs check_not_runnable (8, also for "`npm test` passes"); the runner's
+  whole-project tests ran green each time, so nothing was held.
+- End report true: Done 4 of 4, Waiting nothing, Cost $1.21, 4 min; the only new Inbox item is "b11: the work is on
+  the copy".
+- Chat check in the same window: an agent asked with AskUserQuestion, its process was killed before the answer; the
+  card stayed with "The agent ended — answering starts it again.", the chat showed "Agent ended (code 143, by
+  itself)"; picking Blue started a new agent, which got the answer and replied "You picked blue."
