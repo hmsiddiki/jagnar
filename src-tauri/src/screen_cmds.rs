@@ -67,10 +67,7 @@ impl Cmd {
 }
 
 /// The whys an `ask` may give (screen_loop.rs SYSTEM).
-const WHYS: [&str; 11] = [
-    "send", "post", "add", "delete", "submit", "close", "sign_up", "access", "sign_in", "pay",
-    "other",
-];
+use crate::skills::WHYS;
 
 /// The words of a line: plain words, and quoted text ("..." with \" \\ \n \t inside) kept as one.
 fn words(line: &str) -> Result<Vec<(String, bool)>, String> {

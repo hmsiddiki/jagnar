@@ -2072,6 +2072,49 @@ pub fn presses_asked(act: &Value, seen: &Seen) -> Option<&'static str> {
     }
 }
 
+/// The risk level of a voice act (skills::risk_level of its why, "" for a plain act), raised by what it presses: a
+/// payment, an asked press the why left out, or a name that makes it final ("Delete permanently", "Empty Trash",
+/// "Change password", "I agree", "Grant access") is level 2. It only ever raises a level, never lowers one.
+pub fn act_level(why: &str, act: Option<&Value>, seen: &Seen) -> u8 {
+    let mut level = crate::skills::risk_level(why);
+    let Some(act) = act else { return level };
+    if pays(act, seen) {
+        return 2;
+    }
+    if let Some(w) = presses_asked(act, seen) {
+        level = level.max(crate::skills::risk_level(w));
+    }
+    if act["act"] == "click"
+        && let Some(name) = pressed_name(act, seen)
+        && grave_name(&name)
+    {
+        level = 2;
+    }
+    level
+}
+
+/// A pressed part's name that makes the act final or hands something over: deleting for good, changing a password
+/// or security setting, giving access, accepting terms, closing an account.
+fn grave_name(name: &str) -> bool {
+    let name = name.to_lowercase();
+    let words: Vec<&str> = name
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let has = |w: &str| words.contains(&w);
+    let phrase = |a: &str, b: &str| words.windows(2).any(|p| p[0] == a && p[1] == b);
+    let deletes = has("delete") || has("remove") || has("erase") || has("wipe");
+    deletes && (has("permanently") || has("forever") || phrase("for", "good") || has("account") || has("all"))
+        || (phrase("empty", "trash") || phrase("empty", "bin"))
+        || (has("change") || has("reset") || has("update") || has("new")) && has("password")
+        || has("2fa") || phrase("two", "factor") || phrase("security", "settings")
+        || (has("grant") || has("give") || has("share")) && has("access")
+        || has("authorize") || has("authorise")
+        || phrase("i", "agree") || phrase("accept", "terms") || phrase("agree", "terms")
+        || (has("close") || has("deactivate") || has("cancel")) && (has("account") || has("subscription"))
+        || phrase("transfer", "money") || has("withdraw")
+}
+
 /// What the job says when it reached a payment (never the model's own question, which may offer to press it).
 pub fn payment_stop(act: Option<&Value>, seen: &Seen) -> String {
     let button = act
@@ -3492,6 +3535,51 @@ mod skill_runs {
         assert!(c(3));
         assert!(c(4));
         assert!(!pays(&json!({"act": "type", "text": "pay"}), &s));
+    }
+
+    // PLAN-VOICE-HANDS step 4: each why has its level; the pressed part's name only ever raises it.
+    #[test]
+    fn voice_acts_have_risk_levels() {
+        use crate::skills::{WHYS, risk_level};
+        for why in WHYS {
+            let want = match why {
+                "pay" | "access" | "sign_up" => 2,
+                _ => 1,
+            };
+            assert_eq!(risk_level(why), want, "{why}");
+        }
+        assert_eq!(risk_level(""), 0);
+        let s = look(vec![
+            part("Bold", "button", false, false),
+            part("Send", "button", false, false),
+            part("Move to Trash", "button", false, false),
+            part("Delete permanently", "button", false, false),
+            part("Empty Trash", "button", false, false),
+            part("Change password", "button", false, false),
+            part("I agree to the terms", "checkbox", false, false),
+            part("Grant access", "button", false, false),
+            part("Pay now", "button", false, false),
+            part("Delete account", "button", false, false),
+            part("Password", "edit", false, false),
+        ]);
+        let lv = |why: &str, n: u64| act_level(why, Some(&json!({"act": "click", "part": n})), &s);
+        assert_eq!(lv("", 0), 0);
+        assert_eq!(act_level("", Some(&json!({"act": "type", "text": "delete permanently"})), &s), 0);
+        assert_eq!(lv("", 10), 0);
+        // A press the why left out is still asked.
+        assert_eq!(lv("", 1), 1);
+        assert_eq!(lv("delete", 2), 1);
+        assert_eq!(lv("delete", 3), 2);
+        assert_eq!(lv("other", 4), 2);
+        assert_eq!(lv("submit", 5), 2);
+        assert_eq!(lv("", 6), 2);
+        assert_eq!(lv("add", 7), 2);
+        assert_eq!(lv("submit", 8), 2);
+        assert_eq!(lv("", 9), 2);
+        // Never lowered by a plain name.
+        assert_eq!(lv("pay", 0), 2);
+        assert_eq!(act_level("send", None, &s), 1);
+        assert_eq!(act_level("close", Some(&json!({"act": "keys", "keys": "cmd+w"})), &s), 1);
     }
 
     #[test]

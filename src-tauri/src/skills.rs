@@ -28,6 +28,19 @@ pub const WHYS: [&str; 11] = [
     "send", "post", "add", "delete", "submit", "close", "sign_up", "sign_in", "access", "pay",
     "other",
 ];
+/// How often a voice act is asked before it is done (PLAN-VOICE-HANDS step 4): 0 done plainly (click, type, scroll,
+/// open: acts with no why), 1 one clear yes (send, post, add, submit, close, sign in elsewhere, delete to a bin, and a
+/// question Jagnar cannot name), 2 asked twice (pay, buy, give access or change a password or security setting, sign up
+/// or accept terms). What the pressed part's name says may raise it (screen_loop::act_level: "Delete permanently" is
+/// 2). Chat keeps its own asks; only voice uses these levels.
+pub fn risk_level(why: &str) -> u8 {
+    match why {
+        "" => 0,
+        "pay" | "access" | "sign_up" => 2,
+        _ => 1,
+    }
+}
+
 /// What a skill can earn: everything but a payment, access and "other" (a question Jagnar cannot name is always
 /// asked).
 pub const EARNABLE: [&str; 7] = [
