@@ -26,6 +26,12 @@ pub const MAX_STEPS: usize = 40;
 pub const MAX_TIME: Duration = Duration::from_secs(15 * 60);
 /// How long a question waits for the owner's answer.
 const ANSWER_WAIT: Duration = Duration::from_secs(120);
+/// How long a level-2 question waits for each yes (PLAN-VOICE-HANDS step 5): a later yes no longer counts.
+const CONFIRM_WAIT: Duration = if cfg!(test) {
+    Duration::from_millis(1500)
+} else {
+    Duration::from_secs(30)
+};
 /// The pictures' longest side for the loop (smaller than a plain look: each step sends them again).
 const LOOK_SIDE: u32 = 1280;
 /// Parts given to the model per look.
@@ -321,7 +327,7 @@ Rules:
 - Several lines in one reply when each is sure without a look in between: click a field and type, Tab to the next field and type, several fields of one form that are all in view. A line that opens, scrolls, focuses a window, waits, asks, looks or ends the job is the last one done: write nothing after it. A click that opens a list, a menu or a new page also ends what you can be sure of: write look after it. After each reply you get a new look; check that it all worked before going on.
 - Before opening a site, file or app, check whether it is already open (a window title, a browser tab in the list): switch to that tab or window instead of opening it again. In a browser, a tab is a "tab item" part; click it to switch.
 - ALWAYS ask first (an ask line with its why) before the act that sends, posts, adds, deletes, submits a form, signs up, accepts terms, or closes a window: the act is the very click or key that does it. Jagnar itself knows whether the user already allowed it; you always ask.
-- A payment is never yours to make, not even in a skill: when the next act would pay, buy, place an order or confirm a payment, ask with why pay; Jagnar stops there and leaves that press to the user.
+- A payment is never yours to decide, not even in a skill: when the next act would pay, buy, place an order or confirm a payment, ask with why pay and the pay button; Jagnar asks the user itself (twice, with the amount read from the screen) or leaves that press to them.
 - Never type a password, card number or one-time code yourself: a saved sign-in is typed with sign_in; anything else is left to the user (fail, or ask them to do that part).
 - A skill given below is the way the user taught you to do this kind of job: follow its steps in order, with the goal's own details.
 - If the user's own mouse use stopped you, the job ends; do not fight the user for the mouse.
@@ -1222,6 +1228,8 @@ pub struct Job {
     steps: AtomicUsize,
     asking: Mutex<String>,
     answer: Mutex<Option<bool>>,
+    /// Whether the voice that gave the last answer was the owner's (voice print): None when not told or not known.
+    answer_me: Mutex<Option<bool>>,
     answered: Condvar,
     started: Instant,
     /// The steps so far, as told to the model (kept for how the job ended).
@@ -1257,6 +1265,7 @@ impl Job {
             steps: AtomicUsize::new(0),
             asking: Mutex::new(String::new()),
             answer: Mutex::new(None),
+            answer_me: Mutex::new(None),
             answered: Condvar::new(),
             started: Instant::now(),
             story: Mutex::new(Vec::new()),
@@ -1286,9 +1295,9 @@ impl Job {
         })
     }
 
-    /// Waits for the owner's yes or no (None: no answer in time, or the job was stopped).
-    fn wait_answer(&self) -> Option<bool> {
-        let deadline = Instant::now() + ANSWER_WAIT;
+    /// Waits for the owner's yes or no (None: no answer within `wait`, or the job was stopped).
+    fn wait_answer(&self, wait: Duration) -> Option<bool> {
+        let deadline = Instant::now() + wait;
         let mut a = self.answer.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             if let Some(yes) = a.take() {
@@ -1481,7 +1490,9 @@ pub fn stop() -> bool {
 }
 
 /// The owner's yes or no to the running job's question. Gives whether a question was waiting.
-pub fn answer(yes: bool) -> bool {
+/// `me`: whether the answer was said in the owner's voice (the voice print), when the voice could tell; an answer
+/// from a button or an unknown voice is None.
+pub fn answer(yes: bool, me: Option<bool>) -> bool {
     let cur = current().lock().unwrap_or_else(|e| e.into_inner());
     let Some(j) = cur.as_ref() else { return false };
     if j.asking
@@ -1491,6 +1502,7 @@ pub fn answer(yes: bool) -> bool {
     {
         return false;
     }
+    *j.answer_me.lock().unwrap_or_else(|e| e.into_inner()) = me;
     *j.answer.lock().unwrap_or_else(|e| e.into_inner()) = Some(yes);
     j.answered.notify_all();
     true
@@ -1615,9 +1627,11 @@ fn run(
                     run.left
                 ));
             }
-            if let Some(act) = &run.payment {
-                story.push(format!("{step}. reached a payment: left to the user"));
-                return Ok(payment_stop(Some(act), &seen));
+            if let Some(act) = run.payment.take() {
+                match reach_payment(job, hands, Some(&act), &seen, step, &mut story)? {
+                    Some(say) => return Ok(say),
+                    None => continue 'steps,
+                }
             }
             if let Some((_, r)) = run.ran.last()
                 && owner_took(
@@ -1732,13 +1746,15 @@ fn run(
                 } else {
                     say
                 };
-                // A payment is never done by Jagnar, not even in a trained skill: the press is the owner's.
+                // A payment is never earned, not even in a trained skill: off-screen it is the owner's press, and a
+                // job the owner hears asks twice in words read from the screen.
                 if why == "pay" || act.as_ref().is_some_and(|a| pays(a, &seen)) {
-                    story.push(format!(
-                        "{step}. reached a payment (\"{q}\"): left to the user"
-                    ));
-                    return Ok(payment_stop(act.as_ref(), &seen));
+                    match reach_payment(job, hands, act.as_ref(), &seen, step, &mut story)? {
+                        Some(say) => return Ok(say),
+                        None => continue 'steps,
+                    }
                 }
+                let level = act_level(&why, act.as_ref(), &seen);
                 // The press that completes a saved sign-in Jagnar typed in this job goes ahead on that very site (owner
                 // 2026-12-04: sign-in is automatic when its data is saved).
                 if why == "sign_in"
@@ -1765,8 +1781,10 @@ fn run(
                     continue;
                 }
                 // What the skill earned goes ahead without asking (said aloud and kept in the story).
+                // Only for what the why says: a press whose name made it graver than that is asked.
                 if let (Some(s), Some(a)) = (job.skill.as_ref(), act.as_ref())
                     && crate::skills::allows(s, &why)
+                    && level <= crate::skills::risk_level(&why)
                 {
                     let line = format!(
                         "Going ahead: \"{}\" may {} without asking.",
@@ -1794,21 +1812,38 @@ fn run(
                     std::thread::sleep(Duration::from_millis(500));
                     continue;
                 }
-                match ask(job, hands, &q) {
-                    Some(true) => match act {
+                let q = if level >= 2 {
+                    clear_question(&q, act.as_ref(), &seen, false)
+                } else {
+                    q
+                };
+                let asked = if level >= 2 { "asked twice" } else { "asked" };
+                match confirm(job, hands, level, &q, false) {
+                    Confirm::Yes => match act {
                         Some(act) => {
                             let r = do_act(&act, &seen, true, hands);
-                            if owner_took(&r, &mut mouse_tries, hands, &mut |d| job_wait(job, d), &mut story, step)? {
-                        continue 'steps;
-                    }
-                            story.push(format!("{step}. asked \"{q}\": yes; {} -> {}", act, outcome(&r)));
+                            if owner_took(
+                                &r,
+                                &mut mouse_tries,
+                                hands,
+                                &mut |d| job_wait(job, d),
+                                &mut story,
+                                step,
+                            )? {
+                                continue 'steps;
+                            }
+                            story.push(format!(
+                                "{step}. {asked} \"{q}\": yes; {} -> {}",
+                                act,
+                                outcome(&r)
+                            ));
                         }
-                        None => story.push(format!("{step}. asked \"{q}\": the user said yes")),
+                        None => story.push(format!("{step}. {asked} \"{q}\": the user said yes")),
                     },
-                    Some(false) => story.push(format!(
-                        "{step}. asked \"{q}\": the user said no (do not do that; find another way or finish)"
+                    Confirm::No(why) => story.push(format!(
+                        "{step}. asked \"{q}\": {why} (do not do that; find another way or finish)"
                     )),
-                    None => return Err(no_answer(job)),
+                    Confirm::Gone => return Err(no_answer(job)),
                 }
             }
             Step::Act { say, act } => {
@@ -1830,8 +1865,10 @@ fn run(
                         std::thread::sleep(Duration::from_millis(150));
                     }
                     if pays(one, &seen) {
-                        story.push(format!("{step}. reached a payment: left to the user"));
-                        return Ok(payment_stop(Some(one), &seen));
+                        match reach_payment(job, hands, Some(one), &seen, step, &mut story)? {
+                            Some(say) => return Ok(say),
+                            None => continue 'steps,
+                        }
                     }
                     let r = do_act(one, &seen, false, hands);
                     if owner_took(
@@ -2104,15 +2141,27 @@ fn grave_name(name: &str) -> bool {
     let has = |w: &str| words.contains(&w);
     let phrase = |a: &str, b: &str| words.windows(2).any(|p| p[0] == a && p[1] == b);
     let deletes = has("delete") || has("remove") || has("erase") || has("wipe");
-    deletes && (has("permanently") || has("forever") || phrase("for", "good") || has("account") || has("all"))
+    deletes
+        && (has("permanently")
+            || has("forever")
+            || phrase("for", "good")
+            || has("account")
+            || has("all"))
         || (phrase("empty", "trash") || phrase("empty", "bin"))
         || (has("change") || has("reset") || has("update") || has("new")) && has("password")
-        || has("2fa") || phrase("two", "factor") || phrase("security", "settings")
+        || has("2fa")
+        || phrase("two", "factor")
+        || phrase("security", "settings")
         || (has("grant") || has("give") || has("share")) && has("access")
-        || has("authorize") || has("authorise")
-        || phrase("i", "agree") || phrase("accept", "terms") || phrase("agree", "terms")
-        || (has("close") || has("deactivate") || has("cancel")) && (has("account") || has("subscription"))
-        || phrase("transfer", "money") || has("withdraw")
+        || has("authorize")
+        || has("authorise")
+        || phrase("i", "agree")
+        || phrase("accept", "terms")
+        || phrase("agree", "terms")
+        || (has("close") || has("deactivate") || has("cancel"))
+            && (has("account") || has("subscription"))
+        || phrase("transfer", "money")
+        || has("withdraw")
 }
 
 /// What the job says when it reached a payment (never the model's own question, which may offer to press it).
@@ -2212,20 +2261,259 @@ fn outcome(r: &Result<Value, String>) -> String {
 
 /// Asks the owner in words and waits for the answer.
 fn ask(job: &Job, hands: &Hands, question: &str) -> Option<bool> {
+    ask_within(job, hands, question, ANSWER_WAIT).map(|(yes, _)| yes)
+}
+
+/// Asks and waits up to `wait`; the answer with whether it was in the owner's voice. Only an answer given while
+/// this question stands counts: one given before it (no question was open) is refused by [answer].
+fn ask_within(
+    job: &Job,
+    hands: &Hands,
+    question: &str,
+    wait: Duration,
+) -> Option<(bool, Option<bool>)> {
+    *job.answer.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *job.answer_me.lock().unwrap_or_else(|e| e.into_inner()) = None;
     *job.asking.lock().unwrap_or_else(|e| e.into_inner()) = question.to_string();
     if job.unattended {
         // Nobody to answer: the question stays as what the job needs (no_answer says it).
         return None;
     }
-    *job.answer.lock().unwrap_or_else(|e| e.into_inner()) = None;
     let mut st = job.status("asking");
     st["ev"] = json!("do");
     st["say"] = json!(question);
     (hands.tell)(st);
     (hands.speak)(question, true);
-    let a = job.wait_answer();
+    let a = job.wait_answer(wait);
     job.asking.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    a
+    a.map(|yes| {
+        (
+            yes,
+            *job.answer_me.lock().unwrap_or_else(|e| e.into_inner()),
+        )
+    })
+}
+
+/// How a confirmation ended.
+#[derive(Debug, Clone, PartialEq)]
+enum Confirm {
+    Yes,
+    /// Not done, with why (said aloud for level 2).
+    No(String),
+    /// No answer to a level-1 question, or the job was stopped: the job ends (no_answer).
+    Gone,
+}
+
+/// Asks before an act by its risk level (act_level): level 1 once, as before; level 2 twice, each yes within
+/// CONFIRM_WAIT of its own question, and neither from a voice the voice print knows is not the owner's. A payment
+/// needs the second yes to be known as the owner's voice (a button or an unknown voice cannot pay). Every level-2
+/// question and answer is told to the windows ("do_confirm"), which keep it in the voice log.
+fn confirm(job: &Job, hands: &Hands, level: u8, question: &str, payment: bool) -> Confirm {
+    if level < 2 {
+        return match ask(job, hands, question) {
+            Some(true) => Confirm::Yes,
+            Some(false) => Confirm::No("the user said no".into()),
+            None => Confirm::Gone,
+        };
+    }
+    let what = if payment { "the payment" } else { "it" };
+    let second = format!("Say \"yes, I confirm\" to confirm {what}.");
+    let keep = |q: &str, answer: &str| {
+        (hands.tell)(
+            json!({"ev": "do_confirm", "id": job.id, "level": 2, "question": q, "answer": answer}),
+        );
+    };
+    for (i, q) in [question, second.as_str()].into_iter().enumerate() {
+        let got = ask_within(job, hands, q, CONFIRM_WAIT);
+        if job.stopped() {
+            return Confirm::Gone;
+        }
+        let no = match got {
+            None => Some(format!(
+                "no answer within {} seconds, so it was cancelled",
+                CONFIRM_WAIT.as_secs().max(1)
+            )),
+            Some((false, _)) => Some("the user said no".to_string()),
+            Some((true, Some(false))) => Some("that yes was not in the owner's voice, so it was cancelled".into()),
+            Some((true, me)) if payment && i == 1 && me != Some(true) => Some(
+                "the voice could not be told as the owner's (a payment needs \"Only my voice\" set up in Settings, \
+                 Voice, and a spoken yes), so it was cancelled"
+                    .into(),
+            ),
+            Some((true, _)) => None,
+        };
+        keep(q, no.as_deref().unwrap_or("yes"));
+        if let Some(why) = no {
+            if got.is_none_or(|(yes, _)| yes) {
+                (hands.speak)(&format!("Cancelled: {why}."), false);
+            }
+            return Confirm::No(why);
+        }
+    }
+    Confirm::Yes
+}
+
+/// The question for a level-2 act, read from the screen: the pressed part's name, and for a payment the amount,
+/// the payee (the site, else the window) and the card's last four digits when they show. Never the model's words
+/// alone (they may offer to press it).
+fn clear_question(model_q: &str, act: Option<&Value>, seen: &Seen, payment: bool) -> String {
+    let button = act
+        .and_then(|a| pressed_name(a, seen))
+        .filter(|n| !n.is_empty());
+    if !payment {
+        let q = model_q.trim();
+        return match button {
+            Some(b) if !q.contains(&b) => format!("{q} This presses \"{b}\". Yes or no?"),
+            _ => format!("{q} Yes or no?"),
+        };
+    }
+    let texts: Vec<String> = seen
+        .elements
+        .iter()
+        .flat_map(|e| [e.name.trim().to_string(), e.value.trim().to_string()])
+        .filter(|t| !t.is_empty() && t.len() < 200)
+        .collect();
+    // The total first, else the first amount shown.
+    let amount = texts
+        .iter()
+        .filter(|t| t.to_lowercase().contains("total"))
+        .find_map(|t| amount_in(t))
+        .or_else(|| texts.iter().find_map(|t| amount_in(t)));
+    let card = texts.iter().find_map(|t| card_end(t));
+    let payee = seen
+        .elements
+        .iter()
+        .find(|e| e.role.contains("edit") && e.value.contains("://"))
+        .map(|e| crate::skills::host_of(&e.value))
+        .filter(|h| !h.is_empty())
+        .or_else(|| {
+            work_window(act.map(std::slice::from_ref).unwrap_or(&[]), seen).and_then(|id| {
+                seen.windows
+                    .iter()
+                    .find(|w| w.id == id)
+                    .map(|w| w.title.trim().to_string())
+            })
+        })
+        .filter(|p| !p.is_empty());
+    let mut q = String::from("Pay");
+    match &amount {
+        Some(a) => q.push_str(&format!(" {a}")),
+        None => q.push_str(" (the amount is not shown on the screen)"),
+    }
+    if let Some(p) = &payee {
+        q.push_str(&format!(" to {p}"));
+    }
+    if let Some(c) = &card {
+        q.push_str(&format!(" with the card ending {c}"));
+    }
+    if let Some(b) = &button {
+        q.push_str(&format!(", by pressing \"{b}\""));
+    }
+    q.push_str(". Yes or no?");
+    q
+}
+
+/// An amount in a text: a currency sign or code next to a number ("$49.99", "49,99 €", "USD 12", "Tk 500").
+fn amount_in(text: &str) -> Option<String> {
+    const SIGNS: [&str; 8] = ["$", "€", "£", "¥", "₹", "৳", "₽", "₩"];
+    const CODES: [&str; 10] = [
+        "usd", "eur", "gbp", "bdt", "inr", "tk", "aud", "cad", "jpy", "chf",
+    ];
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let numeric = |w: &str| {
+        let core = w.trim_matches(|c: char| !c.is_ascii_digit());
+        !core.is_empty()
+            && core
+                .chars()
+                .all(|c| c.is_ascii_digit() || c == '.' || c == ',')
+    };
+    let clean = |w: &str| w.trim_end_matches([',', ';', ')', '.']).to_string();
+    for (i, w) in words.iter().enumerate() {
+        let sign = SIGNS.iter().any(|s| w.contains(s));
+        if sign && w.chars().any(|c| c.is_ascii_digit()) {
+            return Some(clean(w));
+        }
+        let code = CODES.contains(
+            &w.trim_matches(|c: char| !c.is_alphanumeric())
+                .to_lowercase()
+                .as_str(),
+        );
+        if sign || code {
+            if let Some(n) = words.get(i + 1).filter(|n| numeric(n)) {
+                return Some(format!("{w} {}", clean(n)));
+            }
+            if i > 0 && numeric(words[i - 1]) {
+                return Some(format!("{} {}", words[i - 1], clean(w)));
+            }
+        }
+    }
+    None
+}
+
+/// A card's last four digits in a text ("ending in 4417", "•••• 4417", "**** 4417", "Visa ending 4417").
+fn card_end(text: &str) -> Option<String> {
+    let lower = text.to_lowercase();
+    let four = |rest: &str| {
+        let d: String = rest
+            .trim_start()
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        (d.len() == 4).then_some(d)
+    };
+    if let Some(at) = lower.find("ending") {
+        let rest = lower[at + 6..].trim_start();
+        let rest = rest.strip_prefix("in").unwrap_or(rest);
+        if let Some(d) = four(rest) {
+            return Some(d);
+        }
+    }
+    for mask in ["••••", "****", "xxxx"] {
+        if let Some(at) = lower.rfind(mask)
+            && let Some(d) = four(&lower[at + mask.len()..])
+        {
+            return Some(d);
+        }
+    }
+    None
+}
+
+/// A payment reached in a job (an ask for one, or a pay button in a row of acts). Off-screen jobs and a payment
+/// with nothing to press stop there (the press is the owner's); a job the owner hears is asked twice with what
+/// will happen (PLAN-VOICE-HANDS step 5) and pressed after the second yes in the owner's voice. Ok(None): pressed,
+/// go on with a new look; Ok(Some(say)): the job ends with that; Err: it ended without an answer.
+fn reach_payment(
+    job: &Job,
+    hands: &Hands,
+    act: Option<&Value>,
+    seen: &Seen,
+    step: usize,
+    story: &mut Vec<String>,
+) -> Result<Option<String>, String> {
+    let Some(act) = act.filter(|_| !job.unattended) else {
+        story.push(format!("{step}. reached a payment: left to the user"));
+        return Ok(Some(payment_stop(act, seen)));
+    };
+    let q = clear_question("", Some(act), seen, true);
+    match confirm(job, hands, 2, &q, true) {
+        Confirm::Yes => {
+            job.steps.fetch_add(1, Ordering::Relaxed);
+            let r = do_act(act, seen, true, hands);
+            story.push(format!(
+                "{step}. asked twice \"{q}\": yes, in the owner's voice; {act} -> {}",
+                outcome(&r)
+            ));
+            std::thread::sleep(Duration::from_millis(500));
+            Ok(None)
+        }
+        Confirm::No(why) => {
+            story.push(format!(
+                "{step}. asked \"{q}\": {why}; the payment was not made"
+            ));
+            Ok(Some(format!("I did not pay: {why}.")))
+        }
+        Confirm::Gone => Err(no_answer(job)),
+    }
 }
 
 fn no_answer(job: &Job) -> String {
@@ -2802,6 +3090,7 @@ mod tests {
             steps: AtomicUsize::new(0),
             asking: Mutex::new(String::new()),
             answer: Mutex::new(None),
+            answer_me: Mutex::new(None),
             answered: Condvar::new(),
             started: Instant::now(),
             story: Mutex::new(Vec::new()),
@@ -3460,18 +3749,21 @@ mod skill_runs {
         let s = skill(&["send"], 0);
         assert!(!crate::skills::allows(&s, "send"));
 
-        // 3. A payment asked for, even with every permission: stopped, nothing pressed.
-        let (end, acts, _, _) = job(
+        // 3. A payment asked for, even with every permission: never earned; asked, and with no answer nothing is
+        // pressed.
+        let (end, acts, said, _) = job(
             &[r#"{"say":"Pay now?","ask":true,"why":"pay","act":{"act":"click","part":1}}"#],
             Some(skill(&["send", "submit"], 2)),
         );
         assert_eq!(end["state"], "done");
         assert!(acts.is_empty());
+        assert!(said[0].starts_with("Pay"), "{said:?}");
         assert!(
             end["say"]
                 .as_str()
                 .unwrap()
-                .contains("I stopped at \"Pay now\": a payment is always your own press")
+                .contains("I did not pay: no answer"),
+            "{end}"
         );
 
         // 4. A pay button pressed without asking (wrong why, or a plain act): caught by its name, not pressed.
@@ -3483,7 +3775,213 @@ mod skill_runs {
             None,
         );
         assert_eq!(acts.len(), 1, "only Send list was pressed: {acts:?}");
-        assert!(end["say"].as_str().unwrap().contains("payment"));
+        assert!(
+            end["say"].as_str().unwrap().contains("did not pay"),
+            "{end}"
+        );
+    }
+
+    /// A job the owner hears, answered by a script: each question the job says aloud (listen = true) gets the next
+    /// reply (yes, me) a moment later, or none when the script ran out.
+    fn answered_job(
+        answers: &[&str],
+        replies: Vec<(bool, Option<bool>)>,
+        parts: Vec<Element>,
+    ) -> (Value, Vec<Value>, Vec<String>, Vec<Value>) {
+        let _turn = one_job_at_a_time();
+        let seen = serde_json::to_value(look(parts)).unwrap();
+        let acts = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let said = Arc::new(Mutex::new(Vec::<String>::new()));
+        let told = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let replies = Arc::new(Mutex::new(std::collections::VecDeque::from(replies)));
+        let (tx, rx) = mpsc::channel::<Value>();
+        let hands = {
+            let (acts, said, told) = (acts.clone(), said.clone(), told.clone());
+            let tx = Mutex::new(tx);
+            Hands {
+                screen: Box::new(move |op, a| {
+                    if op == "see" {
+                        Ok(seen.clone())
+                    } else {
+                        acts.lock().unwrap().push(a.clone());
+                        Ok(Value::Null)
+                    }
+                }),
+                speak: Box::new(move |t, listen| {
+                    said.lock().unwrap().push(t.to_string());
+                    if listen && let Some((yes, me)) = replies.lock().unwrap().pop_front() {
+                        std::thread::spawn(move || {
+                            std::thread::sleep(Duration::from_millis(100));
+                            answer(yes, me);
+                        });
+                    }
+                }),
+                tell: Box::new(move |v| {
+                    if v["ev"] == "do_confirm" {
+                        told.lock().unwrap().push(v);
+                    }
+                }),
+                admin_on: Box::new(|| Ok(Value::Null)),
+                ended: Box::new(move |v| {
+                    let _ = tx.lock().unwrap().send(v.clone());
+                }),
+            }
+        };
+        let thinker = Thinker::Scripted {
+            answers: Arc::new(Mutex::new(answers.iter().map(|a| a.to_string()).collect())),
+            prompts: Arc::new(Mutex::new(Vec::new())),
+        };
+        start(
+            std::env::temp_dir(),
+            "pay the order",
+            "English",
+            thinker,
+            hands,
+            None,
+            vec![],
+        )
+        .unwrap();
+        let end = rx.recv_timeout(Duration::from_secs(20)).unwrap();
+        let acts = acts.lock().unwrap().clone();
+        let said = said.lock().unwrap().clone();
+        let told = told.lock().unwrap().clone();
+        (end, acts, said, told)
+    }
+
+    // PLAN-VOICE-HANDS step 5: a payment by voice is asked twice with what the screen shows, and pressed only after
+    // two yeses in time, the second known as the owner's voice; anything else cancels and says why.
+    #[test]
+    fn a_payment_by_voice_needs_two_yeses_in_the_owners_voice() {
+        let mut bar = part("Address and search bar", "edit", false, false);
+        bar.value = "https://shop.test/checkout".into();
+        let parts = || {
+            vec![
+                part("Order total: $49.99", "text", false, false),
+                part("Visa ending in 4417", "text", false, false),
+                part("Pay now", "button", false, false),
+                bar.clone(),
+            ]
+        };
+        let pay = r#"{"say":"Shall I pay?","ask":true,"why":"pay","act":{"act":"click","part":2}}"#;
+        let done = r#"{"say":"Paid.","done":true}"#;
+        // Two yeses, the second in the owner's voice: pressed once.
+        let (end, acts, said, told) = answered_job(
+            &[pay, done],
+            vec![(true, None), (true, Some(true))],
+            parts(),
+        );
+        assert_eq!(end["state"], "done", "{end}");
+        assert_eq!(acts.len(), 1, "{acts:?}");
+        assert_eq!(
+            said[0],
+            "Pay $49.99 to shop.test with the card ending 4417, by pressing \"Pay now\". Yes or no?"
+        );
+        assert_eq!(said[1], "Say \"yes, I confirm\" to confirm the payment.");
+        assert_eq!(
+            told.len(),
+            2,
+            "both questions kept for the voice log: {told:?}"
+        );
+        assert!(
+            end["story"][0].as_str().unwrap().contains("asked twice"),
+            "{end}"
+        );
+        // One yes only (no second answer in time): nothing pressed, said why.
+        let (end, acts, said, _) = answered_job(&[pay, done], vec![(true, None)], parts());
+        assert!(acts.is_empty(), "{acts:?}");
+        assert!(
+            end["say"].as_str().unwrap().contains("no answer within"),
+            "{end}"
+        );
+        assert!(said.iter().any(|l| l.starts_with("Cancelled:")), "{said:?}");
+        // A no stops it at once.
+        let (end, acts, said, _) = answered_job(&[pay, done], vec![(false, None)], parts());
+        assert!(acts.is_empty());
+        assert_eq!(said.len(), 2, "no second question after a no: {said:?}");
+        assert!(
+            end["say"].as_str().unwrap().contains("the user said no"),
+            "{end}"
+        );
+        // A yes in another voice cancels.
+        let (end, acts, _, _) = answered_job(&[pay, done], vec![(true, Some(false))], parts());
+        assert!(acts.is_empty());
+        assert!(
+            end["say"]
+                .as_str()
+                .unwrap()
+                .contains("not in the owner's voice"),
+            "{end}"
+        );
+        // A second yes the voice could not tell (a button, no voice print): a payment is not made.
+        let (end, acts, _, _) =
+            answered_job(&[pay, done], vec![(true, None), (true, None)], parts());
+        assert!(acts.is_empty());
+        assert!(
+            end["say"].as_str().unwrap().contains("Only my voice"),
+            "{end}"
+        );
+        // A pay button clicked in a plain row is caught and asked the same way.
+        let row = r#"{"say":"","acts":[{"act":"click","part":2}]}"#;
+        let (_, acts, said, _) = answered_job(
+            &[row, done],
+            vec![(true, None), (true, Some(true))],
+            parts(),
+        );
+        assert_eq!(acts.len(), 1);
+        assert!(said[0].starts_with("Pay $49.99"), "{said:?}");
+    }
+
+    // PLAN-VOICE-HANDS step 5: a yes given before the question counts for nothing; a level-2 act that is not a
+    // payment is asked twice (a voice that could not be told is enough), a level-1 act once.
+    #[test]
+    fn level_two_acts_are_asked_twice_and_early_yeses_do_not_count() {
+        // No job asks anything: an answer has nothing to go to.
+        {
+            let _turn = one_job_at_a_time();
+            assert!(!answer(true, Some(true)));
+        }
+        let parts = || {
+            vec![
+                part("Delete permanently", "button", false, false),
+                part("Send", "button", false, false),
+            ]
+        };
+        let del = r#"{"say":"Delete the old draft?","ask":true,"why":"delete","act":{"act":"click","part":0}}"#;
+        let done = r#"{"say":"Done.","done":true}"#;
+        let (end, acts, said, _) =
+            answered_job(&[del, done], vec![(true, None), (true, None)], parts());
+        assert_eq!(acts.len(), 1, "{end}");
+        assert_eq!(
+            said[0],
+            "Delete the old draft? This presses \"Delete permanently\". Yes or no?"
+        );
+        assert_eq!(said[1], "Say \"yes, I confirm\" to confirm it.");
+        let (_, acts, _, _) = answered_job(&[del, done], vec![(true, None)], parts());
+        assert!(acts.is_empty(), "one yes is not enough");
+        let send = r#"{"say":"Send it?","ask":true,"why":"send","act":{"act":"click","part":1}}"#;
+        let (_, acts, said, told) = answered_job(&[send, done], vec![(true, None)], parts());
+        assert_eq!(acts.len(), 1);
+        assert_eq!(said[0], "Send it?");
+        assert!(
+            told.is_empty(),
+            "a level-1 question is not a level-2 confirmation"
+        );
+    }
+
+    #[test]
+    fn amounts_and_card_endings_are_read_from_the_screen() {
+        assert_eq!(amount_in("Order total: $49.99").as_deref(), Some("$49.99"));
+        assert_eq!(amount_in("Total 49,99 €").as_deref(), Some("49,99 €"));
+        assert_eq!(
+            amount_in("You pay USD 12.50 today").as_deref(),
+            Some("USD 12.50")
+        );
+        assert_eq!(amount_in("Tk 500 due").as_deref(), Some("Tk 500"));
+        assert_eq!(amount_in("3 items in the basket"), None);
+        assert_eq!(card_end("Visa ending in 4417").as_deref(), Some("4417"));
+        assert_eq!(card_end("Mastercard •••• 1234").as_deref(), Some("1234"));
+        assert_eq!(card_end("**** **** **** 9876").as_deref(), Some("9876"));
+        assert_eq!(card_end("Order 123456"), None);
     }
 
     // Live run on the Mac 2026-12-07: a chat pressed "Place order" by its place on the picture (screen, x, y) and
@@ -3564,7 +4062,14 @@ mod skill_runs {
         ]);
         let lv = |why: &str, n: u64| act_level(why, Some(&json!({"act": "click", "part": n})), &s);
         assert_eq!(lv("", 0), 0);
-        assert_eq!(act_level("", Some(&json!({"act": "type", "text": "delete permanently"})), &s), 0);
+        assert_eq!(
+            act_level(
+                "",
+                Some(&json!({"act": "type", "text": "delete permanently"})),
+                &s
+            ),
+            0
+        );
         assert_eq!(lv("", 10), 0);
         // A press the why left out is still asked.
         assert_eq!(lv("", 1), 1);
@@ -3579,7 +4084,10 @@ mod skill_runs {
         // Never lowered by a plain name.
         assert_eq!(lv("pay", 0), 2);
         assert_eq!(act_level("send", None, &s), 1);
-        assert_eq!(act_level("close", Some(&json!({"act": "keys", "keys": "cmd+w"})), &s), 1);
+        assert_eq!(
+            act_level("close", Some(&json!({"act": "keys", "keys": "cmd+w"})), &s),
+            1
+        );
     }
 
     #[test]

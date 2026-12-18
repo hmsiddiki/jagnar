@@ -451,6 +451,9 @@ pub fn run(opts: Options) -> Result<(), String> {
     // Only listening: the voice prints' model is not fetched, so it is never tried.
     let mut prints_failed = s.listen_only;
     let mut talk_buf: Vec<f32> = Vec::new();
+    // The user's speech in the talk being heard (at most 20 s), so the heard talk says whether it was their voice
+    // (Jagnar's voice hands: a payment's yes counts only in the user's own voice).
+    let mut talk_audio: Vec<f32> = Vec::new();
     let mut talk_checked = 0usize;
     let mut talk_over = false;
     let mut talk_pre: VecDeque<f32> = VecDeque::new();
@@ -1194,6 +1197,13 @@ pub fn run(opts: Options) -> Result<(), String> {
                                 *spoke = false;
                             }
                         }
+                        if parts.is_empty() && !pieces.is_empty() {
+                            talk_audio.clear();
+                        }
+                        for p in &pieces {
+                            let room = (RATE as usize * 20).saturating_sub(talk_audio.len());
+                            talk_audio.extend_from_slice(&p[..p.len().min(room)]);
+                        }
                         // M2: each finished piece's mood, while the pause before the answer runs (the model loads on
                         // its own thread; a piece before it is ready simply has none).
                         if s.hear_mood {
@@ -1239,8 +1249,11 @@ pub fn run(opts: Options) -> Result<(), String> {
                             other_voice = false;
                             let mood = crate::mood::talk_mood(&talk_moods);
                             talk_moods.clear();
+                            // Whether it was the user's voice: only when their print is ready and the talk is long
+                            // enough to tell.
+                            let me = prints.as_ref().and_then(|p| p.is_me(&talk_audio));
                             emit(
-                                json!({"ev": "heard", "text": parts.join(" "), "lang": lang.clone(), "turn": turn, "mood": mood}),
+                                json!({"ev": "heard", "text": parts.join(" "), "lang": lang.clone(), "turn": turn, "mood": mood, "me": me}),
                             );
                             heard_parts = (parts.clone(), lang.clone());
                             more_since = None;

@@ -327,6 +327,8 @@ class Voice {
   heard = $state("");
   /** M2: the mood the voice heard in the last talk ("" when none or unsure). */
   heardMood = "";
+  /** Whether the last talk was in the user's own voice (voice print), or null when the voice could not tell. */
+  heardMe: boolean | null = null;
   /** A microphone + speaker pair never checked is in use: the voice check is offered (docs/PLAN-VOICE-CHECK.md). */
   checkOffer = $state<{ mic: string; speaker: string } | null>(null);
   /** The live watch: something it fixed by itself, or something to ask about (the microphone set too loud). */
@@ -400,6 +402,8 @@ class Voice {
         this.heard = String(e.text ?? "");
         // M2: how the voice sounded in this talk (a word, or nothing when the helper was not sure).
         this.heardMood = typeof e.mood === "string" ? e.mood : "";
+        // Voice hands step 5: a level-2 yes counts only in the user's own voice.
+        this.heardMe = typeof e.me === "boolean" ? e.me : null;
         this.level = 0;
         if (typeof e.turn === "number") this.turn = e.turn;
         break;
@@ -453,6 +457,10 @@ class Voice {
           void this.speak(e.say, false).catch(() => {});
         break;
       }
+      case "do_confirm":
+        // Voice hands step 5: every level-2 question and its answer go into the voice log.
+        this.logTurn(this.heard, "confirm", `asked: ${String(e.question ?? "")} answer: ${String(e.answer ?? "")}`);
+        break;
       case "do": {
         // V3: a job on the screen told a step; a question waits for the user's yes or no in words.
         const job = e as unknown as ScreenJob;
@@ -739,7 +747,10 @@ class Voice {
 
   /** V3: the user's yes or no to the job's question. */
   answerScreen(yes: boolean): Promise<{ taken: boolean }> {
-    return callThisPc<{ taken: boolean }>("voice_do_answer", { yes });
+    return callThisPc<{ taken: boolean }>(
+      "voice_do_answer",
+      this.heardMe === null ? { yes } : { yes, me: this.heardMe },
+    );
   }
 
   /** V3: stops the job on the screen (the user said stop). */

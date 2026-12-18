@@ -2521,7 +2521,7 @@ impl Master {
                 self.screen_job(&s(args, "goal"), &s(args, "language"), thinker, skill, Box::new(|_| {}))
             }
             "voice_do_stop" => Ok(json!({"stopped": crate::screen_loop::stop()})),
-            "voice_do_answer" => Ok(json!({"taken": crate::screen_loop::answer(b(args, "yes"))})),
+            "voice_do_answer" => Ok(json!({"taken": crate::screen_loop::answer(b(args, "yes"), args["me"].as_bool())})),
             "voice_do_status" => Ok(crate::screen_loop::status()),
             "voice_do_last" => Ok(crate::screen_loop::last()),
             // PLAN-COMPRESS step 1: what the compression proxy's requests cost, summed over a time range (seconds; `to`
