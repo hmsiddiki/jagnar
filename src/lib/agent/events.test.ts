@@ -744,3 +744,48 @@ describe("reduceAll builds in place (PLAN-LIVE-VIEW step 3)", () => {
     expect(reduceAll(lines, [], 5)).toEqual(lines.reduce<Item[]>((items, line, i) => reduce(items, line, 5 + i), []));
   });
 });
+
+describe("an agent process that ended", () => {
+  const ask = JSON.stringify({
+    type: "control_request",
+    request_id: "q1",
+    request: {
+      subtype: "can_use_tool",
+      tool_name: "AskUserQuestion",
+      input: { questions: [{ question: "Which port?", options: [] }] },
+    },
+  });
+  const exit = JSON.stringify({
+    type: "jagnar_exit",
+    at: 1,
+    code: 3,
+    reason: "self",
+    stderr: ["starting", "exit cause: out of memory"],
+  });
+
+  it("shows one quiet line with its last error lines behind a toggle", () => {
+    const items = reduceAll([exit]);
+    expect(items).toHaveLength(1);
+    const n = items[0] as Extract<Item, { kind: "notice" }>;
+    expect(n.kind).toBe("notice");
+    expect(n.text).toBe("Agent ended (code 3, by itself)");
+    expect(n.note).toBe("starting\nexit cause: out of memory");
+    const closed = reduceAll([JSON.stringify({ type: "jagnar_exit", code: null, reason: "idle_close", stderr: [] })]);
+    expect((closed[0] as Extract<Item, { kind: "notice" }>).text).toBe("Agent ended (no code, closed while idle)");
+    expect((closed[0] as Extract<Item, { kind: "notice" }>).note).toBeUndefined();
+  });
+
+  it("keeps an open question card, marked that its agent ended, until it is answered", () => {
+    const card = (lines: string[]) =>
+      reduceAll(lines).find((x) => x.kind === "approval") as Extract<Item, { kind: "approval" }>;
+    expect(card([ask]).ended).toBeUndefined();
+    expect(card([ask, exit])).toMatchObject({ state: "pending", ended: true });
+    const answered = JSON.stringify({
+      type: "jagnar_permission",
+      request_id: "q1",
+      allow: true,
+      answers: { "Which port?": "8080" },
+    });
+    expect(card([ask, exit, answered])).toMatchObject({ state: "allowed", answers: { "Which port?": "8080" } });
+  });
+});

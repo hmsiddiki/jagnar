@@ -2038,6 +2038,7 @@ With the agent now: a message it has cannot be taken back.`}
       questions={item.questions}
       status={item.state}
       answers={item.answers}
+      ended={item.ended}
       onanswer={(answers) => agent.answer(item.id, answers)}
       onskip={() => agent.respond(item.id, false)}
     />
@@ -2130,7 +2131,7 @@ With the agent now: a message it has cannot be taken back.`}
     {/if}
   {:else if item.kind === "notice" && item.note}
     <details class="handover-line">
-      <summary>{item.text} · <span class="link">the note</span></summary>
+      <summary>{item.text} · <span class="link">{item.noteLabel ?? "the note"}</span></summary>
       <pre class="handover-note">{item.note}</pre>
     </details>
   {:else if item.kind === "notice" && item.waitUntil !== undefined}

@@ -8,12 +8,15 @@
     questions,
     status,
     answers = {},
+    ended = false,
     onanswer,
     onskip,
   }: {
     questions: Question[];
     status: "pending" | "allowed" | "refused" | "stopped";
     answers?: Record<string, string>;
+    /** Its agent ended before it was answered: answering starts the agent again. */
+    ended?: boolean;
     onanswer: (answers: Record<string, string>) => void;
     onskip: () => void;
   } = $props();
@@ -57,6 +60,9 @@
     <MessageCircleQuestion size={15} />
     <strong>{questions.length === 1 ? "A question for you" : `${questions.length} questions for you`}</strong>
   </div>
+  {#if ended && status === "pending"}
+    <p class="ended">The agent ended — answering starts it again.</p>
+  {/if}
   {#each questions as q, i (q.question)}
     <div class="q">
       {#if q.header}<span class="chip">{q.header}</span>{/if}
@@ -108,6 +114,12 @@
 </div>
 
 <style>
+  .ended {
+    margin: var(--qx-space-1) 0 0;
+    color: var(--qx-text-secondary);
+    font-size: 0.85em;
+  }
+
   .card {
     padding: var(--qx-space-3);
     border: 1px solid color-mix(in srgb, var(--qx-status-waiting) 45%, var(--qx-border));
@@ -250,7 +262,7 @@
 
   .decision {
     margin-top: var(--qx-space-2);
-    color: var(--qx-text-muted);
+    color: var(--qx-text-secondary);
     font-size: 12px;
   }
 </style>

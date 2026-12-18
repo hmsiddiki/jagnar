@@ -17,6 +17,13 @@ export interface ShownImage {
   src?: string;
 }
 
+/** How an agent's process ended, in words (its `jagnar_exit` note). */
+const EXIT_REASONS: Record<string, string> = {
+  stopped: "stopped",
+  idle_close: "closed while idle",
+  self: "by itself",
+};
+
 /** One question of an agent's question card (its AskUserQuestion tool). */
 export interface Question {
   question: string;
@@ -103,6 +110,8 @@ export type Item = (
       questions?: Question[];
       /** What the user answered, per question text. */
       answers?: Record<string, string>;
+      /** A question card whose agent ended before it was answered: answering starts the agent again. */
+      ended?: boolean;
     }
   /** The model's thinking, shown folded. */
   | { kind: "thinking"; id: string; text: string; live?: boolean }
@@ -126,6 +135,8 @@ export type Item = (
       tone: "info" | "error";
       model?: string;
       note?: string;
+      /** What the toggle for `note` is called (default "the note"). */
+      noteLabel?: string;
       /** A usage limit's wait: when the chat goes on by itself (ms); gone once the wait is over. */
       waitUntil?: number;
     }
@@ -441,6 +452,23 @@ function reduceLine(items: Item[], line: string, seq: number, inPlace = false): 
       id: `int${seq}`,
       text: "Stopped the command in hand; the agent reads your message next.",
       tone: "info",
+    });
+  } else if (type === "jagnar_exit") {
+    // The agent's process ended (PLAN-CHAT-EXIT step 1): one quiet line, its last error lines behind a toggle. A
+    // question card still open stays, marked that answering starts the agent again.
+    for (let i = 0; i < out.length; i++) {
+      const x = out[i];
+      if (x.kind === "approval" && x.state === "pending" && x.questions?.length) out[i] = { ...x, ended: true };
+    }
+    const code = typeof msg.code === "number" ? `code ${msg.code}` : "no code";
+    const reason = EXIT_REASONS[str(msg.reason)] ?? (str(msg.reason) || "ended");
+    const stderr = Array.isArray(msg.stderr) ? msg.stderr.map(str).join("\n").trim() : "";
+    out.push({
+      kind: "notice",
+      id: `ex${seq}`,
+      text: `Agent ended (${code}, ${reason})`,
+      tone: "info",
+      ...(stderr ? { note: stderr, noteLabel: "its last messages" } : {}),
     });
   } else if (type === "jagnar_limit_wait") {
     const until = typeof msg.until === "number" ? msg.until : 0;

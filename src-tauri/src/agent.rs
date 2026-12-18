@@ -7,7 +7,7 @@ use crate::store::{Db, now};
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -708,6 +708,11 @@ pub struct Agents {
     background: Arc<Mutex<HashMap<String, usize>>>,
     /// A plan run's read-only sessions: their permission requests are answered at once (`by_reader`).
     readers: Readers,
+    /// Why a session's process is being ended ("stopped", "idle_close"), set before it is killed; its exit note reads
+    /// it (none: it ended by itself).
+    ending: Arc<Mutex<HashMap<String, &'static str>>>,
+    /// Question cards still open, by request id (PLAN-CHAT-EXIT step 2).
+    questions: Arc<Mutex<HashMap<String, crate::agent_exit::OpenQuestion>>>,
 }
 
 /// Called with a session's id and, in the middle of a turn, the model call's line (None: the turn ended).
@@ -2161,6 +2166,106 @@ fn send_line(stdin: &mut ChildStdin, line: &str) -> Result<(), String> {
         .map_err(|_| "The agent is no longer running.".to_string())
 }
 
+/// A permission request waits for the user; a question card is also kept among the open questions (when it waits
+/// long, or its agent ends, the Inbox tells the owner once).
+fn hold_question(
+    pending: &Mutex<HashMap<String, Value>>,
+    questions: &Mutex<HashMap<String, crate::agent_exit::OpenQuestion>>,
+    session_id: &str,
+    rid: &str,
+    request: &Value,
+) {
+    pending
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(rid.to_string(), request.clone());
+    if request["tool_name"] == QUESTION_TOOL {
+        questions.lock().unwrap_or_else(|e| e.into_inner()).insert(
+            rid.to_string(),
+            crate::agent_exit::OpenQuestion {
+                session: session_id.to_string(),
+                text: crate::agent_exit::question_text(&request["input"]),
+                asked: now(),
+                ended: false,
+                told: false,
+            },
+        );
+    }
+}
+
+/// A session's agent process ended: its status is set, a question card still open is kept as ended (answering it
+/// starts the agent again), and a `jagnar_exit` note is stored with the time, exit code, how it ended and its last
+/// error lines. Answers the exit code and the stored note.
+#[allow(clippy::too_many_arguments)]
+fn finish_process(
+    map: &Mutex<HashMap<String, Running>>,
+    ending: &Mutex<HashMap<String, &'static str>>,
+    questions: &Mutex<HashMap<String, crate::agent_exit::OpenQuestion>>,
+    pending: &Mutex<HashMap<String, Value>>,
+    tail: &Mutex<VecDeque<String>>,
+    db: &Db,
+    session_id: &str,
+    got_result: bool,
+) -> (Option<i32>, String) {
+    let running = map
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(session_id);
+    // Stopped or closed: `stop_for` took the process, and named why, under the same lock.
+    let code = running
+        .and_then(|mut r| r.child.wait().ok())
+        .and_then(|s| s.code());
+    let reason = ending
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(session_id)
+        .unwrap_or("self");
+    let current = get(db, session_id).map(|s| s.status).unwrap_or_default();
+    if current != "stopped" {
+        let failed = !got_result || matches!(code, Some(c) if c != 0);
+        set_status(
+            db,
+            session_id,
+            if failed && current != "idle" {
+                "failed"
+            } else {
+                "ended"
+            },
+        );
+    }
+    let open: Vec<(String, Value)> = pending
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .drain()
+        .filter(|(_, r)| r["tool_name"] == QUESTION_TOOL)
+        .collect();
+    let mut q = questions.lock().unwrap_or_else(|e| e.into_inner());
+    for (rid, request) in open {
+        q.entry(rid)
+            .or_insert_with(|| crate::agent_exit::OpenQuestion {
+                session: session_id.to_string(),
+                text: crate::agent_exit::question_text(&request["input"]),
+                asked: now(),
+                ended: false,
+                told: false,
+            })
+            .ended = true;
+    }
+    drop(q);
+    let stderr: Vec<String> = tail
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .cloned()
+        .collect();
+    let line = append_event(
+        db,
+        session_id,
+        &crate::agent_exit::exit_line(now(), code, reason, &stderr),
+    );
+    (code, line)
+}
+
 impl Agents {
     /// Starts a session, or sends the next message to one that is already running. `channel` None: the events keep
     /// going to whoever listens now (a phone that follows the chat with `watch` and only sends).
@@ -2593,7 +2698,9 @@ impl Agents {
             ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stderr(Stdio::piped())
+            // Why the agent ends lands on its error stream, kept in the chat's exit note.
+            .env(crate::agent_exit::EXIT_CAUSE_ENV, "1");
             if let Some(agent_id) = &session.agent_session_id {
                 cmd.args(["--resume", agent_id]);
             }
@@ -2761,13 +2868,18 @@ impl Agents {
             },
         );
 
-        // Error stream: passed on as it comes.
+        // Error stream: passed on as it comes; its last lines are kept for the exit note.
+        let stderr_tail: Arc<Mutex<VecDeque<String>>> = Arc::default();
+        let (stderr_end, stderr_done) = std::sync::mpsc::channel::<()>();
         {
             let channel = channel.clone();
             let (watchers, id) = (self.watchers.clone(), session.id.clone());
+            let tail = stderr_tail.clone();
             std::thread::spawn(move || {
+                let _end = stderr_end;
                 for line in BufReader::new(stderr).lines().map_while(Result::ok) {
                     if !line.trim().is_empty() {
+                        crate::agent_exit::keep_stderr(&tail, &line);
                         emit(&channel, &watchers, &id, AgentEvent::Error { text: line });
                     }
                 }
@@ -2787,6 +2899,8 @@ impl Agents {
         let job_grants = self.job_grants.clone();
         let turn_end = self.turn_end.clone();
         let background = self.background.clone();
+        let ending = self.ending.clone();
+        let questions = self.questions.clone();
         std::thread::spawn(move || {
             let db = &thread_db;
             // The skill this turn follows (its earned screen acts go ahead without a question); it ends with the turn.
@@ -2931,10 +3045,13 @@ impl Agents {
                             {
                                 ruled = Some(answer);
                             } else {
-                                pending
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner())
-                                    .insert(rid.to_string(), msg["request"].clone());
+                                hold_question(
+                                    &pending,
+                                    &questions,
+                                    &session_id,
+                                    rid,
+                                    &msg["request"],
+                                );
                                 set_status(db, &session_id, "waiting");
                                 changed = true;
                             }
@@ -3050,26 +3167,19 @@ impl Agents {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&session_id);
-            let running = map
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&session_id);
-            let code = running
-                .and_then(|mut r| r.child.wait().ok())
-                .and_then(|s| s.code());
-            let current = get(db, &session_id).map(|s| s.status).unwrap_or_default();
-            if current != "stopped" {
-                let failed = !got_result || matches!(code, Some(c) if c != 0);
-                set_status(
-                    db,
-                    &session_id,
-                    if failed && current != "idle" {
-                        "failed"
-                    } else {
-                        "ended"
-                    },
-                );
-            }
+            // Its last error lines (the exit cause comes last) are read before the note is written.
+            let _ = stderr_done.recv_timeout(Duration::from_secs(2));
+            let (code, exit_note) = finish_process(
+                &map,
+                &ending,
+                &questions,
+                &pending,
+                &stderr_tail,
+                db,
+                &session_id,
+                got_result,
+            );
+            send(AgentEvent::Line { line: exit_note });
             if let Ok(s) = get(db, &session_id) {
                 send(AgentEvent::Session {
                     session: Box::new(s),
@@ -3112,6 +3222,126 @@ impl Agents {
         Ok(())
     }
 
+    /// Whether the session's running agent waits for request `request_id`.
+    fn waits_for(&self, session_id: &str, request_id: &str) -> bool {
+        self.map
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(session_id)
+            .is_some_and(|r| {
+                r.pending
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .contains_key(request_id)
+            })
+    }
+
+    /// `answer`, also for a question card whose agent ended before it was answered: `resume` starts the session's
+    /// agent again (it resumes its session) with a first message that names the question and gives the answers.
+    pub fn answer_or_resume(
+        &self,
+        db: &Db,
+        session_id: &str,
+        request_id: &str,
+        answers: &Value,
+        resume: impl FnOnce(&str) -> Result<Session, String>,
+    ) -> Result<(), String> {
+        if self.waits_for(session_id, request_id) {
+            return self.answer(db, session_id, request_id, answers);
+        }
+        let lines = session_events(db, session_id)?;
+        let Some(request) = crate::agent_exit::ended_question(&lines, request_id) else {
+            return self.answer(db, session_id, request_id, answers);
+        };
+        resume(&crate::agent_exit::answer_after_exit(&request, answers))?;
+        self.questions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(request_id);
+        let note = json!({"type": "jagnar_permission", "request_id": request_id, "allow": true, "answers": answers})
+            .to_string();
+        append_event(db, session_id, &note);
+        tell(&self.watchers, session_id, &AgentEvent::Line { line: note });
+        Ok(())
+    }
+
+    /// "Not now" on a question card whose agent ended: only noted (nothing waits for it). False when it is no such card.
+    fn decline_ended(&self, db: &Db, session_id: &str, request_id: &str) -> bool {
+        if self.waits_for(session_id, request_id)
+            || !session_events(db, session_id)
+                .is_ok_and(|lines| crate::agent_exit::ended_question(&lines, request_id).is_some())
+        {
+            return false;
+        }
+        self.questions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(request_id);
+        let note = json!({"type": "jagnar_permission", "request_id": request_id, "allow": false})
+            .to_string();
+        append_event(db, session_id, &note);
+        tell(&self.watchers, session_id, &AgentEvent::Line { line: note });
+        true
+    }
+
+    /// Question cards to tell the owner about now, each once: unanswered for `QUESTION_TELL_SECS`, or their agent
+    /// ended. Cards answered meanwhile are forgotten.
+    pub fn questions_to_tell(&self, at: i64) -> Vec<crate::agent_exit::WaitingQuestion> {
+        let map = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        let mut q = self.questions.lock().unwrap_or_else(|e| e.into_inner());
+        q.retain(|rid, o| {
+            o.ended
+                || map.get(&o.session).is_some_and(|r| {
+                    r.pending
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .contains_key(rid)
+                })
+        });
+        let mut out = Vec::new();
+        for (rid, o) in q.iter_mut() {
+            if !o.told && (o.ended || at - o.asked >= crate::agent_exit::QUESTION_TELL_SECS) {
+                o.told = true;
+                out.push(crate::agent_exit::WaitingQuestion {
+                    session_id: o.session.clone(),
+                    request_id: rid.clone(),
+                    text: o.text.clone(),
+                    ended: o.ended,
+                });
+            }
+        }
+        out
+    }
+
+    /// Writes `prompt` to session `id`, starting its agent again as it was last started when it is not running.
+    pub fn resume(&self, db: &Db, id: &str, prompt: &str, via: &str) -> Result<Session, String> {
+        let s = get(db, id)?;
+        let project = crate::projects::get(db, &s.project_id)?;
+        let o = self.opts_of(db, id, &s.agent);
+        with_via(via, || {
+            self.start(
+                db,
+                &project,
+                Some(id),
+                prompt,
+                &s.model,
+                &s.mode,
+                o.base_url.as_deref(),
+                o.effort.as_deref(),
+                false,
+                o.index_tools,
+                o.browser_tools,
+                None,
+                &[],
+                &s.agent,
+                o.setup.as_deref(),
+                None,
+                None,
+                None,
+            )
+        })
+    }
+
     /// Answers a permission request. Allowing passes the tool's input back unchanged.
     pub fn respond(
         &self,
@@ -3121,6 +3351,9 @@ impl Agents {
         allow: bool,
         remember: &str,
     ) -> Result<(), String> {
+        if !allow && self.decline_ended(db, session_id, request_id) {
+            return Ok(());
+        }
         let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
         let running = map
             .get_mut(session_id)
@@ -3488,7 +3721,7 @@ impl Agents {
                 && s.status == "idle"
                 && now() - s.updated_at > secs
             {
-                self.stop(&id);
+                self.stop_for(&id, "idle_close");
                 closed += 1;
             }
         }
@@ -3520,12 +3753,24 @@ impl Agents {
     }
 
     pub fn stop(&self, session_id: &str) {
+        self.stop_for(session_id, "stopped");
+    }
+
+    /// Ends the session's process; `reason` goes into its exit note ("stopped", "idle_close").
+    fn stop_for(&self, session_id: &str, reason: &'static str) {
         self.end_job_grant(session_id);
-        let running = self
-            .map
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(session_id);
+        let running = {
+            let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
+            let r = map.remove(session_id);
+            // Named under the map's lock: the process's exit note, which takes it out of the map, reads it.
+            if r.is_some() {
+                self.ending
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(session_id.to_string(), reason);
+            }
+            r
+        };
         if let Some(mut r) = running {
             // The whole tree: a plain kill ends only the agent and leaves its MCP servers running.
             crate::checks::kill_tree(&mut r.child);
@@ -4652,6 +4897,221 @@ mod tests {
         for id in ["new", "busy"] {
             agents.stop(id);
         }
+    }
+
+    /// A process for a session's place in the map: `script` run by the shell (sleep 30 when None).
+    fn process(script: Option<(&str, &str)>) -> (Running, Option<std::process::ChildStderr>) {
+        let mut cmd = match (script, cfg!(windows)) {
+            (Some((_, win)), true) => {
+                let mut c = Command::new("cmd");
+                c.args(["/c", win]);
+                c
+            }
+            (Some((unix, _)), false) => {
+                let mut c = Command::new("sh");
+                c.args(["-c", unix]);
+                c
+            }
+            (None, true) => {
+                let mut c = Command::new("cmd");
+                c.args(["/c", "ping -n 30 127.0.0.1 >NUL"]);
+                c
+            }
+            (None, false) => {
+                let mut c = Command::new("sleep");
+                c.arg("30");
+                c
+            }
+        };
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let stderr = child.stderr.take();
+        (
+            Running {
+                stdin,
+                child,
+                project_id: "p".into(),
+                pending: Arc::default(),
+                channel: Arc::new(Mutex::new(Sink::new(|_: AgentEvent| true))),
+                interrupted: Arc::default(),
+            },
+            stderr,
+        )
+    }
+
+    fn add_session(db: &Db, id: &str, status: &str, at: i64) {
+        let project: String = db
+            .conn()
+            .query_row("SELECT project_id FROM sessions WHERE id = 's1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        db.conn()
+            .execute(
+                "INSERT INTO sessions (id, project_id, title, agent, model, mode, status, created_at, updated_at)
+                 VALUES (?1, ?2, 'T', 'claude-code', 'm', 'default', ?3, ?4, ?4)",
+                rusqlite::params![id, project, status, at],
+            )
+            .unwrap();
+    }
+
+    fn last_line(db: &Db, id: &str) -> Value {
+        serde_json::from_str(session_events(db, id).unwrap().last().unwrap()).unwrap()
+    }
+
+    fn finish(
+        agents: &Agents,
+        db: &Db,
+        id: &str,
+        tail: &Mutex<VecDeque<String>>,
+    ) -> (Option<i32>, String) {
+        let pending = agents
+            .map
+            .lock()
+            .unwrap()
+            .get(id)
+            .map(|r| r.pending.clone())
+            .unwrap_or_default();
+        finish_process(
+            &agents.map,
+            &agents.ending,
+            &agents.questions,
+            &pending,
+            tail,
+            db,
+            id,
+            false,
+        )
+    }
+
+    #[test]
+    fn a_stopped_a_closed_and_a_self_ended_agent_process_each_leave_their_exit() {
+        let (db, _dir) = db_in_folder();
+        add_session(&db, "closed", "idle", now() - IDLE_CLOSE_SECS - 5);
+        add_session(&db, "self", "running", now());
+        let agents = Agents::default();
+        for id in ["s1", "closed"] {
+            let (r, _) = process(None);
+            agents.map.lock().unwrap().insert(id.into(), r);
+        }
+        let (r, stderr) = process(Some((
+            "echo starting >&2; echo 'exit cause: out of memory' >&2; exit 3",
+            "echo starting 1>&2 & echo exit cause: out of memory 1>&2 & exit 3",
+        )));
+        agents.map.lock().unwrap().insert("self".into(), r);
+        let tail = Mutex::new(VecDeque::new());
+        for line in BufReader::new(stderr.unwrap())
+            .lines()
+            .map_while(Result::ok)
+        {
+            crate::agent_exit::keep_stderr(&tail, line.trim());
+        }
+
+        agents.stop("s1");
+        assert_eq!(agents.close_idle(&db, IDLE_CLOSE_SECS), 1);
+        let none = Mutex::new(VecDeque::new());
+        for (id, reason) in [("s1", "stopped"), ("closed", "idle_close")] {
+            let (code, _) = finish(&agents, &db, id, &none);
+            assert_eq!(code, None);
+            let v = last_line(&db, id);
+            assert_eq!(
+                (v["type"].as_str(), v["reason"].as_str()),
+                (Some("jagnar_exit"), Some(reason))
+            );
+            assert!(v["at"].as_i64().unwrap() > 0);
+        }
+
+        let (code, line) = finish(&agents, &db, "self", &tail);
+        assert_eq!(code, Some(3));
+        let v: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(v, last_line(&db, "self"));
+        assert_eq!(
+            (v["reason"].as_str(), v["code"].as_i64()),
+            (Some("self"), Some(3))
+        );
+        assert_eq!(
+            v["stderr"].as_array().unwrap().last().unwrap(),
+            "exit cause: out of memory"
+        );
+        assert_eq!(get(&db, "self").unwrap().status, "failed");
+    }
+
+    #[test]
+    fn an_open_question_outlives_its_agent_and_its_answer_starts_the_agent_again() {
+        let (db, _dir) = db_in_folder();
+        let agents = Agents::default();
+        let request = json!({"subtype": "can_use_tool", "tool_name": QUESTION_TOOL,
+            "input": {"questions": [{"question": "Which port?", "options": []}]}});
+        append_event(
+            &db,
+            "s1",
+            &json!({"type": "control_request", "request_id": "q1", "request": request}).to_string(),
+        );
+        let (r, _) = process(Some(("exit 0", "exit 0")));
+        hold_question(&r.pending, &agents.questions, "s1", "q1", &request);
+        agents.map.lock().unwrap().insert("s1".into(), r);
+        // Waiting, not yet ten minutes: nothing to tell.
+        assert!(agents.questions_to_tell(now()).is_empty());
+        finish(&agents, &db, "s1", &Mutex::new(VecDeque::new()));
+        assert_eq!(last_line(&db, "s1")["type"], "jagnar_exit");
+
+        // Its agent ended: told once.
+        let told = agents.questions_to_tell(now());
+        assert_eq!(told.len(), 1);
+        assert!(told[0].ended && told[0].text == "Which port?" && told[0].session_id == "s1");
+        assert!(agents.questions_to_tell(now()).is_empty());
+        let item = crate::agent_exit::question_item(&told[0], "First");
+        crate::inbox::add_new(&db, &item).unwrap();
+        crate::inbox::add_new(&db, &item).unwrap();
+        let items: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM inbox", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(items, 1);
+
+        // Answering starts the agent again with the question and the answer as its first message.
+        let mut sent = String::new();
+        agents
+            .answer_or_resume(&db, "s1", "q1", &json!({"Which port?": "8080"}), |p| {
+                sent = p.to_string();
+                get(&db, "s1")
+            })
+            .unwrap();
+        assert!(
+            sent.contains("Which port?") && sent.contains("8080"),
+            "{sent}"
+        );
+        let v = last_line(&db, "s1");
+        assert_eq!(
+            (v["type"].as_str(), v["allow"].as_bool()),
+            (Some("jagnar_permission"), Some(true))
+        );
+        assert!(agents.questions.lock().unwrap().is_empty());
+        assert!(
+            agents
+                .answer_or_resume(&db, "s1", "q1", &json!({}), |_| get(&db, "s1"))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_question_waiting_ten_minutes_is_told_once() {
+        let agents = Agents::default();
+        let request =
+            json!({"tool_name": QUESTION_TOOL, "input": {"questions": [{"question": "Go on?"}]}});
+        let (r, _) = process(None);
+        hold_question(&r.pending, &agents.questions, "s1", "q1", &request);
+        agents.map.lock().unwrap().insert("s1".into(), r);
+        let later = now() + crate::agent_exit::QUESTION_TELL_SECS;
+        let told = agents.questions_to_tell(later);
+        assert_eq!(told.len(), 1);
+        assert!(!told[0].ended);
+        assert!(agents.questions_to_tell(later + 60).is_empty());
+        agents.stop("s1");
     }
 
     /// A database in a data folder of its own, with one session "s1" (pictures go to the folder's `attachments`).

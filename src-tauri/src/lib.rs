@@ -4,6 +4,7 @@
 pub mod account;
 pub mod agent;
 pub mod agent_config;
+pub mod agent_exit;
 pub mod agent_tools;
 pub mod as_admin;
 pub mod attachments;

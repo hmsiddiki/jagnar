@@ -202,6 +202,11 @@ fn to<T: serde::Serialize>(r: Result<T, String>) -> Result<Value, String> {
     r.and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string()))
 }
 
+/// A line for master.log, with the time (UTC) in front.
+fn log(text: &str) {
+    eprintln!("{}Z {text}", crate::backups::stamp(crate::backups::now()));
+}
+
 /// Makes the sink for a stream name (terminal output, agent events).
 type Streams<'a> = &'a dyn Fn(&str) -> Sink<Value>;
 
@@ -1582,20 +1587,35 @@ impl Master {
                     )
                 }))
             }
-            // A question card's answers (the agent's question tool), else Approve or Decline.
-            "agent_respond" if args["answers"].is_object() => to(self.agents.answer(
-                db,
-                &s(args, "sessionId"),
-                &s(args, "requestId"),
-                &args["answers"],
-            )),
-            "agent_respond" => to(self.agents.respond(
-                db,
-                &s(args, "sessionId"),
-                &s(args, "requestId"),
-                b(args, "allow"),
-                &s(args, "remember"),
-            )),
+            // A question card's answers (the agent's question tool), else Approve or Decline. A card whose agent
+            // ended starts the agent again with the answer.
+            "agent_respond" if args["answers"].is_object() => {
+                let (id, rid) = (s(args, "sessionId"), s(args, "requestId"));
+                let via = opt(args, "via").unwrap_or_else(|| "window".into());
+                let r = self
+                    .agents
+                    .answer_or_resume(db, &id, &rid, &args["answers"], |prompt| {
+                        self.agents.resume(db, &id, prompt, &via)
+                    });
+                if r.is_ok() {
+                    self.question_answered(&rid);
+                }
+                to(r)
+            }
+            "agent_respond" => {
+                let rid = s(args, "requestId");
+                let r = self.agents.respond(
+                    db,
+                    &s(args, "sessionId"),
+                    &rid,
+                    b(args, "allow"),
+                    &s(args, "remember"),
+                );
+                if r.is_ok() {
+                    self.question_answered(&rid);
+                }
+                to(r)
+            }
             // A chat's screen tool checks the user's Allow for an asked act (send, delete, close ...).
             "screen_approval_take" => Ok(json!(
                 self.agents
@@ -2021,7 +2041,7 @@ impl Master {
                     ) {
                         let hold = m.app_data && m.app_links.reach(&json!({"do": "wait"})) > 0;
                         if let Err(e) = m.update_install(hold) {
-                            eprintln!("The update did not start by itself: {e}");
+                            log(&format!("The update did not start by itself: {e}"));
                         }
                     }
                     drop(m);
@@ -2039,8 +2059,10 @@ impl Master {
                 let Some(m) = me.upgrade() else { return };
                 let closed = m.agents.close_idle(&m.db, crate::agent::IDLE_CLOSE_SECS);
                 if closed > 0 {
-                    eprintln!("Closed {closed} idle agent process(es).");
+                    log(&format!("Closed {closed} idle agent process(es)."));
                 }
+                // PLAN-CHAT-EXIT step 2: a question card waiting ten minutes, or whose agent ended, is told once.
+                m.tell_open_questions();
                 drop(m);
             }
         });
@@ -2055,7 +2077,7 @@ impl Master {
                 let more = match crate::chat_compact::step(&m.db, crate::chat_compact::BATCH) {
                     Ok(more) => more,
                     Err(e) => {
-                        eprintln!("Chat tidy-up stopped: {e}");
+                        log(&format!("Chat tidy-up stopped: {e}"));
                         return;
                     }
                 };
@@ -2075,10 +2097,10 @@ impl Master {
                     && m.agents.count() == 0
                     && m.runs.active().is_empty();
                 match crate::chat_compact::vacuum_if_due(&m.db, quiet) {
-                    Ok(true) => eprintln!("Chat tidy-up: the database was vacuumed."),
+                    Ok(true) => log("Chat tidy-up: the database was vacuumed."),
                     Ok(false) => {}
                     Err(e) => {
-                        eprintln!("Chat tidy-up: the vacuum failed: {e}");
+                        log(&format!("Chat tidy-up: the vacuum failed: {e}"));
                         return;
                     }
                 }
@@ -2822,6 +2844,29 @@ impl Master {
     }
 
     /// O1-D: one Inbox line that this machine was signed out of its Jagnar account by the site.
+    /// PLAN-CHAT-EXIT step 2: chats' question cards waiting ten minutes, or whose agent ended, each become one Inbox
+    /// item (the phone is woken with it).
+    fn tell_open_questions(&self) {
+        for q in self.agents.questions_to_tell(crate::store::now()) {
+            let chat = agent::get(&self.db, &q.session_id)
+                .map(|s| s.title)
+                .unwrap_or_default();
+            let item = crate::agent_exit::question_item(&q, &chat);
+            if let Ok((added, new)) = crate::inbox::add_new(&self.db, &item) {
+                (self.inbox_teller())(&json!({"change": "add", "item": added, "new": new}));
+            }
+        }
+    }
+
+    /// A chat's question card was answered: its Inbox item goes.
+    fn question_answered(&self, request_id: &str) {
+        if crate::inbox::resolve(&self.db, &crate::agent_exit::question_key(request_id))
+            .unwrap_or(false)
+        {
+            (self.inbox_teller())(&json!({"change": "remove", "item": null}));
+        }
+    }
+
     fn tell_signed_out(&self, site: &str) {
         let host = site
             .trim_start_matches("https://")
