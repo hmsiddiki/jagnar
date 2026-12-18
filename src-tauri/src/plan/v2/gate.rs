@@ -42,7 +42,10 @@ pub fn hard_secret(s: &Secret) -> bool {
 /// Gates the judge sees on every failure (scanners, which can be wrong about a step); the red proof only when the same
 /// failure came back after a send-back.
 pub fn every_time(stage: &str) -> bool {
-    matches!(stage, "secrets" | "static" | "whole_project")
+    matches!(
+        stage,
+        "secrets" | "static" | "whole_project" | "earlier_steps"
+    )
 }
 
 /// What tells one gate failure from another (to see it repeat and to keep a cleared ruling): the stage and its sorted
@@ -69,6 +72,7 @@ pub fn name(stage: &str) -> &'static str {
         "secrets" => "the secret scan",
         "static" => "the static checks",
         "whole_project" => "the whole project's tests against the clean start",
+        "earlier_steps" => "the done steps' own checks, run again after this step",
         _ => "a runner check",
     }
 }

@@ -14,6 +14,7 @@ pub mod commands;
 pub mod copysite;
 pub mod db;
 pub mod doctor;
+pub mod earlier;
 pub mod gate;
 pub mod grants;
 pub mod handover;

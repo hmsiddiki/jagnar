@@ -23,8 +23,8 @@ use super::kept::{self, Wait, Waited};
 use super::redproof::Changed;
 use super::runjudge;
 use super::{
-    baseline, blockers, change, claims, doctor, gate, grants, judge, loopguard, redproof, retro,
-    review, startform, static_scan, tools, view, ways,
+    baseline, blockers, change, claims, doctor, earlier, gate, grants, judge, loopguard, redproof,
+    retro, review, startform, static_scan, tools, view, ways,
 };
 use crate::agent::AgentEvent;
 use crate::inbox::NewItem;
@@ -90,7 +90,9 @@ const DEFAULT_FINAL_MODEL: &str = "claude-sonnet-5-5";
 
 /// Whether the end evidence shows a check the runner saw fail.
 pub(super) fn evidence_fails(evidence: &str) -> bool {
-    evidence.contains("worse than at the clean start") || evidence.contains("Done-when checks fail")
+    evidence.contains("worse than at the clean start")
+        || evidence.contains("Done-when checks fail")
+        || evidence.contains(earlier::END_MARK)
 }
 /// The most characters of the run's diff handed to the judge (it reads the files for the rest).
 const END_DIFF_CHARS: usize = 60_000;
@@ -548,6 +550,8 @@ pub struct Runner<'a> {
     /// them cost (added to the attempt).
     not_verified: Vec<String>,
     audit_cost: f64,
+    /// What the plan judge's reads of done steps broken at the run's start cost (no attempt holds them).
+    start_cost: f64,
     /// The last check's review findings that do not hold the step (kept for the report when the step is done).
     review_notes: Vec<String>,
     /// What each step's last review read and found, so a re-review after a fix reads only what changed (11c).
@@ -633,6 +637,7 @@ impl<'a> Runner<'a> {
             open_session: None,
             not_verified: Vec::new(),
             audit_cost: 0.0,
+            start_cost: 0.0,
             review_notes: Vec::new(),
             last_review: std::collections::HashMap::new(),
             verdict_model: None,
@@ -759,6 +764,8 @@ impl<'a> Runner<'a> {
         let (env, page) = self.check_env();
         baseline::clean_start(&self.db, self.plan_id, &self.cfg.run_id, &env)?;
         self.page = page;
+        // Done steps whose own checks fail now are worked again in this run (earlier.rs).
+        self.start_sweep()?;
         self.start_snap = self.snapshot().ok();
         // The plan's index (lanes plan step 3), built from the project as the run finds it.
         if let Err(e) = super::index::build(&self.db, self.plan_id, &self.cfg.root) {
@@ -977,7 +984,7 @@ impl<'a> Runner<'a> {
         }
         self.report.status = status.to_string();
         self.report.message = ended.map(|(_, m)| m).unwrap_or_default();
-        self.report.cost_usd = self.run_cost()? + end_cost;
+        self.report.cost_usd = self.run_cost()? + end_cost + self.start_cost;
         self.report.decisions = decisions(&self.db, self.plan_id, &self.cfg.run_id)?;
         self.stop_copy_site()?;
         let reason = format!(
@@ -1427,6 +1434,39 @@ impl<'a> Runner<'a> {
                 "The plan's own Done-when checks fail (see the timeline's plan_checks line).\n"
             });
         }
+        // Every done step's own checks once more: the run is not finished while a later step broke an earlier one.
+        let probes = baseline::probes(&self.db, self.plan_id, &self.cfg.root).unwrap_or_default();
+        let (mut env, mut page) = self.check_env();
+        env.page = page.as_deref_mut().map(|p| p as &mut dyn PageReader);
+        let broken = earlier::rerun(
+            &self.db,
+            self.plan_id,
+            &self.cfg.run_id,
+            None,
+            &probes,
+            &mut env,
+        );
+        drop(env);
+        self.page = page;
+        match broken {
+            Ok(b) if b.is_empty() => p.push_str("Every done step's own checks pass now.\n"),
+            Ok(b) => {
+                p.push_str(&format!(
+                    "{} (a later step or a chat broke them; send the fixes back):\n",
+                    earlier::END_MARK
+                ));
+                for x in &b {
+                    p.push_str(&format!(
+                        "- {}\n",
+                        checks::hide(&x.failure(OUTPUT_IN_FAILURE), &self.cfg.vars)
+                            .replace('\n', "\n    ")
+                    ));
+                }
+            }
+            Err(e) => p.push_str(&format!(
+                "The done steps' own checks could not run again: {e}\n"
+            )),
+        }
         p.push_str("\nThe run's whole diff:\n");
         let changes = self
             .start_snap
@@ -1522,6 +1562,124 @@ impl<'a> Runner<'a> {
             json!({"what": what, "rests_on": rests_on, "cost": cost}),
         )?;
         Ok((said.trim().to_string(), cost))
+    }
+
+    /// Before the first step: the done steps' own checks run again (earlier.rs). For each step with one that fails now
+    /// (changed since it was done: a later step, a chat, a hand edit) the plan's judge reads the failure; a step it
+    /// finds really broken is opened again and worked in this run, a false alarm stays done with the judge's reason.
+    fn start_sweep(&mut self) -> Res<()> {
+        let all = db::steps(&self.db, self.plan_id)?;
+        let probes = baseline::probes(&self.db, self.plan_id, &self.cfg.root).unwrap_or_default();
+        let mut any = false;
+        for s in all
+            .iter()
+            .filter(|s| earlier::done(s) && self.cfg.covers(s, &all))
+        {
+            if db::checks(&self.db, self.plan_id, Some(s.id))?
+                .iter()
+                .any(|c| earlier::rerunnable(c, &probes))
+            {
+                any = true;
+                break;
+            }
+        }
+        if !any {
+            return Ok(());
+        }
+        self.find_copy_site(None)?;
+        let (mut env, mut page) = self.check_env();
+        env.page = page.as_deref_mut().map(|p| p as &mut dyn PageReader);
+        let ran = earlier::rerun(
+            &self.db,
+            self.plan_id,
+            &self.cfg.run_id,
+            None,
+            &probes,
+            &mut env,
+        );
+        drop(env);
+        self.page = page;
+        let mut by_step: Vec<(Step, Vec<earlier::Broken>)> = Vec::new();
+        for b in ran? {
+            let Some(s) = all.iter().find(|s| s.id == b.step_id) else {
+                continue;
+            };
+            if !self.cfg.covers(s, &all) {
+                continue;
+            }
+            match by_step.iter_mut().find(|(st, _)| st.id == s.id) {
+                Some((_, v)) => v.push(b),
+                None => by_step.push((s.clone(), vec![b])),
+            }
+        }
+        for (step, broken) in by_step {
+            if self.stop_asked() {
+                return Ok(());
+            }
+            let evidence = checks::hide(
+                &broken
+                    .iter()
+                    .map(|b| {
+                        format!(
+                            "- {}\n",
+                            b.failure(OUTPUT_IN_FAILURE).replace('\n', "\n    ")
+                        )
+                    })
+                    .collect::<String>(),
+                &self.cfg.vars,
+            );
+            let about = format!("step {} is done but its checks fail now", step.number);
+            let asked = match self.ask_judge(
+                Some(&step),
+                earlier::START_KIND,
+                &earlier::start_question(&step.number),
+                &evidence,
+                &about,
+            )? {
+                Ok(a) => a,
+                // Stopped or paused while the judge was asked: the next run reads it again.
+                Err(_) => return Ok(()),
+            };
+            self.start_cost += asked.cost;
+            let items: Vec<String> = broken.iter().map(earlier::Broken::item).collect();
+            match &asked.verdict {
+                runjudge::Verdict::Decided { .. } | runjudge::Verdict::Report { .. } => {
+                    let why = match &asked.verdict {
+                        runjudge::Verdict::Decided { answer, why, .. } if why.is_empty() => {
+                            answer.as_str()
+                        }
+                        runjudge::Verdict::Decided { why, .. } => why.as_str(),
+                        runjudge::Verdict::Report { line } => line.as_str(),
+                        _ => "",
+                    };
+                    self.line(
+                        Some(step.id),
+                        gate::RULED_EVENT,
+                        &format!(
+                            "step {}: its checks fail now ({}); the judge finds it a false alarm and it stays done: {why}",
+                            step.number,
+                            items.join("; ")
+                        ),
+                        gate::ruled_data(earlier::STAGE, &gate::key(earlier::STAGE, &items), true, asked.verdict.kind(), why),
+                    )?;
+                }
+                _ => {
+                    db::step_set_status(&self.db, step.id, Status::Open)?;
+                    self.line(
+                        Some(step.id),
+                        earlier::REOPENED_EVENT,
+                        &format!(
+                            "step {} was done, but its checks fail now ({}); it is worked again in this run: {}",
+                            step.number,
+                            items.join("; "),
+                            asked.verdict.line()
+                        ),
+                        json!({"items": items, "verdict": asked.verdict.kind()}),
+                    )?;
+                }
+            }
+        }
+        self.write_view()
     }
 
     /// The plan's own Done-when checks (plan level, no step), run again at the end. None when the plan has none.
@@ -4303,6 +4461,33 @@ impl<'a> Runner<'a> {
         };
         v.evidence
             .push(format!("whole project: nothing new broken{known}"));
+
+        // d2. The done steps' own checks again: a step is not done when it broke what an earlier one finished.
+        let probes = baseline::probes(&self.db, self.plan_id, &self.cfg.root).unwrap_or_default();
+        let broken = earlier::rerun(&self.db, self.plan_id, run_id, Some(step), &probes, env)?;
+        if !broken.is_empty() {
+            v.stage = Some(earlier::STAGE);
+            for b in &broken {
+                self.line(
+                    Some(step.id),
+                    earlier::BROKEN_EVENT,
+                    &format!("step {}: after it, {} fails", step.number, b.item()),
+                    json!({"check_id": b.check.id, "of_step": b.number}),
+                )?;
+                v.failures.push(format!(
+                    "{}\nThis step broke it: make it pass again without undoing this step's work (if the old check \
+                     itself is now wrong, say so and why).",
+                    b.failure(OUTPUT_IN_FAILURE)
+                ));
+            }
+            let items: Vec<String> = broken.iter().map(earlier::Broken::item).collect();
+            if self.gate_holds(step, earlier::STAGE, &items, true, v)? {
+                return Ok(None);
+            }
+        } else {
+            v.evidence
+                .push("done steps' own checks: all still pass".into());
+        }
         Ok(Some((results, changes)))
     }
 
