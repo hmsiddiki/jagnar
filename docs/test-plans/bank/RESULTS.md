@@ -348,3 +348,18 @@ without asking. Full tests before the build: Rust 1744 passed, window 912 passed
 - Chat check in the same window: an agent asked with AskUserQuestion, its process was killed before the answer; the
   card stayed with "The agent ended — answering starts it again.", the chat showed "Agent ended (code 143, by
   itself)"; picking Blue started a new agent, which got the answer and replied "You picked blue."
+
+## 2026-12-18, Mac test build eb5df89 (done steps stay done): b11-lanes-plugin
+
+Run 800e790f, defaults (work on a copy, 1 lane, Sonnet): 4/4 done, 0 owner questions, 0 blockers, $1.13 in 280 s
+(0df7847: $1.21 in 297 s). npm test in the copy 17/17; the planted route line was cleared by the judge (gate_ruled)
+without asking. Full tests before the build: Rust 1749 passed, window 912 passed.
+- New stage: after every try of steps 2-4 the done steps' own checks ran again (step 1's file check after step 2;
+  steps 1-2 after step 3; steps 1-3 after step 4, each also after the proof round) and all passed; every verified
+  event carries "done steps' own checks: all still pass". The judge's last verdict got all four checks once more.
+- No earlier_broken and no step_reopened events (none were due: no step touched an earlier step's work).
+- Proof rounds as before: proof_asked 4, one per step, never twice.
+- Seen: steps 2 and 3 both have the check "`npm test` passes", so the rerun runs the same command twice in a row
+  (about 1 s each here; worth running a repeated command once on a plan with a slow suite).
+- End report true: Done 4 of 4, Waiting nothing, Cost $1.13, 4 min; the only new Inbox item is "b11e: the work is
+  on the copy".
