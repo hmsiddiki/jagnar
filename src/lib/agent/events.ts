@@ -21,7 +21,7 @@ export interface ShownImage {
 const EXIT_REASONS: Record<string, string> = {
   stopped: "stopped",
   idle_close: "closed while idle",
-  self: "by itself",
+  self: "not stopped by Jagnar",
 };
 
 /** One question of an agent's question card (its AskUserQuestion tool). */

@@ -768,7 +768,7 @@ describe("an agent process that ended", () => {
     expect(items).toHaveLength(1);
     const n = items[0] as Extract<Item, { kind: "notice" }>;
     expect(n.kind).toBe("notice");
-    expect(n.text).toBe("Agent ended (code 3, by itself)");
+    expect(n.text).toBe("Agent ended (code 3, not stopped by Jagnar)");
     expect(n.note).toBe("starting\nexit cause: out of memory");
     const closed = reduceAll([JSON.stringify({ type: "jagnar_exit", code: null, reason: "idle_close", stderr: [] })]);
     expect((closed[0] as Extract<Item, { kind: "notice" }>).text).toBe("Agent ended (no code, closed while idle)");
