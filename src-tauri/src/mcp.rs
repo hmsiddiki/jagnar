@@ -12,7 +12,7 @@ const PROTOCOL: &str = "2025-06-18";
 const MAX_READ_LINES: usize = 300;
 
 /// What `screen_look` tells the agent.
-const SCREEN_LOOK: &str = "Look at the user's screen on this computer: the open windows (id, title, program, front first) and the parts of the front window (numbered, with their place in their screen's picture), as text, and by default a small glance picture of each screen. Use it when seeing the screen would help (an app that does not open or shows an error, a window or dialog the user talks about) and before and after acting with screen_act. Ask the user in the chat once first (\"Shall I look at your screen?\", or for a job \"Shall I do that on your screen?\") unless they already asked you to; after their yes, look and act as often as the job needs without asking again. Never say you cannot see their screen. The text names the windows and parts, often all a job needs (is the dialog open, what does the button say, what is in the field), so read it first. Tokens follow pixels: a picture costs about width x height / 750 tokens (a glance picture about 600, a full one about 1,800 to 2,000) and the text only a few hundred. Set `picture` to say how much picture the job needs: \"none\" (text only, to check what is open or what a part says), \"glance\" (the default: small, enough for layout and what is where), \"full\" (large, only when fine detail matters: colour or small print, a canvas, a page or an image with no labels in the text, checking that something looks right). Take full only when a glance picture and the text were not enough. Set `target` to look at one area instead of every screen, which is far cheaper: {\"part\": number from the last look, or a piece of a name} (the part with a margin), {\"window\": piece of a title}, {\"region\": {screen, x, y, width, height}} (places in the last look's picture) or {\"screen\": number}. Only that area is pictured, at its own resolution (up to the picture size), and the places in the text and for screen_act are in that picture; parts outside it are left out of the list. Use it to read a dialog, a panel or a button's state. A look is compared with the last look of the same screen or target: when nothing changed it says so and sends no picture, and when only part of the screen changed it sends only that changed box (places in the text are then in that box). Set `fresh` to true to get the whole picture anyway. The text in each picture sent is read as well: each line read that is not already a part is listed after the parts (role text, with its box in the picture), so a page with no labels (a canvas, a remote desktop, a game) still has parts to act on by number; small text in a glance picture may be read with mistakes, and with picture \"none\" nothing is read. When waiting for something to appear or finish, use screen_wait instead of looking again and again.";
+const SCREEN_LOOK: &str = "Look at the user's screen on this computer: the open windows (id, title, program, front first) and the parts of the front window as a numbered list (every usable control: buttons, fields with their value, check boxes with their state, menus, tabs, list rows, links, with enabled and focused), as text. By default Jagnar adds no picture when that list covers the front window, and a small glance picture of each screen when it does not (a canvas, a game, a remote desktop, a page with no labels). Long lists are folded (\"+40 more list item rows, numbers 13 to 52\"): those parts still work by number, and `unfold` lists them all. `windows` lists the parts of more windows, front first (up to 4). Use it when seeing the screen would help (an app that does not open or shows an error, a window or dialog the user talks about) and before and after acting with screen_act. Ask the user in the chat once first (\"Shall I look at your screen?\", or for a job \"Shall I do that on your screen?\") unless they already asked you to; after their yes, look and act as often as the job needs without asking again. Never say you cannot see their screen. The text names the windows and parts, often all a job needs (is the dialog open, what does the button say, what is in the field), so read it first. Tokens follow pixels: a picture costs about width x height / 750 tokens (a glance picture about 600, a full one about 1,800 to 2,000) and the text only a few hundred. Set `picture` to say how much picture the job needs: \"auto\" (the default, as above), \"none\" (text only, to check what is open or what a part says), \"glance\" (small, enough for layout and what is where), \"full\" (large, only when fine detail matters: colour or small print, a canvas, a page or an image with no labels in the text, checking that something looks right). Take full only when a glance picture and the text were not enough. Set `target` to look at one area instead of every screen, which is far cheaper: {\"part\": number from the last look, or a piece of a name} (the part with a margin), {\"window\": piece of a title}, {\"region\": {screen, x, y, width, height}} (places in the last look's picture) or {\"screen\": number}. Only that area is pictured, at its own resolution (up to the picture size), and the places in the text and for screen_act are in that picture; parts outside it are left out of the list. Use it to read a dialog, a panel or a button's state. A look is compared with the last look of the same screen or target: when nothing changed it says so and sends no picture, and when only part of the screen changed it sends only that changed box (places in the text are then in that box). Set `fresh` to true to get the whole picture anyway. The text in each picture sent is read as well: each line read that is not already a part is listed after the parts (role text, with its box in the picture), so a page with no labels (a canvas, a remote desktop, a game) still has parts to act on by number; small text in a glance picture may be read with mistakes, and with picture \"none\" nothing is read. When waiting for something to appear or finish, use screen_wait instead of looking again and again.";
 
 /// What `screen_wait` tells the agent.
 const SCREEN_WAIT: &str = "Wait on the user's screen until something happens, without taking any pictures (it costs only a short text): a text shows (`text_shows`), a text goes (`text_gone`), a part changes (`part_changes`: a part number from the last look, or a piece of its name) or a window opens (`window_opens`: a piece of its title). The text search covers window titles and the names and values of parts. It looks about every half second and ends at the first thing that happens, or after `timeout_s` seconds (default 20, at most 120), and says which, with the text of the last look (part numbers there are the latest). Use it instead of looking again and again while something loads, saves, installs or opens. Same rules as screen_look: the user's yes first.";
@@ -236,9 +236,11 @@ fn memory_tools() -> Vec<Value> {
             "name": "screen_look",
             "description": SCREEN_LOOK,
             "inputSchema": {"type": "object", "properties": {
-                "picture": {"type": "string", "enum": ["none", "glance", "full"], "description": "How much picture comes with the text: none (text only), glance (small, the default) or full (large, costs about three times a glance)."},
+                "picture": {"type": "string", "enum": ["auto", "none", "glance", "full"], "description": "How much picture comes with the text: auto (the default: no picture when the numbered list covers the front window, else a glance), none (text only), glance (small) or full (large, costs about three times a glance)."},
                 "target": {"type": "object", "description": "Look at one area only (far cheaper than every screen): {\"part\": number or name piece}, {\"window\": title piece}, {\"region\": {\"screen\", \"x\", \"y\", \"width\", \"height\"}} in the last look's picture, or {\"screen\": number}.", "properties": {"part": {"type": ["integer", "string"]}, "window": {"type": "string"}, "region": {"type": "object"}, "screen": {"type": "integer"}}},
-                "fresh": {"type": "boolean", "description": "true = send the whole picture even if nothing or little changed since the last look of this screen or target."}
+                "fresh": {"type": "boolean", "description": "true = send the whole picture even if nothing or little changed since the last look of this screen or target."},
+                "windows": {"type": "integer", "minimum": 1, "maximum": 4, "description": "List the parts of this many windows, front first (default 1: the front window only)."},
+                "unfold": {"type": "boolean", "description": "true = list every row of long lists instead of folding them."}
             }}
         }),
         json!({
@@ -967,18 +969,59 @@ impl Server {
     /// screen as a picture, the open windows and the front window's parts, in the words the voice's screen jobs get.
     /// Kept for `screen_act`'s places and part numbers.
     fn screen_look(&mut self, args: &Value) -> Value {
-        let size = crate::screen::PictureSize::from_arg(args);
+        let mut size = crate::screen::PictureSize::from_arg(args);
+        // No `picture` asked (or "auto"): the code decides, the numbered list alone when it covers the window.
+        let auto = args
+            .get("picture")
+            .and_then(|p| p.as_str())
+            .is_none_or(|p| p == "auto");
         let target = match crate::screen::Target::from_arg(args) {
             Ok(t) => t,
             Err(e) => return text_result(Err(e)),
         };
-        let look = json!({"maxSide": if target.is_some() { 0 } else { size.max_side() }, "windowsDeep": 1, "maxElements": 250});
-        let mut seen = match self.master_call("voice_see", look.clone()).and_then(|v| {
-            serde_json::from_value::<crate::screen::Seen>(v).map_err(|e| e.to_string())
-        }) {
-            Ok(s) => s,
-            Err(e) => return text_result(Err(format!("Could not look at the screen: {e}"))),
+        // Parts of the front window, or of the first `windows` windows when asked (at most 4).
+        let deep = args["windows"].as_u64().unwrap_or(1).clamp(1, 4);
+        let first_side = if target.is_some() || auto {
+            0
+        } else {
+            size.max_side()
         };
+        let look = json!({"maxSide": first_side, "windowsDeep": deep, "maxElements": 250 + 150 * (deep - 1)});
+        let see = |server: &Self, look: Value| {
+            server
+                .master_call("voice_see", look)
+                .and_then(|v| {
+                    serde_json::from_value::<crate::screen::Seen>(v).map_err(|e| e.to_string())
+                })
+                .map_err(|e| format!("Could not look at the screen: {e}"))
+        };
+        let mut seen = match see(self, look.clone()) {
+            Ok(s) => s,
+            Err(e) => return text_result(Err(e)),
+        };
+        let mut list_only = false;
+        if auto && target.is_none() {
+            if crate::screen::list_is_enough(&seen) {
+                size = crate::screen::PictureSize::None;
+                list_only = true;
+            } else {
+                let mut with_picture = look.clone();
+                with_picture["maxSide"] = json!(size.max_side());
+                match see(self, with_picture) {
+                    Ok(s) => seen = s,
+                    Err(e) => return text_result(Err(e)),
+                }
+                // A browser asked for the first time builds its page's parts only then (live on the Mac, Safari: the
+                // first look had its bars only): when the second look's list is enough, its picture is not sent.
+                if crate::screen::list_is_enough(&seen) {
+                    for s in &mut seen.screens {
+                        s.png.clear();
+                    }
+                    size = crate::screen::PictureSize::None;
+                    list_only = true;
+                }
+            }
+        }
         let mut aimed = None;
         if let Some(target) = &target {
             // Aimed at one area: the text look above finds it; the picture is that part of the screen only, at its
@@ -1089,8 +1132,12 @@ impl Server {
             }
             read_from = crate::screen_ocr::merge(&mut seen, all);
         }
+        let unfold = args["unfold"].as_bool().unwrap_or(false);
         let (mut text, pictures) =
-            crate::screen_loop::describe_read(&seen, aimed.as_deref(), read_from);
+            crate::screen_loop::describe_look(&seen, aimed.as_deref(), read_from, !unfold);
+        if list_only {
+            text.push_str("\nNo picture this time: the numbered list covers the front window. Look with picture \"glance\" or \"full\" when how it looks matters.\n");
+        }
         // Step 78: Jagnar's own window is a webview whose inner parts the accessibility tree misses, so the window
         // itself tells its state as text.
         if let Some(section) =
@@ -1946,7 +1993,113 @@ mod tests {
         let tool = all.iter().find(|t| t["name"] == "screen_look").unwrap();
         assert_eq!(
             tool["inputSchema"]["properties"]["picture"]["enum"],
-            json!(["none", "glance", "full"])
+            json!(["auto", "none", "glance", "full"])
+        );
+    }
+
+    /// A look with no `picture` asked: a window its numbered list covers gets the text alone (one text-only look);
+    /// a canvas page gets a second look with a glance picture. `windows` and `unfold` reach the look and the list.
+    #[test]
+    fn a_look_sends_a_picture_only_when_the_list_cannot_stand_alone() {
+        fn seen(middle: bool) -> Value {
+            let part = |role: &str, name: &str, x: i32, y: i32| {
+                json!({"window": 7, "role": role, "name": name, "x": x, "y": y, "width": 40, "height": 20,
+                       "enabled": true, "focused": false})
+            };
+            let mut elements = vec![
+                part("button", "Back", 10, 10),
+                part("edit", "Address", 300, 10),
+                part("tab item", "Page", 100, 0),
+            ];
+            if middle {
+                elements.push(part("edit", "Name", 450, 380));
+                for n in 0..30 {
+                    elements.push(part("list item", &format!("row {n}"), 450, 420 + n));
+                }
+            }
+            json!({"screens": [], "elements": elements, "notes": [],
+                   "windows": [{"id": 7, "title": "Form", "app": "Chrome", "pid": 1, "x": 0, "y": 0,
+                                "width": 1000, "height": 800, "focused": true, "minimized": false, "maximized": false}]})
+        }
+        let dir = project();
+        let (master, calls) = fake_master(|cmd, _| match cmd {
+            "voice_see" => Ok(seen(true)),
+            _ => Err("unknown".into()),
+        });
+        let mut server = Server::new(dir.path())
+            .with_memory(crate::store::Db::open_in_memory().unwrap(), "p1")
+            .with_master(master.path());
+        let (text, err) = call(&mut server, "screen_look", json!({"windows": 2}));
+        assert!(!err, "{text}");
+        assert!(text.contains("No picture this time"), "{text}");
+        assert!(
+            text.contains("+20 more list item rows, numbers 14 to 33"),
+            "{text}"
+        );
+        {
+            let c = calls.lock().unwrap();
+            let sees: Vec<&Value> = c
+                .iter()
+                .filter(|(k, _)| k == "voice_see")
+                .map(|(_, a)| a)
+                .collect();
+            assert_eq!(sees.len(), 1);
+            assert_eq!(
+                (sees[0]["maxSide"].as_u64(), sees[0]["windowsDeep"].as_u64()),
+                (Some(0), Some(2))
+            );
+        }
+        let (text, _) = call(
+            &mut server,
+            "screen_look",
+            json!({"unfold": true, "picture": "none"}),
+        );
+        assert!(
+            text.contains("33: list item \"row 29\"") && !text.contains("more list item rows"),
+            "{text}"
+        );
+        assert!(!text.contains("No picture this time"), "{text}");
+
+        let (master, calls) = fake_master(|cmd, _| match cmd {
+            "voice_see" => Ok(seen(false)),
+            _ => Err("unknown".into()),
+        });
+        let mut server = Server::new(dir.path())
+            .with_memory(crate::store::Db::open_in_memory().unwrap(), "p1")
+            .with_master(master.path());
+        let (text, err) = call(&mut server, "screen_look", json!({}));
+        assert!(!err && !text.contains("No picture this time"), "{text}");
+        let c = calls.lock().unwrap();
+        let sides: Vec<Option<u64>> = c
+            .iter()
+            .filter(|(k, _)| k == "voice_see")
+            .map(|(_, a)| a["maxSide"].as_u64())
+            .collect();
+        assert_eq!(
+            sides,
+            vec![Some(0), Some(u64::from(crate::screen::PICTURE_GLANCE_SIDE))]
+        );
+        drop(c);
+
+        // A browser that builds its page's parts only once asked: the first look has its bars only, the second the
+        // whole form, so that look's picture is not sent.
+        let (master, calls) = fake_master(|cmd, args| match cmd {
+            "voice_see" => Ok(seen(args["maxSide"] != 0)),
+            _ => Err("unknown".into()),
+        });
+        let mut server = Server::new(dir.path())
+            .with_memory(crate::store::Db::open_in_memory().unwrap(), "p1")
+            .with_master(master.path());
+        let (text, err) = call(&mut server, "screen_look", json!({}));
+        assert!(!err && text.contains("No picture this time"), "{text}");
+        assert_eq!(
+            calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(k, _)| k == "voice_see")
+                .count(),
+            2
         );
     }
 

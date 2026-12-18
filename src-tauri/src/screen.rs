@@ -471,6 +471,209 @@ pub fn worth_giving(role: &str, name: &str, value: &str, rect: &Rect) -> bool {
     }
 }
 
+/// Roles whose long runs are folded in a look's list (rows of a list, a tree, a table, a menu, a page of links).
+/// Text is never folded: it is what a job reads.
+const ROW_ROLES: [&str; 6] = [
+    "list item",
+    "tree item",
+    "data item",
+    "menu item",
+    "hyperlink",
+    "header item",
+];
+
+/// A run of rows longer than this is folded in a look.
+pub const FOLD_AFTER: usize = 15;
+/// How many rows of a folded run are listed (the focused or checked ones are listed as well).
+pub const FOLD_SHOW: usize = 10;
+
+/// What a look's list shows of its parts: each entry is one listed part's number, or a folded run
+/// (`Fold { role, rows, from, to }`: `rows` rows of that role, with the controls inside them, numbers from..=to).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Row {
+    Part(usize),
+    Fold {
+        role: String,
+        rows: usize,
+        from: usize,
+        to: usize,
+    },
+}
+
+/// The look's list with long runs of rows folded: a run of more than FOLD_AFTER rows of one role in one window (each
+/// row with the controls inside it) keeps its first FOLD_SHOW and any focused or switched-on ones; the rest become
+/// one `Fold` line per gap. Numbers
+/// never change, so a folded part can still be used by its number.
+pub fn fold_rows(elements: &[Element]) -> Vec<Row> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < elements.len() {
+        let e = &elements[i];
+        if !ROW_ROLES.contains(&e.role.as_str()) {
+            out.push(Row::Part(i));
+            i += 1;
+            continue;
+        }
+        // The run's units: a row and the controls inside it (a file row and its name field), up to the next row.
+        let mut units: Vec<(usize, usize)> = Vec::new();
+        let mut at = i;
+        while at < elements.len() && elements[at].role == e.role && elements[at].window == e.window
+        {
+            let mut unit_end = at + 1;
+            while unit_end < elements.len()
+                && elements[unit_end].role != e.role
+                && elements[unit_end].window == e.window
+                && holds(&elements[at].rect, &elements[unit_end].rect)
+            {
+                unit_end += 1;
+            }
+            units.push((at, unit_end));
+            at = unit_end;
+        }
+        if units.len() <= FOLD_AFTER {
+            out.extend((i..at).map(Row::Part));
+        } else {
+            let mut gap: Option<(usize, usize)> = None;
+            for (k, &(from, to)) in units.iter().enumerate() {
+                let keep = k < FOLD_SHOW
+                    || elements[from..to]
+                        .iter()
+                        .any(|p| p.focused || p.state.as_deref() == Some("on"));
+                if keep {
+                    if let Some((first, rows)) = gap.take() {
+                        out.push(Row::Fold {
+                            role: e.role.clone(),
+                            rows,
+                            from: first,
+                            to: from - 1,
+                        });
+                    }
+                    out.extend((from..to).map(Row::Part));
+                } else {
+                    gap = Some(gap.map_or((from, 1), |(first, rows)| (first, rows + 1)));
+                }
+            }
+            if let Some((first, rows)) = gap {
+                out.push(Row::Fold {
+                    role: e.role.clone(),
+                    rows,
+                    from: first,
+                    to: at - 1,
+                });
+            }
+        }
+        i = at;
+    }
+    out
+}
+
+/// Whether `inner`'s middle lies in `outer`.
+fn holds(outer: &Rect, inner: &Rect) -> bool {
+    let (cx, cy) = (inner.x + inner.width / 2, inner.y + inner.height / 2);
+    (outer.x..=outer.x + outer.width).contains(&cx)
+        && (outer.y..=outer.y + outer.height).contains(&cy)
+}
+
+/// Rows as a person reads them. A table row with no name of its own (a Mac row is an unnamed row of unnamed cells,
+/// each holding a text and an icon) takes the words inside it as its name ("STEPS.md · Plain Text · 7 Dec"), and its
+/// unnamed cells, texts and icons are left out; real controls inside (fields, buttons, check boxes) stay. A focus
+/// that more than two rows claim at once (every Mac cell says it has it) is no focus. Done once, right after a look,
+/// so every user of the look has the same numbers.
+pub fn tidy_rows(elements: Vec<Element>) -> Vec<Element> {
+    let is_row = |e: &Element| ROW_ROLES.contains(&e.role.as_str()) && e.role != "hyperlink";
+    let false_focus = elements.iter().filter(|e| e.focused && is_row(e)).count() > 2;
+    let mut out = Vec::with_capacity(elements.len());
+    let mut i = 0;
+    while i < elements.len() {
+        let mut row = elements[i].clone();
+        if false_focus && is_row(&row) {
+            row.focused = false;
+        }
+        i += 1;
+        if !is_row(&row) || !row.name.trim().is_empty() {
+            out.push(row);
+            continue;
+        }
+        let mut words: Vec<String> = Vec::new();
+        let mut kept = Vec::new();
+        while i < elements.len()
+            && elements[i].window == row.window
+            && holds(&row.rect, &elements[i].rect)
+        {
+            let mut c = elements[i].clone();
+            i += 1;
+            if false_focus && is_row(&c) {
+                c.focused = false;
+            }
+            let said = if c.name.trim().is_empty() {
+                &c.value
+            } else {
+                &c.name
+            };
+            match c.role.as_str() {
+                "text" => words.push(said.trim().to_string()),
+                "image" => {}
+                _ if is_row(&c) && c.name.trim().is_empty() => {}
+                "edit" => {
+                    words.push(c.value.trim().to_string());
+                    kept.push(c);
+                }
+                _ => kept.push(c),
+            }
+        }
+        words.retain(|w| !w.is_empty());
+        words.dedup();
+        row.name = clip(&words.join(" · "));
+        out.push(row);
+        out.extend(kept);
+    }
+    out
+}
+
+/// Roles that are not controls or readable text by themselves (frames, pictures, unknown things).
+const NOT_CONTROLS: [&str; 9] = [
+    "image",
+    "group",
+    "pane",
+    "other",
+    "custom",
+    "window",
+    "document",
+    "title bar",
+    "tool tip",
+];
+
+/// The fewest named controls or texts in the front window for its list to stand without a picture.
+const ENOUGH_PARTS: usize = 3;
+
+/// Whether the front window's parts list is enough on its own, so a look sends no picture: it has at least
+/// ENOUGH_PARTS named controls or texts, and one of them sits in the middle of the window (a canvas, a game, a remote
+/// desktop or a page with no labels has parts only at its edges: the browser's or app's own bars). Decided here, not
+/// by the model.
+pub fn list_is_enough(seen: &Seen) -> bool {
+    let Some(front) = seen.windows.iter().find(|w| !w.minimized) else {
+        return false;
+    };
+    let named: Vec<&Element> = seen
+        .elements
+        .iter()
+        .filter(|e| e.window == front.id)
+        .filter(|e| !NOT_CONTROLS.contains(&e.role.as_str()))
+        .filter(|e| !e.name.trim().is_empty() || !e.value.trim().is_empty())
+        .collect();
+    if named.len() < ENOUGH_PARTS {
+        return false;
+    }
+    // The middle half of the window, each way.
+    let w = &front.rect;
+    let (left, right) = (w.x + w.width / 4, w.x + w.width * 3 / 4);
+    let (top, bottom) = (w.y + w.height / 4, w.y + w.height * 3 / 4);
+    named.iter().any(|e| {
+        let (cx, cy) = (e.rect.x + e.rect.width / 2, e.rect.y + e.rect.height / 2);
+        (left..=right).contains(&cx) && (top..=bottom).contains(&cy)
+    })
+}
+
 /// Does a look ("see") or an act ("act") in this process.
 pub fn here(op: &str, args: &serde_json::Value) -> Result<serde_json::Value, String> {
     match op {
@@ -509,7 +712,10 @@ pub(crate) fn session_zero() -> bool {
 /// A look at the screen. Done on a thread of its own with a time limit: a program that hangs must not hang the
 /// voice (its parts are then left out and a note says so).
 pub fn see(look: &Look) -> Result<Seen, String> {
-    imp::see(look)
+    imp::see(look).map(|mut s| {
+        s.elements = tidy_rows(std::mem::take(&mut s.elements));
+        s
+    })
 }
 
 #[cfg(all(windows, feature = "desktop"))]
@@ -1484,6 +1690,211 @@ mod tests {
         assert!(worth_giving("pane", "Inbox", "", &r(800, 600)));
         assert!(!worth_giving("text", " ", "", &r(10, 10)));
         assert!(worth_giving("text", "Hello", "", &r(10, 10)));
+    }
+
+    fn el(window: u64, role: &str, name: &str, x: i32, y: i32) -> Element {
+        Element {
+            window,
+            role: role.into(),
+            name: name.into(),
+            value: String::new(),
+            state: None,
+            rect: Rect {
+                x,
+                y,
+                width: 40,
+                height: 20,
+            },
+            enabled: true,
+            focused: false,
+            password: false,
+        }
+    }
+
+    fn front(elements: Vec<Element>) -> Seen {
+        Seen {
+            screens: vec![],
+            windows: vec![Window {
+                id: 7,
+                title: "Mail".into(),
+                app: "Mail".into(),
+                pid: 1,
+                rect: Rect {
+                    x: 0,
+                    y: 0,
+                    width: 1000,
+                    height: 800,
+                },
+                focused: true,
+                minimized: false,
+                maximized: false,
+            }],
+            elements,
+            notes: vec![],
+        }
+    }
+
+    #[test]
+    fn a_long_run_of_rows_is_folded_and_keeps_its_numbers() {
+        // A Finder-like recording: 3 buttons, 40 list rows (row 25 focused, row 31 checked), a text, 5 more rows.
+        let mut parts = vec![
+            el(7, "button", "Back", 10, 10),
+            el(7, "button", "Forward", 60, 10),
+            el(7, "edit", "Search", 800, 10),
+        ];
+        for n in 0..40 {
+            let mut row = el(7, "list item", &format!("file{n}.txt"), 200, 60 + n * 20);
+            row.focused = n == 22;
+            if n == 28 {
+                row.state = Some("on".into());
+            }
+            parts.push(row);
+        }
+        parts.push(el(7, "text", "40 items", 200, 900));
+        for n in 0..5 {
+            parts.push(el(7, "list item", &format!("tag{n}"), 10, 100 + n * 20));
+        }
+        let rows = fold_rows(&parts);
+        // Buttons and the first FOLD_SHOW rows as they are.
+        let listed: Vec<usize> = rows
+            .iter()
+            .filter_map(|r| match r {
+                Row::Part(n) => Some(*n),
+                Row::Fold { .. } => None,
+            })
+            .collect();
+        assert_eq!(
+            &listed[..3 + FOLD_SHOW],
+            &(0..3 + FOLD_SHOW).collect::<Vec<_>>()[..]
+        );
+        // The focused (number 25) and checked (number 31) rows stay listed between folds.
+        assert!(listed.contains(&25) && listed.contains(&31));
+        assert_eq!(
+            rows.iter()
+                .filter(|r| matches!(r, Row::Fold { .. }))
+                .count(),
+            3
+        );
+        assert!(rows.contains(&Row::Fold {
+            role: "list item".into(),
+            rows: 12,
+            from: 13,
+            to: 24
+        }));
+        assert!(rows.contains(&Row::Fold {
+            role: "list item".into(),
+            rows: 11,
+            from: 32,
+            to: 42
+        }));
+        // A row and the field inside it fold as one (Finder: each file row is followed by its name field).
+        let mut files = Vec::new();
+        for n in 0..20 {
+            let mut row = el(7, "tree item", &format!("file{n}"), 0, n * 30);
+            row.rect.width = 800;
+            files.push(row);
+            files.push(el(7, "edit", "", 10, n * 30));
+        }
+        let rows = fold_rows(&files);
+        assert_eq!(rows.len(), 2 * FOLD_SHOW + 1);
+        assert_eq!(
+            rows.last(),
+            Some(&Row::Fold {
+                role: "tree item".into(),
+                rows: 10,
+                from: 20,
+                to: 39
+            })
+        );
+        // The text and the short run after it are whole.
+        assert!(listed.ends_with(&[43, 44, 45, 46, 47, 48]));
+        // A short list is never folded, and neither is a long run of text.
+        let texts: Vec<Element> = (0..30)
+            .map(|n| el(7, "text", &format!("line {n}"), 0, n))
+            .collect();
+        assert!(fold_rows(&texts).iter().all(|r| matches!(r, Row::Part(_))));
+        assert_eq!(fold_rows(&parts[..10]).len(), 10);
+    }
+
+    /// Recorded on the Mac (2026-12-19, Finder): a sidebar row and a file row as the walker gives them.
+    #[test]
+    fn unnamed_rows_take_the_words_inside_them() {
+        let sized = |mut e: Element, w: i32, h: i32| {
+            e.rect.width = w;
+            e.rect.height = h;
+            e
+        };
+        let cell = |x: i32, y: i32| {
+            let mut c = sized(el(7, "list item", "", x, y), 150, 22);
+            c.focused = true;
+            c
+        };
+        let mut name = el(7, "edit", "", 1010, 286);
+        name.value = "STEPS.md".into();
+        let parts = vec![
+            el(7, "tree", "sidebar", 870, 230),
+            sized(el(7, "tree item", "", 870, 234), 160, 22),
+            cell(870, 234),
+            el(7, "text", "Recents", 900, 236),
+            sized(el(7, "image", "clock", 875, 236), 16, 16),
+            sized(el(7, "tree item", "", 870, 266), 160, 22),
+            cell(870, 266),
+            el(7, "text", "Shared", 900, 268),
+            sized(el(7, "tree item", "", 1000, 285), 870, 22),
+            cell(1000, 285),
+            name,
+            el(7, "text", "Plain Text", 1500, 286),
+            el(7, "text", "7 Dec, 2026 at 12:10 AM", 1700, 286),
+            el(7, "button", "Share", 1000, 900),
+        ];
+        let tidy = tidy_rows(parts);
+        let lines: Vec<String> = tidy
+            .iter()
+            .map(|e| format!("{} {:?} {:?} {}", e.role, e.name, e.value, e.focused))
+            .collect();
+        assert_eq!(
+            lines,
+            vec![
+                "tree \"sidebar\" \"\" false",
+                "tree item \"Recents\" \"\" false",
+                "tree item \"Shared\" \"\" false",
+                "tree item \"STEPS.md · Plain Text · 7 Dec, 2026 at 12:10 AM\" \"\" false",
+                "edit \"\" \"STEPS.md\" false",
+                "button \"Share\" \"\" false",
+            ]
+        );
+        // One focused row is a real focus and stays.
+        let mut one = el(7, "list item", "Inbox", 0, 0);
+        one.focused = true;
+        assert!(tidy_rows(vec![one])[0].focused);
+    }
+
+    #[test]
+    fn the_list_alone_is_enough_only_with_named_parts_in_the_middle() {
+        // A form: fields in the middle of the window.
+        let form = front(vec![
+            el(7, "edit", "Name", 450, 300),
+            el(7, "edit", "Email", 450, 350),
+            el(7, "button", "Send", 450, 400),
+        ]);
+        assert!(list_is_enough(&form));
+        // A canvas page in a browser: named parts only along the top bar.
+        let canvas = front(vec![
+            el(7, "button", "Back", 10, 10),
+            el(7, "edit", "Address and search bar", 300, 10),
+            el(7, "tab item", "Drawing", 100, 0),
+            el(7, "image", "canvas", 450, 380),
+        ]);
+        assert!(!list_is_enough(&canvas));
+        // Too few named parts, unnamed ones, or parts of another window do not count.
+        let few = front(vec![
+            el(7, "button", "OK", 450, 400),
+            el(7, "button", "", 500, 400),
+            el(7, "group", "Main", 450, 380),
+            el(9, "button", "Other", 450, 400),
+        ]);
+        assert!(!list_is_enough(&few));
+        assert!(!list_is_enough(&front(vec![])));
     }
 
     #[test]
