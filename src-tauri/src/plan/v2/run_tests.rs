@@ -1971,11 +1971,18 @@ fn the_first_message_has_the_size_rule_and_a_one_piece_step_runs_as_before() {
             "{}",
             r.prompt
         );
+        // Dirova run: test scripts deleted shared records; every step session is told to keep to its own.
+        assert!(
+            r.prompt.contains(crate::plan::v2::tools::TEST_DATA_RULE),
+            "{}",
+            r.prompt
+        );
     }
     assert_eq!(events(&w, crate::plan::v2::pieces::PLANNED_EVENT).len(), 1);
 }
 
-const LETTERED: &str = "# Lettered\n\n- [ ] **1. One**\n  - Check: file 1.txt contains done\n- [ ] **2. Two**\n  - Check: file 2.txt contains done\n- [ ] **3. Three**\n  - Goal: write 3.txt\n  - Check: file 3.txt contains done\n- [ ] **3a. Three a**\n  - Needs: 2, 3\n  - Check: file 3a.txt contains done\n- [ ] **3b. Three b**\n  - Needs: 3a\n  - Check: file 3b.txt contains done\n- [ ] **4. Four**\n  - Needs: 3, 3b\n  - Check: file 4.txt contains done\n";
+/// Runnable checks (a check in words only gives no pass or fail and is asked for a proof once).
+const LETTERED: &str = "# Lettered\n\n- [ ] **1. One**\n  - Check: `cat 1.txt` contains \"done\"\n- [ ] **2. Two**\n  - Check: `cat 2.txt` contains \"done\"\n- [ ] **3. Three**\n  - Goal: write 3.txt\n  - Check: `cat 3.txt` contains \"done\"\n- [ ] **3a. Three a**\n  - Needs: 2, 3\n  - Check: `cat 3a.txt` contains \"done\"\n- [ ] **3b. Three b**\n  - Needs: 3a\n  - Check: `cat 3b.txt` contains \"done\"\n- [ ] **4. Four**\n  - Needs: 3, 3b\n  - Check: `cat 4.txt` contains \"done\"\n";
 
 fn lettered_run(w: &World) {
     agent(w, |step, _, root, t| {

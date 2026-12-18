@@ -145,6 +145,35 @@ pub fn feature_claim(claim: &str) -> bool {
     FEATURE.is_match(claim)
 }
 
+/// A claim that says a test or check fails ("44 passed, 2 failed", "test-skeleton.php still fails", "FAIL HTTP: GET
+/// /hr/me ... route_not_found"), whatever the listing model called it: the step's own word that something does not
+/// pass. A dirova run set such claims aside as setup facts ("they predate this step") and accepted the step.
+static FAILING: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b[1-9]\d*\s+(?:failed|failing|failures?)\b|\bFAIL(?:ED)?\b|\b(?:tests?|checks?|suites?|specs?|assertions?|[\w-]*test[\w-]*\.\w+)\b[^.;]*\b(?:fails?|failed|failing|failures?)\b|\broute_not_found\b").unwrap()
+});
+
+/// "0 failed", "no failures": no failure.
+static NONE_FAILED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:0|no|zero|none)\s+(?:failed|failing|failures?|fails)\b").unwrap()
+});
+
+/// True when a claim says a test or check fails ("0 failed" is no failure).
+pub fn failure_claim(claim: &str) -> bool {
+    FAILING.is_match(&NONE_FAILED.replace_all(claim, ""))
+}
+
+/// The unproved line of a check or test the step itself reported failing.
+pub fn failing_line(claim: &str) -> String {
+    format!("{claim} (a failing test or check the step reported: make it pass)")
+}
+
+/// The unproved line of one of the step's own checks that gave no pass or fail (an eyes check, words only).
+pub fn no_result_line(check: &str) -> String {
+    format!(
+        "{check}: not a pass or fail; give a proof the runner can run that shows it, or say only a person can see it"
+    )
+}
+
 /// True when the claim is only about the runner or the agent's own process.
 fn about_runner(claim: &str) -> bool {
     ABOUT_RUNNER.is_match(claim)
@@ -973,9 +1002,10 @@ pub fn proof_request(unproved: &[String]) -> Vec<String> {
     let mut out: Vec<String> = unproved.iter().map(|u| format!("unproved: {u}")).collect();
     out.push(
         "Do not redo the work. Call step_ready again with these claims, each with a proof the runner can run itself \
-         that shows it working: a command, a URL (the page or route itself), a read-only db query, or a file. When \
-         only a person can see it, say so in the claim and give no proof: it goes to the owner's report as not \
-         proved. You are asked this once."
+         that shows it working: a command, a URL (the page or route itself), a read-only db query, or a file. A test \
+         or check reported failing: make only that one pass and give its command as the proof. When only a person \
+         can see it, say so in the claim and give no proof: it goes to the owner's report as not proved. You are \
+         asked this once."
             .into(),
     );
     out

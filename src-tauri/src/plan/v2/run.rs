@@ -334,11 +334,12 @@ fn first_prompt(step: &Step, plan_file: &str) -> String {
          gives the brief, this step's contract, the handover so far, the facts, the checks and the grants. Work \
          towards the step's checks (check_run runs one now). When you think the step is done, finish with \
          step_ready, giving each claim and its proof; the runner then checks the step itself. {} If something only \
-         the owner can give stops you, call step_blocked with what you tried.{file}\n\n{} {} {}",
+         the owner can give stops you, call step_blocked with what you tried. {}{file}\n\n{} {} {}",
         step.number,
         step.title,
         tools::SERVER_NAME,
         tools::DECIDE_RULE,
+        tools::TEST_DATA_RULE,
         super::pieces::size_rule(),
         super::pieces::MODEL_RULE,
         super::pieces::TEXT_FIRST_RULE
@@ -4083,6 +4084,21 @@ impl<'a> Runner<'a> {
             Some((results, changes)) => {
                 // Step 48: the claims audit and the reviews are evidence; the plan's judge decides from them.
                 let held = self.claims_stage(step, last, &results, &changes, &mut env, &mut v)?;
+                // The step's own checks that gave no pass or fail (eyes, words only) are unproved like a claim
+                // with no proof: asked for once, then the judge's (a dirova step was accepted on "not a pass or fail").
+                self.unproved
+                    .extend(
+                        results
+                            .iter()
+                            .filter(|(_, o)| o.ok.is_none())
+                            .map(|(c, _)| {
+                                claims::no_result_line(&format!(
+                                    "check {} ({})",
+                                    c.id,
+                                    view::check_words(c)
+                                ))
+                            }),
+                    );
                 let (stage, held) = if held.is_empty() {
                     self.review_stages(step, &changes, &mut env, &mut v)?
                 } else {
@@ -4493,7 +4509,13 @@ impl<'a> Runner<'a> {
         // not verified and why.
         v.evidence.extend(claims::evidence(&judged));
         for j in &judged {
-            if j.found == claims::Found::Proved {
+            // A test or check the step itself says fails is unproved, whatever its reading or proof: the step is
+            // asked once to make it pass, then the judge reads it (never set aside as a setup fact).
+            if claims::failure_claim(&j.claim) {
+                let line = claims::failing_line(&j.claim);
+                self.unproved.push(line.clone());
+                self.not_verified.push(line);
+            } else if j.found == claims::Found::Proved {
                 self.proved.push(checks::hide(
                     &format!(
                         "claim \"{}\" (proof: {}) showed: {}",

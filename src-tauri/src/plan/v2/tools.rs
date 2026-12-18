@@ -59,6 +59,11 @@ nothing settles it, ask the plan's judge (ask_judge), then end your turn. step_b
 an action outside the plan's world that cannot be undone (a grant, or what only the owner's hands can do) or a \
 change to the agreed design.";
 
+/// What every step session is told about test data (a dirova run's test scripts deleted companies that 875 invoices
+/// pointed to): tests keep to the records they made.
+pub const TEST_DATA_RULE: &str = "Test scripts create their own records and remove only what they created; never \
+delete or alter shared or existing records.";
+
 fn text_of(detail: &Value, k: &str) -> String {
     detail[k].as_str().unwrap_or("").trim().to_string()
 }

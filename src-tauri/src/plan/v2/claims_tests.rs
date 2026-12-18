@@ -1328,6 +1328,163 @@ fn an_unproved_gap_is_asked_once_then_goes_to_the_judge_as_unproved() {
     assert_eq!(verdicts, vec!["report"]);
 }
 
+/// The verdict question of the dirova scenarios below: "report" only when the question lists `unproved` under
+/// Unproved, else "done" (what the runner accepted before).
+fn judge_on_unproved(prompt: &str, unproved: &str) -> Option<String> {
+    let listed =
+        prompt.contains("Unproved (results the agent claimed") && prompt.contains(unproved);
+    Some(
+        if listed {
+            json!({"verdict": "report", "line": "left for the owner's report"})
+        } else {
+            json!({"verdict": "decided", "answer": "done", "why": "nothing unproved"})
+        }
+        .to_string(),
+    )
+}
+
+fn outcomes_of(w: &World, s: &Step) -> Vec<String> {
+    db::attempts(&w.db, s.id)
+        .unwrap()
+        .into_iter()
+        .map(|a| a.outcome)
+        .collect()
+}
+
+fn verdicts_of(w: &World) -> Vec<String> {
+    events(w, crate::plan::v2::run::JUDGE_VERDICT_EVENT)
+        .iter()
+        .map(|e| e.data["verdict"].as_str().unwrap_or("").to_string())
+        .collect()
+}
+
+/// Dirova run, 0.1.107/0.1.108 (PLAN-CHAT-EXIT step 3): the step's agent ran a check and it failed ("FAIL HTTP: GET
+/// /hr/me ... route_not_found", "44 passed, 2 failed"); it said so in a claim with no proof, the listing model read it
+/// as a setup fact ("they predate this step") and the step was accepted. A test or check the step reports failing is
+/// never set aside: the step goes back once asking only for that one to pass, then the judge gets it as unproved.
+#[test]
+fn dirova_a_check_the_step_reports_failing_holds_it_once_then_goes_to_the_judge_as_unproved() {
+    let w = world();
+    let s = add_step(&w);
+    let failing = "test-staff.php gave 44 passed, 2 failed (FAIL HTTP: GET /hr/me gives the staff user's own \
+                   record, status 404 route_not_found); this predates the step";
+    script(
+        &w,
+        |prompt| {
+            if prompt.contains("Decide from the evidence whether the step is done") {
+                return judge_on_unproved(prompt, "a failing test or check the step reported");
+            }
+            // The listing model reads the failure as a fact about the setup, as in the run.
+            let mut list: Value = serde_json::from_str(&model_list(prompt)?).ok()?;
+            for c in list["claims"].as_array_mut()? {
+                if c["claim"].as_str().unwrap_or("").contains("predates") {
+                    c["about"] = json!("aside");
+                }
+            }
+            Some(list.to_string())
+        },
+        move |call, root, t| {
+            std::fs::write(root.join("1.txt"), "done\n").unwrap();
+            if call.turn > 1 {
+                assert!(
+                    call.prompt
+                        .contains("a failing test or check the step reported: make it pass")
+                        && call.prompt.contains("make only that one pass")
+                        && call.prompt.contains("Do not redo the work"),
+                    "{}",
+                    call.prompt
+                );
+            }
+            t.run_tool(
+                "step_ready",
+                &json!({"summary": "HR records", "claims": [
+                    {"claim": "1.txt says done", "proof": "check"},
+                    {"claim": failing},
+                ]}),
+            )
+            .unwrap();
+            "Built the HR records.".into()
+        },
+    );
+    let report = run(&w);
+    assert_eq!(report.done, vec!["1"], "{report:?}");
+    assert_eq!(
+        outcomes_of(&w, &s),
+        vec!["not_yet", "done"],
+        "sent back once"
+    );
+    assert_eq!(events(&w, PROOF_ASKED_EVENT).len(), 1, "asked once only");
+    assert_eq!(
+        verdicts_of(&w),
+        vec!["report"],
+        "the judge read it as unproved"
+    );
+    assert!(failure_claim(failing));
+    assert!(!failure_claim("test-pwa: 12 passed, 0 failed"));
+    assert!(!failure_claim(
+        "a staff user cannot read another's record (404)"
+    ));
+}
+
+/// Dirova run, step 40 (PLAN-CHAT-EXIT step 3): the step's own check ended "not a pass or fail" (an eyes check) and
+/// the step was accepted with nothing else asked. A check with no pass or fail goes back once asking only for a proof
+/// of it, then to the judge as unproved; it still goes on the review list (the run never waits for eyes).
+#[test]
+fn dirova_a_check_with_no_pass_or_fail_is_asked_once_then_goes_to_the_judge_as_unproved() {
+    let w = world();
+    let s = add_step(&w);
+    let eyes = db::check_add(
+        &w.db,
+        w.plan,
+        Some(s.id),
+        "eyes",
+        &json!({"text": "the shell opens offline with a clear offline state"}),
+    )
+    .unwrap();
+    let line = format!("check {} (the shell opens offline", eyes.id);
+    let asked = line.clone();
+    script(
+        &w,
+        move |prompt| {
+            if prompt.contains("Decide from the evidence whether the step is done") {
+                return judge_on_unproved(prompt, &format!("- {line}"));
+            }
+            model_list(prompt)
+        },
+        move |call, root, t| {
+            std::fs::write(root.join("1.txt"), "done\n").unwrap();
+            if call.turn > 1 {
+                assert!(
+                    call.prompt.contains(&format!("unproved: {asked}"))
+                        && call.prompt.contains("not a pass or fail")
+                        && call.prompt.contains("Do not redo the work"),
+                    "{}",
+                    call.prompt
+                );
+            }
+            t.run_tool(
+                "step_ready",
+                &json!({"summary": "offline shell", "claims": [{"claim": "1.txt says done", "proof": "check"}]}),
+            )
+            .unwrap();
+            "Built the offline shell.".into()
+        },
+    );
+    let report = run(&w);
+    assert_eq!(report.done, vec!["1"], "{report:?}");
+    assert_eq!(
+        outcomes_of(&w, &s),
+        vec!["not_yet", "done"],
+        "sent back once"
+    );
+    assert_eq!(events(&w, PROOF_ASKED_EVENT).len(), 1, "asked once only");
+    assert_eq!(
+        verdicts_of(&w),
+        vec!["report"],
+        "the judge read it as unproved"
+    );
+}
+
 /// Dirova 2026-12-17: a claim that a screen, route or report exists is a result even when the listing model calls it
 /// "diff" (and even when the diff holds its words): it needs its proof. A plain code fact stays about the diff.
 #[test]

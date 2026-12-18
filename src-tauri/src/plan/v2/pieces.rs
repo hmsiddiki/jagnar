@@ -499,8 +499,10 @@ pub fn brief(db: &Db, step: &db::Step, p: &Piece, all: &[Piece]) -> Res<String> 
         "\nMore of the index: index_get(section, filter), sections code_map, steps, decisions, interfaces, \
          step_pieces, pieces (filter: a step number or a piece of a path).\n\nWhen this piece is done, call piece_done \
          with what changed, the interfaces you added (path:line) and anything left, then end your turn. A session that \
-         ends without piece_done counts as failed. check_run runs one of step {}'s checks if it helps.\n\n{}",
-        step.number, TEXT_FIRST_RULE
+         ends without piece_done counts as failed. check_run runs one of step {}'s checks if it helps. {}\n\n{}",
+        step.number,
+        super::tools::TEST_DATA_RULE,
+        TEXT_FIRST_RULE
     ));
     Ok(out)
 }
