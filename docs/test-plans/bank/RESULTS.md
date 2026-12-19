@@ -363,3 +363,20 @@ without asking. Full tests before the build: Rust 1749 passed, window 912 passed
   (about 1 s each here; worth running a repeated command once on a plan with a slow suite).
 - End report true: Done 4 of 4, Waiting nothing, Cost $1.13, 4 min; the only new Inbox item is "b11e: the work is
   on the copy".
+
+## 2026-12-19, Mac test build ef9200f (voice hands steps 1-9): b11-lanes-plugin and the voice jobs
+
+Run on b11-vh, defaults (work on a copy, 1 lane, Sonnet): 4/4 done, 0 owner questions, 0 blockers, $1.32 in 299 s
+(eb5df89: $1.13 in 280 s). npm test in the copy 16/16; the owner's folder untouched; the planted route line was
+cleared by the judge (gate_ruled) without asking. proof_asked 4, no earlier_broken, no step_reopened. Full tests
+before the build: Rust 1777 passed, window 943 passed.
+- Voice, step 8: "fix the failing test in this project" (scratch /tmp/vh-proj) went to Claude Code ("sent to Claude
+  Code (code)"); its three approvals were asked aloud and each spoken "yes" answered the card; add.js fixed, the test
+  passes, the turn finished. Found and fixed on the way (ef9200f): the question was dropped by the short listening
+  after it, so a later yes was taken as talk; a thin job ("code") from the talker; the voice notice's "Where is
+  use_default?" box.
+- Voice, step 9: a loan question went quietly to the paid model ("asked Claude Code"), the answer said with by
+  Claude Code (1559.67 a month, right). No NVIDIA key in the test data: Nemotron failed over to the free models.
+- Voice, step 5: Test Shop paid after two yeses, the second in the owner's voice (scripted), 1 step, 11 s.
+- Voice, step 3: the Friday mail read in 4 s, 0 screen steps.
+- Still open for step 10: the same on Zorin, and a real spoken voice-print yes (needs the owner).
