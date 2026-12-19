@@ -1273,6 +1273,31 @@ pub fn window_state_section(
     })
 }
 
+/// The computer the job runs on, for the prompt (live 2026-12-20: Gemini Flash-Lite on Zorin took it for Windows and
+/// looked for Notepad): the system and, on Linux, its distribution's name.
+fn computer() -> &'static str {
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| match std::env::consts::OS {
+        "macos" => "a Mac (macOS)".into(),
+        "windows" => "Windows".into(),
+        "linux" => {
+            let pretty = std::fs::read_to_string("/etc/os-release")
+                .ok()
+                .and_then(|t| {
+                    t.lines()
+                        .find_map(|l| l.strip_prefix("PRETTY_NAME="))
+                        .map(|v| v.trim().trim_matches('"').to_string())
+                })
+                .filter(|v| !v.is_empty());
+            match pretty {
+                Some(p) => format!("Linux, {p}"),
+                None => "Linux".into(),
+            }
+        }
+        other => other.into(),
+    })
+}
+
 /// The prompt for one step.
 pub fn prompt(
     goal: &str,
@@ -1289,7 +1314,8 @@ pub fn prompt(
         story[start..].join("\n")
     };
     format!(
-        "Goal: {goal}\n{notes}The user's language: {language}\nStep {step} of at most {MAX_STEPS}.\n\nWhat you did so far:\n{told}\n\nThe screen now.\n{look}"
+        "Goal: {goal}\nThis computer: {}\n{notes}The user's language: {language}\nStep {step} of at most {MAX_STEPS}.\n\nWhat you did so far:\n{told}\n\nThe screen now.\n{look}",
+        computer()
     )
 }
 
@@ -1717,6 +1743,7 @@ fn run(
     };
     let mut mouse_tries = 0u32;
     let mut progress = Progress::default();
+    let mut pay_too_soon = false;
     'steps: for step in 1..=MAX_STEPS {
         if step > HANDOFF_STEPS
             && let Some(end) = job.stuck_now("long")
@@ -1950,6 +1977,16 @@ fn run(
                 // A payment is never earned, not even in a trained skill: off-screen it is the owner's press, and a
                 // job the owner hears asks twice in words read from the screen.
                 if why == "pay" || act.as_ref().is_some_and(|a| pays(a, &seen)) {
+                    // An ask to pay with nothing to press before any step was done (live 2026-12-20, Gemini Flash-Lite
+                    // asked to pay first and the job ended "everything before the payment is done" after 0 steps):
+                    // the model is sent back once to do the steps up to the pay button and name it in its ask.
+                    if act.is_none() && !pay_too_soon && job.steps.load(Ordering::Relaxed) == 0 {
+                        pay_too_soon = true;
+                        story.push(format!(
+                            "{step}. asked to pay before anything was done: nothing was paid; do the steps before the payment first (add to the cart, the checkout form), then ask with the pay button named (ask pay click N \"...\")"
+                        ));
+                        continue 'steps;
+                    }
                     match reach_payment(job, hands, act.as_ref(), &seen, step, &mut story)? {
                         Some(say) => return Ok(say),
                         None => continue 'steps,
@@ -3004,6 +3041,11 @@ fn reach_payment(
 ) -> Result<Option<String>, String> {
     let Some(act) = act.filter(|_| !job.unattended) else {
         story.push(format!("{step}. reached a payment: left to the user"));
+        if job.steps.load(Ordering::Relaxed) == 0 {
+            return Ok(Some(
+                "I stopped before paying and did nothing else: a payment is always your own press.".into(),
+            ));
+        }
         return Ok(Some(payment_stop(act, seen)));
     };
     let q = clear_question("", Some(act), seen, true);
@@ -3612,6 +3654,7 @@ mod tests {
         assert!(t.contains("A window runs as administrator."), "{t}");
         let p = prompt("send the mail", "", "English", 1, &[], &t);
         assert!(p.contains("Goal: send the mail") && p.contains("first look"));
+        assert!(p.contains("\nThis computer: "), "{p}");
         let story: Vec<String> = (1..=40).map(|i| format!("{i}. x")).collect();
         let p = prompt("g", "", "English", 41, &story, "");
         assert!(!p.contains("\n1. x\n") && p.contains("40. x"));
@@ -4510,6 +4553,40 @@ mod skill_runs {
 
     // PLAN-VOICE-HANDS step 5: a payment by voice is asked twice with what the screen shows, and pressed only after
     // two yeses in time, the second known as the owner's voice; anything else cancels and says why.
+    /// An ask to pay with nothing to press before any step (live 2026-12-20, Gemini Flash-Lite): sent back once to do
+    /// the steps first; asked so again, the job ends without claiming anything was done.
+    #[test]
+    fn an_ask_to_pay_before_any_step_is_sent_back_once() {
+        let parts = || {
+            vec![
+                part("Order total: $49.99", "text", false, false),
+                part("Pay now", "button", false, false),
+            ]
+        };
+        let too_soon = r#"{"say":"Shall I pay?","ask":true,"why":"pay"}"#;
+        let pay = r#"{"say":"Shall I pay?","ask":true,"why":"pay","act":{"act":"click","part":1}}"#;
+        let done = r#"{"say":"Paid.","done":true}"#;
+        let (end, acts, _, _) = answered_job(
+            &[too_soon, pay, done],
+            vec![(true, None), (true, Some(true))],
+            parts(),
+        );
+        assert_eq!(end["state"], "done", "{end}");
+        assert_eq!(acts.len(), 1, "{acts:?}");
+        assert!(
+            end["story"][0]
+                .as_str()
+                .unwrap()
+                .contains("asked to pay before anything was done"),
+            "{end}"
+        );
+        let (end, acts, _, _) = answered_job(&[too_soon, too_soon], vec![], parts());
+        assert!(acts.is_empty(), "{acts:?}");
+        let say = end["say"].as_str().unwrap();
+        assert!(say.contains("did nothing else"), "{end}");
+        assert!(!say.contains("Everything before"), "{end}");
+    }
+
     #[test]
     fn a_payment_by_voice_needs_two_yeses_in_the_owners_voice() {
         let mut bar = part("Address and search bar", "edit", false, false);
