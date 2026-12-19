@@ -14,7 +14,7 @@
   import Square from "@lucide/svelte/icons/square";
   import Mic from "@lucide/svelte/icons/mic";
   import { voice, type PcAct, type VoiceReply } from "$lib/stores/voice.svelte";
-  import { handOffSay, sentLine, workerBrief } from "$lib/voiceHandOff";
+  import { handOffSay, jobToHand, sentLine, workerBrief } from "$lib/voiceHandOff";
   import Star from "@lucide/svelte/icons/star";
   import Bot from "@lucide/svelte/icons/bot";
   import CircleCheck from "@lucide/svelte/icons/circle-check";
@@ -367,6 +367,14 @@
     });
   });
 
+  // The approval the voice asked about was answered on the card (or the chat moved on): the question is gone.
+  $effect(() => {
+    const p = voice.pending;
+    if (p?.act !== "approval") return;
+    const still = agent.items.some((i) => i.kind === "approval" && i.id === p.target && i.state === "pending");
+    if (!still) untrack(() => (voice.pending = null));
+  });
+
   /** PLAN-VOICE-HANDS 8: a real job goes to the worker in a new session; its result is said aloud when it ends. */
   async function onWork(r: Extract<VoiceReply, { do: "work" }>, projectId: string) {
     const seat = voice.seat();
@@ -521,7 +529,9 @@
     // A yes/no question stands only for the next words (a reply that is something else drops it).
     const asked = voice.pending;
     // A job on the screen keeps its question until it gets a yes or no (or ends): other talk in between leaves it.
-    if (r.do !== "ignore" && !(asked?.act === "screen" && r.do !== "confirm" && r.do !== "end")) voice.pending = null;
+    // A worker's approval card waits too: its question stays until it is answered (here or on the card).
+    const waits = asked?.act === "screen" || asked?.act === "approval";
+    if (r.do !== "ignore" && !(waits && r.do !== "confirm" && r.do !== "end")) voice.pending = null;
     if (r.do === "confirm" && asked?.act === "approval") {
       await agent.respond(asked.target, r.yes);
       void voice.speak(r.yes ? "Allowed." : "Declined.", false).catch(() => {});
@@ -674,7 +684,7 @@
       void voice.speak("Open a project first, then ask me again.", false);
       return;
     }
-    if (r.do === "work") return onWork(r, project.id);
+    if (r.do === "work") return onWork({ ...r, job: jobToHand(r.job, text) }, project.id);
     agent.draft = r.message;
     await tick();
     talkTurn = true;

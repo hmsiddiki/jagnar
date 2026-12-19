@@ -523,8 +523,8 @@ class Voice {
         this.history = [];
         this.unsaid = "";
         this.found = [];
-        // A question not answered before the talk ended is a no.
-        this.pending = null;
+        // A question not answered before the talk ended is a no; a worker's approval card waits for its answer.
+        if (this.pending?.act !== "approval") this.pending = null;
         this.state = "idle";
         this.level = 0;
         break;

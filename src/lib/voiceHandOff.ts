@@ -105,3 +105,11 @@ export function handOffSay(why: HandOffWhy, seat: WorkerSeat): string {
 export function sentLine(seat: WorkerSeat, why: HandOffWhy): string {
   return `sent to ${seat.name} (${why})`;
 }
+
+/** The job a talker named is too thin to hand over (a small model may put only "code" in it): the user's own words
+ * go to the worker instead. */
+export function jobToHand(job: string, heard: string): string {
+  const words = job.trim().split(/\s+/).filter(Boolean);
+  const thin = words.length < 3 || (WORK_WHYS as readonly string[]).includes(job.trim().toLowerCase());
+  return thin && heard.trim() ? heard.trim() : job;
+}

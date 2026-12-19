@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   handOffSay,
+  jobToHand,
   paidLimited,
   screenHandOff,
   sentLine,
@@ -90,5 +91,14 @@ describe("what the worker gets", () => {
     expect(handOffSay("plan", { kind: "free", agentId: "jagnar", name: "the free models" })).toContain(
       "the free models",
     );
+  });
+});
+
+describe("the job handed over", () => {
+  it("a thin job from the talker becomes the user's own words", () => {
+    expect(jobToHand("code", "fix the failing test in this project")).toBe("fix the failing test in this project");
+    expect(jobToHand("fix it", "fix the failing test")).toBe("fix the failing test");
+    expect(jobToHand("fix the failing test in vh-proj", "fix the failing test")).toBe("fix the failing test in vh-proj");
+    expect(jobToHand("code", "")).toBe("code");
   });
 });

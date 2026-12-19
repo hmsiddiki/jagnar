@@ -388,6 +388,9 @@ pub fn voice_notice(app: &AppHandle, text: Option<&str>) -> Result<(), String> {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn voice_notice(_app: &AppHandle, text: Option<&str>) -> Result<(), String> {
     let Some(text) = text else { return Ok(()) };
+    // Without the sender set first, the voice's first notice asked "Where is use_default?" instead of showing (Mac).
+    #[cfg(target_os = "macos")]
+    crate::master_notify::mac_set_sender(&_app.config().identifier);
     let mut n = notify_rust::Notification::new();
     n.summary("Jagnar")
         .body(text)
