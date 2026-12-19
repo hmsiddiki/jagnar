@@ -665,6 +665,20 @@ const ONLY_JSON: &str = "
 
 Your last reply was not a step. You have no tools: no tool calls, no XML, no code, no JSON. Reply now with command lines only, as the instructions say (like: click 3, or done \"...\").";
 
+/// What to add when asking again: ONLY_JSON, and the first line meant as a command that could not be read with why,
+/// so the same line is not written again (live on Zorin 2026-12-19: one bad ask line twice, then the job failed).
+fn ask_again(raw: &str) -> String {
+    let bad = raw
+        .lines()
+        .find_map(|l| match crate::screen_cmds::parse_line(l) {
+            Err(e) if crate::screen_cmds::meant_as_command(l) => {
+                Some(format!(" This line could not be read: {} ({e}).", l.trim()))
+            }
+            _ => None,
+        });
+    format!("{ONLY_JSON}{}", bad.unwrap_or_default())
+}
+
 /// The model's reply, read leniently (the first JSON object in it). Text that is no step at all is a failure that
 /// says what came back.
 /// A reply in command lines read as one step, all at once (a reply that was not streamed): the act lines up to the
@@ -1846,7 +1860,7 @@ fn run(
                         break;
                     }
                     note_no_step(data, step, &p, &raw);
-                    match thinker.think(data, &format!("{p}{ONLY_JSON}"), &pictures) {
+                    match thinker.think(data, &format!("{p}{}", ask_again(&raw)), &pictures) {
                         Ok(r) => raw = step_text(&r),
                         Err(_) => break,
                     }
@@ -2970,6 +2984,13 @@ mod tests {
         }
         assert!(!SYSTEM.contains("{\"say\""));
         assert!(ONLY_JSON.contains("command lines"));
+        let again = ask_again("ask pay tap 4 \"Pay?\"");
+        assert!(
+            again.starts_with(ONLY_JSON)
+                && again.contains("ask pay tap 4")
+                && again.contains("click needs")
+        );
+        assert_eq!(ask_again("I think the page shows a form."), ONLY_JSON);
     }
 
     /// By hand (PLAN-VOICE-HANDS step 3): tokens of one step's prompt, old against new, on looks saved from the

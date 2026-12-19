@@ -341,7 +341,14 @@ pub fn parse_line(line: &str) -> Result<Option<Cmd>, String> {
             if why == "admin" {
                 Cmd::Admin { say }
             } else if WHYS.contains(&why.as_str()) {
-                let middle = &args[1..args.len() - 1];
+                let mut middle = &args[1..args.len() - 1];
+                // The press may be written as a click line (live on Zorin 2026-12-19: ask pay click 0 462 335 "Pay?").
+                if let [(w, false), more @ ..] = middle
+                    && w == "click"
+                    && !more.is_empty()
+                {
+                    middle = more;
+                }
                 let act = match middle {
                     [] => None,
                     [(w, false), more @ ..] if w == "press" && !more.is_empty() => {
@@ -560,6 +567,14 @@ mod tests {
                 why: "send".into(),
                 say: "Send the mail to Sam?".into(),
                 act: Some(json!({"act": "click", "part": 9}))
+            }
+        );
+        assert_eq!(
+            one(r#"ask pay click 0 462 335 "Pay $49.99?""#),
+            Cmd::Ask {
+                why: "pay".into(),
+                say: "Pay $49.99?".into(),
+                act: Some(json!({"act": "click", "screen": 0, "x": 462, "y": 335}))
             }
         );
         assert_eq!(
