@@ -461,6 +461,254 @@ pub(crate) fn login_value(site: &str, field: &str) -> Option<String> {
     (!v.is_empty()).then_some(v)
 }
 
+// ---- Voice hands step 6: saved cards ------------------------------------------------------------------------------
+// A card is kept like a password: its number, expiry and security code in the credential store, typed by Jagnar with
+// `fill card`; a model only ever sees "card ending 4417" and the name the owner gave it.
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct Card {
+    holder: String,
+    number: String,
+    /// "MM/YY".
+    expiry: String,
+    cvc: String,
+}
+
+/// What a card is called (not secret): kept in one list, the card itself under `card:{id}`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CardName {
+    id: String,
+    label: String,
+    end: String,
+}
+
+fn cards_key() -> &'static str {
+    "cards"
+}
+
+fn card_key(id: &str) -> String {
+    format!("card:{id}")
+}
+
+fn card_list() -> Vec<CardName> {
+    crate::secrets::store::read(cards_key())
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+fn save_card_list(list: &[CardName]) -> Result<(), String> {
+    if list.is_empty() {
+        return crate::secrets::store::delete(cards_key());
+    }
+    crate::secrets::store::write(
+        cards_key(),
+        &serde_json::to_string(list).map_err(|e| e.to_string())?,
+    )
+}
+
+/// The digits of a card number as typed ("4111 1111-1111 1111"), or None when it is no card number (12 to 19 digits
+/// that pass the Luhn check).
+pub(crate) fn card_digits(number: &str) -> Option<String> {
+    let d: String = number.chars().filter(|c| c.is_ascii_digit()).collect();
+    let others = number
+        .chars()
+        .any(|c| !c.is_ascii_digit() && !matches!(c, ' ' | '-'));
+    (!others && (12..=19).contains(&d.len()) && luhn(&d)).then_some(d)
+}
+
+/// The Luhn check every card number passes.
+pub(crate) fn luhn(digits: &str) -> bool {
+    let mut sum = 0;
+    for (i, c) in digits.chars().rev().enumerate() {
+        let Some(mut d) = c.to_digit(10) else {
+            return false;
+        };
+        if i % 2 == 1 {
+            d *= 2;
+            if d > 9 {
+                d -= 9;
+            }
+        }
+        sum += d;
+    }
+    !digits.is_empty() && sum % 10 == 0
+}
+
+/// An expiry as "MM/YY" from "08/28", "8/2028", "0828" or "08-28".
+fn expiry_of(text: &str) -> Option<String> {
+    let parts: Vec<&str> = text
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|p| !p.is_empty())
+        .collect();
+    let (m, y) = match parts.as_slice() {
+        [both] if both.len() == 4 => (&both[..2], &both[2..]),
+        [m, y] => (*m, *y),
+        _ => return None,
+    };
+    let m: u32 = m.parse().ok()?;
+    let y: u32 = y.parse().ok()?;
+    let y = match y {
+        0..=99 => y,
+        2000..=2099 => y - 2000,
+        _ => return None,
+    };
+    (1..=12).contains(&m).then(|| format!("{m:02}/{y:02}"))
+}
+
+/// The saved cards for Settings: id, name, last four digits and expiry (never the number or security code).
+pub fn cards() -> Vec<Value> {
+    card_list()
+        .into_iter()
+        .map(|c| {
+            let expiry = crate::secrets::store::read(&card_key(&c.id))
+                .and_then(|t| serde_json::from_str::<Card>(&t).ok())
+                .map(|k| k.expiry)
+                .unwrap_or_default();
+            json!({"id": c.id, "label": c.label, "end": c.end, "expiry": expiry})
+        })
+        .collect()
+}
+
+/// How a model knows the saved cards: "card ending 4417 (Visa)", nothing more.
+pub fn card_names() -> Vec<String> {
+    card_list()
+        .into_iter()
+        .map(|c| {
+            if c.label.trim().is_empty() {
+                format!("card ending {}", c.end)
+            } else {
+                format!("card ending {} ({})", c.end, c.label.trim())
+            }
+        })
+        .collect()
+}
+
+/// Saves a card the owner typed in Settings. `id` empty = a new card; for a saved one, an empty number or security
+/// code keeps the one saved before.
+pub fn card_set(
+    id: &str,
+    label: &str,
+    holder: &str,
+    number: &str,
+    expiry: &str,
+    cvc: &str,
+) -> Result<Value, String> {
+    if crate::secrets::kind() == "environment" {
+        return Err(
+            "Cards need the system's credential store, which this machine does not have.".into(),
+        );
+    }
+    let mut list = card_list();
+    let old = list
+        .iter()
+        .position(|c| !id.is_empty() && c.id == id)
+        .and_then(|i| {
+            crate::secrets::store::read(&card_key(&list[i].id))
+                .and_then(|t| serde_json::from_str::<Card>(&t).ok())
+                .map(|k| (i, k))
+        });
+    if !id.is_empty() && old.is_none() {
+        return Err("That card is no longer saved.".into());
+    }
+    let number = match (number.trim(), &old) {
+        ("", Some((_, k))) => k.number.clone(),
+        (n, _) => card_digits(n).ok_or("That is not a card number (check the digits).")?,
+    };
+    let expiry = expiry_of(expiry).ok_or("Give the expiry as MM/YY, for example 08/28.")?;
+    let cvc = match (cvc.trim(), &old) {
+        ("", Some((_, k))) => k.cvc.clone(),
+        (c, _) if (3..=4).contains(&c.len()) && c.chars().all(|d| d.is_ascii_digit()) => {
+            c.to_string()
+        }
+        _ => return Err("The security code is the 3 or 4 digits on the card.".into()),
+    };
+    let card = Card {
+        holder: holder.trim().to_string(),
+        number,
+        expiry,
+        cvc,
+    };
+    let end = card.number[card.number.len() - 4..].to_string();
+    let id = match &old {
+        Some((i, _)) => list[*i].id.clone(),
+        None => format!("c{}", crate::llm::short_id()),
+    };
+    crate::secrets::store::write(
+        &card_key(&id),
+        &serde_json::to_string(&card).map_err(|e| e.to_string())?,
+    )?;
+    let name = CardName {
+        id: id.clone(),
+        label: label.trim().to_string(),
+        end: end.clone(),
+    };
+    match old {
+        Some((i, _)) => list[i] = name,
+        None => list.push(name),
+    }
+    save_card_list(&list)?;
+    Ok(json!({"id": id, "end": end}))
+}
+
+pub fn card_remove(id: &str) -> Result<(), String> {
+    let _ = crate::secrets::store::delete(&card_key(id));
+    let mut list = card_list();
+    list.retain(|c| c.id != id);
+    save_card_list(&list)
+}
+
+/// The fields `fill card` may type.
+pub const CARD_FIELDS: [&str; 6] = ["number", "expiry", "month", "year", "cvc", "name"];
+
+/// The value of one field of a saved card, for the screen job's own typing. `end`: the card's last four digits, or
+/// empty when only one card is saved.
+pub(crate) fn card_value(end: &str, field: &str) -> Result<String, String> {
+    let list = card_list();
+    let end = end.trim();
+    let pick: Vec<&CardName> = list
+        .iter()
+        .filter(|c| end.is_empty() || c.end == end)
+        .collect();
+    let c = match pick.as_slice() {
+        [one] => *one,
+        [] if list.is_empty() => {
+            return Err("No card is saved: ask the user to fill in the card, or to save it in Settings, Voice, Saved cards.".into());
+        }
+        [] => return Err(format!("No saved card ends in {end}.")),
+        _ => {
+            return Err(
+                "Several cards are saved: name the card by its last four digits (fill card 5 number 4417)."
+                    .into(),
+            );
+        }
+    };
+    let k: Card = crate::secrets::store::read(&card_key(&c.id))
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .ok_or("The saved card could not be read from the credential store.")?;
+    card_field(&k, field)
+}
+
+fn card_field(k: &Card, field: &str) -> Result<String, String> {
+    let (m, y) = k.expiry.split_once('/').unwrap_or(("", ""));
+    let v = match field {
+        "number" => k.number.clone(),
+        "expiry" => k.expiry.clone(),
+        "month" => m.to_string(),
+        "year" => format!("20{y}"),
+        "cvc" => k.cvc.clone(),
+        "name" => k.holder.clone(),
+        other => {
+            return Err(format!(
+                "A card has no field \"{other}\" (number, expiry, month, year, cvc, name)."
+            ));
+        }
+    };
+    if v.is_empty() {
+        return Err(format!("The saved card has no {field}."));
+    }
+    Ok(v)
+}
+
 /// Whether the front browser window shows `site` now: the sites in its address bar (and the page part, which the
 /// browser itself fills with the address) must all be that site or a part of it, and there must be at least one.
 /// A page cannot fake the browser's own address bar; a field on the page that merely holds an address is not read.
@@ -469,6 +717,24 @@ pub fn front_page_is(seen: &crate::screen::Seen, site: &str) -> Result<(), Strin
     if site.is_empty() {
         return Err("No site was named for the sign-in.".into());
     }
+    let shown = front_sites(seen);
+    if shown.is_empty() {
+        return Err(format!(
+            "I could not read the browser's address bar, so I did not type the saved sign-in for {site}."
+        ));
+    }
+    let fits = |h: &String| *h == site || h.ends_with(&format!(".{site}"));
+    if let Some(other) = shown.iter().find(|h| !fits(h)) {
+        return Err(format!(
+            "The page is {other}, not {site}, so I did not type the saved sign-in."
+        ));
+    }
+    Ok(())
+}
+
+/// The sites the front browser window shows in its own address bar (and its page part); empty when none can be read
+/// (not a browser, or its address bar is not in the look).
+pub fn front_sites(seen: &crate::screen::Seen) -> Vec<String> {
     let front = seen
         .windows
         .iter()
@@ -508,18 +774,9 @@ pub fn front_page_is(seen: &crate::screen::Seen, site: &str) -> Result<(), Strin
             }
         }
     }
-    if shown.is_empty() {
-        return Err(format!(
-            "I could not read the browser's address bar, so I did not type the saved sign-in for {site}."
-        ));
-    }
-    let fits = |h: &String| *h == site || h.ends_with(&format!(".{site}"));
-    if let Some(other) = shown.iter().find(|h| !fits(h)) {
-        return Err(format!(
-            "The page is {other}, not {site}, so I did not type the saved sign-in."
-        ));
-    }
-    Ok(())
+    shown.sort();
+    shown.dedup();
+    shown
 }
 
 #[cfg(test)]
@@ -762,5 +1019,54 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    // PLAN-VOICE-HANDS step 6: a card is checked before it is saved, and typed field by field.
+    #[test]
+    fn cards_are_checked_and_read_field_by_field() {
+        assert_eq!(
+            card_digits("4111 1111-1111 1111").as_deref(),
+            Some("4111111111111111")
+        );
+        assert_eq!(card_digits("4111 1111 1111 1112"), None);
+        assert_eq!(card_digits("4111x1111x1111x1111"), None);
+        assert_eq!(card_digits("4111"), None);
+        assert!(luhn("378282246310005"));
+        for (said, exp) in [
+            ("08/28", Some("08/28")),
+            ("8/2028", Some("08/28")),
+            ("0828", Some("08/28")),
+            ("08-28", Some("08/28")),
+            ("13/28", None),
+            ("tomorrow", None),
+        ] {
+            assert_eq!(expiry_of(said).as_deref(), exp, "{said}");
+        }
+        let k = Card {
+            holder: "Test Customer".into(),
+            number: "4111111111111111".into(),
+            expiry: "08/28".into(),
+            cvc: "123".into(),
+        };
+        let f = |field: &str| card_field(&k, field).unwrap();
+        assert_eq!(
+            [
+                f("number"),
+                f("expiry"),
+                f("month"),
+                f("year"),
+                f("cvc"),
+                f("name")
+            ],
+            [
+                "4111111111111111",
+                "08/28",
+                "08",
+                "2028",
+                "123",
+                "Test Customer"
+            ]
+        );
+        assert!(card_field(&k, "pin").is_err());
     }
 }

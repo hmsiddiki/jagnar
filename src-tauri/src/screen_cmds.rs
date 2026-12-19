@@ -8,6 +8,9 @@
 //! open app Chrome            open app NAME, open url https://..., open path /a/file
 //! focus window "Mail"        bring the window whose title has this to the front
 //! sign_in example.com user   type the saved sign-in's user (or password) into the focused field
+//! fill card 5 number         click part 5, type the saved card's number (expiry, month, year, cvc, name; the card's
+//!                            last four digits after it when several are saved); fill code 6 asks the owner to say a
+//!                            one-time code and types it
 //! wait 2                     wait seconds (1 to 10), then look again
 //! wait text "Sent"           wait until the text shows (at most 20 s), then look again
 //! look                       end the row here and look again
@@ -58,7 +61,7 @@ impl Cmd {
                 matches!(
                     a["act"].as_str(),
                     Some("open" | "scroll" | "window" | "drag")
-                )
+                ) || (a["act"] == "fill" && a["what"] == "code")
             }),
             Cmd::Say(_) => false,
             _ => true,
@@ -265,6 +268,53 @@ pub fn parse_line(line: &str) -> Result<Option<Cmd>, String> {
             }
             _ => return Err("sign_in needs a site and user or password".into()),
         },
+        // Voice hands step 6: Jagnar types a saved card's field, or a one-time code the owner says, into part N
+        // (or where the focus is); the model never sees the value.
+        "fill" => {
+            let what = args
+                .first()
+                .filter(|(_, q)| !q)
+                .map(|(w, _)| w.to_lowercase());
+            let rest_args = &args[1.min(args.len())..];
+            let (part, more) = match rest_args.first() {
+                Some((n, false)) if n.parse::<u64>().is_ok() && n.len() < 6 => {
+                    (n.parse::<u64>().ok(), &rest_args[1..])
+                }
+                _ => (None, rest_args),
+            };
+            let mut fill = match what.as_deref() {
+                Some("card") => {
+                    let (field, end) = match more {
+                        [(f, false)] => (f.to_lowercase(), String::new()),
+                        [(f, false), (e, false)]
+                            if e.len() == 4 && e.chars().all(|c| c.is_ascii_digit()) =>
+                        {
+                            (f.to_lowercase(), e.clone())
+                        }
+                        _ => {
+                            return Err(
+                                "fill card needs a field: fill card 5 number (expiry, month, year, cvc, name), then the card's last four digits when several are saved".into(),
+                            );
+                        }
+                    };
+                    if !crate::skills::CARD_FIELDS.contains(&field.as_str()) {
+                        return Err(format!(
+                            "a card has no field \"{field}\" (number, expiry, month, year, cvc, name)"
+                        ));
+                    }
+                    json!({"act": "fill", "what": "card", "field": field, "card": end})
+                }
+                Some("code") if more.is_empty() => json!({"act": "fill", "what": "code"}),
+                _ => return Err("fill needs card or code: fill card 5 number, fill code 6".into()),
+            };
+            match part {
+                Some(n) => {
+                    fill["part"] = json!(n);
+                    Cmd::Acts(vec![json!({"act": "click", "part": n}), fill])
+                }
+                None => Cmd::Acts(vec![fill]),
+            }
+        }
         "wait" => match args {
             [(w, false), text] if w == "text" => Cmd::WaitText {
                 text: quoted(Some(text), "the text")?,
@@ -310,9 +360,9 @@ pub fn parse_line(line: &str) -> Result<Option<Cmd>, String> {
 }
 
 /// The words a command line starts with.
-const COMMAND_WORDS: [&str; 19] = [
+const COMMAND_WORDS: [&str; 20] = [
     "click", "double", "right", "move", "type", "press", "keys", "key", "scroll", "open", "focus",
-    "sign_in", "wait", "look", "say", "done", "fail", "ask", "-",
+    "sign_in", "fill", "wait", "look", "say", "done", "fail", "ask", "-",
 ];
 
 /// Whether a line is meant as a command (its first word is a command word), so a mistake in it matters; other lines
@@ -347,6 +397,9 @@ pub fn chat_acts(text: &str) -> Result<(Vec<Value>, Option<String>), String> {
             ));
         }
         match &cmd {
+            Cmd::Acts(a) if a.iter().any(|x| x["act"] == "fill" && x["what"] == "code") => {
+                return Err("A one-time code is the user's to type: ask them in words to type it (or to say it to the voice), then look again.".into());
+            }
             Cmd::Acts(a) => acts.extend(a.iter().cloned()),
             Cmd::Ask {
                 why,
@@ -531,6 +584,47 @@ mod tests {
         assert_eq!(parse_line("  ").unwrap(), None);
         assert_eq!(parse_line("# next the form").unwrap(), None);
         assert_eq!(parse_line("```").unwrap(), None);
+    }
+
+    #[test]
+    fn fill_lines_name_the_field_never_a_value() {
+        assert_eq!(
+            one("fill card 5 number"),
+            Cmd::Acts(vec![
+                json!({"act": "click", "part": 5}),
+                json!({"act": "fill", "what": "card", "field": "number", "card": "", "part": 5}),
+            ])
+        );
+        assert_eq!(
+            one("fill card 6 CVC 4417"),
+            Cmd::Acts(vec![
+                json!({"act": "click", "part": 6}),
+                json!({"act": "fill", "what": "card", "field": "cvc", "card": "4417", "part": 6}),
+            ])
+        );
+        assert_eq!(
+            one("fill card expiry"),
+            Cmd::Acts(vec![
+                json!({"act": "fill", "what": "card", "field": "expiry", "card": ""})
+            ])
+        );
+        let code = one("fill code 8");
+        assert!(code.ends_row(), "a code waits for the owner: {code:?}");
+        assert!(!one("fill card 5 number").ends_row());
+        for (line, says) in [
+            ("fill card 5 pin", "no field"),
+            ("fill card 5", "needs a field"),
+            ("fill card 5 number 4111111111111111", "needs a field"),
+            ("fill 5 number", "card or code"),
+            ("fill code 5 123456", "card or code"),
+        ] {
+            let e = parse_line(line).unwrap_err();
+            assert!(e.contains(says), "{line}: {e}");
+        }
+        let e = chat_acts("click 4\nfill code 5").unwrap_err();
+        assert!(e.contains("user's to type"), "{e}");
+        let (acts, _) = chat_acts("fill card 5 number").unwrap();
+        assert_eq!(acts[1]["act"], "fill");
     }
 
     #[test]

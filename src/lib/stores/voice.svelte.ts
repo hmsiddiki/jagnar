@@ -193,6 +193,8 @@ export type ScreenJob = {
   say?: string;
   /** Stage K: the skill the job follows. */
   skill?: { id: string; name: string } | null;
+  /** Voice hands step 6: the job waits for a one-time code; the next words go to it, never to a model. */
+  code?: boolean;
 };
 
 /** K4: a lesson ("watch me") going on, as skill_watch.rs tells it. */
@@ -399,7 +401,8 @@ class Voice {
         break;
       case "heard":
         this.state = "waiting";
-        this.heard = String(e.text ?? "");
+        // Voice hands step 6: a one-time code said for a job is not shown or kept.
+        this.heard = this.wantsCode() ? "(code)" : String(e.text ?? "");
         // M2: how the voice sounded in this talk (a word, or nothing when the helper was not sure).
         this.heardMood = typeof e.mood === "string" ? e.mood : "";
         // Voice hands step 5: a level-2 yes counts only in the user's own voice.
@@ -751,6 +754,29 @@ class Voice {
       "voice_do_answer",
       this.heardMe === null ? { yes } : { yes, me: this.heardMe },
     );
+  }
+
+  /** Voice hands step 6: whether the job on the screen waits for a one-time code now. */
+  wantsCode(): boolean {
+    return this.doing?.state === "asking" && this.doing.code === true;
+  }
+
+  /**
+   * Voice hands step 6: words said while a job waits for a one-time code go straight to the job (never to a model,
+   * the voice's history or its log). Words with a piece of a code but no whole code: it says so and listens again;
+   * words with no piece of one at all ("words") go on to be read by meaning.
+   */
+  async giveCode(text: string): Promise<"taken" | "words" | "other"> {
+    try {
+      const r = await callThisPc<{ taken: boolean; words?: boolean }>("voice_do_code", { text });
+      if (r.taken) return "taken";
+      // No piece of a code in the words ("no", "stop"): they are read by meaning as usual.
+      if (r.words) return "words";
+      void this.speak("That question has gone; the job ended.", false).catch(() => {});
+    } catch (e) {
+      void this.speak(e instanceof Error ? e.message : String(e), true).catch(() => {});
+    }
+    return "other";
   }
 
   /** V3: stops the job on the screen (the user said stop). */

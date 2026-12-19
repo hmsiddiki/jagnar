@@ -1657,6 +1657,213 @@ pub fn wait_for(src: &mut impl Watch, until: &Until, timeout_s: f64) -> Result<W
     }
 }
 
+// ---- Voice hands step 6: secrets never reach a model ---------------------------------------------------------------
+
+/// What a hidden value reads as.
+pub const HIDDEN: &str = "(hidden)";
+
+/// Whether a field's name says it holds a security code or a one-time code (its value is hidden in every look).
+fn names_a_code(name: &str) -> bool {
+    let n = name.to_lowercase();
+    [
+        "cvc",
+        "cvv",
+        "csc",
+        "cid",
+        "security code",
+        "card code",
+        "one-time",
+        "one time",
+        "otp",
+        "verification code",
+        "authentication code",
+        "2fa",
+        "passcode",
+        "pin",
+    ]
+    .iter()
+    .any(|w| {
+        n.match_indices(w).any(|(i, _)| {
+            let before = n[..i].chars().next_back();
+            let after = n[i + w.len()..].chars().next();
+            !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+        })
+    })
+}
+
+/// Text with every card number in it (12 to 19 digits, spaces or dashes between, passing the Luhn check) shown as
+/// "•••• 4417". Some(new text) when one was found.
+pub fn mask_cards(text: &str) -> Option<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    let mut found = false;
+    let mut i = 0;
+    while i < chars.len() {
+        let starts = chars[i].is_ascii_digit() && (i == 0 || !chars[i - 1].is_ascii_digit());
+        if starts {
+            // The longest run of digits with single spaces or dashes between them.
+            let mut j = i;
+            let mut digits = String::new();
+            let mut last_digit = i;
+            while j < chars.len() {
+                let c = chars[j];
+                if c.is_ascii_digit() {
+                    digits.push(c);
+                    last_digit = j;
+                } else if !(matches!(c, ' ' | '-')
+                    && chars.get(j + 1).is_some_and(char::is_ascii_digit)
+                    && chars[j - 1].is_ascii_digit())
+                {
+                    break;
+                }
+                j += 1;
+            }
+            if (12..=19).contains(&digits.len()) && crate::skills::luhn(&digits) {
+                out.push_str("•••• ");
+                out.push_str(&digits[digits.len() - 4..]);
+                found = true;
+                i = last_digit + 1;
+                continue;
+            }
+            out.extend(&chars[i..=last_digit]);
+            i = last_digit + 1;
+            continue;
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    found.then_some(out)
+}
+
+/// Hides what no model may read, in a look before it is described to one: card numbers anywhere, the value of
+/// password fields and of fields named for a security or one-time code, and every value Jagnar typed from the
+/// credential store or from the owner's voice (`typed`) wherever it shows. The places of hidden fields are covered on
+/// the pictures too. Gives how many parts were hidden.
+pub fn hide_secrets(seen: &mut Seen, typed: &[String]) -> usize {
+    let squash = |s: &str| -> String { s.chars().filter(|c| !matches!(c, ' ' | '-')).collect() };
+    let typed: Vec<String> = typed
+        .iter()
+        .map(|t| squash(t))
+        .filter(|t| !t.is_empty())
+        .collect();
+    // A typed value as a whole field's value is hidden; a long one (6 or more) is also cut out of any text, so the
+    // rest of that text can still be read ("Checked card (hidden), code accepted").
+    let clean = |text: &str| -> Option<String> {
+        let t = squash(text);
+        if t.is_empty() {
+            return None;
+        }
+        if typed.contains(&t) {
+            return Some(HIDDEN.into());
+        }
+        let mut out = text.to_string();
+        let mut cut = false;
+        for s in typed.iter().filter(|s| s.chars().count() >= 6) {
+            while let Some(next) = cut_secret(&out, s) {
+                out = next;
+                cut = true;
+            }
+        }
+        cut.then_some(out)
+    };
+    let mut covered: Vec<Rect> = Vec::new();
+    for e in &mut seen.elements {
+        let mut hid = false;
+        let secret_field = e.password || names_a_code(&e.name);
+        if !e.value.trim().is_empty() && secret_field {
+            e.value = HIDDEN.into();
+            hid = true;
+        } else if let Some(v) = clean(&e.value) {
+            e.value = v;
+            hid = true;
+        }
+        if let Some(v) = mask_cards(&e.value) {
+            e.value = v;
+            hid = true;
+        }
+        if let Some(n) = clean(&e.name) {
+            e.name = n;
+            hid = true;
+        }
+        if let Some(n) = mask_cards(&e.name) {
+            e.name = n;
+            hid = true;
+        }
+        if hid {
+            covered.push(e.rect.clone());
+        }
+    }
+    for w in &mut seen.windows {
+        if let Some(t) = mask_cards(&w.title) {
+            w.title = t;
+        }
+    }
+    if !covered.is_empty() {
+        for s in &mut seen.screens {
+            if !s.png.is_empty()
+                && let Some(png) = cover(&s.png, s, &covered)
+            {
+                s.png = png;
+            }
+        }
+    }
+    covered.len()
+}
+
+/// `text` with the first place `secret` shows in it (spaces or dashes allowed between its characters) put as HIDDEN;
+/// None when it does not show.
+fn cut_secret(text: &str, secret: &str) -> Option<String> {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let want: Vec<char> = secret.chars().collect();
+    for start in 0..chars.len() {
+        let (mut i, mut k) = (start, 0);
+        while i < chars.len() && k < want.len() {
+            if chars[i].1 == want[k] {
+                k += 1;
+                i += 1;
+            } else if k > 0 && matches!(chars[i].1, ' ' | '-') {
+                i += 1;
+            } else {
+                break;
+            }
+        }
+        if k == want.len() {
+            let from = chars[start].0;
+            let to = chars.get(i).map_or(text.len(), |c| c.0);
+            return Some(format!("{}{HIDDEN}{}", &text[..from], &text[to..]));
+        }
+    }
+    None
+}
+
+/// The picture (PNG in base64) with the parts' places painted over in grey; None when nothing on it changed.
+fn cover(png: &str, screen: &Screen, places: &[Rect]) -> Option<String> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(png).ok()?;
+    let mut img = image::load_from_memory(&bytes).ok()?.to_rgb8();
+    let (w, h) = (img.width() as i64, img.height() as i64);
+    let mut changed = false;
+    for r in places {
+        let x0 = (((r.x - screen.rect.x) as f64) * screen.scale).floor() as i64;
+        let y0 = (((r.y - screen.rect.y) as f64) * screen.scale).floor() as i64;
+        let x1 = (((r.x + r.width - screen.rect.x) as f64) * screen.scale).ceil() as i64;
+        let y1 = (((r.y + r.height - screen.rect.y) as f64) * screen.scale).ceil() as i64;
+        let (x0, y0, x1, y1) = (x0.max(0), y0.max(0), x1.min(w), y1.min(h));
+        for y in y0..y1 {
+            for x in x0..x1 {
+                img.put_pixel(x as u32, y as u32, image::Rgb([128, 128, 128]));
+                changed = true;
+            }
+        }
+    }
+    if !changed {
+        return None;
+    }
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::Png).ok()?;
+    Some(base64::engine::general_purpose::STANDARD.encode(out.into_inner()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2530,5 +2737,95 @@ mod tests {
         }
         println!("notes: {:?}", seen.notes);
         assert!(!seen.screens.is_empty());
+    }
+
+    // PLAN-VOICE-HANDS step 6: what no model may read is hidden in the look and covered on the picture.
+    #[test]
+    fn secrets_are_hidden_before_a_model_reads_the_look() {
+        assert_eq!(
+            mask_cards("Pay with 4111 1111 1111 1111 now").as_deref(),
+            Some("Pay with •••• 1111 now")
+        );
+        assert_eq!(
+            mask_cards("4242-4242-4242-4242").as_deref(),
+            Some("•••• 4242")
+        );
+        // Not a card: fails the Luhn check, too short, or a phone number.
+        assert_eq!(mask_cards("Order 1234567890123456"), None);
+        assert_eq!(mask_cards("Total 49.99, ref 12345"), None);
+        assert_eq!(mask_cards("+1 555 123 4567"), None);
+
+        let el = |name: &str, value: &str, password: bool| Element {
+            window: 1,
+            role: "edit".into(),
+            name: name.into(),
+            value: value.into(),
+            state: None,
+            rect: Rect {
+                x: 10,
+                y: 10,
+                width: 20,
+                height: 10,
+            },
+            enabled: true,
+            focused: false,
+            password,
+        };
+        // A 40x30 grey-free picture: white.
+        let png = {
+            use base64::Engine;
+            let img = image::RgbImage::from_pixel(40, 30, image::Rgb([255, 255, 255]));
+            let mut out = std::io::Cursor::new(Vec::new());
+            img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+            base64::engine::general_purpose::STANDARD.encode(out.into_inner())
+        };
+        let mut seen = Seen {
+            screens: vec![Screen {
+                index: 0,
+                primary: true,
+                rect: Rect {
+                    x: 0,
+                    y: 0,
+                    width: 40,
+                    height: 30,
+                },
+                scale: 1.0,
+                png: png.clone(),
+            }],
+            windows: vec![],
+            elements: vec![
+                el("Card number", "4111 1111 1111 1111", false),
+                el("Password", "hunter22", true),
+                el("CVC", "123", false),
+                el("Verification code", "482913", false),
+                el("Notes", "the code 482-913 came by text", false),
+                el("Quantity", "123", false),
+                el("Name on card", "Test Customer", false),
+            ],
+            notes: vec![],
+        };
+        let n = hide_secrets(&mut seen, &["482913".into()]);
+        let values: Vec<&str> = seen.elements.iter().map(|e| e.value.as_str()).collect();
+        assert_eq!(
+            values,
+            [
+                "•••• 1111",
+                HIDDEN,
+                HIDDEN,
+                HIDDEN,
+                "the code (hidden) came by text",
+                "123",
+                "Test Customer"
+            ]
+        );
+        assert_eq!(n, 5);
+        // The hidden parts' place is grey on the picture now.
+        use base64::Engine;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(&seen.screens[0].png)
+            .unwrap();
+        let img = image::load_from_memory(&bytes).unwrap().to_rgb8();
+        assert_eq!(img.get_pixel(15, 15), &image::Rgb([128, 128, 128]));
+        assert_eq!(img.get_pixel(35, 25), &image::Rgb([255, 255, 255]));
     }
 }

@@ -80,6 +80,17 @@ impl Master {
                 Ok(json!({"site": site}))
             }
             "skills_login_remove" => to(skills::login_remove(&s(args, "site"))),
+            // Voice hands step 6: saved cards (name, last four digits and expiry come back; never the number or code).
+            "skills_cards" => Ok(json!(skills::cards())),
+            "skills_card_set" => skills::card_set(
+                &s(args, "id"),
+                &s(args, "label"),
+                &s(args, "holder"),
+                &s(args, "number"),
+                &s(args, "expiry"),
+                &s(args, "cvc"),
+            ),
+            "skills_card_remove" => to(skills::card_remove(&s(args, "id"))),
             // K4: lessons.
             "skills_watch_start" => {
                 let r = crate::skill_watch::start(Arc::new(crate::screen::run))?;

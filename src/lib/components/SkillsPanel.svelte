@@ -26,6 +26,7 @@
     source: "user" | "agent";
   };
   type Login = { site: string; user: string };
+  type Card = { id: string; label: string; end: string; expiry: string };
 
   let { onnames }: { onnames?: (names: string[]) => void } = $props();
 
@@ -42,6 +43,9 @@
   const place = $derived((void settings.machine, shownPlace()));
   let skills = $state<Skill[]>([]);
   let logins = $state<Login[]>([]);
+  let cards = $state<Card[]>([]);
+  let card = $state({ label: "", holder: "", number: "", expiry: "", cvc: "" });
+  let code = $state("");
   let open = $state<string | null>(null);
   let draft = $state<{ id: string; name: string; steps: string } | null>(null);
   let error = $state("");
@@ -58,14 +62,16 @@
   async function load(): Promise<void> {
     const asked = shownMachine();
     try {
-      const [s, l, w] = await Promise.all([
+      const [s, l, w, k] = await Promise.all([
         call<Skill[]>("skills_list", { suggested: true }),
         call<Login[]>("skills_logins").catch(() => []),
         call<typeof lesson>("skills_watch_status").catch(() => null),
+        call<Card[]>("skills_cards").catch(() => []),
       ]);
       if (shownMachine() !== asked) return;
       skills = s;
       logins = l;
+      cards = k;
       lesson = w;
       error = "";
       onnames?.(s.filter((x) => x.status === "active").map((x) => x.name));
@@ -142,7 +148,7 @@
 
   // A practice run is followed every 2 seconds: its step, its question (answered here), then how it ended. Without
   // this the panel kept "Practising" and the old run count, so "That run went right" never showed.
-  type Job = { id: string; state?: string; steps?: number; asking?: string; say?: string };
+  type Job = { id: string; state?: string; steps?: number; asking?: string; say?: string; code?: boolean };
   let practice = $state<(Job & { name: string }) | null>(null);
   $effect(() => {
     const p = practice;
@@ -171,6 +177,15 @@
 
   function answerPractice(yes: boolean): Promise<void> {
     return act(() => call("voice_do_answer", { yes }));
+  }
+
+  /** Voice hands step 6: a one-time code typed here goes straight to the job (no model sees it). */
+  function givePracticeCode(): Promise<void> {
+    const text = code;
+    return act(async () => {
+      await call("voice_do_code", { text });
+      code = "";
+    });
   }
 
   function startLesson(): Promise<void> {
@@ -212,6 +227,14 @@
       lesson = null;
       lessonName = "";
     }, "Jagnar is writing the steps; the skill arrives here as a suggestion, and in the Inbox.");
+  }
+
+  function saveCard(): Promise<void> {
+    const c = { ...card };
+    return act(async () => {
+      await call("skills_card_set", c);
+      card = { label: "", holder: "", number: "", expiry: "", cvc: "" };
+    }, "Card saved in this machine's credential store.");
   }
 
   function saveLogin(): Promise<void> {
@@ -270,7 +293,20 @@
         >Stop</button
       >
     </div>
-    {#if practice.asking}
+    {#if practice.asking && practice.code}
+      <form
+        class="bar"
+        onsubmit={(e) => {
+          e.preventDefault();
+          void givePracticeCode();
+        }}
+      >
+        <span>{practice.asking}</span>
+        <input type="password" bind:value={code} autocomplete="one-time-code" placeholder="Code" aria-label="Code" />
+        <button type="submit" class="btn primary" disabled={busy || !code.trim()}>Type it</button>
+        <button type="button" class="btn" disabled={busy} onclick={() => void answerPractice(false)}>No code</button>
+      </form>
+    {:else if practice.asking}
       <div class="bar">
         <span>{practice.asking}</span>
         <button type="button" class="btn primary" disabled={busy} onclick={() => void answerPractice(true)}>Yes</button>
@@ -420,6 +456,54 @@
       aria-label="Password"
     />
     <button type="submit" class="btn" disabled={busy || !login.site.trim()}>Save sign-in</button>
+  </form>
+
+  <h3>Saved cards</h3>
+  <p class="muted small">
+    Kept in {place}'s credential store like the passwords. A job types a card's number, expiry or security code itself,
+    only into a web page whose address the browser shows, after you say yes for that site. A model only sees "card
+    ending 4417". Paying still needs your two yeses.
+  </p>
+  {#each cards as c (c.id)}
+    <div class="login">
+      <span class="mono">•••• {c.end}</span>
+      <span class="muted">{c.label || "(no name)"}{c.expiry ? ` · expires ${c.expiry}` : ""}</span>
+      <span class="spacer"></span>
+      <button
+        type="button"
+        class="btn"
+        disabled={busy}
+        onclick={() => void act(() => call("skills_card_remove", { id: c.id }), "Removed.")}>Remove</button
+      >
+    </div>
+  {/each}
+  <form
+    class="bar"
+    onsubmit={(e) => {
+      e.preventDefault();
+      void saveCard();
+    }}
+  >
+    <input bind:value={card.label} placeholder="Name (Visa)" spellcheck="false" aria-label="Card name" />
+    <input bind:value={card.holder} placeholder="Name on card" spellcheck="false" aria-label="Name on card" />
+    <input
+      type="password"
+      bind:value={card.number}
+      autocomplete="off"
+      inputmode="numeric"
+      placeholder="Card number"
+      aria-label="Card number"
+    />
+    <input bind:value={card.expiry} placeholder="MM/YY" spellcheck="false" aria-label="Expiry" />
+    <input
+      type="password"
+      bind:value={card.cvc}
+      autocomplete="off"
+      inputmode="numeric"
+      placeholder="Security code"
+      aria-label="Security code"
+    />
+    <button type="submit" class="btn" disabled={busy || !card.number.trim()}>Save card</button>
   </form>
 </section>
 

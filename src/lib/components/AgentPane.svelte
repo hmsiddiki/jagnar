@@ -375,6 +375,11 @@
           agent.draft = agent.draft.trim() ? `${agent.draft.trimEnd()} ${text}` : text;
           void voice.stop().catch(() => {});
           void tick().then(() => agent.input?.focus());
+        } else if (voice.wantsCode()) {
+          // Voice hands step 6: a one-time code goes to the job itself, never to the meaning model.
+          void voice.giveCode(text).then((r) => {
+            if (r === "words") void spoken(text);
+          });
         } else void spoken(text);
       } else if (e.ev === "nothing" || e.ev === "off" || e.ev === "idle") {
         dictating = false;

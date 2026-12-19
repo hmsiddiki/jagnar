@@ -1733,7 +1733,7 @@ impl Master {
             c if c.starts_with("skills_") => self.skills_cmd(c, args),
             c if c.starts_with("voice_") => self.voice_cmd(c, args, stream),
             // A chat's sign_in act is done by the voice's sign-in code.
-            "screen_sign_in" => self.voice_cmd(cmd, args, stream),
+            "screen_sign_in" | "screen_fill_card" => self.voice_cmd(cmd, args, stream),
             // Stage V: the screen helper in the signed-in session links here (screen_helper.rs).
             "screen_helper_attach" => {
                 let id =
@@ -2510,6 +2510,19 @@ impl Master {
                 crate::screen::run("act", &json!({"act": "type", "text": text}))?;
                 Ok(json!({"typed": true}))
             }
+            // Voice hands step 6: a chat's `fill card` (after its click). The master looks, checks the page and the
+            // field, and types the saved card's field itself; only where it was typed comes back. The chat asked the
+            // owner before the call (screen_act's own question).
+            "screen_fill_card" => {
+                let look = json!({"maxSide": 0, "windowsDeep": 1, "maxElements": 250});
+                let seen: crate::screen::Seen = serde_json::from_value(crate::screen::run("see", &look)?)
+                    .map_err(|e| format!("an unreadable look: {e}"))?;
+                let field = s(args, "field");
+                let site = crate::screen_loop::card_target(&seen, &field)?;
+                let text = crate::skills::card_value(&s(args, "card"), &field)?;
+                crate::screen::run("act", &json!({"act": "type", "text": text}))?;
+                Ok(json!({"typed": true, "site": site}))
+            }
             // Whether the voice may use windows run as administrator: {"on": true} asks Windows' admin question once.
             "voice_admin" => service::screen_admin(&self.dir, args.get("on").and_then(Value::as_bool)),
             // V3 Loop: a job on the screen ("goal", "language"; who reads the screen: "via" claude|local|online with
@@ -2522,6 +2535,19 @@ impl Master {
             }
             "voice_do_stop" => Ok(json!({"stopped": crate::screen_loop::stop()})),
             "voice_do_answer" => Ok(json!({"taken": crate::screen_loop::answer(b(args, "yes"), args["me"].as_bool())})),
+            // Voice hands step 6: the owner's words while a job waits for a one-time code go here, never to a model.
+            // Words with no piece of a code in them ("no", "stop") come back as "words": the window reads them by
+            // meaning as usual.
+            "voice_do_code" => {
+                let text = s(args, "text");
+                match crate::screen_loop::give_code(&text) {
+                    Ok(taken) => Ok(json!({"taken": taken})),
+                    Err(_) if !crate::screen_loop::has_code_bits(&text) => {
+                        Ok(json!({"taken": false, "words": true}))
+                    }
+                    Err(e) => Err(e),
+                }
+            }
             "voice_do_status" => Ok(crate::screen_loop::status()),
             "voice_do_last" => Ok(crate::screen_loop::last()),
             // PLAN-COMPRESS step 1: what the compression proxy's requests cost, summed over a time range (seconds; `to`
@@ -2729,6 +2755,7 @@ impl Master {
             hands,
             skill,
             sign_ins,
+            crate::skills::card_names(),
         )
     }
 

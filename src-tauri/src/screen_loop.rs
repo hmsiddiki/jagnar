@@ -311,6 +311,8 @@ scroll 12 down              scroll over part 12 (down, up, left or right; a numb
 open url https://...        open app NAME, open path /a/whole/path
 focus window "Mail"         bring the window whose title has this to the front (or its id from the window list)
 sign_in example.com user    Jagnar types the user's saved sign-in for that site (user or password) into the field that has the focus; only for a site under "Saved sign-ins" below. Click the field on one line, sign_in on the next. You never see the value.
+fill card 5 number          Jagnar clicks part 5 and types the saved card's number (or expiry, month, year, cvc, name); add the card's last four digits when several are under "Saved cards" (fill card 5 number 4417). Only on a web page.
+fill code 6                 a one-time code (sent by text or email, or from an app): Jagnar asks the user to say it, then clicks part 6 and types it. You never see it.
 say "short line"            a very short line in the user's language about what you do (only when something new is worth saying)
 wait 2                      wait 1 to 10 seconds for something to load, then look again
 wait text "Sent"            wait until this text shows (at most 20 s), then look again
@@ -328,7 +330,7 @@ Rules:
 - Before opening a site, file or app, check whether it is already open (a window title, a browser tab in the list): switch to that tab or window instead of opening it again. In a browser, a tab is a "tab item" part; click it to switch.
 - ALWAYS ask first (an ask line with its why) before the act that sends, posts, adds, deletes, submits a form, signs up, accepts terms, or closes a window: the act is the very click or key that does it. Jagnar itself knows whether the user already allowed it; you always ask.
 - A payment is never yours to decide, not even in a skill: when the next act would pay, buy, place an order or confirm a payment, ask with why pay and the pay button; Jagnar asks the user itself (twice, with the amount read from the screen) or leaves that press to them.
-- Never type a password, card number or one-time code yourself: a saved sign-in is typed with sign_in; anything else is left to the user (fail, or ask them to do that part).
+- Never type a password, card number or one-time code yourself: a saved sign-in is typed with sign_in, a saved card with fill card, a one-time code with fill code; anything else is left to the user (fail, or ask them to do that part). Values shown as (hidden) or "•••• 4417" are hidden from you on purpose.
 - A skill given below is the way the user taught you to do this kind of job: follow its steps in order, with the goal's own details.
 - If the user's own mouse use stopped you, the job ends; do not fight the user for the mouse.
 - Read what is on the screen for the user when the goal is a question about it ("what does this say", "read me the email"): done with the words.
@@ -362,6 +364,9 @@ struct Streamed<'a> {
     /// Lines that could not be read, with why.
     bad: Vec<String>,
     said: Vec<String>,
+    /// A `fill` and the acts after it: done once the reply has ended, since it may wait for the owner (a yes for a
+    /// card's site, a spoken code) and the reply's stream is not held open meanwhile.
+    deferred: Vec<Value>,
 }
 
 impl<'a> Streamed<'a> {
@@ -379,6 +384,35 @@ impl<'a> Streamed<'a> {
             payment: None,
             bad: Vec::new(),
             said: Vec::new(),
+            deferred: Vec::new(),
+        }
+    }
+
+    /// Does the held-back `fill` acts after the reply ended (stops at the first that fails).
+    fn run_deferred(&mut self) {
+        for act in std::mem::take(&mut self.deferred) {
+            if self.job.stopped() {
+                break;
+            }
+            if pays(&act, self.seen) {
+                self.payment = Some(act);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(150));
+            let r = do_act(&act, self.seen, false, self.hands, self.job);
+            if act["act"] == "sign_in" && r.is_ok() {
+                let site = crate::skills::host_of(act["site"].as_str().unwrap_or(""));
+                self.job
+                    .signed_in
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(site);
+            }
+            let failed = r.is_err();
+            self.ran.push((act, r));
+            if failed {
+                break;
+            }
         }
     }
 
@@ -431,7 +465,19 @@ impl<'a> Streamed<'a> {
                 }
             }
             Cmd::Acts(acts) => {
-                for act in acts {
+                for (i, act) in acts.iter().enumerate() {
+                    // From a `fill` on, acts wait for the reply's end (lines after it join them).
+                    if act["act"] == "fill" || !self.deferred.is_empty() {
+                        if self.ran.len() + self.deferred.len() + acts.len() - i > MAX_ROW {
+                            self.closed = true;
+                            return;
+                        }
+                        self.deferred.extend(acts[i..].iter().cloned());
+                        if cmd.ends_row() {
+                            self.closed = true;
+                        }
+                        return;
+                    }
                     if self.job.stopped() || self.ran.len() >= MAX_ROW {
                         self.closed = true;
                         return;
@@ -444,7 +490,7 @@ impl<'a> Streamed<'a> {
                     if !self.ran.is_empty() {
                         std::thread::sleep(Duration::from_millis(150));
                     }
-                    let r = do_act(act, self.seen, false, self.hands);
+                    let r = do_act(act, self.seen, false, self.hands, self.job);
                     if act["act"] == "sign_in" && r.is_ok() {
                         let site = crate::skills::host_of(act["site"].as_str().unwrap_or(""));
                         self.job
@@ -466,7 +512,7 @@ impl<'a> Streamed<'a> {
             }
             _ => {
                 self.closed = true;
-                if self.ran.is_empty() && self.payment.is_none() {
+                if self.ran.is_empty() && self.payment.is_none() && self.deferred.is_empty() {
                     self.then = Some(cmd);
                 } else if cmd != Cmd::Look {
                     self.left += 1;
@@ -1245,6 +1291,21 @@ pub struct Job {
     also_stop: Option<Box<dyn Fn() -> bool + Send + Sync>>,
     /// The sites whose saved sign-in Jagnar typed in this job: the press that completes it goes ahead there.
     signed_in: Mutex<Vec<String>>,
+    /// Voice hands step 6: the saved cards as a model may know them ("card ending 4417 (Visa)").
+    cards: Vec<String>,
+    /// What Jagnar typed from the store or the owner's voice, and a one-time code being asked for.
+    held: Held,
+}
+
+/// Voice hands step 6: the secrets a job typed (hidden in every later look) and the code the owner said.
+#[derive(Default)]
+struct Held {
+    typed: Mutex<Vec<String>>,
+    /// A one-time code is being asked for: the owner's next words go to [give_code], never to a model.
+    asking_code: AtomicBool,
+    code: Mutex<Option<String>>,
+    /// The sites the owner allowed a saved card to be typed on in this job.
+    card_sites: Mutex<Vec<String>>,
 }
 
 impl Job {
@@ -1274,6 +1335,8 @@ impl Job {
             unattended,
             also_stop,
             signed_in: Mutex::new(Vec::new()),
+            cards: Vec::new(),
+            held: Held::default(),
         }
     }
 
@@ -1290,6 +1353,7 @@ impl Job {
             "state": state,
             "steps": self.steps.load(Ordering::Relaxed),
             "asking": self.asking.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+            "code": self.held.asking_code.load(Ordering::Relaxed),
             "secs": self.started.elapsed().as_secs(),
             "skill": self.skill.as_ref().map(|s| json!({"id": s.id, "name": s.name})),
         })
@@ -1341,6 +1405,7 @@ fn current() -> &'static Mutex<Option<Arc<Job>>> {
 
 /// Starts a job (one at a time: a new goal stops the one before). Gives its status at once; the job runs on its own
 /// thread and tells its steps as `{"ev": "do"}` events.
+#[allow(clippy::too_many_arguments)]
 pub fn start(
     data: PathBuf,
     goal: &str,
@@ -1349,6 +1414,7 @@ pub fn start(
     hands: Hands,
     skill: Option<crate::skills::Skill>,
     sign_ins: Vec<String>,
+    cards: Vec<String>,
 ) -> Result<Value, String> {
     let goal = goal.trim();
     if goal.is_empty() {
@@ -1358,14 +1424,9 @@ pub fn start(
         old.stop.store(true, Ordering::Relaxed);
         old.answered.notify_all();
     }
-    let job = Arc::new(Job::new(
-        goal,
-        thinker.label(),
-        skill,
-        sign_ins,
-        false,
-        None,
-    ));
+    let mut job = Job::new(goal, thinker.label(), skill, sign_ins, false, None);
+    job.cards = cards;
+    let job = Arc::new(job);
     *current().lock().unwrap_or_else(|e| e.into_inner()) = Some(job.clone());
     let status = job.status("working");
     let language = if language.trim().is_empty() {
@@ -1563,6 +1624,11 @@ fn run(
         let mut seen: Seen = (hands.screen)("see", &look_args)
             .and_then(|v| seen_from(&v))
             .map_err(|e| format!("I could not look at the screen: {e}"))?;
+        // Card numbers, codes, passwords and what Jagnar typed are hidden before any model reads the look.
+        crate::screen::hide_secrets(
+            &mut seen,
+            &job.held.typed.lock().unwrap_or_else(|e| e.into_inner()),
+        );
         // The numbered list is the look; a picture only when the list cannot stand alone (decided here).
         if crate::screen::list_is_enough(&seen) {
             for s in &mut seen.screens {
@@ -1581,7 +1647,9 @@ fn run(
                 run.finish(&r);
                 r
             }
-            Err(_) if !run.ran.is_empty() || run.payment.is_some() => String::new(),
+            Err(_) if !run.ran.is_empty() || run.payment.is_some() || !run.deferred.is_empty() => {
+                String::new()
+            }
             Err(first) => {
                 if job.stopped() {
                     return Err(first);
@@ -1598,6 +1666,7 @@ fn run(
                 r
             }
         };
+        run.run_deferred();
         if run.commands == Some(true)
             && (!run.ran.is_empty()
                 || run.payment.is_some()
@@ -1762,7 +1831,7 @@ fn run(
                     && completes_sign_in(job, &seen)
                 {
                     job.steps.fetch_add(1, Ordering::Relaxed);
-                    let r = do_act(a, &seen, true, hands);
+                    let r = do_act(a, &seen, true, hands, job);
                     if owner_took(
                         &r,
                         &mut mouse_tries,
@@ -1794,7 +1863,7 @@ fn run(
                     (hands.speak)(&line, false);
                     job.steps.fetch_add(1, Ordering::Relaxed);
                     tell_step("working", &line);
-                    let r = do_act(a, &seen, true, hands);
+                    let r = do_act(a, &seen, true, hands, job);
                     if owner_took(
                         &r,
                         &mut mouse_tries,
@@ -1821,7 +1890,7 @@ fn run(
                 match confirm(job, hands, level, &q, false) {
                     Confirm::Yes => match act {
                         Some(act) => {
-                            let r = do_act(&act, &seen, true, hands);
+                            let r = do_act(&act, &seen, true, hands, job);
                             if owner_took(
                                 &r,
                                 &mut mouse_tries,
@@ -1870,7 +1939,7 @@ fn run(
                             None => continue 'steps,
                         }
                     }
-                    let r = do_act(one, &seen, false, hands);
+                    let r = do_act(one, &seen, false, hands, job);
                     if owner_took(
                         &r,
                         &mut mouse_tries,
@@ -1934,13 +2003,22 @@ fn seen_from(v: &Value) -> Result<Seen, String> {
     serde_json::from_value(v.clone()).map_err(|e| format!("an unreadable look: {e}"))
 }
 
-fn do_act(act: &Value, seen: &Seen, asked: bool, hands: &Hands) -> Result<Value, String> {
+fn do_act(
+    act: &Value,
+    seen: &Seen,
+    asked: bool,
+    hands: &Hands,
+    job: &Job,
+) -> Result<Value, String> {
     if act["act"] == "sign_in" {
         let typed = sign_in_text(act, seen, &|site, field| {
             crate::skills::login_value(site, field)
         })?;
         // The value is typed and forgotten: nothing of it goes back to the story or the model.
         return (hands.screen)("act", &json!({"act": "type", "text": typed})).map(|_| Value::Null);
+    }
+    if act["act"] == "fill" {
+        return fill(act, job, hands);
     }
     let real = real_act(act, seen, asked)?;
     (hands.screen)("act", &real)
@@ -1992,6 +2070,253 @@ pub(crate) fn sign_in_text(
         format!("There is no saved sign-in for {site}: ask the user to sign in, or to save it in Settings, Voice, Saved sign-ins.")
     })
 }
+
+// ---- Voice hands step 6: cards and one-time codes ------------------------------------------------------------------
+
+/// How long a one-time code waits to be said (codes run out in a few minutes).
+const CODE_WAIT: Duration = if cfg!(test) {
+    Duration::from_millis(1500)
+} else {
+    Duration::from_secs(120)
+};
+
+/// `fill card` / `fill code`: Jagnar types a saved card's field, or the code the owner says, into the field with the
+/// focus. The value never goes back to the story or a model; it is kept only to hide it in later looks. A card goes
+/// only into a web page whose address the browser shows, after the owner's yes for that site (once per job).
+fn fill(act: &Value, job: &Job, hands: &Hands) -> Result<Value, String> {
+    let what = act["what"].as_str().unwrap_or("");
+    if job.unattended {
+        return Err(format!(
+            "Nobody is watching this job, so Jagnar does not type a {} here; the user does that part.",
+            if what == "code" {
+                "one-time code"
+            } else {
+                "card"
+            }
+        ));
+    }
+    let look = |hands: &Hands| -> Result<Seen, String> {
+        // A fresh look: the click before this act moved the focus.
+        std::thread::sleep(Duration::from_millis(250));
+        let args = json!({"maxSide": 0, "windowsDeep": 1, "maxElements": LOOK_PARTS});
+        (hands.screen)("see", &args).and_then(|v| seen_from(&v))
+    };
+    let (text, done) = match what {
+        "card" => {
+            let field = act["field"].as_str().unwrap_or("");
+            let now = look(hands)?;
+            let site = card_target(&now, field)?;
+            let end = act["card"].as_str().unwrap_or("");
+            let value = crate::skills::card_value(end, field)?;
+            let asked = job
+                .held
+                .card_sites
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(&site);
+            if !asked {
+                let which = job
+                    .cards
+                    .iter()
+                    .find(|c| !end.is_empty() && c.contains(&format!("ending {end}")))
+                    .or_else(|| job.cards.first().filter(|_| job.cards.len() == 1))
+                    .cloned()
+                    .unwrap_or_else(|| "your saved card".into());
+                match ask(job, hands, &format!("Shall I type {which} on {site}?")) {
+                    Some(true) => job
+                        .held
+                        .card_sites
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(site.clone()),
+                    Some(false) => return Err("The user said no: the card was not typed.".into()),
+                    None => return Err("No answer: the card was not typed.".into()),
+                }
+            }
+            // The number and the security code are secrets, hidden in every later look; a name or expiry is not.
+            if matches!(field, "number" | "cvc") {
+                job.held
+                    .typed
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(value.clone());
+            }
+            (value, format!("typed the saved card's {field} on {site}"))
+        }
+        "code" => {
+            let code = ask_code(job, hands)?;
+            let now = look(hands)?;
+            focused_field(&now)?;
+            job.held
+                .typed
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(code.clone());
+            (code, "typed the code the user said".to_string())
+        }
+        _ => return Err("fill needs card or code.".into()),
+    };
+    (hands.screen)("act", &json!({"act": "type", "text": text}))?;
+    Ok(json!(done))
+}
+
+/// The field with the focus (not the page around it: Safari marks its page focused too).
+fn focused_field(seen: &Seen) -> Result<&crate::screen::Element, String> {
+    seen.elements
+        .iter()
+        .find(|e| e.focused && e.role != "document")
+        .ok_or_else(|| "No field has the focus: click the field first.".into())
+}
+
+/// Where a card's field may be typed: the focused field of a web page whose address the browser's own bar shows
+/// (one site). A password-type field takes only the security code. Gives the site.
+pub(crate) fn card_target(seen: &Seen, field: &str) -> Result<String, String> {
+    let sites = crate::skills::front_sites(seen);
+    let site = match sites.as_slice() {
+        [one] => one.clone(),
+        [] => {
+            return Err(
+                "A card is typed only into a web page whose address the browser shows; I could not read one here."
+                    .into(),
+            );
+        }
+        more => {
+            return Err(format!(
+                "The page shows several sites ({}), so the card was not typed.",
+                more.join(", ")
+            ));
+        }
+    };
+    let f = focused_field(seen)?;
+    if f.password && field != "cvc" {
+        return Err(format!(
+            "The field with the focus is a password field: the card's {field} was not typed there."
+        ));
+    }
+    Ok(site)
+}
+
+/// Asks the owner to say a one-time code and waits for it ([give_code]); the code is never said back or logged.
+fn ask_code(job: &Job, hands: &Hands) -> Result<String, String> {
+    *job.held.code.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    job.held.asking_code.store(true, Ordering::Relaxed);
+    let got = ask_within(
+        job,
+        hands,
+        "Say the code you were sent, digit by digit.",
+        CODE_WAIT,
+    );
+    job.held.asking_code.store(false, Ordering::Relaxed);
+    let code = job
+        .held
+        .code
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+    match (got, code) {
+        (Some((true, _)), Some(c)) => Ok(c),
+        _ if job.stopped() => Err("Stopped.".into()),
+        (Some((false, _)), _) => Err("The user gave no code, so nothing was typed.".into()),
+        _ => Err(
+            "No code was said in time, so nothing was typed; the user can type it themselves."
+                .into(),
+        ),
+    }
+}
+
+/// The code the owner said (or typed in the window) for the running job's `fill code`. Ok(false): no code was being
+/// asked for. Err: no code could be read from the words (the job goes on waiting).
+pub fn give_code(said: &str) -> Result<bool, String> {
+    // (the words themselves never go into the error: the window may show or say it)
+    let cur = current().lock().unwrap_or_else(|e| e.into_inner());
+    let Some(j) = cur.as_ref() else {
+        return Ok(false);
+    };
+    if !j.held.asking_code.load(Ordering::Relaxed) {
+        return Ok(false);
+    }
+    let code =
+        code_from_speech(said).ok_or("I did not catch a code: say it again, digit by digit.")?;
+    *j.held.code.lock().unwrap_or_else(|e| e.into_inner()) = Some(code);
+    *j.answer.lock().unwrap_or_else(|e| e.into_inner()) = Some(true);
+    j.answered.notify_all();
+    Ok(true)
+}
+
+/// Whether the running job waits for a one-time code (the voice then sends the next words to [give_code]).
+pub fn wants_code() -> bool {
+    current()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(|j| j.held.asking_code.load(Ordering::Relaxed))
+}
+
+/// A code from spoken words: "four eight two, nine one three" or "482-913" -> "482913"; "double five" -> "55";
+/// lone letters count ("A B 3 9"), other words ("the code is") are left out. None unless 3 to 12 characters with a
+/// digit among them.
+pub(crate) fn code_from_speech(said: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut times = 1;
+    for w in said
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+    {
+        let lower = w.to_lowercase();
+        let piece = if let Some((_, d)) = NUMBER_WORDS.iter().find(|(n, _)| *n == lower) {
+            d.to_string()
+        } else if lower == "double" || lower == "triple" {
+            times = if lower == "double" { 2 } else { 3 };
+            continue;
+        } else if (w.chars().any(|c| c.is_ascii_digit())
+            && w.chars().all(|c| c.is_ascii_alphanumeric()))
+            // A lone letter, but "a" and "I" are words.
+            || (w.chars().count() == 1
+                && w.chars().all(|c| c.is_ascii_alphabetic())
+                && lower != "a"
+                && lower != "i")
+        {
+            w.to_uppercase()
+        } else {
+            times = 1;
+            continue;
+        };
+        let mut chars = piece.chars();
+        if let Some(first) = chars.next() {
+            for _ in 0..times {
+                out.push(first);
+            }
+            out.extend(chars);
+        }
+        times = 1;
+    }
+    let n = out.chars().count();
+    ((3..=12).contains(&n) && out.chars().any(|c| c.is_ascii_digit())).then_some(out)
+}
+
+/// Whether words hold any piece of a code (a digit or a spoken digit): such words never go to a model, even when no
+/// whole code could be read from them.
+pub(crate) fn has_code_bits(said: &str) -> bool {
+    said.chars().any(|c| c.is_ascii_digit())
+        || said
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|w| NUMBER_WORDS.iter().any(|(n, _)| n.eq_ignore_ascii_case(w)))
+}
+
+const NUMBER_WORDS: [(&str, char); 12] = [
+    ("zero", '0'),
+    ("oh", '0'),
+    ("one", '1'),
+    ("two", '2'),
+    ("three", '3'),
+    ("four", '4'),
+    ("five", '5'),
+    ("six", '6'),
+    ("seven", '7'),
+    ("eight", '8'),
+    ("nine", '9'),
+    ("nought", '0'),
+];
 
 /// Whether an act presses something that pays (a payment is the owner's own press). The model names it ("why":
 /// "pay"); this catches a pay button pressed without asking. It only ever stops an act, never allows one.
@@ -2189,6 +2514,12 @@ fn job_notes(job: &Job) -> String {
         out.push_str(&format!(
             "Saved sign-ins (typed by Jagnar with the sign_in act): {}\n",
             job.sign_ins.join(", ")
+        ));
+    }
+    if !job.cards.is_empty() && !job.unattended {
+        out.push_str(&format!(
+            "Saved cards (typed by Jagnar with fill card; you never see the numbers): {}\n",
+            job.cards.join(", ")
         ));
     }
     out
@@ -2498,7 +2829,7 @@ fn reach_payment(
     match confirm(job, hands, 2, &q, true) {
         Confirm::Yes => {
             job.steps.fetch_add(1, Ordering::Relaxed);
-            let r = do_act(act, seen, true, hands);
+            let r = do_act(act, seen, true, hands, job);
             story.push(format!(
                 "{step}. asked twice \"{q}\": yes, in the owner's voice; {act} -> {}",
                 outcome(&r)
@@ -3099,9 +3430,18 @@ mod tests {
             unattended: false,
             also_stop: None,
             signed_in: Mutex::new(Vec::new()),
+            cards: vec![],
+            held: Held::default(),
         };
         let sv = seen();
-        do_act(&json!({"act": "click", "part": 1}), &sv, false, &hands).unwrap();
+        do_act(
+            &json!({"act": "click", "part": 1}),
+            &sv,
+            false,
+            &hands,
+            &job,
+        )
+        .unwrap();
         // A question answered from another thread.
         let job = Arc::new(job);
         let j2 = job.clone();
@@ -3484,6 +3824,7 @@ mod skill_runs {
             hands,
             skill,
             vec!["shop.test".into()],
+            vec![],
         )
         .unwrap();
         let end = rx.recv_timeout(Duration::from_secs(20)).unwrap();
@@ -3545,6 +3886,7 @@ mod skill_runs {
             thinker,
             hands,
             None,
+            vec![],
             vec![],
         )
         .unwrap();
@@ -3838,6 +4180,7 @@ mod skill_runs {
             thinker,
             hands,
             None,
+            vec![],
             vec![],
         )
         .unwrap();
@@ -4152,5 +4495,166 @@ mod skill_runs {
                 .unwrap_err()
                 .contains("no saved sign-in")
         );
+    }
+
+    // PLAN-VOICE-HANDS step 6: a one-time code is asked for aloud, taken from the owner's words (never a model's),
+    // typed, and hidden in every later look; it is in no prompt and no story line.
+    #[test]
+    fn a_spoken_code_is_typed_and_never_reaches_the_model() {
+        let _turn = one_job_at_a_time();
+        let mut field = part("Verification code", "edit", true, false);
+        field.rect.x = 10;
+        let state = Arc::new(Mutex::new(look(vec![
+            field,
+            part("Verify", "button", false, false),
+        ])));
+        let acts = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let said = Arc::new(Mutex::new(Vec::<String>::new()));
+        let (tx, rx) = mpsc::channel::<Value>();
+        let hands = {
+            let (acts, said, state) = (acts.clone(), said.clone(), state.clone());
+            let tx = Mutex::new(tx);
+            Hands {
+                screen: Box::new(move |op, a| {
+                    let mut s = state.lock().unwrap();
+                    if op == "see" {
+                        return Ok(serde_json::to_value(&*s).unwrap());
+                    }
+                    if a["act"] == "type" {
+                        // The page shows what was typed, as a real field would.
+                        s.elements[0].value = a["text"].as_str().unwrap().to_string();
+                    }
+                    acts.lock().unwrap().push(a.clone());
+                    Ok(Value::Null)
+                }),
+                speak: Box::new(move |t, listen| {
+                    said.lock().unwrap().push(t.to_string());
+                    if listen {
+                        std::thread::spawn(|| {
+                            std::thread::sleep(Duration::from_millis(100));
+                            // Words that hold no code are refused; the job goes on waiting.
+                            assert!(give_code("the code is").is_err());
+                            assert!(wants_code());
+                            assert_eq!(give_code("four eight two, nine one three"), Ok(true));
+                        });
+                    }
+                }),
+                tell: Box::new(|_| {}),
+                admin_on: Box::new(|| Ok(Value::Null)),
+                ended: Box::new(move |v| {
+                    let _ = tx.lock().unwrap().send(v.clone());
+                }),
+            }
+        };
+        let prompts = Arc::new(Mutex::new(Vec::new()));
+        let thinker = Thinker::Scripted {
+            answers: Arc::new(Mutex::new(vec![
+                "fill code 0".to_string(),
+                "done \"Verified.\"".to_string(),
+            ])),
+            prompts: prompts.clone(),
+        };
+        start(
+            std::env::temp_dir(),
+            "verify the sign-in",
+            "English",
+            thinker,
+            hands,
+            None,
+            vec![],
+            vec![],
+        )
+        .unwrap();
+        let end = rx.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert_eq!(end["state"], "done", "{end}");
+        let acts = acts.lock().unwrap().clone();
+        assert!(
+            acts.iter()
+                .any(|a| a["act"] == "type" && a["text"] == "482913"),
+            "{acts:?}"
+        );
+        assert_eq!(
+            said.lock().unwrap()[0],
+            "Say the code you were sent, digit by digit."
+        );
+        let prompts = prompts.lock().unwrap().clone();
+        let looks: Vec<&String> = prompts.iter().filter(|p| p.starts_with("Goal:")).collect();
+        assert_eq!(looks.len(), 2, "{prompts:?}");
+        assert!(looks[1].contains("= \"(hidden)\""), "{}", looks[1]);
+        for text in prompts.iter().chain([&end.to_string()]) {
+            assert!(!text.contains("482913"), "the code leaked: {text}");
+        }
+        // No code is asked for once the job ended.
+        assert_eq!(give_code("1 2 3 4"), Ok(false));
+    }
+
+    #[test]
+    fn codes_are_read_from_spoken_words() {
+        for (said, code) in [
+            ("482913", Some("482913")),
+            ("482-913", Some("482913")),
+            ("four eight two nine one three", Some("482913")),
+            ("The code is 4 8 2 9 1 3.", Some("482913")),
+            ("double five oh seven", Some("5507")),
+            // Lone letters count, but "a" and "I" are words.
+            ("B C 3 9", Some("BC39")),
+            ("a 4 8 2 9", Some("4829")),
+            ("g-123456", Some("G123456")),
+            ("yes", None),
+            ("12", None),
+        ] {
+            assert_eq!(code_from_speech(said).as_deref(), code, "{said}");
+        }
+        // Words with a piece of a code never go to a model; plain words do.
+        assert!(has_code_bits("it is four eight"));
+        assert!(has_code_bits("12"));
+        assert!(!has_code_bits("no, stop"));
+        assert!(!has_code_bits("nein, danke"));
+    }
+
+    // A card goes only into a web page whose address bar shows one site, and a password-type field takes only the
+    // security code.
+    #[test]
+    fn a_card_is_typed_only_into_a_web_page_field() {
+        let mut bar = part("Address and search bar", "edit", false, false);
+        bar.value = "https://shop.test/checkout".into();
+        let number = part("Card number", "edit", true, false);
+        let seen = look(vec![number.clone(), bar.clone()]);
+        assert_eq!(card_target(&seen, "number").unwrap(), "shop.test");
+        // Not a browser: no address bar.
+        let e = card_target(&look(vec![number]), "number").unwrap_err();
+        assert!(e.contains("web page"), "{e}");
+        // A password-type field: the security code only.
+        let secret = part("Security code", "edit", true, true);
+        let seen = look(vec![secret, bar.clone()]);
+        assert!(card_target(&seen, "cvc").is_ok());
+        assert!(
+            card_target(&seen, "number")
+                .unwrap_err()
+                .contains("password")
+        );
+        // Nothing focused.
+        let seen = look(vec![part("Card number", "edit", false, false), bar]);
+        assert!(card_target(&seen, "number").unwrap_err().contains("focus"));
+    }
+
+    // An off-screen job never types a card or a code (nobody watches it).
+    #[test]
+    fn an_unattended_job_fills_nothing() {
+        let hands = Hands {
+            screen: Box::new(|_, _| panic!("nothing is looked at or typed")),
+            speak: Box::new(|_, _| {}),
+            tell: Box::new(|_| {}),
+            admin_on: Box::new(|| Ok(Value::Null)),
+            ended: Box::new(|_| {}),
+        };
+        let job = Job::new("pay", "test".into(), None, vec![], true, None);
+        for act in [
+            json!({"act": "fill", "what": "card", "field": "number", "card": ""}),
+            json!({"act": "fill", "what": "code"}),
+        ] {
+            let e = fill(&act, &job, &hands).unwrap_err();
+            assert!(e.contains("Nobody is watching"), "{e}");
+        }
     }
 }
