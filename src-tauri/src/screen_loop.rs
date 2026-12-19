@@ -3043,7 +3043,8 @@ fn reach_payment(
         story.push(format!("{step}. reached a payment: left to the user"));
         if job.steps.load(Ordering::Relaxed) == 0 {
             return Ok(Some(
-                "I stopped before paying and did nothing else: a payment is always your own press.".into(),
+                "I stopped before paying and did nothing else: a payment is always your own press."
+                    .into(),
             ));
         }
         return Ok(Some(payment_stop(act, seen)));
