@@ -400,3 +400,10 @@ Same jobs through voice_do, reader via online nvidia/nemotron-3.5-lightning-30b-
 - Test Shop pay job (answered no): both asked the right question and did not pay; Nemotron 44 s, Sonnet 7 s.
 - Text Editor "type milk, eggs, bread": Nemotron opened the app twice, then the empty window needed a picture -> 400, failed (66 s); Sonnet done in 12 s, 2 steps.
 - Findings: (1) a text-only reader must never get pictures (fall to a vision model or the worker instead of failing); (2) on Linux, Chromium browsers expose nothing without accessibility switched on; (3) Nemotron steps are slow (tens of seconds; plain probe 2-3 s, so likely its thinking on long prompts, not checked).
+
+## 2026-12-20, Zorin test window: vision readers on NVIDIA (free)
+
+Same three jobs (mail by picture, Brave without accessibility; Test Shop pay answered no; Text Editor list), script ~/qc-scratch/vh/vcmp.sh.
+- nvidia/nemotron-3.5-super-vl-120b-a12b and nvidia/nemotron-3-nano-omni-30b-a3b-reasoning: every job failed in 2-4 s, NVIDIA answered 503 "content safety screening is temporarily unavailable" (twice per look).
+- The text model on the same key passes that point (its 400 is the no-pictures one), so the 503 is NVIDIA's picture screening, outage or not. Retry later; not a Jagnar fault.
+- Gemini Flash-Lite and Groq not tested: no Google AI Studio or Groq key on Zorin. Owner: direct providers only (NVIDIA, Groq, Google), not OpenRouter.
