@@ -529,11 +529,13 @@ fn a_session_that_took_over_counts_from_its_first_call_in_the_middle_of_a_turn()
             .to_string()
     };
     let hub = Fake::default();
-    grew(&hub, &db, "long2", &call(160_000));
+    grew(&hub, &db, "long2", &call(30_000));
     assert!(hub.writes().is_empty(), "its start");
-    assert_eq!(not_now_at(&db, "long2"), 160_005);
-    grew(&hub, &db, "long2", &call(205_000));
-    assert!(hub.writes().is_empty(), "under its start + 50k");
-    grew(&hub, &db, "long2", &call(211_000));
+    assert_eq!(not_now_at(&db, "long2"), 30_005);
+    grew(&hub, &db, "long2", &call(120_000));
+    assert!(hub.writes().is_empty(), "under the limit");
+    // Past the limit in the same long first turn: asked at the limit, not 50k later.
+    grew(&hub, &db, "long2", &call(152_000));
     assert_eq!(hub.writes().len(), 1);
+    assert_eq!(not_now_at(&db, "long2"), 30_005);
 }

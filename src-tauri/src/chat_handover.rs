@@ -652,6 +652,14 @@ pub fn grew<H: Hub>(hub: &H, db: &Db, id: &str, line: &str) {
     if size == 0 {
         return;
     }
+    // A session that took a chat over counts from its first model call (its note and the request). Taken before the
+    // limit is looked at: marked only once past the limit, a first long turn counted from there and the handover came
+    // 50k late (2026-12-19: asked at 250k with the limit at 200k).
+    let first = not_now_at(db, id) == 0;
+    if first && agent::get(db, id).is_ok_and(|s| s.continues_from.is_some()) {
+        not_now(db, id, size.max(1));
+        return;
+    }
     let set = setting(db);
     if set.when != "auto" || set.limit == 0 || size < set.limit {
         return;
@@ -661,11 +669,6 @@ pub fn grew<H: Hub>(hub: &H, db: &Db, id: &str, line: &str) {
     }
     let Ok(s) = agent::get(db, id) else { return };
     if agent::newest(db, id) != id || hub.in_run(id) || in_a_run(db, id) {
-        return;
-    }
-    // A session that took a chat over and has not ended a turn yet: its first size is its start.
-    if s.continues_from.is_some() && not_now_at(db, id) == 0 {
-        not_now(db, id, size.max(1));
         return;
     }
     if !due(size, &set, s.handover_off, not_now_at(db, id)) {
