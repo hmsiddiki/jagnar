@@ -346,7 +346,26 @@
   /** The last message went in by "Hey Jagnar": after its reply is read, it listens for a follow-up. */
   let talkTurn = false;
   /** PLAN-VOICE-HANDS 8: the turn running is a job the voice handed over: its result is said aloud when it ends. */
-  let workTurn = false;
+  let workTurn = $state(false);
+  /** The worker's approvals the voice asked about already. */
+  const askedApprovals = new Set<string>();
+
+  // PLAN-VOICE-HANDS 8: the worker of a handed-over job waits for an approval: the voice asks it aloud, and the spoken
+  // yes or no answers the card (the card stays in the chat too).
+  $effect(() => {
+    if (!workTurn || myWindow !== "main") return;
+    const waiting = agent.items.find(
+      (i): i is Extract<Item, { kind: "approval" }> =>
+        i.kind === "approval" && i.state === "pending" && !i.questions?.length,
+    );
+    if (!waiting || askedApprovals.has(waiting.id)) return;
+    askedApprovals.add(waiting.id);
+    const question = `${agent.provider.name} asks to use ${waiting.tool}: ${waiting.summary}. Shall I allow it?`;
+    untrack(() => {
+      voice.pending = { act: "approval", target: waiting.id, question };
+      void voice.speak(question, true).catch(() => {});
+    });
+  });
 
   /** PLAN-VOICE-HANDS 8: a real job goes to the worker in a new session; its result is said aloud when it ends. */
   async function onWork(r: Extract<VoiceReply, { do: "work" }>, projectId: string) {
@@ -503,6 +522,11 @@
     const asked = voice.pending;
     // A job on the screen keeps its question until it gets a yes or no (or ends): other talk in between leaves it.
     if (r.do !== "ignore" && !(asked?.act === "screen" && r.do !== "confirm" && r.do !== "end")) voice.pending = null;
+    if (r.do === "confirm" && asked?.act === "approval") {
+      await agent.respond(asked.target, r.yes);
+      void voice.speak(r.yes ? "Allowed." : "Declined.", false).catch(() => {});
+      return;
+    }
     if (r.do === "confirm" && asked?.act === "screen") {
       // V3: the job goes on (or leaves that step) and says so itself.
       try {
@@ -530,6 +554,15 @@
       void voice.speak(r.say || "Let me look.", false).catch(() => {});
       try {
         const a = await voice.look(r.goal, text);
+        // PLAN-VOICE-HANDS 8: the reader found the job needs a change (it can only read): the worker does it.
+        if (a.say.startsWith("NEEDS WORK")) {
+          if (!project || project.missing) {
+            void voice.speak("Open a project first, then ask me again.", false).catch(() => {});
+            return;
+          }
+          const what = a.say.slice("NEEDS WORK".length).trim();
+          return onWork({ do: "work", job: what ? `${text} (${what})` : text, why: "code", say: "" }, project.id);
+        }
         void voice.speak(a.say, true).catch(() => {});
         voice.history.push({ user: r.goal, said: a.say });
       } catch (e) {

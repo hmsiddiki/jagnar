@@ -125,6 +125,12 @@ export function loggedSaid(r: VoiceReply): string {
       return `app: ${r.action}`;
     case "chat":
       return `to the chat: ${r.message}`;
+    case "look":
+      return `look: ${r.goal}`;
+    case "work":
+      return `job for the worker (${r.why}): ${r.job}`;
+    case "ask":
+      return `hard question: ${r.question}`;
     case "search":
       return `web search: ${r.query}`;
     case "recall":
@@ -747,7 +753,7 @@ class Voice {
   /** A2: files found by voice just now, so "open the second one" can be done. */
   found: string[] = [];
   /** A2: a change the voice asked the user about (yes/no in words); done only on their yes. */
-  pending: { act: PcAct | "screen"; target: string; question: string } | null = null;
+  pending: { act: PcAct | "screen" | "approval"; target: string; question: string } | null = null;
   /** V3: the job on the screen now, or null. */
   doing = $state<ScreenJob | null>(null);
   /** K4: the lesson going on now ("watch me"), or null. */
@@ -1397,7 +1403,7 @@ If they cut in with something new, answer that; when something is still not said
 {"do":"ask","question":"..."} only when "A stronger model can be asked" is said below and you cannot answer the question well yourself: facts you do not know, careful reasoning, maths, law, health or money questions, questions about code; question is the whole question with every detail from the talk. The stronger model's answer is said to the user. Never for things on the computer, the screen, files or the app, and never when you know the answer.
 {"do":"app","action":"...","say":"..."} only for Jagnar's own window, never for another program (a browser, a website, any other app): if they ask to open, show or go to something in this app (settings or a part of it, a view, a project, another machine), or to start, pause or stop the plan run (only when they clearly ask for it; starting opens the run's settings, say they press Start); action is exactly one id from "What you can open in the app" below; say is a very short confirmation in the user's language. If nothing on that list fits, answer instead and say what you can open.
 {"do":"pc","act":"...","target":"...","say":"..."} for things on the computer itself, outside this app: act "open_url" (target a web address; for a site named by the user use its usual address), "open_app" (target the app's name, e.g. Spotify), "open_path" (target a whole folder or file path, e.g. one of the files found below), "find" (target the words of a file's name), "close_app" (target the app's name; you only ask, the user says yes first). say is a very short line in the user's language.
-{"do":"look","goal":"...","say":"..."} for any question about files, folders, projects or anything stored on this computer that can be answered by reading them: what is in a folder, whether a project has something, what a file says, where something is. A helper reads them in the background, without the screen (it can read every drive). goal is the whole question with every detail and path the user gave, keeping the names the user said exactly as they said them (never put the open project or another name in place of what they named); say is a very short line that you are looking. The rule: whatever can be done without the screen is done without it; use "look" rather than "screen" for reading or checking files, unless the user asks to see it on the screen or names an app to do it in. Never say you cannot read files.
+{"do":"look","goal":"...","say":"..."} for any question about files, folders, projects or anything stored on this computer that can be answered by reading them: what is in a folder, whether a project has something, what a file says, where something is. A helper reads them in the background, without the screen (it can read every drive). goal is the whole question with every detail and path the user gave, keeping the names the user said exactly as they said them (never put the open project or another name in place of what they named); say is a very short line that you are looking. The rule: whatever can be done without the screen is done without it; use "look" rather than "screen" for reading or checking files, unless the user asks to see it on the screen or names an app to do it in. Never say you cannot read files. "look" only reads: a job that changes something in a project (fixing, writing or changing code, tests, files or plans) is "work", never "look".
 {"do":"screen","goal":"...","say":"..."} for anything the user wants done on the computer that needs the screen (clicking, typing, using an app or a website) or that they ask to see on the screen, clicking, typing or reading: using an app or a website, filling a form, writing or reading an email or message, changing a setting, reading out what is on the screen, anything a person could do at this computer with the mouse and keyboard. Also use "screen" whenever the user names the app to do it in ("in Vivaldi", "in Chrome", "in Excel"), and whenever the thing may already be open (a window below shows that app or that site): switching to an open tab or window, reading it, or opening it in a named app; the screen job first checks what is open and uses an open tab or window instead of opening another. goal is the whole task in plain words with every detail the user gave (names, text to type, where, which app); say is a very short line in the user's language that you start and that they should keep hands off the mouse for a moment. Never say you cannot do something a person could do on screen: give it to the screen as a job. Use "pc" only for a plain open or find with no app named and nothing related open.
 You can see the screen: "Open windows" below lists every window open now, and a screen job looks at and uses everything on the screen. Never say you cannot see the user's screen.
 While a job on the screen is running (below), "stop" or the like is {"do":"end"}; a new task for the screen replaces it.

@@ -824,6 +824,10 @@ Never search a whole drive unless the user's own words ask you to search the who
 The user's own words are given as well as the question: when they differ, the user's words win (the question may \
 have been worded by someone who guessed).
 
+If the user asks for something to be changed or made (code fixed, written or tested, files changed, a plan made), \
+you cannot do it here: reply with the first line exactly NEEDS WORK, then one short line saying what is to be done, \
+with the folder; the job is then handed to an agent that can.
+
 If you cannot find it, reply with the first line exactly NOT FOUND, then one short, gentle question asking whether the \
 user can recall where it is or name a folder, and saying you can search the whole computer if they want. Never list \
 the places you looked.
@@ -1392,6 +1396,7 @@ mod tests {
         // The whole computer is searched only when the user asks; nothing found is a gentle question.
         assert!(LOOK_SYSTEM.contains("Never search a whole drive unless the user's own words ask"));
         assert!(LOOK_SYSTEM.contains("NOT FOUND"));
+        assert!(LOOK_SYSTEM.contains("NEEDS WORK"));
         assert!(LOOK_SYSTEM.contains("the places you looked"));
     }
 
@@ -1405,6 +1410,11 @@ mod tests {
             "Yes The garden app has a seed list. It is in garden/seeds (3 files)."
         );
         assert_eq!(look_answer("SAY: Only this."), "Only this.");
+        // A job that needs a change keeps its mark: the window hands it to the worker.
+        assert_eq!(
+            look_answer("NEEDS WORK\nFix the failing test in /tmp/p."),
+            "NEEDS WORK Fix the failing test in /tmp/p."
+        );
         // Nothing found: only the gentle question is said.
         assert_eq!(
             look_answer("NOT FOUND\nI couldn't find it. Can you recall where it is?"),
