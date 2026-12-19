@@ -33,7 +33,6 @@
 </head>
 <body>
 <canvas id="c"></canvas>
-<img class="logo" src="icon.png" alt="">
 <div class="top"><div><b>jagnar</b> ▸ assistant</div><div>listening for "Hey Jagnar" · reader: Gemini Flash-Lite · monitor 2</div></div>
 <div class="state"><div class="s" id="st">speaking</div><div class="said">"Step 14 of the plan is done. Two reminders are due tomorrow morning."</div></div>
 
@@ -57,60 +56,73 @@
   <div class="row"><span>VPS checks</span><span class="ok">ok</span></div>
   <div class="row"><span>Reply to questions</span><span class="run">2 waiting</span></div></div>
 
+<script src="logo-data.js"></script>
 <script>
-// The blob: Jagnar's icon in a field of 0 and 1 rows. Each state moves the digits its own way:
-// idle = a slow wave through the rows; listening = the field squeezes in with the voice; thinking = rings turn and
-// digits flip; speaking = rings pushed out from the icon and a light shake. ?state=idle|listening|thinking|speaking
+// The blob IS Jagnar's icon, drawn with 0 and 1: each digit takes the colour of the icon under it. Each state moves the
+// digits its own way: idle = a slow wave through the rows; listening = the icon squeezes in with the voice and lets go;
+// thinking = a scan line runs down and the digits flip; speaking = ripples out from the middle and a light shake.
+// ?state=idle|listening|thinking|speaking  ?bare=1 hides the cards
 const q = new URLSearchParams(location.search);
 const state = q.get("state") || "speaking";
 document.getElementById("st").textContent = state;
 if (q.get("bare")) document.querySelectorAll(".w,.top,.said").forEach(e => e.remove());
 const cv = document.getElementById("c"), g = cv.getContext("2d");
-let W, H, cells = [];
+let W, H, cells = [], cx, cy;
+const img = new Image();
+img.onload = () => { setup(); requestAnimationFrame(frame); };
+img.src = window.LOGO;
 function setup() {
   W = cv.width = innerWidth; H = cv.height = innerHeight; cells = [];
-  const cx = W / 2, cy = H * 0.47, R = Math.min(W, H) * 0.33, step = 15;
-  for (let y = cy - R; y <= cy + R; y += step)
-    for (let x = cx - R; x <= cx + R; x += step * 0.75) {
-      const dx = x - cx, dy = y - cy, d = Math.hypot(dx, dy);
-      if (d > R || d < 105) continue;
-      cells.push({ d, a: Math.atan2(dy, dx), row: Math.round((y - cy) / step), bit: Math.random() < .5 ? 0 : 1, R, cx, cy });
-    }
+  const S = Math.min(W, H) * 0.62, step = Math.max(4, Math.round(S / 105));
+  cx = W / 2; cy = H * 0.47;
+  const n = Math.floor(S / step), off = document.createElement("canvas");
+  off.width = off.height = n;
+  const o = off.getContext("2d"); o.drawImage(img, 0, 0, n, n);
+  const px = o.getImageData(0, 0, n, n).data;
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+    const k = (j * n + i) * 4, a = px[k + 3];
+    if (a < 90) continue;
+    cells.push({ x: cx - S / 2 + i * step, y: cy - S / 2 + j * step, i, j,
+      r: px[k], g: px[k + 1], b: px[k + 2], bit: Math.random() < .5 ? 0 : 1 });
+  }
+  g.font = `${Math.round(step * 1.2)}px JetBrains Mono, Menlo, monospace`;
 }
-const mix = (k) => { // amber near the icon, green at the edge
-  const a = [245, 166, 35], b = [61, 220, 132];
-  return a.map((v, i) => Math.round(v + (b[i] - v) * k));
-};
 function frame(ms) {
   const t = ms / 1000;
   g.clearRect(0, 0, W, H);
-  g.font = "13px JetBrains Mono, Menlo, monospace"; g.textAlign = "center"; g.textBaseline = "middle";
+  g.textAlign = "center"; g.textBaseline = "middle";
   const voice = 0.5 + 0.5 * Math.sin(t * 7) * Math.sin(t * 2.3);
+  const scan = (t * 0.6 % 1.4 - 0.2) * H;
   for (const c of cells) {
-    let d = c.d, a = c.a, alpha, k = (c.d - 105) / (c.R - 105);
+    let x = c.x, y = c.y, light = 1;
+    const dx = x - cx, dy = y - cy, d = Math.hypot(dx, dy);
     if (state === "idle") {
-      d += 5 * Math.sin(c.row * 0.35 - t * 1.6);
-      alpha = 0.18 + 0.4 * (0.5 + 0.5 * Math.sin(c.row * 0.35 - t * 1.6));
+      y += 3 * Math.sin(c.i * 0.18 + t * 1.8);
+      light = 0.65 + 0.35 * Math.sin(c.j * 0.2 - t * 1.4);
+      if (Math.random() < 0.003) c.bit ^= 1;
     } else if (state === "listening") {
-      d = 105 + (d - 105) * (1 - 0.28 * voice * (1 - k * 0.5));
-      alpha = 0.25 + 0.6 * (1 - k) * voice;
+      const s = 1 - 0.1 * voice;               // squeeze in with the voice, let go in the pauses
+      x = cx + dx * s; y = cy + dy * s;
+      light = 0.7 + 0.5 * voice;
     } else if (state === "thinking") {
-      a += t * 0.6 * (1 - k) * (c.row % 2 ? 1 : -1);
-      if (Math.random() < 0.04) c.bit ^= 1;
-      alpha = 0.2 + 0.55 * (0.5 + 0.5 * Math.sin(a * 4 + t * 3));
-    } else { // speaking
-      const wave = Math.sin(c.d * 0.07 - t * 9);
-      d += 9 * wave * voice;
-      a += (Math.random() - 0.5) * 0.01;
-      alpha = 0.2 + 0.65 * Math.max(0, wave) * (1 - k * 0.6);
+      const near = Math.max(0, 1 - Math.abs(y - (cy - H * 0.31 + scan * 0.62)) / 40);
+      light = 0.45 + 0.9 * near;
+      if (Math.random() < 0.02 + 0.3 * near) c.bit ^= 1;
+    } else {                                    // speaking
+      const wave = Math.sin(d * 0.06 - t * 10);
+      const push = 4 * wave * voice / Math.max(d, 1);
+      x += dx * push + (Math.random() - 0.5) * 1.5 * voice;
+      y += dy * push + (Math.random() - 0.5) * 1.5 * voice;
+      light = 0.7 + 0.45 * Math.max(0, wave) * voice;
+      if (Math.random() < 0.01) c.bit ^= 1;
     }
-    const [r, gg, b] = mix(k);
-    g.fillStyle = `rgba(${r},${gg},${b},${alpha.toFixed(3)})`;
-    g.fillText(c.bit, c.cx + d * Math.cos(a), c.cy + d * Math.sin(a));
+    const f = (v) => Math.min(255, Math.round(v * light));
+    g.fillStyle = `rgb(${f(c.r)},${f(c.g)},${f(c.b)})`;
+    g.fillText(c.bit, x, y);
   }
   requestAnimationFrame(frame);
 }
-addEventListener("resize", setup); setup(); requestAnimationFrame(frame);
+addEventListener("resize", () => img.complete && setup());
 </script>
 </body>
 </html>
