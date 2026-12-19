@@ -2531,7 +2531,16 @@ impl Master {
             "voice_do" => {
                 let thinker = crate::screen_loop::Thinker::from_args(args)?;
                 let skill = crate::skills::find(&self.db, &s(args, "skill"))?;
-                self.screen_job(&s(args, "goal"), &s(args, "language"), thinker, skill, Box::new(|_| {}))
+                // PLAN-VOICE-HANDS 8: "handoff" (the voice's own model reads the screen and a worker exists): the job
+                // ends when it gets stuck, with "stuck" in its status, so the window hands it to the worker.
+                self.screen_job(
+                    &s(args, "goal"),
+                    &s(args, "language"),
+                    thinker,
+                    skill,
+                    b(args, "handoff"),
+                    Box::new(|_| {}),
+                )
             }
             "voice_do_stop" => Ok(json!({"stopped": crate::screen_loop::stop()})),
             "voice_do_answer" => Ok(json!({"taken": crate::screen_loop::answer(b(args, "yes"), args["me"].as_bool())})),
@@ -2718,6 +2727,7 @@ impl Master {
         language: &str,
         thinker: crate::screen_loop::Thinker,
         skill: Option<crate::skills::Skill>,
+        handoff: bool,
         ended: Box<dyn Fn(&Value) + Send + Sync>,
     ) -> Result<Value, String> {
         let (speak_to, tell_to, dir, db) = (
@@ -2760,6 +2770,7 @@ impl Master {
             skill,
             sign_ins,
             crate::skills::card_names(),
+            handoff,
         )
     }
 

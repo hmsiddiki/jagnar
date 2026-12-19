@@ -69,6 +69,7 @@ impl Master {
                     &s(args, "language"),
                     thinker,
                     Some(skill),
+                    false,
                     Box::new(|_| {}),
                 )
             }

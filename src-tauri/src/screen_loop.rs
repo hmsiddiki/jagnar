@@ -36,6 +36,8 @@ const CONFIRM_WAIT: Duration = if cfg!(test) {
 const LOOK_SIDE: u32 = 1280;
 /// Parts given to the model per look.
 const LOOK_PARTS: usize = 250;
+/// PLAN-VOICE-HANDS 8: a job read by the voice's own model is handed to the worker after this many steps.
+pub const HANDOFF_STEPS: usize = 15;
 /// Lines of the job's story kept in each prompt.
 const STORY_LINES: usize = 24;
 
@@ -1295,6 +1297,49 @@ pub struct Job {
     cards: Vec<String>,
     /// What Jagnar typed from the store or the owner's voice, and a one-time code being asked for.
     held: Held,
+    /// PLAN-VOICE-HANDS 8: a worker can take this job over, so it ends when it gets stuck instead of trying on.
+    handoff: AtomicBool,
+    /// Why it ended stuck ("failed_twice", "no_progress", "long"); empty otherwise.
+    stuck: Mutex<String>,
+}
+
+/// PLAN-VOICE-HANDS 8: the facts that show a job is stuck, counted step by step (never the model's own confidence).
+#[derive(Default)]
+struct Progress {
+    /// The last act that failed, and how often in a row it failed.
+    failed: Option<(String, u32)>,
+    /// The last look's text, and how many looks in a row showed it.
+    look: Option<(u64, u32)>,
+}
+
+impl Progress {
+    /// After a look: three looks in a row showing the same screen are no progress.
+    fn looked(&mut self, look: &str) -> Option<&'static str> {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        look.hash(&mut h);
+        let h = h.finish();
+        let n = match self.look {
+            Some((last, n)) if last == h => n + 1,
+            _ => 1,
+        };
+        self.look = Some((h, n));
+        (n >= 3).then_some("no_progress")
+    }
+
+    /// After an act: the same act failing twice in a row.
+    fn acted(&mut self, act: &str, ok: bool) -> Option<&'static str> {
+        if ok {
+            self.failed = None;
+            return None;
+        }
+        let n = match &self.failed {
+            Some((last, n)) if last == act => n + 1,
+            _ => 1,
+        };
+        self.failed = Some((act.to_string(), n));
+        (n >= 2).then_some("failed_twice")
+    }
 }
 
 /// Voice hands step 6: the secrets a job typed (hidden in every later look) and the code the owner said.
@@ -1337,7 +1382,18 @@ impl Job {
             signed_in: Mutex::new(Vec::new()),
             cards: Vec::new(),
             held: Held::default(),
+            handoff: AtomicBool::new(false),
+            stuck: Mutex::new(String::new()),
         }
+    }
+
+    /// Ends the job as stuck (when a worker can take it over): Err("") so nothing is said here; the window hands it on.
+    fn stuck_now(&self, why: &str) -> Option<Result<String, String>> {
+        if !self.handoff.load(Ordering::Relaxed) {
+            return None;
+        }
+        *self.stuck.lock().unwrap_or_else(|e| e.into_inner()) = why.to_string();
+        Some(Err(String::new()))
     }
 
     /// Whether the job was told to stop.
@@ -1356,6 +1412,7 @@ impl Job {
             "code": self.held.asking_code.load(Ordering::Relaxed),
             "secs": self.started.elapsed().as_secs(),
             "skill": self.skill.as_ref().map(|s| json!({"id": s.id, "name": s.name})),
+            "stuck": self.stuck.lock().unwrap_or_else(|e| e.into_inner()).clone(),
         })
     }
 
@@ -1415,6 +1472,7 @@ pub fn start(
     skill: Option<crate::skills::Skill>,
     sign_ins: Vec<String>,
     cards: Vec<String>,
+    handoff: bool,
 ) -> Result<Value, String> {
     let goal = goal.trim();
     if goal.is_empty() {
@@ -1426,6 +1484,7 @@ pub fn start(
     }
     let mut job = Job::new(goal, thinker.label(), skill, sign_ins, false, None);
     job.cards = cards;
+    job.handoff = AtomicBool::new(handoff);
     let job = Arc::new(job);
     *current().lock().unwrap_or_else(|e| e.into_inner()) = Some(job.clone());
     let status = job.status("working");
@@ -1446,8 +1505,13 @@ pub fn start(
         let mut st = job.status(state);
         st["ev"] = json!("do");
         st["say"] = json!(say);
+        let story = json!(*job.story.lock().unwrap_or_else(|e| e.into_inner()));
+        // A stuck job's story goes to the window with it: the worker that takes it over starts from there.
+        if st["stuck"] != "" {
+            st["story"] = story.clone();
+        }
         (hands.tell)(st.clone());
-        st["story"] = json!(*job.story.lock().unwrap_or_else(|e| e.into_inner()));
+        st["story"] = story;
         (hands.ended)(&st);
         *last_job().lock().unwrap_or_else(|e| e.into_inner()) = Some(st);
         let mut cur = current().lock().unwrap_or_else(|e| e.into_inner());
@@ -1607,7 +1671,13 @@ fn run(
         (hands.tell)(st);
     };
     let mut mouse_tries = 0u32;
+    let mut progress = Progress::default();
     'steps: for step in 1..=MAX_STEPS {
+        if step > HANDOFF_STEPS
+            && let Some(end) = job.stuck_now("long")
+        {
+            return end;
+        }
         job.story
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1636,6 +1706,11 @@ fn run(
             }
         }
         let (look, pictures) = describe(&seen);
+        if let Some(why) = progress.looked(&look)
+            && let Some(end) = job.stuck_now(why)
+        {
+            return end;
+        }
         let p = prompt(&job.goal, &notes, language, step, &story, &look);
         // A reply in the command language has its act lines done while it is still being written (screen_cmds.rs).
         // A session that hangs now and then (live 2026-12-04: twice in three form jobs, 60 s with no answer, while the
@@ -1684,6 +1759,15 @@ fn run(
                     step.to_string()
                 };
                 story.push(format!("{n}. {act} -> {}", outcome(r)));
+                if let Some(why) = progress.acted(&act.to_string(), r.is_ok())
+                    && let Some(end) = job.stuck_now(why)
+                {
+                    job.story
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone_from(&story);
+                    return end;
+                }
             }
             for b in &run.bad {
                 story.push(format!(
@@ -1736,6 +1820,7 @@ fn run(
                     Cmd::Ask { why, say, act } => Step::Ask { say, act, why },
                     Cmd::Admin { say } => Step::Admin { say },
                     Cmd::WaitText { text } => {
+                        progress.look = None;
                         let shown = wait_text(job, hands, &text);
                         story.push(format!(
                             "{step}. waited for \"{text}\": {}",
@@ -1783,6 +1868,8 @@ fn run(
                 }
                 story.push(format!("{step}. waited {secs} s"));
                 std::thread::sleep(Duration::from_secs(secs));
+                // Waiting is not being stuck: the screen may stay the same meanwhile.
+                progress.look = None;
             }
             Step::Admin { say } => {
                 let q = if say.is_empty() {
@@ -3432,6 +3519,8 @@ mod tests {
             signed_in: Mutex::new(Vec::new()),
             cards: vec![],
             held: Held::default(),
+            handoff: AtomicBool::new(false),
+            stuck: Mutex::new(String::new()),
         };
         let sv = seen();
         do_act(
@@ -3825,6 +3914,7 @@ mod skill_runs {
             skill,
             vec!["shop.test".into()],
             vec![],
+            false,
         )
         .unwrap();
         let end = rx.recv_timeout(Duration::from_secs(20)).unwrap();
@@ -3832,6 +3922,84 @@ mod skill_runs {
         let said = said.lock().unwrap().clone();
         let prompts = prompts.lock().unwrap().clone();
         (end, acts, said, prompts)
+    }
+
+    /// PLAN-VOICE-HANDS 8: the facts that show a stuck job.
+    #[test]
+    fn a_stuck_job_is_seen_by_facts() {
+        let mut p = Progress::default();
+        assert_eq!(p.looked("a"), None);
+        assert_eq!(p.looked("a"), None);
+        assert_eq!(
+            p.looked("a"),
+            Some("no_progress"),
+            "three looks, the same screen"
+        );
+        assert_eq!(p.looked("b"), None, "the screen changed");
+        assert_eq!(p.acted("click 3", false), None);
+        assert_eq!(p.acted("click 4", false), None, "another act");
+        assert_eq!(p.acted("click 4", false), Some("failed_twice"));
+        assert_eq!(p.acted("click 4", true), None);
+        assert_eq!(p.acted("click 4", false), None, "a success in between");
+    }
+
+    /// A job that can be handed off ends stuck (nothing said, "stuck" in its status); without a worker it tries on.
+    #[test]
+    fn a_job_with_a_worker_ends_when_stuck() {
+        let run = |handoff: bool, fail: bool| {
+            let _turn = one_job_at_a_time();
+            let s = serde_json::to_value(look(vec![part("Send list", "button", false, false)]))
+                .unwrap();
+            let said = Arc::new(Mutex::new(Vec::<String>::new()));
+            let (tx, rx) = mpsc::channel::<Value>();
+            let tx = Mutex::new(tx);
+            let said2 = said.clone();
+            let hands = Hands {
+                screen: Box::new(move |op, _| match op {
+                    "see" => Ok(s.clone()),
+                    _ if fail => Err("the part is gone".into()),
+                    _ => Ok(Value::Null),
+                }),
+                speak: Box::new(move |t, _| said2.lock().unwrap().push(t.to_string())),
+                tell: Box::new(|_| {}),
+                admin_on: Box::new(|| Ok(Value::Null)),
+                ended: Box::new(move |v| {
+                    let _ = tx.lock().unwrap().send(v.clone());
+                }),
+            };
+            let mut answers: Vec<String> = (0..4).map(|_| "click 0".to_string()).collect();
+            answers.push("done \"Sent.\"".into());
+            let thinker = Thinker::Scripted {
+                answers: Arc::new(Mutex::new(answers)),
+                prompts: Arc::new(Mutex::new(Vec::new())),
+            };
+            start(
+                std::env::temp_dir(),
+                "send the list",
+                "English",
+                thinker,
+                hands,
+                None,
+                vec![],
+                vec![],
+                handoff,
+            )
+            .unwrap();
+            let end = rx.recv_timeout(Duration::from_secs(20)).unwrap();
+            let said = said.lock().unwrap().clone();
+            (end, said)
+        };
+        let (end, said) = run(true, true);
+        assert_eq!(end["state"], "failed", "{end}");
+        assert_eq!(end["stuck"], "failed_twice", "{end}");
+        assert_eq!(end["say"], "");
+        assert!(said.is_empty(), "the window says the hand-off: {said:?}");
+        assert!(end["story"].to_string().contains("FAILED"), "{end}");
+        let (end, _) = run(true, false);
+        assert_eq!(end["stuck"], "no_progress", "{end}");
+        let (end, _) = run(false, false);
+        assert_eq!(end["state"], "done", "{end}");
+        assert_eq!(end["stuck"], "");
     }
 
     /// A reply in the command language: each act line runs as soon as it is written (the first click before the
@@ -3888,6 +4056,7 @@ mod skill_runs {
             None,
             vec![],
             vec![],
+            false,
         )
         .unwrap();
         let end = rx.recv_timeout(Duration::from_secs(30)).unwrap();
@@ -4182,6 +4351,7 @@ mod skill_runs {
             None,
             vec![],
             vec![],
+            false,
         )
         .unwrap();
         let end = rx.recv_timeout(Duration::from_secs(20)).unwrap();
@@ -4563,6 +4733,7 @@ mod skill_runs {
             None,
             vec![],
             vec![],
+            false,
         )
         .unwrap();
         let end = rx.recv_timeout(Duration::from_secs(20)).unwrap();

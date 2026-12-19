@@ -1,0 +1,107 @@
+// PLAN-VOICE-HANDS 8, the hand-off (owner 2026-12-18): the model that talks keeps simple jobs (talk, questions about
+// the computer, opening things, short screen jobs with numbered controls) and gives real jobs to a worker. Decided by
+// facts, never by the small model's confidence: the job needs code, a plan or files across folders, the user asked for
+// the paid model, or a screen job got stuck (the same act failed twice, three looks without progress, too many steps).
+
+import type { Talker, Worker } from "$lib/stores/voice.svelte";
+
+/** Why a job went to the worker. */
+export type HandOffWhy = "code" | "plan" | "files" | "paid" | "failed_twice" | "no_progress" | "long";
+
+/** The reasons the talker may give for a job (the rest come from the screen loop). */
+export const WORK_WHYS = ["code", "plan", "files", "paid"] as const;
+
+/** Who does a handed-off job: the paid agent, or Jagnar's own agent on the free models. */
+export type WorkerSeat = { kind: "paid" | "free"; agentId: string; name: string };
+
+/** What This PC has for work: the paid agent (id, name) when installed, whether it is at its limit, free models set up. */
+export type WorkHave = { paid?: { id: string; name: string }; paidLimited: boolean; free: boolean };
+
+/** How long a usage limit is taken to last when its reset time is not known. */
+export const LIMIT_HOURS = 1;
+
+/** Whether the paid agent is still taken to be at its limit (one hit at `at`, ms; 0 = none). */
+export function paidLimited(at: number, now = Date.now()): boolean {
+  return at > 0 && now - at < LIMIT_HOURS * 3_600_000;
+}
+
+/**
+ * Who gets the job (Settings, Voice, "Work goes to"), or why nobody can: Automatic = the paid agent when there is one
+ * and its limit allows, else Jagnar's own agent on the free models; "same" = the voice's own side (the paid agent when
+ * Claude Code talks, else the free models).
+ */
+export function workerSeat(worker: Worker, talker: Talker, have: WorkHave): WorkerSeat | { none: string } {
+  const paid: WorkerSeat | null = have.paid ? { kind: "paid", agentId: have.paid.id, name: have.paid.name } : null;
+  const free: WorkerSeat | null = have.free ? { kind: "free", agentId: "jagnar", name: "the free models" } : null;
+  const usePaid = () =>
+    !paid
+      ? { none: "There is no paid agent on this computer." }
+      : have.paidLimited
+        ? { none: `${paid.name} is at its usage limit for now.` }
+        : paid;
+  const useFree = () => free ?? { none: "No free models are set up in Settings, Models." };
+  if (worker === "paid") return usePaid();
+  if (worker === "free") return useFree();
+  if (worker === "same") return talker === "claude" ? usePaid() : useFree();
+  if (paid && !have.paidLimited) return paid;
+  if (free) return free;
+  return paid ? usePaid() : { none: "There is no worker here: set up the paid agent or free models in Settings." };
+}
+
+/** Whether a screen job read by `reader` (Settings, Voice) is handed to the paid agent when it gets stuck. */
+export function screenHandOff(reader: string, seat: WorkerSeat | { none: string }): boolean {
+  const readByPaid = reader === "" || reader.startsWith("claude:");
+  return !readByPaid && "kind" in seat && seat.kind === "paid";
+}
+
+const WHY_WORDS: Record<HandOffWhy, string> = {
+  code: "it needs code written or changed",
+  plan: "it needs a plan",
+  files: "it needs files across folders",
+  paid: "the user asked for you",
+  failed_twice: "on the screen, the same act failed twice",
+  no_progress: "on the screen, three looks showed no progress",
+  long: "on the screen, it took too many steps",
+};
+
+/** The job as the worker gets it: the whole job, why, a short summary of the talk, and the screen as text. */
+export function workerBrief(a: {
+  job: string;
+  why: HandOffWhy;
+  talk: { user: string; said: string }[];
+  windows: { title: string; app: string }[];
+  story?: string[];
+}): string {
+  const talk = a.talk
+    .slice(-4)
+    .map((t) => `User: ${t.user}\nVoice: ${t.said}`)
+    .join("\n");
+  const windows = a.windows
+    .slice(0, 12)
+    .map((w) => `- ${w.title} (${w.app})`)
+    .join("\n");
+  const story = (a.story ?? []).slice(-12).join("\n");
+  return [
+    `A job from Jagnar's voice (the user said it aloud): ${a.job}`,
+    `It came to you because ${WHY_WORDS[a.why]}.`,
+    talk && `The talk before it:\n${talk}`,
+    story && `What was tried on the screen:\n${story}`,
+    windows && `Open windows now, front first:\n${windows}`,
+    "When you are done, start your reply with two or three plain spoken sentences saying what you did or found: they are read aloud. Details may follow.",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+/** The spoken line when a job is handed over. */
+export function handOffSay(why: HandOffWhy, seat: WorkerSeat): string {
+  const to = seat.kind === "paid" ? seat.name : "the free models";
+  return why === "failed_twice" || why === "no_progress" || why === "long"
+    ? `This is not going well on the screen, so I am handing it to ${to}.`
+    : `I am handing this to ${to}; I will tell you when it is done.`;
+}
+
+/** The voice log line for a hand-off. */
+export function sentLine(seat: WorkerSeat, why: HandOffWhy): string {
+  return `sent to ${seat.name} (${why})`;
+}

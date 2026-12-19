@@ -11,6 +11,18 @@ import { plainGate } from "$lib/gate";
 import { freeDecide } from "./brain.svelte";
 import { moodLine, personalityLines, type Personality } from "$lib/voiceMood";
 import { settings as appSettings } from "./settings.svelte";
+import { paidAgent } from "$lib/agents/providers";
+import {
+  WORK_WHYS,
+  handOffSay,
+  paidLimited,
+  screenHandOff,
+  sentLine,
+  workerBrief,
+  workerSeat,
+  type WorkHave,
+  type WorkerSeat,
+} from "$lib/voiceHandOff";
 
 export type VoiceSettings = {
   on: boolean;
@@ -202,6 +214,10 @@ export type ScreenJob = {
   skill?: { id: string; name: string } | null;
   /** Voice hands step 6: the job waits for a one-time code; the next words go to it, never to a model. */
   code?: boolean;
+  /** PLAN-VOICE-HANDS 8: why it ended stuck ("failed_twice", "no_progress", "long"), so the worker takes it over. */
+  stuck?: string;
+  /** What it did (sent with a stuck job). */
+  story?: string[];
 };
 
 /** K4: a lesson ("watch me") going on, as skill_watch.rs tells it. */
@@ -538,6 +554,7 @@ class Voice {
           this.logTurn("", `job ${job.state}`, `${job.goal}${job.say ? ` (${job.say})` : ""}, ${job.steps} steps`);
         if (ended) this.#jobLogged = job.id;
         this.doing = ended ? null : job;
+        if (job.state === "failed" && job.stuck) this.#screenStuck(job);
         if (job.state === "asking") this.pending = { act: "screen", target: job.goal, question: String(job.say ?? "") };
         else if (this.pending?.act === "screen") this.pending = null;
         break;
@@ -742,13 +759,47 @@ class Voice {
   }
 
   /** V3: starts a job on the screen (look, act, look until the goal is met), in the user's speaking language. */
-  doOnScreen(goal: string, skill = ""): Promise<ScreenJob> {
+  doOnScreen(goal: string, skill = "", reader = this.status?.settings.screen_reader ?? ""): Promise<ScreenJob> {
     return callThisPc<ScreenJob>("voice_do", {
       goal,
       skill,
       language: this.languageName(),
-      ...screenReaderArgs(this.status?.settings.screen_reader ?? ""),
+      ...screenReaderArgs(reader),
+      // PLAN-VOICE-HANDS 8: read by the voice's own side with the paid agent as worker: a stuck job is handed over.
+      handoff: screenHandOff(reader, this.seat()),
     }).then((j) => (this.doing = j));
+  }
+
+  /** When the paid agent last hit its usage limit (ms; 0 = not lately), told by the chat. */
+  paidLimitAt = 0;
+
+  /** What This PC has for work (the paid agent, its limit, free models). */
+  workHave(): WorkHave {
+    const p = this.have.claude === false ? undefined : paidAgent();
+    return {
+      paid: p ? { id: p.id, name: p.name } : undefined,
+      paidLimited: paidLimited(this.paidLimitAt),
+      free: appSettings.value.brain.models.length > 0,
+    };
+  }
+
+  /** Who gets a handed-off job now, or why nobody can. */
+  seat(): WorkerSeat | { none: string } {
+    const s = this.status?.settings;
+    return workerSeat(workSettings(s, this.have.claude !== false).worker, talkerOf(s, this.have), this.workHave());
+  }
+
+  /** A screen job got stuck: the paid agent reads the screen and goes on from what was tried. */
+  #screenStuck(job: ScreenJob): void {
+    const seat = this.seat();
+    if (!("kind" in seat) || seat.kind !== "paid") return;
+    const why = job.stuck as "failed_twice" | "no_progress" | "long";
+    void this.speak(handOffSay(why, seat), false).catch(() => {});
+    this.logTurn("", "work", sentLine(seat, why));
+    const goal = workerBrief({ job: job.goal, why, talk: [], windows: [], story: job.story });
+    void this.doOnScreen(goal, job.skill?.name ?? "", "claude:sonnet").catch((e) =>
+      this.speak(e instanceof Error ? e.message : String(e), false).catch(() => {}),
+    );
   }
 
   /** K4: starts a lesson on This PC: Jagnar notes what the user does until they say they are done. */
@@ -1201,6 +1252,7 @@ export type VoiceReply =
   | { do: "read_off" }
   | { do: "read"; back: number }
   | { do: "chat"; message: string }
+  | { do: "work"; job: string; why: (typeof WORK_WHYS)[number]; say: string }
   | { do: "app"; action: string; say: string }
   | { do: "pc"; act: PcAct; target: string; say: string }
   | { do: "screen"; goal: string; say: string; skill?: string }
@@ -1243,7 +1295,8 @@ If they cut in with something new, answer that; when something is still not said
 {"do":"read_on"} only if they ask to have the chat's replies read aloud from now on.
 {"do":"read_off"} only if they ask to stop reading the chat's replies aloud.
 {"do":"read","back":1} if they ask you to read the chat, a reply or what the agent said: the app reads that whole reply aloud itself. back is which agent reply counting from the newest (1 = the last one, 2 = the one before). The chat below shows each message shortened with "…"; that is only a preview, the whole reply is in the chat, so never say it was cut off or that you cannot read it.
-{"do":"chat","message":"..."} only if they ask to write or send something into the chat, or ask the coding agent to do work in the project; message is what goes to the chat, in their words.
+{"do":"chat","message":"..."} only if they ask to write or send something into the chat; message is what goes to the chat, in their words.
+{"do":"work","job":"...","why":"...","say":"..."} for a real job you hand to the worker (a stronger agent that works in the open project): why "code" when it needs code written, changed, fixed or tested; "plan" when it needs a plan or task list made or changed; "files" when it needs files across several folders changed or put together; "paid" when the user asks for the paid or a stronger model to do it or to answer. job is the whole job with every detail the user gave and the talk before it; say is a very short line that you are handing it over. Talk, questions, opening things, reading files ("look") and jobs on the screen ("screen") are never "work".
 {"do":"app","action":"...","say":"..."} only for Jagnar's own window, never for another program (a browser, a website, any other app): if they ask to open, show or go to something in this app (settings or a part of it, a view, a project, another machine), or to start, pause or stop the plan run (only when they clearly ask for it; starting opens the run's settings, say they press Start); action is exactly one id from "What you can open in the app" below; say is a very short confirmation in the user's language. If nothing on that list fits, answer instead and say what you can open.
 {"do":"pc","act":"...","target":"...","say":"..."} for things on the computer itself, outside this app: act "open_url" (target a web address; for a site named by the user use its usual address), "open_app" (target the app's name, e.g. Spotify), "open_path" (target a whole folder or file path, e.g. one of the files found below), "find" (target the words of a file's name), "close_app" (target the app's name; you only ask, the user says yes first). say is a very short line in the user's language.
 {"do":"look","goal":"...","say":"..."} for any question about files, folders, projects or anything stored on this computer that can be answered by reading them: what is in a folder, whether a project has something, what a file says, where something is. A helper reads them in the background, without the screen (it can read every drive). goal is the whole question with every detail and path the user gave, keeping the names the user said exactly as they said them (never put the open project or another name in place of what they named); say is a very short line that you are looking. The rule: whatever can be done without the screen is done without it; use "look" rather than "screen" for reading or checking files, unless the user asks to see it on the screen or names an app to do it in. Never say you cannot read files.
@@ -1291,6 +1344,9 @@ export function parseReply(raw: string): VoiceReply {
       const toned = tone ? { tone } : {};
       if (v.do === "end") return { do: "end", say: say || "OK.", ...toned };
       if (v.do === "chat" && message) return { do: "chat", message };
+      const job = typeof v.job === "string" ? v.job.trim() : "";
+      if (v.do === "work" && job && WORK_WHYS.includes(v.why as (typeof WORK_WHYS)[number]))
+        return { do: "work", job, why: v.why as (typeof WORK_WHYS)[number], say };
       if (v.do === "app" && typeof v.action === "string" && v.action.trim())
         return { do: "app", action: v.action.trim(), say };
       const target = typeof v.target === "string" ? v.target.trim() : "";

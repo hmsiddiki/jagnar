@@ -104,3 +104,51 @@ describe("the chosen talker answers", () => {
     expect(callThisPc.mock.calls.some((c) => c[0] === "voice_answer")).toBe(false);
   });
 });
+
+describe("the hand-off reply", () => {
+  it("a work reply is read with its reason; an unknown reason is not a hand-off", async () => {
+    const { parseReply } = await import("./voice.svelte");
+    expect(parseReply('{"do":"work","job":"fix the failing test","why":"code","say":"Handing it over."}')).toEqual({
+      do: "work",
+      job: "fix the failing test",
+      why: "code",
+      say: "Handing it over.",
+    });
+    expect(parseReply('{"do":"work","job":"x","why":"confident"}').do).not.toBe("work");
+  });
+
+  it("a stuck screen job read by a local model is taken over by the paid agent, from what was tried", async () => {
+    callThisPc.mockReset();
+    callThisPc.mockResolvedValue({ id: "do2", goal: "", by: "", state: "working", steps: 0, asking: "", secs: 0 });
+    voice.status = {
+      running: true,
+      settings: { on: true, speak_lang: "en", screen_reader: "local:qwen2.5vl", worker: "auto" },
+    } as never;
+    voice.have = { claude: true };
+    await voice.doOnScreen("send the list");
+    expect(callThisPc.mock.calls.at(-1)![1]).toMatchObject({ via: "local", handoff: true });
+    callThisPc.mockClear();
+    (voice as unknown as { handle: (e: unknown) => void }).handle({
+      ev: "do",
+      id: "do1",
+      goal: "send the list",
+      by: "qwen2.5vl",
+      state: "failed",
+      steps: 2,
+      asking: "",
+      secs: 9,
+      say: "",
+      stuck: "failed_twice",
+      story: ["1. click 0 -> FAILED: the part is gone", "2. click 0 -> FAILED: the part is gone"],
+    });
+    await Promise.resolve();
+    const again = callThisPc.mock.calls.find((c) => c[0] === "voice_do");
+    expect(again![1]).toMatchObject({ via: "claude", model: "sonnet", handoff: false });
+    expect(again![1].goal).toContain("send the list");
+    expect(again![1].goal).toContain("the same act failed twice");
+    expect(again![1].goal).toContain("1. click 0 -> FAILED");
+    expect(callThisPc.mock.calls.some((c) => c[0] === "voice_log_add" && c[1].turn.said.startsWith("sent to"))).toBe(
+      true,
+    );
+  });
+});

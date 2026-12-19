@@ -14,6 +14,7 @@
   import Square from "@lucide/svelte/icons/square";
   import Mic from "@lucide/svelte/icons/mic";
   import { voice, type PcAct, type VoiceReply } from "$lib/stores/voice.svelte";
+  import { handOffSay, sentLine, workerBrief } from "$lib/voiceHandOff";
   import Star from "@lucide/svelte/icons/star";
   import Bot from "@lucide/svelte/icons/bot";
   import CircleCheck from "@lucide/svelte/icons/circle-check";
@@ -344,6 +345,25 @@
   let dictating = $state(false);
   /** The last message went in by "Hey Jagnar": after its reply is read, it listens for a follow-up. */
   let talkTurn = false;
+  /** PLAN-VOICE-HANDS 8: the turn running is a job the voice handed over: its result is said aloud when it ends. */
+  let workTurn = false;
+
+  /** PLAN-VOICE-HANDS 8: a real job goes to the worker in a new session; its result is said aloud when it ends. */
+  async function onWork(r: Extract<VoiceReply, { do: "work" }>, projectId: string) {
+    const seat = voice.seat();
+    if (!("kind" in seat)) {
+      void voice.speak(`I cannot hand this over: ${seat.none}`, false).catch(() => {});
+      return;
+    }
+    void voice.speak(r.say || handOffSay(r.why, seat), false).catch(() => {});
+    voice.logTurn(r.job, "work", sentLine(seat, r.why));
+    const brief = workerBrief({ job: r.job, why: r.why, talk: voice.history, windows: voice.lastWindows });
+    workTurn = true;
+    if (!(await agent.startWith(projectId, seat.agentId, brief))) {
+      workTurn = false;
+      void voice.speak(`${seat.name} could not start the job.`, false).catch(() => {});
+    }
+  }
   let turnStart = 0;
   let wasRunning = false;
   let lastRead = "";
@@ -619,6 +639,7 @@
       void voice.speak("Open a project first, then ask me again.", false);
       return;
     }
+    if (r.do === "work") return onWork(r, project.id);
     agent.draft = r.message;
     await tick();
     talkTurn = true;
@@ -639,6 +660,28 @@
     untrack(() => {
       const followUp = talkTurn;
       talkTurn = false;
+      const handed = workTurn;
+      workTurn = false;
+      // The paid agent's usage limit, for where the voice's next job goes (Automatic: the free models meanwhile).
+      const result = items.at(-1);
+      if (result?.kind === "result" && agent.provider.id !== "jagnar")
+        voice.paidLimitAt = !result.ok && isLimit(result.text) ? Date.now() : result.ok ? 0 : voice.paidLimitAt;
+      if (handed && voice.ready) {
+        const reply = items
+          .slice(turnStart)
+          .reverse()
+          .find((i): i is Extract<Item, { kind: "text" }> => i.kind === "text" && !i.live);
+        if (reply) lastRead = reply.id;
+        void voice
+          .speak(
+            // The worker was asked to start with a few spoken sentences: those are said, the details stay in the chat.
+            reply?.text.split(/\n\s*\n/)[0] ??
+              (result?.kind === "result" && !result.ok ? `The job stopped: ${result.text}` : "The job is done."),
+            false,
+          )
+          .catch(() => {});
+        return;
+      }
       if (myWindow !== "main" || !voice.status?.settings.read_replies || !voice.ready) return;
       const reply = items
         .slice(turnStart)

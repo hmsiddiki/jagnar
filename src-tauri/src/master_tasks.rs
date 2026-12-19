@@ -627,6 +627,7 @@ impl Master {
             language,
             thinker,
             skill,
+            false,
             Box::new(move |st| {
                 let _ = tx
                     .lock()

@@ -1051,6 +1051,23 @@ ${text}`
     return this.send(projectId, prompt);
   }
 
+  /**
+   * PLAN-VOICE-HANDS 8: a job handed over by the voice goes to this agent (the paid one or Jagnar's own on the free
+   * models) in a new session.
+   */
+  async startWith(projectId: string, agentId: string, prompt: string): Promise<boolean> {
+    const a = settings.agent(agentId);
+    this.selectedId = null;
+    this.items = [];
+    this.errors = [];
+    this.providerId = agentId;
+    this.#model = a.model;
+    this.#modelPicked = false;
+    this.mode = a.mode;
+    this.effort = a.effort;
+    return this.send(projectId, prompt);
+  }
+
   /** Shows a session that something else (a plan run) is starting: empty pane now, its id once known. */
   watch(sessionId: string | null): void {
     if (sessionId === null) {
