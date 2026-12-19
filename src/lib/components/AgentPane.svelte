@@ -635,6 +635,8 @@
     }
     // A look back at earlier talks is answered inside voice.respond (never reaches here).
     if (r.do === "recall") return;
+    // A hard question for the paid model is asked and answered inside voice.respond as well.
+    if (r.do === "ask") return;
     if (!project || project.missing) {
       void voice.speak("Open a project first, then ask me again.", false);
       return;

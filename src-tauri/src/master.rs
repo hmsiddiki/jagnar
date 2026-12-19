@@ -2641,6 +2641,12 @@ impl Master {
                 Ok(json!({"raw": raw, "spoken": started, "firstWordsMs": first_words_ms, "totalMs": started_at.elapsed().as_millis()}))
             }
             "voice_mute" => self.voice.set_muted(b(args, "on")).map(|()| Value::Null),
+            // Test builds only (JAGNAR_TEST_VOICE): words as if the voice helper heard them, so a talk can be driven
+            // without a microphone.
+            "voice_test_heard" if std::env::var_os("JAGNAR_TEST_VOICE").is_some() => {
+                self.voice.tell(&json!({"ev": "heard", "text": s(args, "text")}));
+                Ok(Value::Null)
+            }
             // The voice's log (owner 2026-12-04): part of the user's memory on this machine; never leaves it.
             "voice_log_add" => {
                 let st = self.voice_settings();

@@ -12,6 +12,7 @@ import { freeDecide } from "./brain.svelte";
 import { moodLine, personalityLines, type Personality } from "$lib/voiceMood";
 import { settings as appSettings } from "./settings.svelte";
 import { paidAgent } from "$lib/agents/providers";
+import { Fallbacks, TALKER_NAMES, TALK_TIMEOUT_MS, fellBackSay, talkChain, withTimeout } from "$lib/voiceFallback";
 import {
   WORK_WHYS,
   handOffSay,
@@ -976,18 +977,76 @@ class Voice {
   /** Who can think for the voice on This PC, and the one Jagnar suggests (from its graphics card). */
   thinkers(): Promise<VoiceThinkers> {
     return callThisPc<VoiceThinkers>("voice_thinkers", {}).then((t) => {
-      this.have = { nvidiaKey: !!t.nvidiaKey, claude: t.claude };
+      this.have = { nvidiaKey: !!t.nvidiaKey, claude: t.claude, models: t.models.map((m) => m.name) };
       return t;
     });
   }
 
-  /** What This PC has for talking (an NVIDIA key, Claude Code), read with thinkers(). */
-  have = $state<{ nvidiaKey?: boolean; claude?: boolean }>({});
+  /** What This PC has for talking (an NVIDIA key, Claude Code, Ollama's models), read with thinkers(). */
+  have = $state<{ nvidiaKey?: boolean; claude?: boolean; models?: string[] }>({});
+
+  /** PLAN-VOICE-HANDS 9: talkers that failed lately, and the switches said already. */
+  #fallbacks = new Fallbacks();
+
+  /** The model on this computer that talks: the one chosen, else Nemotron 4B when it is in Ollama. */
+  #localModel(): string {
+    const s = this.status?.settings;
+    if (s?.thinker === "local" && s.thinker_model) return s.thinker_model;
+    return this.have.models?.includes(NEMOTRON_LOCAL) ? NEMOTRON_LOCAL : "";
+  }
+
+  /** Which talkers can answer here (not known yet counts as yes: it is tried). */
+  #can(): Record<Talker, boolean> {
+    return {
+      nemotron: this.have.nvidiaKey !== false,
+      free: appSettings.value.brain.models.length > 0,
+      local: !!this.#localModel(),
+      claude: this.have.claude !== false,
+    };
+  }
+
+  /** One answer from one talker. Nemotron free and the free models are given TALK_TIMEOUT_MS. */
+  async #thinkWith(
+    t: Talker,
+    system: string,
+    prompt: string,
+    id: string,
+    thenListen: boolean,
+  ): Promise<{ raw: string; spoken: boolean; firstWordsMs?: number; totalMs?: number }> {
+    const started = Date.now();
+    if (t === "nemotron" || t === "free") {
+      const text =
+        t === "free"
+          ? withTimeout(
+              freeDecide(system, prompt).then((a) => a.text),
+              TALK_TIMEOUT_MS,
+            )
+          : withTimeout(
+              invoke<[string, string]>("core_decide", {
+                setup: JSON.stringify(nemotronSetup(this.status?.settings.talk_model ?? "")),
+                system,
+                prompt,
+              }).then(([, text]) => text),
+              TALK_TIMEOUT_MS,
+            );
+      const raw = await text;
+      const ms = Date.now() - started;
+      return { raw, spoken: false, firstWordsMs: ms, totalMs: ms };
+    }
+    return callThisPc<{ raw: string; spoken: boolean; firstWordsMs: number; totalMs: number }>("voice_answer", {
+      system,
+      prompt,
+      id,
+      thenListen,
+      ...(t === "local" ? { via: "local", model: this.#localModel() } : {}),
+    });
+  }
 
   /**
    * One answer from whoever talks (Settings, Voice, "Voice talks with"): Nemotron free through the user's NVIDIA key,
-   * the warm Claude Code session or the local model (spoken while written), or the free models. When the chosen one
-   * fails, the warm session and then the free models answer (the full fallback order: PLAN-VOICE-HANDS 9).
+   * the warm Claude Code session or the local model (spoken while written), or the free models. When it fails, the
+   * next in the fallback order answers (Nemotron free, the free models, the model on this computer, the paid agent);
+   * the switch is said once, and a talker that failed is skipped for a few minutes.
    */
   async #think(
     system: string,
@@ -995,38 +1054,27 @@ class Voice {
     id: string,
     thenListen: boolean,
   ): Promise<{ raw: string; spoken: boolean; firstWordsMs?: number; totalMs?: number }> {
-    const talker = talkerOf(this.status?.settings, this.have);
-    if (talker === "free") return { raw: (await freeDecide(system, prompt)).text, spoken: false };
-    if (talker === "nemotron") {
-      const started = Date.now();
+    const chosen = talkerOf(this.status?.settings, this.have);
+    const chain = talkChain(chosen, this.#can());
+    const live = chain.filter((t) => !this.#fallbacks.skipped(t));
+    const order = live.length ? live : chain;
+    let why = "";
+    let firstErr: unknown = null;
+    for (const t of order) {
       try {
-        const setup = nemotronSetup(this.status?.settings.talk_model ?? "");
-        const [, text] = await invoke<[string, string]>("core_decide", {
-          setup: JSON.stringify(setup),
-          system,
-          prompt,
-        });
-        const ms = Date.now() - started;
-        return { raw: text, spoken: false, firstWordsMs: ms, totalMs: ms };
-      } catch {
-        // Falls through to the warm session, then the free models.
+        const a = await this.#thinkWith(t, system, prompt, id, thenListen);
+        this.#fallbacks.answered(t);
+        this.lastBy = TALKER_NAMES[t];
+        if (t !== chosen && this.#fallbacks.sayOnce(chosen, t))
+          void this.speak(fellBackSay(chosen, t, why || "too slow"), false).catch(() => {});
+        return a;
+      } catch (e) {
+        this.#fallbacks.failed(t);
+        firstErr ??= e;
+        if (t === chosen) why = e instanceof Error ? e.message : String(e);
       }
     }
-    try {
-      return await callThisPc<{ raw: string; spoken: boolean; firstWordsMs: number; totalMs: number }>("voice_answer", {
-        system,
-        prompt,
-        id,
-        thenListen,
-        ...(talker === "local" ? this.#thinker() : {}),
-      });
-    } catch (warmErr) {
-      try {
-        return { raw: (await freeDecide(system, prompt)).text, spoken: false };
-      } catch {
-        throw warmErr;
-      }
-    }
+    throw firstErr ?? new Error("nobody can answer");
   }
 
   /** How long the last answers took (S1): until the first words were spoken, and in all. */
@@ -1067,7 +1115,8 @@ class Voice {
       return this.respond(text, place, chat, now, facts, found || "Nothing was found in the log.");
     }
     if (r.do === "recall") return { do: "answer", say: "I could not find that in what I kept of our talks." };
-    this.logTurn(text, r.do, loggedSaid(r));
+    this.logTurn(text, r.do, loggedSaid(r), this.lastBy);
+    this.lastBy = "";
     if (r.do === "end") void this.learn();
     return r;
   }
@@ -1102,9 +1151,12 @@ class Voice {
       this.history.length === 0 ? sinceLastTalk() : null,
     );
     const mood = this.status?.settings.hear_mood === false ? "" : moodLine(this.heardMood);
+    // PLAN-VOICE-HANDS 9: hard questions may go quietly to the paid model (on in Settings, Voice; not when it talks).
+    const asking = this.#canAskPaid();
+    const strong = asking ? `\nA stronger model can be asked: ${asking.name}.` : "";
     const prompt = `${manner}${mood}${stay}${past ? `The talk so far:\n${past}\n\n` : ""}The user is working in: ${place || "no project"}.${chat ? `\nThe chat open on the screen, newest last (what the user and the coding agent said):\n${chat}\n` : ""}\nThe user's language: ${language}.${this.unsaid ? `\nYou were saying this out loud when the user cut in; not said yet: ${this.unsaid}` : ""}\n
 What you can open in the app (id: what it opens):
-${actionsForVoice()}${now ? `\nRunning now: ${now}` : ""}${this.found.length ? `\nFiles found just now (newest first):\n${this.found.map((f, i) => `${i + 1}. ${f}`).join("\n")}` : ""}${this.pending ? `\nYou asked the user (yes/no): ${this.pending.question}` : ""}${this.doing ? `\nWorking on the screen now (a job): ${this.doing.goal}` : ""}${windows ? `\nOpen windows on this computer now, front first (title, program):\n${windows}` : ""}${this.status?.settings.search && !facts ? "\nWeb search: set up (ask for one when fresh facts are needed)." : ""}${facts ? `\nFresh facts from a web search for this question (answer from them; do not search again):\n${facts}` : ""}${aboutMe ? `\nAbout the user (their memory):\n${aboutMe}` : ""}${misheardForVoice(this.status?.settings)}${skills ? `\nSkills the user taught you (name: first step):\n${skills}` : ""}${this.lesson ? "\nA lesson is on now: the user is showing you how they do a job, and you are watching." : ""}${recalled ? `\nEarlier talks from the voice's log (oldest first; answer from them, do not look back again):\n${recalled}` : ""}
+${actionsForVoice()}${now ? `\nRunning now: ${now}` : ""}${this.found.length ? `\nFiles found just now (newest first):\n${this.found.map((f, i) => `${i + 1}. ${f}`).join("\n")}` : ""}${this.pending ? `\nYou asked the user (yes/no): ${this.pending.question}` : ""}${this.doing ? `\nWorking on the screen now (a job): ${this.doing.goal}` : ""}${windows ? `\nOpen windows on this computer now, front first (title, program):\n${windows}` : ""}${this.status?.settings.search && !facts ? "\nWeb search: set up (ask for one when fresh facts are needed)." : ""}${facts ? `\nFresh facts from a web search for this question (answer from them; do not search again):\n${facts}` : ""}${aboutMe ? `\nAbout the user (their memory):\n${aboutMe}` : ""}${misheardForVoice(this.status?.settings)}${skills ? `\nSkills the user taught you (name: first step):\n${skills}` : ""}${this.lesson ? "\nA lesson is on now: the user is showing you how they do a job, and you are watching." : ""}${recalled ? `\nEarlier talks from the voice's log (oldest first; answer from them, do not look back again):\n${recalled}` : ""}${strong}
 The user says now: ${text}${
       recalled
         ? `
@@ -1114,6 +1166,7 @@ The user says now: ${text}${
     // S5: decided here when sure, with no model call.
     const here = facts || recalled || this.lesson ? null : await this.decideHere(text);
     if (here) {
+      this.lastBy = "this computer (no model)";
       if (here.do === "answer") this.history.push({ user: text, said: here.say });
       if (here.do === "end") this.unsaid = "";
       return here;
@@ -1137,18 +1190,61 @@ The user says now: ${text}${
       ...toScreenWhenNeeded(parseReply(raw), raw, text, this.lastWindows),
       spoken,
     };
+    if (r.do === "ask") return this.#askPaid(text, r.question, prompt, turn);
     if (spoken && r.do === "answer") this.said = r.say;
     if (r.do === "answer") this.history.push({ user: text, said: r.say });
     if (r.do === "end") this.unsaid = "";
     return r;
   }
 
+  /** The paid model that hard questions may go to now, or null (off, it talks itself, none, or at its limit). */
+  #canAskPaid(): { name: string } | null {
+    const s = this.status?.settings;
+    if (!workSettings(s, this.have.claude !== false).askPaid) return null;
+    if (talkerOf(s, this.have) === "claude") return null;
+    const have = this.workHave();
+    return have.paid && !have.paidLimited ? { name: have.paid.name } : null;
+  }
+
+  /**
+   * PLAN-VOICE-HANDS 9: a question the talker cannot answer goes to the paid model as one small request (the warm
+   * session, its answer spoken while written); an "asked" line goes into the voice log.
+   */
+  async #askPaid(
+    text: string,
+    question: string,
+    prompt: string,
+    turn: number,
+  ): Promise<VoiceReply & { spoken?: boolean }> {
+    const name = this.#canAskPaid()?.name ?? "the paid model";
+    this.logTurn(question, "ask", `asked ${name}`);
+    try {
+      const a = await callThisPc<{ raw: string; spoken: boolean }>("voice_answer", {
+        system: VOICE_SYSTEM,
+        prompt: `${prompt}\n(The quick model passed this question to you, the stronger model: answer it yourself in "answer"; never reply with "ask". The question: ${question})`,
+        id: `ask${turn}-${Date.now()}`,
+        thenListen: true,
+      });
+      const r = parseReply(a.raw);
+      if (r.do !== "answer") return { do: "fail", say: `I could not get an answer from ${name}.` };
+      if (a.spoken) this.said = r.say;
+      this.history.push({ user: text, said: r.say });
+      this.lastBy = name;
+      return { ...r, spoken: a.spoken };
+    } catch (e) {
+      return { do: "fail", say: `I could not ask ${name}: ${e instanceof Error ? e.message : String(e)}` };
+    }
+  }
+
   /** Keeps a turn in the voice's log on This PC (nothing when the log is off; a failure is never in the way). */
-  logTurn(heard: string, route: string, said: string): void {
+  logTurn(heard: string, route: string, said: string, by = ""): void {
     const st = this.status?.settings;
     const listener = st?.online || st?.listener || "";
-    void callThisPc("voice_log_add", { turn: { heard, listener, route, said } }).catch(() => {});
+    void callThisPc("voice_log_add", { turn: { heard, listener, route, said, ...(by ? { by } : {}) } }).catch(() => {});
   }
+
+  /** Which model answered the last turn (for the voice log). */
+  lastBy = "";
 
   /** Removes the whole voice log on This PC. */
   clearLog(): Promise<void> {
@@ -1252,6 +1348,7 @@ export type VoiceReply =
   | { do: "read_off" }
   | { do: "read"; back: number }
   | { do: "chat"; message: string }
+  | { do: "ask"; question: string }
   | { do: "work"; job: string; why: (typeof WORK_WHYS)[number]; say: string }
   | { do: "app"; action: string; say: string }
   | { do: "pc"; act: PcAct; target: string; say: string }
@@ -1297,6 +1394,7 @@ If they cut in with something new, answer that; when something is still not said
 {"do":"read","back":1} if they ask you to read the chat, a reply or what the agent said: the app reads that whole reply aloud itself. back is which agent reply counting from the newest (1 = the last one, 2 = the one before). The chat below shows each message shortened with "…"; that is only a preview, the whole reply is in the chat, so never say it was cut off or that you cannot read it.
 {"do":"chat","message":"..."} only if they ask to write or send something into the chat; message is what goes to the chat, in their words.
 {"do":"work","job":"...","why":"...","say":"..."} for a real job you hand to the worker (a stronger agent that works in the open project): why "code" when it needs code written, changed, fixed or tested; "plan" when it needs a plan or task list made or changed; "files" when it needs files across several folders changed or put together; "paid" when the user asks for the paid or a stronger model to do it or to answer. job is the whole job with every detail the user gave and the talk before it; say is a very short line that you are handing it over. Talk, questions, opening things, reading files ("look") and jobs on the screen ("screen") are never "work".
+{"do":"ask","question":"..."} only when "A stronger model can be asked" is said below and you cannot answer the question well yourself: facts you do not know, careful reasoning, maths, law, health or money questions, questions about code; question is the whole question with every detail from the talk. The stronger model's answer is said to the user. Never for things on the computer, the screen, files or the app, and never when you know the answer.
 {"do":"app","action":"...","say":"..."} only for Jagnar's own window, never for another program (a browser, a website, any other app): if they ask to open, show or go to something in this app (settings or a part of it, a view, a project, another machine), or to start, pause or stop the plan run (only when they clearly ask for it; starting opens the run's settings, say they press Start); action is exactly one id from "What you can open in the app" below; say is a very short confirmation in the user's language. If nothing on that list fits, answer instead and say what you can open.
 {"do":"pc","act":"...","target":"...","say":"..."} for things on the computer itself, outside this app: act "open_url" (target a web address; for a site named by the user use its usual address), "open_app" (target the app's name, e.g. Spotify), "open_path" (target a whole folder or file path, e.g. one of the files found below), "find" (target the words of a file's name), "close_app" (target the app's name; you only ask, the user says yes first). say is a very short line in the user's language.
 {"do":"look","goal":"...","say":"..."} for any question about files, folders, projects or anything stored on this computer that can be answered by reading them: what is in a folder, whether a project has something, what a file says, where something is. A helper reads them in the background, without the screen (it can read every drive). goal is the whole question with every detail and path the user gave, keeping the names the user said exactly as they said them (never put the open project or another name in place of what they named); say is a very short line that you are looking. The rule: whatever can be done without the screen is done without it; use "look" rather than "screen" for reading or checking files, unless the user asks to see it on the screen or names an app to do it in. Never say you cannot read files.
@@ -1344,6 +1442,8 @@ export function parseReply(raw: string): VoiceReply {
       const toned = tone ? { tone } : {};
       if (v.do === "end") return { do: "end", say: say || "OK.", ...toned };
       if (v.do === "chat" && message) return { do: "chat", message };
+      const question = typeof v.question === "string" ? v.question.trim() : "";
+      if (v.do === "ask" && question) return { do: "ask", question };
       const job = typeof v.job === "string" ? v.job.trim() : "";
       if (v.do === "work" && job && WORK_WHYS.includes(v.why as (typeof WORK_WHYS)[number]))
         return { do: "work", job, why: v.why as (typeof WORK_WHYS)[number], say };

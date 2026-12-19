@@ -152,3 +152,80 @@ describe("the hand-off reply", () => {
     );
   });
 });
+
+describe("fallbacks and quiet asking (fake providers)", () => {
+  const status = (values: Record<string, unknown>) =>
+    ({
+      running: true,
+      settings: { on: true, speak_lang: "en", listen_lang: "en", decide_here: false, log: true, ...values },
+    }) as never;
+
+  it("Nemotron free gives 429: the next layer answers, the switch is said once, Nemotron is skipped for a while", async () => {
+    // An earlier test failed Nemotron: 40 minutes later it is tried again, and a new switch is said.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 40 * 60_000);
+    voice.status = status({ thinker: "nemotron" });
+    voice.have = { nvidiaKey: true, claude: true, models: [] };
+    let nemotronCalls = 0;
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "core_decide") {
+        nemotronCalls++;
+        throw new Error("NVIDIA NIM: 429 Too Many Requests");
+      }
+      return null;
+    });
+    const spoken: string[] = [];
+    callThisPc.mockImplementation(async (cmd: string, a: { text?: string }) => {
+      if (cmd === "voice_answer") return { raw: '{"do":"answer","say":"Next layer."}', spoken: false };
+      if (cmd === "voice_speak" && a.text) spoken.push(a.text);
+      return null;
+    });
+    expect(await voice.respond("hello", "")).toMatchObject({ say: "Next layer." });
+    expect(await voice.respond("hello again", "")).toMatchObject({ say: "Next layer." });
+    expect(nemotronCalls).toBe(1);
+    vi.useRealTimers();
+    const notes = spoken.filter((s) => s.includes("Nemotron free is not answering"));
+    expect(notes).toEqual([
+      "Nemotron free is not answering, its free limit is used up for now, so I am using Claude Code for now.",
+    ]);
+  });
+
+  it("a stronger model is offered to the talker, and its answer is said with an asked line in the log", async () => {
+    voice.status = status({ thinker: "free", ask_paid: true });
+    voice.have = { claude: true, models: [] };
+    voice.paidLimitAt = 0;
+    const prompts: string[] = [];
+    freeDecide.mockImplementation(async (_s: string, p: string) => {
+      prompts.push(p);
+      return { by: "x", text: '{"do":"ask","question":"What is the boiling point of water at 3000 m?"}' };
+    });
+    callThisPc.mockReset();
+    callThisPc.mockImplementation(async (cmd: string) =>
+      cmd === "voice_answer" ? { raw: '{"do":"answer","say":"About 90 degrees."}', spoken: true } : null,
+    );
+    const r = await voice.respond("boiling point at 3000 metres?", "");
+    expect(r).toMatchObject({ do: "answer", say: "About 90 degrees.", spoken: true });
+    expect(prompts[0]).toContain("A stronger model can be asked: Claude Code.");
+    const asked = callThisPc.mock.calls.find((c) => c[0] === "voice_answer");
+    expect(asked![1].prompt).toContain("never reply with");
+    expect(callThisPc.mock.calls.some((c) => c[0] === "voice_log_add" && c[1].turn.said === "asked Claude Code")).toBe(
+      true,
+    );
+  });
+
+  it("no stronger model is offered when asking is off or the paid agent is at its limit", async () => {
+    const prompts: string[] = [];
+    freeDecide.mockImplementation(async (_s: string, p: string) => {
+      prompts.push(p);
+      return { by: "x", text: '{"do":"answer","say":"Hi."}' };
+    });
+    callThisPc.mockResolvedValue(null);
+    voice.status = status({ thinker: "free", ask_paid: false });
+    await voice.respond("hi", "");
+    voice.status = status({ thinker: "free", ask_paid: true });
+    voice.paidLimitAt = Date.now();
+    await voice.respond("hi", "");
+    voice.paidLimitAt = 0;
+    expect(prompts.every((p) => !p.includes("A stronger model can be asked"))).toBe(true);
+  });
+});

@@ -37,6 +37,9 @@ pub struct Turn {
     /// What Jagnar said or did (the answer, the screen job's goal, the opened target, how a job ended).
     #[serde(default)]
     pub said: String,
+    /// PLAN-VOICE-HANDS 9: which model answered ("Nemotron free", "Claude Code"…), empty when none did.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub by: String,
 }
 
 fn folder(dir: &Path) -> PathBuf {
@@ -378,6 +381,7 @@ mod tests {
             listener: "simple".into(),
             route: "answer".into(),
             said: said.into(),
+            by: String::new(),
         };
         add(&d, &t(now - 40 * day, "old talk", "old"), 365).unwrap();
         add(
