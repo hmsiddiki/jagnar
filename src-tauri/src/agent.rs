@@ -500,6 +500,79 @@ pub fn job_covers(input: &Value) -> bool {
         })
 }
 
+/// The chat's relaxed risk filter (owner 2026-12-19: chat screen acts asked everything every time). Level 0, a
+/// routine asked act (add, submit, close, other) whose question names nothing grave, goes ahead without a question;
+/// a saved card is never routine.
+pub fn routine_call(input: &Value) -> bool {
+    job_covers(input) && !call_acts(input).iter().any(|a| a["act"] == "fill")
+}
+
+/// The asked acts asked once per job (level 1): after the user's Allow for one of these kinds, the same kind goes
+/// ahead for the rest of the job.
+const ONCE_PER_JOB: &[&str] = &["send", "post", "delete"];
+
+/// Words in a question that keep an act asked every time (level 2): access, secrets, money.
+const GRAVE_WORDS: &[&str] = &[
+    "invite",
+    "invites",
+    "invitation",
+    "permission",
+    "permissions",
+    "grant",
+    "access",
+    "role",
+    "roles",
+    "key",
+    "keys",
+    "password",
+    "passwords",
+    "token",
+    "secret",
+    "security",
+    "pay",
+    "buy",
+    "purchase",
+    "account",
+];
+
+fn grave_text(text: &str) -> bool {
+    crate::screen_loop::grave_name(text)
+        || text
+            .to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|w| GRAVE_WORDS.contains(&w))
+}
+
+fn call_acts(input: &Value) -> Vec<&Value> {
+    match &input["acts"] {
+        Value::Array(a) => a.iter().collect(),
+        v if v.is_object() => vec![v],
+        _ => vec![],
+    }
+}
+
+/// The level-1 kinds a `screen_act` call asks about (send, post, delete), when every asked act in it is one of
+/// those and no question names anything grave; None for anything else.
+pub fn once_kinds(input: &Value) -> Option<std::collections::BTreeSet<String>> {
+    let acts = call_acts(input);
+    let asked: Vec<&&Value> = acts.iter().filter(|a| screen_act_asked(a)).collect();
+    if asked.is_empty() || grave_text(input["say"].as_str().unwrap_or("")) {
+        return None;
+    }
+    let mut kinds = std::collections::BTreeSet::new();
+    for a in asked {
+        let why = a["why"].as_str().unwrap_or("").trim().to_lowercase();
+        if a["act"] == "fill"
+            || !ONCE_PER_JOB.contains(&why.as_str())
+            || grave_text(a["say"].as_str().unwrap_or(""))
+        {
+            return None;
+        }
+        kinds.insert(why);
+    }
+    Some(kinds)
+}
+
 /// The screen tool a chat acts with.
 pub const SCREEN_ACT_TOOL: &str = "mcp__jagnar__screen_act";
 
@@ -629,7 +702,8 @@ fn approve_for_job(approvals: &ScreenApprovals, input: &Value) -> Value {
 
 /// The chats whose user said "Allow for this job" to a screen act: routine asked acts go ahead until the turn ends
 /// or the chat is stopped (never into the next job or another chat).
-type JobGrants = Arc<Mutex<std::collections::HashSet<String>>>;
+/// With each chat, the level-1 kinds (send, post, delete) the user allowed in this job.
+type JobGrants = Arc<Mutex<HashMap<String, std::collections::BTreeSet<String>>>>;
 
 /// The user's Allow for screen acts, by its one-time id: the acts allowed and when.
 type ScreenApprovals = Arc<Mutex<HashMap<String, (Value, Instant)>>>;
@@ -3021,15 +3095,27 @@ impl Agents {
                                 );
                                 auto = Some((rid.to_string(), input, false));
                             } else if screen == Some(false)
-                                && job_grants
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner())
-                                    .contains(&session_id)
-                                && job_covers(&msg["request"]["input"])
+                                && routine_call(&msg["request"]["input"])
                             {
-                                // A routine act after the user's "Allow for this job".
+                                // A routine act (level 0): no question; the tool still checks what it presses.
                                 let input =
                                     approve_for_job(&screen_approvals, &msg["request"]["input"]);
+                                auto = Some((rid.to_string(), input, true));
+                            } else if let Some(kinds) = (screen == Some(false))
+                                .then(|| once_kinds(&msg["request"]["input"]))
+                                .flatten()
+                                .filter(|k| {
+                                    job_grants
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .get(&session_id)
+                                        .is_some_and(|g| k.is_subset(g))
+                                })
+                            {
+                                // A send, post or delete of a kind the user already allowed in this job (level 1).
+                                let mut input =
+                                    approve_for_job(&screen_approvals, &msg["request"]["input"]);
+                                input["kinds"] = json!(kinds);
                                 auto = Some((rid.to_string(), input, true));
                             } else if let Some(answer) =
                                 by_policy(&policies, &refused, &session_id, rid, &msg["request"])
@@ -3395,11 +3481,17 @@ impl Agents {
         };
         send_line(&mut running.stdin, &line)?;
         // "For this job" on an asked screen act: the routine ones go ahead until the turn ends (`job_covers`).
-        if allow && remember == "job" && tool == SCREEN_ACT_TOOL {
-            self.job_grants
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(session_id.to_string());
+        // Any Allow of a send, post or delete: that kind goes ahead for the rest of the job (level 1).
+        if allow && tool == SCREEN_ACT_TOOL {
+            let kinds = once_kinds(&request["input"]);
+            if remember == "job" || kinds.is_some() {
+                self.job_grants
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .entry(session_id.to_string())
+                    .or_default()
+                    .extend(kinds.unwrap_or_default());
+            }
         }
         // "For this session" / "for N minutes" ("minutes:15"; plain "minutes" is the default length): later requests
         // of the same kind are answered without asking.
@@ -4612,6 +4704,42 @@ mod tests {
         agents.stop("s1");
     }
 
+    /// The chat's relaxed risk filter (owner 2026-12-19): routine acts go without a question, send/post/delete are
+    /// asked once per job by kind, grave ones every time.
+    #[test]
+    fn chat_screen_acts_are_asked_by_risk() {
+        let call = |why: &str, say: &str| json!({"acts": [{"act": "click", "part": 1, "why": why}], "say": say});
+        for why in ["add", "submit", "close", "other"] {
+            assert!(routine_call(&call(why, "Save the ad set?")), "{why}");
+        }
+        assert!(!routine_call(
+            &json!({"acts": [{"act": "fill", "what": "card", "why": "other"}], "say": "Type it?"})
+        ));
+        assert!(!routine_call(&call("send", "Send it?")));
+        assert_eq!(
+            once_kinds(&call("send", "Send the mail to Sam?")).unwrap(),
+            ["send".to_string()].into()
+        );
+        assert_eq!(
+            once_kinds(&call("post", "Publish the ad?")).unwrap(),
+            ["post".to_string()].into()
+        );
+        assert_eq!(
+            once_kinds(&call("delete", "Delete the draft?")).unwrap(),
+            ["delete".to_string()].into()
+        );
+        for (why, say) in [
+            ("delete", "Delete all the drafts permanently?"),
+            ("send", "Send the invite to Sam?"),
+            ("post", "Post the new password?"),
+            ("access", "Give Sam access?"),
+            ("sign_up", "Sign up?"),
+            ("add", "Add?"),
+        ] {
+            assert!(once_kinds(&call(why, say)).is_none(), "{why}: {say}");
+        }
+    }
+
     #[test]
     fn allow_for_this_job_covers_routine_acts_only() {
         let call = |why: &str, say: &str| json!({"acts": [{"act": "click", "part": 1, "why": why}], "say": say});
@@ -4696,7 +4824,7 @@ mod tests {
                 },
             );
         };
-        let has = |id: &str| agents.job_grants.lock().unwrap().contains(id);
+        let has = |id: &str| agents.job_grants.lock().unwrap().contains_key(id);
         start("s1", &["r1", "r2", "r3"], SCREEN_ACT_TOOL);
         start("s2", &["r1"], SCREEN_ACT_TOOL);
         // A plain Allow, or a Deny, gives no job-wide grant.

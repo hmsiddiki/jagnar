@@ -2589,7 +2589,7 @@ pub fn act_level(why: &str, act: Option<&Value>, seen: &Seen) -> u8 {
 
 /// A pressed part's name that makes the act final or hands something over: deleting for good, changing a password
 /// or security setting, giving access, accepting terms, closing an account.
-fn grave_name(name: &str) -> bool {
+pub fn grave_name(name: &str) -> bool {
     let name = name.to_lowercase();
     let words: Vec<&str> = name
         .split(|c: char| !c.is_alphanumeric())
