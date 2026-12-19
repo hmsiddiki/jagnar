@@ -26,12 +26,43 @@ pub const MAX_STEPS: usize = 40;
 pub const MAX_TIME: Duration = Duration::from_secs(15 * 60);
 /// How long a question waits for the owner's answer.
 const ANSWER_WAIT: Duration = Duration::from_secs(120);
-/// How long a level-2 question waits for each yes (PLAN-VOICE-HANDS step 5): a later yes no longer counts.
+/// How long a level-2 question waits for each yes (PLAN-VOICE-HANDS step 5) when the voice gives no setting: a later
+/// yes no longer counts. The voice's "answer_wait" setting (seconds) is used when set.
 const CONFIRM_WAIT: Duration = if cfg!(test) {
     Duration::from_millis(1500)
 } else {
     Duration::from_secs(30)
 };
+
+/// The voice as a question's wait sees it (put in by the master for each attended job; none in tests): its state
+/// ("speaking", "listening", "idle", ...), opening listening again, and the answer wait setting in seconds.
+pub struct VoiceHooks {
+    pub state: Box<dyn Fn() -> String + Send + Sync>,
+    pub listen: Box<dyn Fn() + Send + Sync>,
+    pub wait_secs: Box<dyn Fn() -> u64 + Send + Sync>,
+}
+
+fn voice_hooks() -> &'static Mutex<Option<VoiceHooks>> {
+    static HOOKS: Mutex<Option<VoiceHooks>> = Mutex::new(None);
+    &HOOKS
+}
+
+pub fn set_voice_hooks(h: VoiceHooks) {
+    *voice_hooks().lock().unwrap_or_else(|e| e.into_inner()) = Some(h);
+}
+
+/// A level-2 question's wait: the voice's setting, else CONFIRM_WAIT.
+fn confirm_wait() -> Duration {
+    let set = voice_hooks()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|h| (h.wait_secs)());
+    match set {
+        Some(n) if n > 0 && !cfg!(test) => Duration::from_secs(n),
+        _ => CONFIRM_WAIT,
+    }
+}
 /// The pictures' longest side for the loop (smaller than a plain look: each step sends them again).
 const LOOK_SIDE: u32 = 1280;
 /// Parts given to the model per look.
@@ -2716,7 +2747,7 @@ fn ask_within(
     st["say"] = json!(question);
     (hands.tell)(st);
     (hands.speak)(question, true);
-    let a = job.wait_answer(wait);
+    let a = wait_spoken_answer(job, wait);
     job.asking.lock().unwrap_or_else(|e| e.into_inner()).clear();
     a.map(|yes| {
         (
@@ -2724,6 +2755,55 @@ fn ask_within(
             *job.answer_me.lock().unwrap_or_else(|e| e.into_inner()),
         )
     })
+}
+
+/// Waits for the answer to a question just sent to the voice. With the voice's hooks (live 2026-12-19: a yes said
+/// after the voice's short listening was never heard, and the wait was counted while the question was still said):
+/// the wait starts once the question has been said (at most 60 s of saying), and while it lasts the microphone stays
+/// open: when the voice goes idle, listening is opened again. Without hooks, the plain wait.
+fn wait_spoken_answer(job: &Job, wait: Duration) -> Option<bool> {
+    let hooks = voice_hooks()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+    let Some(h) = hooks else {
+        return job.wait_answer(wait);
+    };
+    let got = wait_with(job, wait, &h);
+    *voice_hooks().lock().unwrap_or_else(|e| e.into_inner()) = Some(h);
+    got
+}
+
+fn wait_with(job: &Job, wait: Duration, h: &VoiceHooks) -> Option<bool> {
+    let sent = Instant::now();
+    let mut said = false;
+    let mut start: Option<Instant> = None;
+    let got = loop {
+        if let Some(a) = job.wait_answer(Duration::from_millis(250)) {
+            break Some(a);
+        }
+        if job.stopped() {
+            break None;
+        }
+        let state = (h.state)();
+        said |= state == "speaking";
+        // Said: seen speaking and no longer; or never seen speaking within 3 s (no voice); or 60 s at most.
+        if start.is_none()
+            && ((said && state != "speaking")
+                || (!said && sent.elapsed() >= Duration::from_secs(3))
+                || sent.elapsed() >= Duration::from_secs(60))
+        {
+            start = Some(Instant::now());
+        }
+        let Some(from) = start else { continue };
+        if from.elapsed() >= wait {
+            break None;
+        }
+        if state == "idle" {
+            (h.listen)();
+        }
+    };
+    got
 }
 
 /// How a confirmation ended.
@@ -2756,14 +2836,14 @@ fn confirm(job: &Job, hands: &Hands, level: u8, question: &str, payment: bool) -
         );
     };
     for (i, q) in [question, second.as_str()].into_iter().enumerate() {
-        let got = ask_within(job, hands, q, CONFIRM_WAIT);
+        let got = ask_within(job, hands, q, confirm_wait());
         if job.stopped() {
             return Confirm::Gone;
         }
         let no = match got {
             None => Some(format!(
                 "no answer within {} seconds, so it was cancelled",
-                CONFIRM_WAIT.as_secs().max(1)
+                confirm_wait().as_secs().max(1)
             )),
             Some((false, _)) => Some("the user said no".to_string()),
             Some((true, Some(false))) => Some("that yes was not in the owner's voice, so it was cancelled".into()),
@@ -2965,6 +3045,52 @@ mod tests {
     use crate::screen::{Element, Rect, Screen};
 
     /// The screen's prompt teaches the command lines and the numbered list, no longer JSON steps.
+    /// A question's wait starts once the voice has said it, and the microphone is opened again while it waits
+    /// (live 2026-12-19: a yes after the voice's 8 s of listening was never heard).
+    #[test]
+    fn a_spoken_question_waits_from_its_end_with_the_microphone_open() {
+        let begun = Instant::now();
+        let listens = Arc::new(AtomicUsize::new(0));
+        let hooks = |listens: Arc<AtomicUsize>| VoiceHooks {
+            state: Box::new(move || {
+                if begun.elapsed() < Duration::from_millis(600) {
+                    "speaking"
+                } else {
+                    "idle"
+                }
+                .to_string()
+            }),
+            listen: Box::new(move || {
+                listens.fetch_add(1, Ordering::SeqCst);
+            }),
+            wait_secs: Box::new(|| 30),
+        };
+        let job = Job::new("pay", "test".into(), None, vec![], false, None);
+        assert_eq!(
+            wait_with(&job, Duration::from_millis(800), &hooks(listens.clone())),
+            None
+        );
+        assert!(
+            begun.elapsed() >= Duration::from_millis(1400),
+            "{:?}",
+            begun.elapsed()
+        );
+        assert!(listens.load(Ordering::SeqCst) >= 1);
+
+        let job = Arc::new(Job::new("pay", "test".into(), None, vec![], false, None));
+        let j = job.clone();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            *j.answer.lock().unwrap() = Some(true);
+            j.answered.notify_all();
+        });
+        assert_eq!(
+            wait_with(&job, Duration::from_secs(5), &hooks(listens)),
+            Some(true)
+        );
+        t.join().unwrap();
+    }
+
     #[test]
     fn the_screen_prompt_teaches_command_lines() {
         for must in [

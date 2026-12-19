@@ -39,6 +39,8 @@ export type VoiceSettings = {
   listen_lang: string;
   speak_lang: string;
   quiet_ms: number;
+  /** Seconds a job's yes-or-no question waits for each answer once said (the microphone stays open). */
+  answer_wait?: number;
   end_silence: number;
   /** Read every finished chat reply aloud (switched by saying so, or here). */
   read_replies: boolean;

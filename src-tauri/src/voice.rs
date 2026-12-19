@@ -245,6 +245,11 @@ impl Voice {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// The voice's state as the windows see it ("idle", "listening", "speaking", ...).
+    pub fn state(&self) -> String {
+        self.lock().state.clone()
+    }
+
     /// Sends to every following window; says how many still follow.
     pub fn tell(&self, v: &Value) -> usize {
         let mut all = self.followers.lock().unwrap_or_else(|e| e.into_inner());
@@ -758,6 +763,8 @@ pub fn settings_of(all: &serde_json::Map<String, Value>) -> Value {
         "barge_in": "wake",
         "speak_lang": "en",
         "quiet_ms": 8000,
+        // How long a job's yes-or-no question waits for each answer, counted once it has been said (seconds).
+        "answer_wait": 30,
         "end_silence": 0.9,
         "read_replies": false,
         "stay": false,

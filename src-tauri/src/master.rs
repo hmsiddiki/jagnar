@@ -2742,6 +2742,19 @@ impl Master {
             self.dir.clone(),
             self.db.clone(),
         );
+        let (state_of, listen_to, db_wait) =
+            (self.voice.clone(), self.voice.clone(), self.db.clone());
+        crate::screen_loop::set_voice_hooks(crate::screen_loop::VoiceHooks {
+            state: Box::new(move || state_of.state()),
+            listen: Box::new(move || {
+                let _ = listen_to.send(&json!({"cmd": "listen", "why": "answer"}));
+            }),
+            wait_secs: Box::new(move || {
+                crate::voice::settings_of(&crate::settings::get_all(&db_wait).unwrap_or_default())["answer_wait"]
+                    .as_u64()
+                    .unwrap_or(30)
+            }),
+        });
         let hands = crate::screen_loop::Hands {
             screen: Box::new(crate::screen::run),
             speak: Box::new(move |text, listen| {

@@ -931,6 +931,23 @@
           <option value="30000">30 seconds</option>
         </select>
       </div>
+      <div class="row">
+        <span>
+          <strong>It waits for your yes or no</strong>
+          <span class="muted"
+            >When a job asks before it acts, the microphone stays open this long after the question is said.</span
+          >
+        </span>
+        <select
+          value={String(s.answer_wait ?? 30)}
+          onchange={(e) => set({ answer_wait: Number(e.currentTarget.value) })}
+        >
+          <option value="15">15 seconds</option>
+          <option value="30">30 seconds</option>
+          <option value="60">1 minute</option>
+          <option value="120">2 minutes</option>
+        </select>
+      </div>
       {#if st.running}
         <div class="actions">
           <button type="button" class="btn" onclick={() => void voice.mute(!st.muted)}>
