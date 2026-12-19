@@ -8,6 +8,8 @@
   import { settings } from "$lib/stores/settings.svelte";
   import { onMount } from "svelte";
   import VoiceCheck from "./VoiceCheck.svelte";
+  import { brain } from "$lib/stores/brain.svelte";
+  import { guides } from "$lib/stores/guides.svelte";
   import {
     voice,
     spellingOf,
@@ -15,6 +17,11 @@
     SPEAK_LANGS,
     LISTEN_LANGS,
     listenerSuggestion,
+    localNemotronOffered,
+    talkerOf,
+    workSettings,
+    NEMOTRON_FREE,
+    NEMOTRON_LOCAL,
     type VoiceSettings,
     type VoiceThinkers,
     type VoiceKey,
@@ -75,6 +82,36 @@
   function setThinker(choice: string) {
     if (choice.startsWith("local:")) void set({ thinker: "local", thinker_model: choice.slice(6) });
     else void set({ thinker: choice as VoiceSettings["thinker"], thinker_model: "" });
+  }
+  // PLAN-VOICE-HANDS 7: who talks and who works.
+  /** The NVIDIA key being typed (Nemotron free), and what saving it said. */
+  let nvidiaKeyText = $state("");
+  let nvidiaNote = $state("");
+  async function saveNvidiaKey() {
+    nvidiaNote = (await brain.setKey("nvidia", nvidiaKeyText.trim())) || "Kept in this computer's credential store.";
+    nvidiaKeyText = "";
+    thinkers = await voice.thinkers().catch(() => thinkers);
+  }
+  /** Who talks now, in words (Automatic decided). */
+  let talkingNow = $derived.by(() => {
+    if (!s || !thinkers) return "";
+    const t = talkerOf(s, { nvidiaKey: thinkers.nvidiaKey, claude: thinkers.claude });
+    return t === "nemotron"
+      ? "Nemotron free"
+      : t === "local"
+        ? `${s.thinker_model} on this computer`
+        : t === "free"
+          ? "the free models"
+          : "Claude Code";
+  });
+  let localNemotron = $derived(thinkers?.models.some((m) => m.name.startsWith("nemotron-mini")) ?? false);
+  let fetching = $derived(guides.pulling[NEMOTRON_LOCAL]);
+  /** Fetches Nemotron 4B into Ollama, then picks it. */
+  async function fetchNemotron() {
+    const ollama = settings.value.brain.providers.find((p) => p.id === "ollama");
+    if (!ollama || !(await guides.pull(ollama, NEMOTRON_LOCAL))) return;
+    thinkers = await voice.thinkers().catch(() => thinkers);
+    setThinker(`local:${NEMOTRON_LOCAL}`);
   }
   /** V3: online models from Settings, Models (they must read pictures; the user knows which do). */
   let onlineModels = $derived(settings.value.brain.models.filter((m) => !m.local && !m.id.startsWith("ollama/")));
@@ -397,29 +434,122 @@
       </label>
       <div class="row">
         <span>
-          <strong>Who thinks for the voice</strong>
+          <strong>Voice talks with</strong>
           <span class="muted">
-            {#if thinkers}Suggested here: {thinkers.suggest.why}{:else}Your choice; Jagnar only suggests.{/if}
+            The model you talk with; real jobs go to the worker below.
+            {#if thinkers}Now: {talkingNow}.{/if}
             {#if suggested && thinkerOf(s) !== suggested}
+              Suggested here: {thinkers?.suggest.why}
               <button type="button" class="link" onclick={() => setThinker(suggested)}>Use the suggestion</button>
             {/if}
           </span>
         </span>
         <select value={thinkerOf(s)} onchange={(e) => setThinker(e.currentTarget.value)}>
-          <option value="">Automatic (Claude Code when installed, else free models)</option>
-          <option value="claude"
-            >Claude Code, kept warm{thinkers && !thinkers.claude ? " (not installed here)" : ""}</option
+          <option value="">Automatic (Nemotron free with an NVIDIA key, else Claude Code, else free models)</option>
+          <option value="nemotron"
+            >Nemotron free (NVIDIA, your own key){thinkers && !thinkers.nvidiaKey ? " (key needed)" : ""}</option
           >
-          {#each thinkers?.models ?? [] as m (m.name)}
+          {#if localNemotron || localNemotronOffered(thinkers?.freeRamGb ?? 0, thinkers?.models ?? [])}
+            <option value={`local:${NEMOTRON_LOCAL}`}
+              >Nemotron 4B on this computer{localNemotron ? "" : " (fetched when chosen, about 3 GB)"}</option
+            >
+          {/if}
+          {#each (thinkers?.models ?? []).filter((m) => m.name !== NEMOTRON_LOCAL) as m (m.name)}
             <option value={`local:${m.name}`}>On this computer: {m.name} ({m.gb} GB)</option>
           {/each}
-          {#if s.thinker === "local" && s.thinker_model && !thinkers?.models.some((m) => m.name === s.thinker_model)}
+          {#if s.thinker === "local" && s.thinker_model && s.thinker_model !== NEMOTRON_LOCAL && !thinkers?.models.some((m) => m.name === s.thinker_model)}
             <option value={`local:${s.thinker_model}`}>On this computer: {s.thinker_model} (not found in Ollama)</option
             >
           {/if}
-          <option value="free">The free models (Settings, Models)</option>
+          <option value="free">Another free model (OpenRouter free and the others in Settings, Models)</option>
+          <option value="claude"
+            >The paid agent: Claude Code, kept warm{thinkers && !thinkers.claude ? " (not installed here)" : ""}</option
+          >
         </select>
       </div>
+      {#if s.thinker === "nemotron" || (!s.thinker && thinkers?.nvidiaKey)}
+        <p class="muted">
+          Nemotron free runs on NVIDIA's servers under its trial terms: NVIDIA keeps what is said to improve its models.
+          When it stops answering, Jagnar falls back to the next model and says so once.
+        </p>
+      {/if}
+      {#if s.thinker === "nemotron" && thinkers && !thinkers.nvidiaKey}
+        <div class="row">
+          <span>
+            <strong>Your NVIDIA key</strong>
+            <span class="muted">
+              1. Open <a href="https://build.nvidia.com" target="_blank" rel="noreferrer">build.nvidia.com</a> and sign
+              in (a free account). 2. Open any model, for example Nemotron 3.5 Lightning, and click "Get API Key". 3.
+              Copy the key (it starts with nvapi-) and paste it here. It is kept in this computer's credential store.
+              {#if nvidiaNote}<br />{nvidiaNote}{/if}
+            </span>
+          </span>
+          <span class="keyrow">
+            <input type="password" autocomplete="off" placeholder="nvapi-…" bind:value={nvidiaKeyText} />
+            <button type="button" class="btn" disabled={!nvidiaKeyText.trim()} onclick={() => void saveNvidiaKey()}
+              >Keep</button
+            >
+          </span>
+        </div>
+      {/if}
+      {#if s.thinker === "nemotron"}
+        <div class="row">
+          <span>
+            <strong>NVIDIA model</strong>
+            <span class="muted">Empty: {NEMOTRON_FREE}. Any model id from build.nvidia.com works.</span>
+          </span>
+          <input
+            value={s.talk_model ?? ""}
+            placeholder={NEMOTRON_FREE}
+            onchange={(e) => set({ talk_model: e.currentTarget.value.trim() })}
+          />
+        </div>
+      {/if}
+      {#if s.thinker === "local" && s.thinker_model === NEMOTRON_LOCAL && thinkers && !localNemotron}
+        <p class="muted">
+          {#if fetching}Fetching Nemotron 4B… {fetching.total ? Math.round((fetching.done / fetching.total) * 100) : 0}%
+          {:else}Nemotron 4B is not on this computer yet.
+            <button type="button" class="link" onclick={() => void fetchNemotron()}>Fetch it now</button>
+            {#if guides.pullError[NEMOTRON_LOCAL]}<br />{guides.pullError[NEMOTRON_LOCAL]}{/if}
+          {/if}
+        </p>
+      {/if}
+      <div class="row">
+        <span>
+          <strong>Work goes to</strong>
+          <span class="muted"
+            >Real jobs (code, plans, files across folders, long screen jobs) are handed from the voice to a worker, and
+            the worker's result is said aloud.</span
+          >
+        </span>
+        <select
+          value={workSettings(s, !!thinkers?.claude).worker}
+          onchange={(e) => set({ worker: e.currentTarget.value as VoiceSettings["worker"] })}
+        >
+          <option value="auto"
+            >Automatic (the paid agent when there is one and its limit allows, else a free agent)</option
+          >
+          <option value="paid">The paid agent only</option>
+          <option value="free">A free agent only (one you set up in Settings, Models)</option>
+          <option value="same">Same as the voice (all on one model)</option>
+        </select>
+      </div>
+      {#if thinkers?.claude}
+        <label class="row check">
+          <span>
+            <strong>Ask the paid model for hard questions</strong>
+            <span class="muted"
+              >A question the voice cannot answer goes quietly to the paid model as one small request; the voice says
+              the answer.</span
+            >
+          </span>
+          <input
+            type="checkbox"
+            checked={workSettings(s, true).askPaid}
+            onchange={(e) => set({ ask_paid: e.currentTarget.checked })}
+          />
+        </label>
+      {/if}
       <div class="row">
         <span>
           <strong>Who reads the screen</strong>

@@ -33,8 +33,15 @@ export type VoiceSettings = {
   stay?: boolean;
   /** Who thinks for the voice: "" (Claude Code kept warm when installed, else the free models), "claude", "local"
    * (a model in this computer's Ollama, `thinker_model`) or "free" (the free models in Settings, Models). */
-  thinker?: "" | "claude" | "local" | "free";
+  thinker?: "" | "claude" | "local" | "free" | "nemotron";
   thinker_model?: string;
+  /** PLAN-VOICE-HANDS 7: the NVIDIA model "nemotron" talks with ("" = NEMOTRON_FREE). */
+  talk_model?: string;
+  /** Where real jobs go: "auto" (the paid agent when there is one and its limit allows, else a free agent the user
+   * set up), "paid", "free", or "same" (all on the voice's own model). */
+  worker?: Worker;
+  /** Hard questions are quietly asked of the paid model and the answer is spoken (on by default with a paid agent). */
+  ask_paid?: boolean;
   /** V3: who reads the screen for jobs on it: "" (Claude Code, Sonnet, when installed), "claude:<model>",
    * "local:<Ollama model>" or "online:<provider/model>" (Settings, Models). The model must read pictures. */
   screen_reader?: string;
@@ -280,8 +287,67 @@ export type VoiceThinkers = {
   models: { name: string; gb: number }[];
   cardGb: number;
   ramGb: number;
+  /** Memory free right now (0 when unknown): Nemotron 4B on this computer is offered with 5 GB or more. */
+  freeRamGb?: number;
+  /** This PC keeps an NVIDIA key (Nemotron free needs one). */
+  nvidiaKey?: boolean;
   suggest: { kind: "local" | "claude" | "free"; model: string; why: string };
 };
+
+/** Where the voice's real jobs go (Settings, Voice, "Work goes to"). */
+export type Worker = "auto" | "paid" | "free" | "same";
+/** Who talks, once Automatic is decided. */
+export type Talker = "nemotron" | "local" | "free" | "claude";
+
+/** Nemotron free (NVIDIA's API, the user's own key) when no other NVIDIA model was picked. */
+export const NEMOTRON_FREE = "nvidia/nemotron-3.5-lightning-30b-a3b";
+/** Nemotron 4B on this computer (Ollama). */
+export const NEMOTRON_LOCAL = "nemotron-mini:4b";
+/** Free memory needed before Nemotron 4B on this computer is offered. */
+export const NEMOTRON_LOCAL_GB = 5;
+
+/**
+ * Who talks for the voice (owner 2026-12-18, option A): the choice when made; Automatic is Nemotron free when This PC
+ * has an NVIDIA key, else Claude Code kept warm when installed (or not known yet), else the free models in Settings,
+ * Models.
+ */
+export function talkerOf(
+  s: Pick<VoiceSettings, "thinker" | "thinker_model"> | undefined,
+  have: { nvidiaKey?: boolean; claude?: boolean },
+): Talker {
+  const t = s?.thinker ?? "";
+  // Not read yet (undefined): the warm session is tried, and the free models answer when it cannot.
+  const claude = have.claude ?? true;
+  if (t === "local") return s?.thinker_model ? "local" : claude ? "claude" : "free";
+  if (t) return t;
+  return have.nvidiaKey ? "nemotron" : claude ? "claude" : "free";
+}
+
+/** Nemotron 4B on this computer is offered when it is there already or 5 GB+ memory is free. */
+export function localNemotronOffered(freeRamGb: number, models: { name: string }[]): boolean {
+  return models.some((m) => m.name.startsWith("nemotron-mini")) || freeRamGb >= NEMOTRON_LOCAL_GB;
+}
+
+/** The setup for one call to Nemotron free (core_decide asks the models of a setup in order). */
+export function nemotronSetup(model: string) {
+  const id = model.trim() || NEMOTRON_FREE;
+  return {
+    endpoints: [{ id: "nvidia", kind: "openai", url: "https://integrate.api.nvidia.com/v1" }],
+    models: [{ id: `nvidia/${id}`, local: false, free: true }],
+  };
+}
+
+/** The voice's saved choices with their defaults: work goes "auto"; hard questions go to the paid model when one exists. */
+export function workSettings(
+  s: Pick<VoiceSettings, "worker" | "ask_paid"> | undefined,
+  claude: boolean,
+): { worker: Worker; askPaid: boolean } {
+  const w = s?.worker;
+  return {
+    worker: w === "paid" || w === "free" || w === "same" ? w : "auto",
+    askPaid: claude && s?.ask_paid !== false,
+  };
+}
 
 /** The default voices' names (Supertonic 3: five female, five male). */
 export const VOICE_NAMES = ["F1", "F2", "F3", "F4", "F5", "M1", "M2", "M3", "M4", "M5"];
@@ -530,6 +596,8 @@ class Voice {
   async refresh(): Promise<void> {
     try {
       this.status = await callThisPc<VoiceStatus>("voice_status", {});
+      // Who can talk here (an NVIDIA key, Claude Code) decides Automatic; read once in the background.
+      if (this.status.settings.on && this.have.claude === undefined) void this.thinkers().catch(() => {});
     } catch (e) {
       this.error = plainGate(String(e));
     }
@@ -797,7 +865,9 @@ class Voice {
    */
   /** S2: the thinking session starts while the user is still talking (woken by name or the microphone button). */
   warm(): void {
-    void callThisPc<void>("voice_warm", { system: VOICE_SYSTEM, ...this.#thinker() }).catch(() => {});
+    const talker = talkerOf(this.status?.settings, this.have);
+    if (talker === "claude" || talker === "local")
+      void callThisPc<void>("voice_warm", { system: VOICE_SYSTEM, ...this.#thinker() }).catch(() => {});
     // S5: the meaning model loads and reads the choices while the user is still talking.
     if (this.status?.settings.decide_here !== false)
       void callThisPc<void>("voice_meaning_warm", { choices: meaningChoices(actionsForVoice(), !!this.unsaid) }).catch(
@@ -854,7 +924,58 @@ class Voice {
 
   /** Who can think for the voice on This PC, and the one Jagnar suggests (from its graphics card). */
   thinkers(): Promise<VoiceThinkers> {
-    return callThisPc<VoiceThinkers>("voice_thinkers", {});
+    return callThisPc<VoiceThinkers>("voice_thinkers", {}).then((t) => {
+      this.have = { nvidiaKey: !!t.nvidiaKey, claude: t.claude };
+      return t;
+    });
+  }
+
+  /** What This PC has for talking (an NVIDIA key, Claude Code), read with thinkers(). */
+  have = $state<{ nvidiaKey?: boolean; claude?: boolean }>({});
+
+  /**
+   * One answer from whoever talks (Settings, Voice, "Voice talks with"): Nemotron free through the user's NVIDIA key,
+   * the warm Claude Code session or the local model (spoken while written), or the free models. When the chosen one
+   * fails, the warm session and then the free models answer (the full fallback order: PLAN-VOICE-HANDS 9).
+   */
+  async #think(
+    system: string,
+    prompt: string,
+    id: string,
+    thenListen: boolean,
+  ): Promise<{ raw: string; spoken: boolean; firstWordsMs?: number; totalMs?: number }> {
+    const talker = talkerOf(this.status?.settings, this.have);
+    if (talker === "free") return { raw: (await freeDecide(system, prompt)).text, spoken: false };
+    if (talker === "nemotron") {
+      const started = Date.now();
+      try {
+        const setup = nemotronSetup(this.status?.settings.talk_model ?? "");
+        const [, text] = await invoke<[string, string]>("core_decide", {
+          setup: JSON.stringify(setup),
+          system,
+          prompt,
+        });
+        const ms = Date.now() - started;
+        return { raw: text, spoken: false, firstWordsMs: ms, totalMs: ms };
+      } catch {
+        // Falls through to the warm session, then the free models.
+      }
+    }
+    try {
+      return await callThisPc<{ raw: string; spoken: boolean; firstWordsMs: number; totalMs: number }>("voice_answer", {
+        system,
+        prompt,
+        id,
+        thenListen,
+        ...(talker === "local" ? this.#thinker() : {}),
+      });
+    } catch (warmErr) {
+      try {
+        return { raw: (await freeDecide(system, prompt)).text, spoken: false };
+      } catch {
+        throw warmErr;
+      }
+    }
   }
 
   /** How long the last answers took (S1): until the first words were spoken, and in all. */
@@ -949,31 +1070,13 @@ The user says now: ${text}${
     let raw: string;
     let spoken = false;
     try {
-      // S2/S3: the warm Claude Code session first, or the local model when chosen (its answer is spoken while it is
-      // written); without either, when it fails, or with "free models" chosen, the free models set up in Settings,
-      // Models.
-      try {
-        if (this.status?.settings.thinker === "free") throw new Error("the free models were chosen");
-        const a = await callThisPc<{ raw: string; spoken: boolean; firstWordsMs: number; totalMs: number }>(
-          "voice_answer",
-          {
-            system: VOICE_SYSTEM,
-            prompt,
-            id: `t${turn}-${Date.now()}`,
-            thenListen: true,
-            ...this.#thinker(),
-          },
-        );
-        raw = a.raw;
-        spoken = a.spoken;
-        this.timing = [...this.timing.slice(-9), { firstWordsMs: a.firstWordsMs, totalMs: a.totalMs }];
-      } catch (warmErr) {
-        try {
-          raw = (await freeDecide(VOICE_SYSTEM, prompt)).text;
-        } catch (freeErr) {
-          throw this.status?.settings.thinker === "free" ? freeErr : warmErr;
-        }
-      }
+      // S2/S3 + PLAN-VOICE-HANDS 7: whoever talks (Settings, Voice); the warm session and the local model speak
+      // while they write.
+      const a = await this.#think(VOICE_SYSTEM, prompt, `t${turn}-${Date.now()}`, true);
+      raw = a.raw;
+      spoken = a.spoken;
+      if (a.totalMs !== undefined)
+        this.timing = [...this.timing.slice(-9), { firstWordsMs: a.firstWordsMs ?? a.totalMs, totalMs: a.totalMs }];
     } catch (e) {
       return { do: "fail", say: `I could not think about that: ${e instanceof Error ? e.message : String(e)}` };
     }
@@ -1051,19 +1154,7 @@ The user says now: ${text}${
         : "";
       const prompt = `Already known:\n${input.known.map((k) => `- ${k}`).join("\n") || "(nothing)"}${already}\n\nThe log, oldest first:\n${input.lines}`;
       let raw: string;
-      try {
-        if (this.status?.settings.thinker === "free") throw new Error("the free models were chosen");
-        const a = await callThisPc<{ raw: string }>("voice_answer", {
-          system,
-          prompt,
-          id: `learn-${Date.now()}`,
-          thenListen: false,
-          ...this.#thinker(),
-        });
-        raw = a.raw;
-      } catch {
-        raw = (await freeDecide(system, prompt)).text;
-      }
+      raw = (await this.#think(system, prompt, `learn-${Date.now()}`, false)).raw;
       await callThisPc("voice_log_learned", { raw, last: input.last });
     } catch {
       // Nothing learned this time; the same turns are read again after the next talk.

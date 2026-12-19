@@ -2580,6 +2580,10 @@ impl Master {
                     "models": models,
                     "cardGb": card,
                     "ramGb": m.ram_gb,
+                    // PLAN-VOICE-HANDS 7: Nemotron 4B on this computer is offered with 5 GB+ free; Nemotron free
+                    // needs the user's NVIDIA key.
+                    "freeRamGb": crate::machine::room().map(|r| r.free_ram_gb).unwrap_or(0.0),
+                    "nvidiaKey": crate::model_keys::has("nvidia"),
                     "suggest": {"kind": kind, "model": model, "why": why},
                 }))
             }

@@ -763,6 +763,12 @@ pub fn settings_of(all: &serde_json::Map<String, Value>) -> Value {
         "stay": false,
         "thinker": "",
         "thinker_model": "",
+        // PLAN-VOICE-HANDS 7: the NVIDIA model Nemotron free talks with ("" = Jagnar's pick), where real jobs go
+        // ("auto": the paid agent when there is one and its limit allows, else a free agent; "paid", "free", or
+        // "same" = the voice's own model), and whether hard questions are quietly asked of the paid model.
+        "talk_model": "",
+        "worker": "auto",
+        "ask_paid": true,
         "screen_reader": "",
         "search": "",
         "decide_here": true,
@@ -1462,5 +1468,25 @@ mod tests {
         assert_eq!(v["voice"], 3);
         assert_eq!(v["wake"], true);
         assert_eq!(v["sign"], "notice");
+    }
+
+    #[test]
+    fn who_talks_and_who_works_default_and_read_back() {
+        let v = settings_of(&serde_json::Map::new());
+        assert_eq!(v["thinker"], "", "Automatic");
+        assert_eq!(v["worker"], "auto");
+        assert_eq!(v["ask_paid"], true);
+        assert_eq!(v["talk_model"], "");
+        // What was saved comes back as saved (a restart reads the same settings row).
+        let mut all = serde_json::Map::new();
+        all.insert(
+            SETTINGS_KEY.into(),
+            json!({"thinker": "nemotron", "talk_model": "nvidia/x", "worker": "same", "ask_paid": false}),
+        );
+        let v = settings_of(&all);
+        assert_eq!(v["thinker"], "nemotron");
+        assert_eq!(v["talk_model"], "nvidia/x");
+        assert_eq!(v["worker"], "same");
+        assert_eq!(v["ask_paid"], false);
     }
 }
