@@ -1,0 +1,107 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Jagnar assistant view (mockup)</title>
+<style>
+  :root { --c: #38e1ff; --c2: #7b5cff; --dim: #0b1220; --line: rgba(56,225,255,.25); --txt: #cfefff; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: radial-gradient(circle at 50% 45%, #0c1a2e 0%, #050a14 70%); color: var(--txt);
+    font: 13px/1.4 "SF Mono", Menlo, Consolas, monospace; overflow: hidden; }
+  .grid { position: absolute; inset: 0; background-image: linear-gradient(var(--line) 1px, transparent 1px),
+    linear-gradient(90deg, var(--line) 1px, transparent 1px); background-size: 60px 60px; opacity: .12; }
+  .top { position: absolute; top: 18px; left: 28px; right: 28px; display: flex; justify-content: space-between;
+    letter-spacing: .25em; font-size: 12px; color: var(--c); }
+  .top b { color: #fff; }
+  /* the blob */
+  .stage { position: absolute; left: 50%; top: 50%; width: 420px; height: 420px; transform: translate(-50%, -50%); }
+  .ring { position: absolute; inset: 0; border-radius: 50%; border: 1px solid var(--line); }
+  .ring.r1 { inset: -40px; border-style: dashed; animation: spin 40s linear infinite; }
+  .ring.r2 { inset: -80px; border-color: rgba(123,92,255,.25); border-width: 2px; border-style: dotted; animation: spin 70s linear infinite reverse; }
+  .ring.r3 { inset: 20px; border: 2px solid transparent; border-top-color: var(--c); border-right-color: var(--c);
+    animation: spin 6s linear infinite; filter: drop-shadow(0 0 6px var(--c)); }
+  .blob { position: absolute; inset: 70px; border-radius: 47% 53% 52% 48% / 50% 46% 54% 50%;
+    background: radial-gradient(circle at 35% 30%, #bff6ff 0%, var(--c) 25%, var(--c2) 70%, #1a0f4a 100%);
+    box-shadow: 0 0 60px rgba(56,225,255,.55), 0 0 140px rgba(123,92,255,.35), inset 0 0 40px rgba(255,255,255,.35);
+    animation: morph 7s ease-in-out infinite, breathe 3.2s ease-in-out infinite; }
+  .eye { position: absolute; top: 46%; width: 34px; height: 12px; border-radius: 10px; background: #eaffff;
+    box-shadow: 0 0 14px #fff; animation: blink 5s infinite; }
+  .eye.l { left: 38%; } .eye.r { right: 38%; }
+  .bars { position: absolute; left: 50%; bottom: 33%; transform: translateX(-50%); display: flex; gap: 6px; align-items: center; height: 40px; }
+  .bars i { width: 6px; border-radius: 3px; background: #eaffff; box-shadow: 0 0 8px #fff; animation: talk 0.9s ease-in-out infinite; }
+  .bars i:nth-child(2) { animation-delay: .15s } .bars i:nth-child(3) { animation-delay: .3s } .bars i:nth-child(4) { animation-delay: .45s } .bars i:nth-child(5) { animation-delay: .6s }
+  .state { position: absolute; left: 50%; top: calc(50% + 270px); transform: translateX(-50%); text-align: center; width: 640px; }
+  .state .s { color: var(--c); letter-spacing: .4em; font-size: 12px; }
+  .state .said { margin-top: 8px; font-size: 18px; color: #fff; font-family: -apple-system, "Segoe UI", sans-serif; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @keyframes morph { 50% { border-radius: 55% 45% 47% 53% / 46% 55% 45% 54%; } }
+  @keyframes breathe { 50% { transform: scale(1.04); } }
+  @keyframes blink { 0%, 92%, 100% { transform: scaleY(1); } 95% { transform: scaleY(.1); } }
+  @keyframes talk { 0%, 100% { height: 8px; } 50% { height: 36px; } }
+  /* widgets */
+  .w { position: absolute; width: 300px; background: rgba(8,20,36,.72); border: 1px solid var(--line); border-radius: 10px;
+    padding: 12px 14px; backdrop-filter: blur(6px); box-shadow: 0 0 24px rgba(56,225,255,.08); }
+  .w h3 { margin: 0 0 8px; font-size: 11px; letter-spacing: .3em; color: var(--c); font-weight: 600; display: flex; justify-content: space-between; }
+  .w h3 span { color: #6f8aa3; letter-spacing: .1em; }
+  .w .row { display: flex; justify-content: space-between; padding: 4px 0; border-bottom: 1px dashed rgba(56,225,255,.12); }
+  .w .row:last-child { border: 0; }
+  .ok { color: #4dffa6 } .run { color: var(--c) } .wait { color: #ffcc66 } .mut { color: #6f8aa3 }
+  .bar { height: 6px; background: rgba(56,225,255,.12); border-radius: 3px; margin: 8px 0 4px; overflow: hidden; }
+  .bar b { display: block; height: 100%; width: 62%; background: linear-gradient(90deg, var(--c), var(--c2)); box-shadow: 0 0 10px var(--c); }
+  .tl { top: 80px; left: 40px; } .bl { bottom: 50px; left: 40px; } .tr { top: 80px; right: 40px; } .br { bottom: 50px; right: 40px; }
+  .ml { top: 46%; left: 40px; width: 240px; } .mr { top: 46%; right: 40px; width: 240px; }
+  .chips { position: absolute; top: 18px; left: 50%; transform: translateX(-50%); display: flex; gap: 8px; }
+  .chips span { border: 1px solid var(--line); border-radius: 20px; padding: 3px 10px; font-size: 11px; color: var(--c); }
+</style>
+</head>
+<body>
+<div class="grid"></div>
+<div class="top"><div><b>JAGNAR</b> · ASSISTANT VIEW</div><div>MONITOR 2 · FULL SCREEN · 23:41</div></div>
+<div class="chips"><span>● Listening: Hey Jagnar</span><span>Reader: Gemini Flash-Lite</span><span>Free: 412 / 500 today</span></div>
+
+<div class="stage">
+  <div class="ring r2"></div><div class="ring r1"></div><div class="ring"></div><div class="ring r3"></div>
+  <div class="blob"></div>
+  <div class="eye l"></div><div class="eye r"></div>
+  <div class="bars"><i></i><i></i><i></i><i></i><i></i></div>
+</div>
+<div class="state"><div class="s">SPEAKING</div><div class="said">"Step 14 of the plan is done. Two reminders are due tomorrow morning."</div></div>
+
+<div class="w tl"><h3>PLAN RUNNER <span>PLAN-SCREEN.md</span></h3>
+  <div class="row"><span>13. Free reader chain</span><span class="ok">done</span></div>
+  <div class="row"><span>14. Two Google keys</span><span class="ok">done</span></div>
+  <div class="row"><span>15. Linux browser access</span><span class="run">running</span></div>
+  <div class="row"><span>16. Assistant view</span><span class="mut">next</span></div>
+  <div class="bar"><b></b></div><div class="mut">62% · 2 h 10 min · judge: no holds</div>
+</div>
+
+<div class="w tr"><h3>REMINDERS <span>3</span></h3>
+  <div class="row"><span>Call the bank</span><span class="wait">09:00</span></div>
+  <div class="row"><span>Check Zorin test results</span><span class="wait">10:30</span></div>
+  <div class="row"><span>Release post, 0.1.113</span><span class="mut">Mon</span></div>
+</div>
+
+<div class="w ml"><h3>SCREEN JOB</h3>
+  <div>Reading the newest mail in Brave</div>
+  <div class="bar"><b style="width:80%"></b></div>
+  <div class="mut">look 3 · 44 controls · no picture needed</div>
+</div>
+
+<div class="w mr"><h3>MACHINES</h3>
+  <div class="row"><span>This PC</span><span class="ok">●</span></div>
+  <div class="row"><span>Zorin laptop</span><span class="ok">●</span></div>
+  <div class="row"><span>Mac mini</span><span class="wait">busy</span></div>
+</div>
+
+<div class="w bl"><h3>NOTES</h3>
+  <div>Live mode: Gemini Live for seeing + talking, the numbered list for clicks.</div>
+  <div class="mut" style="margin-top:6px">Bangla voice: samples to hear.</div>
+</div>
+
+<div class="w br"><h3>TASKS <span>today</span></h3>
+  <div class="row"><span>VPS checks</span><span class="ok">ok</span></div>
+  <div class="row"><span>Reply to questions</span><span class="run">2 waiting</span></div>
+  <div class="row"><span>Outreach form</span><span class="mut">later</span></div>
+</div>
+</body>
+</html>
