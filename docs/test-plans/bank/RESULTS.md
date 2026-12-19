@@ -380,3 +380,14 @@ before the build: Rust 1777 passed, window 943 passed.
 - Voice, step 5: Test Shop paid after two yeses, the second in the owner's voice (scripted), 1 step, 11 s.
 - Voice, step 3: the Friday mail read in 4 s, 0 screen steps.
 - Still open for step 10: the same on Zorin, and a real spoken voice-print yes (needs the owner).
+
+## 2026-12-19, Zorin test window 08c8e3a + 2d03e41 (voice hands step 10, Linux part)
+
+Spoken through the laptop speaker into its microphone (synthetic voices, Deepgram listener), answers played the moment the voice listened (zlive.py follows the master's voice events).
+
+- Found and fixed: the screen model wrote `ask pay click 0 462 335 "Pay $49.99 ...?"` and the job failed ("answered without a step"); ask lines now take a click word (2d03e41), and a reply with no step is asked again with the unreadable line and why.
+- Step 5, owner's print kept (negative): pay question, spoken "yes" taken, "Say yes, I confirm", synthetic "Yes. I confirm." heard with me=false: "that yes was not in the owner's voice, so it was cancelled". PASSED.
+- Step 5, no print in the copy (positive): 3 synthetic wakes learned the print, then pay job: yes, "yes, I confirm" heard with me=true, "Payment went through" (test shop, no money). PASSED.
+- Step 3 mail job: Friday mail read correctly from the open Brave tab, 19 s. PASSED.
+- Step 8 not run on Zorin (no node on the laptop, drive tool could not reach the test window); same window code passed on the Mac.
+- Seen: synthetic "Hey Jagnar" does wake the helper (voice_status only showed it afterwards); the laptop speaker's own talk sometimes cuts the voice off (no echo cancelling between that speaker and microphone); the start of a clip played right as listening opens is lost.
