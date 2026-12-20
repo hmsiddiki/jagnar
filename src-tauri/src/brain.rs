@@ -22,6 +22,10 @@ pub struct Candidate {
     /// Context size in tokens, 0 when unknown.
     #[serde(default)]
     pub context: u32,
+    /// `false`: the model is asked not to think before answering (the voice's Nemotron: thinking is on by default and
+    /// takes longer than a voice turn may wait). Not set: the model's own default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub think: Option<bool>,
 }
 
 /// Everything the agent needs to reach models: the providers (with keys, filled in by the app) and the models in the
@@ -248,13 +252,14 @@ pub fn decide(setup: &Setup, system: &str, prompt: &str) -> Result<(String, Stri
         let Some((ep, name)) = setup.endpoint_of(&c.id) else {
             continue;
         };
-        match crate::llm::chat(
+        match crate::llm::chat_think(
             ep,
             &name,
             &messages,
             &serde_json::json!([]),
             &[],
             &mut |_| {},
+            c.think,
         ) {
             Ok(r) if !r.text.trim().is_empty() => return Ok((c.id.clone(), r.text)),
             Ok(_) => problems.push(format!("{}: an empty answer", c.id)),
@@ -382,6 +387,7 @@ mod tests {
             local,
             free: true,
             context: 0,
+            think: None,
         };
         Setup {
             endpoints: vec![
@@ -462,6 +468,7 @@ mod tests {
             local: false,
             free: true,
             context: 0,
+            think: None,
         });
         assert!(s.check().is_err());
         assert!(Setup::default().check().is_err());
@@ -473,5 +480,23 @@ mod tests {
             (ep.as_str(), name.as_str()),
             ("openrouter", "qwen/qwen3-coder:free")
         );
+    }
+    /// The voice's Nemotron asks for no thinking; other models keep their own default and their JSON stays as it was.
+    #[test]
+    fn a_model_may_be_asked_not_to_think() {
+        let s: Setup = serde_json::from_str(
+            r#"{"endpoints":[],"models":[{"id":"nvidia/nvidia/x","free":true,"think":false},{"id":"a/b"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(s.models[0].think, Some(false));
+        assert_eq!(s.models[1].think, None);
+        assert!(
+            !serde_json::to_string(&s.models[1])
+                .unwrap()
+                .contains("think")
+        );
+        let mut body = serde_json::json!({"model": "x"});
+        crate::llm::no_thinking(&mut body);
+        assert_eq!(body["chat_template_kwargs"]["enable_thinking"], false);
     }
 }

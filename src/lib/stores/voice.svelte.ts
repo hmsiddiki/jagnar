@@ -369,7 +369,8 @@ export function nemotronSetup(model: string) {
   const id = model.trim() || NEMOTRON_FREE;
   return {
     endpoints: [{ id: "nvidia", kind: "openai", url: "https://integrate.api.nvidia.com/v1" }],
-    models: [{ id: `nvidia/${id}`, local: false, free: true }],
+    // Thinking off: Nemotron thinks first by default, longer than a voice turn may wait (it fell back every turn).
+    models: [{ id: `nvidia/${id}`, local: false, free: true, think: false }],
   };
 }
 

@@ -784,7 +784,12 @@ async fn voice_bubble(app: tauri::AppHandle, show: bool) -> Res<()> {
 /// left it; without them, or on Wayland (where an app cannot place its windows), it starts in the bottom right
 /// corner. Hiding closes it, so it holds no web process while it is not shown (route assistant-float).
 #[tauri::command]
-async fn assistant_float(app: tauri::AppHandle, show: bool, x: Option<f64>, y: Option<f64>) -> Res<()> {
+async fn assistant_float(
+    app: tauri::AppHandle,
+    show: bool,
+    x: Option<f64>,
+    y: Option<f64>,
+) -> Res<()> {
     use tauri::Manager;
     if let Some(w) = app.get_webview_window("assistant-float") {
         if show {
@@ -1402,11 +1407,16 @@ mod tests {
             // The command's body runs to the next top-level item.
             let body = head.split("\n}\n").next().unwrap_or(head);
             let name = head.split('(').next().unwrap_or("").to_string();
-            if body.contains(concat!("WebviewWindow", "Builder::new")) && !head.starts_with("async fn") {
+            if body.contains(concat!("WebviewWindow", "Builder::new"))
+                && !head.starts_with("async fn")
+            {
                 sync_makers.push(name);
             }
         }
-        assert!(sync_makers.is_empty(), "make these async (Windows deadlock): {sync_makers:?}");
+        assert!(
+            sync_makers.is_empty(),
+            "make these async (Windows deadlock): {sync_makers:?}"
+        );
     }
 
     /// Saves, reads and deletes a test credential in the system store. Runs only with JAGNAR_TEST_KEYRING=1.

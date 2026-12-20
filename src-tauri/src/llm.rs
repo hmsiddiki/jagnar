@@ -562,6 +562,25 @@ pub fn chat(
     known_tools: &[&str],
     on_text: &mut dyn FnMut(&str),
 ) -> Result<Reply, Failure> {
+    chat_think(ep, model, messages, tools, known_tools, on_text, None)
+}
+
+/// The request field that turns a model's thinking off (NVIDIA's Nemotron think first by default, often longer than
+/// a voice turn may wait); servers that refuse the field are asked again without it.
+pub fn no_thinking(body: &mut Value) {
+    body["chat_template_kwargs"] = json!({ "enable_thinking": false });
+}
+
+/// `chat`, with `think: Some(false)` asking the model not to think before answering (OpenAI-style providers).
+pub fn chat_think(
+    ep: &Endpoint,
+    model: &str,
+    messages: &[Value],
+    tools: &Value,
+    known_tools: &[&str],
+    on_text: &mut dyn FnMut(&str),
+    think: Option<bool>,
+) -> Result<Reply, Failure> {
     // Small local models can be slow, especially the first time they load.
     let timeout = Duration::from_secs(if ep.is_local() { 600 } else { 240 });
     match ep.kind {
@@ -620,7 +639,18 @@ pub fn chat(
                 body["usage"] = json!({ "include": true });
             }
             let body = without_empty_tools(body);
-            let v = streamed(ep, "/chat/completions", &body, timeout, on_text)?;
+            let v = if think == Some(false) {
+                let mut quick = body.clone();
+                no_thinking(&mut quick);
+                match streamed(ep, "/chat/completions", &quick, timeout, on_text) {
+                    Err(f) if f.reason.starts_with("400") || f.reason.starts_with("422") => {
+                        streamed(ep, "/chat/completions", &body, timeout, on_text)?
+                    }
+                    other => other?,
+                }
+            } else {
+                streamed(ep, "/chat/completions", &body, timeout, on_text)?
+            };
             let msg = &v["choices"][0]["message"];
             if msg.is_null() {
                 return Err(fail(FailKind::Busy, format!("{}: an empty answer", ep.id)));
