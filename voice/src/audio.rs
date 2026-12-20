@@ -31,6 +31,68 @@ pub fn default_names() -> (String, String) {
     )
 }
 
+/// The product a device belongs to, from its name: "Headphones (AWEI T80)" and "Headset (AWEI T80 Hands-Free)" are
+/// both "awei t80" (Windows puts the product in brackets); "AWEI T80" (the Mac) is the name itself.
+fn product_of(name: &str) -> String {
+    let n = name.trim();
+    let inner = match (n.find('('), n.rfind(')')) {
+        (Some(a), Some(b)) if b > a => &n[a + 1..b],
+        _ => n,
+    };
+    let mut p = inner.trim().to_lowercase();
+    for tail in [
+        " hands-free ag audio",
+        " hands-free",
+        " stereo",
+        " - mono",
+        " - stereo",
+    ] {
+        if let Some(cut) = p.strip_suffix(tail) {
+            p = cut.trim().to_string();
+        }
+    }
+    p
+}
+
+/// Whether a speaker is the computer's own (built-in speakers, a display): its microphone, if any, is not followed.
+fn built_in_output(name: &str) -> bool {
+    let n = name.to_lowercase();
+    let worn = [
+        "headset",
+        "headphone",
+        "earphone",
+        "earbud",
+        "buds",
+        "airpods",
+    ]
+    .iter()
+    .any(|w| n.contains(w));
+    !worn
+        && [
+            "speaker", "built-in", "internal", "macbook", "hdmi", "display", "monitor",
+        ]
+        .iter()
+        .any(|w| n.contains(w))
+}
+
+/// With no microphone chosen in Settings: the microphone of the headset the sound goes to (a wireless headset is heard
+/// at once, though Windows keeps the laptop's microphone as its default), else the system's default. A microphone
+/// chosen in Settings is never changed by this.
+pub fn following_mic(inputs: &[String], default_in: &str, default_out: &str) -> String {
+    if default_out.is_empty() || built_in_output(default_out) {
+        return default_in.to_string();
+    }
+    let out = product_of(default_out);
+    if out.is_empty() || product_of(default_in) == out {
+        return default_in.to_string();
+    }
+    inputs
+        .iter()
+        .find(|i| product_of(i) == out)
+        .cloned()
+        .unwrap_or_else(|| default_in.to_string())
+}
+
 pub fn input_names() -> Vec<String> {
     let host = cpal::default_host();
     host.input_devices()
@@ -306,7 +368,12 @@ pub fn start_mic(wanted: &str, noise: Noise, out: Sender<Vec<f32>>) -> Result<Mi
 fn open_mic(wanted: &str, noise: Noise, out: Sender<Vec<f32>>) -> Result<(Stream, String), String> {
     let host = cpal::default_host();
     let device = if wanted.is_empty() {
-        host.default_input_device()
+        let (din, dout) = default_names();
+        let follow = following_mic(&input_names(), &din, &dout);
+        (follow != din)
+            .then(|| host.input_devices().ok().and_then(|ds| pick(ds, &follow)))
+            .flatten()
+            .or_else(|| host.default_input_device())
     } else {
         host.input_devices()
             .ok()
@@ -943,6 +1010,71 @@ mod tests {
             (lv.silent_share() - 0.5).abs() < 0.02,
             "silent {}",
             lv.silent_share()
+        );
+    }
+
+    /// Owner 2026-12-21: on Windows a Bluetooth headset gets the sound but the laptop's microphone stays the default,
+    /// so the voice heard the user from across the room. With no microphone chosen, the headset's own one is used.
+    #[test]
+    fn a_headset_the_sound_goes_to_is_heard_through_its_own_microphone() {
+        let windows = vec![
+            "Microphone Array (AMD Audio Device)".to_string(),
+            "Headset (AWEI T80 Hands-Free)".to_string(),
+        ];
+        assert_eq!(
+            following_mic(
+                &windows,
+                "Microphone Array (AMD Audio Device)",
+                "Headphones (AWEI T80)"
+            ),
+            "Headset (AWEI T80 Hands-Free)"
+        );
+        // The laptop's own speakers: the system's default microphone stays.
+        assert_eq!(
+            following_mic(
+                &windows,
+                "Microphone Array (AMD Audio Device)",
+                "Speaker (Realtek(R) Audio)"
+            ),
+            "Microphone Array (AMD Audio Device)"
+        );
+        // A USB headset Windows calls "Speakers (…Headset)" is still a headset.
+        let usb = vec!["Microphone (Logitech USB Headset)".to_string()];
+        assert_eq!(
+            following_mic(
+                &usb,
+                "Microphone Array (AMD Audio Device)",
+                "Speakers (Logitech USB Headset)"
+            ),
+            "Microphone (Logitech USB Headset)"
+        );
+        // The Mac: both sides carry the headset's own name.
+        let mac = vec!["MacBook Air Microphone".to_string(), "AWEI T80".to_string()];
+        assert_eq!(
+            following_mic(&mac, "MacBook Air Microphone", "AWEI T80"),
+            "AWEI T80"
+        );
+        assert_eq!(
+            following_mic(&mac, "MacBook Air Microphone", "MacBook Air Speakers"),
+            "MacBook Air Microphone"
+        );
+        // Headphones with no microphone: the default stays.
+        assert_eq!(
+            following_mic(
+                &windows,
+                "Microphone Array (AMD Audio Device)",
+                "Headphones (V8S)"
+            ),
+            "Microphone Array (AMD Audio Device)"
+        );
+        // The headset is the default already: nothing to change.
+        assert_eq!(
+            following_mic(
+                &windows,
+                "Headset (AWEI T80 Hands-Free)",
+                "Headphones (AWEI T80)"
+            ),
+            "Headset (AWEI T80 Hands-Free)"
         );
     }
 

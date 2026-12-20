@@ -532,9 +532,13 @@ pub fn run(opts: Options) -> Result<(), String> {
                 emit(
                     json!({"ev": "devices", "inputs": now.0, "outputs": now.1, "default_input": now.2.0, "default_output": now.2.1}),
                 );
-                // The default microphone changed while it follows the default: it opens the new one (not mid-talk).
+                // The microphone it follows changed (the default one, or a headset the sound now goes to): it opens
+                // the new one (not mid-talk). A microphone chosen in Settings stays.
+                let follows = |d: &(Vec<String>, Vec<String>, (String, String))| {
+                    audio::following_mic(&d.0, &d.2.0, &d.2.1)
+                };
                 if s.mic.is_empty()
-                    && now.2.0 != devices_seen.2.0
+                    && follows(&now) != follows(&devices_seen)
                     && !matches!(mode, Mode::Listening { .. })
                 {
                     mic = None;

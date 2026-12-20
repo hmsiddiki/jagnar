@@ -925,7 +925,7 @@
       <div class="row">
         <span><strong>Microphone</strong></span>
         <select value={s.mic} onchange={(e) => set({ mic: e.currentTarget.value })}>
-          <option value="">The system's default</option>
+          <option value="">Automatic (a headset you use, else the system's default)</option>
           {#each st.devices?.inputs ?? [] as d (d)}<option value={d}>{d}</option>{/each}
         </select>
       </div>
