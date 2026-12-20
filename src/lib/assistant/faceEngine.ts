@@ -101,8 +101,13 @@ export class FaceEngine {
   /** How fine the grid the turned head is drawn through is (cells per side). */
   warpCells = 14;
   private layer: HTMLCanvasElement | null = null;
+  /** The picture shrunk smoothly to the size it is drawn at (see `scaled`), with the picture and size it was made for. */
+  private shrunk: { img: CanvasImageSource; px: number; canvas: HTMLCanvasElement } | null = null;
   /** How much brighter the eyes are drawn (small faces need a touch more to read). */
   eyeBoost = 1;
+  /** How strong the matrix rain over the picture is: in a small tile it covers most of the face and washes its gold
+   *  to white, so it is turned down there. */
+  rainGain = 1;
   /** The orb's turn so far, and how lively it is now (smoothed: 0 calm while idle, 1 otherwise). */
   private spin = 0;
   liveS = 0;
@@ -596,6 +601,50 @@ export class FaceEngine {
     g.restore();
   }
 
+  /**
+   * The picture at about the size it is drawn (screen pixels), shrunk in halving steps with smoothing. Drawn straight
+   * from 1024 into a small face, the shrinking was left to the web engine: the Mac's averaged it (clear, but dull),
+   * Linux's picked single pixels (true colour, but noisy, the eyes lost). Averaging takes some contrast and warmth
+   * away, so a shrunk copy gets a little back. The picture itself when it is drawn near its own size or no page is there.
+   */
+  private scaled(
+    g: CanvasRenderingContext2D,
+    img: CanvasImageSource & { width: number },
+    size: number,
+  ): CanvasImageSource & { width: number } {
+    const dpr = g.getTransform().a || 1;
+    const want = Math.ceil((size * dpr) / 16) * 16; // in steps, so a small change of size keeps the copy
+    if (want * 1.5 >= img.width) return img;
+    if (this.shrunk && this.shrunk.img === img && this.shrunk.px === want) return this.shrunk.canvas;
+    const doc = (g.canvas as HTMLCanvasElement | undefined)?.ownerDocument;
+    if (!doc) return img;
+    let src: CanvasImageSource = img,
+      w = img.width;
+    let out: HTMLCanvasElement | null = null;
+    while (w > want) {
+      w = Math.max(want, Math.round(w / 2));
+      const n = doc.createElement("canvas");
+      n.width = n.height = w;
+      const ng = n.getContext("2d");
+      if (!ng) return img;
+      ng.imageSmoothingEnabled = true;
+      ng.imageSmoothingQuality = "high";
+      ng.drawImage(src, 0, 0, w, w);
+      src = out = n;
+    }
+    if (!out) return img;
+    try {
+      const og = out.getContext("2d")!;
+      const d = og.getImageData(0, 0, w, w);
+      warmUp(d.data);
+      og.putImageData(d, 0, 0);
+    } catch {
+      // the pixels cannot be read here: the plain shrunk copy
+    }
+    this.shrunk = { img, px: want, canvas: out };
+    return out;
+  }
+
   private drawPicture(
     g: CanvasRenderingContext2D,
     img: CanvasImageSource & { width: number },
@@ -606,6 +655,7 @@ export class FaceEngine {
     const t = this.now,
       alpha = this.picA,
       voice = this.voice;
+    img = this.scaled(g, img, S * D0);
     const [sx, sy, lift] = this.body(t);
     g.save();
     g.translate(cx, cy + lift * S * D0);
@@ -652,7 +702,7 @@ export class FaceEngine {
         const a0 = Math.max(0, v0),
           a1 = Math.min(1, v1);
         if (a1 <= a0) continue;
-        g.globalAlpha = alpha * (k === 0 ? 0.55 : 0.45 * (1 - k / segs));
+        g.globalAlpha = alpha * this.rainGain * (k === 0 ? 0.55 : 0.45 * (1 - k / segs));
         g.drawImage(
           img,
           u0 * iw,
@@ -695,5 +745,23 @@ export class FaceEngine {
     g.globalCompositeOperation = "source-over";
     g.globalAlpha = 1;
     g.restore();
+  }
+}
+
+/**
+ * Gives a smoothly shrunk face back the light and warmth averaging takes away (RGBA in place): averaged gold digits on
+ * black come out a dull brown, so the colour is pushed out from its grey and the whole made brighter. Black stays
+ * black (a gain, not a shift), alpha is kept.
+ */
+export function warmUp(px: Uint8ClampedArray, sat = 1.6, gain = 1.35): void {
+  for (let i = 0; i < px.length; i += 4) {
+    const r = px[i],
+      g = px[i + 1],
+      b = px[i + 2];
+    const l = 0.299 * r + 0.587 * g + 0.114 * b;
+    for (let k = 0; k < 3; k++) {
+      const c = l + ((k === 0 ? r : k === 1 ? g : b) - l) * sat;
+      px[i + k] = c * gain; // clamped by the array
+    }
   }
 }

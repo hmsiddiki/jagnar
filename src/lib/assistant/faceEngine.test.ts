@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FaceEngine, FINISH_SECONDS, breath, faceStateFor, type FaceShape } from "./faceEngine";
+import { FaceEngine, FINISH_SECONDS, breath, faceStateFor, warmUp, type FaceShape } from "./faceEngine";
 
 /** A small round head: opaque, mid-bright pixels inside a circle, transparent outside. */
 function headShape(n = 40): FaceShape {
@@ -196,5 +196,30 @@ describe("orb only (small places)", () => {
     run(e, t, 2);
     expect(radius(e)).toBeGreaterThan(0.25);
     expect(radius(e)).toBeLessThan(0.45);
+  });
+});
+
+describe("warmUp (a shrunk face gets its contrast and warmth back)", () => {
+  it("keeps black black and alpha as it was", () => {
+    const px = new Uint8ClampedArray([0, 0, 0, 255, 0, 0, 0, 0]);
+    warmUp(px);
+    expect(Array.from(px)).toEqual([0, 0, 0, 255, 0, 0, 0, 0]);
+  });
+
+  it("makes a dull brown gold: more colour and brighter", () => {
+    const px = new Uint8ClampedArray([90, 72, 48, 255]);
+    warmUp(px);
+    const [r, g, b] = px;
+    expect(r - b).toBeGreaterThan(90 - 48); // more colour
+    expect(r).toBeGreaterThan(110);
+    expect(b).toBeLessThan(r * 0.5);
+    expect(0.299 * r + 0.587 * g + 0.114 * b).toBeGreaterThan(0.299 * 90 + 0.587 * 72 + 0.114 * 48);
+  });
+
+  it("leaves grey grey", () => {
+    const px = new Uint8ClampedArray([128, 128, 128, 255]);
+    warmUp(px);
+    expect(px[0]).toBe(px[1]);
+    expect(px[1]).toBe(px[2]);
   });
 });

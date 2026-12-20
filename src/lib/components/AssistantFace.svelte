@@ -60,6 +60,7 @@
   });
   $effect(() => {
     engine.eyeBoost = small ? 1.3 : 1;
+    engine.rainGain = small ? 0.35 : 1;
     engine.warpCells = small ? 9 : 14;
   });
 

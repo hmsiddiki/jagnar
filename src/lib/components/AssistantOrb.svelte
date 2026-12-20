@@ -170,7 +170,9 @@
     position: fixed;
     z-index: 8;
     pointer-events: none;
-    filter: drop-shadow(0 0 5px rgba(0, 0, 0, 0.45));
+    /* The same list of filters in every state (grayscale 0 here): the Mac's WebKit does not blend lists of different
+       shapes and stayed grey after the voice started (off -> idle). */
+    filter: grayscale(0) drop-shadow(0 0 5px rgba(0, 0, 0, 0.45));
     transition:
       opacity 0.4s,
       filter 0.4s;

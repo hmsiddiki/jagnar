@@ -24,6 +24,7 @@
     showTasks = true,
     compact = false,
     glass = false,
+    corners = false,
     empty,
   }: {
     face: FaceState;
@@ -41,6 +42,9 @@
     compact?: boolean;
     /** Glass (the main window's layer while the voice is quiet): see-through, clicks go through except on panels. */
     glass?: boolean;
+    /** The main window's layer: the widgets sit in the bottom left corner, off the face (the own window has room
+     *  around the face, so there they stay in the middle of the left side). */
+    corners?: boolean;
     /** Shown in the credits while nothing was said yet. */
     empty?: Snippet;
   } = $props();
@@ -79,7 +83,7 @@
   let day = $derived(new Date(now).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" }));
 </script>
 
-<div class="stage" class:compact class:busy class:glass>
+<div class="stage" class:compact class:busy class:glass class:corners>
   <div class="gap" aria-hidden="true"></div>
   {#if !compact}
     <header class="strip">
@@ -224,6 +228,10 @@
     gap: 8px;
   }
 
+  .corners .widgets {
+    justify-content: flex-end;
+  }
+
   /* HUD panels: cut corners, a thin line and gold brackets at two corners. */
   section {
     position: relative;
@@ -350,6 +358,7 @@
     position: relative;
     width: 100%;
     height: 86%;
+    filter: grayscale(0); /* the same filter shape as when dimmed, so it blends back on every WebKit */
     transition:
       opacity 0.4s,
       filter 0.4s;

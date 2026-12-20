@@ -451,3 +451,36 @@ reads the screen (an NVIDIA pick gets the chain). Tests: Rust 1786 passed, windo
 - With it off, the look is a picture read by Flash-Lite: proven earlier today (section "Zorin test window dfb1a1b").
 - Not run live: the ask itself inside a screen job (unit tests: asked once, a no is kept, not asked when the list stands
   alone or the launchers already have the flag).
+
+## 2026-12-20, Mac + Zorin (PLAN-ASSISTANT 6b-9): live proof of the assistant face (build ce7efe0)
+
+- Test builds from ce7efe0: Mac Jagnar.app (test IDs, signed test identity), Zorin `tauri build --no-bundle` (X11).
+  Words fed with `voice_test_heard` (JAGNAR_TEST_VOICE); answers spoken by the real voice helper.
+- Voice words, both machines: "float on top of my screen" -> assistant:float (the floating window opened),
+  "go back into the window" -> assistant:back (the window closed), "hide your face" -> assistant:hide,
+  "show your face" -> assistant:show (the layer back in the window). Mac read by the free models / Claude Code,
+  Zorin partly by "this computer (no model)".
+- Mac floating face over a full-screen app: Safari full screen, the face showed on top; three slow real-mouse drags
+  (CGEvent, press gap) and a click: Safari stayed in front and in full screen every time, the click started listening.
+  The earlier "left the full-screen space after a drag" was not seen again (that run used the drive tool's zero-gap
+  drag); no code change.
+- Zorin floating face: transparent, bottom right on first show, on top of the main window; a slow AT-SPI drag moved it
+  (hover buttons shown); closed by "back".
+- Talking face (Mac, real speech): burst captures every ~0.3 s: while it spoke the jaw opened and closed, the head
+  shifted (eye height changes between frames) and the eyes pulsed; frame-to-frame change 10-20 while speaking,
+  1-3 when idle (only the slow digit rain). Same on an own face: Eagle photo from macOS user pictures through
+  "Or make one from any photo (offline)", eyes and mouth tapped, Use this face: shown in the layer and the sidebar tile
+  with the eyes glowing where tapped, moving while speaking (change 10-20) and still when idle (1); then
+  "Back to Jagnar's face" restored it.
+- Light theme: does not apply; Jagnar has only the dark theme (no theme choice).
+- Nemotron free: both machines fell back ("too slow" on the Mac, "cannot be reached" on Zorin). A direct core_decide
+  to nvidia/nemotron-3.5-lightning-30b-a3b answered "Hello!" in 51 s (2.1 s earlier the same day); the endpoint
+  answered in 0.2 s. NVIDIA's free service was slow, the 20 s fall-over worked as made.
+- Not run: two monitors (one screen on each machine), a real Gemini picture (needs the owner's Gemini sign-in),
+  Zorin jaw and nods (same face code as the Mac).
+- Owner review the same night, fixed and seen on both machines: the sidebar tile was grey on the Mac (the "voice off"
+  grayscale stuck: Mac WebKit did not blend `drop-shadow` <-> `grayscale drop-shadow`; now one filter shape) and noisy
+  on Zorin (WebKitGTK shrank the 720 px picture by sampling); the engine now shrinks it smoothly itself, gives it back
+  colour and light (warmUp) and turns the rain down in the tile. Tile colour measured after: Mac r .38 g .30 b .21,
+  Zorin r .39 g .29 b .19 (Mac before: .33 .31 .29). Layer widgets moved to the bottom left corner (own window
+  unchanged); title bar face switch now left of Layouts, the layout name text removed (name in its tooltip).

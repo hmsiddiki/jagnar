@@ -73,7 +73,6 @@
   </div>
 
   <div class="right" data-tauri-drag-region>
-    <LayoutMenu />
     <!-- PLAN-ASSISTANT 6c: the assistant layer's toggle; a dot when something happened while it was hidden. -->
     <span class="assistant-toggle">
       <IconButton
@@ -91,6 +90,7 @@
       {#if assistantLayer.dot}<span class="dot" aria-label="Something happened"></span>{/if}
       {#if assistantLayer.ownOpen}<span class="out" aria-hidden="true"></span>{/if}
     </span>
+    <LayoutMenu />
     <span class="divider"></span>
     <IconButton
       label="Sidebar"

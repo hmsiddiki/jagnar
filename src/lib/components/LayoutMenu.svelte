@@ -38,11 +38,11 @@
     class="trigger"
     aria-haspopup="menu"
     aria-expanded={open}
-    title="Layouts"
+    title="Layouts: {layout.active}"
+    aria-label="Layouts: {layout.active}"
     onclick={() => ((open = !open), (message = ""))}
   >
     <LayoutPanelLeft size={15} />
-    <span>{layout.active}</span>
   </button>
 
   {#if open}

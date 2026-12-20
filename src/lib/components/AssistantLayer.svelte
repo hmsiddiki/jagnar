@@ -159,6 +159,7 @@
         showTasks={size === "full"}
         compact={size === "docked"}
         {glass}
+        corners
       >
         {#snippet empty()}
           {#if mode === "off"}
