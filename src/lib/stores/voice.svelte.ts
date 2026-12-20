@@ -447,6 +447,9 @@ class Voice {
   level = $state(0);
   /** How loud its own speech is now (the assistant orb moves with it). */
   outLevel = $state(0);
+  /** PLAN-ASSISTANT 6c: the voice asked to show or hide the assistant layer ("show yourself", "hide"); the voice side
+   * sends "assistant_view" with show true or false. */
+  viewAsk = $state<{ show: boolean; at: number } | null>(null);
   /** What it is saying now. */
   said = $state("");
   /** Working without the screen ("look into it"): what it is doing now, shown on the voice bar while it glows. */
@@ -551,6 +554,9 @@ class Voice {
           this.said = e.text;
           this.lines = withLine(this.lines, "jagnar", e.text);
         }
+        break;
+      case "assistant_view":
+        this.viewAsk = { show: e.show !== false, at: Date.now() };
         break;
       case "out_level":
         this.outLevel = Number(e.v ?? 0);

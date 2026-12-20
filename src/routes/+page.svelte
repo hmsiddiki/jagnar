@@ -45,6 +45,7 @@
   import { inbox } from "$lib/stores/inbox.svelte";
   import { runner } from "$lib/stores/runner.svelte";
   import { runGlance, shareWithAssistantWindow } from "$lib/assistant/window.svelte";
+  import { assistantLayer } from "$lib/assistant/layer.svelte";
   import { tasks } from "$lib/stores/tasks.svelte";
   import { planData } from "$lib/plan/planData.svelte";
   import { startNotifications } from "$lib/stores/notify.svelte";
@@ -92,6 +93,8 @@
       startListeningSign(() => document.hasFocus());
       // PLAN-ASSISTANT 6: the assistant's own window shows the conversation and the plan run from here.
       shareWithAssistantWindow(() => ({ lines: voice.lines, run: runGlance(runner.run, runner.running) }));
+      // PLAN-ASSISTANT 6c: the assistant layer over the right side (its clock, dot, own window and the voice's asks).
+      assistantLayer.start();
       // T2: a reminder that comes is said once, by the main window only (other windows would say it again).
       inbox.onReminder((item) => {
         if (settings.value.readReminders !== false && voice.on) void voice.speak(`Reminder: ${item.title}`, false);
@@ -369,7 +372,8 @@
     const action = matchShortcut(event, platform.isMac);
     if (action) {
       event.preventDefault();
-      layout[action]();
+      if (action === "toggleAssistant") assistantLayer.toggle();
+      else layout[action]();
       return;
     }
     const mod = platform.isMac ? event.metaKey : event.ctrlKey;

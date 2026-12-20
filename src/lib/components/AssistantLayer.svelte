@@ -1,0 +1,368 @@
+<script lang="ts">
+  /**
+   * PLAN-ASSISTANT 6c (owner 2026-12-20): the assistant as a layer in the main window over the right side (plan and
+   * console), instead of a tab in the console. No extra window, no extra web process. Its size follows what goes on
+   * (rules in $lib/assistant/layer.ts): Full (the whole right side, glass with the plan faintly behind while the voice
+   * is quiet, solid while it talks or works), Docked (console size, bottom right), Mini (a corner card: orb and one
+   * line, a click grows it), Hidden. It never covers the place being typed in and never takes the keyboard; clicks on
+   * the glass go through to the plan or the console underneath (and shrink it). A size picked with its own buttons
+   * wins for the session; "Auto" gives the choice back.
+   */
+  import { fade } from "svelte/transition";
+  import Maximize2 from "@lucide/svelte/icons/maximize-2";
+  import PanelBottom from "@lucide/svelte/icons/panel-bottom";
+  import Minimize2 from "@lucide/svelte/icons/minimize-2";
+  import EyeOff from "@lucide/svelte/icons/eye-off";
+  import Wand from "@lucide/svelte/icons/wand-sparkles";
+  import ExternalLink from "@lucide/svelte/icons/external-link";
+  import MonitorUp from "@lucide/svelte/icons/monitor-up";
+  import { voice } from "$lib/stores/voice.svelte";
+  import { runner } from "$lib/stores/runner.svelte";
+  import { tasks } from "$lib/stores/tasks.svelte";
+  import { ui } from "$lib/stores/ui.svelte";
+  import { settings } from "$lib/stores/settings.svelte";
+  import { faceStateFor } from "$lib/assistant/faceEngine";
+  import { runGlance } from "$lib/assistant/window.svelte";
+  import { assistantLayer as layer } from "$lib/assistant/layer.svelte";
+  import type { LayerSize } from "$lib/assistant/layer";
+  import AssistantStage from "./AssistantStage.svelte";
+  import AssistantFace from "./AssistantFace.svelte";
+
+  /** The console's height in the work pane (0 = no console shown). */
+  let { consoleHeight }: { consoleHeight: number } = $props();
+
+  $effect(() => {
+    layer.consoleShown = consoleHeight > 0;
+  });
+  $effect(() => void tasks.show());
+
+  let mode = $derived(voice.assistantMode);
+  let face = $derived(faceStateFor(mode, runner.running));
+  let level = $derived(mode === "speaking" ? Math.min(1, voice.outLevel * 1.6) : 0);
+  /** The user's voice while it listens, and the moment it thinks: the head moves with them (6d). */
+  let heard = $derived(mode === "listening" ? Math.min(1, voice.level * 1.6) : 0);
+  let thinking = $derived(mode === "waiting");
+  let run = $derived(runGlance(runner.run, runner.running));
+
+  const WORDS: Record<string, string> = {
+    off: "Voice is off",
+    muted: "Muted",
+    setup: "Getting the voice ready…",
+    starting: "Starting…",
+    idle: 'Say "Hey Jagnar"',
+    listening: "Listening…",
+    waiting: "Thinking…",
+    speaking: "Speaking…",
+    working: "Looking into it…",
+  };
+  let status = $derived(
+    runner.running && mode !== "speaking" && mode !== "listening"
+      ? run?.current
+        ? `Plan run: ${run.current}`
+        : "A plan is running"
+      : (WORDS[mode] ?? mode),
+  );
+
+  let size = $derived(layer.size);
+  /** The voice is busy (listening, thinking, talking, working): the layer is solid then. */
+  let solid = $derived(!["idle", "off", "muted", "setup", "starting"].includes(mode));
+  let glass = $derived(size === "full" && !solid);
+  // Docked covers the console below its own bar (its tabs and buttons stay in reach).
+  let dockH = $derived(Math.max(160, (consoleHeight || 290) - 34));
+  let askScreen = $derived(size === "mini" && layer.monitors > 1 && settings.value.assistantOtherScreen === "");
+  let error = $state("");
+
+  function own(nextScreen = false): void {
+    error = "";
+    layer
+      .openOwn(nextScreen)
+      .catch((e) => (error = `Could not open the window: ${e instanceof Error ? e.message : String(e)}`));
+  }
+
+  function answerScreen(yes: boolean): void {
+    void settings.set("assistantOtherScreen", yes ? "yes" : "no");
+    if (yes) own(true);
+  }
+
+  /** A click on the solid stage itself (not on a panel or a button): the user wants the plan back. */
+  function backgroundDown(e: PointerEvent): void {
+    const t = e.target as HTMLElement;
+    if (t.closest("button, a, section, .credits, input")) return;
+    layer.worked("plan");
+  }
+
+  const PICKS: { size: LayerSize; label: string; icon: typeof Maximize2 }[] = [
+    { size: "full", label: "Full: the whole right side", icon: Maximize2 },
+    { size: "docked", label: "Docked: over the console", icon: PanelBottom },
+    { size: "mini", label: "Mini: a small corner card", icon: Minimize2 },
+    { size: "hidden", label: "Hide (the face icon in the title bar brings it back)", icon: EyeOff },
+  ];
+</script>
+
+{#if size !== "hidden"}
+  <div
+    class="layer {size}"
+    class:high={layer.spot === "high"}
+    class:glass
+    style:--dock-h="{dockH}px"
+    style:--console-h="{consoleHeight >= 9999 ? 0 : consoleHeight}px"
+    transition:fade={{ duration: 220 }}
+    role="complementary"
+    aria-label="Jagnar assistant"
+    onpointerdown={size === "full" && !glass ? backgroundDown : undefined}
+  >
+    {#if size === "mini"}
+      <div class="mini-card">
+        <button type="button" class="grow" title="Show the assistant bigger" onclick={() => layer.grow()}>
+          <span class="orb" aria-hidden="true"><AssistantFace state={face} {level} orbOnly /></span>
+          <span class="line">{status}</span>
+        </button>
+        {#if settings.value.assistantOtherScreen === "yes" && layer.monitors > 1}
+          <button type="button" class="icon" title="Move to the other screen" onclick={() => own(true)}>
+            <MonitorUp size={14} />
+          </button>
+        {/if}
+      </div>
+      {#if askScreen}
+        <div class="ask" transition:fade={{ duration: 160 }}>
+          <span>Move to the other screen?</span>
+          <button type="button" onclick={() => answerScreen(true)}>Yes</button>
+          <button type="button" onclick={() => answerScreen(false)}>No</button>
+        </div>
+      {/if}
+    {:else}
+      <AssistantStage
+        {face}
+        {level}
+        {heard}
+        {thinking}
+        dim={mode === "off" || mode === "muted"}
+        {status}
+        lines={voice.lines}
+        {run}
+        showTasks={size === "full"}
+        compact={size === "docked"}
+        {glass}
+      >
+        {#snippet empty()}
+          {#if mode === "off"}
+            <span>The voice is off.</span>
+            <button type="button" class="setup" onclick={() => ui.openSettings("voice")}>Set up the voice</button>
+          {:else}
+            <span>Say "Hey Jagnar" or click Jagnar at the top of the sidebar. What you both say rolls here.</span>
+          {/if}
+        {/snippet}
+      </AssistantStage>
+      <div class="tools">
+        {#each PICKS as p (p.size)}
+          <button
+            type="button"
+            class="icon"
+            class:on={size === p.size}
+            title={p.label}
+            aria-label={p.label}
+            onclick={() => layer.pick(p.size)}
+          >
+            <p.icon size={13} />
+          </button>
+        {/each}
+        {#if layer.handPick}
+          <button
+            type="button"
+            class="icon"
+            title="Auto: the size follows what goes on again"
+            aria-label="Auto size"
+            onclick={() => layer.pick(null)}
+          >
+            <Wand size={13} />
+          </button>
+        {/if}
+        <button
+          type="button"
+          class="text"
+          title="Open in its own window (full screen, any monitor)"
+          onclick={() => own()}
+        >
+          <ExternalLink size={13} /> Own window
+        </button>
+      </div>
+    {/if}
+    {#if error}<span class="error">{error}</span>{/if}
+  </div>
+{/if}
+
+<style>
+  /* Inside the work pane, over the plan and the console. Size changes slide (the same box grows or shrinks). */
+  .layer {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    z-index: 20;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #030608;
+    transition:
+      width 0.35s ease,
+      height 0.35s ease,
+      right 0.35s ease,
+      bottom 0.35s ease,
+      border-radius 0.35s ease;
+  }
+
+  /* Glass: the plan shows faintly behind, and clicks go through to it (only the panels and buttons take them). */
+  .layer.glass {
+    background: transparent;
+    pointer-events: none;
+  }
+
+  .layer.glass .tools,
+  .layer.glass .error {
+    pointer-events: auto;
+  }
+
+  .layer.docked {
+    width: min(560px, 60%);
+    height: min(var(--dock-h), 100%);
+    border-top-left-radius: 12px;
+    box-shadow: 0 0 24px rgba(0, 0, 0, 0.45);
+  }
+
+  .layer.mini {
+    right: 12px;
+    bottom: 12px;
+    width: 250px;
+    height: 54px;
+    border: 1px solid rgba(240, 170, 70, 0.35);
+    border-radius: 12px;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+    overflow: visible;
+  }
+
+  /* Away from the place used last: the plan's bottom right corner, just above the console (no toolbar there). */
+  .layer.mini.high {
+    bottom: calc(var(--console-h) + 12px);
+  }
+
+  .mini-card {
+    display: flex;
+    align-items: center;
+    height: 100%;
+  }
+
+  .grow {
+    display: flex;
+    flex: 1;
+    gap: 8px;
+    align-items: center;
+    min-width: 0;
+    height: 100%;
+    padding: 0 10px 0 6px;
+    border: 0;
+    background: none;
+    color: #d8e6ee;
+    font:
+      12px system-ui,
+      sans-serif;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .orb {
+    flex: none;
+    width: 42px;
+    height: 42px;
+  }
+
+  .line {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .ask {
+    position: absolute;
+    right: 0;
+    bottom: calc(100% + 6px);
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    padding: 6px 8px;
+    border: 1px solid rgba(240, 170, 70, 0.35);
+    border-radius: 8px;
+    background: #071016;
+    color: #d8e6ee;
+    font:
+      12px system-ui,
+      sans-serif;
+    white-space: nowrap;
+  }
+
+  .mini.high .ask {
+    top: calc(100% + 6px);
+    bottom: auto;
+  }
+
+  .tools {
+    position: absolute;
+    top: 6px;
+    right: 10px;
+    z-index: 2;
+    display: flex;
+    gap: 3px;
+    align-items: center;
+  }
+
+  button.icon,
+  button.text,
+  .ask button {
+    display: flex;
+    gap: 4px;
+    align-items: center;
+    padding: 3px 6px;
+    border: 1px solid rgba(240, 170, 70, 0.3);
+    border-radius: 6px;
+    background: rgba(7, 16, 22, 0.8);
+    color: #e9c58a;
+    font:
+      11px system-ui,
+      sans-serif;
+    cursor: pointer;
+  }
+
+  button.icon:hover,
+  button.text:hover,
+  .ask button:hover,
+  button.icon.on {
+    border-color: rgba(240, 170, 70, 0.85);
+  }
+
+  .mini-card button.icon {
+    margin-right: 8px;
+  }
+
+  .setup {
+    justify-self: center;
+    margin-top: 8px;
+    padding: 4px 10px;
+    border: 1px solid rgba(240, 170, 70, 0.4);
+    border-radius: 6px;
+    background: rgba(20, 30, 38, 0.7);
+    color: #e9c58a;
+    cursor: pointer;
+  }
+
+  .error {
+    position: absolute;
+    top: 34px;
+    right: 10px;
+    color: #f87171;
+    font-size: 11px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .layer {
+      transition: none;
+    }
+  }
+</style>

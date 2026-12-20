@@ -45,7 +45,7 @@ export interface Doc {
   path: string;
 }
 
-export type BottomView = "terminal" | "problems" | "references" | "debug" | "assistant";
+export type BottomView = "terminal" | "problems" | "references" | "debug";
 
 const clientKey = (projectId: string, server: ServerId) => `${projectId}::${server}`;
 /** Statuses are kept per machine (This PC is ""). */
@@ -85,17 +85,6 @@ class LspStore {
   switchedOn = $state(0);
   references = $state<{ title: string; places: Place[] } | null>(null);
   bottom = $state<BottomView>("terminal");
-  /** The assistant tab is open in the bottom panel (PLAN-ASSISTANT 5; closed until opened from the panel bar). */
-  assistantOpen = $state(false);
-  #startTabDone = false;
-  /** Once per window: the panel starts on the Assistant tab when the setting says so (on by default). */
-  applyStartTab(): void {
-    if (this.#startTabDone) return;
-    this.#startTabDone = true;
-    if (settings.value.assistantTabFirst === false) return;
-    this.assistantOpen = true;
-    this.bottom = "assistant";
-  }
   /** Applies a WorkspaceEdit in a project (set by lsp/actions.ts, which knows the editor). */
   editApplier: (projectId: string, edit: unknown) => Promise<boolean> = async () => false;
 

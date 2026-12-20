@@ -1,0 +1,61 @@
+/**
+ * PLAN-ASSISTANT 6c (owner 2026-12-20): the assistant is a layer in the main window over the right side (plan and
+ * console). Its size follows what is going on and what the user does:
+ * - Full: the whole right side (face, widgets, conversation) while the user is not working there;
+ * - Docked: console size, bottom right, while a plan run or a voice job goes on, or after the user clicked into the
+ *   plan (it sits over the console, which is not in use);
+ * - Mini: a small corner card when the user works in the console, or in plan and console together;
+ * - Hidden: switched off, hidden by hand, or while its own window is open.
+ * It never covers the place being typed in. A size picked by hand wins for the rest of the session.
+ */
+
+export type LayerSize = "full" | "docked" | "mini" | "hidden";
+export type WorkPlace = "plan" | "console";
+
+/** How long a click or key in the plan or the console counts as "working there". */
+export const RECENT_MS = 5 * 60_000;
+/** Plan and console both used within this time of each other: working in both together. */
+export const BOTH_MS = 90_000;
+
+export interface LayerInput {
+  /** The setting (Assistant: layer / off), or shown by hand this session. */
+  enabled: boolean;
+  /** The assistant's own window is open (the layer stays hidden then). */
+  ownWindowOpen: boolean;
+  /** A size picked by hand this session, or null. */
+  handPick: LayerSize | null;
+  /** The Mini was clicked to grow (until the user works in the plan or console again). */
+  grown: boolean;
+  /** A plan run or a voice job is going on. */
+  busy: boolean;
+  /** The console (terminal panel) is shown. */
+  consoleShown: boolean;
+  /** When the user last clicked or typed in the plan and in the console (ms; 0 = not yet). */
+  used: Record<WorkPlace, number>;
+  now: number;
+}
+
+const recent = (at: number, now: number) => at > 0 && now - at < RECENT_MS;
+
+export function layerSize(i: LayerInput): LayerSize {
+  if (!i.enabled || i.ownWindowOpen) return "hidden";
+  if (i.handPick) return i.handPick;
+  if (i.grown) return "full";
+  const plan = recent(i.used.plan, i.now),
+    cons = i.consoleShown && recent(i.used.console, i.now);
+  if (cons && (!plan || i.used.console >= i.used.plan || Math.abs(i.used.plan - i.used.console) < BOTH_MS))
+    return "mini";
+  // Docked sits over the console: with no console shown it would cover the plan being worked in.
+  if (plan) return i.consoleShown ? "docked" : "mini";
+  if (i.busy) return i.consoleShown ? "docked" : "mini";
+  return "full";
+}
+
+/**
+ * Where the Mini sits: "low" is the bottom right corner (over the console's corner), "high" the plan's bottom right
+ * corner just above the console (with no console: the bottom right corner). Always away from the place used last.
+ */
+export function miniSpot(i: Pick<LayerInput, "consoleShown" | "used">): "low" | "high" {
+  if (!i.consoleShown) return "high";
+  return i.used.console > i.used.plan ? "high" : "low";
+}

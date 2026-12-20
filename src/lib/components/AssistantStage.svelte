@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * The assistant's stage, shared by the panel's Assistant tab and the assistant's own window: one dark canvas the
+   * The assistant's stage, shared by the main window's assistant layer and the assistant's own window: one dark canvas the
    * whole width, Jagnar's face in the centre, a few widgets on the left (the plan run, reminders, tasks) and the
    * conversation on the right rolling up like the credits of a film (new lines come in at the bottom, old ones fade
    * out at the top; scrolling up reads them again).
@@ -23,6 +23,7 @@
     run,
     showTasks = true,
     compact = false,
+    glass = false,
     empty,
   }: {
     face: FaceState;
@@ -38,6 +39,8 @@
     showTasks?: boolean;
     /** The panel: smaller type and gaps. */
     compact?: boolean;
+    /** Glass (the main window's layer while the voice is quiet): see-through, clicks go through except on panels. */
+    glass?: boolean;
     /** Shown in the credits while nothing was said yet. */
     empty?: Snippet;
   } = $props();
@@ -76,7 +79,7 @@
   let day = $derived(new Date(now).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" }));
 </script>
 
-<div class="stage" class:compact class:busy>
+<div class="stage" class:compact class:busy class:glass>
   <div class="gap" aria-hidden="true"></div>
   {#if !compact}
     <header class="strip">
@@ -178,6 +181,21 @@
     font:
       13px/1.45 system-ui,
       sans-serif;
+  }
+
+  .stage.glass {
+    background:
+      radial-gradient(ellipse at 50% 45%, rgba(11, 24, 32, 0.55), rgba(3, 6, 8, 0.82) 72%),
+      repeating-linear-gradient(0deg, rgba(95, 212, 255, 0.04) 0 1px, transparent 1px 32px),
+      repeating-linear-gradient(90deg, rgba(95, 212, 255, 0.04) 0 1px, transparent 1px 32px);
+    backdrop-filter: blur(2px);
+    pointer-events: none;
+  }
+
+  .stage.glass section,
+  .stage.glass .credits,
+  .stage.glass :global(button) {
+    pointer-events: auto;
   }
 
   .stage.compact {

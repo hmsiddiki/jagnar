@@ -125,3 +125,14 @@ export function nextMonitorPlace(
   const fit = (off: number, size: number, room: number) => Math.max(0, Math.min(off, room - size));
   return { x: to.x + fit(win.x - from.x, win.w, to.w), y: to.y + fit(win.y - from.y, win.h, to.h) };
 }
+
+/** Moves a window (the assistant's own, from the main window) to the next monitor (6c: "Move to the other screen"). */
+export async function moveToNextScreen(w: WebviewWindow): Promise<void> {
+  const { availableMonitors, PhysicalPosition } = await import("@tauri-apps/api/window");
+  const [pos, size, list] = await Promise.all([w.outerPosition(), w.outerSize(), availableMonitors()]);
+  const to = nextMonitorPlace(
+    list.map((m) => ({ x: m.position.x, y: m.position.y, w: m.size.width, h: m.size.height })),
+    { x: pos.x, y: pos.y, w: size.width, h: size.height },
+  );
+  if (to) await w.setPosition(new PhysicalPosition(to.x, to.y));
+}

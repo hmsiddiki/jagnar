@@ -1,6 +1,6 @@
 /** Keyboard shortcuts for the window layout. "Mod" is Ctrl on Windows and Linux and Cmd on macOS. */
 export type LayoutAction =
-  "toggleSidebar" | "toggleAgent" | "toggleWork" | "toggleTerminal" | "toggleTerminalMaximized";
+  "toggleSidebar" | "toggleAgent" | "toggleWork" | "toggleTerminal" | "toggleTerminalMaximized" | "toggleAssistant";
 
 export interface Shortcut {
   action: LayoutAction;
@@ -16,6 +16,8 @@ export const SHORTCUTS: readonly Shortcut[] = [
   { action: "toggleTerminalMaximized", key: "j", mod: true, shift: true },
   { action: "toggleAgent", key: "a", mod: true, alt: true },
   { action: "toggleWork", key: "w", mod: true, alt: true },
+  // PLAN-ASSISTANT 6c: show or hide the assistant layer.
+  { action: "toggleAssistant", key: "y", mod: true, shift: true },
 ];
 
 export interface KeyLike {

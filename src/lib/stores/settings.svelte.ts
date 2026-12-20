@@ -88,8 +88,10 @@ export interface Settings {
   readInboxQuestions: boolean;
   /** T2: a reminder that comes is said aloud on This PC (needs the voice assistant on); on by default. */
   readReminders: boolean;
-  /** PLAN-ASSISTANT 5: the bottom panel opens on the Assistant tab when Jagnar starts; on by default. */
-  assistantTabFirst: boolean;
+  /** PLAN-ASSISTANT 6c: the assistant shows as a layer over the right side (on by default) or not at all. */
+  assistantLayer: boolean;
+  /** PLAN-ASSISTANT 6c: the answer to "Move to the other screen?" (asked once with 2+ monitors): "", "yes" or "no". */
+  assistantOtherScreen: "" | "yes" | "no";
   /** O1-S: this machine's answer to "Set up like another device?": "" not asked yet, "no", or "done". */
   setupOffer: "" | "no" | "done";
   /** Per project: job type -> model to start steps of that kind on. */
@@ -292,7 +294,8 @@ const DEFAULTS: Settings = {
   judge_learn_after: 3,
   readInboxQuestions: false,
   readReminders: true,
-  assistantTabFirst: true,
+  assistantLayer: true,
+  assistantOtherScreen: "",
   setupOffer: "",
   rules: {},
   masters: [],
@@ -461,7 +464,11 @@ export function parseSettings(json: string | null): Settings {
     s.judge_learn_after = Math.min(20, Math.max(2, Math.round(raw.judge_learn_after)));
   if (typeof raw.readInboxQuestions === "boolean") s.readInboxQuestions = raw.readInboxQuestions;
   if (typeof raw.readReminders === "boolean") s.readReminders = raw.readReminders;
-  if (typeof raw.assistantTabFirst === "boolean") s.assistantTabFirst = raw.assistantTabFirst;
+  // 6c: the old "panel opens on the Assistant tab" switched off means the assistant was not wanted in sight.
+  if (typeof raw.assistantLayer === "boolean") s.assistantLayer = raw.assistantLayer;
+  else if (raw.assistantTabFirst === false) s.assistantLayer = false;
+  if (raw.assistantOtherScreen === "yes" || raw.assistantOtherScreen === "no")
+    s.assistantOtherScreen = raw.assistantOtherScreen;
   if (raw.setupOffer === "no" || raw.setupOffer === "done") s.setupOffer = raw.setupOffer;
   if (typeof raw.monthlyBudgetUsd === "number" && Number.isFinite(raw.monthlyBudgetUsd))
     s.monthlyBudgetUsd = Math.min(100000, Math.max(0, raw.monthlyBudgetUsd));

@@ -1,0 +1,73 @@
+import { describe, expect, it } from "vitest";
+import { layerSize, miniSpot, RECENT_MS, type LayerInput } from "./layer";
+
+const NOW = 10_000_000;
+const base: LayerInput = {
+  enabled: true,
+  ownWindowOpen: false,
+  handPick: null,
+  grown: false,
+  busy: false,
+  consoleShown: true,
+  used: { plan: 0, console: 0 },
+  now: NOW,
+};
+const at = (over: Partial<LayerInput>): LayerInput => ({ ...base, ...over });
+
+describe("assistant layer size", () => {
+  it("is Full while nothing goes on and the user does not work on the right side", () => {
+    expect(layerSize(base)).toBe("full");
+  });
+
+  it("is hidden when switched off or while its own window is open, even with a hand pick", () => {
+    expect(layerSize(at({ enabled: false, handPick: "full" }))).toBe("hidden");
+    expect(layerSize(at({ ownWindowOpen: true, handPick: "full" }))).toBe("hidden");
+  });
+
+  it("docks over the console when a plan run or a voice job starts", () => {
+    expect(layerSize(at({ busy: true }))).toBe("docked");
+  });
+
+  it("docks at once when the user clicks into the plan (the console is free)", () => {
+    expect(layerSize(at({ used: { plan: NOW - 1000, console: 0 } }))).toBe("docked");
+  });
+
+  it("becomes Mini when the user works in the console, so the console is never covered", () => {
+    expect(layerSize(at({ used: { plan: 0, console: NOW - 1000 } }))).toBe("mini");
+    expect(layerSize(at({ busy: true, used: { plan: 0, console: NOW - 1000 } }))).toBe("mini");
+  });
+
+  it("becomes Mini when plan and console are used together", () => {
+    expect(layerSize(at({ used: { plan: NOW - 1000, console: NOW - 30_000 } }))).toBe("mini");
+  });
+
+  it("goes back to the plan's size when the console was used long before", () => {
+    expect(layerSize(at({ used: { plan: NOW - 1000, console: NOW - 200_000 } }))).toBe("docked");
+  });
+
+  it("never docks over the plan when the console is hidden", () => {
+    expect(layerSize(at({ consoleShown: false, used: { plan: NOW - 1000, console: 0 } }))).toBe("mini");
+    expect(layerSize(at({ consoleShown: false, busy: true }))).toBe("mini");
+  });
+
+  it("comes back to Full after a while without work and nothing going on", () => {
+    expect(layerSize(at({ used: { plan: NOW - RECENT_MS - 1, console: NOW - RECENT_MS - 1 } }))).toBe("full");
+  });
+
+  it("keeps a size picked by hand, whatever the user does", () => {
+    expect(layerSize(at({ handPick: "full", busy: true, used: { plan: NOW, console: NOW } }))).toBe("full");
+    expect(layerSize(at({ handPick: "hidden" }))).toBe("hidden");
+  });
+
+  it("grows to Full when the Mini is clicked", () => {
+    expect(layerSize(at({ grown: true, used: { plan: 0, console: NOW - 1000 } }))).toBe("full");
+  });
+});
+
+describe("mini spot", () => {
+  it("sits away from the place used last", () => {
+    expect(miniSpot({ consoleShown: true, used: { plan: 5, console: 9 } })).toBe("high");
+    expect(miniSpot({ consoleShown: true, used: { plan: 9, console: 5 } })).toBe("low");
+    expect(miniSpot({ consoleShown: false, used: { plan: 9, console: 5 } })).toBe("high");
+  });
+});

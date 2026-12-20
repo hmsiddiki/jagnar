@@ -30,8 +30,8 @@
   import { dap } from "$lib/stores/dap.svelte";
   import CircleAlert from "@lucide/svelte/icons/circle-alert";
   import ListTree from "@lucide/svelte/icons/list-tree";
-  import ScanFace from "@lucide/svelte/icons/scan-face";
-  import AssistantTab from "./AssistantTab.svelte";
+  import AssistantLayer from "./AssistantLayer.svelte";
+  import { assistantLayer } from "$lib/assistant/layer.svelte";
   import { lsp } from "$lib/stores/lsp.svelte";
   import { layout } from "$lib/layout/layout.svelte";
   import { platform } from "$lib/platform.svelte";
@@ -61,7 +61,6 @@
   let activeTerm = $derived(terminals.active(project?.id ?? null));
   let problemCount = $derived(lsp.counts(project?.id ?? null));
   let bottom = $derived(lsp.bottom);
-  lsp.applyStartTab();
 
   const fixed: { id: WorkView; label: string; icon: typeof Globe }[] = [
     { id: "preview", label: "Preview", icon: Globe },
@@ -97,7 +96,11 @@
 
 <section class="work-pane" aria-label="Work">
   {#if !maximized}
-    <div class="top">
+    <div
+      class="top"
+      onpointerdowncapture={() => assistantLayer.worked("plan")}
+      onkeydowncapture={() => assistantLayer.worked("plan")}
+    >
       <div class="main">
         <div class="tabs" role="tablist">
           <IconButton
@@ -226,7 +229,13 @@
         onresize={(size) => layout.setTerminalHeight(size)}
       />
     {/if}
-    <div class="terminal" class:maximized style:height={maximized ? undefined : `${layout.state.terminalHeight}px`}>
+    <div
+      class="terminal"
+      class:maximized
+      style:height={maximized ? undefined : `${layout.state.terminalHeight}px`}
+      onpointerdowncapture={() => assistantLayer.worked("console")}
+      onkeydowncapture={() => assistantLayer.worked("console")}
+    >
       <div class="terminal-bar">
         <div class="terminal-tabs">
           <div class="terminal-tab" class:active={bottom === "problems"}>
@@ -262,22 +271,6 @@
               </button>
             </div>
           {/if}
-          {#if lsp.assistantOpen}
-            <div class="terminal-tab" class:active={bottom === "assistant"}>
-              <button type="button" onclick={() => (lsp.bottom = "assistant")}>
-                <ScanFace size={13} />
-                <span>Assistant</span>
-              </button>
-              <button
-                type="button"
-                class="close"
-                aria-label="Close the assistant"
-                onclick={() => ((lsp.assistantOpen = false), bottom === "assistant" && (lsp.bottom = "terminal"))}
-              >
-                <X size={11} />
-              </button>
-            </div>
-          {/if}
           {#each termTabs as t (t.key)}
             <div class="terminal-tab" class:active={bottom === "terminal" && t.key === activeTerm}>
               <button
@@ -303,12 +296,6 @@
               {#each terminals.shells as s (s.id)}<option value={s.id}>{s.label}</option>{/each}
             </select>
           {/if}
-          <IconButton
-            label="Show the assistant"
-            onclick={() => ((lsp.assistantOpen = true), (lsp.bottom = "assistant"))}
-          >
-            <ScanFace size={14} />
-          </IconButton>
           <IconButton
             label="New terminal"
             disabled={!project}
@@ -340,9 +327,7 @@
             onexit={() => (t.ended = true)}
           />
         {/each}
-        {#if bottom === "assistant" && lsp.assistantOpen}
-          <AssistantTab />
-        {:else if bottom === "debug"}
+        {#if bottom === "debug"}
           <DebugConsole />
         {:else if bottom === "problems" || bottom === "references"}
           <ProblemsPanel projectId={project?.id ?? null} view={bottom} />
@@ -362,6 +347,7 @@
       </div>
     </div>
   {/if}
+  <AssistantLayer consoleHeight={layout.state.terminalVisible ? (maximized ? 9999 : layout.state.terminalHeight) : 0} />
   {#if tabDrag.key}
     <div class="drag-ghost" style:left="{tabDrag.x + 14}px" style:top="{tabDrag.y + 10}px">{tabDrag.label}</div>
   {/if}
@@ -369,6 +355,7 @@
 
 <style>
   .work-pane {
+    position: relative;
     height: 100%;
     display: flex;
     flex-direction: column;

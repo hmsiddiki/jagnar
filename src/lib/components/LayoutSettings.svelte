@@ -68,12 +68,14 @@
   </label>
 </div>
 <label class="first">
-  <input
-    type="checkbox"
-    checked={settings.value.assistantTabFirst !== false}
-    onchange={(e) => void settings.set("assistantTabFirst", e.currentTarget.checked)}
-  />
-  Open the bottom panel on the Assistant tab when Jagnar starts
+  Assistant
+  <select
+    value={settings.value.assistantLayer === false ? "off" : "layer"}
+    onchange={(e) => void settings.set("assistantLayer", e.currentTarget.value !== "off")}
+  >
+    <option value="layer">Layer over the plan and console</option>
+    <option value="off">Off (the face icon in the title bar still shows it)</option>
+  </select>
 </label>
 <form class="save" onsubmit={save}>
   <input placeholder="Save the current layout as…" bind:value={newName} />

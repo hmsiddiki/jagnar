@@ -12,6 +12,8 @@
   import Square from "@lucide/svelte/icons/square";
   import Copy from "@lucide/svelte/icons/copy";
   import X from "@lucide/svelte/icons/x";
+  import ScanFace from "@lucide/svelte/icons/scan-face";
+  import { assistantLayer } from "$lib/assistant/layer.svelte";
   import IconButton from "./IconButton.svelte";
   import LayoutMenu from "./LayoutMenu.svelte";
   import { layout } from "$lib/layout/layout.svelte";
@@ -72,6 +74,23 @@
 
   <div class="right" data-tauri-drag-region>
     <LayoutMenu />
+    <!-- PLAN-ASSISTANT 6c: the assistant layer's toggle; a dot when something happened while it was hidden. -->
+    <span class="assistant-toggle">
+      <IconButton
+        label={assistantLayer.ownOpen
+          ? "The assistant is in its own window: bring it forward"
+          : assistantLayer.size === "hidden"
+            ? "Show the assistant"
+            : "Hide the assistant"}
+        shortcut={key("toggleAssistant")}
+        active={assistantLayer.size !== "hidden" || assistantLayer.ownOpen}
+        onclick={() => assistantLayer.toggle()}
+      >
+        <ScanFace size={15} />
+      </IconButton>
+      {#if assistantLayer.dot}<span class="dot" aria-label="Something happened"></span>{/if}
+      {#if assistantLayer.ownOpen}<span class="out" aria-hidden="true"></span>{/if}
+    </span>
     <span class="divider"></span>
     <IconButton
       label="Sidebar"
@@ -130,6 +149,35 @@
 </header>
 
 <style>
+  .assistant-toggle {
+    position: relative;
+    display: inline-flex;
+  }
+
+  .assistant-toggle .dot {
+    position: absolute;
+    top: 3px;
+    right: 3px;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #f0a840;
+    pointer-events: none;
+  }
+
+  /* Out in its own window: a small arrow-like mark under the icon. */
+  .assistant-toggle .out {
+    position: absolute;
+    bottom: 2px;
+    left: 50%;
+    width: 10px;
+    height: 2px;
+    margin-left: -5px;
+    border-radius: 1px;
+    background: #f0a840;
+    pointer-events: none;
+  }
+
   .test-build {
     margin-left: 8px;
     padding: 1px 7px;
