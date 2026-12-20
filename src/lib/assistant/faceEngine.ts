@@ -10,6 +10,8 @@
  * one frame on a 2D canvas. The canvas stays transparent outside the face, so the face can float over anything.
  */
 
+import { HeadPose, headPoint } from "./headPose";
+
 export type FaceState = "idle" | "talk" | "listen" | "task" | "finish";
 export type FaceForm = "face" | "core" | "orb" | "point" | "bang";
 export type FaceMotion = "breath" | "zoom";
@@ -96,6 +98,13 @@ export class FaceEngine {
    * out bursts, and a finished task squeezes to a point and bangs back into the orb.
    */
   orbOnly = false;
+  /** The head's small turns and nods with the conversation (PLAN-ASSISTANT 6d). */
+  pose = new HeadPose();
+  /** It is thinking about an answer (the head glances up and aside). */
+  thinking = false;
+  /** How fine the grid the turned head is drawn through is (cells per side). */
+  warpCells = 14;
+  private layer: HTMLCanvasElement | null = null;
   /** How much brighter the eyes are drawn (small faces need a touch more to read). */
   eyeBoost = 1;
   /** The orb's turn so far, and how lively it is now (smoothed: 0 calm while idle, 1 otherwise). */
@@ -317,7 +326,7 @@ export class FaceEngine {
   }
 
   /** Moves everything on to time `t` (seconds) with the voice `voice` (0..1, used while talking). */
-  step(t: number, voice = 0): void {
+  step(t: number, voice = 0, heard = 0): void {
     const dt = Math.max(0, Math.min(0.05, t - this.lastT));
     this.lastT = t;
     this.now = t;
@@ -325,6 +334,12 @@ export class FaceEngine {
       this.show(this.wanted === "task" ? "task" : this.wanted);
     const since = t - this.phaseAt;
     this.voice = this.shown === "talk" ? Math.max(0, Math.min(1, voice)) : 0;
+    this.pose.step(t, dt, {
+      state: this.shown,
+      voice: this.voice,
+      heard: this.shown === "listen" ? Math.max(0, Math.min(1, heard)) : 0,
+      thinking: this.thinking,
+    });
     const k = Math.min(1, dt * 2.5);
     this.moveS += ((this.shown === "talk" ? 1 : 0) - this.moveS) * k; // only talking moves the body
     this.nearS += ((this.shown === "listen" ? 1.07 : 1) - this.nearS) * Math.min(1, dt * 2); // listening comes closer
@@ -439,7 +454,9 @@ export class FaceEngine {
       }
       g.stroke();
     }
-    if (this.picA > 0) this.drawPicture(g, img, cx, cy, S);
+    if (this.picA > 0) {
+      if (!this.pose.moving || !this.drawTurned(g, img, cx, cy, S)) this.drawPicture(g, img, cx, cy, S);
+    }
     const digitsA = 1 - this.picA;
     if (digitsA <= 0.01) return;
     g.textAlign = "center";
@@ -469,6 +486,116 @@ export class FaceEngine {
       g.fillStyle = `rgba(${r},${gg},${b},${(Math.min(1, a) * digitsA).toFixed(2)})`;
       g.fillText(String(p.bit), x, y);
     }
+  }
+
+  /**
+   * The face with the head turned: the whole face (picture, jaw, rain, eyes) is painted on a hidden layer the size of
+   * the canvas, then copied through a grid of triangles whose corners sit where `headPoint` puts them. False when no
+   * layer can be made (no page), so the caller draws the face the plain way.
+   */
+  private drawTurned(
+    g: CanvasRenderingContext2D,
+    img: CanvasImageSource & { width: number },
+    cx: number,
+    cy: number,
+    S: number,
+  ): boolean {
+    const out = g.canvas as HTMLCanvasElement | undefined;
+    const doc = out?.ownerDocument;
+    if (!out || !doc) return false;
+    if (!this.layer) this.layer = doc.createElement("canvas");
+    const L = this.layer;
+    if (L.width !== out.width || L.height !== out.height) {
+      L.width = out.width;
+      L.height = out.height;
+    }
+    const lg = L.getContext("2d");
+    if (!lg) return false;
+    const m = g.getTransform();
+    const dpr = m.a || 1;
+    lg.setTransform(1, 0, 0, 1, 0, 0);
+    lg.clearRect(0, 0, L.width, L.height);
+    lg.setTransform(dpr, 0, 0, dpr, 0, 0);
+    lg.imageSmoothingQuality = "high";
+    this.drawPicture(lg, img, cx, cy, S);
+
+    const size = S * D0,
+      { yaw, pitch, roll } = this.pose,
+      n = this.warpCells,
+      lo = -0.56,
+      step = 1.12 / n;
+    // the grid's corners: where they are on the layer (pixels) and where they go on the canvas
+    const src: number[] = [],
+      dst: number[] = [];
+    for (let j = 0; j <= n; j++)
+      for (let i = 0; i <= n; i++) {
+        const u = lo + i * step,
+          v = lo + j * step;
+        const [x, y] = headPoint(u, v, yaw, pitch, roll);
+        src.push((cx + u * size) * dpr, (cy + v * size) * dpr);
+        dst.push(cx + x * size, cy + y * size);
+      }
+    const at = (i: number, j: number) => (j * (n + 1) + i) * 2;
+    for (let j = 0; j < n; j++)
+      for (let i = 0; i < n; i++) {
+        const a = at(i, j),
+          b = at(i + 1, j),
+          c = at(i, j + 1),
+          d = at(i + 1, j + 1);
+        this.tri(g, L, src, dst, a, b, c);
+        this.tri(g, L, src, dst, b, d, c);
+      }
+    return true;
+  }
+
+  /** Copies one triangle of the layer onto the canvas (an affine map, clipped a hair wider so no seams show). */
+  private tri(
+    g: CanvasRenderingContext2D,
+    L: HTMLCanvasElement,
+    s: number[],
+    d: number[],
+    p: number,
+    q: number,
+    r: number,
+  ): void {
+    const sx0 = s[p],
+      sy0 = s[p + 1],
+      sx1 = s[q],
+      sy1 = s[q + 1],
+      sx2 = s[r],
+      sy2 = s[r + 1];
+    const dx0 = d[p],
+      dy0 = d[p + 1],
+      dx1 = d[q],
+      dy1 = d[q + 1],
+      dx2 = d[r],
+      dy2 = d[r + 1];
+    const den = (sx1 - sx0) * (sy2 - sy0) - (sx2 - sx0) * (sy1 - sy0);
+    if (!den) return;
+    const a = ((dx1 - dx0) * (sy2 - sy0) - (dx2 - dx0) * (sy1 - sy0)) / den,
+      b = ((dy1 - dy0) * (sy2 - sy0) - (dy2 - dy0) * (sy1 - sy0)) / den,
+      c = ((dx2 - dx0) * (sx1 - sx0) - (dx1 - dx0) * (sx2 - sx0)) / den,
+      dd = ((dy2 - dy0) * (sx1 - sx0) - (dy1 - dy0) * (sx2 - sx0)) / den;
+    const e = dx0 - a * sx0 - c * sy0,
+      f = dy0 - b * sx0 - dd * sy0;
+    const mx = (dx0 + dx1 + dx2) / 3,
+      my = (dy0 + dy1 + dy2) / 3;
+    const grow = (x: number, y: number): [number, number] => {
+      const vx = x - mx,
+        vy = y - my,
+        l = Math.hypot(vx, vy) || 1;
+      return [x + (vx / l) * 0.6, y + (vy / l) * 0.6];
+    };
+    g.save();
+    g.beginPath();
+    g.moveTo(...grow(dx0, dy0));
+    g.lineTo(...grow(dx1, dy1));
+    g.lineTo(...grow(dx2, dy2));
+    g.closePath();
+    g.clip();
+    g.transform(a, b, c, dd, e, f);
+    g.drawImage(L, 0, 0);
+    g.restore();
   }
 
   private drawPicture(

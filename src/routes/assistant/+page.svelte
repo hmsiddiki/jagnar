@@ -24,6 +24,9 @@
   let mode = $derived(voice.assistantMode);
   let face = $derived(faceStateFor(mode, !!run?.running));
   let level = $derived(mode === "speaking" ? Math.min(1, voice.outLevel * 1.6) : 0);
+  /** The user's voice while it listens, and the moment it thinks: the head moves with them (6d). */
+  let heard = $derived(mode === "listening" ? Math.min(1, voice.level * 1.6) : 0);
+  let thinking = $derived(mode === "waiting");
 
   const WORDS: Record<string, string> = {
     off: "Voice is off",
@@ -92,7 +95,7 @@
     </button>
   </div>
 
-  <AssistantStage {face} {level} dim={mode === "off" || mode === "muted"} {status} {lines} {run}>
+  <AssistantStage {face} {level} {heard} {thinking} dim={mode === "off" || mode === "muted"} {status} {lines} {run}>
     {#snippet empty()}<span>Say "Hey Jagnar". What you both say rolls here.</span>{/snippet}
   </AssistantStage>
 </div>

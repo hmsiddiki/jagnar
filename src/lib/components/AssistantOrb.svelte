@@ -56,6 +56,9 @@
   let face = $derived(faceStateFor(mode, runner.running));
   /** Its own voice while it speaks (the jaw and the eyes follow it). */
   let level = $derived(mode === "speaking" ? Math.min(1, voice.outLevel * 1.6) : 0);
+  /** The user's voice while it listens, and the moment it thinks: the head moves with them (6d). */
+  let heard = $derived(mode === "listening" ? Math.min(1, voice.level * 1.6) : 0);
+  let thinking = $derived(mode === "waiting");
 
   const WORDS: Record<string, string> = {
     off: "Voice is off: click to set it up",
@@ -110,7 +113,7 @@
 >
   <span class="slot" aria-hidden="true">
     <span class="face-float" data-state={mode} use:spill>
-      <AssistantFace state={face} {level} small />
+      <AssistantFace state={face} {level} {heard} {thinking} small />
     </span>
   </span>
   {#if !collapsed}

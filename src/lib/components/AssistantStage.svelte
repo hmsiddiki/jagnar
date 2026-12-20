@@ -15,6 +15,8 @@
   let {
     face,
     level = 0,
+    heard = 0,
+    thinking = false,
     dim = false,
     status,
     lines,
@@ -25,6 +27,9 @@
   }: {
     face: FaceState;
     level?: number;
+    /** The user's voice while it listens, and whether it is thinking: the head moves with them. */
+    heard?: number;
+    thinking?: boolean;
     dim?: boolean;
     status: string;
     lines: TalkLine[];
@@ -129,7 +134,7 @@
           <circle class="dot-c" cx="50" cy="99" r="0.7" />
         </g>
       </svg>
-      <AssistantFace state={face} {level} />
+      <AssistantFace state={face} {level} {heard} {thinking} />
     </div>
     {#if !compact}<div class="status">{status}</div>{/if}
   </main>

@@ -4,7 +4,8 @@
    * assistant is doing (idle, talk, listen, task); leaving a task plays the finish (squeeze, bang, back to the face) by
    * itself. `level` is its own voice while talking (0..1). `orbOnly` shows only the orb of digits, never the picture
    * (small places, where a jaguar is too small to read). `small` tunes the full face for a small tile: fewer,
-   * bigger digits and slightly brighter eyes. The drawing stops while the window or the face is hidden,
+   * bigger digits and slightly brighter eyes. The head turns and nods a little with the conversation (6d): `heard` is
+   * the user's voice while it listens, `thinking` the moment before it answers. The drawing stops while the window or the face is hidden,
    * and only still frames are drawn when the system asks for reduced motion.
    */
   import { onMount } from "svelte";
@@ -16,7 +17,19 @@
     motion = "breath",
     orbOnly = false,
     small = false,
-  }: { state?: FaceState; level?: number; motion?: FaceMotion; orbOnly?: boolean; small?: boolean } = $props();
+    heard = 0,
+    thinking = false,
+  }: {
+    state?: FaceState;
+    level?: number;
+    motion?: FaceMotion;
+    orbOnly?: boolean;
+    small?: boolean;
+    /** The user's voice while it listens (0..1): the head nods when they pause. */
+    heard?: number;
+    /** Thinking about an answer: the head glances up and aside. */
+    thinking?: boolean;
+  } = $props();
 
   const engine = new FaceEngine();
   let canvas: HTMLCanvasElement;
@@ -42,7 +55,11 @@
     engine.orbOnly = orbOnly;
   });
   $effect(() => {
+    engine.thinking = thinking;
+  });
+  $effect(() => {
     engine.eyeBoost = small ? 1.3 : 1;
+    engine.warpCells = small ? 9 : 14;
   });
 
   /** The picture's pixels at 200 x 200, slightly blurred so its own small digits melt into the light. */
@@ -95,7 +112,7 @@
   function loop(ms: number): void {
     frameId = 0;
     if (!running()) return;
-    engine.step((ms - t0) / 1000, level);
+    engine.step((ms - t0) / 1000, level, heard);
     paint();
     frameId = requestAnimationFrame(loop);
   }
@@ -108,8 +125,10 @@
   onMount(() => {
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
     still = reduce.matches;
+    engine.pose.amount = still ? 0 : small ? 0.6 : 1;
     const onReduce = () => {
       still = reduce.matches;
+      engine.pose.amount = still ? 0 : small ? 0.6 : 1;
       if (still) paintStill();
       else wake();
     };
