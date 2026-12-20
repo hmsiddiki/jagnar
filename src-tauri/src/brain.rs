@@ -26,6 +26,20 @@ pub struct Candidate {
     /// takes longer than a voice turn may wait). Not set: the model's own default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub think: Option<bool>,
+    /// Thinking on, cut off after this many tokens (the voice's Nemotron: right answers within a voice turn's wait).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub think_budget: Option<u32>,
+}
+
+impl Candidate {
+    /// How long this model may think before it answers.
+    pub fn thinking(&self) -> crate::llm::Think {
+        match (self.think, self.think_budget) {
+            (Some(false), _) => crate::llm::Think::Off,
+            (_, Some(n)) if n > 0 => crate::llm::Think::Budget(n),
+            _ => crate::llm::Think::Default,
+        }
+    }
 }
 
 /// Everything the agent needs to reach models: the providers (with keys, filled in by the app) and the models in the
@@ -259,7 +273,7 @@ pub fn decide(setup: &Setup, system: &str, prompt: &str) -> Result<(String, Stri
             &serde_json::json!([]),
             &[],
             &mut |_| {},
-            c.think,
+            c.thinking(),
         ) {
             Ok(r) if !r.text.trim().is_empty() => return Ok((c.id.clone(), r.text)),
             Ok(_) => problems.push(format!("{}: an empty answer", c.id)),
@@ -388,6 +402,7 @@ mod tests {
             free: true,
             context: 0,
             think: None,
+            think_budget: None,
         };
         Setup {
             endpoints: vec![
@@ -469,6 +484,7 @@ mod tests {
             free: true,
             context: 0,
             think: None,
+            think_budget: None,
         });
         assert!(s.check().is_err());
         assert!(Setup::default().check().is_err());
@@ -488,15 +504,21 @@ mod tests {
             r#"{"endpoints":[],"models":[{"id":"nvidia/nvidia/x","free":true,"think":false},{"id":"a/b"}]}"#,
         )
         .unwrap();
-        assert_eq!(s.models[0].think, Some(false));
-        assert_eq!(s.models[1].think, None);
+        assert_eq!(s.models[0].thinking(), crate::llm::Think::Off);
+        assert_eq!(s.models[1].thinking(), crate::llm::Think::Default);
         assert!(
             !serde_json::to_string(&s.models[1])
                 .unwrap()
                 .contains("think")
         );
+        let capped: Candidate =
+            serde_json::from_str(r#"{"id":"nvidia/x","thinkBudget":1024}"#).unwrap();
+        assert_eq!(capped.thinking(), crate::llm::Think::Budget(1024));
         let mut body = serde_json::json!({"model": "x"});
-        crate::llm::no_thinking(&mut body);
+        crate::llm::thinking_fields(&mut body, crate::llm::Think::Off);
         assert_eq!(body["chat_template_kwargs"]["enable_thinking"], false);
+        crate::llm::thinking_fields(&mut body, crate::llm::Think::Budget(1024));
+        assert_eq!(body["chat_template_kwargs"]["enable_thinking"], true);
+        assert_eq!(body["reasoning_budget"], 1024);
     }
 }

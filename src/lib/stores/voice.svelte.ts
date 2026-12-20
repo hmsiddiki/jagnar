@@ -337,6 +337,9 @@ export type Talker = "nemotron" | "local" | "free" | "claude";
 
 /** Nemotron free (NVIDIA's API, the user's own key) when no other NVIDIA model was picked. */
 export const NEMOTRON_FREE = "nvidia/nemotron-3.5-lightning-30b-a3b";
+/** How many tokens Nemotron free may think before a voice answer (right answers within the voice's wait). */
+export const NEMOTRON_THINK_BUDGET = 256;
+
 /** Nemotron 4B on this computer (Ollama). */
 export const NEMOTRON_LOCAL = "nemotron-mini:4b";
 /** Free memory needed before Nemotron 4B on this computer is offered. */
@@ -369,8 +372,9 @@ export function nemotronSetup(model: string) {
   const id = model.trim() || NEMOTRON_FREE;
   return {
     endpoints: [{ id: "nvidia", kind: "openai", url: "https://integrate.api.nvidia.com/v1" }],
-    // Thinking off: Nemotron thinks first by default, longer than a voice turn may wait (it fell back every turn).
-    models: [{ id: `nvidia/${id}`, local: false, free: true, think: false }],
+    // Thinking capped at 256 tokens (measured on Windows 2026-12-21, a two-step time question, 3 tries each): off was
+    // wrong 3 of 3 in 0.5-0.8 s; uncapped was right but took 2.9-13 s; capped at 256 was right 3 of 3 in 2.4-3.2 s.
+    models: [{ id: `nvidia/${id}`, local: false, free: true, thinkBudget: NEMOTRON_THINK_BUDGET }],
   };
 }
 

@@ -79,7 +79,7 @@ describe("the chosen talker answers", () => {
     // core_decide is This PC core's command: the window itself has none ("Command core_decide not found").
     expect(invoke.mock.calls.some((c) => c[0] === "core_decide")).toBe(false);
     const decide = callThisPc.mock.calls.find((c) => c[0] === "core_decide");
-    expect(JSON.parse(decide![1].setup).models[0].id).toBe(`nvidia/${NEMOTRON_FREE}`);
+    expect(JSON.parse(decide![1].setup).models[0]).toMatchObject({ id: `nvidia/${NEMOTRON_FREE}`, thinkBudget: 256 });
     expect(callThisPc.mock.calls.some((c) => c[0] === "voice_answer")).toBe(false);
   });
 

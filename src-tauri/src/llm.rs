@@ -562,16 +562,42 @@ pub fn chat(
     known_tools: &[&str],
     on_text: &mut dyn FnMut(&str),
 ) -> Result<Reply, Failure> {
-    chat_think(ep, model, messages, tools, known_tools, on_text, None)
+    chat_think(
+        ep,
+        model,
+        messages,
+        tools,
+        known_tools,
+        on_text,
+        Think::Default,
+    )
 }
 
-/// The request field that turns a model's thinking off (NVIDIA's Nemotron think first by default, often longer than
-/// a voice turn may wait); servers that refuse the field are asked again without it.
-pub fn no_thinking(body: &mut Value) {
-    body["chat_template_kwargs"] = json!({ "enable_thinking": false });
+/// How long a model may think before it answers (OpenAI-style providers; NVIDIA's Nemotron think by default).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Think {
+    /// The model's own default.
+    Default,
+    /// No thinking: fastest, but wrong on questions that need a step of reasoning (measured on Nemotron 3.5 Lightning).
+    Off,
+    /// Thinking on, cut off after this many tokens (NVIDIA's `reasoning_budget`), so a voice turn stays quick.
+    Budget(u32),
 }
 
-/// `chat`, with `think: Some(false)` asking the model not to think before answering (OpenAI-style providers).
+/// The request fields for `think`; servers that refuse them are asked again without them.
+pub fn thinking_fields(body: &mut Value, think: Think) {
+    match think {
+        Think::Default => {}
+        Think::Off => body["chat_template_kwargs"] = json!({ "enable_thinking": false }),
+        Think::Budget(n) => {
+            body["chat_template_kwargs"] =
+                json!({ "enable_thinking": true, "reasoning_budget": n });
+            body["reasoning_budget"] = json!(n);
+        }
+    }
+}
+
+/// `chat`, with `think` saying how long the model may think before answering (OpenAI-style providers).
 pub fn chat_think(
     ep: &Endpoint,
     model: &str,
@@ -579,7 +605,7 @@ pub fn chat_think(
     tools: &Value,
     known_tools: &[&str],
     on_text: &mut dyn FnMut(&str),
-    think: Option<bool>,
+    think: Think,
 ) -> Result<Reply, Failure> {
     // Small local models can be slow, especially the first time they load.
     let timeout = Duration::from_secs(if ep.is_local() { 600 } else { 240 });
@@ -639,9 +665,9 @@ pub fn chat_think(
                 body["usage"] = json!({ "include": true });
             }
             let body = without_empty_tools(body);
-            let v = if think == Some(false) {
+            let v = if think != Think::Default {
                 let mut quick = body.clone();
-                no_thinking(&mut quick);
+                thinking_fields(&mut quick, think);
                 match streamed(ep, "/chat/completions", &quick, timeout, on_text) {
                     Err(f) if f.reason.starts_with("400") || f.reason.starts_with("422") => {
                         streamed(ep, "/chat/completions", &body, timeout, on_text)?
