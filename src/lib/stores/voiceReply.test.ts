@@ -230,3 +230,37 @@ describe("reading a chat reply aloud", () => {
     expect(VOICE_SYSTEM).toContain("never say it was cut off or that you cannot read it");
   });
 });
+
+// Windows 2026-12-21 05:44: Nemotron's thinking came in the answer text before its JSON, quoting the voice's own
+// rules ({"do":"end"} among them); the first "{" was in the thinking, so the whole text was spoken, ending in the raw
+// JSON ("tone warm" was heard). Only the reply's "say" is spoken.
+describe("thinking written before the reply", () => {
+  const thought = `"Goodbye" → {"do":"end"}, may carry a tone too." Not a goodbye.
+"If they are done talking or ask you to stop listening... {"do":"end"}": Not the case.
+"With nothing "not said yet", go on / continue / tell me more / yes after your offer to say more is a new answer..." Not applicable.
+
+- I'll output the JSON.
+`;
+
+  it("speaks only the last reply's say", () => {
+    const raw = `${thought}{"do":"answer","tone":"warm","say":"Fair enough! I'll leave the campaign paused then."}`;
+    expect(parseReply(raw)).toEqual({
+      do: "answer",
+      tone: "warm",
+      say: "Fair enough! I'll leave the campaign paused then.",
+    });
+  });
+
+  it("a reply inside a think block or a code fence is found too", () => {
+    expect(parseReply('<think>maybe {"do":"end"}</think>\n```json\n{"do":"answer","say":"Hi."}\n```')).toEqual({
+      do: "answer",
+      say: "Hi.",
+    });
+  });
+
+  it("thinking with no reply at all is never spoken as it is", () => {
+    const r = parseReply(`${thought}{"do":"answer","tone":"warm","say":"Fair enough! I'll leave`);
+    expect(r.do).toBe("answer");
+    expect((r as { say: string }).say).toBe("Fair enough! I'll leave");
+  });
+});

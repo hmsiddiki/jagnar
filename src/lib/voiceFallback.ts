@@ -1,7 +1,7 @@
 // PLAN-VOICE-HANDS 9, when the model that talks fails (a 429, no network, a revoked key, too slow): the next one in a
 // fixed order answers, Nemotron free -> the free models (OpenRouter free and the others in Settings, Models) -> the
-// small model on this computer -> the paid agent. The switch is said once, not on every turn, and a failed one is
-// skipped for a while instead of being waited for on every turn.
+// small model on this computer -> the paid agent. The switch is said once, not on every turn. A slow or limited one is
+// asked again on the next turn; only one that cannot answer (a refused key) is skipped for a while.
 
 import type { Talker } from "$lib/stores/voice.svelte";
 
@@ -43,6 +43,20 @@ export function failWords(err: string): string {
   return "it cannot be reached";
 }
 
+/** Whether a failure means the talker cannot answer at all here (a refused or missing key, not set up), so asking it
+ *  again on the next turn is pointless; a slow, limited or unreachable one is asked again on the next turn. */
+export function cannotAnswer(err: string): boolean {
+  const w = failWords(err);
+  return w === "its key was refused" || w === "it has no key here" || w === "it is not set up here";
+}
+
+/** One try for the voice log: who and which model, how long, and why it failed. */
+export function tryLine(t: Talker, model: string, ms: number, err?: string): string {
+  const who = model ? `${TALKER_NAMES[t]} (${model})` : TALKER_NAMES[t];
+  const secs = (ms / 1000).toFixed(1);
+  return err === undefined ? `${who} in ${secs} s` : `${who} failed after ${secs} s: ${err}`;
+}
+
 /** The line said once when the voice switches. */
 export function fellBackSay(from: Talker, to: Talker, err: string): string {
   return `${TALKER_NAMES[from]} is not answering, ${failWords(err)}, so I am using ${TALKER_NAMES[to]} for now.`;
@@ -70,6 +84,7 @@ export class Fallbacks {
   #failed = new Map<Talker, number>();
   #said = new Set<string>();
   #why = new Map<Talker, string>();
+  #lastErr = new Map<Talker, string>();
 
   /** Why `t` last failed (kept for the voice log while it is skipped). */
   why(t: Talker): string {
@@ -81,14 +96,19 @@ export class Fallbacks {
     this.#failed.clear();
   }
 
-  /** Whether `t` is skipped now (it failed within SKIP_MS). The last one in a chain is never skipped. */
+  /**
+   * Whether `t` is skipped now: it failed within SKIP_MS in a way that asking again cannot fix (a refused key). A
+   * slow, limited or unreachable talker is asked again on the next turn (owner 2026-12-21: the paid model answers only
+   * the turn that failed, not the next five minutes).
+   */
   skipped(t: Talker, now = Date.now()): boolean {
     const at = this.#failed.get(t);
-    return at !== undefined && now - at < SKIP_MS;
+    return at !== undefined && now - at < SKIP_MS && cannotAnswer(this.#lastErr.get(t) ?? "");
   }
 
   failed(t: Talker, now = Date.now(), why = ""): void {
     if (why) this.#why.set(t, why);
+    this.#lastErr.set(t, why);
     // Failing again after a long while is news: the switch is said again.
     const before = this.#failed.get(t);
     if (before !== undefined && now - before >= SAY_AGAIN_MS) this.#forget(t);

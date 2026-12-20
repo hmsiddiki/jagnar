@@ -1,5 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
-import { Fallbacks, SAY_AGAIN_MS, SKIP_MS, failWords, fellBackSay, talkChain, withTimeout } from "./voiceFallback";
+import {
+  Fallbacks,
+  SAY_AGAIN_MS,
+  SKIP_MS,
+  failWords,
+  fellBackSay,
+  talkChain,
+  tryLine,
+  withTimeout,
+} from "./voiceFallback";
 
 const all = { nemotron: true, free: true, local: true, claude: true };
 
@@ -24,7 +33,28 @@ describe("the fallback order", () => {
   });
 });
 
+describe("every try in the log", () => {
+  it("names the talker and its model, the time, and the error", () => {
+    expect(tryLine("nemotron", "nvidia/nemotron-x", 20_000, "too slow")).toBe(
+      "Nemotron free (nvidia/nemotron-x) failed after 20.0 s: too slow",
+    );
+    expect(tryLine("claude", "", 3_140)).toBe("Claude Code in 3.1 s");
+  });
+});
+
 describe("said once, skipped for a while", () => {
+  it("only a talker that cannot answer at all is skipped; a slow or limited one is asked again next turn", () => {
+    const f = new Fallbacks();
+    f.failed("nemotron", 1000, "too slow");
+    expect(f.skipped("nemotron", 1001)).toBe(false);
+    f.failed("nemotron", 1000, "NVIDIA NIM: 429 Too Many Requests");
+    expect(f.skipped("nemotron", 1001)).toBe(false);
+    f.failed("nemotron", 1000, "401: Unauthorized");
+    expect(f.skipped("nemotron", 1001)).toBe(true);
+    f.failed("local", 1000, "local model not set up");
+    expect(f.skipped("local", 1001)).toBe(true);
+  });
+
   it("a switch is said once until the talker answers again", () => {
     const f = new Fallbacks();
     expect(f.sayOnce("nemotron", "free")).toBe(true);
@@ -44,9 +74,9 @@ describe("said once, skipped for a while", () => {
     expect(f.sayOnce("nemotron", "free")).toBe(true);
   });
 
-  it("a failed talker is skipped for a few minutes", () => {
+  it("a talker that cannot answer is skipped for a few minutes", () => {
     const f = new Fallbacks();
-    f.failed("nemotron", 1000);
+    f.failed("nemotron", 1000, "403 Forbidden");
     expect(f.skipped("nemotron", 1000 + SKIP_MS - 1)).toBe(true);
     expect(f.skipped("nemotron", 1000 + SKIP_MS)).toBe(false);
     expect(f.skipped("free", 1000)).toBe(false);

@@ -29,6 +29,10 @@ pub struct Candidate {
     /// Thinking on, cut off after this many tokens (the voice's Nemotron: right answers within a voice turn's wait).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub think_budget: Option<u32>,
+    /// Given up when its streamed answer is silent this many seconds (the voice: a model still writing, thinking
+    /// included, is waited for; one that went quiet is left for the next talker).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_secs: Option<u32>,
 }
 
 impl Candidate {
@@ -274,6 +278,9 @@ pub fn decide(setup: &Setup, system: &str, prompt: &str) -> Result<(String, Stri
             &[],
             &mut |_| {},
             c.thinking(),
+            c.idle_secs
+                .filter(|n| *n > 0)
+                .map(|n| std::time::Duration::from_secs(n.into())),
         ) {
             Ok(r) if !r.text.trim().is_empty() => return Ok((c.id.clone(), r.text)),
             Ok(_) => problems.push(format!("{}: an empty answer", c.id)),
@@ -403,6 +410,7 @@ mod tests {
             context: 0,
             think: None,
             think_budget: None,
+            idle_secs: None,
         };
         Setup {
             endpoints: vec![
@@ -485,6 +493,7 @@ mod tests {
             context: 0,
             think: None,
             think_budget: None,
+            idle_secs: None,
         });
         assert!(s.check().is_err());
         assert!(Setup::default().check().is_err());
@@ -514,6 +523,8 @@ mod tests {
         let capped: Candidate =
             serde_json::from_str(r#"{"id":"nvidia/x","thinkBudget":1024}"#).unwrap();
         assert_eq!(capped.thinking(), crate::llm::Think::Budget(1024));
+        let quiet: Candidate = serde_json::from_str(r#"{"id":"nvidia/x","idleSecs":20}"#).unwrap();
+        assert_eq!(quiet.idle_secs, Some(20));
         let mut body = serde_json::json!({"model": "x"});
         crate::llm::thinking_fields(&mut body, crate::llm::Think::Off);
         assert_eq!(body["chat_template_kwargs"]["enable_thinking"], false);

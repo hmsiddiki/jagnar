@@ -13,7 +13,15 @@ import { moodLine, personalityLines, type Personality } from "$lib/voiceMood";
 import { settings as appSettings } from "./settings.svelte";
 import { paidAgent } from "$lib/agents/providers";
 import { viewAskOf, type ViewAsk } from "$lib/assistant/float";
-import { Fallbacks, TALKER_NAMES, TALK_TIMEOUT_MS, fellBackSay, talkChain, withTimeout } from "$lib/voiceFallback";
+import {
+  Fallbacks,
+  TALKER_NAMES,
+  TALK_TIMEOUT_MS,
+  fellBackSay,
+  talkChain,
+  tryLine,
+  withTimeout,
+} from "$lib/voiceFallback";
 import {
   WORK_WHYS,
   handOffSay,
@@ -367,6 +375,9 @@ export function localNemotronOffered(freeRamGb: number, models: { name: string }
   return models.some((m) => m.name.startsWith("nemotron-mini")) || freeRamGb >= NEMOTRON_LOCAL_GB;
 }
 
+/** The longest a whole Nemotron answer may take: it is given up sooner after TALK_TIMEOUT_MS without a word. */
+export const NEMOTRON_WHOLE_MS = 120_000;
+
 /** The setup for one call to Nemotron free (core_decide asks the models of a setup in order). */
 export function nemotronSetup(model: string) {
   const id = model.trim() || NEMOTRON_FREE;
@@ -374,7 +385,16 @@ export function nemotronSetup(model: string) {
     endpoints: [{ id: "nvidia", kind: "openai", url: "https://integrate.api.nvidia.com/v1" }],
     // Thinking capped at 256 tokens (measured on Windows 2026-12-21, a two-step time question, 3 tries each): off was
     // wrong 3 of 3 in 0.5-0.8 s; uncapped was right but took 2.9-13 s; capped at 256 was right 3 of 3 in 2.4-3.2 s.
-    models: [{ id: `nvidia/${id}`, local: false, free: true, thinkBudget: NEMOTRON_THINK_BUDGET }],
+    models: [
+      {
+        id: `nvidia/${id}`,
+        local: false,
+        free: true,
+        thinkBudget: NEMOTRON_THINK_BUDGET,
+        // Streamed: left after 20 s without a word, waited for while it writes (owner 2026-12-21).
+        idleSecs: TALK_TIMEOUT_MS / 1000,
+      },
+    ],
   };
 }
 
@@ -1064,6 +1084,17 @@ class Voice {
     return this.have.models?.includes(NEMOTRON_LOCAL) ? NEMOTRON_LOCAL : "";
   }
 
+  /** The model a talker uses, for the voice log ("" when it has no single model, as the free models in turn). */
+  #modelOf(t: Talker): string {
+    if (t === "nemotron") return this.status?.settings.talk_model?.trim() || NEMOTRON_FREE;
+    if (t === "local") return this.#localModel();
+    if (t === "free") return this.lastFreeModel;
+    return "";
+  }
+
+  /** Which free model answered last (core_decide says), for the voice log. */
+  lastFreeModel = "";
+
   /** Which talkers can answer here (not known yet counts as yes: it is tried). */
   #can(): Record<Talker, boolean> {
     return {
@@ -1074,7 +1105,7 @@ class Voice {
     };
   }
 
-  /** One answer from one talker. Nemotron free and the free models are given TALK_TIMEOUT_MS. */
+  /** One answer from one talker: Nemotron free is left after TALK_TIMEOUT_MS without a word (NEMOTRON_WHOLE_MS in all), the free models after TALK_TIMEOUT_MS. */
   async #thinkWith(
     t: Talker,
     system: string,
@@ -1087,7 +1118,10 @@ class Voice {
       const text =
         t === "free"
           ? withTimeout(
-              freeDecide(system, prompt).then((a) => a.text),
+              freeDecide(system, prompt).then((a) => {
+                this.lastFreeModel = a.by;
+                return a.text;
+              }),
               TALK_TIMEOUT_MS,
             )
           : withTimeout(
@@ -1096,7 +1130,7 @@ class Voice {
                 system,
                 prompt,
               }).then(([, text]) => text),
-              TALK_TIMEOUT_MS,
+              NEMOTRON_WHOLE_MS,
             );
       const raw = await text;
       const ms = Date.now() - started;
@@ -1132,22 +1166,27 @@ class Voice {
     // The chosen one skipped after failing a moment before: the log still says why.
     if (!order.includes(chosen))
       why = `skipped, failed a moment before: ${this.#fallbacks.why(chosen) || "no reason kept"}`;
+    // Every try goes in the log: which model, how long it took, and the error (owner 2026-12-21).
+    const tries: string[] = why ? [`${TALKER_NAMES[chosen]} ${why}`] : [];
     for (const t of order) {
+      const started = Date.now();
       try {
         const a = await this.#thinkWith(t, system, prompt, id, thenListen);
         this.#fallbacks.answered(t);
-        this.lastBy = TALKER_NAMES[t];
-        this.lastFell = t !== chosen ? `${TALKER_NAMES[chosen]}: ${why || "too slow"}` : "";
+        this.lastBy = tryLine(t, this.#modelOf(t), Date.now() - started);
+        this.lastFell = tries.join("; ");
         if (t !== chosen && this.#fallbacks.sayOnce(chosen, t))
           void this.speak(fellBackSay(chosen, t, why || "too slow"), false).catch(() => {});
         return a;
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         this.#fallbacks.failed(t, Date.now(), msg);
+        tries.push(tryLine(t, this.#modelOf(t), Date.now() - started, msg));
         firstErr ??= e;
         if (t === chosen) why = msg;
       }
     }
+    this.lastFell = tries.join("; ");
     throw firstErr ?? new Error("nobody can answer");
   }
 
@@ -1551,12 +1590,65 @@ function sinceLastTalk(): number | null {
 }
 
 /** The model's reply, read leniently: anything that is not one of the JSON forms is an answer to say. */
-export function parseReply(raw: string): VoiceReply {
-  const from = raw.indexOf("{");
-  const to = raw.lastIndexOf("}");
-  if (from >= 0 && to > from) {
+/** The end of the JSON object that starts at `from` (strings and escapes heeded), or -1 when it does not end. */
+function objectEnd(text: string, from: number): number {
+  let depth = 0;
+  let inString = false;
+  for (let i = from; i < text.length; i++) {
+    const c = text[i];
+    if (inString) {
+      if (c === "\\") i++;
+      else if (c === '"') inString = false;
+    } else if (c === '"') inString = true;
+    else if (c === "{") depth++;
+    else if (c === "}" && --depth === 0) return i;
+  }
+  return -1;
+}
+
+/**
+ * The model's reply object: the last whole JSON object with "do" or "say" in the text. A model may think aloud first
+ * and quote the rules' own examples (Windows 2026-12-21: Nemotron's thinking with {"do":"end"} in it came before the
+ * reply, and the first "{" to the last "}" was no JSON, so all of it was spoken).
+ */
+function replyObject(raw: string): Record<string, unknown> | null {
+  const text = raw.replace(/<think>[\s\S]*?<\/think>/g, "");
+  let found: Record<string, unknown> | null = null;
+  let end = -1;
+  for (let from = text.indexOf("{"); from >= 0; from = text.indexOf("{", from + 1)) {
+    const to = objectEnd(text, from);
+    if (to < 0) continue;
     try {
-      const v = JSON.parse(raw.slice(from, to + 1)) as Record<string, unknown>;
+      const v = JSON.parse(text.slice(from, to + 1)) as unknown;
+      if (v && typeof v === "object" && !Array.isArray(v) && ("do" in v || "say" in v)) {
+        found = v as Record<string, unknown>;
+        end = from = to;
+      }
+    } catch {
+      /* not JSON from here: the next "{" is tried */
+    }
+  }
+  // A reply begun after it and cut off: the one found was only quoted in the thinking.
+  if (found && /\{\s*"do"\s*:/.test(text.slice(end + 1))) return null;
+  return found;
+}
+
+/** The last "say" of a reply cut off before its end, or "" when there is none. */
+function cutSay(raw: string): string {
+  const all = [...raw.matchAll(/"say"\s*:\s*"((?:[^"\\]|\\.)*)/g)];
+  const last = all.at(-1)?.[1].replace(/\\$/, "");
+  if (last === undefined) return "";
+  try {
+    return (JSON.parse(`"${last}"`) as string).trim();
+  } catch {
+    return last.trim();
+  }
+}
+
+export function parseReply(raw: string): VoiceReply {
+  const v = replyObject(raw);
+  if (v) {
+    {
       const say = typeof v.say === "string" ? v.say.trim() : "";
       const message = typeof v.message === "string" ? v.message.trim() : "";
       if (v.do === "go_on") return { do: "go_on" };
@@ -1600,10 +1692,11 @@ export function parseReply(raw: string): VoiceReply {
       if (v.do === "search" && query) return { do: "search", query };
       if (v.do === "recall") return { do: "recall", query };
       if (say) return { do: "answer", say, ...toned };
-    } catch {
-      /* not JSON: said as it is */
     }
   }
+  // A reply cut off before its end: only its words are spoken, never the thinking or the JSON around them.
+  const said = cutSay(raw);
+  if (said) return { do: "answer", say: said };
   const plain = raw.replace(/[*_#`>]/g, "").trim();
   return { do: "answer", say: plain || "Sorry, I have no answer for that." };
 }

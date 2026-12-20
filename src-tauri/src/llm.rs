@@ -148,13 +148,63 @@ fn fail(kind: FailKind, reason: impl Into<String>) -> Failure {
 }
 
 fn http(timeout: Duration) -> ureq::Agent {
+    http_idle(timeout, None)
+}
+
+/// `http`, and with `idle` set, the answer must start within it (the rest is watched by `idle_lines`).
+fn http_idle(timeout: Duration, idle: Option<Duration>) -> ureq::Agent {
     ureq::Agent::new_with_config(
         ureq::Agent::config_builder()
             .http_status_as_error(false)
             .timeout_connect(Some(Duration::from_secs(5)))
             .timeout_global(Some(timeout))
+            .timeout_recv_response(idle)
             .build(),
     )
+}
+
+/// What a stream that went silent fails with (`idle_lines`).
+const SILENT: &str = "too slow: no word for";
+
+/// The lines of a streamed answer, read on their own thread so that `idle` without a new line ends the wait (the
+/// voice: a model that keeps writing, thinking included, may take its time; one that goes quiet is left).
+fn idle_lines(
+    res: ureq::http::Response<ureq::Body>,
+    idle: Duration,
+) -> impl Iterator<Item = std::io::Result<String>> {
+    use std::io::BufRead;
+    let (tx, rx) = std::sync::mpsc::sync_channel::<std::io::Result<String>>(256);
+    std::thread::spawn(move || {
+        let reader = std::io::BufReader::new(
+            res.into_body()
+                .into_with_config()
+                .limit(50 * 1024 * 1024)
+                .reader(),
+        );
+        for line in reader.lines() {
+            let stop = line.is_err();
+            if tx.send(line).is_err() || stop {
+                break;
+            }
+        }
+    });
+    let mut done = false;
+    std::iter::from_fn(move || {
+        if done {
+            return None;
+        }
+        match rx.recv_timeout(idle) {
+            Ok(line) => Some(line),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => None,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                done = true;
+                Some(Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    format!("{SILENT} {} s", idle.as_secs()),
+                )))
+            }
+        }
+    })
 }
 
 pub(crate) fn post(
@@ -272,8 +322,18 @@ fn send(
     body: &Value,
     timeout: Duration,
 ) -> Result<ureq::http::Response<ureq::Body>, Failure> {
+    send_idle(ep, path, body, timeout, None)
+}
+
+fn send_idle(
+    ep: &Endpoint,
+    path: &str,
+    body: &Value,
+    timeout: Duration,
+    idle: Option<Duration>,
+) -> Result<ureq::http::Response<ureq::Body>, Failure> {
     let url = format!("{}{path}", ep.base());
-    let mut req = http(timeout)
+    let mut req = http_idle(timeout, idle)
         .post(&url)
         .header("Content-Type", "application/json");
     if let Some(k) = ep.key.as_deref().filter(|k| !k.is_empty()) {
@@ -407,9 +467,21 @@ pub(crate) fn streamed(
     timeout: Duration,
     on_text: &mut dyn FnMut(&str),
 ) -> Result<Value, Failure> {
+    streamed_idle(ep, path, body, timeout, None, on_text)
+}
+
+/// `streamed`, given up when nothing arrives for `idle` (the answer's start included), however long it runs in all.
+pub(crate) fn streamed_idle(
+    ep: &Endpoint,
+    path: &str,
+    body: &Value,
+    timeout: Duration,
+    idle: Option<Duration>,
+    on_text: &mut dyn FnMut(&str),
+) -> Result<Value, Failure> {
     // A limit or a refused key answers before any text: the next key is tried then (PLAN-ASSISTANT 2).
     with_keys(ep, |ep| {
-        streamed_once(ep, path, body, timeout, &mut *on_text)
+        streamed_once(ep, path, body, timeout, idle, &mut *on_text)
     })
 }
 
@@ -418,10 +490,17 @@ fn streamed_once(
     path: &str,
     body: &Value,
     timeout: Duration,
+    idle: Option<Duration>,
     on_text: &mut dyn FnMut(&str),
 ) -> Result<Value, Failure> {
     use std::io::BufRead;
-    let mut res = send(ep, path, body, timeout)?;
+    let res = send_idle(ep, path, body, timeout, idle).map_err(|f| match idle {
+        Some(d) if f.reason.contains("imeout") || f.reason.contains("imed out") => fail(
+            FailKind::Busy,
+            format!("{}: {SILENT} {} s", ep.id, d.as_secs()),
+        ),
+        _ => f,
+    })?;
     let status = res.status().as_u16();
     let kind = res
         .headers()
@@ -433,13 +512,22 @@ fn streamed_once(
     if !(200..300).contains(&status) || whole {
         return json_answer(ep, res);
     }
-    let reader = std::io::BufReader::new(
-        res.body_mut()
-            .with_config()
-            .limit(50 * 1024 * 1024)
-            .reader(),
-    );
+    let mut lines: Box<dyn Iterator<Item = std::io::Result<String>>> = match idle {
+        Some(d) => Box::new(idle_lines(res, d)),
+        None => Box::new(
+            std::io::BufReader::new(
+                res.into_body()
+                    .into_with_config()
+                    .limit(50 * 1024 * 1024)
+                    .reader(),
+            )
+            .lines(),
+        ),
+    };
     let broken = |e: std::io::Error| {
+        if e.kind() == std::io::ErrorKind::TimedOut && e.to_string().starts_with(SILENT) {
+            return fail(FailKind::Busy, format!("{}: {e}", ep.id));
+        }
         fail(
             FailKind::Down,
             format!("{}: the answer broke off ({e})", ep.id),
@@ -449,7 +537,7 @@ fn streamed_once(
     let mut calls: Vec<Value> = Vec::new();
     if ep.kind == Kind::Ollama {
         let mut last = Value::Null;
-        for line in reader.lines() {
+        for line in lines.by_ref() {
             let line = line.map_err(broken)?;
             let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
                 continue;
@@ -476,7 +564,7 @@ fn streamed_once(
         }));
     }
     let mut usage = Value::Null;
-    for line in reader.lines() {
+    for line in lines.by_ref() {
         let line = line.map_err(broken)?;
         let Some(data) = line.trim().strip_prefix("data:").map(str::trim) else {
             continue; // Blank lines and keep-alive comments.
@@ -570,6 +658,7 @@ pub fn chat(
         known_tools,
         on_text,
         Think::Default,
+        None,
     )
 }
 
@@ -606,6 +695,7 @@ pub fn chat_think(
     known_tools: &[&str],
     on_text: &mut dyn FnMut(&str),
     think: Think,
+    idle: Option<Duration>,
 ) -> Result<Reply, Failure> {
     // Small local models can be slow, especially the first time they load.
     let timeout = Duration::from_secs(if ep.is_local() { 600 } else { 240 });
@@ -621,7 +711,7 @@ pub fn chat_think(
             });
             // No tools (a decision or a review): leave the field out; some servers refuse an empty list.
             let body = without_empty_tools(body);
-            let v = streamed(ep, "/api/chat", &body, timeout, on_text)?;
+            let v = streamed_idle(ep, "/api/chat", &body, timeout, idle, on_text)?;
             let msg = &v["message"];
             let text = msg["content"].as_str().unwrap_or("").to_string();
             let mut calls: Vec<ToolCall> = msg["tool_calls"]
@@ -668,14 +758,14 @@ pub fn chat_think(
             let v = if think != Think::Default {
                 let mut quick = body.clone();
                 thinking_fields(&mut quick, think);
-                match streamed(ep, "/chat/completions", &quick, timeout, on_text) {
+                match streamed_idle(ep, "/chat/completions", &quick, timeout, idle, on_text) {
                     Err(f) if f.reason.starts_with("400") || f.reason.starts_with("422") => {
-                        streamed(ep, "/chat/completions", &body, timeout, on_text)?
+                        streamed_idle(ep, "/chat/completions", &body, timeout, idle, on_text)?
                     }
                     other => other?,
                 }
             } else {
-                streamed(ep, "/chat/completions", &body, timeout, on_text)?
+                streamed_idle(ep, "/chat/completions", &body, timeout, idle, on_text)?
             };
             let msg = &v["choices"][0]["message"];
             if msg.is_null() {
@@ -1184,6 +1274,72 @@ pub fn ollama_pull(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A local server streaming `events` server-sent lines, `gap` apart, after the answer's start.
+    fn slow_stream(events: usize, gap: Duration) -> Endpoint {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut c, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 65536];
+            let _ = c.read(&mut buf);
+            let _ = c.write_all(
+                b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n",
+            );
+            for _ in 0..events {
+                let _ = c.write_all(b"data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n");
+                let _ = c.flush();
+                std::thread::sleep(gap);
+            }
+            let _ = c.write_all(b"data: [DONE]\n\n");
+            std::thread::sleep(Duration::from_secs(5));
+        });
+        Endpoint {
+            id: "fake".into(),
+            kind: Kind::Openai,
+            url: format!("http://127.0.0.1:{port}"),
+            key: None,
+            paid: false,
+        }
+    }
+
+    /// The voice waits for a model that keeps writing, however long, and leaves one that goes quiet (owner
+    /// 2026-12-21: 20 s of silence, not 20 s in all).
+    #[test]
+    fn silence_ends_the_wait_not_length() {
+        let body = json!({"model": "x", "messages": [], "stream": true});
+        let idle = Some(Duration::from_millis(800));
+        let writing = slow_stream(5, Duration::from_millis(400));
+        let v = streamed_idle(
+            &writing,
+            "/chat/completions",
+            &body,
+            Duration::from_secs(30),
+            idle,
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(v["choices"][0]["message"]["content"], "aaaaa");
+        let quiet = slow_stream(1, Duration::from_secs(4));
+        let started = std::time::Instant::now();
+        let f = streamed_idle(
+            &quiet,
+            "/chat/completions",
+            &body,
+            Duration::from_secs(30),
+            idle,
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(f.kind, FailKind::Busy);
+        assert!(f.reason.contains("too slow: no word for"), "{}", f.reason);
+    }
 
     /// The key check says plainly whether the key works: a refused key fails, a limit still counts as a working key.
     #[test]

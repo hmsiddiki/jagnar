@@ -79,7 +79,11 @@ describe("the chosen talker answers", () => {
     // core_decide is This PC core's command: the window itself has none ("Command core_decide not found").
     expect(invoke.mock.calls.some((c) => c[0] === "core_decide")).toBe(false);
     const decide = callThisPc.mock.calls.find((c) => c[0] === "core_decide");
-    expect(JSON.parse(decide![1].setup).models[0]).toMatchObject({ id: `nvidia/${NEMOTRON_FREE}`, thinkBudget: 256 });
+    expect(JSON.parse(decide![1].setup).models[0]).toMatchObject({
+      id: `nvidia/${NEMOTRON_FREE}`,
+      thinkBudget: 256,
+      idleSecs: 20,
+    });
     expect(callThisPc.mock.calls.some((c) => c[0] === "voice_answer")).toBe(false);
   });
 
@@ -158,7 +162,7 @@ describe("fallbacks and quiet asking (fake providers)", () => {
       settings: { on: true, speak_lang: "en", listen_lang: "en", decide_here: false, log: true, ...values },
     }) as never;
 
-  it("Nemotron free gives 429: the next layer answers, the switch is said once, Nemotron is skipped for a while", async () => {
+  it("Nemotron free gives 429: the next layer answers that turn only, Nemotron is asked again next turn, the switch is said once", async () => {
     // An earlier test failed Nemotron: 40 minutes later it is tried again, and a new switch is said.
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(Date.now() + 40 * 60_000);
@@ -177,12 +181,39 @@ describe("fallbacks and quiet asking (fake providers)", () => {
     });
     expect(await voice.respond("hello", "")).toMatchObject({ say: "Next layer." });
     expect(await voice.respond("hello again", "")).toMatchObject({ say: "Next layer." });
-    expect(nemotronCalls).toBe(1);
+    // Owner 2026-12-21: no jumping to the paid model for minutes; Nemotron is tried first on every turn.
+    expect(nemotronCalls).toBe(2);
     vi.useRealTimers();
     const notes = spoken.filter((s) => s.includes("Nemotron free is not answering"));
     expect(notes).toEqual([
       "Nemotron free is not answering, its free limit is used up for now, so I am using Claude Code for now.",
     ]);
+    // Every try is in the log: the model, how long it took, and the error.
+    const logged = callThisPc.mock.calls.filter((c) => c[0] === "voice_log_add").map((c) => c[1].turn);
+    const last = logged[logged.length - 1];
+    expect(last.fell).toMatch(
+      new RegExp(`^Nemotron free \\(${NEMOTRON_FREE}\\) failed after \\d+\\.\\d s: NVIDIA NIM: 429`),
+    );
+    expect(last.by).toMatch(/^Claude Code in \d+\.\d s$/);
+  });
+
+  it("a refused key is not asked again on every turn: the next layer answers until the key changes", async () => {
+    voice.status = status({ thinker: "nemotron" });
+    voice.have = { nvidiaKey: true, claude: true, models: [] };
+    voice.keySaved();
+    let nemotronCalls = 0;
+    callThisPc.mockImplementation(async (cmd: string) => {
+      if (cmd === "core_decide") {
+        nemotronCalls++;
+        throw new Error("No model could decide. nvidia: 401: Unauthorized");
+      }
+      if (cmd === "voice_answer") return { raw: '{"do":"answer","say":"Next layer."}', spoken: false };
+      return null;
+    });
+    await voice.respond("hello", "");
+    await voice.respond("hello again", "");
+    expect(nemotronCalls).toBe(1);
+    voice.keySaved();
   });
 
   it("a stronger model is offered to the talker, and its answer is said with an asked line in the log", async () => {
