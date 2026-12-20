@@ -1,0 +1,348 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Jagnar assistant, live mockup 2 (breathing, still idle, eyes per state)</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #030608; overflow: hidden; color: #cfe9f5;
+    font: 13px/1.4 "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace; }
+  canvas { position: absolute; inset: 0; }
+  .bar { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); display: flex; gap: 8px; z-index: 2; }
+  button { background: rgba(20,40,55,.6); color: inherit; border: 1px solid rgba(120,220,255,.3); border-radius: 18px;
+    padding: 7px 14px; font: inherit; cursor: pointer; }
+  button.on { background: rgba(80,200,255,.25); border-color: rgba(120,220,255,.8); }
+  .st { position: absolute; left: 50%; top: 16px; transform: translateX(-50%); letter-spacing: .2em; opacity: .7; z-index: 2; }
+  .cols { position: absolute; right: 16px; top: 14px; display: flex; gap: 6px; z-index: 2; }
+  .mot { position: absolute; left: 16px; top: 14px; display: flex; gap: 6px; z-index: 2; }
+  .cols i { width: 16px; height: 16px; border-radius: 50%; cursor: pointer; border: 1px solid #fff3; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="st" id="st"></div>
+<div class="cols" id="cols"></div>
+<div class="mot"><button data-mo="breath">Breathing</button><button data-mo="zoom">Simple zoom</button></div>
+<div class="bar" id="bar">
+  <button data-m="talk">Talk</button><button data-m="listen">Listen</button><button data-m="idle">Idle</button>
+  <button data-m="task">Big task</button><button data-m="finish">Task done</button><button data-m="demo" class="on">Demo (auto)</button>
+</div>
+<script src="face-data.js"></script>
+<script src="human-data.js"></script>
+<script src="face-a-data.js"></script>
+<script src="face-b-data.js"></script>
+<script>
+// Jagnar's face (from the owner's pictures, see ?face= below) drawn as columns of 0 and 1, matrix rain running down inside, one colour.
+// Chat: talk (the jaw opens with the voice, the rain quickens), listen (a ripple), idle (slow rain).
+// Big task: the face squeezes into a core and becomes ONE living orb: its surface swells and folds by itself, it
+// throws out bursts that break off and come back, and it keeps turning. Task done: the orb squeezes to a point and
+// bangs open, and the digits fly back into the face.
+const cv = document.getElementById("c"), g = cv.getContext("2d");
+const COLORS = { cyan: [95, 220, 255], green: [90, 255, 150], amber: [255, 180, 70], white: [225, 235, 255] };
+let col = COLORS.cyan;
+for (const [k, v] of Object.entries(COLORS)) {
+  const i = document.createElement("i"); i.style.background = `rgb(${v})`; i.title = k; i.onclick = () => col = v;
+  document.getElementById("cols").appendChild(i);
+}
+const Q = new URLSearchParams(location.search);
+let W, H, cx, cy, S, FS;
+let P = [], pairs = [], columns = [];
+const img = new Image();
+function size() {
+  if (W === innerWidth && H === innerHeight && P.length) return;   // a resize event without a real size change: keep the digits
+  W = cv.width = innerWidth; H = cv.height = innerHeight; cx = W / 2; cy = H * 0.49;
+  S = Math.min(W, H * 1.05) * 0.92; FS = Math.max(7, Math.round(S / (PIC ? 74 : 78)));
+  if (img.complete && img.naturalWidth && (!PIC || mask.complete)) build();
+}
+addEventListener("resize", size);
+// faces from the owner's pictures: ?face=a (default, jaguar bust of 0/1), b (gold line jaguar), human (head and
+// shoulders: a lit picture for the light, a cut-out for the outline); ?face=jaguar is the first drawn jaguar.
+// For a and b one transparent picture gives both: its alpha is the outline, its light the brightness.
+const FACE_KEY = Q.get("face") || "a";
+const PIC = FACE_KEY !== "jaguar";
+const JAW = { a: [0.148, 0.206, 0.1], b: [0.13, 0.2, 0.1], human: [0.11, 0.19, 0.13] }[FACE_KEY] || [0.148, 0.206, 0.1];
+// glowing eyes (face units: centre x, y, and size); only the first picture has them
+const EYES = { a: [[-0.133, -0.186], [0.146, -0.184]] }[FACE_KEY] || [];
+if (PIC) document.getElementById("cols").style.display = "none";   // a picture keeps its own colours
+const SRC = { a: [window.FACE_A, window.FACE_A], b: [window.FACE_B, window.FACE_B], human: [window.HUMAN_TONE, window.HUMAN_MASK] }[FACE_KEY] || [window.FACE_A, window.FACE_A];
+const mask = new Image();
+function start() {
+  size();
+  // ?steps=N runs N frames at once first (for checks: a headless browser draws too few frames to settle)
+  const steps = +Q.get("steps") || 0;
+  for (let i = 1; i <= steps; i++) frame(i * 1000 / 60, true);
+  requestAnimationFrame((ms) => { T0 = ms - steps * 1000 / 60; frame(ms); });
+};
+if (PIC) { let left = 2; img.onload = mask.onload = () => { if (--left === 0) start(); }; img.src = SRC[0]; mask.src = SRC[1]; }
+else { img.onload = start; img.src = window.FACE; }
+
+function build() {
+  const n = 200, off = document.createElement("canvas"); off.width = off.height = n;
+  const o = off.getContext("2d");
+  if (PIC) o.filter = "blur(1.5px)";                       // blur the picture's own digits into the skin's light
+  o.drawImage(img, 0, 0, n, n);
+  const d = o.getImageData(0, 0, n, n).data;
+  let m = null, top = 1;
+  if (PIC) {
+    const mo = document.createElement("canvas"); mo.width = mo.height = n;
+    const mc = mo.getContext("2d"); mc.filter = "blur(1px)"; mc.drawImage(mask, 0, 0, n, n); m = mc.getImageData(0, 0, n, n).data;
+    for (let k = 0; k < d.length; k += 4) if (m[k + 3] > 128) top = Math.max(top, 0.3 * d[k] + 0.6 * d[k + 1] + 0.1 * d[k + 2]);
+  }
+  const idx = (x, y) => (Math.min(n - 1, Math.max(0, Math.round((y + 0.5) * n))) * n + Math.min(n - 1, Math.max(0, Math.round((x + 0.5) * n)))) * 4;
+  const at = (x, y) => { // the face colour at a spot (-0.5..0.5), null outside the head
+    const k = idx(x, y), r = d[k], gg = d[k + 1], b = d[k + 2];
+    return r > 170 && b < 110 && r - b > 90 ? (gg > 140 ? 1 : 0.5) : null;
+  };
+  const humanShade = (x, y) => {                             // inside the outline: brightness from the picture's light
+    const k = idx(x, y);
+    if (m[k + 3] < 60) return null;
+    const lum = (0.3 * d[k] + 0.6 * d[k + 1] + 0.1 * d[k + 2]) / top;
+    return Math.min(1, 0.06 + 1.7 * lum ** 1.15);
+  };
+  const colAt = (x, y) => {                                  // the picture's own colour, lifted so the digit glows
+    const k = idx(x, y), mx = Math.max(d[k], d[k + 1], d[k + 2], 1), f = Math.min(3, 235 / mx);
+    return [Math.round(d[k] * f), Math.round(d[k + 1] * f), Math.round(d[k + 2] * f)];
+  };
+  const old = P; P = []; pairs = []; columns = [];
+  const shadeAt = PIC ? humanShade : at;
+  const cw = FS * 0.78 / S, rh = FS * 1.02 / S;            // column width and row height, in face units
+  let c = 0;
+  for (let x = -0.5; x <= 0.5; x += cw, c++) {
+    columns.push({ x, head: Math.random(), speed: 0.12 + Math.random() * 0.22, tail: 0.12 + Math.random() * 0.2 });
+    let prev = -1;
+    for (let y = -0.5; y <= 0.5; y += rh) {
+      const shade = shadeAt(x, y);
+      if (shade === null) { prev = -1; continue; }
+      const i = P.length;   // a rebuilt digit starts at its own spot (old ones do not match by index)
+      P.push({ fx: x, fy: y, shade, c, x, y, z: 0, vx: 0, vy: 0, vz: 0, rgb: PIC ? colAt(x, y) : null,
+        bit: Math.random() < .5 ? 0 : 1, k: Math.random(), dir: null });
+      if (prev >= 0) pairs.push([prev, i]);                   // the digits of a column are joined: strands in the orb
+      prev = i;
+    }
+  }
+  // rebuilt in a task (the window changed size): digits take over the old digits' places, so the orb goes on
+  if (old.length && (shown === "task" || shown === "finish"))
+    P.forEach((p, i) => { const q = old[Math.floor(i * old.length / P.length)]; Object.assign(p, { x: q.x, y: q.y, z: q.z, vx: q.vx, vy: q.vy, vz: q.vz }); });
+  // a fixed spot on the orb for every digit (golden-angle sphere)
+  const N = P.length;
+  P.forEach((p, i) => { const yy = 1 - 2 * (i + 0.5) / N, rr = Math.sqrt(1 - yy * yy), a = i * 2.39996; p.dir = [rr * Math.cos(a), yy, rr * Math.sin(a)]; });
+}
+
+const ease = (x) => x < 0 ? 0 : x > 1 ? 1 : x * x * (3 - 2 * x);
+let mode = "demo", shown = "talk", phaseAt = 0, now = 0, T0 = 0;
+// Mockup 2 (owner 2026-12-20): idle = completely still, eyes still and dimmer; talk = breathing (or the simple zoom)
+// with eyes glowing unevenly with the voice; listen = it comes a little closer (zoom in only, held) with the eyes'
+// current flicker. ?motion=zoom starts with the simple zoom instead of breathing.
+let motion = Q.get("motion") === "zoom" ? "zoom" : "breath";
+const motBtns = document.querySelectorAll("[data-mo]");
+const markMot = () => motBtns.forEach(b => b.classList.toggle("on", b.dataset.mo === motion));
+motBtns.forEach(b => b.onclick = () => { motion = b.dataset.mo; markMot(); });
+markMot();
+// smoothed so a state change never jumps: how much the body moves, how close it is, and each eye's light
+let moveS = 0, nearS = 1;
+const eyeS = [0.5, 0.5];
+// breathing: in for 40% of a 4.2 s breath, out for 60%; the chest and shoulders rise more than the head widens
+function breath(t) {
+  const u = (t % 4.2) / 4.2;
+  return u < 0.4 ? ease(u / 0.4) : 1 - ease((u - 0.4) / 0.6);
+}
+// the body's shape now: scale x, scale y, and a lift (face units, negative = up)
+function body(t) {
+  let sx = 1, sy = 1, lift = 0;
+  if (motion === "breath") { const b = breath(t) * moveS; sx = 1 + 0.012 * b; sy = 1 + 0.022 * b; lift = -0.008 * b; }
+  else { const z = 1 + 0.02 * Math.sin(t * 1.6) * moveS; sx = sy = z; }
+  return [sx * nearS, sy * nearS, lift];
+}
+// each eye's light for the state: idle still and dim, talk uneven with the voice, listen the current flicker
+function eyeTarget(i, t, voice) {
+  if (shown === "idle") return 0.45;
+  if (shown === "listen") return 0.75 + 0.25 * Math.sin(t * 2.2) + 0.2 * Math.sin(t * 9);
+  if (shown === "talk") {
+    const n = 0.5 * Math.sin(t * 5.3 + i * 1.7) + 0.3 * Math.sin(t * 11.9 + i * 0.6) + 0.2 * Math.sin(t * 2.1 + i * 2.3);
+    return 0.62 + 0.28 * n + 0.35 * voice;
+  }
+  return 0.75;
+}
+if (Q.get("m")) { mode = Q.get("m"); shown = mode; }
+document.querySelectorAll("#bar button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("#bar button").forEach(x => x.classList.remove("on")); b.classList.add("on");
+  mode = b.dataset.m; if (mode !== "demo") show(mode);
+});
+function show(m) {
+  if (m === shown) return;
+  if (m === "finish" && shown !== "task") m = "talk";
+  shown = m; phaseAt = now;
+  if (m === "task") nextBurst = 0;
+}
+// the orb's own surface: a few slow waves over the sphere, so it swells and folds by itself
+const WAVES = [...Array(5)].map(() => { const a = Math.random() * 6.28, b = Math.acos(2 * Math.random() - 1);
+  return [Math.sin(b) * Math.cos(a), Math.cos(b), Math.sin(b) * Math.sin(a), 2 + Math.random() * 3, 0.3 + Math.random() * 0.6, Math.random() * 6]; });
+let bursts = [], nextBurst = 0;
+function orbTarget(p, t, since) {
+  const [dx, dy, dz] = p.dir;
+  let r = 0.27;
+  for (const [wx, wy, wz, f, sp, ph] of WAVES) r += 0.035 * Math.sin((dx * wx + dy * wy + dz * wz) * f + t * sp * 2 + ph);
+  r *= 1 + 0.05 * Math.sin(t * 2.4);
+  let out = 0;
+  for (const b of bursts) {                                   // a burst: a patch breaks off, flies out and comes back
+    const dot = dx * b.d[0] + dy * b.d[1] + dz * b.d[2];
+    if (dot > b.w) { const age = (t - b.t) / b.len, env = Math.sin(Math.PI * Math.min(1, age)); out += env * b.amp * (dot - b.w) / (1 - b.w) * (0.6 + 0.8 * p.k); }
+  }
+  r += out;
+  r = 0.42 * Math.tanh(r / 0.42);                             // soft cap: bursts reach out but stay on screen
+  const grow = ease(since / 0.9), core = 0.03;
+  r = core + (r - core) * grow;                               // from the core into the orb
+  const a = t * 0.35, ca = Math.cos(a), sa = Math.sin(a), tilt = 0.35;
+  let x = dx * r * ca - dz * r * sa, z = dx * r * sa + dz * r * ca, y = dy * r;
+  return [x, y * Math.cos(tilt) - z * Math.sin(tilt), y * Math.sin(tilt) + z * Math.cos(tilt)];
+}
+function faceTarget(p, t, voice) {
+  let x = p.fx, y = p.fy;
+  if (shown === "talk" && PIC) {                             // the jaw drops below the mouth line, the neck stays
+    const [ym, yc, hw] = JAW;
+    const w = Math.max(0, 1 - Math.abs(x) / hw) * ease((y - ym) / 0.01) * (y < yc ? 1 : Math.max(0, 1 - (y - yc) / 0.04));
+    y += w * 0.03 * voice;
+  } else if (shown === "talk") {
+    const w = Math.max(0, 1 - Math.abs(x) / 0.26) * ease((y - 0.06) / 0.12);
+    y += w * 0.06 * voice; x *= 1 + w * 0.04 * voice;
+  }
+  const [sx, sy, lift] = body(t);
+  return [x * sx, y * sy + lift, shown === "listen" ? 0.03 * Math.sin(Math.hypot(x, y) * 28 - t * 6) : 0];
+}
+// In the face form a picture face is the picture itself: the rain lights it up column by column, the jaw part
+// moves with the voice. In a task it breaks into the digits (in the picture's colours), which make the orb.
+let picA = 1;
+const D0 = 1 / 1.2;                                          // the digits' scale at depth 0, so picture and digits line up
+function drawPicture(t, voice, alpha) {
+  const [sx, sy, lift] = body(t);
+  g.save(); g.translate(cx, cy + lift * S * D0); g.scale(sx, sy); g.translate(-cx, -cy);
+  const br = D0, size = S * br, x0 = cx - size / 2, y0 = cy - size / 2, iw = img.naturalWidth;
+  const P2 = (u) => (u + 0.5);                               // face units to 0..1 of the picture
+  g.globalAlpha = alpha;
+  g.drawImage(img, x0, y0, size, size);
+  if (voice > 0.02) {                                        // the jaw: below the mouth line it drops, a dark gap opens
+    const [ym, yc, hw] = JAW, drop = voice * 0.03 * size;
+    const top = y0 + P2(ym) * size, bot = y0 + P2(yc + 0.05) * size, half = hw * size;
+    g.save(); g.beginPath(); g.ellipse(cx, top, half, bot - top + drop, 0, 0, Math.PI); g.clip();
+    g.fillStyle = "rgb(3,6,8)"; g.fillRect(cx - half, top, half * 2, bot - top + drop + 2);
+    g.drawImage(img, x0, y0 + drop, size, size);
+    const gr = g.createLinearGradient(0, top, 0, top + drop * 1.6);
+    gr.addColorStop(0, "rgba(3,6,8,0.95)"); gr.addColorStop(1, "rgba(3,6,8,0)");
+    g.fillStyle = gr; g.fillRect(cx - half, top, half * 2, drop * 1.6);
+    g.restore();
+  }
+  g.globalCompositeOperation = "lighter";                    // matrix rain: a bright head runs down each column
+  const cwF = FS * 0.78 / S;
+  for (const c of columns) {
+    const u0 = P2(c.x - cwF / 2), segs = 4;
+    for (let k = 0; k < segs; k++) {
+      const v1 = c.head - c.tail * k / segs, v0 = c.head - c.tail * (k + 1) / segs;
+      if (v1 < 0 || v0 > 1) continue;
+      const a0 = Math.max(0, v0), a1 = Math.min(1, v1);
+      g.globalAlpha = alpha * (k === 0 ? 0.55 : 0.45 * (1 - k / segs));
+      g.drawImage(img, u0 * iw, a0 * iw, cwF * iw, (a1 - a0) * iw, x0 + u0 * size, y0 + a0 * size, cwF * size, (a1 - a0) * size);
+    }
+  }
+  // the eyes glow: a soft halo and a bright core that breathe; brighter while talking, a flicker while listening
+  EYES.forEach(([ex, ey], i) => {
+    const pulse = eyeS[i];
+    const X = cx + ex * size, Y = cy + ey * size, R = size * 0.09;
+    const halo = g.createRadialGradient(X, Y, 0, X, Y, R);
+    halo.addColorStop(0, `rgba(255,220,130,${0.9 * pulse})`); halo.addColorStop(0.3, `rgba(255,170,60,${0.4 * pulse})`); halo.addColorStop(1, "rgba(255,140,40,0)");
+    g.globalAlpha = alpha; g.fillStyle = halo; g.fillRect(X - R, Y - R, R * 2, R * 2);
+    g.save(); g.translate(X, Y); g.scale(1, 0.55);                // the core: an almond of light
+    const core = g.createRadialGradient(0, 0, 0, 0, 0, size * 0.032);
+    core.addColorStop(0, `rgba(255,250,225,${Math.min(1, 0.95 * pulse)})`); core.addColorStop(0.6, `rgba(255,205,100,${0.6 * pulse})`); core.addColorStop(1, "rgba(255,170,60,0)");
+    g.fillStyle = core; g.beginPath(); g.arc(0, 0, size * 0.032, 0, Math.PI * 2); g.fill(); g.restore();
+  });
+  g.globalCompositeOperation = "source-over"; g.globalAlpha = 1;
+  g.restore();
+}
+let lastT = 0;
+function frame(ms, sim) {
+  if (!sim) ms -= T0;
+  const t = now = ms / 1000, dt = Math.min(0.05, t - lastT); lastT = t;
+  if (mode === "demo") { const c = t % 33; show(c < 7 ? "talk" : c < 12 ? "listen" : c < 17 ? "idle" : c < 29 ? "task" : c < 31.5 ? "finish" : "idle"); }
+  if (shown === "finish" && t - phaseAt > 2.4) show(mode === "demo" ? "idle" : "talk");
+  const since = t - phaseAt;
+  const voice = shown === "talk" ? Math.max(0, Math.sin(t * 9) * 0.6 + Math.sin(t * 3.7) * 0.4) : 0;
+  const k = Math.min(1, dt * 2.5);
+  moveS += ((shown === "talk" ? 1 : 0) - moveS) * k;                 // only talking moves the body
+  nearS += ((shown === "listen" ? 1.07 : 1) - nearS) * Math.min(1, dt * 2);   // listening comes a little closer
+  EYES.forEach((_, i) => { eyeS[i] += (eyeTarget(i, t, voice) - eyeS[i]) * Math.min(1, dt * (shown === "talk" ? 14 : 4)); });
+  if (shown === "task" && t > nextBurst && since > 1.2) {
+    const a = Math.random() * 6.28, b = Math.acos(2 * Math.random() - 1);
+    bursts.push({ d: [Math.sin(b) * Math.cos(a), Math.cos(b), Math.sin(b) * Math.sin(a)], w: 0.72 + Math.random() * 0.2,
+      amp: 0.14 + Math.random() * 0.22, t, len: 1.4 + Math.random() * 1.2 });
+    nextBurst = t + 0.6 + Math.random() * 1.4;
+  }
+  bursts = bursts.filter(b => t - b.t < b.len);
+  // which form: face, orb (task), or the finish (squeeze to a point, then bang back into the face)
+  let form = "face", label = shown.toUpperCase();
+  if (shown === "task") { form = since < 0.5 ? "core" : "orb"; label = "BIG TASK"; }
+  if (shown === "finish") { form = since < 0.7 ? "point" : since < 0.85 ? "bang" : "face"; label = "DONE"; }
+  if (Q.has("dbg") && P.length) { let e = 0; for (const p of P) e += Math.hypot(p.x - p.fx, p.y - p.fy); label += ` n=${P.length} err=${(e / P.length).toFixed(4)} t=${t.toFixed(1)}`; }
+  document.getElementById("st").textContent = label + (shown === "talk" ? (motion === "breath" ? " · BREATHING" : " · ZOOM") : "");
+  if (form === "bang" && !P.banged) {
+    for (const p of P) { const s = 0.09 + 0.12 * p.k; p.vx = p.dir[0] * s; p.vy = p.dir[1] * s; p.vz = p.dir[2] * s * 0.3; }
+    P.banged = true;
+  }
+  if (form !== "bang") P.banged = false;
+  const spring = form === "face" ? (shown === "finish" ? 0.05 : 0.08) : form === "point" ? 0.2 : 0.1;
+  const damp = form === "bang" ? 0.97 : 0.8;
+  const pr = new Array(P.length);
+  for (let i = 0; i < P.length; i++) {
+    const p = P[i];
+    if (form !== "bang") {
+      const [tx, ty, tz] = form === "face" ? faceTarget(p, t, voice) : form === "orb" ? orbTarget(p, t, since - 0.5)
+        : form === "core" ? [p.dir[0] * 0.03, p.dir[1] * 0.03, p.dir[2] * 0.03] : [p.dir[0] * 0.01, p.dir[1] * 0.01, 0];
+      p.vx += (tx - p.x) * spring; p.vy += (ty - p.y) * spring; p.vz += (tz - p.z) * spring;
+    }
+    p.vx *= damp; p.vy *= damp; p.vz *= damp;
+    p.x += p.vx; p.y += p.vy; p.z += p.vz;
+    const depth = 1 / (1.2 - Math.max(-0.5, Math.min(0.5, p.z)) * 0.7);
+    pr[i] = [cx + p.x * S * depth, cy + p.y * S * depth, depth];
+  }
+  // the picture shows in the face form; after a task it fades back in once the digits have settled
+  const picOn = PIC && form === "face" && !(shown === "finish" && since < 1.9);
+  picA = picOn ? Math.min(1, picA + dt * 2.2) : 0;
+  g.fillStyle = form === "face" ? (picA > 0.5 ? "rgb(3,6,8)" : "rgba(3,6,8,.6)") : "rgba(3,6,8,.33)"; g.fillRect(0, 0, W, H);
+  const [r, gg, b] = col;
+  // strands: neighbours in a column, drawn while near each other (in the orb they stretch and snap)
+  if (form !== "face") {
+    const maxLen = S * 0.06;
+    g.lineWidth = 0.6; g.strokeStyle = PIC ? "rgba(255,180,90,0.2)" : `rgba(${r},${gg},${b},0.22)`; g.beginPath();
+    for (const [i, j] of pairs) { const A = pr[i], B = pr[j], dx = A[0] - B[0], dy = A[1] - B[1];
+      if (dx * dx + dy * dy < maxLen * maxLen) { g.moveTo(A[0], A[1]); g.lineTo(B[0], B[1]); } }
+    g.stroke();
+  }
+  // matrix rain inside the face: each column has a bright head running down with a fading tail
+  const rain = shown === "talk" ? 1.6 + voice : shown === "idle" ? 0.6 : 1;
+  for (const c of columns) { c.head += c.speed * rain * dt; if (c.head > 1.3) { c.head = -0.2 - Math.random() * 0.4; c.speed = 0.12 + Math.random() * 0.22; } }
+  if (picA > 0) drawPicture(t, voice, picA);
+  const digitsA = PIC ? 1 - picA : 1;
+  if (digitsA <= 0.01) { if (!sim) requestAnimationFrame(frame); return; }
+  g.textAlign = "center"; g.textBaseline = "middle";
+  let font = 0;
+  for (let i = 0; i < P.length; i++) {
+    const p = P[i], [x, y, depth] = pr[i];
+    let a;
+    if (form === "face") {
+      const c = columns[p.c], behind = c.head - (p.fy + 0.5);
+      const tail = behind >= 0 && behind < c.tail ? 1 - behind / c.tail : 0;
+      if (behind >= 0 && behind < 0.015 && Math.random() < 0.5) p.bit ^= 1;
+      a = p.shade * (PIC ? 0.8 + 0.4 * tail : 0.5 + 0.5 * tail) + (behind >= 0 && behind < 0.012 ? 0.5 : 0);
+    } else {
+      if (Math.random() < 0.02) p.bit ^= 1;
+      a = (0.35 + 0.55 * p.k) * (0.5 + 0.5 * depth) + (form === "point" || form === "core" ? 0.4 : 0);
+    }
+    const fs = Math.round(FS * depth);
+    if (fs !== font) { g.font = `${fs}px JetBrains Mono, Menlo, monospace`; font = fs; }
+    const [pr_, pg_, pb_] = p.rgb || col;
+    g.fillStyle = `rgba(${pr_},${pg_},${pb_},${(Math.min(1, a) * digitsA).toFixed(2)})`;
+    g.fillText(p.bit, x, y);
+  }
+  if (!sim) requestAnimationFrame(frame);
+}
+</script>
+</body>
+</html>
