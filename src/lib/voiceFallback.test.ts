@@ -60,4 +60,16 @@ describe("said once, skipped for a while", () => {
     vi.useRealTimers();
     await expect(withTimeout(Promise.resolve("ok"), 100)).resolves.toBe("ok");
   });
+
+  // Owner 2026-12-21: Nemotron kept failing on Windows and the log only said Claude Code answered; a new key waited
+  // out the skip before it was tried.
+  it("keeps why a talker failed and tries every talker again once a key is saved", () => {
+    const f = new Fallbacks();
+    f.failed("nemotron", 1000, "HTTP 403 Authorization failed");
+    expect(f.skipped("nemotron", 2000)).toBe(true);
+    expect(f.why("nemotron")).toBe("HTTP 403 Authorization failed");
+    f.retryAll();
+    expect(f.skipped("nemotron", 2000)).toBe(false);
+    expect(f.why("nemotron")).toBe("HTTP 403 Authorization failed");
+  });
 });

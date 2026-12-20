@@ -40,6 +40,10 @@ pub struct Turn {
     /// PLAN-VOICE-HANDS 9: which model answered ("Nemotron free", "Claude Code"…), empty when none did.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub by: String,
+    /// Why the chosen model did not answer when another one did ("Nemotron free: HTTP 403 …", or that it was skipped
+    /// after failing a moment before); empty when the chosen one answered.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fell: String,
 }
 
 fn folder(dir: &Path) -> PathBuf {
@@ -382,6 +386,7 @@ mod tests {
             route: "answer".into(),
             said: said.into(),
             by: String::new(),
+            fell: String::new(),
         };
         add(&d, &t(now - 40 * day, "old talk", "old"), 365).unwrap();
         add(

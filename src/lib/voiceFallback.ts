@@ -69,6 +69,17 @@ export function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
 export class Fallbacks {
   #failed = new Map<Talker, number>();
   #said = new Set<string>();
+  #why = new Map<Talker, string>();
+
+  /** Why `t` last failed (kept for the voice log while it is skipped). */
+  why(t: Talker): string {
+    return this.#why.get(t) ?? "";
+  }
+
+  /** A key or setting changed: every talker is tried again at once. */
+  retryAll(): void {
+    this.#failed.clear();
+  }
 
   /** Whether `t` is skipped now (it failed within SKIP_MS). The last one in a chain is never skipped. */
   skipped(t: Talker, now = Date.now()): boolean {
@@ -76,7 +87,8 @@ export class Fallbacks {
     return at !== undefined && now - at < SKIP_MS;
   }
 
-  failed(t: Talker, now = Date.now()): void {
+  failed(t: Talker, now = Date.now(), why = ""): void {
+    if (why) this.#why.set(t, why);
     // Failing again after a long while is news: the switch is said again.
     const before = this.#failed.get(t);
     if (before !== undefined && now - before >= SAY_AGAIN_MS) this.#forget(t);

@@ -1124,18 +1124,23 @@ class Voice {
     const order = live.length ? live : chain;
     let why = "";
     let firstErr: unknown = null;
+    // The chosen one skipped after failing a moment before: the log still says why.
+    if (!order.includes(chosen))
+      why = `skipped, failed a moment before: ${this.#fallbacks.why(chosen) || "no reason kept"}`;
     for (const t of order) {
       try {
         const a = await this.#thinkWith(t, system, prompt, id, thenListen);
         this.#fallbacks.answered(t);
         this.lastBy = TALKER_NAMES[t];
+        this.lastFell = t !== chosen ? `${TALKER_NAMES[chosen]}: ${why || "too slow"}` : "";
         if (t !== chosen && this.#fallbacks.sayOnce(chosen, t))
           void this.speak(fellBackSay(chosen, t, why || "too slow"), false).catch(() => {});
         return a;
       } catch (e) {
-        this.#fallbacks.failed(t);
+        const msg = e instanceof Error ? e.message : String(e);
+        this.#fallbacks.failed(t, Date.now(), msg);
         firstErr ??= e;
-        if (t === chosen) why = e instanceof Error ? e.message : String(e);
+        if (t === chosen) why = msg;
       }
     }
     throw firstErr ?? new Error("nobody can answer");
@@ -1179,8 +1184,9 @@ class Voice {
       return this.respond(text, place, chat, now, facts, found || "Nothing was found in the log.");
     }
     if (r.do === "recall") return { do: "answer", say: "I could not find that in what I kept of our talks." };
-    this.logTurn(text, r.do, loggedSaid(r), this.lastBy);
+    this.logTurn(text, r.do, loggedSaid(r), this.lastBy, this.lastFell);
     this.lastBy = "";
+    this.lastFell = "";
     if (r.do === "end") void this.learn();
     return r;
   }
@@ -1307,14 +1313,23 @@ The user says now: ${text}${
   }
 
   /** Keeps a turn in the voice's log on This PC (nothing when the log is off; a failure is never in the way). */
-  logTurn(heard: string, route: string, said: string, by = ""): void {
+  logTurn(heard: string, route: string, said: string, by = "", fell = ""): void {
     const st = this.status?.settings;
     const listener = st?.online || st?.listener || "";
-    void callThisPc("voice_log_add", { turn: { heard, listener, route, said, ...(by ? { by } : {}) } }).catch(() => {});
+    void callThisPc("voice_log_add", {
+      turn: { heard, listener, route, said, ...(by ? { by } : {}), ...(fell ? { fell } : {}) },
+    }).catch(() => {});
   }
 
   /** Which model answered the last turn (for the voice log). */
   lastBy = "";
+  /** Why the chosen model did not answer the last turn (for the voice log), "" when it did. */
+  lastFell = "";
+
+  /** A model key was saved: a talker that failed is tried again at once (a new NVIDIA key is used on the next turn). */
+  keySaved(): void {
+    this.#fallbacks.retryAll();
+  }
 
   /** Removes the whole voice log on This PC. */
   clearLog(): Promise<void> {
@@ -1539,7 +1554,8 @@ export function parseReply(raw: string): VoiceReply {
         return { do: "lesson_end", name: typeof v.name === "string" ? v.name.trim() : "", say };
       if (v.do === "lesson_cancel") return { do: "lesson_cancel", say };
       if (v.do === "confirm" && typeof v.yes === "boolean") return { do: "confirm", yes: v.yes };
-      if (v.do === "pick" && typeof v.answer === "string" && v.answer.trim()) return { do: "pick", answer: v.answer.trim() };
+      if (v.do === "pick" && typeof v.answer === "string" && v.answer.trim())
+        return { do: "pick", answer: v.answer.trim() };
       const query = typeof v.query === "string" ? v.query.trim() : "";
       if (v.do === "search" && query) return { do: "search", query };
       if (v.do === "recall") return { do: "recall", query };

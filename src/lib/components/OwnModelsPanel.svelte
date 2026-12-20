@@ -8,6 +8,7 @@
   import X from "@lucide/svelte/icons/x";
   import { onMount, untrack } from "svelte";
   import { brain, keyEnvName, MULTI_KEY_PROVIDERS } from "$lib/stores/brain.svelte";
+  import { voice } from "$lib/stores/voice.svelte";
   import { shownPlace } from "$lib/remote";
   import { hasFreeTier, settings, type ModelProvider } from "$lib/stores/settings.svelte";
   import { ask } from "$lib/stores/confirm.svelte";
@@ -91,6 +92,7 @@
 
   async function saveKey(p: ModelProvider) {
     const err = await brain.setKey(p.id, keyDraft[p.id] ?? "");
+    if (!err) voice.keySaved();
     keyNote = {
       ...keyNote,
       [p.id]: err || (keyDraft[p.id]?.trim() ? keptText() : "Key forgotten."),
@@ -111,6 +113,7 @@
     const err = await brain.setKey(p.id, extraDraft[p.id] ?? "", "new", extraNote[p.id] ?? "");
     keyNote = { ...keyNote, [p.id]: err || keptText() };
     if (!err) {
+      voice.keySaved();
       extraDraft = { ...extraDraft, [p.id]: "" };
       extraNote = { ...extraNote, [p.id]: "" };
     }

@@ -89,7 +89,9 @@
   let nvidiaKeyText = $state("");
   let nvidiaNote = $state("");
   async function saveNvidiaKey() {
-    nvidiaNote = (await brain.setKey("nvidia", nvidiaKeyText.trim())) || "Kept in this computer's credential store.";
+    const err = await brain.setKey("nvidia", nvidiaKeyText.trim());
+    if (!err) voice.keySaved();
+    nvidiaNote = err || "Kept in this computer's credential store.";
     nvidiaKeyText = "";
     thinkers = await voice.thinkers().catch(() => thinkers);
   }
