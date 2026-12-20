@@ -1,0 +1,168 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Jagnar assistant, live mockup</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #04070b; overflow: hidden; color: #cfe9f5;
+    font: 13px/1.4 "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace; }
+  canvas { position: absolute; inset: 0; }
+  .bar { position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%); display: flex; gap: 8px; z-index: 2; }
+  button { background: rgba(20,40,55,.6); color: inherit; border: 1px solid rgba(120,220,255,.3); border-radius: 18px;
+    padding: 7px 14px; font: inherit; cursor: pointer; }
+  button.on { background: rgba(80,200,255,.25); border-color: rgba(120,220,255,.8); }
+  .st { position: absolute; left: 50%; top: 22px; transform: translateX(-50%); letter-spacing: .2em; opacity: .75; z-index: 2; }
+  .cols { position: absolute; right: 18px; top: 18px; display: flex; gap: 6px; z-index: 2; }
+  .cols i { width: 16px; height: 16px; border-radius: 50%; cursor: pointer; border: 1px solid #fff3; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="st" id="st">TALKING</div>
+<div class="cols" id="cols"></div>
+<div class="bar">
+  <button data-m="talk">Talk</button><button data-m="listen">Listen</button><button data-m="idle">Idle</button>
+  <button data-m="task">Big task</button><button data-m="demo" class="on">Demo (auto)</button>
+</div>
+<script src="face-data.js"></script>
+<script>
+// Jagnar's front face made of 0/1 digits joined by thin lines, one colour.
+// Chat: the face breathes, listens (a ripple runs over it) and talks (the jaw opens with the voice).
+// Big task: the face squeezes into a bright core, becomes a web orb that bursts out to the screen edges and back,
+// and goes through shapes (sphere, ring, galaxy, helix) until the task ends; then it flows back into the face.
+const cv = document.getElementById("c"), g = cv.getContext("2d");
+const COLORS = { cyan: [95, 220, 255], mint: [120, 255, 200], amber: [255, 180, 70], white: [225, 235, 255] };
+let col = COLORS.cyan;
+const cols = document.getElementById("cols");
+for (const [k, v] of Object.entries(COLORS)) {
+  const i = document.createElement("i"); i.style.background = `rgb(${v})`; i.title = k;
+  i.onclick = () => col = v; cols.appendChild(i);
+}
+let W, H, cx, cy, S;
+function size() { W = cv.width = innerWidth; H = cv.height = innerHeight; cx = W / 2; cy = H / 2; S = Math.min(W, H) * 0.8; }
+addEventListener("resize", size); size();
+
+let P = [], pairs = [];
+const img = new Image();
+img.onload = build; img.src = window.FACE;
+function build() {
+  const n = 150, off = document.createElement("canvas"); off.width = off.height = n;
+  const o = off.getContext("2d"); o.drawImage(img, 0, 0, n, n);
+  const d = o.getImageData(0, 0, n, n).data, pts = [];
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+    const k = (j * n + i) * 4, r = d[k], gg = d[k + 1], b = d[k + 2];
+    if (r > 170 && b < 110 && r - b > 90) {            // the orange of the head (not the white, not the guide lines)
+      const shade = gg > 140 ? 1 : 0.55;               // light facets bright, dark facets dim
+      pts.push({ fx: i / n - 0.5, fy: j / n - 0.5, shade });
+    }
+  }
+  // keep about 1700 of them, spread evenly
+  const keep = 1700, stepK = pts.length / keep;
+  for (let i = 0; i < keep && i * stepK < pts.length; i++) {
+    const p = pts[Math.floor(i * stepK + Math.random() * stepK * 0.9)] || pts[Math.floor(i * stepK)];
+    P.push({ ...p, x: p.fx, y: p.fy, z: 0, bit: Math.random() < .5 ? 0 : 1, k: Math.random(), vx: 0, vy: 0, vz: 0 });
+  }
+  // each digit is joined to its nearest few neighbours on the face (the web lines)
+  const cell = 0.03, grid = new Map();
+  P.forEach((p, i) => { const key = Math.floor(p.fx / cell) + "," + Math.floor(p.fy / cell); (grid.get(key) || grid.set(key, []).get(key)).push(i); });
+  P.forEach((p, i) => {
+    const gx = Math.floor(p.fx / cell), gy = Math.floor(p.fy / cell), near = [];
+    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++)
+      for (const j of grid.get((gx + a) + "," + (gy + b)) || []) if (j > i) near.push([j, Math.hypot(P[j].fx - p.fx, P[j].fy - p.fy)]);
+    near.sort((u, v) => u[1] - v[1]).slice(0, 2).forEach(([j]) => pairs.push([i, j]));
+  });
+  requestAnimationFrame(frame);
+}
+
+let mode = "demo", shown = "talk", taskStart = 0;
+const Q = new URLSearchParams(location.search), FORCE = Q.get("shape");   // ?m=talk|listen|idle|task  ?shape=core|sphere|burst|ring|galaxy|helix (checks)
+if (Q.get("m")) { mode = Q.get("m"); shown = mode; }
+document.querySelectorAll("button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("button").forEach(x => x.classList.remove("on")); b.classList.add("on");
+  mode = b.dataset.m; if (mode !== "demo") setShown(mode);
+});
+function setShown(m) { if (m === "task" && shown !== "task") taskStart = performance.now() / 1000; shown = m; }
+
+const ease = (x) => x < 0 ? 0 : x > 1 ? 1 : x * x * (3 - 2 * x);
+// the task's shapes, in order, each a few seconds
+const TASK = [["core", 1.4], ["sphere", 2.6], ["burst", 1.8], ["sphere", 2.2], ["ring", 3], ["galaxy", 3.4], ["helix", 3.2], ["burst", 1.8], ["sphere", 2.4]];
+const TASK_LEN = TASK.reduce((a, b) => a + b[1], 0);
+function taskShape(t) {
+  let tt = (t - taskStart) % TASK_LEN;
+  for (const [name, len] of TASK) { if (tt < len) return [name, tt / len]; tt -= len; }
+  return ["sphere", 0];
+}
+function target(p, i, t, voice, shape, f) {
+  const N = P.length, u = i / N;
+  if (shape === "face") {
+    let x = p.fx, y = p.fy, z = 0;
+    if (shown === "talk") {                              // the jaw (lower middle) opens with the voice
+      const w = Math.max(0, 1 - Math.abs(x) / 0.26) * ease((y - 0.07) / 0.12);
+      y += w * 0.07 * voice;
+      x *= 1 + w * 0.05 * voice;
+    }
+    const breathe = 1 + 0.012 * Math.sin(t * 1.6);
+    if (shown === "listen") z = 0.04 * Math.sin(Math.hypot(x, y) * 30 - t * 6);
+    return [x * breathe, y * breathe, z];
+  }
+  const yy = 1 - 2 * u, rr = Math.sqrt(1 - yy * yy), ga = i * 2.39996;
+  const spin = t * 0.5;
+  if (shape === "core") { const r = 0.03 + 0.02 * p.k; return [r * rr * Math.cos(ga + spin * 4), r * yy, r * rr * Math.sin(ga)]; }
+  if (shape === "sphere" || shape === "burst") {
+    const wob = 1 + 0.07 * Math.sin(yy * 5 + t * 2.2) * Math.sin(ga + t);
+    const r = shape === "burst" ? 0.3 + 1.6 * Math.sin(Math.PI * f) * (0.6 + 0.8 * p.k) : 0.3 * wob;
+    return [r * rr * Math.cos(ga + spin), r * yy, r * rr * Math.sin(ga + spin)];
+  }
+  if (shape === "ring") {                               // a torus turning on two axes
+    const a = u * Math.PI * 2 * 1 + spin, b = (i * 0.618 % 1) * Math.PI * 2, R1 = 0.3, R2 = 0.08;
+    let x = (R1 + R2 * Math.cos(b)) * Math.cos(a), y = (R1 + R2 * Math.cos(b)) * Math.sin(a), z = R2 * Math.sin(b);
+    const tilt = 1.1 + 0.3 * Math.sin(t * 0.7); return [x, y * Math.cos(tilt) - z * Math.sin(tilt), y * Math.sin(tilt) + z * Math.cos(tilt)];
+  }
+  if (shape === "galaxy") {
+    const arm = i % 3, r = 0.42 * Math.pow(p.k, 0.6), a = arm * 2.094 + r * 11 + spin * 1.5 + (p.k * 9 % 1 - .5) * 0.4;
+    return [r * Math.cos(a), r * Math.sin(a) * 0.45, (p.k * 17 % 1 - .5) * 0.03];
+  }
+  // helix: two strands with rungs
+  const a = u * Math.PI * 10 + spin * 2, strand = i % 2 ? Math.PI : 0, hy = (u - 0.5) * 0.8;
+  return [0.12 * Math.cos(a + strand), hy, 0.12 * Math.sin(a + strand)];
+}
+function frame(ms) {
+  const t = ms / 1000;
+  if (mode === "demo") { const c = t % 30; setShown(c < 7 ? "talk" : c < 10 ? "listen" : c < 27 ? "task" : "idle"); }
+  const voice = shown === "talk" ? Math.max(0, Math.sin(t * 9) * 0.6 + Math.sin(t * 3.7) * 0.4) : 0;
+  let shape = "face", f = 0;
+  if (shown === "task") [shape, f] = FORCE ? [FORCE, 0.5] : taskShape(t);
+  document.getElementById("st").textContent = shown === "task" ? "BIG TASK · " + shape.toUpperCase() : shown.toUpperCase();
+  const spring = shape === "burst" ? 0.16 : shape === "face" ? 0.07 : 0.09;
+  const pr = [];
+  for (let i = 0; i < P.length; i++) {
+    const p = P[i], [tx, ty, tz] = target(p, i, t, voice, shape, f);
+    p.vx = (p.vx + (tx - p.x) * spring) * 0.78; p.vy = (p.vy + (ty - p.y) * spring) * 0.78; p.vz = (p.vz + (tz - p.z) * spring) * 0.78;
+    p.x += p.vx; p.y += p.vy; p.z += p.vz;
+    if (Math.random() < (shown === "task" ? 0.02 : 0.004)) p.bit ^= 1;
+    const depth = 1 / (1.25 - Math.max(-0.5, Math.min(0.5, p.z)) * 0.9);   // kept in range: a burst must not blow up the size
+    pr.push([cx + p.x * S * depth, cy + p.y * S * depth, depth]);
+  }
+  g.fillStyle = "rgba(4,7,11,.42)"; g.fillRect(0, 0, W, H);   // short trails
+  // web lines: drawn while the two ends are close
+  const [r, gg, b] = col, maxLen = shape === "face" ? S * 0.035 : S * 0.09;
+  g.lineWidth = 0.7; g.strokeStyle = `rgba(${r},${gg},${b},0.28)`; g.beginPath();
+  for (const [i, j] of pairs) {
+    const A = pr[i], B = pr[j], dx = A[0] - B[0], dy = A[1] - B[1];
+    if (dx * dx + dy * dy < maxLen * maxLen) { g.moveTo(A[0], A[1]); g.lineTo(B[0], B[1]); }
+  }
+  g.stroke();
+  g.textAlign = "center"; g.textBaseline = "middle";
+  const fs = Math.max(7, S * 0.0125);
+  for (let i = 0; i < P.length; i++) {
+    const p = P[i], [x, y, depth] = pr[i];
+    const a = Math.min(1, (shape === "face" ? p.shade : 0.55 + 0.45 * p.k) * (0.45 + 0.55 * depth) + (shape === "core" ? 0.4 : 0));
+    g.font = `${(fs * depth).toFixed(1)}px JetBrains Mono, Menlo, monospace`;
+    g.fillStyle = `rgba(${r},${gg},${b},${a.toFixed(2)})`;
+    g.fillText(p.bit, x, y);
+  }
+  requestAnimationFrame(frame);
+}
+</script>
+</body>
+</html>
