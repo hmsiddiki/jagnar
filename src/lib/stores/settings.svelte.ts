@@ -88,6 +88,8 @@ export interface Settings {
   readInboxQuestions: boolean;
   /** T2: a reminder that comes is said aloud on This PC (needs the voice assistant on); on by default. */
   readReminders: boolean;
+  /** PLAN-ASSISTANT 5: the bottom panel opens on the Assistant tab when Jagnar starts; on by default. */
+  assistantTabFirst: boolean;
   /** O1-S: this machine's answer to "Set up like another device?": "" not asked yet, "no", or "done". */
   setupOffer: "" | "no" | "done";
   /** Per project: job type -> model to start steps of that kind on. */
@@ -290,6 +292,7 @@ const DEFAULTS: Settings = {
   judge_learn_after: 3,
   readInboxQuestions: false,
   readReminders: true,
+  assistantTabFirst: true,
   setupOffer: "",
   rules: {},
   masters: [],
@@ -458,6 +461,7 @@ export function parseSettings(json: string | null): Settings {
     s.judge_learn_after = Math.min(20, Math.max(2, Math.round(raw.judge_learn_after)));
   if (typeof raw.readInboxQuestions === "boolean") s.readInboxQuestions = raw.readInboxQuestions;
   if (typeof raw.readReminders === "boolean") s.readReminders = raw.readReminders;
+  if (typeof raw.assistantTabFirst === "boolean") s.assistantTabFirst = raw.assistantTabFirst;
   if (raw.setupOffer === "no" || raw.setupOffer === "done") s.setupOffer = raw.setupOffer;
   if (typeof raw.monthlyBudgetUsd === "number" && Number.isFinite(raw.monthlyBudgetUsd))
     s.monthlyBudgetUsd = Math.min(100000, Math.max(0, raw.monthlyBudgetUsd));

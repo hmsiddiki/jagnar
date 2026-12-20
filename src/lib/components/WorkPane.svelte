@@ -61,6 +61,7 @@
   let activeTerm = $derived(terminals.active(project?.id ?? null));
   let problemCount = $derived(lsp.counts(project?.id ?? null));
   let bottom = $derived(lsp.bottom);
+  lsp.applyStartTab();
 
   const fixed: { id: WorkView; label: string; icon: typeof Globe }[] = [
     { id: "preview", label: "Preview", icon: Globe },

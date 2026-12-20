@@ -1,6 +1,7 @@
 <script lang="ts">
   /** Settings → Layout (15h): the built-in layouts and the user's own, where the conversation sits, the sidebar's mode. */
   import Check from "@lucide/svelte/icons/check";
+  import { settings } from "$lib/stores/settings.svelte";
   import { layout } from "$lib/layout/layout.svelte";
   import { PRESET_NOTES, type SidebarMode } from "$lib/layout/layout";
   import { panel } from "$lib/stores/panel.svelte";
@@ -66,6 +67,14 @@
     </select>
   </label>
 </div>
+<label class="first">
+  <input
+    type="checkbox"
+    checked={settings.value.assistantTabFirst !== false}
+    onchange={(e) => void settings.set("assistantTabFirst", e.currentTarget.checked)}
+  />
+  Open the bottom panel on the Assistant tab when Jagnar starts
+</label>
 <form class="save" onsubmit={save}>
   <input placeholder="Save the current layout as…" bind:value={newName} />
   <button type="submit" class="btn">Save</button>
@@ -73,6 +82,13 @@
 </form>
 
 <style>
+  .first {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    margin: 12px 0;
+  }
+
   h2 {
     margin: 18px 20px 4px;
     font-size: 16px;
