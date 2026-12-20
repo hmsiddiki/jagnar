@@ -9,7 +9,7 @@
    * and only still frames are drawn when the system asks for reduced motion.
    */
   import { onMount } from "svelte";
-  import { drawFrame, FaceEngine, type FaceMotion, type FaceShape, type FaceState } from "$lib/assistant/faceEngine";
+  import { drawFrame, FaceEngine, STILL_AFTER_MS, type FaceMotion, type FaceShape, type FaceState } from "$lib/assistant/faceEngine";
   import { ownFace } from "$lib/assistant/ownFace.svelte";
 
   let {
@@ -20,6 +20,7 @@
     small = false,
     heard = 0,
     thinking = false,
+    stillWhenIdle = false,
   }: {
     state?: FaceState;
     level?: number;
@@ -30,6 +31,8 @@
     heard?: number;
     /** Thinking about an answer: the head glances up and aside. */
     thinking?: boolean;
+    /** Idle and quiet: one still picture, no drawing at all until something happens (the sidebar tile, owner). */
+    stillWhenIdle?: boolean;
   } = $props();
 
   const engine = new FaceEngine();
@@ -48,6 +51,14 @@
   $effect(() => {
     engine.want(state);
     if (still) paintStill();
+  });
+  // A still idle face moves again when anything happens.
+  $effect(() => {
+    void state;
+    void level;
+    void heard;
+    void thinking;
+    wake();
   });
   $effect(() => {
     engine.motion = motion;
@@ -114,11 +125,19 @@
   /** Idle and quiet: the slow breath needs no more than 20 frames a second (a full-rate canvas kept the GPU busy). */
   const calm = () =>
     engine.shown === "idle" && engine.wanted === "idle" && level < 0.02 && heard < 0.02 && !thinking;
-  let drawnAt = 0;
+  let drawnAt = 0,
+    calmSince = 0;
 
   function loop(ms: number): void {
     frameId = 0;
     if (!running()) return;
+    // The still idle face: after STILL_AFTER_MS of calm (the last move settles at its own pace, no time jump), the
+    // frame drawn last stays and the loop stops until the state, a voice or thinking wakes it.
+    calmSince = calm() ? calmSince || ms : 0;
+    if (stillWhenIdle && calmSince && ms - calmSince >= STILL_AFTER_MS) {
+      calmSince = 0;
+      return;
+    }
     if (drawFrame(calm(), ms, drawnAt)) {
       drawnAt = ms;
       engine.step((ms - t0) / 1000, level, heard);
@@ -176,7 +195,8 @@
     document.addEventListener("visibilitychange", onVis);
     const ro = new ResizeObserver(() => {
       fit();
-      if (still) paint();
+      // A resize clears the canvas: a face that is not drawing (still, or stopped while idle) is drawn again.
+      if (still || !frameId) paint();
     });
     ro.observe(canvas);
     const io = new IntersectionObserver((es) => {

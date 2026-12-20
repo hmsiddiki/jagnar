@@ -773,3 +773,6 @@ export const CALM_FRAME_MS = 50;
 export function drawFrame(calm: boolean, ms: number, drawnAt: number): boolean {
   return !calm || ms - drawnAt >= CALM_FRAME_MS - 2;
 }
+
+/** How long a still idle face (the sidebar tile) keeps moving after it became calm, so its last move settles. */
+export const STILL_AFTER_MS = 3000;
