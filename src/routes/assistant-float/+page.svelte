@@ -131,7 +131,8 @@
   onpointermove={move}
   onpointerup={release}
 >
-  <AssistantFace state={face} {level} {heard} {thinking} />
+  <!-- small: the same fewer, bigger digits as the sidebar's face, so the two look alike and read clearly (owner 2026-12-21) -->
+  <AssistantFace state={face} {level} {heard} {thinking} small />
   {#if over}
     <div class="buttons">
       <button type="button" title="Back into the window" aria-label="Back into the window" onclick={back}>

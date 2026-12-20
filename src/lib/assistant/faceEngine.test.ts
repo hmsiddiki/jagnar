@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CALM_FRAME_MS, drawFrame, FaceEngine, FINISH_SECONDS, breath, faceStateFor, warmUp, type FaceShape } from "./faceEngine";
+import { CALM_FRAME_MS, drawFrame, FaceEngine, FINISH_SECONDS, breath, faceStateFor, PLAIN_FRAME_MS, type FaceShape } from "./faceEngine";
 
 /** A small round head: opaque, mid-bright pixels inside a circle, transparent outside. */
 function headShape(n = 40): FaceShape {
@@ -199,31 +199,6 @@ describe("orb only (small places)", () => {
   });
 });
 
-describe("warmUp (a shrunk face gets its contrast and warmth back)", () => {
-  it("keeps black black and alpha as it was", () => {
-    const px = new Uint8ClampedArray([0, 0, 0, 255, 0, 0, 0, 0]);
-    warmUp(px);
-    expect(Array.from(px)).toEqual([0, 0, 0, 255, 0, 0, 0, 0]);
-  });
-
-  it("makes a dull brown gold: more colour and brighter", () => {
-    const px = new Uint8ClampedArray([90, 72, 48, 255]);
-    warmUp(px);
-    const [r, g, b] = px;
-    expect(r - b).toBeGreaterThan(90 - 48); // more colour
-    expect(r).toBeGreaterThan(110);
-    expect(b).toBeLessThan(r * 0.5);
-    expect(0.299 * r + 0.587 * g + 0.114 * b).toBeGreaterThan(0.299 * 90 + 0.587 * 72 + 0.114 * 48);
-  });
-
-  it("leaves grey grey", () => {
-    const px = new Uint8ClampedArray([128, 128, 128, 255]);
-    warmUp(px);
-    expect(px[0]).toBe(px[1]);
-    expect(px[1]).toBe(px[2]);
-  });
-});
-
 describe("the idle face draws about 20 frames a second", () => {
   it("skips screen frames while calm, and draws every one while something happens", () => {
     // A 144 Hz screen: a frame every 6.9 ms.
@@ -242,5 +217,84 @@ describe("the idle face draws about 20 frames a second", () => {
     expect(calmDrawn).toBeLessThanOrEqual(21);
     expect(busyDrawn).toBe(144);
     expect(CALM_FRAME_MS).toBeLessThanOrEqual(50);
+  });
+});
+
+describe("the face costs nothing while it rests (owner 2026-12-21)", () => {
+  it("the idle face settles, so nothing more is drawn; talking never settles", () => {
+    const e = new FaceEngine(seeded());
+    e.build(headShape(), 1 / 20);
+    let t = run(e, 0, 4);
+    expect(e.settled).toBe(true);
+    const heads = e.columns.map((c) => c.head);
+    t = run(e, t, 1);
+    expect(e.columns.map((c) => c.head)).toEqual(heads); // the rain has stopped
+    e.want("talk");
+    run(e, t, 2, 0.5);
+    expect(e.settled).toBe(false);
+  });
+
+  it("the sidebar face does not breathe while talking, but still listens, talks and makes the orb", () => {
+    const e = new FaceEngine(seeded());
+    e.breathes = false;
+    e.build(headShape(), 1 / 12);
+    e.want("talk");
+    let t = run(e, 0, 3, 0.6);
+    const sizes = new Set<string>();
+    for (let i = 0; i < 120; i++) {
+      t = run(e, t, 1 / 30, 0.6);
+      sizes.add(e.body(t).map((v) => v.toFixed(4)).join());
+    }
+    expect([...sizes]).toEqual(["1.0000,1.0000,0.0000"]); // no breath
+    expect(e.voice).toBeGreaterThan(0.5); // the jaw still moves with the voice
+    e.want("listen");
+    t = run(e, t, 3);
+    expect(e.body(t)[0]).toBeGreaterThan(1.05); // listening still comes closer
+    e.want("task");
+    run(e, t, 2);
+    expect(e.form).toBe("orb");
+  });
+
+  it("a plain face only lives in its eyes: no orb, no jaw, no rain, still while idle or working", () => {
+    const e = new FaceEngine(seeded());
+    e.plain = true;
+    e.build(headShape(), 1 / 12);
+    let t = run(e, 0, 3);
+    expect(e.settled).toBe(true);
+    const idleEyes = e.eyeS[0];
+    const heads = e.columns.map((c) => c.head);
+    e.want("talk");
+    t = run(e, t, 2, 0.8);
+    expect(e.form).toBe("face");
+    expect(e.body(t).map((v) => v + 0)).toEqual([1, 1, 0]);
+    expect(e.digits.every((p) => p.y === p.fy)).toBe(true); // no jaw
+    expect(e.columns.map((c) => c.head)).toEqual(heads); // no rain
+    expect(e.eyeS[0]).toBeGreaterThan(idleEyes); // the eyes glow with the voice
+    expect(e.settled).toBe(false); // talking eyes flicker
+    e.want("listen");
+    t = run(e, t, 2);
+    expect(e.body(t)[0]).toBe(1); // does not come closer
+    e.want("task");
+    t = run(e, t, 3);
+    expect(e.form).toBe("face"); // no orb
+    expect(e.settled).toBe(true); // working: steady eyes, nothing to draw
+    e.want("idle");
+    run(e, t, 3);
+    expect(e.shown).toBe("idle"); // no finish without an orb
+    expect(e.settled).toBe(true);
+  });
+
+  it("the plain face's frames come 10 a second", () => {
+    let drawnAt = 0,
+      n = 0;
+    for (let i = 1; i <= 144; i++) {
+      const ms = i * (1000 / 144);
+      if (drawFrame(true, ms, drawnAt, PLAIN_FRAME_MS)) {
+        drawnAt = ms;
+        n++;
+      }
+    }
+    expect(n).toBeGreaterThanOrEqual(9);
+    expect(n).toBeLessThanOrEqual(11);
   });
 });

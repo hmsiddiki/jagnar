@@ -1,7 +1,8 @@
 /**
  * The assistant's face (face a, PLAN-ASSISTANT 4), from docs/mockups/jagnar-live-2.html as agreed by the owner on
  * 2026-12-20. The jaguar picture itself is shown, with matrix rain running down it column by column and two glowing eye
- * cores. Idle: completely still, eyes steady and dim. Talking: it breathes (or a simple zoom), the jaw drops with the
+ * cores. Idle: completely still, eyes steady and dim; the rain fades out and stops, and once settled nothing needs
+ * drawing (owner 2026-12-21: no CPU while it rests). Talking: it breathes (or a simple zoom), the jaw drops with the
  * voice and each eye glows unevenly with it. Listening: it comes a little closer (zoom in only, held) and the eyes
  * flicker. A big task breaks the picture into its own digits, which make one living orb (it swells, folds, throws out
  * bursts and turns); when the task is done the orb squeezes to a point, bangs open and the digits fly back into the face.
@@ -92,6 +93,17 @@ export class FaceEngine {
    * out bursts, and a finished task squeezes to a point and bangs back into the orb.
    */
   orbOnly = false;
+  /** Whether the body breathes while talking (the sidebar's small face does not, owner 2026-12-21: no CPU for it). */
+  breathes = true;
+  /**
+   * Plain (owner 2026-12-21): the sidebar's face while a bigger face shows elsewhere (in the window, its own window or
+   * flying). Always the face, never the orb; no rain, no jaw, no coming closer, no head turns. Only the eyes live: dim
+   * while idle, steady while it works, flickering while it listens and with the voice while it talks. Idle and working
+   * it settles, so nothing is drawn then.
+   */
+  plain = false;
+  /** How much the matrix rain shows (smoothed: 0 while idle, so the idle face is still, 1 otherwise). */
+  rainS = 0;
   /** Where the eyes, the jaw and the snout are in the picture (PLAN-ASSISTANT 8: any face). */
   profile: FaceProfile = DEFAULT_PROFILE;
   /** The head's small turns and nods with the conversation (PLAN-ASSISTANT 6d). */
@@ -152,6 +164,7 @@ export class FaceEngine {
   /** The form drawn now: face, the core (task start), the orb, or the finish (point, bang, then face). */
   get form(): FaceForm {
     const since = this.now - this.phaseAt;
+    if (this.plain) return "face";
     if (this.shown === "finish") return since < 0.7 ? "point" : since < 0.85 ? "bang" : this.orbOnly ? "orb" : "face";
     if (this.orbOnly) return "orb";
     if (this.shown === "task") return since < 0.5 ? "core" : "orb";
@@ -162,6 +175,7 @@ export class FaceEngine {
   want(s: FaceState): void {
     this.wanted = s === "finish" ? "idle" : s;
     if (this.shown === "finish") return; // the finish plays out first; step() then shows what is wanted
+    if (this.plain) return this.show(this.wanted); // plain: no orb, so no finish
     if (this.shown === "task" && this.wanted !== "task") return this.show("finish");
     this.show(this.wanted);
   }
@@ -251,6 +265,25 @@ export class FaceEngine {
     this.digits = P;
   }
 
+  /**
+   * Whether the idle face (a plain one also while it works) has settled: nothing changes any more, so it need not be
+   * drawn again until something wakes it (a new state, the voice, a resize). The orb alone never settles (it turns).
+   */
+  get settled(): boolean {
+    return (
+      !this.orbOnly &&
+      (this.plain
+        ? (this.shown === "idle" || this.shown === "task") && this.wanted === this.shown
+        : this.shown === "idle" && this.wanted === "idle") &&
+      this.picA >= 1 &&
+      this.rainS < 0.01 &&
+      this.moveS < 0.001 &&
+      Math.abs(this.nearS - 1) < 0.0005 &&
+      this.eyeS.every((v, i) => Math.abs(v - this.eyeTarget(i, this.now)) < 0.002) &&
+      (this.plain || !this.pose.moving)
+    );
+  }
+
   /** The body's shape now: scale x, scale y and a lift (face units, negative = up). */
   body(t: number): [number, number, number] {
     let sx = 1,
@@ -316,7 +349,7 @@ export class FaceEngine {
   private faceTarget(p: Digit, t: number): [number, number, number] {
     const x = p.fx;
     let y = p.fy;
-    if (this.shown === "talk") {
+    if (this.shown === "talk" && !this.plain) {
       const [ym, yc, hw] = this.profile.jaw;
       const w =
         Math.max(0, 1 - Math.abs(x - this.profile.mouthX) / hw) *
@@ -344,9 +377,11 @@ export class FaceEngine {
       thinking: this.thinking,
     });
     const k = Math.min(1, dt * 2.5);
-    this.moveS += ((this.shown === "talk" ? 1 : 0) - this.moveS) * k; // only talking moves the body
-    this.nearS += ((this.shown === "listen" ? 1.07 : 1) - this.nearS) * Math.min(1, dt * 2); // listening comes closer
+    const busy = this.shown !== "idle" && !this.plain;
+    this.moveS += ((this.shown === "talk" && this.breathes && !this.plain ? 1 : 0) - this.moveS) * k; // only talking moves the body
+    this.nearS += ((this.shown === "listen" && !this.plain ? 1.07 : 1) - this.nearS) * Math.min(1, dt * 2); // listening comes closer
     this.liveS += ((this.shown === "idle" ? 0 : 1) - this.liveS) * k;
+    this.rainS += ((busy ? 1 : 0) - this.rainS) * k;
     // the orb turns: slowly while idle, quicker in a task
     const turn = !this.orbOnly ? 0.35 : this.shown === "task" ? 0.5 : 0.06 + 0.24 * this.liveS;
     this.spin += turn * dt;
@@ -406,8 +441,8 @@ export class FaceEngine {
     // the picture shows in the face form; after a task it fades back in once the digits have settled
     const picOn = !this.orbOnly && form === "face" && !(this.shown === "finish" && since < 1.9);
     this.picA = picOn ? Math.min(1, this.picA + dt * 2.2) : 0;
-    // matrix rain: quick while talking, slow while idle
-    const rain = this.shown === "talk" ? 1.6 + this.voice : this.shown === "idle" ? 0.6 : 1;
+    // matrix rain: quick while talking; while idle it fades out and then stops, so the idle face is still
+    const rain = !busy ? (this.rainS > 0.01 ? 0.6 : 0) : this.shown === "talk" ? 1.6 + this.voice : 1;
     for (const c of this.columns) {
       c.head += c.speed * rain * dt;
       if (c.head > 1.3) {
@@ -458,7 +493,7 @@ export class FaceEngine {
       g.stroke();
     }
     if (this.picA > 0) {
-      if (!this.pose.moving || !this.drawTurned(g, img, cx, cy, S)) this.drawPicture(g, img, cx, cy, S);
+      if (this.plain || !this.pose.moving || !this.drawTurned(g, img, cx, cy, S)) this.drawPicture(g, img, cx, cy, S);
     }
     const digitsA = 1 - this.picA;
     if (digitsA <= 0.01) return;
@@ -604,8 +639,10 @@ export class FaceEngine {
   /**
    * The picture at about the size it is drawn (screen pixels), shrunk in halving steps with smoothing. Drawn straight
    * from 1024 into a small face, the shrinking was left to the web engine: the Mac's averaged it (clear, but dull),
-   * Linux's picked single pixels (true colour, but noisy, the eyes lost). Averaging takes some contrast and warmth
-   * away, so a shrunk copy gets a little back. The picture itself when it is drawn near its own size or no page is there.
+   * Linux's picked single pixels (true colour, but noisy, the eyes lost). The copy keeps the picture's own colours, so
+   * a small face looks like the big one (owner 2026-12-21: a boost here made the sidebar's face far more orange than
+   * the big face, which is drawn from the picture itself). The picture itself when it is drawn near its own size or
+   * no page is there.
    */
   private scaled(
     g: CanvasRenderingContext2D,
@@ -633,14 +670,6 @@ export class FaceEngine {
       src = out = n;
     }
     if (!out) return img;
-    try {
-      const og = out.getContext("2d")!;
-      const d = og.getImageData(0, 0, w, w);
-      warmUp(d.data);
-      og.putImageData(d, 0, 0);
-    } catch {
-      // the pixels cannot be read here: the plain shrunk copy
-    }
     this.shrunk = { img, px: want, canvas: out };
     return out;
   }
@@ -668,7 +697,7 @@ export class FaceEngine {
     const P2 = (u: number) => u + 0.5;
     g.globalAlpha = alpha;
     g.drawImage(img, x0, y0, size, size);
-    if (voice > 0.02) {
+    if (voice > 0.02 && !this.plain) {
       // the jaw: below the mouth line it drops and a dark gap opens
       const [ym, yc, hw] = this.profile.jaw,
         mx = cx + this.profile.mouthX * size,
@@ -702,7 +731,7 @@ export class FaceEngine {
         const a0 = Math.max(0, v0),
           a1 = Math.min(1, v1);
         if (a1 <= a0) continue;
-        g.globalAlpha = alpha * this.rainGain * (k === 0 ? 0.55 : 0.45 * (1 - k / segs));
+        g.globalAlpha = alpha * this.rainGain * this.rainS * (k === 0 ? 0.55 : 0.45 * (1 - k / segs));
         g.drawImage(
           img,
           u0 * iw,
@@ -748,28 +777,16 @@ export class FaceEngine {
   }
 }
 
-/**
- * Gives a smoothly shrunk face back the light and warmth averaging takes away (RGBA in place): averaged gold digits on
- * black come out a dull brown, so the colour is pushed out from its grey and the whole made brighter. Black stays
- * black (a gain, not a shift), alpha is kept.
- */
-export function warmUp(px: Uint8ClampedArray, sat = 1.6, gain = 1.35): void {
-  for (let i = 0; i < px.length; i += 4) {
-    const r = px[i],
-      g = px[i + 1],
-      b = px[i + 2];
-    const l = 0.299 * r + 0.587 * g + 0.114 * b;
-    for (let k = 0; k < 3; k++) {
-      const c = l + ((k === 0 ? r : k === 1 ? g : b) - l) * sat;
-      px[i + k] = c * gain; // clamped by the array
-    }
-  }
-}
-
 /** Milliseconds between frames while the face is idle and quiet (20 frames a second; the engine's step is 0.05 s). */
 export const CALM_FRAME_MS = 50;
 
-/** Whether a screen frame at `ms` is drawn: every frame while something happens, about 20 a second while calm. */
-export function drawFrame(calm: boolean, ms: number, drawnAt: number): boolean {
-  return !calm || ms - drawnAt >= CALM_FRAME_MS - 2;
+/** Milliseconds between frames of a plain face (10 a second: only its eyes move). */
+export const PLAIN_FRAME_MS = 100;
+
+/**
+ * Whether a screen frame at `ms` is drawn: every frame while something happens, one each `gap` ms while calm (about 20
+ * a second; a plain face 10).
+ */
+export function drawFrame(calm: boolean, ms: number, drawnAt: number, gap = CALM_FRAME_MS): boolean {
+  return !calm || ms - drawnAt >= gap - 2;
 }

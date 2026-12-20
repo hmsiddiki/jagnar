@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { layerSize, miniSpot, RECENT_MS, type LayerInput } from "./layer";
+import { bigFaceShown, layerSize, miniSpot, RECENT_MS, type LayerInput } from "./layer";
 
 const NOW = 10_000_000;
 const base: LayerInput = {
@@ -69,5 +69,19 @@ describe("mini spot", () => {
     expect(miniSpot({ consoleShown: true, used: { plan: 5, console: 9 } })).toBe("high");
     expect(miniSpot({ consoleShown: true, used: { plan: 9, console: 5 } })).toBe("low");
     expect(miniSpot({ consoleShown: false, used: { plan: 9, console: 5 } })).toBe("high");
+  });
+});
+
+describe("the sidebar face is plain while a big face shows (owner 2026-12-21)", () => {
+  it("a big face shows in the window (full or docked), its own window or flying", () => {
+    expect(bigFaceShown("full", false, false)).toBe(true);
+    expect(bigFaceShown("docked", false, false)).toBe(true);
+    expect(bigFaceShown("hidden", true, false)).toBe(true);
+    expect(bigFaceShown("hidden", false, true)).toBe(true);
+  });
+
+  it("no big face while the layer is Mini or hidden and nothing else is open: the sidebar gets the full movement", () => {
+    expect(bigFaceShown("mini", false, false)).toBe(false);
+    expect(bigFaceShown("hidden", false, false)).toBe(false);
   });
 });

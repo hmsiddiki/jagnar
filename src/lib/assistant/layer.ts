@@ -59,3 +59,12 @@ export function miniSpot(i: Pick<LayerInput, "consoleShown" | "used">): "low" | 
   if (!i.consoleShown) return "high";
   return i.used.console > i.used.plan ? "high" : "low";
 }
+
+/**
+ * Whether a big face shows somewhere: in the window (the layer full or docked; Mini shows only a small orb), in its own
+ * window, or flying over the screen. The sidebar's face is plain meanwhile (owner 2026-12-21), so two moving faces never
+ * cost twice.
+ */
+export function bigFaceShown(size: LayerSize, ownOpen: boolean, floatOpen: boolean): boolean {
+  return ownOpen || floatOpen || size === "full" || size === "docked";
+}

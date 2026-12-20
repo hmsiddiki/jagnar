@@ -72,14 +72,15 @@
   /** The rings around the face turn faster while Jagnar listens, talks or works. */
   let busy = $derived(face === "talk" || face === "listen" || face === "task");
 
-  // The own window's top strip: the clock, to the second.
+  // The own window's top strip: the clock, to the minute (owner 2026-12-21: no redraw every second); checked every
+  // 5 s, the page only changes when the minute does.
   let now = $state(Date.now());
   $effect(() => {
     if (compact) return;
-    const t = setInterval(() => (now = Date.now()), 1000);
+    const t = setInterval(() => (now = Date.now()), 5000);
     return () => clearInterval(t);
   });
-  let clock = $derived(new Date(now).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }));
+  let clock = $derived(new Date(now).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
   let day = $derived(new Date(now).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" }));
 </script>
 
@@ -131,16 +132,18 @@
 
   <main class="centre">
     <div class="face" class:dim>
-      <svg class="rings" viewBox="0 0 100 100" aria-hidden="true">
-        <circle class="r0" cx="50" cy="50" r="49" />
-        <circle class="ticks" cx="50" cy="50" r="47" />
-        <g class="spin a"><circle class="arc" cx="50" cy="50" r="44.5" /></g>
-        <g class="spin b"><circle class="arc2" cx="50" cy="50" r="41.5" /></g>
-        <g class="spin c">
+      <div class="rings" aria-hidden="true">
+        <svg viewBox="0 0 100 100">
+          <circle class="r0" cx="50" cy="50" r="49" />
+          <circle class="ticks" cx="50" cy="50" r="47" />
+        </svg>
+        <svg class="spin a" viewBox="0 0 100 100"><circle class="arc" cx="50" cy="50" r="44.5" /></svg>
+        <svg class="spin b" viewBox="0 0 100 100"><circle class="arc2" cx="50" cy="50" r="41.5" /></svg>
+        <svg class="spin c" viewBox="0 0 100 100">
           <circle class="dot-c" cx="50" cy="1" r="0.7" />
           <circle class="dot-c" cx="50" cy="99" r="0.7" />
-        </g>
-      </svg>
+        </svg>
+      </div>
       <AssistantFace state={face} {level} {heard} {thinking} />
     </div>
     {#if !compact}<div class="status">{status}</div>{/if}
@@ -376,6 +379,13 @@
     height: 100%;
     aspect-ratio: 1;
     transform: translate(-50%, -50%);
+  }
+
+  .rings svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
     fill: none;
     overflow: visible;
   }
@@ -409,8 +419,10 @@
     opacity: 0.8;
   }
 
+  /* Each turning ring is its own layer, turned whole by the graphics card: smooth at every speed and lighter than
+     redrawing the picture (Windows test 2026-12-21: 12.7 % of one core against 15.7 % in steps, 15.8 % redrawn). */
   .spin {
-    transform-origin: 50px 50px;
+    will-change: transform;
     animation: turn 60s linear infinite;
   }
 
@@ -433,6 +445,13 @@
 
   .busy .arc {
     stroke: rgba(240, 168, 64, 0.85);
+  }
+
+  /* Idle (owner 2026-12-21: little CPU while it rests): the live dot and the cursor stop where they are; the rings go
+     on turning slowly and smoothly on their own layers. */
+  .stage:not(.busy) .live,
+  .stage:not(.busy) .status::after {
+    animation-play-state: paused;
   }
 
   @keyframes turn {
@@ -516,10 +535,13 @@
     text-align: center;
   }
 
-  /* Film credits: centred, the newest at the bottom, the old ones fading out at the top. */
+  /* Film credits: the newest at the bottom, the old ones fading out at the top. Owner 2026-12-21: only in the lower
+     right corner, never over the face (the column used to start halfway up). */
   .credits {
     z-index: 1;
     grid-area: credits;
+    align-self: end;
+    max-height: 42%;
     display: flex;
     flex-direction: column;
     gap: 14px;
@@ -527,7 +549,7 @@
     overflow-y: auto;
     scrollbar-width: none;
     text-align: center;
-    mask-image: linear-gradient(to bottom, transparent 0, #000 35%, #000 92%, transparent 100%);
+    mask-image: linear-gradient(to bottom, transparent 0, #000 30%, #000 100%);
   }
 
   .compact .credits {
@@ -538,9 +560,13 @@
     display: none;
   }
 
+  /* A few lines sit at the bottom; more push this to nothing and roll up. */
   .pad {
-    flex: none;
-    height: 40%;
+    flex: 1 0 0;
+  }
+
+  .credit.empty {
+    margin-top: auto;
   }
 
   .credit {

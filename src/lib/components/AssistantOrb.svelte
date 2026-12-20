@@ -9,11 +9,14 @@
    * PLAN-ASSISTANT 6b (owner 2026-12-20): the tile shows the full face again, on no box, bigger than its slot and
    * reaching past the card (drawn on a layer over the page so the sidebar cannot cut it off); clicks stay on the card.
    * No name beside it any more (owner): only what it hears, says or does.
+   * Owner 2026-12-21: gold digits on a faint skin, no breathing; while a big face shows (in the window, its own window
+   * or flying over the screen) this one is plain: only its eyes live. Otherwise it has the full movement.
    */
   import { voice } from "$lib/stores/voice.svelte";
   import { ui } from "$lib/stores/ui.svelte";
   import { runner } from "$lib/stores/runner.svelte";
   import { faceStateFor } from "$lib/assistant/faceEngine";
+  import { assistantLayer } from "$lib/assistant/layer.svelte";
   import AssistantFace from "./AssistantFace.svelte";
 
   let { collapsed = false }: { collapsed?: boolean } = $props();
@@ -113,7 +116,7 @@
 >
   <span class="slot" aria-hidden="true">
     <span class="face-float" data-state={mode} use:spill>
-      <AssistantFace state={face} {level} {heard} {thinking} small />
+      <AssistantFace state={face} {level} {heard} {thinking} small breathe={false} plain={assistantLayer.bigFaceShown} />
     </span>
   </span>
   {#if !collapsed}

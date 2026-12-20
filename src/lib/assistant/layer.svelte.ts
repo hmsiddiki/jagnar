@@ -9,7 +9,7 @@ import { settings } from "$lib/stores/settings.svelte";
 import { runner } from "$lib/stores/runner.svelte";
 import { voice } from "$lib/stores/voice.svelte";
 import { ASSISTANT_WINDOW, moveToNextScreen, openAssistantWindow } from "./window.svelte";
-import { layerSize, miniSpot, type LayerSize, type WorkPlace } from "./layer";
+import { bigFaceShown, layerSize, miniSpot, type LayerSize, type WorkPlace } from "./layer";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { FLOAT_POS_KEY, FLOAT_WINDOW, readFloatPos, viewAskOf } from "./float";
@@ -50,6 +50,11 @@ class AssistantLayerState {
       used: this.used,
       now: this.now,
     });
+  }
+
+  /** A big face shows somewhere (window, own window, flying): the sidebar's face is plain meanwhile. */
+  get bigFaceShown(): boolean {
+    return bigFaceShown(this.size, this.ownOpen, this.floatOpen);
   }
 
   get spot(): "low" | "high" {
