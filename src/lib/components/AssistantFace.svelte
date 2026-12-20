@@ -1,0 +1,156 @@
+<script lang="ts">
+  /**
+   * The assistant's face (face a, PLAN-ASSISTANT 4) on a transparent canvas that fills its box. `state` is what the
+   * assistant is doing (idle, talk, listen, task); leaving a task plays the finish (squeeze, bang, back to the face) by
+   * itself. `level` is its own voice while talking (0..1). `orbOnly` shows only the orb of digits, never the picture
+   * (small places, where a jaguar is too small to read). The drawing stops while the window or the face is hidden,
+   * and only still frames are drawn when the system asks for reduced motion.
+   */
+  import { onMount } from "svelte";
+  import { FaceEngine, type FaceMotion, type FaceShape, type FaceState } from "$lib/assistant/faceEngine";
+
+  let {
+    state = "idle",
+    level = 0,
+    motion = "breath",
+    orbOnly = false,
+  }: { state?: FaceState; level?: number; motion?: FaceMotion; orbOnly?: boolean } = $props();
+
+  const engine = new FaceEngine();
+  let canvas: HTMLCanvasElement;
+  let img: HTMLImageElement | null = null;
+  let shape: FaceShape | null = null;
+  let w = 0,
+    h = 0,
+    builtFor = 0;
+  let frameId = 0,
+    t0 = 0;
+  let inView = true,
+    pageShown = true;
+  let still = false;
+
+  $effect(() => {
+    engine.want(state);
+    if (still) paintStill();
+  });
+  $effect(() => {
+    engine.motion = motion;
+  });
+  $effect(() => {
+    engine.orbOnly = orbOnly;
+  });
+
+  /** The picture's pixels at 200 x 200, slightly blurred so its own small digits melt into the light. */
+  function readShape(im: HTMLImageElement): FaceShape {
+    const n = 200;
+    const read = (blur: string) => {
+      const c = document.createElement("canvas");
+      c.width = c.height = n;
+      const o = c.getContext("2d")!;
+      o.filter = blur;
+      o.drawImage(im, 0, 0, n, n);
+      return o.getImageData(0, 0, n, n).data;
+    };
+    return { n, light: read("blur(1.5px)"), alpha: read("blur(1px)") };
+  }
+
+  /** Fits the canvas to its box at the screen's pixel ratio; rebuilds the digits when the face size changed. */
+  function fit(): void {
+    const r = canvas.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    w = Math.max(1, r.width);
+    h = Math.max(1, r.height);
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+    canvas.getContext("2d")!.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const S = Math.min(w, h * 1.05) * 0.92;
+    if (shape && Math.abs(S - builtFor) > 1) {
+      // small faces get relatively bigger digits (at least 5 px, 4 px for the orb alone), so it stays readable and light
+      engine.orbOnly = orbOnly;
+      engine.build(shape, Math.max(1 / 74, (orbOnly ? 4 : 5) / S));
+      builtFor = S;
+    }
+  }
+
+  function paint(): void {
+    const g = canvas.getContext("2d")!;
+    // high-quality shrinking: the default (low) makes a small face grainy
+    g.imageSmoothingQuality = "high";
+    if (img && shape) engine.draw(g, w, h, img);
+  }
+
+  /** Reduced motion: settle the new state at once and draw it still. */
+  function paintStill(): void {
+    if (!img) return;
+    const t = (performance.now() - t0) / 1000;
+    for (let i = 0; i < 180; i++) engine.step(t + i / 60, 0);
+    paint();
+  }
+
+  function loop(ms: number): void {
+    frameId = 0;
+    if (!running()) return;
+    engine.step((ms - t0) / 1000, level);
+    paint();
+    frameId = requestAnimationFrame(loop);
+  }
+
+  const running = () => inView && pageShown && !still && !!img;
+  function wake(): void {
+    if (running() && !frameId) frameId = requestAnimationFrame(loop);
+  }
+
+  onMount(() => {
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
+    still = reduce.matches;
+    const onReduce = () => {
+      still = reduce.matches;
+      if (still) paintStill();
+      else wake();
+    };
+    reduce.addEventListener("change", onReduce);
+    const onVis = () => {
+      pageShown = !document.hidden;
+      wake();
+    };
+    document.addEventListener("visibilitychange", onVis);
+    const ro = new ResizeObserver(() => {
+      fit();
+      if (still) paint();
+    });
+    ro.observe(canvas);
+    const io = new IntersectionObserver((es) => {
+      inView = es.some((e) => e.isIntersecting);
+      wake();
+    });
+    io.observe(canvas);
+    t0 = performance.now();
+    const im = new Image();
+    im.onload = () => {
+      shape = readShape(im);
+      img = im;
+      builtFor = 0;
+      fit();
+      if (still) paintStill();
+      else wake();
+    };
+    im.src = "/assistant/face-a.png";
+    return () => {
+      if (frameId) cancelAnimationFrame(frameId);
+      reduce.removeEventListener("change", onReduce);
+      document.removeEventListener("visibilitychange", onVis);
+      ro.disconnect();
+      io.disconnect();
+    };
+  });
+</script>
+
+<canvas bind:this={canvas} class="face" aria-hidden="true"></canvas>
+
+<style>
+  .face {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+</style>
