@@ -119,12 +119,14 @@ pub fn set_slot(endpoint: &str, slot: usize, key: &str) -> Result<(), String> {
     if key.trim().is_empty() {
         return crate::secrets::store::delete(&name);
     }
-    crate::secrets::store::write(&name, key.trim()).map_err(|e| format!("The key could not be kept: {e}"))
+    crate::secrets::store::write(&name, key.trim())
+        .map_err(|e| format!("The key could not be kept: {e}"))
 }
 
 /// The account note the user typed for a key ("work Gmail"); kept beside the key, never the key itself.
 pub fn note(endpoint: &str, slot: usize) -> String {
-    crate::secrets::store::read(&entry(&format!("{}:note", slot_name(endpoint, slot)))).unwrap_or_default()
+    crate::secrets::store::read(&entry(&format!("{}:note", slot_name(endpoint, slot))))
+        .unwrap_or_default()
 }
 
 /// Keeps (or with empty text forgets) a key's account note.
@@ -134,12 +136,15 @@ pub fn set_note(endpoint: &str, slot: usize, text: &str) -> Result<(), String> {
     if text.is_empty() {
         return crate::secrets::store::delete(&name);
     }
-    crate::secrets::store::write(&name, &text).map_err(|e| format!("The note could not be kept: {e}"))
+    crate::secrets::store::write(&name, &text)
+        .map_err(|e| format!("The note could not be kept: {e}"))
 }
 
 /// A provider's keys in slot order (empty slots left out).
 pub fn keys(endpoint: &str) -> Vec<String> {
-    (1..=MAX_KEYS).filter_map(|s| get_slot(endpoint, s)).collect()
+    (1..=MAX_KEYS)
+        .filter_map(|s| get_slot(endpoint, s))
+        .collect()
 }
 
 /// The last 4 characters of a key, all the window ever sees of it.
@@ -152,9 +157,9 @@ pub fn last4(key: &str) -> String {
 pub fn list(endpoint: &str) -> Vec<serde_json::Value> {
     (1..=MAX_KEYS)
         .filter_map(|s| {
-            get_slot(endpoint, s).map(|k| {
-                serde_json::json!({"slot": s, "last4": last4(&k), "note": note(endpoint, s)})
-            })
+            get_slot(endpoint, s).map(
+                |k| serde_json::json!({"slot": s, "last4": last4(&k), "note": note(endpoint, s)}),
+            )
         })
         .collect()
 }

@@ -732,9 +732,13 @@ impl Master {
             "model_key_set" => {
                 let endpoint = s(args, "endpoint");
                 let slot = match &args["slot"] {
-                    Value::String(n) if n == "new" => crate::model_keys::free_slot(&endpoint).ok_or_else(|| {
-                        format!("{endpoint} keeps at most {} keys: forget one first.", crate::model_keys::MAX_KEYS)
-                    })?,
+                    Value::String(n) if n == "new" => crate::model_keys::free_slot(&endpoint)
+                        .ok_or_else(|| {
+                            format!(
+                                "{endpoint} keeps at most {} keys: forget one first.",
+                                crate::model_keys::MAX_KEYS
+                            )
+                        })?,
                     v => v.as_u64().unwrap_or(1) as usize,
                 };
                 crate::model_keys::set_slot(&endpoint, slot, &s(args, "key"))?;

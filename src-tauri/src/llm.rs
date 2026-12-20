@@ -408,7 +408,9 @@ pub(crate) fn streamed(
     on_text: &mut dyn FnMut(&str),
 ) -> Result<Value, Failure> {
     // A limit or a refused key answers before any text: the next key is tried then (PLAN-ASSISTANT 2).
-    with_keys(ep, |ep| streamed_once(ep, path, body, timeout, &mut *on_text))
+    with_keys(ep, |ep| {
+        streamed_once(ep, path, body, timeout, &mut *on_text)
+    })
 }
 
 fn streamed_once(
@@ -1067,7 +1069,11 @@ mod tests {
         assert_eq!(asked, ["k2"]);
         // Starting from the remembered third key, round to the first.
         let (a, used) = rotate(&keys, 2, Err::<String, _>(limited()), |k| {
-            if k == "k1" { Ok("by k1".into()) } else { Err(limited()) }
+            if k == "k1" {
+                Ok("by k1".into())
+            } else {
+                Err(limited())
+            }
         });
         assert_eq!(a.unwrap(), "by k1");
         assert_eq!(used, Some(0));
@@ -1080,14 +1086,21 @@ mod tests {
         let (a, used) = rotate(&keys, 0, Err::<String, _>(refused), |_| Ok("k2".into()));
         assert_eq!((a.unwrap().as_str(), used), ("k2", Some(1)));
         let mut asked = 0;
-        let (a, used) = rotate(&keys, 0, Err::<String, _>(classify(404, "model not found")), |_| {
-            asked += 1;
-            Ok("k2".into())
-        });
+        let (a, used) = rotate(
+            &keys,
+            0,
+            Err::<String, _>(classify(404, "model not found")),
+            |_| {
+                asked += 1;
+                Ok("k2".into())
+            },
+        );
         assert!(a.is_err());
         assert_eq!((asked, used), (0, None));
         // The first key answers: nothing else is asked.
-        let (a, used) = rotate(&keys, 0, Ok::<_, Failure>("k1".to_string()), |_| panic!("asked"));
+        let (a, used) = rotate(&keys, 0, Ok::<_, Failure>("k1".to_string()), |_| {
+            panic!("asked")
+        });
         assert_eq!((a.unwrap().as_str(), used), ("k1", None));
     }
 
@@ -1098,7 +1111,9 @@ mod tests {
         assert!(a.unwrap_err().reason.starts_with("429"));
         assert_eq!(used, None);
         // One key only: its answer as it is.
-        let (a, used) = rotate(&keys[..1], 0, Err::<String, _>(limited()), |_| panic!("asked"));
+        let (a, used) = rotate(&keys[..1], 0, Err::<String, _>(limited()), |_| {
+            panic!("asked")
+        });
         assert!(a.is_err() && used.is_none());
     }
 
