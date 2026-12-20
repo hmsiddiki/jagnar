@@ -56,9 +56,30 @@
   function onScroll(): void {
     if (roll) atBottom = roll.scrollHeight - roll.scrollTop - roll.clientHeight < 24;
   }
+
+  /** The rings around the face turn faster while Jagnar listens, talks or works. */
+  let busy = $derived(face === "talk" || face === "listen" || face === "task");
+
+  // The own window's top strip: the clock, to the second.
+  let now = $state(Date.now());
+  $effect(() => {
+    if (compact) return;
+    const t = setInterval(() => (now = Date.now()), 1000);
+    return () => clearInterval(t);
+  });
+  let clock = $derived(new Date(now).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }));
+  let day = $derived(new Date(now).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" }));
 </script>
 
-<div class="stage" class:compact>
+<div class="stage" class:compact class:busy>
+  <div class="gap" aria-hidden="true"></div>
+  {#if !compact}
+    <header class="strip">
+      <span class="live"></span> JAGNAR <span class="sep">//</span> ONLINE
+      <span class="sep">·</span>
+      {day} <span class="clock">{clock}</span>
+    </header>
+  {/if}
   <aside class="widgets">
     <section>
       <h2>Plan run <span class="when">{run ? run.file : ""}</span></h2>
@@ -93,11 +114,24 @@
         {/each}
       </section>
     {/if}
+    {#if compact}<div class="status side">{status}</div>{/if}
   </aside>
 
   <main class="centre">
-    <div class="face" class:dim><AssistantFace state={face} {level} /></div>
-    <div class="status">{status}</div>
+    <div class="face" class:dim>
+      <svg class="rings" viewBox="0 0 100 100" aria-hidden="true">
+        <circle class="r0" cx="50" cy="50" r="49" />
+        <circle class="ticks" cx="50" cy="50" r="47" />
+        <g class="spin a"><circle class="arc" cx="50" cy="50" r="44.5" /></g>
+        <g class="spin b"><circle class="arc2" cx="50" cy="50" r="41.5" /></g>
+        <g class="spin c">
+          <circle class="dot-c" cx="50" cy="1" r="0.7" />
+          <circle class="dot-c" cx="50" cy="99" r="0.7" />
+        </g>
+      </svg>
+      <AssistantFace state={face} {level} />
+    </div>
+    {#if !compact}<div class="status">{status}</div>{/if}
   </main>
 
   <div class="credits" bind:this={roll} onscroll={onScroll} role="log" aria-label="Conversation with Jagnar">
@@ -107,7 +141,7 @@
       <div class="pad"></div>
       {#each lines as l (l.at + l.who + l.text)}
         <div class="credit" class:you={l.who === "you"}>
-          <span class="who">{l.who === "you" ? "You" : "Jagnar"}</span>
+          <span class="who">{l.who === "you" ? "You" : "Jagnar"} ›</span>
           <span class="text">{l.text}</span>
         </div>
       {/each}
@@ -116,15 +150,25 @@
 </div>
 
 <style>
+  /* The face is a layer under the whole stage, sized by the height (about 63% of it in the own window); the narrow
+     widgets column and the credits sit over its edges. */
   .stage {
+    position: relative;
+    /* Its layers stack inside it only: buttons laid over the stage (the tab's "Own window") stay on top. */
+    isolation: isolate;
     display: grid;
-    grid-template-columns: minmax(180px, 1fr) minmax(0, 2fr) minmax(200px, 1fr);
+    grid-template-columns: 220px minmax(0, 1fr) 280px;
+    grid-template-areas: "widgets gap credits";
     gap: 24px;
     height: 100%;
     min-height: 0;
     padding: 24px;
     box-sizing: border-box;
-    background: radial-gradient(ellipse at 50% 45%, #0b1820, #030608 70%);
+    /* A faint tech grid under a dark glow. */
+    background:
+      radial-gradient(ellipse at 50% 45%, rgba(11, 24, 32, 0.6), #030608 72%),
+      repeating-linear-gradient(0deg, rgba(95, 212, 255, 0.04) 0 1px, transparent 1px 32px),
+      repeating-linear-gradient(90deg, rgba(95, 212, 255, 0.04) 0 1px, transparent 1px 32px), #030608;
     color: #d8e6ee;
     font:
       13px/1.45 system-ui,
@@ -132,12 +176,19 @@
   }
 
   .stage.compact {
+    grid-template-columns: 170px minmax(0, 1fr) 230px;
     gap: 16px;
     padding: 10px 16px;
     font-size: 12px;
   }
 
+  .gap {
+    grid-area: gap;
+  }
+
   .widgets {
+    z-index: 1;
+    grid-area: widgets;
     display: flex;
     flex-direction: column;
     gap: 14px;
@@ -150,16 +201,22 @@
     gap: 8px;
   }
 
+  /* HUD panels: cut corners, a thin line and gold brackets at two corners. */
   section {
+    position: relative;
     padding: 12px 14px;
-    border: 1px solid rgba(240, 170, 70, 0.18);
-    border-radius: 12px;
-    background: rgba(12, 22, 30, 0.7);
+    border: 1px solid rgba(95, 212, 255, 0.16);
+    background:
+      linear-gradient(#f0a840, #f0a840) top left / 12px 1.5px no-repeat,
+      linear-gradient(#f0a840, #f0a840) top left / 1.5px 12px no-repeat,
+      linear-gradient(#f0a840, #f0a840) bottom right / 12px 1.5px no-repeat,
+      linear-gradient(#f0a840, #f0a840) bottom right / 1.5px 12px no-repeat,
+      linear-gradient(135deg, rgba(14, 28, 38, 0.8), rgba(6, 12, 16, 0.65));
+    clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 10px 100%, 0 calc(100% - 10px));
   }
 
   .compact section {
-    padding: 8px 10px;
-    border-radius: 10px;
+    padding: 7px 10px;
   }
 
   h2 {
@@ -168,9 +225,12 @@
     gap: 8px;
     margin: 0 0 8px;
     color: #e9c58a;
-    font-size: 11px;
-    font-weight: 600;
-    letter-spacing: 0.12em;
+    font:
+      600 10.5px/1.3 ui-monospace,
+      "SF Mono",
+      Menlo,
+      monospace;
+    letter-spacing: 0.14em;
     text-transform: uppercase;
   }
 
@@ -250,20 +310,153 @@
   }
 
   .centre {
+    position: absolute;
+    inset: 16px 0;
     display: flex;
     flex-direction: column;
     align-items: center;
-    min-width: 0;
-    min-height: 0;
+    justify-content: center;
+    pointer-events: none;
+  }
+
+  .compact .centre {
+    inset: 4px 0;
   }
 
   .face {
-    flex: 1;
+    position: relative;
     width: 100%;
-    min-height: 0;
+    height: 86%;
     transition:
       opacity 0.4s,
       filter 0.4s;
+  }
+
+  .compact .face {
+    height: 100%;
+  }
+
+  /* Thin rings round the face, square at the face's height; they turn slowly, faster while busy. */
+  .rings {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    height: 100%;
+    aspect-ratio: 1;
+    transform: translate(-50%, -50%);
+    fill: none;
+    overflow: visible;
+  }
+
+  .r0 {
+    stroke: rgba(95, 212, 255, 0.14);
+    stroke-width: 0.15;
+  }
+
+  .ticks {
+    stroke: rgba(240, 168, 64, 0.35);
+    stroke-width: 0.9;
+    stroke-dasharray: 0.12 1.83;
+  }
+
+  .arc {
+    stroke: rgba(240, 168, 64, 0.55);
+    stroke-width: 0.35;
+    stroke-dasharray: 38 12 6 12 18 54;
+    stroke-linecap: round;
+  }
+
+  .arc2 {
+    stroke: rgba(95, 212, 255, 0.35);
+    stroke-width: 0.25;
+    stroke-dasharray: 20 40 50 20;
+  }
+
+  .dot-c {
+    fill: #5fd4ff;
+    opacity: 0.8;
+  }
+
+  .spin {
+    transform-origin: 50px 50px;
+    animation: turn 60s linear infinite;
+  }
+
+  .spin.b {
+    animation-duration: 90s;
+    animation-direction: reverse;
+  }
+
+  .spin.c {
+    animation-duration: 40s;
+  }
+
+  .busy .spin {
+    animation-duration: 9s;
+  }
+
+  .busy .spin.b {
+    animation-duration: 14s;
+  }
+
+  .busy .arc {
+    stroke: rgba(240, 168, 64, 0.85);
+  }
+
+  @keyframes turn {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  .strip {
+    position: absolute;
+    top: 12px;
+    left: 18px;
+    z-index: 2;
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    color: #8fb8c8;
+    font:
+      11px ui-monospace,
+      "SF Mono",
+      Menlo,
+      monospace;
+    letter-spacing: 0.14em;
+  }
+
+  .strip .sep {
+    color: #3c5866;
+  }
+
+  .strip .clock {
+    color: #e9c58a;
+  }
+
+  .live {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #34d399;
+    box-shadow: 0 0 8px #34d399;
+    animation: blink 2.4s ease-in-out infinite;
+  }
+
+  @keyframes blink {
+    50% {
+      opacity: 0.35;
+    }
+  }
+
+  .status::before {
+    content: "▸ ";
+    color: #5fd4ff;
+  }
+
+  .status::after {
+    content: "_";
+    animation: blink 1.1s steps(1) infinite;
   }
 
   .face.dim {
@@ -274,19 +467,27 @@
   .status {
     margin-top: 6px;
     color: #e9c58a;
-    letter-spacing: 0.15em;
-    font-size: 12px;
+    letter-spacing: 0.18em;
+    font:
+      12px ui-monospace,
+      "SF Mono",
+      Menlo,
+      monospace;
     text-transform: uppercase;
     white-space: nowrap;
   }
 
-  .compact .status {
+  .status.side {
     margin-top: 2px;
     font-size: 10px;
+    letter-spacing: 0.12em;
+    text-align: center;
   }
 
   /* Film credits: centred, the newest at the bottom, the old ones fading out at the top. */
   .credits {
+    z-index: 1;
+    grid-area: credits;
     display: flex;
     flex-direction: column;
     gap: 14px;
@@ -325,8 +526,11 @@
 
   .who {
     color: #f0a840;
-    font-size: 10px;
-    font-weight: 600;
+    font:
+      600 10px ui-monospace,
+      "SF Mono",
+      Menlo,
+      monospace;
     letter-spacing: 0.25em;
     text-transform: uppercase;
   }
@@ -348,7 +552,10 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .credit {
+    .credit,
+    .spin,
+    .live,
+    .status::after {
       animation: none;
     }
   }
@@ -356,7 +563,7 @@
   /* Narrow: the face and the credits only. */
   @media (max-width: 700px) {
     .stage {
-      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      grid-template-columns: 0 minmax(0, 1fr) minmax(160px, 40%);
     }
 
     .widgets {
