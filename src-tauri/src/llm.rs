@@ -953,10 +953,19 @@ pub fn key_verdict(model: &str, answer: Result<f64, Failure>) -> Result<String, 
         Ok(secs) => Ok(format!("The key works: {model} answered in {secs:.1} s.")),
         Err(f) => {
             let r = f.reason.to_lowercase();
-            if r.starts_with("401") || r.starts_with("403") || r.contains("api key") || r.contains("api_key") {
+            if r.starts_with("401")
+                || r.starts_with("403")
+                || r.contains("api key")
+                || r.contains("api_key")
+            {
                 Err(format!("The key was refused ({}).", f.reason))
-            } else if f.kind == FailKind::Busy && (r.starts_with("429") || r.contains("rate limit") || r.contains("quota")) {
-                Ok(format!("The key works, but it is at its limit now ({}).", f.reason))
+            } else if f.kind == FailKind::Busy
+                && (r.starts_with("429") || r.contains("rate limit") || r.contains("quota"))
+            {
+                Ok(format!(
+                    "The key works, but it is at its limit now ({}).",
+                    f.reason
+                ))
             } else if f.kind == FailKind::Down {
                 Err(f.reason)
             } else {
@@ -981,21 +990,60 @@ fn tiny_call(ep: &Endpoint, model: &str) -> Result<f64, Failure> {
     Ok(start.elapsed().as_secs_f64())
 }
 
+/// The order a key check tries listed models in: names that say they chat (instruct, chat, nemotron, llama) before
+/// the rest, code-completion and base models (starcoder, base, embed) last; otherwise as listed.
+pub fn key_check_order(mut names: Vec<String>) -> Vec<String> {
+    let rank = |n: &str| {
+        let n = n.to_lowercase();
+        if ["starcoder", "-base", "embed", "reward", "guard", "-code-"]
+            .iter()
+            .any(|w| n.contains(w))
+        {
+            2
+        } else if ["instruct", "chat", "nemotron", "llama"]
+            .iter()
+            .any(|w| n.contains(w))
+        {
+            0
+        } else {
+            1
+        }
+    };
+    names.sort_by_key(|n| rank(n));
+    names
+}
+
+/// A failure that says the model is gone or does not chat (not that the key is bad).
+fn model_missing(f: &Failure) -> bool {
+    let r = f.reason.to_lowercase();
+    r.starts_with("404") || r.contains("not found") || r.contains("does not exist")
+}
+
 /// Checks a provider's key and says so in a sentence. OpenRouter also tells how many free requests are left today.
 /// With a key, other providers get one tiny real request (with `model`, else the first chat model they list).
 pub fn check_key(ep: &Endpoint, model: Option<&str>) -> Result<String, String> {
     ep.check()?;
     let has_key = ep.key.as_deref().is_some_and(|k| !k.is_empty());
     if ep.kind == Kind::Openai && has_key {
-        let model = match model.filter(|m| !m.is_empty()) {
-            Some(m) => m.to_string(),
-            None => list_models(ep, true)?
-                .into_iter()
-                .next()
-                .map(|m| m.name)
-                .ok_or_else(|| format!("{} offers no models to try the key with.", ep.id))?,
+        if let Some(m) = model.filter(|m| !m.is_empty()) {
+            return key_verdict(m, tiny_call(ep, m));
+        }
+        // No model chosen: the listed models most likely to chat first; a model that is gone or does not chat
+        // (NVIDIA lists code-completion models such as starcoder2, 404 at /chat/completions) hands on to the next.
+        let names = key_check_order(list_models(ep, true)?.into_iter().map(|m| m.name).collect());
+        let mut last = None;
+        for name in names.iter().take(3) {
+            let answer = tiny_call(ep, name);
+            if answer.as_ref().is_err_and(model_missing) {
+                last = Some((name.clone(), answer));
+                continue;
+            }
+            return key_verdict(name, answer);
+        }
+        return match last {
+            Some((name, answer)) => key_verdict(&name, answer),
+            None => Err(format!("{} offers no models to try the key with.", ep.id)),
         };
-        return key_verdict(&model, tiny_call(ep, &model));
     }
     if ep.kind == Kind::Openai && !ep.is_local() {
         return Err("No key saved.".into());
@@ -1085,17 +1133,47 @@ mod tests {
     #[test]
     fn key_check_words() {
         let m = "meta/llama-3.1-8b-instruct";
-        assert_eq!(key_verdict(m, Ok(0.84)).unwrap(), format!("The key works: {m} answered in 0.8 s."));
+        assert_eq!(
+            key_verdict(m, Ok(0.84)).unwrap(),
+            format!("The key works: {m} answered in 0.8 s.")
+        );
         let refused = key_verdict(m, Err(classify(401, "Unauthorized"))).unwrap_err();
         assert!(refused.starts_with("The key was refused"), "{refused}");
         let forbidden = key_verdict(m, Err(classify(403, "Forbidden"))).unwrap_err();
         assert!(forbidden.starts_with("The key was refused"), "{forbidden}");
         let limit = key_verdict(m, Err(classify(429, "Too Many Requests"))).unwrap();
         assert!(limit.contains("at its limit"), "{limit}");
-        let down = key_verdict(m, Err(fail(FailKind::Down, "nvidia could not be reached: timeout"))).unwrap_err();
+        let down = key_verdict(
+            m,
+            Err(fail(FailKind::Down, "nvidia could not be reached: timeout")),
+        )
+        .unwrap_err();
         assert!(down.contains("could not be reached"), "{down}");
         let gone = key_verdict(m, Err(classify(404, "model not found"))).unwrap_err();
         assert!(gone.contains("did not answer"), "{gone}");
+    }
+
+    /// A key check tries chat models first: NVIDIA lists starcoder2 first (alphabetically), which 404s on chat.
+    #[test]
+    fn key_check_tries_chat_models_first() {
+        let names = [
+            "bigcode/starcoder2-15b",
+            "google/gemma-2-9b",
+            "meta/llama-3.1-8b-instruct",
+            "nvidia/embed-qa-4",
+        ];
+        let order = key_check_order(names.iter().map(|s| s.to_string()).collect());
+        assert_eq!(
+            order,
+            [
+                "meta/llama-3.1-8b-instruct",
+                "google/gemma-2-9b",
+                "bigcode/starcoder2-15b",
+                "nvidia/embed-qa-4"
+            ]
+        );
+        assert!(model_missing(&classify(404, "404 page not found")));
+        assert!(!model_missing(&classify(401, "Unauthorized")));
     }
 
     /// A provider that needs a key says so without asking it anything.
