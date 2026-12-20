@@ -345,7 +345,7 @@
               <input
                 class="key-note"
                 value={k.note}
-                placeholder="Account note (for example: work Gmail)"
+                placeholder="Account note, e.g. work Gmail"
                 aria-label="{p.name} key ending {k.last4}: account note"
                 onchange={(e) => void saveKeyNote(p, k.slot, e.currentTarget.value)}
               />

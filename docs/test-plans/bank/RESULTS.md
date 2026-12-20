@@ -422,3 +422,15 @@ reads the screen (an NVIDIA pick gets the chain). Tests: Rust 1786 passed, windo
   screen was locked, so the answer was "the screen is locked" (true). Dummy key removed after.
 - Not run here: Flash-Lite answering with a real key on the Mac (no Google key in the Mac test data). The same
   Online path read all three jobs right on Zorin earlier today (section above).
+
+## 2026-12-20, Zorin test window dfb1a1b (PLAN-ASSISTANT 1 and 2)
+
+- Step 1, real key: mail job through the automatic reader, Brave without accessibility (the page only as a picture):
+  reader "automatic: models/gemini-3.5-flash-lite at gemini, then Claude Code (sonnet)", no fall-over line (Flash-Lite
+  answered), right answer (sender Test Team, weekly numbers, Friday meeting 3 pm room 2), 6 s, 1 step.
+- Step 2, Settings, Models: every kept key shows "Key …" plus its last 4 characters and an account-note box (OpenRouter,
+  NVIDIA, both Google keys); a dummy second Google key showed "Key …BBB2" with its note "test account two" and Forget;
+  the "Another key (used when the one before hits its limit)" row with its note and Add key showed under it. Dummy key
+  removed after; the owner's own key untouched. The note placeholder was cut off at that width and has been shortened.
+- Key fall-over (first key 429 or refused, the next one answers and is remembered): unit tests only (llm.rs rotate);
+  not run live (it would mean moving the owner's real key out of the first slot).
