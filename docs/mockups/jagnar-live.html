@@ -115,6 +115,7 @@ function orbTarget(p, t, since) {
     if (dot > b.w) { const age = (t - b.t) / b.len, env = Math.sin(Math.PI * Math.min(1, age)); out += env * b.amp * (dot - b.w) / (1 - b.w) * (0.6 + 0.8 * p.k); }
   }
   r += out;
+  r = 0.42 * Math.tanh(r / 0.42);                             // soft cap: bursts reach out but stay on screen
   const grow = ease(since / 0.9), core = 0.03;
   r = core + (r - core) * grow;                               // from the core into the orb
   const a = t * 0.35, ca = Math.cos(a), sa = Math.sin(a), tilt = 0.35;
@@ -141,7 +142,7 @@ function frame(ms, sim) {
   if (shown === "task" && t > nextBurst && since > 1.2) {
     const a = Math.random() * 6.28, b = Math.acos(2 * Math.random() - 1);
     bursts.push({ d: [Math.sin(b) * Math.cos(a), Math.cos(b), Math.sin(b) * Math.sin(a)], w: 0.72 + Math.random() * 0.2,
-      amp: 0.25 + Math.random() * 0.45, t, len: 1.4 + Math.random() * 1.2 });
+      amp: 0.14 + Math.random() * 0.22, t, len: 1.4 + Math.random() * 1.2 });
     nextBurst = t + 0.6 + Math.random() * 1.4;
   }
   bursts = bursts.filter(b => t - b.t < b.len);
