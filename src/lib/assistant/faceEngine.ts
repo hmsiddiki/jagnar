@@ -96,6 +96,8 @@ export class FaceEngine {
    * out bursts, and a finished task squeezes to a point and bangs back into the orb.
    */
   orbOnly = false;
+  /** How much brighter the eyes are drawn (small faces need a touch more to read). */
+  eyeBoost = 1;
   /** The orb's turn so far, and how lively it is now (smoothed: 0 calm while idle, 1 otherwise). */
   private spin = 0;
   liveS = 0;
@@ -540,7 +542,7 @@ export class FaceEngine {
     }
     EYES.forEach(([ex, ey], i) => {
       // the eyes: a soft halo and an almond-shaped bright core
-      const pulse = this.eyeS[i];
+      const pulse = Math.min(1.1, this.eyeS[i] * this.eyeBoost);
       const X = cx + ex * size,
         Y = cy + ey * size,
         R = size * 0.09;

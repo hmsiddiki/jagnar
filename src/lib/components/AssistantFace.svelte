@@ -3,7 +3,8 @@
    * The assistant's face (face a, PLAN-ASSISTANT 4) on a transparent canvas that fills its box. `state` is what the
    * assistant is doing (idle, talk, listen, task); leaving a task plays the finish (squeeze, bang, back to the face) by
    * itself. `level` is its own voice while talking (0..1). `orbOnly` shows only the orb of digits, never the picture
-   * (small places, where a jaguar is too small to read). The drawing stops while the window or the face is hidden,
+   * (small places, where a jaguar is too small to read). `small` tunes the full face for a small tile: fewer,
+   * bigger digits and slightly brighter eyes. The drawing stops while the window or the face is hidden,
    * and only still frames are drawn when the system asks for reduced motion.
    */
   import { onMount } from "svelte";
@@ -14,7 +15,8 @@
     level = 0,
     motion = "breath",
     orbOnly = false,
-  }: { state?: FaceState; level?: number; motion?: FaceMotion; orbOnly?: boolean } = $props();
+    small = false,
+  }: { state?: FaceState; level?: number; motion?: FaceMotion; orbOnly?: boolean; small?: boolean } = $props();
 
   const engine = new FaceEngine();
   let canvas: HTMLCanvasElement;
@@ -38,6 +40,9 @@
   });
   $effect(() => {
     engine.orbOnly = orbOnly;
+  });
+  $effect(() => {
+    engine.eyeBoost = small ? 1.3 : 1;
   });
 
   /** The picture's pixels at 200 x 200, slightly blurred so its own small digits melt into the light. */
@@ -65,9 +70,9 @@
     canvas.getContext("2d")!.setTransform(dpr, 0, 0, dpr, 0, 0);
     const S = Math.min(w, h * 1.05) * 0.92;
     if (shape && Math.abs(S - builtFor) > 1) {
-      // small faces get relatively bigger digits (at least 5 px, 4 px for the orb alone), so it stays readable and light
+      // small faces get relatively bigger digits (at least 5 px, 4 px for the orb alone, 6.5 px in a small tile), so it stays readable and light
       engine.orbOnly = orbOnly;
-      engine.build(shape, Math.max(1 / 74, (orbOnly ? 4 : 5) / S));
+      engine.build(shape, Math.max(1 / 74, (small ? 6.5 : orbOnly ? 4 : 5) / S));
       builtFor = S;
     }
   }
