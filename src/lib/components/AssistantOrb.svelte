@@ -113,7 +113,7 @@
 >
   <span class="slot" aria-hidden="true">
     <span class="face-float" data-state={mode} use:spill>
-      <AssistantFace state={face} {level} {heard} {thinking} small stillWhenIdle />
+      <AssistantFace state={face} {level} {heard} {thinking} small />
     </span>
   </span>
   {#if !collapsed}
