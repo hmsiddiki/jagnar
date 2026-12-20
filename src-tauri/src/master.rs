@@ -7821,6 +7821,8 @@ mod tests {
         "voice_bubble",
         // PLAN-ASSISTANT 7: the face floating on top of everything (its own small window).
         "assistant_float",
+        // A chat waiting while another app is in front: this window comes forward or notifies (desktop_notify).
+        "chat_front",
         "app_quitting",
         "notify_item",
         "withdraw_items",
