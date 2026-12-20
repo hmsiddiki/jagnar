@@ -59,8 +59,7 @@ const FACE_KEY = Q.get("face") || "a";
 const PIC = FACE_KEY !== "jaguar";
 const JAW = { a: [0.148, 0.206, 0.1], b: [0.13, 0.2, 0.1], human: [0.11, 0.19, 0.13] }[FACE_KEY] || [0.148, 0.206, 0.1];
 // glowing eyes (face units: centre x, y, and size); only the first picture has them
-// each eye: centre x, y, width, height, tilt (radians) of the eye hole in the picture
-const EYES = { a: [[-0.126, -0.186, 0.104, 0.052, 0.2], [0.143, -0.184, 0.104, 0.052, -0.2]] }[FACE_KEY] || [];
+const EYES = { a: [[-0.133, -0.186], [0.146, -0.184]] }[FACE_KEY] || [];
 if (PIC) document.getElementById("cols").style.display = "none";   // a picture keeps its own colours
 const SRC = { a: [window.FACE_A, window.FACE_A], b: [window.FACE_B, window.FACE_B], human: [window.HUMAN_TONE, window.HUMAN_MASK] }[FACE_KEY] || [window.FACE_A, window.FACE_A];
 const mask = new Image();
@@ -208,20 +207,15 @@ function drawPicture(t, voice, alpha) {
   }
   // the eyes glow: a soft halo and a bright core that breathe; brighter while talking, a flicker while listening
   const pulse = 0.75 + 0.25 * Math.sin(t * 2.2) + (shown === "talk" ? 0.35 * voice : 0) + (shown === "listen" ? 0.2 * Math.sin(t * 9) : 0);
-  for (const [ex, ey, ew, eh, tilt] of EYES) {
+  for (const [ex, ey] of EYES) {
     const X = cx + ex * size, Y = cy + ey * size, R = size * 0.09;
     const halo = g.createRadialGradient(X, Y, 0, X, Y, R);
     halo.addColorStop(0, `rgba(255,220,130,${0.9 * pulse})`); halo.addColorStop(0.3, `rgba(255,170,60,${0.4 * pulse})`); halo.addColorStop(1, "rgba(255,140,40,0)");
     g.globalAlpha = alpha; g.fillStyle = halo; g.fillRect(X - R, Y - R, R * 2, R * 2);
-    // the whole eye hole fills with light: an almond the shape of the hole, white-gold in the middle
-    const w = ew * size, h = eh * size;
-    g.save(); g.translate(X, Y); g.rotate(tilt);
-    const core = g.createRadialGradient(0, 0, 0, 0, 0, w * 0.55);
-    core.addColorStop(0, `rgba(255,252,235,${Math.min(1, 1.0 * pulse)})`); core.addColorStop(0.45, `rgba(255,215,110,${Math.min(1, 0.95 * pulse)})`);
-    core.addColorStop(1, `rgba(255,160,50,${0.75 * pulse})`);
-    g.fillStyle = core; g.shadowColor = "rgba(255,190,80,0.9)"; g.shadowBlur = w * 0.35;
-    g.beginPath(); g.moveTo(-w / 2, 0); g.quadraticCurveTo(0, -h, w / 2, 0); g.quadraticCurveTo(0, h, -w / 2, 0); g.fill();
-    g.restore();
+    g.save(); g.translate(X, Y); g.scale(1, 0.55);                // the core: an almond of light
+    const core = g.createRadialGradient(0, 0, 0, 0, 0, size * 0.032);
+    core.addColorStop(0, `rgba(255,250,225,${Math.min(1, 0.95 * pulse)})`); core.addColorStop(0.6, `rgba(255,205,100,${0.6 * pulse})`); core.addColorStop(1, "rgba(255,170,60,0)");
+    g.fillStyle = core; g.beginPath(); g.arc(0, 0, size * 0.032, 0, Math.PI * 2); g.fill(); g.restore();
   }
   g.globalCompositeOperation = "source-over"; g.globalAlpha = 1;
 }
