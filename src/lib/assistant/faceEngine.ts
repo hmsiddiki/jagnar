@@ -765,3 +765,11 @@ export function warmUp(px: Uint8ClampedArray, sat = 1.6, gain = 1.35): void {
     }
   }
 }
+
+/** Milliseconds between frames while the face is idle and quiet (20 frames a second; the engine's step is 0.05 s). */
+export const CALM_FRAME_MS = 50;
+
+/** Whether a screen frame at `ms` is drawn: every frame while something happens, about 20 a second while calm. */
+export function drawFrame(calm: boolean, ms: number, drawnAt: number): boolean {
+  return !calm || ms - drawnAt >= CALM_FRAME_MS - 2;
+}

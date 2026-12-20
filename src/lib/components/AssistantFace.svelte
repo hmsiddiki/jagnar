@@ -9,7 +9,7 @@
    * and only still frames are drawn when the system asks for reduced motion.
    */
   import { onMount } from "svelte";
-  import { FaceEngine, type FaceMotion, type FaceShape, type FaceState } from "$lib/assistant/faceEngine";
+  import { drawFrame, FaceEngine, type FaceMotion, type FaceShape, type FaceState } from "$lib/assistant/faceEngine";
   import { ownFace } from "$lib/assistant/ownFace.svelte";
 
   let {
@@ -111,11 +111,19 @@
     paint();
   }
 
+  /** Idle and quiet: the slow breath needs no more than 20 frames a second (a full-rate canvas kept the GPU busy). */
+  const calm = () =>
+    engine.shown === "idle" && engine.wanted === "idle" && level < 0.02 && heard < 0.02 && !thinking;
+  let drawnAt = 0;
+
   function loop(ms: number): void {
     frameId = 0;
     if (!running()) return;
-    engine.step((ms - t0) / 1000, level, heard);
-    paint();
+    if (drawFrame(calm(), ms, drawnAt)) {
+      drawnAt = ms;
+      engine.step((ms - t0) / 1000, level, heard);
+      paint();
+    }
     frameId = requestAnimationFrame(loop);
   }
 

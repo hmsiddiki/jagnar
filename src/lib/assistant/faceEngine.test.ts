@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FaceEngine, FINISH_SECONDS, breath, faceStateFor, warmUp, type FaceShape } from "./faceEngine";
+import { CALM_FRAME_MS, drawFrame, FaceEngine, FINISH_SECONDS, breath, faceStateFor, warmUp, type FaceShape } from "./faceEngine";
 
 /** A small round head: opaque, mid-bright pixels inside a circle, transparent outside. */
 function headShape(n = 40): FaceShape {
@@ -221,5 +221,26 @@ describe("warmUp (a shrunk face gets its contrast and warmth back)", () => {
     warmUp(px);
     expect(px[0]).toBe(px[1]);
     expect(px[1]).toBe(px[2]);
+  });
+});
+
+describe("the idle face draws about 20 frames a second", () => {
+  it("skips screen frames while calm, and draws every one while something happens", () => {
+    // A 144 Hz screen: a frame every 6.9 ms.
+    let drawnAt = 0,
+      calmDrawn = 0,
+      busyDrawn = 0;
+    for (let i = 1; i <= 144; i++) {
+      const ms = i * (1000 / 144);
+      if (drawFrame(true, ms, drawnAt)) {
+        drawnAt = ms;
+        calmDrawn++;
+      }
+      if (drawFrame(false, ms, 0)) busyDrawn++;
+    }
+    expect(calmDrawn).toBeGreaterThanOrEqual(18);
+    expect(calmDrawn).toBeLessThanOrEqual(21);
+    expect(busyDrawn).toBe(144);
+    expect(CALM_FRAME_MS).toBeLessThanOrEqual(50);
   });
 });
