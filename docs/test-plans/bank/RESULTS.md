@@ -496,3 +496,15 @@ reads the screen (an NVIDIA pick gets the chain). Tests: Rust 1786 passed, windo
 - Not run: Zorin and Windows (same code: the window list and the window focus act the screen tools already use);
   "Only notify" and "Nothing" (decided by notify::chat_action, covered by its test).
 - Limit: only chats this window started; a chat started from the phone does not bring Jagnar forward.
+
+## A chat's ask read aloud and answered by voice (2026-12-21, Mac test build, voice on, words given as heard)
+
+- A question card (Which colour? Green / Blue): the voice said 'The chat "…" asks you. Which colour? The choices:
+  Green, Blue.'; "the blue one please" was read as a pick: the card showed Blue, the voice said "Sent.".
+- The same chat's next ask, a Bash command in Manual mode, was read at once ("… waits for you: it asks to use Bash:
+  Create test marker file. Shall I allow it?"); "yes go ahead" allowed it and the file was made.
+- A screen act with why "access": the first "yes" did not allow it; the voice asked "Are you sure? This one is asked
+  every time because a wrong yes can do harm: Grant the test app access?"; "no, leave it" declined the card and the
+  chat said the click was not made.
+- Not run: a real microphone (the Mac mini has none), Zorin and Windows; a card with several questions (asked one by
+  one, covered by its test of the words only).

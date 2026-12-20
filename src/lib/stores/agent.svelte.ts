@@ -1113,33 +1113,48 @@ ${text}`
   async respond(requestId: string, allow: boolean, remember = ""): Promise<void> {
     if (!this.selectedId) return;
     try {
-      await api.agent.respond(this.selectedId, requestId, allow, remember);
-      if (remember) this.loadGrants();
-      this.items = reduce(
-        this.items,
-        JSON.stringify({ type: "jagnar_permission", request_id: requestId, allow }),
-        ++this.#seq,
-        nowSeconds(),
-      );
+      await this.respondIn(this.selectedId, requestId, allow, remember);
     } catch (e) {
       this.error = errorText(e);
     }
+  }
+
+  /**
+   * Answers a permission request of any chat of This PC (the voice answers a chat that is not shown). Throws when it
+   * cannot (answered already, the chat ended); the shown chat's card follows.
+   */
+  async respondIn(sessionId: string, requestId: string, allow: boolean, remember = ""): Promise<void> {
+    await api.agent.respond(sessionId, requestId, allow, remember);
+    if (sessionId !== this.selectedId) return;
+    if (remember) this.loadGrants();
+    this.items = reduce(
+      this.items,
+      JSON.stringify({ type: "jagnar_permission", request_id: requestId, allow }),
+      ++this.#seq,
+      nowSeconds(),
+    );
   }
 
   /** Answers an agent's question card: question text -> the user's answer. */
   async answer(requestId: string, answers: Record<string, string>): Promise<void> {
     if (!this.selectedId) return;
     try {
-      await api.agent.answer(this.selectedId, requestId, answers);
-      this.items = reduce(
-        this.items,
-        JSON.stringify({ type: "jagnar_permission", request_id: requestId, allow: true, answers }),
-        ++this.#seq,
-        nowSeconds(),
-      );
+      await this.answerIn(this.selectedId, requestId, answers);
     } catch (e) {
       this.error = errorText(e);
     }
+  }
+
+  /** Answers a question card of any chat of This PC (the voice's spoken pick). Throws when it cannot. */
+  async answerIn(sessionId: string, requestId: string, answers: Record<string, string>): Promise<void> {
+    await api.agent.answer(sessionId, requestId, answers);
+    if (sessionId !== this.selectedId) return;
+    this.items = reduce(
+      this.items,
+      JSON.stringify({ type: "jagnar_permission", request_id: requestId, allow: true, answers }),
+      ++this.#seq,
+      nowSeconds(),
+    );
   }
 
   /**

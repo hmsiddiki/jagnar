@@ -15,6 +15,9 @@
   import Mic from "@lucide/svelte/icons/mic";
   import { voice, type PcAct, type VoiceReply } from "$lib/stores/voice.svelte";
   import { handOffSay, jobToHand, sentLine, workerBrief } from "$lib/voiceHandOff";
+  import { listenAsks, nextAsk, type Ask } from "$lib/stores/chatFront";
+  import { questionWords, spokenAsk, sureWords } from "$lib/stores/voiceAsks";
+  import type { Question } from "$lib/agent/events";
   import Star from "@lucide/svelte/icons/star";
   import Bot from "@lucide/svelte/icons/bot";
   import CircleCheck from "@lucide/svelte/icons/circle-check";
@@ -370,10 +373,107 @@
   // The approval the voice asked about was answered on the card (or the chat moved on): the question is gone.
   $effect(() => {
     const p = voice.pending;
-    if (p?.act !== "approval") return;
+    if (p?.act !== "approval" || p.session) return;
     const still = agent.items.some((i) => i.kind === "approval" && i.id === p.target && i.state === "pending");
     if (!still) untrack(() => (voice.pending = null));
   });
+
+  // Owner 2026-12-21: while the voice is on, any chat of This PC that waits for a permission or a question card is
+  // read aloud with its name, and the spoken answer goes back to that chat (voiceAsks.ts). One at a time; the card
+  // stays in its chat and whichever answer comes first counts.
+  /** Asks waiting their turn to be read, and the one read now (its card's questions and the answers so far). */
+  let askQueue: Ask[] = [];
+  let reading: { ask: Ask; questions: Question[]; index: number; answers: Record<string, string> } | null = null;
+
+  function readNext() {
+    if (reading || voice.pending || !voice.on) return;
+    const ask = askQueue.shift();
+    if (!ask) return;
+    const s = spokenAsk(ask);
+    reading = { ask, questions: s.questions, index: 0, answers: {} };
+    voice.pending = s.questions.length
+      ? {
+          act: "question",
+          target: ask.rid,
+          session: ask.session,
+          question: s.text,
+          options: s.questions[0].options.map((o) => o.label),
+        }
+      : { act: "approval", target: ask.rid, session: ask.session, question: s.text, risky: s.risky };
+    void voice.speak(s.text, true).catch(() => {});
+  }
+
+  /** The ask read now is done (answered here or elsewhere): the next one, if any, after a moment. */
+  function askDone(session: string) {
+    reading = null;
+    voice.pending = null;
+    // A chat may hold another request (several tools at once): read it too.
+    setTimeout(() => {
+      const more = nextAsk(session);
+      if (more && !askQueue.some((a) => a.rid === more.rid)) askQueue.unshift(more);
+      readNext();
+    }, 1500);
+  }
+
+  $effect(() => {
+    if (myWindow !== "main") return;
+    return listenAsks((e) => {
+      if (e.kind === "ask") {
+        // A handed-over voice job's own approvals are asked by its effect above.
+        if (workTurn && e.ask.session === agent.selectedId) return;
+        if (!voice.on || askQueue.some((a) => a.rid === e.ask.rid) || reading?.ask.rid === e.ask.rid) return;
+        askQueue.push(e.ask);
+        readNext();
+      } else {
+        askQueue = askQueue.filter((a) => a.rid !== e.rid);
+        if (reading?.ask.rid === e.rid) askDone(e.session);
+      }
+    });
+  });
+
+  /** A spoken answer to the chat ask read now. True when it was one (nothing else is done with it). */
+  async function answerAsk(r: VoiceReply): Promise<boolean> {
+    const p = voice.pending;
+    const now = reading;
+    if (!now || !p?.session || p.session !== now.ask.session) return false;
+    const { ask } = now;
+    try {
+      if (p.act === "approval" && r.do === "confirm") {
+        if (r.yes && p.risky) {
+          // Asked every time: a second clear yes.
+          voice.pending = { ...p, risky: false, question: sureWords(ask) };
+          void voice.speak(sureWords(ask), true).catch(() => {});
+          return true;
+        }
+        await agent.respondIn(ask.session, ask.rid, r.yes);
+        askDone(ask.session);
+        void voice.speak(r.yes ? "Allowed." : "Declined.", false).catch(() => {});
+        return true;
+      }
+      if (p.act === "question" && (r.do === "pick" || r.do === "confirm")) {
+        const q = now.questions[now.index];
+        // A yes or no to a card without matching choices is said as words.
+        now.answers[q.question] = r.do === "pick" ? r.answer : r.yes ? "Yes" : "No";
+        now.index++;
+        const next = now.questions[now.index];
+        if (next) {
+          const words = questionWords(next);
+          voice.pending = { ...p, question: words, options: next.options.map((o) => o.label) };
+          void voice.speak(words, true).catch(() => {});
+          return true;
+        }
+        await agent.answerIn(ask.session, ask.rid, now.answers);
+        askDone(ask.session);
+        void voice.speak("Sent.", false).catch(() => {});
+        return true;
+      }
+    } catch {
+      askDone(ask.session);
+      void voice.speak("That was answered already, or the chat has ended.", false).catch(() => {});
+      return true;
+    }
+    return false;
+  }
 
   /** PLAN-VOICE-HANDS 8: a real job goes to the worker in a new session; its result is said aloud when it ends. */
   async function onWork(r: Extract<VoiceReply, { do: "work" }>, projectId: string) {
@@ -527,10 +627,11 @@
       }
     }
     // A yes/no question stands only for the next words (a reply that is something else drops it).
+    if (await answerAsk(r)) return;
     const asked = voice.pending;
     // A job on the screen keeps its question until it gets a yes or no (or ends): other talk in between leaves it.
-    // A worker's approval card waits too: its question stays until it is answered (here or on the card).
-    const waits = asked?.act === "screen" || asked?.act === "approval";
+    // A worker's approval card and a chat's ask wait too: the question stays until it is answered (here or on the card).
+    const waits = asked?.act === "screen" || asked?.act === "approval" || asked?.act === "question";
     if (r.do !== "ignore" && !(waits && r.do !== "confirm" && r.do !== "end")) voice.pending = null;
     if (r.do === "confirm" && asked?.act === "approval") {
       await agent.respond(asked.target, r.yes);
@@ -676,6 +777,8 @@
       void voice.speak(reply ?? "There is no reply in the chat to read.", false).catch(() => {});
       return;
     }
+    // A pick with no chat question read now (it was answered on its card meanwhile).
+    if (r.do === "pick") return void voice.speak("There is no question waiting for that now.", false).catch(() => {});
     // A look back at earlier talks is answered inside voice.respond (never reaches here).
     if (r.do === "recall") return;
     // A hard question for the paid model is asked and answered inside voice.respond as well.
