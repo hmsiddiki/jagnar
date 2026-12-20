@@ -19,6 +19,7 @@
     listenerSuggestion,
     localNemotronOffered,
     talkerOf,
+    textReader,
     workSettings,
     NEMOTRON_FREE,
     NEMOTRON_LOCAL,
@@ -114,6 +115,17 @@
     setThinker(`local:${NEMOTRON_LOCAL}`);
   }
   /** V3: online models from Settings, Models (they must read pictures; the user knows which do). */
+  // PLAN-ASSISTANT 1: what the automatic screen reader uses here, in order (NVIDIA never reads the screen).
+  let autoReader = $derived(
+    [
+      textReader((thinkers?.models ?? []).map((m) => m.name)) &&
+        `the list to ${textReader((thinkers?.models ?? []).map((m) => m.name))}`,
+      "pictures to Gemini Flash-Lite (free, Google AI Studio key)",
+      thinkers?.claude === false ? "" : "then Claude Code",
+    ]
+      .filter(Boolean)
+      .join(", "),
+  );
   let onlineModels = $derived(settings.value.brain.models.filter((m) => !m.local && !m.id.startsWith("ollama/")));
   let suggested = $derived(
     !thinkers ? "" : thinkers.suggest.kind === "local" ? `local:${thinkers.suggest.model}` : thinkers.suggest.kind,
@@ -561,19 +573,22 @@
           </span>
         </span>
         <select value={s.screen_reader ?? ""} onchange={(e) => set({ screen_reader: e.currentTarget.value })}>
-          <option value=""
-            >Suggested: Claude Code, Sonnet{thinkers && !thinkers.claude ? " (not installed here)" : ""}</option
-          >
+          <option value="">Suggested: automatic ({autoReader})</option>
+          <option value="claude:sonnet">Claude Code, Sonnet{thinkers && !thinkers.claude ? " (not installed here)" : ""}</option>
           <option value="claude:haiku">Claude Code, Haiku (faster, less careful)</option>
           <option value="claude:opus">Claude Code, Opus (most careful, slower)</option>
           {#each thinkers?.models ?? [] as m (m.name)}
             <option value={`local:${m.name}`}>On this computer: {m.name} ({m.gb} GB; must read pictures)</option>
           {/each}
-          {#each onlineModels as m (m.id)}
+          {#each onlineModels.filter((m) => !m.id.startsWith("nvidia/")) as m (m.id)}
             <option value={`online:${m.id}`}>Online: {m.label || m.id} (must read pictures)</option>
           {/each}
           {#if s.screen_reader && !s.screen_reader.startsWith("claude:") && ![...(thinkers?.models ?? []).map((m) => `local:${m.name}`), ...onlineModels.map((m) => `online:${m.id}`)].includes(s.screen_reader)}
-            <option value={s.screen_reader}>{s.screen_reader.replace(/^(local|online):/, "")} (not found now)</option>
+            <option value={s.screen_reader}
+              >{s.screen_reader.replace(/^(local|online):/, "")}{s.screen_reader.startsWith("online:nvidia/")
+                ? " (NVIDIA never reads the screen: automatic is used)"
+                : " (not found now)"}</option
+            >
           {/if}
         </select>
       </div>

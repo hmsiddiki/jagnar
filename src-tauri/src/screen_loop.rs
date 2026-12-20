@@ -84,12 +84,108 @@ pub enum Thinker {
         endpoint: crate::llm::Endpoint,
         model: String,
     },
+    /// PLAN-ASSISTANT 1, the automatic reader: readers tried in order, each look by the first one that can take it (a
+    /// text-only one never gets pictures); the next one answers when one fails before writing anything.
+    Chain(Vec<Tier>),
     /// Checks: answers given in order (the prompts asked are kept).
     #[cfg(test)]
     Scripted {
         answers: Arc<Mutex<Vec<String>>>,
         prompts: Arc<Mutex<Vec<String>>>,
     },
+}
+
+/// One reader in the automatic chain.
+#[derive(Debug, Clone)]
+pub struct Tier {
+    pub thinker: Thinker,
+    /// Whether it reads pictures (a local text model reads only the list).
+    pub pictures: bool,
+}
+
+/// The Gemini model that reads screen pictures first (free in Google AI Studio's free tier).
+pub const LOOK_MODEL: &str = "models/gemini-3.5-flash-lite";
+
+/// Google AI Studio, connected directly (the window's provider "gemini").
+fn gemini_endpoint() -> crate::llm::Endpoint {
+    crate::model_keys::with_key(crate::llm::Endpoint {
+        id: "gemini".into(),
+        kind: crate::llm::Kind::Openai,
+        url: "https://generativelanguage.googleapis.com/v1beta/openai".into(),
+        key: None,
+        paid: false,
+    })
+}
+
+/// NVIDIA's models never read the screen (owner 2026-12-20: slow, and its free tier refuses pictures).
+fn is_nvidia(ep: &crate::llm::Endpoint) -> bool {
+    ep.id == "nvidia" || ep.url.contains("nvidia.com")
+}
+
+/// The automatic chain (PLAN-ASSISTANT 1): the list as text to a local text model where there is one, then Gemini
+/// Flash-Lite with a Google key, then Claude Code (the paid one). Never NVIDIA.
+pub fn chain(text_model: &str, gemini: bool, claude: Option<&str>) -> Vec<Tier> {
+    let mut tiers = Vec::new();
+    if !text_model.trim().is_empty() {
+        tiers.push(Tier {
+            thinker: Thinker::Local {
+                url: String::new(),
+                model: text_model.trim().into(),
+            },
+            pictures: false,
+        });
+    }
+    if gemini {
+        tiers.push(Tier {
+            thinker: Thinker::Online {
+                endpoint: gemini_endpoint(),
+                model: LOOK_MODEL.into(),
+            },
+            pictures: true,
+        });
+    }
+    if let Some(model) = claude {
+        tiers.push(Tier {
+            thinker: Thinker::Claude {
+                model: if model.trim().is_empty() {
+                    "sonnet".into()
+                } else {
+                    model.trim().into()
+                },
+            },
+            pictures: true,
+        });
+    }
+    tiers
+}
+
+/// The readers a look is tried with, in order: with pictures only those that read pictures.
+fn tiers_for<'a>(tiers: &'a [Tier], pictures: &[String]) -> Vec<&'a Thinker> {
+    tiers
+        .iter()
+        .filter(|t| pictures.is_empty() || t.pictures)
+        .map(|t| &t.thinker)
+        .collect()
+}
+
+/// Tries each reader in turn until one answers; the last failure (or why none could) when all fail.
+fn first_answer(
+    tiers: &[Tier],
+    pictures: &[String],
+    mut ask: impl FnMut(&Thinker) -> Result<String, String>,
+) -> Result<String, String> {
+    let mut why = Vec::new();
+    for t in tiers_for(tiers, pictures) {
+        match ask(t) {
+            Ok(a) => return Ok(a),
+            Err(e) => why.push(format!("{}: {e}", t.label())),
+        }
+    }
+    Err(if why.is_empty() {
+        "This look needs a picture and no reader here reads pictures: add a Google AI Studio key (free) in Settings, Models, or install Claude Code.".into()
+    } else {
+        why.join("; then ")
+    })
 }
 
 impl Thinker {
@@ -99,14 +195,29 @@ impl Thinker {
             Thinker::Claude { model } => format!("Claude Code ({model})"),
             Thinker::Local { model, .. } => format!("{model} in Ollama"),
             Thinker::Online { endpoint, model } => format!("{model} at {}", endpoint.id),
+            Thinker::Chain(tiers) => format!(
+                "automatic: {}",
+                tiers
+                    .iter()
+                    .map(|t| t.thinker.label())
+                    .collect::<Vec<_>>()
+                    .join(", then ")
+            ),
             #[cfg(test)]
             Thinker::Scripted { .. } => "script".into(),
         }
     }
 
     fn warm(&self, data: &Path) {
-        if let Thinker::Claude { model } = self {
-            crate::voice_think::warm_screen(data, SYSTEM, model);
+        match self {
+            Thinker::Claude { model } => crate::voice_think::warm_screen(data, SYSTEM, model),
+            // Only when Claude Code reads pictures first (no free reader before it).
+            Thinker::Chain(tiers) => {
+                if let Some(t) = tiers.iter().find(|t| t.pictures) {
+                    t.thinker.warm(data);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -145,6 +256,19 @@ impl Thinker {
                     prompts.lock().unwrap().push(REPLY_ENDED.into());
                 }
                 Ok(answer)
+            }
+            // The next reader only when nothing was written yet (acts may already be done from a written line).
+            Thinker::Chain(tiers) => {
+                let mut wrote = false;
+                first_answer(tiers, pictures, |t| {
+                    if wrote {
+                        return Err("skipped: the reader before had started writing".into());
+                    }
+                    t.think_streamed(data, prompt, pictures, &mut |all| {
+                        wrote |= !all.trim().is_empty();
+                        on_text(all);
+                    })
+                })
             }
             Thinker::Claude { model } => crate::voice_think::answer_screen_streamed(
                 data, SYSTEM, model, prompt, pictures, on_text,
@@ -237,6 +361,9 @@ impl Thinker {
                     Ok(a.remove(0))
                 }
             }
+            Thinker::Chain(tiers) => first_answer(tiers, pictures, |t| {
+                t.think_with(data, system, prompt, pictures)
+            }),
             Thinker::Claude { model } => {
                 crate::voice_think::answer_screen(data, system, model, prompt, pictures)
             }
@@ -297,12 +424,32 @@ impl Thinker {
         }
     }
 
-    /// The thinker a `voice_do` call asks for: `"via"` "claude" (default, `"model"` default sonnet), "local" (`"url"`,
-    /// `"model"`) or "online" (`"endpoint"` {id, kind, url}, `"model"`).
+    /// The thinker a `voice_do` call asks for: `"via"` "auto" (default: the chain, `"text"` a local text model,
+    /// `"model"` Claude Code's model), "claude" (`"model"` default sonnet), "local" (`"url"`, `"model"`) or "online"
+    /// (`"endpoint"` {id, kind, url}, `"model"`). An NVIDIA model chosen gets the chain instead.
     pub fn from_args(args: &Value) -> Result<Thinker, String> {
         let s = |k: &str| args[k].as_str().unwrap_or("").trim().to_string();
+        let auto = |claude_model: String| {
+            let tiers = chain(
+                &s("text"),
+                crate::model_keys::has("gemini"),
+                crate::voice_think::possible().then_some(claude_model.as_str()),
+            );
+            if !tiers.is_empty() {
+                Ok(Thinker::Chain(tiers))
+            } else {
+                Err("Nothing here reads the screen: add a Google AI Studio key (free) in Settings, Models, or install Claude Code, or choose a reader in Settings, Voice.".to_string())
+            }
+        };
+        if s("via") == "online"
+            && serde_json::from_value::<crate::llm::Endpoint>(args["endpoint"].clone())
+                .is_ok_and(|ep| is_nvidia(&ep))
+        {
+            return auto(String::new());
+        }
         match s("via").as_str() {
-            "" | "claude" => {
+            "" | "auto" => auto(s("model")),
+            "claude" => {
                 if !crate::voice_think::possible() {
                     return Err("Claude Code is not installed here: choose who reads the screen in Settings, Voice (a vision model in Ollama or an online model).".into());
                 }
@@ -5051,6 +5198,150 @@ mod skill_runs {
         ] {
             let e = fill(&act, &job, &hands).unwrap_err();
             assert!(e.contains("Nobody is watching"), "{e}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod chain_tests {
+    use super::*;
+
+    fn scripted(answer: &str) -> (Thinker, Arc<Mutex<Vec<String>>>) {
+        let prompts = Arc::new(Mutex::new(Vec::new()));
+        (
+            Thinker::Scripted {
+                answers: Arc::new(Mutex::new(vec![answer.to_string()])),
+                prompts: prompts.clone(),
+            },
+            prompts,
+        )
+    }
+
+    /// A reader that fails at once (nothing listens on port 9).
+    fn failing() -> Thinker {
+        Thinker::Local {
+            url: "http://127.0.0.1:9".into(),
+            model: "gone".into(),
+        }
+    }
+
+    fn uses_nvidia(t: &Thinker) -> bool {
+        match t {
+            Thinker::Online { endpoint, model } => is_nvidia(endpoint) || model.contains("nvidia"),
+            Thinker::Chain(tiers) => tiers.iter().any(|t| uses_nvidia(&t.thinker)),
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn the_chain_is_local_text_then_flash_lite_then_claude() {
+        let tiers = chain("qwen3.5:2b", true, Some(""));
+        assert_eq!(tiers.len(), 3);
+        assert!(matches!(&tiers[0].thinker, Thinker::Local { model, .. } if model == "qwen3.5:2b"));
+        assert!(!tiers[0].pictures);
+        assert!(
+            matches!(&tiers[1].thinker, Thinker::Online { endpoint, model } if endpoint.id == "gemini" && model == LOOK_MODEL)
+        );
+        assert!(matches!(&tiers[2].thinker, Thinker::Claude { model } if model == "sonnet"));
+        assert!(tiers.iter().all(|t| !uses_nvidia(&t.thinker)));
+        // Without a local model or a Google key, Claude Code alone; with nothing, nothing.
+        assert_eq!(chain("", false, Some("haiku")).len(), 1);
+        assert!(chain("", false, None).is_empty());
+    }
+
+    #[test]
+    fn a_look_with_a_picture_skips_the_text_reader() {
+        let (text, text_prompts) = scripted("text answer");
+        let (vision, _) = scripted("vision answer");
+        let tiers = vec![
+            Tier {
+                thinker: text,
+                pictures: false,
+            },
+            Tier {
+                thinker: vision,
+                pictures: true,
+            },
+        ];
+        let t = Thinker::Chain(tiers);
+        let dir = std::env::temp_dir();
+        assert_eq!(t.think(&dir, "look", &["AAA".into()]).unwrap(), "vision answer");
+        assert!(text_prompts.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_list_look_goes_to_the_text_reader_first() {
+        let (text, _) = scripted("text answer");
+        let (vision, vision_prompts) = scripted("vision answer");
+        let t = Thinker::Chain(vec![
+            Tier {
+                thinker: text,
+                pictures: false,
+            },
+            Tier {
+                thinker: vision,
+                pictures: true,
+            },
+        ]);
+        let mut seen = String::new();
+        let a = t
+            .think_streamed(&std::env::temp_dir(), "look", &[], &mut |all| {
+                seen = all.to_string()
+            })
+            .unwrap();
+        assert_eq!(a, "text answer");
+        assert_eq!(seen, "text answer");
+        assert!(vision_prompts.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_failing_reader_hands_the_look_to_the_next() {
+        let (paid, paid_prompts) = scripted("paid answer");
+        let t = Thinker::Chain(vec![
+            Tier {
+                thinker: failing(),
+                pictures: true,
+            },
+            Tier {
+                thinker: paid,
+                pictures: true,
+            },
+        ]);
+        let a = t
+            .think_streamed(&std::env::temp_dir(), "look", &["AAA".into()], &mut |_| {})
+            .unwrap();
+        assert_eq!(a, "paid answer");
+        assert_eq!(paid_prompts.lock().unwrap()[0], "look");
+    }
+
+    #[test]
+    fn no_picture_reader_says_what_to_add() {
+        let (text, _) = scripted("text answer");
+        let t = Thinker::Chain(vec![Tier {
+            thinker: text,
+            pictures: false,
+        }]);
+        let e = t.think(&std::env::temp_dir(), "look", &["AAA".into()]).unwrap_err();
+        assert!(e.contains("Google AI Studio key"), "{e}");
+    }
+
+    #[test]
+    fn nvidia_never_reads_the_screen() {
+        for via in [
+            json!({"via": "online", "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+                   "endpoint": {"id": "nvidia", "kind": "openai", "url": "https://integrate.api.nvidia.com/v1"}}),
+            json!({"via": "online", "model": "x",
+                   "endpoint": {"id": "nim2", "kind": "openai", "url": "https://integrate.api.nvidia.com/v1"}}),
+            json!({"via": "auto"}),
+            json!({}),
+        ] {
+            match Thinker::from_args(&via) {
+                Ok(t) => {
+                    assert!(matches!(t, Thinker::Chain(_)), "{via}: {}", t.label());
+                    assert!(!uses_nvidia(&t), "{via}: {}", t.label());
+                }
+                Err(e) => assert!(e.contains("Nothing here reads the screen"), "{e}"),
+            }
         }
     }
 }

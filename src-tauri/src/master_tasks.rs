@@ -711,11 +711,12 @@ impl Master {
             json!({"via": "claude", "model": m})
         } else if let Some(m) = choice.strip_prefix("local:") {
             json!({"via": "local", "model": m})
-        } else if choice.starts_with("online:") {
+        } else if choice.starts_with("online:") && !choice.starts_with("online:nvidia/") {
             // An online model's address lives with the window's settings: a task started with no window cannot reach it.
             json!({"via": "online-without-window"})
         } else {
-            json!({"via": "claude"})
+            // PLAN-ASSISTANT 1: the automatic chain (NVIDIA never reads the screen).
+            json!({"via": "auto"})
         }
     }
 }

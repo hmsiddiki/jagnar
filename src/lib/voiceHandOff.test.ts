@@ -52,9 +52,11 @@ describe("screen jobs", () => {
   it("a screen job read by the voice's own side is handed to the paid agent when stuck", () => {
     expect(screenHandOff("local:qwen2.5vl", toPaid)).toBe(true);
     expect(screenHandOff("online:nvidia/x", toPaid)).toBe(true);
+    // The automatic reader (mostly Gemini Flash-Lite).
+    expect(screenHandOff("", toPaid)).toBe(true);
   });
   it("read by the paid agent already, or with no paid worker, it is not handed over", () => {
-    expect(screenHandOff("", toPaid)).toBe(false);
+    expect(screenHandOff("claude:sonnet", toPaid)).toBe(false);
     expect(screenHandOff("claude:haiku", toPaid)).toBe(false);
     expect(screenHandOff("local:x", workerSeat("free", "nemotron", have()))).toBe(false);
     expect(screenHandOff("local:x", { none: "no" })).toBe(false);

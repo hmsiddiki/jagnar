@@ -34,7 +34,10 @@ describe("V3: jobs on the screen", () => {
   });
 
   it("asks the reader the user chose (Claude Code Sonnet unless set)", () => {
-    expect(screenReaderArgs("")).toEqual({ via: "claude" });
+    expect(screenReaderArgs("")).toEqual({ via: "auto" });
+    expect(screenReaderArgs("", ["llava:7b", "qwen3.5:2b"])).toEqual({ via: "auto", text: "qwen3.5:2b" });
+    // NVIDIA never reads the screen (PLAN-ASSISTANT 1): its choice gets the automatic chain.
+    expect(screenReaderArgs("online:nvidia/nemotron-3.5-super-vl-120b-a12b")).toEqual({ via: "auto" });
     expect(screenReaderArgs("claude:opus")).toEqual({ via: "claude", model: "opus" });
     expect(screenReaderArgs("local:qwen2.5vl:7b")).toEqual({ via: "local", model: "qwen2.5vl:7b" });
     expect(screenReaderArgs("online:openrouter/google/gemini-2.5-flash")).toEqual({

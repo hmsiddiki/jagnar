@@ -286,11 +286,20 @@ export function windowLines(windows: OpenWindow[]): string {
     .join("\n");
 }
 
-/** V3: the `voice_do` arguments for who reads the screen (the setting `screen_reader`). */
-export function screenReaderArgs(choice: string): Record<string, unknown> {
+/** PLAN-ASSISTANT 1: the local text model that reads the screen's list in the automatic chain (a Qwen in Ollama). */
+export function textReader(localModels: string[] = []): string {
+  return localModels.find((m) => /qwen/i.test(m)) ?? "";
+}
+
+/**
+ * V3: the `voice_do` arguments for who reads the screen (the setting `screen_reader`). "" is the automatic chain
+ * (PLAN-ASSISTANT 1): the list as text to a local Qwen, a picture to Gemini Flash-Lite, then Claude Code. NVIDIA never
+ * reads the screen: a choice of it gets the chain.
+ */
+export function screenReaderArgs(choice: string, localModels: string[] = []): Record<string, unknown> {
   if (choice.startsWith("claude:")) return { via: "claude", model: choice.slice(7) };
   if (choice.startsWith("local:")) return { via: "local", model: choice.slice(6) };
-  if (choice.startsWith("online:")) {
+  if (choice.startsWith("online:") && !choice.startsWith("online:nvidia/")) {
     const id = choice.slice(7);
     const cut = id.indexOf("/");
     const provider = appSettings.value.brain.providers.find((p) => p.id === id.slice(0, cut));
@@ -301,7 +310,8 @@ export function screenReaderArgs(choice: string): Record<string, unknown> {
       endpoint: { id: provider.id, kind: provider.kind, url: provider.url },
     };
   }
-  return { via: "claude" };
+  const text = textReader(localModels);
+  return text ? { via: "auto", text } : { via: "auto" };
 }
 
 /** The keys the voice uses, kept with the model keys: online listeners (groq, deepgram) and web search (brave, tavily). */
@@ -773,7 +783,7 @@ class Voice {
       goal,
       skill,
       language: this.languageName(),
-      ...screenReaderArgs(reader),
+      ...screenReaderArgs(reader, this.have.models),
       // PLAN-VOICE-HANDS 8: read by the voice's own side with the paid agent as worker: a stuck job is handed over.
       handoff: screenHandOff(reader, this.seat()),
     }).then((j) => (this.doing = j));
@@ -827,7 +837,7 @@ class Voice {
     return callThisPc<{ writing: boolean; lines: number }>("skills_watch_stop", {
       name,
       language: this.languageName(),
-      ...screenReaderArgs(this.status?.settings.screen_reader ?? ""),
+      ...screenReaderArgs(this.status?.settings.screen_reader ?? "", this.have.models),
     });
   }
 

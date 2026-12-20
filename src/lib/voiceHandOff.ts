@@ -50,7 +50,8 @@ export function workerSeat(worker: Worker, talker: Talker, have: WorkHave): Work
 
 /** Whether a screen job read by `reader` (Settings, Voice) is handed to the paid agent when it gets stuck. */
 export function screenHandOff(reader: string, seat: WorkerSeat | { none: string }): boolean {
-  const readByPaid = reader === "" || reader.startsWith("claude:");
+  // The automatic reader ("") is mostly Gemini Flash-Lite (PLAN-ASSISTANT 1): a stuck job goes to the paid agent.
+  const readByPaid = reader.startsWith("claude:");
   return !readByPaid && "kind" in seat && seat.kind === "paid";
 }
 
