@@ -25,8 +25,9 @@
   <button data-m="task">Big task</button><button data-m="finish">Task done</button><button data-m="demo" class="on">Demo (auto)</button>
 </div>
 <script src="face-data.js"></script>
+<script src="human-data.js"></script>
 <script>
-// Jagnar's front face drawn as columns of 0 and 1 (matrix rain running down inside the face), one colour.
+// Jagnar's face: a human head and shoulders (from the owner's picture) drawn as columns of 0 and 1, matrix rain running down inside, one colour.
 // Chat: talk (the jaw opens with the voice, the rain quickens), listen (a ripple), idle (slow rain).
 // Big task: the face squeezes into a core and becomes ONE living orb: its surface swells and folds by itself, it
 // throws out bursts that break off and come back, and it keeps turning. Task done: the orb squeezes to a point and
@@ -43,45 +44,69 @@ let W, H, cx, cy, S, FS;
 let P = [], pairs = [], columns = [];
 const img = new Image();
 function size() {
+  if (W === innerWidth && H === innerHeight && P.length) return;   // a resize event without a real size change: keep the digits
   W = cv.width = innerWidth; H = cv.height = innerHeight; cx = W / 2; cy = H * 0.49;
-  S = Math.min(W, H * 1.05) * 0.92; FS = Math.max(8, Math.round(S / 78));
-  if (img.complete && img.naturalWidth) build();
+  S = Math.min(W, H * 1.05) * 0.92; FS = Math.max(7, Math.round(S / (HUMAN ? 74 : 78)));
+  if (img.complete && img.naturalWidth && (!HUMAN || mask.complete)) build();
 }
 addEventListener("resize", size);
-img.onload = () => {
+// ?face=jaguar keeps the old jaguar face; the default is the human head and shoulders from the owner's picture
+// (human-data.js: the lit picture gives the light and shade, the cut-out gives the outline)
+const HUMAN = Q.get("face") !== "jaguar";
+const mask = new Image();
+function start() {
   size();
   // ?steps=N runs N frames at once first (for checks: a headless browser draws too few frames to settle)
   const steps = +Q.get("steps") || 0;
   for (let i = 1; i <= steps; i++) frame(i * 1000 / 60, true);
   requestAnimationFrame((ms) => { T0 = ms - steps * 1000 / 60; frame(ms); });
 };
-img.src = window.FACE;
+if (HUMAN) { let left = 2; img.onload = mask.onload = () => { if (--left === 0) start(); }; img.src = window.HUMAN_TONE; mask.src = window.HUMAN_MASK; }
+else { img.onload = start; img.src = window.FACE; }
 
 function build() {
   const n = 200, off = document.createElement("canvas"); off.width = off.height = n;
-  const o = off.getContext("2d"); o.drawImage(img, 0, 0, n, n);
+  const o = off.getContext("2d");
+  if (HUMAN) o.filter = "blur(1.5px)";                       // blur the picture's own digits into the skin's light
+  o.drawImage(img, 0, 0, n, n);
   const d = o.getImageData(0, 0, n, n).data;
+  let m = null, top = 1;
+  if (HUMAN) {
+    const mo = document.createElement("canvas"); mo.width = mo.height = n;
+    const mc = mo.getContext("2d"); mc.drawImage(mask, 0, 0, n, n); m = mc.getImageData(0, 0, n, n).data;
+    for (let k = 0; k < d.length; k += 4) if (m[k + 3] > 128) top = Math.max(top, 0.3 * d[k] + 0.6 * d[k + 1] + 0.1 * d[k + 2]);
+  }
+  const idx = (x, y) => (Math.min(n - 1, Math.max(0, Math.round((y + 0.5) * n))) * n + Math.min(n - 1, Math.max(0, Math.round((x + 0.5) * n)))) * 4;
   const at = (x, y) => { // the face colour at a spot (-0.5..0.5), null outside the head
-    const i = Math.min(n - 1, Math.max(0, Math.round((x + 0.5) * n))), j = Math.min(n - 1, Math.max(0, Math.round((y + 0.5) * n)));
-    const k = (j * n + i) * 4, r = d[k], gg = d[k + 1], b = d[k + 2];
+    const k = idx(x, y), r = d[k], gg = d[k + 1], b = d[k + 2];
     return r > 170 && b < 110 && r - b > 90 ? (gg > 140 ? 1 : 0.5) : null;
   };
+  const humanShade = (x, y) => {                             // inside the outline: brightness from the picture's light
+    const k = idx(x, y);
+    if (m[k + 3] < 128) return null;
+    const lum = (0.3 * d[k] + 0.6 * d[k + 1] + 0.1 * d[k + 2]) / top;
+    return Math.min(1, 0.06 + 1.7 * lum ** 1.15);
+  };
   const old = P; P = []; pairs = []; columns = [];
+  const shadeAt = HUMAN ? humanShade : at;
   const cw = FS * 0.78 / S, rh = FS * 1.02 / S;            // column width and row height, in face units
   let c = 0;
   for (let x = -0.5; x <= 0.5; x += cw, c++) {
     columns.push({ head: Math.random(), speed: 0.12 + Math.random() * 0.22, tail: 0.12 + Math.random() * 0.2 });
     let prev = -1;
     for (let y = -0.5; y <= 0.5; y += rh) {
-      const shade = at(x, y);
+      const shade = shadeAt(x, y);
       if (shade === null) { prev = -1; continue; }
-      const i = P.length, q = old[i];
-      P.push({ fx: x, fy: y, shade, c, x: q ? q.x : x, y: q ? q.y : y, z: q ? q.z : 0, vx: 0, vy: 0, vz: 0,
+      const i = P.length;   // a rebuilt digit starts at its own spot (old ones do not match by index)
+      P.push({ fx: x, fy: y, shade, c, x, y, z: 0, vx: 0, vy: 0, vz: 0,
         bit: Math.random() < .5 ? 0 : 1, k: Math.random(), dir: null });
       if (prev >= 0) pairs.push([prev, i]);                   // the digits of a column are joined: strands in the orb
       prev = i;
     }
   }
+  // rebuilt in a task (the window changed size): digits take over the old digits' places, so the orb goes on
+  if (old.length && (shown === "task" || shown === "finish"))
+    P.forEach((p, i) => { const q = old[Math.floor(i * old.length / P.length)]; Object.assign(p, { x: q.x, y: q.y, z: q.z, vx: q.vx, vy: q.vy, vz: q.vz }); });
   // a fixed spot on the orb for every digit (golden-angle sphere)
   const N = P.length;
   P.forEach((p, i) => { const yy = 1 - 2 * (i + 0.5) / N, rr = Math.sqrt(1 - yy * yy), a = i * 2.39996; p.dir = [rr * Math.cos(a), yy, rr * Math.sin(a)]; });
@@ -124,7 +149,10 @@ function orbTarget(p, t, since) {
 }
 function faceTarget(p, t, voice) {
   let x = p.fx, y = p.fy;
-  if (shown === "talk") {
+  if (shown === "talk" && HUMAN) {                             // the jaw drops below the mouth line, the neck stays
+    const w = Math.max(0, 1 - Math.abs(x) / 0.13) * ease((y - 0.11) / 0.02) * (y < 0.19 ? 1 : Math.max(0, 1 - (y - 0.19) / 0.05));
+    y += w * 0.05 * voice;
+  } else if (shown === "talk") {
     const w = Math.max(0, 1 - Math.abs(x) / 0.26) * ease((y - 0.06) / 0.12);
     y += w * 0.06 * voice; x *= 1 + w * 0.04 * voice;
   }
@@ -150,6 +178,7 @@ function frame(ms, sim) {
   let form = "face", label = shown.toUpperCase();
   if (shown === "task") { form = since < 0.5 ? "core" : "orb"; label = "BIG TASK"; }
   if (shown === "finish") { form = since < 0.7 ? "point" : since < 0.85 ? "bang" : "face"; label = "DONE"; }
+  if (Q.has("dbg") && P.length) { let e = 0; for (const p of P) e += Math.hypot(p.x - p.fx, p.y - p.fy); label += ` n=${P.length} err=${(e / P.length).toFixed(4)} t=${t.toFixed(1)}`; }
   document.getElementById("st").textContent = label;
   if (form === "bang" && !P.banged) {
     for (const p of P) { const s = 0.09 + 0.12 * p.k; p.vx = p.dir[0] * s; p.vy = p.dir[1] * s; p.vz = p.dir[2] * s * 0.3; }
@@ -193,7 +222,7 @@ function frame(ms, sim) {
       const c = columns[p.c], behind = c.head - (p.fy + 0.5);
       const tail = behind >= 0 && behind < c.tail ? 1 - behind / c.tail : 0;
       if (behind >= 0 && behind < 0.015 && Math.random() < 0.5) p.bit ^= 1;
-      a = p.shade * (0.5 + 0.5 * tail) + (behind >= 0 && behind < 0.012 ? 0.5 : 0);
+      a = p.shade * (HUMAN ? 0.8 + 0.4 * tail : 0.5 + 0.5 * tail) + (behind >= 0 && behind < 0.012 ? 0.5 : 0);
     } else {
       if (Math.random() < 0.02) p.bit ^= 1;
       a = (0.35 + 0.55 * p.k) * (0.5 + 0.5 * depth) + (form === "point" || form === "core" ? 0.4 : 0);
