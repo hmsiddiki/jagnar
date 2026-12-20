@@ -121,6 +121,7 @@ const WINDOW_ONLY = new Set([
   "voice_notice",
   "voice_bubble",
   "assistant_float",
+  "chat_front",
   "app_quitting",
   "inspector_close",
   "clipboard_image",
