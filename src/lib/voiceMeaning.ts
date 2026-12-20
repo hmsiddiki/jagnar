@@ -61,6 +61,11 @@ export function saysOfAction(line: string): MeaningChoice | null {
   const machine = /^show the machine "(.+)"$/.exec(desc);
   if (machine) says.push(`switch to ${machine[1]}`);
   if (id === "machine:this") says.push("switch to this computer");
+  // PLAN-ASSISTANT 7: its own face
+  if (id === "assistant:show") says.push("show your face", "let me see you");
+  if (id === "assistant:hide") says.push("hide your face", "go out of sight for now");
+  if (id === "assistant:float") says.push("float on top of my screen", "come out of the window");
+  if (id === "assistant:back") says.push("go back into the window", "stop floating");
   return { id: `app:${id}`, says };
 }
 

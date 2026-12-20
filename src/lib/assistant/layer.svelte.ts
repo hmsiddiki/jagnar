@@ -10,6 +10,9 @@ import { runner } from "$lib/stores/runner.svelte";
 import { voice } from "$lib/stores/voice.svelte";
 import { ASSISTANT_WINDOW, moveToNextScreen, openAssistantWindow } from "./window.svelte";
 import { layerSize, miniSpot, type LayerSize, type WorkPlace } from "./layer";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { FLOAT_POS_KEY, FLOAT_WINDOW, readFloatPos, viewAskOf } from "./float";
 
 class AssistantLayerState {
   /** A size picked by hand: wins for the rest of the session (null = it follows what goes on). */
@@ -20,6 +23,8 @@ class AssistantLayerState {
   shownByHand = $state(false);
   /** The assistant's own window is open. */
   ownOpen = $state(false);
+  /** PLAN-ASSISTANT 7: the face floats on top of everything (its own small window); the layer hides meanwhile. */
+  floatOpen = $state(false);
   used = $state<Record<WorkPlace, number>>({ plan: 0, console: 0 });
   now = $state(Date.now());
   /** The console (terminal panel) is shown: set by the layer, which knows the work pane. */
@@ -37,7 +42,7 @@ class AssistantLayerState {
   get size(): LayerSize {
     return layerSize({
       enabled: settings.value.assistantLayer !== false || this.shownByHand,
-      ownWindowOpen: this.ownOpen,
+      ownWindowOpen: this.ownOpen || this.floatOpen,
       handPick: this.handPick,
       grown: this.grown,
       busy: this.busy,
@@ -63,12 +68,14 @@ class AssistantLayerState {
 
   /** The title-bar icon: hides, shows again (as what goes on asks), or brings its own window forward. */
   toggle(): void {
+    if (this.floatOpen) return void this.unfloat();
     if (this.ownOpen) return void openAssistantWindow().catch(() => {});
     if (this.size === "hidden") this.show();
     else this.handPick = "hidden";
   }
 
   show(): void {
+    if (this.floatOpen) return;
     if (this.ownOpen) return void openAssistantWindow().catch(() => {});
     this.handPick = null;
     this.shownByHand = settings.value.assistantLayer === false;
@@ -78,6 +85,30 @@ class AssistantLayerState {
   pick(size: LayerSize | null): void {
     this.handPick = size;
     if (size && size !== "hidden" && settings.value.assistantLayer === false) this.shownByHand = true;
+  }
+
+  /** Floats the face on top of everything, where the user left it last (PLAN-ASSISTANT 7). */
+  async float(): Promise<void> {
+    if (this.floatOpen) return;
+    const at = readFloatPos(localStorage.getItem(FLOAT_POS_KEY));
+    await invoke("assistant_float", { show: true, x: at?.x ?? null, y: at?.y ?? null });
+    this.floatOpen = true;
+    this.handPick = null;
+    const w = await WebviewWindow.getByLabel(FLOAT_WINDOW);
+    if (w) void w.once("tauri://destroyed", () => (this.floatOpen = false));
+  }
+
+  /** Brings the floating face back into the window (closing its window frees its memory). */
+  async unfloat(): Promise<void> {
+    this.floatOpen = false;
+    this.handPick = null;
+    await invoke("assistant_float", { show: false }).catch(() => {});
+  }
+
+  /** Hidden everywhere: the floating face closes too. */
+  hide(): void {
+    if (this.floatOpen) void this.unfloat();
+    this.handPick = "hidden";
   }
 
   grow(): void {
@@ -107,6 +138,18 @@ class AssistantLayerState {
     void WebviewWindow.getByLabel(ASSISTANT_WINDOW)
       .then((w) => w && this.#follow(w))
       .catch(() => {});
+    // the floating face asks too (its Hide button)
+    void listen<string>("assistant-view-ask", (e) => {
+      voice.viewAsk = { view: viewAskOf({ view: e.payload }), at: Date.now() };
+    }).catch(() => {});
+    // a face left floating (the main window was reloaded): the layer stays hidden until it comes back
+    void WebviewWindow.getByLabel(FLOAT_WINDOW)
+      .then((w) => {
+        if (!w) return;
+        this.floatOpen = true;
+        void w.once("tauri://destroyed", () => (this.floatOpen = false));
+      })
+      .catch(() => {});
     void availableMonitors()
       .then((m) => (this.monitors = m.length))
       .catch(() => {});
@@ -126,11 +169,17 @@ class AssistantLayerState {
       $effect(() => {
         if (this.size !== "hidden" || this.ownOpen) this.dot = false;
       });
-      // the voice asked to show or hide the assistant ("show yourself", "hide")
+      // the voice asked to show, hide, float or bring back the assistant ("show yourself", "hide", "float", "come back")
       $effect(() => {
         const ask = voice.viewAsk;
         if (!ask) return;
-        untrack(() => (ask.show ? this.show() : (this.handPick = "hidden")));
+        untrack(() => {
+          if (ask.view === "hide") this.hide();
+          else if (ask.view === "float") void this.float().catch(() => {});
+          else if (ask.view === "back") void this.unfloat();
+          else if (this.floatOpen) return;
+          else this.show();
+        });
       });
     });
   }

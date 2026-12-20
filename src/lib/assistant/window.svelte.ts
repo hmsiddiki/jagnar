@@ -7,6 +7,7 @@ import { emit, emitTo, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import type { PlanRun } from "$lib/plan/runner";
 import type { TalkLine } from "$lib/stores/voice.svelte";
+import { FLOAT_WINDOW } from "./float";
 
 export const ASSISTANT_WINDOW = "assistant";
 const SHARE = "assistant-share";
@@ -48,7 +49,11 @@ export function runGlance(run: PlanRun | null, running: boolean): RunGlance | nu
  * life; gives back the function that stops it.
  */
 export function shareWithAssistantWindow(get: () => AssistantShare): () => void {
-  const send = () => void emitTo(ASSISTANT_WINDOW, SHARE, $state.snapshot(get())).catch(() => {});
+  const send = () => {
+    const s = $state.snapshot(get());
+    // the own window and the floating face (PLAN-ASSISTANT 7) both show it
+    for (const to of [ASSISTANT_WINDOW, FLOAT_WINDOW]) void emitTo(to, SHARE, s).catch(() => {});
+  };
   const stopEffect = $effect.root(() => {
     $effect(() => {
       void JSON.stringify(get()); // read everything, so any change sends again

@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capability for Jagnar's windows (the main window, project windows, machine windows, the tray's Quit question, the voice bubble and the assistant's own window)",
-  "windows": ["main", "project-*", "machine-*", "quit-question", "voice-bubble", "assistant"],
+  "description": "Capability for Jagnar's windows (the main window, project windows, machine windows, the tray's Quit question, the voice bubble, the assistant's own window and its floating face)",
+  "windows": ["main", "project-*", "machine-*", "quit-question", "voice-bubble", "assistant", "assistant-float"],
   "permissions": [
     "core:default",
     "opener:default",
@@ -27,6 +27,9 @@
     "core:window:allow-set-title",
     "core:window:allow-set-position",
     "core:window:allow-unminimize",
-    "core:webview:allow-set-webview-zoom"
+    "core:webview:allow-set-webview-zoom",
+    "core:window:allow-set-ignore-cursor-events",
+    "core:window:allow-show",
+    "core:window:allow-hide"
   ]
 }

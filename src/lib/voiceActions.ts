@@ -7,6 +7,7 @@ import { voice } from "$lib/stores/voice.svelte";
 import { displayName, masters, parentOf } from "$lib/stores/masters.svelte";
 import { switcher } from "$lib/stores/switcher.svelte";
 import { runner } from "$lib/stores/runner.svelte";
+import type { ViewAsk } from "$lib/assistant/float";
 
 const SETTINGS: [SettingsTab, string][] = [
   ["agents", "Agents (the coding agents and how they run)"],
@@ -23,6 +24,14 @@ const SETTINGS: [SettingsTab, string][] = [
   ["notifications", "Notifications"],
   ["voice", "Voice (this assistant: wake word, voice, microphone)"],
   ["updates", "Updates"],
+];
+
+/** PLAN-ASSISTANT 7: Jagnar's own face: shown in the window, hidden, floating on top of everything, or back. */
+const ASSISTANT: [ViewAsk, string][] = [
+  ["show", "show yourself (Jagnar's face and the conversation in the window)"],
+  ["hide", "hide yourself (Jagnar's face goes out of sight)"],
+  ["float", "float your face on top of everything, outside the window (over other apps)"],
+  ["back", "come back into the window (the floating face goes back in)"],
 ];
 
 const VIEWS: [WorkView, string][] = [
@@ -53,6 +62,7 @@ export function actionsForVoice(): string {
       ({ m }) =>
         `machine:${m.id}: show the machine "${parentOf(m.id) ? masters.route(m.id) : displayName(m)}"${switcher.shown === m.id ? " (shown now)" : ""}`,
     ),
+    ...ASSISTANT.map(([id, what]) => `assistant:${id}: ${what}`),
     ...runLines(),
   ];
   return lines.join("\n");
@@ -117,6 +127,12 @@ export function runVoiceAction(action: string): boolean {
     if (id !== null && !masters.find(id)) return false;
     ui.closeSettings();
     ui.machineWanted = { id };
+    return true;
+  }
+  if (kind === "assistant") {
+    const view = ASSISTANT.find(([id]) => id === arg)?.[0];
+    if (!view) return false;
+    voice.viewAsk = { view, at: Date.now() };
     return true;
   }
   if (kind === "run") {

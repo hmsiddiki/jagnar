@@ -122,6 +122,33 @@ describe("keep listening by voice", () => {
   });
 });
 
+describe("Jagnar's own face by voice (PLAN-ASSISTANT 7)", () => {
+  it("shows, hides, floats and brings back the face", async () => {
+    vi.resetModules();
+    const voice: { viewAsk: { view: string; at: number } | null } = { viewAsk: null };
+    vi.doMock("$lib/stores/voice.svelte", () => ({ voice }));
+    vi.doMock("$lib/stores/ui.svelte", () => ({ ui: {} }));
+    vi.doMock("$lib/stores/projects.svelte", () => ({ projects: { list: [] } }));
+    vi.doMock("$lib/stores/masters.svelte", () => ({
+      masters: { tree: [], find: () => undefined },
+      displayName: () => "",
+      parentOf: () => null,
+    }));
+    vi.doMock("$lib/stores/switcher.svelte", () => ({ switcher: { shown: null } }));
+    vi.doMock("$lib/stores/runner.svelte", () => ({ runner: { running: false } }));
+    const { actionsForVoice, runVoiceAction } = await import("$lib/voiceActions");
+    const { meaningChoices } = await import("$lib/voiceMeaning");
+    for (const view of ["show", "hide", "float", "back"]) {
+      expect(actionsForVoice()).toContain(`assistant:${view}:`);
+      expect(runVoiceAction(`assistant:${view}`)).toBe(true);
+      expect(voice.viewAsk?.view).toBe(view);
+    }
+    expect(runVoiceAction("assistant:dance")).toBe(false);
+    const float = meaningChoices(actionsForVoice(), false).find((c) => c.id === "app:assistant:float");
+    expect(float?.says).toContain("come out of the window");
+  });
+});
+
 describe("machines and plan runs by voice (A1 part 2)", () => {
   async function load(running: boolean, current: { id: string; name: string; missing?: boolean } | null) {
     vi.resetModules();

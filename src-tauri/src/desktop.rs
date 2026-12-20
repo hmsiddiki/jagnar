@@ -762,6 +762,174 @@ fn voice_bubble(app: tauri::AppHandle, show: bool) -> Res<()> {
     b.build().map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// PLAN-ASSISTANT 7: the assistant's face floating on top of everything: a small transparent window with no frame and
+/// no shadow, on every desktop (on the Mac also over full-screen apps). `x`/`y` (logical) put it back where the user
+/// left it; without them, or on Wayland (where an app cannot place its windows), it starts in the bottom right
+/// corner. Hiding closes it, so it holds no web process while it is not shown (route assistant-float).
+#[tauri::command]
+fn assistant_float(app: tauri::AppHandle, show: bool, x: Option<f64>, y: Option<f64>) -> Res<()> {
+    use tauri::Manager;
+    if let Some(w) = app.get_webview_window("assistant-float") {
+        if show {
+            let _ = w.show();
+        } else {
+            let a = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                float_unpanel(&a);
+                let _ = w.close();
+            });
+        }
+        return Ok(());
+    }
+    if !show {
+        return Ok(());
+    }
+    let size = 168.0;
+    let mut b = tauri::WebviewWindowBuilder::new(
+        &app,
+        "assistant-float",
+        tauri::WebviewUrl::App("assistant-float".into()),
+    )
+    .title("Jagnar")
+    .inner_size(size, size)
+    .resizable(false)
+    .maximizable(false)
+    .minimizable(false)
+    .decorations(false)
+    .transparent(true)
+    .shadow(false)
+    .always_on_top(true)
+    .visible_on_all_workspaces(true)
+    .skip_taskbar(true)
+    .focused(false);
+    // the Mac: the first click on the face counts (not only bringing the window forward)
+    #[cfg(target_os = "macos")]
+    {
+        b = b.accept_first_mouse(true);
+    }
+    let wayland = cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some();
+    match (x, y) {
+        (Some(x), Some(y)) if !wayland => b = b.position(x, y),
+        _ => {
+            if let Ok(Some(m)) = app.primary_monitor() {
+                let scale = m.scale_factor();
+                let s = m.size().to_logical::<f64>(scale);
+                let p = m.position().to_logical::<f64>(scale);
+                b = b.position(p.x + s.width - size - 24.0, p.y + s.height - size - 96.0);
+            }
+        }
+    }
+    let w = b.build().map_err(|e| e.to_string())?;
+    #[cfg(target_os = "macos")]
+    {
+        let w2 = w.clone();
+        let _ = w.run_on_main_thread(move || float_over_full_screen(&w2));
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = w;
+    Ok(())
+}
+
+/// The Mac: the floating face becomes a panel that never makes Jagnar the active app (an ordinary window of an
+/// ordinary app cannot show in another app's full-screen space), joins every space, stays put when the spaces
+/// change, shows beside full-screen apps and sits above them (the status bar's level); it is left out of the window
+/// cycle.
+#[cfg(target_os = "macos")]
+fn float_over_full_screen(w: &tauri::WebviewWindow) {
+    use objc2::{
+        msg_send,
+        runtime::{AnyClass, AnyObject, Bool},
+    };
+    unsafe extern "C" {
+        fn object_setClass(obj: *mut AnyObject, cls: *const AnyClass) -> *const AnyClass;
+    }
+    let Ok(ptr) = w.ns_window() else { return };
+    if ptr.is_null() {
+        return;
+    }
+    // SAFETY: the panel class is NSWindow's subclass with no fields of its own, so the live window object can take its
+    // class (as panels made from windows elsewhere do); main thread only. The window's own class is kept: it gets it back
+    // before it closes (float_unpanel), because the window's teardown expects it.
+    if let Some(panel) = float_panel_class() {
+        let own = unsafe { object_setClass(ptr as *mut AnyObject, panel) };
+        FLOAT_OWN_CLASS.store(own as *mut AnyClass, std::sync::atomic::Ordering::SeqCst);
+    }
+    // NSWindowCollectionBehavior: canJoinAllSpaces (1 << 0), stationary (1 << 4), ignoresCycle (1 << 6),
+    // fullScreenAuxiliary (1 << 8).
+    let behaviour: usize = (1 << 0) | (1 << 4) | (1 << 6) | (1 << 8);
+    // SAFETY: the pointer is this window's live NSWindow, used on the main thread only.
+    unsafe {
+        let ns: &AnyObject = &*(ptr as *const AnyObject);
+        let mask: usize = msg_send![ns, styleMask];
+        let _: () = msg_send![ns, setStyleMask: mask | (1 << 7)]; // NSWindowStyleMaskNonactivatingPanel
+        // the style set after the window was made does not reach the window server by itself: clicks would still make
+        // Jagnar the active app (and leave a full-screen app's space); this tells it, where the system has it
+        let prevents = objc2::sel!(_setPreventsActivation:);
+        let has: Bool = msg_send![ns, respondsToSelector: prevents];
+        if has.as_bool() {
+            let _: () = msg_send![ns, _setPreventsActivation: Bool::YES];
+        }
+        let _: () = msg_send![ns, setFloatingPanel: Bool::YES];
+        let _: () = msg_send![ns, setHidesOnDeactivate: Bool::NO];
+        let _: () = msg_send![ns, setCollectionBehavior: behaviour];
+        let _: () = msg_send![ns, setLevel: 25isize]; // NSStatusWindowLevel
+    }
+}
+
+/// A panel that can take the keyboard and clicks without making Jagnar the active app (a plain panel with no title
+/// bar cannot, and then its clicks do not count). Made once, at the first float.
+#[cfg(target_os = "macos")]
+fn float_panel_class() -> Option<&'static objc2::runtime::AnyClass> {
+    use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
+    use objc2::sel;
+    if let Some(c) = AnyClass::get(c"JagnarFloatPanel") {
+        return Some(c);
+    }
+    unsafe extern "C-unwind" fn yes(_: &AnyObject, _: Sel) -> Bool {
+        Bool::YES
+    }
+    let mut b = ClassBuilder::new(c"JagnarFloatPanel", AnyClass::get(c"NSPanel")?)?;
+    // SAFETY: the method's signature matches canBecomeKeyWindow (no arguments, BOOL back).
+    unsafe {
+        b.add_method(
+            sel!(canBecomeKeyWindow),
+            yes as unsafe extern "C-unwind" fn(_, _) -> _,
+        );
+    }
+    Some(b.register())
+}
+
+/// The floating face's own window class, while it is a panel (null otherwise).
+#[cfg(target_os = "macos")]
+static FLOAT_OWN_CLASS: std::sync::atomic::AtomicPtr<objc2::runtime::AnyClass> =
+    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
+/// Gives the floating face's window its own class back (it was made a panel), so it can close and be freed. Main
+/// thread only; does nothing when it is not a panel.
+fn float_unpanel(app: &tauri::AppHandle) {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::runtime::{AnyClass, AnyObject};
+        use tauri::Manager;
+        unsafe extern "C" {
+            fn object_setClass(obj: *mut AnyObject, cls: *const AnyClass) -> *const AnyClass;
+        }
+        let own = FLOAT_OWN_CLASS.swap(std::ptr::null_mut(), std::sync::atomic::Ordering::SeqCst);
+        if own.is_null() {
+            return;
+        }
+        if let Some(w) = app.get_webview_window("assistant-float")
+            && let Ok(ptr) = w.ns_window()
+            && !ptr.is_null()
+        {
+            // SAFETY: the class this very window had before it was made a panel; main thread.
+            unsafe { object_setClass(ptr as *mut AnyObject, own) };
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
+}
+
 /// s4: the tray's Quit closes the windows; then This PC's work stops too, so the last window says nothing goes on.
 static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -1093,6 +1261,12 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            // PLAN-ASSISTANT 7: the floating face closed any other way (its own window's close, the main window gone)
+            if window.label() == "assistant-float"
+                && matches!(event, tauri::WindowEvent::CloseRequested { .. })
+            {
+                float_unpanel(window.app_handle());
+            }
             if let tauri::WindowEvent::Destroyed = event
                 && let Some(state) = window.try_state::<AppState>()
             {
@@ -1139,6 +1313,7 @@ pub fn run() {
             notify_notice,
             voice_notice,
             voice_bubble,
+            assistant_float,
             app_quitting,
             quit_question_answer,
             notify_item,
@@ -1185,8 +1360,14 @@ pub fn run() {
             dap_stop,
             dap_stop_window,
         ])
-        .run(context)
-        .expect("error while running Jagnar");
+        .build(context)
+        .expect("error while running Jagnar")
+        .run(|app, event| {
+            // the app quits: the floating face gets its own window class back before the windows go
+            if let tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit = event {
+                float_unpanel(app);
+            }
+        });
 }
 
 #[cfg(test)]

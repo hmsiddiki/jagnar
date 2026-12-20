@@ -7819,6 +7819,8 @@ mod tests {
         // O4: the voice's listening sign (a silent notice, the bubble window).
         "voice_notice",
         "voice_bubble",
+        // PLAN-ASSISTANT 7: the face floating on top of everything (its own small window).
+        "assistant_float",
         "app_quitting",
         "notify_item",
         "withdraw_items",

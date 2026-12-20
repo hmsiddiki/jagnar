@@ -16,6 +16,7 @@
   import Wand from "@lucide/svelte/icons/wand-sparkles";
   import ExternalLink from "@lucide/svelte/icons/external-link";
   import MonitorUp from "@lucide/svelte/icons/monitor-up";
+  import Float from "@lucide/svelte/icons/picture-in-picture-2";
   import { voice } from "$lib/stores/voice.svelte";
   import { runner } from "$lib/stores/runner.svelte";
   import { tasks } from "$lib/stores/tasks.svelte";
@@ -97,6 +98,12 @@
     { size: "mini", label: "Mini: a small corner card", icon: Minimize2 },
     { size: "hidden", label: "Hide (the face icon in the title bar brings it back)", icon: EyeOff },
   ];
+
+  /** PLAN-ASSISTANT 7: the face floats on top of everything (the layer hides until it comes back). */
+  function floatOut(): void {
+    error = "";
+    layer.float().catch((e) => (error = `Could not float the face: ${e instanceof Error ? e.message : String(e)}`));
+  }
 </script>
 
 {#if size !== "hidden"}
@@ -116,6 +123,15 @@
         <button type="button" class="grow" title="Show the assistant bigger" onclick={() => layer.grow()}>
           <span class="orb" aria-hidden="true"><AssistantFace state={face} {level} orbOnly /></span>
           <span class="line">{status}</span>
+        </button>
+        <button
+          type="button"
+          class="icon"
+          title="Float: the face on top of everything, outside the window"
+          aria-label="Float the face"
+          onclick={floatOut}
+        >
+          <Float size={14} />
         </button>
         {#if settings.value.assistantOtherScreen === "yes" && layer.monitors > 1}
           <button type="button" class="icon" title="Move to the other screen" onclick={() => own(true)}>
@@ -177,6 +193,15 @@
             <Wand size={13} />
           </button>
         {/if}
+        <button
+          type="button"
+          class="icon"
+          title="Float: the face on top of everything, outside the window"
+          aria-label="Float the face"
+          onclick={floatOut}
+        >
+          <Float size={13} />
+        </button>
         <button
           type="button"
           class="text"
