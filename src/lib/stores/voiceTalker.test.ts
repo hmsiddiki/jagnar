@@ -70,27 +70,25 @@ describe("the chosen talker answers", () => {
 
   it("Nemotron free answers through the NVIDIA key; the warm session is not asked", async () => {
     voice.status = settingsWith({ thinker: "nemotron", talk_model: "" }) as never;
-    invoke.mockImplementation(async (cmd: string) => {
-      if (cmd === "core_decide") return ["nvidia", '{"do":"answer","say":"Hello."}'];
-      return null;
-    });
-    callThisPc.mockResolvedValue(null);
+    invoke.mockResolvedValue(null);
+    callThisPc.mockImplementation(async (cmd: string) =>
+      cmd === "core_decide" ? ["nvidia", '{"do":"answer","say":"Hello."}'] : null,
+    );
     const r = await voice.respond("hello", "");
     expect(r).toMatchObject({ say: "Hello." });
-    const decide = invoke.mock.calls.find((c) => c[0] === "core_decide");
+    // core_decide is This PC core's command: the window itself has none ("Command core_decide not found").
+    expect(invoke.mock.calls.some((c) => c[0] === "core_decide")).toBe(false);
+    const decide = callThisPc.mock.calls.find((c) => c[0] === "core_decide");
     expect(JSON.parse(decide![1].setup).models[0].id).toBe(`nvidia/${NEMOTRON_FREE}`);
     expect(callThisPc.mock.calls.some((c) => c[0] === "voice_answer")).toBe(false);
   });
 
   it("when Nemotron free fails, the warm session answers", async () => {
     voice.status = settingsWith({ thinker: "nemotron" }) as never;
-    invoke.mockImplementation(async (cmd: string) => {
+    callThisPc.mockImplementation(async (cmd: string) => {
       if (cmd === "core_decide") throw new Error("429");
-      return null;
+      return cmd === "voice_answer" ? { raw: '{"do":"answer","say":"From the warm one."}', spoken: false } : null;
     });
-    callThisPc.mockImplementation(async (cmd: string) =>
-      cmd === "voice_answer" ? { raw: '{"do":"answer","say":"From the warm one."}', spoken: false } : null,
-    );
     const r = await voice.respond("hello", "");
     expect(r).toMatchObject({ say: "From the warm one." });
   });
@@ -167,15 +165,12 @@ describe("fallbacks and quiet asking (fake providers)", () => {
     voice.status = status({ thinker: "nemotron" });
     voice.have = { nvidiaKey: true, claude: true, models: [] };
     let nemotronCalls = 0;
-    invoke.mockImplementation(async (cmd: string) => {
+    const spoken: string[] = [];
+    callThisPc.mockImplementation(async (cmd: string, a: { text?: string }) => {
       if (cmd === "core_decide") {
         nemotronCalls++;
         throw new Error("NVIDIA NIM: 429 Too Many Requests");
       }
-      return null;
-    });
-    const spoken: string[] = [];
-    callThisPc.mockImplementation(async (cmd: string, a: { text?: string }) => {
       if (cmd === "voice_answer") return { raw: '{"do":"answer","say":"Next layer."}', spoken: false };
       if (cmd === "voice_speak" && a.text) spoken.push(a.text);
       return null;
@@ -231,20 +226,20 @@ describe("fallbacks and quiet asking (fake providers)", () => {
 });
 
 describe("Try Nemotron (Settings, Voice)", () => {
-  beforeEach(() => invoke.mockReset());
+  beforeEach(() => callThisPc.mockReset());
 
   it("asks the voice's Nemotron model the way a turn does and says how long it took", async () => {
-    invoke.mockResolvedValueOnce(["nvidia/x", "Hello there."]);
+    callThisPc.mockResolvedValueOnce(["nvidia/x", "Hello there."]);
     const r = await voice.tryNemotron();
     expect(r.ok).toBe(true);
     expect(r.text).toMatch(new RegExp(`^${NEMOTRON_FREE} answered in \\d+\\.\\d s: "Hello there\\."$`));
-    const [cmd, args] = invoke.mock.calls[0];
+    const [cmd, args] = callThisPc.mock.calls[0];
     expect(cmd).toBe("core_decide");
     expect(JSON.parse(args.setup).models[0].id).toBe(`nvidia/${NEMOTRON_FREE}`);
   });
 
   it("a failure says why", async () => {
-    invoke.mockRejectedValueOnce(new Error("No model could decide. nvidia: 401: Unauthorized"));
+    callThisPc.mockRejectedValueOnce(new Error("No model could decide. nvidia: 401: Unauthorized"));
     const r = await voice.tryNemotron();
     expect(r.ok).toBe(false);
     expect(r.text).toContain("401: Unauthorized");
@@ -254,7 +249,7 @@ describe("Try Nemotron (Settings, Voice)", () => {
     vi.useFakeTimers();
     try {
       let answer: (v: [string, string]) => void = () => {};
-      invoke.mockReturnValueOnce(new Promise((res) => (answer = res)));
+      callThisPc.mockReturnValueOnce(new Promise((res) => (answer = res)));
       const p = voice.tryNemotron();
       await vi.advanceTimersByTimeAsync(25_000);
       answer(["nvidia/x", "Hi."]);

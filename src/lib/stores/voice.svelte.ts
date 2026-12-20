@@ -1087,7 +1087,7 @@ class Voice {
               TALK_TIMEOUT_MS,
             )
           : withTimeout(
-              invoke<[string, string]>("core_decide", {
+              callThisPc<[string, string]>("core_decide", {
                 setup: JSON.stringify(nemotronSetup(this.status?.settings.talk_model ?? "")),
                 system,
                 prompt,
@@ -1156,7 +1156,7 @@ class Voice {
     const started = Date.now();
     const secs = () => ((Date.now() - started) / 1000).toFixed(1);
     const model = this.status?.settings.talk_model?.trim() || NEMOTRON_FREE;
-    const call = invoke<[string, string]>("core_decide", {
+    const call = callThisPc<[string, string]>("core_decide", {
       setup: JSON.stringify(nemotronSetup(model)),
       system: "You are a voice assistant. Answer in one short sentence.",
       prompt: "Say hello.",
