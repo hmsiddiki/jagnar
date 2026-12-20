@@ -168,6 +168,16 @@ fn tiers_for<'a>(tiers: &'a [Tier], pictures: &[String]) -> Vec<&'a Thinker> {
         .collect()
 }
 
+thread_local! {
+    /// The last look's fall-over in this thread ("X failed: why; Y read it"), for the job's story.
+    static FELL_OVER: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The fall-over of the last look read in this thread, if a reader failed before another answered.
+fn take_fell_over() -> Option<String> {
+    FELL_OVER.with(|f| f.borrow_mut().take())
+}
+
 /// Tries each reader in turn until one answers; the last failure (or why none could) when all fail.
 fn first_answer(
     tiers: &[Tier],
@@ -177,8 +187,17 @@ fn first_answer(
     let mut why = Vec::new();
     for t in tiers_for(tiers, pictures) {
         match ask(t) {
-            Ok(a) => return Ok(a),
-            Err(e) => why.push(format!("{}: {e}", t.label())),
+            Ok(a) => {
+                if !why.is_empty() {
+                    let note = format!("{} failed; {} read this look", why.join("; "), t.label());
+                    FELL_OVER.with(|f| *f.borrow_mut() = Some(note));
+                }
+                return Ok(a);
+            }
+            Err(e) => {
+                let e = e.split_whitespace().collect::<Vec<_>>().join(" ");
+                why.push(format!("{}: {}", t.label(), e.chars().take(200).collect::<String>()));
+            }
         }
     }
     Err(if why.is_empty() {
@@ -1961,6 +1980,14 @@ fn run(
             }
         };
         run.run_deferred();
+        // PLAN-ASSISTANT 1: a reader of the automatic chain failed and the next one read the look: said in the story.
+        if let Some(note) = take_fell_over() {
+            story.push(format!("{step}. {note}"));
+            job.story
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone_from(&story);
+        }
         if run.commands == Some(true)
             && (!run.ran.is_empty()
                 || run.payment.is_some()
@@ -5312,6 +5339,10 @@ mod chain_tests {
             .unwrap();
         assert_eq!(a, "paid answer");
         assert_eq!(paid_prompts.lock().unwrap()[0], "look");
+        let note = take_fell_over().unwrap();
+        assert!(note.starts_with("gone in Ollama: "), "{note}");
+        assert!(note.ends_with("failed; script read this look"), "{note}");
+        assert_eq!(take_fell_over(), None);
     }
 
     #[test]

@@ -410,3 +410,15 @@ Same three jobs (mail by picture, Brave without accessibility; Test Shop pay ans
 - Gemini Flash-Lite (models/gemini-3.5-flash-lite, Google AI Studio key, direct), first run: mail right (17 s, 4 needless clicks); shop: asked to pay before any step and the job ended "everything before the payment is done" after 0 steps (Jagnar bug); editor: took Zorin for Windows, looked for Notepad, typed the list into a notepad site in Brave (no computer named in the prompt).
 - Fixed in 9e3b5d6 (ask to pay before any step sent back once; honest stop message; every look names the computer). Second run on the new build: mail right in 8 s (1 click); shop: sent back once, then asked "Pay ... to Test Shop - Checkout?", answered no, nothing paid (9 s); editor: opened Text Editor and typed milk, eggs, bread (15 s, 5 steps). All three right.
 - NVIDIA vision models retried after the build: still 503 on every look.
+
+## 2026-12-20, Mac test build (PLAN-ASSISTANT 1): the automatic screen reader chain
+
+Screen reader setting "Suggested: automatic" (via auto): the list as text to a local Qwen where Ollama has one, a
+picture to Gemini Flash-Lite (models/gemini-3.5-flash-lite, Google AI Studio key), then Claude Code. NVIDIA never
+reads the screen (an NVIDIA pick gets the chain). Tests: Rust 1786 passed, window 943 passed before the build.
+- Mail job through voice_do with a dummy Google key in the test data: the job's reader was "automatic:
+  models/gemini-3.5-flash-lite at gemini, then Claude Code (sonnet)"; Google answered 400 "Please pass a valid API
+  key", the story says "... failed; Claude Code (sonnet) read this look", and Claude Code answered (4 s). The Mac's
+  screen was locked, so the answer was "the screen is locked" (true). Dummy key removed after.
+- Not run here: Flash-Lite answering with a real key on the Mac (no Google key in the Mac test data). The same
+  Online path read all three jobs right on Zorin earlier today (section above).
