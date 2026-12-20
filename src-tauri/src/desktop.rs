@@ -737,7 +737,7 @@ async fn voice_notice(app: tauri::AppHandle, text: Option<String>) -> Res<()> {
 /// O4: the voice's small always-on-top bubble (Settings, Voice: listening sign = bubble), shown while it listens,
 /// thinks or talks, at the bottom right of the screen; it follows the voice itself (route voice-bubble).
 #[tauri::command]
-fn voice_bubble(app: tauri::AppHandle, show: bool) -> Res<()> {
+async fn voice_bubble(app: tauri::AppHandle, show: bool) -> Res<()> {
     use tauri::Manager;
     if let Some(w) = app.get_webview_window("voice-bubble") {
         if show {
@@ -784,7 +784,7 @@ fn voice_bubble(app: tauri::AppHandle, show: bool) -> Res<()> {
 /// left it; without them, or on Wayland (where an app cannot place its windows), it starts in the bottom right
 /// corner. Hiding closes it, so it holds no web process while it is not shown (route assistant-float).
 #[tauri::command]
-fn assistant_float(app: tauri::AppHandle, show: bool, x: Option<f64>, y: Option<f64>) -> Res<()> {
+async fn assistant_float(app: tauri::AppHandle, show: bool, x: Option<f64>, y: Option<f64>) -> Res<()> {
     use tauri::Manager;
     if let Some(w) = app.get_webview_window("assistant-float") {
         if show {
@@ -1390,6 +1390,25 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    /// On Windows a window made in a synchronous command deadlocks the whole app (the voice's listening bubble froze
+    /// Jagnar on Windows, 0.1.113): every command that makes a window must be async.
+    #[test]
+    fn every_command_that_makes_a_window_is_async() {
+        let src = include_str!("desktop.rs");
+        let mut sync_makers = Vec::new();
+        let parts: Vec<&str> = src.split("#[tauri::command]").skip(1).collect();
+        for part in parts {
+            let head = part.trim_start();
+            // The command's body runs to the next top-level item.
+            let body = head.split("\n}\n").next().unwrap_or(head);
+            let name = head.split('(').next().unwrap_or("").to_string();
+            if body.contains(concat!("WebviewWindow", "Builder::new")) && !head.starts_with("async fn") {
+                sync_makers.push(name);
+            }
+        }
+        assert!(sync_makers.is_empty(), "make these async (Windows deadlock): {sync_makers:?}");
+    }
+
     /// Saves, reads and deletes a test credential in the system store. Runs only with JAGNAR_TEST_KEYRING=1.
     #[test]
     fn the_passphrase_goes_to_the_system_credential_store_and_back() {
