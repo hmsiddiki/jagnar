@@ -53,6 +53,7 @@ describe("the Models page follows the shown machine (24z3 D1)", () => {
       if (cmd === "model_key_store") return "environment";
       if (cmd === "model_key_has") return a.endpoint === "omniroute";
       if (cmd === "brain_records") return { models: { "openrouter/x": { turns: 3 } } };
+      if (cmd === "model_keys_list") return [{ slot: 1, last4: "AB12", note: "" }];
       throw new Error(`unexpected ${cmd}`);
     };
     vi.mocked(invoke).mockClear();
@@ -61,8 +62,10 @@ describe("the Models page follows the shown machine (24z3 D1)", () => {
     expect(brain.keyStore).toBe("environment");
     expect(brain.keys).toEqual({ openrouter: false, omniroute: true, groq: false, nvidia: false, gemini: false });
     expect(Object.keys(brain.records)).toEqual(["openrouter/x"]);
+    // PLAN-ASSISTANT 2: the kept key shows only its last 4 characters, read from the master too.
+    expect(brain.keyList).toEqual({ omniroute: [{ slot: 1, last4: "AB12", note: "" }] });
     // Every call went to the master, none to This PC.
-    expect(vi.mocked(invoke).mock.calls.map(([cmd]) => cmd)).toEqual(Array(7).fill("remote_call"));
+    expect(vi.mocked(invoke).mock.calls.map(([cmd]) => cmd)).toEqual(Array(8).fill("remote_call"));
   });
 
   it("says plainly when an older master cannot list its keys, never 'no key'", async () => {

@@ -7,7 +7,7 @@
   import ArrowDown from "@lucide/svelte/icons/arrow-down";
   import X from "@lucide/svelte/icons/x";
   import { onMount, untrack } from "svelte";
-  import { brain, keyEnvName } from "$lib/stores/brain.svelte";
+  import { brain, keyEnvName, MULTI_KEY_PROVIDERS } from "$lib/stores/brain.svelte";
   import { shownPlace } from "$lib/remote";
   import { hasFreeTier, settings, type ModelProvider } from "$lib/stores/settings.svelte";
   import { ask } from "$lib/stores/confirm.svelte";
@@ -45,6 +45,10 @@
 
   let keyDraft = $state<Record<string, string>>({});
   let keyNote = $state<Record<string, string>>({});
+  // PLAN-ASSISTANT 2: another key of the same provider and its account note, being typed.
+  let extraDraft = $state<Record<string, string>>({});
+  let extraNote = $state<Record<string, string>>({});
+  const GOOGLE_TOLD = "jagnar.googleKeysTold";
   let paid = $state<Record<string, boolean>>({});
   let newProvider = $state({ id: "", name: "", url: "http://127.0.0.1:8080/v1" });
   let addError = $state("");
@@ -92,6 +96,34 @@
       [p.id]: err || (keyDraft[p.id]?.trim() ? keptText() : "Key forgotten."),
     };
     keyDraft = { ...keyDraft, [p.id]: "" };
+  }
+
+  /** Adds another key; the first time, the user is told once about Google's limit terms (their choice). */
+  async function addKey(p: ModelProvider) {
+    if (!localStorage.getItem(GOOGLE_TOLD)) {
+      const ok = await ask(
+        "Google gives each Google Cloud project its own free limit. A key from another of your own Google accounts has a limit of its own, and Jagnar uses the next key only when the one before hits its limit. Using several is your choice: Google's terms apply, and Google may limit an account it thinks is used to get around its limits.",
+        { title: "Several Google keys", okLabel: "Add the key", cancelLabel: "Not now" },
+      );
+      if (!ok) return;
+      localStorage.setItem(GOOGLE_TOLD, new Date().toISOString());
+    }
+    const err = await brain.setKey(p.id, extraDraft[p.id] ?? "", "new", extraNote[p.id] ?? "");
+    keyNote = { ...keyNote, [p.id]: err || keptText() };
+    if (!err) {
+      extraDraft = { ...extraDraft, [p.id]: "" };
+      extraNote = { ...extraNote, [p.id]: "" };
+    }
+  }
+
+  async function forgetSlot(p: ModelProvider, slot: number) {
+    const err = await brain.setKey(p.id, "", slot);
+    keyNote = { ...keyNote, [p.id]: err || "Key forgotten." };
+  }
+
+  async function saveKeyNote(p: ModelProvider, slot: number, note: string) {
+    const err = await brain.setKeyNote(p.id, slot, note);
+    if (err) keyNote = { ...keyNote, [p.id]: err };
   }
 
   function keptText(): string {
@@ -305,6 +337,44 @@
           {/if}
           {#if keyNote[p.id]}<span class="muted small">{keyNote[p.id]}</span>{/if}
         </div>
+        {#if brain.keyStore === "store" && (brain.keyList[p.id]?.length ?? 0) > 0}
+          <!-- PLAN-ASSISTANT 2: which key is which: its last 4 characters and the account note the user types once. -->
+          {#each brain.keyList[p.id] ?? [] as k (k.slot)}
+            <div class="row key-row">
+              <span class="muted small mono">Key …{k.last4}</span>
+              <input
+                class="key-note"
+                value={k.note}
+                placeholder="Account note (for example: work Gmail)"
+                aria-label="{p.name} key ending {k.last4}: account note"
+                onchange={(e) => void saveKeyNote(p, k.slot, e.currentTarget.value)}
+              />
+              {#if k.slot > 1}
+                <button type="button" class="btn" onclick={() => forgetSlot(p, k.slot)}>Forget</button>
+              {/if}
+            </div>
+          {/each}
+          {#if MULTI_KEY_PROVIDERS.includes(p.id) && (brain.keyList[p.id]?.length ?? 0) < 5}
+            <div class="row key-row">
+              <input
+                type="password"
+                class="key"
+                placeholder="Another key (used when the one before hits its limit)"
+                bind:value={extraDraft[p.id]}
+                aria-label="{p.name} another key"
+              />
+              <input
+                class="key-note"
+                placeholder="Account note"
+                bind:value={extraNote[p.id]}
+                aria-label="{p.name} another key: account note"
+              />
+              <button type="button" class="btn" disabled={!extraDraft[p.id]?.trim()} onclick={() => addKey(p)}
+                >Add key</button
+              >
+            </div>
+          {/if}
+        {/if}
       {/if}
       {#if takesStart(p)}
         <div class="row">
@@ -404,6 +474,16 @@
 <style>
   .own {
     margin-top: 8px;
+  }
+
+  .key-row .mono {
+    min-width: 72px;
+    font-family: var(--qx-font-mono, monospace);
+  }
+
+  .key-row .key-note {
+    flex: 0 1 220px;
+    min-width: 0;
   }
 
   .wizard-open {

@@ -722,8 +722,25 @@ impl Master {
                 crate::openrouter_auth::finish(&s(args, "state"), &s(args, "code"))?;
                 Ok(Value::Null)
             }
+            // PLAN-ASSISTANT 2: several keys a provider: "slot" 1 (default) to 5, or "new" for the first free one.
+            "model_keys_list" => Ok(json!(crate::model_keys::list(&s(args, "endpoint")))),
+            "model_key_note" => {
+                let slot = args["slot"].as_u64().unwrap_or(1) as usize;
+                crate::model_keys::set_note(&s(args, "endpoint"), slot, &s(args, "note"))?;
+                Ok(Value::Null)
+            }
             "model_key_set" => {
-                crate::model_keys::set(&s(args, "endpoint"), &s(args, "key"))?;
+                let endpoint = s(args, "endpoint");
+                let slot = match &args["slot"] {
+                    Value::String(n) if n == "new" => crate::model_keys::free_slot(&endpoint).ok_or_else(|| {
+                        format!("{endpoint} keeps at most {} keys: forget one first.", crate::model_keys::MAX_KEYS)
+                    })?,
+                    v => v.as_u64().unwrap_or(1) as usize,
+                };
+                crate::model_keys::set_slot(&endpoint, slot, &s(args, "key"))?;
+                if args["note"].is_string() && !s(args, "key").is_empty() {
+                    crate::model_keys::set_note(&endpoint, slot, &s(args, "note"))?;
+                }
                 // An online listener's key goes to a running voice at once.
                 if matches!(s(args, "endpoint").as_str(), "deepgram" | "groq")
                     && self.voice.running()

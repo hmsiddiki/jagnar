@@ -49,9 +49,9 @@ pub fn get(endpoint: &str) -> Option<String> {
         .filter(|k| !k.trim().is_empty())
 }
 
-/// Whether a provider has a key.
+/// Whether a provider has a key (in any slot, PLAN-ASSISTANT 2).
 pub fn has(endpoint: &str) -> bool {
-    get(endpoint).is_some()
+    get(endpoint).is_some() || (2..=MAX_KEYS).any(|s| get_slot(endpoint, s).is_some())
 }
 
 /// What a server says when the window tries to save or forget a key.
@@ -76,13 +76,105 @@ pub fn set(endpoint: &str, key: &str) -> Result<(), String> {
 
 /// The endpoint with this machine's key for it.
 pub fn with_key(mut ep: crate::llm::Endpoint) -> crate::llm::Endpoint {
-    ep.key = get(&ep.id);
+    // The first slot's key, else the first kept one (the first was forgotten, others kept).
+    ep.key = get(&ep.id).or_else(|| keys(&ep.id).into_iter().next());
     ep
+}
+
+/// PLAN-ASSISTANT 2: keys a provider may have (several Google AI Studio keys; when one hits its limit the next is used).
+pub const MAX_KEYS: usize = 5;
+
+/// A key's place in the store: slot 1 is the provider's own entry (as before), others `<id>#<slot>`.
+fn slot_name(endpoint: &str, slot: usize) -> String {
+    if slot <= 1 {
+        endpoint.to_string()
+    } else {
+        format!("{endpoint}#{slot}")
+    }
+}
+
+/// The key in one slot (slot 1 also takes the environment variable).
+pub fn get_slot(endpoint: &str, slot: usize) -> Option<String> {
+    if slot <= 1 {
+        return get(endpoint);
+    }
+    crate::secrets::store::read(&entry(&slot_name(endpoint, slot))).filter(|k| !k.trim().is_empty())
+}
+
+/// Keeps (or with an empty key forgets, with its note) the key in one slot.
+pub fn set_slot(endpoint: &str, slot: usize, key: &str) -> Result<(), String> {
+    if !(1..=MAX_KEYS).contains(&slot) {
+        return Err(format!("A provider keeps at most {MAX_KEYS} keys."));
+    }
+    if key.trim().is_empty() {
+        let _ = set_note(endpoint, slot, "");
+    }
+    if slot == 1 {
+        return set(endpoint, key);
+    }
+    if kind() == "environment" {
+        return Err(env_only(endpoint));
+    }
+    let name = entry(&slot_name(endpoint, slot));
+    if key.trim().is_empty() {
+        return crate::secrets::store::delete(&name);
+    }
+    crate::secrets::store::write(&name, key.trim()).map_err(|e| format!("The key could not be kept: {e}"))
+}
+
+/// The account note the user typed for a key ("work Gmail"); kept beside the key, never the key itself.
+pub fn note(endpoint: &str, slot: usize) -> String {
+    crate::secrets::store::read(&entry(&format!("{}:note", slot_name(endpoint, slot)))).unwrap_or_default()
+}
+
+/// Keeps (or with empty text forgets) a key's account note.
+pub fn set_note(endpoint: &str, slot: usize, text: &str) -> Result<(), String> {
+    let name = entry(&format!("{}:note", slot_name(endpoint, slot)));
+    let text: String = text.trim().chars().take(60).collect();
+    if text.is_empty() {
+        return crate::secrets::store::delete(&name);
+    }
+    crate::secrets::store::write(&name, &text).map_err(|e| format!("The note could not be kept: {e}"))
+}
+
+/// A provider's keys in slot order (empty slots left out).
+pub fn keys(endpoint: &str) -> Vec<String> {
+    (1..=MAX_KEYS).filter_map(|s| get_slot(endpoint, s)).collect()
+}
+
+/// The last 4 characters of a key, all the window ever sees of it.
+pub fn last4(key: &str) -> String {
+    let k: Vec<char> = key.trim().chars().collect();
+    k[k.len().saturating_sub(4)..].iter().collect()
+}
+
+/// A provider's keys for the window: slot, last 4 characters and note.
+pub fn list(endpoint: &str) -> Vec<serde_json::Value> {
+    (1..=MAX_KEYS)
+        .filter_map(|s| {
+            get_slot(endpoint, s).map(|k| {
+                serde_json::json!({"slot": s, "last4": last4(&k), "note": note(endpoint, s)})
+            })
+        })
+        .collect()
+}
+
+/// The first empty slot after the first (where "Add another key" puts a key), if any.
+pub fn free_slot(endpoint: &str) -> Option<usize> {
+    (2..=MAX_KEYS).find(|&s| get_slot(endpoint, s).is_none())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_shows_only_its_last_4_characters() {
+        assert_eq!(last4("AIzaSyD-abcdWXYZ"), "WXYZ");
+        assert_eq!(last4(" ab "), "ab");
+        assert_eq!(slot_name("gemini", 1), "gemini");
+        assert_eq!(slot_name("gemini", 3), "gemini#3");
+    }
 
     #[test]
     fn a_master_keeps_its_keys_under_names_of_its_own() {

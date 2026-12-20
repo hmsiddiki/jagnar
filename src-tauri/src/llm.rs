@@ -163,8 +163,107 @@ pub(crate) fn post(
     body: &Value,
     timeout: Duration,
 ) -> Result<Value, Failure> {
-    let res = send(ep, path, body, timeout)?;
-    json_answer(ep, res)
+    with_keys(ep, |ep| {
+        let res = send(ep, path, body, timeout)?;
+        json_answer(ep, res)
+    })
+}
+
+/// PLAN-ASSISTANT 2: per provider, which of its keys (model_keys::keys order) answers now; a key that hit its limit
+/// or was refused moves this on, so later requests start with the key that worked.
+static KEY_AT: std::sync::Mutex<Option<std::collections::HashMap<String, usize>>> =
+    std::sync::Mutex::new(None);
+
+/// A failure another key may not have: a limit (429) or a refused key.
+fn key_trouble(f: &Failure) -> bool {
+    let r = f.reason.to_lowercase();
+    r.starts_with("429")
+        || r.starts_with("401")
+        || r.starts_with("403")
+        || r.contains("api key")
+        || r.contains("api_key")
+        || r.contains("quota")
+        || r.contains("rate limit")
+}
+
+/// One request with the provider's keys in turn: the remembered one first, the next ones on a limit or a refused key.
+fn with_keys<T>(
+    ep: &Endpoint,
+    mut call: impl FnMut(&Endpoint) -> Result<T, Failure>,
+) -> Result<T, Failure> {
+    // An endpoint without a key (Ollama, a local server) or one given a key of its own is asked as it is.
+    if ep.key.is_none() || ep.kind == Kind::Ollama {
+        return call(ep);
+    }
+    let at = KEY_AT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(Default::default)
+        .get(&ep.id)
+        .copied()
+        .unwrap_or(0);
+    // Most providers have one key: the store is only read again when the remembered one is not the first, or failed.
+    let mut keys: Option<Vec<String>> = None;
+    let first = if at == 0 {
+        call(ep)
+    } else {
+        let k = keys.get_or_insert_with(|| crate::model_keys::keys(&ep.id));
+        match k.get(at) {
+            Some(key) => call(&Endpoint {
+                key: Some(key.clone()),
+                ..ep.clone()
+            }),
+            None => call(ep),
+        }
+    };
+    if !matches!(&first, Err(f) if key_trouble(f)) {
+        return first;
+    }
+    let keys = keys.unwrap_or_else(|| crate::model_keys::keys(&ep.id));
+    // A key given for a check (not one of the kept keys) is never swapped for a kept one.
+    if at == 0 && !keys.iter().any(|k| ep.key.as_deref() == Some(k.as_str())) {
+        return first;
+    }
+    let (answer, used) = rotate(&keys, at.min(keys.len().saturating_sub(1)), first, |key| {
+        call(&Endpoint {
+            key: Some(key.to_string()),
+            ..ep.clone()
+        })
+    });
+    if let Some(i) = used {
+        KEY_AT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert_with(Default::default)
+            .insert(ep.id.clone(), i);
+    }
+    answer
+}
+
+/// Given the answer of key `at`, tries the other keys in order after it (round) while the failure is key trouble:
+/// the answer, and the key that answered when it was not `at`.
+fn rotate<T>(
+    keys: &[String],
+    at: usize,
+    first: Result<T, Failure>,
+    mut call: impl FnMut(&str) -> Result<T, Failure>,
+) -> (Result<T, Failure>, Option<usize>) {
+    let mut answer = first;
+    if keys.len() < 2 {
+        return (answer, None);
+    }
+    for step in 1..keys.len() {
+        match &answer {
+            Err(f) if key_trouble(f) => {}
+            _ => return (answer, (step > 1).then(|| (at + step - 1) % keys.len())),
+        }
+        answer = call(&keys[(at + step) % keys.len()]);
+    }
+    let last = (at + keys.len() - 1) % keys.len();
+    match &answer {
+        Ok(_) => (answer, Some(last)),
+        Err(_) => (answer, None),
+    }
 }
 
 fn send(
@@ -302,6 +401,17 @@ fn to_ollama(messages: &[Value]) -> Vec<Value> {
 /// Ollama sends JSON lines; OpenAI-compatible servers send "data: {...}" events. A server that ignores the stream
 /// request and answers in one piece works too.
 pub(crate) fn streamed(
+    ep: &Endpoint,
+    path: &str,
+    body: &Value,
+    timeout: Duration,
+    on_text: &mut dyn FnMut(&str),
+) -> Result<Value, Failure> {
+    // A limit or a refused key answers before any text: the next key is tried then (PLAN-ASSISTANT 2).
+    with_keys(ep, |ep| streamed_once(ep, path, body, timeout, &mut *on_text))
+}
+
+fn streamed_once(
     ep: &Endpoint,
     path: &str,
     body: &Value,
@@ -937,6 +1047,59 @@ mod tests {
         assert!(!free_tier(g, "models/gemini-3.1-flash-image"));
         assert!(!free_tier(g, "models/gemini-3.8-flash-tts"));
         assert!(!free_tier("https://api.openai.com/v1", "gpt-5"));
+    }
+
+    fn limited() -> Failure {
+        classify(429, "Resource has been exhausted (e.g. check quota).")
+    }
+
+    /// PLAN-ASSISTANT 2: the first key at its limit, the second answers and is remembered.
+    #[test]
+    fn a_key_at_its_limit_hands_the_request_to_the_next() {
+        let keys: Vec<String> = ["k1", "k2", "k3"].map(String::from).to_vec();
+        let mut asked = Vec::new();
+        let (a, used) = rotate(&keys, 0, Err::<String, _>(limited()), |k| {
+            asked.push(k.to_string());
+            Ok(format!("answer by {k}"))
+        });
+        assert_eq!(a.unwrap(), "answer by k2");
+        assert_eq!(used, Some(1));
+        assert_eq!(asked, ["k2"]);
+        // Starting from the remembered third key, round to the first.
+        let (a, used) = rotate(&keys, 2, Err::<String, _>(limited()), |k| {
+            if k == "k1" { Ok("by k1".into()) } else { Err(limited()) }
+        });
+        assert_eq!(a.unwrap(), "by k1");
+        assert_eq!(used, Some(0));
+    }
+
+    #[test]
+    fn a_refused_key_hands_over_but_other_failures_do_not() {
+        let keys: Vec<String> = ["k1", "k2"].map(String::from).to_vec();
+        let refused = classify(400, "API key not valid. Please pass a valid API key.");
+        let (a, used) = rotate(&keys, 0, Err::<String, _>(refused), |_| Ok("k2".into()));
+        assert_eq!((a.unwrap().as_str(), used), ("k2", Some(1)));
+        let mut asked = 0;
+        let (a, used) = rotate(&keys, 0, Err::<String, _>(classify(404, "model not found")), |_| {
+            asked += 1;
+            Ok("k2".into())
+        });
+        assert!(a.is_err());
+        assert_eq!((asked, used), (0, None));
+        // The first key answers: nothing else is asked.
+        let (a, used) = rotate(&keys, 0, Ok::<_, Failure>("k1".to_string()), |_| panic!("asked"));
+        assert_eq!((a.unwrap().as_str(), used), ("k1", None));
+    }
+
+    #[test]
+    fn every_key_at_its_limit_gives_the_last_failure() {
+        let keys: Vec<String> = ["k1", "k2"].map(String::from).to_vec();
+        let (a, used) = rotate(&keys, 0, Err::<String, _>(limited()), |_| Err(limited()));
+        assert!(a.unwrap_err().reason.starts_with("429"));
+        assert_eq!(used, None);
+        // One key only: its answer as it is.
+        let (a, used) = rotate(&keys[..1], 0, Err::<String, _>(limited()), |_| panic!("asked"));
+        assert!(a.is_err() && used.is_none());
     }
 
     const KNOWN: &[&str] = &["Read", "Edit", "Bash"];

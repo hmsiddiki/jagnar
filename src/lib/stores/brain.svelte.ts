@@ -20,6 +20,10 @@ export interface ModelInfo {
 
 /** Where a machine keeps model keys: its credential store, or (a server build) its environment. */
 export type KeyStore = "store" | "environment";
+/** One kept key of a provider as the window sees it: never the key, only its last 4 characters and the user's note. */
+export type KeyRow = { slot: number; last4: string; note: string };
+/** Google AI Studio: several keys may be kept; when one hits its limit the next answers (PLAN-ASSISTANT 2). */
+export const MULTI_KEY_PROVIDERS = ["gemini"];
 
 /** The variable a server reads a provider's key from (model_keys.rs env_name): JAGNAR_KEY_OPENROUTER. */
 export function keyEnvName(providerId: string): string {
@@ -83,6 +87,8 @@ class BrainStore {
   errors = $state<Record<string, string>>({});
   searching = $state<Record<string, boolean>>({});
   keys = $state<Record<string, boolean>>({});
+  /** PLAN-ASSISTANT 2: each provider's kept keys as the window sees them (last 4 characters and the account note). */
+  keyList = $state<Record<string, KeyRow[]>>({});
   records = $state<Record<string, ModelRecord>>({});
   /** What Find is doing besides looking (starting a server), per provider. */
   notes = $state<Record<string, string>>({});
@@ -252,9 +258,15 @@ class BrainStore {
         if (p.kind === "ollama") continue;
         keys[p.id] = await invoke<boolean>("model_key_has", { endpoint: p.id });
       }
+      const lists: Record<string, KeyRow[]> = {};
+      for (const id of Object.keys(keys).filter((k) => keys[k])) {
+        // An older master cannot list them: the row then shows "Key kept" as before.
+        lists[id] = await invoke<KeyRow[]>("model_keys_list", { endpoint: id }).catch(() => []);
+      }
       if (gen !== this.#gen) return;
       this.keyStore = store;
       this.keys = keys;
+      this.keyList = lists;
       this.keyError = "";
     } catch (e) {
       if (gen !== this.#gen) return;
@@ -263,14 +275,32 @@ class BrainStore {
     }
   }
 
-  async setKey(providerId: string, key: string): Promise<string> {
+  async setKey(providerId: string, key: string, slot: number | "new" = 1, note?: string): Promise<string> {
     try {
-      await invoke("model_key_set", { endpoint: providerId, key });
-      this.keys = { ...this.keys, [providerId]: !!key.trim() };
+      await invoke("model_key_set", { endpoint: providerId, key, slot, ...(note === undefined ? {} : { note }) });
+      await this.#reloadKeys(providerId);
       return "";
     } catch (e) {
       return errorText(e);
     }
+  }
+
+  /** Keeps (or with empty text forgets) the account note of one key ("work Gmail"). */
+  async setKeyNote(providerId: string, slot: number, note: string): Promise<string> {
+    try {
+      await invoke("model_key_note", { endpoint: providerId, slot, note });
+      await this.#reloadKeys(providerId);
+      return "";
+    } catch (e) {
+      return errorText(e);
+    }
+  }
+
+  async #reloadKeys(providerId: string): Promise<void> {
+    const list = await invoke<KeyRow[]>("model_keys_list", { endpoint: providerId }).catch(() => null);
+    const has = list ? list.length > 0 : await invoke<boolean>("model_key_has", { endpoint: providerId });
+    this.keys = { ...this.keys, [providerId]: has };
+    this.keyList = { ...this.keyList, [providerId]: list ?? [] };
   }
 
   async loadRecords(): Promise<void> {
@@ -296,6 +326,7 @@ class BrainStore {
     this.missing = {};
     this.probes = {};
     this.keys = {};
+    this.keyList = {};
     this.records = {};
     this.keyStore = "store";
     this.keyError = "";
