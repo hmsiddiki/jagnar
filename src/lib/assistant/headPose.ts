@@ -9,6 +9,7 @@
  */
 
 import type { FaceState } from "./faceEngine";
+import { DEFAULT_PROFILE, type FaceProfile } from "./faceProfile";
 
 export interface PoseInput {
   state: FaceState;
@@ -133,33 +134,44 @@ export class HeadPose {
 const ease = (x: number): number => (x < 0 ? 0 : x > 1 ? 1 : x * x * (3 - 2 * x));
 
 /** How far a point of the face (face units, -0.5..0.5) stands out towards the viewer. */
-export function headDepth(u: number, v: number): number {
-  const ex = u / 0.3,
-    ey = (v + 0.08) / 0.32;
+export function headDepth(u: number, v: number, f: FaceProfile = DEFAULT_PROFILE): number {
+  const [hx, hy, rx, ry] = f.head,
+    [mx, my] = f.muzzle,
+    mr = 0.11 * (rx / 0.3);
+  const ex = (u - hx) / rx,
+    ey = (v - hy) / ry;
   const e = 1 - ex * ex - ey * ey;
   const head = e > 0 ? Math.sqrt(e) * 0.22 : 0;
-  const muzzle = 0.12 * Math.exp(-((u / 0.11) ** 2 + ((v - 0.06) / 0.11) ** 2));
+  const muzzle = 0.12 * Math.exp(-(((u - mx) / mr) ** 2 + ((v - my) / mr) ** 2));
   return head + muzzle;
 }
 
 /** How much a point belongs to the head (1) or to the shoulders below the chin (0, they stay still). */
-export function headWeight(v: number): number {
-  return 1 - ease((v - 0.2) / 0.15);
+export function headWeight(v: number, neck = DEFAULT_PROFILE.neck): number {
+  return 1 - ease((v - neck) / 0.15);
 }
 
-/** The neck the head turns about (face units; z behind the face). */
-const PIVOT = [0, 0.22, -0.1] as const;
+/** The neck the head turns about: a little below where the head ends, behind the face (face units). */
+const pivotOf = (f: FaceProfile): [number, number, number] => [f.head[0], f.neck + 0.02, -0.1];
 
 /** Where the face point (u, v) shows with the head at yaw / pitch / roll (all radians), in face units. */
-export function headPoint(u: number, v: number, yaw: number, pitch: number, roll: number): [number, number] {
-  const w = headWeight(v);
+export function headPoint(
+  u: number,
+  v: number,
+  yaw: number,
+  pitch: number,
+  roll: number,
+  f: FaceProfile = DEFAULT_PROFILE,
+): [number, number] {
+  const w = headWeight(v, f.neck);
   if (w <= 0) return [u, v];
   const a = yaw * w,
     b = pitch * w,
     c = roll * w;
+  const PIVOT = pivotOf(f);
   const x = u - PIVOT[0],
     y = v - PIVOT[1],
-    z = headDepth(u, v) - PIVOT[2];
+    z = headDepth(u, v, f) - PIVOT[2];
   // turn (about the up axis), nod (nose down for a positive pitch), tilt (in the picture's plane)
   const x1 = x * Math.cos(a) + z * Math.sin(a),
     z1 = -x * Math.sin(a) + z * Math.cos(a);

@@ -11,18 +11,12 @@
  */
 
 import { HeadPose, headPoint } from "./headPose";
+import { DEFAULT_PROFILE, type FaceProfile } from "./faceProfile";
 
 export type FaceState = "idle" | "talk" | "listen" | "task" | "finish";
 export type FaceForm = "face" | "core" | "orb" | "point" | "bang";
 export type FaceMotion = "breath" | "zoom";
 
-/** Below the mouth line the jaw drops (mouth line y, chin y, half width), in face units (-0.5..0.5). */
-const JAW: [number, number, number] = [0.148, 0.206, 0.1];
-/** The eye centres, in face units. */
-const EYES: [number, number][] = [
-  [-0.133, -0.186],
-  [0.146, -0.184],
-];
 /** How long the finish (squeeze, bang, digits back) takes before the face goes on with the wanted state. */
 export const FINISH_SECONDS = 2.4;
 /** The digits' scale at depth 0, so the picture and the digits line up. */
@@ -98,6 +92,8 @@ export class FaceEngine {
    * out bursts, and a finished task squeezes to a point and bangs back into the orb.
    */
   orbOnly = false;
+  /** Where the eyes, the jaw and the snout are in the picture (PLAN-ASSISTANT 8: any face). */
+  profile: FaceProfile = DEFAULT_PROFILE;
   /** The head's small turns and nods with the conversation (PLAN-ASSISTANT 6d). */
   pose = new HeadPose();
   /** It is thinking about an answer (the head glances up and aside). */
@@ -316,9 +312,11 @@ export class FaceEngine {
     const x = p.fx;
     let y = p.fy;
     if (this.shown === "talk") {
-      const [ym, yc, hw] = JAW;
+      const [ym, yc, hw] = this.profile.jaw;
       const w =
-        Math.max(0, 1 - Math.abs(x) / hw) * ease((y - ym) / 0.01) * (y < yc ? 1 : Math.max(0, 1 - (y - yc) / 0.04));
+        Math.max(0, 1 - Math.abs(x - this.profile.mouthX) / hw) *
+        ease((y - ym) / 0.01) *
+        (y < yc ? 1 : Math.max(0, 1 - (y - yc) / 0.04));
       y += w * 0.03 * this.voice;
     }
     const [sx, sy, lift] = this.body(t);
@@ -347,7 +345,7 @@ export class FaceEngine {
     // the orb turns: slowly while idle, quicker in a task
     const turn = !this.orbOnly ? 0.35 : this.shown === "task" ? 0.5 : 0.06 + 0.24 * this.liveS;
     this.spin += turn * dt;
-    for (let i = 0; i < EYES.length; i++)
+    for (let i = 0; i < this.profile.eyes.length; i++)
       this.eyeS[i] += (this.eyeTarget(i, t) - this.eyeS[i]) * Math.min(1, dt * (this.shown === "talk" ? 14 : 4));
     if (this.shown === "task" && t > this.nextBurst && since > 1.2) {
       const a = this.rand() * 6.28,
@@ -531,7 +529,7 @@ export class FaceEngine {
       for (let i = 0; i <= n; i++) {
         const u = lo + i * step,
           v = lo + j * step;
-        const [x, y] = headPoint(u, v, yaw, pitch, roll);
+        const [x, y] = headPoint(u, v, yaw, pitch, roll, this.profile);
         src.push((cx + u * size) * dpr, (cy + v * size) * dpr);
         dst.push(cx + x * size, cy + y * size);
       }
@@ -622,23 +620,24 @@ export class FaceEngine {
     g.drawImage(img, x0, y0, size, size);
     if (voice > 0.02) {
       // the jaw: below the mouth line it drops and a dark gap opens
-      const [ym, yc, hw] = JAW,
+      const [ym, yc, hw] = this.profile.jaw,
+        mx = cx + this.profile.mouthX * size,
         drop = voice * 0.03 * size;
       const top = y0 + P2(ym) * size,
         bot = y0 + P2(yc + 0.05) * size,
         half = hw * size;
       g.save();
       g.beginPath();
-      g.ellipse(cx, top, half, bot - top + drop, 0, 0, Math.PI);
+      g.ellipse(mx, top, half, bot - top + drop, 0, 0, Math.PI);
       g.clip();
       g.fillStyle = "rgb(3,6,8)";
-      g.fillRect(cx - half, top, half * 2, bot - top + drop + 2);
+      g.fillRect(mx - half, top, half * 2, bot - top + drop + 2);
       g.drawImage(img, x0, y0 + drop, size, size);
       const gr = g.createLinearGradient(0, top, 0, top + drop * 1.6);
       gr.addColorStop(0, "rgba(3,6,8,0.95)");
       gr.addColorStop(1, "rgba(3,6,8,0)");
       g.fillStyle = gr;
-      g.fillRect(cx - half, top, half * 2, drop * 1.6);
+      g.fillRect(mx - half, top, half * 2, drop * 1.6);
       g.restore();
     }
     g.globalCompositeOperation = "lighter"; // matrix rain: a bright head runs down each column
@@ -667,7 +666,7 @@ export class FaceEngine {
         );
       }
     }
-    EYES.forEach(([ex, ey], i) => {
+    this.profile.eyes.forEach(([ex, ey], i) => {
       // the eyes: a soft halo and an almond-shaped bright core
       const pulse = Math.min(1.1, this.eyeS[i] * this.eyeBoost);
       const X = cx + ex * size,

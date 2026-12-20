@@ -2,6 +2,7 @@
   /** Settings → Appearance (15h): the editor's font size, the size of the whole interface, the minimap (15i). */
   import { settings } from "$lib/stores/settings.svelte";
   import { platform } from "$lib/platform.svelte";
+  import OwnFaceSettings from "./OwnFaceSettings.svelte";
 
   let a = $derived(settings.value.appearance);
   const set = (patch: Partial<typeof a>) => settings.set("appearance", { ...a, ...patch });
@@ -62,6 +63,8 @@
     >Back to the usual sizes</button
   >
 </div>
+
+<OwnFaceSettings />
 
 <style>
   h2 {

@@ -10,6 +10,7 @@
    */
   import { onMount } from "svelte";
   import { FaceEngine, type FaceMotion, type FaceShape, type FaceState } from "$lib/assistant/faceEngine";
+  import { ownFace } from "$lib/assistant/ownFace.svelte";
 
   let {
     state = "idle",
@@ -38,8 +39,8 @@
   let w = 0,
     h = 0,
     builtFor = 0;
-  let frameId = 0,
-    t0 = 0;
+  let frameId = 0;
+  const t0 = performance.now();
   let inView = true,
     pageShown = true;
   let still = false;
@@ -122,6 +123,32 @@
     if (running() && !frameId) frameId = requestAnimationFrame(loop);
   }
 
+  /** Loads a face picture (Jagnar's own or the user's, PLAN-ASSISTANT 8); a later one wins if two overlap. */
+  let mounted = false,
+    loading = "";
+  function load(src: string): void {
+    loading = src;
+    const im = new Image();
+    im.onload = () => {
+      if (loading !== src) return;
+      engine.profile = ownFace.profile;
+      shape = readShape(im);
+      img = im;
+      builtFor = 0;
+      fit();
+      if (still) paintStill();
+      else wake();
+    };
+    im.src = src;
+  }
+  // the face in use changed (in this window or another one)
+  $effect(() => {
+    const src = ownFace.url;
+    void ownFace.profile;
+    if (mounted && src !== loading) load(src);
+    else if (mounted) engine.profile = ownFace.profile;
+  });
+
   onMount(() => {
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
     still = reduce.matches;
@@ -148,17 +175,8 @@
       wake();
     });
     io.observe(canvas);
-    t0 = performance.now();
-    const im = new Image();
-    im.onload = () => {
-      shape = readShape(im);
-      img = im;
-      builtFor = 0;
-      fit();
-      if (still) paintStill();
-      else wake();
-    };
-    im.src = "/assistant/face-a.png";
+    mounted = true;
+    load(ownFace.url);
     return () => {
       if (frameId) cancelAnimationFrame(frameId);
       reduce.removeEventListener("change", onReduce);
