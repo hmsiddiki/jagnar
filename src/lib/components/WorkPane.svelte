@@ -30,6 +30,8 @@
   import { dap } from "$lib/stores/dap.svelte";
   import CircleAlert from "@lucide/svelte/icons/circle-alert";
   import ListTree from "@lucide/svelte/icons/list-tree";
+  import ScanFace from "@lucide/svelte/icons/scan-face";
+  import AssistantTab from "./AssistantTab.svelte";
   import { lsp } from "$lib/stores/lsp.svelte";
   import { layout } from "$lib/layout/layout.svelte";
   import { platform } from "$lib/platform.svelte";
@@ -259,6 +261,22 @@
               </button>
             </div>
           {/if}
+          {#if lsp.assistantOpen}
+            <div class="terminal-tab" class:active={bottom === "assistant"}>
+              <button type="button" onclick={() => (lsp.bottom = "assistant")}>
+                <ScanFace size={13} />
+                <span>Assistant</span>
+              </button>
+              <button
+                type="button"
+                class="close"
+                aria-label="Close the assistant"
+                onclick={() => ((lsp.assistantOpen = false), bottom === "assistant" && (lsp.bottom = "terminal"))}
+              >
+                <X size={11} />
+              </button>
+            </div>
+          {/if}
           {#each termTabs as t (t.key)}
             <div class="terminal-tab" class:active={bottom === "terminal" && t.key === activeTerm}>
               <button
@@ -284,6 +302,12 @@
               {#each terminals.shells as s (s.id)}<option value={s.id}>{s.label}</option>{/each}
             </select>
           {/if}
+          <IconButton
+            label="Show the assistant"
+            onclick={() => ((lsp.assistantOpen = true), (lsp.bottom = "assistant"))}
+          >
+            <ScanFace size={14} />
+          </IconButton>
           <IconButton
             label="New terminal"
             disabled={!project}
@@ -315,9 +339,11 @@
             onexit={() => (t.ended = true)}
           />
         {/each}
-        {#if bottom === "debug"}
+        {#if bottom === "assistant" && lsp.assistantOpen}
+          <AssistantTab />
+        {:else if bottom === "debug"}
           <DebugConsole />
-        {:else if bottom !== "terminal"}
+        {:else if bottom === "problems" || bottom === "references"}
           <ProblemsPanel projectId={project?.id ?? null} view={bottom} />
         {:else if termTabs.length === 0}
           <div class="terminal-empty">

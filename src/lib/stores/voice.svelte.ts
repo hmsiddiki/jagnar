@@ -414,8 +414,34 @@ export const LISTEN_LANGS: [string, string][] = [
   ...SPEAK_LANGS,
 ];
 
+/** One line of the conversation shown in the assistant tab: what the user said, or what Jagnar said. */
+export type TalkLine = { who: "you" | "jagnar"; text: string; at: number };
+/** How many lines the assistant tab keeps (older ones drop off the top). */
+export const TALK_LINES_KEPT = 200;
+
+/** The lines with one more: empty text and a repeat of the last line are left out; only the newest are kept. */
+export function withLine(lines: TalkLine[], who: TalkLine["who"], text: string, at = Date.now()): TalkLine[] {
+  const t = text.trim();
+  const last = lines[lines.length - 1];
+  if (!t || (last && last.who === who && last.text === t)) return lines;
+  return [...lines, { who, text: t, at }].slice(-TALK_LINES_KEPT);
+}
+
 class Voice {
   status = $state<VoiceStatus | null>(null);
+  /** The conversation in this window so far (the assistant tab shows it); kept only while the app runs. */
+  lines = $state<TalkLine[]>([]);
+
+  /**
+   * What the assistant shows it is doing (the sidebar orb and the assistant tab): off, muted, the voice's own state,
+   * or working while it does a job without the screen ("look into it").
+   */
+  get assistantMode(): string {
+    if (!this.on) return "off";
+    if (this.state === "muted") return "muted";
+    if (this.working && this.state !== "speaking" && this.state !== "listening") return "working";
+    return this.state;
+  }
   /** idle, listening, waiting (thinking), speaking, muted, setup, starting, off */
   state = $state("off");
   level = $state(0);
@@ -504,6 +530,7 @@ class Voice {
         this.state = "waiting";
         // Voice hands step 6: a one-time code said for a job is not shown or kept.
         this.heard = this.wantsCode() ? "(code)" : String(e.text ?? "");
+        this.lines = withLine(this.lines, "you", this.heard);
         // M2: how the voice sounded in this talk (a word, or nothing when the helper was not sure).
         this.heardMood = typeof e.mood === "string" ? e.mood : "";
         // Voice hands step 5: a level-2 yes counts only in the user's own voice.
@@ -520,7 +547,10 @@ class Voice {
         break;
       case "speaking":
         this.state = "speaking";
-        if (typeof e.text === "string") this.said = e.text;
+        if (typeof e.text === "string") {
+          this.said = e.text;
+          this.lines = withLine(this.lines, "jagnar", e.text);
+        }
         break;
       case "out_level":
         this.outLevel = Number(e.v ?? 0);
@@ -680,6 +710,7 @@ class Voice {
   /** M3: `tone` is how it is said (one of TONES; "" = plain). */
   speak(text: string, thenListen: boolean, id = String(Date.now()), tone: Tone | "" = ""): Promise<void> {
     this.said = text.replace(/[*_#`>]/g, "").trim();
+    this.lines = withLine(this.lines, "jagnar", this.said);
     return callThisPc<void>("voice_speak", { text, thenListen, id, ...(tone ? { tone } : {}) });
   }
 
@@ -1209,7 +1240,10 @@ The user says now: ${text}${
       spoken,
     };
     if (r.do === "ask") return this.#askPaid(text, r.question, prompt, turn);
-    if (spoken && r.do === "answer") this.said = r.say;
+    if (spoken && r.do === "answer") {
+      this.said = r.say;
+      this.lines = withLine(this.lines, "jagnar", r.say);
+    }
     if (r.do === "answer") this.history.push({ user: text, said: r.say });
     if (r.do === "end") this.unsaid = "";
     return r;
@@ -1245,7 +1279,10 @@ The user says now: ${text}${
       });
       const r = parseReply(a.raw);
       if (r.do !== "answer") return { do: "fail", say: `I could not get an answer from ${name}.` };
-      if (a.spoken) this.said = r.say;
+      if (a.spoken) {
+        this.said = r.say;
+        this.lines = withLine(this.lines, "jagnar", r.say);
+      }
       this.history.push({ user: text, said: r.say });
       this.lastBy = name;
       return { ...r, spoken: a.spoken };

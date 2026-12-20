@@ -16,15 +16,7 @@
   let { collapsed = false }: { collapsed?: boolean } = $props();
 
   // Working without the screen ("look into it") glows like speaking, with what it is doing under the name.
-  let mode = $derived(
-    !voice.on
-      ? "off"
-      : voice.state === "muted"
-        ? "muted"
-        : voice.working && voice.state !== "speaking" && voice.state !== "listening"
-          ? "working"
-          : voice.state,
-  );
+  let mode = $derived(voice.assistantMode);
   /** The face's state: talking and listening follow the voice; a voice job or a plan run makes the orb. */
   let face = $derived(faceStateFor(mode, runner.running));
   /** Its own voice while it speaks (the jaw and the eyes follow it). */
