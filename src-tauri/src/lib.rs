@@ -38,6 +38,7 @@ pub mod inbox;
 pub mod index;
 pub mod knowledge;
 pub mod knowledge_pack;
+pub mod linux_access;
 #[cfg(any(target_os = "linux", test))]
 pub mod linux_fonts;
 pub mod live;

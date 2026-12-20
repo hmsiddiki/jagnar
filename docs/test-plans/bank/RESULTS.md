@@ -434,3 +434,20 @@ reads the screen (an NVIDIA pick gets the chain). Tests: Rust 1786 passed, windo
   removed after; the owner's own key untouched. The note placeholder was cut off at that width and has been shortened.
 - Key fall-over (first key 429 or refused, the next one answers and is remembered): unit tests only (llm.rs rotate);
   not run live (it would mean moving the owner's real key out of the first slot).
+
+## 2026-12-20, Zorin (PLAN-ASSISTANT 3): browser accessibility on Linux
+
+- Brave 1.101, X11. Parts of the front Brave window, by how it was started:
+  - plain, desktop accessibility switch on (`IsEnabled`, which a look turns on) or GNOME `toolkit-accessibility` on,
+    even after a restart: the browser shows up with no parts (2 nodes);
+  - `--force-renderer-accessibility` at start: 374-417 nodes;
+  - screen-reader switch (`ScreenReaderEnabled`) on: parts at once even in a running Brave, but GNOME starts Orca
+    talking, so Jagnar does not use it (switched back off; Orca quit by itself).
+- Brave's launcher reads no flags file, so the switch writes the user's own copy of each menu launcher with the flag.
+- Live: linux_access switch with a scratch user folder (`XDG_DATA_HOME`): Brave, Brave Flatpak, Chrome Flatpak and
+  VS Code Flatpak launchers found and switched; Brave started from the switched launcher (the owner's profile) gave
+  417 nodes, and Jagnar's own look listed its parts (Reload, the page document, tabs; 250 parts, no "gives no parts"
+  note). The owner's real launchers were not touched; the scratch folder and test Brave removed after.
+- With it off, the look is a picture read by Flash-Lite: proven earlier today (section "Zorin test window dfb1a1b").
+- Not run live: the ask itself inside a screen job (unit tests: asked once, a no is kept, not asked when the list stands
+  alone or the launchers already have the flag).

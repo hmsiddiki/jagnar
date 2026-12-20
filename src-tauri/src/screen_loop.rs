@@ -196,7 +196,11 @@ fn first_answer(
             }
             Err(e) => {
                 let e = e.split_whitespace().collect::<Vec<_>>().join(" ");
-                why.push(format!("{}: {}", t.label(), e.chars().take(200).collect::<String>()));
+                why.push(format!(
+                    "{}: {}",
+                    t.label(),
+                    e.chars().take(200).collect::<String>()
+                ));
             }
         }
     }
@@ -1910,6 +1914,7 @@ fn run(
     let mut mouse_tries = 0u32;
     let mut progress = Progress::default();
     let mut pay_too_soon = false;
+    let mut access_asked = false;
     'steps: for step in 1..=MAX_STEPS {
         if step > HANDOFF_STEPS
             && let Some(end) = job.stuck_now("long")
@@ -1938,9 +1943,20 @@ fn run(
             &job.held.typed.lock().unwrap_or_else(|e| e.into_inner()),
         );
         // The numbered list is the look; a picture only when the list cannot stand alone (decided here).
-        if crate::screen::list_is_enough(&seen) {
+        let list_enough = crate::screen::list_is_enough(&seen);
+        if list_enough {
             for s in &mut seen.screens {
                 s.png.clear();
+            }
+        }
+        // PLAN-ASSISTANT 3: a Chromium browser on Linux shows its buttons only when started with accessibility on:
+        // asked once; meanwhile (and on a no) its looks are pictures, read by Flash-Lite first.
+        if cfg!(target_os = "linux") && !access_asked && !job.unattended {
+            access_asked = true;
+            if let Some(places) = crate::linux_access::Places::here()
+                && let Some(name) = crate::linux_access::to_ask(&seen, list_enough, data, &places)
+            {
+                story.push(browser_access(job, hands, data, &places, name, step));
             }
         }
         let (look, pictures) = describe(&seen);
@@ -2930,6 +2946,36 @@ fn outcome(r: &Result<Value, String>) -> String {
         Ok(v) if v.is_null() => "done".into(),
         Ok(v) => format!("done {v}"),
         Err(e) => format!("FAILED: {e}"),
+    }
+}
+
+/// PLAN-ASSISTANT 3: asks once whether Chromium browsers may start with accessibility on, and does it on a yes; the
+/// story line. No answer (or nobody there) is not kept: it is asked in a later job.
+fn browser_access(
+    job: &Job,
+    hands: &Hands,
+    data: &Path,
+    places: &crate::linux_access::Places,
+    name: &str,
+    step: usize,
+) -> String {
+    let what = format!("{step}. asked to let {name} show its buttons");
+    match ask(job, hands, &crate::linux_access::question(name)) {
+        Some(true) => {
+            crate::linux_access::remember(data, true);
+            match places.switch_on() {
+                Ok(done) => format!(
+                    "{what}: the user said yes; set in {} (from the next time it is opened; until then read from pictures)",
+                    done.join(", ")
+                ),
+                Err(e) => format!("{what}: the user said yes, but it did not work: {e}"),
+            }
+        }
+        Some(false) => {
+            crate::linux_access::remember(data, false);
+            format!("{what}: the user said no; it is read from pictures")
+        }
+        None => format!("{what}: no answer; it is read from pictures"),
     }
 }
 
@@ -5292,7 +5338,10 @@ mod chain_tests {
         ];
         let t = Thinker::Chain(tiers);
         let dir = std::env::temp_dir();
-        assert_eq!(t.think(&dir, "look", &["AAA".into()]).unwrap(), "vision answer");
+        assert_eq!(
+            t.think(&dir, "look", &["AAA".into()]).unwrap(),
+            "vision answer"
+        );
         assert!(text_prompts.lock().unwrap().is_empty());
     }
 
@@ -5352,7 +5401,9 @@ mod chain_tests {
             thinker: text,
             pictures: false,
         }]);
-        let e = t.think(&std::env::temp_dir(), "look", &["AAA".into()]).unwrap_err();
+        let e = t
+            .think(&std::env::temp_dir(), "look", &["AAA".into()])
+            .unwrap_err();
         assert!(e.contains("Google AI Studio key"), "{e}");
     }
 
