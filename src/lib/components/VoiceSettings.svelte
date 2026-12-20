@@ -574,7 +574,9 @@
         </span>
         <select value={s.screen_reader ?? ""} onchange={(e) => set({ screen_reader: e.currentTarget.value })}>
           <option value="">Suggested: automatic ({autoReader})</option>
-          <option value="claude:sonnet">Claude Code, Sonnet{thinkers && !thinkers.claude ? " (not installed here)" : ""}</option>
+          <option value="claude:sonnet"
+            >Claude Code, Sonnet{thinkers && !thinkers.claude ? " (not installed here)" : ""}</option
+          >
           <option value="claude:haiku">Claude Code, Haiku (faster, less careful)</option>
           <option value="claude:opus">Claude Code, Opus (most careful, slower)</option>
           {#each thinkers?.models ?? [] as m (m.name)}
