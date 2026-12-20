@@ -95,6 +95,13 @@
     nvidiaKeyText = "";
     thinkers = await voice.thinkers().catch(() => thinkers);
   }
+  /** Settings, Voice, "Try Nemotron": the last try's result. */
+  let nemotronTry = $state<{ state: "trying" | "ok" | "failed"; text: string } | null>(null);
+  async function tryNemotron() {
+    nemotronTry = { state: "trying", text: "Asking Nemotron…" };
+    const r = await voice.tryNemotron();
+    nemotronTry = { state: r.ok ? "ok" : "failed", text: r.text };
+  }
   /** Who talks now, in words (Automatic decided). */
   let talkingNow = $derived.by(() => {
     if (!s || !thinkers) return "";
@@ -486,6 +493,20 @@
           Nemotron free runs on NVIDIA's servers under its trial terms: NVIDIA keeps what is said to improve its models.
           When it stops answering, Jagnar falls back to the next model and says so once.
         </p>
+        {#if thinkers?.nvidiaKey}
+          <div class="row nemotron-try" aria-live="polite">
+            <span class="muted">
+              {nemotronTry ? nemotronTry.text : "Asks Nemotron one short question the way a voice turn does."}
+            </span>
+            <button
+              type="button"
+              class="btn"
+              class:bad={nemotronTry?.state === "failed"}
+              disabled={nemotronTry?.state === "trying"}
+              onclick={() => void tryNemotron()}>Try Nemotron</button
+            >
+          </div>
+        {/if}
       {/if}
       {#if s.thinker === "nemotron" && thinkers && !thinkers.nvidiaKey}
         <div class="row">
@@ -981,6 +1002,9 @@
 {/if}
 
 <style>
+  .nemotron-try .btn.bad {
+    border-color: var(--qx-status-failed);
+  }
   h2 {
     margin: 18px 20px 4px;
     font-size: 16px;

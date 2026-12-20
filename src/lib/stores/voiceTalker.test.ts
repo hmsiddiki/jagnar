@@ -229,3 +229,40 @@ describe("fallbacks and quiet asking (fake providers)", () => {
     expect(prompts.every((p) => !p.includes("A stronger model can be asked"))).toBe(true);
   });
 });
+
+describe("Try Nemotron (Settings, Voice)", () => {
+  beforeEach(() => invoke.mockReset());
+
+  it("asks the voice's Nemotron model the way a turn does and says how long it took", async () => {
+    invoke.mockResolvedValueOnce(["nvidia/x", "Hello there."]);
+    const r = await voice.tryNemotron();
+    expect(r.ok).toBe(true);
+    expect(r.text).toMatch(new RegExp(`^${NEMOTRON_FREE} answered in \\d+\\.\\d s: "Hello there\\."$`));
+    const [cmd, args] = invoke.mock.calls[0];
+    expect(cmd).toBe("core_decide");
+    expect(JSON.parse(args.setup).models[0].id).toBe(`nvidia/${NEMOTRON_FREE}`);
+  });
+
+  it("a failure says why", async () => {
+    invoke.mockRejectedValueOnce(new Error("No model could decide. nvidia: 401: Unauthorized"));
+    const r = await voice.tryNemotron();
+    expect(r.ok).toBe(false);
+    expect(r.text).toContain("401: Unauthorized");
+  });
+
+  it("past the voice's limit it keeps waiting and gives the real time", async () => {
+    vi.useFakeTimers();
+    try {
+      let answer: (v: [string, string]) => void = () => {};
+      invoke.mockReturnValueOnce(new Promise((res) => (answer = res)));
+      const p = voice.tryNemotron();
+      await vi.advanceTimersByTimeAsync(25_000);
+      answer(["nvidia/x", "Hi."]);
+      const r = await p;
+      expect(r.ok).toBe(false);
+      expect(r.text).toMatch(/^Too slow for the voice \(20 s limit\): .* answered after 25\.0 s: "Hi\."$/);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

@@ -1146,6 +1146,41 @@ class Voice {
     throw firstErr ?? new Error("nobody can answer");
   }
 
+  /**
+   * Asks Nemotron free one short question the way a voice turn does (the same model and the same time limit), for
+   * Settings, Voice, "Try Nemotron": how long it took, or why it failed. Past the limit it keeps waiting (up to two
+   * minutes), so a slow model shows its real time instead of only "too slow".
+   */
+  async tryNemotron(): Promise<{ ok: boolean; text: string }> {
+    const started = Date.now();
+    const secs = () => ((Date.now() - started) / 1000).toFixed(1);
+    const model = this.status?.settings.talk_model?.trim() || NEMOTRON_FREE;
+    const call = invoke<[string, string]>("core_decide", {
+      setup: JSON.stringify(nemotronSetup(model)),
+      system: "You are a voice assistant. Answer in one short sentence.",
+      prompt: "Say hello.",
+    }).then(([, text]) => text);
+    const said = (raw: string) => raw.trim().replace(/\s+/g, " ").slice(0, 80);
+    try {
+      const raw = await withTimeout(call, TALK_TIMEOUT_MS);
+      return { ok: true, text: `${model} answered in ${secs()} s: "${said(raw)}"` };
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (msg !== "too slow") return { ok: false, text: `${model} failed after ${secs()} s: ${msg.slice(0, 300)}` };
+      const limit = TALK_TIMEOUT_MS / 1000;
+      try {
+        const raw = await withTimeout(call, 120_000 - TALK_TIMEOUT_MS);
+        return {
+          ok: false,
+          text: `Too slow for the voice (${limit} s limit): ${model} answered after ${secs()} s: "${said(raw)}"`,
+        };
+      } catch (e2) {
+        const m2 = e2 instanceof Error ? e2.message : String(e2);
+        return { ok: false, text: `Too slow for the voice (${limit} s limit); after ${secs()} s: ${m2.slice(0, 300)}` };
+      }
+    }
+  }
+
   /** How long the last answers took (S1): until the first words were spoken, and in all. */
   timing = $state<{ firstWordsMs: number; totalMs: number }[]>([]);
 
