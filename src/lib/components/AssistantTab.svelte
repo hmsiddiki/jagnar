@@ -10,6 +10,16 @@
   import { ui } from "$lib/stores/ui.svelte";
   import { faceStateFor } from "$lib/assistant/faceEngine";
   import AssistantFace from "./AssistantFace.svelte";
+  import ExternalLink from "@lucide/svelte/icons/external-link";
+  import { openAssistantWindow } from "$lib/assistant/window.svelte";
+
+  let popError = $state("");
+  function popOut(): void {
+    popError = "";
+    openAssistantWindow().catch(
+      (e) => (popError = `Could not open the window: ${e instanceof Error ? e.message : String(e)}`),
+    );
+  }
 
   let mode = $derived(voice.assistantMode);
   let face = $derived(faceStateFor(mode, runner.running));
@@ -50,6 +60,10 @@
     <div class="face"><AssistantFace state={face} {level} /></div>
     <span class="status">{status}</span>
   </div>
+  <button type="button" class="pop" title="Open in its own window (full screen, any monitor)" onclick={popOut}>
+    <ExternalLink size={13} /> Own window
+  </button>
+  {#if popError}<span class="pop-error">{popError}</span>{/if}
   <div class="talk" bind:this={list} onscroll={onScroll} role="log" aria-label="Conversation with Jagnar">
     {#if voice.lines.length === 0}
       <div class="empty">
@@ -73,6 +87,7 @@
 
 <style>
   .assistant-tab {
+    position: relative;
     display: flex;
     gap: 12px;
     height: 100%;
@@ -107,6 +122,34 @@
     overflow: hidden;
     border-radius: 12px;
     background: radial-gradient(circle at 50% 45%, #0d1a22, #030608 75%);
+  }
+
+  .pop {
+    position: absolute;
+    top: 6px;
+    right: 10px;
+    display: flex;
+    gap: 4px;
+    align-items: center;
+    padding: 3px 8px;
+    border: 1px solid var(--qx-border);
+    border-radius: 6px;
+    background: var(--qx-bg-raised);
+    color: var(--qx-text-secondary);
+    font-size: 11px;
+    cursor: pointer;
+  }
+
+  .pop:hover {
+    color: var(--qx-text);
+  }
+
+  .pop-error {
+    position: absolute;
+    top: 34px;
+    right: 10px;
+    color: #f87171;
+    font-size: 11px;
   }
 
   .status {

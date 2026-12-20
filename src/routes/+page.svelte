@@ -43,6 +43,8 @@
   import { terminals } from "$lib/stores/terminals.svelte";
   import { agent } from "$lib/stores/agent.svelte";
   import { inbox } from "$lib/stores/inbox.svelte";
+  import { runner } from "$lib/stores/runner.svelte";
+  import { runGlance, shareWithAssistantWindow } from "$lib/assistant/window.svelte";
   import { tasks } from "$lib/stores/tasks.svelte";
   import { planData } from "$lib/plan/planData.svelte";
   import { startNotifications } from "$lib/stores/notify.svelte";
@@ -88,6 +90,8 @@
     if (!extra && getCurrentWebview().label === "main") {
       void voice.follow();
       startListeningSign(() => document.hasFocus());
+      // PLAN-ASSISTANT 6: the assistant's own window shows the conversation and the plan run from here.
+      shareWithAssistantWindow(() => ({ lines: voice.lines, run: runGlance(runner.run, runner.running) }));
       // T2: a reminder that comes is said once, by the main window only (other windows would say it again).
       inbox.onReminder((item) => {
         if (settings.value.readReminders !== false && voice.on) void voice.speak(`Reminder: ${item.title}`, false);
