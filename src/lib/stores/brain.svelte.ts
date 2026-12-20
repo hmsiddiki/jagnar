@@ -108,6 +108,34 @@ class BrainStore {
   /** Goes up each time another machine is shown (the Models page drops what was typed for the one before). */
   shownCount = $state(0);
 
+  /** Whether each provider's key works, from one tiny real request (shown beside its key field). */
+  keyChecks = $state<Record<string, { state: "checking" | "ok" | "failed"; text: string; at: number }>>({});
+
+  /**
+   * Checks `p`'s key with one tiny real request (with the first model the user chose from it, else the first it
+   * lists). A check younger than 10 minutes is kept unless `force`.
+   */
+  async checkKey(p: ModelProvider, force = false): Promise<void> {
+    const last = this.keyChecks[p.id];
+    if (!force && last && (last.state === "checking" || Date.now() - last.at < 10 * 60_000)) return;
+    const gen = this.#gen;
+    this.keyChecks = { ...this.keyChecks, [p.id]: { state: "checking", text: "Checking the key…", at: Date.now() } };
+    const chosen = settings.value.brain.models.find((m) => m.id.startsWith(`${p.id}/`));
+    const model = chosen ? chosen.id.slice(p.id.length + 1) : null;
+    let next: { state: "ok" | "failed"; text: string };
+    try {
+      const text = await invoke<string>("model_key_check", {
+        endpoint: { id: p.id, kind: p.kind, url: p.url },
+        ...(model ? { model } : {}),
+      });
+      next = { state: "ok", text };
+    } catch (e) {
+      next = { state: "failed", text: errorText(e).slice(0, 240) };
+    }
+    if (gen !== this.#gen) return;
+    this.keyChecks = { ...this.keyChecks, [p.id]: { ...next, at: Date.now() } };
+  }
+
   /** Tries a model with a real call (routers list models whose providers are not connected, or that fail real work). */
   async probe(p: ModelProvider, m: ModelInfo): Promise<boolean> {
     this.probes = { ...this.probes, [m.id]: { state: "testing", text: "testing…" } };
@@ -325,6 +353,7 @@ class BrainStore {
     this.notes = {};
     this.missing = {};
     this.probes = {};
+    this.keyChecks = {};
     this.keys = {};
     this.keyList = {};
     this.records = {};

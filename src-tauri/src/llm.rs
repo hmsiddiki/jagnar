@@ -946,9 +946,60 @@ pub fn chat_model(m: &Value) -> bool {
     }
 }
 
+/// How a key check's tiny request went, in a sentence: Ok when the key works (a limit still means a working key), Err
+/// when the key or the provider is the trouble.
+pub fn key_verdict(model: &str, answer: Result<f64, Failure>) -> Result<String, String> {
+    match answer {
+        Ok(secs) => Ok(format!("The key works: {model} answered in {secs:.1} s.")),
+        Err(f) => {
+            let r = f.reason.to_lowercase();
+            if r.starts_with("401") || r.starts_with("403") || r.contains("api key") || r.contains("api_key") {
+                Err(format!("The key was refused ({}).", f.reason))
+            } else if f.kind == FailKind::Busy && (r.starts_with("429") || r.contains("rate limit") || r.contains("quota")) {
+                Ok(format!("The key works, but it is at its limit now ({}).", f.reason))
+            } else if f.kind == FailKind::Down {
+                Err(f.reason)
+            } else {
+                Err(format!("{model} did not answer ({}).", f.reason))
+            }
+        }
+    }
+}
+
+/// One tiny real request with the key (a few tokens): a model list alone does not prove a key, since some providers
+/// (NVIDIA) show their list to anyone.
+fn tiny_call(ep: &Endpoint, model: &str) -> Result<f64, Failure> {
+    let start = std::time::Instant::now();
+    let body = json!({
+        "model": model,
+        "messages": [{ "role": "user", "content": "Say OK." }],
+        "max_tokens": 8,
+        "stream": false,
+    });
+    let res = send(ep, "/chat/completions", &body, Duration::from_secs(45))?;
+    json_answer(ep, res)?;
+    Ok(start.elapsed().as_secs_f64())
+}
+
 /// Checks a provider's key and says so in a sentence. OpenRouter also tells how many free requests are left today.
-pub fn check_key(ep: &Endpoint) -> Result<String, String> {
+/// With a key, other providers get one tiny real request (with `model`, else the first chat model they list).
+pub fn check_key(ep: &Endpoint, model: Option<&str>) -> Result<String, String> {
     ep.check()?;
+    let has_key = ep.key.as_deref().is_some_and(|k| !k.is_empty());
+    if ep.kind == Kind::Openai && has_key {
+        let model = match model.filter(|m| !m.is_empty()) {
+            Some(m) => m.to_string(),
+            None => list_models(ep, true)?
+                .into_iter()
+                .next()
+                .map(|m| m.name)
+                .ok_or_else(|| format!("{} offers no models to try the key with.", ep.id))?,
+        };
+        return key_verdict(&model, tiny_call(ep, &model));
+    }
+    if ep.kind == Kind::Openai && !ep.is_local() {
+        return Err("No key saved.".into());
+    }
     if ep.kind == Kind::Openrouter {
         if ep.key.as_deref().is_none_or(str::is_empty) {
             return Err("Save the key first.".into());
@@ -1029,6 +1080,36 @@ pub fn ollama_pull(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The key check says plainly whether the key works: a refused key fails, a limit still counts as a working key.
+    #[test]
+    fn key_check_words() {
+        let m = "meta/llama-3.1-8b-instruct";
+        assert_eq!(key_verdict(m, Ok(0.84)).unwrap(), format!("The key works: {m} answered in 0.8 s."));
+        let refused = key_verdict(m, Err(classify(401, "Unauthorized"))).unwrap_err();
+        assert!(refused.starts_with("The key was refused"), "{refused}");
+        let forbidden = key_verdict(m, Err(classify(403, "Forbidden"))).unwrap_err();
+        assert!(forbidden.starts_with("The key was refused"), "{forbidden}");
+        let limit = key_verdict(m, Err(classify(429, "Too Many Requests"))).unwrap();
+        assert!(limit.contains("at its limit"), "{limit}");
+        let down = key_verdict(m, Err(fail(FailKind::Down, "nvidia could not be reached: timeout"))).unwrap_err();
+        assert!(down.contains("could not be reached"), "{down}");
+        let gone = key_verdict(m, Err(classify(404, "model not found"))).unwrap_err();
+        assert!(gone.contains("did not answer"), "{gone}");
+    }
+
+    /// A provider that needs a key says so without asking it anything.
+    #[test]
+    fn key_check_without_a_key() {
+        let ep = Endpoint {
+            id: "nvidia".into(),
+            kind: Kind::Openai,
+            url: "https://integrate.api.nvidia.com/v1".into(),
+            key: None,
+            paid: false,
+        };
+        assert_eq!(check_key(&ep, None).unwrap_err(), "No key saved.");
+    }
 
     /// Groq, NVIDIA NIM and Gemini connect directly (owner 2026-12-02); their free tiers mark the right models free.
     #[test]

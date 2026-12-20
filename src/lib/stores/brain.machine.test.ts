@@ -115,3 +115,51 @@ describe("the Models page follows the shown machine (24z3 D1)", () => {
     expect(keyEnvName("open-router")).toBe("JAGNAR_KEY_OPEN_ROUTER");
   });
 });
+
+describe("the key check beside each key field", () => {
+  const nvidia = () => settings.value.brain.providers.find((p) => p.id === "nvidia")!;
+
+  it("asks with the first model chosen from that provider, and says the key works", async () => {
+    const before = settings.value.brain.models;
+    settings.value.brain.models = [
+      { id: "openrouter/x", label: "x", local: false, free: true, context: 0 },
+      { id: "nvidia/meta/llama-3.1-8b-instruct", label: "l", local: false, free: true, context: 0 },
+    ];
+    const seen: Record<string, unknown>[] = [];
+    answers[""] = (cmd, a) => {
+      if (cmd !== "model_key_check") throw new Error(`unexpected ${cmd}`);
+      seen.push(a);
+      return "The key works: meta/llama-3.1-8b-instruct answered in 0.8 s.";
+    };
+    await brain.checkKey(nvidia());
+    settings.value.brain.models = before;
+    expect(seen[0].model).toBe("meta/llama-3.1-8b-instruct");
+    expect(brain.keyChecks.nvidia.state).toBe("ok");
+    expect(brain.keyChecks.nvidia.text).toContain("The key works");
+  });
+
+  it("shows a refused key as failed, keeps a fresh check, and checks again when asked", async () => {
+    let calls = 0;
+    answers[""] = (cmd) => {
+      if (cmd !== "model_key_check") throw new Error(`unexpected ${cmd}`);
+      calls++;
+      throw new Error("The key was refused (401: Unauthorized).");
+    };
+    await brain.checkKey(nvidia());
+    expect(brain.keyChecks.nvidia.state).toBe("failed");
+    expect(brain.keyChecks.nvidia.text).toContain("refused");
+    await brain.checkKey(nvidia());
+    expect(calls).toBe(1);
+    await brain.checkKey(nvidia(), true);
+    expect(calls).toBe(2);
+  });
+
+  it("drops the checks of the machine before", async () => {
+    answers[""] = () => "The key works: m answered in 1.0 s.";
+    await brain.checkKey(nvidia());
+    answers[""] = (cmd, a) =>
+      cmd === "model_key_store" ? "store" : cmd === "model_key_has" ? a.endpoint === "openrouter" : { models: {} };
+    await brain.switched();
+    expect(brain.keyChecks).toEqual({});
+  });
+});

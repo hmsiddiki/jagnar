@@ -761,9 +761,10 @@ impl Master {
                 crate::model_keys::with_key(endpoint_arg(args)?),
                 s(args, "model"),
             )),
-            "model_key_check" => to(crate::llm::check_key(&crate::model_keys::with_key(
-                endpoint_arg(args)?,
-            ))),
+            "model_key_check" => to(crate::llm::check_key(
+                &crate::model_keys::with_key(endpoint_arg(args)?),
+                opt(args, "model").as_deref(),
+            )),
             "local_server_status" => to(Ok(crate::local_servers::status(
                 &endpoint_arg(args)?,
                 opt(args, "start").as_deref(),

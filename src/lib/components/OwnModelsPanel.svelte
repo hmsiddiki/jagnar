@@ -72,6 +72,12 @@
     void knowledge.load();
   });
 
+  // Each provider with a key is checked once its keys are known (a check younger than 10 minutes is kept).
+  $effect(() => {
+    for (const p of b.providers)
+      if (p.kind !== "ollama" && brain.keys[p.id]) untrack(() => void brain.checkKey(p));
+  });
+
   /** O1-K: the knowledge release's note on a model, as a label (shown only, the order stays the user's). */
   const note = (id: string) => knowledge.noteFor(id);
   const when = (t: number) => new Date(t * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -91,8 +97,10 @@
   }
 
   async function saveKey(p: ModelProvider) {
+    const typed = keyDraft[p.id]?.trim() ?? "";
     const err = await brain.setKey(p.id, keyDraft[p.id] ?? "");
     if (!err) voice.keySaved();
+    if (!err && typed) void brain.checkKey(p, true);
     keyNote = {
       ...keyNote,
       [p.id]: err || (keyDraft[p.id]?.trim() ? keptText() : "Key forgotten."),
@@ -340,6 +348,25 @@
           {/if}
           {#if keyNote[p.id]}<span class="muted small">{keyNote[p.id]}</span>{/if}
         </div>
+        {#if brain.keys[p.id]}
+          {@const c = brain.keyChecks[p.id]}
+          <div class="row key-check" aria-live="polite">
+            <span
+              class="dot"
+              class:on={c?.state === "ok"}
+              class:bad={c?.state === "failed"}
+              class:wait={!c || c.state === "checking"}
+            ></span>
+            <span class="muted small">{c ? c.text : "Key not checked yet."}</span>
+            <button
+              type="button"
+              class="btn"
+              disabled={c?.state === "checking"}
+              title="Sends one tiny request with the key (a few tokens)"
+              onclick={() => brain.checkKey(p, true)}>{c ? "Check again" : "Check key"}</button
+            >
+          </div>
+        {/if}
         {#if brain.keyStore === "store" && (brain.keyList[p.id]?.length ?? 0) > 0}
           <!-- PLAN-ASSISTANT 2: which key is which: its last 4 characters and the account note the user types once. -->
           {#each brain.keyList[p.id] ?? [] as k (k.slot)}
@@ -579,6 +606,16 @@
   }
   .dot.on {
     background: var(--qx-status-done);
+  }
+  .dot.bad {
+    background: var(--qx-status-failed);
+  }
+  .dot.wait {
+    background: var(--qx-text-muted, #888);
+  }
+  .key-check {
+    align-items: center;
+    gap: 6px;
   }
   .tag.local {
     background: rgba(14, 159, 181, 0.2);
