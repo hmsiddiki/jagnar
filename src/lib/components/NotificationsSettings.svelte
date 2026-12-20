@@ -112,6 +112,27 @@
   {#if tested}<p class="status">{tested}</p>{/if}
 </div>
 
+<div class="card">
+  <div class="row">
+    <span>
+      <strong>When a chat waits for you</strong>
+      <span class="muted">
+        A chat asks a question or for your permission while another app is in front. "Bring Jagnar forward": a chat
+        working on the screen brings Jagnar to the front at that chat and gives the screen back once you answer; other
+        chats bounce the Dock icon (flash the taskbar) and send a notification.
+      </span>
+    </span>
+    <select
+      value={n.chatPrompts}
+      onchange={(e) => set({ chatPrompts: e.currentTarget.value as NotifySettings["chatPrompts"] })}
+    >
+      <option value="forward">Bring Jagnar forward</option>
+      <option value="notify">Only notify</option>
+      <option value="off">Nothing</option>
+    </select>
+  </div>
+</div>
+
 <SendingSettings />
 
 <style>

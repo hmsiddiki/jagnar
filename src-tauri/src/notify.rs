@@ -20,6 +20,11 @@ pub struct NotifySettings {
     pub quiet: bool,
     pub quiet_from: u16,
     pub quiet_to: u16,
+    /// A chat waiting for the owner (a question or a permission) while another app is in front: "forward" brings
+    /// Jagnar's window forward at that chat when the chat used the screen (its job is in that other app; the job's
+    /// window comes back once answered), other chats bounce the Dock icon or flash the taskbar with a notification;
+    /// "notify" only bounces and notifies; "off" does nothing (the Inbox still has it).
+    pub chat_prompts: String,
 }
 
 impl Default for NotifySettings {
@@ -31,7 +36,30 @@ impl Default for NotifySettings {
             quiet: false,
             quiet_from: 22 * 60,
             quiet_to: 7 * 60,
+            chat_prompts: "forward".into(),
         }
+    }
+}
+
+/// What Jagnar does when a chat starts waiting for the owner (`NotifySettings::chat_prompts`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatAction {
+    /// Jagnar's window comes forward at the chat.
+    Forward,
+    /// The Dock icon bounces (the taskbar flashes) and a notification tells it.
+    Notify,
+    Nothing,
+}
+
+/// The choice for a chat that starts waiting: nothing while a Jagnar window is in front (the owner sees it) or with
+/// "off"; forward only for a chat that used the screen (it is what covered Jagnar), else a notice.
+pub fn chat_action(mode: &str, jagnar_front: bool, used_screen: bool) -> ChatAction {
+    if jagnar_front || mode == "off" {
+        ChatAction::Nothing
+    } else if mode == "notify" || !used_screen {
+        ChatAction::Notify
+    } else {
+        ChatAction::Forward
     }
 }
 
@@ -325,6 +353,20 @@ mod tests {
         assert!(!wanted(&s, &read));
         s.desktop = false;
         assert!(!wanted(&s, &item("answer", "q")));
+    }
+
+    #[test]
+    fn a_waiting_chat_comes_forward_only_when_it_used_the_screen_and_another_app_is_in_front() {
+        assert_eq!(NotifySettings::default().chat_prompts, "forward");
+        assert_eq!(chat_action("forward", false, true), ChatAction::Forward);
+        assert_eq!(chat_action("forward", false, false), ChatAction::Notify);
+        assert_eq!(chat_action("forward", true, true), ChatAction::Nothing);
+        assert_eq!(chat_action("notify", false, true), ChatAction::Notify);
+        assert_eq!(chat_action("notify", true, false), ChatAction::Nothing);
+        assert_eq!(chat_action("off", false, true), ChatAction::Nothing);
+        // An older window sends no choice: the default.
+        let s: NotifySettings = serde_json::from_str(r#"{"desktop":true}"#).unwrap();
+        assert_eq!(s.chat_prompts, "forward");
     }
 
     #[test]

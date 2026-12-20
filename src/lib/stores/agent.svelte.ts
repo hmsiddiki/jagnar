@@ -25,6 +25,8 @@ import { modelLabel, paidAgent, providerById, type AgentProvider } from "$lib/ag
 import { chatModelPrompt, deciderSeat, overruleNote, parseChatModel, strongerModel } from "$lib/core/decider";
 import { asksToShowLive, previewLive } from "./previewLive.svelte";
 import { ui } from "./ui.svelte";
+import { seeLine, seeStatus } from "./chatFront";
+import { layout } from "$lib/layout/layout.svelte";
 import { freeDecide, ownSetup, setupFor } from "./brain.svelte";
 import { snapshotChanges, type Snap } from "./changes";
 import { branchPreamble } from "$lib/agent/sessionTools";
@@ -589,6 +591,14 @@ ${text}`
     this.effort = a.effort;
   }
 
+  /** Jagnar came forward for a waiting chat: it is shown, above Settings and the Inbox. */
+  #openWaiting(id: string): void {
+    ui.closeSettings();
+    ui.inboxOpen = false;
+    if (!layout.state.agentVisible) layout.toggleAgent();
+    if (this.selectedId !== id) void this.select(id);
+  }
+
   async select(id: string): Promise<void> {
     this.#flushHeld();
     this.selectedId = id;
@@ -692,9 +702,13 @@ ${text}`
       if (shownMachine() !== machine) return;
       const id = sessionId();
       if (this.#twice(source, id, event)) return;
+      // This PC's chat waiting while another app is in front: Jagnar comes forward or tells it (chatFront.ts).
+      if (machine === null && event.kind === "line") seeLine(id, event.line);
       if (event.kind === "session") {
         const before = this.sessions.find((s) => s.id === event.session.id);
         this.#upsert(event.session);
+        if (machine === null)
+          void seeStatus(event.session.id, event.session.status, event.session.title, (sid) => this.#openWaiting(sid));
         // A chat started here is followed too once it has its id (turns sent to it from elsewhere show).
         const sid = event.session.id;
         if (sid === this.selectedId && !this.#watch && !this.#followTried.has(sid) && !this.handover)

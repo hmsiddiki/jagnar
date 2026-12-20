@@ -331,7 +331,7 @@ async fn account_wait(
 
 /// The main window to the front, also past a desktop's focus-stealing guard (Linux X11 kept the browser in front of a
 /// plain focus call): on top for a moment, focused, then back to normal.
-fn bring_forward(app: &tauri::AppHandle) {
+pub(crate) fn bring_forward(app: &tauri::AppHandle) {
     let windows = app.webview_windows();
     let Some(w) = windows.get("main").or_else(|| windows.values().next()) else {
         return;
@@ -690,6 +690,23 @@ fn notify_take_start(
     notifier
         .take_start()
         .map(|id| serde_json::json!({ "id": id }))
+}
+
+/// A chat of this window started (`waiting`) or stopped waiting for the owner: Jagnar comes forward at it, or tells
+/// it, by Settings, Notifications (desktop_notify::chat_front). Answers what was done ("forward" opens the chat).
+#[tauri::command]
+async fn chat_front(
+    app: tauri::AppHandle,
+    session: String,
+    waiting: bool,
+    screen: bool,
+    title: String,
+) -> Res<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::desktop_notify::chat_front(&app, &session, waiting, screen, &title).to_string()
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1310,6 +1327,7 @@ pub fn run() {
             notify_settings,
             notify_take_start,
             notify_test,
+            chat_front,
             notify_notice,
             voice_notice,
             voice_bubble,

@@ -163,6 +163,8 @@ export interface NotifySettings {
   quiet: boolean;
   quietFrom: number;
   quietTo: number;
+  /** A chat waiting for the owner while another app is in front: bring Jagnar forward, only notify, or nothing. */
+  chatPrompts: "forward" | "notify" | "off";
 }
 
 export const DEFAULT_NOTIFICATIONS: NotifySettings = {
@@ -172,6 +174,7 @@ export const DEFAULT_NOTIFICATIONS: NotifySettings = {
   quiet: false,
   quietFrom: 22 * 60,
   quietTo: 7 * 60,
+  chatPrompts: "forward",
 };
 
 /** Reads stored notification settings; anything odd falls back to its default. */
@@ -187,6 +190,7 @@ export function parseNotifications(raw: unknown): NotifySettings {
     quiet: r.quiet === true,
     quietFrom: minute(r.quietFrom, d.quietFrom),
     quietTo: minute(r.quietTo, d.quietTo),
+    chatPrompts: r.chatPrompts === "notify" || r.chatPrompts === "off" ? r.chatPrompts : "forward",
   };
 }
 

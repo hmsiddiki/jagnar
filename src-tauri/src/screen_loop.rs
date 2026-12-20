@@ -3035,7 +3035,7 @@ fn wait_with(job: &Job, wait: Duration, h: &VoiceHooks) -> Option<bool> {
     let sent = Instant::now();
     let mut said = false;
     let mut start: Option<Instant> = None;
-    let got = loop {
+    loop {
         if let Some(a) = job.wait_answer(Duration::from_millis(250)) {
             break Some(a);
         }
@@ -3059,8 +3059,7 @@ fn wait_with(job: &Job, wait: Duration, h: &VoiceHooks) -> Option<bool> {
         if state == "idle" {
             (h.listen)();
         }
-    };
-    got
+    }
 }
 
 /// How a confirmation ended.

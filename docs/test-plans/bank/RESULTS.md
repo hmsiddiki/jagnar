@@ -484,3 +484,15 @@ reads the screen (an NVIDIA pick gets the chain). Tests: Rust 1786 passed, windo
   colour and light (warmUp) and turns the rain down in the tile. Tile colour measured after: Mac r .38 g .30 b .21,
   Zorin r .39 g .29 b .19 (Mac before: .33 .31 .29). Layer widgets moved to the bottom left corner (own window
   unchanged); title bar face switch now left of Layouts, the layout name text removed (name in its tooltip).
+
+## Chat waiting while another app is in front (2026-12-21, Mac test build)
+
+- A chat in the test window used screen_look, then asked a question card while Safari was in front: Jagnar Test came
+  forward at that chat with the card open (Settings, Notifications, "When a chat waits for you" = Bring Jagnar
+  forward, the default). Yes picked and sent with a real mouse click: Safari was back in front within 5 s.
+- A chat that did not use the screen asked a question card with Safari in front: Safari stayed in front, the status
+  bar showed "1 waiting" (the Dock bounce and the notice are the told path; the banner itself was not caught on the
+  picture taken 35 s later).
+- Not run: Zorin and Windows (same code: the window list and the window focus act the screen tools already use);
+  "Only notify" and "Nothing" (decided by notify::chat_action, covered by its test).
+- Limit: only chats this window started; a chat started from the phone does not bring Jagnar forward.

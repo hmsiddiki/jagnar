@@ -223,6 +223,105 @@ fn show(app: &AppHandle, one: &Shown, bundled: &[String]) {
     }
 }
 
+/// The window each chat's job was in when Jagnar came forward for it, by chat: put in front again once answered.
+static GIVE_BACK: std::sync::LazyLock<Mutex<std::collections::HashMap<String, u64>>> =
+    std::sync::LazyLock::new(Mutex::default);
+
+/// A chat started or stopped waiting for the owner (a question card or a permission). Waiting, with another app in
+/// front: Jagnar's window comes forward (a chat that used the screen; the window its job was in is kept) or the Dock
+/// icon bounces / the taskbar flashes with a notification, by `NotifySettings::chat_prompts`. Answered, with Jagnar
+/// still in front: the kept window goes in front again, so the job goes on where it was. Answers what was done.
+pub fn chat_front(
+    app: &AppHandle,
+    session: &str,
+    waiting: bool,
+    screen: bool,
+    title: &str,
+) -> &'static str {
+    let Some(n) = app.try_state::<Notifier>() else {
+        return "nothing";
+    };
+    let s = n.settings.lock().unwrap().clone();
+    let ours_front = app
+        .webview_windows()
+        .values()
+        .any(|w| w.is_focused().unwrap_or(false));
+    let mut back = GIVE_BACK.lock().unwrap_or_else(|e| e.into_inner());
+    if !waiting {
+        let Some(id) = back.remove(session) else {
+            return "nothing";
+        };
+        drop(back);
+        if !ours_front {
+            // The owner went elsewhere meanwhile: left where they are.
+            return "nothing";
+        }
+        let act = serde_json::json!({"act": "window", "id": id, "do": "focus"});
+        return match crate::screen::run("act", &act) {
+            Ok(_) => "given back",
+            Err(e) => {
+                eprintln!("The job's window could not be put in front again: {e}");
+                "nothing"
+            }
+        };
+    }
+    match notify::chat_action(&s.chat_prompts, ours_front, screen) {
+        notify::ChatAction::Forward => {
+            // A second question of the same chat keeps the window of the first.
+            if !back.contains_key(session)
+                && let Some(id) = front_window()
+            {
+                back.insert(session.to_string(), id);
+            }
+            drop(back);
+            crate::desktop::bring_forward(app);
+            "forward"
+        }
+        notify::ChatAction::Notify => {
+            drop(back);
+            let windows = app.webview_windows();
+            if let Some(w) = windows.get("main").or_else(|| windows.values().next()) {
+                let _ = w.request_user_attention(Some(tauri::UserAttentionType::Critical));
+            }
+            if s.desktop && !notify::quiet_now(&s, notify::local_minute()) {
+                let name = if title.trim().is_empty() {
+                    "A chat"
+                } else {
+                    title.trim()
+                };
+                let one = Shown {
+                    title: format!("{name} is waiting for you"),
+                    text: "It asks a question or for your permission in Jagnar.".into(),
+                    id: None,
+                };
+                show(app, &one, &[]);
+            }
+            "notify"
+        }
+        notify::ChatAction::Nothing => {
+            // Answered here in Jagnar: nothing to give back later.
+            back.remove(session);
+            "nothing"
+        }
+    }
+}
+
+/// The window in front now, when it is not Jagnar's own (a look without pictures or parts: only the window list).
+fn front_window() -> Option<u64> {
+    let look = crate::screen::Look {
+        max_side: 0,
+        windows_deep: 0,
+        max_elements: 0,
+    };
+    let seen = crate::screen::see(&look).ok()?;
+    let me = std::process::id();
+    seen.windows
+        .iter()
+        .find(|w| w.focused)
+        .filter(|w| w.pid != me)
+        .map(|w| w.id)
+}
+
 /// Brings a Jagnar window to the front and opens its Inbox (at the item, when there is one).
 pub fn open(app: &AppHandle, id: Option<String>) {
     let windows = app.webview_windows();
