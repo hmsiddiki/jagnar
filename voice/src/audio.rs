@@ -488,17 +488,27 @@ fn open_mic(
     let far = std::env::var_os("JAGNAR_VOICE_NO_ECHO")
         .is_none()
         .then(far_end);
-    let clean = Arc::new(Mutex::new(Clean::new(rate, &noise, far)?));
+    let mut clean = Clean::new(rate, &noise, far)?;
+    // The cleaning (resampling, echo, level, noise) runs on its own thread: inside the device's callback it was late
+    // on a Bluetooth headset's small buffers, and Windows dropped the sound it had no room for ("buffer overrun",
+    // dozens a minute: words with holes in them, 2026-12-21). The callback only hands the sound over. The thread ends
+    // when the stream (and with it the sender) is dropped.
+    let (raw_tx, raw_rx) = std::sync::mpsc::channel::<Vec<f32>>();
+    std::thread::spawn(move || {
+        for mono in raw_rx {
+            // The microphone as it comes, before any cleaning: for the voice check and the live watch.
+            meters().raw.feed(&mono, rate);
+            meters().watch.feed(&mono, rate);
+            let piece = clean.take(mono);
+            if !piece.is_empty() {
+                let _ = out.send(piece);
+            }
+        }
+    });
     let fed = health.clone();
     let push = move |mono: Vec<f32>| {
         fed.heard(&mono);
-        // The microphone as it comes, before any cleaning: for the voice check and the live watch.
-        meters().raw.feed(&mono, rate);
-        meters().watch.feed(&mono, rate);
-        let piece = clean.lock().unwrap().take(mono);
-        if !piece.is_empty() {
-            let _ = out.send(piece);
-        }
+        let _ = raw_tx.send(mono);
     };
     let err = move |e: cpal::Error| {
         eprintln!("microphone error: {e}");
